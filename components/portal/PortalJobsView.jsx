@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../../hooks/useModalEscape";
 import Spinner from "../Spinner";
@@ -70,7 +70,6 @@ import {
   matchCaseInsensitiveOption,
 } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
-import { usePortalTableViewportMaxHeight } from "../../hooks/usePortalTableViewportMaxHeight";
 import {
   buildJobNoteKey,
   buildJobNoteLabel,
@@ -85,20 +84,19 @@ import {
 import {
   computePortalJobsKpis,
   evaluatePortalJobCompletion,
-  findAllTimeJobsTodayAnchorIndex,
   matchesJobActiveInPeriod,
   resolveDateWindowBounds,
   resolveKeyDataCurrentFyBounds,
 } from "../../utils/portalInvoicesHelpers";
 import { computeMatchInvoicedRevenueTarget } from "../../utils/jobItemsHelpers";
 
-const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
-
 const JOBS_PERIOD_OPTIONS = [
+  { id: "activeUpcoming", label: "Active & upcoming" },
   { id: "thisMonth", label: "This month" },
   { id: "lastMonth", label: "Last month" },
   { id: "last3Months", label: "Last 3 months" },
   { id: "fy", label: "Current financial year" },
+  { id: "past", label: "Past" },
   { id: "all", label: "All time" },
   { id: "custom", label: "Custom range" },
 ];
@@ -207,7 +205,7 @@ export default function PortalJobsView({
   onCloseExternalJobModal = null,
 }) {
   const [filterType, setFilterType] = useState("all"); // 'all' | 'confirmed' | 'pipeline' | 'project' | 'retainer'
-  const [periodPreset, setPeriodPreset] = useState("all");
+  const [periodPreset, setPeriodPreset] = useState("activeUpcoming");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
@@ -219,9 +217,6 @@ export default function PortalJobsView({
     setCurrentPage(1);
   };
   const [currentPage, setCurrentPage] = useState(1);
-  const jobsTableScrollRef = useRef(null);
-  const pendingAllTimeScrollRef = useRef(true);
-  const prevClientIdRef = useRef(clientId);
   const [editingJob, setEditingJob] = useState(null); // null or job object
   const mobileViewport = useMobileVisualViewport(Boolean(editingJob));
   const jobModalBodyRef = useRef(null);
@@ -864,15 +859,6 @@ export default function PortalJobsView({
   const [showCompletedJobs, setShowCompletedJobs] = useState(false);
   const [onlyLeftToInvoice, setOnlyLeftToInvoice] = useState(false);
 
-  useEffect(() => {
-    if (prevClientIdRef.current !== clientId) {
-      prevClientIdRef.current = clientId;
-      if (periodPreset === "all") {
-        pendingAllTimeScrollRef.current = true;
-      }
-    }
-  }, [clientId, periodPreset]);
-
   const rawSymbol =
     (propCurrencySymbol && propCurrencySymbol !== "£" ? propCurrencySymbol : null) ||
     data?.currencySymbol ||
@@ -1042,6 +1028,7 @@ export default function PortalJobsView({
     return baseVisibleJobs.filter((j) => {
       if (!j) return false;
       if (!showCompletedJobs && completionByJob.get(j)?.isCompleted) return false;
+      const hasLeftToInvoice = j.type === "Confirmed" && (completionByJob.get(j)?.leftToInvoice || 0) > 0.01;
       if (
         !matchesJobActiveInPeriod(j, {
           period: periodPreset,
@@ -1050,6 +1037,7 @@ export default function PortalJobsView({
           fyStartYmd,
           fyEndYmd,
           todayYmd,
+          hasLeftToInvoice,
         })
       ) {
         return false;
@@ -1268,26 +1256,13 @@ export default function PortalJobsView({
     };
   }, [filteredJobs, thousandsSeparator]);
 
-  const isContinuousAllTime = periodPreset === "all";
   const totalPages = 1;
   const paginatedJobs = filteredJobs;
-
-  const todayAnchorIdx = useMemo(() => {
-    if (!isContinuousAllTime || filteredJobs.length === 0 || searchTerm.trim() !== "") return -1;
-    if (sortBy !== "startDateAsc" && sortBy !== "startDateDesc") return -1;
-    return findAllTimeJobsTodayAnchorIndex(filteredJobs, { sort: sortBy, todayYmd });
-  }, [isContinuousAllTime, filteredJobs, sortBy, todayYmd, searchTerm]);
 
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
   const [urlHydratedKey, setUrlHydratedKey] = useState("");
   const hasJobsData = Boolean(data?.jobs);
-
-  const jobsViewportLayoutKey = `${Boolean(jobsData)}|${periodPreset}|${filterType}|${Boolean(
-    crmSyncState.feedback?.type === "error" && !crmSyncState.running
-  )}`;
-  const { maxHeightStyle: jobsTableMaxHeightStyle, measureAndApplyMaxHeight } =
-    usePortalTableViewportMaxHeight(jobsTableScrollRef, jobsViewportLayoutKey);
 
   useEffect(() => {
     if (modalOnly) {
@@ -1305,12 +1280,7 @@ export default function PortalJobsView({
     ]);
     setFilterType(matchedFilter || "all");
 
-    const nextPeriod = matchCaseInsensitiveOption(sp.get("period"), ALLOWED_JOBS_PERIODS) || "all";
-    if (nextPeriod === "all") {
-      pendingAllTimeScrollRef.current = true;
-    } else {
-      pendingAllTimeScrollRef.current = false;
-    }
+    const nextPeriod = matchCaseInsensitiveOption(sp.get("period"), ALLOWED_JOBS_PERIODS) || "activeUpcoming";
     setPeriodPreset(nextPeriod);
     const nextFrom = sp.get("from") || "";
     const nextTo = sp.get("to") || "";
@@ -1346,7 +1316,7 @@ export default function PortalJobsView({
 
     setShowZeroPercentJobs(parseBoolParam(sp.get("zeroPct")));
     const urlCompleted = parseBoolParam(sp.get("completed"));
-    setShowCompletedJobs(urlCompleted || nextPeriod === "lastMonth");
+    setShowCompletedJobs(urlCompleted || nextPeriod === "lastMonth" || nextPeriod === "past");
     setOnlyLeftToInvoice(parseBoolParam(sp.get("leftToInv")));
 
     const parsedPage = parseInt(sp.get("page") || "", 10);
@@ -1368,7 +1338,7 @@ export default function PortalJobsView({
     const cleanQ = searchTerm.trim().slice(0, 120);
     syncPortalViewParams("jobs", {
       filter: filterType === "all" ? null : filterType,
-      period: periodPreset === "all" ? null : periodPreset,
+      period: periodPreset === "activeUpcoming" ? null : periodPreset,
       from: periodPreset === "custom" ? (customFrom || null) : null,
       to: periodPreset === "custom" ? (customTo || null) : null,
       q: cleanQ || null,
@@ -1376,7 +1346,7 @@ export default function PortalJobsView({
       zeroPct: showZeroPercentJobs ? "1" : null,
       completed: showCompletedJobs ? "1" : null,
       leftToInv: onlyLeftToInvoice ? "1" : null,
-      page: !isContinuousAllTime && currentPage > 1 ? String(currentPage) : null,
+      page: currentPage > 1 ? String(currentPage) : null,
     });
   }, [
     modalOnly,
@@ -1391,51 +1361,7 @@ export default function PortalJobsView({
     showZeroPercentJobs,
     showCompletedJobs,
     onlyLeftToInvoice,
-    isContinuousAllTime,
     currentPage,
-  ]);
-
-  useIsomorphicLayoutEffect(() => {
-    measureAndApplyMaxHeight();
-    if (urlHydratedKey !== hydrateKey) return;
-    const containerEl = jobsTableScrollRef.current;
-    if (!containerEl) return;
-    if (!isContinuousAllTime) {
-      pendingAllTimeScrollRef.current = false;
-      containerEl.scrollTop = 0;
-      return;
-    }
-    if (!pendingAllTimeScrollRef.current || paginatedJobs.length === 0) {
-      return;
-    }
-    const rowEl =
-      Array.from(containerEl.querySelectorAll('[data-today-anchor="true"]')).find(
-        (el) => el.offsetParent !== null
-      ) || containerEl.querySelector('[data-today-anchor="true"]');
-    pendingAllTimeScrollRef.current = false;
-    if (!rowEl) {
-      containerEl.scrollTop = 0;
-      return;
-    }
-    const theadEl = containerEl.querySelector("thead");
-    const theadHeight =
-      theadEl && theadEl.offsetParent !== null ? theadEl.getBoundingClientRect().height : 0;
-    const containerRect = containerEl.getBoundingClientRect();
-    const rowRect = rowEl.getBoundingClientRect();
-    const targetScrollTop = Math.max(
-      0,
-      containerEl.scrollTop + (rowRect.top - containerRect.top) - theadHeight
-    );
-    containerEl.scrollTop = targetScrollTop;
-  }, [
-    measureAndApplyMaxHeight,
-    urlHydratedKey,
-    hydrateKey,
-    isContinuousAllTime,
-    paginatedJobs,
-    todayAnchorIdx,
-    filterType,
-    periodPreset,
   ]);
 
   const formatGBP = (val) => {
@@ -3393,8 +3319,9 @@ export default function PortalJobsView({
           onClick={() => {
             setOnlyLeftToInvoice((prev) => {
               const next = !prev;
-              if (next && filterType === "pipeline") {
-                setFilterType("all");
+              if (next) {
+                if (filterType === "pipeline") setFilterType("all");
+                if (periodPreset === "past") setPeriodPreset("activeUpcoming");
               }
               return next;
             });
@@ -3486,10 +3413,7 @@ export default function PortalJobsView({
             value={periodPreset}
             onChange={(e) => {
               const nextVal = e.target.value;
-              if (nextVal === "all") {
-                pendingAllTimeScrollRef.current = true;
-              }
-              if (nextVal === "lastMonth") {
+              if (nextVal === "lastMonth" || nextVal === "past") {
                 setShowCompletedJobs(true);
               }
               setPeriodPreset(nextVal);
@@ -3512,6 +3436,47 @@ export default function PortalJobsView({
               </option>
             ))}
           </select>
+
+          <div
+            role="group"
+            aria-label="Quick period switch"
+            style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f1f5f9", padding: "3px", borderRadius: "7px", border: "1px solid #e2e8f0" }}
+          >
+            {[
+              { id: "activeUpcoming", label: "Active & upcoming" },
+              { id: "all", label: "All time" },
+              { id: "past", label: "Past" },
+            ].map((qOpt) => {
+              const active = periodPreset === qOpt.id;
+              return (
+                <button
+                  key={qOpt.id}
+                  type="button"
+                  onClick={() => {
+                    if (qOpt.id === "past") {
+                      setShowCompletedJobs(true);
+                    }
+                    setPeriodPreset(qOpt.id);
+                    setCurrentPage(1);
+                  }}
+                  style={{
+                    padding: "4px 9px",
+                    borderRadius: "5px",
+                    border: "none",
+                    background: active ? "#ffffff" : "transparent",
+                    color: active ? "#0047AB" : "#64748b",
+                    fontSize: "12px",
+                    fontWeight: active ? 700 : 600,
+                    cursor: "pointer",
+                    boxShadow: active ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {qOpt.label}
+                </button>
+              );
+            })}
+          </div>
 
           {periodPreset === "custom" && (
             <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
@@ -3616,8 +3581,9 @@ export default function PortalJobsView({
               checked={onlyLeftToInvoice}
               onChange={(e) => {
                 const checked = e.target.checked;
-                if (checked && filterType === "pipeline") {
-                  setFilterType("all");
+                if (checked) {
+                  if (filterType === "pipeline") setFilterType("all");
+                  if (periodPreset === "past") setPeriodPreset("activeUpcoming");
                 }
                 setOnlyLeftToInvoice(checked);
                 setCurrentPage(1);
@@ -3808,11 +3774,8 @@ export default function PortalJobsView({
           </div>
         </div>
         <div
-          ref={jobsTableScrollRef}
           style={{
             overflowX: "auto",
-            overflowY: "auto",
-            maxHeight: jobsTableMaxHeightStyle,
             width: "100%",
             WebkitOverflowScrolling: "touch",
           }}
@@ -3947,7 +3910,6 @@ export default function PortalJobsView({
                           <button
                             type="button"
                             onClick={() => {
-                              pendingAllTimeScrollRef.current = true;
                               setPeriodPreset("all");
                               setFilterType("all");
                               setSearchTerm("");
@@ -3981,7 +3943,6 @@ export default function PortalJobsView({
                   return (
                     <tr
                       key={job.id || idx}
-                      data-today-anchor={isContinuousAllTime && idx === todayAnchorIdx ? "true" : undefined}
                       className="pulse-note-row"
                       onClick={(e) => handleOpenEditJob(job, e)}
                       style={{
@@ -4473,7 +4434,6 @@ export default function PortalJobsView({
                       <button
                         type="button"
                         onClick={() => {
-                          pendingAllTimeScrollRef.current = true;
                           setPeriodPreset("all");
                           setFilterType("all");
                           setSearchTerm("");
@@ -4519,7 +4479,6 @@ export default function PortalJobsView({
                 return (
                   <div
                     key={`m-${job.id || idx}`}
-                    data-today-anchor={isContinuousAllTime && idx === todayAnchorIdx ? "true" : undefined}
                     onClick={(e) => handleOpenEditJob(job, e)}
                     style={{
                       padding: "12px 14px",

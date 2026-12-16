@@ -12,6 +12,7 @@ function readRel(relPath) {
 const {
   parseInvoiceDateToYmd,
   findAllTimeJobsTodayAnchorIndex,
+  matchesJobActiveInPeriod,
 } = await import("../../utils/portalInvoicesHelpers.js");
 
 test("Cat118.1: parseInvoiceDateToYmd parses Mon-YY and Mon YYYY formats used by PMA jobs", () => {
@@ -94,7 +95,7 @@ test("Cat118.2: findAllTimeJobsTodayAnchorIndex supports PMA job shape (rows[0].
   assert.equal(findAllTimeJobsTodayAnchorIndex([], { sort: "startDateAsc", todayYmd: "2026-12-15" }), -1);
 });
 
-test("Cat118.3: PMA Jobs screen defaults to ascending start date, sticky headers, and current-month scroll positioning", () => {
+test("Cat118.3: PMA and Pulse Jobs screens default to ascending start date and Active & upcoming with single-page scrolling", () => {
   const useJobsSrc = readRel("hooks/useJobs.js");
   assert.ok(
     useJobsSrc.includes('useState("startDateAsc")'),
@@ -103,12 +104,6 @@ test("Cat118.3: PMA Jobs screen defaults to ascending start date, sticky headers
   assert.ok(
     !useJobsSrc.includes('useState("startDateDesc")'),
     "useJobs must not initialize jobsSortBy to startDateDesc"
-  );
-
-  const helpersSrc = readRel("components/jobsViewHelpers.jsx");
-  assert.ok(
-    helpersSrc.includes("export function registerAfterNextTextareaResizeFlush"),
-    "jobsViewHelpers must export registerAfterNextTextareaResizeFlush"
   );
 
   const jobsSrc = readRel("components/JobsView.jsx");
@@ -125,35 +120,78 @@ test("Cat118.3: PMA Jobs screen defaults to ascending start date, sticky headers
     "Start date column header must default to ascending direction"
   );
   assert.ok(
-    jobsSrc.includes("usePortalTableViewportMaxHeight"),
-    "JobsView must use usePortalTableViewportMaxHeight for viewport-fitted scroll container"
+    jobsSrc.includes('useState("activeUpcoming")'),
+    "JobsView must default timeScope to activeUpcoming"
   );
   assert.ok(
-    jobsSrc.includes("findAllTimeJobsTodayAnchorIndex"),
-    "JobsView must compute current-month anchor index via findAllTimeJobsTodayAnchorIndex"
+    jobsSrc.includes("Active & upcoming"),
+    "JobsView must expose Active & upcoming quick scope"
   );
   assert.ok(
-    jobsSrc.includes("useIsomorphicLayoutEffect"),
-    "JobsView must position scroll synchronously via useIsomorphicLayoutEffect"
+    jobsSrc.includes("All time") && jobsSrc.includes("Past"),
+    "JobsView must expose one-click All time and Past scope switches"
   );
   assert.ok(
-    jobsSrc.includes("data-today-anchor"),
-    "JobsView must mark the current-month row/card with data-today-anchor"
+    !jobsSrc.includes("usePortalTableViewportMaxHeight"),
+    "JobsView must not use nested viewport maxHeight scroller"
   );
   assert.ok(
-    jobsSrc.includes('overflowY: "auto"'),
-    "JobsView must use a vertically scrollable table container"
+    !jobsSrc.includes('overflowY: "auto"'),
+    "JobsView must not create a nested vertical scrollbar"
+  );
+
+  const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");
+  assert.ok(
+    portalJobsSrc.includes('useState("startDateAsc")'),
+    "PortalJobsView must default sortBy to startDateAsc"
   );
   assert.ok(
-    jobsSrc.includes('position: "sticky"'),
-    "JobsView must keep table headers sticky while scrolled"
+    portalJobsSrc.includes('useState("activeUpcoming")'),
+    "PortalJobsView must default periodPreset to activeUpcoming"
   );
   assert.ok(
-    jobsSrc.includes("minAnchorLimit"),
-    "JobsView must synchronously render enough rows to include the today anchor row"
+    portalJobsSrc.includes("Active & upcoming") && portalJobsSrc.includes("All time") && portalJobsSrc.includes("Past"),
+    "PortalJobsView must offer Active & upcoming, All time, and Past options"
   );
   assert.ok(
-    jobsSrc.includes("registerAfterNextTextareaResizeFlush"),
-    "JobsView must re-align after deferred AutoResizeTextarea height flush"
+    !portalJobsSrc.includes("usePortalTableViewportMaxHeight"),
+    "PortalJobsView must not use nested viewport maxHeight scroller"
   );
+  assert.ok(
+    !/overflowY:\s*"auto"[\s\S]{0,250}portal-desktop-table/.test(portalJobsSrc),
+    "PortalJobsView must not create a nested vertical scrollbar on main jobs table"
+  );
+});
+
+test("Cat118.4: matchesJobActiveInPeriod supports activeUpcoming and past scopes across Pulse and PMA job shapes", () => {
+  const todayYmd = "2026-12-15";
+
+  // Ongoing retainer started months ago -> Active & upcoming
+  const ongoingRetainer = { startDate: "2026-06-01", endDate: "2027-03-31" };
+  assert.equal(matchesJobActiveInPeriod(ongoingRetainer, { period: "activeUpcoming", todayYmd }), true);
+  assert.equal(matchesJobActiveInPeriod(ongoingRetainer, { period: "past", todayYmd }), false);
+
+  // PMA row-nested ended job that is fully invoiced -> Past
+  const pmaEndedPaid = { rows: [{ startDate: "01-Sep-26", endDate: "30-Nov-26" }] };
+  assert.equal(matchesJobActiveInPeriod(pmaEndedPaid, { period: "activeUpcoming", todayYmd, hasLeftToInvoice: false }), false);
+  assert.equal(matchesJobActiveInPeriod(pmaEndedPaid, { period: "past", todayYmd, hasLeftToInvoice: false }), true);
+
+  // Ended job with uninvoiced balance -> stays in Active & upcoming
+  assert.equal(matchesJobActiveInPeriod(pmaEndedPaid, { period: "activeUpcoming", todayYmd, hasLeftToInvoice: true }), true);
+  assert.equal(matchesJobActiveInPeriod(pmaEndedPaid, { period: "past", todayYmd, hasLeftToInvoice: true }), false);
+
+  // Current month start & future start -> Active & upcoming
+  const currentMonthStart = { startDate: "2026-12-02", endDate: "2026-12-20" };
+  const futureStart = { rows: [{ startDate: "Jan-27", endDate: "Feb-27" }] };
+  assert.equal(matchesJobActiveInPeriod(currentMonthStart, { period: "activeUpcoming", todayYmd }), true);
+  assert.equal(matchesJobActiveInPeriod(futureStart, { period: "activeUpcoming", todayYmd }), true);
+
+  // Undated or no-end-date job -> Active & upcoming
+  assert.equal(matchesJobActiveInPeriod({ startDate: "", endDate: "" }, { period: "activeUpcoming", todayYmd }), true);
+  assert.equal(matchesJobActiveInPeriod({ startDate: "2025-01-01", endDate: "No end date", noEndDate: true }, { period: "activeUpcoming", todayYmd }), true);
+
+  // Single-date past job without endDate -> Past
+  const singleDatePast = { startDate: "2026-10-15", endDate: "" };
+  assert.equal(matchesJobActiveInPeriod(singleDatePast, { period: "activeUpcoming", todayYmd }), false);
+  assert.equal(matchesJobActiveInPeriod(singleDatePast, { period: "past", todayYmd }), true);
 });

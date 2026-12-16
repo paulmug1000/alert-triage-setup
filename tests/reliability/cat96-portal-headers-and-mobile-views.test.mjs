@@ -31,14 +31,17 @@ const MOBILE_CARD_LIST_VIEWS = [
   {
     file: "components/portal/PortalInvoicesView.jsx",
     sortId: "portal-invoices-mobile-sort",
+    hasScrollAnchor: true,
   },
   {
     file: "components/portal/PortalDirectCostsView.jsx",
     sortId: "portal-dc-mobile-sort-",
+    hasScrollAnchor: true,
   },
   {
     file: "components/portal/PortalJobsView.jsx",
     sortId: "portal-jobs-mobile-sort",
+    hasScrollAnchor: false,
   },
 ];
 
@@ -90,7 +93,7 @@ test("Cat96.1: All 11 relevant Portal screens place FY and secondary controls on
 });
 
 test("Cat96.2: Invoices, Direct Costs, and Jobs views provide mobile card lists, mobile sort controls, and visible-anchor scroll guards", () => {
-  for (const { file, sortId } of MOBILE_CARD_LIST_VIEWS) {
+  for (const { file, sortId, hasScrollAnchor } of MOBILE_CARD_LIST_VIEWS) {
     const src = readRel(file);
     assert.ok(
       src.includes("portal-desktop-table"),
@@ -104,10 +107,12 @@ test("Cat96.2: Invoices, Direct Costs, and Jobs views provide mobile card lists,
       src.includes("portal-mobile-sort-row") && src.includes(sortId),
       `${file} must render .portal-mobile-sort-row with #${sortId}`
     );
-    assert.ok(
-      src.includes("offsetParent !== null"),
-      `${file} must filter All-time scroll anchor / thead checks by offsetParent !== null`
-    );
+    if (hasScrollAnchor) {
+      assert.ok(
+        src.includes("offsetParent !== null"),
+        `${file} must filter All-time scroll anchor / thead checks by offsetParent !== null`
+      );
+    }
     assert.ok(
       !src.includes('behavior: "smooth"') && !src.includes("behavior: 'smooth'"),
       `${file} must avoid smooth scrolling during synchronous All-time positioning`

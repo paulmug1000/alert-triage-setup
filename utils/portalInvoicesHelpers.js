@@ -1139,6 +1139,10 @@ export function resolveDateWindowBounds({
       };
     case "all":
       return { fromYmd: "", toYmd: "", label: "All time", isBounded: false };
+    case "activeUpcoming":
+      return { fromYmd: b.monthStartYmd, toYmd: "", label: "Active & upcoming", isBounded: false };
+    case "past":
+      return { fromYmd: "", toYmd: b.lastMonthEndYmd, label: "Past", isBounded: false };
     case "custom": {
       const cleanFrom = parseInvoiceDateToYmd(from);
       const cleanTo = parseInvoiceDateToYmd(to);
@@ -1591,10 +1595,36 @@ export function matchesJobActiveInPeriod(
     fyStartYmd = "",
     fyEndYmd = "",
     todayYmd = getTodayLocalIsoDate(),
+    hasLeftToInvoice = false,
   } = {}
 ) {
   if (!job) return false;
   if (period === "all") return true;
+
+  const rawStart = job.startDate || job.rows?.[0]?.startDate;
+  const rawEnd = job.endDate || job.rows?.[0]?.endDate;
+  const startYmd = parseInvoiceDateToYmd(rawStart);
+  const noEnd = Boolean(job.noEndDate || isNoEndDateSentinel(rawEnd));
+  const endYmd = noEnd ? "" : parseInvoiceDateToYmd(rawEnd);
+
+  if (period === "activeUpcoming") {
+    if (hasLeftToInvoice || noEnd || (!startYmd && !endYmd)) return true;
+    const { monthStartYmd } = getDefaultMonthBounds(todayYmd);
+    const effectiveEndYmd = endYmd || startYmd;
+    return Boolean(
+      (startYmd && startYmd >= monthStartYmd) ||
+      (effectiveEndYmd && effectiveEndYmd >= monthStartYmd)
+    );
+  }
+
+  if (period === "past") {
+    return !matchesJobActiveInPeriod(job, {
+      period: "activeUpcoming",
+      todayYmd,
+      hasLeftToInvoice,
+    });
+  }
+
   const { fromYmd, toYmd } = resolveDateWindowBounds({
     period,
     from,
@@ -1604,10 +1634,6 @@ export function matchesJobActiveInPeriod(
     todayYmd,
   });
   if (!fromYmd && !toYmd) return true;
-
-  const startYmd = parseInvoiceDateToYmd(job.startDate);
-  const noEnd = Boolean(job.noEndDate || isNoEndDateSentinel(job.endDate));
-  const endYmd = noEnd ? "" : parseInvoiceDateToYmd(job.endDate);
 
   if (toYmd && startYmd && startYmd > toYmd) return false;
   if (fromYmd && !noEnd && endYmd && endYmd < fromYmd) return false;
@@ -1748,7 +1774,7 @@ export function computePortalJobsKpis(
     },
     openPipeline: {
       title: "Open pipeline",
-      subtitle: period === "all" ? "Weighted" : windowBounds.label,
+      subtitle: period === "all" || period === "activeUpcoming" ? "Weighted" : windowBounds.label,
       weightedRevenue: pipelineWeighted,
       unweightedRevenue: pipelineUnweighted,
       count: pipelineCount,

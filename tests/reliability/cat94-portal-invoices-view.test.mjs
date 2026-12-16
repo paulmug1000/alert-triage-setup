@@ -944,9 +944,8 @@ test("Cat94.9: PortalJobsView and PortalInvoicesView share unified controls, URL
   assert.ok(jobsSrc.includes("Time period:"), "PortalJobsView must include prominent Time period selector");
   assert.ok(jobsSrc.includes("Show completed jobs"), "PortalJobsView must include subtle Show completed jobs checkbox");
   assert.ok(jobsSrc.includes('"startDateAsc"'), "PortalJobsView must default sort to startDateAsc");
-  assert.ok(jobsSrc.includes("data-today-anchor"), "PortalJobsView must wire today anchor for All time");
-  assert.ok(jobsSrc.includes("useIsomorphicLayoutEffect"), "PortalJobsView must position All time synchronously via layout effect");
-  assert.ok(!jobsSrc.includes('behavior: "smooth"'), "PortalJobsView must position instantaneously without smooth scroll animation");
+  assert.ok(jobsSrc.includes('"activeUpcoming"'), "PortalJobsView must default periodPreset to activeUpcoming");
+  assert.ok(jobsSrc.includes("Active & upcoming"), "PortalJobsView must expose Active & upcoming period option");
   assert.ok(jobsSrc.includes("View in invoices →"), "PortalJobsView modal must offer View in invoices cross-navigation");
 });
 
@@ -1001,11 +1000,10 @@ test("Cat94.10: Invoice numbers omit '#', Jobs/Invoices share matching tall tabl
   const invSrc = readRel("components/portal/PortalInvoicesView.jsx");
   const jobsSrc = readRel("components/portal/PortalJobsView.jsx");
   assert.ok(invSrc.includes("usePortalTableViewportMaxHeight"), "PortalInvoicesView must use Option A viewport-fitted maxHeight hook");
-  assert.ok(jobsSrc.includes("usePortalTableViewportMaxHeight"), "PortalJobsView must use Option A viewport-fitted maxHeight hook");
+  assert.ok(!jobsSrc.includes("usePortalTableViewportMaxHeight"), "PortalJobsView must use single-page scroll without nested viewport maxHeight");
   assert.ok(invSrc.includes('overflowY: "auto"'), "PortalInvoicesView must enable scrollable container across all periods");
-  assert.ok(jobsSrc.includes('overflowY: "auto"'), "PortalJobsView must enable scrollable container across all periods");
+  assert.ok(!/overflowY:\s*"auto"[\s\S]{0,250}portal-desktop-table/.test(jobsSrc), "PortalJobsView must avoid nested vertical scroller on main jobs table");
   assert.ok(invSrc.includes("measureAndApplyMaxHeight()"), "PortalInvoicesView must measure viewport maxHeight before synchronous anchor positioning");
-  assert.ok(jobsSrc.includes("measureAndApplyMaxHeight()"), "PortalJobsView must measure viewport maxHeight before synchronous anchor positioning");
 
   const modalSrc = readRel("components/portal/PortalInvoiceDetailModal.jsx");
   assert.ok(!modalSrc.includes("Edit days to pay"), "Edit days to pay must no longer appear in Attached job header");

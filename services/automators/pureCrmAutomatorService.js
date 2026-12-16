@@ -100,6 +100,10 @@ import {
   safeParseDays_,
 } from "../nativeInvoiceAutomatorService.js";
 import {
+  isJobCostingFormulaColumnFormula_,
+  isOverridableJobCostingDefaultFormula_,
+} from "../formulaOverrideHelper.js";
+import {
   buildBlankCodePipelineCandidates_,
   findClearBlankCodePipelineMatch_,
   findColumnIndexes_,
@@ -233,7 +237,70 @@ function parseDateAny_(val) {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-function ensureJobCostingSemanticFormulasLocal_(job, isConfirmed, forceReset = false) {
+const JC_SEMANTIC_FIELD_COL0_ = Object.freeze({
+  jc_contractor_costs: 10,
+  jc_equiv_days: 12,
+  jc_equiv_contractor_costs: 13,
+  jc_contractor_costs_check: 14,
+  jc_prop_succ_fee_amt: 20,
+  revenue: 32,
+  direct_costs: 33,
+  start_date: 37,
+  end_date: 38,
+  jc_date_err_check: 40,
+});
+
+const JC_SEMANTIC_FIELD_COL_LETTER_ = Object.freeze({
+  jc_contractor_costs: "K",
+  jc_equiv_days: "M",
+  jc_equiv_contractor_costs: "N",
+  jc_contractor_costs_check: "O",
+  jc_prop_succ_fee_amt: "U",
+  revenue: "AG",
+  direct_costs: "AH",
+  start_date: "AL",
+  end_date: "AM",
+  jc_date_err_check: "AO",
+});
+
+function getExistingJobRawFormulaForField_(job, fieldName, col0) {
+  if (!job || typeof job !== "object") return "";
+  const ffVal = job.field_formulas && typeof job.field_formulas === "object" ? job.field_formulas[fieldName] : "";
+  if (typeof ffVal === "string" && ffVal.trim().startsWith("=")) return ffVal.trim();
+  if (Number.isInteger(col0) && job.custom_formulas && typeof job.custom_formulas === "object") {
+    const cfRc = job.custom_formulas[`0:${col0}`];
+    if (typeof cfRc === "string" && cfRc.trim().startsWith("=")) return cfRc.trim();
+    const cfCol = job.custom_formulas[String(col0)];
+    if (typeof cfCol === "string" && cfCol.trim().startsWith("=")) return cfCol.trim();
+  }
+  return "";
+}
+
+function hasStaticJobValueForField_(job, fieldName, col0) {
+  if (!job || typeof job !== "object") return false;
+  const sfVal = job.semantic_formulas && typeof job.semantic_formulas === "object" ? job.semantic_formulas[fieldName] : "";
+  if (typeof sfVal === "string" && sfVal.trim().startsWith("=")) return false;
+  if (getExistingJobRawFormulaForField_(job, fieldName, col0)) return false;
+
+  if (Number.isInteger(col0) && job.raw_scalars && typeof job.raw_scalars === "object") {
+    if (Object.prototype.hasOwnProperty.call(job.raw_scalars, String(col0))) {
+      const rv = job.raw_scalars[String(col0)];
+      if (rv !== undefined && rv !== null && String(rv).trim() !== "") return true;
+    }
+  }
+  const typed = job[fieldName];
+  if (fieldName === "direct_costs" || fieldName === "revenue") {
+    return Number(typed || 0) !== 0;
+  }
+  return typed !== undefined && typed !== null && String(typed).trim() !== "";
+}
+
+export function ensureJobCostingSemanticFormulasLocal_(
+  job,
+  isConfirmed,
+  forceReset = false,
+  { isExistingJob = false } = {}
+) {
   if (!job) return;
   job.is_job_costing = true;
   const nextSf = job.semantic_formulas && typeof job.semantic_formulas === "object" ? { ...job.semantic_formulas } : {};
@@ -257,8 +324,31 @@ function ensureJobCostingSemanticFormulasLocal_(job, isConfirmed, forceReset = f
         end_date: "=@{job.jc_end_date}",
         jc_date_err_check: "=if(@{job.start_date}>@{job.end_date},\"Err\",\"\")",
       };
+  const tabLabel = isConfirmed ? "Confirmed" : "Pipeline";
   for (const [k, f] of Object.entries(map)) {
-    if (forceReset || !nextSf[k]) nextSf[k] = f;
+    if (forceReset) {
+      nextSf[k] = f;
+      continue;
+    }
+    if (nextSf[k]) continue;
+    if (isExistingJob) {
+      const col0 = JC_SEMANTIC_FIELD_COL0_[k];
+      const colLetter = JC_SEMANTIC_FIELD_COL_LETTER_[k];
+      const existingRawF = getExistingJobRawFormulaForField_(job, k, col0);
+      if (k === "jc_contractor_costs") {
+        // Never overwrite manual static or custom-formula contractor cost overrides on existing jobs
+        if (!existingRawF || !isOverridableJobCostingDefaultFormula_("Confirmed", 10, existingRawF, true)) {
+          continue;
+        }
+      } else if (existingRawF) {
+        if (!isJobCostingFormulaColumnFormula_(colLetter, existingRawF, tabLabel)) {
+          continue;
+        }
+      } else if (k === "direct_costs" && hasStaticJobValueForField_(job, k, col0)) {
+        continue;
+      }
+    }
+    nextSf[k] = f;
   }
   job.semantic_formulas = nextSf;
 }
@@ -1756,7 +1846,7 @@ function updateCheckedRowsOnRepo_({
         }
 
         if (isJobCosting && touchedJcInput) {
-          ensureJobCostingSemanticFormulasLocal_(targetJob, sourceSheetName === "Confirmed", false);
+          ensureJobCostingSemanticFormulasLocal_(targetJob, sourceSheetName === "Confirmed", false, { isExistingJob: true });
           applyEvaluatedJobSemanticFormulas_(repo, targetJob);
         }
 

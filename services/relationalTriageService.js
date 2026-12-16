@@ -2386,11 +2386,17 @@ export async function applyTriageSplitInvoiceDirect({
       : Promise.resolve(null),
   ]);
 
+  const extractBundleTabJobs_ = (bundle, tabKey, fallbackKey) =>
+    Array.isArray(bundle?.jobsByTab?.[tabKey])
+      ? bundle.jobsByTab[tabKey]
+      : Array.isArray(bundle?.[fallbackKey])
+        ? bundle[fallbackKey]
+        : [];
   let jobsBundle = initialBundle;
-  let confirmedJobs = (jobsBundle?.confirmedJobs || []).filter(
+  let confirmedJobs = extractBundleTabJobs_(jobsBundle, "Confirmed", "confirmedJobs").filter(
     (j) => j && j.client_id === sbCtx.clientId && String(j.tab_type || "confirmed").toLowerCase() === "confirmed"
   );
-  const pipelineJobs = (jobsBundle?.pipelineJobs || []).filter(
+  const pipelineJobs = extractBundleTabJobs_(jobsBundle, "Pipeline", "pipelineJobs").filter(
     (j) => j && j.client_id === sbCtx.clientId && String(j.tab_type || "").toLowerCase() === "pipeline"
   );
 
@@ -2599,7 +2605,7 @@ export async function applyTriageSplitInvoiceDirect({
     for (const { promo, pipeJob } of resolvedPromotions) {
       const pRow = parseValidRow_(pipeJob.sheet_row_num);
       const confRes = await confirmPortalJobDirect({
-        clientSheetId: sbCtx.clientSheetId || clientSheetId,
+        clientSheetId: sbCtx.clientSheetId || clientSheetId || sbCtx.clientId,
         clientName: sbCtx.clientName,
         pipelineRow: pRow,
         jobUuid: pipeJob.id,
@@ -2627,7 +2633,7 @@ export async function applyTriageSplitInvoiceDirect({
     }
 
     jobsBundle = await preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: false });
-    confirmedJobs = (jobsBundle?.confirmedJobs || []).filter(
+    confirmedJobs = extractBundleTabJobs_(jobsBundle, "Confirmed", "confirmedJobs").filter(
       (j) => j && j.client_id === sbCtx.clientId && String(j.tab_type || "confirmed").toLowerCase() === "confirmed"
     );
     placedByJobId = buildPlacedJobSpanMap(jobsBundle, confirmedJobs);
@@ -2876,7 +2882,7 @@ export async function applyTriageSplitInvoiceDirect({
           if (!Number.isNaN(parsedD) && parsedD >= 0 && parsedD <= 365) retDaysToPay = parsedD;
         }
         const directFixedCreate = await createFixedRetainerJobDirect({
-          clientSheetId: sbCtx.clientSheetId || clientSheetId,
+          clientSheetId: sbCtx.clientSheetId || clientSheetId || sbCtx.clientId,
           masterSheetId: sbCtx.masterSheetId || masterSheetId || "",
           clientName: sbCtx.clientName,
           client: nj.client || authInvClient,
@@ -2916,7 +2922,7 @@ export async function applyTriageSplitInvoiceDirect({
         totalCellsWritten += 8;
       } else {
         const directCreateRes = await createJobFromInvoiceDirect({
-          clientSheetId: sbCtx.clientSheetId || clientSheetId,
+          clientSheetId: sbCtx.clientSheetId || clientSheetId || sbCtx.clientId,
           clientName: sbCtx.clientName,
           masterSheetId: sbCtx.masterSheetId || masterSheetId || "",
           jobName: nj.jobName,

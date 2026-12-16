@@ -1228,6 +1228,176 @@ export function isCreditNoteAlert(alertOrObj) {
   return false;
 }
 
+/**
+ * Normalizes an accounting direct-cost transaction type (`source_type` / `entityType`)
+ * into display labels, non-bill status, and a provider-aware lookup hint.
+ */
+export function getExpenseSourceTypeInfo(rawSourceTypeOrObj, accountingTool = "") {
+  let rawVal = "";
+  let resolvedTool = String(accountingTool || "").trim();
+  if (rawSourceTypeOrObj && typeof rawSourceTypeOrObj === "object") {
+    rawVal = String(
+      rawSourceTypeOrObj.sourceType ??
+        rawSourceTypeOrObj.source_type ??
+        rawSourceTypeOrObj.entityType ??
+        rawSourceTypeOrObj.summary?.sourceType ??
+        rawSourceTypeOrObj.summary?.entityType ??
+        rawSourceTypeOrObj.metadata?.sourceType ??
+        rawSourceTypeOrObj.metadata?.entityType ??
+        ""
+    ).trim();
+    if (!resolvedTool) {
+      resolvedTool = String(
+        rawSourceTypeOrObj.accountingTool ??
+          rawSourceTypeOrObj.provider ??
+          rawSourceTypeOrObj.summary?.accountingTool ??
+          rawSourceTypeOrObj.metadata?.accountingTool ??
+          ""
+      ).trim();
+    }
+  } else {
+    rawVal = String(rawSourceTypeOrObj ?? "").trim();
+  }
+
+  const normalized = rawVal.toUpperCase();
+  const toolLow = resolvedTool.toLowerCase();
+  const isXero = toolLow.includes("xero");
+  const isQb = toolLow.includes("quickbooks") || toolLow === "qb";
+
+  if (!normalized) {
+    const fallbackLabel = isXero || isQb ? "Bill" : "";
+    return {
+      raw: "",
+      normalized: "",
+      label: fallbackLabel,
+      badgeLabel: "",
+      isNonBill: false,
+      isBill: isXero || isQb,
+      whereToFindHint: "",
+    };
+  }
+
+  if (normalized === "ACCPAY" || normalized === "BILL") {
+    return {
+      raw: rawVal,
+      normalized,
+      label: "Bill",
+      badgeLabel: "",
+      isNonBill: false,
+      isBill: true,
+      whereToFindHint: "",
+    };
+  }
+
+  if (normalized === "SPEND-OVERPAYMENT" || normalized === "OVERPAYMENT") {
+    return {
+      raw: rawVal,
+      normalized,
+      label: "Overpayment",
+      badgeLabel: "Overpayment · not a bill",
+      isNonBill: true,
+      isBill: false,
+      whereToFindHint: isXero
+        ? "Recorded as an Overpayment bank transaction in Xero — check Bank accounts rather than Bills to pay."
+        : "Recorded as a direct overpayment bank transaction rather than a supplier bill — check Bank transactions in your accounting software.",
+    };
+  }
+
+  if (normalized === "SPEND-PREPAYMENT" || normalized === "PREPAYMENT") {
+    return {
+      raw: rawVal,
+      normalized,
+      label: "Prepayment",
+      badgeLabel: "Prepayment · not a bill",
+      isNonBill: true,
+      isBill: false,
+      whereToFindHint: isXero
+        ? "Recorded as a Prepayment bank transaction in Xero — check Bank accounts rather than Bills to pay."
+        : "Recorded as a direct prepayment bank transaction rather than a supplier bill — check Bank transactions in your accounting software.",
+    };
+  }
+
+  if (normalized === "SPEND" || normalized.startsWith("SPEND")) {
+    return {
+      raw: rawVal,
+      normalized,
+      label: "Spend money",
+      badgeLabel: "Spend money · not a bill",
+      isNonBill: true,
+      isBill: false,
+      whereToFindHint: isXero
+        ? "Recorded as a Spend money bank transaction in Xero — check Bank accounts rather than Bills to pay."
+        : "Recorded as a direct bank transaction rather than a supplier bill — check Bank transactions in your accounting software.",
+    };
+  }
+
+  if (normalized === "PURCHASE") {
+    return {
+      raw: rawVal,
+      normalized,
+      label: "Purchase",
+      badgeLabel: "Purchase · not a bill",
+      isNonBill: true,
+      isBill: false,
+      whereToFindHint: isQb
+        ? "Recorded as a Purchase (Expense / Cheque / Card) in QuickBooks rather than a Bill — check Expenses rather than Bills."
+        : "Recorded as a direct purchase transaction rather than a supplier bill.",
+    };
+  }
+
+  if (normalized === "MANUALJOURNAL" || normalized === "JOURNALENTRY" || normalized === "JOURNAL") {
+    return {
+      raw: rawVal,
+      normalized,
+      label: "Manual journal",
+      badgeLabel: "Manual journal · not a bill",
+      isNonBill: true,
+      isBill: false,
+      whereToFindHint: isXero
+        ? "Recorded as a Manual journal in Xero — check Accounting → Manual journals rather than Bills to pay."
+        : isQb
+          ? "Recorded as a Journal entry in QuickBooks rather than a Bill."
+          : "Recorded as a manual journal entry rather than a supplier bill.",
+    };
+  }
+
+  if (normalized === "DEPOSIT") {
+    return {
+      raw: rawVal,
+      normalized,
+      label: "Bank deposit",
+      badgeLabel: "Bank deposit · not a bill",
+      isNonBill: true,
+      isBill: false,
+      whereToFindHint: isQb
+        ? "Recorded as a Bank deposit / refund coded to this expense account in QuickBooks rather than a Bill."
+        : "Recorded as a bank deposit / refund rather than a supplier bill.",
+    };
+  }
+
+  if (normalized === "ACCPAYCREDIT" || normalized === "VENDORCREDIT" || normalized.includes("CREDIT")) {
+    return {
+      raw: rawVal,
+      normalized,
+      label: "Supplier credit note",
+      badgeLabel: "Supplier credit note",
+      isNonBill: true,
+      isBill: false,
+      whereToFindHint: "Recorded as a supplier credit note rather than a standard bill.",
+    };
+  }
+
+  return {
+    raw: rawVal,
+    normalized,
+    label: rawVal,
+    badgeLabel: `${rawVal} · not a bill`,
+    isNonBill: true,
+    isBill: false,
+    whereToFindHint: `Recorded as a ${rawVal} transaction rather than a standard supplier bill.`,
+  };
+}
+
 export const getFlagName = (flagKey, alertOrSubType = null) => {
   if (flagKey === "invoiceDashboardDiscr" && alertOrSubType && typeof alertOrSubType === "object" && isCreditNoteAlert(alertOrSubType)) {
     return "Credit note discrepancy";

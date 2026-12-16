@@ -4,7 +4,7 @@ import Spinner from "./Spinner";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 import { useMobileVisualViewport } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
-import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { sanitizeSpreadsheetTerms, getExpenseSourceTypeInfo } from "../utils/helpers";
 
 let _pdfJsPromise = null;
 
@@ -277,17 +277,6 @@ function getStatusBadgeStyle(status) {
   return { backgroundColor: "#f1f5f9", color: "#475569", border: "1px solid #e2e8f0" };
 }
 
-function formatEntityTypeLabel(rawType, provider) {
-  const t = String(rawType || "").trim().toUpperCase();
-  if (t === "ACCPAY" || t === "BILL") return "Bill";
-  if (t === "SPEND") return "Spend money";
-  if (t === "PURCHASE") return "Purchase";
-  if (t === "MANUALJOURNAL" || t === "JOURNALENTRY" || t === "JOURNAL") return "Manual journal";
-  if (provider === "xero") return "Bill";
-  if (provider === "quickbooks") return "Bill";
-  return rawType || "";
-}
-
 function formatCostTypeLabel(costType) {
   const ct = String(costType || "").trim().toLowerCase();
   if (ct === "pass_through" || ct === "passthrough") return "Pass-through";
@@ -542,7 +531,9 @@ export function ExpenseDetailsContent({
   const isForeignCurrency = displayCurrency !== "GBP" && Number(detail?.currencyRate || 1) > 0;
   const displaySupplier = detail?.supplierName || fallbackSummary?.supplierName || "";
   const displayStatus = detail?.status || fallbackSummary?.status || "";
-  const displayTypeLabel = formatEntityTypeLabel(detail?.entityType, detail?.provider);
+  const typeInfo = getExpenseSourceTypeInfo(detail?.entityType || fallbackSummary?.sourceType, detail?.provider);
+  const isNonBill = typeInfo.isNonBill;
+  const displayTypeLabel = isNonBill ? typeInfo.badgeLabel : typeInfo.label;
   const displayCostType = formatCostTypeLabel(detail?.costType);
   const displayRef = detail?.reference || detail?.invoiceNumber || cleanRef || "";
   const displayBillNo = detail?.invoiceNumber && detail.invoiceNumber !== displayRef ? detail.invoiceNumber : "";
@@ -588,7 +579,9 @@ export function ExpenseDetailsContent({
   const summaryCards = foundInAccounting && totalsSource
     ? [
       {
-        label: isShowingParentTotal ? "Bill subtotal (excl. VAT)" : "Net amount (excl. VAT)",
+        label: isShowingParentTotal
+          ? (isNonBill ? "Transaction subtotal (excl. VAT)" : "Bill subtotal (excl. VAT)")
+          : "Net amount (excl. VAT)",
         value: formatMoney(totalsSource.subTotal ?? totalsSource.net, displayCurrency),
         sub: isForeignCurrency ? `${formatGbp(totalsSource.subTotalGbp ?? totalsSource.netGbp)} GBP` : null,
       },
@@ -598,7 +591,9 @@ export function ExpenseDetailsContent({
         sub: isForeignCurrency ? `${formatGbp(totalsSource.taxTotalGbp ?? totalsSource.vatGbp)} GBP` : null,
       },
       {
-        label: isShowingParentTotal ? "Bill total (incl. VAT)" : "Total (incl. VAT)",
+        label: isShowingParentTotal
+          ? (isNonBill ? "Transaction total (incl. VAT)" : "Bill total (incl. VAT)")
+          : "Total (incl. VAT)",
         value: formatMoney(totalsSource.total ?? totalsSource.gross, displayCurrency),
         sub: isForeignCurrency ? `${formatGbp(totalsSource.totalGbp ?? totalsSource.grossGbp)} GBP` : null,
         highlight: true,
@@ -676,14 +671,15 @@ export function ExpenseDetailsContent({
           )}
           {displayTypeLabel && (
             <span
+              title={isNonBill ? typeInfo.whereToFindHint : undefined}
               style={{
                 padding: "2px 8px",
                 borderRadius: "12px",
                 fontSize: "11px",
-                fontWeight: "600",
-                background: "#f1f5f9",
-                color: "#475569",
-                border: "1px solid #cbd5e1",
+                fontWeight: isNonBill ? "700" : "600",
+                background: isNonBill ? "#fef3c7" : "#f1f5f9",
+                color: isNonBill ? "#92400e" : "#475569",
+                border: `1px solid ${isNonBill ? "#fcd34d" : "#cbd5e1"}`,
               }}
             >
               {displayTypeLabel}
@@ -726,6 +722,22 @@ export function ExpenseDetailsContent({
           </span>
         )}
       </div>
+
+      {isNonBill && typeInfo.whereToFindHint && (
+        <div
+          style={{
+            padding: "9px 12px",
+            borderRadius: "8px",
+            background: "#fef3c7",
+            border: "1px solid #fcd34d",
+            color: "#78350f",
+            fontSize: "12px",
+            lineHeight: "1.45",
+          }}
+        >
+          <strong style={{ color: "#92400e" }}>{typeInfo.badgeLabel}:</strong> {typeInfo.whereToFindHint}
+        </div>
+      )}
 
       {/* Loading / error notice */}
       {loading && (
@@ -782,7 +794,9 @@ export function ExpenseDetailsContent({
           </div>
         </div>
         <div>
-          <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Bill / ref number</div>
+          <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>
+            {isNonBill ? "Reference" : "Bill / ref number"}
+          </div>
           <div style={{ fontSize: "13px", fontWeight: "600", color: "#0f172a", wordBreak: "break-word" }}>
             {displayRef || "—"}
           </div>
@@ -806,7 +820,9 @@ export function ExpenseDetailsContent({
           <div style={{ fontSize: "13px", color: "#334155", wordBreak: "break-word" }}>{displayAccount || "—"}</div>
         </div>
         <div>
-          <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Bill date</div>
+          <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>
+            {isNonBill ? "Transaction date" : "Bill date"}
+          </div>
           <div style={{ fontSize: "13px", color: "#0f172a" }}>{displayTxnDate || "—"}</div>
         </div>
         <div>
@@ -873,7 +889,7 @@ export function ExpenseDetailsContent({
           }}
         >
           <div style={{ fontSize: "11px", fontWeight: "700", color: "#92400e", marginBottom: "2px" }}>
-            Bill memo / note
+            {isNonBill ? "Transaction memo / note" : "Bill memo / note"}
           </div>
           <div>{detail.memo}</div>
         </div>
@@ -1059,7 +1075,7 @@ export function ExpenseDetailsContent({
             </div>
             {detail?.lineBreakdownTruncated && (
               <div style={{ padding: "6px 12px", background: "#f8fafc", borderTop: "1px solid #e2e8f0", fontSize: "11px", color: "#64748b" }}>
-                Showing the first 40 line items for this bill.
+                {isNonBill ? "Showing the first 40 line items for this transaction." : "Showing the first 40 line items for this bill."}
               </div>
             )}
           </>
@@ -1394,7 +1410,7 @@ export function ExpenseDetailsContent({
               </div>
             ) : attachmentsState === "none" || detail?.hasAttachments === false ? (
               <div style={{ fontSize: "12.5px", color: "#64748b", textAlign: "center", padding: "6px 0" }}>
-                No files attached to this bill.
+                {isNonBill ? "No files attached to this transaction." : "No files attached to this bill."}
               </div>
             ) : (
               <div style={{ fontSize: "12.5px", color: "#64748b", textAlign: "center", padding: "6px 0" }}>

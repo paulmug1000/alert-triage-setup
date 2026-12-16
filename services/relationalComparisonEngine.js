@@ -17,6 +17,7 @@
 
 import fs from "fs";
 import path from "path";
+import { SYSTEM_VERSION } from "../config/version.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import {
   resolveSupabaseSheetContext,
@@ -2094,6 +2095,7 @@ export function evaluateRelationalDirDomain({
     jnlAoObjs.push({
       cells: [AB, AC, C, AE, AF, F, String(AH ?? ""), AI, I, J, AL, AM, AN, AO, AP],
       accountingId: rec.id || null,
+      sourceType: String(rec.source_type || rec.bill_details?.entityType || "").trim(),
     });
   }
 
@@ -2168,7 +2170,7 @@ export function evaluateRelationalDirDomain({
       (leftFloor === null || caDate >= leftFloor)
     );
     if (caDate < rowCutoff && !matchesUnpaidPulse) continue;
-    leftBaseObjs.push({ mapped, accountingId: obj.accountingId });
+    leftBaseObjs.push({ mapped, accountingId: obj.accountingId, sourceType: obj.sourceType || "" });
   }
 
   let b2Count = 0;
@@ -2326,6 +2328,7 @@ export function evaluateRelationalDirDomain({
           vat: I,
           gross: J,
           contactName: lRow[11] ?? "",
+          sourceType: lObj.sourceType || "",
         },
         pulse_snapshot: {
           appId: X,
@@ -2428,6 +2431,7 @@ export function evaluateRelationalDirDomain({
           paidDate: EW,
           vat: EX,
           gross: EY,
+          sourceType: matchedLeftObj?.sourceType || "",
         },
         pulse_snapshot: {
           client: DG,
@@ -4448,6 +4452,7 @@ function buildDiscrepancyDomainWriteRows_(domainResult, computedAt) {
     app_snapshot: {
       ...(baseMeta.app_snapshot && typeof baseMeta.app_snapshot === "object" ? baseMeta.app_snapshot : {}),
       persistedFlaggedCount: flaggedRows.length,
+      systemVersion: SYSTEM_VERSION,
     },
   };
   // Write meta LAST so an interrupted chunk leaves meta missing and triggers automatic self-heal.

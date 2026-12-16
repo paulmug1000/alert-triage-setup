@@ -2,6 +2,7 @@ import {
   isPlaceholderExpense,
   canonicalizeExpenseStatus,
   classifyExpenseCategory,
+  getExpenseSourceTypeInfo,
   getTodayLocalIsoDate,
   isNoEndDateSentinel,
 } from "./helpers.js";
@@ -329,6 +330,7 @@ export function assembleUnifiedPortalDirectCosts({
       externalId: cleanExtId,
       appIdKey: normKey,
       costType: rawAcct.costType ?? rawAcct.cost_type ?? "",
+      sourceType: String(rawAcct.sourceType ?? rawAcct.source_type ?? "").trim(),
       supplierName: String(rawAcct.supplierName ?? rawAcct.supplier_name ?? "").trim(),
       description: String(rawAcct.description ?? "").trim(),
       accountCode: String(rawAcct.accountCode ?? rawAcct.account_code ?? "").trim(),
@@ -803,6 +805,8 @@ export function assembleUnifiedPortalDirectCosts({
       isPassThrough: isPassThroughMode,
     });
 
+    const sourceType = String(matchedAcct?.sourceType || "").trim();
+    const sourceTypeInfo = sourceType ? getExpenseSourceTypeInfo(sourceType) : null;
     const jobNamesJoined = attachedJobs.map((aj) => aj.displayJobName || aj.jobName).filter(Boolean).join(", ");
     const rowSearchText = [
       isPlaceholder ? (isAutoPlaceholderFlag ? "placeholder - auto" : "placeholder - manual") : "",
@@ -816,6 +820,7 @@ export function assembleUnifiedPortalDirectCosts({
       ...attachedJobs.map((aj) => `${aj.client} ${aj.jobName} ${aj.dateRangeLabel || ""} ${aj.projectCode}`),
       isUnassigned ? (isPrePulse ? "pre-pulse" : "unassigned") : (isPrePulse ? "pre-pulse" : ""),
       isCreditNote ? "credit note" : "",
+      sourceTypeInfo?.isNonBill ? `${sourceTypeInfo.label} not a bill` : "",
       status,
       currencyCode,
       String(netAmount),
@@ -834,6 +839,7 @@ export function assembleUnifiedPortalDirectCosts({
       isUnassigned: Boolean(isUnassigned),
       isPrePulse,
       isCreditNote,
+      sourceType,
       isMultiJobSplit,
       hasAccountingMatch: Boolean(matchedAcct),
       accountingDirectCostId: matchedAcct?.id || null,

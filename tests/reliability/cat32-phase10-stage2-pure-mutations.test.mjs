@@ -74,7 +74,9 @@ const {
   createVariableRetainerSeriesDirect,
   updateVariableRetainerMonthDirect,
 } = await import("../../services/relationalRetainersService.js");
-const { createTriageJobDirect, applyTriageCellUpdatesDirect } = await import("../../services/relationalTriageService.js");
+const { createTriageJobDirect, applyTriageCellUpdatesDirect, applyTriageSplitInvoiceDirect } = await import(
+  "../../services/relationalTriageService.js"
+);
 const {
   updateViewCellDirect,
   spreadViewRowDirect,
@@ -996,4 +998,98 @@ test("S2.6 cross-job peer inv_ref resolves intra-job semantic formulas in the ta
   const updA1 = h.supabase.__getRows("pulse_job_invoices").find((i) => i.id === invA1Id);
   assert.equal(updB1.send_date, "1-Nov-26");
   assert.equal(updA1.send_date, "1-Dec-26");
+});
+
+test("Cat32: applyTriageSplitInvoiceDirect resolves jobsBundle.jobsByTab, places existing job allocation, promotes pipeline job, and creates new job in pure_entity mode", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const h = makeStrictHarness(fixture, { withPureEntity: true, clearBlueprints: true });
+  await setClientStage2WriteMode(fixture.clientName, "pure_entity");
+
+  const confJob = fixture.tables.pulse_jobs.find((j) => j.tab_type === "confirmed");
+  const pipeJob = fixture.tables.pulse_jobs.find((j) => j.tab_type === "pipeline");
+  assert.ok(confJob?.id && pipeJob?.id);
+
+  const res = await applyTriageSplitInvoiceDirect({
+    clientSheetId: fixture.clientSheetId,
+    masterSheetId: fixture.masterSheetId,
+    clientName: fixture.clientName,
+    isSystemAuthorized: true,
+    alert: {
+      type: "invoice",
+      clientName: fixture.clientName,
+      summary: {
+        invoiceNo: "1234",
+        amount: 10437.5,
+        sentDate: "15-Dec-26",
+        status: "Sent",
+        client: "Alpha Ltd",
+      },
+    },
+    option: {
+      actionType: "split_invoice",
+      splitAllocations: [
+        {
+          jobUuid: confJob.id,
+          jobRow: confJob.sheet_row_num,
+          jobName: confJob.job_name,
+          amount: 3187.5,
+          slotNum: 1,
+        },
+      ],
+      pipelinePromotions: [
+        {
+          jobUuid: pipeJob.id,
+          pipelineRow: pipeJob.sheet_row_num,
+          jobName: pipeJob.job_name,
+          amount: 5000,
+          crmOverride: true,
+        },
+      ],
+      newJobAllocations: [
+        {
+          jobName: "Storyblok Preview Workflow",
+          client: "Alpha Ltd",
+          projectCode: "RSC-2698",
+          projectType: "Project",
+          revenue: 2250,
+          directCosts: 0,
+          vatYesNo: "Yes",
+          startDate: "15-Dec-26",
+          endDate: "31-Dec-26",
+          amount: 2250,
+        },
+      ],
+    },
+  });
+
+  assert.equal(res.handled, true);
+  assert.equal(res.success, true, res.error || "Expected split invoice direct write to succeed");
+  assert.equal(res.isFullSplit, true);
+  assert.equal(res.totalAllocated, 10437.5);
+  assert.equal(res.allocationsWritten, 3);
+  assert.equal(res.existingJobsPlaced, 1);
+  assert.equal(res.pipelineJobsPromoted, 1);
+  assert.equal(res.newJobsCreated, 1);
+  assert.equal(h.rawSheets.__calls.length, 0);
+
+  const allJobs = h.supabase.__getRows("pulse_jobs");
+  const updatedPipeJob = allJobs.find((j) => j.id === pipeJob.id);
+  assert.equal(updatedPipeJob?.copied_to_confirmed, "Yes");
+
+  const promotedConfJob = allJobs.find(
+    (j) => j.tab_type === "confirmed" && j.id !== confJob.id && j.job_name === pipeJob.job_name
+  );
+  const createdNewJob = allJobs.find(
+    (j) => j.tab_type === "confirmed" && j.job_name === "Storyblok Preview Workflow"
+  );
+  assert.ok(promotedConfJob?.id, "Promoted pipeline job should exist in confirmed pulse_jobs");
+  assert.ok(createdNewJob?.id, "Newly created split job should exist in confirmed pulse_jobs");
+
+  const splitInvs = h.supabase
+    .__getRows("pulse_job_invoices")
+    .filter((inv) => !inv.is_placeholder && inv.invoice_ref === "1234");
+  assert.equal(splitInvs.length, 3);
+  assert.equal(splitInvs.find((i) => i.job_id === confJob.id)?.amount, 3187.5);
+  assert.equal(splitInvs.find((i) => i.job_id === promotedConfJob.id)?.amount, 5000);
+  assert.equal(splitInvs.find((i) => i.job_id === createdNewJob.id)?.amount, 2250);
 });

@@ -1838,6 +1838,7 @@ export default function PortalDirectCostDetailModal({
                   date: item.recDate,
                   dueDate: item.dueDate,
                   datePaid: item.paidDate,
+                  sourceType: item.sourceType || "",
                   accountName: item.accountName,
                   currencyCode: item.currencyCode,
                 }}

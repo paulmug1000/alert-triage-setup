@@ -6,7 +6,7 @@ import PulseNoteTrigger from "./PulseNoteTrigger";
 import PortalDirectCostDetailModal from "./PortalDirectCostDetailModal";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { formatMoney as formatDeepMoney } from "../../services/deepDiveHelper";
-import { downloadCsv, getStatusPill, sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { downloadCsv, getExpenseSourceTypeInfo, getStatusPill, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import {
   ALLOWED_DIRECT_COST_FILTERS,
   ALLOWED_DIRECT_COST_SORTS,
@@ -1441,6 +1441,29 @@ export default function PortalDirectCostsView({
                               Credit note
                             </span>
                           )}
+                          {(() => {
+                            const nonBillInfo = !it.isPlaceholder && !it.isCreditNote
+                              ? getExpenseSourceTypeInfo(it.sourceType, data?.accountingTool)
+                              : null;
+                            if (!nonBillInfo?.isNonBill) return null;
+                            return (
+                              <span
+                                title={nonBillInfo.whereToFindHint}
+                                style={{
+                                  padding: "1px 6px",
+                                  borderRadius: "10px",
+                                  fontSize: "10px",
+                                  fontWeight: 700,
+                                  background: "#fef3c7",
+                                  color: "#92400e",
+                                  border: "1px solid #fcd34d",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {nonBillInfo.badgeLabel}
+                              </span>
+                            );
+                          })()}
                           {it.isMultiJobSplit && (
                             <span
                               style={{
@@ -1831,6 +1854,29 @@ export default function PortalDirectCostsView({
                             Credit note
                           </span>
                         )}
+                        {(() => {
+                          const nonBillInfo = !it.isPlaceholder && !it.isCreditNote
+                            ? getExpenseSourceTypeInfo(it.sourceType, data?.accountingTool)
+                            : null;
+                          if (!nonBillInfo?.isNonBill) return null;
+                          return (
+                            <span
+                              title={nonBillInfo.whereToFindHint}
+                              style={{
+                                padding: "1px 6px",
+                                borderRadius: "10px",
+                                fontSize: "10px",
+                                fontWeight: 700,
+                                background: "#fef3c7",
+                                color: "#92400e",
+                                border: "1px solid #fcd34d",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {nonBillInfo.badgeLabel}
+                            </span>
+                          );
+                        })()}
                         {it.isMultiJobSplit && (
                           <span
                             style={{

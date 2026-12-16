@@ -7,7 +7,7 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTasks } from "../contexts/TaskContext";
 import { useAuth } from "../hooks/useAuth";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
-import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms, formatSeenTimestamp, isPlaceholderExpense, isPlaceholderInvoice, parseSheetDate, validateDateRange, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, formatSignedGbp, normalizeMissingInvoiceLineItems } from "../utils/helpers";
+import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms, formatSeenTimestamp, isPlaceholderExpense, isPlaceholderInvoice, parseSheetDate, validateDateRange, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, getExpenseSourceTypeInfo, formatSignedGbp, normalizeMissingInvoiceLineItems } from "../utils/helpers";
 import JobMatchCard, { buildJobsFromRows } from "./JobMatchCard";
 import ExploreJobsModal from "./ExploreJobsModal";
 import OutgoingsContractorPickerModal from "./OutgoingsContractorPickerModal";
@@ -195,6 +195,7 @@ export default function TriageAnalysisView({
   const hasTargetClient = Boolean(targetClientId || targetClientName);
   const alertFlags = alert?.data?.flags || [];
   const isExpenseType = alert?.type === "expense" || alert?.flagType === "expenseDashboardDiscr" || alert?.flagType === "contractorsDashboardDiscr" || alert?.flagType === "passThroughDashboardDiscr" || alert?.sheetName === "DirComp";
+  const expSourceInfo = isExpenseType ? getExpenseSourceTypeInfo(alert, alert?.accountingTool) : null;
   const isInvoiceType = alert?.type === "invoice" || alert?.flagType === "invoiceDashboardDiscr" || alert?.sheetName === "InvComp";
   const isCrmType = alert?.type === "crm" || alert?.sheetName === "CRMComp" || Boolean(alert?.alertType?.startsWith("crm")) || Boolean(alert?.flagType?.startsWith("crm"));
 
@@ -1025,6 +1026,40 @@ export default function TriageAnalysisView({
               {alert.type === "expense" ? (
                 // Expense display
                 <>
+                  {expSourceInfo?.isNonBill && (
+                    <div
+                      style={{
+                        marginBottom: "10px",
+                        padding: "9px 12px",
+                        borderRadius: "6px",
+                        backgroundColor: "#fef3c7",
+                        border: "1px solid #fcd34d",
+                        color: "#78350f",
+                        fontSize: "12.5px",
+                        lineHeight: "1.45",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "4px" }}>
+                        <span
+                          style={{
+                            padding: "1px 8px",
+                            borderRadius: "10px",
+                            fontSize: "11px",
+                            fontWeight: "700",
+                            backgroundColor: "#fde68a",
+                            color: "#92400e",
+                            border: "1px solid #f59e0b",
+                          }}
+                        >
+                          {expSourceInfo.badgeLabel}
+                        </span>
+                      </div>
+                      <div>{expSourceInfo.whereToFindHint}</div>
+                      <div style={{ marginTop: "3px", color: "#92400e" }}>
+                        Check whether this is a genuine cost or a miscoded bank transaction / duplicate payment before assigning it in Pulse.
+                      </div>
+                    </div>
+                  )}
                   {(alert.summary.transactionId || alert.summary.reference) && (
                     <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "2px" }}>
                       {alert.summary.reference && <span><strong>Reference:</strong> {alert.summary.reference}</span>}
@@ -1045,6 +1080,7 @@ export default function TriageAnalysisView({
                               vatAmount: alert.summary.vatAmount,
                               date: alert.summary.date || "",
                               status: alert.summary.status || "",
+                              sourceType: expSourceInfo?.raw || "",
                             },
                           });
                         }}
@@ -1063,6 +1099,9 @@ export default function TriageAnalysisView({
                         View details
                       </button>
                     </div>
+                  )}
+                  {expSourceInfo?.isNonBill && (
+                    <div><strong>Transaction type:</strong> {expSourceInfo.label}</div>
                   )}
                   {alert.summary.description && <div><strong>Description:</strong> {alert.summary.description}</div>}
                   <div><strong>Amount:</strong> £{alert.summary.amount.toFixed(2)}{(() => {

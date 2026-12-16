@@ -237,8 +237,8 @@ export function valuesAreDifferent_(val1, val2, timeZone = DEFAULT_TZ) {
       return Number.isNaN(v.getTime()) ? null : formatGasDate(v, timeZone, "yyyy-MM-dd");
     }
     if (typeof v === "number" && v > 20000 && v < 70000) {
-      const d = new Date(EPOCH_1899_MS + Math.round(v * 86400000));
-      return formatGasDate(d, timeZone, "yyyy-MM-dd");
+      const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(v + 1e-7) * 86400000);
+      return d.toISOString().slice(0, 10);
     }
     if (typeof v === "string") {
       const s = v.trim();
@@ -526,8 +526,8 @@ export function formatDateDdMmYyOrPass_(val, existingVal, timeZone = DEFAULT_TZ)
     return formatGasDate(val, timeZone, "dd/MM/yy");
   }
   if (existingVal instanceof Date && typeof val === "number") {
-    const convertedDate = new Date(EPOCH_1899_MS + Math.round(val * 86400000));
-    return formatGasDate(convertedDate, timeZone, "dd/MM/yy");
+    const convertedDate = new Date(Date.UTC(1899, 11, 30) + Math.floor(val + 1e-7) * 86400000);
+    return formatGasDate(convertedDate, "UTC", "dd/MM/yy");
   }
   return val;
 }

@@ -1390,12 +1390,14 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
               f.missing ? "1" : "", f.duplicateAppId ? "1" : "", f.descMismatch ? "1" : "", f.netMismatch ? "1" : "",
               f.vatMismatch ? "1" : "", f.recDateMismatch ? "1" : "", f.payDateMismatch ? "1" : "", f.statusMismatch ? "1" : "",
             ];
+            const sourceType = String(app.sourceType || "").trim();
             const alert = {
               type: "expense",
               flagType,
               alertType: flagType,
               expenseCategoryType,
               directCostsMode: cfgRel?.directCostsMode || "Contractors",
+              ...(sourceType ? { sourceType } : {}),
               sheetName: "DirComp",
               rowNumber: 7 + (Number(dRow.row_index) || 0),
               data: { accounting, confirmed, flags },

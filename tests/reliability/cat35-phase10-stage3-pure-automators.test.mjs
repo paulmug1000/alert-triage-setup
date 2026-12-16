@@ -74,7 +74,11 @@ const {
   runPureUpdatePartPaidExpensesDirect,
   runPureExpenseSequenceDirect,
 } = await import("../../services/automators/pureExpenseAutomatorService.js");
-const { runPureCrmSequenceDirect } = await import("../../services/automators/pureCrmAutomatorService.js");
+const {
+  runPureCrmSequenceDirect,
+  ensureJobCostingSemanticFormulasLocal_,
+} = await import("../../services/automators/pureCrmAutomatorService.js");
+const { evaluateJobSemanticFormulasInMemory } = await import("../../services/sheetBridge/sheetBridgeFormulaCompiler.js");
 const { syncRelationalJobCustomFormulasDirect_ } = await import("../../services/relationalJobFormulaSyncService.js");
 
 function makeMasterSeedGrids() {
@@ -1531,4 +1535,234 @@ test("S3.8 3C compacts multi-row expense slots, shrinks empty trailing rows, and
   assert.equal(proj.valuesGrid[baseR0 + 1]?.[1], updatedJob.job_name, "Projected occupied child row has Col B job name");
   assert.equal(proj.valuesGrid[baseR0 + 1]?.[34], "Yes", "Projected occupied child row has Col AI VAT?");
   assert.equal(proj.valuesGrid[baseR0 + 2]?.[0] ?? "", "", "Projected unoccupied trailing child row keeps Col A blank");
+});
+
+test("S3.9 3D pure CRM automator preserves manual JobCosting direct cost overrides on existing Confirmed/Pipeline updates", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  fixture.tables.tenant_key_info[0].job_costing_style = "JobCosting";
+  fixture.tables.tenant_key_info[0].standard_charge_out_rate = 2750;
+  fixture.tables.tenant_key_info[0].contractor_day_rate = 2000;
+  fixture.tables.tenant_key_info[0].crm_drives = "PipeAndConf";
+
+  // Remove default Pipeline job from fixture so only Confirmed JobCosting job is updated
+  fixture.tables.pulse_jobs = fixture.tables.pulse_jobs.filter((j) => j.id === fixture.jobConfId);
+  const confJob = fixture.tables.pulse_jobs[0];
+  Object.assign(confJob, {
+    customer_name: "DC Thomson",
+    job_name: "121 Coaching",
+    project_code: "00E271A8-3B8B-4CB2-9B42-7F05CEFD71D1",
+    revenue: 4500,
+    direct_costs: 4125,
+    start_date: "1-Jan-26",
+    end_date: "30-Aug-26",
+    is_job_costing: true,
+    jc_start_date: "1-Jan-26",
+    jc_end_date: "30-Aug-26",
+    jc_job_revenue: 4500,
+    jc_contractor_costs: 4125, // Manual override (formula would be 3272.73)
+    jc_external_costs: 0,
+    jc_prop_succ_fee_pct: null,
+    raw_scalars: {
+      0: "DC Thomson",
+      1: "121 Coaching",
+      2: "00E271A8-3B8B-4CB2-9B42-7F05CEFD71D1",
+      5: 46023,
+      6: 46264,
+      8: 4500,
+      10: 4125,
+      12: 1.6363636363636365,
+      13: 3272.727272727273,
+      14: -852.272727272727,
+      16: 0,
+      20: 0,
+      32: 4500,
+      33: 4125,
+      34: "Yes",
+      35: "Project",
+      37: 46023,
+      38: 46264,
+    },
+    custom_formulas: {
+      // Notice: NO "0:10" formula!
+      "0:12": "=I2/KeyInfo!$D$12",
+      "0:13": "=M2*KeyInfo!$D$13",
+      "0:14": "=N2-K2",
+      "0:20": "=(I2-Q2)*T2",
+      "0:32": '=if(I2=0,"",I2)',
+      "0:33": '=if(K2+Q2+U2=0,"",K2+Q2+U2)',
+      "0:37": "=F2",
+      "0:38": "=G2",
+    },
+    semantic_formulas: {
+      revenue: '=if(@{job.jc_job_revenue}=0,"",@{job.jc_job_revenue})',
+      direct_costs: '=if(@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt}=0,"",@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt})',
+      start_date: "=@{job.jc_start_date}",
+      end_date: "=@{job.jc_end_date}",
+      jc_equiv_days: "=@{job.jc_job_revenue}/@{keyinfo.standard_charge_out_rate}",
+      jc_equiv_contractor_costs: "=@{job.jc_equiv_days}*@{keyinfo.contractor_day_rate}",
+      jc_contractor_costs_check: "=@{job.jc_equiv_contractor_costs}-@{job.jc_contractor_costs}",
+      jc_prop_succ_fee_amt: "=(@{job.jc_job_revenue}-@{job.jc_external_costs})*@{job.jc_prop_succ_fee_pct}",
+      jc_date_err_check: '=if(@{job.start_date}>@{job.end_date},"Err","")',
+    },
+  });
+
+  // Also add an existing JobCosting Confirmed job WITH the default K formula to confirm it still updates normally
+  const formulaJobId = makeSyntheticUuid(9981);
+  fixture.tables.pulse_jobs.push({
+    id: formulaJobId,
+    client_id: fixture.clientId,
+    client_name: fixture.clientName,
+    tab_type: "confirmed",
+    sort_order: 20,
+    sheet_row_num: 3,
+    sheet_child_row_count: 0,
+    customer_name: "Formula Co",
+    job_name: "Formula Job",
+    project_code: "P9-JC-FORMULA",
+    revenue: 2750,
+    direct_costs: 2000,
+    recharged_expenses: 0,
+    vat_applicable: "Yes",
+    job_type: "Project",
+    start_date: "1-Nov-26",
+    end_date: "31-Dec-26",
+    is_job_costing: true,
+    jc_start_date: "1-Nov-26",
+    jc_end_date: "31-Dec-26",
+    jc_job_revenue: 2750,
+    jc_contractor_costs: 2000,
+    jc_external_costs: 0,
+    jc_prop_succ_fee_pct: null,
+    raw_scalars: { 0: "Formula Co", 1: "Formula Job", 2: "P9-JC-FORMULA", 5: 46327, 6: 46387, 8: 2750, 10: 2000, 32: 2750, 33: 2000, 37: 46327, 38: 46387 },
+    custom_formulas: {
+      "0:10": "=M3*KeyInfo!$D$13",
+      "0:12": "=I3/KeyInfo!$D$12",
+      "0:13": "=M3*KeyInfo!$D$13",
+      "0:14": "=N3-K3",
+      "0:20": "=(I3-Q3)*T3",
+      "0:32": '=if(I3=0,"",I3)',
+      "0:33": '=if(K3+Q3+U3=0,"",K3+Q3+U3)',
+      "0:37": "=F3",
+      "0:38": "=G3",
+    },
+    semantic_formulas: {},
+  });
+
+  fixture.tables.crm_deals_raw = [
+    {
+      id: makeSyntheticUuid(9982),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "00E271A8-3B8B-4CB2-9B42-7F05CEFD71D1",
+      company_name: "DC Thomson",
+      deal_name: "121 Coaching - Chief of Staff",
+      revenue: 4500,
+      direct_costs: 0,
+      start_date: "2026-11-01",
+      end_date: "2027-05-01",
+      likelihood: 1,
+      status: "Won",
+      deal_type: "Project",
+      lead_source: "",
+      date_added: "",
+      product_line: "",
+      sheet_row_num: 2,
+      sort_order: 2,
+      raw_row: ["DC Thomson", "121 Coaching - Chief of Staff", "00E271A8-3B8B-4CB2-9B42-7F05CEFD71D1", 4500, 0, "2026-11-01", "2027-05-01", 1, "Won", "Project", "", "", "", "Yes", ""],
+    },
+    {
+      id: makeSyntheticUuid(9983),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "P9-JC-FORMULA",
+      company_name: "Formula Co",
+      deal_name: "Formula Job",
+      revenue: 5500,
+      direct_costs: 0,
+      start_date: "2026-11-01",
+      end_date: "2027-01-31",
+      likelihood: 1,
+      status: "Won",
+      deal_type: "Project",
+      lead_source: "",
+      date_added: "",
+      product_line: "",
+      sheet_row_num: 3,
+      sort_order: 3,
+      raw_row: ["Formula Co", "Formula Job", "P9-JC-FORMULA", 5500, 0, "2026-11-01", "2027-01-31", 1, "Won", "Project", "", "", "", "Yes", ""],
+    },
+  ];
+
+  const harness = makeStage3StrictHarness(fixture, { sheetBridgeMode: "off", stage3Mode: "pure_entity" });
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  const fixedNow = new Date("2026-12-16T07:00:00.000Z");
+  const crmRes = await runPureCrmSequenceDirect(ctx, { dryRun: false, skipPull: true, nowDate: fixedNow });
+  assert.equal(crmRes.success, true);
+
+  const afterManual = harness.supabase.__getRows("pulse_jobs").find((j) => j.id === fixture.jobConfId);
+  assert.equal(afterManual.job_name, "121 Coaching - Chief of Staff");
+  assert.equal(afterManual.start_date, "1-Nov-26");
+  assert.equal(afterManual.end_date, "1-May-27");
+  assert.equal(afterManual.jc_contractor_costs, 4125, "Manual jc_contractor_costs must NOT be overwritten by default formula");
+  assert.equal(afterManual.direct_costs, 4125, "Manual direct_costs must NOT be overwritten by default formula");
+  assert.equal(afterManual.semantic_formulas?.jc_contractor_costs, undefined, "Manual job must not gain jc_contractor_costs formula");
+
+  const afterFormula = harness.supabase.__getRows("pulse_jobs").find((j) => j.id === formulaJobId);
+  assert.equal(afterFormula.revenue, 5500);
+  assert.equal(afterFormula.jc_contractor_costs, 4000, "Job with default K formula recalculates to (5500/2750)*2000 = 4000");
+  assert.equal(afterFormula.direct_costs, 4000);
+
+  // Unit checks for zero/null manual Confirmed override, manual Pipeline override, and brand-new Confirmed job
+  const zeroManualJob = {
+    is_job_costing: true,
+    jc_job_revenue: 4500,
+    jc_contractor_costs: 0,
+    direct_costs: 0,
+    raw_scalars: { 10: 0 },
+    custom_formulas: {},
+    semantic_formulas: {},
+  };
+  ensureJobCostingSemanticFormulasLocal_(zeroManualJob, true, false, { isExistingJob: true });
+  assert.equal(zeroManualJob.semantic_formulas.jc_contractor_costs, undefined, "Static 0 in K must not gain default formula");
+
+  const nullManualJob = {
+    is_job_costing: true,
+    jc_job_revenue: 4500,
+    jc_contractor_costs: null,
+    direct_costs: 0,
+    raw_scalars: {},
+    custom_formulas: {},
+    semantic_formulas: {},
+  };
+  ensureJobCostingSemanticFormulasLocal_(nullManualJob, true, false, { isExistingJob: true });
+  assert.equal(nullManualJob.semantic_formulas.jc_contractor_costs, undefined, "Intentionally blank K must not gain default formula");
+
+  const manualPipeJob = {
+    is_job_costing: true,
+    jc_job_revenue: 10000,
+    revenue: 10000,
+    direct_costs: 5000,
+    raw_scalars: { 32: 10000, 33: 5000 },
+    custom_formulas: {},
+    semantic_formulas: {},
+  };
+  ensureJobCostingSemanticFormulasLocal_(manualPipeJob, false, false, { isExistingJob: true });
+  assert.equal(manualPipeJob.semantic_formulas.direct_costs, undefined, "Manual Pipeline direct_costs must not gain default formula");
+
+  const brandNewConfJob = {
+    is_job_costing: true,
+    jc_job_revenue: 2750,
+    jc_contractor_costs: null,
+    raw_scalars: {},
+    custom_formulas: {},
+    semantic_formulas: {},
+  };
+  ensureJobCostingSemanticFormulasLocal_(brandNewConfJob, true, false);
+  assert.equal(brandNewConfJob.semantic_formulas.jc_contractor_costs, "=@{job.jc_equiv_days}*@{keyinfo.contractor_day_rate}");
+  const evalNew = evaluateJobSemanticFormulasInMemory({
+    job: brandNewConfJob,
+    tenantKeyInfo: { standard_charge_out_rate: 2750, contractor_day_rate: 2000 },
+  });
+  assert.equal(evalNew.job.jc_contractor_costs, 2000);
+  assert.equal(evalNew.job.direct_costs, 2000);
 });

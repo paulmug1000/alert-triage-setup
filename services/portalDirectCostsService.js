@@ -177,6 +177,7 @@ function normalizeAccountingDirectCostDbRow(rec, accountingTool = "", baseCurren
     id: rec.id,
     externalId,
     costType: String(rec.cost_type || "").trim(),
+    sourceType: String(bd.entityType || rec?.source_type || "").trim(),
     supplierName: String(
       bd.supplierName ||
       (String(rec.supplier_name || "").trim() !== String(rec.description || "").trim() ? rec.supplier_name : "") ||

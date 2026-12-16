@@ -44,6 +44,8 @@ const { invalidateClientYmLookupsCache } = await import("../../services/relation
 const { loadPureAutomatorRepo } = await import("../../services/automators/relationalAutomatorRepo.js");
 const { evaluateRelationalCrmDomain } = await import("../../services/relationalComparisonEngine.js");
 const { runPureCrmSequenceDirect } = await import("../../services/automators/pureCrmAutomatorService.js");
+const { normalizeDateToYmd_ } = await import("../../services/nativeConnectorUtils.js");
+const { valuesAreDifferent_, formatDateDdMmYyOrPass_ } = await import("../../services/nativeCrmAutomatorService.js");
 const { readCRMCompAlerts } = await import("../../services/triageSweepService.js");
 const { handleAnalyzeAlert } = await import("../../services/triageAnalyzerService.js");
 const { handleMapUnmappedCrmValue } = await import("../../services/triageActionsService.js");
@@ -1393,4 +1395,25 @@ test("Cat117.11 handleMapUnmappedCrmValue creates Product Line, maps existing Le
   await handleMapUnmappedCrmValue(limitCall.req, limitCall.res, null, ADMIN_USER);
   assert.equal(limitCall.res.statusCode, 400);
   assert.match(limitCall.res.body?.error || "", /Maximum of 15 product lines/i);
+});
+
+test("Cat117.12 Numeric serial date helpers truncate fractional times in whole-day UTC without BST +1 day rollover", () => {
+  assert.equal(normalizeDateToYmd_(46322), "2026-10-27");
+  assert.equal(normalizeDateToYmd_(46322.5), "2026-10-27");
+
+  assert.equal(normalizeDateToYmd_(46190, "Europe/London"), "2026-06-17");
+  assert.equal(normalizeDateToYmd_(46190.98, "Europe/London"), "2026-06-17");
+  assert.equal(normalizeDateToYmd_(46190.9999884, "Europe/London"), "2026-06-17");
+  assert.equal(normalizeDateToYmd_(46189.99999999, "Europe/London"), "2026-06-17");
+
+  assert.equal(valuesAreDifferent_(46322, 46322.5), false);
+  assert.equal(valuesAreDifferent_(46323, 46322.5), true);
+  assert.equal(valuesAreDifferent_(46190, 46190.98, "Europe/London"), false);
+  assert.equal(valuesAreDifferent_(46191, 46190.98, "Europe/London"), true);
+  assert.equal(valuesAreDifferent_("17-Jun-26", 46190.98, "Europe/London"), false);
+
+  assert.equal(
+    formatDateDdMmYyOrPass_(46190.98, new Date(Date.UTC(2026, 5, 17)), "Europe/London"),
+    "17/06/26"
+  );
 });

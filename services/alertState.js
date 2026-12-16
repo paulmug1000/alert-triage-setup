@@ -24,6 +24,7 @@ import {
 } from "../utils/helpers.js";
 import { getAllClients } from "./workspaces.js";
 import { invalidatePrecomputedMemoryCache, getExcludedClientNamesSet, writePrecomputedCache, bumpPrecomputedCacheVersion } from "./triageEngine.js";
+import { hydrateExpenseAlertSourceTypes_ } from "./triageShared.js";
 export { writePrecomputedCache };
 
 export const PRECOMPUTED_KEY = "triage_precomputed";
@@ -296,12 +297,13 @@ export async function handleGetAlerts(req, res) {
       });
     }
 
+    const hydratedAlerts = await hydrateExpenseAlertSourceTypes_(alerts || []);
     const isAdminAlertsSession = Boolean(
       sessionUser && !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin")
     );
     const outAlerts = isAdminAlertsSession
-      ? (alerts || [])
-      : sanitizeTriageAlertCollectionForNonAdmin_(alerts || []);
+      ? hydratedAlerts
+      : sanitizeTriageAlertCollectionForNonAdmin_(hydratedAlerts);
     const outNoActionAlerts = isAdminAlertsSession
       ? (noActionAlerts || [])
       : sanitizeTriageAlertCollectionForNonAdmin_(noActionAlerts || []);

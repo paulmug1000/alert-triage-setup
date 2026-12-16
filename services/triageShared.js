@@ -1078,6 +1078,7 @@ export function buildDirCompSummary(alert) {
   const transactionId = accounting[6] || '';
   const datePaid = accounting[7] || '';
   const vatAmount = accounting[8] || '';
+  const sourceType = String(alert.sourceType || alert.summary?.sourceType || '').trim();
 
   const formattedAmount = amount > 0
     ? `£${amount.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -1088,7 +1089,177 @@ export function buildDirCompSummary(alert) {
   if (accountName) summary += ` • ${accountName}`;
   if (date) summary += ` • ${date}`;
 
-  return { reference, amount, description, date, accountName, status, transactionId, datePaid, vatAmount, summary };
+  return {
+    reference,
+    amount,
+    description,
+    date,
+    accountName,
+    status,
+    transactionId,
+    datePaid,
+    vatAmount,
+    ...(sourceType ? { sourceType } : {}),
+    summary,
+  };
+}
+
+const EXPENSE_ALERT_TYPES_FOR_HYDRATION_ = new Set([
+  "contractorsDashboardDiscr",
+  "passThroughDashboardDiscr",
+  "expenseDashboardDiscr",
+]);
+const HYDRATION_UUID_RE_ = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isExpenseDiscrepancyAlertForHydration_(alert) {
+  if (!alert || typeof alert !== "object") return false;
+  if (alert.type === "expense" || alert.sheetName === "DirComp") return true;
+  const fType = String(alert.flagType || alert.alertType || "").trim();
+  return EXPENSE_ALERT_TYPES_FOR_HYDRATION_.has(fType);
+}
+
+/**
+ * Hydrates missing `sourceType` on expense discrepancy alerts from
+ * `accounting_direct_costs.source_type` (cloning objects, fail-open).
+ */
+export async function hydrateExpenseAlertSourceTypes_(alerts, { supabase = null } = {}) {
+  if (!Array.isArray(alerts) || alerts.length === 0) return alerts;
+
+  const needsHydration = [];
+  for (let i = 0; i < alerts.length; i++) {
+    const a = alerts[i];
+    if (!isExpenseDiscrepancyAlertForHydration_(a)) continue;
+    const existing = String(a.sourceType || a.summary?.sourceType || "").trim();
+    if (existing) continue;
+    needsHydration.push(a);
+  }
+  if (needsHydration.length === 0) return alerts;
+
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) return alerts;
+
+  try {
+    const acctUuids = new Set();
+    const extPairs = new Map(); // tenantExtKey -> { clientName, externalId }
+    for (const a of needsHydration) {
+      const acctId = String(a.entityMeta?.accountingId || "").trim();
+      if (acctId && HYDRATION_UUID_RE_.test(acctId)) {
+        acctUuids.add(acctId);
+      }
+      const cName = String(a.clientName || "").trim();
+      const extId = String(
+        a.summary?.transactionId || a.data?.accounting?.[6] || a.entityMeta?.entityKey || ""
+      ).replace(/^'/, "").trim();
+      if (cName && extId) {
+        const pairKey = `${cName.toLowerCase()}::${extId.toLowerCase()}`;
+        if (!extPairs.has(pairKey)) {
+          extPairs.set(pairKey, { clientName: cName, externalId: extId });
+        }
+      }
+    }
+
+    const byId = new Map();
+    const byTenantExt = new Map();
+
+    const uuidList = [...acctUuids];
+    for (let i = 0; i < uuidList.length; i += 200) {
+      const chunk = uuidList.slice(i, i + 200);
+      const { data, error } = await sb
+        .from("accounting_direct_costs")
+        .select("id, client_name, external_id, source_type")
+        .in("id", chunk)
+        .limit(1000);
+      if (error || !Array.isArray(data)) continue;
+      for (const row of data) {
+        const st = String(row?.source_type || "").trim();
+        if (!st) continue;
+        if (row.id) byId.set(String(row.id), st);
+        const cLow = String(row.client_name || "").trim().toLowerCase();
+        const eLow = String(row.external_id || "").replace(/^'/, "").trim().toLowerCase();
+        if (cLow && eLow) byTenantExt.set(`${cLow}::${eLow}`, st);
+      }
+    }
+
+    const unresolvedPairs = [];
+    for (const a of needsHydration) {
+      const acctId = String(a.entityMeta?.accountingId || "").trim();
+      if (acctId && byId.has(acctId)) continue;
+      const cName = String(a.clientName || "").trim();
+      const extId = String(
+        a.summary?.transactionId || a.data?.accounting?.[6] || a.entityMeta?.entityKey || ""
+      ).replace(/^'/, "").trim();
+      if (cName && extId) {
+        const k = `${cName.toLowerCase()}::${extId.toLowerCase()}`;
+        if (!byTenantExt.has(k) && extPairs.has(k)) {
+          unresolvedPairs.push(extPairs.get(k));
+        }
+      }
+    }
+
+    const uniqClients = [...new Set(unresolvedPairs.map((p) => p.clientName))];
+    const uniqExts = [...new Set(unresolvedPairs.map((p) => p.externalId))];
+    if (uniqClients.length > 0 && uniqExts.length > 0) {
+      for (let ci = 0; ci < uniqClients.length; ci += 200) {
+        const clientChunk = uniqClients.slice(ci, ci + 200);
+        for (let ei = 0; ei < uniqExts.length; ei += 200) {
+          const extChunk = uniqExts.slice(ei, ei + 200);
+          const { data, error } = await sb
+            .from("accounting_direct_costs")
+            .select("id, client_name, external_id, source_type")
+            .in("client_name", clientChunk)
+            .in("external_id", extChunk)
+            .limit(1000);
+          if (error || !Array.isArray(data)) continue;
+          for (const row of data) {
+            const st = String(row?.source_type || "").trim();
+            if (!st) continue;
+            const cLow = String(row.client_name || "").trim().toLowerCase();
+            const eLow = String(row.external_id || "").replace(/^'/, "").trim().toLowerCase();
+            if (cLow && eLow) byTenantExt.set(`${cLow}::${eLow}`, st);
+          }
+        }
+      }
+    }
+
+    return alerts.map((a) => {
+      if (!isExpenseDiscrepancyAlertForHydration_(a)) return a;
+      const existing = String(a.sourceType || a.summary?.sourceType || "").trim();
+      if (existing) {
+        if (a.sourceType === existing && (!a.summary || typeof a.summary !== "object" || a.summary.sourceType === existing)) {
+          return a;
+        }
+        return {
+          ...a,
+          sourceType: existing,
+          ...(a.summary && typeof a.summary === "object"
+            ? { summary: { ...a.summary, sourceType: existing } }
+            : {}),
+        };
+      }
+      const acctId = String(a.entityMeta?.accountingId || "").trim();
+      let resolved = acctId ? (byId.get(acctId) || "") : "";
+      if (!resolved) {
+        const cName = String(a.clientName || "").trim().toLowerCase();
+        const extId = String(
+          a.summary?.transactionId || a.data?.accounting?.[6] || a.entityMeta?.entityKey || ""
+        ).replace(/^'/, "").trim().toLowerCase();
+        if (cName && extId) {
+          resolved = byTenantExt.get(`${cName}::${extId}`) || "";
+        }
+      }
+      if (!resolved) return a;
+      return {
+        ...a,
+        sourceType: resolved,
+        ...(a.summary && typeof a.summary === "object"
+          ? { summary: { ...a.summary, sourceType: resolved } }
+          : {}),
+      };
+    });
+  } catch (err) {
+    console.warn("hydrateExpenseAlertSourceTypes_ warning (non-fatal):", err?.message || err);
+    return alerts;
+  }
 }
 
 export const AUTOLOG_TYPE_PATTERNS = {
@@ -1418,6 +1589,7 @@ export async function handleGetPrecomputed(req, res, sheets) {
       return uuid ? { ...a, pulseClientId: uuid } : a;
     };
     scopedAlerts = scopedAlerts.map(enrichAlertPulseClientId);
+    scopedAlerts = await hydrateExpenseAlertSourceTypes_(scopedAlerts);
     scopedNoAction = scopedNoAction.map(enrichAlertPulseClientId);
 
     const clientsWithUpdatedCounts = clientsSource.map(c => {

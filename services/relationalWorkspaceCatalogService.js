@@ -2135,7 +2135,7 @@ async function loadAccountingDirectCostsDirect_(sbCtx, supabase, buildExpenseDes
   for (let from = 0; ; from += PAGE_SIZE) {
     const { data, error } = await supabase
       .from("accounting_direct_costs")
-      .select("external_id, cost_type, supplier_name, description, account_name, txn_date, due_date, paid_date, net_amount, vat_amount, gross_amount, status, reference, currency_code, currency_rate")
+      .select("external_id, cost_type, source_type, supplier_name, description, account_name, txn_date, due_date, paid_date, net_amount, vat_amount, gross_amount, status, reference, currency_code, currency_rate")
       .eq("client_id", sbCtx.clientId)
       .order("sort_order", { ascending: true })
       .order("id", { ascending: true })
@@ -2200,6 +2200,7 @@ async function loadAccountingDirectCostsDirect_(sbCtx, supabase, buildExpenseDes
       dateTs: dateObj ? dateObj.getTime() : 0,
       monthKey: dateObj ? `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, "0")}` : "",
       expenseCategoryType: r.cost_type || "contractor",
+      sourceType: String(r.source_type || "").trim(),
     };
     if (!byKey.has(key)) {
       byKey.set(key, item);

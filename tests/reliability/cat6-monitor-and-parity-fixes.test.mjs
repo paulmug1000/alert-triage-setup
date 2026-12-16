@@ -32,11 +32,13 @@ const {
   filterActiveSafetyAbortExecLogs_,
   filterActiveSyncFailures_,
 } = await import("../../services/systemHealthWatchdog.js");
+const { SYSTEM_VERSION } = await import("../../config/version.js");
 const {
   isTestParityClient,
   normalizeRelationalDbDiff_,
   evaluateClientParityNotificationTransition_,
   filterActiveConsecutiveSyncFailures_,
+  selectDateRolledMasterComparisonClients,
 } = await import("../../services/dailyAlertsNotifier.js");
 const {
   computeAndPersistRelationalDiscrepancies,
@@ -619,6 +621,7 @@ test("7. pulse_discrepancies persists meta LAST with persistedFlaggedCount and s
   assert.equal(lastRow.side, "meta", "meta row must be persisted LAST so partial chunk failure leaves meta missing");
   const flaggedCount = persisted.filter((r) => r.side !== "meta").length;
   assert.equal(lastRow.app_snapshot?.persistedFlaggedCount, flaggedCount);
+  assert.equal(lastRow.app_snapshot?.systemVersion, SYSTEM_VERSION, "meta row stamps current SYSTEM_VERSION");
 
   // 2. Simulate truncated snapshot where meta says persistedFlaggedCount = flaggedCount + 10
   await supabase
@@ -2657,4 +2660,57 @@ test("Test 28 (Audit Remediation): Currency/accounting normalization, complete M
   assert.ok(recalcPos > 0 && bridgePos > recalcPos, "relationalAutomatorRepo.commit must schedule bridge sync AFTER recalculateClientPureRelational");
   const expAutoSrc = fs.readFileSync(path.join(process.cwd(), "services/automators/pureExpenseAutomatorService.js"), "utf8");
   assert.match(expAutoSrc, /forceRecompute:\s*hadPreReloadEntityMutations/, "pureExpenseAutomatorService must pass forceRecompute: hadPreReloadEntityMutations");
+});
+
+test("selectDateRolledMasterComparisonClients flags stale or missing systemVersion alongside UTC date rollover", () => {
+  const cFresh = { id: makeSyntheticUuid(6901), client_name: "FreshClient" };
+  const cMissingVer = { id: makeSyntheticUuid(6902), client_name: "MissingVerClient" };
+  const cMixedVer = { id: makeSyntheticUuid(6903), client_name: "MixedVerClient" };
+  const cOldDate = { id: makeSyntheticUuid(6904), client_name: "OldDateClient" };
+  const cNoMeta = { id: makeSyntheticUuid(6905), client_name: "NoMetaClient" };
+  const activeClients = [cFresh, cMissingVer, cMixedVer, cOldDate, cNoMeta];
+  const todayUtcPrefix = "2026-12-16";
+  const todayTs = "2026-12-16T07:00:00.000Z";
+  const yesterdayTs = "2026-12-15T23:55:00.000Z";
+  const oldVersion = "2.809";
+
+  const discMetaRows = [
+    // Same UTC date + matching systemVersion across all domain meta rows -> NOT selected
+    { client_id: cFresh.id, computed_at: todayTs, app_snapshot: { systemVersion: SYSTEM_VERSION } },
+    { client_id: cFresh.id, computed_at: todayTs, app_snapshot: { systemVersion: SYSTEM_VERSION } },
+    { client_id: cFresh.id, computed_at: todayTs, app_snapshot: { systemVersion: SYSTEM_VERSION } },
+    { client_id: cFresh.id, computed_at: todayTs, app_snapshot: { systemVersion: SYSTEM_VERSION } },
+    // Same UTC date + missing systemVersion -> SELECTED when currentSystemVersion is supplied
+    { client_id: cMissingVer.id, computed_at: todayTs, app_snapshot: { persistedFlaggedCount: 2 } },
+    // Same UTC date + 3 matching + 1 older systemVersion -> SELECTED
+    { client_id: cMixedVer.id, computed_at: todayTs, app_snapshot: { systemVersion: SYSTEM_VERSION } },
+    { client_id: cMixedVer.id, computed_at: todayTs, app_snapshot: { systemVersion: SYSTEM_VERSION } },
+    { client_id: cMixedVer.id, computed_at: todayTs, app_snapshot: { systemVersion: oldVersion } },
+    { client_id: cMixedVer.id, computed_at: todayTs, app_snapshot: { systemVersion: SYSTEM_VERSION } },
+    // Older UTC date even with matching systemVersion -> SELECTED
+    { client_id: cOldDate.id, computed_at: yesterdayTs, app_snapshot: { systemVersion: SYSTEM_VERSION } },
+  ];
+
+  const selected = selectDateRolledMasterComparisonClients({
+    activeClients,
+    compRows: [],
+    discMetaRows,
+    todayUtcPrefix,
+    phase7aReady: true,
+    currentSystemVersion: SYSTEM_VERSION,
+  });
+  assert.deepEqual(
+    selected.map((c) => c.client_name),
+    ["MissingVerClient", "MixedVerClient", "OldDateClient", "NoMetaClient"]
+  );
+
+  // Backward compatibility: omitting currentSystemVersion does not select same-day rows without systemVersion
+  const compatSelected = selectDateRolledMasterComparisonClients({
+    activeClients: [cMissingVer],
+    compRows: [],
+    discMetaRows: [{ client_id: cMissingVer.id, computed_at: todayTs, app_snapshot: { persistedFlaggedCount: 2 } }],
+    todayUtcPrefix,
+    phase7aReady: true,
+  });
+  assert.deepEqual(compatSelected, []);
 });

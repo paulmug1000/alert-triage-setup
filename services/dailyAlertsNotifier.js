@@ -1,3 +1,4 @@
+import { SYSTEM_VERSION } from "../config/version.js";
 import nodemailer from "nodemailer";
 import { createHash } from "crypto";
 import { getAllUsers, canAccessPma, canViewSalariesAndDividends, getCanonicalAcSheetId } from "./userPermissions.js";
@@ -1534,7 +1535,9 @@ export function selectDateRolledMasterComparisonClients({
   discMetaRows = [],
   todayUtcPrefix = new Date().toISOString().slice(0, 10),
   phase7aReady = false,
+  currentSystemVersion = "",
 } = {}) {
+  const cleanCurrentVersion = String(currentSystemVersion || "").trim();
   const compByClient = new Map();
   for (const row of compRows || []) {
     if (!row?.client_id) continue;
@@ -1547,12 +1550,19 @@ export function selectDateRolledMasterComparisonClients({
   }
 
   const discByClient = new Map();
+  const staleVersionClients = new Set();
   for (const row of discMetaRows || []) {
     if (!row?.client_id) continue;
     const prev = discByClient.get(row.client_id);
     const ts = String(row.computed_at || "");
     if (!prev || (ts && ts < prev)) {
       discByClient.set(row.client_id, ts);
+    }
+    if (cleanCurrentVersion) {
+      const rowVersion = String(row?.app_snapshot?.systemVersion || "").trim();
+      if (rowVersion !== cleanCurrentVersion) {
+        staleVersionClients.add(row.client_id);
+      }
     }
   }
 
@@ -1562,7 +1572,11 @@ export function selectDateRolledMasterComparisonClients({
     const compExec = "relational";
     if (compExec === "relational" && phase7aReady) {
       const oldestDisc = discByClient.get(cl.id) || "";
-      if (!oldestDisc || oldestDisc.slice(0, 10) < todayUtcPrefix) {
+      if (
+        !oldestDisc ||
+        oldestDisc.slice(0, 10) < todayUtcPrefix ||
+        (cleanCurrentVersion && staleVersionClients.has(cl.id))
+      ) {
         stale.push(cl);
       }
       continue;
@@ -1932,7 +1946,7 @@ async function runFullActiveClientsParityCheck_({
     }
   }
 
-  // Refresh TODAY()-dependent stored master comparisons (InvComp/DirComp/CRMComp) when UTC date has rolled over
+  // Refresh TODAY()-dependent and version-stale stored master comparisons (InvComp/DirComp/CRMComp) when UTC date or SYSTEM_VERSION has rolled over
   if (sb && phase6Ready) {
     try {
       const targetIds = activeClients.map((c) => c.id);
@@ -1940,7 +1954,7 @@ async function runFullActiveClientsParityCheck_({
         const discRes = phase7aReady
           ? await sb
             .from("pulse_discrepancies")
-            .select("client_id, computed_at")
+            .select("client_id, computed_at, app_snapshot")
             .in("client_id", targetIds)
             .eq("side", "meta")
           : { data: [] };
@@ -1951,6 +1965,7 @@ async function runFullActiveClientsParityCheck_({
           discMetaRows: discRes?.data || [],
           todayUtcPrefix,
           phase7aReady,
+          currentSystemVersion: SYSTEM_VERSION,
         });
         if (dateRolledClients.length > 0) {
           const CONCURRENCY = 2;
@@ -1978,7 +1993,7 @@ async function runFullActiveClientsParityCheck_({
                   { source: "db" }
                 ).catch((err) => {
                   console.warn(
-                    `[checkAndNotifyClientParity] Daily comparison rollover refresh warning (${cl.client_name}):`,
+                    `[checkAndNotifyClientParity] Daily/version comparison refresh warning (${cl.client_name}):`,
                     err?.message || err
                   );
                 })

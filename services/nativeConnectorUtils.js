@@ -150,9 +150,8 @@ export function normalizeDateToYmd_(val, timeZone = "Europe/London") {
     return formatGasDate(val, tz, "yyyy-MM-dd");
   }
   if (typeof val === "number" && val > 20000 && val < 70000) {
-    const epoch = new Date(1899, 11, 30);
-    const d = new Date(epoch.getTime() + Math.round(val * 86400000));
-    return formatGasDate(d, tz, "yyyy-MM-dd");
+    const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(val + 1e-7) * 86400000);
+    return d.toISOString().slice(0, 10);
   }
   if (typeof val === "string") {
     const s = val.trim();

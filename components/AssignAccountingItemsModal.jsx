@@ -4,7 +4,7 @@ import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import InvoiceDetailsModal from "./InvoiceDetailsModal";
 import ExpenseDetailsModal from "./ExpenseDetailsModal";
-import { getStatusPill, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { getExpenseSourceTypeInfo, getStatusPill, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
@@ -46,6 +46,7 @@ const itemMatchesSearch = (item, qLower) => {
     item.displayDescription,
     item.contactName,
     item.accountName,
+    item.sourceType ? getExpenseSourceTypeInfo(item.sourceType).label : "",
     item.status,
     item.sentDate,
     item.date,
@@ -124,6 +125,7 @@ export default function AssignAccountingItemsModal({
           sentDate: item.sentDate || item.date || "",
           dueDate: item.dueDate || "",
           status: item.status || "",
+          sourceType: item.sourceType || "",
           currencyCode: item.currency || "GBP",
           rechargedAmountGbp: item.detectedRechargedAmount || 0,
         },
@@ -153,6 +155,7 @@ export default function AssignAccountingItemsModal({
           date: item.date || "",
           datePaid: item.datePaid || "",
           status: item.status || "",
+          sourceType: item.sourceType || "",
           currencyCode: item.currency || "GBP",
         },
       });
@@ -844,6 +847,27 @@ export default function AssignAccountingItemsModal({
             {item.expenseCategoryType === "passthrough" ? "Pass-through" : "Contractor"}
           </span>
         )}
+        {!isInvoice && !item.isCreditNote && (() => {
+          const nonBillInfo = getExpenseSourceTypeInfo(item.sourceType);
+          if (!nonBillInfo.isNonBill) return null;
+          return (
+            <span
+              title={nonBillInfo.whereToFindHint}
+              style={{
+                fontSize: "10px",
+                fontWeight: 700,
+                padding: "1px 6px",
+                borderRadius: "4px",
+                background: "#fef3c7",
+                color: "#92400e",
+                border: "1px solid #fcd34d",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {nonBillInfo.badgeLabel}
+            </span>
+          );
+        })()}
 
         {(item.isCreditNote || String(item.invoiceType || "").toUpperCase() === "ACCRECCREDIT" || String(item.invoiceType || "").toUpperCase() === "CREDITMEMO" || (isInvoice && (Number(item.amount) || 0) < -0.005)) && (
           <span

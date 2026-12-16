@@ -501,6 +501,12 @@ export default function JobCommissionsModal({
   const contractors = Array.isArray(activeData.contractors) ? activeData.contractors : [];
   const expenseCategories = Array.isArray(activeData.expenseCategories) ? activeData.expenseCategories : [];
   const externalPayees = Array.isArray(activeData.externalPayees) ? activeData.externalPayees : [];
+  const savedExternalPayees = externalPayees.filter((ep) => ep.source !== "direct_cost");
+  const directCostPayees = externalPayees.filter((ep) => ep.source === "direct_cost");
+  const extPayeeNormSet = new Set(externalPayees.map((ep) => String(ep?.name || "").trim().toLowerCase()));
+  const dedupedContractors = contractors.filter(
+    (c) => !extPayeeNormSet.has(String(c?.name || "").trim().toLowerCase())
+  );
 
   const renderOverrideEditor = (inst) => (
     <div className="job-comm-override-grid">
@@ -1351,14 +1357,14 @@ export default function JobCommissionsModal({
                   <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
                       <label style={{ fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>External payee (person or company)</label>
-                      {externalPayees.length > 0 && (
+                      {(externalPayees.length > 0 || dedupedContractors.length > 0) && (
                         <button
                           type="button"
                           onClick={() =>
                             setForm((p) => ({
                               ...p,
                               createNewContractor: !p.createNewContractor,
-                              externalPayeeName: p.createNewContractor ? externalPayees[0]?.name || "" : "",
+                              externalPayeeName: p.createNewContractor ? externalPayees[0]?.name || dedupedContractors[0]?.name || "" : "",
                               newContractorName: "",
                             }))
                           }
@@ -1368,7 +1374,7 @@ export default function JobCommissionsModal({
                         </button>
                       )}
                     </div>
-                    {!form.createNewContractor && externalPayees.length > 0 ? (
+                    {!form.createNewContractor && (externalPayees.length > 0 || dedupedContractors.length > 0) ? (
                       <select
                         value={form.externalPayeeName}
                         onChange={(e) => {
@@ -1383,16 +1389,29 @@ export default function JobCommissionsModal({
                         style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
                       >
                         <option value="">Select an external payee...</option>
-                        {externalPayees.map((ep) => (
-                          <option key={ep.name} value={ep.name}>
-                            {ep.name}
-                          </option>
-                        ))}
-                        {contractors.map((c) => (
-                          <option key={`legacy:${c.id}`} value={c.name}>
-                            {c.name}
-                          </option>
-                        ))}
+                        {savedExternalPayees.length > 0 && (
+                          <optgroup label="Saved external payees">
+                            {savedExternalPayees.map((ep) => (
+                              <option key={ep.name} value={ep.name}>
+                                {ep.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {(directCostPayees.length > 0 || dedupedContractors.length > 0) && (
+                          <optgroup label="Direct cost contractors">
+                            {directCostPayees.map((ep) => (
+                              <option key={`dc:${ep.name}`} value={ep.name}>
+                                {ep.name}
+                              </option>
+                            ))}
+                            {dedupedContractors.map((c) => (
+                              <option key={`legacy:${c.id}`} value={c.name}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
                       </select>
                     ) : (
                       <input

@@ -300,6 +300,26 @@ export default function CommissionsView({
   const contractors = useMemo(() => (Array.isArray(data?.contractors) ? data.contractors : []), [data]);
   const expenseCategories = useMemo(() => (Array.isArray(data?.expenseCategories) ? data.expenseCategories : []), [data]);
   const externalPayees = useMemo(() => (Array.isArray(data?.externalPayees) ? data.externalPayees : []), [data]);
+  const savedExternalPayees = useMemo(
+    () => externalPayees.filter((ep) => ep.source !== "direct_cost"),
+    [externalPayees]
+  );
+  const directCostPayees = useMemo(
+    () => externalPayees.filter((ep) => ep.source === "direct_cost"),
+    [externalPayees]
+  );
+  const dedupedContractors = useMemo(() => {
+    const extNames = new Set(externalPayees.map((ep) => String(ep?.name || "").trim().toLowerCase()));
+    return contractors.filter((c) => !extNames.has(String(c?.name || "").trim().toLowerCase()));
+  }, [contractors, externalPayees]);
+  const discoveredCrmPayees = useMemo(
+    () => (Array.isArray(data?.discoveredCrmPayees) ? data.discoveredCrmPayees : []),
+    [data]
+  );
+  const unmappedCrmPayees = useMemo(
+    () => discoveredCrmPayees.filter((p) => p.status === "unmapped"),
+    [discoveredCrmPayees]
+  );
   const deliveryExpenseCategories = useMemo(
     () => expenseCategories.filter((c) => c.costType !== "non_delivery"),
     [expenseCategories]
@@ -583,12 +603,13 @@ export default function CommissionsView({
     setSavingAlias(true);
     setBanner(null);
     try {
+      const matchedExternal = externalPayees.find((ep) => ep.name === aliasForm.outgoingItemId) || null;
       const resolvedExternalName =
         aliasForm.payeeType === "contractor"
           ? (
               aliasForm.createNewContractor
                 ? (aliasForm.newContractorName || aliasForm.aliasRaw).trim()
-                : externalPayees.find((ep) => ep.name === aliasForm.outgoingItemId)?.name ||
+                : matchedExternal?.name ||
                   contractors.find((c) => c.id === aliasForm.outgoingItemId)?.name ||
                   aliasForm.newContractorName.trim() ||
                   aliasForm.aliasRaw.trim()
@@ -598,6 +619,7 @@ export default function CommissionsView({
         aliasForm.payeeType === "contractor" &&
         !aliasForm.createNewContractor &&
         /^[0-9a-f-]{36}$/i.test(String(aliasForm.outgoingItemId || ""));
+      const savedAliasNorm = aliasForm.aliasRaw.trim().toLowerCase();
       const res = await fetch("/api/pma/commissions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -613,23 +635,30 @@ export default function CommissionsView({
             ? {
                 externalPayeeName: resolvedExternalName,
                 expenseItemId: aliasForm.expenseItemId || null,
-                costType: aliasForm.costType || "delivery",
-                newContractorVat: aliasForm.newContractorVat || "No",
+                costType: matchedExternal?.defaultCostType || aliasForm.costType || "delivery",
+                newContractorVat: aliasForm.createNewContractor
+                  ? aliasForm.newContractorVat || "No"
+                  : matchedExternal?.vatApplicable || aliasForm.newContractorVat || "No",
               }
             : {}),
         }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.success === false) throw new Error(json.error || "Failed saving payee alias.");
+      const nextDiscovered = Array.isArray(json.discoveredCrmPayees) ? json.discoveredCrmPayees : unmappedCrmPayees;
+      const nextUnmapped =
+        nextDiscovered.find(
+          (p) => p.status === "unmapped" && String(p.name || "").trim().toLowerCase() !== savedAliasNorm
+        )?.name || "";
       setAliasForm({
-        aliasRaw: "",
+        aliasRaw: nextUnmapped,
         payeeType: "contractor",
         employeeId: "",
         outgoingItemId: "",
         expenseItemId: "",
         costType: "delivery",
         createNewContractor: false,
-        newContractorName: "",
+        newContractorName: nextUnmapped,
         newContractorVat: "No",
       });
       await reload({ silent: true });
@@ -1611,14 +1640,104 @@ export default function CommissionsView({
                   Map nicknames or trading names imported from CRM commission fields directly to an employee or external payee.
                 </p>
 
+                {discoveredCrmPayees.length > 0 ? (
+                  <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "10px 12px", display: "flex", flexDirection: "column", gap: "7px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#1e293b" }}>
+                        Names imported from CRM
+                        {data?.settings?.crmFieldMappings?.commissionPayee
+                          ? ` (${data.settings.crmFieldMappings.commissionPayee})`
+                          : ""}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: "11px",
+                          fontWeight: 600,
+                          padding: "1px 8px",
+                          borderRadius: "999px",
+                          background: unmappedCrmPayees.length > 0 ? "#fef3c7" : "#dcfce7",
+                          color: unmappedCrmPayees.length > 0 ? "#92400e" : "#166534",
+                        }}
+                      >
+                        {unmappedCrmPayees.length > 0 ? `${unmappedCrmPayees.length} to map` : "All mapped"}
+                      </span>
+                    </div>
+                    {!isReadOnly && unmappedCrmPayees.length > 0 && (
+                      <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                        Click a name to select it, then pick its target payee below.
+                      </div>
+                    )}
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                      {discoveredCrmPayees.map((item) => {
+                        const isSelected =
+                          aliasForm.aliasRaw.trim().toLowerCase() === String(item.name || "").trim().toLowerCase();
+                        const isUnmapped = item.status === "unmapped";
+                        return (
+                          <button
+                            key={item.normalized}
+                            type="button"
+                            disabled={isReadOnly}
+                            onClick={() =>
+                              setAliasForm((p) => ({
+                                ...p,
+                                aliasRaw: item.name,
+                                ...(p.createNewContractor ? { newContractorName: item.name } : {}),
+                              }))
+                            }
+                            style={{
+                              padding: "4px 9px",
+                              borderRadius: "999px",
+                              fontSize: "11.5px",
+                              fontWeight: 600,
+                              cursor: isReadOnly ? "default" : "pointer",
+                              fontFamily: "inherit",
+                              border: isSelected
+                                ? "1.5px solid #0047AB"
+                                : isUnmapped
+                                  ? "1px solid #fcd34d"
+                                  : "1px solid #bbf7d0",
+                              background: isSelected
+                                ? "#eff6ff"
+                                : isUnmapped
+                                  ? "#fffbeb"
+                                  : "#f0fdf4",
+                              color: isSelected
+                                ? "#0047AB"
+                                : isUnmapped
+                                  ? "#92400e"
+                                  : "#166534",
+                            }}
+                          >
+                            {item.name}
+                            {!isUnmapped && item.resolvedPayeeName ? ` → ${item.resolvedPayeeName}` : ""}
+                            {` (${item.dealCount})`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  !data?.settings?.crmFieldMappings?.commissionPayee && (
+                    <div style={{ fontSize: "12px", color: "#64748b", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "8px 10px" }}>
+                      Map a &quot;Commission payee&quot; column in Client settings → CRM to list imported CRM names here automatically.
+                    </div>
+                  )
+                )}
+
                 {!isReadOnly && (
                   <form onSubmit={handleSaveAlias} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                    <datalist id="comm-crm-discovered-payees">
+                      {discoveredCrmPayees.map((item) => (
+                        <option key={item.normalized} value={item.name} />
+                      ))}
+                    </datalist>
                     <div className="pma-comm-alias-top-grid">
                       <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", fontWeight: 600, color: "#334155", minWidth: 0 }}>
                         <span>CRM name</span>
                         <input
                           type="text"
-                          placeholder="e.g. N&O"
+                          list="comm-crm-discovered-payees"
+                          placeholder="e.g. Patrick"
                           value={aliasForm.aliasRaw}
                           onChange={(e) => setAliasForm((p) => ({ ...p, aliasRaw: e.target.value }))}
                           style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
@@ -1661,16 +1780,35 @@ export default function CommissionsView({
                         ) : (
                           <select
                             value={aliasForm.outgoingItemId}
-                            onChange={(e) => setAliasForm((p) => ({ ...p, outgoingItemId: e.target.value }))}
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              const matchedEp = externalPayees.find((ep) => ep.name === nextVal);
+                              setAliasForm((p) => ({
+                                ...p,
+                                outgoingItemId: nextVal,
+                                ...(matchedEp ? { newContractorVat: matchedEp.vatApplicable || p.newContractorVat } : {}),
+                              }));
+                            }}
                             style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
                           >
                             <option value="">Select external payee...</option>
-                            {externalPayees.map((ep) => (
-                              <option key={`ep:${ep.name}`} value={ep.name}>{ep.name}</option>
-                            ))}
-                            {contractors.map((c) => (
-                              <option key={c.id} value={c.id}>{c.name}</option>
-                            ))}
+                            {savedExternalPayees.length > 0 && (
+                              <optgroup label="Saved external payees">
+                                {savedExternalPayees.map((ep) => (
+                                  <option key={`ep:${ep.name}`} value={ep.name}>{ep.name}</option>
+                                ))}
+                              </optgroup>
+                            )}
+                            {(directCostPayees.length > 0 || dedupedContractors.length > 0) && (
+                              <optgroup label="Direct cost contractors">
+                                {directCostPayees.map((ep) => (
+                                  <option key={`dc:${ep.name}`} value={ep.name}>{ep.name}</option>
+                                ))}
+                                {dedupedContractors.map((c) => (
+                                  <option key={c.id} value={c.id}>{c.name}</option>
+                                ))}
+                              </optgroup>
+                            )}
                           </select>
                         )}
                       </label>
@@ -1718,6 +1856,15 @@ export default function CommissionsView({
                             ))}
                           </select>
                         )}
+                        <select
+                          value={aliasForm.newContractorVat}
+                          onChange={(e) => setAliasForm((p) => ({ ...p, newContractorVat: e.target.value }))}
+                          aria-label="VAT applicable"
+                          style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", flex: "0 0 auto", width: "auto" }}
+                        >
+                          <option value="No">VAT: No</option>
+                          <option value="Yes">VAT: Yes</option>
+                        </select>
                       </div>
                     )}
                   </form>

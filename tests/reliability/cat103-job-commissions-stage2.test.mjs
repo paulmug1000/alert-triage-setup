@@ -252,7 +252,14 @@ function withMockedFrontendLoader(fn) {
             employees: [],
             contractors: [],
             expenseCategories: [],
-            externalPayees: [],
+            externalPayees: [
+              { id: "ep-1", name: "Noughts & Ones", vatApplicable: "Yes", defaultCostType: "delivery", source: "saved" },
+              { id: "dc-1", name: "Tune In Limited", vatApplicable: "Yes", defaultCostType: "delivery", source: "direct_cost" },
+            ],
+            discoveredCrmPayees: [
+              { name: "Patrick", normalized: "patrick", dealCount: 4, status: "unmapped", resolvedPayeeType: "", resolvedPayeeName: "" },
+              { name: "N&O", normalized: "n&o", dealCount: 2, status: "aliased", resolvedPayeeType: "contractor", resolvedPayeeName: "Noughts & Ones" },
+            ],
             summary: { totalPayable: 500, totalScheduled: 0, totalPipelineWeighted: 0, totalPaid: 0, unlinkedCount: 0 },
           },
           loading: false,
@@ -561,6 +568,15 @@ test("Cat103: Stage 2 UI components render cleanly via SSR", () => {
       })
     );
 
+    const pmaSettingsHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(CommissionsView, {
+        allOutgoingsClients: [{ clientId: "11111111-1111-4111-8111-111111111111", clientName: "Acme Studio" }],
+        managedClient: { clientId: "11111111-1111-4111-8111-111111111111", clientName: "Acme Studio" },
+        styles: { button: {}, buttonSecondary: {} },
+        initialTab: "settings",
+      })
+    );
+
     const portalScheduleHtml = ReactDOMServer.renderToStaticMarkup(
       React.createElement(PortalCommissionsView, {
         clientId: "11111111-1111-4111-8111-111111111111",
@@ -635,7 +651,7 @@ test("Cat103: Stage 2 UI components render cleanly via SSR", () => {
       })
     );
 
-    return { pmaNoClientHtml, pmaWithClientHtml, pmaScheduleHtml, portalStandardHtml, portalScheduleHtml, portalRestrictedHtml, modalHtml, jcModalHtml };
+    return { pmaNoClientHtml, pmaWithClientHtml, pmaScheduleHtml, pmaSettingsHtml, portalStandardHtml, portalScheduleHtml, portalRestrictedHtml, modalHtml, jcModalHtml };
   });
 
   assert.match(htmlResults.pmaNoClientHtml, /Commissions/);
@@ -670,6 +686,10 @@ test("Cat103: Stage 2 UI components render cleanly via SSR", () => {
   assert.match(htmlResults.jcModalHtml, /£1,540/);
   assert.match(htmlResults.jcModalHtml, /Full revenue \(£6,000\)/);
   assert.match(htmlResults.jcModalHtml, /Revenue minus external costs \(£4,460\)/);
+  assert.match(htmlResults.pmaSettingsHtml, /Names imported from CRM/);
+  assert.match(htmlResults.pmaSettingsHtml, /Patrick \(4\)/);
+  assert.match(htmlResults.pmaSettingsHtml, /Direct cost contractors/);
+  assert.match(htmlResults.pmaSettingsHtml, /Tune In Limited/);
 });
 
 test("Cat103: computeJobFeeAndMarginForCommission deducts jc_external_costs (not contractor day-rates) for Job Costing jobs", async () => {

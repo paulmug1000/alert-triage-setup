@@ -1445,3 +1445,112 @@ test("Cat105.10: multi-payee CRM splitting, placeholders, known ampersand compan
   assert.equal(afterEdit[0].payee_display_name, "Tune In Limited");
   assert.equal(afterEdit[0].rate_pct, 0.1);
 });
+
+test("Cat105.11: extractDirectCostSupplierPayees & loadClientCommissionsPayload populate discoveredCrmPayees and direct-cost contractors", async () => {
+  const { extractDirectCostSupplierPayees } = await import("../../services/commissionsScheduleEngine.js");
+  const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+  const { loadClientCommissionsPayload } = await import("../../services/commissionsService.js");
+
+  const extracted = extractDirectCostSupplierPayees([
+    {
+      supplier_name: "Tune In Limited (Win fees: DC Thomson)",
+      vat_amount: 180,
+      bill_details: { supplierName: "Tune In Limited" },
+    },
+    {
+      supplier_name: "FutureSmart Media Ltd (Coaching)",
+      vat_amount: 0,
+      bill_details: null,
+    },
+    {
+      supplier_name: "PLACE-COMM-123",
+      vat_amount: 0,
+    },
+    {
+      supplier_name: "Recharged expenses",
+      vat_amount: 0,
+    },
+  ]);
+  assert.equal(extracted.length, 2);
+  assert.deepEqual(
+    extracted.map((e) => ({ name: e.name, vatApplicable: e.vatApplicable, source: e.source })),
+    [
+      { name: "FutureSmart Media Ltd", vatApplicable: "No", source: "direct_cost" },
+      { name: "Tune In Limited", vatApplicable: "Yes", source: "direct_cost" },
+    ]
+  );
+
+  const clientId = "88888888-8888-4888-8888-888888888811";
+  invalidateTenantKeyInfoCache();
+  const stub = createStage4SupabaseStub({
+    tenant_key_info: [
+      {
+        client_id: clientId,
+        client_name: "BtB Starter",
+        fy_start_date: "2026-04-01",
+        sheet_fy_start_date: "2026-04-01",
+        fy_count: 3,
+        job_costing_style: "JobCosting",
+        payroll_tax_tables: {},
+        connector_state: { crm_raw_headers: ["Client", "BD Leads"] },
+        key_info_extra: {
+          commissions: {
+            enabled: true,
+            crmFieldMappings: { commissionPayee: "BD Leads", commissionRateOrAmount: "", commissionTerms: "" },
+          },
+        },
+      },
+    ],
+    accounting_direct_costs: [
+      {
+        id: "dc-row-1",
+        client_id: clientId,
+        supplier_name: "Growth Perspective Ltd (Win fee)",
+        vat_amount: 100,
+        bill_details: { supplierName: "Growth Perspective Ltd" },
+      },
+      {
+        id: "dc-row-2",
+        client_id: clientId,
+        supplier_name: "Charli Kumar (Win fee)",
+        vat_amount: 0,
+        bill_details: { supplierName: "Charli Kumar" },
+      },
+    ],
+    crm_deals_raw: [
+      { id: "cd-1", client_id: clientId, raw_payload: { "BD Leads": "Patrick + Gareth" } },
+      { id: "cd-2", client_id: clientId, raw_payload: { "BD Leads": "Charli + Patrick" } },
+      { id: "cd-3", client_id: clientId, raw_payload: { "BD Leads": "TBC" } },
+    ],
+    pulse_commission_payee_aliases: [
+      {
+        id: "al-charli",
+        client_id: clientId,
+        alias_normalized: "charli",
+        alias_raw: "Charli",
+        payee_type: "contractor",
+        employee_id: null,
+        outgoing_item_id: null,
+      },
+    ],
+  });
+
+  const payload = await loadClientCommissionsPayload({ clientId, clientName: "BtB Starter", supabase: stub });
+  assert.equal(payload.schemaReady, true);
+  assert.deepEqual(
+    payload.externalPayees.map((ep) => ({ name: ep.name, vat: ep.vatApplicable, source: ep.source })),
+    [
+      { name: "Charli Kumar", vat: "No", source: "direct_cost" },
+      { name: "Growth Perspective Ltd", vat: "Yes", source: "direct_cost" },
+    ]
+  );
+  assert.equal(payload.discoveredCrmPayees.length, 3);
+  assert.deepEqual(
+    payload.discoveredCrmPayees.map((p) => ({ name: p.name, dealCount: p.dealCount, status: p.status })),
+    [
+      { name: "Patrick", dealCount: 2, status: "unmapped" },
+      { name: "Gareth", dealCount: 1, status: "unmapped" },
+      { name: "Charli", dealCount: 1, status: "aliased" },
+    ]
+  );
+});

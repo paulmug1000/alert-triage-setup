@@ -215,7 +215,14 @@ export default function UnlinkedCommissionPayeeCard({
           </div>
 
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-            {mode === "contractor" && (
+            {mode === "contractor" && (() => {
+              const savedEps = externalPayees.filter((ep) => ep.source !== "direct_cost");
+              const dcEps = externalPayees.filter((ep) => ep.source === "direct_cost");
+              const epNormSet = new Set(externalPayees.map((ep) => String(ep?.name || "").trim().toLowerCase()));
+              const dedupedContrs = contractors.filter(
+                (c) => !epNormSet.has(String(c?.name || "").trim().toLowerCase())
+              );
+              return (
               <select
                 value={selectedExternalName ? `ep:${selectedExternalName}` : selectedContractorId ? `ct:${selectedContractorId}` : ""}
                 onChange={(e) => {
@@ -235,14 +242,26 @@ export default function UnlinkedCommissionPayeeCard({
                 style={{ minWidth: "220px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
               >
                 <option value="">Select existing external payee...</option>
-                {externalPayees.map((ep) => (
-                  <option key={`ep:${ep.name}`} value={`ep:${ep.name}`}>{ep.name}</option>
-                ))}
-                {contractors.map((c) => (
-                  <option key={`ct:${c.id}`} value={`ct:${c.id}`}>{c.name}</option>
-                ))}
+                {savedEps.length > 0 && (
+                  <optgroup label="Saved external payees">
+                    {savedEps.map((ep) => (
+                      <option key={`ep:${ep.name}`} value={`ep:${ep.name}`}>{ep.name}</option>
+                    ))}
+                  </optgroup>
+                )}
+                {(dcEps.length > 0 || dedupedContrs.length > 0) && (
+                  <optgroup label="Direct cost contractors">
+                    {dcEps.map((ep) => (
+                      <option key={`ep:${ep.name}`} value={`ep:${ep.name}`}>{ep.name}</option>
+                    ))}
+                    {dedupedContrs.map((c) => (
+                      <option key={`ct:${c.id}`} value={`ct:${c.id}`}>{c.name}</option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
-            )}
+              );
+            })()}
 
             {mode === "employee" && (
               <select

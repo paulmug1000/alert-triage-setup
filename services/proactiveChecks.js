@@ -13,7 +13,13 @@ import { logPmaActivity } from "./pmaLogger.js";
 import { getSupabaseAdmin, fetchAllPagedRows, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { checkCommissionsSchemaStatus } from "./commissionsSchemaStatus.js";
-import { normalizeClientCommissionsConfig, normalizePayeeAliasKey, round2, toNum } from "./commissionsScheduleEngine.js";
+import {
+  extractDirectCostSupplierPayees,
+  normalizeClientCommissionsConfig,
+  normalizePayeeAliasKey,
+  round2,
+  toNum,
+} from "./commissionsScheduleEngine.js";
 import {
   resolveSupabaseSheetContext,
   recomputeMasterFormulasForTabs,
@@ -7413,7 +7419,7 @@ export async function checkUnlinkedCommissionPayees_(
     const hasJobs = unlinkedRows.some((r) => Boolean(r.job_id));
     const hasSeries = unlinkedRows.some((r) => Boolean(r.retainer_series_id));
 
-    const [jobsRes, seriesRes, instRes, empRes, outgRes, kiRes] = await Promise.all([
+    const [jobsRes, seriesRes, instRes, empRes, outgRes, kiRes, accDcRes] = await Promise.all([
       hasJobs
         ? fetchAllPagedRows(() =>
             sb
@@ -7447,6 +7453,18 @@ export async function checkUnlinkedCommissionPayees_(
         .select("key_info_extra")
         .eq("client_id", resolvedClientId)
         .maybeSingle(),
+      (async () => {
+        try {
+          return await fetchAllPagedRows(() =>
+            sb
+              .from("accounting_direct_costs")
+              .select("supplier_name, vat_amount, bill_details")
+              .eq("client_id", resolvedClientId)
+          );
+        } catch {
+          return { data: [] };
+        }
+      })(),
     ]);
 
     const jobById = new Map((jobsRes.data || []).map((j) => [j.id, j]));
@@ -7489,11 +7507,31 @@ export async function checkUnlinkedCommissionPayees_(
       .sort((a, b) => a.name.localeCompare(b.name));
 
     const commCfg = normalizeClientCommissionsConfig(kiRes?.data?.key_info_extra?.commissions);
-    const externalPayeeOptions = (commCfg.externalPayees || []).map((ep) => ({
-      name: ep.name,
-      defaultCostType: ep.defaultCostType || "delivery",
-      vatApplicable: ep.vatApplicable || "No",
-    }));
+    const directCostOptions = extractDirectCostSupplierPayees(accDcRes?.data || []);
+    const extOptionByNorm = new Map();
+    for (const ep of commCfg.externalPayees || []) {
+      const k = normalizePayeeAliasKey(ep?.name);
+      if (k && !extOptionByNorm.has(k)) {
+        extOptionByNorm.set(k, {
+          name: ep.name,
+          defaultCostType: ep.defaultCostType || "delivery",
+          vatApplicable: ep.vatApplicable || "No",
+          source: "saved",
+        });
+      }
+    }
+    for (const dc of directCostOptions) {
+      const k = normalizePayeeAliasKey(dc?.name);
+      if (k && !extOptionByNorm.has(k)) {
+        extOptionByNorm.set(k, {
+          name: dc.name,
+          defaultCostType: dc.defaultCostType || "delivery",
+          vatApplicable: dc.vatApplicable || "No",
+          source: "direct_cost",
+        });
+      }
+    }
+    const externalPayeeOptions = [...extOptionByNorm.values()].sort((a, b) => a.name.localeCompare(b.name));
 
     const grouped = new Map();
     for (const agr of unlinkedRows) {

@@ -1554,3 +1554,70 @@ export function parseCrmCommissionTerms(rawTerms = "", defaultsOrTrigger = "on_c
     retainerDurationMonths,
   };
 }
+
+const IGNORED_SUPPLIER_NORMS = new Set([
+  "hide",
+  "total",
+  "totals",
+  "recharged expenses",
+  "recharged expense",
+  "none",
+  "n/a",
+  "tbc",
+  "tbd",
+]);
+
+/**
+ * Extracts clean, deduplicated direct-cost contractor/supplier payees from
+ * `accounting_direct_costs` rows (`bill_details.supplierName` preferred, falling
+ * back to `supplier_name` with trailing ` (...)` line description stripped),
+ * inferring `vatApplicable` ("Yes" | "No") from observed `vat_amount > 0.01`.
+ */
+export function extractDirectCostSupplierPayees(directCostRows = []) {
+  if (!Array.isArray(directCostRows) || directCostRows.length === 0) return [];
+  const byNorm = new Map();
+  for (const row of directCostRows) {
+    if (!row || typeof row !== "object") continue;
+    const fromDetails =
+      row.bill_details && typeof row.bill_details === "object"
+        ? String(row.bill_details.supplierName || "").trim()
+        : "";
+    let rawName = fromDetails;
+    if (!rawName) {
+      const sup = String(row.supplier_name || "").trim();
+      const parenIdx = sup.indexOf(" (");
+      rawName = parenIdx > 0 ? sup.slice(0, parenIdx).trim() : sup;
+    }
+    if (!rawName || /^PLACE[-_]/i.test(rawName)) continue;
+    const norm = normalizePayeeAliasKey(rawName);
+    if (!norm || !isPrototypeSafeKey(norm) || IGNORED_SUPPLIER_NORMS.has(norm)) continue;
+    const hasVat = toNum(row.vat_amount, 0) > 0.01;
+    const existing = byNorm.get(norm);
+    if (!existing) {
+      byNorm.set(norm, {
+        name: rawName.slice(0, 160),
+        vatApplicable: hasVat ? "Yes" : "No",
+        defaultCostType: "delivery",
+        source: "direct_cost",
+        billCount: 1,
+      });
+    } else {
+      existing.billCount += 1;
+      if (hasVat) existing.vatApplicable = "Yes";
+      if (fromDetails && existing.name !== fromDetails) {
+        existing.name = fromDetails.slice(0, 160);
+      }
+    }
+    if (byNorm.size >= 300) break;
+  }
+  return [...byNorm.values()]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .slice(0, 200)
+    .map((item, idx) => ({
+      id: `dc_${idx + 1}`,
+      name: item.name,
+      vatApplicable: item.vatApplicable,
+      defaultCostType: item.defaultCostType,
+      source: "direct_cost",
+    }));
+}

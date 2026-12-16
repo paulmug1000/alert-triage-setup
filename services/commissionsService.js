@@ -63,6 +63,7 @@ import {
   computeJobFeeAndMarginForCommission,
   extractCrmCommissionPayeeName,
   extractCrmCommissionPayeeNames,
+  extractDirectCostSupplierPayees,
   generateCommissionInstalments,
   getMonthEndYmd,
   getTodayLondonYmd,
@@ -2200,6 +2201,7 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
       contractors: [],
       expenseCategories: [],
       externalPayees: [],
+      discoveredCrmPayees: [],
       jobTotalsByJobId: {},
       seriesTotalsBySeriesId: {},
       deals: [],
@@ -2265,11 +2267,11 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
       deliveryPct: toNum(c.delivery_pct, 1),
     }));
 
-  const mergeExternalPayeesList = (agrs = []) => {
+  const mergeExternalPayeesList = (agrs = [], directCostPayees = []) => {
     const byNorm = new Map();
     for (const ep of settings.externalPayees || []) {
       const n = normalizePayeeAliasKey(ep?.name);
-      if (n && !byNorm.has(n)) byNorm.set(n, { ...ep });
+      if (n && !byNorm.has(n)) byNorm.set(n, { ...ep, source: ep?.source || "saved" });
     }
     for (const a of agrs || []) {
       if (a?.payee_type !== "contractor") continue;
@@ -2281,7 +2283,14 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
         name: nm,
         vatApplicable: "No",
         defaultCostType: "delivery",
+        source: "saved",
       });
+    }
+    for (const dc of directCostPayees || []) {
+      const nm = String(dc?.name || "").trim();
+      const n = normalizePayeeAliasKey(nm);
+      if (!nm || !n || byNorm.has(n)) continue;
+      byNorm.set(n, { ...dc, source: "direct_cost" });
     }
     return [...byNorm.values()].sort((a, b) => a.name.localeCompare(b.name));
   };
@@ -2297,7 +2306,8 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
       employees,
       contractors,
       expenseCategories,
-      externalPayees: mergeExternalPayeesList([]),
+      externalPayees: mergeExternalPayeesList([], []),
+      discoveredCrmPayees: [],
       jobTotalsByJobId: {},
       seriesTotalsBySeriesId: {},
       deals: [],
@@ -2307,7 +2317,8 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
     };
   }
 
-  const [agrRes, instRes, aliasRes, jobsRes, seriesRes] = await Promise.all([
+  const mappedPayeeCol = String(settings.crmFieldMappings?.commissionPayee || "").trim();
+  const [agrRes, instRes, aliasRes, jobsRes, seriesRes, accDcRes, crmDealsRes] = await Promise.all([
     supabase.from("pulse_job_commissions").select("*").eq("client_id", clientId).order("sort_order", { ascending: true }),
     fetchAllPagedRows(() =>
       supabase
@@ -2331,6 +2342,32 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
         "id, tab_type, series_type, customer_name, series_name, project_code, base_revenue, base_direct_costs, start_date, end_date, no_end_date"
       )
       .eq("client_id", clientId),
+    (async () => {
+      try {
+        return await fetchAllPagedRows(() =>
+          supabase
+            .from("accounting_direct_costs")
+            .select("supplier_name, vat_amount, bill_details")
+            .eq("client_id", clientId)
+        );
+      } catch {
+        return { data: [] };
+      }
+    })(),
+    mappedPayeeCol
+      ? (async () => {
+          try {
+            return await fetchAllPagedRows(() =>
+              supabase
+                .from("crm_deals_raw")
+                .select("id, raw_payload")
+                .eq("client_id", clientId)
+            );
+          } catch {
+            return { data: [] };
+          }
+        })()
+      : Promise.resolve({ data: [] }),
   ]);
 
   if (agrRes.error) throw new Error(`Failed loading commission agreements: ${agrRes.error.message}`);
@@ -2347,7 +2384,132 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
   const allOutById = new Map(allOutgoingClean.map((c) => [c.id, c]));
   const expCatById = new Map(expenseCategories.map((c) => [c.id, c]));
   const contrById = new Map(contractors.map((c) => [c.id, c]));
-  const externalPayees = mergeExternalPayeesList(agreements);
+  const directCostPayees = extractDirectCostSupplierPayees(accDcRes?.data || []);
+  const externalPayees = mergeExternalPayeesList(agreements, directCostPayees);
+
+  const aliasesByNorm = new Map();
+  for (const al of aliases) {
+    if (al?.alias_normalized) aliasesByNorm.set(al.alias_normalized, al);
+  }
+  const employeesByNorm = new Map();
+  for (const emp of employees) {
+    const k = normalizePayeeAliasKey(emp.name);
+    if (k && !employeesByNorm.has(k)) employeesByNorm.set(k, emp);
+  }
+  const savedExtByNorm = new Map();
+  for (const ep of externalPayees) {
+    if (ep.source === "direct_cost") continue;
+    const k = normalizePayeeAliasKey(ep.name);
+    if (k && !savedExtByNorm.has(k)) savedExtByNorm.set(k, ep);
+  }
+  const contractorsByNorm = new Map();
+  for (const c of contractors) {
+    const k = normalizePayeeAliasKey(c.name);
+    if (k && !contractorsByNorm.has(k)) contractorsByNorm.set(k, c);
+  }
+  const knownSingleKeys = new Set([
+    ...aliasesByNorm.keys(),
+    ...employeesByNorm.keys(),
+    ...savedExtByNorm.keys(),
+    ...contractorsByNorm.keys(),
+  ]);
+
+  const headerIndexMap = new Map();
+  if (Array.isArray(syncCfg?.crm_raw_headers)) {
+    syncCfg.crm_raw_headers.forEach((h, idx) => {
+      const cleanH = String(h ?? "").trim().toLowerCase();
+      if (cleanH && !headerIndexMap.has(cleanH)) headerIndexMap.set(cleanH, idx);
+    });
+  }
+
+  const discoveredByNorm = new Map();
+  if (mappedPayeeCol) {
+    for (const cd of crmDealsRes?.data || []) {
+      const rawVal = readCrmDealPayloadField_(cd, mappedPayeeCol, headerIndexMap);
+      for (const tok of extractCrmCommissionPayeeNames(rawVal, { knownSingleKeys })) {
+        const norm = normalizePayeeAliasKey(tok);
+        if (!norm) continue;
+        const prev = discoveredByNorm.get(norm);
+        if (!prev) {
+          discoveredByNorm.set(norm, { name: tok, normalized: norm, dealCount: 1 });
+        } else {
+          prev.dealCount += 1;
+        }
+      }
+    }
+  }
+  for (const agr of agreements) {
+    if (!agr?.crm_raw_payee && agr?.payee_type !== "unlinked") continue;
+    for (const tok of extractCrmCommissionPayeeNames(agr.crm_raw_payee || agr.payee_display_name, { knownSingleKeys })) {
+      const norm = normalizePayeeAliasKey(tok);
+      if (!norm) continue;
+      if (!discoveredByNorm.has(norm)) {
+        discoveredByNorm.set(norm, { name: tok, normalized: norm, dealCount: 1 });
+      }
+    }
+  }
+
+  const discoveredCrmPayees = [...discoveredByNorm.values()]
+    .map((entry) => {
+      const al = aliasesByNorm.get(entry.normalized) || null;
+      if (al) {
+        const resolvedPayeeName =
+          al.payee_type === "employee"
+            ? empById.get(al.employee_id)?.name || al.alias_raw || ""
+            : settings.aliasTargetNames?.[al.alias_normalized] ||
+              contrById.get(al.outgoing_item_id)?.name ||
+              expCatById.get(al.outgoing_item_id)?.name ||
+              al.alias_raw ||
+              "";
+        return {
+          ...entry,
+          status: "aliased",
+          resolvedPayeeType: al.payee_type,
+          resolvedPayeeName,
+        };
+      }
+      if (employeesByNorm.has(entry.normalized)) {
+        const emp = employeesByNorm.get(entry.normalized);
+        return {
+          ...entry,
+          status: "matched",
+          resolvedPayeeType: "employee",
+          resolvedPayeeName: emp.name,
+        };
+      }
+      if (savedExtByNorm.has(entry.normalized)) {
+        const ep = savedExtByNorm.get(entry.normalized);
+        return {
+          ...entry,
+          status: "matched",
+          resolvedPayeeType: "contractor",
+          resolvedPayeeName: ep.name,
+        };
+      }
+      if (contractorsByNorm.has(entry.normalized)) {
+        const contr = contractorsByNorm.get(entry.normalized);
+        return {
+          ...entry,
+          status: "matched",
+          resolvedPayeeType: "contractor",
+          resolvedPayeeName: contr.name,
+        };
+      }
+      return {
+        ...entry,
+        status: "unmapped",
+        resolvedPayeeType: "",
+        resolvedPayeeName: "",
+      };
+    })
+    .sort((a, b) => {
+      const aUn = a.status === "unmapped" ? 0 : 1;
+      const bUn = b.status === "unmapped" ? 0 : 1;
+      if (aUn !== bUn) return aUn - bUn;
+      if (b.dealCount !== a.dealCount) return b.dealCount - a.dealCount;
+      return a.name.localeCompare(b.name);
+    })
+    .slice(0, 200);
 
   const instsByAgrId = new Map();
   for (const inst of instalments) {
@@ -2654,6 +2816,7 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
     contractors,
     expenseCategories,
     externalPayees,
+    discoveredCrmPayees,
     deals,
     jobTotalsByJobId: computeJobTotalsByJobId(agreements, instalments),
     seriesTotalsBySeriesId: computeSeriesTotalsBySeriesId(agreements, instalments),
@@ -3751,6 +3914,15 @@ export async function upsertClientCommissionPayeeAlias({
     if (relinkErr) throw new Error(`Failed re-linking unlinked commission agreements: ${relinkErr.message}`);
     syncRes = await syncClientCommissionsBeforeRecalc(supabase, clientId, { clientName });
   }
+  if (
+    clientConfig.enabled &&
+    (clientConfig.crmFieldMappings?.commissionPayee || clientConfig.crmFieldMappings?.commissionRateOrAmount)
+  ) {
+    const recRes = await reconcileClientCrmCommissions({ clientId, clientName, supabase }).catch(() => null);
+    if (!syncRes && recRes && (recRes.createdCount > 0 || recRes.updatedCount > 0 || recRes.linkedCount > 0)) {
+      syncRes = recRes;
+    }
+  }
 
   return {
     success: true,
@@ -3853,6 +4025,13 @@ export function redactCommissionsPayloadForUser(payload, sessionUser) {
     cloned.externalPayees = cloned.externalPayees.map((ep) => ({
       ...ep,
       name: sanitizeSpreadsheetTerms(ep.name || ""),
+    }));
+  }
+  if (Array.isArray(cloned.discoveredCrmPayees)) {
+    cloned.discoveredCrmPayees = cloned.discoveredCrmPayees.map((p) => ({
+      ...p,
+      name: sanitizeSpreadsheetTerms(p.name || ""),
+      resolvedPayeeName: sanitizeSpreadsheetTerms(p.resolvedPayeeName || ""),
     }));
   }
   if (Array.isArray(cloned.availableLeadSources)) {

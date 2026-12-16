@@ -62,6 +62,7 @@ import {
   computeCommissionAgreementTotal,
   computeJobFeeAndMarginForCommission,
   extractCrmCommissionPayeeName,
+  extractCrmCommissionPayeeNames,
   generateCommissionInstalments,
   getMonthEndYmd,
   getTodayLondonYmd,
@@ -76,6 +77,7 @@ import {
   parseCrmCommissionTerms,
   round2,
   sanitizeCommissionNoteSegment,
+  splitCommissionRateEvenly,
   toIsoYmdFromAny,
   toNum,
 } from "./commissionsScheduleEngine.js";
@@ -2189,6 +2191,7 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
   if (!clientId || !supabase) {
     return {
       schemaReady: false,
+      isJobCosting: false,
       settings: normalizeClientCommissionsConfig({}),
       agreements: [],
       instalments: [],
@@ -2230,6 +2233,7 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
   );
 
   const settings = normalizeClientCommissionsConfig(tenantKeyInfo?.key_info_extra?.commissions);
+  const isClientJobCosting = String(tenantKeyInfo?.job_costing_style || "").trim().toLowerCase() === "jobcosting";
   const employees = (empRes.data || [])
     .filter((e) => !isSystemCommissionEmployeeRow(e) && String(e?.employee_name || "").trim())
     .map((e) => ({
@@ -2285,6 +2289,7 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
   if (!schema.schemaReady) {
     return {
       schemaReady: false,
+      isJobCosting: isClientJobCosting,
       settings,
       agreements: [],
       instalments: [],
@@ -2316,7 +2321,7 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
       supabase
         .from("pulse_jobs")
         .select(
-          "id, tab_type, customer_name, job_name, project_code, lead_source, revenue, direct_costs, recharged_expenses, start_date, end_date, no_end_date, likelihood_pct, job_type, uneven_split, retainer_series_id, copied_to_confirmed, is_job_costing, jc_job_revenue, jc_start_date, jc_end_date"
+          "id, tab_type, customer_name, job_name, project_code, lead_source, revenue, direct_costs, recharged_expenses, start_date, end_date, no_end_date, likelihood_pct, job_type, uneven_split, retainer_series_id, copied_to_confirmed, is_job_costing, jc_job_revenue, jc_start_date, jc_end_date, jc_contractor_costs, jc_external_costs, jc_prop_succ_fee_pct"
         )
         .eq("client_id", clientId)
     ),
@@ -2335,6 +2340,7 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
   const agreements = agrRes.data || [];
   const instalments = instRes.data || [];
   const aliases = aliasRes.data || [];
+  const isJobCosting = Boolean(isClientJobCosting || (jobsRes.data || []).some((j) => Boolean(j?.is_job_costing)));
   const jobsById = new Map((jobsRes.data || []).map((j) => [j.id, j]));
   const seriesById = new Map((seriesRes.data || []).map((s) => [s.id, s]));
   const empById = new Map(employees.map((e) => [e.id, e]));
@@ -2388,14 +2394,20 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
         .filter((i) => i && i.status !== "cancelled")
         .reduce((s, i) => s + toNum(i.unweighted_amount ?? i.effective_amount, 0), 0)
     );
+    const seriesJobs = series ? seriesJobsBySeriesId.get(series.id) || [] : [];
+    const firstSJob = seriesJobs[0] || null;
+    const lastSJob = seriesJobs[seriesJobs.length - 1] || null;
     const feeCtx = computeJobFeeAndMarginForCommission(job);
+    const agrIsJobCosting = Boolean(job ? job.is_job_costing : isJobCosting);
+    const serExtCosts = agrIsJobCosting && firstSJob ? round2(Math.max(0, toNum(firstSJob.jc_external_costs, 0))) : 0;
+    const serDeductibleCosts = agrIsJobCosting ? serExtCosts : toNum(series?.base_direct_costs, 0);
     const calculatedTotal = series
       ? activeAgrInstSum > 0
         ? activeAgrInstSum
         : computeCommissionAgreementTotal({
             agreement: agr,
             feeRevenue: toNum(series.base_revenue, 0),
-            grossMargin: round2(toNum(series.base_revenue, 0) - toNum(series.base_direct_costs, 0)),
+            grossMargin: round2(toNum(series.base_revenue, 0) - serDeductibleCosts),
           })
       : computeCommissionAgreementTotal({ agreement: agr, feeRevenue: feeCtx.feeRevenue, grossMargin: feeCtx.grossMargin });
 
@@ -2419,9 +2431,6 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
     const isVarTag = normText(job?.uneven_split).startsWith("[varretainer]");
     const isVariableRetainer = Boolean(series ? normText(series.series_type) === "variable" : isVarTag);
     const isRetainer = Boolean(series || isVarTag || isRetainerJobRow(job));
-    const seriesJobs = series ? seriesJobsBySeriesId.get(series.id) || [] : [];
-    const firstSJob = seriesJobs[0] || null;
-    const lastSJob = seriesJobs[seriesJobs.length - 1] || null;
     const jobRevenue = series
       ? round2(toNum(series.base_revenue, 0))
       : round2(toNum(job?.is_job_costing && job?.jc_job_revenue != null ? job.jc_job_revenue : job?.revenue, 0));
@@ -2443,6 +2452,8 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
       tabType: agr.tab_type,
       isRetainer,
       isVariableRetainer,
+      isJobCosting: agrIsJobCosting,
+      externalCosts: series ? serExtCosts : feeCtx.externalCosts || 0,
       jobRevenue,
       jobStartDate,
       jobEndDate,
@@ -2549,6 +2560,7 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
     const serNoEnd = Boolean(s.no_end_date);
     const serStart = String(s.start_date || firstSeriesJob?.start_date || "").trim();
     const serEnd = serNoEnd ? "No end date" : String(s.end_date || lastSeriesJob?.end_date || "").trim();
+    const serExtCosts = isJobCosting && firstSeriesJob ? round2(Math.max(0, toNum(firstSeriesJob.jc_external_costs, 0))) : 0;
     deals.push({
       dealKey: `series:${s.id}`,
       jobId: firstSeriesJob?.id || null,
@@ -2556,6 +2568,7 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
       tabType: serTab,
       isRetainer: true,
       isVariableRetainer: normText(s.series_type) === "variable",
+      isJobCosting,
       customerName: String(s.customer_name || "").trim(),
       jobName: String(s.series_name || "").trim(),
       projectCode: String(s.project_code || "").trim(),
@@ -2565,7 +2578,8 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
       feeRevenue: feeRev,
       rechargedExpenses: 0,
       directCosts,
-      grossMargin: round2(feeRev - directCosts),
+      externalCosts: serExtCosts,
+      grossMargin: round2(feeRev - (isJobCosting ? serExtCosts : directCosts)),
       likelihoodPct: serTab === "pipeline" ? normalizeLikelihoodPct(firstSeriesJob?.likelihood_pct ?? 0.5, "pipeline") : 1,
     });
   }
@@ -2587,6 +2601,7 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
       tabType: jTab,
       isRetainer: isRet,
       isVariableRetainer: isVarTag,
+      isJobCosting: Boolean(j.is_job_costing || isJobCosting),
       customerName: String(j.customer_name || "").trim(),
       jobName: String(j.job_name || "").trim(),
       projectCode: String(j.project_code || "").trim(),
@@ -2596,6 +2611,7 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
       feeRevenue: feeCtx.feeRevenue,
       rechargedExpenses: round2(toNum(j.recharged_expenses, 0)),
       directCosts: feeCtx.directCosts,
+      externalCosts: feeCtx.externalCosts || 0,
       grossMargin: feeCtx.grossMargin,
       likelihoodPct: jTab === "pipeline" ? normalizeLikelihoodPct(j.likelihood_pct, "pipeline") : 1,
     });
@@ -2612,6 +2628,7 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
     schemaReady: true,
     clientId,
     clientName: clientName || tenantKeyInfo?.client_name || "",
+    isJobCosting,
     settings,
     availableCrmHeaders,
     availableLeadSources,
@@ -5154,11 +5171,13 @@ export async function reconcileClientCrmCommissions({
     }
   }
 
-  const [jobsRes, seriesRes, aliasRes, empRes, outgRes, crmDealsRes] = await Promise.all([
+  const [jobsRes, seriesRes, aliasRes, empRes, outgRes, crmDealsRes, lockedInstRes] = await Promise.all([
     fetchAllPagedRows(() =>
       supabase
         .from("pulse_jobs")
-        .select("id, tab_type, customer_name, job_name, project_code, lead_source, job_type, uneven_split, retainer_series_id, copied_to_confirmed, likelihood_pct")
+        .select(
+          "id, tab_type, customer_name, job_name, project_code, lead_source, job_type, uneven_split, retainer_series_id, copied_to_confirmed, likelihood_pct, is_job_costing, jc_prop_succ_fee_pct"
+        )
         .eq("client_id", clientId)
     ),
     supabase
@@ -5182,6 +5201,13 @@ export async function reconcileClientCrmCommissions({
             .eq("client_id", clientId)
         )
       : Promise.resolve({ data: [] }),
+    fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_job_commission_instalments")
+        .select("commission_id, status")
+        .eq("client_id", clientId)
+        .in("status", ["paid", "invoiced"])
+    ),
   ]);
 
   const jobs = jobsRes.data || [];
@@ -5190,6 +5216,9 @@ export async function reconcileClientCrmCommissions({
   const empRows = (empRes.data || []).filter((e) => !isSystemCommissionEmployeeRow(e));
   const allOutItems = (outgRes.data || []).filter((c) => c?.row_type !== "header" && String(c?.name || "").trim());
   const crmDeals = crmDealsRes.data || [];
+  const lockedCommissionIds = new Set(
+    (lockedInstRes?.data || []).map((inst) => inst?.commission_id).filter(Boolean)
+  );
 
   const empById = new Map();
   const employeesByNorm = new Map();
@@ -5230,6 +5259,12 @@ export async function reconcileClientCrmCommissions({
   for (const al of aliases) {
     if (al?.alias_normalized) aliasesByNorm.set(al.alias_normalized, al);
   }
+  const knownSingleKeys = new Set([
+    ...aliasesByNorm.keys(),
+    ...employeesByNorm.keys(),
+    ...externalPayeesByNorm.keys(),
+    ...contractorsByNorm.keys(),
+  ]);
 
   const resolveExpenseRowForPayee = async ({
     preferredItemId = null,
@@ -5455,6 +5490,7 @@ export async function reconcileClientCrmCommissions({
       projectCode: String(s.project_code || "").trim(),
       leadSource: String(leadSource || "").trim(),
       isRetainer: true,
+      hasLegacyProposalFee: serJobs.some((j) => toNum(j?.jc_prop_succ_fee_pct, 0) > 0),
       memberJobIds: serJobs.map((j) => j.id).filter(Boolean),
     });
   }
@@ -5476,6 +5512,7 @@ export async function reconcileClientCrmCommissions({
       projectCode: String(j.project_code || "").trim(),
       leadSource: String(j.lead_source || "").trim(),
       isRetainer: Boolean(isRetainerJobRow(j)),
+      hasLegacyProposalFee: toNum(j?.jc_prop_succ_fee_pct, 0) > 0,
       memberJobIds: [j.id],
     });
   }
@@ -5488,6 +5525,7 @@ export async function reconcileClientCrmCommissions({
   }
 
   for (const deal of dealTargets) {
+    if (deal.hasLegacyProposalFee) continue;
     const dk = deal.retainerSeriesId ? `series:${deal.retainerSeriesId}` : `job:${deal.jobId}`;
     const existingForDeal = agreementsByDealKey.get(dk) || [];
 
@@ -5513,82 +5551,156 @@ export async function reconcileClientCrmCommissions({
       : [];
 
     const rawPayeeRaw = matchedCrm ? readCrmDealPayloadField_(matchedCrm, cfm.commissionPayee, headerIndexMap) : "";
-    const rawPayeeClean = extractCrmCommissionPayeeName(rawPayeeRaw) || rawPayeeRaw;
+    const crmPayeeTokens =
+      matchedCrm && cfm.commissionPayee ? extractCrmCommissionPayeeNames(rawPayeeRaw, { knownSingleKeys }) : [];
+    const isExplicitBlankOrPlaceholderPayee =
+      Boolean(cfm.commissionPayee && String(rawPayeeRaw || "").trim()) && crmPayeeTokens.length === 0;
     const rawRate = matchedCrm ? readCrmDealPayloadField_(matchedCrm, cfm.commissionRateOrAmount, headerIndexMap) : "";
     const rawTerms = matchedCrm ? readCrmDealPayloadField_(matchedCrm, cfm.commissionTerms, headerIndexMap) : "";
 
-    const parsedRate =
+    let parsedRate =
       hasCrmMappings && matchedCrm
         ? parseCrmCommissionRateOrAmount(rawRate, {
             headerHint: cfm.commissionRateOrAmount,
             rawTerms,
           })
         : null;
+    if (
+      !parsedRate &&
+      matchedCrm &&
+      !cfm.commissionRateOrAmount &&
+      crmPayeeTokens.length > 0 &&
+      /[%£$€]|\b(?:fixed|flat|gbp|usd|eur)\b/i.test(rawPayeeRaw)
+    ) {
+      parsedRate = parseCrmCommissionRateOrAmount(rawPayeeRaw, { rawTerms });
+    }
+    if (
+      !parsedRate &&
+      matchedCrm &&
+      crmPayeeTokens.length > 0 &&
+      clientConfig.defaultCalcBasis &&
+      clientConfig.defaultCalcBasis !== "none"
+    ) {
+      if (clientConfig.defaultCalcBasis === "fixed_amount" && clientConfig.defaultFixedAmount > 0) {
+        parsedRate = {
+          calcBasis: "fixed_amount",
+          ratePct: 0,
+          fixedAmount: clientConfig.defaultFixedAmount,
+        };
+      } else if (
+        (clientConfig.defaultCalcBasis === "pct_fee_revenue" ||
+          clientConfig.defaultCalcBasis === "pct_gross_margin") &&
+        clientConfig.defaultRatePct > 0
+      ) {
+        parsedRate = {
+          calcBasis: clientConfig.defaultCalcBasis,
+          ratePct: clientConfig.defaultRatePct,
+          fixedAmount: 0,
+        };
+      }
+    }
+    if (isExplicitBlankOrPlaceholderPayee && !rawRate) {
+      parsedRate = null;
+    }
 
     const desiredSpecs = [];
 
-    if (parsedRate) {
+    if (parsedRate && !isExplicitBlankOrPlaceholderPayee) {
       const parsedTerms = parseCrmCommissionTerms(rawTerms, clientConfig);
       const dealIsRetainer = Boolean(deal.retainerSeriesId || deal.isRetainer);
-      let resolvedPayee;
-      if (rawPayeeClean) {
-        resolvedPayee = await resolvePayee(rawPayeeClean);
-      } else if (matchingLeadRules.length > 0) {
-        const r = matchingLeadRules[0];
-        if (r.payeeType === "employee" && r.employeeId && empById.has(r.employeeId)) {
-          const emp = empById.get(r.employeeId);
-          resolvedPayee = {
-            payeeType: "employee",
-            employeeId: emp.id,
-            outgoingItemId: null,
-            payeeDisplayName: String(emp.employee_name || r.payeeDisplayName || "").trim(),
-          };
-        } else if (r.payeeType === "contractor") {
-          const expRow = await resolveExpenseRowForPayee({
-            preferredItemId: r.outgoingItemId && expById.has(r.outgoingItemId) ? r.outgoingItemId : null,
-            costType: "delivery",
+      const clientFallbackName = clientName || tenantKeyInfo?.client_name || "";
+      if (crmPayeeTokens.length > 0) {
+        const splitRates = splitCommissionRateEvenly(parsedRate, crmPayeeTokens.length);
+        for (let idx = 0; idx < crmPayeeTokens.length; idx++) {
+          const token = crmPayeeTokens[idx];
+          const resolvedPayee = await resolvePayee(token);
+          const rateSlice = splitRates[idx] || parsedRate;
+          desiredSpecs.push({
+            client_id: clientId,
+            client_name: clientFallbackName,
+            job_id: deal.jobId,
+            retainer_series_id: deal.retainerSeriesId,
+            tab_type: deal.tabType,
+            payee_type: resolvedPayee.payeeType,
+            employee_id: resolvedPayee.employeeId,
+            outgoing_item_id: resolvedPayee.outgoingItemId,
+            payee_display_name: resolvedPayee.payeeDisplayName,
+            calc_basis: rateSlice.calcBasis,
+            rate_pct: rateSlice.ratePct,
+            fixed_amount: rateSlice.fixedAmount,
+            payment_trigger: parsedTerms.paymentTrigger,
+            spread_months: parsedTerms.spreadMonths,
+            spread_anchor: parsedTerms.spreadAnchor,
+            retainer_duration_mode: dealIsRetainer ? parsedTerms.retainerDurationMode : "ongoing",
+            retainer_duration_months: dealIsRetainer ? parsedTerms.retainerDurationMonths : null,
+            timing_override_mode: "inherit",
+            source: "crm",
+            crm_locked: false,
+            crm_raw_payee: sanitizeJsonStringField(token).slice(0, 160),
+            crm_raw_rate: sanitizeJsonStringField(rawRate).slice(0, 160),
+            crm_raw_terms: sanitizeJsonStringField(rawTerms).slice(0, 240),
+            notes: "",
           });
-          const contr = r.outgoingItemId ? contrById.get(r.outgoingItemId) : null;
-          resolvedPayee = {
-            payeeType: "contractor",
-            employeeId: null,
-            outgoingItemId: expRow?.id || r.outgoingItemId || null,
-            payeeDisplayName: String(r.payeeDisplayName || contr?.name || "").trim(),
-          };
-        } else {
-          resolvedPayee = await resolvePayee(r.payeeDisplayName);
         }
       } else {
-        resolvedPayee = await resolvePayee("");
-      }
+        let resolvedPayee;
+        if (matchingLeadRules.length > 0) {
+          const r = matchingLeadRules[0];
+          if (r.payeeType === "employee" && r.employeeId && empById.has(r.employeeId)) {
+            const emp = empById.get(r.employeeId);
+            resolvedPayee = {
+              payeeType: "employee",
+              employeeId: emp.id,
+              outgoingItemId: null,
+              payeeDisplayName: String(emp.employee_name || r.payeeDisplayName || "").trim(),
+            };
+          } else if (r.payeeType === "contractor") {
+            const expRow = await resolveExpenseRowForPayee({
+              preferredItemId: r.outgoingItemId && expById.has(r.outgoingItemId) ? r.outgoingItemId : null,
+              costType: "delivery",
+            });
+            const contr = r.outgoingItemId ? contrById.get(r.outgoingItemId) : null;
+            resolvedPayee = {
+              payeeType: "contractor",
+              employeeId: null,
+              outgoingItemId: expRow?.id || r.outgoingItemId || null,
+              payeeDisplayName: String(r.payeeDisplayName || contr?.name || "").trim(),
+            };
+          } else {
+            resolvedPayee = await resolvePayee(r.payeeDisplayName);
+          }
+        } else {
+          resolvedPayee = await resolvePayee("");
+        }
 
-      desiredSpecs.push({
-        client_id: clientId,
-        client_name: clientName || tenantKeyInfo?.client_name || "",
-        job_id: deal.jobId,
-        retainer_series_id: deal.retainerSeriesId,
-        tab_type: deal.tabType,
-        payee_type: resolvedPayee.payeeType,
-        employee_id: resolvedPayee.employeeId,
-        outgoing_item_id: resolvedPayee.outgoingItemId,
-        payee_display_name: resolvedPayee.payeeDisplayName,
-        calc_basis: parsedRate.calcBasis,
-        rate_pct: parsedRate.ratePct,
-        fixed_amount: parsedRate.fixedAmount,
-        payment_trigger: parsedTerms.paymentTrigger,
-        spread_months: parsedTerms.spreadMonths,
-        spread_anchor: parsedTerms.spreadAnchor,
-        retainer_duration_mode: dealIsRetainer ? parsedTerms.retainerDurationMode : "ongoing",
-        retainer_duration_months: dealIsRetainer ? parsedTerms.retainerDurationMonths : null,
-        timing_override_mode: "inherit",
-        source: "crm",
-        crm_locked: false,
-        crm_raw_payee: sanitizeJsonStringField(rawPayeeClean).slice(0, 160),
-        crm_raw_rate: sanitizeJsonStringField(rawRate).slice(0, 160),
-        crm_raw_terms: sanitizeJsonStringField(rawTerms).slice(0, 240),
-        notes: "",
-      });
-    } else if (matchingLeadRules.length > 0) {
+        desiredSpecs.push({
+          client_id: clientId,
+          client_name: clientFallbackName,
+          job_id: deal.jobId,
+          retainer_series_id: deal.retainerSeriesId,
+          tab_type: deal.tabType,
+          payee_type: resolvedPayee.payeeType,
+          employee_id: resolvedPayee.employeeId,
+          outgoing_item_id: resolvedPayee.outgoingItemId,
+          payee_display_name: resolvedPayee.payeeDisplayName,
+          calc_basis: parsedRate.calcBasis,
+          rate_pct: parsedRate.ratePct,
+          fixed_amount: parsedRate.fixedAmount,
+          payment_trigger: parsedTerms.paymentTrigger,
+          spread_months: parsedTerms.spreadMonths,
+          spread_anchor: parsedTerms.spreadAnchor,
+          retainer_duration_mode: dealIsRetainer ? parsedTerms.retainerDurationMode : "ongoing",
+          retainer_duration_months: dealIsRetainer ? parsedTerms.retainerDurationMonths : null,
+          timing_override_mode: "inherit",
+          source: "crm",
+          crm_locked: false,
+          crm_raw_payee: sanitizeJsonStringField(rawPayeeRaw).slice(0, 160),
+          crm_raw_rate: sanitizeJsonStringField(rawRate).slice(0, 160),
+          crm_raw_terms: sanitizeJsonStringField(rawTerms).slice(0, 240),
+          notes: "",
+        });
+      }
+    } else if (matchingLeadRules.length > 0 && !isExplicitBlankOrPlaceholderPayee) {
       // Only apply lead-source rules if no manual or explicit CRM agreement exists on the deal
       const hasHigherPriorityAgr = existingForDeal.some(
         (a) => a.source === "manual" || a.source === "crm" || Boolean(a.crm_locked)
@@ -5652,13 +5764,48 @@ export async function reconcileClientCrmCommissions({
       }
     }
 
+    const crmDesiredList = desiredSpecs.filter((d) => d.source === "crm");
+    if (crmDesiredList.length > 0 && existingForDeal.some((a) => Boolean(a.crm_locked))) {
+      continue;
+    }
+
+    const matchedExistingAutoIds = new Set();
+    const singleCrmDesired = crmDesiredList.length === 1;
+    const existingAutoList = existingForDeal.filter((a) => a.source === "crm" || a.source === "lead_source_rule");
+    const singleExistingAuto = existingAutoList.length === 1;
+
     for (const desired of desiredSpecs) {
       if (desired.source === "crm") {
-        const existingAuto = existingForDeal.find(
-          (a) => a.source === "crm" || a.source === "lead_source_rule"
+        const duplicateManual = existingForDeal.find(
+          (a) =>
+            a.source === "manual" &&
+            ((desired.employee_id && a.employee_id === desired.employee_id) ||
+              (desired.outgoing_item_id &&
+                a.outgoing_item_id === desired.outgoing_item_id &&
+                normalizePayeeAliasKey(a.payee_display_name) === normalizePayeeAliasKey(desired.payee_display_name)))
         );
+        if (duplicateManual) continue;
+
+        const desiredRawNorm = normalizePayeeAliasKey(desired.crm_raw_payee);
+        const desiredDispNorm = normalizePayeeAliasKey(desired.payee_display_name);
+        const existingAuto =
+          existingForDeal.find(
+            (a) =>
+              (a.source === "crm" || a.source === "lead_source_rule") &&
+              !a.crm_locked &&
+              !matchedExistingAutoIds.has(a.id) &&
+              ((desired.employee_id && a.employee_id === desired.employee_id) ||
+                (desiredRawNorm && normalizePayeeAliasKey(a.crm_raw_payee) === desiredRawNorm) ||
+                (desired.payee_type !== "unlinked" &&
+                  desiredDispNorm &&
+                  normalizePayeeAliasKey(a.payee_display_name) === desiredDispNorm))
+          ) ||
+          (singleCrmDesired && singleExistingAuto && !existingAutoList[0].crm_locked && !matchedExistingAutoIds.has(existingAutoList[0].id)
+            ? existingAutoList[0]
+            : null);
+
         if (existingAuto) {
-          if (existingAuto.crm_locked) continue;
+          matchedExistingAutoIds.add(existingAuto.id);
           if (!crmAgreementFieldsDiffer_(existingAuto, desired)) continue;
           if (!dryRun) {
             const { error: updErr } = await supabase
@@ -5675,27 +5822,17 @@ export async function reconcileClientCrmCommissions({
           );
           continue;
         }
-        // Skip inserting if any locked manual/CRM agreement already owns this deal
-        if (existingForDeal.some((a) => Boolean(a.crm_locked))) continue;
-        // Skip inserting if manual agreement already exists for the exact same resolved payee
-        const duplicateManual = existingForDeal.find(
-          (a) =>
-            a.source === "manual" &&
-            ((desired.employee_id && a.employee_id === desired.employee_id) ||
-              (desired.outgoing_item_id &&
-                a.outgoing_item_id === desired.outgoing_item_id &&
-                normalizePayeeAliasKey(a.payee_display_name) === normalizePayeeAliasKey(desired.payee_display_name)))
-        );
-        if (duplicateManual) continue;
       } else if (desired.source === "lead_source_rule") {
         const existingRule = existingForDeal.find(
           (a) =>
             a.source === "lead_source_rule" &&
+            !matchedExistingAutoIds.has(a.id) &&
             ((desired.employee_id && a.employee_id === desired.employee_id) ||
               (desired.outgoing_item_id && a.outgoing_item_id === desired.outgoing_item_id) ||
               normalizePayeeAliasKey(a.payee_display_name) === normalizePayeeAliasKey(desired.payee_display_name))
         );
         if (existingRule) {
+          matchedExistingAutoIds.add(existingRule.id);
           if (existingRule.crm_locked) continue;
           if (!crmAgreementFieldsDiffer_(existingRule, desired)) continue;
           if (!dryRun) {
@@ -5722,12 +5859,65 @@ export async function reconcileClientCrmCommissions({
           .select("id")
           .single();
         if (insErr) throw new Error(`Failed creating CRM commission agreement: ${insErr.message}`);
-        existingForDeal.push({ ...desired, id: inserted?.id });
+        const newRow = { ...desired, id: inserted?.id };
+        existingForDeal.push(newRow);
+        existingAgreements.push(newRow);
+        if (inserted?.id) matchedExistingAutoIds.add(inserted.id);
       }
       createdCount++;
       logs.push(
         `[Commissions] Attached ${desired.source === "crm" ? "CRM" : "lead-source"} commission on ${deal.customerName || "Client"} — ${deal.jobName || "Job"} (${desired.payee_display_name}${desired.payee_type === "unlinked" ? " — unlinked" : ""}).`
       );
+    }
+
+    // Remove obsolete unlocked CRM split rows when a multi-payee CRM cell drops co-payees
+    if (crmDesiredList.length > 0) {
+      const staleAutoRows = existingForDeal.filter(
+        (a) =>
+          (a.source === "crm" || a.source === "lead_source_rule") &&
+          !a.crm_locked &&
+          a.id &&
+          !matchedExistingAutoIds.has(a.id) &&
+          !lockedCommissionIds.has(a.id)
+      );
+      for (const stale of staleAutoRows) {
+        if (!dryRun) {
+          const { data: staleInsts } = await fetchAllPagedRows(() =>
+            supabase
+              .from("pulse_job_commission_instalments")
+              .select("id")
+              .eq("client_id", clientId)
+              .eq("commission_id", stale.id)
+          );
+          const staleInstIds = (staleInsts || []).map((i) => i?.id).filter(Boolean);
+          if (staleInstIds.length > 0) {
+            await supabase
+              .from("pulse_contractor_entries")
+              .delete()
+              .eq("client_id", clientId)
+              .in("commission_instalment_id", staleInstIds);
+          }
+          await supabase
+            .from("pulse_job_commission_instalments")
+            .delete()
+            .eq("client_id", clientId)
+            .eq("commission_id", stale.id);
+          const { error: delAgrErr } = await supabase
+            .from("pulse_job_commissions")
+            .delete()
+            .eq("client_id", clientId)
+            .eq("id", stale.id);
+          if (delAgrErr) throw new Error(`Failed removing stale CRM split commission: ${delAgrErr.message}`);
+        }
+        const idxInDeal = existingForDeal.indexOf(stale);
+        if (idxInDeal >= 0) existingForDeal.splice(idxInDeal, 1);
+        const idxInAll = existingAgreements.indexOf(stale);
+        if (idxInAll >= 0) existingAgreements.splice(idxInAll, 1);
+        updatedCount++;
+        logs.push(
+          `[Commissions] Removed stale CRM split commission on ${deal.customerName || "Client"} — ${deal.jobName || "Job"} (${stale.payee_display_name || "Unlinked"}).`
+        );
+      }
     }
   }
 

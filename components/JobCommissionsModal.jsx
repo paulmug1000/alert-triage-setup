@@ -14,11 +14,15 @@ const TRIGGER_LABELS = {
   custom_split: "Custom milestone split",
 };
 
-const BASIS_LABELS = {
-  pct_fee_revenue: "Percentage of fee revenue",
-  pct_gross_margin: "Percentage of gross margin",
-  fixed_amount: "Fixed amount",
-};
+function getBasisLabels(isJobCosting = false) {
+  return {
+    pct_fee_revenue: "Percentage of full revenue",
+    pct_gross_margin: isJobCosting
+      ? "Percentage of revenue minus external costs"
+      : "Percentage of revenue minus direct costs",
+    fixed_amount: "Fixed amount",
+  };
+}
 
 const RETAINER_MODE_LABELS = {
   ongoing: "Ongoing",
@@ -52,6 +56,18 @@ function fmtPulseDate(val, fallback = "—") {
 }
 
 function getDefaultAgreementForm(settings = {}) {
+  const defBasis =
+    settings?.defaultCalcBasis && settings.defaultCalcBasis !== "none"
+      ? settings.defaultCalcBasis
+      : "pct_fee_revenue";
+  const defRate =
+    defBasis !== "fixed_amount" && Number(settings?.defaultRatePct) > 0
+      ? String(Math.round(Number(settings.defaultRatePct) * 10000) / 100)
+      : "10";
+  const defFixed =
+    defBasis === "fixed_amount" && Number(settings?.defaultFixedAmount) > 0
+      ? String(Number(settings.defaultFixedAmount))
+      : "";
   return {
     id: null,
     payeeType: "contractor",
@@ -67,9 +83,9 @@ function getDefaultAgreementForm(settings = {}) {
       settings?.defaultPayeeDeliveryPct !== undefined
         ? String(Math.round(Number(settings.defaultPayeeDeliveryPct) * 100))
         : "100",
-    calcBasis: "pct_fee_revenue",
-    ratePct: "10",
-    fixedAmount: "",
+    calcBasis: defBasis,
+    ratePct: defRate,
+    fixedAmount: defFixed,
     paymentTrigger: settings?.defaultPaymentTrigger || "on_client_payment",
     spreadMonths: String(settings?.defaultSpreadMonths || 3),
     spreadAnchor: settings?.defaultSpreadAnchor || "confirmation",
@@ -107,7 +123,17 @@ export default function JobCommissionsModal({
   const [selectedDealKey, setSelectedDealKey] = useState("");
   const [dealSearch, setDealSearch] = useState("");
 
-  const [showForm, setShowForm] = useState(false);
+  const [showForm, setShowForm] = useState(() => {
+    if (!isOpen) return false;
+    if (!deal) return true;
+    const list = Array.isArray(commissionsData?.agreements) ? commissionsData.agreements : null;
+    if (!list) return false;
+    return !list.some((a) => {
+      if (deal.retainerSeriesId && a.retainerSeriesId === deal.retainerSeriesId) return true;
+      if (deal.jobId && a.jobId === deal.jobId) return true;
+      return false;
+    });
+  });
   const [form, setForm] = useState(() => getDefaultAgreementForm(commissionsData?.settings));
   const [expandedAgrIds, setExpandedAgrIds] = useState(() => new Set());
   const [editingInstId, setEditingInstId] = useState(null);
@@ -195,7 +221,15 @@ export default function JobCommissionsModal({
   }, [availableDeals, dealSearch]);
 
   const activeDeal = useMemo(() => {
-    if (deal) return deal;
+    if (deal) {
+      const matched =
+        availableDeals.find((d) => {
+          if (deal.retainerSeriesId && d.retainerSeriesId === deal.retainerSeriesId) return true;
+          if (deal.jobId && d.jobId === deal.jobId) return true;
+          return false;
+        }) || null;
+      return matched ? { ...deal, ...matched } : deal;
+    }
     if (!selectedDealKey) return null;
     return availableDeals.find((d) => d.dealKey === selectedDealKey) || null;
   }, [deal, selectedDealKey, availableDeals]);
@@ -229,10 +263,14 @@ export default function JobCommissionsModal({
 
   const fmtErr = (msg) => (isSysAdmin ? String(msg || "Operation failed.") : sanitizeSpreadsheetTerms(String(msg || "Operation failed.")));
 
+  const isJobCostingDeal = Boolean(activeDeal?.isJobCosting ?? activeData?.isJobCosting);
+  const basisLabels = useMemo(() => getBasisLabels(isJobCostingDeal), [isJobCostingDeal]);
   const feeRevenueNum = Number(activeDeal?.feeRevenue) || 0;
   const rechargedNum = Number(activeDeal?.rechargedExpenses) || 0;
   const directCostsNum = Number(activeDeal?.directCosts) || 0;
-  const grossProfitNum = Math.round((feeRevenueNum - directCostsNum) * 100) / 100;
+  const externalCostsNum = Number(activeDeal?.externalCosts) || 0;
+  const deductibleCostsNum = isJobCostingDeal ? externalCostsNum : directCostsNum;
+  const netCommissionableRevNum = Math.round((feeRevenueNum - deductibleCostsNum) * 100) / 100;
 
   const dealTotalCommission = useMemo(() => {
     if (!activeDeal) return 0;
@@ -250,9 +288,9 @@ export default function JobCommissionsModal({
     const rate = Math.max(0, Math.min(100, parseFloat(form.ratePct) || 0)) / 100;
     const fixed = Math.max(0, parseFloat(form.fixedAmount) || 0);
     if (form.calcBasis === "fixed_amount") return Math.round(fixed * 100) / 100;
-    if (form.calcBasis === "pct_gross_margin") return Math.round(Math.max(0, grossProfitNum) * rate * 100) / 100;
+    if (form.calcBasis === "pct_gross_margin") return Math.round(Math.max(0, netCommissionableRevNum) * rate * 100) / 100;
     return Math.round(Math.max(0, feeRevenueNum) * rate * 100) / 100;
-  }, [form.calcBasis, form.ratePct, form.fixedAmount, feeRevenueNum, grossProfitNum]);
+  }, [form.calcBasis, form.ratePct, form.fixedAmount, feeRevenueNum, netCommissionableRevNum]);
 
   const postCommissionMutation = async (bodyObj) => {
     const res =
@@ -814,9 +852,11 @@ export default function JobCommissionsModal({
                 )}
               </div>
               <div>
-                <div style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>Direct costs</div>
+                <div style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                  {isJobCostingDeal ? "External costs" : "Direct costs"}
+                </div>
                 <div style={{ fontSize: "14px", fontWeight: 700, color: "#334155", marginTop: "2px" }}>
-                  {fmtMoney(directCostsNum, currencySymbol, thousandsSeparator)}
+                  {fmtMoney(deductibleCostsNum, currencySymbol, thousandsSeparator)}
                 </div>
               </div>
               <div>
@@ -861,10 +901,17 @@ export default function JobCommissionsModal({
               {dealAgreements.map((agr) => {
                 const insts = instalmentsByAgreementId.get(agr.id) || [];
                 const isExpanded = expandedAgrIds.has(agr.id);
+                const agrIsJc = Boolean(agr.isJobCosting ?? isJobCostingDeal);
                 const basisText =
                   agr.calcBasis === "fixed_amount"
                     ? `Fixed ${fmtMoney(agr.fixedAmount, currencySymbol, thousandsSeparator)}`
-                    : `${Math.round(Number(agr.ratePct || 0) * 10000) / 100}% of ${agr.calcBasis === "pct_gross_margin" ? "gross margin" : "fee revenue"}`;
+                    : `${Math.round(Number(agr.ratePct || 0) * 10000) / 100}% of ${
+                        agr.calcBasis === "pct_gross_margin"
+                          ? agrIsJc
+                            ? "revenue minus external costs"
+                            : "revenue minus direct costs"
+                          : "full revenue"
+                      }`;
                 return (
                   <div key={agr.id} style={{ border: "1px solid #cbd5e1", borderRadius: "8px", overflow: "hidden", background: "#ffffff" }}>
                     <div
@@ -1417,7 +1464,7 @@ export default function JobCommissionsModal({
                     onChange={(e) => setForm((p) => ({ ...p, calcBasis: e.target.value }))}
                     style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
                   >
-                    {Object.entries(BASIS_LABELS).map(([k, lbl]) => (
+                    {Object.entries(basisLabels).map(([k, lbl]) => (
                       <option key={k} value={k}>{lbl}</option>
                     ))}
                   </select>
@@ -1463,6 +1510,52 @@ export default function JobCommissionsModal({
                   {activeDeal?.isRetainer ? " / period" : ""}
                 </div>
               </div>
+
+              {form.calcBasis !== "fixed_amount" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+                  <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>
+                    Commission payable on
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "8px" }}>
+                    <button
+                      type="button"
+                      onClick={() => setForm((p) => ({ ...p, calcBasis: "pct_fee_revenue" }))}
+                      style={{
+                        textAlign: "left",
+                        padding: "7px 10px",
+                        borderRadius: "6px",
+                        border: form.calcBasis === "pct_fee_revenue" ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
+                        background: form.calcBasis === "pct_fee_revenue" ? "#eff6ff" : "#ffffff",
+                        color: form.calcBasis === "pct_fee_revenue" ? "#0047AB" : "#334155",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        fontFamily: "inherit",
+                      }}
+                    >
+                      Full revenue ({fmtMoney(feeRevenueNum, currencySymbol, thousandsSeparator)})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setForm((p) => ({ ...p, calcBasis: "pct_gross_margin" }))}
+                      style={{
+                        textAlign: "left",
+                        padding: "7px 10px",
+                        borderRadius: "6px",
+                        border: form.calcBasis === "pct_gross_margin" ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
+                        background: form.calcBasis === "pct_gross_margin" ? "#eff6ff" : "#ffffff",
+                        color: form.calcBasis === "pct_gross_margin" ? "#0047AB" : "#334155",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        fontFamily: "inherit",
+                      }}
+                    >
+                      {isJobCostingDeal ? "Revenue minus external costs" : "Revenue minus direct costs"} ({fmtMoney(Math.max(0, netCommissionableRevNum), currencySymbol, thousandsSeparator)})
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Payment Trigger & Timing Override */}
               <div className="job-comm-trigger-grid">

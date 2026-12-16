@@ -1177,4 +1177,271 @@ test("Cat105.9: commission_payable_on_payment View job target & client-scoped Op
     commViewSrc.includes("resolveCommissionsClient") && commViewSrc.includes("userClearedClientRef"),
     "CommissionsView must resolve initialClient by clientId/clientName and guard Back with userClearedClientRef"
   );
+  assert.ok(commViewSrc.includes("Default calculation basis"), "CommissionsView must expose client-level Default calculation basis");
+});
+
+test("Cat105.10: multi-payee CRM splitting, placeholders, known ampersand company preservation, default rate fallback, and jc_prop_succ_fee_pct > 0 skip", async () => {
+  const {
+    extractCrmCommissionPayeeNames,
+    splitCommissionRateEvenly,
+    normalizeClientCommissionsConfig,
+    normalizePayeeAliasKey,
+  } = await import("../../services/commissionsScheduleEngine.js");
+  const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+  const { reconcileClientCrmCommissions } = await import("../../services/commissionsService.js");
+
+  const knownSingleKeys = new Set([
+    normalizePayeeAliasKey("N&O"),
+    normalizePayeeAliasKey("Noughts & Ones"),
+    normalizePayeeAliasKey("Smith & Co Ltd"),
+  ]);
+  assert.deepEqual(extractCrmCommissionPayeeNames("Patrick + Gareth", { knownSingleKeys }), ["Patrick", "Gareth"]);
+  assert.deepEqual(extractCrmCommissionPayeeNames("Charli, Jen + Gareth", { knownSingleKeys }), ["Charli", "Jen", "Gareth"]);
+  assert.deepEqual(extractCrmCommissionPayeeNames("Patrick, Gareth and Will", { knownSingleKeys }), ["Patrick", "Gareth", "Will"]);
+  assert.deepEqual(extractCrmCommissionPayeeNames("Gareth/Patrick", { knownSingleKeys }), ["Gareth", "Patrick"]);
+  assert.deepEqual(extractCrmCommissionPayeeNames("Charli & Patrick", { knownSingleKeys }), ["Charli", "Patrick"]);
+  assert.deepEqual(extractCrmCommissionPayeeNames("TBC", { knownSingleKeys }), []);
+  assert.deepEqual(extractCrmCommissionPayeeNames("N&O", { knownSingleKeys }), ["N&O"]);
+  assert.deepEqual(extractCrmCommissionPayeeNames("Noughts & Ones", { knownSingleKeys }), ["Noughts & Ones"]);
+  assert.deepEqual(extractCrmCommissionPayeeNames("Apex & Co Ltd", { knownSingleKeys }), ["Apex & Co Ltd"]);
+
+  const pctTwo = splitCommissionRateEvenly({ calcBasis: "pct_fee_revenue", ratePct: 0.1, fixedAmount: 0 }, 2);
+  assert.deepEqual(pctTwo, [
+    { calcBasis: "pct_fee_revenue", ratePct: 0.05, fixedAmount: 0 },
+    { calcBasis: "pct_fee_revenue", ratePct: 0.05, fixedAmount: 0 },
+  ]);
+  const pctThree = splitCommissionRateEvenly({ calcBasis: "pct_gross_margin", ratePct: 0.1, fixedAmount: 0 }, 3);
+  assert.equal(pctThree.length, 3);
+  assert.equal(pctThree[0].ratePct, 0.033333);
+  const fixedTwo = splitCommissionRateEvenly({ calcBasis: "fixed_amount", ratePct: 0, fixedAmount: 100.01 }, 2);
+  assert.deepEqual(fixedTwo.map((x) => x.fixedAmount), [50.01, 50]);
+
+  const normWithDefaults = normalizeClientCommissionsConfig({
+    defaultCalcBasis: "pct_gross_margin",
+    defaultRatePct: 10,
+  });
+  assert.equal(normWithDefaults.defaultCalcBasis, "pct_gross_margin");
+  assert.equal(normWithDefaults.defaultRatePct, 0.1);
+  assert.equal(normWithDefaults.defaultFixedAmount, 0);
+
+  const clientId = "99999999-9999-4999-8999-999999999911";
+  const jobMultiId = "99999999-9999-4999-8999-999999999921";
+  const jobTripleId = "99999999-9999-4999-8999-999999999922";
+  const jobTbcId = "99999999-9999-4999-8999-999999999923";
+  const jobLegacyFeeId = "99999999-9999-4999-8999-999999999924";
+  const expRowId = "99999999-9999-4999-8999-999999999931";
+
+  invalidateTenantKeyInfoCache();
+  const stub = createStage4SupabaseStub({
+    tenant_key_info: [
+      {
+        client_id: clientId,
+        client_name: "Beyond Test",
+        fy_start_date: "2026-04-01",
+        sheet_fy_start_date: "2026-04-01",
+        fy_count: 3,
+        job_costing_style: "JobCosting",
+        payroll_tax_tables: {},
+        connector_state: { crm_raw_headers: ["Client", "BD Leads"] },
+        key_info_extra: {
+          commissions: {
+            enabled: true,
+            defaultCalcBasis: "pct_gross_margin",
+            defaultRatePct: 0.1,
+            defaultPaymentTrigger: "on_client_invoice",
+            deliveryExpenseItemId: expRowId,
+            crmFieldMappings: {
+              commissionPayee: "BD Leads",
+              commissionRateOrAmount: "",
+              commissionTerms: "",
+            },
+            externalPayees: [
+              { id: "ext1", name: "Tune In Limited", defaultCostType: "delivery", vatApplicable: "Yes" },
+              { id: "ext2", name: "Growth Perspective Ltd", defaultCostType: "delivery", vatApplicable: "Yes" },
+              { id: "ext3", name: "Jen Co", defaultCostType: "delivery", vatApplicable: "No" },
+            ],
+          },
+        },
+      },
+    ],
+    pulse_outgoing_items: [
+      {
+        id: expRowId,
+        client_id: clientId,
+        name: "Successful proposal development fees",
+        section: "expense",
+        row_type: "item",
+        sheet_row_num: 153,
+        delivery_pct: 1,
+        vat_applicable: "Yes",
+      },
+    ],
+    pulse_commission_payee_aliases: [
+      {
+        id: "al-p",
+        client_id: clientId,
+        alias_normalized: "patrick",
+        alias_raw: "Patrick",
+        payee_type: "contractor",
+        employee_id: null,
+        outgoing_item_id: expRowId,
+      },
+      {
+        id: "al-g",
+        client_id: clientId,
+        alias_normalized: "gareth",
+        alias_raw: "Gareth",
+        payee_type: "contractor",
+        employee_id: null,
+        outgoing_item_id: expRowId,
+      },
+      {
+        id: "al-j",
+        client_id: clientId,
+        alias_normalized: "jen",
+        alias_raw: "Jen",
+        payee_type: "contractor",
+        employee_id: null,
+        outgoing_item_id: expRowId,
+      },
+    ],
+    pulse_jobs: [
+      {
+        id: jobMultiId,
+        client_id: clientId,
+        tab_type: "confirmed",
+        customer_name: "Next 15",
+        job_name: "Sport Coaching",
+        project_code: "P-MULTI",
+        revenue: 68000,
+        start_date: "2027-01-15",
+        end_date: "2027-03-31",
+        is_job_costing: true,
+        jc_job_revenue: 68000,
+        jc_external_costs: 8000,
+        jc_prop_succ_fee_pct: 0,
+      },
+      {
+        id: jobTripleId,
+        client_id: clientId,
+        tab_type: "pipeline",
+        customer_name: "UK Agri-tech",
+        job_name: "121 Coaching",
+        project_code: "P-TRIPLE",
+        revenue: 15000,
+        start_date: "2027-02-01",
+        end_date: "2027-04-30",
+        likelihood_pct: 0.5,
+        is_job_costing: true,
+        jc_job_revenue: 15000,
+        jc_external_costs: 0,
+        jc_prop_succ_fee_pct: 0,
+      },
+      {
+        id: jobTbcId,
+        client_id: clientId,
+        tab_type: "pipeline",
+        customer_name: "Bare Biology",
+        job_name: "Op Model",
+        project_code: "P-TBC",
+        revenue: 10000,
+        likelihood_pct: 0.25,
+        is_job_costing: true,
+        jc_prop_succ_fee_pct: 0,
+      },
+      {
+        id: jobLegacyFeeId,
+        client_id: clientId,
+        tab_type: "confirmed",
+        customer_name: "Legacy Corp",
+        job_name: "Old Job",
+        project_code: "P-LEGACY",
+        revenue: 25000,
+        is_job_costing: true,
+        jc_prop_succ_fee_pct: 0.1,
+      },
+    ],
+    crm_deals_raw: [
+      {
+        id: "crm-1",
+        client_id: clientId,
+        external_id: "P-MULTI",
+        project_code: "P-MULTI",
+        company_name: "Next 15",
+        deal_name: "Sport Coaching",
+        matched_job_id: jobMultiId,
+        raw_payload: { "BD Leads": "Patrick + Gareth" },
+      },
+      {
+        id: "crm-2",
+        client_id: clientId,
+        external_id: "P-TRIPLE",
+        project_code: "P-TRIPLE",
+        company_name: "UK Agri-tech",
+        deal_name: "121 Coaching",
+        matched_job_id: jobTripleId,
+        raw_payload: { "BD Leads": "Charli, Jen + Gareth" },
+      },
+      {
+        id: "crm-3",
+        client_id: clientId,
+        external_id: "P-TBC",
+        project_code: "P-TBC",
+        company_name: "Bare Biology",
+        deal_name: "Op Model",
+        matched_job_id: jobTbcId,
+        raw_payload: { "BD Leads": "TBC" },
+      },
+      {
+        id: "crm-4",
+        client_id: clientId,
+        external_id: "P-LEGACY",
+        project_code: "P-LEGACY",
+        company_name: "Legacy Corp",
+        deal_name: "Old Job",
+        matched_job_id: jobLegacyFeeId,
+        raw_payload: { "BD Leads": "Patrick + Gareth" },
+      },
+    ],
+  });
+
+  // Update alias target display names in settings so resolved payees get clean names
+  stub.tables.tenant_key_info[0].key_info_extra.commissions.aliasTargetNames = {
+    patrick: "Tune In Limited",
+    gareth: "Growth Perspective Ltd",
+    jen: "Jen Co",
+  };
+
+  const r1 = await reconcileClientCrmCommissions({ clientId, clientName: "Beyond Test", supabase: stub });
+  assert.equal(r1.createdCount, 5); // 2 for P-MULTI + 3 for P-TRIPLE; P-TBC & P-LEGACY skipped
+  assert.equal(stub.tables.pulse_job_commissions.filter((a) => a.job_id === jobTbcId).length, 0);
+  assert.equal(stub.tables.pulse_job_commissions.filter((a) => a.job_id === jobLegacyFeeId).length, 0);
+
+  const multiAgrs = stub.tables.pulse_job_commissions.filter((a) => a.job_id === jobMultiId);
+  assert.equal(multiAgrs.length, 2);
+  assert.deepEqual(multiAgrs.map((a) => a.rate_pct), [0.05, 0.05]);
+  assert.equal(multiAgrs[0].calc_basis, "pct_gross_margin");
+  assert.equal(multiAgrs[0].payment_trigger, "on_client_invoice");
+  assert.equal(multiAgrs[0].payee_display_name, "Tune In Limited");
+  assert.equal(multiAgrs[1].payee_display_name, "Growth Perspective Ltd");
+
+  const tripleAgrs = stub.tables.pulse_job_commissions.filter((a) => a.job_id === jobTripleId);
+  assert.equal(tripleAgrs.length, 3);
+  assert.deepEqual(tripleAgrs.map((a) => a.rate_pct), [0.033333, 0.033333, 0.033333]);
+  const charliAgr = tripleAgrs.find((a) => a.crm_raw_payee === "Charli");
+  assert.equal(charliAgr?.payee_type, "unlinked");
+
+  // Re-running is 100% idempotent
+  const r2 = await reconcileClientCrmCommissions({ clientId, clientName: "Beyond Test", supabase: stub });
+  assert.equal(r2.createdCount, 0);
+  assert.equal(r2.updatedCount, 0);
+
+  // Editing "Patrick + Gareth" -> "Patrick" updates Patrick to 10% and removes Gareth's stale unlocked row
+  stub.tables.crm_deals_raw[0].raw_payload["BD Leads"] = "Patrick";
+  const r3 = await reconcileClientCrmCommissions({ clientId, clientName: "Beyond Test", supabase: stub });
+  assert.ok(r3.updatedCount >= 2);
+  const afterEdit = stub.tables.pulse_job_commissions.filter((a) => a.job_id === jobMultiId);
+  assert.equal(afterEdit.length, 1);
+  assert.equal(afterEdit[0].payee_display_name, "Tune In Limited");
+  assert.equal(afterEdit[0].rate_pct, 0.1);
 });

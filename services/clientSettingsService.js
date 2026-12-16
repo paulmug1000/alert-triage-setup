@@ -207,6 +207,14 @@ export async function invalidateClientSettingsOnlyCache(clientName, { includeCrm
   }
 }
 
+function extractCrmHeaderLists_(headerRow) {
+  const rawCrmHeaders = Array.isArray(headerRow)
+    ? headerRow.map((h) => String(h ?? "").trim())
+    : [];
+  const availableCrmHeaders = rawCrmHeaders.filter(Boolean);
+  return { rawCrmHeaders, availableCrmHeaders };
+}
+
 function sanitizeCachedSettings_(parsed) {
   if (!parsed || typeof parsed !== "object") return parsed;
   const clone = { ...parsed };
@@ -329,7 +337,7 @@ async function readSparseTabsFromSupabase_({ clientName, masterSheetId, clientSh
                 };
               }
               if (Array.isArray(syncCfg.crm_raw_headers)) {
-                result.dataFromCrmRow1 = syncCfg.crm_raw_headers.map((h) => String(h ?? "").trim()).filter(Boolean);
+                result.dataFromCrmRow1 = syncCfg.crm_raw_headers.map((h) => String(h ?? "").trim());
               }
             }
           } catch { }
@@ -633,9 +641,7 @@ function buildSettingsObjectFromRelational_({
 
   const crmConn = effectiveTki?.crm_connection_config || {};
   const excelConn = crmConn.excel || {};
-  const availableCrmHeaders = Array.isArray(syncCfg?.crm_raw_headers)
-    ? syncCfg.crm_raw_headers.map((h) => String(h ?? "").trim()).filter(Boolean)
-    : [];
+  const { rawCrmHeaders, availableCrmHeaders } = extractCrmHeaderLists_(syncCfg?.crm_raw_headers);
 
   const stdLeadSources = Array.isArray(effectiveTki?.standard_lead_sources)
     ? effectiveTki.standard_lead_sources
@@ -784,6 +790,7 @@ function buildSettingsObjectFromRelational_({
           commissionDefaults: extractCrmCommissionDefaults_(normCommCfg),
         };
       })(),
+      rawCrmHeaders,
       availableCrmHeaders,
       rawCrmRows: [],
       jobDefinitions,
@@ -1024,11 +1031,13 @@ export async function getClientSettings({
         if (includeCrmPreview) {
           const dfcGrid = crmPrevGrids?.dfcGrid || [];
           const crmListGrid = crmPrevGrids?.crmListGrid || [];
+          const { rawCrmHeaders: prevRawHeaders, availableCrmHeaders: prevAvailHeaders } = extractCrmHeaderLists_(dfcGrid[0]);
           settings = {
             ...settings,
             crm: {
               ...settings.crm,
-              availableCrmHeaders: (dfcGrid[0] || []).map((h) => String(h || "").trim()).filter(Boolean),
+              rawCrmHeaders: prevRawHeaders,
+              availableCrmHeaders: prevAvailHeaders,
               rawCrmRows: dfcGrid.slice(1),
               previewMappedJobs: sliceNonEmptyCrmColumns_(crmListGrid, 3, 0, 12),
               previewConfirmedJobs: sliceNonEmptyCrmColumns_(crmListGrid, 3, 103, 115),
@@ -1215,6 +1224,7 @@ export async function getClientSettings({
     ? sparse.crmListRow2.pipelineExcludedStatuses
     : String(getFb("crmPipeExcl")?.[0]?.[0] || "").trim(); // EE2
 
+  let rawCrmHeaders = [];
   let availableCrmHeaders = [];
   let rawCrmRows = [];
   let previewMappedJobs = [];
@@ -1224,16 +1234,14 @@ export async function getClientSettings({
 
   if (includeCrmPreview) {
     const rawCrmData = getFb("crmDataAll") || [];
-    availableCrmHeaders = (rawCrmData[0] || []).map(h => String(h || "").trim()).filter(Boolean);
+    ({ rawCrmHeaders, availableCrmHeaders } = extractCrmHeaderLists_(rawCrmData[0]));
     rawCrmRows = rawCrmData.slice(1);
     previewMappedJobs = (getFb("crmPreviewMapped") || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
     previewConfirmedJobs = (getFb("crmPreviewConf") || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
     previewPipelineJobs = (getFb("crmPreviewPipe") || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
     crmPreviewLoaded = true;
   } else {
-    availableCrmHeaders = sparse.dataFromCrmRow1
-      ? sparse.dataFromCrmRow1
-      : ((getFb("crmHeadersOnly")?.[0] || []).map(h => String(h || "").trim()).filter(Boolean));
+    ({ rawCrmHeaders, availableCrmHeaders } = extractCrmHeaderLists_(sparse.dataFromCrmRow1 || getFb("crmHeadersOnly")?.[0]));
   }
 
   // Check if A120 is an IMPORTRANGE formula
@@ -1516,6 +1524,7 @@ export async function getClientSettings({
             commissionDefaults: extractCrmCommissionDefaults_(normCommCfg),
           };
         })(),
+        rawCrmHeaders,
         availableCrmHeaders,
         rawCrmRows,
         jobDefinitions: {
@@ -1696,7 +1705,7 @@ export async function getClientCrmPreview({ clientName, masterSheetId, bypassCac
 
   if (!bypassCache) {
     const memCached = memoryCache.get(crmPreviewKey);
-    if (memCached && typeof memCached === "object") {
+    if (memCached && typeof memCached === "object" && Array.isArray(memCached.rawCrmHeaders)) {
       return { ...memCached, fromCache: true };
     }
 
@@ -1708,8 +1717,10 @@ export async function getClientCrmPreview({ clientName, masterSheetId, bypassCac
         const cached = await redisClient.get(crmPreviewKey);
         if (cached) {
           const parsed = JSON.parse(cached);
-          memoryCache.set(crmPreviewKey, parsed, L1_SETTINGS_TTL);
-          return { ...parsed, fromCache: true };
+          if (parsed && typeof parsed === "object" && Array.isArray(parsed.rawCrmHeaders)) {
+            memoryCache.set(crmPreviewKey, parsed, L1_SETTINGS_TTL);
+            return { ...parsed, fromCache: true };
+          }
         }
       }
     } catch (err) {
@@ -1720,6 +1731,7 @@ export async function getClientCrmPreview({ clientName, masterSheetId, bypassCac
   const cleanMasterId = unwrapSheetId(masterSheetId);
   const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: cleanMasterId }).catch(() => null);
 
+  let rawCrmHeaders = [];
   let availableCrmHeaders = [];
   let rawCrmRows = [];
   let previewMappedJobs = [];
@@ -1728,7 +1740,7 @@ export async function getClientCrmPreview({ clientName, masterSheetId, bypassCac
 
   if (isPureRelationalMasterCtx_(supaCtx)) {
     const { dfcGrid, crmListGrid } = await loadRelationalCrmPreviewGrids_(supaCtx);
-    availableCrmHeaders = (dfcGrid[0] || []).map(h => String(h || "").trim()).filter(Boolean);
+    ({ rawCrmHeaders, availableCrmHeaders } = extractCrmHeaderLists_(dfcGrid[0]));
     rawCrmRows = dfcGrid.slice(1);
     previewMappedJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 0, 12);
     previewConfirmedJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 103, 115);
@@ -1748,7 +1760,7 @@ export async function getClientCrmPreview({ clientName, masterSheetId, bypassCac
 
     const cVals = crmResp.data.valueRanges || [];
     const rawCrmData = cVals[0]?.values || [];
-    availableCrmHeaders = (rawCrmData[0] || []).map(h => String(h || "").trim()).filter(Boolean);
+    ({ rawCrmHeaders, availableCrmHeaders } = extractCrmHeaderLists_(rawCrmData[0]));
     rawCrmRows = rawCrmData.slice(1);
     previewMappedJobs = (cVals[1]?.values || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
     previewConfirmedJobs = (cVals[2]?.values || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
@@ -1756,6 +1768,7 @@ export async function getClientCrmPreview({ clientName, masterSheetId, bypassCac
   }
 
   const payload = {
+    rawCrmHeaders,
     availableCrmHeaders,
     rawCrmRows,
     previewMappedJobs,
@@ -4143,7 +4156,7 @@ export async function pullCrmDataService({ clientName, masterSheetId, userEmail 
   });
   invalidateClientRelationalMasterCache(supaCtx.clientName || clientName);
   const { dfcGrid, crmListGrid } = await loadRelationalCrmPreviewGrids_(supaCtx);
-  const availableCrmHeaders = (dfcGrid[0] || []).map(h => String(h || "").trim()).filter(Boolean);
+  const { rawCrmHeaders, availableCrmHeaders } = extractCrmHeaderLists_(dfcGrid[0]);
   const rawCrmRows = dfcGrid.slice(1);
   const previewMappedJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 0, 12);
   const previewConfirmedJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 103, 115);
@@ -4165,6 +4178,7 @@ export async function pullCrmDataService({ clientName, masterSheetId, userEmail 
     message: pullResult?.uiAlerts?.length
       ? pullResult.uiAlerts.join(" | ")
       : `Pulled ${dealsPulled} ${dealsPulled === 1 ? "row" : "rows"} from ${crmTool}.`,
+    rawCrmHeaders,
     availableCrmHeaders,
     rawCrmRows,
     previewMappedJobs,

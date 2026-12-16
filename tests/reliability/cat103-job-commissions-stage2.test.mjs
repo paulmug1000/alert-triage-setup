@@ -599,7 +599,43 @@ test("Cat103: Stage 2 UI components render cleanly via SSR", () => {
       })
     );
 
-    return { pmaNoClientHtml, pmaWithClientHtml, pmaScheduleHtml, portalStandardHtml, portalScheduleHtml, portalRestrictedHtml, modalHtml };
+    const jcModalHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(JobCommissionsModal, {
+        isOpen: true,
+        onClose: () => {},
+        surface: "pma",
+        clientId: "11111111-1111-4111-8111-111111111111",
+        clientName: "BtB Test",
+        deal: {
+          jobId: "55555555-5555-4555-8555-555555555555",
+          tabType: "confirmed",
+          customerName: "Transform UK",
+          jobName: "Domains Dialogue",
+          isJobCosting: true,
+          feeRevenue: 6000,
+          directCosts: 4800,
+          externalCosts: 1540,
+        },
+        commissionsData: {
+          schemaReady: true,
+          isJobCosting: true,
+          settings: {
+            defaultPaymentTrigger: "on_client_invoice",
+            defaultCalcBasis: "pct_gross_margin",
+            defaultRatePct: 0.1,
+          },
+          agreements: [],
+          instalments: [],
+          employees: [],
+          contractors: [],
+          deals: [],
+          jobTotalsByJobId: {},
+          seriesTotalsBySeriesId: {},
+        },
+      })
+    );
+
+    return { pmaNoClientHtml, pmaWithClientHtml, pmaScheduleHtml, portalStandardHtml, portalScheduleHtml, portalRestrictedHtml, modalHtml, jcModalHtml };
   });
 
   assert.match(htmlResults.pmaNoClientHtml, /Commissions/);
@@ -625,7 +661,39 @@ test("Cat103: Stage 2 UI components render cleanly via SSR", () => {
   assert.match(htmlResults.modalHtml, /Fee revenue/);
   assert.match(htmlResults.modalHtml, /Direct costs/);
   assert.match(htmlResults.modalHtml, /Total commission/);
+  assert.match(htmlResults.modalHtml, /Commission payable on/);
+  assert.match(htmlResults.modalHtml, /Full revenue \(£10,000\)/);
+  assert.match(htmlResults.modalHtml, /Revenue minus direct costs \(£9,000\)/);
   assert.doesNotMatch(htmlResults.modalHtml, /Gross margin|Margin after commission/);
+
+  assert.match(htmlResults.jcModalHtml, /External costs/);
+  assert.match(htmlResults.jcModalHtml, /£1,540/);
+  assert.match(htmlResults.jcModalHtml, /Full revenue \(£6,000\)/);
+  assert.match(htmlResults.jcModalHtml, /Revenue minus external costs \(£4,460\)/);
+});
+
+test("Cat103: computeJobFeeAndMarginForCommission deducts jc_external_costs (not contractor day-rates) for Job Costing jobs", async () => {
+  const { computeJobFeeAndMarginForCommission } = await import("../../services/commissionsScheduleEngine.js");
+  const stdRes = computeJobFeeAndMarginForCommission({
+    revenue: 10000,
+    direct_costs: 2500,
+    is_job_costing: false,
+  });
+  assert.equal(stdRes.deductibleCosts, 2500);
+  assert.equal(stdRes.grossMargin, 7500);
+
+  const jcRes = computeJobFeeAndMarginForCommission({
+    revenue: 6000,
+    direct_costs: 4800,
+    is_job_costing: true,
+    jc_job_revenue: 6000,
+    jc_contractor_costs: 3260,
+    jc_external_costs: 1540,
+  });
+  assert.equal(jcRes.isJobCosting, true);
+  assert.equal(jcRes.externalCosts, 1540);
+  assert.equal(jcRes.deductibleCosts, 1540);
+  assert.equal(jcRes.grossMargin, 4460);
 });
 
 test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", async () => {

@@ -3901,7 +3901,7 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
   const supabase = getSupabaseAdmin();
 
   if (useDirectEntity && needJobs) {
-    const [masterBundle, jobsBundle, inputsBundle, tki] = await Promise.all([
+    const [masterBundle, jobsBundle, inputsBundle, tki, crmOverridesByCode] = await Promise.all([
       preloadClientRelationalMasterBundle(ctx, { source, tables: masterTables }),
       preloadClientRelationalJobsBundle(ctx, {
         includeConfirmed: true,
@@ -3920,6 +3920,11 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
         })
         : Promise.resolve(null),
       loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null),
+      needCrm && ctx.clientId
+        ? import("./crmOverridesService.js")
+            .then(({ loadClientCrmOverrides }) => loadClientCrmOverrides(ctx.clientId, { supabase }))
+            .catch(() => null)
+        : Promise.resolve(null),
     ]);
 
     const seedTabs = buildMasterComparisonSeedGridsFromBundle(masterBundle);
@@ -3929,6 +3934,9 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
       const patched = patchMasterGridsFromTenantKeyInfo(tki, {});
       if (Array.isArray(patched.masterKeyInfoGrid)) keyInfoGrid = patched.masterKeyInfoGrid;
       if (needCrm && Array.isArray(patched.dataChgAlertGrid)) dataChgAlertGrid = patched.dataChgAlertGrid;
+    }
+    if (tki && masterBundle) {
+      masterBundle.tenantKeyInfo = tki;
     }
 
     const dualCal = tki ? computeDualFyCalendars(tki) : null;
@@ -3970,6 +3978,7 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
       jobsByRow: new Map(),
       closedMonthsMeta,
       entityInputs,
+      crmOverridesByCode,
     };
   }
 
@@ -4114,6 +4123,9 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
       const patched = patchMasterGridsFromTenantKeyInfo(tki, {});
       if (Array.isArray(patched.masterKeyInfoGrid)) keyInfoGrid = patched.masterKeyInfoGrid;
       if (needCrm && Array.isArray(patched.dataChgAlertGrid)) dataChgAlertGrid = patched.dataChgAlertGrid;
+    }
+    if (tki && masterBundle) {
+      masterBundle.tenantKeyInfo = tki;
     }
   }
 

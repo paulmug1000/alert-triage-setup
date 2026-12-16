@@ -22,6 +22,7 @@ const ISO_YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export const VALID_PAYEE_TYPES = new Set(["employee", "contractor", "unlinked"]);
 export const VALID_CALC_BASES = new Set(["fixed_amount", "pct_fee_revenue", "pct_gross_margin"]);
+export const VALID_DEFAULT_CALC_BASES = new Set(["none", "fixed_amount", "pct_fee_revenue", "pct_gross_margin"]);
 export const VALID_PAYMENT_TRIGGERS = new Set([
   "on_confirmation",
   "on_client_payment",
@@ -142,6 +143,16 @@ export function normalizeClientCommissionsConfig(rawConfig = null) {
   const employeePayrollCutoffDay = Math.max(1, Math.min(31, cutoffRaw || 18));
   const lagRaw = Math.trunc(toNum(src.contractorLagDays, 30));
   const contractorLagDays = Math.max(0, Math.min(365, Number.isFinite(lagRaw) ? lagRaw : 30));
+  const defBasisCand = String(src.defaultCalcBasis || "none").trim();
+  const defaultCalcBasis = VALID_DEFAULT_CALC_BASES.has(defBasisCand) ? defBasisCand : "none";
+  const defaultRatePct =
+    defaultCalcBasis === "pct_fee_revenue" || defaultCalcBasis === "pct_gross_margin"
+      ? Math.max(0, Math.min(1, normalizePercentRate(src.defaultRatePct ?? 0)))
+      : 0;
+  const defaultFixedAmount =
+    defaultCalcBasis === "fixed_amount"
+      ? round2(Math.max(0, Math.min(10_000_000, toNum(src.defaultFixedAmount, 0))))
+      : 0;
 
   const rawCfm =
     src.crmFieldMappings && typeof src.crmFieldMappings === "object" && !Array.isArray(src.crmFieldMappings)
@@ -260,6 +271,9 @@ export function normalizeClientCommissionsConfig(rawConfig = null) {
     employeeTimingMode,
     employeePayrollCutoffDay,
     contractorLagDays,
+    defaultCalcBasis,
+    defaultRatePct,
+    defaultFixedAmount,
     crmFieldMappings,
     leadSourceRules,
   };
@@ -399,7 +413,7 @@ export function resolveEffectivePipelineStartYmd(job, tenantKeyInfo = {}, todayY
 
 export function computeJobFeeAndMarginForCommission(job, invoices = []) {
   if (!job) {
-    return { feeRevenue: 0, directCosts: 0, grossMargin: 0 };
+    return { feeRevenue: 0, directCosts: 0, externalCosts: 0, deductibleCosts: 0, grossMargin: 0, isJobCosting: false };
   }
   const isJc = Boolean(job.is_job_costing);
   let feeRevenue = toNum(job.revenue, 0);
@@ -414,16 +428,18 @@ export function computeJobFeeAndMarginForCommission(job, invoices = []) {
     if (invFeeSum > 0) feeRevenue = round2(invFeeSum);
   }
 
+  const externalCosts = isJc ? round2(Math.max(0, toNum(job.jc_external_costs, 0))) : 0;
   let directCosts = toNum(job.direct_costs, 0);
   if (isJc && directCosts === 0) {
-    const jcDc = toNum(job.jc_contractor_costs, 0) + toNum(job.jc_external_costs, 0);
+    const jcDc = toNum(job.jc_contractor_costs, 0) + externalCosts;
     if (jcDc > 0) directCosts = jcDc;
   }
 
   feeRevenue = round2(Math.max(0, feeRevenue));
   directCosts = round2(Math.max(0, directCosts));
-  const grossMargin = round2(feeRevenue - directCosts);
-  return { feeRevenue, directCosts, grossMargin };
+  const deductibleCosts = isJc ? externalCosts : directCosts;
+  const grossMargin = round2(feeRevenue - deductibleCosts);
+  return { feeRevenue, directCosts, externalCosts, deductibleCosts, grossMargin, isJobCosting: isJc };
 }
 
 export function computeCommissionAgreementTotal({ agreement, feeRevenue = 0, grossMargin = 0 }) {
@@ -980,9 +996,14 @@ export function generateCommissionInstalments({
         const rawPeriodRev = round2(Math.max(0, toNum(p.revenue, 0)));
         const fallbackBaseRev = round2(Math.max(0, toNum(retainerSeries?.base_revenue ?? pJob?.revenue, 0)));
         const pFee = rawPeriodRev > 0 ? rawPeriodRev : periodInvFeeSum > 0 ? periodInvFeeSum : fallbackBaseRev;
+        const isJcPeriod = Boolean(
+          pJob?.is_job_costing || String(tenantKeyInfo?.job_costing_style || "").trim().toLowerCase() === "jobcosting"
+        );
         const rawPeriodDc = round2(Math.max(0, toNum(p.direct_costs, 0)));
         const fallbackBaseDc = round2(Math.max(0, toNum(retainerSeries?.base_direct_costs ?? pJob?.direct_costs, 0)));
-        const pDc = rawPeriodDc > 0 ? rawPeriodDc : fallbackBaseDc;
+        const pDc = isJcPeriod
+          ? round2(Math.max(0, toNum(pJob?.jc_external_costs, 0)))
+          : (rawPeriodDc > 0 ? rawPeriodDc : fallbackBaseDc);
         const pAmt = computeCommissionAgreementTotal({
           agreement,
           feeRevenue: pFee,
@@ -1277,7 +1298,7 @@ export function extractCrmCommissionPayeeName(rawPayee) {
   if (rawPayee === null || rawPayee === undefined) return "";
   let s = String(rawPayee).trim();
   if (!s) return "";
-  if (/^(?:none|n\/?a|nil|no|-+|—+)$/i.test(s)) return "";
+  if (/^(?:none|n\/?a|nil|no|tbc|tbd|unknown|unassigned|\?+|-+|—+)$/i.test(s)) return "";
 
   const leadPct = s.match(/^\s*\d+(?:\.\d+)?\s*%(?:\s*(?:of\s*)?(?:fee(?:\s*revenue)?|gross\s*margin|margin|gp|rev(?:enue)?))?(?:\s*[-–:|/]\s*|\s+)/i);
   if (leadPct && s.slice(leadPct[0].length).trim()) {
@@ -1301,8 +1322,76 @@ export function extractCrmCommissionPayeeName(rawPayee) {
 
   s = s.replace(/^[-–:|/,\s]+|[-–:|/,\s]+$/g, "").trim();
   if (!s || !/[a-zA-Z]/.test(s)) return "";
-  if (/^(?:none|n\/?a|nil|no)$/i.test(s)) return "";
+  if (/^(?:none|n\/?a|nil|no|tbc|tbd|unknown|unassigned|\?+)$/i.test(s)) return "";
   return s.slice(0, 160);
+}
+
+const CORPORATE_AMPERSAND_SUFFIX_RE =
+  /\b(?:ltd|limited|llp|inc|plc|co|company|partners|group|associates|agency|consulting|studio|media|solutions|ventures|holdings)\.?$/i;
+
+/**
+ * Splits a multi-payee CRM field (e.g. "Patrick + Gareth", "Charli, Jen + Gareth",
+ * "Gareth/Patrick") into deduplicated individual payee tokens while preserving
+ * single company/alias names (e.g. "N&O", "Noughts & Ones", "Smith & Co Ltd")
+ * and dropping placeholders ("TBC", "N/A", "None").
+ */
+export function extractCrmCommissionPayeeNames(rawPayee, { knownSingleKeys = null } = {}) {
+  const wholeClean = extractCrmCommissionPayeeName(rawPayee);
+  if (!wholeClean) return [];
+  const wholeNorm = normalizePayeeAliasKey(wholeClean);
+  if (knownSingleKeys instanceof Set && wholeNorm && knownSingleKeys.has(wholeNorm)) {
+    return [wholeClean];
+  }
+
+  const primaryChunks = wholeClean.split(/\s*(?:[+,;/]|\band\b)\s*/i);
+  const rawTokens = [];
+  for (const chunk of primaryChunks) {
+    const trimmed = String(chunk || "").trim();
+    if (!trimmed) continue;
+    const chunkNorm = normalizePayeeAliasKey(trimmed);
+    if (
+      (knownSingleKeys instanceof Set && chunkNorm && knownSingleKeys.has(chunkNorm)) ||
+      CORPORATE_AMPERSAND_SUFFIX_RE.test(trimmed)
+    ) {
+      rawTokens.push(trimmed);
+    } else {
+      for (const sub of trimmed.split(/\s+&\s+/)) {
+        if (String(sub || "").trim()) rawTokens.push(sub.trim());
+      }
+    }
+  }
+
+  const out = [];
+  const seen = new Set();
+  for (const tok of rawTokens) {
+    const cleaned = extractCrmCommissionPayeeName(tok);
+    if (!cleaned) continue;
+    const norm = normalizePayeeAliasKey(cleaned);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(cleaned);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+/**
+ * Evenly splits a parsed rate or fixed commission amount across `count` co-payees.
+ */
+export function splitCommissionRateEvenly(parsedRate, count = 1) {
+  if (!parsedRate) return [];
+  const n = Math.max(1, Math.trunc(Number(count) || 1));
+  if (n <= 1) return [{ ...parsedRate }];
+  if (parsedRate.calcBasis === "fixed_amount") {
+    const slices = allocatePenniesProportionally(parsedRate.fixedAmount, Array(n).fill(1));
+    return slices.map((amt) => ({ calcBasis: "fixed_amount", ratePct: 0, fixedAmount: amt }));
+  }
+  const perRate = Math.round((toNum(parsedRate.ratePct, 0) / n) * 1_000_000) / 1_000_000;
+  return Array.from({ length: n }, () => ({
+    calcBasis: parsedRate.calcBasis,
+    ratePct: perRate,
+    fixedAmount: 0,
+  }));
 }
 
 /**

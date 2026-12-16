@@ -16,11 +16,13 @@ const TRIGGER_LABELS = {
   custom_split: "Custom milestone split",
 };
 
-const BASIS_LABELS = {
-  pct_fee_revenue: "% of fee revenue",
-  pct_gross_margin: "% of gross margin",
-  fixed_amount: "Fixed amount",
-};
+function getBasisLabel(calcBasis, isJobCosting = false) {
+  if (calcBasis === "fixed_amount") return "Fixed amount";
+  if (calcBasis === "pct_gross_margin") {
+    return isJobCosting ? "Percentage of revenue minus external costs" : "Percentage of revenue minus direct costs";
+  }
+  return "Percentage of full revenue";
+}
 
 const RETAINER_MODE_LABELS = {
   ongoing: "Ongoing",
@@ -54,13 +56,17 @@ function fmtYm(ym) {
   return `${months[(m - 1) % 12] || m} ${y}`;
 }
 
-function formatRuleText(agr, currencySymbol, thousandsSeparator) {
+function formatRuleText(agr, currencySymbol, thousandsSeparator, isClientJobCosting = false) {
   if (!agr) return "-";
   if (agr.calcBasis === "fixed_amount") {
     return fmtMoney(agr.fixedAmount, currencySymbol, thousandsSeparator);
   }
   const pct = Math.round((Number(agr.ratePct) || 0) * 10000) / 100;
-  return `${pct}% ${agr.calcBasis === "pct_gross_margin" ? "margin" : "fee"}`;
+  if (agr.calcBasis === "pct_gross_margin") {
+    const isJc = Boolean(agr.isJobCosting ?? isClientJobCosting);
+    return `${pct}% net of ${isJc ? "ext. costs" : "direct costs"}`;
+  }
+  return `${pct}% fee`;
 }
 
 function formatPayeeType(payeeType) {
@@ -193,6 +199,7 @@ export default function PortalCommissionsView({
   const agreements = useMemo(() => (Array.isArray(data?.agreements) ? data.agreements : []), [data]);
   const instalments = useMemo(() => (Array.isArray(data?.instalments) ? data.instalments : []), [data]);
   const deals = useMemo(() => (Array.isArray(data?.deals) ? data.deals : []), [data]);
+  const isJobCostingClient = Boolean(data?.isJobCosting);
   const summary = data?.summary || {
     totalPayable: 0,
     totalScheduled: 0,
@@ -788,7 +795,7 @@ export default function PortalCommissionsView({
                               </div>
                             </td>
                             <td style={{ padding: "10px 12px", fontSize: "12px", color: "#475569" }}>
-                              <div>{agr ? formatRuleText(agr, currencySymbol, thousandsSeparator) : "-"}</div>
+                              <div>{agr ? formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient) : "-"}</div>
                               <div style={{ fontSize: "11px", color: "#64748b" }}>{agr ? TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger : inst.description}</div>
                             </td>
                             <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 700, color: "#1e293b", whiteSpace: "nowrap" }}>
@@ -919,8 +926,8 @@ export default function PortalCommissionsView({
                             <div style={{ fontSize: "11.5px", color: "#64748b" }}>{formatPayeeType(agr.payeeType)}</div>
                           </td>
                           <td style={{ padding: "10px 12px" }}>
-                            <div style={{ fontWeight: 600, color: "#1e293b" }}>{formatRuleText(agr, currencySymbol, thousandsSeparator)}</div>
-                            <div style={{ fontSize: "11.5px", color: "#64748b" }}>{BASIS_LABELS[agr.calcBasis] || agr.calcBasis}</div>
+                            <div style={{ fontWeight: 600, color: "#1e293b" }}>{formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient)}</div>
+                            <div style={{ fontSize: "11.5px", color: "#64748b" }}>{getBasisLabel(agr.calcBasis, agr.isJobCosting ?? isJobCostingClient)}</div>
                           </td>
                           <td style={{ padding: "10px 12px", fontSize: "12px", color: "#475569", whiteSpace: "nowrap" }}>
                             {isRet
@@ -1109,7 +1116,7 @@ export default function PortalCommissionsView({
                       {agr.jobNoEndDate || agr.jobEndDate ? <span>{`– ${agr.jobNoEndDate ? "No end date" : fmtPulseDate(agr.jobEndDate)}`}</span> : null}
                     </div>
                     <div style={{ fontSize: "12px", color: "#475569" }}>
-                      {formatRuleText(agr, currencySymbol, thousandsSeparator)} · {TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger}
+                      {formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient)} · {TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger}
                     </div>
                     <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
                       <button

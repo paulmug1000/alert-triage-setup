@@ -17,11 +17,13 @@ const TRIGGER_LABELS = {
   custom_split: "Custom milestone split",
 };
 
-const BASIS_LABELS = {
-  pct_fee_revenue: "% of fee revenue",
-  pct_gross_margin: "% of gross margin",
-  fixed_amount: "Fixed amount",
-};
+function getBasisLabel(calcBasis, isJobCosting = false) {
+  if (calcBasis === "fixed_amount") return "Fixed amount";
+  if (calcBasis === "pct_gross_margin") {
+    return isJobCosting ? "Percentage of revenue minus external costs" : "Percentage of revenue minus direct costs";
+  }
+  return "Percentage of full revenue";
+}
 
 const RETAINER_MODE_LABELS = {
   ongoing: "Ongoing",
@@ -61,13 +63,17 @@ function fmtYm(ym) {
   return `${months[(m - 1) % 12] || m} ${y}`;
 }
 
-function formatRuleText(agr, currencySymbol, thousandsSeparator) {
+function formatRuleText(agr, currencySymbol, thousandsSeparator, isClientJobCosting = false) {
   if (!agr) return "-";
   if (agr.calcBasis === "fixed_amount") {
     return fmtMoney(agr.fixedAmount, currencySymbol, thousandsSeparator);
   }
   const pct = Math.round((Number(agr.ratePct) || 0) * 10000) / 100;
-  return `${pct}% ${agr.calcBasis === "pct_gross_margin" ? "margin" : "fee"}`;
+  if (agr.calcBasis === "pct_gross_margin") {
+    const isJc = Boolean(agr.isJobCosting ?? isClientJobCosting);
+    return `${pct}% net of ${isJc ? "ext. costs" : "direct costs"}`;
+  }
+  return `${pct}% fee`;
 }
 
 function formatPayeeType(payeeType) {
@@ -122,6 +128,15 @@ function buildSettingsFormState(settings) {
     defaultSpreadAnchor: String(s.defaultSpreadAnchor || "confirmation"),
     defaultRetainerDurationMode: String(s.defaultRetainerDurationMode || "ongoing"),
     defaultRetainerDurationMonths: String(s.defaultRetainerDurationMonths || 12),
+    defaultCalcBasis: String(s.defaultCalcBasis || "none"),
+    defaultRatePct:
+      s.defaultRatePct !== undefined && Number(s.defaultRatePct) > 0
+        ? String(Math.round(Number(s.defaultRatePct) * 10000) / 100)
+        : "10",
+    defaultFixedAmount:
+      s.defaultFixedAmount !== undefined && Number(s.defaultFixedAmount) > 0
+        ? String(Number(s.defaultFixedAmount))
+        : "",
     employeeTimingMode: String(s.employeeTimingMode || "cutoff_day"),
     employeePayrollCutoffDay: String(s.employeePayrollCutoffDay || 18),
     contractorLagDays: String(s.contractorLagDays ?? 30),
@@ -294,6 +309,7 @@ export default function CommissionsView({
     [expenseCategories]
   );
   const deals = useMemo(() => (Array.isArray(data?.deals) ? data.deals : []), [data]);
+  const isJobCostingClient = Boolean(data?.isJobCosting);
   const summary = data?.summary || {
     totalPayable: 0,
     totalScheduled: 0,
@@ -528,6 +544,15 @@ export default function CommissionsView({
             defaultSpreadAnchor: settingsForm.defaultSpreadAnchor || "confirmation",
             defaultRetainerDurationMode: settingsForm.defaultRetainerDurationMode || "ongoing",
             defaultRetainerDurationMonths: Math.max(1, Math.min(120, Math.trunc(Number(settingsForm.defaultRetainerDurationMonths) || 12))),
+            defaultCalcBasis: settingsForm.defaultCalcBasis || "none",
+            defaultRatePct:
+              settingsForm.defaultCalcBasis === "pct_fee_revenue" || settingsForm.defaultCalcBasis === "pct_gross_margin"
+                ? Math.max(0, Math.min(100, Number(settingsForm.defaultRatePct) || 0)) / 100
+                : 0,
+            defaultFixedAmount:
+              settingsForm.defaultCalcBasis === "fixed_amount"
+                ? Math.max(0, Math.min(10_000_000, Number(settingsForm.defaultFixedAmount) || 0))
+                : 0,
             employeeTimingMode: settingsForm.employeeTimingMode,
             employeePayrollCutoffDay: Math.max(1, Math.min(31, Number(settingsForm.employeePayrollCutoffDay) || 18)),
             contractorLagDays: Math.max(0, Math.min(365, Number(settingsForm.contractorLagDays) || 0)),
@@ -1111,7 +1136,7 @@ export default function CommissionsView({
                               </div>
                             </td>
                             <td style={{ padding: "10px 12px", color: "#475569", fontSize: "12px" }}>
-                              <div>{agr ? formatRuleText(agr, currencySymbol, thousandsSeparator) : "-"}</div>
+                              <div>{agr ? formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient) : "-"}</div>
                               <div style={{ fontSize: "11px", color: "#64748b" }}>{agr ? TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger : inst.description}</div>
                             </td>
                             <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 700, color: "#1e293b", whiteSpace: "nowrap" }}>
@@ -1249,8 +1274,8 @@ export default function CommissionsView({
                             </div>
                           </td>
                           <td style={{ padding: "10px 12px" }}>
-                            <div style={{ fontWeight: 600, color: "#1e293b" }}>{formatRuleText(agr, currencySymbol, thousandsSeparator)}</div>
-                            <div style={{ fontSize: "11.5px", color: "#64748b" }}>{BASIS_LABELS[agr.calcBasis] || agr.calcBasis}</div>
+                            <div style={{ fontWeight: 600, color: "#1e293b" }}>{formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient)}</div>
+                            <div style={{ fontSize: "11.5px", color: "#64748b" }}>{getBasisLabel(agr.calcBasis, agr.isJobCosting ?? isJobCostingClient)}</div>
                           </td>
                           <td style={{ padding: "10px 12px", fontSize: "12px", color: "#475569", whiteSpace: "nowrap" }}>
                             {isRet
@@ -1353,6 +1378,58 @@ export default function CommissionsView({
                       <option value="no">Hide from Pulse Portal</option>
                     </select>
                   </label>
+
+                  <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                    <span>Default calculation basis</span>
+                    <select
+                      disabled={isReadOnly}
+                      value={settingsForm.defaultCalcBasis || "none"}
+                      onChange={(e) => setSettingsForm((p) => ({ ...p, defaultCalcBasis: e.target.value }))}
+                      style={{ padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                    >
+                      <option value="none">None (require CRM rate or manual entry)</option>
+                      <option value="pct_fee_revenue">Percentage of full revenue</option>
+                      <option value="pct_gross_margin">
+                        {isJobCostingClient ? "Percentage of revenue minus external costs" : "Percentage of revenue minus direct costs"}
+                      </option>
+                      <option value="fixed_amount">Fixed amount</option>
+                    </select>
+                  </label>
+
+                  {(settingsForm.defaultCalcBasis === "pct_fee_revenue" || settingsForm.defaultCalcBasis === "pct_gross_margin") && (
+                    <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                      <span>Default commission rate (%)</span>
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min={0}
+                        max={100}
+                        step="0.01"
+                        disabled={isReadOnly}
+                        value={settingsForm.defaultRatePct}
+                        onChange={(e) => setSettingsForm((p) => ({ ...p, defaultRatePct: e.target.value }))}
+                        placeholder="10"
+                        style={{ padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                      />
+                    </label>
+                  )}
+
+                  {settingsForm.defaultCalcBasis === "fixed_amount" && (
+                    <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                      <span>Default fixed amount ({currencySymbol})</span>
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min={0}
+                        step="0.01"
+                        disabled={isReadOnly}
+                        value={settingsForm.defaultFixedAmount}
+                        onChange={(e) => setSettingsForm((p) => ({ ...p, defaultFixedAmount: e.target.value }))}
+                        placeholder="0.00"
+                        style={{ padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                      />
+                    </label>
+                  )}
 
                   <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
                     <span>Default payment trigger</span>
@@ -1754,7 +1831,13 @@ export default function CommissionsView({
                         const rateLabel =
                           rule.calcBasis === "fixed_amount"
                             ? fmtMoney(rule.fixedAmount, currencySymbol, thousandsSeparator)
-                            : `${Math.round((Number(rule.ratePct) || 0) * 10000) / 100}% ${rule.calcBasis === "pct_gross_margin" ? "margin" : "fee"}`;
+                            : `${Math.round((Number(rule.ratePct) || 0) * 10000) / 100}% ${
+                                rule.calcBasis === "pct_gross_margin"
+                                  ? isJobCostingClient
+                                    ? "net of ext. costs"
+                                    : "net of direct costs"
+                                  : "fee"
+                              }`;
                         return (
                           <div key={rule.id || idx} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", padding: "8px 12px", background: "#f8fafc", borderRadius: "6px", border: "1px solid #e2e8f0", fontSize: "12.5px" }}>
                             <div>
@@ -1868,8 +1951,10 @@ export default function CommissionsView({
                           onChange={(e) => setNewRuleForm((p) => ({ ...p, calcBasis: e.target.value }))}
                           style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px" }}
                         >
-                          <option value="pct_fee_revenue">% of fee revenue</option>
-                          <option value="pct_gross_margin">% of gross margin</option>
+                          <option value="pct_fee_revenue">Percentage of full revenue</option>
+                          <option value="pct_gross_margin">
+                            {isJobCostingClient ? "Percentage of revenue minus external costs" : "Percentage of revenue minus direct costs"}
+                          </option>
                           <option value="fixed_amount">Fixed amount</option>
                         </select>
                       </label>

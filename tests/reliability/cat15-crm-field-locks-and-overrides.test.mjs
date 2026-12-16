@@ -40,7 +40,12 @@ const { invalidateClientRelationalMasterCache } = await import("../../services/r
 const { invalidateClientNativeMasterCompCache } = await import("../../services/nativeMasterComparisonService.js");
 const { invalidateClientYmLookupsCache } = await import("../../services/relationalWorkspaceInputsService.js");
 const { loadPureAutomatorRepo } = await import("../../services/automators/relationalAutomatorRepo.js");
-const { evaluateRelationalCrmDomain } = await import("../../services/relationalComparisonEngine.js");
+const {
+  evaluateRelationalCrmDomain,
+  computeAndPersistRelationalDiscrepancies,
+  verifyRelationalDiscrepanciesParity,
+  invalidateClientRelationalDiscrepanciesCache,
+} = await import("../../services/relationalComparisonEngine.js");
 const { buildMasterComparisonSeedGridsFromBundle } = await import("../../services/relationalMasterService.js");
 const { runPureCrmSequenceDirect } = await import("../../services/automators/pureCrmAutomatorService.js");
 const { memoryCache } = await import("../../services/cacheService.js");
@@ -1097,4 +1102,129 @@ test("Cat15.5 pureCrmAutomatorService: brand-new 100% CRM deal populates initial
     assert.ok(createdStdJob, "New Confirmed Standard job STD-NEW-15K must be created");
     assert.equal(Number(createdStdJob.revenue), 15000, "New Confirmed Standard job must receive revenue = 15000");
   }
+});
+
+test("Cat15.6 pure_entity loadDomainContextData_ loads pulse_crm_overrides so persisted discrepancies and CRMComp parity match reference evaluator", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  fixture.tables.pulse_discrepancies = [];
+  fixture.tables.pulse_jobs = [
+    ...(fixture.tables.pulse_jobs || []).filter((j) => j.tab_type === "confirmed"),
+    {
+      id: makeSyntheticUuid(9951),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      tab_type: "pipeline",
+      sort_order: 2,
+      sheet_row_num: 2,
+      sheet_child_row_count: 0,
+      customer_name: "SpecterOps",
+      job_name: "Planning for 2027 events",
+      project_code: "20985599",
+      lead_owner: "",
+      date_confirmed: "2026-11-18",
+      lead_source: "",
+      uneven_split: "",
+      revenue: 60000,
+      direct_costs: 18000,
+      recharged_expenses: 0,
+      vat_applicable: "Yes",
+      job_type: "Project",
+      product_line: "",
+      start_date: "2027-01-11",
+      end_date: "2027-03-11",
+      no_end_date: false,
+      likelihood_pct: 0.3,
+      copied_to_confirmed: "No",
+      raw_scalars: { 3: "2026-11-18" },
+      extra_fields: {},
+    },
+  ];
+  fixture.tables.crm_deals_raw = [
+    {
+      id: makeSyntheticUuid(9952),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "20985599",
+      company_name: "SpecterOps",
+      deal_name: "Planning for 2027 events",
+      revenue: 60000,
+      direct_costs: 0,
+      start_date: "2027-01-11",
+      end_date: "2027-03-11",
+      likelihood: 0.3,
+      status: "Meeting",
+      deal_type: "Project",
+      lead_source: "",
+      date_added: "2026-11-18",
+      product_line: "",
+      sheet_row_num: 2,
+      sort_order: 2,
+      raw_row: ["SpecterOps", "Planning for 2027 events", "20985599", 60000, 0, "2027-01-11", "2027-03-11", 0.3, "Meeting", "Project", "", "2026-11-18", "", "Yes", ""],
+    },
+  ];
+  fixture.tables.pulse_crm_overrides = [
+    {
+      id: makeSyntheticUuid(9953),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "20985599",
+      project_code_norm: "20985599",
+      job_id: makeSyntheticUuid(9951),
+      end_client_name: "SpecterOps",
+      job_name: "Planning for 2027 events",
+      crm_tool: "Capsule",
+      field_overrides: {
+        directCosts: {
+          note: "Direct costs not coming from Capsule",
+          tabName: "Pipeline",
+          forcedAt: "2026-12-16T11:20:49.251Z",
+          forcedBy: "paul@gothrive.uk",
+          forcedValue: 18000,
+          graceEndsAt: "2026-12-30T11:20:49.251Z",
+          forcedByRole: "Admin",
+          crmBaselineValue: 0,
+        },
+      },
+      stage_override: null,
+      conflict_state: null,
+      superseded_events: [],
+    },
+  ];
+
+  const { harness } = makeStrictHarness(fixture, {
+    mutateSeeds: (seeds) => {
+      ["Project code", "Client", "Job name", "Revenue", "Direct costs", "Start date", "End date", "% likel.", "Project / retainer", "VAT?"].forEach(
+        (h, i) => {
+          seeds.crmComp[4][40 + i] = h;
+        }
+      );
+    },
+  });
+  invalidateClientRelationalDiscrepanciesCache();
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+
+  // 1) With active directCosts CRM override in pure_entity mode, 20985599 must NOT be flagged and parity must be 100% matched
+  await computeAndPersistRelationalDiscrepancies(ctx, { domains: ["inv", "dir", "crm"], source: "db" });
+  const rowsWithOverride = harness.supabase
+    .__getRows("pulse_discrepancies")
+    .filter((r) => r.side !== "meta" && String(r.entity_key) === "20985599");
+  assert.equal(
+    rowsWithOverride.length,
+    0,
+    `Active CRM override must suppress directCostsMismatch in persisted pulse_discrepancies, got: ${JSON.stringify(rowsWithOverride)}`
+  );
+
+  const parityWithOverride = await verifyRelationalDiscrepanciesParity({ clientName: fixture.clientName });
+  assert.equal(parityWithOverride.results?.[0]?.matched, true, `Expected 0 parity diffs with override, got: ${JSON.stringify(parityWithOverride.results?.[0]?.sampleMismatches)}`);
+  assert.equal(parityWithOverride.results?.[0]?.totalMismatchCount, 0);
+
+  // 2) Removing the override must expose directCostsMismatch in pulse_discrepancies (proving the override was active)
+  await harness.supabase.from("pulse_crm_overrides").delete().eq("client_id", fixture.clientId);
+  invalidateClientRelationalDiscrepanciesCache();
+  await computeAndPersistRelationalDiscrepancies(ctx, { domains: ["crm"], crmModes: ["Pipeline"], source: "db" });
+  const rowsWithoutOverride = harness.supabase
+    .__getRows("pulse_discrepancies")
+    .filter((r) => r.side !== "meta" && String(r.entity_key) === "20985599");
+  assert.ok(rowsWithoutOverride.length > 0, "Without override, directCostsMismatch must be persisted");
+  assert.equal(rowsWithoutOverride.every((r) => r.discrepancy_flags?.directCostsMismatch === true), true);
 });

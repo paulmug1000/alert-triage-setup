@@ -102,7 +102,7 @@ import {
   handleDebugCompareTriage, handleDebugTriageState, handleCleanupAlertMemory,
   handleRehashAlertMemory, handleGetPrecomputed, handleStorePrecomputed,
   handleRunFlagSweep, handleBuildCachedAlertOptions, handleAnalyzeAlert,
-  handleAcceptOption, handleDeleteJob, handleAnalyzeNoActionFlag,
+  handleAcceptOption, handleDeleteJob, handleMapUnmappedCrmValue, handleAnalyzeNoActionFlag,
   handleCheckOutgoingsCell,
   handleRehashIgnoredAlerts, PRECOMPUTED_KEY,
   getTriageRefreshStatus, setTriageRefreshStatus, runBackgroundTriageRefresh, getBaseUrlFromReq
@@ -350,6 +350,7 @@ export default async function handler(req, res) {
       resolve_crm_sync_block: ["jobs", "views"],
       resolve_crm_data_correction: ["jobs", "views"],
       resolve_crm_override: ["jobs", "views"],
+      map_unmapped_crm_value: ["jobs", "views", "settings"],
       eom_push_outgoings: ["outgoings", "expenses", "cash", "views"],
       eom_save_cash_balance: ["cash"],
       eom_mark_month_actual: ["cash", "views"],
@@ -2273,6 +2274,29 @@ export default async function handler(req, res) {
       return await handleAnalyzeAlert(req, res, sheets);
     } else if (action === "accept_option") {
       return await handleAcceptOption(req, res, sheets, sessionUser);
+    } else if (action === "map_unmapped_crm_value") {
+      if (isReadOnlySession(sessionUser)) {
+        return res.status(403).json({ success: false, error: "Read-only session cannot modify mappings." });
+      }
+      if (!canAccessPma(sessionUser)) {
+        return res.status(403).json({ success: false, error: "Forbidden." });
+      }
+      const rlKey = sessionUser?.email || getTrustedClientIp(req);
+      const rl = await checkRateLimit("triage-map-crm-value", rlKey, 30, 60);
+      if (!rl.allowed) {
+        return res.status(429).json({ success: false, error: "Too many mapping requests. Please slow down and try again." });
+      }
+      const { clientName, clientId, masterSheetId, alert: bodyAlert } = req.body || {};
+      const authorized = await checkTriageClientAuth(
+        sheets,
+        sessionUser,
+        clientName || bodyAlert?.clientName,
+        [clientId || bodyAlert?.clientId, masterSheetId || bodyAlert?.masterSheetId]
+      );
+      if (!authorized) {
+        return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
+      }
+      return await handleMapUnmappedCrmValue(req, res, sheets, sessionUser);
     } else if (action === "delete_job") {
       return await handleDeleteJob(req, res, sheets);
     } else if (action === "analyze_noaction_flag") {

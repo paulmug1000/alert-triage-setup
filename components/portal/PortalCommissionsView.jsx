@@ -497,13 +497,13 @@ export default function PortalCommissionsView({
                 background: statusFilter === "payable" && section === "schedule" ? "#fffbeb" : "#ffffff",
                 border: statusFilter === "payable" && section === "schedule" ? "1px solid #d97706" : "1px solid #e2e8f0",
                 borderRadius: "10px",
-                padding: "14px 16px",
+                padding: "10px 14px",
                 cursor: "pointer",
                 fontFamily: "inherit",
               }}
             >
-              <div style={{ fontSize: "12px", fontWeight: 700, color: "#92400e", marginBottom: "4px" }}>Payable now</div>
-              <div className="portal-kpi-value" style={{ fontSize: "1.4rem", fontWeight: 800, color: "#78350f" }}>
+              <div style={{ fontSize: "12px", fontWeight: 700, color: "#92400e", marginBottom: "2px" }}>Payable now</div>
+              <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#78350f", lineHeight: 1.15 }}>
                 {fmtMoney(summary.totalPayable, currencySymbol, thousandsSeparator)}
               </div>
               <div style={{ fontSize: "12px", color: "#64748b" }}>Ready for payout</div>
@@ -518,13 +518,13 @@ export default function PortalCommissionsView({
                 background: statusFilter === "scheduled" && section === "schedule" ? "#f8fafc" : "#ffffff",
                 border: statusFilter === "scheduled" && section === "schedule" ? "1px solid #475569" : "1px solid #e2e8f0",
                 borderRadius: "10px",
-                padding: "14px 16px",
+                padding: "10px 14px",
                 cursor: "pointer",
                 fontFamily: "inherit",
               }}
             >
-              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", marginBottom: "4px" }}>Scheduled confirmed</div>
-              <div className="portal-kpi-value" style={{ fontSize: "1.4rem", fontWeight: 800, color: "#1e293b" }}>
+              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", marginBottom: "2px" }}>Scheduled confirmed</div>
+              <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#1e293b", lineHeight: 1.15 }}>
                 {fmtMoney(summary.totalScheduled, currencySymbol, thousandsSeparator)}
               </div>
               <div style={{ fontSize: "12px", color: "#64748b" }}>Confirmed forecast instalments</div>
@@ -539,13 +539,13 @@ export default function PortalCommissionsView({
                 background: statusFilter === "pipeline" && section === "schedule" ? "#f0f9ff" : "#ffffff",
                 border: statusFilter === "pipeline" && section === "schedule" ? "1px solid #0284c7" : "1px solid #e2e8f0",
                 borderRadius: "10px",
-                padding: "14px 16px",
+                padding: "10px 14px",
                 cursor: "pointer",
                 fontFamily: "inherit",
               }}
             >
-              <div style={{ fontSize: "12px", fontWeight: 700, color: "#0369a1", marginBottom: "4px" }}>Pipeline weighted</div>
-              <div className="portal-kpi-value" style={{ fontSize: "1.4rem", fontWeight: 800, color: "#0c4a6e" }}>
+              <div style={{ fontSize: "12px", fontWeight: 700, color: "#0369a1", marginBottom: "2px" }}>Pipeline weighted</div>
+              <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0c4a6e", lineHeight: 1.15 }}>
                 {fmtMoney(summary.totalPipelineWeighted, currencySymbol, thousandsSeparator)}
               </div>
               <div style={{ fontSize: "12px", color: "#64748b" }}>Weighted by deal likelihood</div>
@@ -560,13 +560,13 @@ export default function PortalCommissionsView({
                 background: statusFilter === "paid" && section === "schedule" ? "#f0fdf4" : "#ffffff",
                 border: statusFilter === "paid" && section === "schedule" ? "1px solid #16a34a" : "1px solid #e2e8f0",
                 borderRadius: "10px",
-                padding: "14px 16px",
+                padding: "10px 14px",
                 cursor: "pointer",
                 fontFamily: "inherit",
               }}
             >
-              <div style={{ fontSize: "12px", fontWeight: 700, color: "#166534", marginBottom: "4px" }}>Paid & bill received</div>
-              <div className="portal-kpi-value" style={{ fontSize: "1.4rem", fontWeight: 800, color: "#14532d" }}>
+              <div style={{ fontSize: "12px", fontWeight: 700, color: "#166534", marginBottom: "2px" }}>Paid & bill received</div>
+              <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#14532d", lineHeight: 1.15 }}>
                 {fmtMoney(summary.totalPaid, currencySymbol, thousandsSeparator)}
               </div>
               <div style={{ fontSize: "12px", color: "#64748b" }}>Settled or recorded in accounts</div>

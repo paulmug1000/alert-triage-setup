@@ -719,6 +719,7 @@ test("Cat42.5: Overflow contractors in DirComp, typed pulse_discrepancies, & tri
   const dirDashListSeed = [[], []];
   for (let i = 0; i < dirHdrCols.length; i++) dirDashListSeed[1][204 + i] = dirHdrCols[i];
   const dirCompSeed = Array.from({ length: 5 }, () => []);
+  dirCompSeed[1][0] = "All";
   for (let i = 0; i < dirHdrCols.length; i++) dirCompSeed[4][110 + i] = dirHdrCols[i];
 
   const dirEval = evaluateRelationalDirDomain({

@@ -2193,31 +2193,31 @@ export default function LeadSourceAnalysisView({
       {/* Summary KPI Strip */}
       {viewData && (
         <div className="portal-kpi-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px" }}>
-          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
+          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "7px 12px" }}>
             <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
               Total {metric === "pipeline" ? "pipeline additions" : "bookings"}
             </div>
-            <div style={{ fontSize: "1.2rem", fontWeight: 700, color: "#0047AB", marginTop: "3px", fontVariantNumeric: "tabular-nums" }}>
+            <div style={{ fontSize: "1.2rem", fontWeight: 700, color: "#0047AB", marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
               {fmtMoney(viewData.grandTotal)}
             </div>
-            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
               {viewData.totalJobCount} {viewData.totalJobCount === 1 ? "job" : "jobs"}
             </div>
           </div>
 
-          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
+          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "7px 12px" }}>
             <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
               Monthly average
             </div>
-            <div style={{ fontSize: "1.2rem", fontWeight: 700, color: "#0f172a", marginTop: "3px", fontVariantNumeric: "tabular-nums" }}>
+            <div style={{ fontSize: "1.2rem", fontWeight: 700, color: "#0f172a", marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
               {fmtMoney(viewData.monthlyAverage)}
             </div>
-            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
               Across {periodMonths} {periodMonths === 1 ? "month" : "months"}
             </div>
           </div>
 
-          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
+          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "7px 12px" }}>
             <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
               Top lead source
             </div>
@@ -2226,7 +2226,8 @@ export default function LeadSourceAnalysisView({
                 fontSize: "1rem",
                 fontWeight: 700,
                 color: "#0f172a",
-                marginTop: "4px",
+                marginTop: "2px",
+                lineHeight: 1.15,
                 whiteSpace: "nowrap",
                 overflow: "hidden",
                 textOverflow: "ellipsis",
@@ -2235,21 +2236,21 @@ export default function LeadSourceAnalysisView({
             >
               {viewData.topSource ? viewData.topSource.displayLabel : "—"}
             </div>
-            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px", fontVariantNumeric: "tabular-nums" }}>
+            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px", fontVariantNumeric: "tabular-nums" }}>
               {viewData.topSource
                 ? `${fmtMoney(viewData.topSource.total)} (${viewData.topSource.sharePct.toFixed(1)}%)`
                 : "No activity in period"}
             </div>
           </div>
 
-          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
+          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "7px 12px" }}>
             <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
               Active lead sources
             </div>
-            <div style={{ fontSize: "1.2rem", fontWeight: 700, color: "#0f172a", marginTop: "3px", fontVariantNumeric: "tabular-nums" }}>
+            <div style={{ fontSize: "1.2rem", fontWeight: 700, color: "#0f172a", marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
               {viewData.activeSources.length}
             </div>
-            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
               Click any bar, slice, or label for breakdown
             </div>
           </div>

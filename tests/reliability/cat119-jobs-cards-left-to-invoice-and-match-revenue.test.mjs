@@ -183,7 +183,7 @@ test("Cat119.3: PMA JobsView, JobDetailModal, and Pulse PortalJobsView wire mobi
   assert.ok(pmaJobsSrc.includes("computeMatchInvoicedRevenueTarget"), "JobsView must compute match-invoiced target");
   assert.ok(pmaJobsSrc.includes("Match invoiced ("), "JobsView must offer inline Match invoiced revenue button");
   assert.ok(pmaJobsSrc.includes("onMouseDown={(e) => e.preventDefault()}"), "JobsView inline Match invoiced button must prevent blur before click");
-  assert.ok(pmaJobsSrc.includes("Left to inv: {formatCurrency(metrics.leftToInvoice)}"), "JobsView mobile and desktop must display Left to inv badge");
+  assert.ok(pmaJobsSrc.includes("To inv: {formatCurrency(metrics.leftToInvoice)}"), "JobsView mobile and desktop must display To inv badge");
   assert.ok(pmaJobsSrc.includes("Left to rec: {formatCurrency(metrics.costsLeftToReceive)}"), "JobsView mobile and desktop must display Left to rec badge");
   assert.ok(pmaJobsSrc.includes("isRetainer ? (formatCurrency(revVal)"), "JobsView mobile cards must display monthly fee for retainers");
 
@@ -198,7 +198,7 @@ test("Cat119.3: PMA JobsView, JobDetailModal, and Pulse PortalJobsView wire mobi
   assert.ok(portalJobsSrc.includes("Left to invoice only ("), "PortalJobsView must render Left to invoice only toggle");
   assert.ok(portalJobsSrc.includes("computeMatchInvoicedRevenueTarget"), "PortalJobsView must compute match-invoiced target");
   assert.ok(portalJobsSrc.includes("Match invoiced ("), "PortalJobsView must render Match invoiced button in edit modal");
-  assert.ok(portalJobsSrc.includes("Left to inv: {formatGBP(rowLeftToInv)}"), "PortalJobsView desktop table must display Left to inv badge");
-  assert.ok(portalJobsSrc.includes("Left to inv: {formatGBP(mLeftToInv)}"), "PortalJobsView mobile cards must display Left to inv badge");
+  assert.ok(portalJobsSrc.includes("To inv: {formatGBP(rowLeftToInv)}"), "PortalJobsView desktop table must display To inv badge");
+  assert.ok(portalJobsSrc.includes("To inv: {formatGBP(mLeftToInv)}"), "PortalJobsView mobile cards must display To inv badge");
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(portalJobsSrc), "PortalJobsView must not contain decorative emojis");
 });

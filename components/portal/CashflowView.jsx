@@ -1107,36 +1107,36 @@ export default function CashflowView({
         });
         return (
           <div className="cashflow-kpi-strip" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "12px" }}>
-            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px" }}>
+            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
               <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
                 {hasActualClosingForLatest ? "Latest closing" : "Latest closing (forecast)"}
               </div>
-              <div style={{ fontSize: "1.25rem", fontWeight: 700, color: currVal < 0 ? "#dc2626" : "#0047AB", marginTop: "4px", fontVariantNumeric: "tabular-nums" }}>
+              <div style={{ fontSize: "1.18rem", fontWeight: 700, color: currVal < 0 ? "#dc2626" : "#0047AB", marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
                 {formatMoney(currVal)}
               </div>
-              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
                 {rollingMonths[0] || ""}
               </div>
             </div>
-            <div style={{ background: "#ffffff", border: minBalance < 0 ? "1px solid #fecaca" : "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px" }}>
+            <div style={{ background: "#ffffff", border: minBalance < 0 ? "1px solid #fecaca" : "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
               <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
                 Lowest projected balance
               </div>
-              <div style={{ fontSize: "1.25rem", fontWeight: 700, color: minBalance < 0 ? "#dc2626" : "#0f172a", marginTop: "4px", fontVariantNumeric: "tabular-nums" }}>
+              <div style={{ fontSize: "1.18rem", fontWeight: 700, color: minBalance < 0 ? "#dc2626" : "#0f172a", marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
                 {formatMoney(minBalance)}
               </div>
-              <div style={{ fontSize: "11px", color: minBalance < 0 ? "#b91c1c" : "#64748b", marginTop: "2px" }}>
+              <div style={{ fontSize: "11px", color: minBalance < 0 ? "#b91c1c" : "#64748b", marginTop: "1px" }}>
                 {rollingMonths[minIdx] || ""} (excl. pipeline)
               </div>
             </div>
-            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px" }}>
+            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
               <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
                 Peak projected balance
               </div>
-              <div style={{ fontSize: "1.25rem", fontWeight: 700, color: maxBalance < 0 ? "#dc2626" : "#15803d", marginTop: "4px", fontVariantNumeric: "tabular-nums" }}>
+              <div style={{ fontSize: "1.18rem", fontWeight: 700, color: maxBalance < 0 ? "#dc2626" : "#15803d", marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
                 {formatMoney(maxBalance)}
               </div>
-              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
                 {rollingMonths[maxIdx] || ""} (excl. pipeline)
               </div>
             </div>

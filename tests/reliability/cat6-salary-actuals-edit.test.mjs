@@ -496,6 +496,8 @@ test("Cat6.10: SalariesView Edit actuals UI uses sentence case and zero spreadsh
   assert.ok(src.includes("Edit actuals"));
   assert.ok(src.includes("Save actuals"));
   assert.ok(src.includes("Use forecast"));
+  assert.ok(src.includes("Clear all"));
+  assert.ok(src.includes("Undo clear all"));
   assert.ok(src.includes("Employer cost:"));
   assert.ok(src.includes("Due to HMRC:"));
   assert.ok(src.includes("Total pension:"));
@@ -506,4 +508,76 @@ test("Cat6.10: SalariesView Edit actuals UI uses sentence case and zero spreadsh
   assert.ok(modalStart > 0 && modalEnd > modalStart, "Expected Edit monthly actuals modal block");
   const modalBlock = src.slice(modalStart, modalEnd);
   assert.equal(/\b(sheet|spreadsheet|tab|cell|workbook|row\s*\d|col\s*[a-z])\b/i.test(modalBlock), false);
+});
+
+test("Cat6.11: Batch clearing all employee actuals reverts month to forecast and SalariesView uses full-width desktop split with wrapped bonus pills", async () => {
+  const { f, aliceId, bobId } = makeTwoEmployeeFixture();
+  f.tables.pulse_employees[0].monthly_overrides = {
+    "11": 5000, "12": 250, "13": 550, "14": 0, "15": 150, "16": 90, "17": 800,
+  };
+  f.tables.pulse_employees[0].monthly_ym_overrides = {
+    "2025-04:salary": 5000, "2025-04:ee_nic": 250, "2025-04:er_nic": 550,
+    "2025-04:student_loan": 0, "2025-04:ee_pension": 150, "2025-04:er_pension": 90, "2025-04:paye": 800,
+  };
+  f.tables.pulse_employees[1].monthly_overrides = {
+    "11": 3000, "12": 150, "13": 350, "14": 50, "15": 100, "16": 60, "17": 400,
+  };
+  f.tables.pulse_employees[1].monthly_ym_overrides = {
+    "2025-04:salary": 3000, "2025-04:ee_nic": 150, "2025-04:er_nic": 350,
+    "2025-04:student_loan": 50, "2025-04:ee_pension": 100, "2025-04:er_pension": 60, "2025-04:paye": 400,
+  };
+
+  const h = makeStrictHarness(f);
+  await recalculateClientPureRelational({ clientId: f.clientId, clientName: f.clientName, persist: true });
+
+  const { req: clearAllReq, res: clearAllRes } = createMockReqRes({
+    method: "POST",
+    body: {
+      action: "save_actuals_batch",
+      clientName: f.clientName,
+      masterSheetId: f.masterSheetId,
+      clientSheetId: f.clientSheetId,
+      monthKey: "2025-04",
+      entries: [
+        { employeeUuid: aliceId, clear: true },
+        { employeeUuid: bobId, clear: true },
+      ],
+    },
+    sessionUser: { ...ADMIN_USER },
+  });
+  await salariesApiHandler(clearAllReq, clearAllRes);
+  assert.equal(clearAllRes.statusCode, 200);
+  assert.equal(clearAllRes.body.clearedCount, 2);
+
+  for (const empId of [aliceId, bobId]) {
+    const emp = h.supabase.__getRows("pulse_employees").find((e) => e.id === empId);
+    for (const sub of ["salary", "ee_nic", "er_nic", "student_loan", "ee_pension", "er_pension", "paye"]) {
+      assert.equal(emp.monthly_ym_overrides?.[`2025-04:${sub}`], undefined);
+    }
+  }
+
+  const { req: getReq, res: getRes } = createMockReqRes({
+    method: "GET",
+    query: { clientName: f.clientName, clientSheetId: f.clientSheetId, bypassCache: "true" },
+    sessionUser: { ...ADMIN_USER },
+  });
+  await salariesApiHandler(getReq, getRes);
+  assert.equal(getRes.statusCode, 200);
+  const apr = getRes.body.months.find((m) => m.isoMonth === "2025-04");
+  assert.equal(apr.isActualMonth, false);
+
+  const viewPath = path.resolve(process.cwd(), "components", "SalariesView.jsx");
+  const src = fs.readFileSync(viewPath, "utf8");
+  for (const cls of [
+    "pma-salaries-page-container",
+    "pma-salaries-split",
+    "pma-salaries-left-pane",
+    "pma-salaries-right-pane",
+    "pma-salaries-amounts-table",
+  ]) {
+    assert.ok(src.includes(cls), `Expected SalariesView to include ${cls}`);
+  }
+  assert.ok(src.includes("max-width: 39%;"));
+  assert.ok(src.includes("max-width: 37%;"));
+  assert.ok(src.includes('flexDirection: "column", alignItems: "flex-end"'));
 });

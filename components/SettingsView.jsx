@@ -1079,9 +1079,9 @@ export default function SettingsView({
                               { label: "Passcodes sent", count: requested, color: "#0369a1", bg: "#f0f9ff", border: "#bae6fd" },
                               { label: "Failed / blocked", count: blocked, color: blocked > 0 ? "#991b1b" : "#666", bg: blocked > 0 ? "#fef2f2" : "#f9fafb", border: blocked > 0 ? "#fecaca" : "#e5e7eb" }
                             ].map(k => (
-                              <div key={k.label} style={{ background: k.bg, borderRadius: "8px", padding: "10px 14px", border: `1px solid ${k.border}` }}>
-                                <div style={{ fontSize: "11px", color: "#666", marginBottom: "2px" }}>{k.label}</div>
-                                <div style={{ fontSize: "20px", fontWeight: "700", color: k.color }}>{securityLogsLoading ? "–" : k.count}</div>
+                              <div key={k.label} style={{ background: k.bg, borderRadius: "8px", padding: "8px 12px", border: `1px solid ${k.border}` }}>
+                                <div style={{ fontSize: "11px", color: "#666", marginBottom: "1px" }}>{k.label}</div>
+                                <div style={{ fontSize: "18px", fontWeight: "700", color: k.color, lineHeight: 1.15 }}>{securityLogsLoading ? "–" : k.count}</div>
                               </div>
                             ))}
                           </div>

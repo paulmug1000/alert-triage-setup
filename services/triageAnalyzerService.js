@@ -1278,7 +1278,12 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           }
           const isCrmAlert = alert.type === "crm" || alert.sheetName === "CRMComp" || Boolean(alert.alertType?.startsWith("crm")) || Boolean(alert.flagType?.startsWith("crm"));
           const isCrmMismatch = isCrmAlert && alert.subType === "field_mismatch";
-          if (isCrmMismatch && (!opt.actionButtonText || validCachedOptions.length !== 2 || String(opt.actionButtonText).includes("Mark as reviewed") || opt.matchType === "info")) return true;
+          const hasUnmappedCrmFields = Boolean(
+            alert.data?.unmappedCrmFields &&
+            typeof alert.data.unmappedCrmFields === "object" &&
+            Object.keys(alert.data.unmappedCrmFields).length > 0
+          );
+          if (isCrmMismatch && (hasUnmappedCrmFields || !opt.actionButtonText || validCachedOptions.length < 2 || validCachedOptions.length > 3 || String(opt.actionButtonText).includes("Mark as reviewed") || opt.matchType === "info")) return true;
           const isExpAlert = alert.type === "expense" || alert.sheetName === "DirComp" || alert.flagType === "expenseDashboardDiscr" || alert.alertType === "expenseDashboardDiscr" || alert.flagType === "contractorsDashboardDiscr" || alert.alertType === "contractorsDashboardDiscr" || alert.flagType === "passThroughDashboardDiscr" || alert.alertType === "passThroughDashboardDiscr";
           const isExpMismatch = isExpAlert && String(alert.data?.flags?.[0] || "").trim() !== "1";
           if (isExpMismatch && (!opt.actionButtonText || String(opt.actionButtonText).includes("Mark as reviewed") || opt.matchType === "info" || validCachedOptions.length > 2)) return true;
@@ -2997,6 +3002,92 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
     if (alert.type === "crm" || alert.sheetName === "CRMComp") {
       console.log(`  📊 Analyzing CRM alert...`);
 
+      const resolveLiveUnmappedCrmState_ = async (rawUnmappedCrmFields) => {
+        const meta = await relLoader.getMasterMeta().catch(() => null);
+        const tki = meta?.tki || null;
+        const effectiveUnmappedCrmFields = {};
+        const liveResolvedValues = {};
+        const entries = rawUnmappedCrmFields && typeof rawUnmappedCrmFields === "object"
+          ? Object.entries(rawUnmappedCrmFields)
+          : [];
+        for (const [fieldName, rawValRaw] of entries) {
+          const rawVal = String(rawValRaw || "").trim();
+          if (!rawVal) continue;
+          const lowerRaw = rawVal.toLowerCase();
+          let resolvedTarget = "";
+          if (fieldName === "Product line" && Array.isArray(tki?.product_line_mappings)) {
+            const hit = tki.product_line_mappings.find(
+              (m) => String(m?.crmProductLine || "").trim().toLowerCase() === lowerRaw && String(m?.mappedTo || "").trim() !== ""
+            );
+            if (hit) resolvedTarget = String(hit.mappedTo).trim();
+          } else if (fieldName === "Lead source" && Array.isArray(tki?.lead_source_mappings)) {
+            const hit = tki.lead_source_mappings.find(
+              (m) => String(m?.crmSource || "").trim().toLowerCase() === lowerRaw && String(m?.mappedTo || "").trim() !== ""
+            );
+            if (hit) resolvedTarget = String(hit.mappedTo).trim();
+          }
+          if (resolvedTarget) {
+            liveResolvedValues[fieldName] = resolvedTarget;
+          } else {
+            effectiveUnmappedCrmFields[fieldName] = rawVal;
+          }
+        }
+        return { tki, effectiveUnmappedCrmFields, liveResolvedValues };
+      };
+
+      const buildUnmappedMappingConfig_ = ({ unmappedItems, tki, tabName, jobRow, alertJobUuid }) => {
+        const productLinesRaw = Array.isArray(tki?.product_lines) ? tki.product_lines : [];
+        const existingProductLines = productLinesRaw.map((s) => String(s || "").trim()).filter(Boolean);
+        const stdLeads = (Array.isArray(tki?.standard_lead_sources) ? tki.standard_lead_sources : [])
+          .map((s) => String(s || "").trim())
+          .filter(Boolean);
+        const clientLeads = (Array.isArray(tki?.key_info_extra?.clientLeadSources) ? tki.key_info_extra.clientLeadSources : [])
+          .map((s) => String(s || "").trim())
+          .filter(Boolean);
+        const seenLeads = new Set();
+        const combinedLeadOptions = [];
+        for (const s of [...stdLeads, ...clientLeads]) {
+          const lower = s.toLowerCase();
+          if (seenLeads.has(lower)) continue;
+          seenLeads.add(lower);
+          combinedLeadOptions.push({ value: s, label: s, name: s });
+        }
+
+        const items = unmappedItems.map((u) => {
+          const currentVal = u.sheetVal && u.sheetVal !== "(blank)" ? u.sheetVal : "";
+          if (u.name === "Product line") {
+            return {
+              fieldType: "productLine",
+              fieldLabel: "Product line",
+              rawCrmValue: u.rawVal,
+              currentPulseValue: currentVal,
+              existingOptions: existingProductLines.map((name, idx) => {
+                const code = `PL${idx + 1} - ${name}`;
+                return { value: code, label: code, name };
+              }),
+              canCreateNew: existingProductLines.length < 15,
+              nextPlIndex: existingProductLines.length + 1,
+              maxCount: 15,
+            };
+          }
+          return {
+            fieldType: "leadSource",
+            fieldLabel: "Lead source",
+            rawCrmValue: u.rawVal,
+            currentPulseValue: currentVal,
+            existingOptions: combinedLeadOptions,
+            canCreateNew: clientLeads.length < 10,
+            maxCount: 10,
+          };
+        });
+
+        return {
+          canUpdateJob: Boolean(jobRow || alertJobUuid),
+          jobStage: tabName === "Pipeline" ? "Pipeline" : "Confirmed",
+          items,
+        };
+      };
+
       const buildCrmFieldMismatchUpdateOptions_ = ({
         fieldConfig,
         mismatchFields,
@@ -3007,6 +3098,8 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         jobName,
         extraExplanationNote = "",
         unmappedCrmFields = {},
+        tki = null,
+        alertJobUuid = null,
       }) => {
         const tabLabel = tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs";
         const actions = [];
@@ -3134,30 +3227,77 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         } else if (unmappedItems.length > 0) {
           const first = unmappedItems[0];
           const titleStr = unmappedItems.length === 1
-            ? `Map CRM value "${first.rawVal}" for ${first.name.toLowerCase()} in settings`
-            : `Map ${unmappedItems.length} unmapped CRM values in settings`;
+            ? `Map or create ${first.name.toLowerCase()} for "${first.rawVal}"`
+            : `Map or create ${unmappedItems.length} unmapped CRM values`;
           const explStr = unmappedItems.length === 1
-            ? `CRM has "${first.rawVal}" for ${first.name.toLowerCase()}, which is not yet linked to a Pulse ${first.name.toLowerCase()} in settings (Pulse currently has "${first.sheetVal}"). Add a mapping for "${first.rawVal}" under Integrations > CRM settings so it syncs automatically, or ignore this discrepancy to keep the Pulse value.`
-            : `CRM contains unmapped values (${unmappedItems.map((u) => `${u.name}: "${u.rawVal}"`).join(", ")}) that are not yet linked in Settings > Integrations > CRM. Add their mappings in settings so they sync automatically, or ignore to keep Pulse values.`;
+            ? `CRM has "${first.rawVal}" for ${first.name.toLowerCase()}, which is not yet mapped in Pulse (currently "${first.sheetVal}"). Map it to an existing ${first.name.toLowerCase()} or create a new one below.`
+            : `CRM contains unmapped values (${unmappedItems.map((u) => `${u.name}: "${u.rawVal}"`).join(", ")}) that are not yet linked in Pulse settings. Map them to existing values or create new ones below.`;
 
           built.push({
             optionId: 1,
             title: titleStr,
-            actionButtonText: "Mark as resolved",
-            matchType: "info",
+            actionButtonText: "Save mapping",
+            matchType: "map_crm_value",
             jobRow,
+            ...(alertJobUuid ? { jobUuid: alertJobUuid } : {}),
             jobName,
             explanation: explStr,
+            unmappedMappingConfig: buildUnmappedMappingConfig_({
+              unmappedItems,
+              tki,
+              tabName,
+              jobRow,
+              alertJobUuid,
+            }),
             matchingDetails: {
               unmatchedJobSummary: summaryInfo,
             },
             matchAnalysis: {
               matchConfidence: "Medium",
-              reasonForChoice: `CRM value(s) (${unmappedItems.map((u) => `${u.name}: "${u.rawVal}"`).join(", ")}) do not have a matching Pulse mapping configured in Settings > Integrations > CRM.`,
+              reasonForChoice: `CRM value(s) (${unmappedItems.map((u) => `${u.name}: "${u.rawVal}"`).join(", ")}) are not yet mapped to a Pulse option.`,
               discrepancies: `Unmapped CRM value(s): ${unmappedItems.map((u) => `${u.name} = "${u.rawVal}"`).join(", ")}`,
             },
             recommendedActions: unmappedItems.map(
-              (u) => `Add mapping for "${u.rawVal}" (${u.name.toLowerCase()}) under Settings > Integrations > CRM`
+              (u) => `Map or create a Pulse ${u.name.toLowerCase()} for CRM value "${u.rawVal}"`
+            ),
+          });
+        }
+
+        if ((actions.length > 0 || blankCrmActions.length > 0) && unmappedItems.length > 0) {
+          const first = unmappedItems[0];
+          const titleStr = unmappedItems.length === 1
+            ? `Map or create ${first.name.toLowerCase()} for "${first.rawVal}"`
+            : `Map or create ${unmappedItems.length} unmapped CRM values`;
+          const explStr = unmappedItems.length === 1
+            ? `CRM has "${first.rawVal}" for ${first.name.toLowerCase()}, which is not yet mapped in Pulse (currently "${first.sheetVal}"). Map it to an existing ${first.name.toLowerCase()} or create a new one below.`
+            : `CRM contains unmapped values (${unmappedItems.map((u) => `${u.name}: "${u.rawVal}"`).join(", ")}). Map them to existing values or create new ones below.`;
+
+          built.push({
+            optionId: built.length + 1,
+            title: titleStr,
+            actionButtonText: "Save mapping",
+            matchType: "map_crm_value",
+            jobRow,
+            ...(alertJobUuid ? { jobUuid: alertJobUuid } : {}),
+            jobName,
+            explanation: explStr,
+            unmappedMappingConfig: buildUnmappedMappingConfig_({
+              unmappedItems,
+              tki,
+              tabName,
+              jobRow,
+              alertJobUuid,
+            }),
+            matchingDetails: {
+              unmatchedJobSummary: summaryInfo,
+            },
+            matchAnalysis: {
+              matchConfidence: "Medium",
+              reasonForChoice: `CRM value(s) (${unmappedItems.map((u) => `${u.name}: "${u.rawVal}"`).join(", ")}) are not yet mapped to a Pulse option.`,
+              discrepancies: `Unmapped CRM value(s): ${unmappedItems.map((u) => `${u.name} = "${u.rawVal}"`).join(", ")}`,
+            },
+            recommendedActions: unmappedItems.map(
+              (u) => `Map or create a Pulse ${u.name.toLowerCase()} for CRM value "${u.rawVal}"`
             ),
           });
         }
@@ -3210,9 +3350,20 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           const crmEnd = crmSrc[6] || "";
           const crmLikely = crmSrc[7] || "";
           const crmProjRet = crmSrc[9] || "";
-          const crmLeadSrc = crmSrc[10] || "";
+          let crmLeadSrc = crmSrc[10] || "";
           const crmDateAdded = crmSrc[11] || "";
-          const crmProdLine = crmSrc[12] || "";
+          let crmProdLine = crmSrc[12] || "";
+          const {
+            tki: appTki,
+            effectiveUnmappedCrmFields: appEffectiveUnmapped,
+            liveResolvedValues: appLiveResolved,
+          } = await resolveLiveUnmappedCrmState_(alert.data?.unmappedCrmFields);
+          if (!crmProdLine && appLiveResolved["Product line"]) {
+            crmProdLine = appLiveResolved["Product line"];
+          }
+          if (!crmLeadSrc && appLiveResolved["Lead source"]) {
+            crmLeadSrc = appLiveResolved["Lead source"];
+          }
 
           // Look up job row in tab for precise cell writes
           let tabRows = [];
@@ -3307,7 +3458,9 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
               tabName,
               summaryInfo: { clientName: summaryClient, jobName: jobName || crmJob, projectCode: projectCode || crmCode },
               jobName: jobName || crmJob,
-              unmappedCrmFields: alert.data?.unmappedCrmFields || {},
+              unmappedCrmFields: appEffectiveUnmapped,
+              tki: appTki,
+              alertJobUuid: alert.jobUuid || alert.meta?.jobUuid || null,
             });
             options.push(...optRes.built);
             if (optRes.unWritableOptionNeeded) {
@@ -3505,9 +3658,20 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         const crmEnd = crmArr[6] || "";
         const crmLikely = crmArr[7] || "";
         const crmProjRet = crmArr[9] || "";
-        const crmLeadSrc = crmArr[10] || "";
+        let crmLeadSrc = crmArr[10] || "";
         const crmDateAdded = crmArr[11] || "";
-        const crmProdLine = crmArr[12] || "";
+        let crmProdLine = crmArr[12] || "";
+        const {
+          tki: dashTki,
+          effectiveUnmappedCrmFields: dashEffectiveUnmapped,
+          liveResolvedValues: dashLiveResolved,
+        } = await resolveLiveUnmappedCrmState_(alert.data?.unmappedCrmFields);
+        if (!crmProdLine && dashLiveResolved["Product line"]) {
+          crmProdLine = dashLiveResolved["Product line"];
+        }
+        if (!crmLeadSrc && dashLiveResolved["Lead source"]) {
+          crmLeadSrc = dashLiveResolved["Lead source"];
+        }
 
         const shtCode = shtArr[0] || "";
         const shtClient = shtArr[1] || "";
@@ -3634,7 +3798,9 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             summaryInfo: { clientName: shtClient || crmClient, jobName: shtJob || crmJob, projectCode: shtCode || crmCode },
             jobName: shtJob || crmJob,
             extraExplanationNote: rechMismatchNote,
-            unmappedCrmFields: alert.data?.unmappedCrmFields || {},
+            unmappedCrmFields: dashEffectiveUnmapped,
+            tki: dashTki,
+            alertJobUuid: alert.jobUuid || alert.meta?.jobUuid || null,
           });
           options.push(...optRes.built);
           const unWritable = optRes.unWritable;

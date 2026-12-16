@@ -42,7 +42,6 @@ import { computeMatchInvoicedRevenueTarget } from "../utils/jobItemsHelpers";
 import {
   AutoResizeTextarea,
   HighlightText,
-  JOB_SEARCH_SCOPES,
   JobDateInput,
   formatCurrency,
   getJobFinancialMetrics,
@@ -163,7 +162,6 @@ export default function JobsView({
   });
 
   const [searchQuery, setSearchQuery] = useState("");
-  const [searchScope, setSearchScope] = useState("all");
   const [sortByRelevance, setSortByRelevance] = useState(true);
   const hasActiveSearch = Boolean(searchQuery.trim());
 
@@ -325,7 +323,6 @@ export default function JobsView({
     setUnlockedCrmJobKeys(new Set());
     setCrmUnlockPrompt(null);
     setSearchQuery("");
-    setSearchScope("all");
     setSortByRelevance(true);
     setFilterType("all");
     setTimeScope("activeUpcoming");
@@ -2127,8 +2124,8 @@ export default function JobsView({
       // Exclude 0% likelihood pipeline jobs unless showZeroPercentJobs is true
       if (isPipe && !showZeroPercentJobs && isJobZeroPercent(j)) continue;
 
-      // Filter by search query across selected scope (using cached structured search index)
-      if (hasSearch && !isJobMatchSearch(j, searchQuery, draftEdits, searchScope)) continue;
+      // Filter by search query across all job fields (using cached structured search index)
+      if (hasSearch && !isJobMatchSearch(j, searchQuery, draftEdits, "all")) continue;
 
       matched.push(j);
       if (isPipe) {
@@ -2298,7 +2295,7 @@ export default function JobsView({
       },
       hiddenCompletedCount: hiddenCompletedCountVal,
     };
-  }, [jobsData, showZeroPercentJobs, hideCompletedJobs, draftEdits, searchQuery, searchScope, isJobCopiedToConfirmed, isJobZeroPercent, isPipelineJob, isJobStalePipeline, isJobLeftToInvoice, isJobInTimeScope, isJobCompleted, timeScope, effectiveViewMode]);
+  }, [jobsData, showZeroPercentJobs, hideCompletedJobs, draftEdits, searchQuery, isJobCopiedToConfirmed, isJobZeroPercent, isPipelineJob, isJobStalePipeline, isJobLeftToInvoice, isJobInTimeScope, isJobCompleted, timeScope, effectiveViewMode]);
 
   // Filtered and sorted jobs list
   const processedJobs = useMemo(() => {
@@ -2366,7 +2363,7 @@ export default function JobsView({
     const relevanceScores = useRelevanceSort ? new Map() : null;
     if (relevanceScores) {
       for (let i = 0; i < list.length; i++) {
-        relevanceScores.set(list[i], getJobSearchScore(list[i], searchQuery, searchScope));
+        relevanceScores.set(list[i], getJobSearchScore(list[i], searchQuery, "all"));
       }
     }
 
@@ -2503,12 +2500,12 @@ export default function JobsView({
         }
       }
     });
-  }, [baseMatchedJobs, effectiveViewMode, filterType, timeScope, isJobInTimeScope, onlyLeftToInvoice, isJobLeftToInvoice, jobsTab, jobsSortBy, getJobDateConfTs, searchQuery, searchScope, sortByRelevance, isJobStalePipeline]);
+  }, [baseMatchedJobs, effectiveViewMode, filterType, timeScope, isJobInTimeScope, onlyLeftToInvoice, isJobLeftToInvoice, jobsTab, jobsSortBy, getJobDateConfTs, searchQuery, sortByRelevance, isJobStalePipeline]);
 
   // Reset progressive render window when filter, tab, client, or search changes
   useEffect(() => {
     setVisibleJobsCount(80);
-  }, [searchQuery, searchScope, sortByRelevance, filterType, timeScope, hideCompletedJobs, onlyLeftToInvoice, jobsTab, effectiveViewMode, jobsClientId]);
+  }, [searchQuery, sortByRelevance, filterType, timeScope, hideCompletedJobs, onlyLeftToInvoice, jobsTab, effectiveViewMode, jobsClientId]);
 
   const visibleJobs = useMemo(() => {
     if (processedJobs.length <= visibleJobsCount) return processedJobs;
@@ -2777,7 +2774,72 @@ export default function JobsView({
                     boxShadow: "0 1px 2px rgba(0,0,0,0.03)"
                   }}
                 >
-                  {/* Top row: Filter Pills on left, Sort and actions on right */}
+                  {/* Top row: Prominent Active & upcoming / All time time-scope selector */}
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", flexWrap: "wrap", gap: "10px" }}>
+                    <div
+                      className="pma-jobs-pill-scroll"
+                      role="group"
+                      aria-label="Jobs time scope"
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "4px",
+                        background: "#f1f5f9",
+                        padding: "4px",
+                        borderRadius: "9px",
+                        border: "1.5px solid #cbd5e1",
+                        boxShadow: "0 1px 2px rgba(15, 23, 42, 0.05)",
+                        maxWidth: "100%",
+                        overflowX: "auto",
+                      }}
+                    >
+                      {[
+                        { key: "activeUpcoming", label: "Active & upcoming", count: scopeCounts.activeUpcoming },
+                        { key: "all", label: "All time", count: scopeCounts.all },
+                      ].map((sc) => {
+                        const isActive = timeScope === sc.key;
+                        return (
+                          <button
+                            key={sc.key}
+                            type="button"
+                            onClick={() => setTimeScope(sc.key)}
+                            style={{
+                              padding: "7px 14px",
+                              border: "none",
+                              borderRadius: "7px",
+                              background: isActive ? "#0047AB" : "transparent",
+                              color: isActive ? "#ffffff" : "#475569",
+                              fontWeight: isActive ? "700" : "600",
+                              fontSize: "14px",
+                              cursor: "pointer",
+                              boxShadow: isActive ? "0 1px 3px rgba(0, 71, 171, 0.25)" : "none",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "7px",
+                              whiteSpace: "nowrap",
+                              transition: "all 0.15s ease",
+                            }}
+                          >
+                            <span>{sc.label}</span>
+                            <span
+                              style={{
+                                fontSize: "12px",
+                                padding: "1px 7px",
+                                borderRadius: "10px",
+                                background: isActive ? "rgba(255, 255, 255, 0.2)" : "#e2e8f0",
+                                color: isActive ? "#ffffff" : "#475569",
+                                fontWeight: "700",
+                              }}
+                            >
+                              {sc.count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Filter Pills row: Type pills on left, secondary checkboxes on right */}
                   <div
                     style={{
                       display: "flex",
@@ -2840,58 +2902,8 @@ export default function JobsView({
                       })}
                     </div>
 
-                    {/* Secondary controls: Time scope, Left to invoice only & Show 0% jobs */}
+                    {/* Secondary controls: Left to invoice only, Hide completed & Show 0% jobs */}
                     <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                      <div
-                        className="pma-jobs-pill-scroll"
-                        role="group"
-                        aria-label="Jobs time scope"
-                        style={{ display: "inline-flex", background: "#f1f5f9", padding: "3px", borderRadius: "8px", border: "1px solid #e2e8f0", maxWidth: "100%", overflowX: "auto" }}
-                      >
-                        {[
-                          { key: "activeUpcoming", label: "Active & upcoming", count: scopeCounts.activeUpcoming },
-                          { key: "all", label: "All time", count: scopeCounts.all },
-                        ].map((sc) => {
-                          const isActive = timeScope === sc.key;
-                          return (
-                            <button
-                              key={sc.key}
-                              type="button"
-                              onClick={() => setTimeScope(sc.key)}
-                              style={{
-                                padding: "4px 10px",
-                                border: "none",
-                                borderRadius: "6px",
-                                background: isActive ? "#ffffff" : "transparent",
-                                color: isActive ? "#1d4ed8" : "#64748b",
-                                fontWeight: isActive ? "700" : "500",
-                                fontSize: "12.5px",
-                                cursor: "pointer",
-                                boxShadow: isActive ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "5px",
-                                whiteSpace: "nowrap",
-                                transition: "all 0.15s ease"
-                              }}
-                            >
-                              <span>{sc.label}</span>
-                              <span
-                                style={{
-                                  fontSize: "10.5px",
-                                  padding: "1px 5px",
-                                  borderRadius: "10px",
-                                  background: isActive ? "#eff6ff" : "#e2e8f0",
-                                  color: isActive ? "#1d4ed8" : "#64748b",
-                                  fontWeight: "600"
-                                }}
-                              >
-                                {sc.count}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
 
                       <label
                         style={{
@@ -3017,200 +3029,156 @@ export default function JobsView({
                     </div>
                   </div>
 
-                  {/* Second row: Search bar, scope filter, and relevance toggle */}
-                  {(() => {
-                    const activeScopeMeta = JOB_SEARCH_SCOPES.find((s) => s.id === searchScope) || JOB_SEARCH_SCOPES[0];
-                    return (
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", width: "100%" }}>
-                        <div style={{ flex: "1 1 320px", minWidth: "240px", position: "relative" }}>
-                          <span
+                  {/* Search bar and relevance toggle */}
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", width: "100%" }}>
+                    <div style={{ flex: "1 1 320px", minWidth: "240px", position: "relative" }}>
+                      <span
+                        style={{
+                          position: "absolute",
+                          left: "12px",
+                          top: "50%",
+                          transform: "translateY(-50%)",
+                          color: "#94a3b8",
+                          display: "flex",
+                          alignItems: "center",
+                          pointerEvents: "none"
+                        }}
+                      >
+                        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <circle cx="8.5" cy="8.5" r="5.5" />
+                          <line x1="13" y1="13" x2="18" y2="18" />
+                        </svg>
+                      </span>
+                      <DeferredSearchInput
+                        bare
+                        resetKey={jobsClientKey}
+                        className="pma-jobs-search-input"
+                        type="text"
+                        placeholder="Search jobs by client, job name, project code, invoice, or direct cost..."
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        style={{
+                          width: "100%",
+                          boxSizing: "border-box",
+                          padding: "8px 120px 8px 36px",
+                          borderRadius: "7px",
+                          border: "1px solid #cbd5e1",
+                          fontSize: "13px",
+                          outline: "none",
+                          color: "#1e293b",
+                          background: "#f8fafc",
+                          transition: "all 0.15s ease"
+                        }}
+                        onFocus={(e) => {
+                          e.target.style.background = "#ffffff";
+                          e.target.style.borderColor = "#3b82f6";
+                          e.target.style.boxShadow = "0 0 0 3px rgba(59, 130, 246, 0.12)";
+                        }}
+                        onBlur={(e) => {
+                          e.target.style.background = "#f8fafc";
+                          e.target.style.borderColor = "#cbd5e1";
+                          e.target.style.boxShadow = "none";
+                        }}
+                        renderRight={({ localValue, isFiltering, clear }) => {
+                          if (!localValue && !isFiltering) return null;
+                          return (
+                            <div
+                              style={{
+                                position: "absolute",
+                                right: "10px",
+                                top: "50%",
+                                transform: "translateY(-50%)",
+                                display: "flex",
+                                alignItems: "center",
+                                gap: "8px"
+                              }}
+                            >
+                              {isFiltering && (
+                                <Spinner size={13} color="#3b82f6" style={{ marginRight: 0 }} />
+                              )}
+                              {searchQuery ? (
+                                <span
+                                  style={{
+                                    fontSize: "11px",
+                                    color: "#64748b",
+                                    background: "#e2e8f0",
+                                    padding: "1px 7px",
+                                    borderRadius: "10px",
+                                    fontWeight: "500"
+                                  }}
+                                >
+                                  {processedJobs.length} {processedJobs.length === 1 ? "match" : "matches"}
+                                </span>
+                              ) : null}
+                              {localValue ? (
+                                <button
+                                  type="button"
+                                  onClick={clear}
+                                  style={{
+                                    background: "none",
+                                    border: "none",
+                                    color: "#94a3b8",
+                                    cursor: "pointer",
+                                    fontSize: "14px",
+                                    lineHeight: 1,
+                                    padding: 0
+                                  }}
+                                  title="Clear search"
+                                >
+                                  ✕
+                                </button>
+                              ) : null}
+                            </div>
+                          );
+                        }}
+                      />
+                    </div>
+
+                    {(searchQuery.trim() || (timeScope === "activeUpcoming" && scopeCounts.all > scopeCounts.activeUpcoming)) && (
+                      <div className="pma-jobs-scope-wrap" style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap", flexShrink: 0, maxWidth: "100%" }}>
+                        {searchQuery.trim() ? (
+                          <button
+                            type="button"
+                            onClick={() => setSortByRelevance((prev) => !prev)}
+                            title={sortByRelevance ? "Sorted by best search match first; click to use column sort" : "Click to sort best search matches first"}
                             style={{
-                              position: "absolute",
-                              left: "12px",
-                              top: "50%",
-                              transform: "translateY(-50%)",
-                              color: "#94a3b8",
-                              display: "flex",
-                              alignItems: "center",
-                              pointerEvents: "none"
-                            }}
-                          >
-                            <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              <circle cx="8.5" cy="8.5" r="5.5" />
-                              <line x1="13" y1="13" x2="18" y2="18" />
-                            </svg>
-                          </span>
-                          <DeferredSearchInput
-                            bare
-                            resetKey={jobsClientKey}
-                            className="pma-jobs-search-input"
-                            type="text"
-                            placeholder={activeScopeMeta.placeholder}
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                            style={{
-                              width: "100%",
-                              boxSizing: "border-box",
-                              padding: "8px 120px 8px 36px",
+                              padding: "6px 10px",
                               borderRadius: "7px",
-                              border: "1px solid #cbd5e1",
-                              fontSize: "13px",
-                              outline: "none",
-                              color: "#1e293b",
-                              background: "#f8fafc",
+                              border: `1px solid ${sortByRelevance ? "#93c5fd" : "#cbd5e1"}`,
+                              background: sortByRelevance ? "#eff6ff" : "#ffffff",
+                              color: sortByRelevance ? "#1d4ed8" : "#475569",
+                              fontSize: "12px",
+                              fontWeight: "600",
+                              cursor: "pointer",
+                              whiteSpace: "nowrap",
                               transition: "all 0.15s ease"
                             }}
-                            onFocus={(e) => {
-                              e.target.style.background = "#ffffff";
-                              e.target.style.borderColor = "#3b82f6";
-                              e.target.style.boxShadow = "0 0 0 3px rgba(59, 130, 246, 0.12)";
-                            }}
-                            onBlur={(e) => {
-                              e.target.style.background = "#f8fafc";
-                              e.target.style.borderColor = "#cbd5e1";
-                              e.target.style.boxShadow = "none";
-                            }}
-                            renderRight={({ localValue, isFiltering, clear }) => {
-                              if (!localValue && !isFiltering) return null;
-                              return (
-                                <div
-                                  style={{
-                                    position: "absolute",
-                                    right: "10px",
-                                    top: "50%",
-                                    transform: "translateY(-50%)",
-                                    display: "flex",
-                                    alignItems: "center",
-                                    gap: "8px"
-                                  }}
-                                >
-                                  {isFiltering && (
-                                    <Spinner size={13} color="#3b82f6" style={{ marginRight: 0 }} />
-                                  )}
-                                  {searchQuery ? (
-                                    <span
-                                      style={{
-                                        fontSize: "11px",
-                                        color: "#64748b",
-                                        background: "#e2e8f0",
-                                        padding: "1px 7px",
-                                        borderRadius: "10px",
-                                        fontWeight: "500"
-                                      }}
-                                    >
-                                      {processedJobs.length} {processedJobs.length === 1 ? "match" : "matches"}
-                                    </span>
-                                  ) : null}
-                                  {localValue ? (
-                                    <button
-                                      type="button"
-                                      onClick={clear}
-                                      style={{
-                                        background: "none",
-                                        border: "none",
-                                        color: "#94a3b8",
-                                        cursor: "pointer",
-                                        fontSize: "14px",
-                                        lineHeight: 1,
-                                        padding: 0
-                                      }}
-                                      title="Clear search"
-                                    >
-                                      ✕
-                                    </button>
-                                  ) : null}
-                                </div>
-                              );
-                            }}
-                          />
-                        </div>
-
-                        <div className="pma-jobs-scope-wrap" style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap", flexShrink: 0, maxWidth: "100%" }}>
-                          <div
-                            className="pma-jobs-pill-scroll"
-                            role="group"
-                            aria-label="Search scope"
+                          >
+                            {sortByRelevance ? "Sorted by relevance" : "Sort by relevance"}
+                          </button>
+                        ) : null}
+                        {searchQuery.trim() && timeScope === "activeUpcoming" && scopeCounts.all > scopeCounts.activeUpcoming ? (
+                          <button
+                            type="button"
+                            onClick={() => setTimeScope("all")}
                             style={{
-                              display: "inline-flex",
-                              background: "#f1f5f9",
-                              padding: "3px",
+                              padding: "6px 10px",
                               borderRadius: "7px",
-                              border: "1px solid #e2e8f0",
-                              maxWidth: "100%",
-                              overflowX: "auto"
+                              border: "1px solid #cbd5e1",
+                              background: "#f8fafc",
+                              color: "#1d4ed8",
+                              fontSize: "12px",
+                              fontWeight: "600",
+                              cursor: "pointer",
+                              whiteSpace: "nowrap",
                             }}
                           >
-                            {JOB_SEARCH_SCOPES.map((scopeItem) => {
-                              const isActive = searchScope === scopeItem.id;
-                              return (
-                                <button
-                                  key={scopeItem.id}
-                                  type="button"
-                                  onClick={() => setSearchScope(scopeItem.id)}
-                                  style={{
-                                    padding: "5px 10px",
-                                    border: "none",
-                                    borderRadius: "5px",
-                                    background: isActive ? "#ffffff" : "transparent",
-                                    color: isActive ? "#1d4ed8" : "#64748b",
-                                    fontWeight: isActive ? "600" : "500",
-                                    fontSize: "12px",
-                                    cursor: "pointer",
-                                    whiteSpace: "nowrap",
-                                    boxShadow: isActive ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
-                                    transition: "all 0.15s ease"
-                                  }}
-                                >
-                                  {scopeItem.label}
-                                </button>
-                              );
-                            })}
-                          </div>
-
-                          {searchQuery.trim() ? (
-                            <button
-                              type="button"
-                              onClick={() => setSortByRelevance((prev) => !prev)}
-                              title={sortByRelevance ? "Sorted by best search match first; click to use column sort" : "Click to sort best search matches first"}
-                              style={{
-                                padding: "6px 10px",
-                                borderRadius: "7px",
-                                border: `1px solid ${sortByRelevance ? "#93c5fd" : "#cbd5e1"}`,
-                                background: sortByRelevance ? "#eff6ff" : "#ffffff",
-                                color: sortByRelevance ? "#1d4ed8" : "#475569",
-                                fontSize: "12px",
-                                fontWeight: "600",
-                                cursor: "pointer",
-                                whiteSpace: "nowrap",
-                                transition: "all 0.15s ease"
-                              }}
-                            >
-                              {sortByRelevance ? "Sorted by relevance" : "Sort by relevance"}
-                            </button>
-                          ) : null}
-                          {searchQuery.trim() && timeScope === "activeUpcoming" && scopeCounts.all > scopeCounts.activeUpcoming ? (
-                            <button
-                              type="button"
-                              onClick={() => setTimeScope("all")}
-                              style={{
-                                padding: "6px 10px",
-                                borderRadius: "7px",
-                                border: "1px solid #cbd5e1",
-                                background: "#f8fafc",
-                                color: "#1d4ed8",
-                                fontSize: "12px",
-                                fontWeight: "600",
-                                cursor: "pointer",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              Show all time ({scopeCounts.all})
-                            </button>
-                          ) : null}
-                        </div>
+                            Show all time ({scopeCounts.all})
+                          </button>
+                        ) : null}
                       </div>
-                    );
-                  })()}
+                    )}
+                  </div>
                 </div>
 
                 {/* Action Error Banner */}
@@ -3312,14 +3280,12 @@ export default function JobsView({
                     <div style={{ fontSize: "18px", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>No jobs found</div>
                     <div style={{ fontSize: "13px", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", flexWrap: "wrap" }}>
                       {searchQuery ? (
-                        searchScope !== "all" ? (
-                          <>
-                            <span>
-                              No jobs matched &ldquo;{searchQuery}&rdquo; in {(JOB_SEARCH_SCOPES.find((s) => s.id === searchScope)?.label || "this scope").toLowerCase()}.
-                            </span>
+                        <>
+                          <span>No jobs matched query &ldquo;{searchQuery}&rdquo;.</span>
+                          {timeScope !== "all" && scopeCounts.all > scopeCounts.activeUpcoming && (
                             <button
                               type="button"
-                              onClick={() => setSearchScope("all")}
+                              onClick={() => setTimeScope("all")}
                               style={{
                                 padding: "4px 10px",
                                 borderRadius: "6px",
@@ -3331,12 +3297,28 @@ export default function JobsView({
                                 cursor: "pointer"
                               }}
                             >
-                              Search all fields
+                              Show all time ({scopeCounts.all})
                             </button>
-                          </>
-                        ) : (
-                          `No jobs matched query "${searchQuery}".`
-                        )
+                          )}
+                          {hideCompletedJobs && hiddenCompletedCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setHideCompletedJobs(false)}
+                              style={{
+                                padding: "4px 10px",
+                                borderRadius: "6px",
+                                border: "1px solid #93c5fd",
+                                background: "#eff6ff",
+                                color: "#1d4ed8",
+                                fontSize: "12px",
+                                fontWeight: "600",
+                                cursor: "pointer"
+                              }}
+                            >
+                              Include completed jobs ({hiddenCompletedCount})
+                            </button>
+                          )}
+                        </>
                       ) : onlyLeftToInvoice ? (
                         <>
                           <span>No jobs with an amount left to invoice match the current filter.</span>
@@ -3545,13 +3527,13 @@ export default function JobsView({
                           const commSummary = getDealCommissionSummary(jobDealTarget);
                           const jobAgreements = getDealAgreements(jobDealTarget);
                           const hasSearch = Boolean(searchQuery.trim());
-                          const showCoreHighlights = hasSearch && (searchScope === "all" || searchScope === "core");
+                          const showCoreHighlights = hasSearch;
                           const clientMatched = showCoreHighlights && textMatchesQuery(clientVal, searchQuery);
                           const jobNameMatched = showCoreHighlights && textMatchesQuery(jobNameVal, searchQuery);
                           const nestedMatchSummary = hasSearch
                             ? getJobNestedMatchSummary(job, searchQuery, {
                               maxItems: 2,
-                              scope: searchScope,
+                              scope: "all",
                               clientText: clientVal,
                               jobNameText: jobNameVal
                             })
@@ -4001,38 +3983,22 @@ export default function JobsView({
                                 {/* Job Type (Project / Retainer) */}
                                 <td style={{ padding: "9px 10px", verticalAlign: "middle" }}>
                                   {job.isVariableRetainerSeries || job.isVariableRetainer ? (
-                                    <div style={{ display: "inline-flex", flexDirection: "column", gap: "3px" }}>
-                                      <span
-                                        style={{
-                                          padding: "3px 7px",
-                                          borderRadius: "5px",
-                                          border: "1px solid #bae6fd",
-                                          background: "#e0f2fe",
-                                          color: "#0369a1",
-                                          fontSize: "11px",
-                                          fontWeight: "600",
-                                          display: "inline-block",
-                                          whiteSpace: "nowrap"
-                                        }}
-                                      >
-                                        Retainer
-                                      </span>
-                                      <span
-                                        style={{
-                                          padding: "1px 6px",
-                                          borderRadius: "999px",
-                                          background: "#f0f9ff",
-                                          border: "1px solid #bae6fd",
-                                          color: "#0284c7",
-                                          fontSize: "10px",
-                                          fontWeight: "600",
-                                          textAlign: "center",
-                                          whiteSpace: "nowrap"
-                                        }}
-                                      >
-                                        Variable
-                                      </span>
-                                    </div>
+                                    <span
+                                      title="Variable retainer"
+                                      style={{
+                                        padding: "3px 8px",
+                                        borderRadius: "5px",
+                                        border: "1px solid #bae6fd",
+                                        background: "#e0f2fe",
+                                        color: "#0369a1",
+                                        fontSize: "11px",
+                                        fontWeight: "600",
+                                        display: "inline-block",
+                                        whiteSpace: "nowrap"
+                                      }}
+                                    >
+                                      Retainer (var)
+                                    </span>
                                   ) : (() => {
                                     const slotDataForVar = isRetainer ? extractJobRawSlotsForEligibility(job) : { invoices: [], expenses: [] };
                                     const varConvertEligibility = isRetainer
@@ -4293,7 +4259,7 @@ export default function JobsView({
                                               : `${metrics.rechargedExpenses > 0 ? `Fee revenue: ${formatCurrency(metrics.revenue)} · Recharged expenses: ${formatCurrency(metrics.rechargedExpenses)} · Total billable: ${formatCurrency(metrics.totalBillable)}` : `Total revenue: ${formatCurrency(metrics.revenue)}`} · Real invoiced: ${formatCurrency(metrics.realInvoiced)} · Left to invoice: ${formatCurrency(metrics.leftToInvoice)}${metrics.draftInvoiced > 0 ? ` · Excludes ${formatCurrency(metrics.draftInvoiced)} in draft invoices` : ""}${metrics.placeholderInvoiced > 0 ? ` · Excludes ${formatCurrency(metrics.placeholderInvoiced)} in gap placeholders` : ""}`
                                           }
                                         >
-                                          Left to inv: {formatCurrency(metrics.leftToInvoice)}
+                                          To inv: {formatCurrency(metrics.leftToInvoice)}
                                         </span>
                                       </div>
                                     ) : (
@@ -4685,7 +4651,7 @@ export default function JobsView({
                                 </td>
                               </tr>
 
-                              {isExpanded && <JobsViewExpandedRow ctx={{ auth, canOverrideCrm, commissionsSummary: commSummary, commissionsAgreementsCount: jobAgreements.length, deletingJobKeys, draftEdits, effectiveViewMode, externalLinkToggleByKey, externalSheetLinkingEnabled, filterType, handleAddNewExpensePlaceholder, handleAddNewInvoicePlaceholder, handleConfirmJob, handleDiscardChanges, handleDraftFieldChange, handleDuplicateJobClick, handleFieldKeyDown, handleMarkAlreadyConfirmed, handleQuickResolveCrmOverride, handleRelockCrmJob, handleRenewalJobClick, handleRequestUnlockCrmJob, handleSaveJob, handleUnconfirmJob, hasAccountingIntegration, invalidateClientJobCaches, isAdmin, isFieldLockedForJob, isSysAdmin, jobsClient, jobsTab, loadJobsData, markingAlreadyConfirmedKeys, openSlotNoteModal, outgoingsPullPendingRef, rechargedToggleByKey, resolvingOverrideCode, searchQuery, searchScope, setAssignModalConfig, setCommissionsModalDeal, setDeletingJob, setDirectCostsEditSlot, setExtLinkModalTarget, setExternalLinkToggleByKey, setInvoicesEditSlot, setJobsEditSplit, setRechargedToggleByKey, setRetainersEditJob, setSelectedJobForDetail, setUnlinkingExtKeys, splitEnabled, unlinkingExtKeys }} row={{ crmDisplayName, dateConfVal, effectiveJobForDisplay, endDateVal, isConfirmed, isConfirming, isCrmUnlocked, isDirty, isExpanded, isJobFromCrm, isJobLocked, isRetainer, isSaving, job, jobDealTarget, jobKey, jobOverride, leadSrcVal, likelihoodVal, lockTooltip, lsOptions, metrics, parentRow, plOptions, prodLineVal, projectCodeVal, rechVal, tabName, unevenSplitVal, vatVal }} />}
+                              {isExpanded && <JobsViewExpandedRow ctx={{ auth, canOverrideCrm, commissionsSummary: commSummary, commissionsAgreementsCount: jobAgreements.length, deletingJobKeys, draftEdits, effectiveViewMode, externalLinkToggleByKey, externalSheetLinkingEnabled, filterType, handleAddNewExpensePlaceholder, handleAddNewInvoicePlaceholder, handleConfirmJob, handleDiscardChanges, handleDraftFieldChange, handleDuplicateJobClick, handleFieldKeyDown, handleMarkAlreadyConfirmed, handleQuickResolveCrmOverride, handleRelockCrmJob, handleRenewalJobClick, handleRequestUnlockCrmJob, handleSaveJob, handleUnconfirmJob, hasAccountingIntegration, invalidateClientJobCaches, isAdmin, isFieldLockedForJob, isSysAdmin, jobsClient, jobsTab, loadJobsData, markingAlreadyConfirmedKeys, openSlotNoteModal, outgoingsPullPendingRef, rechargedToggleByKey, resolvingOverrideCode, searchQuery, searchScope: "all", setAssignModalConfig, setCommissionsModalDeal, setDeletingJob, setDirectCostsEditSlot, setExtLinkModalTarget, setExternalLinkToggleByKey, setInvoicesEditSlot, setJobsEditSplit, setRechargedToggleByKey, setRetainersEditJob, setSelectedJobForDetail, setUnlinkingExtKeys, splitEnabled, unlinkingExtKeys }} row={{ crmDisplayName, dateConfVal, effectiveJobForDisplay, endDateVal, isConfirmed, isConfirming, isCrmUnlocked, isDirty, isExpanded, isJobFromCrm, isJobLocked, isRetainer, isSaving, job, jobDealTarget, jobKey, jobOverride, leadSrcVal, likelihoodVal, lockTooltip, lsOptions, metrics, parentRow, plOptions, prodLineVal, projectCodeVal, rechVal, tabName, unevenSplitVal, vatVal }} />}
                             </React.Fragment>
                           );
                         })}
@@ -4828,11 +4794,11 @@ export default function JobsView({
                       const commSummary = getDealCommissionSummary(jobDealTarget);
                       const jobAgreements = getDealAgreements(jobDealTarget);
                       const hasSearch = Boolean(searchQuery.trim());
-                      const showCoreHighlights = hasSearch && (searchScope === "all" || searchScope === "core");
+                      const showCoreHighlights = hasSearch;
                       const nestedMatchSummary = hasSearch
                         ? getJobNestedMatchSummary(job, searchQuery, {
                           maxItems: 2,
-                          scope: searchScope,
+                          scope: "all",
                           clientText: clientVal,
                           jobNameText: jobNameVal
                         })
@@ -4884,34 +4850,37 @@ export default function JobsView({
                                 >
                                   {isConfirmed ? "Confirmed" : "Pipeline"}
                                 </span>
-                                <span
-                                  style={{
-                                    display: "inline-block",
-                                    padding: "2px 8px",
-                                    borderRadius: "12px",
-                                    fontSize: "11px",
-                                    fontWeight: "600",
-                                    background: "#f1f5f9",
-                                    color: "#475569",
-                                    border: "1px solid #e2e8f0"
-                                  }}
-                                >
-                                  {typeVal}
-                                </span>
-                                {(job.isVariableRetainerSeries || job.isVariableRetainer) && (
+                                {job.isVariableRetainerSeries || job.isVariableRetainer ? (
                                   <span
+                                    title="Variable retainer"
                                     style={{
                                       display: "inline-block",
-                                      padding: "2px 7px",
+                                      padding: "2px 8px",
                                       borderRadius: "12px",
-                                      fontSize: "10.5px",
+                                      fontSize: "11px",
                                       fontWeight: "600",
                                       background: "#f0f9ff",
                                       color: "#0284c7",
-                                      border: "1px solid #bae6fd"
+                                      border: "1px solid #bae6fd",
+                                      whiteSpace: "nowrap"
                                     }}
                                   >
-                                    Variable
+                                    Retainer (var)
+                                  </span>
+                                ) : (
+                                  <span
+                                    style={{
+                                      display: "inline-block",
+                                      padding: "2px 8px",
+                                      borderRadius: "12px",
+                                      fontSize: "11px",
+                                      fontWeight: "600",
+                                      background: "#f1f5f9",
+                                      color: "#475569",
+                                      border: "1px solid #e2e8f0"
+                                    }}
+                                  >
+                                    {typeVal}
                                   </span>
                                 )}
                                 {!isConfirmed && likelihoodVal && (
@@ -5196,7 +5165,7 @@ export default function JobsView({
                                             : `${metrics.rechargedExpenses > 0 ? `Fee revenue: ${formatCurrency(metrics.revenue)} · Recharged expenses: ${formatCurrency(metrics.rechargedExpenses)} · Total billable: ${formatCurrency(metrics.totalBillable)}` : `Total revenue: ${formatCurrency(metrics.revenue)}`} · Real invoiced: ${formatCurrency(metrics.realInvoiced)} · Left to invoice: ${formatCurrency(metrics.leftToInvoice)}${metrics.draftInvoiced > 0 ? ` · Excludes ${formatCurrency(metrics.draftInvoiced)} in draft invoices` : ""}${metrics.placeholderInvoiced > 0 ? ` · Excludes ${formatCurrency(metrics.placeholderInvoiced)} in gap placeholders` : ""}`
                                         }
                                       >
-                                        Left to inv: {formatCurrency(metrics.leftToInvoice)}
+                                        To inv: {formatCurrency(metrics.leftToInvoice)}
                                       </span>
                                     </div>
                                   ) : (
@@ -5412,7 +5381,7 @@ export default function JobsView({
                             <div style={{ borderTop: "1px solid #e2e8f0", background: "#f8fafc" }}>
                               <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed" }}>
                                 <tbody>
-                                  <JobsViewExpandedRow ctx={{ auth, canOverrideCrm, commissionsSummary: commSummary, commissionsAgreementsCount: jobAgreements.length, deletingJobKeys, draftEdits, effectiveViewMode, externalLinkToggleByKey, externalSheetLinkingEnabled, filterType, handleAddNewExpensePlaceholder, handleAddNewInvoicePlaceholder, handleConfirmJob, handleDiscardChanges, handleDraftFieldChange, handleDuplicateJobClick, handleFieldKeyDown, handleMarkAlreadyConfirmed, handleQuickResolveCrmOverride, handleRelockCrmJob, handleRenewalJobClick, handleRequestUnlockCrmJob, handleSaveJob, handleUnconfirmJob, hasAccountingIntegration, invalidateClientJobCaches, isAdmin, isFieldLockedForJob, isSysAdmin, jobsClient, jobsTab, loadJobsData, markingAlreadyConfirmedKeys, openSlotNoteModal, outgoingsPullPendingRef, rechargedToggleByKey, resolvingOverrideCode, searchQuery, searchScope, setAssignModalConfig, setCommissionsModalDeal, setDeletingJob, setDirectCostsEditSlot, setExtLinkModalTarget, setExternalLinkToggleByKey, setInvoicesEditSlot, setJobsEditSplit, setRechargedToggleByKey, setRetainersEditJob, setSelectedJobForDetail, setUnlinkingExtKeys, splitEnabled, unlinkingExtKeys }} row={{ crmDisplayName, dateConfVal, effectiveJobForDisplay, endDateVal, isConfirmed, isConfirming, isCrmUnlocked, isDirty, isExpanded, isJobFromCrm, isJobLocked, isRetainer, isSaving, job, jobDealTarget, jobKey, jobOverride, leadSrcVal, likelihoodVal, lockTooltip, lsOptions, metrics, parentRow, plOptions, prodLineVal, projectCodeVal, rechVal, tabName, unevenSplitVal, vatVal }} />
+                                  <JobsViewExpandedRow ctx={{ auth, canOverrideCrm, commissionsSummary: commSummary, commissionsAgreementsCount: jobAgreements.length, deletingJobKeys, draftEdits, effectiveViewMode, externalLinkToggleByKey, externalSheetLinkingEnabled, filterType, handleAddNewExpensePlaceholder, handleAddNewInvoicePlaceholder, handleConfirmJob, handleDiscardChanges, handleDraftFieldChange, handleDuplicateJobClick, handleFieldKeyDown, handleMarkAlreadyConfirmed, handleQuickResolveCrmOverride, handleRelockCrmJob, handleRenewalJobClick, handleRequestUnlockCrmJob, handleSaveJob, handleUnconfirmJob, hasAccountingIntegration, invalidateClientJobCaches, isAdmin, isFieldLockedForJob, isSysAdmin, jobsClient, jobsTab, loadJobsData, markingAlreadyConfirmedKeys, openSlotNoteModal, outgoingsPullPendingRef, rechargedToggleByKey, resolvingOverrideCode, searchQuery, searchScope: "all", setAssignModalConfig, setCommissionsModalDeal, setDeletingJob, setDirectCostsEditSlot, setExtLinkModalTarget, setExternalLinkToggleByKey, setInvoicesEditSlot, setJobsEditSplit, setRechargedToggleByKey, setRetainersEditJob, setSelectedJobForDetail, setUnlinkingExtKeys, splitEnabled, unlinkingExtKeys }} row={{ crmDisplayName, dateConfVal, effectiveJobForDisplay, endDateVal, isConfirmed, isConfirming, isCrmUnlocked, isDirty, isExpanded, isJobFromCrm, isJobLocked, isRetainer, isSaving, job, jobDealTarget, jobKey, jobOverride, leadSrcVal, likelihoodVal, lockTooltip, lsOptions, metrics, parentRow, plOptions, prodLineVal, projectCodeVal, rechVal, tabName, unevenSplitVal, vatVal }} />
                                 </tbody>
                               </table>
                             </div>

@@ -645,13 +645,13 @@ export default function PortalDirectCostsView({
             background: "#ffffff",
             border: "1px solid #e2e8f0",
             borderRadius: "10px",
-            padding: "14px 16px",
-            minHeight: "116px",
+            padding: "10px 14px",
+            minHeight: "96px",
             boxSizing: "border-box",
             boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
             display: "flex",
             flexDirection: "column",
-            gap: "4px",
+            gap: "2px",
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
@@ -662,7 +662,7 @@ export default function PortalDirectCostsView({
               {kpis.periodSpend.subtitle}
             </span>
           </div>
-          <div className="portal-kpi-value" style={{ fontSize: "1.45rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.2 }}>
+          <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15 }}>
             {fmtMoney(kpis.periodSpend.netAmount, currencySymbol, thousandsSeparator, 0)}
             <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
@@ -691,13 +691,13 @@ export default function PortalDirectCostsView({
             background: filterType === "awaiting" ? "#f0f7ff" : "#ffffff",
             border: filterType === "awaiting" ? "1px solid #0047AB" : "1px solid #e2e8f0",
             borderRadius: "10px",
-            padding: "14px 16px",
-            minHeight: "116px",
+            padding: "10px 14px",
+            minHeight: "96px",
             boxSizing: "border-box",
             boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
             display: "flex",
             flexDirection: "column",
-            gap: "4px",
+            gap: "2px",
             cursor: "pointer",
             fontFamily: "inherit",
           }}
@@ -710,7 +710,7 @@ export default function PortalDirectCostsView({
               All time
             </span>
           </div>
-          <div className="portal-kpi-value" style={{ fontSize: "1.45rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.2 }}>
+          <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
             {fmtMoney(kpis.awaitingPayment.netAmount, currencySymbol, thousandsSeparator, 0)}
             <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
@@ -739,13 +739,13 @@ export default function PortalDirectCostsView({
                 ? "1px solid #fecaca"
                 : "1px solid #e2e8f0",
             borderRadius: "10px",
-            padding: "14px 16px",
-            minHeight: "116px",
+            padding: "10px 14px",
+            minHeight: "96px",
             boxSizing: "border-box",
             boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
             display: "flex",
             flexDirection: "column",
-            gap: "4px",
+            gap: "2px",
             cursor: "pointer",
             fontFamily: "inherit",
           }}
@@ -761,10 +761,10 @@ export default function PortalDirectCostsView({
           <div
             className="portal-kpi-value"
             style={{
-              fontSize: "1.45rem",
+              fontSize: "1.35rem",
               fontWeight: 800,
               color: kpis.overdue.count > 0 ? "#b91c1c" : "#15803d",
-              lineHeight: 1.2,
+              lineHeight: 1.15,
             }}
           >
             {fmtMoney(kpis.overdue.netAmount, currencySymbol, thousandsSeparator, 0)}
@@ -786,13 +786,13 @@ export default function PortalDirectCostsView({
             background: "#ffffff",
             border: kpis.needsAttention.totalCount > 0 ? "1px solid #fde68a" : "1px solid #e2e8f0",
             borderRadius: "10px",
-            padding: "14px 16px",
-            minHeight: "116px",
+            padding: "10px 14px",
+            minHeight: "96px",
             boxSizing: "border-box",
             boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
             display: "flex",
             flexDirection: "column",
-            gap: "8px",
+            gap: "5px",
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
@@ -803,7 +803,7 @@ export default function PortalDirectCostsView({
               All time
             </span>
           </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
             <button
               type="button"
               onClick={() => {
@@ -2172,10 +2172,10 @@ export default function PortalDirectCostsView({
           }
           .portal-kpi-card {
             min-height: auto !important;
-            padding: 11px 13px !important;
+            padding: 9px 11px !important;
           }
           .portal-kpi-value {
-            font-size: 1.25rem !important;
+            font-size: 1.18rem !important;
           }
         }
         @media (max-width: 640px) {

@@ -853,13 +853,13 @@ export default function CommissionsView({
                 background: statusFilter === "payable" && activeTab === "instalments" ? "#fffbeb" : "#ffffff",
                 border: statusFilter === "payable" && activeTab === "instalments" ? "1px solid #d97706" : "1px solid #e2e8f0",
                 borderRadius: "8px",
-                padding: "14px 16px",
+                padding: "10px 14px",
                 cursor: "pointer",
               }}
             >
-              <div style={{ fontSize: "12px", fontWeight: 600, color: "#92400e", marginBottom: "4px" }}>Payable now</div>
-              <div style={{ fontSize: "20px", fontWeight: 800, color: "#78350f" }}>{fmtMoney(summary.totalPayable, currencySymbol, thousandsSeparator)}</div>
-              <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>Ready for payroll or bill settlement</div>
+              <div style={{ fontSize: "12px", fontWeight: 600, color: "#92400e", marginBottom: "2px" }}>Payable now</div>
+              <div style={{ fontSize: "18.5px", fontWeight: 800, color: "#78350f", lineHeight: 1.15 }}>{fmtMoney(summary.totalPayable, currencySymbol, thousandsSeparator)}</div>
+              <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "1px" }}>Ready for payroll or bill settlement</div>
             </button>
 
             <button
@@ -870,13 +870,13 @@ export default function CommissionsView({
                 background: statusFilter === "scheduled" && activeTab === "instalments" ? "#f8fafc" : "#ffffff",
                 border: statusFilter === "scheduled" && activeTab === "instalments" ? "1px solid #475569" : "1px solid #e2e8f0",
                 borderRadius: "8px",
-                padding: "14px 16px",
+                padding: "10px 14px",
                 cursor: "pointer",
               }}
             >
-              <div style={{ fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>Scheduled confirmed</div>
-              <div style={{ fontSize: "20px", fontWeight: 800, color: "#1e293b" }}>{fmtMoney(summary.totalScheduled, currencySymbol, thousandsSeparator)}</div>
-              <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>Upcoming instalments on confirmed deals</div>
+              <div style={{ fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "2px" }}>Scheduled confirmed</div>
+              <div style={{ fontSize: "18.5px", fontWeight: 800, color: "#1e293b", lineHeight: 1.15 }}>{fmtMoney(summary.totalScheduled, currencySymbol, thousandsSeparator)}</div>
+              <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "1px" }}>Upcoming instalments on confirmed deals</div>
             </button>
 
             <button
@@ -887,13 +887,13 @@ export default function CommissionsView({
                 background: statusFilter === "pipeline" && activeTab === "instalments" ? "#f0f9ff" : "#ffffff",
                 border: statusFilter === "pipeline" && activeTab === "instalments" ? "1px solid #0284c7" : "1px solid #e2e8f0",
                 borderRadius: "8px",
-                padding: "14px 16px",
+                padding: "10px 14px",
                 cursor: "pointer",
               }}
             >
-              <div style={{ fontSize: "12px", fontWeight: 600, color: "#0369a1", marginBottom: "4px" }}>Pipeline weighted</div>
-              <div style={{ fontSize: "20px", fontWeight: 800, color: "#0c4a6e" }}>{fmtMoney(summary.totalPipelineWeighted, currencySymbol, thousandsSeparator)}</div>
-              <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>Weighted by deal likelihood %</div>
+              <div style={{ fontSize: "12px", fontWeight: 600, color: "#0369a1", marginBottom: "2px" }}>Pipeline weighted</div>
+              <div style={{ fontSize: "18.5px", fontWeight: 800, color: "#0c4a6e", lineHeight: 1.15 }}>{fmtMoney(summary.totalPipelineWeighted, currencySymbol, thousandsSeparator)}</div>
+              <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "1px" }}>Weighted by deal likelihood %</div>
             </button>
 
             <button
@@ -904,13 +904,13 @@ export default function CommissionsView({
                 background: statusFilter === "paid" && activeTab === "instalments" ? "#f0fdf4" : "#ffffff",
                 border: statusFilter === "paid" && activeTab === "instalments" ? "1px solid #16a34a" : "1px solid #e2e8f0",
                 borderRadius: "8px",
-                padding: "14px 16px",
+                padding: "10px 14px",
                 cursor: "pointer",
               }}
             >
-              <div style={{ fontSize: "12px", fontWeight: 600, color: "#166534", marginBottom: "4px" }}>Paid & bill received</div>
-              <div style={{ fontSize: "20px", fontWeight: 800, color: "#14532d" }}>{fmtMoney(summary.totalPaid, currencySymbol, thousandsSeparator)}</div>
-              <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>Settled or matched in accounts</div>
+              <div style={{ fontSize: "12px", fontWeight: 600, color: "#166534", marginBottom: "2px" }}>Paid & bill received</div>
+              <div style={{ fontSize: "18.5px", fontWeight: 800, color: "#14532d", lineHeight: 1.15 }}>{fmtMoney(summary.totalPaid, currencySymbol, thousandsSeparator)}</div>
+              <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "1px" }}>Settled or matched in accounts</div>
             </button>
 
             <button
@@ -921,13 +921,13 @@ export default function CommissionsView({
                 background: "#ffffff",
                 border: summary.unlinkedCount > 0 ? "1px solid #fca5a5" : "1px solid #e2e8f0",
                 borderRadius: "8px",
-                padding: "14px 16px",
+                padding: "10px 14px",
                 cursor: "pointer",
               }}
             >
-              <div style={{ fontSize: "12px", fontWeight: 600, color: summary.unlinkedCount > 0 ? "#b91c1c" : "#475569", marginBottom: "4px" }}>Unlinked payees</div>
-              <div style={{ fontSize: "20px", fontWeight: 800, color: summary.unlinkedCount > 0 ? "#991b1b" : "#1e293b" }}>{summary.unlinkedCount || 0}</div>
-              <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+              <div style={{ fontSize: "12px", fontWeight: 600, color: summary.unlinkedCount > 0 ? "#b91c1c" : "#475569", marginBottom: "2px" }}>Unlinked payees</div>
+              <div style={{ fontSize: "18.5px", fontWeight: 800, color: summary.unlinkedCount > 0 ? "#991b1b" : "#1e293b", lineHeight: 1.15 }}>{summary.unlinkedCount || 0}</div>
+              <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "1px" }}>
                 {summary.unlinkedCount > 0 ? "Needs payee mapping or alias" : "All agreements linked"}
               </div>
             </button>

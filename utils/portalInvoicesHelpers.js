@@ -1978,3 +1978,375 @@ export function findAllTimeJobsTodayAnchorIndex(
   }
   return 0;
 }
+
+const PORTAL_JOB_SEARCH_INDEX_CACHE = new WeakMap();
+
+function stripMoneyRawStr(val) {
+  const s = String(val ?? "").trim();
+  if (!s) return "";
+  return s.replace(/[£$€,\s]/g, "");
+}
+
+function portalTextMatchesQuery(text, query, { matchAll = false } = {}) {
+  if (!text || !query || !String(query).trim()) return false;
+  const q = String(query).toLowerCase().trim();
+  const s = String(text).toLowerCase();
+  if (s.includes(q)) return true;
+  const tokens = q.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return false;
+  return matchAll ? tokens.every((t) => s.includes(t)) : tokens.some((t) => s.includes(t));
+}
+
+function clipPortalSearchSnippet(text, query, maxLen = 76) {
+  const str = text !== null && text !== undefined ? String(text).trim() : "";
+  if (!str || str.length <= maxLen) return str;
+
+  const lower = str.toLowerCase();
+  const q = String(query || "").toLowerCase().trim();
+  const tokens = q.split(/\s+/).filter(Boolean);
+
+  let matchIdx = q ? lower.indexOf(q) : -1;
+  if (matchIdx === -1 && tokens.length > 0) {
+    for (let i = 0; i < tokens.length; i++) {
+      const idx = lower.indexOf(tokens[i]);
+      if (idx !== -1 && (matchIdx === -1 || idx < matchIdx)) {
+        matchIdx = idx;
+      }
+    }
+  }
+
+  if (matchIdx === -1) {
+    return `${str.slice(0, maxLen - 1).trimEnd()}…`;
+  }
+
+  let start = matchIdx > 20 ? matchIdx - 20 : 0;
+  if (start > 0) {
+    const prevSpace = str.lastIndexOf(" ", start + 6);
+    if (prevSpace > 0 && start - prevSpace <= 12) {
+      start = prevSpace + 1;
+    }
+  }
+
+  let end = start + maxLen;
+  if (end >= str.length) {
+    end = str.length;
+    start = Math.max(0, end - maxLen);
+  } else {
+    const nextSpace = str.indexOf(" ", end - 8);
+    if (nextSpace !== -1 && nextSpace - end <= 10) {
+      end = nextSpace;
+    }
+  }
+
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < str.length ? "…" : "";
+  return `${prefix}${str.slice(start, end).trim()}${suffix}`;
+}
+
+function getPortalJobSearchIndex(job) {
+  if (!job || typeof job !== "object") {
+    return {
+      primaryClient: "",
+      primaryJobName: "",
+      primaryProjectCode: "",
+      client: "",
+      jobName: "",
+      projectCode: "",
+      meta: "",
+      invoices: "",
+      expenses: "",
+      core: "",
+      all: "",
+    };
+  }
+  const cached = PORTAL_JOB_SEARCH_INDEX_CACHE.get(job);
+  if (cached !== undefined) return cached;
+
+  const clientParts = [];
+  const jobNameParts = [];
+  const projectCodeParts = [];
+  const metaParts = [];
+  const invoiceParts = [];
+  const expenseParts = [];
+
+  const addTo = (arr, val) => {
+    if (val === null || val === undefined) return;
+    const s = String(val).trim();
+    if (s) arr.push(s.toLowerCase());
+  };
+  const addAmountTo = (arr, rawVal, numVal) => {
+    addTo(arr, rawVal);
+    if (numVal !== undefined && numVal !== null && numVal !== "") {
+      addTo(arr, numVal);
+    }
+    const stripped = stripMoneyRawStr(rawVal);
+    if (stripped) addTo(arr, stripped);
+  };
+  const addDateTo = (arr, val) => {
+    if (!val) return;
+    addTo(arr, val);
+    const fmt = formatInvoiceDateDdMmmYy(val);
+    if (fmt && fmt !== "—") addTo(arr, fmt);
+  };
+
+  const sources =
+    job.isVariableRetainerSeries && Array.isArray(job.varSeriesMonths) && job.varSeriesMonths.length > 0
+      ? [job, ...job.varSeriesMonths]
+      : [job];
+
+  for (const src of sources) {
+    if (!src || typeof src !== "object") continue;
+    addTo(clientParts, src.client);
+    addTo(jobNameParts, src.jobName);
+    addTo(jobNameParts, src.seriesName);
+    addTo(projectCodeParts, src.projectCode);
+    addTo(metaParts, src.note);
+    addTo(metaParts, src.productLine);
+    addTo(metaParts, src.leadSource);
+    addTo(metaParts, src.projectRetainer);
+    addTo(metaParts, src.type);
+    addTo(metaParts, src.status);
+    addTo(metaParts, src.invNo);
+    addTo(metaParts, src.likelihood);
+    addDateTo(metaParts, src.startDate);
+    if (src.noEndDate || isNoEndDateSentinel(src.endDate)) {
+      addTo(metaParts, "no end date");
+    } else {
+      addDateTo(metaParts, src.endDate);
+    }
+    addDateTo(metaParts, src.dateConfirmed);
+    addAmountTo(metaParts, src.revenue, src.revNum);
+    addAmountTo(metaParts, src.directCosts, src.costsNum);
+    addAmountTo(metaParts, src.rechargedExpenses);
+    if (src.isVariableRetainer || src.isVariableRetainerSeries) {
+      addTo(metaParts, "variable");
+      addTo(metaParts, "retainer (var)");
+    }
+    if (String(src.splitStr || "").trim().toLowerCase().startsWith("[split]")) {
+      addTo(metaParts, "split");
+    }
+
+    if (Array.isArray(src.invoices)) {
+      for (const inv of src.invoices) {
+        if (!inv) continue;
+        addTo(invoiceParts, inv.ref);
+        addAmountTo(invoiceParts, inv.amount);
+        addTo(invoiceParts, inv.status);
+        addDateTo(invoiceParts, inv.sendDate ?? inv.sentDate);
+        addTo(invoiceParts, inv.note);
+        addTo(invoiceParts, inv.costMonth);
+        addAmountTo(invoiceParts, inv.ofWhichRechgd);
+      }
+    }
+
+    const exps = Array.isArray(src.directExpenses) ? src.directExpenses : src.expenseSlots;
+    if (Array.isArray(exps)) {
+      for (const exp of exps) {
+        if (!exp) continue;
+        addTo(expenseParts, exp.desc ?? exp.description);
+        addTo(expenseParts, exp.appId ?? exp.transactionId);
+        addAmountTo(expenseParts, exp.amount);
+        addTo(expenseParts, exp.status);
+        addDateTo(expenseParts, exp.recDate ?? exp.date);
+        addTo(expenseParts, exp.note);
+      }
+    }
+  }
+
+  const client = clientParts.join(" ");
+  const jobName = jobNameParts.join(" ");
+  const projectCode = projectCodeParts.join(" ");
+  const meta = metaParts.join(" ");
+  const invoices = invoiceParts.join(" ");
+  const expenses = expenseParts.join(" ");
+  const core = [client, jobName, projectCode, meta].filter(Boolean).join(" ");
+  const all = [core, invoices, expenses].filter(Boolean).join(" ");
+
+  const index = {
+    primaryClient: String(job.client || "").trim().toLowerCase(),
+    primaryJobName: String(job.jobName || job.seriesName || "").trim().toLowerCase(),
+    primaryProjectCode: String(job.projectCode || "").trim().toLowerCase(),
+    client,
+    jobName,
+    projectCode,
+    meta,
+    invoices,
+    expenses,
+    core,
+    all,
+  };
+  PORTAL_JOB_SEARCH_INDEX_CACHE.set(job, index);
+  return index;
+}
+
+/**
+ * Matches a Pulse job against a search query across all job fields, notes, invoices,
+ * direct costs, variable retainer months, and optional Pulse note snippets.
+ */
+export function matchesPortalJobSearch(job, query, { extraNoteText = "" } = {}) {
+  if (!query || !String(query).trim()) return true;
+  if (!job) return false;
+
+  const q = String(query).toLowerCase().trim();
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const index = getPortalJobSearchIndex(job);
+  const extraLower = extraNoteText ? String(extraNoteText).trim().toLowerCase() : "";
+  const haystack = extraLower ? (index.all ? `${index.all} ${extraLower}` : extraLower) : index.all;
+
+  if (!haystack) return false;
+  if (haystack.includes(q)) return true;
+  if (tokens.length > 1 && tokens.every((tok) => haystack.includes(tok))) return true;
+  return false;
+}
+
+/**
+ * Scores a matched Pulse job by search relevance across primary fields, metadata, invoices, and direct costs.
+ */
+export function getPortalJobSearchScore(job, query, { extraNoteText = "" } = {}) {
+  if (!job || !query || !String(query).trim()) return 0;
+  const q = String(query).toLowerCase().trim();
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const index = getPortalJobSearchIndex(job);
+
+  if (index.primaryClient === q || index.primaryJobName === q || index.primaryProjectCode === q) return 1000;
+  if (index.primaryClient.startsWith(q)) return 850;
+  if (index.primaryJobName.startsWith(q) || index.primaryProjectCode.startsWith(q)) return 800;
+  if (index.client.includes(q)) return 700;
+  if (index.jobName.includes(q)) return 650;
+  if (index.projectCode.includes(q)) return 600;
+
+  const clientAndJob = `${index.client} ${index.jobName}`.trim();
+  if (tokens.length > 1 && tokens.every((tok) => clientAndJob.includes(tok))) return 500;
+  if (index.meta.includes(q)) return 350;
+  if (tokens.length > 1 && tokens.every((tok) => index.core.includes(tok))) return 300;
+  if (index.invoices.includes(q)) return 250;
+  if (index.expenses.includes(q)) return 200;
+  if (extraNoteText && String(extraNoteText).toLowerCase().includes(q)) return 150;
+  return 100;
+}
+
+/**
+ * Summarizes nested/non-visible field matches for a Pulse job row (invoices, direct costs, code, notes).
+ */
+export function getPortalJobNestedMatchSummary(
+  job,
+  query,
+  { maxItems = 2, formatAmount = null, extraNoteText = "" } = {}
+) {
+  const empty = {
+    items: [],
+    totalCount: 0,
+    countsBySection: { details: 0, invoices: 0, expenses: 0 },
+    collapseToSummary: false,
+  };
+  if (!job || !query || !String(query).trim()) return empty;
+
+  const combinedVisible = `${job.client || ""} ${job.jobName || ""}`.trim();
+  const visibleMatchedAll =
+    portalTextMatchesQuery(job.client || "", query, { matchAll: true }) ||
+    portalTextMatchesQuery(job.jobName || "", query, { matchAll: true }) ||
+    portalTextMatchesQuery(combinedVisible, query, { matchAll: true });
+
+  const qTokens = String(query).toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const combinedVisibleLower = combinedVisible.toLowerCase();
+  const unmatchedTokens = qTokens.filter((t) => !combinedVisibleLower.includes(t));
+  const unmatchedQuery = unmatchedTokens.join(" ");
+
+  const fmtAmt = (val) => {
+    if (!val && val !== 0) return "";
+    if (typeof formatAmount === "function") return formatAmount(val);
+    return String(val);
+  };
+
+  const candidates = [];
+  const seen = new Set();
+  const addCandidate = (label, matchText, title, section) => {
+    if (!matchText) return;
+    const strVal = String(matchText).trim();
+    if (!strVal) return;
+    const key = `${section}:${label}:${strVal.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({ label, matchText: strVal, title, section });
+  };
+
+  const sources =
+    job.isVariableRetainerSeries && Array.isArray(job.varSeriesMonths) && job.varSeriesMonths.length > 0
+      ? [job, ...job.varSeriesMonths]
+      : [job];
+
+  for (const src of sources) {
+    if (!src || typeof src !== "object") continue;
+    if (src.projectCode) addCandidate("Code", src.projectCode, `Matched project code: ${src.projectCode}`, "details");
+    if (src.note) addCandidate("Note", src.note, `Matched note: ${src.note}`, "details");
+    if (src.productLine) addCandidate("Product line", src.productLine, `Matched product line: ${src.productLine}`, "details");
+    if (src.leadSource) addCandidate("Lead source", src.leadSource, `Matched lead source: ${src.leadSource}`, "details");
+
+    if (Array.isArray(src.invoices)) {
+      for (const inv of src.invoices) {
+        if (!inv) continue;
+        if (inv.ref) {
+          const extra = inv.amount ? ` (${fmtAmt(inv.amount)})` : "";
+          addCandidate("Invoice", `${inv.ref}${extra}`, `Matched invoice ${inv.ref}`, "invoices");
+        } else if (inv.amount) {
+          addCandidate("Invoice", fmtAmt(inv.amount), `Matched invoice amount ${fmtAmt(inv.amount)}`, "invoices");
+        }
+        if (inv.note) {
+          addCandidate("Invoice note", inv.note, `Matched invoice note: ${inv.note}`, "invoices");
+        }
+      }
+    }
+
+    const exps = Array.isArray(src.directExpenses) ? src.directExpenses : src.expenseSlots;
+    if (Array.isArray(exps)) {
+      for (const exp of exps) {
+        if (!exp) continue;
+        const expId = exp.appId ?? exp.transactionId;
+        const expDesc = exp.desc ?? exp.description;
+        if (expId) {
+          addCandidate("Direct cost ID", expId, `Matched direct cost ID: ${expId}`, "expenses");
+        }
+        if (expDesc) {
+          const extra = exp.amount ? ` (${fmtAmt(exp.amount)})` : "";
+          addCandidate("Direct cost", `${expDesc}${extra}`, `Matched direct cost: ${expDesc}`, "expenses");
+        } else if (exp.amount) {
+          addCandidate("Direct cost", fmtAmt(exp.amount), `Matched direct cost amount ${fmtAmt(exp.amount)}`, "expenses");
+        }
+        if (exp.note) {
+          addCandidate("Direct cost note", exp.note, `Matched direct cost note: ${exp.note}`, "expenses");
+        }
+      }
+    }
+  }
+
+  if (extraNoteText) {
+    addCandidate("Pulse note", extraNoteText, `Matched Pulse note: ${extraNoteText}`, "details");
+  }
+
+  let matched = candidates.filter((c) => {
+    if (portalTextMatchesQuery(c.matchText, query, { matchAll: true })) return true;
+    if (unmatchedQuery && portalTextMatchesQuery(c.matchText, unmatchedQuery, { matchAll: true })) return true;
+    return false;
+  });
+
+  if (matched.length === 0 && !visibleMatchedAll) {
+    matched = candidates.filter((c) => portalTextMatchesQuery(c.matchText, query, { matchAll: false }));
+  }
+
+  const effectiveSnippetQuery = unmatchedQuery || query;
+  const countsBySection = { details: 0, invoices: 0, expenses: 0 };
+  const items = matched.map((c) => {
+    countsBySection[c.section] = (countsBySection[c.section] || 0) + 1;
+    return {
+      ...c,
+      snippet: clipPortalSearchSnippet(c.matchText, effectiveSnippetQuery, 76),
+    };
+  });
+
+  return {
+    items: items.slice(0, maxItems),
+    totalCount: items.length,
+    countsBySection,
+    collapseToSummary: visibleMatchedAll,
+  };
+}

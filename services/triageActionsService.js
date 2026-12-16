@@ -1,7 +1,10 @@
 // Split module from triageEngine.js (triageActionsService.js)
 import { waitUntil } from "@vercel/functions";
 import { invalidatePmaClientCache } from "./cacheService.js";
-import { flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
+import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { saveClientSettings } from "./clientSettingsService.js";
+import { computeAndPersistNativeMasterComparisons } from "./nativeMasterComparisonService.js";
 import {
   extractSheetIdFromUrl,
   withRetry,
@@ -57,7 +60,7 @@ import {
 } from "../utils/helpers.js";
 import { getSessionUser } from "./authService.js";
 import { matchesClientName, isUserAuthorizedForClient, canViewSalariesAndDividends, isReadOnlySession } from "./userPermissions.js";
-import { isSupabaseControlPlaneActive } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { deleteJobDirect, writeOutgoingsExpenseDirect } from "./relationalWorkspaceService.js";
 import {
   deleteExtraJobAndAdjustInvoiceDirect,
@@ -3636,6 +3639,382 @@ export async function handleDeleteJob(req, res, sheets) {
     return res.status(500).json({
       success: false,
       error: isAdminCallerDelErr ? rawMsg : sanitizeSpreadsheetTerms(rawMsg),
+    });
+  }
+}
+
+export async function handleMapUnmappedCrmValue(req, res, sheets, sessionUserArg = null) {
+  const { alert, mappings, automationCommanderSheetId } = req.body || {};
+  const callerUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
+  const isAdminCaller = Boolean(
+    req?.isSystemAuthorized ||
+    (callerUser && !callerUser.isReadOnly && (callerUser.isAdmin || callerUser.role === "Admin"))
+  );
+
+  if (isReadOnlySession(callerUser) && !req?.isSystemAuthorized) {
+    return res.status(403).json({ success: false, error: "Read-only session cannot modify mappings." });
+  }
+  if (!alert || !Array.isArray(mappings) || mappings.length === 0 || !automationCommanderSheetId) {
+    return res.status(400).json({ success: false, error: "Missing alert, mappings, or automationCommanderSheetId." });
+  }
+  if (mappings.length > 4) {
+    return res.status(400).json({ success: false, error: "Too many mapping updates requested." });
+  }
+
+  try {
+    const clientNameClaim = String(req.body?.clientName || alert.clientName || "").trim();
+    const masterSheetClaim = String(req.body?.masterSheetId || alert.masterSheetId || alert.masterId || "").trim();
+    const clientSheetClaim = String(req.body?.clientId || alert.clientId || "").trim();
+    const sbCtx = await resolveSupabaseSheetContext({
+      clientName: clientNameClaim,
+      spreadsheetId: masterSheetClaim || clientSheetClaim,
+    }).catch(() => null);
+    if (!sbCtx?.clientId) {
+      return res.status(400).json({ success: false, error: "Could not resolve target client workspace." });
+    }
+
+    const sb = getSupabaseAdmin();
+    const tki = (await loadTenantKeyInfo(sbCtx.clientId, { supabase: sb }).catch(() => null)) || {};
+
+    const nextProductLines = (Array.isArray(tki.product_lines) ? tki.product_lines : [])
+      .map((s) => String(s || "").trim())
+      .filter(Boolean);
+    const nextProductLineMappings = (Array.isArray(tki.product_line_mappings) ? tki.product_line_mappings : [])
+      .map((m) => ({
+        crmProductLine: String(m?.crmProductLine || "").trim(),
+        mappedTo: String(m?.mappedTo || "").trim(),
+      }))
+      .filter((m) => m.crmProductLine || m.mappedTo);
+    const standardLeadSources = (Array.isArray(tki.standard_lead_sources) ? tki.standard_lead_sources : [])
+      .map((s) => String(s || "").trim())
+      .filter(Boolean);
+    const nextClientLeadSources = (Array.isArray(tki.key_info_extra?.clientLeadSources) ? tki.key_info_extra.clientLeadSources : [])
+      .map((s) => String(s || "").trim())
+      .filter(Boolean);
+    const nextLeadSourceMappings = (Array.isArray(tki.lead_source_mappings) ? tki.lead_source_mappings : [])
+      .map((m) => ({
+        crmSource: String(m?.crmSource || "").trim(),
+        mappedTo: String(m?.mappedTo || "").trim(),
+      }))
+      .filter((m) => m.crmSource || m.mappedTo);
+
+    let productLinesChanged = false;
+    let productLineMappingsChanged = false;
+    let clientLeadSourcesChanged = false;
+    let leadSourceMappingsChanged = false;
+    const resolvedMappings = [];
+    const createdItems = [];
+
+    for (const item of mappings) {
+      if (!item || typeof item !== "object") {
+        return res.status(400).json({ success: false, error: "Invalid mapping entry." });
+      }
+      const fieldType = String(item.fieldType || "").trim();
+      const mode = String(item.mode || "").trim();
+      const cleanRawCrm = String(sanitizeFormulaInput(String(item.rawCrmValue || "").trim())).trim();
+      if (!cleanRawCrm) {
+        return res.status(400).json({ success: false, error: "Missing raw CRM value to map." });
+      }
+      if (fieldType !== "productLine" && fieldType !== "leadSource") {
+        return res.status(400).json({ success: false, error: `Unsupported mapping field type "${fieldType}".` });
+      }
+      if (mode !== "existing" && mode !== "create") {
+        return res.status(400).json({ success: false, error: `Invalid mapping mode "${mode}".` });
+      }
+
+      if (fieldType === "productLine") {
+        let resolvedTarget = "";
+        if (mode === "create") {
+          const stripped = String(item.newName || "").trim().replace(/^PL\d+\s*[-–—]\s*/i, "").trim();
+          const cleanName = String(sanitizeFormulaInput(stripped)).trim();
+          if (!cleanName) {
+            return res.status(400).json({ success: false, error: "Please enter a name for the new product line." });
+          }
+          const existIdx = nextProductLines.findIndex((p) => p.toLowerCase() === cleanName.toLowerCase());
+          if (existIdx >= 0) {
+            resolvedTarget = `PL${existIdx + 1} - ${nextProductLines[existIdx]}`;
+          } else {
+            if (nextProductLines.length >= 15) {
+              return res.status(400).json({
+                success: false,
+                error: "Maximum of 15 product lines reached — map to an existing product line instead.",
+              });
+            }
+            nextProductLines.push(cleanName);
+            productLinesChanged = true;
+            resolvedTarget = `PL${nextProductLines.length} - ${cleanName}`;
+            createdItems.push({ fieldType: "productLine", label: resolvedTarget });
+          }
+        } else {
+          const cand = String(item.mappedTo || "").trim();
+          const candLower = cand.toLowerCase();
+          const hitIdx = nextProductLines.findIndex((name, i) => {
+            const code = `PL${i + 1} - ${name}`.toLowerCase();
+            return code === candLower || name.toLowerCase() === candLower;
+          });
+          if (hitIdx < 0) {
+            return res.status(400).json({ success: false, error: "Selected product line was not found for this client." });
+          }
+          resolvedTarget = `PL${hitIdx + 1} - ${nextProductLines[hitIdx]}`;
+        }
+
+        const existingMapIdx = nextProductLineMappings.findIndex(
+          (m) => m.crmProductLine.toLowerCase() === cleanRawCrm.toLowerCase()
+        );
+        if (existingMapIdx >= 0) {
+          nextProductLineMappings[existingMapIdx] = { crmProductLine: cleanRawCrm, mappedTo: resolvedTarget };
+        } else {
+          nextProductLineMappings.push({ crmProductLine: cleanRawCrm, mappedTo: resolvedTarget });
+        }
+        productLineMappingsChanged = true;
+        resolvedMappings.push({
+          fieldType: "productLine",
+          fieldLabel: "Product line",
+          rawCrmValue: cleanRawCrm,
+          mappedTo: resolvedTarget,
+          col: "AK",
+          updateJob: item.updateJob !== false,
+        });
+      } else {
+        const allExistingLeads = [...standardLeadSources, ...nextClientLeadSources];
+        let resolvedTarget = "";
+        if (mode === "create") {
+          const cleanName = String(sanitizeFormulaInput(String(item.newName || "").trim())).trim();
+          if (!cleanName) {
+            return res.status(400).json({ success: false, error: "Please enter a name for the new lead source." });
+          }
+          const existingLead = allExistingLeads.find((s) => s.toLowerCase() === cleanName.toLowerCase());
+          if (existingLead) {
+            resolvedTarget = existingLead;
+          } else {
+            if (nextClientLeadSources.length >= 10) {
+              return res.status(400).json({
+                success: false,
+                error: "Maximum of 10 custom lead sources reached — map to an existing lead source instead.",
+              });
+            }
+            nextClientLeadSources.push(cleanName);
+            clientLeadSourcesChanged = true;
+            resolvedTarget = cleanName;
+            createdItems.push({ fieldType: "leadSource", label: resolvedTarget });
+          }
+        } else {
+          const cand = String(item.mappedTo || "").trim();
+          const hit = allExistingLeads.find((s) => s.toLowerCase() === cand.toLowerCase());
+          if (!hit) {
+            return res.status(400).json({ success: false, error: "Selected lead source was not found for this client." });
+          }
+          resolvedTarget = hit;
+        }
+
+        const existingMapIdx = nextLeadSourceMappings.findIndex(
+          (m) => m.crmSource.toLowerCase() === cleanRawCrm.toLowerCase()
+        );
+        if (existingMapIdx >= 0) {
+          nextLeadSourceMappings[existingMapIdx] = { crmSource: cleanRawCrm, mappedTo: resolvedTarget };
+        } else {
+          nextLeadSourceMappings.push({ crmSource: cleanRawCrm, mappedTo: resolvedTarget });
+        }
+        leadSourceMappingsChanged = true;
+        resolvedMappings.push({
+          fieldType: "leadSource",
+          fieldLabel: "Lead source",
+          rawCrmValue: cleanRawCrm,
+          mappedTo: resolvedTarget,
+          col: "E",
+          updateJob: item.updateJob !== false,
+        });
+      }
+    }
+
+    const jobsPatch = {};
+    if (productLinesChanged) jobsPatch.productLines = nextProductLines;
+    if (productLineMappingsChanged) jobsPatch.productLineMappings = nextProductLineMappings;
+    if (clientLeadSourcesChanged) jobsPatch.leadSources = nextClientLeadSources;
+    if (leadSourceMappingsChanged) jobsPatch.leadSourceMappings = nextLeadSourceMappings;
+
+    await saveClientSettings({
+      clientName: sbCtx.clientName,
+      masterSheetId: sbCtx.masterSheetId || masterSheetClaim,
+      clientSheetId: sbCtx.clientSheetId || clientSheetClaim,
+      settings: { jobs: jobsPatch },
+      deferMasterRecompute: true,
+    });
+
+    const tabName =
+      alert.mode === "Pipeline" || String(alert.alertType || alert.flagType || "").startsWith("crmPipe")
+        ? "Pipeline"
+        : "Confirmed";
+    const toUpdate = resolvedMappings.filter((m) => m.updateJob);
+    let jobUpdated = false;
+
+    if (toUpdate.length > 0 && sb) {
+      const tabType = tabName.toLowerCase();
+      const jobRows = [];
+      const PAGE_SIZE = 1000;
+      for (let from = 0; ; from += PAGE_SIZE) {
+        const { data, error } = await sb
+          .from("pulse_jobs")
+          .select("id, customer_name, job_name, project_code, product_line, lead_source, sheet_row_num")
+          .eq("client_id", sbCtx.clientId)
+          .eq("tab_type", tabType)
+          .order("id", { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+        if (error) break;
+        if (Array.isArray(data) && data.length > 0) jobRows.push(...data);
+        if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
+      }
+
+      const alertJobUuid = alert.jobUuid || alert.meta?.jobUuid || req.body?.option?.jobUuid || null;
+      const isDash = String(alert.alertType || alert.flagType || "").endsWith("DashDiscr");
+      const crmArr = Array.isArray(alert.data?.crmData) ? alert.data.crmData : [];
+      const shtArr = Array.isArray(alert.data?.sheetData) ? alert.data.sheetData : [];
+      const rawCode = String((isDash ? crmArr[2] || shtArr[0] : shtArr[2] || crmArr[0]) || "").trim().toLowerCase();
+      const targetCode = ["-", "n/a", "none"].includes(rawCode) ? "" : rawCode;
+      const targetClient = String((isDash ? shtArr[1] || crmArr[0] : shtArr[0] || crmArr[1]) || "").trim().toLowerCase();
+      const targetJobName = String((isDash ? shtArr[2] || crmArr[1] : shtArr[1] || crmArr[2]) || "").trim().toLowerCase();
+
+      let targetJob = alertJobUuid ? jobRows.find((j) => j.id === alertJobUuid) : null;
+      if (!targetJob && targetCode) {
+        targetJob = jobRows.find((j) => String(j.project_code || "").trim().toLowerCase() === targetCode);
+      }
+      if (!targetJob && targetJobName) {
+        targetJob = jobRows.find((j) => {
+          const jName = String(j.job_name || "").trim().toLowerCase();
+          const cName = String(j.customer_name || "").trim().toLowerCase();
+          return jName === targetJobName && (!targetClient || !cName || cName === targetClient);
+        });
+      }
+
+      if (targetJob && Number(targetJob.sheet_row_num) >= 2) {
+        const cellUpdates = [];
+        for (const m of toUpdate) {
+          const curVal = m.fieldType === "productLine"
+            ? String(targetJob.product_line || "").trim()
+            : String(targetJob.lead_source || "").trim();
+          if (curVal.toLowerCase() !== m.mappedTo.toLowerCase()) {
+            cellUpdates.push({ cell: `${m.col}${targetJob.sheet_row_num}`, value: m.mappedTo });
+          }
+        }
+        if (cellUpdates.length > 0) {
+          const directRes = await applyTriageCellUpdatesDirect({
+            clientSheetId: sbCtx.clientSheetId || clientSheetClaim,
+            masterSheetId: sbCtx.masterSheetId || masterSheetClaim,
+            clientName: sbCtx.clientName,
+            option: {
+              tabName,
+              matchType: "existing_job",
+              jobRow: targetJob.sheet_row_num,
+              jobUuid: targetJob.id,
+              jobName: targetJob.job_name,
+              cellUpdates,
+            },
+            alert,
+            sessionUser: callerUser,
+            isSystemAuthorized: Boolean(req?.isSystemAuthorized),
+          });
+          jobUpdated = Boolean(directRes?.success);
+        }
+      }
+    }
+
+    await computeAndPersistNativeMasterComparisons(sbCtx, {
+      source: "db",
+      domains: ["crm"],
+    }).catch((err) => console.warn("CRM comparison refresh warning:", err.message));
+
+    const fpHashFinal = alert.fingerprintHash || buildAlertFingerprint(alert);
+    const summaryText = resolvedMappings
+      .map((m) => `Map "${m.rawCrmValue}" to "${m.mappedTo}" (${m.fieldLabel})`)
+      .join("; ");
+    try {
+      await upsertScopedAlertMemoryAccepted_({
+        sheets,
+        acId: automationCommanderSheetId,
+        fp: fpHashFinal,
+        alert: { ...alert, clientName: sbCtx.clientName },
+        alertType: alert.type || alert.flagType || "crm",
+        alertSummary: alert.summary?.summary || `${alert.type || alert.flagType} ${fpHashFinal}`,
+        callerUser,
+        isSystemAuthorized: Boolean(req?.isSystemAuthorized),
+        actionTaken: summaryText,
+      });
+    } catch (memErr) {
+      if (memErr?.statusCode === 403) {
+        return res.status(403).json({ success: false, error: memErr.message });
+      }
+      console.log(`  ⚠ AlertMemory update failed (non-fatal): ${memErr.message}`);
+    }
+
+    try {
+      const canRemoveClient = buildClientScopedRemovalCheck_(req, callerUser, sbCtx.clientName ? [sbCtx.clientName] : []);
+      const targetIds = buildScopedPrecomputedRemovalTargetIds_(
+        { ...alert, clientName: sbCtx.clientName },
+        [fpHashFinal]
+      );
+      if (req.body?.sessionId && redisClient?.isOpen) {
+        const sRaw = await redisClient.get(`triage_alerts:${req.body.sessionId}`);
+        if (sRaw) {
+          const sData = JSON.parse(sRaw);
+          applyAlertRemovalToTriageData(sData, targetIds, canRemoveClient);
+          await redisClient.set(`triage_alerts:${req.body.sessionId}`, JSON.stringify(sData), {
+            EX: TRIAGE_SESSION_TTL_SECONDS,
+          });
+        }
+      }
+      invalidatePrecomputedMemoryCache();
+      prunePrecomputedInBackground_({
+        targetIds,
+        canRemoveClient,
+        label: "handleMapUnmappedCrmValue",
+      });
+    } catch (_) { }
+
+    await invalidatePmaClientCache(
+      sbCtx.clientSheetId || clientSheetClaim || null,
+      sbCtx.masterSheetId || masterSheetClaim || null,
+      ["jobs", "views", "settings"]
+    ).catch(() => { });
+
+    logPmaActivity(sheets, {
+      automationCommanderSheetId,
+      clientName: sbCtx.clientName,
+      category: "CRM",
+      action: "CRM Value Mapped",
+      summary: `${sbCtx.clientName}: ${summaryText}${jobUpdated ? " (job updated in Pulse)" : ""}`,
+      details: {
+        resolvedMappings,
+        createdItems,
+        jobUpdated,
+      },
+      userEmail: callerUser?.email || "",
+      fingerprintHash: fpHashFinal,
+    }).catch((e) => console.error("PMA log failed:", e));
+
+    let msg = "";
+    if (resolvedMappings.length === 1) {
+      const m = resolvedMappings[0];
+      const wasCreated = createdItems.some((c) => c.fieldType === m.fieldType && c.label === m.mappedTo);
+      msg = wasCreated
+        ? `Created "${m.mappedTo}", mapped "${m.rawCrmValue}"${jobUpdated ? ", and updated job in Pulse" : ""}.`
+        : `Mapped "${m.rawCrmValue}" to "${m.mappedTo}"${jobUpdated ? " and updated job in Pulse" : ""}.`;
+    } else {
+      msg = `Saved ${resolvedMappings.length} CRM mappings${jobUpdated ? " and updated job in Pulse" : ""}.`;
+    }
+
+    return res.status(200).json({
+      success: true,
+      resolvedMappings,
+      createdItems,
+      jobUpdated,
+      message: msg,
+    });
+  } catch (err) {
+    console.error(`❌ Error in map_unmapped_crm_value:`, err);
+    const rawMsg = `Failed to save CRM mapping: ${err.message}`;
+    return res.status(err?.statusCode || 500).json({
+      success: false,
+      error: isAdminCaller ? rawMsg : sanitizeSpreadsheetTerms(rawMsg),
     });
   }
 }

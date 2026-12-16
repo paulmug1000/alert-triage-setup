@@ -19,6 +19,7 @@ import InvoiceDetailsModal from "./InvoiceDetailsModal";
 import ExpenseDetailsModal from "./ExpenseDetailsModal";
 import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
 import MultiLineInvoiceSplitCard from "./alerts/MultiLineInvoiceSplitCard";
+import UnmappedCrmValueMappingCard from "./alerts/UnmappedCrmValueMappingCard";
 
 export default function TriageAnalysisView({
   styles, setScreen, getFlagName, setActiveNav,
@@ -2341,6 +2342,66 @@ export default function TriageAnalysisView({
 
                           {/* 2. Generic / Info Options or Data Mismatch Action Cards */}
                           {otherOptions.map((option, idx) => {
+                            if (option.matchType === "map_crm_value" && Array.isArray(option.unmappedMappingConfig?.items) && option.unmappedMappingConfig.items.length > 0) {
+                              return (
+                                <UnmappedCrmValueMappingCard
+                                  key={`map-crm-opt-${idx}`}
+                                  alert={alert}
+                                  option={option}
+                                  optionIdx={idx}
+                                  targetClientId={targetClientId}
+                                  targetClientName={selectedClient?.clientName || alert?.clientName || ""}
+                                  sessionId={sessionId}
+                                  disabled={isAccepting || isCheckingCell}
+                                  onSuccess={(resData) => {
+                                    const targetCName = selectedClient?.clientName || alert?.clientName || "";
+                                    if (targetCName && typeof invalidateCachedClientData === "function") {
+                                      invalidateCachedClientData(targetCName);
+                                    }
+                                    setFeedbackMessage(resData?.message || "CRM mapping saved.");
+                                    const alertId = `${alert.sheetName}-${alert.rowNumber}`;
+                                    setProcessedAlerts(new Set([...processedAlerts, alertId]));
+                                    const resolvedFp = alert.fingerprintHash;
+                                    const updatedAlerts = clientAlerts
+                                      .filter((a, i) => {
+                                        if (i === currentClientAlertIndex) return false;
+                                        if (resolvedFp && a.fingerprintHash === resolvedFp) return false;
+                                        return true;
+                                      })
+                                      .map((a) => {
+                                        const isCrmSibling = a?.type === "crm" || a?.sheetName === "CRMComp" || String(a?.flagType || a?.alertType || "").startsWith("crm");
+                                        return isCrmSibling ? { ...a, options: null } : a;
+                                      });
+                                    setClientAlerts(updatedAlerts);
+
+                                    const mappedFlagType = alert.flagType || alert.alertType || "crmConfDashDiscr";
+                                    setClientsWithFlags((prev) =>
+                                      prev.map((c) => {
+                                        if (c.clientName !== targetCName) return c;
+                                        const updatedCounts = { ...(c.alertCounts || {}) };
+                                        const updatedFlags = { ...(c.flags || {}) };
+                                        if (updatedCounts[mappedFlagType] > 0) updatedCounts[mappedFlagType]--;
+                                        if ((updatedCounts[mappedFlagType] || 0) === 0) updatedFlags[mappedFlagType] = false;
+                                        return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
+                                      })
+                                    );
+
+                                    if (updatedAlerts.length === 0) {
+                                      if (allNoActionResolved()) {
+                                        handlePostClear([], resolvedNoActionFlags);
+                                      } else {
+                                        setScreen("alertSelection");
+                                        setCurrentClientAlertIndex(0);
+                                      }
+                                    } else {
+                                      setScreen("alertSelection");
+                                      setCurrentClientAlertIndex(0);
+                                    }
+                                  }}
+                                />
+                              );
+                            }
+
                             const isDeleteAction = option.matchType === "delete";
                             const isIgnoreAction = option.matchType === "ignore";
 

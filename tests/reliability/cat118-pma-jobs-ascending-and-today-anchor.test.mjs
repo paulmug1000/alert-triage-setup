@@ -11,9 +11,12 @@ function readRel(relPath) {
 
 const {
   evaluatePmaJobCompletion,
+  getPortalJobNestedMatchSummary,
+  getPortalJobSearchScore,
   parseInvoiceDateToYmd,
   findAllTimeJobsTodayAnchorIndex,
   matchesJobActiveInPeriod,
+  matchesPortalJobSearch,
 } = await import("../../utils/portalInvoicesHelpers.js");
 
 test("Cat118.1: parseInvoiceDateToYmd parses Mon-YY and Mon YYYY formats used by PMA jobs", () => {
@@ -138,6 +141,18 @@ test("Cat118.3: PMA and Pulse Jobs screens default to ascending start date and A
     "JobsView must expose Hide completed jobs checkbox defaulting to false"
   );
   assert.ok(
+    !jobsSrc.includes('aria-label="Search scope"') && !jobsSrc.includes("JOB_SEARCH_SCOPES"),
+    "JobsView must not render the search scope selector"
+  );
+  assert.ok(
+    jobsSrc.indexOf('aria-label="Jobs time scope"') < jobsSrc.indexOf('{ key: "all", label: "All jobs"'),
+    "JobsView must render prominent Active & upcoming / All time selector above filter pills"
+  );
+  assert.ok(
+    jobsSrc.includes("Retainer (var)") && jobsSrc.includes("To inv:"),
+    "JobsView must render single Retainer (var) pill and compact To inv: badge"
+  );
+  assert.ok(
     !jobsSrc.includes("usePortalTableViewportMaxHeight"),
     "JobsView must not use nested viewport maxHeight scroller"
   );
@@ -160,6 +175,10 @@ test("Cat118.3: PMA and Pulse Jobs screens default to ascending start date and A
     "PortalJobsView must expose Active & upcoming and All time buttons"
   );
   assert.ok(
+    portalJobsSrc.indexOf('aria-label="Jobs time scope"') < portalJobsSrc.indexOf('className="portal-filter-container"'),
+    "PortalJobsView must render prominent Active & upcoming / All time selector above the filter pill container"
+  );
+  assert.ok(
     !portalJobsSrc.includes("portal-jobs-period") && !portalJobsSrc.includes('{ id: "past"'),
     "PortalJobsView must not render the period dropdown or a separate Past button"
   );
@@ -168,6 +187,24 @@ test("Cat118.3: PMA and Pulse Jobs screens default to ascending start date and A
       portalJobsSrc.includes("const [hideCompletedJobs, setHideCompletedJobs] = useState(false)"),
     "PortalJobsView must expose Hide completed jobs checkbox defaulting to false"
   );
+  assert.ok(
+    portalJobsSrc.includes("Retainer (var)") &&
+      portalJobsSrc.includes('minWidth: "1160px"') &&
+      portalJobsSrc.includes("matchesPortalJobSearch"),
+    "PortalJobsView must render single Retainer (var) pill, wider table layout, and full-detail search"
+  );
+  for (const kpiViewRel of [
+    "components/portal/PortalJobsView.jsx",
+    "components/portal/PortalInvoicesView.jsx",
+    "components/portal/PortalDirectCostsView.jsx",
+    "components/portal/PortalOutgoingsView.jsx",
+  ]) {
+    const kpiSrc = readRel(kpiViewRel);
+    assert.ok(
+      kpiSrc.includes('minHeight: "96px"') && !kpiSrc.includes('minHeight: "116px"'),
+      `${kpiViewRel} must use compact 96px KPI card height`
+    );
+  }
   assert.ok(
     !portalJobsSrc.includes("usePortalTableViewportMaxHeight"),
     "PortalJobsView must not use nested viewport maxHeight scroller"
@@ -365,4 +402,81 @@ test("Cat118.5: evaluatePmaJobCompletion accurately detects completed vs incompl
   };
   assert.equal(evaluatePmaJobCompletion(varSeriesFinished, { todayYmd }).isCompleted, true);
   assert.equal(evaluatePmaJobCompletion({ ...varSeriesFinished, noEndDate: true, endDate: "No end date" }, { todayYmd }).isCompleted, false);
+});
+
+test("Cat118.6: Portal Jobs search helpers match all job fields, invoices, direct costs, variable retainer months, and Pulse notes", () => {
+  const projectJob = {
+    id: "j-search-1",
+    type: "Confirmed",
+    client: "Acme Media Ltd",
+    jobName: "Website Redesign",
+    projectCode: "PRJ-409",
+    productLine: "Digital Build",
+    leadSource: "Referral",
+    projectRetainer: "Project",
+    revenue: "£12,500.00",
+    directCosts: "£3,200.00",
+    startDate: "2026-10-01",
+    endDate: "2026-12-20",
+    note: "Awaiting final staging sign-off",
+    invoices: [
+      { ref: "INV-9981", amount: "£6,250.00", status: "Paid", sendDate: "2026-10-15", note: "Deposit tranche" },
+    ],
+    directExpenses: [
+      { desc: "Senior Freelance Dev", appId: "EXP-771", amount: "£3,200.00", status: "Paid", recDate: "2026-11-01", note: "PO approved" },
+    ],
+  };
+
+  const varSeriesJob = {
+    id: "varret-1",
+    type: "Confirmed",
+    client: "Beacon Foods",
+    jobName: "Monthly Support",
+    projectRetainer: "Retainer",
+    isVariableRetainer: true,
+    isVariableRetainerSeries: true,
+    noEndDate: true,
+    endDate: "No end date",
+    varSeriesMonths: [
+      {
+        startDate: "2026-11-01",
+        projectCode: "RET-NOV",
+        invoices: [{ ref: "INV-2055", amount: "£2,000.00", status: "Sent" }],
+        directExpenses: [{ desc: "Copywriter overflow", appId: "EXP-882", amount: "£450.00" }],
+      },
+    ],
+  };
+
+  // Match across core, metadata, invoices, direct costs, dates, amounts, and extra Pulse notes
+  assert.equal(matchesPortalJobSearch(projectJob, "PRJ-409"), true);
+  assert.equal(matchesPortalJobSearch(projectJob, "Referral"), true);
+  assert.equal(matchesPortalJobSearch(projectJob, "INV-9981"), true);
+  assert.equal(matchesPortalJobSearch(projectJob, "EXP-771"), true);
+  assert.equal(matchesPortalJobSearch(projectJob, "Senior Freelance"), true);
+  assert.equal(matchesPortalJobSearch(projectJob, "Deposit tranche"), true);
+  assert.equal(matchesPortalJobSearch(projectJob, "Acme INV-9981"), true);
+  assert.equal(matchesPortalJobSearch(projectJob, "Q4 escalation call", { extraNoteText: "Discuss Q4 escalation call with FD" }), true);
+  assert.equal(matchesPortalJobSearch(varSeriesJob, "INV-2055"), true);
+  assert.equal(matchesPortalJobSearch(varSeriesJob, "Copywriter"), true);
+  assert.equal(matchesPortalJobSearch(varSeriesJob, "no end date"), true);
+  assert.equal(matchesPortalJobSearch(varSeriesJob, "Retainer (var)"), true);
+  assert.equal(matchesPortalJobSearch(projectJob, "nonexistent-token-xyz"), false);
+
+  // Relevance scoring prioritizes primary client/job match over nested invoice match
+  const invoiceOnlyJob = { ...projectJob, client: "Other Corp", jobName: "Hosting", invoices: [{ ref: "Acme-001", amount: "500" }] };
+  assert.ok(
+    getPortalJobSearchScore(projectJob, "Acme") > getPortalJobSearchScore(invoiceOnlyJob, "Acme"),
+    "Client name match must rank above nested invoice match"
+  );
+
+  // Nested match summary surfaces matched non-visible details
+  const nestedInv = getPortalJobNestedMatchSummary(projectJob, "INV-9981", { maxItems: 2 });
+  assert.equal(nestedInv.collapseToSummary, false);
+  assert.equal(nestedInv.items.length, 1);
+  assert.equal(nestedInv.items[0].label, "Invoice");
+  assert.ok(nestedInv.items[0].snippet.includes("INV-9981"));
+
+  // Visible client match collapses redundant nested items
+  const visibleSummary = getPortalJobNestedMatchSummary(projectJob, "Acme", { maxItems: 2 });
+  assert.equal(visibleSummary.collapseToSummary, true);
 });

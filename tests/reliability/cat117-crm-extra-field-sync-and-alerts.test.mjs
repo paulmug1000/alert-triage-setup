@@ -46,6 +46,7 @@ const { evaluateRelationalCrmDomain } = await import("../../services/relationalC
 const { runPureCrmSequenceDirect } = await import("../../services/automators/pureCrmAutomatorService.js");
 const { readCRMCompAlerts } = await import("../../services/triageSweepService.js");
 const { handleAnalyzeAlert } = await import("../../services/triageAnalyzerService.js");
+const { handleMapUnmappedCrmValue } = await import("../../services/triageActionsService.js");
 const { buildAlertFingerprint, buildAlertFingerprintLegacy, normaliseArrayForFingerprint } = await import("../../services/alertMemory.js");
 const { memoryCache } = await import("../../services/cacheService.js");
 const {
@@ -1031,7 +1032,7 @@ test("Cat117.9 Date added ignores same-day timestamps and truncates afternoon se
   assert.equal(dateAlerts.length, 0, "Neither same-day fractional timestamp nor floored afternoon timestamp should raise Date added alerts");
 });
 
-test("Cat117.10 Unmapped Mapped CRM value surfaces settings guidance instead of Clear (CRM is blank)", async () => {
+test("Cat117.10 Unmapped Mapped CRM value surfaces interactive map_crm_value option instead of Clear (CRM is blank)", async () => {
   const fixture = buildPureRelationalPhase9TenantFixture();
   const confJob = fixture.tables.pulse_jobs.find((j) => j.id === fixture.jobConfId);
   confJob.project_code = "UNMAPPED-PL-VAL";
@@ -1081,8 +1082,9 @@ test("Cat117.10 Unmapped Mapped CRM value surfaces settings guidance instead of 
     },
     mutateKeyInfoGrid: (ki) => {
       ki[1][0] = "Other";
+      ki[22][1] = "Advisory";
       ki[22][4] = "Advisory";
-      ki[22][5] = "PL2 - Business Advisory";
+      ki[22][5] = "PL1 - Advisory";
     },
     mutateCrmListGrid: (cl) => {
       cl[1][12] = "Mapped";
@@ -1112,8 +1114,283 @@ test("Cat117.10 Unmapped Mapped CRM value surfaces settings guidance instead of 
   await handleAnalyzeAlert(req, res, null);
   assert.equal(res.statusCode, 200);
   assert.equal(res.body?.success, true);
-  assert.equal(res.body.options[0].matchType, "info");
-  assert.match(res.body.options[0].title, /Map CRM value "Facilitation" for product line in settings/i);
+  assert.equal(res.body.options[0].matchType, "map_crm_value");
+  assert.match(res.body.options[0].title, /Map or create product line for "Facilitation"/i);
   assert.doesNotMatch(res.body.options[0].title, /Clear product line in Pulse/i);
+  const cfg = res.body.options[0].unmappedMappingConfig;
+  assert.ok(cfg && Array.isArray(cfg.items) && cfg.items.length === 1);
+  assert.equal(cfg.items[0].fieldType, "productLine");
+  assert.equal(cfg.items[0].rawCrmValue, "Facilitation");
+  assert.ok(cfg.items[0].existingOptions.some((o) => o.value === "PL1 - Advisory"));
+  assert.equal(cfg.items[0].canCreateNew, true);
+  assert.equal(cfg.items[0].nextPlIndex, 2);
+  assert.equal(cfg.targetCol, undefined, "unmappedMappingConfig must never expose spreadsheet coordinates");
+  assert.equal(cfg.jobRow, undefined, "unmappedMappingConfig must never expose spreadsheet coordinates");
   assert.equal(res.body.options[1].matchType, "ignore");
+});
+
+test("Cat117.11 handleMapUnmappedCrmValue creates Product Line, maps existing Lead Source, updates job, and enforces security & limits", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const confJob1 = fixture.tables.pulse_jobs.find((j) => j.id === fixture.jobConfId);
+  confJob1.project_code = "MAP-CREATE-1";
+  confJob1.product_line = "PL1 - Advisory";
+  confJob1.lead_source = "";
+  confJob1.start_date = "1-Nov-26";
+  confJob1.end_date = "30-Nov-26";
+  confJob1.raw_scalars = {
+    ...(confJob1.raw_scalars || {}),
+    2: "MAP-CREATE-1",
+    4: "",
+    36: "PL1 - Advisory",
+    37: "1-Nov-26",
+    38: "30-Nov-26",
+  };
+  const confJob2 = {
+    ...JSON.parse(JSON.stringify(confJob1)),
+    id: makeSyntheticUuid(11792),
+    project_code: "MAP-CREATE-2",
+    job_name: "Second Facilitation Session",
+    sheet_row_num: 3,
+    sort_order: 3,
+    raw_scalars: {
+      ...(confJob1.raw_scalars || {}),
+      1: "Second Facilitation Session",
+      2: "MAP-CREATE-2",
+    },
+  };
+  const pipeJob = fixture.tables.pulse_jobs.find((j) => j.id === fixture.jobPipeId);
+  pipeJob.project_code = "MAP-LS-EXIST";
+  pipeJob.lead_source = "REO - Referral (other)";
+  pipeJob.product_line = "";
+  pipeJob.start_date = "1-Nov-26";
+  pipeJob.end_date = "31-Dec-26";
+  pipeJob.revenue = 2000;
+  pipeJob.direct_costs = 500;
+  pipeJob.likelihood_pct = 0.5;
+  pipeJob.raw_scalars = {
+    ...(pipeJob.raw_scalars || {}),
+    2: "MAP-LS-EXIST",
+    4: "REO - Referral (other)",
+    32: 2000,
+    33: 500,
+    36: "",
+    37: "1-Nov-26",
+    38: "31-Dec-26",
+    39: 0.5,
+  };
+  fixture.tables.pulse_jobs = [confJob1, confJob2, pipeJob];
+
+  fixture.tables.crm_deals_raw = [
+    {
+      id: makeSyntheticUuid(11721),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "MAP-CREATE-1",
+      company_name: confJob1.customer_name,
+      deal_name: confJob1.job_name,
+      revenue: Number(confJob1.revenue) || 5000,
+      direct_costs: Number(confJob1.direct_costs) || 1000,
+      start_date: "2026-11-01",
+      end_date: "2026-11-30",
+      likelihood: 1,
+      status: "Won",
+      deal_type: "Project",
+      lead_source: "",
+      date_added: "",
+      product_line: "Facilitation",
+      sheet_row_num: 2,
+      sort_order: 2,
+      raw_row: [confJob1.customer_name, confJob1.job_name, "MAP-CREATE-1", Number(confJob1.revenue) || 5000, Number(confJob1.direct_costs) || 1000, "2026-11-01", "2026-11-30", 1, "Won", "Project", "", "", "Facilitation", "Yes", ""],
+    },
+    {
+      id: makeSyntheticUuid(11722),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "MAP-CREATE-2",
+      company_name: confJob2.customer_name,
+      deal_name: "Second Facilitation Session",
+      revenue: Number(confJob2.revenue) || 5000,
+      direct_costs: Number(confJob2.direct_costs) || 1000,
+      start_date: "2026-11-01",
+      end_date: "2026-11-30",
+      likelihood: 1,
+      status: "Won",
+      deal_type: "Project",
+      lead_source: "",
+      date_added: "",
+      product_line: "Facilitation",
+      sheet_row_num: 3,
+      sort_order: 3,
+      raw_row: [confJob2.customer_name, "Second Facilitation Session", "MAP-CREATE-2", Number(confJob2.revenue) || 5000, Number(confJob2.direct_costs) || 1000, "2026-11-01", "2026-11-30", 1, "Won", "Project", "", "", "Facilitation", "Yes", ""],
+    },
+    {
+      id: makeSyntheticUuid(11723),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "MAP-LS-EXIST",
+      company_name: pipeJob.customer_name,
+      deal_name: pipeJob.job_name,
+      revenue: 2000,
+      direct_costs: 500,
+      start_date: "2026-11-01",
+      end_date: "2026-12-31",
+      likelihood: 0.5,
+      status: "Open",
+      deal_type: "Project",
+      lead_source: "Website Benchmark Form",
+      date_added: "2026-10-10",
+      product_line: "",
+      sheet_row_num: 4,
+      sort_order: 4,
+      raw_row: [pipeJob.customer_name, pipeJob.job_name, "MAP-LS-EXIST", 2000, 500, "2026-11-01", "2026-12-31", 0.5, "Open", "Project", "Website Benchmark Form", "2026-10-10", "", "Yes", ""],
+    },
+  ];
+
+  const { harness } = makeStrictHarness(fixture, {
+    crmDrives: "PipeAndConf",
+    fieldMappings: {
+      productLine: { crmField: "Prod. line", formatRule: "Mapped" },
+      leadSource: { crmField: "Lead src", formatRule: "Mapped" },
+      projectRetainer: { crmField: "", formatRule: "From CRM" },
+      dateAddedToPipeline: { crmField: "", formatRule: "" },
+    },
+    mutateKeyInfoGrid: (ki) => {
+      while (ki.length < 75) ki.push(new Array(26).fill(""));
+      ki[1][0] = "Other";
+      ki[22][1] = "Advisory";
+      ki[22][4] = "Advisory";
+      ki[22][5] = "PL1 - Advisory";
+      ki[31][6] = "STN - Stretch (non-proactive)";
+      ki[32][6] = "WEF - Website form";
+      ki[31][8] = "Existing Client";
+      ki[31][9] = "STN - Stretch (non-proactive)";
+    },
+    mutateCrmListGrid: (cl) => {
+      cl[1][10] = "Mapped";
+      cl[1][12] = "Mapped";
+    },
+  });
+
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  await computeAndPersistNativeMasterComparisons(ctx, { domains: ["crm"], source: "db" });
+  const confAlerts = await readCRMCompAlerts(null, fixture.masterSheetId, "Confirmed", ["crmConfDashDiscr"], fixture.masterSheetId);
+  const plAlert1 = confAlerts.find((a) => a.data?.crmData?.[2] === "MAP-CREATE-1");
+  const plAlert2 = confAlerts.find((a) => a.data?.crmData?.[2] === "MAP-CREATE-2");
+  assert.ok(plAlert1 && plAlert2, "Both Facilitation deals should raise alerts initially");
+
+  // 0. Read-only user rejected (403)
+  const roCall = createMockReqRes({
+    method: "POST",
+    body: {
+      action: "map_unmapped_crm_value",
+      alert: { ...plAlert1, clientName: fixture.clientName, clientId: fixture.clientSheetId, masterSheetId: fixture.masterSheetId },
+      mappings: [{ fieldType: "productLine", mode: "create", rawCrmValue: "Facilitation", newName: "Facilitation", updateJob: true }],
+      automationCommanderSheetId: "ac-sheet",
+    },
+    sessionUser: { ...ADMIN_USER, isReadOnly: true },
+  });
+  await handleMapUnmappedCrmValue(roCall.req, roCall.res, null, { ...ADMIN_USER, isReadOnly: true });
+  assert.equal(roCall.res.statusCode, 403);
+
+  // 1. Create new Product Line "Facilitation" -> PL2 - Facilitation & update Job 1
+  const createCall = createMockReqRes({
+    method: "POST",
+    body: {
+      action: "map_unmapped_crm_value",
+      alert: { ...plAlert1, clientName: fixture.clientName, clientId: fixture.clientSheetId, masterSheetId: fixture.masterSheetId },
+      mappings: [{ fieldType: "productLine", mode: "create", rawCrmValue: "Facilitation", newName: "Facilitation", updateJob: true }],
+      automationCommanderSheetId: "ac-sheet",
+    },
+    sessionUser: ADMIN_USER,
+  });
+  await handleMapUnmappedCrmValue(createCall.req, createCall.res, null, ADMIN_USER);
+  assert.equal(createCall.res.statusCode, 200);
+  assert.equal(createCall.res.body?.success, true);
+  assert.equal(createCall.res.body?.jobUpdated, true);
+  assert.deepEqual(createCall.res.body?.createdItems, [{ fieldType: "productLine", label: "PL2 - Facilitation" }]);
+
+  const tkiAfter1 = harness.supabase.__getRows("tenant_key_info")[0];
+  assert.deepEqual(tkiAfter1.product_lines, ["Advisory", "Facilitation"]);
+  assert.ok(
+    tkiAfter1.product_line_mappings.some((m) => m.crmProductLine === "Facilitation" && m.mappedTo === "PL2 - Facilitation")
+  );
+
+  const job1After = harness.supabase.__getRows("pulse_jobs").find((j) => j.id === confJob1.id);
+  assert.equal(job1After.product_line, "PL2 - Facilitation", "Affected job must update to new Product Line");
+
+  // Sibling alert re-analysis should now resolve "Facilitation" -> "PL2 - Facilitation"
+  const sibAnalyze = createMockReqRes({
+    method: "POST",
+    body: {
+      action: "analyze_alert",
+      alert: { ...plAlert2, clientName: fixture.clientName, clientId: fixture.clientSheetId, masterSheetId: fixture.masterSheetId },
+      automationCommanderSheetId: "ac-sheet",
+    },
+    sessionUser: ADMIN_USER,
+  });
+  await handleAnalyzeAlert(sibAnalyze.req, sibAnalyze.res, null);
+  assert.equal(sibAnalyze.res.statusCode, 200);
+  assert.equal(sibAnalyze.res.body.options[0].matchType, "existing_job");
+  assert.match(sibAnalyze.res.body.options[0].title, /Update product line in Pulse to "PL2 - Facilitation"/i);
+
+  // Re-reading Confirmed alerts: MAP-CREATE-1 is clean!
+  const confAlertsAfter = await readCRMCompAlerts(null, fixture.masterSheetId, "Confirmed", ["crmConfDashDiscr"], fixture.masterSheetId);
+  assert.equal(confAlertsAfter.some((a) => a.data?.crmData?.[2] === "MAP-CREATE-1"), false);
+
+  // 2. Map unmapped Lead Source "Website Benchmark Form" -> existing "WEF - Website form" (updates existing mapping, no duplicate)
+  const pipeAlerts = await readCRMCompAlerts(null, fixture.masterSheetId, "Pipeline", ["crmPipeDashDiscr"], fixture.masterSheetId);
+  const lsAlert = pipeAlerts.find((a) => a.data?.crmData?.[2] === "MAP-LS-EXIST");
+  assert.ok(lsAlert, "Unmapped Lead Source deal should raise Pipeline alert");
+
+  const mapLsCall = createMockReqRes({
+    method: "POST",
+    body: {
+      action: "map_unmapped_crm_value",
+      alert: { ...lsAlert, clientName: fixture.clientName, clientId: fixture.clientSheetId, masterSheetId: fixture.masterSheetId },
+      mappings: [{ fieldType: "leadSource", mode: "existing", rawCrmValue: "Website Benchmark Form", mappedTo: "WEF - Website form", updateJob: true }],
+      automationCommanderSheetId: "ac-sheet",
+    },
+    sessionUser: ADMIN_USER,
+  });
+  await handleMapUnmappedCrmValue(mapLsCall.req, mapLsCall.res, null, ADMIN_USER);
+  assert.equal(mapLsCall.res.statusCode, 200);
+  const pipeJobAfter = harness.supabase.__getRows("pulse_jobs").find((j) => j.id === pipeJob.id);
+  assert.equal(pipeJobAfter.lead_source, "WEF - Website form");
+  const pipeAlertsAfter = await readCRMCompAlerts(null, fixture.masterSheetId, "Pipeline", ["crmPipeDashDiscr"], fixture.masterSheetId);
+  assert.equal(pipeAlertsAfter.some((a) => a.data?.crmData?.[2] === "MAP-LS-EXIST"), false);
+
+  // 3. Formula injection sanitization & 15-item limit check
+  const formulaCall = createMockReqRes({
+    method: "POST",
+    body: {
+      action: "map_unmapped_crm_value",
+      alert: { ...plAlert2, clientName: fixture.clientName, clientId: fixture.clientSheetId, masterSheetId: fixture.masterSheetId },
+      mappings: [{ fieldType: "productLine", mode: "create", rawCrmValue: "Dangerous", newName: "=cmd()", updateJob: false }],
+      automationCommanderSheetId: "ac-sheet",
+    },
+    sessionUser: ADMIN_USER,
+  });
+  await handleMapUnmappedCrmValue(formulaCall.req, formulaCall.res, null, ADMIN_USER);
+  assert.equal(formulaCall.res.statusCode, 200);
+  const tkiAfterFormula = harness.supabase.__getRows("tenant_key_info")[0];
+  assert.equal(tkiAfterFormula.product_lines[2].startsWith("'="), true, "Formula payload must be safely escaped");
+
+  await harness.supabase
+    .from("tenant_key_info")
+    .update({ product_lines: Array.from({ length: 15 }, (_, i) => `Line ${i + 1}`) })
+    .eq("client_id", fixture.clientId);
+  invalidateTenantKeyInfoCache();
+  const limitCall = createMockReqRes({
+    method: "POST",
+    body: {
+      action: "map_unmapped_crm_value",
+      alert: { ...plAlert2, clientName: fixture.clientName, clientId: fixture.clientSheetId, masterSheetId: fixture.masterSheetId },
+      mappings: [{ fieldType: "productLine", mode: "create", rawCrmValue: "Overflow", newName: "Brand New 16th", updateJob: false }],
+      automationCommanderSheetId: "ac-sheet",
+    },
+    sessionUser: ADMIN_USER,
+  });
+  await handleMapUnmappedCrmValue(limitCall.req, limitCall.res, null, ADMIN_USER);
+  assert.equal(limitCall.res.statusCode, 400);
+  assert.match(limitCall.res.body?.error || "", /Maximum of 15 product lines/i);
 });

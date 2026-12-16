@@ -937,9 +937,9 @@ export function ScenariosCashRunwayPanel({
           className="scenarios-runway-kpis"
           style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px", marginBottom: "14px" }}
         >
-          <div style={{ padding: "10px 12px", borderRadius: "8px", border: "1px solid #e2e8f0", background: "#f8fafc" }}>
+          <div style={{ padding: "7px 11px", borderRadius: "8px", border: "1px solid #e2e8f0", background: "#f8fafc" }}>
             <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>Ending scenario cash</div>
-            <div style={{ fontSize: "16px", fontWeight: 800, color: summary.endScenarioCash < 0 ? "#b91c1c" : "#0f172a", marginTop: "2px" }}>
+            <div style={{ fontSize: "15px", fontWeight: 800, color: summary.endScenarioCash < 0 ? "#b91c1c" : "#0f172a", marginTop: "1px", lineHeight: 1.2 }}>
               {fmtMoney(summary.endScenarioCash || 0)}
             </div>
             <div style={{ fontSize: "11px", fontWeight: 600, color: (summary.deltaEndCash || 0) >= 0 ? "#047857" : "#b91c1c" }}>
@@ -947,17 +947,17 @@ export function ScenariosCashRunwayPanel({
             </div>
           </div>
 
-          <div style={{ padding: "10px 12px", borderRadius: "8px", border: "1px solid #e2e8f0", background: "#f8fafc" }}>
+          <div style={{ padding: "7px 11px", borderRadius: "8px", border: "1px solid #e2e8f0", background: "#f8fafc" }}>
             <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>Lowest cash point</div>
-            <div style={{ fontSize: "16px", fontWeight: 800, color: summary.minScenarioCash < 0 ? "#b91c1c" : "#0f172a", marginTop: "2px" }}>
+            <div style={{ fontSize: "15px", fontWeight: 800, color: summary.minScenarioCash < 0 ? "#b91c1c" : "#0f172a", marginTop: "1px", lineHeight: 1.2 }}>
               {fmtMoney(summary.minScenarioCash || 0)}
             </div>
             <div style={{ fontSize: "11px", color: "#475569" }}>{summary.minCashMonth || "—"}</div>
           </div>
 
-          <div style={{ padding: "10px 12px", borderRadius: "8px", border: "1px solid #e2e8f0", background: "#f8fafc" }}>
+          <div style={{ padding: "7px 11px", borderRadius: "8px", border: "1px solid #e2e8f0", background: "#f8fafc" }}>
             <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>Cash runway</div>
-            <div style={{ fontSize: "16px", fontWeight: 800, color: summary.zeroCashMonth ? "#b91c1c" : "#047857", marginTop: "2px" }}>
+            <div style={{ fontSize: "15px", fontWeight: 800, color: summary.zeroCashMonth ? "#b91c1c" : "#047857", marginTop: "1px", lineHeight: 1.2 }}>
               {summary.zeroCashMonth ? `${summary.runwayMonths} months` : `Full horizon (${summary.horizonMonths || 0}m)`}
             </div>
             <div style={{ fontSize: "11px", color: "#475569" }}>
@@ -965,9 +965,9 @@ export function ScenariosCashRunwayPanel({
             </div>
           </div>
 
-          <div style={{ padding: "10px 12px", borderRadius: "8px", border: "1px solid #e2e8f0", background: "#f8fafc" }}>
+          <div style={{ padding: "7px 11px", borderRadius: "8px", border: "1px solid #e2e8f0", background: "#f8fafc" }}>
             <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>Baseline ending cash</div>
-            <div style={{ fontSize: "16px", fontWeight: 800, color: "#0f172a", marginTop: "2px" }}>
+            <div style={{ fontSize: "15px", fontWeight: 800, color: "#0f172a", marginTop: "1px", lineHeight: 1.2 }}>
               {fmtMoney(summary.endBaselineCash || 0)}
             </div>
             <div style={{ fontSize: "11px", color: "#475569" }}>Unadjusted forecast closing</div>

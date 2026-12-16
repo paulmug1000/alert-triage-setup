@@ -1696,12 +1696,12 @@ const selectStyle = {
 const kpiCardStyle = {
   background: "#ffffff",
   borderRadius: "8px",
-  padding: "1rem 1.25rem",
+  padding: "0.7rem 1.1rem",
   boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
   border: "1px solid #e2e8f0",
   display: "flex",
   flexDirection: "column",
-  gap: "4px",
+  gap: "2px",
 };
 
 const kpiLabelStyle = {
@@ -1720,10 +1720,10 @@ const badgeStyle = {
 };
 
 const kpiValueStyle = {
-  fontSize: "1.5rem",
+  fontSize: "1.38rem",
   fontWeight: 800,
   color: "#0047AB",
   letterSpacing: "-0.5px",
-  lineHeight: "1.2",
-  margin: "2px 0",
+  lineHeight: "1.15",
+  margin: "1px 0",
 };

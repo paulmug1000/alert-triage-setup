@@ -5076,13 +5076,13 @@ export default function PortalOutgoingsView({
                         background: "#ffffff",
                         border: "1px solid #e2e8f0",
                         borderRadius: "10px",
-                        padding: "14px 16px",
-                        minHeight: "116px",
+                        padding: "10px 14px",
+                        minHeight: "96px",
                         boxSizing: "border-box",
                         boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
                         display: "flex",
                         flexDirection: "column",
-                        gap: "4px",
+                        gap: "2px",
                       }}
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
@@ -5093,7 +5093,7 @@ export default function PortalOutgoingsView({
                           {monthlyKpis.thisMonth.label || "Current month"}
                         </span>
                       </div>
-                      <div className="portal-kpi-value" style={{ fontSize: "1.45rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.2 }}>
+                      <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15 }}>
                         {formatGBP(monthlyKpis.thisMonth.netAmount)}
                         <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                           excl. VAT
@@ -5125,13 +5125,13 @@ export default function PortalOutgoingsView({
                         background: "#ffffff",
                         border: "1px solid #e2e8f0",
                         borderRadius: "10px",
-                        padding: "14px 16px",
-                        minHeight: "116px",
+                        padding: "10px 14px",
+                        minHeight: "96px",
                         boxSizing: "border-box",
                         boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
                         display: "flex",
                         flexDirection: "column",
-                        gap: "4px",
+                        gap: "2px",
                       }}
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
@@ -5142,7 +5142,7 @@ export default function PortalOutgoingsView({
                           {monthlyKpis.nextMonth.label || "Next month"}
                         </span>
                       </div>
-                      <div className="portal-kpi-value" style={{ fontSize: "1.45rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.2 }}>
+                      <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
                         {formatGBP(monthlyKpis.nextMonth.netAmount)}
                         <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                           excl. VAT
@@ -5191,13 +5191,13 @@ export default function PortalOutgoingsView({
                         background: "#ffffff",
                         border: "1px solid #e2e8f0",
                         borderRadius: "10px",
-                        padding: "14px 16px",
-                        minHeight: "116px",
+                        padding: "10px 14px",
+                        minHeight: "96px",
                         boxSizing: "border-box",
                         boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
                         display: "flex",
                         flexDirection: "column",
-                        gap: "4px",
+                        gap: "2px",
                       }}
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
@@ -5208,7 +5208,7 @@ export default function PortalOutgoingsView({
                           {monthlyKpis.selectedFy.fyLabel}
                         </span>
                       </div>
-                      <div className="portal-kpi-value" style={{ fontSize: "1.45rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.2 }}>
+                      <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
                         {formatGBP(monthlyKpis.selectedFy.netAmount)}
                         <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                           excl. VAT
@@ -5231,13 +5231,13 @@ export default function PortalOutgoingsView({
                         background: "#ffffff",
                         border: "1px solid #e2e8f0",
                         borderRadius: "10px",
-                        padding: "14px 16px",
-                        minHeight: "116px",
+                        padding: "10px 14px",
+                        minHeight: "96px",
                         boxSizing: "border-box",
                         boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
                         display: "flex",
                         flexDirection: "column",
-                        gap: "4px",
+                        gap: "2px",
                       }}
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
@@ -5248,7 +5248,7 @@ export default function PortalOutgoingsView({
                           {monthlyKpis.deliverySplit.fyLabel}
                         </span>
                       </div>
-                      <div className="portal-kpi-value" style={{ fontSize: "1.45rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.2 }}>
+                      <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15 }}>
                         {formatGBP(monthlyKpis.deliverySplit.deliveryNet)}
                         <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                           delivery ({monthlyKpis.deliverySplit.deliverySharePct}%)
@@ -5542,10 +5542,10 @@ export default function PortalOutgoingsView({
           }
           .portal-kpi-card {
             min-height: auto !important;
-            padding: 11px 13px !important;
+            padding: 9px 11px !important;
           }
           .portal-kpi-value {
-            font-size: 1.25rem !important;
+            font-size: 1.18rem !important;
           }
         }
         @media (max-width: 640px) {

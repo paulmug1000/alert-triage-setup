@@ -2062,7 +2062,7 @@ export default function SalariesView({
           transition: "background 0.1s",
         }}
       >
-        <td style={{ position: "relative", padding: "5px 5px", fontWeight: 600, color: isFormer ? "#475569" : "#1e293b", whiteSpace: "normal", wordBreak: "break-word", lineHeight: 1.25, maxWidth: "115px", minWidth: "75px" }}>
+        <td style={{ position: "relative", padding: "5px 5px", fontWeight: 600, color: isFormer ? "#475569" : "#1e293b", whiteSpace: "normal", wordBreak: "break-word", lineHeight: 1.25, maxWidth: "98px", minWidth: "68px" }}>
           <CellNoteIndicator note={emp.notes?.name} />
           <div style={{ display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
             <span>{emp.name}</span>
@@ -2099,7 +2099,7 @@ export default function SalariesView({
             )}
           </div>
         </td>
-        <td style={{ position: "relative", padding: "5px 5px", color: "#475569", whiteSpace: "normal", wordBreak: "break-word", lineHeight: 1.25, maxWidth: "105px", minWidth: "68px" }}>
+        <td style={{ position: "relative", padding: "5px 5px", color: "#475569", whiteSpace: "normal", wordBreak: "break-word", lineHeight: 1.25, maxWidth: "88px", minWidth: "58px" }}>
           {emp.role || "-"}
         </td>
         <td
@@ -2171,7 +2171,7 @@ export default function SalariesView({
   };
 
   return (
-    <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box" }}>
+    <div className="pma-page-container pma-salaries-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 24px 60px", boxSizing: "border-box" }}>
       {/* ── TOP HEADER / TOOLBAR ── */}
       <div
         style={{
@@ -2441,20 +2441,18 @@ export default function SalariesView({
               MAIN SECTION: SIDE-BY-SIDE SPLIT LAYOUT (Max 50% screen width on left)
              ========================================================================= */}
           <div
+            className="pma-salaries-split"
             style={{
               display: "flex",
-              gap: "20px",
+              gap: "16px",
               alignItems: "stretch",
-              flexWrap: "wrap",
               marginBottom: "28px",
             }}
           >
-            {/* ── LEFT PANEL: EMPLOYEE INFORMATION (MAX 54% WIDTH) ── */}
+            {/* ── LEFT PANEL: EMPLOYEE INFORMATION ── */}
             <div
+              className="pma-salaries-left-pane"
               style={{
-                flex: "1.12 1 560px",
-                maxWidth: "54%",
-                minWidth: "320px",
                 background: "#ffffff",
                 borderRadius: "8px",
                 border: "1px solid #cbd5e1",
@@ -2467,14 +2465,14 @@ export default function SalariesView({
               {/* Panel Header */}
               <div
                 style={{
-                  padding: "12px 16px",
+                  padding: "10px 12px",
                   borderBottom: "1px solid #e2e8f0",
                   background: "#f8fafc",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
                   flexWrap: "wrap",
-                  gap: "10px",
+                  gap: "8px",
                 }}
               >
                 <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
@@ -2552,7 +2550,7 @@ export default function SalariesView({
                       borderRadius: "4px",
                       border: "1px solid #cbd5e1",
                       outline: "none",
-                      width: "140px",
+                      width: "125px",
                     }}
                   />
                   {employeeSearch && (
@@ -2571,7 +2569,7 @@ export default function SalariesView({
                 <table
                   data-sum-currency={monthCurrencySym}
                   data-sum-thousands={monthCurrencySym === "€" ? "." : ","}
-                  style={{ width: "100%", borderCollapse: "collapse", fontSize: "11.5px", textAlign: "left" }}
+                  style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px", textAlign: "left" }}
                 >
                   <thead>
                     {(() => {
@@ -2593,7 +2591,7 @@ export default function SalariesView({
                             onClick={() => handleToggleEmployeeSort("name")}
                             aria-sort={getEmpAriaSort("name")}
                             title="Sort by name"
-                            style={{ padding: "6px 5px", fontWeight: 700, color: "#475569", maxWidth: "115px", cursor: "pointer", userSelect: "none", whiteSpace: "nowrap" }}
+                            style={{ padding: "6px 5px", fontWeight: 700, color: "#475569", maxWidth: "98px", minWidth: "68px", cursor: "pointer", userSelect: "none", whiteSpace: "nowrap" }}
                           >
                             <span>Name</span>
                             {renderEmpSort("name")}
@@ -2602,7 +2600,7 @@ export default function SalariesView({
                             onClick={() => handleToggleEmployeeSort("role")}
                             aria-sort={getEmpAriaSort("role")}
                             title="Sort by role"
-                            style={{ padding: "6px 5px", fontWeight: 700, color: "#475569", maxWidth: "105px", cursor: "pointer", userSelect: "none", whiteSpace: "nowrap" }}
+                            style={{ padding: "6px 5px", fontWeight: 700, color: "#475569", maxWidth: "88px", minWidth: "58px", cursor: "pointer", userSelect: "none", whiteSpace: "nowrap" }}
                           >
                             <span>Role</span>
                             {renderEmpSort("role")}
@@ -2784,9 +2782,8 @@ export default function SalariesView({
 
             {/* ── RIGHT PANEL: MONTHLY AMOUNTS (7 COLUMNS + NET PAYMENT) + TOTALS & SUMMARY ── */}
             <div
+              className="pma-salaries-right-pane"
               style={{
-                flex: "1 1 540px",
-                minWidth: "320px",
                 background: "#ffffff",
                 borderRadius: "8px",
                 border: "1px solid #cbd5e1",
@@ -2799,7 +2796,7 @@ export default function SalariesView({
               {/* Panel Header with Month / Period Navigation */}
               <div
                 style={{
-                  padding: "10px 16px",
+                  padding: "10px 14px",
                   borderBottom: "1px solid #e2e8f0",
                   background: "#f8fafc",
                   borderRadius: "8px 8px 0 0",
@@ -2807,7 +2804,7 @@ export default function SalariesView({
                   alignItems: "center",
                   justifyContent: "space-between",
                   flexWrap: "wrap",
-                  gap: "10px",
+                  gap: "8px",
                 }}
               >
                 <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -3390,7 +3387,7 @@ export default function SalariesView({
                       onClick={openCopyMonthModal}
                       disabled={loading || saving || savingActuals || copyingMonth}
                       style={{
-                        padding: "5px 11px",
+                        padding: "5px 9px",
                         background: "#f8fafc",
                         border: "1px solid #cbd5e1",
                         borderRadius: "6px",
@@ -3419,7 +3416,7 @@ export default function SalariesView({
                       }
                       disabled={loading || saving || savingActuals}
                       style={{
-                        padding: "5px 11px",
+                        padding: "5px 9px",
                         background: "#ecfdf5",
                         border: "1px solid #6ee7b7",
                         borderRadius: "6px",
@@ -3443,7 +3440,7 @@ export default function SalariesView({
                       onClick={() => openEditActualsModal(null, 0)}
                       disabled={loading || saving || savingActuals}
                       style={{
-                        padding: "5px 11px",
+                        padding: "5px 9px",
                         background: "#eff6ff",
                         border: "1px solid #93c5fd",
                         borderRadius: "6px",
@@ -3561,23 +3558,24 @@ export default function SalariesView({
               {/* Amounts Table Container */}
               <div style={{ overflowX: "auto", overflowY: "auto", maxHeight: "420px" }}>
                 <table
+                  className="pma-salaries-amounts-table"
                   data-sum-currency={monthCurrencySym}
                   data-sum-thousands={monthCurrencySym === "€" ? "." : ","}
                   data-sum-decimals="2"
-                  style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", textAlign: "right" }}
+                  style={{ width: "100%", borderCollapse: "collapse", fontSize: "11.5px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}
                 >
                   <thead>
-                    <tr style={{ background: "#f1f5f9", position: "sticky", top: 0, zIndex: 10, borderBottom: "1px solid #cbd5e1" }}>
-                      <th style={{ padding: "8px 10px", textAlign: "left", fontWeight: 700, color: "#475569" }}>Employee</th>
-                      <th style={{ padding: "8px 8px", fontWeight: 700, color: "#475569" }}>Salary</th>
-                      <th style={{ padding: "8px 8px", fontWeight: 700, color: "#475569" }}>Ee NICs</th>
-                      <th style={{ padding: "8px 8px", fontWeight: 700, color: "#475569" }}>Er NICs</th>
-                      <th style={{ padding: "8px 8px", fontWeight: 700, color: "#475569" }}>Stud. Loan</th>
-                      <th style={{ padding: "8px 8px", fontWeight: 700, color: "#475569" }}>Ee Pens.</th>
-                      <th style={{ padding: "8px 8px", fontWeight: 700, color: "#475569" }}>Er Pens.</th>
-                      <th style={{ padding: "8px 8px", fontWeight: 700, color: "#475569" }}>PAYE</th>
-                      <th style={{ padding: "8px 8px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>Net payment</th>
-                      <th style={{ padding: "8px 8px", textAlign: "center", fontWeight: 700, color: "#475569" }}>Type</th>
+                    <tr style={{ background: "#f1f5f9", position: "sticky", top: 0, zIndex: 10, borderBottom: "1px solid #cbd5e1", fontSize: "11px", lineHeight: 1.2 }}>
+                      <th style={{ padding: "7px 6px", textAlign: "left", fontWeight: 700, color: "#475569" }}>Employee</th>
+                      <th style={{ padding: "7px 4px", fontWeight: 700, color: "#475569" }}>Salary</th>
+                      <th style={{ padding: "7px 4px", fontWeight: 700, color: "#475569" }}>Ee NICs</th>
+                      <th style={{ padding: "7px 4px", fontWeight: 700, color: "#475569" }}>Er NICs</th>
+                      <th style={{ padding: "7px 4px", fontWeight: 700, color: "#475569" }}>Stud. Loan</th>
+                      <th style={{ padding: "7px 4px", fontWeight: 700, color: "#475569" }}>Ee Pens.</th>
+                      <th style={{ padding: "7px 4px", fontWeight: 700, color: "#475569" }}>Er Pens.</th>
+                      <th style={{ padding: "7px 4px", fontWeight: 700, color: "#475569" }}>PAYE</th>
+                      <th style={{ padding: "7px 5px", fontWeight: 700, color: "#475569", borderLeft: "1px solid #e2e8f0" }}>Net payment</th>
+                      <th style={{ padding: "7px 5px", textAlign: "center", fontWeight: 700, color: "#475569" }}>Type</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -3627,7 +3625,7 @@ export default function SalariesView({
                                 transition: "background 0.1s",
                               }}
                             >
-                              <td style={{ padding: "6px 10px", textAlign: "left", fontWeight: 600, color: "#1e293b", whiteSpace: "nowrap" }}>
+                              <td style={{ padding: "5px 6px", textAlign: "left", fontWeight: 600, color: "#1e293b", whiteSpace: "normal", wordBreak: "break-word", lineHeight: 1.25, maxWidth: "130px" }}>
                                 <span
                                   style={{
                                     display: "inline-block",
@@ -3645,38 +3643,41 @@ export default function SalariesView({
                                   </span>
                                 )}
                               </td>
-                              <td data-sum-key={`sal_mm:${rowKey}:salary`} data-sum-value={parseNum(ea.salary)} style={{ padding: "6px 8px", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap" }}>
+                              <td data-sum-key={`sal_mm:${rowKey}:salary`} data-sum-value={parseNum(ea.salary)} style={{ padding: "5px 4px", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap" }}>
                                 {ea.salary}
                               </td>
-                              <td data-sum-key={`sal_mm:${rowKey}:eeNic`} data-sum-value={parseNum(ea.eeNic)} style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.eeNic}</td>
-                              <td data-sum-key={`sal_mm:${rowKey}:erNic`} data-sum-value={parseNum(ea.erNic)} style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.erNic}</td>
-                              <td data-sum-key={`sal_mm:${rowKey}:studentLoan`} data-sum-value={parseNum(ea.studentLoan)} style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.studentLoan}</td>
-                              <td data-sum-key={`sal_mm:${rowKey}:eePension`} data-sum-value={parseNum(ea.eePension)} style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.eePension}</td>
-                              <td data-sum-key={`sal_mm:${rowKey}:erPension`} data-sum-value={parseNum(ea.erPension)} style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.erPension}</td>
-                              <td data-sum-key={`sal_mm:${rowKey}:paye`} data-sum-value={parseNum(ea.paye)} style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.paye}</td>
-                              <td data-sum-key={`sal_mm:${rowKey}:netPayment`} data-sum-value={parseNum(ea.netPayment)} style={{ padding: "6px 8px", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
+                              <td data-sum-key={`sal_mm:${rowKey}:eeNic`} data-sum-value={parseNum(ea.eeNic)} style={{ padding: "5px 4px", color: "#475569", whiteSpace: "nowrap" }}>{ea.eeNic}</td>
+                              <td data-sum-key={`sal_mm:${rowKey}:erNic`} data-sum-value={parseNum(ea.erNic)} style={{ padding: "5px 4px", color: "#475569", whiteSpace: "nowrap" }}>{ea.erNic}</td>
+                              <td data-sum-key={`sal_mm:${rowKey}:studentLoan`} data-sum-value={parseNum(ea.studentLoan)} style={{ padding: "5px 4px", color: "#475569", whiteSpace: "nowrap" }}>{ea.studentLoan}</td>
+                              <td data-sum-key={`sal_mm:${rowKey}:eePension`} data-sum-value={parseNum(ea.eePension)} style={{ padding: "5px 4px", color: "#475569", whiteSpace: "nowrap" }}>{ea.eePension}</td>
+                              <td data-sum-key={`sal_mm:${rowKey}:erPension`} data-sum-value={parseNum(ea.erPension)} style={{ padding: "5px 4px", color: "#475569", whiteSpace: "nowrap" }}>{ea.erPension}</td>
+                              <td data-sum-key={`sal_mm:${rowKey}:paye`} data-sum-value={parseNum(ea.paye)} style={{ padding: "5px 4px", color: "#475569", whiteSpace: "nowrap" }}>{ea.paye}</td>
+                              <td data-sum-key={`sal_mm:${rowKey}:netPayment`} data-sum-value={parseNum(ea.netPayment)} style={{ padding: "5px 5px", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
                                 {ea.netPayment}
                               </td>
-                              <td style={{ padding: "6px 8px", textAlign: "center", whiteSpace: "nowrap" }}>
-                                <span
-                                  title={ea.typeSummary || undefined}
-                                  style={{
-                                    display: "inline-block",
-                                    padding: "1px 6px",
-                                    borderRadius: "10px",
-                                    fontSize: "10px",
-                                    fontWeight: 700,
-                                    background: pillStyle.bg,
-                                    color: pillStyle.color,
-                                  }}
-                                >
-                                  {pillStyle.label}
-                                </span>
-                                {ea.typeSummary && (
-                                  <span style={{ marginLeft: "5px", fontSize: "10px", color: "#64748b" }}>
-                                    {ea.typeSummary}
+                              <td style={{ padding: "5px 4px", textAlign: "center" }}>
+                                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "center", gap: "3px" }}>
+                                  <span
+                                    title={ea.typeSummary || undefined}
+                                    style={{
+                                      display: "inline-block",
+                                      padding: "1px 6px",
+                                      borderRadius: "10px",
+                                      fontSize: "10px",
+                                      fontWeight: 700,
+                                      background: pillStyle.bg,
+                                      color: pillStyle.color,
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    {pillStyle.label}
                                   </span>
-                                )}
+                                  {ea.typeSummary && (
+                                    <span style={{ fontSize: "10px", color: "#64748b", whiteSpace: "nowrap" }}>
+                                      {ea.typeSummary}
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                             </tr>
 
@@ -3700,7 +3701,7 @@ export default function SalariesView({
                                     >
                                       <td
                                         style={{
-                                          padding: "4px 10px 4px 26px",
+                                          padding: "4px 6px 4px 20px",
                                           textAlign: "left",
                                           fontWeight: 600,
                                           color: item.hasAmounts ? "#334155" : "#94a3b8",
@@ -3712,17 +3713,17 @@ export default function SalariesView({
                                       </td>
                                       {item.hasAmounts ? (
                                         <>
-                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:salary`} data-sum-value={parseNum(item.salary)} style={{ padding: "4px 8px", color: "#1e293b", fontWeight: 600, whiteSpace: "nowrap" }}>{item.salary}</td>
-                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:eeNic`} data-sum-value={parseNum(item.eeNic)} style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.eeNic}</td>
-                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:erNic`} data-sum-value={parseNum(item.erNic)} style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.erNic}</td>
-                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:studentLoan`} data-sum-value={parseNum(item.studentLoan)} style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.studentLoan}</td>
-                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:eePension`} data-sum-value={parseNum(item.eePension)} style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.eePension}</td>
-                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:erPension`} data-sum-value={parseNum(item.erPension)} style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.erPension}</td>
-                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:paye`} data-sum-value={parseNum(item.paye)} style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.paye}</td>
-                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:netPayment`} data-sum-value={parseNum(item.netPayment)} style={{ padding: "4px 8px", color: "#1e293b", fontWeight: 600, whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
+                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:salary`} data-sum-value={parseNum(item.salary)} style={{ padding: "4px 4px", color: "#1e293b", fontWeight: 600, whiteSpace: "nowrap" }}>{item.salary}</td>
+                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:eeNic`} data-sum-value={parseNum(item.eeNic)} style={{ padding: "4px 4px", color: "#64748b", whiteSpace: "nowrap" }}>{item.eeNic}</td>
+                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:erNic`} data-sum-value={parseNum(item.erNic)} style={{ padding: "4px 4px", color: "#64748b", whiteSpace: "nowrap" }}>{item.erNic}</td>
+                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:studentLoan`} data-sum-value={parseNum(item.studentLoan)} style={{ padding: "4px 4px", color: "#64748b", whiteSpace: "nowrap" }}>{item.studentLoan}</td>
+                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:eePension`} data-sum-value={parseNum(item.eePension)} style={{ padding: "4px 4px", color: "#64748b", whiteSpace: "nowrap" }}>{item.eePension}</td>
+                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:erPension`} data-sum-value={parseNum(item.erPension)} style={{ padding: "4px 4px", color: "#64748b", whiteSpace: "nowrap" }}>{item.erPension}</td>
+                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:paye`} data-sum-value={parseNum(item.paye)} style={{ padding: "4px 4px", color: "#64748b", whiteSpace: "nowrap" }}>{item.paye}</td>
+                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:netPayment`} data-sum-value={parseNum(item.netPayment)} style={{ padding: "4px 5px", color: "#1e293b", fontWeight: 600, whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
                                             {item.netPayment}
                                           </td>
-                                          <td style={{ padding: "4px 8px", textAlign: "center", whiteSpace: "nowrap" }}>
+                                          <td style={{ padding: "4px 4px", textAlign: "center", whiteSpace: "nowrap" }}>
                                             <span
                                               style={{
                                                 display: "inline-block",
@@ -3740,15 +3741,15 @@ export default function SalariesView({
                                         </>
                                       ) : (
                                         <>
-                                          <td style={{ padding: "4px 8px", color: "#cbd5e1" }}>—</td>
-                                          <td style={{ padding: "4px 8px", color: "#cbd5e1" }}>—</td>
-                                          <td style={{ padding: "4px 8px", color: "#cbd5e1" }}>—</td>
-                                          <td style={{ padding: "4px 8px", color: "#cbd5e1" }}>—</td>
-                                          <td style={{ padding: "4px 8px", color: "#cbd5e1" }}>—</td>
-                                          <td style={{ padding: "4px 8px", color: "#cbd5e1" }}>—</td>
-                                          <td style={{ padding: "4px 8px", color: "#cbd5e1" }}>—</td>
-                                          <td style={{ padding: "4px 8px", color: "#cbd5e1", borderLeft: "1px solid #e2e8f0" }}>—</td>
-                                          <td style={{ padding: "4px 8px", textAlign: "center", color: "#cbd5e1" }}>—</td>
+                                          <td style={{ padding: "4px 4px", color: "#cbd5e1" }}>—</td>
+                                          <td style={{ padding: "4px 4px", color: "#cbd5e1" }}>—</td>
+                                          <td style={{ padding: "4px 4px", color: "#cbd5e1" }}>—</td>
+                                          <td style={{ padding: "4px 4px", color: "#cbd5e1" }}>—</td>
+                                          <td style={{ padding: "4px 4px", color: "#cbd5e1" }}>—</td>
+                                          <td style={{ padding: "4px 4px", color: "#cbd5e1" }}>—</td>
+                                          <td style={{ padding: "4px 4px", color: "#cbd5e1" }}>—</td>
+                                          <td style={{ padding: "4px 5px", color: "#cbd5e1", borderLeft: "1px solid #e2e8f0" }}>—</td>
+                                          <td style={{ padding: "4px 4px", textAlign: "center", color: "#cbd5e1" }}>—</td>
                                         </>
                                       )}
                                     </tr>
@@ -3854,7 +3855,7 @@ export default function SalariesView({
                               transition: "background 0.1s",
                             }}
                           >
-                            <td style={{ padding: "6px 10px", textAlign: "left", fontWeight: 600, color: "#1e293b", whiteSpace: "nowrap" }}>
+                            <td style={{ padding: "5px 6px", textAlign: "left", fontWeight: 600, color: "#1e293b", whiteSpace: "normal", wordBreak: "break-word", lineHeight: 1.25, maxWidth: "125px" }}>
                               {ea.name}
                             </td>
                             <td
@@ -3905,7 +3906,7 @@ export default function SalariesView({
                                     : undefined
                               }
                               style={{
-                                padding: "6px 8px",
+                                padding: "5px 4px",
                                 color: ea.isForecastOverride ? "#3730a3" : "#0f172a",
                                 fontWeight: 600,
                                 cursor: canEditActualRow || canEditForecast ? "pointer" : "default",
@@ -3918,60 +3919,66 @@ export default function SalariesView({
                                       : "transparent",
                                 borderRadius: canEditActualRow || canEditForecast ? "4px" : undefined,
                                 transition: "background 0.15s",
-                                whiteSpace: "nowrap",
                               }}
                             >
-                              <span>{ea.salary || "-"}</span>
-                              {!ea.isActual && ea.hasOneOffBonus && ea.bonusFormatted && (
-                                <span
-                                  title={bonusTooltip}
-                                  style={{
-                                    marginLeft: "6px",
-                                    display: "inline-block",
-                                    padding: "1px 6px",
-                                    borderRadius: "999px",
-                                    fontSize: "10px",
-                                    fontWeight: 700,
-                                    background: "#ecfdf5",
-                                    color: "#065f46",
-                                    border: "1px solid #a7f3d0",
-                                    verticalAlign: "middle",
-                                  }}
-                                >
-                                  +{ea.bonusFormatted} bonus
-                                </span>
-                              )}
-                              {!ea.isActual && ea.hasCommissionForecast && ea.commissionFormatted && (
-                                <span
-                                  title={commTooltip}
-                                  style={{
-                                    marginLeft: "6px",
-                                    display: "inline-block",
-                                    padding: "1px 6px",
-                                    borderRadius: "999px",
-                                    fontSize: "10px",
-                                    fontWeight: 700,
-                                    background: "#eef2ff",
-                                    color: "#3730a3",
-                                    border: "1px solid #c7d2fe",
-                                    verticalAlign: "middle",
-                                  }}
-                                >
-                                  +{ea.commissionFormatted} comm.
-                                </span>
-                              )}
-                              {canEditForecast && (
-                                <span
-                                  style={{
-                                    marginLeft: "5px",
-                                    fontSize: "10px",
-                                    color: isSalaryHovered ? "#1d4ed8" : "#94a3b8",
-                                    opacity: isSalaryHovered || ea.isForecastOverride ? 1 : 0.65,
-                                  }}
-                                >
-                                  ✎
-                                </span>
-                              )}
+                              <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "2px" }}>
+                                <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "3px", whiteSpace: "nowrap" }}>
+                                  <span>{ea.salary || "-"}</span>
+                                  {canEditForecast && (
+                                    <span
+                                      style={{
+                                        fontSize: "10px",
+                                        color: isSalaryHovered ? "#1d4ed8" : "#94a3b8",
+                                        opacity: isSalaryHovered || ea.isForecastOverride ? 1 : 0.65,
+                                      }}
+                                    >
+                                      ✎
+                                    </span>
+                                  )}
+                                </div>
+                                {!ea.isActual && ((ea.hasOneOffBonus && ea.bonusFormatted) || (ea.hasCommissionForecast && ea.commissionFormatted)) && (
+                                  <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: "2px" }}>
+                                    {ea.hasOneOffBonus && ea.bonusFormatted && (
+                                      <span
+                                        title={bonusTooltip}
+                                        style={{
+                                          display: "inline-block",
+                                          padding: "1px 5px",
+                                          borderRadius: "999px",
+                                          fontSize: "9.5px",
+                                          lineHeight: 1.25,
+                                          fontWeight: 700,
+                                          background: "#ecfdf5",
+                                          color: "#065f46",
+                                          border: "1px solid #a7f3d0",
+                                          whiteSpace: "nowrap",
+                                        }}
+                                      >
+                                        +{ea.bonusFormatted} bonus
+                                      </span>
+                                    )}
+                                    {ea.hasCommissionForecast && ea.commissionFormatted && (
+                                      <span
+                                        title={commTooltip}
+                                        style={{
+                                          display: "inline-block",
+                                          padding: "1px 5px",
+                                          borderRadius: "999px",
+                                          fontSize: "9.5px",
+                                          lineHeight: 1.25,
+                                          fontWeight: 700,
+                                          background: "#eef2ff",
+                                          color: "#3730a3",
+                                          border: "1px solid #c7d2fe",
+                                          whiteSpace: "nowrap",
+                                        }}
+                                      >
+                                        +{ea.commissionFormatted} comm.
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
                             </td>
                             {actualRowFields.map(({ idx: fIdx, val: fVal }) => {
                               const isActualCellHovered =
@@ -4000,12 +4007,13 @@ export default function SalariesView({
                                   }}
                                   title={canEditActualRow ? `Click to edit actuals for ${ea.name}` : undefined}
                                   style={{
-                                    padding: "6px 8px",
+                                    padding: "5px 4px",
                                     color: "#475569",
                                     cursor: canEditActualRow ? "pointer" : "default",
                                     background: isActualCellHovered ? "#dbeafe" : "transparent",
                                     borderRadius: canEditActualRow ? "4px" : undefined,
                                     transition: "background 0.15s",
+                                    whiteSpace: "nowrap",
                                   }}
                                 >
                                   {fVal || "-"}
@@ -4015,11 +4023,12 @@ export default function SalariesView({
                             <td
                               data-sum-key={`sal_1m:${rowKey}:netPayment`}
                               data-sum-value={parseNum(empNetPayment)}
-                              style={{ padding: "6px 8px", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}
+                              style={{ padding: "5px 5px", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}
                             >
                               {empNetPayment}
                             </td>
-                            <td style={{ padding: "6px 8px", textAlign: "center", whiteSpace: "nowrap" }}>
+                            <td style={{ padding: "5px 4px", textAlign: "center", whiteSpace: "normal" }}>
+                              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "center", gap: "3px" }}>
                                 <span
                                   title={
                                     ea.hasOneOffBonus
@@ -4038,6 +4047,7 @@ export default function SalariesView({
                                     borderRadius: "10px",
                                     fontSize: "10px",
                                     fontWeight: 700,
+                                    whiteSpace: "nowrap",
                                     background: ea.isActual
                                       ? "#dcfce7"
                                       : ea.hasOneOffBonus && !hasManualOverride
@@ -4068,69 +4078,67 @@ export default function SalariesView({
                                               ? "Planned increase"
                                               : "Forecast"}
                                 </span>
-                              {canEditActualRow && (
-                                <button
-                                  type="button"
-                                  disabled={savingActuals}
-                                  onClick={() => openEditActualsModal(rowKey, 0)}
-                                  style={{
-                                    marginLeft: "6px",
-                                    background: "#f1f5f9",
-                                    border: "1px solid #cbd5e1",
-                                    borderRadius: "4px",
-                                    padding: "1px 5px",
-                                    fontSize: "10.5px",
-                                    cursor: savingActuals ? "default" : "pointer",
-                                    color: "#0047AB",
-                                    fontWeight: 600,
-                                  }}
-                                  title={`Edit actuals for ${ea.name}`}
-                                >
-                                  ✎
-                                </button>
-                              )}
-                              {hasManualOverride && !user?.isReadOnly && isAdmin && (
-                                <button
-                                  type="button"
-                                  disabled={resettingRow === rowKey}
-                                  onClick={() => handleResetSingleForecastOverride(ea)}
-                                  style={{
-                                    marginLeft: "6px",
-                                    padding: "1px 6px",
-                                    fontSize: "10px",
-                                    fontWeight: 700,
-                                    borderRadius: "4px",
-                                    border: "1px solid #c7d2fe",
-                                    background: "#eef2ff",
-                                    color: "#3730a3",
-                                    cursor: resettingRow === rowKey ? "default" : "pointer",
-                                  }}
-                                  title={`Reset ${ea.name} for ${currentMonth.label} to default forecast`}
-                                >
-                                  {resettingRow === rowKey ? "Resetting..." : "Reset"}
-                                </button>
-                              )}
-                              {currentMonth?.isActualMonth && !ea.isActual && !hasManualOverride && !user?.isReadOnly && isAdmin && (
-                                <button
-                                  type="button"
-                                  disabled={zeroingRow === rowKey}
-                                  onClick={() => handleZeroOutMonthEmployee(ea)}
-                                  style={{
-                                    marginLeft: "6px",
-                                    padding: "1px 6px",
-                                    fontSize: "10px",
-                                    fontWeight: 700,
-                                    borderRadius: "4px",
-                                    border: "1px solid #fca5a5",
-                                    background: "#fef2f2",
-                                    color: "#b91c1c",
-                                    cursor: zeroingRow === rowKey ? "default" : "pointer",
-                                  }}
-                                  title={`Zero out ${ea.name} for ${currentMonth.label}`}
-                                >
-                                  {zeroingRow === rowKey ? "Saving..." : "Zero out"}
-                                </button>
-                              )}
+                                {canEditActualRow && (
+                                  <button
+                                    type="button"
+                                    disabled={savingActuals}
+                                    onClick={() => openEditActualsModal(rowKey, 0)}
+                                    style={{
+                                      background: "#f1f5f9",
+                                      border: "1px solid #cbd5e1",
+                                      borderRadius: "4px",
+                                      padding: "1px 5px",
+                                      fontSize: "10.5px",
+                                      cursor: savingActuals ? "default" : "pointer",
+                                      color: "#0047AB",
+                                      fontWeight: 600,
+                                    }}
+                                    title={`Edit actuals for ${ea.name}`}
+                                  >
+                                    ✎
+                                  </button>
+                                )}
+                                {hasManualOverride && !user?.isReadOnly && isAdmin && (
+                                  <button
+                                    type="button"
+                                    disabled={resettingRow === rowKey}
+                                    onClick={() => handleResetSingleForecastOverride(ea)}
+                                    style={{
+                                      padding: "1px 6px",
+                                      fontSize: "10px",
+                                      fontWeight: 700,
+                                      borderRadius: "4px",
+                                      border: "1px solid #c7d2fe",
+                                      background: "#eef2ff",
+                                      color: "#3730a3",
+                                      cursor: resettingRow === rowKey ? "default" : "pointer",
+                                    }}
+                                    title={`Reset ${ea.name} for ${currentMonth.label} to default forecast`}
+                                  >
+                                    {resettingRow === rowKey ? "Resetting..." : "Reset"}
+                                  </button>
+                                )}
+                                {currentMonth?.isActualMonth && !ea.isActual && !hasManualOverride && !user?.isReadOnly && isAdmin && (
+                                  <button
+                                    type="button"
+                                    disabled={zeroingRow === rowKey}
+                                    onClick={() => handleZeroOutMonthEmployee(ea)}
+                                    style={{
+                                      padding: "1px 6px",
+                                      fontSize: "10px",
+                                      fontWeight: 700,
+                                      borderRadius: "4px",
+                                      border: "1px solid #fca5a5",
+                                      background: "#fef2f2",
+                                      color: "#b91c1c",
+                                      cursor: zeroingRow === rowKey ? "default" : "pointer",
+                                    }}
+                                    title={`Zero out ${ea.name} for ${currentMonth.label}`}
+                                  >
+                                    {zeroingRow === rowKey ? "Saving..." : "Zero out"}
+                                  </button>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );
@@ -4141,39 +4149,39 @@ export default function SalariesView({
                   <tfoot style={{ background: "#f8fafc", borderTop: "2px solid #cbd5e1" }}>
                     {/* Row 55: Totals */}
                     <tr style={{ fontWeight: 700, color: "#0f172a" }}>
-                      <td style={{ padding: "8px 10px", textAlign: "left" }}>Total (all)</td>
+                      <td style={{ padding: "8px 6px", textAlign: "left", whiteSpace: "normal", lineHeight: 1.25 }}>Total (all)</td>
                       {displayedPeriod?.colTotals?.all.map((val, idx) => (
-                        <td key={"tot_all_" + idx} data-sum-key={`sal_tot:all:${idx}`} data-sum-value={parseNum(val)} style={{ padding: "8px 8px" }}>
+                        <td key={"tot_all_" + idx} data-sum-key={`sal_tot:all:${idx}`} data-sum-value={parseNum(val)} style={{ padding: "8px 4px", whiteSpace: "nowrap" }}>
                           {val}
                         </td>
                       ))}
-                      <td data-sum-key="sal_tot:all:net" data-sum-value={parseNum(getTotalNetPayment("all"))} style={{ padding: "8px 8px", color: "#a21caf", background: "#fdf4ff", whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
+                      <td data-sum-key="sal_tot:all:net" data-sum-value={parseNum(getTotalNetPayment("all"))} style={{ padding: "8px 5px", color: "#a21caf", background: "#fdf4ff", whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
                         {getTotalNetPayment("all")}
                       </td>
                       <td></td>
                     </tr>
                     {/* Row 57: Totals (delivery) */}
                     <tr style={{ color: "#166534", fontWeight: 600 }}>
-                      <td style={{ padding: "6px 10px", textAlign: "left" }}>Total (delivery)</td>
+                      <td style={{ padding: "6px 6px", textAlign: "left", whiteSpace: "normal", lineHeight: 1.25 }}>Total (delivery)</td>
                       {displayedPeriod?.colTotals?.delivery.map((val, idx) => (
-                        <td key={"tot_del_" + idx} data-sum-key={`sal_tot:del:${idx}`} data-sum-value={parseNum(val)} style={{ padding: "6px 8px" }}>
+                        <td key={"tot_del_" + idx} data-sum-key={`sal_tot:del:${idx}`} data-sum-value={parseNum(val)} style={{ padding: "6px 4px", whiteSpace: "nowrap" }}>
                           {val}
                         </td>
                       ))}
-                      <td data-sum-key="sal_tot:del:net" data-sum-value={parseNum(getTotalNetPayment("delivery"))} style={{ padding: "6px 8px", whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
+                      <td data-sum-key="sal_tot:del:net" data-sum-value={parseNum(getTotalNetPayment("delivery"))} style={{ padding: "6px 5px", whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
                         {getTotalNetPayment("delivery")}
                       </td>
                       <td></td>
                     </tr>
                     {/* Row 58: Totals (non-delivery) */}
                     <tr style={{ color: "#475569", fontWeight: 600 }}>
-                      <td style={{ padding: "6px 10px", textAlign: "left" }}>Total (non-delivery)</td>
+                      <td style={{ padding: "6px 6px", textAlign: "left", whiteSpace: "normal", lineHeight: 1.25 }}>Total (non-delivery)</td>
                       {displayedPeriod?.colTotals?.nonDelivery.map((val, idx) => (
-                        <td key={"tot_nondel_" + idx} data-sum-key={`sal_tot:nondel:${idx}`} data-sum-value={parseNum(val)} style={{ padding: "6px 8px" }}>
+                        <td key={"tot_nondel_" + idx} data-sum-key={`sal_tot:nondel:${idx}`} data-sum-value={parseNum(val)} style={{ padding: "6px 4px", whiteSpace: "nowrap" }}>
                           {val}
                         </td>
                       ))}
-                      <td data-sum-key="sal_tot:nondel:net" data-sum-value={parseNum(getTotalNetPayment("nonDelivery"))} style={{ padding: "6px 8px", whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
+                      <td data-sum-key="sal_tot:nondel:net" data-sum-value={parseNum(getTotalNetPayment("nonDelivery"))} style={{ padding: "6px 5px", whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
                         {getTotalNetPayment("nonDelivery")}
                       </td>
                       <td></td>
@@ -4193,7 +4201,7 @@ export default function SalariesView({
                   <div
                     style={{
                       display: "grid",
-                      gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(215px, 1fr))",
                       gap: "10px",
                     }}
                   >
@@ -5947,6 +5955,8 @@ export default function SalariesView({
         }
 
         const totalDirtyCount = dirtyUpdateCount + dirtyClearCount;
+        const clearableActualRows = draftRows.filter((r) => r.wasActual);
+        const unclearedActualCount = clearableActualRows.filter((r) => !r.isCleared).length;
         const employerCost = colSums[0] + colSums[2] + colSums[5];
         const dueToHmrc = colSums[1] + colSums[2] + colSums[3] + colSums[6];
         const totalPension = colSums[4] + colSums[5];
@@ -6002,23 +6012,86 @@ export default function SalariesView({
                     Enter actual payroll figures for each employee. Net payment and totals update automatically. Only modified employees are saved.
                   </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={savingActuals}
-                  onClick={() => setEditingActuals(null)}
-                  style={{
-                    background: "none",
-                    border: "none",
-                    fontSize: "18px",
-                    color: "#64748b",
-                    cursor: savingActuals ? "default" : "pointer",
-                    lineHeight: 1,
-                    padding: "2px 4px",
-                  }}
-                  aria-label="Close modal"
-                >
-                  ✕
-                </button>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+                  {clearableActualRows.length > 0 && (
+                    unclearedActualCount > 0 ? (
+                      <button
+                        type="button"
+                        disabled={savingActuals}
+                        onClick={() => {
+                          setActualsError("");
+                          setEditingActuals((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  rows: prev.rows.map((r) => (r.wasActual ? { ...r, isCleared: true } : r)),
+                                }
+                              : prev
+                          );
+                        }}
+                        style={{
+                          padding: "5px 10px",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          borderRadius: "6px",
+                          border: "1px solid #fca5a5",
+                          background: "#fef2f2",
+                          color: "#b91c1c",
+                          cursor: savingActuals ? "default" : "pointer",
+                        }}
+                        title={`Mark all ${clearableActualRows.length} employee actual${clearableActualRows.length === 1 ? "" : "s"} to revert to forecast on save`}
+                      >
+                        Clear all
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={savingActuals}
+                        onClick={() => {
+                          setActualsError("");
+                          setEditingActuals((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  rows: prev.rows.map((r) => (r.wasActual ? { ...r, isCleared: false } : r)),
+                                }
+                              : prev
+                          );
+                        }}
+                        style={{
+                          padding: "5px 10px",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          borderRadius: "6px",
+                          border: "1px solid #cbd5e1",
+                          background: "#ffffff",
+                          color: "#334155",
+                          cursor: savingActuals ? "default" : "pointer",
+                        }}
+                        title="Restore all cleared actuals in this draft"
+                      >
+                        Undo clear all
+                      </button>
+                    )
+                  )}
+                  <button
+                    type="button"
+                    disabled={savingActuals}
+                    onClick={() => setEditingActuals(null)}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      fontSize: "18px",
+                      color: "#64748b",
+                      cursor: savingActuals ? "default" : "pointer",
+                      lineHeight: 1,
+                      padding: "2px 4px",
+                    }}
+                    aria-label="Close modal"
+                  >
+                    ✕
+                  </button>
+                </div>
               </div>
 
               {/* Banners */}
@@ -7024,6 +7097,64 @@ export default function SalariesView({
           if (typeof actionFn === "function") actionFn();
         }}
       />
+
+      <style jsx>{`
+        .pma-salaries-page-container {
+          max-width: 1680px !important;
+          padding: 20px 24px 60px !important;
+        }
+        .pma-salaries-split {
+          flex-wrap: nowrap;
+        }
+        .pma-salaries-left-pane {
+          flex: 0 1 39%;
+          max-width: 39%;
+          min-width: 340px;
+        }
+        .pma-salaries-right-pane {
+          flex: 1 1 61%;
+          min-width: 0;
+        }
+        @media (max-width: 1440px) {
+          .pma-salaries-page-container {
+            padding: 20px 18px 60px !important;
+          }
+          .pma-salaries-left-pane {
+            flex: 0 1 37%;
+            max-width: 37%;
+            min-width: 320px;
+          }
+          .pma-salaries-right-pane {
+            flex: 1 1 63%;
+          }
+        }
+        @media (min-width: 1200px) and (max-width: 1360px) {
+          .pma-salaries-amounts-table {
+            font-size: 11px !important;
+          }
+          .pma-salaries-amounts-table th,
+          .pma-salaries-amounts-table td {
+            padding-left: 3px !important;
+            padding-right: 3px !important;
+          }
+        }
+        @media (max-width: 1199px) {
+          .pma-salaries-split {
+            flex-wrap: wrap;
+          }
+          .pma-salaries-left-pane,
+          .pma-salaries-right-pane {
+            flex: 1 1 100%;
+            max-width: 100%;
+            min-width: 0;
+          }
+        }
+        @media (max-width: 768px) {
+          .pma-salaries-page-container {
+            padding: 16px 16px 48px !important;
+          }
+        }
+      `}</style>
     </div>
   );
 }

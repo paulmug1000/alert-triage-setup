@@ -124,7 +124,7 @@ function buildSettingsFormState(settings) {
         ? String(Math.round(Number(s.defaultPayeeDeliveryPct) * 10000) / 100)
         : "100",
     defaultPaymentTrigger: String(s.defaultPaymentTrigger || "on_client_payment"),
-    pnlRecognitionMode: String(s.pnlRecognitionMode || "payout_month"),
+    pnlRecognitionMode: String(s.pnlRecognitionMode || "job_duration"),
     defaultSpreadMonths: String(s.defaultSpreadMonths || 3),
     defaultSpreadAnchor: String(s.defaultSpreadAnchor || "confirmation"),
     defaultRetainerDurationMode: String(s.defaultRetainerDurationMode || "ongoing"),
@@ -561,7 +561,7 @@ export default function CommissionsView({
             nonDeliveryExpenseItemId: settingsForm.nonDeliveryExpenseItemId || null,
             defaultPayeeDeliveryPct: Math.max(0, Math.min(100, Number(settingsForm.defaultPayeeDeliveryPct) || 0)) / 100,
             defaultPaymentTrigger: settingsForm.defaultPaymentTrigger,
-            pnlRecognitionMode: settingsForm.pnlRecognitionMode || "payout_month",
+            pnlRecognitionMode: settingsForm.pnlRecognitionMode || "job_duration",
             defaultSpreadMonths: Math.max(1, Math.min(120, Math.trunc(Number(settingsForm.defaultSpreadMonths) || 3))),
             defaultSpreadAnchor: settingsForm.defaultSpreadAnchor || "confirmation",
             defaultRetainerDurationMode: settingsForm.defaultRetainerDurationMode || "ongoing",

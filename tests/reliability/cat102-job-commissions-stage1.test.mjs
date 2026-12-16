@@ -391,6 +391,7 @@ describe("Cat102 — Job & Retainer Commissions (Stage 1)", () => {
             key_info_extra: {
               commissions: {
                 enabled: true,
+                pnlRecognitionMode: "payout_month",
                 employeeTimingMode: "same_month",
                 contractorLagDays: 0,
               },

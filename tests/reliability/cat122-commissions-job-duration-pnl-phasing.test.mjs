@@ -170,9 +170,9 @@ test("Cat122.1: Pure P&L spread matches Pulse revenue spread rules (EvenByMonth,
     computeAgreementJobDurationPnlSpread,
   } = await import("../../services/commissionsScheduleEngine.js");
 
-  assert.equal(normalizeClientCommissionsConfig({}).pnlRecognitionMode, "payout_month");
-  assert.equal(normalizeClientCommissionsConfig({ pnlRecognitionMode: "job_duration" }).pnlRecognitionMode, "job_duration");
-  assert.equal(normalizeClientCommissionsConfig({ pnlRecognitionMode: "invalid" }).pnlRecognitionMode, "payout_month");
+  assert.equal(normalizeClientCommissionsConfig({}).pnlRecognitionMode, "job_duration");
+  assert.equal(normalizeClientCommissionsConfig({ pnlRecognitionMode: "payout_month" }).pnlRecognitionMode, "payout_month");
+  assert.equal(normalizeClientCommissionsConfig({ pnlRecognitionMode: "invalid" }).pnlRecognitionMode, "job_duration");
 
   // 1. EvenByMonth across 3 months
   const evenMonthRes = computeAgreementJobDurationPnlSpread({
@@ -905,4 +905,212 @@ test("Cat122.4: EoM Outgoings push preserves Commission phasing rows and Account
     (mayCellMonth.overheadCategoryRows || []).some((r) => /commission phasing/i.test(r.category || "")),
     false
   );
+});
+
+test("Cat122.5: Job_duration claims blank 126..223 slot for Commission phasing, spreads negative credit reversals, and dedupes Xero lineIds", async () => {
+  const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+  const { syncClientCommissionsBeforeRecalc, reconcileClientContractorCommissionBills } = await import(
+    "../../services/commissionsService.js"
+  );
+
+  invalidateTenantKeyInfoCache();
+  const clientId = "11111111-1111-4111-8111-111111111555";
+  const expRowId = "22222222-2222-4222-8222-222222222501";
+  const jobId = "33333333-3333-4333-8333-333333333501";
+  const agrId = "44444444-4444-4444-8444-444444444501";
+
+  // Pre-populate ALL rows 126..223 so no unallocated row number remains, with rows 158..223 blank placeholders
+  const outgoingItems = [
+    {
+      id: expRowId,
+      client_id: clientId,
+      client_name: "Blank Slot Co",
+      section: "expense",
+      row_type: "item",
+      sheet_row_num: 153,
+      sort_order: 153,
+      name: "Successful proposal development fees",
+      delivery_pct: 1,
+      vat_applicable: "Yes",
+      monthly_ym_amounts: { "2026-04": 350, "2026-08": -55 },
+      monthly_amounts: {},
+      raw_scalars: {},
+      field_notes: {},
+      cell_notes: {},
+    },
+  ];
+  for (let r = 126; r <= 223; r++) {
+    if (r === 153) continue;
+    const isBlankSlot = r >= 158;
+    outgoingItems.push({
+      id: `22222222-2222-4222-8222-22222222${String(r).padStart(4, "0")}`,
+      client_id: clientId,
+      client_name: "Blank Slot Co",
+      section: "expense",
+      row_type: "item",
+      sheet_row_num: r,
+      sort_order: r,
+      name: isBlankSlot ? "" : `Existing Expense ${r}`,
+      delivery_pct: 1,
+      vat_applicable: "No",
+      monthly_ym_amounts: isBlankSlot ? {} : { "2026-04": 10 },
+      monthly_amounts: {},
+      raw_scalars: {},
+      field_notes: {},
+      cell_notes: {},
+    });
+  }
+
+  const stub = createCommissionsPhasingStub({
+    tenant_key_info: [
+      {
+        client_id: clientId,
+        client_name: "Blank Slot Co",
+        fy_start_date: "2026-01-01",
+        sheet_fy_start_date: "2026-01-01",
+        fy_count: 3,
+        revenue_spread_method: "EvenByMonth",
+        key_info_extra: {
+          commissions: {
+            enabled: true,
+            deliveryExpenseItemId: expRowId,
+          },
+        },
+      },
+    ],
+    pulse_vat_period_actuals: [{ client_id: clientId, period_ym: "2026-11", is_reconciled: true }],
+    pulse_outgoing_items: outgoingItems,
+    pulse_jobs: [
+      {
+        id: jobId,
+        client_id: clientId,
+        tab_type: "confirmed",
+        customer_name: "Transform UK",
+        job_name: "Jane Barrett Coaching (Q2)",
+        revenue: 2950,
+        start_date: "2026-05-01",
+        end_date: "2026-09-30", // 5 months: May..Sep => 295 / 5 = 59/month
+      },
+    ],
+    pulse_job_commissions: [
+      {
+        id: agrId,
+        client_id: clientId,
+        client_name: "Blank Slot Co",
+        job_id: jobId,
+        tab_type: "confirmed",
+        payee_type: "contractor",
+        outgoing_item_id: expRowId,
+        payee_display_name: "FutureSmart Media Ltd",
+        calc_basis: "fixed_amount",
+        fixed_amount: 295,
+        payment_trigger: "on_client_invoice",
+        crm_locked: true,
+        source: "manual",
+      },
+    ],
+    pulse_job_commission_instalments: [
+      {
+        id: "55555555-5555-4555-8555-555555555501",
+        client_id: clientId,
+        commission_id: agrId,
+        job_id: jobId,
+        instalment_index: 0,
+        status: "paid",
+        trigger_date: "2026-04-30",
+        scheduled_ym: "2026-04",
+        payment_date: "2026-05-10",
+        paid_date: "2026-05-10",
+        paid_month_ym: "2026-05",
+        unweighted_amount: 350,
+        likelihood_pct: 1,
+        effective_amount: 350,
+        is_manual_override: true,
+        override_ym: "2026-04",
+        override_amount: 350,
+        external_bill_id: "7e4dd12c-010b-408f-b102-a87fe8aaa3e0",
+      },
+      {
+        id: "55555555-5555-4555-8555-555555555502",
+        client_id: clientId,
+        commission_id: agrId,
+        job_id: jobId,
+        instalment_index: 1,
+        status: "paid",
+        trigger_date: "2026-08-31",
+        scheduled_ym: "2026-08",
+        payment_date: "2026-09-10",
+        paid_date: "2026-09-10",
+        paid_month_ym: "2026-09",
+        unweighted_amount: -55,
+        likelihood_pct: 1,
+        effective_amount: -55,
+        is_manual_override: true,
+        override_ym: "2026-08",
+        override_amount: -55,
+        external_bill_id: "54315c39-9f7b-41fa-a47b-141409239ae3",
+      },
+    ],
+  });
+
+  await syncClientCommissionsBeforeRecalc(stub, clientId, { clientName: "Blank Slot Co" });
+
+  const phasingRows = stub.tables.pulse_outgoing_items.filter((o) => o.name === "Commission phasing");
+  assert.equal(phasingRows.length, 1);
+  assert.equal(phasingRows[0].sheet_row_num, 158, "Must claim lowest blank slot (Row 158) instead of sheet_row_num=null");
+  assert.equal(phasingRows[0].raw_scalars["0"], "Commission phasing");
+  // Apr: 0 - 350 = -350; May/Jun/Jul: +59 each; Aug: 59 - (-55) = +114; Sep: +59 (Total phasing = -350+59+59+59+114+59 = 0)
+  assert.equal(phasingRows[0].monthly_ym_amounts["2026-04"], -350);
+  assert.equal(phasingRows[0].monthly_ym_amounts["2026-05"], 59);
+  assert.equal(phasingRows[0].monthly_ym_amounts["2026-06"], 59);
+  assert.equal(phasingRows[0].monthly_ym_amounts["2026-07"], 59);
+  assert.equal(phasingRows[0].monthly_ym_amounts["2026-08"], 114);
+  assert.equal(phasingRows[0].monthly_ym_amounts["2026-09"], 59);
+
+  // Add an unbilled payable £350 instalment on another agreement and ensure Xero lineId already stored in external_bill_id is NOT matched again
+  stub.tables.pulse_job_commissions.push({
+    id: "44444444-4444-4444-8444-444444444502",
+    client_id: clientId,
+    client_name: "Blank Slot Co",
+    job_id: jobId,
+    tab_type: "confirmed",
+    payee_type: "contractor",
+    outgoing_item_id: expRowId,
+    payee_display_name: "FutureSmart Media Ltd",
+    calc_basis: "fixed_amount",
+    fixed_amount: 350,
+    payment_trigger: "on_client_invoice",
+  });
+  stub.tables.pulse_job_commission_instalments.push({
+    id: "55555555-5555-4555-8555-555555555503",
+    client_id: clientId,
+    commission_id: "44444444-4444-4444-8444-444444444502",
+    job_id: jobId,
+    instalment_index: 0,
+    status: "payable",
+    scheduled_ym: "2026-04",
+    effective_amount: 350,
+  });
+
+  const billMatchRes = await reconcileClientContractorCommissionBills({
+    clientId,
+    clientName: "Blank Slot Co",
+    dryRun: true,
+    supabase: stub,
+    liveExpenseTransactions: [
+      [
+        "2026-04-30",
+        "FutureSmart Media Ltd (BD Fee: Jane Barrett Coaching Q2)",
+        350,
+        0,
+        350,
+        "INV-0042",
+        "403 - Successful proposal development fees",
+        "PAID",
+        "7e4dd12c-010b-408f-b102-a87fe8aaa3e0",
+        "2026-05-10",
+      ],
+    ],
+  });
+  assert.equal(billMatchRes.matchedCount, 0, "Xero lineId already in external_bill_id must never be double-matched");
 });

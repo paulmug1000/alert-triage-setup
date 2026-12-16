@@ -138,8 +138,8 @@ export function normalizeClientCommissionsConfig(rawConfig = null) {
     : null;
   const triggerCand = String(src.defaultPaymentTrigger || "on_client_payment").trim();
   const defaultPaymentTrigger = VALID_PAYMENT_TRIGGERS.has(triggerCand) ? triggerCand : "on_client_payment";
-  const pnlRecCand = String(src.pnlRecognitionMode || "payout_month").trim();
-  const pnlRecognitionMode = VALID_PNL_RECOGNITION_MODES.has(pnlRecCand) ? pnlRecCand : "payout_month";
+  const pnlRecCand = String(src.pnlRecognitionMode || "job_duration").trim();
+  const pnlRecognitionMode = VALID_PNL_RECOGNITION_MODES.has(pnlRecCand) ? pnlRecCand : "job_duration";
   const spreadMonthsRaw = Math.trunc(toNum(src.defaultSpreadMonths, 3));
   const defaultSpreadMonths = Math.max(1, Math.min(120, spreadMonthsRaw || 3));
   const spreadAnchorCand = String(src.defaultSpreadAnchor || "confirmation").trim();
@@ -315,7 +315,7 @@ export function computeAgreementJobDurationPnlSpread({
   const activeInsts = (instalments || []).filter((inst) => {
     if (!inst || inst.status === "cancelled") return false;
     if (agreement?.id && inst.commission_id && inst.commission_id !== agreement.id) return false;
-    return round2(toNum(inst.effective_amount, 0)) > 0;
+    return Math.abs(round2(toNum(inst.effective_amount, 0))) >= 0.005;
   });
   if (activeInsts.length === 0) {
     return { byYm, totalAmount: 0, methodUsed: "none" };
@@ -337,11 +337,11 @@ export function computeAgreementJobDurationPnlSpread({
     for (const inst of activeInsts) {
       const ym = String(inst.scheduled_ym || "").trim() || toIsoYmdFromAny(inst.trigger_date, "").slice(0, 7);
       const amt = round2(toNum(inst.effective_amount, 0));
-      if (/^\d{4}-\d{2}$/.test(ym) && amt > 0) {
+      if (/^\d{4}-\d{2}$/.test(ym) && Math.abs(amt) >= 0.005) {
         bySched.set(ym, round2((bySched.get(ym) || 0) + amt));
       }
     }
-    const yms = [...bySched.keys()].sort();
+    const yms = [...bySched.keys()].filter((ym) => (bySched.get(ym) || 0) > 0).sort();
     if (yms.length === 0) return { byYm, totalAmount: 0, methodUsed: "none" };
     const allocs = allocatePenniesProportionally(
       scaledTotal,
@@ -367,10 +367,9 @@ export function computeAgreementJobDurationPnlSpread({
 
   // Case 1: Retainer (ongoing/capped) -> each instalment maps to its retainer period service month
   if (isRetainer && durationMode !== "one_off") {
-    const allocs = allocatePenniesProportionally(
-      scaledTotal,
-      activeInsts.map((inst) => round2(toNum(inst.effective_amount, 0)))
-    );
+    const weights = activeInsts.map((inst) => Math.max(0, round2(toNum(inst.effective_amount, 0))));
+    if (weights.reduce((s, w) => s + w, 0) <= 0) return fallbackScheduledSpread();
+    const allocs = allocatePenniesProportionally(scaledTotal, weights);
     for (let i = 0; i < activeInsts.length; i++) {
       const inst = activeInsts[i];
       const amt = allocs[i] || 0;

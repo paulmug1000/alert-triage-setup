@@ -314,6 +314,7 @@ test("Cat105.3: reconcileClientCrmCommissions imports CRM fields, resolves alias
         key_info_extra: {
           commissions: {
             enabled: true,
+            pnlRecognitionMode: "payout_month",
             employeeTimingMode: "same_month",
             crmFieldMappings: {
               commissionPayee: "Introducer",

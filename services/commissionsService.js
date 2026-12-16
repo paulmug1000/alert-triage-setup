@@ -283,6 +283,23 @@ async function allocateFreeRowNumForSupabase_({
   return null;
 }
 
+function findClaimableBlankExpenseRow_(items = []) {
+  const candidates = [];
+  for (const it of items || []) {
+    if (!it?.id || it.is_system_row || isSystemCommissionPhasingExpenseRow(it)) continue;
+    const rowNum = Number(it.sheet_row_num);
+    if (!Number.isInteger(rowNum) || rowNum < 126 || rowNum > 223) continue;
+    if (it.section && it.section !== "expense") continue;
+    if (String(it.name || "").trim() !== "") continue;
+    const hasYmAmt = Object.values(it.monthly_ym_amounts || {}).some((v) => Math.abs(toNum(v, 0)) >= 0.005);
+    const hasColAmt = Object.values(it.monthly_amounts || {}).some((v) => Math.abs(toNum(v, 0)) >= 0.005);
+    if (hasYmAmt || hasColAmt) continue;
+    candidates.push(it);
+  }
+  candidates.sort((a, b) => Number(a.sheet_row_num) - Number(b.sheet_row_num));
+  return candidates[0] || null;
+}
+
 function buildClosedActualMonthsSet(vatActuals = [], periodTxns = []) {
   const closed = new Set();
   for (const row of vatActuals || []) {
@@ -392,11 +409,13 @@ async function ensureCommissionExpenseRow_({
     maxRow: 223,
     existingRows: allItems,
   });
+  const claimedBlank = newRow === null ? findClaimableBlankExpenseRow_(allItems) : null;
+  const targetRowNum = claimedBlank ? Number(claimedBlank.sheet_row_num) : newRow;
   const pctStr = isNonDelivery ? "0%" : "100%";
   const cleanVat = String(vatFlag || "No").trim() || "No";
   const rawScalars = { _commissionExclusiveRow: true };
   const customFormulas = {};
-  const r0 = newRow !== null ? newRow - 1 : 125;
+  const r0 = targetRowNum !== null ? targetRowNum - 1 : 125;
 
   applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", r0, 0, sanitizeFormulaInput(rowName));
   applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Outgoings", r0, 1, sanitizeFormulaInput(cleanVat));
@@ -404,14 +423,39 @@ async function ensureCommissionExpenseRow_({
   applyNormalizedCellWrite_(rawScalars, customFormulas, "3", "Outgoings", r0, 3, "Curr");
   applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Outgoings", r0, 4, pctStr);
 
+  if (claimedBlank) {
+    const claimPatch = {
+      section: "expense",
+      row_type: "item",
+      name: rowName,
+      vat_applicable: cleanVat,
+      invoice_timing: "Curr",
+      payment_timing: "Curr",
+      delivery_pct: delPctVal,
+      is_hidden: false,
+      raw_scalars: rawScalars,
+      custom_formulas: customFormulas,
+    };
+    const { data: claimedRow, error: claimErr } = await supabase
+      .from("pulse_outgoing_items")
+      .update(claimPatch)
+      .eq("client_id", clientId)
+      .eq("id", claimedBlank.id)
+      .select("*")
+      .single();
+    if (claimErr) throw new Error(`Failed claiming commission expense slot: ${claimErr.message}`);
+    Object.assign(claimedBlank, claimedRow || claimPatch);
+    return claimedBlank;
+  }
+
   const maxSort = expenseRows.reduce((m, r) => Math.max(m, Number(r?.sort_order) || 125), 125);
   const insertPayload = {
     client_id: clientId,
     client_name: clientName || "",
     section: "expense",
     row_type: "item",
-    sort_order: newRow !== null ? newRow : maxSort + 1,
-    sheet_row_num: newRow,
+    sort_order: targetRowNum !== null ? targetRowNum : maxSort + 1,
+    sheet_row_num: targetRowNum,
     name: rowName,
     vat_applicable: cleanVat,
     invoice_timing: "Curr",
@@ -745,7 +789,7 @@ async function projectEmployeeCommissionsToSalaries_({
     : null;
   const salLookup = ymLookups?.Salaries || { colToKey: new Map(), keyToCol: new Map(), baseYmToCol: new Map() };
   const nowIso = new Date().toISOString();
-  const isJobDurationMode = String(clientConfig?.pnlRecognitionMode || "payout_month") === "job_duration";
+  const isJobDurationMode = String(clientConfig?.pnlRecognitionMode || "job_duration") === "job_duration";
   const resolvedTodayYmd = todayYmd || getTodayLondonYmd();
   let employeesChanged = false;
 
@@ -1104,7 +1148,7 @@ async function projectEmployeeCommissionsToSalaries_({
     for (const agr of empAgreements) {
       const emp = regularById.get(String(agr.employee_id));
       if (!emp) continue;
-      const agrInsts = (instByCommId.get(agr.id) || []).filter((i) => round2(toNum(i.effective_amount, 0)) > 0);
+      const agrInsts = (instByCommId.get(agr.id) || []).filter((i) => Math.abs(round2(toNum(i.effective_amount, 0))) >= 0.005);
       if (agrInsts.length === 0) continue;
 
       const job = agr.job_id ? jobsById.get(agr.job_id) || null : null;
@@ -2156,7 +2200,7 @@ async function syncExternalCommissionPhasingRows_({
   accCostsById = new Map(),
   todayYmd = "",
 }) {
-  const isJobDurationMode = String(clientConfig?.pnlRecognitionMode || "payout_month") === "job_duration";
+  const isJobDurationMode = String(clientConfig?.pnlRecognitionMode || "job_duration") === "job_duration";
   const resolvedTodayYmd = todayYmd || getTodayLondonYmd();
   const outLookup = ymLookups?.Outgoings || { ymToCol: new Map(), colToYm: new Map() };
   const ymToCol = outLookup?.ymToCol instanceof Map ? outLookup.ymToCol : new Map();
@@ -2219,7 +2263,7 @@ async function syncExternalCommissionPhasingRows_({
       if (!agr || agr.payee_type !== "contractor" || !agr.outgoing_item_id) continue;
       const item = outById.get(String(agr.outgoing_item_id)) || null;
       if (!item || isSystemCommissionPhasingExpenseRow(item)) continue;
-      const agrInsts = (instByCommId.get(agr.id) || []).filter((i) => round2(toNum(i.effective_amount, 0)) > 0);
+      const agrInsts = (instByCommId.get(agr.id) || []).filter((i) => Math.abs(round2(toNum(i.effective_amount, 0))) >= 0.005);
       if (agrInsts.length === 0) continue;
 
       const delFrac = Math.max(0, Math.min(1, toNum(item.delivery_pct, 1)));
@@ -2255,7 +2299,7 @@ async function syncExternalCommissionPhasingRows_({
       for (const inst of agrInsts) {
         if (inst.status !== "invoiced" && inst.status !== "paid") continue;
         const amt = round2(toNum(inst.effective_amount, 0));
-        if (amt <= 0) continue;
+        if (Math.abs(amt) < 0.005) continue;
         const accCost = inst.accounting_direct_cost_id
           ? accCostsById.get(String(inst.accounting_direct_cost_id)) || null
           : null;
@@ -2336,53 +2380,58 @@ async function syncExternalCommissionPhasingRows_({
         maxRow: 223,
         existingRows: outgoingItems,
       });
-      const rawScalars = {
-        _isCommissionPhasingRow: true,
-        _commissionPhasingBucket: bucketKey,
-        _commissionExclusiveRow: true,
-      };
-      const customFormulas = {};
-      const r0 = newRow !== null ? newRow - 1 : 125;
-      applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", r0, 0, sanitizeFormulaInput(rowName));
-      applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Outgoings", r0, 1, "No");
-      applyNormalizedCellWrite_(rawScalars, customFormulas, "2", "Outgoings", r0, 2, "Curr");
-      applyNormalizedCellWrite_(rawScalars, customFormulas, "3", "Outgoings", r0, 3, "Curr");
-      applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Outgoings", r0, 4, pctStr);
+      const claimedBlank = newRow === null ? findClaimableBlankExpenseRow_(outgoingItems) : null;
+      if (claimedBlank) {
+        phasingRow = claimedBlank;
+      } else {
+        const rawScalars = {
+          _isCommissionPhasingRow: true,
+          _commissionPhasingBucket: bucketKey,
+          _commissionExclusiveRow: true,
+        };
+        const customFormulas = {};
+        const r0 = newRow !== null ? newRow - 1 : 125;
+        applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", r0, 0, sanitizeFormulaInput(rowName));
+        applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Outgoings", r0, 1, "No");
+        applyNormalizedCellWrite_(rawScalars, customFormulas, "2", "Outgoings", r0, 2, "Curr");
+        applyNormalizedCellWrite_(rawScalars, customFormulas, "3", "Outgoings", r0, 3, "Curr");
+        applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Outgoings", r0, 4, pctStr);
 
-      const maxSort = (outgoingItems || [])
-        .filter((r) => r?.section === "expense" || (Number(r?.sheet_row_num) >= 126 && Number(r?.sheet_row_num) <= 223))
-        .reduce((m, r) => Math.max(m, Number(r?.sort_order) || 125), 125);
-      const { data: insertedPh, error: insPhErr } = await supabase
-        .from("pulse_outgoing_items")
-        .insert({
-          client_id: clientId,
-          client_name: clientName || tenantKeyInfo?.client_name || "",
-          section: "expense",
-          row_type: "item",
-          sort_order: newRow !== null ? newRow : maxSort + 1,
-          sheet_row_num: newRow,
-          name: rowName,
-          vat_applicable: "No",
-          invoice_timing: "Curr",
-          payment_timing: "Curr",
-          delivery_pct: delPctVal,
-          is_hidden: false,
-          is_system_row: false,
-          monthly_amounts: {},
-          monthly_ym_amounts: {},
-          fy_totals: {},
-          raw_scalars: rawScalars,
-          custom_formulas: customFormulas,
-          cell_notes: {},
-          field_formulas: {},
-          field_notes: {},
-        })
-        .select("*")
-        .single();
-      if (insPhErr) throw new Error(`Failed creating commission phasing row: ${insPhErr.message}`);
-      phasingRow = insertedPh;
-      if (Array.isArray(outgoingItems)) outgoingItems.push(phasingRow);
-      phasingChanged = true;
+        const maxSort = (outgoingItems || [])
+          .filter((r) => r?.section === "expense" || (Number(r?.sheet_row_num) >= 126 && Number(r?.sheet_row_num) <= 223))
+          .reduce((m, r) => Math.max(m, Number(r?.sort_order) || 125), 125);
+        const { data: insertedPh, error: insPhErr } = await supabase
+          .from("pulse_outgoing_items")
+          .insert({
+            client_id: clientId,
+            client_name: clientName || tenantKeyInfo?.client_name || "",
+            section: "expense",
+            row_type: "item",
+            sort_order: newRow !== null ? newRow : maxSort + 1,
+            sheet_row_num: newRow,
+            name: rowName,
+            vat_applicable: "No",
+            invoice_timing: "Curr",
+            payment_timing: "Curr",
+            delivery_pct: delPctVal,
+            is_hidden: false,
+            is_system_row: false,
+            monthly_amounts: {},
+            monthly_ym_amounts: {},
+            fy_totals: {},
+            raw_scalars: rawScalars,
+            custom_formulas: customFormulas,
+            cell_notes: {},
+            field_formulas: {},
+            field_notes: {},
+          })
+          .select("*")
+          .single();
+        if (insPhErr) throw new Error(`Failed creating commission phasing row: ${insPhErr.message}`);
+        phasingRow = insertedPh;
+        if (Array.isArray(outgoingItems)) outgoingItems.push(phasingRow);
+        phasingChanged = true;
+      }
     }
 
     const rawScalars = phasingRow.raw_scalars && typeof phasingRow.raw_scalars === "object" ? { ...phasingRow.raw_scalars } : {};
@@ -2410,13 +2459,27 @@ async function syncExternalCommissionPhasingRows_({
         ? { ...phasingRow.field_formulas }
         : {};
 
+    let rowChanged = false;
+    const r0Ph = Number.isInteger(Number(phasingRow.sheet_row_num)) ? Number(phasingRow.sheet_row_num) - 1 : 125;
+    if (
+      String(phasingRow.name || "").trim() !== rowName ||
+      rawScalars["0"] !== sanitizeFormulaInput(rowName) ||
+      rawScalars["4"] !== pctStr
+    ) {
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", r0Ph, 0, sanitizeFormulaInput(rowName));
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Outgoings", r0Ph, 1, "No");
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "2", "Outgoings", r0Ph, 2, "Curr");
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "3", "Outgoings", r0Ph, 3, "Curr");
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Outgoings", r0Ph, 4, pctStr);
+      rowChanged = true;
+    }
+
     const touchedYms = new Set([
       ...desiredMap.keys(),
       ...Object.keys(prevProjectedMap),
       ...Object.keys(monthlyYmAmounts).filter((k) => ISO_YM_RE.test(k)),
     ]);
 
-    let rowChanged = false;
     for (const ym of [...touchedYms].sort()) {
       const colIdx = ymToCol.get(ym);
       const target = desiredMap.get(ym) || null;
@@ -2510,26 +2573,31 @@ async function syncExternalCommissionPhasingRows_({
     }
     const nextFyTotals = computeOutgoingFyTotals_(nextMonthlyAmounts, phasingRow.fy_totals, phasingRow.sheet_row_num);
 
+    const phUpdPatch = {
+      section: "expense",
+      row_type: "item",
+      is_hidden: false,
+      name: rowName,
+      vat_applicable: "No",
+      invoice_timing: "Curr",
+      payment_timing: "Curr",
+      delivery_pct: delPctVal,
+      monthly_ym_amounts: mergedYmAmounts,
+      monthly_amounts: nextMonthlyAmounts,
+      fy_totals: nextFyTotals,
+      raw_scalars: rawScalars,
+      field_notes: fieldNotes,
+      cell_notes: cellNotes,
+      custom_formulas: customFormulas,
+      field_formulas: fieldFormulas,
+    };
     const { error: phUpdErr } = await supabase
       .from("pulse_outgoing_items")
-      .update({
-        name: rowName,
-        vat_applicable: "No",
-        invoice_timing: "Curr",
-        payment_timing: "Curr",
-        delivery_pct: delPctVal,
-        monthly_ym_amounts: mergedYmAmounts,
-        monthly_amounts: nextMonthlyAmounts,
-        fy_totals: nextFyTotals,
-        raw_scalars: rawScalars,
-        field_notes: fieldNotes,
-        cell_notes: cellNotes,
-        custom_formulas: customFormulas,
-        field_formulas: fieldFormulas,
-      })
+      .update(phUpdPatch)
       .eq("client_id", clientId)
       .eq("id", phasingRow.id);
     if (phUpdErr) throw new Error(`Failed updating commission phasing row: ${phUpdErr.message}`);
+    Object.assign(phasingRow, phUpdPatch);
     phasingChanged = true;
   }
 
@@ -2583,7 +2651,7 @@ async function syncCommissionCashAdjustments_({
   payoutSysRowsByBucket = null,
   externalPhasingByBucketYm = { delivery: new Map(), non_delivery: new Map() },
 }) {
-  const isJobDurationMode = String(clientConfig?.pnlRecognitionMode || "payout_month") === "job_duration";
+  const isJobDurationMode = String(clientConfig?.pnlRecognitionMode || "job_duration") === "job_duration";
 
   let existingRows = [];
   try {
@@ -5865,6 +5933,7 @@ export async function reconcileClientContractorCommissionBills({
       rawExpenseLines.push({
         externalBillId: invRef || lineId,
         invRef,
+        lineId,
         ym,
         txnDate,
         paidDate,
@@ -5940,6 +6009,7 @@ export async function reconcileClientContractorCommissionBills({
     const groupCand = {
       candKey: `group:${expCandSeq++}`,
       childCandKeys: lines.map((l) => l.candKey),
+      childLineIds: lines.map((l) => l.lineId).filter(Boolean),
       externalBillId: lines[0].invRef,
       invRef: lines[0].invRef,
       ym: lines[0].ym,
@@ -5980,6 +6050,10 @@ export async function reconcileClientContractorCommissionBills({
   const consumedExpCandKeys = new Set();
   const canUseExpenseCand = (cand) => {
     if (!cand?.externalBillId || consumedExpCandKeys.has(cand.candKey)) return false;
+    if (cand.lineId && alreadyLinkedBillIds.has(cand.lineId)) return false;
+    if (Array.isArray(cand.childLineIds) && cand.childLineIds.some((id) => alreadyLinkedBillIds.has(id))) {
+      return false;
+    }
     const ext = String(cand.externalBillId).trim();
     const alreadyLinkedAmt = linkedAmtByExtId.get(ext) || 0;
     const totalBillAmt = billTotalByExtId.get(ext) ?? cand.netAmount;

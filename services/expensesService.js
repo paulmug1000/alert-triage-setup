@@ -18,6 +18,8 @@ import { waitUntil } from "@vercel/functions";
 import { getSheetsClient, withRetry, getSheetGid, getSheetTitles, colLetterToNum, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { sanitizeFormulaInput, formatTextForSheetUserEntered, stripSheetTextEscape, unwrapSheetId } from "./userPermissions.js";
+import { extractOutgoingFyVisibility, ISO_FY_YM_RE } from "../utils/outgoingFyVisibilityHelpers.js";
+import { setOutgoingItemsFyVisibilityDirect } from "./outgoingFyVisibilityService.js";
 import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { getClients } from "./workspaces.js";
@@ -448,6 +450,7 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
         }
       }
       fy.monthCols = monthCols;
+      fy.fyStartYm = monthCols[0]?.isoMonth || "";
     });
 
     // Parse Expense Rows (Rows 126 to 226, i.e. indices 0 to 100 in rowData; 225 & 226 are non-editable system rows)
@@ -505,6 +508,7 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
         isDelivery,
         isPopulated,
         isSystemRow,
+        fyVisibility: extractOutgoingFyVisibility(relOut),
         fyData,
       });
     }
@@ -552,6 +556,7 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
         isDelivery,
         isPopulated: category !== "" && !isHidden,
         isSystemRow: false,
+        fyVisibility: extractOutgoingFyVisibility(oe),
         fyData,
       });
     }
@@ -780,6 +785,7 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
         });
       }
       fy.monthCols = monthCols;
+      fy.fyStartYm = monthCols[0]?.isoMonth || "";
     });
 
     const expenses = [];
@@ -1299,6 +1305,7 @@ export async function saveExpenseBatch({
   updates = [], // [{ sheetRow, colLetter, value }]
   cellNotes = [], // [{ sheetRow, colLetter, note }]
   newCategories = [], // [{ category, vat, deliveryPct, monthlyEntries / monthlyAmounts }]
+  fyStartYm = "",
   userEmail,
   confirmFormulaOverride = false,
   isSysAdmin = false,
@@ -1338,6 +1345,7 @@ export async function saveExpenseBatch({
     updates: filteredBatchUpdates,
     cellNotes: filteredBatchNotes,
     newCategories: rawNewCategories,
+    fyStartYm,
     reconciledColLetters,
     reconciledMonths,
     confirmFormulaOverride,
@@ -1729,6 +1737,7 @@ export async function addExpenseCategory({
   category,
   vat = "No",
   deliveryPct = "0%",
+  fyStartYm = "",
   monthlyAmounts = {},
   userEmail,
 }) {
@@ -1758,6 +1767,7 @@ export async function addExpenseCategory({
     category: cleanCategory,
     vat,
     deliveryPct,
+    fyStartYm,
     monthlyAmounts,
     reconciledColLetters,
     reconciledMonths,
@@ -1767,16 +1777,20 @@ export async function addExpenseCategory({
     waitUntil(
       logPmaActivity({
         userEmail: userEmail || "system",
-        action: "ADD_EXPENSE_CATEGORY",
+        action: directCatRes.alreadyExisted ? "PIN_EXPENSE_CATEGORY" : "ADD_EXPENSE_CATEGORY",
         clientName,
-        details: `Added expense category "${cleanCategory}" (VAT: ${vat}, Delivery: ${deliveryPct})`,
+        details: `${directCatRes.alreadyExisted ? "Enabled" : "Added"} expense category "${directCatRes.cleanCategory || cleanCategory}" (VAT: ${directCatRes.cleanVat || vat}, Delivery: ${directCatRes.cleanDelPct || deliveryPct})`,
       }).catch(() => { })
     );
     return {
       success: true,
+      alreadyExisted: Boolean(directCatRes.alreadyExisted),
       sheetRow: directCatRes.sheetRow,
       ...(directCatRes.outgoingItemUuid ? { outgoingItemUuid: directCatRes.outgoingItemUuid } : {}),
-      category: cleanCategory,
+      category: directCatRes.cleanCategory || cleanCategory,
+      vat: directCatRes.cleanVat || vat,
+      deliveryPct: directCatRes.cleanDelPct || deliveryPct,
+      fyVisibility: directCatRes.fyVisibility || {},
     };
   }
 
@@ -1958,11 +1972,13 @@ export async function importExpensesFySpreadsheet({
     throw err;
   }
 
+  const targetFyStartYm = String(targetFy.fyStartYm || targetFy.monthCols?.[0]?.isoMonth || "").trim();
   const overwriteMode = mode === "fill_zeros_only" ? "fill_zeros_only" : "overwrite";
   const updates = [];
   const newCategories = [];
   const metadataUpdates = [];
   const matchedKeys = new Set();
+  const matchedPinItems = [];
   const updatedCategoriesSet = new Set();
   const clearedCategoriesSet = new Set();
   let skippedNonZeroCells = 0;
@@ -1972,6 +1988,10 @@ export async function importExpensesFySpreadsheet({
     if (existingMatch) {
       const expKey = existingMatch.outgoingItemUuid || `row:${existingMatch.sheetRow}`;
       matchedKeys.add(expKey);
+      matchedPinItems.push({
+        ...(existingMatch.outgoingItemUuid ? { outgoingItemUuid: existingMatch.outgoingItemUuid } : {}),
+        ...(existingMatch.sheetRow != null ? { sheetRow: existingMatch.sheetRow } : {}),
+      });
 
       const existingMonths = existingMatch.fyData?.[targetFy.id]?.months || [];
       for (const tc of unlockedTargetCols) {
@@ -2021,6 +2041,7 @@ export async function importExpensesFySpreadsheet({
         category: item.cleanCategory,
         vat: item.vat || "No",
         deliveryPct: `${item.deliveryPctNum !== null ? item.deliveryPctNum : 0}%`,
+        ...(ISO_FY_YM_RE.test(targetFyStartYm) ? { fyStartYm: targetFyStartYm } : {}),
         monthlyEntries,
       });
     }
@@ -2056,6 +2077,7 @@ export async function importExpensesFySpreadsheet({
       updates,
       cellNotes: [],
       newCategories,
+      fyStartYm: targetFyStartYm,
       userEmail,
       confirmFormulaOverride,
       isSysAdmin,
@@ -2065,6 +2087,18 @@ export async function importExpensesFySpreadsheet({
     });
     if (batchRes?.requiresFormulaOverride) {
       return batchRes;
+    }
+  }
+
+  if (ISO_FY_YM_RE.test(targetFyStartYm) && matchedPinItems.length > 0) {
+    for (let i = 0; i < matchedPinItems.length; i += 250) {
+      await setOutgoingItemsFyVisibilityDirect({
+        clientSheetId,
+        clientName,
+        fyStartYm: targetFyStartYm,
+        visibility: "pinned",
+        items: matchedPinItems.slice(i, i + 250),
+      }).catch(() => {});
     }
   }
 

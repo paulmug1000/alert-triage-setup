@@ -41,6 +41,19 @@ import { composeBonusCellNote, stripManagedBonusNoteLines } from "../utils/salar
 import { detectNonJobExternalFormulaConflicts_, recordNonJobFormulaOverrides_ } from "./formulaOverrideHelper.js";
 import { checkContractorCategoriesSchemaStatus } from "./contractorCategoriesSchemaStatus.js";
 import {
+  checkOutgoingFyVisibilitySchemaStatus,
+  invalidateOutgoingFyVisibilitySchemaStatusCache,
+  isMissingOutgoingFyVisibilitySchemaError,
+} from "./outgoingFyVisibilitySchemaStatus.js";
+import { buildOutgoingFyVisibilityDbColumns } from "./outgoingFyVisibilityService.js";
+import {
+  ISO_FY_YM_RE,
+  applyFyVisibilityPatch,
+  extractOutgoingFyVisibility,
+  isOutgoingPinnedInFy,
+  normalizeOutgoingMatchName,
+} from "../utils/outgoingFyVisibilityHelpers.js";
+import {
   planOutgoingsContractorCategoryLayout_,
   applyContractorCategoryLayoutUpdates_,
 } from "./contractorCategoriesService.js";
@@ -3003,6 +3016,7 @@ export async function saveExpenseMetadataDirect({
   category,
   vat,
   deliveryPct,
+  fyStartYm = "",
   _skipProjection = false,
   _allowNullSheetRow = false,
   _resetExistingData = false,
@@ -3034,11 +3048,12 @@ export async function saveExpenseMetadataDirect({
   const cleanDelPct = Number.isFinite(pctNum) ? `${Math.max(0, Math.min(100, pctNum))}%` : "0%";
 
   const supabase = getSupabaseAdmin();
-  const [ymLookups, directResp] = await Promise.all([
+  const [ymLookups, directResp, { schemaReady: fyVisSchemaReady }] = await Promise.all([
     loadClientYmLookups_(sbCtx, supabase),
     anchor?.resolved && anchor.entityUuid && UUID_REGEX.test(anchor.entityUuid)
       ? supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId).eq("id", anchor.entityUuid).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
+    checkOutgoingFyVisibilitySchemaStatus(supabase),
   ]);
   if (directResp.error) throw new Error(`Failed loading expense item ${anchor.entityUuid}: ${directResp.error.message}`);
   let existing = directResp.data || null;
@@ -3070,6 +3085,17 @@ export async function saveExpenseMetadataDirect({
   }
 
   const rawScalars = !_resetExistingData && existing?.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
+  const cleanFyStartYm = String(fyStartYm || "").trim();
+  const baseFyVis = _resetExistingData ? {} : extractOutgoingFyVisibility(existing);
+  const nextFyVis =
+    ISO_FY_YM_RE.test(cleanFyStartYm) && !PROTOTYPE_KEYS.has(cleanFyStartYm)
+      ? applyFyVisibilityPatch(baseFyVis, [cleanFyStartYm], "pinned")
+      : baseFyVis;
+  if (Object.keys(nextFyVis).length > 0) {
+    rawScalars._fyVisibility = nextFyVis;
+  } else {
+    delete rawScalars._fyVisibility;
+  }
   const { customFormulas, cellNotes } = _resetExistingData
     ? { customFormulas: {}, cellNotes: {} }
     : hydrateEntityFormulasAndNotes_(existing || {}, {
@@ -3116,6 +3142,7 @@ export async function saveExpenseMetadataDirect({
     monthly_ym_amounts: baseMonthlyYmAmounts,
     fy_totals: computeOutgoingFyTotals_(baseMonthlyAmounts, _resetExistingData ? {} : existing?.fy_totals, effectiveSheetRow),
     raw_scalars: rawScalars,
+    ...(fyVisSchemaReady ? { fy_visibility: nextFyVis } : {}),
     custom_formulas: customFormulas,
     cell_notes: cellNotes,
     field_formulas: split.fieldFormulas,
@@ -3135,7 +3162,7 @@ export async function saveExpenseMetadataDirect({
   if (!_skipProjection) {
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
   }
-  return { handled: true, success: true, sheetRow: rowNum, outgoingItemUuid: savedUuid, cleanCategory, cleanVat, cleanDelPct };
+  return { handled: true, success: true, sheetRow: rowNum, outgoingItemUuid: savedUuid, cleanCategory, cleanVat, cleanDelPct, fyVisibility: nextFyVis };
 }
 
 function isCleanEmptyOutgoingSlot_(row) {
@@ -3210,6 +3237,7 @@ export async function createOutgoingExpenseCategoryDirect({
   category,
   vat = "No",
   deliveryPct = "0%",
+  fyStartYm = "",
   monthlyAmounts = {},
   reconciledColLetters = new Set(),
   reconciledMonths = new Set(),
@@ -3247,6 +3275,79 @@ export async function createOutgoingExpenseCategoryDirect({
       }
     }
   }
+
+  const cleanFyStartYm = String(fyStartYm || "").trim();
+  if (ISO_FY_YM_RE.test(cleanFyStartYm) && !PROTOTYPE_KEYS.has(cleanFyStartYm)) {
+    const normTarget = normalizeOutgoingMatchName(cleanCategory);
+    const { data: existingExps, error: exErr } = await supabase
+      .from("pulse_outgoing_items")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("section", "expense")
+      .order("sheet_row_num", { ascending: true });
+    if (exErr) throw new Error(`Failed checking existing expense categories: ${exErr.message}`);
+    const existingMatch = (existingExps || []).find((r) => {
+      const rn = String(r?.name || "").trim();
+      return !r?.is_system_row && rn && rn.toLowerCase() !== "hide" && normalizeOutgoingMatchName(rn) === normTarget;
+    });
+    if (existingMatch?.id) {
+      let { schemaReady: fyVisSchemaReady } = await checkOutgoingFyVisibilitySchemaStatus(supabase);
+      const nextVis = applyFyVisibilityPatch(extractOutgoingFyVisibility(existingMatch), [cleanFyStartYm], "pinned");
+      let patch = buildOutgoingFyVisibilityDbColumns(existingMatch, nextVis, fyVisSchemaReady);
+      let updRes = await supabase
+        .from("pulse_outgoing_items")
+        .update(patch)
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", existingMatch.id);
+      if (updRes?.error && fyVisSchemaReady && isMissingOutgoingFyVisibilitySchemaError(updRes.error)) {
+        invalidateOutgoingFyVisibilitySchemaStatusCache();
+        fyVisSchemaReady = false;
+        patch = buildOutgoingFyVisibilityDbColumns(existingMatch, nextVis, false);
+        updRes = await supabase
+          .from("pulse_outgoing_items")
+          .update(patch)
+          .eq("client_id", sbCtx.clientId)
+          .eq("id", existingMatch.id);
+      }
+      if (updRes?.error) {
+        throw new Error(`Failed pinning existing expense category: ${updRes.error.message}`);
+      }
+      const existingRowNum = existingMatch.sheet_row_num != null ? Number(existingMatch.sheet_row_num) : null;
+      let needsReuseProj = !hasMonthly;
+      if (hasMonthly) {
+        const amtRes = await saveExpenseAmountDirect({
+          clientName: sbCtx.clientName,
+          clientSheetId,
+          sheetRow: existingRowNum,
+          outgoingItemUuid: existingMatch.id,
+          monthlyAmounts,
+          reconciledColLetters,
+          reconciledMonths,
+        });
+        if (!amtRes?.handled || !(Number(amtRes.updated || 0) > 0 || Number(amtRes.notesUpdated || 0) > 0)) {
+          needsReuseProj = true;
+        }
+      }
+      if (needsReuseProj) {
+        await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
+      }
+      const delNum = Number(existingMatch.delivery_pct);
+      const existingDelPct = Number.isFinite(delNum) ? `${Math.round((delNum <= 1 ? delNum * 100 : delNum) * 100) / 100}%` : deliveryPct;
+      return {
+        handled: true,
+        success: true,
+        alreadyExisted: true,
+        sheetRow: existingRowNum,
+        outgoingItemUuid: existingMatch.id,
+        category: String(existingMatch.name || cleanCategory).trim(),
+        cleanCategory: String(existingMatch.name || cleanCategory).trim(),
+        cleanVat: String(existingMatch.vat_applicable || vat || "No").trim(),
+        cleanDelPct: existingDelPct,
+        fyVisibility: nextVis,
+      };
+    }
+  }
+
   const bridgeOff = isClientSheetBridgeOff(sbCtx);
   let targetRow = null;
   let reusingDirtySlot = false;
@@ -3275,6 +3376,7 @@ export async function createOutgoingExpenseCategoryDirect({
     category: cleanCategory,
     vat,
     deliveryPct,
+    fyStartYm: cleanFyStartYm,
     _skipProjection: hasMonthly,
     _allowNullSheetRow: targetRow === null,
     _resetExistingData: reusingDirtySlot,
@@ -3303,9 +3405,11 @@ export async function createOutgoingExpenseCategoryDirect({
   return {
     handled: true,
     success: true,
+    alreadyExisted: false,
     sheetRow: targetRow,
     outgoingItemUuid: metaRes.outgoingItemUuid || null,
     category: cleanCategory,
+    fyVisibility: metaRes.fyVisibility || {},
   };
 }
 
@@ -3338,11 +3442,12 @@ export async function toggleExpenseDeliveryDirect({
   const newDelPct = isDel ? "100%" : "0%";
 
   const supabase = getSupabaseAdmin();
-  const [ymLookups, directResp] = await Promise.all([
+  const [ymLookups, directResp, { schemaReady: fyVisSchemaReady }] = await Promise.all([
     loadClientYmLookups_(sbCtx, supabase),
     anchor?.resolved && anchor.entityUuid && UUID_REGEX.test(anchor.entityUuid)
       ? supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId).eq("id", anchor.entityUuid).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
+    checkOutgoingFyVisibilitySchemaStatus(supabase),
   ]);
   if (directResp.error) throw new Error(`Failed loading expense item ${anchor.entityUuid}: ${directResp.error.message}`);
   let existing = directResp.data || null;
@@ -3639,6 +3744,7 @@ export async function saveExpenseBatchDirect({
   updates = [],
   cellNotes = [],
   newCategories = [],
+  fyStartYm = "",
   reconciledColLetters = new Set(),
   reconciledMonths = new Set(),
   confirmFormulaOverride = false,
@@ -3835,6 +3941,7 @@ export async function saveExpenseBatchDirect({
     }
 
     const norm = normCategoryName(cleanCategory);
+    const catFyStartYm = String(nc?.fyStartYm || fyStartYm || "").trim();
     if (!normalizedNewCatMap.has(norm)) {
       normalizedNewCatMap.set(norm, {
         norm,
@@ -3842,6 +3949,7 @@ export async function saveExpenseBatchDirect({
         cleanVat,
         cleanDelPct,
         isDelivery,
+        fyStartYm: ISO_FY_YM_RE.test(catFyStartYm) && !PROTOTYPE_KEYS.has(catFyStartYm) ? catFyStartYm : "",
         entryMap: new Map(),
       });
     }
@@ -3886,11 +3994,15 @@ export async function saveExpenseBatchDirect({
 
   const bridgeOff = isClientSheetBridgeOff(sbCtx);
   const categoriesToInsert = [];
+  const existingMatchesToPin = [];
   let availableSlots = null;
+  let { schemaReady: fyVisSchemaReady } = normalizedNewCategories.length > 0
+    ? await checkOutgoingFyVisibilitySchemaStatus(supabase)
+    : { schemaReady: false };
   if (normalizedNewCategories.length > 0) {
     const { data: existingAllExp, error: scanErr } = await supabase
       .from("pulse_outgoing_items")
-      .select("id, section, sheet_row_num, sort_order, name, delivery_pct, is_system_row, monthly_amounts, monthly_ym_amounts, cell_notes, field_notes, custom_formulas, field_formulas")
+      .select("*")
       .eq("client_id", sbCtx.clientId)
       .or("section.eq.expense,and(sheet_row_num.gte.126,sheet_row_num.lte.224)")
       .order("sheet_row_num", { ascending: true });
@@ -3918,6 +4030,9 @@ export async function saveExpenseBatchDirect({
       const exactKey = `${catItem.norm}__${catItem.isDelivery ? "1" : "0"}`;
       const existingMatch = byNormAndDel.get(exactKey) || byNorm.get(catItem.norm) || null;
       if (existingMatch && existingMatch.id) {
+        if (catItem.fyStartYm && !isOutgoingPinnedInFy(existingMatch, catItem.fyStartYm)) {
+          existingMatchesToPin.push({ existingMatch, fyStartYm: catItem.fyStartYm });
+        }
         const matchRowNum =
           existingMatch.sheet_row_num != null && Number.isInteger(Number(existingMatch.sheet_row_num))
             ? Number(existingMatch.sheet_row_num)
@@ -3953,7 +4068,7 @@ export async function saveExpenseBatchDirect({
 
   const valueItems = [...dedupedValues.values()];
   const noteItems = [...dedupedNotes.values()];
-  if (valueItems.length === 0 && noteItems.length === 0 && categoriesToInsert.length === 0) {
+  if (valueItems.length === 0 && noteItems.length === 0 && categoriesToInsert.length === 0 && existingMatchesToPin.length === 0) {
     if (rawNewCategories.length === 0) {
       return { handled: true, success: true, savedValuesCount: 0, savedNotesCount: 0 };
     }
@@ -4175,6 +4290,10 @@ export async function saveExpenseBatchDirect({
       const customFormulas = {};
       const newCellNotes = {};
       const monthlyAmountsMap = {};
+      const initialFyVis = catItem.fyStartYm ? { [catItem.fyStartYm]: "pinned" } : {};
+      if (Object.keys(initialFyVis).length > 0) {
+        rawScalars._fyVisibility = initialFyVis;
+      }
 
       applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", r0, 0, catItem.cleanCategory);
       applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Outgoings", r0, 1, catItem.cleanVat);
@@ -4223,6 +4342,7 @@ export async function saveExpenseBatchDirect({
         monthly_ym_amounts: convertColMapToYmMap(monthlyAmountsMap, ymLookups.Outgoings.colToYm),
         fy_totals: computeOutgoingFyTotals_(monthlyAmountsMap, {}, effectiveSheetRow),
         raw_scalars: rawScalars,
+        ...(fyVisSchemaReady ? { fy_visibility: initialFyVis } : {}),
         custom_formulas: customFormulas,
         cell_notes: newCellNotes,
         field_formulas: split.fieldFormulas,
@@ -4249,7 +4369,31 @@ export async function saveExpenseBatchDirect({
         outgoingItemUuid: savedUuid,
         vat: catItem.cleanVat,
         deliveryPct: catItem.cleanDelPct,
+        fyVisibility: initialFyVis,
       });
+    }
+  }
+
+  for (const { existingMatch, fyStartYm: pinYm } of existingMatchesToPin) {
+    const nextVis = applyFyVisibilityPatch(extractOutgoingFyVisibility(existingMatch), [pinYm], "pinned");
+    let patch = buildOutgoingFyVisibilityDbColumns(existingMatch, nextVis, fyVisSchemaReady);
+    let pinRes = await supabase
+      .from("pulse_outgoing_items")
+      .update(patch)
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", existingMatch.id);
+    if (pinRes?.error && fyVisSchemaReady && isMissingOutgoingFyVisibilitySchemaError(pinRes.error)) {
+      invalidateOutgoingFyVisibilitySchemaStatusCache();
+      fyVisSchemaReady = false;
+      patch = buildOutgoingFyVisibilityDbColumns(existingMatch, nextVis, false);
+      pinRes = await supabase
+        .from("pulse_outgoing_items")
+        .update(patch)
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", existingMatch.id);
+    }
+    if (pinRes?.error) {
+      throw new Error(`Failed pinning existing expense category: ${pinRes.error.message}`);
     }
   }
 
@@ -4285,6 +4429,7 @@ export async function createOutgoingsVendorDirect({
   payTiming,
   deliveryPct,
   categoryName = "",
+  fyStartYm = "",
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -4292,13 +4437,16 @@ export async function createOutgoingsVendorDirect({
   const cleanVendorName = String(vendorName || "").trim();
   if (!cleanVendorName) throw Object.assign(new Error("Contractor name cannot be blank"), { statusCode: 400 });
   const cleanCategoryName = String(categoryName || "").trim();
+  const cleanFyStartYm = String(fyStartYm || "").trim();
+  const hasValidFyStartYm = ISO_FY_YM_RE.test(cleanFyStartYm) && !PROTOTYPE_KEYS.has(cleanFyStartYm);
 
   const pctNum = parseFloat(String(deliveryPct !== undefined && deliveryPct !== "" ? deliveryPct : "100").replace(/%/g, ""));
   const pctString = `${Number.isFinite(pctNum) ? Math.max(0, Math.min(100, pctNum)) : 100}%`;
 
   const supabase = getSupabaseAdmin();
-  const [{ schemaReady: catSchemaReady }, { data: contractorsRaw, error: fetchErr }] = await Promise.all([
+  let [{ schemaReady: catSchemaReady }, { schemaReady: fyVisSchemaReady }, { data: contractorsRaw, error: fetchErr }] = await Promise.all([
     checkContractorCategoriesSchemaStatus(supabase),
+    checkOutgoingFyVisibilitySchemaStatus(supabase),
     supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId),
   ]);
   if (fetchErr) throw new Error(`Failed loading Outgoings contractors: ${fetchErr.message}`);
@@ -4309,14 +4457,38 @@ export async function createOutgoingsVendorDirect({
     (row) => row?.row_type === "header" || (!row?.row_type && isContractorHeaderByLegacySignals(row))
   );
 
+  const normVendorName = normalizeOutgoingMatchName(cleanVendorName);
   for (const existing of contractors) {
     const isHdr = existing?.row_type === "header" || (!existing?.row_type && isContractorHeaderByLegacySignals(existing));
     if (isHdr) continue;
     const exName = String(existing.name || "").trim();
-    if (!exName || exName.toLowerCase() !== cleanVendorName.toLowerCase()) continue;
+    if (!exName || normalizeOutgoingMatchName(exName) !== normVendorName) continue;
     if (hasAnyHeaders || cleanCategoryName) {
       const exCat = String(existing.category_name || "").trim().toLowerCase();
       if (exCat !== cleanCategoryName.toLowerCase()) continue;
+    }
+    let nextVis = extractOutgoingFyVisibility(existing);
+    if (hasValidFyStartYm && !isOutgoingPinnedInFy(existing, cleanFyStartYm)) {
+      nextVis = applyFyVisibilityPatch(nextVis, [cleanFyStartYm], "pinned");
+      let patch = buildOutgoingFyVisibilityDbColumns(existing, nextVis, fyVisSchemaReady);
+      let pinRes = await supabase
+        .from("pulse_outgoing_items")
+        .update(patch)
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", existing.id);
+      if (pinRes?.error && fyVisSchemaReady && isMissingOutgoingFyVisibilitySchemaError(pinRes.error)) {
+        invalidateOutgoingFyVisibilitySchemaStatusCache();
+        fyVisSchemaReady = false;
+        patch = buildOutgoingFyVisibilityDbColumns(existing, nextVis, false);
+        pinRes = await supabase
+          .from("pulse_outgoing_items")
+          .update(patch)
+          .eq("client_id", sbCtx.clientId)
+          .eq("id", existing.id);
+      }
+      if (pinRes?.error) {
+        throw new Error(`Failed pinning existing contractor: ${pinRes.error.message}`);
+      }
     }
     const rawDel = existing.raw_scalars?.["4"];
     let formattedDelPct = pctString;
@@ -4347,6 +4519,7 @@ export async function createOutgoingsVendorDirect({
         deliveryPct: formattedDelPct,
         categoryName: String(existing.category_name || "").trim(),
         rowType: "item",
+        fyVisibility: nextVis,
         cells: {},
       },
       tenantClient: sbCtx.clientName,
@@ -4394,7 +4567,11 @@ export async function createOutgoingsVendorDirect({
     }
   }
 
+  const initialFyVis = hasValidFyStartYm ? { [cleanFyStartYm]: "pinned" } : {};
   const rawScalars = {};
+  if (Object.keys(initialFyVis).length > 0) {
+    rawScalars._fyVisibility = initialFyVis;
+  }
   const customFormulas = {};
   const r0 = newRow !== null ? newRow - 1 : 12;
   applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", r0, 0, sanitizeFormulaInput(cleanVendorName));
@@ -4421,6 +4598,7 @@ export async function createOutgoingsVendorDirect({
     monthly_ym_amounts: {},
     fy_totals: {},
     raw_scalars: rawScalars,
+    ...(fyVisSchemaReady ? { fy_visibility: initialFyVis } : {}),
     custom_formulas: customFormulas,
     cell_notes: {},
     field_formulas: {},
@@ -4452,6 +4630,7 @@ export async function createOutgoingsVendorDirect({
       deliveryPct: pctString,
       categoryName: resolvedCategoryName,
       rowType: "item",
+      fyVisibility: initialFyVis,
       cells: {},
     },
   };

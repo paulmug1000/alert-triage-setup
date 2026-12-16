@@ -66,6 +66,7 @@ import {
   serializeOutgoingPeriodTransactionsJson,
 } from "./stage3SchemaStatus.js";
 import { checkContractorCategoriesSchemaStatus } from "./contractorCategoriesSchemaStatus.js";
+import { checkOutgoingFyVisibilitySchemaStatus } from "./outgoingFyVisibilitySchemaStatus.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/relationalInputsService.js must never run in browser code.");
@@ -3309,7 +3310,10 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         : await fetchAllRowsForClient_(supabase, "pulse_outgoing_items", ctx.clientId);
     if (tabSet.has("Outgoings")) {
       const g = loadedGrids.Outgoings || {};
-      const { schemaReady: catSchemaReady } = await checkContractorCategoriesSchemaStatus(supabase);
+      const [{ schemaReady: catSchemaReady }, { schemaReady: fyVisSchemaReady }] = await Promise.all([
+        checkContractorCategoriesSchemaStatus(supabase),
+        checkOutgoingFyVisibilitySchemaStatus(supabase),
+      ]);
       const desiredOuts = parseOutgoingsTabToItems({
         clientId: ctx.clientId,
         clientName: ctx.clientName,
@@ -3394,11 +3398,14 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       for (const item of desiredOuts) {
         const matchedOut = existingOutByKey.get(outMatchKey(item)) || null;
         if (matchedOut?.raw_scalars) {
-          for (const ik of ["_commissionProjectedByYm", "_commissionExclusiveRow"]) {
+          for (const ik of ["_commissionProjectedByYm", "_commissionExclusiveRow", "_fyVisibility"]) {
             if (Object.prototype.hasOwnProperty.call(matchedOut.raw_scalars, ik)) {
               item.raw_scalars = { ...(item.raw_scalars || {}), [ik]: structuredClone(matchedOut.raw_scalars[ik]) };
             }
           }
+        }
+        if (fyVisSchemaReady && matchedOut?.fy_visibility && typeof matchedOut.fy_visibility === "object") {
+          item.fy_visibility = structuredClone(matchedOut.fy_visibility);
         }
       }
       const r = await reconcileRowBasedTable_(

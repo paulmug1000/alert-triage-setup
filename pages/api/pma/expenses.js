@@ -9,6 +9,7 @@ import {
   addExpenseCategory,
   importExpensesFySpreadsheet,
 } from "../../../services/expensesService.js";
+import { setOutgoingItemsFyVisibilityDirect } from "../../../services/outgoingFyVisibilityService.js";
 import { getClients } from "../../../services/workspaces.js";
 import { verifyUserAuthorizedForSheet, assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
@@ -266,6 +267,7 @@ export default async function handler(req, res) {
           updates,
           cellNotes,
           newCategories,
+          fyStartYm: String(req.body?.fyStartYm || "").trim(),
           userEmail: sessionUser.email,
           confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
           isSysAdmin: Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")),
@@ -287,8 +289,31 @@ export default async function handler(req, res) {
           category,
           vat,
           deliveryPct,
+          fyStartYm: String(req.body?.fyStartYm || "").trim(),
           monthlyAmounts,
           userEmail: sessionUser.email,
+        });
+        return res.status(200).json(sanitizeExpResult(result));
+      }
+
+      // Action: set_fy_visibility (pin or hide £0 expense rows for a specific FY)
+      if (action === "set_fy_visibility") {
+        const fyStartYm = String(req.body?.fyStartYm || "").trim();
+        const visibility = String(req.body?.visibility || "pinned").trim().toLowerCase();
+        const items = Array.isArray(req.body?.items) ? req.body.items : [];
+        if (items.length === 0 || items.length > 250) {
+          return res.status(400).json({
+            success: false,
+            error: "items must contain between 1 and 250 entries.",
+          });
+        }
+        const result = await setOutgoingItemsFyVisibilityDirect({
+          clientId,
+          clientSheetId,
+          clientName: clientName || "Client",
+          fyStartYm,
+          visibility,
+          items,
         });
         return res.status(200).json(sanitizeExpResult(result));
       }

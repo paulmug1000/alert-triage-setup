@@ -6,6 +6,7 @@ import { redisClient } from "../../../services/redisClient.js";
 import { memoryCache, invalidatePmaClientCache, del2TierCache } from "../../../services/cacheService.js";
 import { logPulseActivity } from "../../../services/pulseLogger.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { ISO_FY_YM_RE, PROTOTYPE_KEYS as FY_VIS_PROTOTYPE_KEYS } from "../../../utils/outgoingFyVisibilityHelpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import {
@@ -48,6 +49,7 @@ export default async function handler(req, res) {
     deliveryPct = "100%",
     isDelivery = true,
     categoryName = "",
+    fyStartYm = "",
   } = req.body || {};
 
   if ((!String(reqClientId || "").trim() && !String(rawClientSheetId || "").trim()) || !name || !String(name).trim()) {
@@ -110,6 +112,8 @@ export default async function handler(req, res) {
       pctClean = Number.isFinite(pctNum) ? `${Math.max(0, Math.min(100, pctNum))}%` : (isDelivery ? "100%" : "0%");
     }
 
+    const cleanFyStartYm = String(fyStartYm || "").trim();
+    const validFyStartYm = ISO_FY_YM_RE.test(cleanFyStartYm) && !FY_VIS_PROTOTYPE_KEYS.has(cleanFyStartYm) ? cleanFyStartYm : "";
     const directRes = isContractor
       ? await createOutgoingsVendorDirect({
         clientSheetId,
@@ -120,6 +124,7 @@ export default async function handler(req, res) {
         payTiming: payClean,
         deliveryPct: pctClean,
         categoryName: String(categoryName || "").trim(),
+        fyStartYm: validFyStartYm,
       })
       : await createOutgoingExpenseCategoryDirect({
         clientSheetId,
@@ -127,6 +132,7 @@ export default async function handler(req, res) {
         category: nameClean,
         vat: vatClean,
         deliveryPct: pctClean,
+        fyStartYm: validFyStartYm,
       });
 
     let targetRow = directRes?.handled ? directRes.sheetRow : null;
@@ -212,25 +218,40 @@ export default async function handler(req, res) {
       console.warn("⚠️ Failed to log outgoing row creation:", logErr.message);
     });
 
-    const isDeliveryBool = pctClean === "100%" || (parseFloat(pctClean) || 0) > 0;
+    const effectiveName = isContractor
+      ? (directRes?.vendor?.name || nameClean)
+      : (directRes?.cleanCategory || nameClean);
+    const effectiveVat = isContractor
+      ? (directRes?.vendor?.vatFlag || vatClean)
+      : (directRes?.cleanVat || vatClean);
+    const effectiveDelPct = isContractor
+      ? (directRes?.vendor?.deliveryPct || pctClean)
+      : (directRes?.cleanDelPct || pctClean);
+    const isDeliveryBool = effectiveDelPct === "100%" || (parseFloat(effectiveDelPct) || 0) > 0;
     const tkiOut = auth?.clientId ? await loadTenantKeyInfo(auth.clientId).catch(() => null) : null;
     const rawSym = String(tkiOut?.currency_symbol || "£").trim();
     const zeroStr = `${rawSym === "EUR" ? "€" : rawSym === "USD" ? "$" : rawSym === "GBP" ? "£" : rawSym || "£"}0`;
+    const resolvedFyVisibility =
+      directRes?.vendor?.fyVisibility ||
+      directRes?.fyVisibility ||
+      (validFyStartYm ? { [validFyStartYm]: "pinned" } : {});
 
     return res.status(200).json({
       success: true,
+      alreadyExisted: Boolean(directRes?.alreadyExisted),
       rowNumber: targetRow,
       ...(outgoingItemUuid ? { id: outgoingItemUuid, outgoingItemUuid } : {}),
       item: {
-        id: outgoingItemUuid || nameClean,
+        id: outgoingItemUuid || effectiveName,
         rowNumber: targetRow,
         ...(outgoingItemUuid ? { outgoingItemUuid } : {}),
-        name: nameClean,
-        vat: vatClean,
-        invoiceTiming: invClean,
-        paymentTiming: payClean,
-        deliveryPct: pctClean,
+        name: effectiveName,
+        vat: effectiveVat,
+        invoiceTiming: isContractor ? (directRes?.vendor?.invTiming || invClean) : invClean,
+        paymentTiming: isContractor ? (directRes?.vendor?.payTiming || payClean) : payClean,
+        deliveryPct: effectiveDelPct,
         isDelivery: isDeliveryBool,
+        fyVisibility: resolvedFyVisibility,
         ...(isContractor
           ? {
               categoryName: directRes?.vendor?.categoryName || String(categoryName || "").trim(),

@@ -26,6 +26,12 @@ import {
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { recordAuthorizedBridgeRowReorder } from "./clientSheetBridgeService.js";
 import { checkContractorCategoriesSchemaStatus } from "./contractorCategoriesSchemaStatus.js";
+import { checkOutgoingFyVisibilitySchemaStatus } from "./outgoingFyVisibilitySchemaStatus.js";
+import {
+  ISO_FY_YM_RE,
+  PROTOTYPE_KEYS as FY_VIS_PROTOTYPE_KEYS,
+  extractOutgoingFyVisibility,
+} from "../utils/outgoingFyVisibilityHelpers.js";
 import { RESERVED_CATEGORY_NAMES } from "../utils/contractorCategoriesHelpers.js";
 import {
   applyNormalizedCellWrite_,
@@ -939,6 +945,7 @@ async function finalizeCategoryMutation_(sbCtx, supabase) {
       outgoingItemUuid: r.id,
       sheetRow: r.sheet_row_num != null ? Number(r.sheet_row_num) : null,
       name: String(r.name || "").trim(),
+      fyVisibility: extractOutgoingFyVisibility(r),
     }));
   return { categories, tenantClient: sbCtx.clientName };
 }
@@ -948,9 +955,13 @@ export async function createContractorCategoryDirect({
   clientSheetId = "",
   clientName = "",
   name = "",
+  fyStartYm = "",
 }) {
   const { sbCtx, supabase } = await resolveCategoryContext_({ clientId, clientSheetId, clientName });
-  const existingRows = await fetchContractorItemsForClient_(supabase, sbCtx.clientId);
+  const [{ schemaReady: fyVisSchemaReady }, existingRows] = await Promise.all([
+    checkOutgoingFyVisibilitySchemaStatus(supabase),
+    fetchContractorItemsForClient_(supabase, sbCtx.clientId),
+  ]);
   const plan = planOutgoingsContractorCategoryLayout_({
     existingRows,
     operation: { type: "create_category", name },
@@ -965,7 +976,15 @@ export async function createContractorCategoryDirect({
     reordered: plan.reordered,
   });
 
+  const cleanFyStartYm = String(fyStartYm || "").trim();
+  const initialFyVis =
+    ISO_FY_YM_RE.test(cleanFyStartYm) && !FY_VIS_PROTOTYPE_KEYS.has(cleanFyStartYm)
+      ? { [cleanFyStartYm]: "pinned" }
+      : {};
   const rawScalars = {};
+  if (Object.keys(initialFyVis).length > 0) {
+    rawScalars._fyVisibility = initialFyVis;
+  }
   const customFormulas = {};
   const r0 = plan.targetRow !== null ? plan.targetRow - 1 : 12;
   applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", r0, 0, plan.cleanName);
@@ -989,6 +1008,7 @@ export async function createContractorCategoryDirect({
     monthly_ym_amounts: {},
     fy_totals: {},
     raw_scalars: rawScalars,
+    ...(fyVisSchemaReady && Object.keys(initialFyVis).length > 0 ? { fy_visibility: initialFyVis } : {}),
     custom_formulas: customFormulas,
     cell_notes: {},
     field_formulas: {},
@@ -1009,6 +1029,7 @@ export async function createContractorCategoryDirect({
       outgoingItemUuid: inserted?.id || null,
       sheetRow: plan.targetRow,
       name: plan.cleanName,
+      fyVisibility: initialFyVis,
     },
     ...fin,
   };

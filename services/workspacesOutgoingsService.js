@@ -57,9 +57,11 @@ import {
   reorderContractorCategoriesDirect,
   reorderContractorDirect,
 } from "./contractorCategoriesService.js";
+import { extractOutgoingFyVisibility } from "../utils/outgoingFyVisibilityHelpers.js";
+import { setOutgoingItemsFyVisibilityDirect } from "./outgoingFyVisibilityService.js";
 
 export async function handleCreateOutgoingsVendor(req, res, sheets) {
-  const { clientSheetId, masterSheetId, vendorName, vatFlag, invTiming, payTiming, deliveryPct, categoryName } = req.body;
+  const { clientSheetId, masterSheetId, vendorName, vatFlag, invTiming, payTiming, deliveryPct, categoryName, fyStartYm } = req.body;
   if (!clientSheetId || !vendorName) return res.status(400).json({ success: false, error: "Missing clientSheetId or vendorName" });
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
@@ -74,6 +76,7 @@ export async function handleCreateOutgoingsVendor(req, res, sheets) {
       payTiming,
       deliveryPct,
       categoryName: String(categoryName || "").trim(),
+      fyStartYm: String(fyStartYm || "").trim(),
     });
     if (directVendorRes?.handled) {
       const sessionUser = getSessionUser(req);
@@ -393,6 +396,7 @@ export async function handleManageContractorCategories(req, res, sheets) {
         clientSheetId: sheetIdClean,
         clientName,
         name: sanitizeFormulaInput(String(name || "").trim()),
+        fyStartYm: String(req.body?.fyStartYm || "").trim(),
       });
     } else if (op === "rename") {
       if (!categoryUuid) {
@@ -472,6 +476,7 @@ export async function handleManageContractorCategories(req, res, sheets) {
         : (result?.categories || []).map((c) => ({
             outgoingItemUuid: c.outgoingItemUuid || null,
             name: c.name,
+            fyVisibility: c.fyVisibility || {},
           })),
     });
   } catch (err) {
@@ -481,6 +486,59 @@ export async function handleManageContractorCategories(req, res, sheets) {
       error: isSysAdmin
         ? (err?.message || "Failed to update contractor categories.")
         : sanitizeSpreadsheetTerms(err?.message || "Failed to update contractor categories."),
+    });
+  }
+}
+
+export async function handleSetOutgoingFyVisibility(req, res, sheets) {
+  const sessionUser = getSessionUser(req);
+  const isSysAdmin = Boolean(sessionUser && !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"));
+  const {
+    clientId = "",
+    clientSheetId = "",
+    clientName = "",
+    fyStartYm = "",
+    fyStartYms = [],
+    visibility = "pinned",
+    items = [],
+  } = req.body || {};
+
+  if (!String(clientId || "").trim() && !String(clientSheetId || "").trim() && !String(clientName || "").trim()) {
+    return res.status(400).json({ success: false, error: "Client identifier is required." });
+  }
+
+  try {
+    const sheetIdClean = clientSheetId ? (extractSheetIdFromUrl(clientSheetId) || String(clientSheetId).trim()) : "";
+    const result = await setOutgoingItemsFyVisibilityDirect({
+      clientId,
+      clientSheetId: sheetIdClean,
+      clientName,
+      fyStartYm,
+      fyStartYms,
+      visibility,
+      items,
+    });
+    logPmaActivity(sheets, {
+      automationCommanderSheetId: req.body?.automationCommanderSheetId,
+      clientName: clientName || "Client",
+      category: "EXPENSES",
+      action: "FY Visibility Updated",
+      summary: `Updated FY visibility (${visibility}) for ${result.updatedCount} item(s)`,
+      details: {
+        visibility,
+        fyStartYm,
+        fyStartYms,
+        updatedCount: result.updatedCount,
+      },
+    }).catch(() => {});
+    return res.status(200).json(result);
+  } catch (err) {
+    console.error("Error in handleSetOutgoingFyVisibility:", err);
+    return res.status(err?.statusCode || 500).json({
+      success: false,
+      error: isSysAdmin
+        ? (err?.message || "Failed to update FY visibility.")
+        : sanitizeSpreadsheetTerms(err?.message || "Failed to update FY visibility."),
     });
   }
 }
@@ -625,6 +683,7 @@ export async function handleGetOutgoings(req, res, sheets) {
                 categoryName: relOut.row_type === "header" ? "" : resolveContractorCategoryName(relOut),
               }
             : {}),
+          fyVisibility: extractOutgoingFyVisibility(relOut),
           cells,
         });
       }
@@ -686,6 +745,7 @@ export async function handleGetOutgoings(req, res, sheets) {
                   categoryName: oe.row_type === "header" ? "" : resolveContractorCategoryName(oe),
                 }
               : {}),
+            fyVisibility: extractOutgoingFyVisibility(oe),
             cells: uCells,
           });
         }
@@ -701,6 +761,7 @@ export async function handleGetOutgoings(req, res, sheets) {
           outgoingItemUuid: h.outgoingItemUuid || null,
           sheetRow: h.sheetRow ?? null,
           name: h.name,
+          fyVisibility: h.fyVisibility || {},
         }));
 
       const extraOutgoingsRows = [];

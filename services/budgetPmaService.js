@@ -58,6 +58,7 @@ import { recordAuthorizedBridgeRowReorder } from "./clientSheetBridgeService.js"
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { fetchExpensesData, parseBudgetMonthHeader } from "./expensesService.js";
+import { evaluatePmaExpenseFyRelevance } from "../utils/outgoingFyVisibilityHelpers.js";
 import {
   isBudgetCellEditable,
   parseCell,
@@ -2905,6 +2906,10 @@ export async function previewPullCurrentExpenses({
     if (norm && !budgetByNorm.has(norm)) budgetByNorm.set(norm, b);
   }
 
+  const effectiveFyCfg = {
+    ...fyCfg,
+    fyStartYm: String(fyCfg.fyStartYm || fyCfg.monthCols?.[0]?.isoMonth || fyCtx.fyStartYm || "").trim(),
+  };
   const items = [];
   for (const exp of expData?.expenses || []) {
     if (!exp?.isPopulated || exp.isSystemRow) continue;
@@ -2912,6 +2917,7 @@ export async function previewPullCurrentExpenses({
     if (Number.isInteger(rn) && (rn < 126 || rn > 224)) continue;
     const name = String(exp.category || "").trim();
     if (!name || /^recharged expenses/i.test(name) || name.toLowerCase() === "hide") continue;
+    if (!evaluatePmaExpenseFyRelevance(exp, effectiveFyCfg).isRelevant) continue;
 
     const delPct = round2(parseDeliveryFraction_(exp.deliveryPct, exp.isDelivery ? 1 : 0) * 100);
     const months = exp.fyData?.[fyCfg.id]?.months || [];

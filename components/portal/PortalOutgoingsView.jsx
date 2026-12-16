@@ -54,6 +54,12 @@ import {
   normalizeDeliveryPctValue,
 } from "../../utils/portalGridHelpers";
 import PmaQuickSumBar from "../PmaQuickSumBar";
+import {
+  evaluatePortalOutgoingFyRelevance,
+  isOutgoingPinnedInFy,
+  normalizeOutgoingMatchName,
+  normalizeTxnCatKey,
+} from "../../utils/outgoingFyVisibilityHelpers";
 
 const CONTRACTOR_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -331,23 +337,38 @@ export default function PortalOutgoingsView({
   const [localNewItems, setLocalNewItems] = useState([]);
   const [editingContractor, setEditingContractor] = useState(null);
   const [localContractorUpdates, setLocalContractorUpdates] = useState({});
+  const [showUnusedItems, setShowUnusedItems] = useState(false);
+  const [optimisticFyVis, setOptimisticFyVis] = useState({});
+  const [togglingVisKey, setTogglingVisKey] = useState(null);
   const [contractorsSubMode, setContractorsSubMode] = useState("monthly"); // "monthly" | "jobs"
   const jobCsvExportRef = useRef(null);
   const { openNotes, openAllNotes, getEntitySummary } = usePulseNotes();
 
   const rowEntityType = category === "contractors" ? "contractor" : category === "dividends" ? "dividend" : "outgoing";
-  const buildRowNoteKey = (name) =>
-    category === "contractors"
-      ? buildContractorRowNoteKey(name)
-      : category === "dividends"
-        ? buildDividendRowNoteKey(name)
-        : buildOutgoingRowNoteKey(name);
-  const buildCellNoteKey = (name, monthLabel) =>
-    category === "contractors"
-      ? buildContractorCellNoteKey(name, monthLabel)
-      : category === "dividends"
-        ? buildDividendCellNoteKey(name, monthLabel)
-        : buildOutgoingCellNoteKey(name, monthLabel);
+  const buildRowNoteKey = useCallback(
+    (name) =>
+      category === "contractors"
+        ? buildContractorRowNoteKey(name)
+        : category === "dividends"
+          ? buildDividendRowNoteKey(name)
+          : buildOutgoingRowNoteKey(name),
+    [category]
+  );
+  const buildCellNoteKey = useCallback(
+    (name, monthLabel) =>
+      category === "contractors"
+        ? buildContractorCellNoteKey(name, monthLabel)
+        : category === "dividends"
+          ? buildDividendCellNoteKey(name, monthLabel)
+          : buildOutgoingCellNoteKey(name, monthLabel),
+    [category]
+  );
+
+  useEffect(() => {
+    setShowUnusedItems(false);
+    setOptimisticFyVis({});
+    setTogglingVisKey(null);
+  }, [clientId, category]);
 
   // Clear optimistic allocations and local new items when fresh server data arrives,
   // without wiping active inline edits, in-flight direct saves, or bulk edit mode mid-typing.
@@ -358,6 +379,9 @@ export default function PortalOutgoingsView({
       setOptimisticDeliveryPcts({});
       setLocalNewItems([]);
       setLocalContractorUpdates({});
+      if (!togglingVisKey) {
+        setOptimisticFyVis({});
+      }
     }
     if (pendingReorderCountRef.current === 0) {
       setOptimisticOrder(null);
@@ -367,7 +391,7 @@ export default function PortalOutgoingsView({
       inlineContractorEditRef.current = null;
       setInlineContractorEdit(null);
     }
-  }, [outgoingsData, isEditing]);
+  }, [outgoingsData, isEditing, togglingVisKey]);
 
   // Keep open popover updated when outgoingsData refreshes
   useEffect(() => {
@@ -525,16 +549,6 @@ export default function PortalOutgoingsView({
     });
   }, [outgoingsData, category, contractorGrouping, localNewItems, localContractorUpdates]);
 
-  const deliveryExpenses = useMemo(() => {
-    if (category !== "expenses") return [];
-    return itemsList.filter((item) => item.isDelivery);
-  }, [category, itemsList]);
-
-  const nonDeliveryExpenses = useMemo(() => {
-    if (category !== "expenses") return [];
-    return itemsList.filter((item) => !item.isDelivery);
-  }, [category, itemsList]);
-
   const monthHeaders = useMemo(() => {
     if (!outgoingsData?.headers) return [];
     return outgoingsData.headers[selectedYear] || [];
@@ -569,6 +583,219 @@ export default function PortalOutgoingsView({
     return formatMoney(val, 0, currencySymbol, thousandsSeparator);
   }, [currencySymbol, thousandsSeparator]);
 
+  const itemKeyByRef = useMemo(() => {
+    const map = new Map();
+    itemsList.forEach((item, idx) => {
+      map.set(item, getOutgoingItemKey(item, idx));
+    });
+    return map;
+  }, [itemsList]);
+
+  const resolveItemKey = useCallback((item, fallbackIdx = 0) => {
+    if (!item) return String(fallbackIdx);
+    return itemKeyByRef.get(item) || getOutgoingItemKey(item, fallbackIdx);
+  }, [itemKeyByRef]);
+
+  const activeFyStartYm = useMemo(() => {
+    return (
+      outgoingsData?.fyStartYms?.[selectedYear] ||
+      outgoingsData?.monthYms?.[selectedYear]?.[0] ||
+      resolvePortalHeaderYm(outgoingsData?.headers?.[selectedYear]?.[0] || "") ||
+      resolveContractorPeriodYm(outgoingsData?.headers?.[selectedYear]?.[0] || "") ||
+      ""
+    );
+  }, [outgoingsData, selectedYear]);
+
+  const txnCategorySetForSelectedYear = useMemo(() => {
+    const set = new Set();
+    if (category !== "expenses") return set;
+    const monthsMap = outgoingsData?.transactionsByMonth?.[selectedYear];
+    if (!monthsMap || typeof monthsMap !== "object") return set;
+    const vals = Array.isArray(monthsMap) ? monthsMap : Object.values(monthsMap);
+    for (const txList of vals) {
+      if (!Array.isArray(txList)) continue;
+      for (const tx of txList) {
+        const norm = normalizeTxnCatKey(tx?.c || tx?.category || tx?.accountName || "");
+        if (norm) set.add(norm);
+      }
+    }
+    return set;
+  }, [category, outgoingsData?.transactionsByMonth, selectedYear]);
+
+  const portalRelevanceInfo = useMemo(() => {
+    const byKey = new Map();
+    const unusedItems = [];
+    if (category !== "contractors" && category !== "expenses") {
+      return { byKey, unusedItems, visibleItemsList: itemsList };
+    }
+
+    const visible = [];
+    itemsList.forEach((item, idx) => {
+      const itemKey = resolveItemKey(item, idx);
+      const currentAllocs =
+        isEditing && editValues[itemKey]
+          ? editValues[itemKey]
+          : optimisticAllocs[selectedYear]?.[itemKey] || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
+      const blocksForYear = optimisticBlocks[selectedYear]?.[itemKey] || item.monthlyBlocks?.[selectedYear] || null;
+      const rKey = buildRowNoteKey(item.name);
+      const hasRowNote = (getEntitySummary(rKey)?.count || 0) > 0;
+      const hasCellNote =
+        !hasRowNote &&
+        monthHeaders.some((mLbl) => (getEntitySummary(buildCellNoteKey(item.name, mLbl))?.count || 0) > 0);
+
+      const rel = evaluatePortalOutgoingFyRelevance(item, {
+        category,
+        selectedYear,
+        fyStartYm: activeFyStartYm,
+        allocations: currentAllocs,
+        rawAllocations: item.rawAllocations?.[selectedYear] || null,
+        totalVal: isEditing || optimisticAllocs[selectedYear]?.[itemKey] ? null : item.totals?.[selectedYear],
+        monthlyBlocksForYear: blocksForYear,
+        hasNoteActivity: Boolean(hasRowNote || hasCellNote),
+        txnCategorySetForYear: txnCategorySetForSelectedYear,
+        optimisticVis: optimisticFyVis[itemKey] || null,
+        thousandsSeparator,
+      });
+
+      byKey.set(itemKey, rel);
+      if (!rel.isRelevant) {
+        unusedItems.push(item);
+      }
+      if (showUnusedItems || rel.isRelevant) {
+        visible.push(item);
+      }
+    });
+
+    return {
+      byKey,
+      unusedItems,
+      visibleItemsList: visible,
+    };
+  }, [
+    category,
+    itemsList,
+    resolveItemKey,
+    isEditing,
+    editValues,
+    optimisticAllocs,
+    selectedYear,
+    optimisticBlocks,
+    buildRowNoteKey,
+    buildCellNoteKey,
+    getEntitySummary,
+    monthHeaders,
+    activeFyStartYm,
+    txnCategorySetForSelectedYear,
+    optimisticFyVis,
+    thousandsSeparator,
+    showUnusedItems,
+  ]);
+
+  const visibleItemsList = portalRelevanceInfo.visibleItemsList;
+  const unusedMasterItems = portalRelevanceInfo.unusedItems;
+
+  const categoryHeaderByName = useMemo(() => {
+    const map = new Map();
+    for (const cat of contractorGrouping?.categories || outgoingsData?.contractorCategories || []) {
+      const nm = normalizeOutgoingMatchName(cat?.name);
+      if (nm) map.set(nm, cat);
+    }
+    return map;
+  }, [contractorGrouping?.categories, outgoingsData?.contractorCategories]);
+
+  const visibleContractorGroups = useMemo(() => {
+    if (category !== "contractors" || !contractorGrouping?.hasCategories) return [];
+    const visibleSet = new Set(visibleItemsList);
+    const out = [];
+    for (const grp of contractorGrouping.groups) {
+      const filteredItems = grp.items.filter((it) => visibleSet.has(it));
+      const headerObj = !grp.isUncategorised ? categoryHeaderByName.get(normalizeOutgoingMatchName(grp.name)) : null;
+      const isHeaderPinned = Boolean(
+        headerObj && activeFyStartYm && isOutgoingPinnedInFy(headerObj, activeFyStartYm)
+      );
+      if (
+        filteredItems.length === 0 &&
+        !showUnusedItems &&
+        !Boolean(contractorRowDrag) &&
+        !isHeaderPinned
+      ) {
+        continue;
+      }
+      out.push({ ...grp, items: filteredItems });
+    }
+    return out;
+  }, [
+    category,
+    contractorGrouping,
+    visibleItemsList,
+    categoryHeaderByName,
+    activeFyStartYm,
+    showUnusedItems,
+    contractorRowDrag,
+  ]);
+
+  const prevYearActiveCandidates = useMemo(() => {
+    if ((category !== "contractors" && category !== "expenses") || selectedYear <= 1 || unusedMasterItems.length === 0) {
+      return [];
+    }
+    const prevYr = selectedYear - 1;
+    const prevFyStartYm =
+      outgoingsData?.fyStartYms?.[prevYr] ||
+      outgoingsData?.monthYms?.[prevYr]?.[0] ||
+      resolvePortalHeaderYm(outgoingsData?.headers?.[prevYr]?.[0] || "") ||
+      resolveContractorPeriodYm(outgoingsData?.headers?.[prevYr]?.[0] || "") ||
+      "";
+    const prevTxnSet = new Set();
+    if (category === "expenses") {
+      const prevTxMap = outgoingsData?.transactionsByMonth?.[prevYr];
+      if (prevTxMap && typeof prevTxMap === "object") {
+        const vals = Array.isArray(prevTxMap) ? prevTxMap : Object.values(prevTxMap);
+        for (const txList of vals) {
+          if (!Array.isArray(txList)) continue;
+          for (const tx of txList) {
+            const norm = normalizeTxnCatKey(tx?.c || tx?.category || tx?.accountName || "");
+            if (norm) prevTxnSet.add(norm);
+          }
+        }
+      }
+    }
+    const prevHeaders = outgoingsData?.headers?.[prevYr] || [];
+    return unusedMasterItems.filter((item) => {
+      const hasPrevRowNote = (getEntitySummary(buildRowNoteKey(item.name))?.count || 0) > 0;
+      const hasPrevCellNote =
+        !hasPrevRowNote &&
+        prevHeaders.some((mLbl) => (getEntitySummary(buildCellNoteKey(item.name, mLbl))?.count || 0) > 0);
+      const prevRel = evaluatePortalOutgoingFyRelevance(item, {
+        category,
+        selectedYear: prevYr,
+        fyStartYm: prevFyStartYm,
+        hasNoteActivity: Boolean(hasPrevRowNote || hasPrevCellNote),
+        txnCategorySetForYear: prevTxnSet,
+        thousandsSeparator,
+      });
+      return prevRel.isRelevant;
+    });
+  }, [
+    category,
+    selectedYear,
+    unusedMasterItems,
+    outgoingsData,
+    getEntitySummary,
+    buildRowNoteKey,
+    buildCellNoteKey,
+    thousandsSeparator,
+  ]);
+
+  const deliveryExpenses = useMemo(() => {
+    if (category !== "expenses") return [];
+    return visibleItemsList.filter((item) => item.isDelivery);
+  }, [category, visibleItemsList]);
+
+  const nonDeliveryExpenses = useMemo(() => {
+    if (category !== "expenses") return [];
+    return visibleItemsList.filter((item) => !item.isDelivery);
+  }, [category, visibleItemsList]);
+
   const makingUpCosRow = useMemo(() => {
     if (category !== "contractors") return null;
     return computePortalMakingUpCosRow({
@@ -592,33 +819,20 @@ export default function PortalOutgoingsView({
   const colCount = hasDeliveryPctCol ? monthHeaders.length + 1 : monthHeaders.length;
   const colIdxToMonthIdx = useCallback((colIdx) => (hasDeliveryPctCol ? colIdx - 1 : colIdx), [hasDeliveryPctCol]);
 
-  const itemKeyByRef = useMemo(() => {
-    const map = new Map();
-    itemsList.forEach((item, idx) => {
-      map.set(item, getOutgoingItemKey(item, idx));
-    });
-    return map;
-  }, [itemsList]);
-
-  const resolveItemKey = useCallback((item, fallbackIdx = 0) => {
-    if (!item) return String(fallbackIdx);
-    return itemKeyByRef.get(item) || getOutgoingItemKey(item, fallbackIdx);
-  }, [itemKeyByRef]);
-
   const orderedVisibleItems = useMemo(() => {
     if (category === "expenses") {
       return [...deliveryExpenses, ...nonDeliveryExpenses];
     }
     if (category === "contractors" && contractorGrouping?.hasCategories) {
       const out = [];
-      for (const grp of contractorGrouping.groups) {
+      for (const grp of visibleContractorGroups) {
         if (collapsedCategories.has(grp.key)) continue;
         for (const it of grp.items) out.push(it);
       }
       return out;
     }
-    return itemsList;
-  }, [category, deliveryExpenses, nonDeliveryExpenses, contractorGrouping, collapsedCategories, itemsList]);
+    return visibleItemsList;
+  }, [category, deliveryExpenses, nonDeliveryExpenses, contractorGrouping, visibleContractorGroups, collapsedCategories, visibleItemsList]);
 
   const itemOrderMap = useMemo(() => {
     const map = new Map();
@@ -1883,11 +2097,134 @@ export default function PortalOutgoingsView({
     }
   };
 
+  const handleSetPortalFyVisibility = useCallback(
+    async (targetItems = [], visibility = "pinned") => {
+      if (isReadOnly || !activeFyStartYm || !Array.isArray(targetItems) || targetItems.length === 0) {
+        return false;
+      }
+      const cleanVis = visibility === "hidden" ? "hidden" : "pinned";
+      const sec = category === "contractors" ? "contractor" : "expense";
+      const payloadItems = targetItems.map((it) => ({
+        ...(it?.outgoingItemUuid ? { outgoingItemUuid: it.outgoingItemUuid } : {}),
+        section: sec,
+        name: it?.name || "",
+      }));
+
+      const prevSnap = {};
+      const keyLabel = targetItems.length === 1 ? resolveItemKey(targetItems[0], 0) : `batch:${targetItems.length}`;
+      setTogglingVisKey(keyLabel);
+      setSaveError(null);
+
+      setOptimisticFyVis((prev) => {
+        const next = { ...prev };
+        for (const it of targetItems) {
+          const k = resolveItemKey(it, 0);
+          prevSnap[k] = prev[k];
+          next[k] = { ...(prev[k] || {}), [activeFyStartYm]: cleanVis };
+        }
+        return next;
+      });
+
+      try {
+        const res = await fetch("/api/portal/outgoing-fy-visibility", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clientId,
+            clientName,
+            fyStartYm: activeFyStartYm,
+            visibility: cleanVis,
+            items: payloadItems,
+          }),
+        });
+        const resData = await res.json().catch(() => ({}));
+        if (!res.ok || !resData?.success) {
+          throw new Error(resData?.error || "Failed to update visibility.");
+        }
+        if (targetItems.length === 1) {
+          showGridNotice(
+            cleanVis === "pinned"
+              ? `Pinned "${targetItems[0].name}" to ${fyLabels[selectedYear] || "this financial year"}.`
+              : `Hid "${targetItems[0].name}" from ${fyLabels[selectedYear] || "this financial year"}.`
+          );
+        } else {
+          showGridNotice(
+            cleanVis === "pinned"
+              ? `Brought over ${payloadItems.length} ${payloadItems.length === 1 ? "item" : "items"} to ${fyLabels[selectedYear] || "this financial year"}.`
+              : `Updated ${payloadItems.length} items.`
+          );
+        }
+        scheduleDebouncedRefresh();
+        return true;
+      } catch (err) {
+        console.error("Portal outgoing FY visibility error:", err);
+        setOptimisticFyVis((prev) => {
+          const next = { ...prev };
+          for (const [k, oldVal] of Object.entries(prevSnap)) {
+            if (oldVal === undefined) delete next[k];
+            else next[k] = oldVal;
+          }
+          return next;
+        });
+        const msg = err?.message || "Failed to update visibility.";
+        setSaveError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+        return false;
+      } finally {
+        setTogglingVisKey(null);
+      }
+    },
+    [
+      isReadOnly,
+      activeFyStartYm,
+      category,
+      resolveItemKey,
+      clientId,
+      clientName,
+      fyLabels,
+      selectedYear,
+      showGridNotice,
+      scheduleDebouncedRefresh,
+      isAdmin,
+    ]
+  );
+
   const handleContractorCreated = (newItem) => {
+    const newNorm = normalizeOutgoingMatchName(newItem?.name);
+    const existingMatch = itemsList.find(
+      (it) =>
+        (newItem?.outgoingItemUuid && it.outgoingItemUuid === newItem.outgoingItemUuid) ||
+        (newNorm && normalizeOutgoingMatchName(it.name) === newNorm)
+    );
+    if (category === "contractors") {
+      setContractorsSubMode("monthly");
+    }
+    if (existingMatch) {
+      const existingKey = resolveItemKey(existingMatch, 0);
+      if (activeFyStartYm) {
+        setOptimisticFyVis((prev) => ({
+          ...prev,
+          [existingKey]: { ...(prev[existingKey] || {}), [activeFyStartYm]: "pinned" },
+        }));
+      }
+      setLocalContractorUpdates((prev) => ({
+        ...prev,
+        [existingKey]: { ...existingMatch, ...newItem },
+      }));
+      if (isEditing && existingKey) {
+        setEditValues((prev) => ({
+          ...prev,
+          [existingKey]: prev[existingKey] || (existingMatch.allocations?.[selectedYear] || new Array(12).fill(`${currencySymbol}0`)),
+        }));
+      }
+      onRefresh?.();
+      return;
+    }
+
     const itemWithCategory = {
       ...newItem,
       isContractor: true,
-      allocations: {
+      ...(activeFyStartYm && !newItem?.fyVisibility ? { fyVisibility: { [activeFyStartYm]: "pinned" } } : {}),
+      allocations: newItem?.allocations || {
         1: new Array(12).fill(`${currencySymbol}0`),
         2: new Array(12).fill(`${currencySymbol}0`),
         3: new Array(12).fill(`${currencySymbol}0`),
@@ -1895,9 +2232,6 @@ export default function PortalOutgoingsView({
     };
     const newKey = getOutgoingItemKey(itemWithCategory);
     setLocalNewItems((prev) => [...prev, itemWithCategory]);
-    if (category === "contractors") {
-      setContractorsSubMode("monthly");
-    }
     // Initialize in editValues so user can immediately edit monthly values
     if (newKey) {
       setEditValues((prev) => ({
@@ -1908,10 +2242,39 @@ export default function PortalOutgoingsView({
   };
 
   const handleExpenseCreated = (newItem) => {
+    const newNorm = normalizeOutgoingMatchName(newItem?.name);
+    const existingMatch = itemsList.find(
+      (it) =>
+        (newItem?.outgoingItemUuid && it.outgoingItemUuid === newItem.outgoingItemUuid) ||
+        (newNorm && normalizeOutgoingMatchName(it.name) === newNorm)
+    );
+    if (existingMatch) {
+      const existingKey = resolveItemKey(existingMatch, 0);
+      if (activeFyStartYm) {
+        setOptimisticFyVis((prev) => ({
+          ...prev,
+          [existingKey]: { ...(prev[existingKey] || {}), [activeFyStartYm]: "pinned" },
+        }));
+      }
+      setLocalContractorUpdates((prev) => ({
+        ...prev,
+        [existingKey]: { ...existingMatch, ...newItem },
+      }));
+      if (isEditing && existingKey) {
+        setEditValues((prev) => ({
+          ...prev,
+          [existingKey]: prev[existingKey] || (existingMatch.allocations?.[selectedYear] || new Array(12).fill(`${currencySymbol}0`)),
+        }));
+      }
+      onRefresh?.();
+      return;
+    }
+
     const itemWithCategory = {
       ...newItem,
       isContractor: false,
-      allocations: {
+      ...(activeFyStartYm && !newItem?.fyVisibility ? { fyVisibility: { [activeFyStartYm]: "pinned" } } : {}),
+      allocations: newItem?.allocations || {
         1: new Array(12).fill(`${currencySymbol}0`),
         2: new Array(12).fill(`${currencySymbol}0`),
         3: new Array(12).fill(`${currencySymbol}0`),
@@ -1999,8 +2362,9 @@ export default function PortalOutgoingsView({
       "Total",
     ];
 
-    const rowsData = itemsList.map((item, idx) => {
-      const itemKey = getOutgoingItemKey(item, idx);
+    const exportList = category === "contractors" ? visibleItemsList : itemsList;
+    const rowsData = exportList.map((item, idx) => {
+      const itemKey = resolveItemKey(item, idx);
       const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
       const currentAllocs = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
       const liveTotal = currentAllocs.reduce((sum, v) => sum + parseMoney(v), 0);
@@ -2031,8 +2395,8 @@ export default function PortalOutgoingsView({
 
       const totalCols = monthHeaders.map((_, mIdx) => {
         const colSum =
-          itemsList.reduce((sum, item, idx) => {
-            const itemKey = getOutgoingItemKey(item, idx);
+          exportList.reduce((sum, item, idx) => {
+            const itemKey = resolveItemKey(item, idx);
             const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
             const val = isEditing ? (editValues[itemKey]?.[mIdx] ?? origAllocs[mIdx]) : origAllocs[mIdx];
             return sum + parseMoney(val, thousandsSeparator);
@@ -2040,8 +2404,8 @@ export default function PortalOutgoingsView({
         return formatGBP(colSum);
       });
       const grandTotal =
-        itemsList.reduce((sum, item, idx) => {
-          const itemKey = getOutgoingItemKey(item, idx);
+        exportList.reduce((sum, item, idx) => {
+          const itemKey = resolveItemKey(item, idx);
           const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
           const cur = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
           return sum + cur.reduce((rSum, v) => rSum + parseMoney(v, thousandsSeparator), 0);
@@ -2422,8 +2786,8 @@ export default function PortalOutgoingsView({
   }, []);
 
   const allContractorCategoryKeys = useMemo(
-    () => (contractorGrouping?.groups || []).map((g) => g.key),
-    [contractorGrouping]
+    () => (visibleContractorGroups || contractorGrouping?.groups || []).map((g) => g.key),
+    [visibleContractorGroups, contractorGrouping]
   );
 
   const allCategoriesCollapsed = useMemo(
@@ -2637,7 +3001,7 @@ export default function PortalOutgoingsView({
     // Grand total across all rows in this table (always excludes header rows because tableItems is real items)
     const grandTotal =
       tableItems.reduce((sum, item, idx) => {
-        const itemKey = getOutgoingItemKey(item, idx);
+        const itemKey = resolveItemKey(item, idx);
         const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
         const origAllocs = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
         const currentAllocs = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
@@ -2763,6 +3127,9 @@ export default function PortalOutgoingsView({
                 const renderSingleItemRow = (item, idx) => {
                   const itemKey = resolveItemKey(item, idx);
                   const rowIdx = itemOrderMap.get(itemKey);
+                  const rel = portalRelevanceInfo.byKey.get(itemKey);
+                  const isUnusedRow = Boolean(rel && !rel.isRelevant);
+                  const isTogglingThis = togglingVisKey === itemKey;
                   const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
                   const origAllocs = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
                   const currentAllocs = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
@@ -2887,7 +3254,7 @@ export default function PortalOutgoingsView({
                         }}
                         title={item.name}
                       >
-                        <div style={{ display: "flex", alignItems: "center", gap: "6px", paddingLeft: isGroupedContractors ? "8px" : 0 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", paddingLeft: isGroupedContractors ? "8px" : 0, opacity: isUnusedRow ? 0.85 : 1 }}>
                           {category === "contractors" && !isReadOnly && !isEditing && itemUuid && (
                             <span
                               data-testid={`portal-contractor-grip-${itemUuid}`}
@@ -2960,13 +3327,14 @@ export default function PortalOutgoingsView({
                                 textUnderlineOffset: "3px",
                                 overflow: "hidden",
                                 textOverflow: "ellipsis",
+                                color: isUnusedRow ? "#64748b" : undefined,
                               }}
                               title="Click to edit contractor details"
                             >
                               {item.name}
                             </span>
                           ) : (
-                            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{item.name}</span>
+                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", color: isUnusedRow ? "#64748b" : undefined }}>{item.name}</span>
                           )}
                           {(() => {
                             const rKey = buildRowNoteKey(item.name);
@@ -2991,6 +3359,64 @@ export default function PortalOutgoingsView({
                               />
                             );
                           })()}
+                          {(category === "contractors" || category === "expenses") && isUnusedRow && (
+                            <span
+                              style={{
+                                fontSize: "10px",
+                                fontWeight: 600,
+                                color: "#64748b",
+                                background: "#f1f5f9",
+                                border: "1px solid #cbd5e1",
+                                borderRadius: "999px",
+                                padding: "0px 6px",
+                                flexShrink: 0,
+                              }}
+                            >
+                              Unused
+                            </span>
+                          )}
+                          {(category === "contractors" || category === "expenses") && !isReadOnly && !isEditing && rel?.canPin && activeFyStartYm && (
+                            <button
+                              type="button"
+                              disabled={Boolean(togglingVisKey)}
+                              onClick={() => handleSetPortalFyVisibility([item], "pinned")}
+                              title={`Keep visible in ${fyLabels[selectedYear] || "this financial year"}`}
+                              style={{
+                                background: "#eff6ff",
+                                border: "1px solid #bfdbfe",
+                                color: "#1d4ed8",
+                                borderRadius: "4px",
+                                fontSize: "10px",
+                                fontWeight: 600,
+                                padding: "1px 6px",
+                                cursor: togglingVisKey ? "wait" : "pointer",
+                                flexShrink: 0,
+                              }}
+                            >
+                              {isTogglingThis ? "..." : "Pin"}
+                            </button>
+                          )}
+                          {(category === "contractors" || category === "expenses") && !isReadOnly && !isEditing && rel?.canHide && activeFyStartYm && (
+                            <button
+                              type="button"
+                              disabled={Boolean(togglingVisKey)}
+                              onClick={() => handleSetPortalFyVisibility([item], "hidden")}
+                              title={`Hide unused item from ${fyLabels[selectedYear] || "this financial year"}`}
+                              style={{
+                                background: "#f8fafc",
+                                border: "1px solid #cbd5e1",
+                                color: "#475569",
+                                borderRadius: "4px",
+                                fontSize: "10px",
+                                fontWeight: 600,
+                                padding: "1px 6px",
+                                cursor: togglingVisKey ? "wait" : "pointer",
+                                flexShrink: 0,
+                              }}
+                            >
+                              {isTogglingThis ? "..." : "Hide"}
+                            </button>
+                          )}
                         </div>
                       </td>
 
@@ -3934,7 +4360,21 @@ export default function PortalOutgoingsView({
                 };
 
                 if (isGroupedContractors) {
-                  return contractorGrouping.groups.map((grp) => {
+                  if (visibleContractorGroups.length === 0 && !showMakingUpCosInTable) {
+                    return (
+                      <tr>
+                        <td
+                          colSpan={totalColSpan}
+                          style={{ padding: "2rem", textAlign: "center", color: "#64748b" }}
+                        >
+                          {unusedMasterItems.length > 0
+                            ? `No active contractors in ${fyLabels[selectedYear] || "this financial year"}.`
+                            : "No contractors found."}
+                        </td>
+                      </tr>
+                    );
+                  }
+                  return visibleContractorGroups.map((grp) => {
                     const isCollapsed = collapsedCategories.has(grp.key);
                     const subtotals = computeCategoryMonthlySubtotals(grp.items, {
                       selectedYear,
@@ -3943,10 +4383,7 @@ export default function PortalOutgoingsView({
                       editValues,
                       optimisticAllocs,
                       thousandsSeparator,
-                      getItemKey: (c, localIdx) => {
-                        const globalIdx = tableItems.indexOf(c);
-                        return getOutgoingItemKey(c, globalIdx >= 0 ? globalIdx : localIdx);
-                      },
+                      getItemKey: (c, localIdx) => resolveItemKey(c, localIdx),
                       parseMoneyFn: parseMoney,
                     });
 
@@ -4940,46 +5377,70 @@ export default function PortalOutgoingsView({
               </div>
             )}
             {showMonthlyContractorsSection && (
-              <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedYear((prev) => Math.max(1, prev - 1));
-                    setIsEditing(false);
-                    setActiveCell(null);
-                    setCopiedCell(null);
-                    setDragRange(null);
-                    inlineContractorEditRef.current = null;
-                    setInlineContractorEdit(null);
-                  }}
-                  disabled={selectedYear <= 1}
-                  aria-label="Previous year"
-                  title="Previous year"
-                  style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear > 1 ? "#0047AB" : "#94a3b8", cursor: selectedYear > 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-                >
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
-                </button>
-                <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
-                  {fyLabels[selectedYear]}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedYear((prev) => Math.min(maxOutgoingsYear, prev + 1));
-                    setIsEditing(false);
-                    setActiveCell(null);
-                    setCopiedCell(null);
-                    setDragRange(null);
-                    inlineContractorEditRef.current = null;
-                    setInlineContractorEdit(null);
-                  }}
-                  disabled={selectedYear >= maxOutgoingsYear}
-                  aria-label="Next year"
-                  title="Next year"
-                  style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < maxOutgoingsYear ? "#0047AB" : "#94a3b8", cursor: selectedYear < maxOutgoingsYear ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-                >
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
-                </button>
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedYear((prev) => Math.max(1, prev - 1));
+                      setIsEditing(false);
+                      setActiveCell(null);
+                      setCopiedCell(null);
+                      setDragRange(null);
+                      inlineContractorEditRef.current = null;
+                      setInlineContractorEdit(null);
+                    }}
+                    disabled={selectedYear <= 1}
+                    aria-label="Previous year"
+                    title="Previous year"
+                    style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear > 1 ? "#0047AB" : "#94a3b8", cursor: selectedYear > 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
+                  </button>
+                  <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+                    {fyLabels[selectedYear]}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedYear((prev) => Math.min(maxOutgoingsYear, prev + 1));
+                      setIsEditing(false);
+                      setActiveCell(null);
+                      setCopiedCell(null);
+                      setDragRange(null);
+                      inlineContractorEditRef.current = null;
+                      setInlineContractorEdit(null);
+                    }}
+                    disabled={selectedYear >= maxOutgoingsYear}
+                    aria-label="Next year"
+                    title="Next year"
+                    style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < maxOutgoingsYear ? "#0047AB" : "#94a3b8", cursor: selectedYear < maxOutgoingsYear ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+                  </button>
+                </div>
+
+                {(category === "contractors" || category === "expenses") && unusedMasterItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowUnusedItems((prev) => !prev)}
+                    style={{
+                      background: showUnusedItems ? "#eff6ff" : "#ffffff",
+                      border: `1px solid ${showUnusedItems ? "#93c5fd" : "#cbd5e1"}`,
+                      color: showUnusedItems ? "#1d4ed8" : "#475569",
+                      borderRadius: "999px",
+                      padding: "4px 11px",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {showUnusedItems
+                      ? `Hide unused (${unusedMasterItems.length})`
+                      : `Show unused (${unusedMasterItems.length})`}
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -5025,6 +5486,80 @@ export default function PortalOutgoingsView({
         <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem", width: "100%" }}>
           {category === "expenses" ? (
             <>
+              {visibleItemsList.length === 0 && unusedMasterItems.length > 0 && !showUnusedItems && (
+                <div
+                  style={{
+                    background: "#eff6ff",
+                    border: "1px solid #bfdbfe",
+                    borderRadius: "10px",
+                    padding: "12px 16px",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: "10px",
+                  }}
+                >
+                  <div style={{ fontSize: "13px", fontWeight: 600, color: "#1e3a8a" }}>
+                    No active expenses in {fyLabels[selectedYear] || "this financial year"} yet.
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    {!isReadOnly && prevYearActiveCandidates.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={Boolean(togglingVisKey)}
+                        onClick={() => handleSetPortalFyVisibility(prevYearActiveCandidates, "pinned")}
+                        style={{
+                          padding: "6px 12px",
+                          background: "#0047AB",
+                          color: "#ffffff",
+                          border: "none",
+                          borderRadius: "6px",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          cursor: togglingVisKey ? "wait" : "pointer",
+                        }}
+                      >
+                        Bring over active expenses from {fyLabels[selectedYear - 1]} ({prevYearActiveCandidates.length})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowUnusedItems(true)}
+                      style={{
+                        padding: "6px 12px",
+                        background: "#ffffff",
+                        color: "#334155",
+                        border: "1px solid #cbd5e1",
+                        borderRadius: "6px",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Show unused ({unusedMasterItems.length})
+                    </button>
+                    {!isReadOnly && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAddExpenseModal(true)}
+                        style={{
+                          padding: "6px 12px",
+                          background: "#ffffff",
+                          color: "#0047AB",
+                          border: "1px solid #93c5fd",
+                          borderRadius: "6px",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        + Add new expense
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
               <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
               {/* Delivery expenses table */}
               {renderTableSection(deliveryExpenses, "Delivery expenses", true, false)}
@@ -5264,8 +5799,85 @@ export default function PortalOutgoingsView({
                     </div>
                   </div>
                 )}
+                {visibleItemsList.length === 0 && unusedMasterItems.length > 0 && !showUnusedItems && (
+                  <div
+                    style={{
+                      background: "#eff6ff",
+                      border: "1px solid #bfdbfe",
+                      borderRadius: "10px",
+                      padding: "12px 16px",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: "10px",
+                    }}
+                  >
+                    <div style={{ fontSize: "13px", fontWeight: 600, color: "#1e3a8a" }}>
+                      No active contractors in {fyLabels[selectedYear] || "this financial year"} yet.
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      {!isReadOnly && prevYearActiveCandidates.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={Boolean(togglingVisKey)}
+                          onClick={() => handleSetPortalFyVisibility(prevYearActiveCandidates, "pinned")}
+                          style={{
+                            padding: "6px 12px",
+                            background: "#0047AB",
+                            color: "#ffffff",
+                            border: "none",
+                            borderRadius: "6px",
+                            fontSize: "12px",
+                            fontWeight: 600,
+                            cursor: togglingVisKey ? "wait" : "pointer",
+                          }}
+                        >
+                          Bring over active contractors from {fyLabels[selectedYear - 1]} ({prevYearActiveCandidates.length})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowUnusedItems(true)}
+                        style={{
+                          padding: "6px 12px",
+                          background: "#ffffff",
+                          color: "#334155",
+                          border: "1px solid #cbd5e1",
+                          borderRadius: "6px",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Show unused ({unusedMasterItems.length})
+                      </button>
+                      {!isReadOnly && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAddContractorDefaultCategory("");
+                            setShowAddContractorModal(true);
+                          }}
+                          style={{
+                            padding: "6px 12px",
+                            background: "#ffffff",
+                            color: "#0047AB",
+                            border: "1px solid #93c5fd",
+                            borderRadius: "6px",
+                            fontSize: "12px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          + Add new contractor
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
                 <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
-                {renderTableSection(itemsList, "Contractors", true, false)}
+                {renderTableSection(visibleItemsList, "Contractors", true, false)}
               </div>
             ) : isWaitingForInitialDirectCostsCheck ? (
               <PortalTableSkeleton title="Contractors" columns={7} />
@@ -5331,6 +5943,9 @@ export default function PortalOutgoingsView({
           clientName={clientName}
           categories={contractorGrouping?.categories || outgoingsData?.contractorCategories || []}
           defaultCategoryName={addContractorDefaultCategory}
+          fyStartYm={activeFyStartYm}
+          fyLabel={fyLabels[selectedYear] || ""}
+          unusedItems={unusedMasterItems}
           onClose={() => {
             setShowAddContractorModal(false);
             setAddContractorDefaultCategory("");
@@ -5346,6 +5961,7 @@ export default function PortalOutgoingsView({
           surface="portal"
           clientId={clientId}
           clientName={clientName}
+          fyStartYm={activeFyStartYm}
           categories={contractorGrouping?.categories || outgoingsData?.contractorCategories || []}
           contractors={itemsList}
           onClose={() => setShowCategoriesModal(false)}
@@ -5360,6 +5976,9 @@ export default function PortalOutgoingsView({
         <AddExpenseModal
           clientId={clientId}
           clientName={clientName}
+          fyStartYm={activeFyStartYm}
+          fyLabel={fyLabels[selectedYear] || ""}
+          unusedItems={unusedMasterItems}
           onClose={() => setShowAddExpenseModal(false)}
           onSuccess={handleExpenseCreated}
         />

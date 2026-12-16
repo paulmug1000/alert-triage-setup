@@ -5,12 +5,15 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/u
 import { useModalEscape } from "../hooks/useModalEscape";
 import { useAuth } from "../hooks/useAuth";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { normalizeOutgoingMatchName } from "../utils/outgoingFyVisibilityHelpers";
 
 export default function OutgoingsNewVendorModal({
   newVendorData = {},
   outgoingsClient,
   categories = [],
   defaultCategoryName = "",
+  fyStartYm = "",
+  unusedContractors = [],
   onClose,
   onCreated,
 }) {
@@ -80,6 +83,7 @@ export default function OutgoingsNewVendorModal({
           vendorName: vendorName.trim(),
           vatFlag, invTiming, payTiming, deliveryPct: parsedPct,
           ...(categories.length > 0 ? { categoryName } : {}),
+          ...(fyStartYm ? { fyStartYm } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -181,6 +185,49 @@ export default function OutgoingsNewVendorModal({
             <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px" }}>Vendor name *</label>
             <input type="text" value={vendorName} onChange={e => setVendorName(e.target.value)} autoFocus
               style={{ width: "100%", padding: "9px 11px", border: "1px solid #ddd", borderRadius: "6px", fontSize: inputFont, boxSizing: "border-box" }} />
+            {unusedContractors.length > 0 && (() => {
+              const qNorm = normalizeOutgoingMatchName(vendorName);
+              const suggestions = (qNorm
+                ? unusedContractors.filter((c) => normalizeOutgoingMatchName(c?.name).includes(qNorm))
+                : unusedContractors
+              ).slice(0, 6);
+              if (suggestions.length === 0) return null;
+              return (
+                <div style={{ marginTop: "8px", display: "flex", flexWrap: "wrap", gap: "5px", alignItems: "center" }}>
+                  <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>Reuse existing vendor:</span>
+                  {suggestions.map((c) => (
+                    <button
+                      key={c.outgoingItemUuid || c.sheetRow || c.name}
+                      type="button"
+                      onClick={() => {
+                        setVendorName(c.name || "");
+                        if (c.vatFlag === "Yes" || c.vatFlag === "No") setVatFlag(c.vatFlag);
+                        if (c.invTiming === "Curr" || c.invTiming === "Next") setInvTiming(c.invTiming);
+                        if (c.payTiming === "Curr" || c.payTiming === "Next") setPayTiming(c.payTiming);
+                        if (c.deliveryPct !== undefined && c.deliveryPct !== null && c.deliveryPct !== "") {
+                          const num = parseFloat(String(c.deliveryPct).replace(/%/g, ""));
+                          if (Number.isFinite(num)) setDeliveryPct(String(num));
+                        }
+                        if (c.categoryName) setCategoryName(c.categoryName);
+                      }}
+                      style={{
+                        padding: "2px 8px",
+                        fontSize: "11px",
+                        fontWeight: 600,
+                        borderRadius: "999px",
+                        border: "1px solid #bfdbfe",
+                        background: "#eff6ff",
+                        color: "#1d4ed8",
+                        cursor: "pointer",
+                      }}
+                      title={`Select existing vendor "${c.name}"`}
+                    >
+                      {c.name}
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
           </div>
           {categories.length > 0 && (
             <div>
@@ -233,8 +280,12 @@ export default function OutgoingsNewVendorModal({
         </div>
         <p style={{ fontSize: "11px", color: "#999", margin: "12px 0 0" }}>
           {exp
-            ? "A new vendor will be added to the Contractors section of Outgoings. You can then allocate the expense to the appropriate month."
-            : "A new vendor will be added to the Contractors section of Outgoings."}
+            ? (isAdmin
+              ? "A new vendor will be added to the Contractors section of Outgoings. You can then allocate the expense to the appropriate month."
+              : "A vendor will be added to Contractors. You can then allocate the expense to the appropriate month.")
+            : (isAdmin
+              ? "A new vendor will be added to the Contractors section of Outgoings."
+              : "A vendor will be added to Contractors.")}
         </p>
         </div>
         <div style={{

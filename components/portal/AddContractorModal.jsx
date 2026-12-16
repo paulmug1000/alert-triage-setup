@@ -4,12 +4,16 @@ import Spinner from "../Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { normalizeOutgoingMatchName } from "../../utils/outgoingFyVisibilityHelpers";
 
 export default function AddContractorModal({
   clientId,
   clientName,
   categories = [],
   defaultCategoryName = "",
+  fyStartYm = "",
+  fyLabel = "",
+  unusedItems = [],
   onClose,
   onSuccess,
 }) {
@@ -62,6 +66,7 @@ export default function AddContractorModal({
           deliveryPct: workType === "delivery" ? "100%" : "0%",
           isDelivery: workType === "delivery",
           ...(categories.length > 0 ? { categoryName: categoryName || "" } : {}),
+          ...(fyStartYm ? { fyStartYm } : {}),
         }),
       });
 
@@ -224,6 +229,48 @@ export default function AddContractorModal({
                 autoFocus
                 style={inputStyle}
               />
+              {unusedItems.length > 0 && (() => {
+                const qNorm = normalizeOutgoingMatchName(name);
+                const suggestions = (qNorm
+                  ? unusedItems.filter((it) => normalizeOutgoingMatchName(it?.name).includes(qNorm))
+                  : unusedItems
+                ).slice(0, 6);
+                if (suggestions.length === 0) return null;
+                return (
+                  <div style={{ marginTop: "8px", display: "flex", flexWrap: "wrap", gap: "5px", alignItems: "center" }}>
+                    <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                      Reuse from other financial years{fyLabel ? ` for ${fyLabel}` : ""}:
+                    </span>
+                    {suggestions.map((it) => (
+                      <button
+                        key={it.outgoingItemUuid || it.id || it.name}
+                        type="button"
+                        onClick={() => {
+                          setName(it.name || "");
+                          if (it.vat === "Yes" || it.vat === "No") setVat(it.vat);
+                          if (it.invoiceTiming === "Curr" || it.invoiceTiming === "Next") setInvoiceTiming(it.invoiceTiming);
+                          if (it.paymentTiming === "Curr" || it.paymentTiming === "Next") setPaymentTiming(it.paymentTiming);
+                          setWorkType(it.isDelivery === false || String(it.deliveryPct || "") === "0%" ? "non-delivery" : "delivery");
+                          if (it.categoryName) setCategoryName(it.categoryName);
+                        }}
+                        style={{
+                          padding: "2px 8px",
+                          fontSize: "11px",
+                          fontWeight: 600,
+                          borderRadius: "999px",
+                          border: "1px solid #bfdbfe",
+                          background: "#eff6ff",
+                          color: "#1d4ed8",
+                          cursor: "pointer",
+                        }}
+                        title={`Select existing contractor "${it.name}"`}
+                      >
+                        {it.name}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
 
             {categories.length > 0 && (

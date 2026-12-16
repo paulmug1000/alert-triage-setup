@@ -10,6 +10,7 @@ import {
   isContractorCategoryHeader,
   resolveContractorCategoryName,
 } from "../../../utils/contractorCategoriesHelpers.js";
+import { extractOutgoingFyVisibility } from "../../../utils/outgoingFyVisibilityHelpers.js";
 import { resolveCrmFieldLocksForClient } from "../../../utils/crmSyncPermissions.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import { extractPayrollTaxTable } from "../../../utils/budgetCalcHelper.js";
@@ -1009,6 +1010,11 @@ export async function buildPortalKeyDataPayload({
     2: outgoingsHeadersY2.map(headerToYm_),
     3: outgoingsHeadersY3.map(headerToYm_),
   };
+  const outgoingsFyStartYms = {
+    1: outgoingsMonthYms[1]?.[0] || "",
+    2: outgoingsMonthYms[2]?.[0] || "",
+    3: outgoingsMonthYms[3]?.[0] || "",
+  };
 
   const toNumericVal = (rawCell, fmtCell) => {
     if (typeof rawCell === "number" && Number.isFinite(rawCell)) return rawCell;
@@ -1062,6 +1068,7 @@ export async function buildPortalKeyDataPayload({
         deliveryPct,
         isDelivery: deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0,
         isSystemRow: r === 224 || r === 225,
+        fyVisibility: extractOutgoingFyVisibility(relOut),
         ...(relOut?.row_type !== undefined
           ? {
               rowType: relOut.row_type === "header" ? "header" : "item",
@@ -1148,6 +1155,7 @@ export async function buildPortalKeyDataPayload({
         deliveryPct,
         isDelivery: deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0,
         isSystemRow: false,
+        fyVisibility: extractOutgoingFyVisibility(oe),
         ...(oe.row_type !== undefined
           ? {
               rowType: oe.row_type === "header" ? "header" : "item",
@@ -1177,6 +1185,7 @@ export async function buildPortalKeyDataPayload({
     .map((h) => ({
       outgoingItemUuid: h.outgoingItemUuid || null,
       name: h.name,
+      fyVisibility: h.fyVisibility || {},
     }));
   // Dividends: rows 118 to 121 (indices 117 to 120), strictly excluding summary/total rows as in original WebApp
   const dividendsList = parseOutgoingsSection(117, 120).filter((item) => !item.name.toLowerCase().includes("total"));
@@ -2029,6 +2038,7 @@ export async function buildPortalKeyDataPayload({
         3: outgoingsHeadersY3,
       },
       monthYms: outgoingsMonthYms,
+      fyStartYms: outgoingsFyStartYms,
       currentYear: currentOutgoingsYear,
       fyLabels,
       contractors: contractorsList,

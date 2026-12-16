@@ -31,6 +31,7 @@ import {
 } from "./calcEngine/pureRelationalCalcEngine.js";
 import { toNumOrZero, computeBudgetModel } from "./calcEngine/outgoingsCalc.js";
 import { isBudgetPerFyEnabled } from "../utils/budgetCalcHelper.js";
+import { extractOutgoingFyVisibility } from "../utils/outgoingFyVisibilityHelpers.js";
 import { CANONICAL_STATEMENT_SKELETONS } from "./calcEngine/canonicalStatementSkeletonsData.js";
 import {
   formatMoney,
@@ -1927,6 +1928,7 @@ export function extendPortalKeyDataFromSeries(
   const horizonHeaders = {};
   const horizonFyLabels = {};
   const horizonYms = {};
+  const horizonFyStartYms = {};
   for (let y = 1; y <= fyCount; y++) {
     const start = (y - 1) * 12;
     const labels12 = [];
@@ -1938,6 +1940,7 @@ export function extendPortalKeyDataFromSeries(
     }
     horizonHeaders[y] = labels12;
     horizonYms[y] = yms12;
+    horizonFyStartYms[y] = yms12[0] || "";
     horizonFyLabels[y] = deriveFyShortLabel_(yms12, y);
   }
 
@@ -2001,11 +2004,20 @@ export function extendPortalKeyDataFromSeries(
         if (!Array.isArray(monthlyBlocks[y])) monthlyBlocks[y] = Array.from({ length: 12 }, () => []);
       }
 
-      return { ...entry, allocations, rawAllocations, totals, lockedCells, monthlyBlocks };
+      return {
+        ...entry,
+        ...(itemRec || entry?.fyVisibility ? { fyVisibility: extractOutgoingFyVisibility(itemRec || entry) } : {}),
+        allocations,
+        rawAllocations,
+        totals,
+        lockedCells,
+        monthlyBlocks,
+      };
     });
 
   const nextOutHeaders = { ...(prevOut.headers || {}) };
   const nextOutFyLabels = { ...(prevOut.fyLabels || {}) };
+  const nextOutFyStartYms = { ...(prevOut.fyStartYms || {}), ...horizonFyStartYms };
   const nextTxByMonth = { ...(prevOut.transactionsByMonth || {}) };
   const nextVatCashByMonth = { ...(prevOut.vatCashByMonth || {}) };
   const nextVatAccrualByMonth = { ...(prevOut.vatAccrualByMonth || {}) };
@@ -2256,6 +2268,7 @@ export function extendPortalKeyDataFromSeries(
       ...prevOut,
       headers: nextOutHeaders,
       monthYms: horizonYms,
+      fyStartYms: nextOutFyStartYms,
       currentYear: currentOutgoingsYear,
       fyLabels: nextOutFyLabels,
       contractors: extendOutgoingsList(prevOut.contractors),

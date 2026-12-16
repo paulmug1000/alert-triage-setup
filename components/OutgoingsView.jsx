@@ -46,6 +46,13 @@ import {
   formatJobEndDateDisplay,
 } from "../utils/helpers";
 import { resolveSpreadsheetKeyAction, findNextGridCoordinate, scrollGridCellIntoView } from "../utils/spreadsheetNav";
+import {
+  resolvePmaOutgoingsOverlappedFys,
+  evaluatePmaContractorWindowRelevance,
+  doesContractorMatchInboxBills,
+  isOutgoingPinnedInFy,
+  normalizeOutgoingMatchName,
+} from "../utils/outgoingFyVisibilityHelpers";
 
 const formatCurrency = (val) => {
   const s = String(val || "").trim();
@@ -683,6 +690,9 @@ export default function OutgoingsView({
   const [targetInputValue, setTargetInputValue] = useState("");
   const [isSavingTarget, setIsSavingTarget] = useState(false);
   const [contractorSearch, setContractorSearch] = useState("");
+  const [showUnusedContractors, setShowUnusedContractors] = useState(false);
+  const [optimisticContractorFyVis, setOptimisticContractorFyVis] = useState({});
+  const [togglingContractorVisKey, setTogglingContractorVisKey] = useState(null);
   const [showCategoriesModal, setShowCategoriesModal] = useState(false);
   const [collapsedCategories, setCollapsedCategories] = useState(() => new Set());
   const contractorDragArmedKeyRef = useRef(null);
@@ -1105,36 +1115,6 @@ export default function OutgoingsView({
       triggerOrderSavedToast,
     ]
   );
-
-  const displayContractorGroups = React.useMemo(() => {
-    const groups = contractorGrouping?.groups || [];
-    const q = contractorSearch.toLowerCase().trim();
-    if (!q) return groups;
-    return groups
-      .map((grp) => {
-        if ((grp.name || "").toLowerCase().includes(q)) return grp;
-        const matchingItems = grp.items.filter((c) => (c.name || "").toLowerCase().includes(q));
-        return { ...grp, items: matchingItems };
-      })
-      .filter((grp) => grp.items.length > 0 || (grp.name || "").toLowerCase().includes(q));
-  }, [contractorGrouping, contractorSearch]);
-
-  const filteredContractors = React.useMemo(() => {
-    if (!contractorGrouping?.hasCategories) {
-      const list = (outgoingsData?.contractors || []).filter((c) => !isContractorCategoryHeader(c));
-      if (!contractorSearch.trim()) return list;
-      const q = contractorSearch.toLowerCase().trim();
-      return list.filter((c) => (c.name || "").toLowerCase().includes(q));
-    }
-    const isSearching = Boolean(contractorSearch.trim());
-    const out = [];
-    for (const grp of displayContractorGroups) {
-      if (isSearching || !collapsedCategories.has(grp.key)) {
-        out.push(...grp.items);
-      }
-    }
-    return out;
-  }, [contractorGrouping, outgoingsData?.contractors, contractorSearch, displayContractorGroups, collapsedCategories]);
 
   const filteredDirectCostsJobs = React.useMemo(() => {
     const list = directCostsJobs || [];
@@ -1902,6 +1882,239 @@ export default function OutgoingsView({
     [outgoingsData, outgoingsMonthOffset]
   );
 
+  const windowFyInfo = useMemo(
+    () => resolvePmaOutgoingsOverlappedFys(outgoingsData?.months || [], visibleMonths),
+    [outgoingsData?.months, visibleMonths]
+  );
+
+  const activeInboxBillsForMatch = useMemo(() => {
+    if (selectedInboxAppIds.size > 0) {
+      return displayedInbox.filter((e) => selectedInboxAppIds.has(e.appId));
+    }
+    return outgoingsPlacing ? [outgoingsPlacing] : [];
+  }, [selectedInboxAppIds, displayedInbox, outgoingsPlacing]);
+
+  const contractorRelevanceInfo = useMemo(() => {
+    const byKey = new Map();
+    const unusedContractors = [];
+    const list = (outgoingsData?.contractors || []).filter((c) => !isContractorCategoryHeader(c));
+    const pendingCellKeys =
+      pendingContractorUpdatesRef.current && pendingContractorUpdatesRef.current.size > 0
+        ? new Set(pendingContractorUpdatesRef.current.keys())
+        : null;
+
+    for (const c of list) {
+      const cKey = c?.outgoingItemUuid ? `uuid:${c.outgoingItemUuid}` : `row:${c?.sheetRow}`;
+      const rel = evaluatePmaContractorWindowRelevance(c, windowFyInfo.overlappedBands, {
+        optimisticVis: optimisticContractorFyVis[cKey] || null,
+        pendingCellKeys,
+      });
+      const inboxMatched = !rel.isRelevant && doesContractorMatchInboxBills(c, activeInboxBillsForMatch);
+      const entry = { ...rel, inboxMatched };
+      byKey.set(cKey, entry);
+      if (c?.name) byKey.set(`name:${normalizeOutgoingMatchName(c.name)}`, entry);
+      if (!rel.isRelevant) {
+        unusedContractors.push(c);
+      }
+    }
+    return {
+      byKey,
+      unusedContractors,
+      unusedCount: unusedContractors.length,
+    };
+  }, [outgoingsData?.contractors, windowFyInfo.overlappedBands, optimisticContractorFyVis, activeInboxBillsForMatch]);
+
+  const categoryHeaderByName = useMemo(() => {
+    const map = new Map();
+    for (const cat of outgoingsData?.contractorCategories || []) {
+      const nm = normalizeOutgoingMatchName(cat?.name);
+      if (nm) map.set(nm, cat);
+    }
+    return map;
+  }, [outgoingsData?.contractorCategories]);
+
+  const displayContractorGroups = useMemo(() => {
+    const groups = contractorGrouping?.groups || [];
+    const q = contractorSearch.toLowerCase().trim();
+    const isSearching = Boolean(q);
+    const isDragging = Boolean(contractorRowDrag);
+
+    const out = [];
+    for (const grp of groups) {
+      const catMatchesSearch = isSearching && (grp.name || "").toLowerCase().includes(q);
+      const filteredItems = grp.items.filter((c) => {
+        const cKey = c?.outgoingItemUuid ? `uuid:${c.outgoingItemUuid}` : `row:${c?.sheetRow}`;
+        const rel = contractorRelevanceInfo.byKey.get(cKey) || contractorRelevanceInfo.byKey.get(`name:${normalizeOutgoingMatchName(c?.name)}`);
+        const matchesSearch = !isSearching || catMatchesSearch || (c.name || "").toLowerCase().includes(q);
+        if (!matchesSearch) return false;
+        return Boolean(
+          rel?.isRelevant ||
+            rel?.inboxMatched ||
+            showUnusedContractors ||
+            isSearching
+        );
+      });
+
+      const headerObj = !grp.isUncategorised ? categoryHeaderByName.get(normalizeOutgoingMatchName(grp.name)) : null;
+      const isHeaderPinned = Boolean(
+        headerObj &&
+          windowFyInfo.overlappedFyStartYms.some((ym) => isOutgoingPinnedInFy(headerObj, ym))
+      );
+
+      if (
+        filteredItems.length === 0 &&
+        !showUnusedContractors &&
+        !catMatchesSearch &&
+        !isDragging &&
+        !isHeaderPinned
+      ) {
+        continue;
+      }
+      out.push({ ...grp, items: filteredItems });
+    }
+    return out;
+  }, [
+    contractorGrouping,
+    contractorSearch,
+    contractorRowDrag,
+    contractorRelevanceInfo,
+    showUnusedContractors,
+    categoryHeaderByName,
+    windowFyInfo.overlappedFyStartYms,
+  ]);
+
+  const filteredContractors = useMemo(() => {
+    const q = contractorSearch.toLowerCase().trim();
+    const isSearching = Boolean(q);
+    if (!contractorGrouping?.hasCategories) {
+      const list = (outgoingsData?.contractors || []).filter((c) => !isContractorCategoryHeader(c));
+      return list.filter((c) => {
+        const cKey = c?.outgoingItemUuid ? `uuid:${c.outgoingItemUuid}` : `row:${c?.sheetRow}`;
+        const rel = contractorRelevanceInfo.byKey.get(cKey) || contractorRelevanceInfo.byKey.get(`name:${normalizeOutgoingMatchName(c?.name)}`);
+        const matchesSearch = !isSearching || (c.name || "").toLowerCase().includes(q);
+        if (!matchesSearch) return false;
+        return Boolean(rel?.isRelevant || rel?.inboxMatched || showUnusedContractors || isSearching);
+      });
+    }
+    const out = [];
+    for (const grp of displayContractorGroups) {
+      if (isSearching || !collapsedCategories.has(grp.key)) {
+        out.push(...grp.items);
+      }
+    }
+    return out;
+  }, [
+    contractorGrouping,
+    outgoingsData?.contractors,
+    contractorSearch,
+    contractorRelevanceInfo,
+    showUnusedContractors,
+    displayContractorGroups,
+    collapsedCategories,
+  ]);
+
+  const handleSetContractorFyVisibility = useCallback(
+    async (targetContractors = [], visibility = "pinned") => {
+      const cId = resolvedClientForVendor?.clientId || effectiveClientId || "";
+      const cName = resolvedClientForVendor?.clientName || effectiveClientName || "";
+      const fyStartYms = windowFyInfo.overlappedFyStartYms || [];
+      const fyStartYm = windowFyInfo.primaryFyStartYm || fyStartYms[0] || "";
+      if (!cId || !canEditContractors || !fyStartYm || !Array.isArray(targetContractors) || targetContractors.length === 0) {
+        return false;
+      }
+
+      const cleanVis = visibility === "hidden" ? "hidden" : "pinned";
+      const targetFys = fyStartYms.length > 0 ? fyStartYms : [fyStartYm];
+      const items = targetContractors.map((c) => ({
+        ...(c.outgoingItemUuid ? { outgoingItemUuid: c.outgoingItemUuid } : {}),
+        ...(c.sheetRow != null ? { sheetRow: c.sheetRow } : {}),
+        section: "contractor",
+        name: c.name || "",
+      }));
+
+      const prevSnapshot = {};
+      const firstKey = targetContractors.length === 1
+        ? (targetContractors[0]?.outgoingItemUuid ? `uuid:${targetContractors[0].outgoingItemUuid}` : `row:${targetContractors[0]?.sheetRow}`)
+        : `batch:${targetContractors.length}`;
+      setTogglingContractorVisKey(firstKey);
+
+      setOptimisticContractorFyVis((prev) => {
+        const next = { ...prev };
+        for (const c of targetContractors) {
+          const cKey = c?.outgoingItemUuid ? `uuid:${c.outgoingItemUuid}` : `row:${c?.sheetRow}`;
+          prevSnapshot[cKey] = prev[cKey];
+          const patch = { ...(prev[cKey] || {}) };
+          for (const ym of targetFys) patch[ym] = cleanVis;
+          next[cKey] = patch;
+        }
+        return next;
+      });
+
+      try {
+        const res = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_outgoing_fy_visibility",
+            clientId: cId,
+            clientName: cName,
+            fyStartYm,
+            fyStartYms: targetFys,
+            visibility: cleanVis,
+            items,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error || "Failed to update contractor visibility.");
+        }
+        const clientToReload = resolvedClientForVendor || effectiveClientObj || outgoingsClientRef.current;
+        if (clientToReload?.clientId && typeof invalidateCachedClientData === "function") {
+          invalidateCachedClientData(clientToReload.clientId, "outgoings");
+        }
+        if (clientToReload) {
+          await loadOutgoings(clientToReload, true, true);
+        }
+        setOptimisticContractorFyVis((prev) => {
+          const next = { ...prev };
+          for (const c of targetContractors) {
+            const cKey = c?.outgoingItemUuid ? `uuid:${c.outgoingItemUuid}` : `row:${c?.sheetRow}`;
+            delete next[cKey];
+          }
+          return next;
+        });
+        return true;
+      } catch (err) {
+        console.error("Set contractor FY visibility error:", err);
+        setOptimisticContractorFyVis((prev) => {
+          const next = { ...prev };
+          for (const [k, oldVal] of Object.entries(prevSnapshot)) {
+            if (oldVal === undefined) delete next[k];
+            else next[k] = oldVal;
+          }
+          return next;
+        });
+        const msg = err?.message || "Failed to update contractor visibility.";
+        setOutgoingsNotice(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+        return false;
+      } finally {
+        setTogglingContractorVisKey(null);
+      }
+    },
+    [
+      resolvedClientForVendor,
+      effectiveClientId,
+      effectiveClientName,
+      effectiveClientObj,
+      windowFyInfo.overlappedFyStartYms,
+      windowFyInfo.primaryFyStartYm,
+      canEditContractors,
+      invalidateCachedClientData,
+      loadOutgoings,
+      isAdmin,
+    ]
+  );
+
   const totalMonthsCount = outgoingsData?.months?.length || 0;
   const maxOutgoingsMonthOffset = Math.max(0, totalMonthsCount - OUTGOINGS_WINDOW);
   const canScrollMonthsBack = outgoingsMonthOffset > 0;
@@ -2078,6 +2291,9 @@ export default function OutgoingsView({
     setContractorSaveStatus("idle");
     setCollapsedCategories(new Set());
     setContractorSearch("");
+    setShowUnusedContractors(false);
+    setOptimisticContractorFyVis({});
+    setTogglingContractorVisKey(null);
     setDirectCostsJobSearch("");
     setDirectCostsShowAll(false);
     setExpandedRetainerKeys(new Set());
@@ -3273,18 +3489,33 @@ export default function OutgoingsView({
           outgoingsClient={resolvedClientForVendor || effectiveClientObj || outgoingsClient}
           categories={contractorGrouping.categories}
           defaultCategoryName={outgoingsNewVendor?.categoryName || ""}
+          fyStartYm={windowFyInfo.primaryFyStartYm}
+          unusedContractors={contractorRelevanceInfo.unusedContractors}
           onClose={() => setOutgoingsNewVendor(null)}
           onCreated={async (newVendor) => {
             if (newVendor?.name) {
               setOutgoingsData(prev => {
                 if (!prev) return prev;
                 const existing = prev.contractors || [];
-                const alreadyExists = existing.some(c =>
-                  (newVendor.outgoingItemUuid && c.outgoingItemUuid === newVendor.outgoingItemUuid) ||
-                  (newVendor.sheetRow != null && c.sheetRow === newVendor.sheetRow)
-                );
-                if (alreadyExists) {
-                  return prev;
+                const targetNorm = normalizeOutgoingMatchName(newVendor.name);
+                let matched = false;
+                const updatedList = existing.map(c => {
+                  const isMatch =
+                    (newVendor.outgoingItemUuid && c.outgoingItemUuid === newVendor.outgoingItemUuid) ||
+                    (newVendor.sheetRow != null && c.sheetRow === newVendor.sheetRow) ||
+                    normalizeOutgoingMatchName(c.name) === targetNorm;
+                  if (isMatch) {
+                    matched = true;
+                    return {
+                      ...c,
+                      ...newVendor,
+                      fyVisibility: { ...(c.fyVisibility || {}), ...(newVendor.fyVisibility || {}) },
+                    };
+                  }
+                  return c;
+                });
+                if (matched) {
+                  return { ...prev, contractors: updatedList };
                 }
                 return {
                   ...prev,
@@ -3348,6 +3579,7 @@ export default function OutgoingsView({
         surface="pma"
         clientId={resolvedClientForVendor?.clientId || effectiveClientId || ""}
         clientName={resolvedClientForVendor?.clientName || effectiveClientName || ""}
+        fyStartYm={windowFyInfo.primaryFyStartYm}
         categories={contractorGrouping.categories}
         contractors={contractorGrouping.realContractors}
         isReadOnly={!canEditContractors}
@@ -4418,6 +4650,27 @@ export default function OutgoingsView({
                     {allCategoriesCollapsed ? "Expand all" : "Collapse all"}
                   </button>
                 )}
+                {contractorRelevanceInfo.unusedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowUnusedContractors((prev) => !prev)}
+                    style={{
+                      padding: "6px 11px",
+                      background: showUnusedContractors ? "#eff6ff" : "#ffffff",
+                      color: showUnusedContractors ? "#1d4ed8" : "#475569",
+                      border: `1px solid ${showUnusedContractors ? "#93c5fd" : "#cbd5e1"}`,
+                      borderRadius: "999px",
+                      fontSize: "12px",
+                      fontWeight: "600",
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {showUnusedContractors
+                      ? `Hide unused (${contractorRelevanceInfo.unusedCount})`
+                      : `Show unused (${contractorRelevanceInfo.unusedCount})`}
+                  </button>
+                )}
               </div>
 
               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -4794,6 +5047,10 @@ export default function OutgoingsView({
                   {(() => {
                     const renderContractorRow = (contractor, rowIdx) => {
                       const itemUuid = contractor.outgoingItemUuid || "";
+                      const cKey = itemUuid ? `uuid:${itemUuid}` : `row:${contractor.sheetRow}`;
+                      const rel = contractorRelevanceInfo.byKey.get(cKey) || contractorRelevanceInfo.byKey.get(`name:${normalizeOutgoingMatchName(contractor.name)}`);
+                      const isUnusedRow = Boolean(rel && !rel.isRelevant);
+                      const isTogglingThis = togglingContractorVisKey === cKey;
                       const canDragThisItem = Boolean(canDragContractors && itemUuid);
                       const isDraggingThisItem =
                         contractorRowDrag?.kind === "contractor" && contractorRowDrag.id === itemUuid;
@@ -4885,7 +5142,7 @@ export default function OutgoingsView({
                           transition: "background-color 0.35s ease",
                         }}
                       >
-                        <td style={{ padding: "8px 12px", borderBottom: "1px solid #eee", borderRight: "1px solid #e0e0e0", fontSize: "12px", background: rowBg, position: "sticky", left: 0, zIndex: 10, verticalAlign: "top", boxShadow: itemDropBoxShadow, transition: "background-color 0.35s ease" }}>
+                        <td style={{ padding: "8px 12px", borderBottom: "1px solid #eee", borderRight: "1px solid #e0e0e0", fontSize: "12px", background: rowBg, position: "sticky", left: 0, zIndex: 10, verticalAlign: "top", boxShadow: itemDropBoxShadow, transition: "background-color 0.35s ease", opacity: isUnusedRow && !rel?.inboxMatched ? 0.85 : 1 }}>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "6px", paddingLeft: contractorGrouping.hasCategories ? "10px" : 0 }}>
                             {canEditContractors && itemUuid && (
                               <span
@@ -4933,23 +5190,80 @@ export default function OutgoingsView({
                             onMouseEnter={e => { e.currentTarget.style.backgroundColor = "#eef2ff"; }}
                             onMouseLeave={e => { e.currentTarget.style.backgroundColor = "transparent"; }}
                           >
-                            <div style={{ fontWeight: "600", color: "#1e293b", display: "flex", alignItems: "center", gap: "5px" }}>
+                            <div style={{ fontWeight: "600", color: isUnusedRow ? "#64748b" : "#1e293b", display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
                               <span style={{ textDecoration: "underline", textDecorationStyle: "dotted", textDecorationColor: "#94a3b8", textUnderlineOffset: "3px" }}>
                                 {contractor.name}
                               </span>
                               <span style={{ fontSize: "11px", color: "#3b82f6", opacity: 0.8 }} title="Edit contractor">✎</span>
+                              {isUnusedRow && (
+                                <span
+                                  style={{
+                                    fontSize: "10px",
+                                    fontWeight: "600",
+                                    color: rel?.inboxMatched ? "#1d4ed8" : "#64748b",
+                                    background: rel?.inboxMatched ? "#eff6ff" : "#f1f5f9",
+                                    border: `1px solid ${rel?.inboxMatched ? "#bfdbfe" : "#cbd5e1"}`,
+                                    borderRadius: "999px",
+                                    padding: "0px 6px",
+                                  }}
+                                >
+                                  {rel?.inboxMatched ? "Matched" : "Unused"}
+                                </span>
+                              )}
                             </div>
                             <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
                               VAT:{contractor.vatFlag || "Yes"} · Inv:{contractor.invTiming || "Next"} · Pay:{contractor.payTiming || "Next"} · Del:{contractor.deliveryPct || "100%"}
                             </div>
                           </div>
-                          <button
-                            onClick={() => {
-                              const curM = visibleMonths.find(m => isCurrentMonth(m.label)) || visibleMonths[3] || visibleMonths[0];
-                              if (curM) setOutgoingsEstimate({ contractor, colLetter: curM.colLetter, monthLabel: curM.label });
-                            }}
-                            title="Add estimate"
-                            style={{ background: "none", border: "1px solid #ddd", borderRadius: "4px", cursor: "pointer", color: "#888", fontSize: "16px", padding: "0 5px", lineHeight: "18px", flexShrink: 0, marginLeft: "4px" }}>+</button>
+                          <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0, marginLeft: "4px" }}>
+                            {canEditContractors && rel?.canPin && windowFyInfo.primaryFyStartYm && (
+                              <button
+                                type="button"
+                                disabled={Boolean(togglingContractorVisKey)}
+                                onClick={() => handleSetContractorFyVisibility([contractor], "pinned")}
+                                title="Keep visible in this window"
+                                style={{
+                                  background: "#eff6ff",
+                                  border: "1px solid #bfdbfe",
+                                  borderRadius: "4px",
+                                  cursor: togglingContractorVisKey ? "wait" : "pointer",
+                                  color: "#1d4ed8",
+                                  fontSize: "10.5px",
+                                  fontWeight: "600",
+                                  padding: "2px 6px",
+                                }}
+                              >
+                                {isTogglingThis ? "..." : "Pin"}
+                              </button>
+                            )}
+                            {canEditContractors && rel?.canHide && windowFyInfo.primaryFyStartYm && (
+                              <button
+                                type="button"
+                                disabled={Boolean(togglingContractorVisKey)}
+                                onClick={() => handleSetContractorFyVisibility([contractor], "hidden")}
+                                title="Hide unused contractor from this window"
+                                style={{
+                                  background: "#f8fafc",
+                                  border: "1px solid #cbd5e1",
+                                  borderRadius: "4px",
+                                  cursor: togglingContractorVisKey ? "wait" : "pointer",
+                                  color: "#475569",
+                                  fontSize: "10.5px",
+                                  fontWeight: "600",
+                                  padding: "2px 6px",
+                                }}
+                              >
+                                {isTogglingThis ? "..." : "Hide"}
+                              </button>
+                            )}
+                            <button
+                              onClick={() => {
+                                const curM = visibleMonths.find(m => isCurrentMonth(m.label)) || visibleMonths[3] || visibleMonths[0];
+                                if (curM) setOutgoingsEstimate({ contractor, colLetter: curM.colLetter, monthLabel: curM.label });
+                              }}
+                              title="Add estimate"
+                              style={{ background: "none", border: "1px solid #ddd", borderRadius: "4px", cursor: "pointer", color: "#888", fontSize: "16px", padding: "0 5px", lineHeight: "18px" }}>+</button>
+                          </div>
                         </div>
                       </td>
                       {visibleMonths.map((m, monthIdx) => {
@@ -5473,30 +5787,59 @@ export default function OutgoingsView({
                     const isSearching = Boolean(contractorSearch.trim());
 
                     if (contractorGrouping.hasCategories) {
-                      if (isSearching && filteredContractors.length === 0 && displayContractorGroups.length === 0) {
+                      if (displayContractorGroups.length === 0) {
                         return (
                           <tr>
                             <td colSpan={visibleMonths.length + 1} style={{ padding: "32px", textAlign: "center", color: "#64748b" }}>
-                              <div style={{ marginBottom: "10px" }}>No matching vendors found.</div>
-                              <button
-                                type="button"
-                                onClick={() => setOutgoingsNewVendor({})}
-                                style={{
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  gap: "6px",
-                                  padding: "6px 14px",
-                                  background: "#f0f4ff",
-                                  border: "1px solid #c5cff0",
-                                  borderRadius: "6px",
-                                  color: "#1a56db",
-                                  fontSize: "12px",
-                                  fontWeight: "600",
-                                  cursor: "pointer"
-                                }}
-                              >
-                                <span style={{ fontSize: "14px", lineHeight: "1" }}>+</span> Add new vendor
-                              </button>
+                              <div style={{ marginBottom: "10px" }}>
+                                {isSearching
+                                  ? "No matching vendors found."
+                                  : contractorRelevanceInfo.unusedCount > 0
+                                    ? "No active contractors in this window."
+                                    : "No vendors found."}
+                              </div>
+                              <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap", justifyContent: "center" }}>
+                                {!isSearching && contractorRelevanceInfo.unusedCount > 0 && !showUnusedContractors && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowUnusedContractors(true)}
+                                    style={{
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      gap: "6px",
+                                      padding: "6px 14px",
+                                      background: "#ffffff",
+                                      border: "1px solid #cbd5e1",
+                                      borderRadius: "6px",
+                                      color: "#334155",
+                                      fontSize: "12px",
+                                      fontWeight: "600",
+                                      cursor: "pointer"
+                                    }}
+                                  >
+                                    Show unused ({contractorRelevanceInfo.unusedCount})
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setOutgoingsNewVendor({})}
+                                  style={{
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: "6px",
+                                    padding: "6px 14px",
+                                    background: "#f0f4ff",
+                                    border: "1px solid #c5cff0",
+                                    borderRadius: "6px",
+                                    color: "#1a56db",
+                                    fontSize: "12px",
+                                    fontWeight: "600",
+                                    cursor: "pointer"
+                                  }}
+                                >
+                                  <span style={{ fontSize: "14px", lineHeight: "1" }}>+</span> Add new vendor
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -5818,26 +6161,55 @@ export default function OutgoingsView({
                       return (
                         <tr>
                           <td colSpan={visibleMonths.length + 1} style={{ padding: "32px", textAlign: "center", color: "#64748b" }}>
-                            <div style={{ marginBottom: "10px" }}>No matching vendors found.</div>
-                            <button
-                              type="button"
-                              onClick={() => setOutgoingsNewVendor({})}
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "6px",
-                                padding: "6px 14px",
-                                background: "#f0f4ff",
-                                border: "1px solid #c5cff0",
-                                borderRadius: "6px",
-                                color: "#1a56db",
-                                fontSize: "12px",
-                                fontWeight: "600",
-                                cursor: "pointer"
-                              }}
-                            >
-                              <span style={{ fontSize: "14px", lineHeight: "1" }}>+</span> Add new vendor
-                            </button>
+                            <div style={{ marginBottom: "10px" }}>
+                              {isSearching
+                                ? "No matching vendors found."
+                                : contractorRelevanceInfo.unusedCount > 0
+                                  ? "No active contractors in this window."
+                                  : "No matching vendors found."}
+                            </div>
+                            <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap", justifyContent: "center" }}>
+                              {!isSearching && contractorRelevanceInfo.unusedCount > 0 && !showUnusedContractors && (
+                                <button
+                                  type="button"
+                                  onClick={() => setShowUnusedContractors(true)}
+                                  style={{
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: "6px",
+                                    padding: "6px 14px",
+                                    background: "#ffffff",
+                                    border: "1px solid #cbd5e1",
+                                    borderRadius: "6px",
+                                    color: "#334155",
+                                    fontSize: "12px",
+                                    fontWeight: "600",
+                                    cursor: "pointer"
+                                  }}
+                                >
+                                  Show unused ({contractorRelevanceInfo.unusedCount})
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setOutgoingsNewVendor({})}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "6px",
+                                  padding: "6px 14px",
+                                  background: "#f0f4ff",
+                                  border: "1px solid #c5cff0",
+                                  borderRadius: "6px",
+                                  color: "#1a56db",
+                                  fontSize: "12px",
+                                  fontWeight: "600",
+                                  cursor: "pointer"
+                                }}
+                              >
+                                <span style={{ fontSize: "14px", lineHeight: "1" }}>+</span> Add new vendor
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );

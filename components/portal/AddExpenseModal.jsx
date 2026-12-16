@@ -4,8 +4,17 @@ import Spinner from "../Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { normalizeOutgoingMatchName } from "../../utils/outgoingFyVisibilityHelpers";
 
-export default function AddExpenseModal({ clientId, clientName, onClose, onSuccess }) {
+export default function AddExpenseModal({
+  clientId,
+  clientName,
+  fyStartYm = "",
+  fyLabel = "",
+  unusedItems = [],
+  onClose,
+  onSuccess,
+}) {
   const [name, setName] = useState("");
   const [expenseType, setExpenseType] = useState("delivery"); // 'delivery' | 'non-delivery'
   const [vat, setVat] = useState("Yes");
@@ -46,6 +55,7 @@ export default function AddExpenseModal({ clientId, clientName, onClose, onSucce
           paymentTiming: "Curr",
           deliveryPct: expenseType === "delivery" ? "100%" : "0%",
           isDelivery: expenseType === "delivery",
+          ...(fyStartYm ? { fyStartYm } : {}),
         }),
       });
 
@@ -147,7 +157,7 @@ export default function AddExpenseModal({ clientId, clientName, onClose, onSucce
               +
             </div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
-              Add New Expense
+              Add new expense
             </h3>
           </div>
           <button
@@ -208,6 +218,45 @@ export default function AddExpenseModal({ clientId, clientName, onClose, onSucce
                 autoFocus
                 style={inputStyle}
               />
+              {unusedItems.length > 0 && (() => {
+                const qNorm = normalizeOutgoingMatchName(name);
+                const suggestions = (qNorm
+                  ? unusedItems.filter((it) => normalizeOutgoingMatchName(it?.name).includes(qNorm))
+                  : unusedItems
+                ).slice(0, 6);
+                if (suggestions.length === 0) return null;
+                return (
+                  <div style={{ marginTop: "8px", display: "flex", flexWrap: "wrap", gap: "5px", alignItems: "center" }}>
+                    <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                      Reuse from other financial years{fyLabel ? ` for ${fyLabel}` : ""}:
+                    </span>
+                    {suggestions.map((it) => (
+                      <button
+                        key={it.outgoingItemUuid || it.id || it.name}
+                        type="button"
+                        onClick={() => {
+                          setName(it.name || "");
+                          setExpenseType(it.isDelivery === false || String(it.deliveryPct || "") === "0%" ? "non-delivery" : "delivery");
+                          if (it.vat === "Yes" || it.vat === "No") setVat(it.vat);
+                        }}
+                        style={{
+                          padding: "2px 8px",
+                          fontSize: "11px",
+                          fontWeight: 600,
+                          borderRadius: "999px",
+                          border: "1px solid #bfdbfe",
+                          background: "#eff6ff",
+                          color: "#1d4ed8",
+                          cursor: "pointer",
+                        }}
+                        title={`Select existing expense "${it.name}"`}
+                      >
+                        {it.name}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Delivery vs Non-delivery */}

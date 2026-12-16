@@ -54,6 +54,7 @@ export {
   handleUpdateOutgoingsVendor,
   handleGetOutgoings,
   handleManageContractorCategories,
+  handleSetOutgoingFyVisibility,
   computeOutgoingsDefaultDates_,
   sanitizeOutgNotesVal_,
   buildUpdatedCosNote_,

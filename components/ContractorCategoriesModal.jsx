@@ -15,6 +15,7 @@ export default function ContractorCategoriesModal({
   surface = "portal", // 'portal' | 'pma'
   clientId = null,
   clientName = "",
+  fyStartYm = "",
   categories = [],
   contractors = [],
   isReadOnly = false,
@@ -136,7 +137,11 @@ export default function ContractorCategoriesModal({
     setBusyKey("create");
     setError("");
     try {
-      const res = await callCategoryApi({ action: "create", name: clean });
+      const res = await callCategoryApi({
+        action: "create",
+        name: clean,
+        ...(fyStartYm ? { fyStartYm } : {}),
+      });
       setNewCategoryName("");
       await onChanged?.(res);
     } catch (err) {

@@ -20,6 +20,7 @@ import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { resolveSpreadsheetKeyAction, findNextGridCoordinate, scrollGridCellIntoView } from "../utils/spreadsheetNav";
+import { evaluatePmaExpenseFyRelevance, normalizeOutgoingMatchName } from "../utils/outgoingFyVisibilityHelpers";
 
 const getExpRowKey = (e) => (e?.outgoingItemUuid ? `uuid:${e.outgoingItemUuid}` : `row:${e?.sheetRow}`);
 
@@ -623,6 +624,9 @@ export default function ExpensesView({
   const [selectedFyIdx, setSelectedFyIdx] = useState(() => expensesData?.defaultFyIndex ?? 0);
   const [searchTerm, setSearchTerm] = useState("");
   const [activeTab, setActiveTab] = useState("all"); // "all" | "delivery" | "non-delivery"
+  const [showUnusedExpenses, setShowUnusedExpenses] = useState(false);
+  const [optimisticFyVis, setOptimisticFyVis] = useState({}); // { [rowKey]: { [fyStartYm]: "pinned"|"hidden" } }
+  const [togglingVisKey, setTogglingVisKey] = useState(null);
   const [draggingRow, setDraggingRow] = useState(null); // { sheetRow, isDelivery }
   const [dragOverSection, setDragOverSection] = useState(null); // "delivery" | "nonDelivery"
 
@@ -799,6 +803,9 @@ export default function ExpensesView({
     setSaveStatus("idle");
     setSearchTerm("");
     setActiveTab("all");
+    setShowUnusedExpenses(false);
+    setOptimisticFyVis({});
+    setTogglingVisKey(null);
     setBudgetExpensesData(null);
     setBudgetLoading(false);
     setBudgetError(null);
@@ -894,6 +901,7 @@ export default function ExpensesView({
       }
       const normalizedData = normalizeExpensesPayload(data);
       setExpensesData(normalizedData);
+      setOptimisticFyVis({});
       if (!silent) {
         setSelectedFyIdx(normalizedData.defaultFyIndex ?? 0);
       }
@@ -953,8 +961,72 @@ export default function ExpensesView({
 
   const currentFy = expensesData?.fyConfigs?.[selectedFyIdx] || null;
   const currentTotals = expensesData?.totals?.[currentFy?.id] || null;
+  const activeFyStartYm = String(currentFy?.fyStartYm || currentFy?.monthCols?.[0]?.isoMonth || "").trim();
 
-  // Split populated expenses into Delivery and Non-Delivery
+  const currencySymbol = useMemo(() => detectCurrencySymbol(expensesData), [expensesData]);
+  const thousandsSeparator = useMemo(
+    () => detectThousandsSeparator(expensesData, currencySymbol),
+    [expensesData, currencySymbol]
+  );
+
+  const txnCategoriesByFyMonth = useMemo(() => {
+    const map = {};
+    const txByMonth = expensesData?.transactionsByMonth || {};
+    const fyKeys = Object.keys(txByMonth)
+      .map(Number)
+      .filter((n) => Number.isInteger(n) && n >= 1);
+    const years = fyKeys.length > 0 ? fyKeys : [1, 2, 3];
+    years.forEach((yr) => {
+      const monthsArr = Array.isArray(txByMonth[yr]) ? txByMonth[yr] : [];
+      map[yr] = monthsArr.map((txns) => {
+        const set = new Set();
+        (Array.isArray(txns) ? txns : []).forEach((t) => {
+          const norm = normalizeTxnCategoryName(t?.c);
+          if (norm) set.add(norm);
+        });
+        return set;
+      });
+    });
+    return map;
+  }, [expensesData?.transactionsByMonth]);
+
+  const fyTxnCategorySet = useMemo(() => {
+    const out = new Set();
+    const yrMonths = txnCategoriesByFyMonth?.[selectedFyIdx + 1] || [];
+    for (const mSet of yrMonths) {
+      if (!(mSet instanceof Set)) continue;
+      for (const item of mSet) out.add(item);
+    }
+    return out;
+  }, [txnCategoriesByFyMonth, selectedFyIdx]);
+
+  const expenseRelevanceByKey = useMemo(() => {
+    const map = new Map();
+    const unusedNonSystemExpenses = [];
+    let unusedCount = 0;
+    const populated = (expensesData?.expenses || []).filter((e) => e.isPopulated);
+    for (const exp of populated) {
+      const rKey = getExpRowKey(exp);
+      const rel = evaluatePmaExpenseFyRelevance(exp, currentFy, {
+        txnCategorySetForFy: fyTxnCategorySet,
+        optimisticVis: optimisticFyVis[rKey] || null,
+        thousandsSeparator,
+      });
+      map.set(rKey, rel);
+      if (!rel.isRelevant) {
+        unusedCount += 1;
+        if (!exp.isSystemRow) {
+          unusedNonSystemExpenses.push(exp);
+        }
+      }
+    }
+    return { map, unusedCount, unusedNonSystemExpenses };
+  }, [expensesData?.expenses, currentFy, fyTxnCategorySet, optimisticFyVis, thousandsSeparator]);
+
+  const unusedExpensesCount = expenseRelevanceByKey.unusedCount;
+  const unusedNonSystemExpenses = expenseRelevanceByKey.unusedNonSystemExpenses;
+
+  // Split populated expenses into Delivery and Non-Delivery (filtered per FY relevance)
   const { deliveryExpenses, nonDeliveryExpenses } = useMemo(() => {
     const list = (expensesData?.expenses || []).filter((e) => e.isPopulated);
     const q = searchTerm.toLowerCase().trim();
@@ -963,8 +1035,11 @@ export default function ExpensesView({
     const nonDel = [];
 
     list.forEach((e) => {
+      const rel = expenseRelevanceByKey.map.get(getExpRowKey(e));
+      const isRel = rel ? rel.isRelevant : true;
       const matches = !q || e.category.toLowerCase().includes(q) || String(e.sheetRow).includes(q);
       if (!matches) return;
+      if (!isRel && !showUnusedExpenses && !q) return;
 
       if (e.isDelivery) {
         del.push(e);
@@ -974,7 +1049,7 @@ export default function ExpensesView({
     });
 
     return { deliveryExpenses: del, nonDeliveryExpenses: nonDel };
-  }, [expensesData?.expenses, searchTerm]);
+  }, [expensesData?.expenses, searchTerm, expenseRelevanceByKey, showUnusedExpenses]);
 
   // Visual row order and index maps for keyboard navigation and vertical/horizontal drag-to-fill
   const visibleRows = useMemo(() => {
@@ -1800,33 +1875,10 @@ export default function ExpensesView({
   }, [contextMenu, columnMenu]);
 
   // ── COLUMN / FY / BUDGET BULK COPY ENGINE ──────────────────────────────────
-  const currencySymbol = useMemo(() => detectCurrencySymbol(expensesData), [expensesData]);
-  const thousandsSeparator = useMemo(
-    () => detectThousandsSeparator(expensesData, currencySymbol),
-    [expensesData, currencySymbol]
-  );
-
   const outgoingsAdapter = useMemo(
     () => buildPmaExpensesOutgoingsAdapter(expensesData, thousandsSeparator),
     [expensesData, thousandsSeparator]
   );
-
-  const txnCategoriesByFyMonth = useMemo(() => {
-    const map = {};
-    const txByMonth = expensesData?.transactionsByMonth || {};
-    [1, 2, 3].forEach((yr) => {
-      const monthsArr = Array.isArray(txByMonth[yr]) ? txByMonth[yr] : [];
-      map[yr] = monthsArr.map((txns) => {
-        const set = new Set();
-        (Array.isArray(txns) ? txns : []).forEach((t) => {
-          const norm = normalizeTxnCategoryName(t?.c);
-          if (norm) set.add(norm);
-        });
-        return set;
-      });
-    });
-    return map;
-  }, [expensesData?.transactionsByMonth]);
 
   const { allPopulatedDelivery, allPopulatedNonDelivery } = useMemo(() => {
     const del = [];
@@ -2018,6 +2070,25 @@ export default function ExpensesView({
       hasAnyNonZeroInFy: totalsArr.some((v) => v !== 0),
     };
   }, [selectedFyIdx, expensesData?.fyConfigs, fyMonthTotals]);
+
+  const prevFyBringOverCandidates = useMemo(() => {
+    if (!isAdmin || selectedFyIdx <= 0 || !expensesData?.fyConfigs?.length || !activeFyStartYm) return [];
+    const prevFy = expensesData.fyConfigs[selectedFyIdx - 1];
+    if (!prevFy) return [];
+    const prevTxnSet = new Set();
+    for (const mSet of txnCategoriesByFyMonth?.[selectedFyIdx] || []) {
+      if (!(mSet instanceof Set)) continue;
+      for (const name of mSet) prevTxnSet.add(name);
+    }
+    return unusedNonSystemExpenses.filter((exp) => {
+      const prevRel = evaluatePmaExpenseFyRelevance(exp, prevFy, {
+        txnCategorySetForFy: prevTxnSet,
+        optimisticVis: optimisticFyVis[getExpRowKey(exp)] || null,
+        thousandsSeparator,
+      });
+      return prevRel.isRelevant;
+    });
+  }, [isAdmin, selectedFyIdx, expensesData?.fyConfigs, activeFyStartYm, txnCategoriesByFyMonth, unusedNonSystemExpenses, optimisticFyVis, thousandsSeparator]);
 
   const budgetQuickPlan = useMemo(() => {
     if (!currentFyIsEmpty || !budgetExpensesData?.hasBudget) return null;
@@ -2238,6 +2309,9 @@ export default function ExpensesView({
         })),
       }));
 
+      const targetFyObj = expensesDataRef.current?.fyConfigs?.[targetFyIdx ?? selectedFyIdx];
+      const targetFyStartYm = String(targetFyObj?.fyStartYm || targetFyObj?.monthCols?.[0]?.isoMonth || "").trim();
+
       setSaving(true);
       setSaveStatus("saving");
       setError(null);
@@ -2253,6 +2327,7 @@ export default function ExpensesView({
             action: "save_batch",
             clientName: client.clientName,
             clientId: cid,
+            ...(targetFyStartYm ? { fyStartYm: targetFyStartYm } : {}),
             updates,
             cellNotes: [],
             newCategories,
@@ -2637,13 +2712,104 @@ export default function ExpensesView({
     }
   };
 
-  // ── HANDLER: ADD NEW EXPENSE (writes to next empty row) ──────────────────
+  // ── HANDLER: SET EXPENSE PER-FY VISIBILITY (PIN / HIDE) ─────────────────
+  const handleSetExpenseFyVisibility = useCallback(
+    async (targetExpenses = [], visibility = "pinned", fyStartYmOverride = activeFyStartYm) => {
+      const client = selectedClientRef.current;
+      const cid = getClientId(client);
+      if (!client || !cid || !isAdmin || !fyStartYmOverride || !Array.isArray(targetExpenses) || targetExpenses.length === 0) {
+        return false;
+      }
+      const cleanVis = visibility === "hidden" ? "hidden" : "pinned";
+      const items = targetExpenses
+        .filter((e) => e && !e.isSystemRow)
+        .map((e) => ({
+          ...(e.outgoingItemUuid ? { outgoingItemUuid: e.outgoingItemUuid } : {}),
+          ...(e.sheetRow != null ? { sheetRow: e.sheetRow } : {}),
+          section: "expense",
+          name: e.category || "",
+        }));
+      if (items.length === 0) return false;
+
+      const prevSnapshot = {};
+      const keyLabel = targetExpenses.length === 1 ? getExpRowKey(targetExpenses[0]) : `batch:${targetExpenses.length}`;
+      setTogglingVisKey(keyLabel);
+      setError(null);
+
+      setOptimisticFyVis((prev) => {
+        const next = { ...prev };
+        for (const e of targetExpenses) {
+          if (!e || e.isSystemRow) continue;
+          const k = getExpRowKey(e);
+          prevSnapshot[k] = prev[k];
+          next[k] = { ...(prev[k] || {}), [fyStartYmOverride]: cleanVis };
+        }
+        return next;
+      });
+
+      try {
+        const res = await fetch("/api/pma/expenses", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_fy_visibility",
+            clientName: client.clientName,
+            clientId: cid,
+            fyStartYm: fyStartYmOverride,
+            visibility: cleanVis,
+            items,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error || "Failed to update visibility");
+        }
+        mutationSeqRef.current += 1;
+        invalidateCachedClientData?.(cid, "expenses");
+        if (targetExpenses.length === 1) {
+          const singleName = targetExpenses[0].category;
+          showSuccess(
+            cleanVis === "pinned"
+              ? `Pinned "${singleName}" to ${currentFy?.label || "this financial year"}.`
+              : `Hid "${singleName}" from ${currentFy?.label || "this financial year"}.`
+          );
+        } else {
+          showSuccess(
+            cleanVis === "pinned"
+              ? `Brought over ${items.length} ${items.length === 1 ? "category" : "categories"} to ${currentFy?.label || "this financial year"}.`
+              : `Hid ${items.length} unused ${items.length === 1 ? "category" : "categories"}.`
+          );
+        }
+        fetchExpenses(client, true, true, mutationSeqRef.current);
+        return true;
+      } catch (err) {
+        console.error("Set expense FY visibility error:", err);
+        setOptimisticFyVis((prev) => {
+          const next = { ...prev };
+          for (const [k, oldVal] of Object.entries(prevSnapshot)) {
+            if (oldVal === undefined) delete next[k];
+            else next[k] = oldVal;
+          }
+          return next;
+        });
+        const msg = err?.message || "Failed to update visibility";
+        setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+        return false;
+      } finally {
+        setTogglingVisKey(null);
+      }
+    },
+    [activeFyStartYm, currentFy?.label, fetchExpenses, getClientId, invalidateCachedClientData, isAdmin, isSysAdmin, showSuccess]
+  );
+
+  // ── HANDLER: ADD NEW EXPENSE (writes to next empty row or re-pins existing) ─
   const handleAddNewExpense = async (e) => {
     e?.preventDefault();
     if (!selectedClient || !isAdmin || !newExpName.trim()) return;
     setSaving(true);
     setError(null);
     try {
+      const trimmedName = newExpName.trim();
       const res = await fetch("/api/pma/expenses", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2651,9 +2817,10 @@ export default function ExpensesView({
           action: "add_expense",
           clientName: selectedClient.clientName,
           clientId: getClientId(selectedClient),
-          category: newExpName.trim(),
+          category: trimmedName,
           vat: newExpVat,
           deliveryPct: newExpDelivery,
+          ...(activeFyStartYm ? { fyStartYm: activeFyStartYm } : {}),
         }),
       });
       const data = await res.json();
@@ -2661,7 +2828,11 @@ export default function ExpensesView({
       mutationSeqRef.current += 1;
       invalidateCachedClientData?.(getClientId(selectedClient), "expenses");
       setNewExpName("");
-      showSuccess(`Added new expense "${newExpName.trim()}" successfully.`);
+      showSuccess(
+        data.alreadyExisted
+          ? `Pinned existing category "${trimmedName}" to ${currentFy?.label || "this financial year"}.`
+          : `Added new expense "${trimmedName}" successfully.`
+      );
       fetchExpenses(selectedClient, true, true, mutationSeqRef.current);
     } catch (err) {
       console.error("Add expense error:", err);
@@ -2702,7 +2873,11 @@ export default function ExpensesView({
     const fyTotal = exp.fyData?.[currentFy?.id]?.total || "£0";
     const isSystemRow = Boolean(exp.isSystemRow);
     const canDragRow = isAdmin && !isSystemRow;
-    const rowIdx = rowIndexMap.get(getExpRowKey(exp)) ?? rowIndexMap.get(exp.sheetRow);
+    const rowKey = getExpRowKey(exp);
+    const rowIdx = rowIndexMap.get(rowKey) ?? rowIndexMap.get(exp.sheetRow);
+    const rel = expenseRelevanceByKey.map.get(rowKey);
+    const isUnusedRow = Boolean(rel && !rel.isRelevant);
+    const isTogglingThis = togglingVisKey === rowKey;
 
     return (
       <tr
@@ -2754,7 +2929,7 @@ export default function ExpensesView({
         </td>
 
         {/* Category Name (Col A) */}
-        <td className="pma-exp-td-cat" title={exp.category} style={{ textAlign: "left", fontWeight: 600, color: "#1e293b", cursor: canDragRow ? "grab" : "default" }}>
+        <td className="pma-exp-td-cat" title={exp.category} style={{ textAlign: "left", fontWeight: 600, color: isUnusedRow ? "#64748b" : "#1e293b", cursor: canDragRow ? "grab" : "default", opacity: isUnusedRow ? 0.85 : 1 }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px", minWidth: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: "5px", minWidth: 0, flex: 1 }}>
               <span
@@ -2789,27 +2964,85 @@ export default function ExpensesView({
                   Auto
                 </span>
               )}
+              {isUnusedRow && (
+                <span
+                  style={{
+                    fontSize: "10px",
+                    fontWeight: 600,
+                    color: "#64748b",
+                    background: "#f1f5f9",
+                    border: "1px solid #cbd5e1",
+                    borderRadius: "999px",
+                    padding: "0px 6px",
+                    flexShrink: 0,
+                  }}
+                >
+                  Unused
+                </span>
+              )}
             </div>
-            {isAdmin && !isSystemRow && (
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingCategory(exp);
-                  setCategoryNameInput(exp.category);
-                }}
-                style={{
-                  background: "none",
-                  border: "none",
-                  color: "#94a3b8",
-                  cursor: "pointer",
-                  fontSize: "12px",
-                  padding: 0,
-                }}
-                title="Edit category name"
-              >
-                ✎
-              </button>
-            )}
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
+              {isAdmin && rel?.canPin && activeFyStartYm && (
+                <button
+                  type="button"
+                  disabled={Boolean(togglingVisKey)}
+                  onClick={() => handleSetExpenseFyVisibility([exp], "pinned")}
+                  title={`Keep visible in ${currentFy?.label || "this financial year"}`}
+                  style={{
+                    background: "#eff6ff",
+                    border: "1px solid #bfdbfe",
+                    color: "#1d4ed8",
+                    borderRadius: "4px",
+                    fontSize: "10.5px",
+                    fontWeight: 600,
+                    padding: "1px 6px",
+                    cursor: togglingVisKey ? "wait" : "pointer",
+                  }}
+                >
+                  {isTogglingThis ? "..." : "Pin"}
+                </button>
+              )}
+              {isAdmin && rel?.canHide && activeFyStartYm && (
+                <button
+                  type="button"
+                  disabled={Boolean(togglingVisKey)}
+                  onClick={() => handleSetExpenseFyVisibility([exp], "hidden")}
+                  title={`Hide unused category in ${currentFy?.label || "this financial year"}`}
+                  style={{
+                    background: "#f8fafc",
+                    border: "1px solid #cbd5e1",
+                    color: "#475569",
+                    borderRadius: "4px",
+                    fontSize: "10.5px",
+                    fontWeight: 600,
+                    padding: "1px 6px",
+                    cursor: togglingVisKey ? "wait" : "pointer",
+                  }}
+                >
+                  {isTogglingThis ? "..." : "Hide"}
+                </button>
+              )}
+              {isAdmin && !isSystemRow && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingCategory(exp);
+                    setCategoryNameInput(exp.category);
+                  }}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    color: "#94a3b8",
+                    cursor: "pointer",
+                    fontSize: "12px",
+                    padding: 0,
+                  }}
+                  title="Edit category name"
+                >
+                  ✎
+                </button>
+              )}
+            </div>
           </div>
         </td>
 
@@ -3660,7 +3893,26 @@ export default function ExpensesView({
               </button>
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              {unusedExpensesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowUnusedExpenses((prev) => !prev)}
+                  style={{
+                    padding: "5px 10px",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    borderRadius: "999px",
+                    border: `1px solid ${showUnusedExpenses ? "#93c5fd" : "#cbd5e1"}`,
+                    background: showUnusedExpenses ? "#eff6ff" : "#ffffff",
+                    color: showUnusedExpenses ? "#1d4ed8" : "#475569",
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {showUnusedExpenses ? `Hide unused (${unusedExpensesCount})` : `Show unused (${unusedExpensesCount})`}
+                </button>
+              )}
               <DeferredSearchInput
                 resetKey={selectedClient?.clientId || selectedClient?.clientName || ""}
                 type="text"
@@ -3716,6 +3968,26 @@ export default function ExpensesView({
               </div>
 
               <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                {prevFyBringOverCandidates.length > 0 && expensesData?.fyConfigs?.[selectedFyIdx - 1] && (
+                  <button
+                    type="button"
+                    disabled={Boolean(togglingVisKey)}
+                    onClick={() => handleSetExpenseFyVisibility(prevFyBringOverCandidates, "pinned")}
+                    style={{
+                      padding: "6px 12px",
+                      background: "#ffffff",
+                      color: "#1e40af",
+                      border: "1px solid #93c5fd",
+                      borderRadius: "6px",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: togglingVisKey ? "wait" : "pointer",
+                    }}
+                  >
+                    Bring over active categories from {expensesData.fyConfigs[selectedFyIdx - 1].label} ({prevFyBringOverCandidates.length})
+                  </button>
+                )}
+
                 {prevFyQuickMonthSource && (
                   <button
                     type="button"
@@ -4433,93 +4705,140 @@ export default function ExpensesView({
 
             {/* ── ALWAYS-VISIBLE BLANK ROW TO ADD EXPENSES ── */}
             {isAdmin && (
-              <form
-                onSubmit={handleAddNewExpense}
-                style={{
-                  padding: "14px 18px",
-                  background: "#f8fafc",
-                  borderTop: "2px solid #e2e8f0",
-                  display: "flex",
-                  alignItems: "center",
-                  flexWrap: "wrap",
-                  gap: "12px",
-                }}
-              >
-                <span style={{ fontSize: "13px", fontWeight: 700, color: "#1e293b" }}>+ Add new expense:</span>
-                <input
-                  type="text"
-                  placeholder="Enter expense category name..."
-                  value={newExpName}
-                  onChange={(e) => setNewExpName(e.target.value)}
+              <div style={{ background: "#f8fafc", borderTop: "2px solid #e2e8f0" }}>
+                <form
+                  onSubmit={handleAddNewExpense}
                   style={{
-                    padding: "6px 10px",
-                    fontSize: "13px",
-                    borderRadius: "4px",
-                    border: "1px solid #cbd5e1",
-                    minWidth: "240px",
-                    outline: "none",
-                  }}
-                  required
-                />
-
-                <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                  <span style={{ fontSize: "12px", fontWeight: 600, color: "#475569" }}>VAT?:</span>
-                  <select
-                    value={newExpVat}
-                    onChange={(e) => setNewExpVat(e.target.value)}
-                    style={{
-                      padding: "5px 8px",
-                      fontSize: "12px",
-                      borderRadius: "4px",
-                      border: "1px solid #cbd5e1",
-                      background: "#fff",
-                      cursor: "pointer",
-                      outline: "none",
-                    }}
-                  >
-                    <option value="No">No</option>
-                    <option value="Yes">Yes</option>
-                  </select>
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                  <span style={{ fontSize: "12px", fontWeight: 600, color: "#475569" }}>Classification:</span>
-                  <select
-                    value={newExpDelivery}
-                    onChange={(e) => setNewExpDelivery(e.target.value)}
-                    style={{
-                      padding: "5px 8px",
-                      fontSize: "12px",
-                      borderRadius: "4px",
-                      border: "1px solid #cbd5e1",
-                      background: "#fff",
-                      cursor: "pointer",
-                      outline: "none",
-                    }}
-                  >
-                    <option value="0%">Non-delivery (0%)</option>
-                    <option value="100%">Delivery (100%)</option>
-                  </select>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={saving || !newExpName.trim()}
-                  style={{
-                    padding: "6px 14px",
-                    background: "#0047AB",
-                    color: "#ffffff",
-                    border: "none",
-                    borderRadius: "4px",
-                    fontSize: "12px",
-                    fontWeight: 700,
-                    cursor: saving || !newExpName.trim() ? "not-allowed" : "pointer",
-                    boxShadow: "0 1px 2px rgba(0,0,0,0.1)",
+                    padding: "14px 18px",
+                    display: "flex",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: "12px",
                   }}
                 >
-                  {saving ? "Saving..." : "Add expense"}
-                </button>
-              </form>
+                  <span style={{ fontSize: "13px", fontWeight: 700, color: "#1e293b" }}>+ Add new expense:</span>
+                  <input
+                    type="text"
+                    placeholder="Enter expense category name..."
+                    value={newExpName}
+                    onChange={(e) => setNewExpName(e.target.value)}
+                    style={{
+                      padding: "6px 10px",
+                      fontSize: "13px",
+                      borderRadius: "4px",
+                      border: "1px solid #cbd5e1",
+                      minWidth: "240px",
+                      outline: "none",
+                    }}
+                    required
+                  />
+
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                    <span style={{ fontSize: "12px", fontWeight: 600, color: "#475569" }}>VAT?:</span>
+                    <select
+                      value={newExpVat}
+                      onChange={(e) => setNewExpVat(e.target.value)}
+                      style={{
+                        padding: "5px 8px",
+                        fontSize: "12px",
+                        borderRadius: "4px",
+                        border: "1px solid #cbd5e1",
+                        background: "#fff",
+                        cursor: "pointer",
+                        outline: "none",
+                      }}
+                    >
+                      <option value="No">No</option>
+                      <option value="Yes">Yes</option>
+                    </select>
+                  </div>
+
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                    <span style={{ fontSize: "12px", fontWeight: 600, color: "#475569" }}>Classification:</span>
+                    <select
+                      value={newExpDelivery}
+                      onChange={(e) => setNewExpDelivery(e.target.value)}
+                      style={{
+                        padding: "5px 8px",
+                        fontSize: "12px",
+                        borderRadius: "4px",
+                        border: "1px solid #cbd5e1",
+                        background: "#fff",
+                        cursor: "pointer",
+                        outline: "none",
+                      }}
+                    >
+                      <option value="0%">Non-delivery (0%)</option>
+                      <option value="100%">Delivery (100%)</option>
+                    </select>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={saving || !newExpName.trim()}
+                    style={{
+                      padding: "6px 14px",
+                      background: "#0047AB",
+                      color: "#ffffff",
+                      border: "none",
+                      borderRadius: "4px",
+                      fontSize: "12px",
+                      fontWeight: 700,
+                      cursor: saving || !newExpName.trim() ? "not-allowed" : "pointer",
+                      boxShadow: "0 1px 2px rgba(0,0,0,0.1)",
+                    }}
+                  >
+                    {saving ? "Saving..." : "Add expense"}
+                  </button>
+                </form>
+                {unusedNonSystemExpenses.length > 0 && activeFyStartYm && (() => {
+                  const qReuse = normalizeOutgoingMatchName(newExpName);
+                  const quickPickList = (qReuse
+                    ? unusedNonSystemExpenses.filter((exp) => normalizeOutgoingMatchName(exp.category).includes(qReuse))
+                    : unusedNonSystemExpenses
+                  ).slice(0, 8);
+                  if (quickPickList.length === 0) return null;
+                  return (
+                    <div
+                      style={{
+                        padding: "0 18px 12px",
+                        display: "flex",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: "6px",
+                      }}
+                    >
+                      <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+                        Reuse unused category:
+                      </span>
+                      {quickPickList.map((exp) => (
+                        <button
+                          key={getExpRowKey(exp)}
+                          type="button"
+                          disabled={Boolean(togglingVisKey)}
+                          onClick={async () => {
+                            const ok = await handleSetExpenseFyVisibility([exp], "pinned");
+                            if (ok) setNewExpName("");
+                          }}
+                          style={{
+                            padding: "2px 8px",
+                            fontSize: "11.5px",
+                            fontWeight: 600,
+                            borderRadius: "999px",
+                            border: "1px solid #bfdbfe",
+                            background: "#eff6ff",
+                            color: "#1d4ed8",
+                            cursor: togglingVisKey ? "wait" : "pointer",
+                          }}
+                          title={`Re-use and pin "${exp.category}" to ${currentFy?.label || "this financial year"}`}
+                        >
+                          + {exp.category}
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
+              </div>
             )}
           </div>
         </>

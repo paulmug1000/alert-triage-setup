@@ -80,13 +80,14 @@ export function extractJobAddedMeta(relJob) {
 }
 
 /**
- * Preserves internal `_externalLinks`, `_addedMeta`, and `_formulaOverrides` JSONB keys
- * from a matched `pulse_jobs` record during grid reconciliation or automator commits.
+ * Preserves internal `_externalLinks`, `_addedMeta`, `_formulaOverrides`, and
+ * `_commissionCrmSkip` JSONB keys from a matched `pulse_jobs` record during
+ * grid reconciliation or automator commits.
  */
 export function mergePreservedGridExtraFields(matchedExtra, nextExtra) {
   const base = nextExtra && typeof nextExtra === "object" ? { ...nextExtra } : {};
   if (!matchedExtra || typeof matchedExtra !== "object") return base;
-  for (const key of ["_externalLinks", "_addedMeta", "_formulaOverrides"]) {
+  for (const key of ["_externalLinks", "_addedMeta", "_formulaOverrides", "_commissionCrmSkip"]) {
     if (PROTOTYPE_KEYS.has(key)) continue;
     if (base[key] === undefined && matchedExtra[key] !== undefined && matchedExtra[key] !== null) {
       base[key] = matchedExtra[key];

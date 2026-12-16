@@ -297,6 +297,15 @@ function buildClosedActualMonthsSet(vatActuals = [], periodTxns = []) {
       closed.add(ym);
     }
   }
+  if (closed.size > 0) {
+    const maxClosed = [...closed].sort().pop();
+    if (maxClosed) {
+      for (let offset = -36; offset <= 0; offset++) {
+        const m = addMonthsToYm(maxClosed, offset);
+        if (m) closed.add(m);
+      }
+    }
+  }
   return closed;
 }
 
@@ -1786,6 +1795,19 @@ async function projectExternalCommissionsToExpenses_({
         if (closedActualYms.has(ym)) {
           if (Object.prototype.hasOwnProperty.call(prevProjectedMap, ym)) {
             delete prevProjectedMap[ym];
+            const prevNote = String(
+              fieldNotes[`ym:${ym}`] || (Number.isInteger(colIdx) ? cellNotes[String(colIdx)] : "") || ""
+            );
+            const strippedNote = stripAutoCommissionSalaryNote(prevNote);
+            if (strippedNote !== prevNote.trim()) {
+              if (strippedNote) {
+                fieldNotes[`ym:${ym}`] = strippedNote;
+                if (Number.isInteger(colIdx)) cellNotes[String(colIdx)] = strippedNote;
+              } else {
+                delete fieldNotes[`ym:${ym}`];
+                if (Number.isInteger(colIdx)) delete cellNotes[String(colIdx)];
+              }
+            }
             itemChanged = true;
           }
           continue;

@@ -1543,7 +1543,8 @@ async function run() {
   await recalculateClientPureRelational({
     clientId: BTB_CLIENT_ID,
     clientName: BTB_CLIENT_NAME,
-    clientSheetId: BTB_CLIENT_SHEET_ID,
+    persist: true,
+    forceRefreshHeaders: true,
   });
 
   // 9. Cache invalidation & Google Sheet Bridge flush

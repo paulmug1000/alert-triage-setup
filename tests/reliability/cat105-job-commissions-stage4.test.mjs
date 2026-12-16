@@ -1718,3 +1718,148 @@ test("cat105 reconcileClientCrmCommissions skips deals and series stamped with _
   assert.equal(createdAgrs.length, 1);
   assert.equal(createdAgrs[0].job_id, "job-active-crm");
 });
+
+test("cat105 mergePreservedGridExtraFields preserves _commissionCrmSkip across sheet bridge syncs", async () => {
+  const { mergePreservedGridExtraFields } = await import("../../services/relationalJobsService.js");
+  const merged = mergePreservedGridExtraFields(
+    { _commissionCrmSkip: true, _externalLinks: { revenue: { tab: "A" } }, _transient: 123 },
+    { "1:0": "Client" }
+  );
+  assert.equal(merged._commissionCrmSkip, true);
+  assert.deepEqual(merged._externalLinks, { revenue: { tab: "A" } });
+  assert.equal(merged["1:0"], "Client");
+  assert.equal(merged._transient, undefined);
+});
+
+test("cat105 syncClientCommissionsBeforeRecalc treats all months <= maxClosedYm as closed actuals", async () => {
+  const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+  const { syncClientCommissionsBeforeRecalc } = await import("../../services/commissionsService.js");
+
+  const clientId = "88888888-8888-4888-8888-888888888833";
+  const outRowId = "88888888-8888-4888-8888-888888888834";
+  const jobId = "88888888-8888-4888-8888-888888888835";
+  const commId = "88888888-8888-4888-8888-888888888836";
+
+  invalidateTenantKeyInfoCache();
+  const stub = createStage4SupabaseStub({
+    tenant_key_info: [
+      {
+        client_id: clientId,
+        client_name: "Closed Horizon Co",
+        fy_start_date: "2026-01-01",
+        sheet_fy_start_date: "2026-01-01",
+        fy_count: 3,
+        job_costing_style: "JobCosting",
+        payroll_tax_tables: {},
+        key_info_extra: {
+          commissions: {
+            enabled: true,
+            defaultExpenseCategory: "Referral fees",
+            deliveryExpenseItemId: outRowId,
+            contractorLagDays: 0,
+          },
+        },
+      },
+    ],
+    pulse_vat_period_actuals: [{ client_id: clientId, period_ym: "2026-11", is_reconciled: true }],
+    pulse_outgoing_items: [
+      {
+        id: outRowId,
+        client_id: clientId,
+        client_name: "Closed Horizon Co",
+        section: "expense",
+        row_type: "item",
+        sheet_row_num: 151,
+        sort_order: 151,
+        name: "Referral fees",
+        delivery_pct: 1,
+        vat_applicable: "No",
+        monthly_ym_amounts: {
+          "2026-06": 500,
+          "2026-08": 750,
+          "2025-11": 2131.26,
+        },
+        monthly_amounts: {},
+        raw_scalars: {
+          _commissionExclusiveRow: true,
+          _commissionProjectedByYm: {
+            "2026-06": 295,
+          },
+        },
+        field_notes: {
+          "ym:2026-06": "[Auto Commission] £295.00 total:\n  - Stale note",
+        },
+        cell_notes: {},
+      },
+    ],
+    pulse_jobs: [
+      {
+        id: jobId,
+        client_id: clientId,
+        tab_type: "confirmed",
+        customer_name: "Acme",
+        job_name: "Historic Coaching",
+        revenue: 10000,
+      },
+    ],
+    pulse_job_commissions: [
+      {
+        id: commId,
+        client_id: clientId,
+        client_name: "Closed Horizon Co",
+        job_id: jobId,
+        tab_type: "confirmed",
+        payee_type: "contractor",
+        outgoing_item_id: outRowId,
+        payee_display_name: "Tune In Limited",
+        calc_basis: "fixed_amount",
+        rate_pct: 0,
+        fixed_amount: 500,
+        payment_trigger: "on_client_payment",
+        retainer_duration_mode: "ongoing",
+      },
+    ],
+    pulse_job_commission_instalments: [
+      {
+        id: "inst-hist-paid",
+        client_id: clientId,
+        commission_id: commId,
+        job_id: jobId,
+        instalment_index: 0,
+        status: "paid",
+        trigger_date: "2026-06-15",
+        scheduled_ym: "2026-06",
+        payment_date: "2026-06-30",
+        unweighted_amount: 200,
+        likelihood_pct: 1,
+        effective_amount: 200,
+        is_manual_override: true,
+      },
+      {
+        id: "inst-hist-payable",
+        client_id: clientId,
+        commission_id: commId,
+        job_id: jobId,
+        instalment_index: 1,
+        status: "payable",
+        trigger_date: "2026-08-15",
+        scheduled_ym: "2026-08",
+        payment_date: "2026-08-30",
+        unweighted_amount: 300,
+        likelihood_pct: 1,
+        effective_amount: 300,
+        is_manual_override: true,
+      },
+    ],
+  });
+
+  await syncClientCommissionsBeforeRecalc(stub, clientId, { clientName: "Closed Horizon Co" });
+  const { data: outRow } = await stub.from("pulse_outgoing_items").select("*").eq("id", outRowId).single();
+  // Closed actuals in 2026-06, 2026-08, 2025-11 must NOT be overwritten; stale 2026-06 forecast note/map cleared; unbilled 2026-08 payable carried forward to 2026-12
+  assert.equal(outRow.monthly_ym_amounts["2026-06"], 500);
+  assert.equal(outRow.monthly_ym_amounts["2026-08"], 750);
+  assert.equal(outRow.monthly_ym_amounts["2025-11"], 2131.26);
+  assert.equal(outRow.monthly_ym_amounts["2026-12"], 300);
+  assert.equal(outRow.raw_scalars?._commissionProjectedByYm?.["2026-06"], undefined);
+  assert.equal(outRow.field_notes?.["ym:2026-06"], undefined);
+});

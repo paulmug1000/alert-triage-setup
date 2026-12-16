@@ -23,9 +23,22 @@
 
 import { getSupabaseAdmin, fetchAllPagedRows, isSupabaseConfigured } from "./supabaseClient.js";
 import { checkCommissionsSchemaStatus, isMissingCommissionsSchemaError } from "./commissionsSchemaStatus.js";
-import { loadTenantKeyInfo, upsertTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
+import {
+  computeDualFyCalendars,
+  computeFyCalendar,
+  loadTenantKeyInfo,
+  monthYmToCashColIdx,
+  upsertTenantKeyInfo,
+} from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
-import { computePayrollTaxesForMonthlySalary, isEmployeeActiveInMonth } from "./calcEngine/salariesCalc.js";
+import {
+  computePayrollTaxesForMonthlySalary,
+  computeSalariesRollups,
+  isEmployeeActiveInMonth,
+} from "./calcEngine/salariesCalc.js";
+import { CASH_ROW_TO_SEMANTIC } from "./semanticFormulaService.js";
+import { isCanonicalCashBlueprintFormula } from "./calcEngine/statementsCalc.js";
+import { evalSafeArithmeticFormula_ } from "./calcEngine/outgoingsCalc.js";
 import { loadClientYmLookups_, computeOutgoingFyTotals_ } from "./relationalWorkspaceInputsService.js";
 import {
   applyNormalizedCellWrite_,
@@ -59,6 +72,8 @@ import {
   VALID_SPREAD_ANCHORS,
   VALID_TIMING_OVERRIDE_MODES,
   addMonthsToYm,
+  allocatePenniesProportionally,
+  computeAgreementJobDurationPnlSpread,
   computeCommissionAgreementTotal,
   computeJobFeeAndMarginForCommission,
   extractCrmCommissionPayeeName,
@@ -93,7 +108,18 @@ const SALARIES_SUBCOL_KEYS = ["salary", "ee_nic", "er_nic", "student_loan", "ee_
 const COMMISSION_NOTE_MARKER = "[Auto Commission]";
 const SYSTEM_COMM_ROW_DELIVERY_NAME = "Employee commissions (delivery)";
 const SYSTEM_COMM_ROW_NONDELIVERY_NAME = "Employee commissions (non-delivery)";
+const SYSTEM_COMM_PHASING_DELIVERY_NAME = "Commission phasing";
+const SYSTEM_COMM_PHASING_NONDELIVERY_NAME = "Commission phasing (non-delivery)";
+const AUTO_COMM_CASH_NOTE_RE = /\[Auto Commission Cash:\s*([+-]?\d+(?:\.\d+)?)\]/i;
+const AUTO_COMM_CASH_NOTE_STRIP_RE = /(?:^|\n)\[Auto Commission Cash:\s*[+-]?\d+(?:\.\d+)?\]/gi;
 const COMMISSION_EXPENSE_NAME_RE = /^(?:referral\s*fees?|commissions?|introducer\s*fees?|finder'?s?\s*fees?)(?:\s*\((?:non[-\s]*delivery|delivery)\))?$/i;
+
+export function isSystemCommissionPhasingExpenseRow(item) {
+  if (!item || typeof item !== "object") return false;
+  if (item?.raw_scalars?._isCommissionPhasingRow) return true;
+  const nm = String(item?.name || "").trim().toLowerCase();
+  return nm === "commission phasing" || nm === "commission phasing (non-delivery)";
+}
 
 function isSystemCommissionEmployeeRow(emp) {
   return Boolean(emp?.raw_scalars?._isSystemCommissionRow);
@@ -305,6 +331,7 @@ async function ensureCommissionExpenseRow_({
     (it) =>
       it &&
       it.row_type !== "header" &&
+      !isSystemCommissionPhasingExpenseRow(it) &&
       (it.section === "expense" || (Number(it.sheet_row_num) >= 126 && Number(it.sheet_row_num) <= 223))
   );
 
@@ -692,16 +719,24 @@ async function projectEmployeeCommissionsToSalaries_({
   clientName = "",
   employees,
   instalments,
+  agreements = [],
   agreementsById,
   jobsById,
+  seriesById = new Map(),
+  periodsBySeriesId = new Map(),
+  jobsBySeriesId = new Map(),
   tenantKeyInfo,
   ymLookups,
+  clientConfig = null,
+  todayYmd = "",
 }) {
   const fyCalendar = tenantKeyInfo?.fy_start_date
     ? computeFyCalendar(tenantKeyInfo.fy_start_date, { fyCount: Math.max(3, Number(tenantKeyInfo?.fy_count) || 3) })
     : null;
   const salLookup = ymLookups?.Salaries || { colToKey: new Map(), keyToCol: new Map(), baseYmToCol: new Map() };
   const nowIso = new Date().toISOString();
+  const isJobDurationMode = String(clientConfig?.pnlRecognitionMode || "payout_month") === "job_duration";
+  const resolvedTodayYmd = todayYmd || getTodayLondonYmd();
   let employeesChanged = false;
 
   const regularEmployees = (employees || []).filter((e) => e?.id && !isSystemCommissionEmployeeRow(e));
@@ -853,7 +888,7 @@ async function projectEmployeeCommissionsToSalaries_({
     employeesChanged = true;
   }
 
-  // Step 2: Group active employee commission instalments by (employee_id, ym)
+  // Step 2: Group active employee commission instalments by (employee_id, ym) for payout_month baseline
   const targetByEmpYm = new Map();
   for (const inst of instalments || []) {
     if (!inst || inst.status === "cancelled") continue;
@@ -882,7 +917,63 @@ async function projectEmployeeCommissionsToSalaries_({
 
   // Step 3: Compute per-employee marginal UK tax deltas & aggregate into "delivery" and "non_delivery" buckets
   const regularById = new Map(regularEmployees.map((e) => [String(e.id), e]));
-  const bucketTotals = {
+  const addToSalaryBucket_ = (targetBuckets, bucketName, ym, vec7, sliceComm, lineStr) => {
+    if (sliceComm <= 0 && !vec7.some((v) => Math.abs(v) >= 0.005)) return;
+    const targetMap = targetBuckets[bucketName];
+    if (!targetMap.has(ym)) {
+      targetMap.set(ym, { vals7: [0, 0, 0, 0, 0, 0, 0], totalCommission: 0, lines: [] });
+    }
+    const entry = targetMap.get(ym);
+    for (let i = 0; i < 7; i++) entry.vals7[i] = round2(entry.vals7[i] + vec7[i]);
+    entry.totalCommission = round2(entry.totalCommission + sliceComm);
+    if (lineStr) entry.lines.push(lineStr);
+  };
+
+  const splitEmployeeVecToBuckets_ = (targetBuckets, emp, ym, vec7, labelDetail) => {
+    const commAmt = round2(vec7[0]);
+    if (commAmt <= 0 && !vec7.some((v) => Math.abs(v) >= 0.005)) return;
+    const delFrac = Math.max(0, Math.min(1, toNum(emp.delivery_pct, 0)));
+    if (delFrac >= 0.9999) {
+      addToSalaryBucket_(
+        targetBuckets,
+        "delivery",
+        ym,
+        vec7,
+        commAmt,
+        `  - ${emp.employee_name || "Employee"}: £${commAmt.toFixed(2)} ${labelDetail}`
+      );
+    } else if (delFrac <= 0.0001) {
+      addToSalaryBucket_(
+        targetBuckets,
+        "non_delivery",
+        ym,
+        vec7,
+        commAmt,
+        `  - ${emp.employee_name || "Employee"}: £${commAmt.toFixed(2)} ${labelDetail}`
+      );
+    } else {
+      const delVec7 = vec7.map((v) => round2(v * delFrac));
+      const nonDelVec7 = vec7.map((v, idx) => round2(v - delVec7[idx]));
+      addToSalaryBucket_(
+        targetBuckets,
+        "delivery",
+        ym,
+        delVec7,
+        delVec7[0],
+        `  - ${emp.employee_name || "Employee"} (${Math.round(delFrac * 100)}% delivery): £${delVec7[0].toFixed(2)} ${labelDetail}`
+      );
+      addToSalaryBucket_(
+        targetBuckets,
+        "non_delivery",
+        ym,
+        nonDelVec7,
+        nonDelVec7[0],
+        `  - ${emp.employee_name || "Employee"} (${Math.round((1 - delFrac) * 100)}% non-delivery): £${nonDelVec7[0].toFixed(2)} ${labelDetail}`
+      );
+    }
+  };
+
+  const payoutBucketTotals = {
     delivery: new Map(), // ym -> { vals7: [...], totalCommission, lines: [] }
     non_delivery: new Map(),
   };
@@ -893,7 +984,6 @@ async function projectEmployeeCommissionsToSalaries_({
     const forecastMap = isEmployeeForecastOverrideMap(emp.raw_scalars);
     const hasStudentLoan = String(emp.student_loan_plan ?? "").trim().toLowerCase() === "yes";
     const hasPension = String(emp.pension_pct ?? "").trim().toLowerCase() !== "no";
-    const delFrac = Math.max(0, Math.min(1, toNum(emp.delivery_pct, 0)));
 
     for (const [ym, empBucket] of ymMap.entries()) {
       const commAmt = round2(empBucket.total);
@@ -927,29 +1017,199 @@ async function projectEmployeeCommissionsToSalaries_({
         idx === 0 ? commAmt : round2(Math.max(0, round2(combTax[k] || 0) - round2(baseTax[k] || 0)))
       );
 
-      const addToBucket = (bucketName, vec7, sliceComm, pctTag = "") => {
-        if (sliceComm <= 0) return;
-        const targetMap = bucketTotals[bucketName];
-        if (!targetMap.has(ym)) {
-          targetMap.set(ym, { vals7: [0, 0, 0, 0, 0, 0, 0], totalCommission: 0, lines: [] });
-        }
-        const entry = targetMap.get(ym);
-        for (let i = 0; i < 7; i++) entry.vals7[i] = round2(entry.vals7[i] + vec7[i]);
-        entry.totalCommission = round2(entry.totalCommission + sliceComm);
-        entry.lines.push(
-          `  - ${emp.employee_name || "Employee"}${pctTag}: £${sliceComm.toFixed(2)} on £${baseSalary.toFixed(2)} base (${empBucket.items.join("; ")})`
-        );
-      };
+      splitEmployeeVecToBuckets_(
+        payoutBucketTotals,
+        emp,
+        ym,
+        delta7,
+        `on £${baseSalary.toFixed(2)} base (${empBucket.items.join("; ")})`
+      );
+    }
+  }
 
+  // Reconstruct actual settled split totals per bucket & month from regular employees' `_payrollCommissionSplitByYm`
+  const actualSplitByBucketYm = { delivery: new Map(), non_delivery: new Map() };
+  const settledInstVec7ById = new Map();
+  const instByIdAll = new Map((instalments || []).filter((i) => i?.id).map((i) => [String(i.id), i]));
+
+  for (const emp of regularEmployees) {
+    const splitMap = readPayrollSplitByYmMap(emp.raw_scalars);
+    const delFrac = Math.max(0, Math.min(1, toNum(emp.delivery_pct, 0)));
+    for (const [splitYm, rec] of Object.entries(splitMap)) {
+      const d7 = Array.isArray(rec?.delta7) ? rec.delta7.map((v) => round2(toNum(v, 0))) : [0, 0, 0, 0, 0, 0, 0];
+      while (d7.length < 7) d7.push(0);
+      if (d7[0] <= 0 && !d7.some((v) => Math.abs(v) >= 0.005)) continue;
+
+      // Aggregate settled splits per (bucket, splitYm)
       if (delFrac >= 0.9999) {
-        addToBucket("delivery", delta7, commAmt);
+        const cur = actualSplitByBucketYm.delivery.get(splitYm) || [0, 0, 0, 0, 0, 0, 0];
+        actualSplitByBucketYm.delivery.set(splitYm, cur.map((v, k) => round2(v + d7[k])));
       } else if (delFrac <= 0.0001) {
-        addToBucket("non_delivery", delta7, commAmt);
+        const cur = actualSplitByBucketYm.non_delivery.get(splitYm) || [0, 0, 0, 0, 0, 0, 0];
+        actualSplitByBucketYm.non_delivery.set(splitYm, cur.map((v, k) => round2(v + d7[k])));
       } else {
-        const delVec7 = delta7.map((v) => round2(v * delFrac));
-        const nonDelVec7 = delta7.map((v, idx) => round2(v - delVec7[idx]));
-        addToBucket("delivery", delVec7, delVec7[0], ` (${Math.round(delFrac * 100)}% delivery)`);
-        addToBucket("non_delivery", nonDelVec7, nonDelVec7[0], ` (${Math.round((1 - delFrac) * 100)}% non-delivery)`);
+        const del7 = d7.map((v) => round2(v * delFrac));
+        const nonDel7 = d7.map((v, k) => round2(v - del7[k]));
+        const curD = actualSplitByBucketYm.delivery.get(splitYm) || [0, 0, 0, 0, 0, 0, 0];
+        actualSplitByBucketYm.delivery.set(splitYm, curD.map((v, k) => round2(v + del7[k])));
+        const curN = actualSplitByBucketYm.non_delivery.get(splitYm) || [0, 0, 0, 0, 0, 0, 0];
+        actualSplitByBucketYm.non_delivery.set(splitYm, curN.map((v, k) => round2(v + nonDel7[k])));
+      }
+
+      // Attribute settled `delta7` back to individual instalments for tax true-up across job duration
+      const splitInsts = (rec.instalmentIds || [])
+        .map((iid) => instByIdAll.get(String(iid)))
+        .filter((i) => i && i.status !== "cancelled" && round2(toNum(i.effective_amount, 0)) > 0);
+      if (splitInsts.length > 0) {
+        const weights = splitInsts.map((i) => round2(toNum(i.effective_amount, 0)));
+        const colAllocs = [];
+        for (let k = 0; k < 7; k++) {
+          colAllocs.push(allocatePenniesProportionally(d7[k], weights));
+        }
+        splitInsts.forEach((sInst, idx) => {
+          settledInstVec7ById.set(
+            String(sInst.id),
+            [0, 1, 2, 3, 4, 5, 6].map((k) => colAllocs[k][idx] || 0)
+          );
+        });
+      }
+    }
+  }
+
+  let bucketTotals = payoutBucketTotals;
+  if (isJobDurationMode) {
+    bucketTotals = { delivery: new Map(), non_delivery: new Map() };
+    const unsettledByEmpYm = new Map();
+    const instByCommId = new Map();
+    for (const inst of instalments || []) {
+      if (!inst || inst.status === "cancelled") continue;
+      if (!instByCommId.has(inst.commission_id)) instByCommId.set(inst.commission_id, []);
+      instByCommId.get(inst.commission_id).push(inst);
+    }
+
+    const empAgreements = (agreements && agreements.length > 0 ? agreements : [...agreementsById.values()]).filter(
+      (a) => a && a.payee_type === "employee" && a.employee_id
+    );
+
+    for (const agr of empAgreements) {
+      const emp = regularById.get(String(agr.employee_id));
+      if (!emp) continue;
+      const agrInsts = (instByCommId.get(agr.id) || []).filter((i) => round2(toNum(i.effective_amount, 0)) > 0);
+      if (agrInsts.length === 0) continue;
+
+      const job = agr.job_id ? jobsById.get(agr.job_id) || null : null;
+      const series = agr.retainer_series_id
+        ? seriesById.get(agr.retainer_series_id) || null
+        : job?.retainer_series_id
+          ? seriesById.get(job.retainer_series_id) || null
+          : null;
+      const retainerPeriods = series ? periodsBySeriesId.get(series.id) || [] : [];
+      const seriesJobs = series ? jobsBySeriesId.get(series.id) || [] : [];
+
+      const spreadRes = computeAgreementJobDurationPnlSpread({
+        agreement: agr,
+        instalments: agrInsts,
+        job,
+        retainerSeries: series,
+        retainerPeriods,
+        seriesJobs,
+        tenantKeyInfo,
+        todayYmd: resolvedTodayYmd,
+      });
+      if (spreadRes.byYm.size === 0) continue;
+
+      const spreadYms = [...spreadRes.byYm.keys()].sort();
+      const spreadWeights = spreadYms.map((ym) => Math.max(0, round2(spreadRes.byYm.get(ym) || 0)));
+      const weightSum = spreadWeights.reduce((s, w) => s + w, 0);
+      if (weightSum <= 0) continue;
+
+      const settledSum7 = [0, 0, 0, 0, 0, 0, 0];
+      let unsettledGross = 0;
+      for (const inst of agrInsts) {
+        const sVec = settledInstVec7ById.get(String(inst.id)) || null;
+        if (sVec) {
+          for (let k = 0; k < 7; k++) settledSum7[k] = round2(settledSum7[k] + sVec[k]);
+        } else {
+          unsettledGross = round2(unsettledGross + round2(toNum(inst.effective_amount, 0)));
+        }
+      }
+
+      const jobTag = job ? [job.customer_name, job.job_name].filter(Boolean).join(" - ") : "Commission";
+
+      // Settled portion: spread exact settled payroll 7-col vector across job duration (true-up)
+      if (settledSum7[0] > 0 || settledSum7.some((v) => Math.abs(v) >= 0.005)) {
+        const settledColAllocs = [0, 1, 2, 3, 4, 5, 6].map((k) =>
+          allocatePenniesProportionally(settledSum7[k], spreadWeights)
+        );
+        spreadYms.forEach((ym, idx) => {
+          const slice7 = [0, 1, 2, 3, 4, 5, 6].map((k) => settledColAllocs[k][idx] || 0);
+          splitEmployeeVecToBuckets_(
+            bucketTotals,
+            emp,
+            ym,
+            slice7,
+            `(${jobTag}, job-duration spread, payroll true-up)`
+          );
+        });
+      }
+
+      // Unsettled portion: allocate gross proportionally across job duration & compute marginal tax per month
+      if (unsettledGross > 0) {
+        const empKey = String(emp.id);
+        if (!unsettledByEmpYm.has(empKey)) unsettledByEmpYm.set(empKey, new Map());
+        const empUnsettledMap = unsettledByEmpYm.get(empKey);
+        const grossAllocs = allocatePenniesProportionally(unsettledGross, spreadWeights);
+        spreadYms.forEach((ym, idx) => {
+          const sliceAmt = round2(grossAllocs[idx] || 0);
+          if (sliceAmt <= 0) return;
+          if (!empUnsettledMap.has(ym)) empUnsettledMap.set(ym, { total: 0, items: [] });
+          const rec = empUnsettledMap.get(ym);
+          rec.total = round2(rec.total + sliceAmt);
+          rec.items.push(`£${sliceAmt.toFixed(2)} ${jobTag} (job-duration spread)`);
+        });
+      }
+    }
+
+    for (const [empKey, ymMap] of unsettledByEmpYm.entries()) {
+      const emp = regularById.get(empKey);
+      if (!emp) continue;
+      const forecastMap = isEmployeeForecastOverrideMap(emp.raw_scalars);
+      const hasStudentLoan = String(emp.student_loan_plan ?? "").trim().toLowerCase() === "yes";
+      const hasPension = String(emp.pension_pct ?? "").trim().toLowerCase() !== "no";
+
+      for (const [ym, empBucket] of ymMap.entries()) {
+        const commAmt = round2(empBucket.total);
+        if (commAmt <= 0) continue;
+        const mInfo = fyCalendar?.monthByYm?.get(ym) || null;
+        const ukTaxYearCode = mInfo?.ukTaxYearCode || "";
+        const baseSalary =
+          forecastMap[ym]?.salary !== undefined && forecastMap[ym]?.salary !== null
+            ? round2(toNum(forecastMap[ym].salary, 0))
+            : mInfo
+              ? resolveEmployeeMonthlyBaseSalaryForecast(emp, mInfo)
+              : 0;
+        const baseTax = computePayrollTaxesForMonthlySalary(
+          baseSalary,
+          { hasStudentLoan, hasPension },
+          tenantKeyInfo?.payroll_tax_tables || {},
+          ukTaxYearCode
+        );
+        const combTax = computePayrollTaxesForMonthlySalary(
+          round2(baseSalary + commAmt),
+          { hasStudentLoan, hasPension },
+          tenantKeyInfo?.payroll_tax_tables || {},
+          ukTaxYearCode
+        );
+        const delta7 = SALARIES_SUBCOL_KEYS.map((k, idx) =>
+          idx === 0 ? commAmt : round2(Math.max(0, round2(combTax[k] || 0) - round2(baseTax[k] || 0)))
+        );
+        splitEmployeeVecToBuckets_(
+          bucketTotals,
+          emp,
+          ym,
+          delta7,
+          `on £${baseSalary.toFixed(2)} base (${empBucket.items.join("; ")})`
+        );
       }
     }
   }
@@ -977,6 +1237,9 @@ async function projectEmployeeCommissionsToSalaries_({
         .eq("client_id", clientId)
         .eq("id", sysRow.id);
       if (delSysErr) throw new Error(`Failed removing unused commission row: ${delSysErr.message}`);
+      const sysIdx = Array.isArray(employees) ? employees.findIndex((e) => e?.id === sysRow.id) : -1;
+      if (sysIdx !== -1) employees.splice(sysIdx, 1);
+      sysRowByBucket[bucketKey] = null;
       employeesChanged = true;
       continue;
     }
@@ -1059,12 +1322,56 @@ async function projectEmployeeCommissionsToSalaries_({
     const fieldNotes = sysRow.field_notes && typeof sysRow.field_notes === "object" ? { ...sysRow.field_notes } : {};
     const cellNotes = sysRow.cell_notes && typeof sysRow.cell_notes === "object" ? { ...sysRow.cell_notes } : {};
 
-    const touchedYms = new Set([...desiredByYm.keys(), ...Object.keys(prevCommMap), ...Object.keys(forecastMap)]);
+    const touchedYms = new Set([
+      ...desiredByYm.keys(),
+      ...Object.keys(prevCommMap),
+      ...Object.keys(forecastMap),
+      ...Object.keys(actualByYm),
+    ]);
     let sysChanged = false;
 
+    // Preserve pre-phasing settled vals7 in `_actualCommissionByYm` so toggling back to payout_month is lossless
+    if (!rawScalars._commissionPhasingActive) {
+      for (const [actYm, actRec] of Object.entries(actualByYm)) {
+        if (actRec && typeof actRec === "object" && !Array.isArray(actRec.vals7)) {
+          const fromSplit = actualSplitByBucketYm[bucketKey].get(actYm) || null;
+          const fromRow = SALARIES_SUBCOL_KEYS.map((sub) => round2(toNum(monthlyYmOverrides[`${actYm}:${sub}`], 0)));
+          const vals7 = fromSplit || fromRow;
+          actualByYm[actYm] = { ...actRec, vals7 };
+          if (isJobDurationMode) sysChanged = true;
+        }
+      }
+    }
+    if (isJobDurationMode) {
+      if (!rawScalars._commissionPhasingActive) sysChanged = true;
+      rawScalars._commissionPhasingActive = true;
+    } else if (rawScalars._commissionPhasingActive) {
+      delete rawScalars._commissionPhasingActive;
+      sysChanged = true;
+    }
+
     for (const ym of [...touchedYms].sort()) {
-      // Never overwrite actual commission values already split by Payroll Import
-      if (actualByYm[ym]) {
+      // In payout_month mode, never overwrite actual commission values settled by Payroll Import
+      // (and restore them cleanly if switching back from job_duration phasing mode).
+      if (!isJobDurationMode && actualByYm[ym]) {
+        const settledVals7 =
+          actualSplitByBucketYm[bucketKey].get(ym) ||
+          (Array.isArray(actualByYm[ym]?.vals7) ? actualByYm[ym].vals7 : null);
+        const startColIdx = salLookup?.baseYmToCol?.get(ym);
+        if (settledVals7) {
+          let needsRestore = false;
+          for (let k = 0; k < SALARIES_SUBCOL_KEYS.length; k++) {
+            const subKey = SALARIES_SUBCOL_KEYS[k];
+            if (round2(toNum(monthlyYmOverrides[`${ym}:${subKey}`], NaN)) !== round2(settledVals7[k])) {
+              monthlyYmOverrides[`${ym}:${subKey}`] = round2(settledVals7[k]);
+              if (Number.isInteger(startColIdx) && startColIdx >= 11) {
+                colOverrides[String(startColIdx + k)] = round2(settledVals7[k]);
+              }
+              needsRestore = true;
+            }
+          }
+          if (needsRestore) sysChanged = true;
+        }
         if (prevCommMap[ym]) {
           delete prevCommMap[ym];
           sysChanged = true;
@@ -1122,7 +1429,13 @@ async function projectEmployeeCommissionsToSalaries_({
           items: target.lines.map((ln) => ln.trim()),
         };
         sysChanged = true;
-      } else if (prevRec || forecastMap[ym]) {
+      } else if (
+        prevRec ||
+        forecastMap[ym] ||
+        (isJobDurationMode &&
+          actualByYm[ym] &&
+          SALARIES_SUBCOL_KEYS.some((sub) => Math.abs(toNum(monthlyYmOverrides[`${ym}:${sub}`], 0)) >= 0.005))
+      ) {
         for (let k = 0; k < SALARIES_SUBCOL_KEYS.length; k++) {
           delete monthlyYmOverrides[`${ym}:${SALARIES_SUBCOL_KEYS[k]}`];
           if (Number.isInteger(startColIdx) && startColIdx >= 11) {
@@ -1149,11 +1462,13 @@ async function projectEmployeeCommissionsToSalaries_({
     else delete rawScalars._forecastOverrideMonths;
     if (Object.keys(prevCommMap).length > 0) rawScalars._commissionForecastByYm = prevCommMap;
     else delete rawScalars._commissionForecastByYm;
+    if (Object.keys(actualByYm).length > 0) rawScalars._actualCommissionByYm = actualByYm;
+    else delete rawScalars._actualCommissionByYm;
 
     const mergedSemFromCols = convertSalariesColMapToSemanticMap(colOverrides, salLookup);
     const nextMonthlyYmOverrides = { ...mergedSemFromCols, ...monthlyYmOverrides };
     for (const ym of touchedYms) {
-      if (!desiredByYm.has(ym) && !actualByYm[ym] && !forecastMap[ym]) {
+      if (!desiredByYm.has(ym) && (!actualByYm[ym] || isJobDurationMode) && !forecastMap[ym]) {
         for (const sub of SALARIES_SUBCOL_KEYS) {
           if (!Object.prototype.hasOwnProperty.call(monthlyYmOverrides, `${ym}:${sub}`)) {
             delete nextMonthlyYmOverrides[`${ym}:${sub}`];
@@ -1178,10 +1493,75 @@ async function projectEmployeeCommissionsToSalaries_({
       .eq("client_id", clientId)
       .eq("id", sysRow.id);
     if (sysUpdErr) throw new Error(`Failed updating dedicated employee commissions row: ${sysUpdErr.message}`);
+    sysRow.monthly_ym_overrides = nextMonthlyYmOverrides;
+    sysRow.monthly_overrides = nextMonthlyOverrides;
+    sysRow.raw_scalars = rawScalars;
+    sysRow.field_notes = fieldNotes;
+    sysRow.cell_notes = cellNotes;
+    sysRowByBucket[bucketKey] = sysRow;
     employeesChanged = true;
   }
 
-  return { employeesChanged };
+  // Build simulated system rows for both `job_duration` and `payout_month` so `syncCommissionCashAdjustments_`
+  // can compute exact Salary Cash Row 9 offsets (Net Pay, HMRC M+1, Pension, EA) via `computeSalariesRollups`.
+  const buildSimulatedSysRow_ = (bucketKey, sourceBucketMap, actualMapForBucket) => {
+    const baseRow = sysRowByBucket[bucketKey];
+    const ymOv = {};
+    const allSimYms = new Set([...sourceBucketMap.keys(), ...actualMapForBucket.keys()]);
+    for (const ym of allSimYms) {
+      const vals7 = actualMapForBucket.get(ym) || sourceBucketMap.get(ym)?.vals7 || null;
+      if (!vals7) continue;
+      for (let k = 0; k < SALARIES_SUBCOL_KEYS.length; k++) {
+        ymOv[`${ym}:${SALARIES_SUBCOL_KEYS[k]}`] = round2(toNum(vals7[k], 0));
+      }
+    }
+    if (Object.keys(ymOv).length === 0 && !baseRow) return null;
+    const colOv = convertSalariesSemanticMapToColMap(ymOv, salLookup);
+    return {
+      id: baseRow?.id || `sim-comm-${bucketKey}`,
+      sheet_row_num: baseRow?.sheet_row_num ?? null,
+      employee_name: baseRow?.employee_name || (bucketKey === "delivery" ? SYSTEM_COMM_ROW_DELIVERY_NAME : SYSTEM_COMM_ROW_NONDELIVERY_NAME),
+      role_title: "Auto-calculated commissions",
+      fte_salary: 0,
+      fte: 0,
+      start_date: baseRow?.start_date || (tenantKeyInfo?.fy_start_date ? String(tenantKeyInfo.fy_start_date).trim() : ""),
+      end_date: "",
+      delivery_pct: bucketKey === "delivery" ? 1 : 0,
+      student_loan_plan: "No",
+      pension_pct: "No",
+      monthly_ym_overrides: ymOv,
+      monthly_overrides: colOv,
+      raw_scalars: { _isSystemCommissionRow: true, _commissionDeliveryBucket: bucketKey },
+    };
+  };
+
+  const payoutActualMaps = {
+    delivery: new Map(actualSplitByBucketYm.delivery),
+    non_delivery: new Map(actualSplitByBucketYm.non_delivery),
+  };
+  for (const bucketKey of ["delivery", "non_delivery"]) {
+    const actMeta = readCommissionActualByYmMap(sysRowByBucket[bucketKey]?.raw_scalars);
+    for (const [ym, rec] of Object.entries(actMeta)) {
+      if (!payoutActualMaps[bucketKey].has(ym) && Array.isArray(rec?.vals7)) {
+        payoutActualMaps[bucketKey].set(ym, rec.vals7);
+      }
+    }
+  }
+
+  const phasedSysRowsByBucket = {
+    delivery: isJobDurationMode ? buildSimulatedSysRow_("delivery", bucketTotals.delivery, new Map()) : null,
+    non_delivery: isJobDurationMode ? buildSimulatedSysRow_("non_delivery", bucketTotals.non_delivery, new Map()) : null,
+  };
+  const payoutSysRowsByBucket = {
+    delivery: isJobDurationMode
+      ? buildSimulatedSysRow_("delivery", payoutBucketTotals.delivery, payoutActualMaps.delivery)
+      : sysRowByBucket.delivery,
+    non_delivery: isJobDurationMode
+      ? buildSimulatedSysRow_("non_delivery", payoutBucketTotals.non_delivery, payoutActualMaps.non_delivery)
+      : sysRowByBucket.non_delivery,
+  };
+
+  return { employeesChanged, phasedSysRowsByBucket, payoutSysRowsByBucket };
 }
 
 async function projectExternalCommissionsToExpenses_({
@@ -1276,9 +1656,20 @@ async function projectExternalCommissionsToExpenses_({
     outgoingsChanged = true;
   }
 
+  const openProjectedByItemId = new Map();
+  for (const [itemKey, ymMap] of targetByItemYm.entries()) {
+    const outMap = new Map();
+    for (const [ym, wraps] of ymMap.entries()) {
+      const s = round2(wraps.reduce((acc, w) => acc + toNum(w.inst.effective_amount, 0), 0));
+      if (s > 0) outMap.set(ym, s);
+    }
+    if (outMap.size > 0) openProjectedByItemId.set(itemKey, outMap);
+  }
+
   const candidateItems = (outgoingItems || []).filter(
     (it) =>
       it &&
+      !isSystemCommissionPhasingExpenseRow(it) &&
       (it.section === "expense" ||
         it.section === "contractor" ||
         (Number(it.sheet_row_num) >= 13 && Number(it.sheet_row_num) <= 223))
@@ -1712,7 +2103,777 @@ async function projectExternalCommissionsToExpenses_({
     outgoingsChanged = true;
   }
 
-  return { contractorsChanged: outgoingsChanged };
+  return { contractorsChanged: outgoingsChanged, openProjectedByItemId };
+}
+
+/**
+ * Synchronizes system-managed `Commission phasing` and
+ * `Commission phasing (non-delivery)` Outgoings rows when
+ * `clientConfig.pnlRecognitionMode === "job_duration"`.
+ * Writes signed offsets across BOTH closed actual months and open forecast
+ * months (`vat_applicable = "No"`, `payment_timing = "Curr"`), and deletes
+ * them cleanly when switched back to `"payout_month"`.
+ */
+async function syncExternalCommissionPhasingRows_({
+  supabase,
+  clientId,
+  clientName = "",
+  clientConfig,
+  tenantKeyInfo,
+  ymLookups,
+  agreements = [],
+  instalments = [],
+  outgoingItems = [],
+  jobsById = new Map(),
+  seriesById = new Map(),
+  periodsBySeriesId = new Map(),
+  jobsBySeriesId = new Map(),
+  closedActualYms = new Set(),
+  openProjectedByItemId = new Map(),
+  accCostsById = new Map(),
+  todayYmd = "",
+}) {
+  const isJobDurationMode = String(clientConfig?.pnlRecognitionMode || "payout_month") === "job_duration";
+  const resolvedTodayYmd = todayYmd || getTodayLondonYmd();
+  const outLookup = ymLookups?.Outgoings || { ymToCol: new Map(), colToYm: new Map() };
+  const ymToCol = outLookup?.ymToCol instanceof Map ? outLookup.ymToCol : new Map();
+  const outById = new Map((outgoingItems || []).filter((it) => it?.id).map((it) => [String(it.id), it]));
+
+  const existingPhasingByBucket = { delivery: null, non_delivery: null };
+  for (const it of outgoingItems || []) {
+    if (!it?.id || !isSystemCommissionPhasingExpenseRow(it)) continue;
+    const explicitBucket = it?.raw_scalars?._commissionPhasingBucket;
+    const isNonDel =
+      explicitBucket === "non_delivery" ||
+      toNum(it.delivery_pct, 1) < 0.5 ||
+      /non[-\s]*delivery/i.test(String(it.name || ""));
+    const bKey = isNonDel ? "non_delivery" : "delivery";
+    if (!existingPhasingByBucket[bKey]) existingPhasingByBucket[bKey] = it;
+  }
+
+  const externalPhasingByBucketYm = {
+    delivery: new Map(),
+    non_delivery: new Map(),
+  };
+
+  let phasingChanged = false;
+  const desiredByBucketYm = {
+    delivery: new Map(),
+    non_delivery: new Map(),
+  };
+
+  if (isJobDurationMode) {
+    const spreadByBucketYm = { delivery: new Map(), non_delivery: new Map() };
+    const baselineByBucketYm = { delivery: new Map(), non_delivery: new Map() };
+    const instByCommId = new Map();
+    for (const inst of instalments || []) {
+      if (!inst || inst.status === "cancelled") continue;
+      if (!instByCommId.has(inst.commission_id)) instByCommId.set(inst.commission_id, []);
+      instByCommId.get(inst.commission_id).push(inst);
+    }
+
+    const addBucketAmt = (bucketMap, bucketKey, ym, amt) => {
+      if (!ISO_YM_RE.test(String(ym || "")) || Math.abs(amt) < 0.005) return;
+      const m = bucketMap[bucketKey];
+      m.set(ym, round2((m.get(ym) || 0) + amt));
+    };
+
+    const splitByItemDelFrac = (bucketMap, delFrac, ym, amt) => {
+      if (Math.abs(amt) < 0.005) return;
+      if (delFrac >= 0.9999) {
+        addBucketAmt(bucketMap, "delivery", ym, amt);
+      } else if (delFrac <= 0.0001) {
+        addBucketAmt(bucketMap, "non_delivery", ym, amt);
+      } else {
+        const delPart = round2(amt * delFrac);
+        const nonDelPart = round2(amt - delPart);
+        addBucketAmt(bucketMap, "delivery", ym, delPart);
+        addBucketAmt(bucketMap, "non_delivery", ym, nonDelPart);
+      }
+    };
+
+    for (const agr of agreements || []) {
+      if (!agr || agr.payee_type !== "contractor" || !agr.outgoing_item_id) continue;
+      const item = outById.get(String(agr.outgoing_item_id)) || null;
+      if (!item || isSystemCommissionPhasingExpenseRow(item)) continue;
+      const agrInsts = (instByCommId.get(agr.id) || []).filter((i) => round2(toNum(i.effective_amount, 0)) > 0);
+      if (agrInsts.length === 0) continue;
+
+      const delFrac = Math.max(0, Math.min(1, toNum(item.delivery_pct, 1)));
+      const job = agr.job_id ? jobsById.get(agr.job_id) || null : null;
+      const series = agr.retainer_series_id
+        ? seriesById.get(agr.retainer_series_id) || null
+        : job?.retainer_series_id
+          ? seriesById.get(job.retainer_series_id) || null
+          : null;
+      const retainerPeriods = series ? periodsBySeriesId.get(series.id) || [] : [];
+      const seriesJobs = series ? jobsBySeriesId.get(series.id) || [] : [];
+
+      const spreadRes = computeAgreementJobDurationPnlSpread({
+        agreement: agr,
+        instalments: agrInsts,
+        job,
+        retainerSeries: series,
+        retainerPeriods,
+        seriesJobs,
+        tenantKeyInfo,
+        todayYmd: resolvedTodayYmd,
+      });
+
+      for (const [ym, amt] of spreadRes.byYm.entries()) {
+        splitByItemDelFrac(spreadByBucketYm, delFrac, ym, amt);
+      }
+
+      // Include closed-month (and direct-cost-linked contractor) actual bills in baseline so
+      // `Commission phasing` offsets actuals cleanly in closed months and avoids spikes on late bills.
+      const isExpenseRow =
+        item.section === "expense" ||
+        (Number(item.sheet_row_num) >= 126 && Number(item.sheet_row_num) <= 223);
+      for (const inst of agrInsts) {
+        if (inst.status !== "invoiced" && inst.status !== "paid") continue;
+        const amt = round2(toNum(inst.effective_amount, 0));
+        if (amt <= 0) continue;
+        const accCost = inst.accounting_direct_cost_id
+          ? accCostsById.get(String(inst.accounting_direct_cost_id)) || null
+          : null;
+        const accTxnYm = accCost?.txn_date ? toIsoYmdFromAny(accCost.txn_date, "").slice(0, 7) : "";
+        const billYm = ISO_YM_RE.test(accTxnYm) ? accTxnYm : String(inst.scheduled_ym || "").trim();
+        if (!ISO_YM_RE.test(billYm)) continue;
+
+        const belongsToBaselineActual = isExpenseRow
+          ? closedActualYms.has(billYm)
+          : Boolean(inst.accounting_direct_cost_id);
+        if (belongsToBaselineActual) {
+          splitByItemDelFrac(baselineByBucketYm, delFrac, billYm, amt);
+        }
+      }
+    }
+
+    // Add open-month projected amounts written by `projectExternalCommissionsToExpenses_`
+    for (const [itemKey, ymMap] of openProjectedByItemId.entries()) {
+      const item = outById.get(itemKey) || null;
+      if (!item || isSystemCommissionPhasingExpenseRow(item)) continue;
+      const delFrac = Math.max(0, Math.min(1, toNum(item.delivery_pct, 1)));
+      for (const [ym, openAmt] of ymMap.entries()) {
+        splitByItemDelFrac(baselineByBucketYm, delFrac, ym, openAmt);
+      }
+    }
+
+    for (const bucketKey of ["delivery", "non_delivery"]) {
+      const allYms = new Set([
+        ...spreadByBucketYm[bucketKey].keys(),
+        ...baselineByBucketYm[bucketKey].keys(),
+      ]);
+      for (const ym of [...allYms].sort()) {
+        const spAmt = round2(spreadByBucketYm[bucketKey].get(ym) || 0);
+        const baseAmt = round2(baselineByBucketYm[bucketKey].get(ym) || 0);
+        const diff = round2(spAmt - baseAmt);
+        if (Math.abs(diff) >= 0.005) {
+          desiredByBucketYm[bucketKey].set(ym, { diff, spreadAmt: spAmt, baselineAmt: baseAmt });
+          externalPhasingByBucketYm[bucketKey].set(ym, diff);
+        }
+      }
+    }
+  }
+
+  for (const bucketKey of ["delivery", "non_delivery"]) {
+    const desiredMap = desiredByBucketYm[bucketKey];
+    let phasingRow = existingPhasingByBucket[bucketKey];
+
+    if (desiredMap.size === 0) {
+      if (phasingRow?.id) {
+        const { error: delErr } = await supabase
+          .from("pulse_outgoing_items")
+          .delete()
+          .eq("client_id", clientId)
+          .eq("id", phasingRow.id);
+        if (delErr) throw new Error(`Failed deleting unused commission phasing row: ${delErr.message}`);
+        if (Array.isArray(outgoingItems)) {
+          const idx = outgoingItems.findIndex((o) => o?.id === phasingRow.id);
+          if (idx !== -1) outgoingItems.splice(idx, 1);
+        }
+        phasingChanged = true;
+      }
+      continue;
+    }
+
+    const rowName = bucketKey === "delivery" ? SYSTEM_COMM_PHASING_DELIVERY_NAME : SYSTEM_COMM_PHASING_NONDELIVERY_NAME;
+    const delPctVal = bucketKey === "delivery" ? 1 : 0;
+    const pctStr = bucketKey === "delivery" ? "100%" : "0%";
+
+    if (!phasingRow) {
+      const sbCtx = { clientId, clientName };
+      const newRow = await allocateFreeRowNumForSupabase_({
+        supabase,
+        sbCtx,
+        clientId,
+        tabType: "outgoings",
+        tableName: "pulse_outgoing_items",
+        minRow: 126,
+        maxRow: 223,
+        existingRows: outgoingItems,
+      });
+      const rawScalars = {
+        _isCommissionPhasingRow: true,
+        _commissionPhasingBucket: bucketKey,
+        _commissionExclusiveRow: true,
+      };
+      const customFormulas = {};
+      const r0 = newRow !== null ? newRow - 1 : 125;
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", r0, 0, sanitizeFormulaInput(rowName));
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Outgoings", r0, 1, "No");
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "2", "Outgoings", r0, 2, "Curr");
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "3", "Outgoings", r0, 3, "Curr");
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Outgoings", r0, 4, pctStr);
+
+      const maxSort = (outgoingItems || [])
+        .filter((r) => r?.section === "expense" || (Number(r?.sheet_row_num) >= 126 && Number(r?.sheet_row_num) <= 223))
+        .reduce((m, r) => Math.max(m, Number(r?.sort_order) || 125), 125);
+      const { data: insertedPh, error: insPhErr } = await supabase
+        .from("pulse_outgoing_items")
+        .insert({
+          client_id: clientId,
+          client_name: clientName || tenantKeyInfo?.client_name || "",
+          section: "expense",
+          row_type: "item",
+          sort_order: newRow !== null ? newRow : maxSort + 1,
+          sheet_row_num: newRow,
+          name: rowName,
+          vat_applicable: "No",
+          invoice_timing: "Curr",
+          payment_timing: "Curr",
+          delivery_pct: delPctVal,
+          is_hidden: false,
+          is_system_row: false,
+          monthly_amounts: {},
+          monthly_ym_amounts: {},
+          fy_totals: {},
+          raw_scalars: rawScalars,
+          custom_formulas: customFormulas,
+          cell_notes: {},
+          field_formulas: {},
+          field_notes: {},
+        })
+        .select("*")
+        .single();
+      if (insPhErr) throw new Error(`Failed creating commission phasing row: ${insPhErr.message}`);
+      phasingRow = insertedPh;
+      if (Array.isArray(outgoingItems)) outgoingItems.push(phasingRow);
+      phasingChanged = true;
+    }
+
+    const rawScalars = phasingRow.raw_scalars && typeof phasingRow.raw_scalars === "object" ? { ...phasingRow.raw_scalars } : {};
+    rawScalars._isCommissionPhasingRow = true;
+    rawScalars._commissionPhasingBucket = bucketKey;
+    rawScalars._commissionExclusiveRow = true;
+    const prevProjectedMap = readCommissionProjectedByYmMap(rawScalars);
+    const monthlyYmAmounts =
+      phasingRow.monthly_ym_amounts && typeof phasingRow.monthly_ym_amounts === "object"
+        ? { ...phasingRow.monthly_ym_amounts }
+        : {};
+    const colMap = convertYmMapToColMap(monthlyYmAmounts, ymToCol);
+    const monthlyAmounts = {
+      ...(phasingRow.monthly_amounts && typeof phasingRow.monthly_amounts === "object" ? phasingRow.monthly_amounts : {}),
+      ...colMap,
+    };
+    const fieldNotes = phasingRow.field_notes && typeof phasingRow.field_notes === "object" ? { ...phasingRow.field_notes } : {};
+    const cellNotes = phasingRow.cell_notes && typeof phasingRow.cell_notes === "object" ? { ...phasingRow.cell_notes } : {};
+    const customFormulas =
+      phasingRow.custom_formulas && typeof phasingRow.custom_formulas === "object" && !Array.isArray(phasingRow.custom_formulas)
+        ? { ...phasingRow.custom_formulas }
+        : {};
+    const fieldFormulas =
+      phasingRow.field_formulas && typeof phasingRow.field_formulas === "object" && !Array.isArray(phasingRow.field_formulas)
+        ? { ...phasingRow.field_formulas }
+        : {};
+
+    const touchedYms = new Set([
+      ...desiredMap.keys(),
+      ...Object.keys(prevProjectedMap),
+      ...Object.keys(monthlyYmAmounts).filter((k) => ISO_YM_RE.test(k)),
+    ]);
+
+    let rowChanged = false;
+    for (const ym of [...touchedYms].sort()) {
+      const colIdx = ymToCol.get(ym);
+      const target = desiredMap.get(ym) || null;
+      const nextDiff = target ? round2(target.diff) : 0;
+      const curRaw = Object.prototype.hasOwnProperty.call(monthlyYmAmounts, ym)
+        ? monthlyYmAmounts[ym]
+        : Number.isInteger(colIdx)
+          ? monthlyAmounts[String(colIdx)]
+          : undefined;
+      const curVal = curRaw !== undefined && curRaw !== null && curRaw !== "" ? round2(toNum(curRaw, 0)) : null;
+
+      let nextNote = "";
+      if (target && Math.abs(nextDiff) >= 0.005) {
+        const signStr = nextDiff >= 0 ? "+" : "-";
+        nextNote = `[Auto Commission Phasing] Recognised £${target.spreadAmt.toFixed(2)} vs billed/forecast £${target.baselineAmt.toFixed(2)} (${signStr}£${Math.abs(nextDiff).toFixed(2)})`;
+      }
+      const prevNote = String(
+        fieldNotes[`ym:${ym}`] || (Number.isInteger(colIdx) ? cellNotes[String(colIdx)] : "") || ""
+      ).trim();
+
+      if (Number.isInteger(colIdx) && Object.prototype.hasOwnProperty.call(customFormulas, String(colIdx))) {
+        delete customFormulas[String(colIdx)];
+        rowChanged = true;
+      }
+      if (Object.prototype.hasOwnProperty.call(fieldFormulas, `ym:${ym}`)) {
+        delete fieldFormulas[`ym:${ym}`];
+        rowChanged = true;
+      }
+      if (Object.prototype.hasOwnProperty.call(fieldFormulas, ym)) {
+        delete fieldFormulas[ym];
+        rowChanged = true;
+      }
+
+      const expectedVal = Math.abs(nextDiff) >= 0.005 ? nextDiff : null;
+      const amtSame =
+        expectedVal === null
+          ? curVal === null
+          : curVal !== null && round2(curVal) === round2(expectedVal);
+      const prevMapVal = Object.prototype.hasOwnProperty.call(prevProjectedMap, ym) ? round2(prevProjectedMap[ym]) : null;
+      const mapSame =
+        expectedVal === null
+          ? prevMapVal === null
+          : prevMapVal !== null && round2(prevMapVal) === round2(expectedVal);
+
+      if (amtSame && mapSame && prevNote === nextNote.trim()) continue;
+
+      if (expectedVal !== null) {
+        monthlyYmAmounts[ym] = expectedVal;
+        if (Number.isInteger(colIdx)) monthlyAmounts[String(colIdx)] = expectedVal;
+        prevProjectedMap[ym] = expectedVal;
+      } else {
+        delete monthlyYmAmounts[ym];
+        if (Number.isInteger(colIdx)) delete monthlyAmounts[String(colIdx)];
+        delete prevProjectedMap[ym];
+      }
+
+      if (nextNote) {
+        fieldNotes[`ym:${ym}`] = nextNote;
+        if (Number.isInteger(colIdx)) cellNotes[String(colIdx)] = nextNote;
+      } else {
+        delete fieldNotes[`ym:${ym}`];
+        if (Number.isInteger(colIdx)) delete cellNotes[String(colIdx)];
+      }
+      rowChanged = true;
+    }
+
+    if (String(phasingRow.vat_applicable || "").trim() !== "No" || String(phasingRow.payment_timing || "").trim() !== "Curr") {
+      rowChanged = true;
+    }
+
+    if (!rowChanged) continue;
+
+    if (Object.keys(prevProjectedMap).length > 0) rawScalars._commissionProjectedByYm = prevProjectedMap;
+    else delete rawScalars._commissionProjectedByYm;
+
+    const mergedYmAmounts = { ...convertColMapToYmMap(monthlyAmounts, outLookup?.colToYm), ...monthlyYmAmounts };
+    for (const ym of touchedYms) {
+      if (!Object.prototype.hasOwnProperty.call(monthlyYmAmounts, ym)) {
+        delete mergedYmAmounts[ym];
+      }
+    }
+    const nextMonthlyAmounts = {
+      ...monthlyAmounts,
+      ...convertYmMapToColMap(mergedYmAmounts, ymToCol),
+    };
+    for (const ym of touchedYms) {
+      const c = ymToCol.get(ym);
+      if (Number.isInteger(c) && !Object.prototype.hasOwnProperty.call(mergedYmAmounts, ym)) {
+        delete nextMonthlyAmounts[String(c)];
+      }
+    }
+    const nextFyTotals = computeOutgoingFyTotals_(nextMonthlyAmounts, phasingRow.fy_totals, phasingRow.sheet_row_num);
+
+    const { error: phUpdErr } = await supabase
+      .from("pulse_outgoing_items")
+      .update({
+        name: rowName,
+        vat_applicable: "No",
+        invoice_timing: "Curr",
+        payment_timing: "Curr",
+        delivery_pct: delPctVal,
+        monthly_ym_amounts: mergedYmAmounts,
+        monthly_amounts: nextMonthlyAmounts,
+        fy_totals: nextFyTotals,
+        raw_scalars: rawScalars,
+        field_notes: fieldNotes,
+        cell_notes: cellNotes,
+        custom_formulas: customFormulas,
+        field_formulas: fieldFormulas,
+      })
+      .eq("client_id", clientId)
+      .eq("id", phasingRow.id);
+    if (phUpdErr) throw new Error(`Failed updating commission phasing row: ${phUpdErr.message}`);
+    phasingChanged = true;
+  }
+
+  return { phasingChanged, externalPhasingByBucketYm };
+}
+
+function parseAutoCommissionCashNote_(noteStr) {
+  const raw = String(noteStr || "");
+  const m = raw.match(AUTO_COMM_CASH_NOTE_RE);
+  const prevOffset = m ? round2(toNum(m[1], 0)) : 0;
+  const manualNote = raw.replace(AUTO_COMM_CASH_NOTE_STRIP_RE, "").trim();
+  return { hasMarker: Boolean(m), prevOffset, manualNote };
+}
+
+function stripCommissionFormulaOffset_(formulaStr) {
+  const f = String(formulaStr || "").trim();
+  if (!f || !f.startsWith("=")) return f;
+  const m = f.match(/^=(.+?)([+-])\(([0-9]+(?:\.[0-9]+)?)\)$/);
+  if (!m) return f;
+  const body = String(m[1] || "").trim();
+  if (!body || body === "0") return "";
+  return `=${body}`;
+}
+
+function composeCommissionCashFormula_(manualFormula, offset) {
+  const cleanFormula = String(manualFormula || "").trim();
+  if (!cleanFormula) return "";
+  const expr = cleanFormula.startsWith("=") ? cleanFormula.slice(1).trim() : cleanFormula;
+  if (!expr) return "";
+  const signStr = offset >= 0 ? "+" : "-";
+  const absStr = Math.abs(offset).toFixed(2);
+  return `=${expr}${signStr}(${absStr})`;
+}
+
+/**
+ * Synchronizes idempotent `[Auto Commission Cash: +X.XX]` adjustments onto
+ * `pulse_cash_adjustments` Row 9 (`Salaries adjustment`) and Row 17
+ * (`Other expenses adjustment`) so cashflow stays anchored strictly to
+ * expected/actual payout dates when `pnlRecognitionMode === "job_duration"`,
+ * preserving any manual user cash edits cleanly.
+ */
+async function syncCommissionCashAdjustments_({
+  supabase,
+  clientId,
+  clientName = "",
+  clientConfig,
+  tenantKeyInfo,
+  nbToFindMeta = null,
+  employees = [],
+  phasedSysRowsByBucket = null,
+  payoutSysRowsByBucket = null,
+  externalPhasingByBucketYm = { delivery: new Map(), non_delivery: new Map() },
+}) {
+  const isJobDurationMode = String(clientConfig?.pnlRecognitionMode || "payout_month") === "job_duration";
+
+  let existingRows = [];
+  try {
+    const cashRes = await fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_cash_adjustments")
+        .select("id, client_id, client_name, sheet_row_num, sheet_col_idx, period_ym, line_key, raw_value, numeric_value, formula, cell_note")
+        .eq("client_id", clientId)
+        .in("sheet_row_num", [8, 9, 16, 17])
+    );
+    if (cashRes.error) {
+      const msg = String(cashRes.error.message || "").toLowerCase();
+      if (cashRes.error.code === "42P01" || msg.includes("does not exist")) {
+        return { cashChanged: false };
+      }
+      throw new Error(`Failed loading cash adjustments for commissions: ${cashRes.error.message}`);
+    }
+    existingRows = cashRes.data || [];
+  } catch (err) {
+    const msg = String(err?.message || "").toLowerCase();
+    if (msg.includes("42p01") || msg.includes("does not exist")) {
+      return { cashChanged: false };
+    }
+    throw err;
+  }
+
+  let hasSemanticCols = false;
+  let hasSemanticFormula = false;
+  try {
+    const p1 = await supabase
+      .from("pulse_cash_adjustments")
+      .select("section_key, semantic_line_key")
+      .eq("client_id", clientId)
+      .limit(1);
+    if (!p1.error) hasSemanticCols = true;
+    const p2 = await supabase
+      .from("pulse_cash_adjustments")
+      .select("semantic_formula")
+      .eq("client_id", clientId)
+      .limit(1);
+    if (!p2.error) hasSemanticFormula = true;
+  } catch {
+    // Optional columns absent on older schemas or stubs
+  }
+
+  const existingByRowYm = new Map();
+  for (const r of existingRows) {
+    const rNum = Number(r?.sheet_row_num);
+    const ym = String(r?.period_ym || "").trim();
+    if (!Number.isInteger(rNum) || !ISO_YM_RE.test(ym)) continue;
+    existingByRowYm.set(`${rNum}\0${ym}`, r);
+  }
+
+  const fyCount = Math.max(3, Number(tenantKeyInfo?.fy_count) || 3);
+  const dualCal = tenantKeyInfo?.fy_start_date ? computeDualFyCalendars(tenantKeyInfo) : null;
+  const fyCalendar =
+    dualCal?.pulseFyCalendar ||
+    (tenantKeyInfo?.fy_start_date ? computeFyCalendar(tenantKeyInfo.fy_start_date, { fyCount }) : null);
+  const bridgeFyCalendar = dualCal?.bridgeFyCalendar || fyCalendar;
+  const m0Ym = fyCalendar?.months?.[0]?.ym || "";
+
+  const isCoreCashRowFormulaDriven_ = (coreRowNum, ym) => {
+    const row = existingByRowYm.get(`${coreRowNum}\0${ym}`) || null;
+    if (m0Ym && ym === m0Ym) {
+      return Boolean(row?.formula && isCanonicalCashBlueprintFormula(row.formula, coreRowNum));
+    }
+    if (!row) return true;
+    const f = String(row.formula || "").trim();
+    if (f) return isCanonicalCashBlueprintFormula(f, coreRowNum);
+    return row.raw_value === "" || row.raw_value === null || row.raw_value === undefined;
+  };
+
+  const desiredByRowYm = {
+    9: new Map(),
+    17: new Map(),
+  };
+
+  if (isJobDurationMode) {
+    // Row 9: Employee Salaries cash delta = +(phasedTotalSalariesCash - payoutTotalSalariesCash)
+    if (fyCalendar?.months?.length > 0 && (phasedSysRowsByBucket || payoutSysRowsByBucket)) {
+      const regularEmployees = (employees || []).filter((e) => e && !isSystemCommissionEmployeeRow(e));
+      const phasedEmployees = [
+        ...regularEmployees,
+        phasedSysRowsByBucket?.delivery,
+        phasedSysRowsByBucket?.non_delivery,
+      ].filter(Boolean);
+      const payoutEmployees = [
+        ...regularEmployees,
+        payoutSysRowsByBucket?.delivery,
+        payoutSysRowsByBucket?.non_delivery,
+      ].filter(Boolean);
+
+      const salMeta = nbToFindMeta && typeof nbToFindMeta === "object" ? nbToFindMeta : {};
+      const eaActualsByYm =
+        salMeta?.eaActualsByYm && typeof salMeta.eaActualsByYm === "object" ? salMeta.eaActualsByYm : {};
+      const eaOpeningBalance =
+        salMeta?.eaOpeningBalance !== undefined && salMeta.eaOpeningBalance !== null
+          ? salMeta.eaOpeningBalance
+          : null;
+      const salaryIncreaseRules = Array.isArray(salMeta?.salaryIncreaseRules) ? salMeta.salaryIncreaseRules : [];
+
+      try {
+        const phasedRollup = computeSalariesRollups({
+          employees: phasedEmployees,
+          tenantKeyInfo: tenantKeyInfo || {},
+          fyCalendar,
+          eaActualsByYm,
+          eaOpeningBalance,
+          salaryIncreaseRules,
+        });
+        const payoutRollup = computeSalariesRollups({
+          employees: payoutEmployees,
+          tenantKeyInfo: tenantKeyInfo || {},
+          fyCalendar,
+          eaActualsByYm,
+          eaOpeningBalance,
+          salaryIncreaseRules,
+        });
+
+        for (let m = 0; m < fyCalendar.months.length; m++) {
+          const ym = fyCalendar.months[m]?.ym;
+          if (!ISO_YM_RE.test(ym) || !isCoreCashRowFormulaDriven_(8, ym)) continue;
+          const phasedCash = round2(toNum(phasedRollup?.monthlyRollups?.[m]?.totalSalariesCash, 0));
+          const payoutCash = round2(toNum(payoutRollup?.monthlyRollups?.[m]?.totalSalariesCash, 0));
+          const delta9 = round2(phasedCash - payoutCash);
+          if (Math.abs(delta9) >= 0.005) {
+            desiredByRowYm[9].set(ym, delta9);
+          }
+        }
+      } catch {
+        // Safe fallback if payroll rollup tables incomplete
+      }
+    }
+
+    // Row 17: External expenses phasing offset = +(Commission phasing total for month `ym`)
+    const allExtYms = new Set([
+      ...externalPhasingByBucketYm.delivery.keys(),
+      ...externalPhasingByBucketYm.non_delivery.keys(),
+    ]);
+    for (const ym of allExtYms) {
+      if (!ISO_YM_RE.test(ym) || !isCoreCashRowFormulaDriven_(16, ym)) continue;
+      const totalExtPhasing = round2(
+        toNum(externalPhasingByBucketYm.delivery.get(ym), 0) +
+          toNum(externalPhasingByBucketYm.non_delivery.get(ym), 0)
+      );
+      if (Math.abs(totalExtPhasing) >= 0.005) {
+        desiredByRowYm[17].set(ym, totalExtPhasing);
+      }
+    }
+  }
+
+  const rowLineDefaults = {
+    9: "Salaries adjustment",
+    17: "Other expenses adjustment",
+  };
+
+  const toInsert = [];
+  const toUpdate = [];
+  const toDeleteIds = [];
+
+  for (const rNum of [9, 17]) {
+    const desiredMap = desiredByRowYm[rNum];
+    const touchedYms = new Set([...desiredMap.keys()]);
+    for (const r of existingRows) {
+      if (Number(r?.sheet_row_num) === rNum && ISO_YM_RE.test(String(r?.period_ym || "").trim())) {
+        touchedYms.add(String(r.period_ym).trim());
+      }
+    }
+
+    for (const ym of [...touchedYms].sort()) {
+      const colIdx = bridgeFyCalendar ? monthYmToCashColIdx(ym, bridgeFyCalendar) : -1;
+      const ex = existingByRowYm.get(`${rNum}\0${ym}`) || null;
+      const desiredOffset = desiredMap.has(ym) ? round2(desiredMap.get(ym)) : 0;
+      const { hasMarker, prevOffset, manualNote } = parseAutoCommissionCashNote_(ex?.cell_note);
+
+      if (!ex && Math.abs(desiredOffset) < 0.005) continue;
+      if (ex && !hasMarker && Math.abs(desiredOffset) < 0.005) continue;
+
+      if (Math.abs(desiredOffset) >= 0.005 && (!Number.isInteger(colIdx) || colIdx < 0) && !ex) {
+        continue;
+      }
+
+      const rawFormula = String(ex?.formula || "").trim();
+      const baseFormula = hasMarker ? stripCommissionFormulaOffset_(rawFormula) : rawFormula;
+      const curNum = toNum(ex?.numeric_value, toNum(ex?.raw_value, 0));
+      const baseNumeric = ex
+        ? hasMarker
+          ? round2(curNum - prevOffset)
+          : round2(curNum)
+        : 0;
+
+      if (Math.abs(desiredOffset) < 0.005) {
+        // Reverting / clearing this cell's auto offset
+        if (baseFormula) {
+          const restoredNum = evalSafeArithmeticFormula_(baseFormula);
+          const nextNum = Number.isFinite(restoredNum) ? round2(restoredNum) : baseNumeric;
+          toUpdate.push({
+            id: ex.id,
+            patch: {
+              formula: baseFormula,
+              raw_value: baseFormula,
+              numeric_value: nextNum,
+              cell_note: manualNote,
+              ...(hasSemanticFormula ? { semantic_formula: baseFormula } : {}),
+            },
+          });
+        } else if (Math.abs(baseNumeric) >= 0.005 || manualNote !== "") {
+          toUpdate.push({
+            id: ex.id,
+            patch: {
+              formula: "",
+              raw_value: baseNumeric,
+              numeric_value: baseNumeric,
+              cell_note: manualNote,
+              ...(hasSemanticFormula ? { semantic_formula: "" } : {}),
+            },
+          });
+        } else {
+          toDeleteIds.push(ex.id);
+        }
+        continue;
+      }
+
+      const signStr = desiredOffset >= 0 ? "+" : "-";
+      const absStr = Math.abs(desiredOffset).toFixed(2);
+      const autoTag = `[Auto Commission Cash: ${signStr}${absStr}]`;
+      const nextNote = manualNote ? `${manualNote}\n${autoTag}` : autoTag;
+
+      let nextFormula = "";
+      let nextRawVal = round2(baseNumeric + desiredOffset);
+      let nextNumVal = nextRawVal;
+
+      if (baseFormula) {
+        nextFormula = composeCommissionCashFormula_(baseFormula, desiredOffset);
+        nextRawVal = nextFormula;
+        const evalRes = evalSafeArithmeticFormula_(nextFormula);
+        nextNumVal = Number.isFinite(evalRes) ? round2(evalRes) : round2(baseNumeric + desiredOffset);
+      }
+
+      if (ex) {
+        if (
+          hasMarker &&
+          round2(prevOffset) === round2(desiredOffset) &&
+          String(ex.formula || "").trim() === nextFormula &&
+          String(ex.cell_note || "").trim() === nextNote &&
+          round2(toNum(ex.numeric_value, NaN)) === round2(nextNumVal)
+        ) {
+          continue;
+        }
+        toUpdate.push({
+          id: ex.id,
+          patch: {
+            formula: nextFormula,
+            raw_value: nextRawVal,
+            numeric_value: nextNumVal,
+            cell_note: nextNote,
+            ...(hasSemanticFormula ? { semantic_formula: nextFormula } : {}),
+          },
+        });
+      } else {
+        const semMeta = CASH_ROW_TO_SEMANTIC[rNum] || { section: "primary", lineKey: rowLineDefaults[rNum] };
+        toInsert.push({
+          client_id: clientId,
+          client_name: clientName || tenantKeyInfo?.client_name || "",
+          sheet_row_num: rNum,
+          sheet_col_idx: colIdx,
+          period_ym: ym,
+          line_key: rowLineDefaults[rNum],
+          ...(hasSemanticCols
+            ? { section_key: semMeta.section, semantic_line_key: semMeta.lineKey }
+            : {}),
+          formula: nextFormula,
+          raw_value: nextRawVal,
+          numeric_value: nextNumVal,
+          cell_note: nextNote,
+          ...(hasSemanticFormula ? { semantic_formula: nextFormula } : {}),
+        });
+      }
+    }
+  }
+
+  let cashChanged = false;
+  if (toDeleteIds.length > 0) {
+    for (let i = 0; i < toDeleteIds.length; i += 200) {
+      const { error: delErr } = await supabase
+        .from("pulse_cash_adjustments")
+        .delete()
+        .eq("client_id", clientId)
+        .in("id", toDeleteIds.slice(i, i + 200));
+      if (delErr) throw new Error(`Failed deleting commission cash adjustments: ${delErr.message}`);
+    }
+    cashChanged = true;
+  }
+  for (const upd of toUpdate) {
+    const { error: updErr } = await supabase
+      .from("pulse_cash_adjustments")
+      .update(upd.patch)
+      .eq("client_id", clientId)
+      .eq("id", upd.id);
+    if (updErr) throw new Error(`Failed updating commission cash adjustment: ${updErr.message}`);
+    cashChanged = true;
+  }
+  if (toInsert.length > 0) {
+    for (let i = 0; i < toInsert.length; i += 200) {
+      const { error: insErr } = await supabase
+        .from("pulse_cash_adjustments")
+        .insert(toInsert.slice(i, i + 200));
+      if (insErr) throw new Error(`Failed inserting commission cash adjustments: ${insErr.message}`);
+    }
+    cashChanged = true;
+  }
+
+  return { cashChanged };
 }
 
 // ============================================================================
@@ -1736,7 +2897,7 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
   const [agrRes, empFastRes, outFastRes] = await Promise.all([
     supabase.from("pulse_job_commissions").select("*").eq("client_id", clientId).order("sort_order", { ascending: true }),
     supabase.from("pulse_employees").select("id, raw_scalars").eq("client_id", clientId),
-    supabase.from("pulse_outgoing_items").select("id, section, raw_scalars").eq("client_id", clientId),
+    supabase.from("pulse_outgoing_items").select("id, name, section, raw_scalars").eq("client_id", clientId),
   ]);
   if (agrRes.error) {
     if (isMissingCommissionsSchemaError(agrRes.error)) {
@@ -1752,10 +2913,28 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
       (e?.raw_scalars?._commissionForecastByYm && Object.keys(e.raw_scalars._commissionForecastByYm).length > 0)
   );
   const hasPrevOutProj = (outFastRes.data || []).some(
-    (o) => o?.raw_scalars?._commissionProjectedByYm && Object.keys(o.raw_scalars._commissionProjectedByYm).length > 0
+    (o) =>
+      isSystemCommissionPhasingExpenseRow(o) ||
+      (o?.raw_scalars?._commissionProjectedByYm && Object.keys(o.raw_scalars._commissionProjectedByYm).length > 0)
   );
 
+  let hasPrevCashAdj = false;
   if (agreements.length === 0 && !hasPrevSalProj && !hasPrevOutProj) {
+    try {
+      const cashFastRes = await fetchAllPagedRows(() =>
+        supabase
+          .from("pulse_cash_adjustments")
+          .select("id, sheet_row_num, cell_note")
+          .eq("client_id", clientId)
+          .in("sheet_row_num", [9, 17])
+      );
+      hasPrevCashAdj = (cashFastRes.data || []).some((r) => AUTO_COMM_CASH_NOTE_RE.test(String(r?.cell_note || "")));
+    } catch {
+      hasPrevCashAdj = false;
+    }
+  }
+
+  if (agreements.length === 0 && !hasPrevSalProj && !hasPrevOutProj && !hasPrevCashAdj) {
     return { ok: true, skipped: true, reason: "no_commissions", dirtyDomains: [] };
   }
 
@@ -1767,12 +2946,14 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
     seriesRes,
     periodsRes,
     accInvRes,
+    accCostsRes,
     instRes,
     empFullRes,
     outgFullRes,
     contrEntriesRes,
     vatActRes,
     outPeriodTxnsRes,
+    nbToFindRes,
   ] = await Promise.all([
     loadTenantKeyInfo(clientId, { supabase }).catch(() => null),
     loadClientYmLookups_({ clientId, clientName }, supabase).catch(() => null),
@@ -1786,6 +2967,15 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
         .select("id, status, total, amount_due, amount_paid, issue_date, due_date, fully_paid_date")
         .eq("client_id", clientId)
     ),
+    (async () => {
+      try {
+        return await fetchAllPagedRows(() =>
+          supabase.from("accounting_direct_costs").select("id, txn_date").eq("client_id", clientId)
+        );
+      } catch {
+        return { data: [] };
+      }
+    })(),
     fetchAllPagedRows(() =>
       supabase
         .from("pulse_job_commission_instalments")
@@ -1812,6 +3002,13 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
         );
       } catch {
         return { data: [] };
+      }
+    })(),
+    (async () => {
+      try {
+        return await supabase.from("pulse_nb_to_find").select("salaries_rollups").eq("client_id", clientId).maybeSingle();
+      } catch {
+        return { data: null };
       }
     })(),
   ]);
@@ -2025,22 +3222,33 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
   }
 
   const agreementsById = new Map(agreements.map((a) => [a.id, a]));
-  const [{ employeesChanged }, { contractorsChanged }] = await Promise.all([
+  const accCostsById = new Map(
+    (accCostsRes?.data || []).filter((c) => c?.id).map((c) => [String(c.id), c])
+  );
+  const resolvedClientName = clientName || tenantKeyInfo?.client_name || "";
+
+  const [salProjRes, extProjRes] = await Promise.all([
     projectEmployeeCommissionsToSalaries_({
       supabase,
       clientId,
-      clientName: clientName || tenantKeyInfo?.client_name || "",
+      clientName: resolvedClientName,
       employees,
       instalments: nextAllInstalments,
+      agreements,
       agreementsById,
       jobsById,
+      seriesById,
+      periodsBySeriesId,
+      jobsBySeriesId,
       tenantKeyInfo,
       ymLookups,
+      clientConfig,
+      todayYmd,
     }),
     projectExternalCommissionsToExpenses_({
       supabase,
       clientId,
-      clientName: clientName || tenantKeyInfo?.client_name || "",
+      clientName: resolvedClientName,
       outgoingItems,
       contractorEntries,
       instalments: nextAllInstalments,
@@ -2051,15 +3259,51 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
     }),
   ]);
 
+  const { phasingChanged, externalPhasingByBucketYm } = await syncExternalCommissionPhasingRows_({
+    supabase,
+    clientId,
+    clientName: resolvedClientName,
+    clientConfig,
+    tenantKeyInfo,
+    ymLookups,
+    agreements,
+    instalments: nextAllInstalments,
+    outgoingItems,
+    jobsById,
+    seriesById,
+    periodsBySeriesId,
+    jobsBySeriesId,
+    closedActualYms,
+    openProjectedByItemId: extProjRes.openProjectedByItemId,
+    accCostsById,
+    todayYmd,
+  });
+
+  const { cashChanged } = await syncCommissionCashAdjustments_({
+    supabase,
+    clientId,
+    clientName: resolvedClientName,
+    clientConfig,
+    tenantKeyInfo,
+    nbToFindMeta: nbToFindRes?.data?.salaries_rollups || null,
+    employees,
+    phasedSysRowsByBucket: salProjRes.phasedSysRowsByBucket,
+    payoutSysRowsByBucket: salProjRes.payoutSysRowsByBucket,
+    externalPhasingByBucketYm,
+  });
+
   const dirtyDomains = [];
-  if (employeesChanged) dirtyDomains.push("salaries");
-  if (contractorsChanged) dirtyDomains.push("outgoings");
+  if (salProjRes.employeesChanged) dirtyDomains.push("salaries");
+  if (extProjRes.contractorsChanged || phasingChanged) dirtyDomains.push("outgoings");
+  if (cashChanged) dirtyDomains.push("cash");
 
   return {
     ok: true,
     skipped: false,
-    employeesChanged,
-    contractorsChanged,
+    employeesChanged: salProjRes.employeesChanged,
+    contractorsChanged: extProjRes.contractorsChanged,
+    phasingChanged,
+    cashChanged,
     dirtyDomains,
   };
 }
@@ -2245,7 +3489,11 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
       deliveryPct: toNum(e.delivery_pct, 0),
     }));
   const allOutgoingClean = (outgRes.data || []).filter(
-    (c) => c?.row_type !== "header" && String(c?.name || "").trim() && normText(c.name) !== "hide"
+    (c) =>
+      c?.row_type !== "header" &&
+      !isSystemCommissionPhasingExpenseRow(c) &&
+      String(c?.name || "").trim() &&
+      normText(c.name) !== "hide"
   );
   const expenseCategories = allOutgoingClean
     .filter((c) => c.section === "expense" || (Number(c.sheet_row_num) >= 126 && Number(c.sheet_row_num) <= 223))
@@ -4725,7 +5973,7 @@ export async function reconcileClientContractorCommissionBills({
       Boolean(isExpRow) &&
       !inst.is_manual_override &&
       ISO_YM_RE.test(billYm) &&
-      billYm > String(inst.scheduled_ym || "");
+      billYm !== String(inst.scheduled_ym || "");
 
     if (!dryRun) {
       const patch = {
@@ -5393,7 +6641,9 @@ export async function reconcileClientCrmCommissions({
   const seriesList = seriesRes.data || [];
   const aliases = aliasRes.data || [];
   const empRows = (empRes.data || []).filter((e) => !isSystemCommissionEmployeeRow(e));
-  const allOutItems = (outgRes.data || []).filter((c) => c?.row_type !== "header" && String(c?.name || "").trim());
+  const allOutItems = (outgRes.data || []).filter(
+    (c) => c?.row_type !== "header" && !isSystemCommissionPhasingExpenseRow(c) && String(c?.name || "").trim()
+  );
   const crmDeals = crmDealsRes.data || [];
   const lockedCommissionIds = new Set(
     (lockedInstRes?.data || []).map((inst) => inst?.commission_id).filter(Boolean)

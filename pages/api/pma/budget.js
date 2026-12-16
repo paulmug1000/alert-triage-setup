@@ -77,8 +77,9 @@ function sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin) {
         safeMetaByFyAndRow[fyKey] = cleanFyMap;
       }
     }
+    const { payrollTaxTables: _pts, employmentAllowanceConfig: _eac, ...restOut } = out;
     out = {
-      ...out,
+      ...restOut,
       salaryIncreaseRules: [],
       budgetItemMetaByRow: safeMeta,
       ...(out.budgetItemMetaByFyAndRow ? { budgetItemMetaByFyAndRow: safeMetaByFyAndRow } : {}),
@@ -198,6 +199,8 @@ export default async function handler(req, res) {
         const isSemanticRestrictedEntry = (entry) => {
           const sec = String(entry?.section || "").trim().toLowerCase();
           if (sec === "salary" || sec === "dividend") return true;
+          const fld = String(entry?.field || "").trim();
+          if (fld === "fteSalary" || fld === "fte" || fld === "pensionOptIn" || fld === "equivSalary") return true;
           const mk = String(entry?.metricKey || "").trim();
           if (mk && BUDGET_PAYROLL_DIVIDEND_METRIC_KEYS.has(mk)) return true;
           const rn = Number(entry?.sheetRow);
@@ -364,6 +367,9 @@ export default async function handler(req, res) {
         fyStartYm: body.fyStartYm || "",
         name: body.name,
         equivSalary: body.equivSalary,
+        fteSalary: body.fteSalary,
+        fte: body.fte,
+        pensionOptIn: body.pensionOptIn,
         startDate: body.startDate,
         endDate: body.endDate,
         deliveryPct: body.deliveryPct,

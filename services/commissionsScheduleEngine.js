@@ -10,7 +10,18 @@
  * ============================================================================
  */
 
-import { parseDateToExcelSerial, excelSerialToYmd, utcYmdToSerial } from "./calcEngine/jobVectors.js";
+import {
+  computeParentJobDatesAndMonths_,
+  daysInUtcMonth,
+  edateSerial,
+  eomonthSerial,
+  excelSerialToYmd,
+  formatSerialMmmYy,
+  monthStartSerial,
+  parseDateToExcelSerial,
+  parseSplitTagMap,
+  utcYmdToSerial,
+} from "./calcEngine/jobVectors.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/commissionsScheduleEngine.js must never run in browser code.");
@@ -39,6 +50,7 @@ export const VALID_TIMING_OVERRIDE_MODES = new Set([
   "cutoff_day",
   "days_after_trigger",
 ]);
+export const VALID_PNL_RECOGNITION_MODES = new Set(["payout_month", "job_duration"]);
 export const LOCKED_INSTALMENT_STATUSES = new Set(["invoiced", "paid"]);
 
 export function round2(val) {
@@ -126,6 +138,8 @@ export function normalizeClientCommissionsConfig(rawConfig = null) {
     : null;
   const triggerCand = String(src.defaultPaymentTrigger || "on_client_payment").trim();
   const defaultPaymentTrigger = VALID_PAYMENT_TRIGGERS.has(triggerCand) ? triggerCand : "on_client_payment";
+  const pnlRecCand = String(src.pnlRecognitionMode || "payout_month").trim();
+  const pnlRecognitionMode = VALID_PNL_RECOGNITION_MODES.has(pnlRecCand) ? pnlRecCand : "payout_month";
   const spreadMonthsRaw = Math.trunc(toNum(src.defaultSpreadMonths, 3));
   const defaultSpreadMonths = Math.max(1, Math.min(120, spreadMonthsRaw || 3));
   const spreadAnchorCand = String(src.defaultSpreadAnchor || "confirmation").trim();
@@ -276,7 +290,300 @@ export function normalizeClientCommissionsConfig(rawConfig = null) {
     defaultFixedAmount,
     crmFieldMappings,
     leadSourceRules,
+    pnlRecognitionMode,
   };
+}
+
+/**
+ * Computes P&L commission recognition by YYYY-MM month spread proportionally
+ * across a job's or retainer's delivery duration (matching Pulse revenue spread
+ * rules verbatim: ongoing/capped retainer periods, `one_off` retainer periods,
+ * `[Split]` tags, `EvenByMonth`, `EvenByDay`, and `EvenByDayFlatMonths`).
+ */
+export function computeAgreementJobDurationPnlSpread({
+  agreement,
+  instalments = [],
+  job = null,
+  retainerSeries = null,
+  retainerPeriods = [],
+  seriesJobs = [],
+  tenantKeyInfo = null,
+  todayYmd = "",
+  scaleFactor = 1,
+} = {}) {
+  const byYm = new Map();
+  const activeInsts = (instalments || []).filter((inst) => {
+    if (!inst || inst.status === "cancelled") return false;
+    if (agreement?.id && inst.commission_id && inst.commission_id !== agreement.id) return false;
+    return round2(toNum(inst.effective_amount, 0)) > 0;
+  });
+  if (activeInsts.length === 0) {
+    return { byYm, totalAmount: 0, methodUsed: "none" };
+  }
+
+  const rawTotal = round2(activeInsts.reduce((s, inst) => s + round2(toNum(inst.effective_amount, 0)), 0));
+  const scaledTotal = round2(rawTotal * toNum(scaleFactor, 1));
+  if (scaledTotal <= 0) {
+    return { byYm, totalAmount: 0, methodUsed: "none" };
+  }
+
+  const addYmAmount = (ym, amt) => {
+    if (!/^\d{4}-\d{2}$/.test(String(ym || "")) || Math.abs(amt) < 0.005) return;
+    byYm.set(ym, round2((byYm.get(ym) || 0) + amt));
+  };
+
+  const fallbackScheduledSpread = () => {
+    const bySched = new Map();
+    for (const inst of activeInsts) {
+      const ym = String(inst.scheduled_ym || "").trim() || toIsoYmdFromAny(inst.trigger_date, "").slice(0, 7);
+      const amt = round2(toNum(inst.effective_amount, 0));
+      if (/^\d{4}-\d{2}$/.test(ym) && amt > 0) {
+        bySched.set(ym, round2((bySched.get(ym) || 0) + amt));
+      }
+    }
+    const yms = [...bySched.keys()].sort();
+    if (yms.length === 0) return { byYm, totalAmount: 0, methodUsed: "none" };
+    const allocs = allocatePenniesProportionally(
+      scaledTotal,
+      yms.map((ym) => bySched.get(ym))
+    );
+    yms.forEach((ym, i) => addYmAmount(ym, allocs[i] || 0));
+    return { byYm, totalAmount: scaledTotal, methodUsed: "scheduled_fallback" };
+  };
+
+  const isRetainer = Boolean(agreement?.retainer_series_id || retainerSeries || isRetainerJobRow(job));
+  const durationMode = String(
+    agreement?.retainer_duration_mode || retainerSeries?.duration_mode || ""
+  )
+    .trim()
+    .toLowerCase();
+
+  const periodById = new Map((retainerPeriods || []).filter((p) => p?.id).map((p) => [String(p.id), p]));
+  const jobById = new Map();
+  if (job?.id) jobById.set(String(job.id), job);
+  for (const sj of seriesJobs || []) {
+    if (sj?.id) jobById.set(String(sj.id), sj);
+  }
+
+  // Case 1: Retainer (ongoing/capped) -> each instalment maps to its retainer period service month
+  if (isRetainer && durationMode !== "one_off") {
+    const allocs = allocatePenniesProportionally(
+      scaledTotal,
+      activeInsts.map((inst) => round2(toNum(inst.effective_amount, 0)))
+    );
+    for (let i = 0; i < activeInsts.length; i++) {
+      const inst = activeInsts[i];
+      const amt = allocs[i] || 0;
+      if (amt <= 0) continue;
+
+      let serviceYm = "";
+      if (inst.retainer_period_id && periodById.has(String(inst.retainer_period_id))) {
+        const period = periodById.get(String(inst.retainer_period_id));
+        const pYm = String(period?.period_ym || "").trim();
+        if (/^\d{4}-\d{2}$/.test(pYm)) {
+          serviceYm = pYm;
+        } else if (period?.start_date) {
+          serviceYm = toIsoYmdFromAny(period.start_date, "").slice(0, 7);
+        } else if (period?.job_id && jobById.has(String(period.job_id))) {
+          serviceYm = toIsoYmdFromAny(jobById.get(String(period.job_id))?.start_date, "").slice(0, 7);
+        }
+      }
+      if (!serviceYm && inst.job_id && jobById.has(String(inst.job_id))) {
+        const pJob = jobById.get(String(inst.job_id));
+        const sYm = toIsoYmdFromAny(pJob?.start_date, "").slice(0, 7);
+        const eYm = toIsoYmdFromAny(pJob?.end_date, "").slice(0, 7);
+        const isChildPeriodJob =
+          Boolean(pJob?.is_child_row) ||
+          (job?.id && pJob?.id !== job.id) ||
+          (sYm && eYm && sYm === eYm);
+        if (isChildPeriodJob && /^\d{4}-\d{2}$/.test(sYm)) {
+          serviceYm = sYm;
+        }
+      }
+      if (!serviceYm) {
+        const trigYm = toIsoYmdFromAny(inst.trigger_date, "").slice(0, 7);
+        const schedYm = String(inst.scheduled_ym || "").trim();
+        serviceYm = /^\d{4}-\d{2}$/.test(trigYm) ? trigYm : /^\d{4}-\d{2}$/.test(schedYm) ? schedYm : "";
+      }
+      addYmAmount(serviceYm, amt);
+    }
+    if (byYm.size === 0) return fallbackScheduledSpread();
+    return { byYm, totalAmount: scaledTotal, methodUsed: "retainer_period" };
+  }
+
+  // Case 2: One-off retainer (fixed-term retainer treated as single deal) -> spread evenly across active period months
+  if (isRetainer && durationMode === "one_off") {
+    const activePeriods = (retainerPeriods || [])
+      .filter((p) => p && String(p.status || "").trim().toLowerCase() !== "cancelled")
+      .sort((a, b) => {
+        const ai = Number(a.period_index);
+        const bi = Number(b.period_index);
+        if (Number.isFinite(ai) && Number.isFinite(bi) && ai !== bi) return ai - bi;
+        return String(a.period_ym || a.start_date || "").localeCompare(String(b.period_ym || b.start_date || ""));
+      });
+    const periodYms = [];
+    const seenPeriodYm = new Set();
+    for (const p of activePeriods) {
+      let pYm = String(p.period_ym || "").trim();
+      if (!/^\d{4}-\d{2}$/.test(pYm) && p.start_date) {
+        pYm = toIsoYmdFromAny(p.start_date, "").slice(0, 7);
+      }
+      if (!/^\d{4}-\d{2}$/.test(pYm) && p.job_id && jobById.has(String(p.job_id))) {
+        pYm = toIsoYmdFromAny(jobById.get(String(p.job_id))?.start_date, "").slice(0, 7);
+      }
+      if (/^\d{4}-\d{2}$/.test(pYm) && !seenPeriodYm.has(pYm)) {
+        seenPeriodYm.add(pYm);
+        periodYms.push(pYm);
+      }
+    }
+    if (periodYms.length === 0 && Array.isArray(seriesJobs) && seriesJobs.length > 0) {
+      const childYms = seriesJobs
+        .filter((sj) => sj && (!job?.id || sj.id !== job.id || sj.is_child_row))
+        .map((sj) => toIsoYmdFromAny(sj.start_date, "").slice(0, 7))
+        .filter((ym) => /^\d{4}-\d{2}$/.test(ym))
+        .sort();
+      for (const ym of childYms) {
+        if (!seenPeriodYm.has(ym)) {
+          seenPeriodYm.add(ym);
+          periodYms.push(ym);
+        }
+      }
+    }
+    if (periodYms.length > 0) {
+      const allocs = allocatePenniesProportionally(
+        scaledTotal,
+        periodYms.map(() => 1)
+      );
+      periodYms.forEach((ym, i) => addYmAmount(ym, allocs[i] || 0));
+      return { byYm, totalAmount: scaledTotal, methodUsed: "retainer_one_off" };
+    }
+  }
+
+  // Case 3: Project (or fallback) -> replicate jobVectors.js monthly spread rules verbatim
+  if (!job) return fallbackScheduledSpread();
+
+  const alSerial = parseDateToExcelSerial(job.start_date);
+  const amSerial = parseDateToExcelSerial(job.end_date);
+  if (alSerial === null) return fallbackScheduledSpread();
+
+  const tabTypeLower = String(job.tab_type || agreement?.tab_type || "confirmed").trim().toLowerCase();
+  const isPipeline = tabTypeLower === "pipeline";
+  const likelihoodPct = normalizeLikelihoodPct(job.likelihood_pct, tabTypeLower);
+  const copiedToConfirmed = isCopiedToConfirmedFlag(job.copied_to_confirmed);
+  const dateRules =
+    tenantKeyInfo?.date_adjustment_rules && typeof tenantKeyInfo.date_adjustment_rules === "object"
+      ? tenantKeyInfo.date_adjustment_rules
+      : {};
+  const todaySerial = parseDateToExcelSerial(todayYmd || getTodayLondonYmd());
+
+  const { eqSerial, erSerial: rawErSerial } = computeParentJobDatesAndMonths_({
+    jobType: job.job_type || "Project",
+    alSerial,
+    amSerial: amSerial !== null ? amSerial : eomonthSerial(alSerial, 0),
+    likelihoodPct,
+    copiedToConfirmed,
+    dateRules,
+    isPipeline,
+    todaySerial,
+  });
+
+  const erSerial =
+    rawErSerial !== null
+      ? rawErSerial
+      : eqSerial !== null
+        ? eomonthSerial(eqSerial, 0)
+        : null;
+  if (eqSerial === null || erSerial === null || erSerial < eqSerial) {
+    return fallbackScheduledSpread();
+  }
+
+  let dayStartSerial = alSerial;
+  let dayEndSerial = amSerial !== null ? amSerial : erSerial;
+  const origMStart = monthStartSerial(alSerial);
+  if (isPipeline && eqSerial !== origMStart) {
+    const eqY = excelSerialToYmd(eqSerial);
+    const origY = excelSerialToYmd(origMStart);
+    if (eqY && origY) {
+      const mShift = (eqY.year - origY.year) * 12 + (eqY.month1 - origY.month1);
+      dayStartSerial = edateSerial(alSerial, mShift);
+      dayEndSerial = edateSerial(dayEndSerial, mShift);
+    }
+  }
+  dayStartSerial = Math.max(dayStartSerial, eqSerial);
+  dayEndSerial = Math.min(dayEndSerial, erSerial);
+  if (dayEndSerial < dayStartSerial) {
+    dayStartSerial = eqSerial;
+    dayEndSerial = erSerial;
+  }
+
+  const startYmd = excelSerialToYmd(eqSerial);
+  const endYmd = excelSerialToYmd(erSerial);
+  if (!startYmd || !endYmd) return fallbackScheduledSpread();
+
+  const totalMonths = (endYmd.year * 12 + endYmd.month1) - (startYmd.year * 12 + startYmd.month1) + 1;
+  if (totalMonths <= 0 || totalMonths > 240) return fallbackScheduledSpread();
+
+  const unevenSplitEnabled = String(tenantKeyInfo?.uneven_split || "Yes").trim().toLowerCase() === "yes";
+  const splitMap =
+    unevenSplitEnabled && job.uneven_split ? parseSplitTagMap(job.uneven_split) : new Map();
+  const hasSplit = splitMap.size > 0;
+  const spreadMethodKey = String(tenantKeyInfo?.revenue_spread_method || "EvenByMonth")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, "");
+
+  const months = [];
+  let curY = startYmd.year;
+  let curM1 = startYmd.month1;
+  for (let idx = 0; idx < totalMonths; idx++) {
+    const mStart = utcYmdToSerial(curY, curM1, 1);
+    const mEnd = eomonthSerial(mStart, 0);
+    const daysInM = daysInUtcMonth(curY, curM1);
+    const ym = `${String(curY).padStart(4, "0")}-${String(curM1).padStart(2, "0")}`;
+    const mTag = formatSerialMmmYy(mStart);
+    months.push({ ym, mStart, mEnd, daysInM, mTag });
+    curM1 += 1;
+    if (curM1 > 12) {
+      curM1 = 1;
+      curY += 1;
+    }
+  }
+
+  let methodUsed = "even_by_month";
+  let weights = months.map(() => 1);
+
+  if (hasSplit) {
+    const splitWeights = months.map((m) => Math.max(0, toNum(splitMap.get(m.mTag), 0)));
+    if (splitWeights.some((w) => w > 0)) {
+      weights = splitWeights;
+      methodUsed = "uneven_split";
+    }
+  }
+
+  if (methodUsed === "even_by_month" && spreadMethodKey === "evenbyday") {
+    const dayWeights = months.map((m) => {
+      if (dayEndSerial < m.mStart || dayStartSerial > m.mEnd) return 0;
+      return Math.max(0, Math.min(dayEndSerial, m.mEnd) - Math.max(dayStartSerial, m.mStart) + 1);
+    });
+    if (dayWeights.some((w) => w > 0)) {
+      weights = dayWeights;
+      methodUsed = "even_by_day";
+    }
+  } else if (methodUsed === "even_by_month" && spreadMethodKey === "evenbydayflatmonths") {
+    const flatWeights = months.map((m) => {
+      if (dayEndSerial < m.mStart || dayStartSerial > m.mEnd) return 0;
+      const overlap = Math.max(0, Math.min(dayEndSerial, m.mEnd) - Math.max(dayStartSerial, m.mStart) + 1);
+      return m.daysInM > 0 ? overlap / m.daysInM : 0;
+    });
+    if (flatWeights.some((w) => w > 0)) {
+      weights = flatWeights;
+      methodUsed = "even_by_day_flat_months";
+    }
+  }
+
+  const allocs = allocatePenniesProportionally(scaledTotal, weights);
+  months.forEach((m, i) => addYmAmount(m.ym, allocs[i] || 0));
+  return { byYm, totalAmount: scaledTotal, methodUsed };
 }
 
 // ============================================================================
@@ -548,7 +855,7 @@ export function resolveCommissionPayoutTiming({
 // INSTALMENT SCHEDULE GENERATION
 // ============================================================================
 
-function allocatePenniesProportionally(totalAmount, weights) {
+export function allocatePenniesProportionally(totalAmount, weights) {
   const target = round2(totalAmount);
   if (!Array.isArray(weights) || weights.length === 0) return [];
   const cleanWeights = weights.map((w) => Math.max(0, Number(w) || 0));

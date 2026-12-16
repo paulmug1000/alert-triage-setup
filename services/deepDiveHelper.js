@@ -3803,6 +3803,14 @@ export function buildBudgetDeepDiveData({
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
     const salTotal = round2(salaries.reduce((s, x) => s + x.amount, 0));
 
+    let eaTotal = 0;
+    if (breakdown?.employmentAllowance) {
+      eaTotal =
+        !useGpMethod && !isDel
+          ? round2(sumSlice(breakdown.employmentAllowance.del) + sumSlice(breakdown.employmentAllowance.nonDel))
+          : round2(sumSlice(isDel ? breakdown.employmentAllowance.del : breakdown.employmentAllowance.nonDel));
+    }
+
     let divTotal = 0;
     if (breakdown?.dividends) {
       const divPct = applicablePct(breakdown.dividends.delPct ?? 0.5);
@@ -3876,6 +3884,15 @@ export function buildBudgetDeepDiveData({
         items: salaries,
       });
     }
+    if (Math.abs(eaTotal) >= 0.01) {
+      sections.push({
+        key: "employmentAllowance",
+        title: "Employment Allowance",
+        amount: -eaTotal,
+        isAccordion: false,
+        items: [],
+      });
+    }
     if (Math.abs(divTotal) >= 0.01) {
       sections.push({
         key: "dividends",
@@ -3922,7 +3939,7 @@ export function buildBudgetDeepDiveData({
       });
     }
 
-    const calculatedTotal = round2(salTotal + divTotal + conTotal + cosTotal + psTotal - psReleaseTotal);
+    const calculatedTotal = round2(salTotal - eaTotal + divTotal + conTotal + cosTotal + psTotal - psReleaseTotal);
     const drift = round2(targetCellVal - calculatedTotal);
     const hasDriftAdj = Math.abs(drift) > 2;
     if (hasDriftAdj) {

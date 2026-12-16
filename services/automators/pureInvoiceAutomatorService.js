@@ -2886,6 +2886,7 @@ async function reconcileCommissionsAfterInvoiceRun_(
         const bridgeTabs = [];
         if (commRes.dirtyDomains.includes("salaries")) bridgeTabs.push("Salaries");
         if (commRes.dirtyDomains.includes("outgoings")) bridgeTabs.push("Outgoings", "OutgNotes");
+        if (commRes.dirtyDomains.includes("cash")) bridgeTabs.push("Cash");
         if (bridgeTabs.length > 0) {
           scheduleOutboundSheetBridgeSync(ctx.clientName, bridgeTabs);
         }

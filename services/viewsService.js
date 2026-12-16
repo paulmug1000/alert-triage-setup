@@ -23,7 +23,16 @@ import {
 } from "./relationalViewsService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
-import { extractPayrollTaxTable, formatBudgetDateDMmmYy, formatBudgetMonthLabel, computeBudgetDefaultFyIndex, formatCleanFyLabel, isBudgetPerFyEnabled, mapBudgetColToCanonicalScalar } from "../utils/budgetCalcHelper.js";
+import {
+  DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
+  extractPayrollTaxTable,
+  formatBudgetDateDMmmYy,
+  formatBudgetMonthLabel,
+  computeBudgetDefaultFyIndex,
+  formatCleanFyLabel,
+  isBudgetPerFyEnabled,
+  mapBudgetColToCanonicalScalar,
+} from "../utils/budgetCalcHelper.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { buildClientTargetsViewPayload } from "./budgetPmaService.js";
 import {
@@ -187,7 +196,7 @@ export function isBudgetCellEditable(sheetRow, colIdx) {
   return false;
 }
 
-function sanitizeViewDataForUser(result, sessionUser) {
+export function sanitizeViewDataForUser(result, sessionUser) {
   if (!result || !sessionUser || canViewSalariesAndDividends(sessionUser)) {
     return result;
   }
@@ -265,7 +274,12 @@ function sanitizeViewDataForUser(result, sessionUser) {
         safeMetaByFy[fKey] = fSafe;
       }
     }
-    const { payrollTaxTable: _pt, ...restResult } = result;
+    const {
+      payrollTaxTable: _pt,
+      payrollTaxTables: _pts,
+      employmentAllowanceConfig: _eac,
+      ...restResult
+    } = result;
     return {
       ...restResult,
       salaryIncreaseRules: [],
@@ -575,6 +589,10 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
       let usedRelReads = false;
       let salaryIncreaseRules = [];
       let payrollTaxTable = extractPayrollTaxTable(null);
+      let payrollTaxTables = {};
+      let employmentAllowanceConfig = { eligible: false, amount: 0, openingBalance: null };
+      let salaryParityMinFyStartYm = DEFAULT_SALARY_PARITY_MIN_FY_START_YM;
+      let salaryParityByFy = null;
       let profitSharePct = 0;
       let profitShareNone = true;
       let useGpMethod = true;
@@ -622,6 +640,15 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         dash88RowForTargets = dashPrevRevRows.find((r) => Number(r?.row_index) === 88) || null;
         if (tki) {
           payrollTaxTable = extractPayrollTaxTable(tki.payroll_tax_tables);
+          payrollTaxTables = tki.payroll_tax_tables && typeof tki.payroll_tax_tables === "object" ? tki.payroll_tax_tables : {};
+          employmentAllowanceConfig = {
+            eligible: String(tki.employment_allowance_eligible || "").trim().toLowerCase() === "yes",
+            amount: Number(tki.employment_allowance_amount) || 0,
+            openingBalance:
+              tki?.key_info_extra?.employmentAllowanceOpeningBalance ??
+              tki?.employment_allowance_opening_balance ??
+              null,
+          };
           profitSharePct = Number(tki.profit_share_pct) || 0;
           profitShareNone = String(tki.profit_share_accrual || "None").trim().toLowerCase() === "none";
           useGpMethod = String(tki.use_gross_profit_method || "Yes").trim().toLowerCase() !== "no";
@@ -645,6 +672,14 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
           salaryIncreaseRules = Array.isArray(relBundle?.rollups?._budgetRollups?.salaryIncreaseRules)
             ? relBundle.rollups._budgetRollups.salaryIncreaseRules
             : [];
+          salaryParityMinFyStartYm =
+            relBundle?.rollups?._budgetRollups?.salaryParityMinFyStartYm ||
+            DEFAULT_SALARY_PARITY_MIN_FY_START_YM;
+          salaryParityByFy =
+            relBundle?.rollups?._budgetRollups?.salaryParityByFy &&
+            typeof relBundle.rollups._budgetRollups.salaryParityByFy === "object"
+              ? relBundle.rollups._budgetRollups.salaryParityByFy
+              : null;
           perFyListsEnabled = isBudgetPerFyEnabled(relBundle.budgetItems || [], relBundle.rollups?._budgetRollups || null);
           const ymLookups = buildClientHeaderYmLookups({ rollups: relBundle.rollups || {}, inputsBundle: relBundle });
           budgetYmLookups = ymLookups;
@@ -787,6 +822,10 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         directCostsMode,
         salaryIncreaseRules,
         payrollTaxTable,
+        payrollTaxTables,
+        employmentAllowanceConfig,
+        salaryParityMinFyStartYm,
+        salaryParityByFy,
         profitSharePct,
         profitShareNone,
         useGpMethod,

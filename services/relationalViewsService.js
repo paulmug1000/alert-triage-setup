@@ -67,6 +67,7 @@ import {
   isPerFyBudgetSection,
   getBudgetColFyIdx,
   mapBudgetColToCanonicalScalar,
+  resolveBudgetSalaryFields,
 } from "../utils/budgetCalcHelper.js";
 import {
   buildPayrollValidationReport,
@@ -415,6 +416,11 @@ function buildBudgetItemMetaEntry_(item, rn, ymLookup = null, colFilter = null) 
       }
     }
     entry.staticMonthCols = staticCols;
+    const salFields = resolveBudgetSalaryFields(item);
+    entry.fteSalary = salFields.fteSalary;
+    entry.fte = salFields.fte;
+    entry.pensionOptIn = salFields.hasPension;
+    entry.equivSalary = salFields.equivSalary;
   }
   return entry;
 }

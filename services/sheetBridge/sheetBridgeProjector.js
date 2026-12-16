@@ -840,6 +840,7 @@ export async function projectRelationalTabsForBridge(
         }
       }
       const ruleCells = inputsBundle?.rollups?._budgetRollups?._salaryRuleCells;
+      const parityCells = inputsBundle?.rollups?._budgetRollups?._salaryParityCells;
       const prevRuleCells = inputsBundle?.rollups?._budgetRollups?._prevSalaryRuleCells;
       const ruleFormulaMetaForCol_ = (c0) => {
         const fyOff = perFy ? (getBudgetColFyIdx(c0) ?? 0) : 0;
@@ -870,7 +871,9 @@ export async function projectRelationalTabsForBridge(
             while (projected.formulasGrid.length <= r0) projected.formulasGrid.push([]);
             while (projected.formulasGrid[r0].length <= c0) projected.formulasGrid[r0].push("");
             projected.formulasGrid[r0][c0] = Number.isFinite(numRc)
-              ? `=if($${equivL}${rn}=0,"", if(AND($${startL}${rn}<=${colL}$1,OR($${endL}${rn}>${colL}$1,$${endL}${rn}="")),${numRc},""))`
+              ? parityCells && Object.prototype.hasOwnProperty.call(parityCells, rcKey)
+                ? `=if($${equivL}${rn}=0,"",${numRc})`
+                : `=if($${equivL}${rn}=0,"", if(AND($${startL}${rn}<=${colL}$1,OR($${endL}${rn}>${colL}$1,$${endL}${rn}="")),${numRc},""))`
               : rcVal;
           }
         }

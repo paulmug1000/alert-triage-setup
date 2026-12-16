@@ -299,7 +299,9 @@ test("Phase 8: Budget spreadsheet parser & row clearing patch keep fixed sheet_r
   // BudgetView removes Cost/mth column, formats Del % as %, and narrows Name column by 10%
   const budgetViewSrc = fs.readFileSync(path.join(ROOT, "components/BudgetView.jsx"), "utf8");
   assert.equal(budgetViewSrc.includes("<span>Cost/mth</span>"), false);
-  assert.ok(budgetViewSrc.includes("colSpan={isAdmin ? 20 : 18}"));
+  assert.ok(
+    budgetViewSrc.includes("colSpan={isAdmin ? (isSalaryParityFy ? 22 : 20) : (isSalaryParityFy ? 20 : 18)}")
+  );
   assert.ok(budgetViewSrc.includes("--sal-name-max-w: 110px"));
   assert.ok(budgetViewSrc.includes("formatBudgetPctDisplay"));
 });

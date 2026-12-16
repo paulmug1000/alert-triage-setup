@@ -397,6 +397,11 @@ export default function PortalCommissionsView({
                 {agreements.length} agreements
               </span>
             )}
+            {data?.settings?.pnlRecognitionMode === "job_duration" && (
+              <span style={{ fontSize: "12px", fontWeight: 600, padding: "3px 9px", borderRadius: "999px", background: "#ecfdf5", color: "#065f46" }}>
+                P&amp;L recognition: Spread across job duration
+              </span>
+            )}
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>

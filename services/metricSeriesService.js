@@ -1610,6 +1610,8 @@ export function buildPortalBudgetPayloadFromSeries({
   budgetItems = [],
   salaryIncreaseRules = [],
   perFyListsEnabled = false,
+  salaryParityMinFyStartYm = undefined,
+  salaryParityByFy = null,
   fallbackBudgetTab = null,
   fallbackPerfTab = null,
   now = new Date(),
@@ -1858,6 +1860,8 @@ export function buildPortalBudgetPayloadFromSeries({
       windowOffsetMonths: (Number(series.bridgeOffsetYears) || 0) * 12,
       salaryIncreaseRules: Array.isArray(salaryIncreaseRules) ? salaryIncreaseRules : [],
       perFyListsEnabled: perFyListsEnabled === true || isBudgetPerFyEnabled(budgetItems),
+      salaryParityMinFyStartYm,
+      salaryParityByFy,
     });
     if (budModel?.breakdown) breakdown = budModel.breakdown;
   }

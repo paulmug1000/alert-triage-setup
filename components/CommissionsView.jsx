@@ -124,6 +124,7 @@ function buildSettingsFormState(settings) {
         ? String(Math.round(Number(s.defaultPayeeDeliveryPct) * 10000) / 100)
         : "100",
     defaultPaymentTrigger: String(s.defaultPaymentTrigger || "on_client_payment"),
+    pnlRecognitionMode: String(s.pnlRecognitionMode || "payout_month"),
     defaultSpreadMonths: String(s.defaultSpreadMonths || 3),
     defaultSpreadAnchor: String(s.defaultSpreadAnchor || "confirmation"),
     defaultRetainerDurationMode: String(s.defaultRetainerDurationMode || "ongoing"),
@@ -560,6 +561,7 @@ export default function CommissionsView({
             nonDeliveryExpenseItemId: settingsForm.nonDeliveryExpenseItemId || null,
             defaultPayeeDeliveryPct: Math.max(0, Math.min(100, Number(settingsForm.defaultPayeeDeliveryPct) || 0)) / 100,
             defaultPaymentTrigger: settingsForm.defaultPaymentTrigger,
+            pnlRecognitionMode: settingsForm.pnlRecognitionMode || "payout_month",
             defaultSpreadMonths: Math.max(1, Math.min(120, Math.trunc(Number(settingsForm.defaultSpreadMonths) || 3))),
             defaultSpreadAnchor: settingsForm.defaultSpreadAnchor || "confirmation",
             defaultRetainerDurationMode: settingsForm.defaultRetainerDurationMode || "ongoing",
@@ -774,6 +776,11 @@ export default function CommissionsView({
               {selectedClient && (
                 <span style={{ fontSize: "12px", fontWeight: 600, padding: "2px 8px", borderRadius: "999px", background: "#eef2ff", color: "#3730a3" }}>
                   {agreements.length} active
+                </span>
+              )}
+              {selectedClient && data?.settings?.pnlRecognitionMode === "job_duration" && (
+                <span style={{ fontSize: "12px", fontWeight: 600, padding: "2px 8px", borderRadius: "999px", background: "#ecfdf5", color: "#065f46" }}>
+                  P&amp;L recognition: Spread across job duration
                 </span>
               )}
             </h1>
@@ -1474,6 +1481,22 @@ export default function CommissionsView({
                           <option key={k} value={k}>{lbl}</option>
                         ))}
                     </select>
+                  </label>
+
+                  <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                    <span>P&amp;L recognition</span>
+                    <select
+                      disabled={isReadOnly}
+                      value={settingsForm.pnlRecognitionMode}
+                      onChange={(e) => setSettingsForm((p) => ({ ...p, pnlRecognitionMode: e.target.value }))}
+                      style={{ padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                    >
+                      <option value="payout_month">Recognise in payable month</option>
+                      <option value="job_duration">Spread across job duration</option>
+                    </select>
+                    <span style={{ fontSize: "11px", fontWeight: 400, color: "#64748b" }}>
+                      Controls whether commission costs appear in the payable month or spread across each job&apos;s delivery months in the P&amp;L while keeping cashflow and VAT aligned to payout dates.
+                    </span>
                   </label>
 
                   {settingsForm.defaultPaymentTrigger === "monthly_spread" && (

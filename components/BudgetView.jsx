@@ -25,6 +25,16 @@ import {
   getBudgetFyMetaCols,
   mapBudgetColToCanonicalScalar,
   normalizeBudgetCategoryName,
+  DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
+  buildMonthMetaFromSerial,
+  buildMonthMetaFromYm,
+  computeEmploymentAllowanceSchedule,
+  computeEmployerPayrollComponents,
+  decomposeEmployerCostOverride,
+  isBudgetSalaryParityFy,
+  parsePensionOptInFlag,
+  resolveBudgetSalaryFields,
+  resolvePayrollTaxTableForMonth,
 } from "../utils/budgetCalcHelper";
 import CellNoteIndicator from "./CellNoteIndicator";
 import CellNoteModal from "./CellNoteModal";
@@ -61,6 +71,8 @@ function colIndexToLetter(colNum) {
 }
 
 const BUDGET_SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const SEMANTIC_COL_FTE_SALARY = -101;
+const SEMANTIC_COL_FTE = -102;
 
 export const parseSheetDate = (dStr) => {
   if (dStr === null || dStr === undefined || dStr === "") return null;
@@ -297,6 +309,8 @@ export default function BudgetView({
   // Add / Delete Employee & Add Contractor States
   const [newEmpName, setNewEmpName] = useState("");
   const [newEmpSalary, setNewEmpSalary] = useState("");
+  const [newEmpFte, setNewEmpFte] = useState("1");
+  const [newEmpPension, setNewEmpPension] = useState(true);
   const [newEmpStartDate, setNewEmpStartDate] = useState("");
   const [newEmpEndDate, setNewEmpEndDate] = useState("");
   const [newEmpDelPct, setNewEmpDelPct] = useState("0");
@@ -886,6 +900,14 @@ export default function BudgetView({
     () => extractPayrollTaxTable(budgetData?.payrollTaxTable ? { default: budgetData.payrollTaxTable } : null),
     [budgetData?.payrollTaxTable]
   );
+  const isSalaryParityFy = useMemo(
+    () =>
+      isBudgetSalaryParityFy(activeFyStartYm, {
+        minFyStartYm: budgetData?.salaryParityMinFyStartYm || DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
+        parityByFy: budgetData?.salaryParityByFy || null,
+      }),
+    [activeFyStartYm, budgetData?.salaryParityMinFyStartYm, budgetData?.salaryParityByFy]
+  );
   const allSalaryIncreaseRules = useMemo(
     () => (Array.isArray(budgetData?.salaryIncreaseRules) ? budgetData.salaryIncreaseRules : []),
     [budgetData?.salaryIncreaseRules]
@@ -923,10 +945,29 @@ export default function BudgetView({
       return fyCols.map((cIdx) => parseNum(r[cIdx]?.v));
     };
 
-    const monthStartSerials = fyCols.map((cIdx, mIdx) => {
-      const hdr = row0[cIdx]?.v ?? currentFy?.months?.[mIdx]?.parsed ?? "";
-      return parseBudgetDateToSerial(hdr);
-    });
+    const resolveFyStartYmForIdx = (fIdx, fCfg, fCols) => {
+      const fromApi = budgetData?.fyStartYms?.[fIdx];
+      if (fromApi && ISO_YM_RE.test(fromApi)) return fromApi;
+      const parsedIso = fCfg?.months?.[0]?.parsed?.isoMonth;
+      if (parsedIso && ISO_YM_RE.test(parsedIso)) return parsedIso;
+      const rawHdr = String(row0[fCols?.[0]]?.v || "").trim();
+      const parsedHdr = parseSheetDate(rawHdr);
+      if (parsedHdr && !Number.isNaN(parsedHdr.getTime())) {
+        const ym = `${parsedHdr.getFullYear()}-${String(parsedHdr.getMonth() + 1).padStart(2, "0")}`;
+        if (ISO_YM_RE.test(ym)) return ym;
+      }
+      const fromTargets = budgetData?.clientTargets?.fyStartYms?.[fIdx];
+      return fromTargets && ISO_YM_RE.test(fromTargets) ? fromTargets : "";
+    };
+
+    const resolveItemMetaForFyIdx = (fIdx, fStartYm) => {
+      if (perFyListsEnabled) {
+        const byFy = budgetData?.budgetItemMetaByFyAndRow;
+        if (fStartYm && byFy?.[fStartYm]) return byFy[fStartYm];
+        if (byFy?.[fIdx]) return byFy[fIdx];
+      }
+      return budgetData?.budgetItemMetaByRow || {};
+    };
 
     // 1. Revenue / Income
     const revConf = getMonthVals(4);
@@ -950,62 +991,186 @@ export default function BudgetView({
         : new Array(12).fill(0);
     const isContrDC = !isRevMode || directCostsMode !== "Pass-through";
 
-    // 3. Salaries (Rows 58 to 112 -> matrix[57] to matrix[111])
-    const itemMetaByRow = activeItemMetaByRow;
-    const salaryDel = new Array(12).fill(0);
-    const salaryNonDel = new Array(12).fill(0);
+    // 3. Salaries across all FYs (for continuous 36-month Employment Allowance carry-forward)
+    const fyCount = Math.max(1, fyConfigs.length || 0);
+    const allMonthMetas = [];
+    const totalErNicByMonth = [];
+    const deliveryGrossByMonth = [];
+    const nonDeliveryGrossByMonth = [];
+    const applyByMonth = [];
+
+    const salaryDelGross = new Array(12).fill(0);
+    const salaryNonDelGross = new Array(12).fill(0);
     const salaryByRow = {};
     const breakdownSalaries = [];
 
-    for (let rIdx = 57; rIdx <= 111; rIdx++) {
-      const sheetRow = rIdx + 1;
-      const row = matrix[rIdx];
-      if (!row) continue;
-      const equivSalary = parseNum(row[activeMetaCols.equivCol]?.v);
-      const startStr = row[activeMetaCols.startCol]?.v;
-      const endStr = row[activeMetaCols.endCol]?.v;
-      const delPct = parsePct(row[activeMetaCols.delCol]?.v);
-      const costPm = equivSalary !== 0 ? computeEmployerMonthlyCost(equivSalary, payrollTaxTable) : parseNum(row[activeMetaCols.costCol]?.v);
-
-      const meta = itemMetaByRow[sheetRow] || itemMetaByRow[String(sheetRow)] || null;
-      const staticSet = new Set(Array.isArray(meta?.staticMonthCols) ? meta.staticMonthCols : []);
-
-      let rowTotal = 0;
-      const rowMonths = fyCols.map((cIdx, mIdx) => {
-        const isStaticOverride = staticSet.has(cIdx);
-        const calc = computeSalaryRowMonthValue({
-          baseEquivSalary: equivSalary,
-          startDate: startStr,
-          endDate: endStr,
-          monthStartSerial: monthStartSerials[mIdx],
-          taxTable: payrollTaxTable,
-          employeeId: meta?.id || null,
-          sheetRow,
-          rules: salaryIncreaseRules,
-          staticOverrideValue: isStaticOverride ? parseNum(row[cIdx]?.v) : null,
-          isStaticOverride,
-        });
-        rowTotal += calc.value;
-        salaryDel[mIdx] += calc.value * delPct;
-        salaryNonDel[mIdx] += calc.value * (1 - delPct);
-        return calc;
+    for (let fIdx = 0; fIdx < fyCount; fIdx++) {
+      const fCfg = fyConfigs[fIdx] || {};
+      const fCols =
+        Array.isArray(fCfg.monthCols) && fCfg.monthCols.length === 12
+          ? fCfg.monthCols
+          : Array.from({ length: 12 }, (_, mIdx) => (fIdx === 0 ? 6 : fIdx === 1 ? 21 : 36) + mIdx);
+      const fStartYm = resolveFyStartYmForIdx(fIdx, fCfg, fCols);
+      const fParity = isBudgetSalaryParityFy(fStartYm, {
+        minFyStartYm: budgetData?.salaryParityMinFyStartYm || DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
+        parityByFy: budgetData?.salaryParityByFy || null,
+      });
+      const fMetaCols = getBudgetFyMetaCols(fIdx, perFyListsEnabled);
+      const fItemMetaByRow = resolveItemMetaForFyIdx(fIdx, fStartYm);
+      const fRules = filterSalaryIncreaseRulesForFy(allSalaryIncreaseRules, fStartYm, perFyListsEnabled);
+      const fMonthMetas = fCols.map((cIdx, mIdx) => {
+        const hdr = row0[cIdx]?.v ?? fCfg?.months?.[mIdx]?.parsed ?? "";
+        const mStart = parseBudgetDateToSerial(hdr);
+        let mMeta = mStart ? buildMonthMetaFromSerial(mStart) : null;
+        if (!mMeta && fStartYm && ISO_YM_RE.test(fStartYm)) {
+          const [sy, sm] = fStartYm.split("-").map(Number);
+          const d = new Date(Date.UTC(sy, sm - 1 + mIdx, 1));
+          const ym = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+          mMeta = buildMonthMetaFromYm(ym);
+        }
+        return {
+          startSerial: mMeta?.startSerial ?? mStart ?? null,
+          endSerial: mMeta?.endSerial ?? null,
+          daysInMonth: mMeta?.daysInMonth ?? 30,
+          month1: mMeta?.month1 ?? ((mIdx % 12) + 1),
+          ym: mMeta?.ym ?? "",
+          ukTaxYearCode: mMeta?.ukTaxYearCode ?? "",
+        };
       });
 
-      const monthValues = rowMonths.map((c) => Math.round((Number(c.value) || 0) * 100) / 100);
-      if (monthValues.some((v) => Math.abs(v) >= 0.005)) {
-        breakdownSalaries.push({
-          name: String(row[activeMetaCols.nameCol]?.v || "").trim() || "Unnamed employee",
-          delPct,
-          months: monthValues,
+      const fyErNic = new Array(12).fill(0);
+      const fyDelGross = new Array(12).fill(0);
+      const fyNonDelGross = new Array(12).fill(0);
+
+      for (let rIdx = 57; rIdx <= 111; rIdx++) {
+        const sheetRow = rIdx + 1;
+        const row = matrix[rIdx];
+        if (!row) continue;
+        const meta = fItemMetaByRow[sheetRow] || fItemMetaByRow[String(sheetRow)] || null;
+        const rawEquiv = parseNum(row[fMetaCols.equivCol]?.v);
+        const salFields = resolveBudgetSalaryFields({
+          equivSalary: rawEquiv,
+          fteSalary: meta?.fteSalary,
+          fte: meta?.fte,
+          pensionOptIn: meta?.pensionOptIn,
         });
+        const startStr = row[fMetaCols.startCol]?.v;
+        const endStr = row[fMetaCols.endCol]?.v;
+        const delPct = parsePct(row[fMetaCols.delCol]?.v);
+        const staticSet = new Set(Array.isArray(meta?.staticMonthCols) ? meta.staticMonthCols : []);
+
+        let costPm = 0;
+        if (fParity) {
+          const m0TaxTbl = resolvePayrollTaxTableForMonth(
+            budgetData?.payrollTaxTables || payrollTaxTable,
+            fMonthMetas[0]?.ukTaxYearCode
+          );
+          const baseMonthly = (salFields.fteSalary * salFields.fte) / 12;
+          costPm =
+            baseMonthly !== 0
+              ? computeEmployerPayrollComponents(baseMonthly, { hasPension: salFields.hasPension }, m0TaxTbl).totalCost
+              : parseNum(row[fMetaCols.costCol]?.v);
+        } else {
+          costPm =
+            salFields.equivSalary !== 0
+              ? computeEmployerMonthlyCost(salFields.equivSalary, payrollTaxTable)
+              : parseNum(row[fMetaCols.costCol]?.v);
+        }
+
+        let rowTotal = 0;
+        const rowMonths = fCols.map((cIdx, mIdx) => {
+          const isStaticOverride = staticSet.has(cIdx);
+          const mMeta = fMonthMetas[mIdx];
+          const mTaxTbl = resolvePayrollTaxTableForMonth(
+            budgetData?.payrollTaxTables || payrollTaxTable,
+            mMeta?.ukTaxYearCode
+          );
+          const calc = computeSalaryRowMonthValue({
+            baseEquivSalary: salFields.equivSalary,
+            fteSalary: salFields.fteSalary,
+            fte: salFields.fte,
+            hasPension: salFields.hasPension,
+            startDate: startStr,
+            endDate: endStr,
+            monthStartSerial: mMeta?.startSerial,
+            monthEndSerial: mMeta?.endSerial,
+            daysInMonth: mMeta?.daysInMonth,
+            ukTaxYearCode: mMeta?.ukTaxYearCode,
+            taxTable: fParity ? mTaxTbl : payrollTaxTable,
+            payrollTaxTables: fParity ? budgetData?.payrollTaxTables : null,
+            isParityMode: fParity,
+            employeeId: meta?.id || null,
+            sheetRow,
+            rules: fRules,
+            staticOverrideValue: isStaticOverride ? parseNum(row[cIdx]?.v) : null,
+            isStaticOverride,
+          });
+          rowTotal += calc.value;
+          fyDelGross[mIdx] += calc.value * delPct;
+          fyNonDelGross[mIdx] += calc.value * (1 - delPct);
+          if (fParity && !isStaticOverride && Number.isFinite(calc.erNic)) {
+            fyErNic[mIdx] += calc.erNic;
+          } else if (Math.abs(calc.value) > 0.0001) {
+            fyErNic[mIdx] += decomposeEmployerCostOverride(
+              calc.value,
+              { hasPension: salFields.hasPension },
+              mTaxTbl
+            ).erNic;
+          }
+          return calc;
+        });
+
+        if (fIdx === selectedFyIdx) {
+          const monthValues = rowMonths.map((c) => Math.round((Number(c.value) || 0) * 100) / 100);
+          if (monthValues.some((v) => Math.abs(v) >= 0.005)) {
+            breakdownSalaries.push({
+              name: String(row[fMetaCols.nameCol]?.v || "").trim() || "Unnamed employee",
+              delPct,
+              months: monthValues,
+            });
+          }
+          salaryByRow[sheetRow] = {
+            costPm,
+            months: rowMonths,
+            total: rowTotal,
+          };
+        }
       }
 
-      salaryByRow[sheetRow] = {
-        costPm,
-        months: rowMonths,
-        total: rowTotal,
-      };
+      if (fIdx === selectedFyIdx) {
+        for (let mIdx = 0; mIdx < 12; mIdx++) {
+          salaryDelGross[mIdx] = fyDelGross[mIdx];
+          salaryNonDelGross[mIdx] = fyNonDelGross[mIdx];
+        }
+      }
+
+      for (let mIdx = 0; mIdx < 12; mIdx++) {
+        allMonthMetas.push(fMonthMetas[mIdx]);
+        totalErNicByMonth.push(fyErNic[mIdx]);
+        deliveryGrossByMonth.push(fyDelGross[mIdx]);
+        nonDeliveryGrossByMonth.push(fyNonDelGross[mIdx]);
+        applyByMonth.push(fParity);
+      }
     }
+
+    const eaConfig = budgetData?.employmentAllowanceConfig || null;
+    const eaSchedule = computeEmploymentAllowanceSchedule({
+      months: allMonthMetas,
+      totalErNicByMonth,
+      deliveryGrossByMonth,
+      nonDeliveryGrossByMonth,
+      eaEligible: Boolean(eaConfig?.eaEligible),
+      eaAmount: Number(eaConfig?.eaAmount) || 0,
+      eaOpeningBalance: eaConfig?.eaOpeningBalance ?? null,
+      applyByMonth,
+    });
+    const activeEaOffset = selectedFyIdx * 12;
+    const activeEaSteps = eaSchedule.slice(activeEaOffset, activeEaOffset + 12);
+    const salaryDel = salaryDelGross.map((v, mIdx) => activeEaSteps[mIdx]?.netDelivery ?? v);
+    const salaryNonDel = salaryNonDelGross.map((v, mIdx) => activeEaSteps[mIdx]?.netNonDelivery ?? v);
+    const eaDelArr = activeEaSteps.map((s) => Number(s?.eaDel) || 0);
+    const eaNonDelArr = activeEaSteps.map((s) => Number(s?.eaNonDel) || 0);
+    const eaClaimedArr = activeEaSteps.map((s) => Number(s?.eaClaimed) || 0);
 
     // Dividends (Row 119 -> matrix[118])
     const divRow = matrix[118] || [];
@@ -1200,6 +1365,14 @@ export default function BudgetView({
       isIncomeMode: !isRevMode,
       directCostsMode,
       salaries: breakdownSalaries,
+      employmentAllowance: hasAnyNonZero_(eaClaimedArr)
+        ? {
+            name: "Employment Allowance",
+            del: eaDelArr.map(round2_),
+            nonDel: eaNonDelArr.map(round2_),
+            months: eaClaimedArr.map(round2_),
+          }
+        : null,
       dividends: hasAnyNonZero_(divVals)
         ? { name: "Dividends as salary", delPct: divDelPct, months: divVals.map(round2_) }
         : null,
@@ -1234,6 +1407,9 @@ export default function BudgetView({
       salaryByRow,
       salaryDelTotal: sumArr(salaryDel),
       salaryNonDelTotal: sumArr(salaryNonDel),
+      eaSteps: activeEaSteps,
+      eaClaimedByMonth: eaClaimedArr,
+      eaTotal: sumArr(eaClaimedArr),
       expDelTotal: sumArr(expDel),
       expNonDelTotal: sumArr(expNonDel),
       breakdown,
@@ -1241,15 +1417,25 @@ export default function BudgetView({
   }, [
     matrix,
     fyCols,
+    fyConfigs,
+    selectedFyIdx,
     isRevMode,
     directCostsMode,
     desCosPct,
     row0,
-    currentFy,
     payrollTaxTable,
-    salaryIncreaseRules,
-    activeMetaCols,
-    activeItemMetaByRow,
+    budgetData?.payrollTaxTables,
+    budgetData?.employmentAllowanceConfig,
+    budgetData?.fyStartYms,
+    budgetData?.clientTargets?.fyStartYms,
+    budgetData?.salaryParityMinFyStartYm,
+    budgetData?.salaryParityByFy,
+    budgetData?.budgetItemMetaByRow,
+    budgetData?.budgetItemMetaByFyAndRow,
+    perFyListsEnabled,
+    allSalaryIncreaseRules,
+    activeMetaCols.nameCol,
+    activeMetaCols.delCol,
     budgetData?.profitSharePct,
     budgetData?.profitShareNone,
   ]);
@@ -1473,6 +1659,70 @@ export default function BudgetView({
           const rIdx = u.sheetRow - 1;
           if (!newMatrix[rIdx]) continue;
           const newRow = [...newMatrix[rIdx]];
+
+          if (u.field === "fteSalary" || u.field === "fte" || u.field === "pensionOptIn") {
+            const curEquiv = parseNum(newRow[activeMetaCols.equivCol]?.v);
+            const patchMetaMap = (metaMap) => {
+              if (!metaMap) return null;
+              const existingMeta = metaMap[u.sheetRow] || metaMap[String(u.sheetRow)] || {};
+              const resolved = resolveBudgetSalaryFields({
+                equivSalary: curEquiv,
+                fteSalary: existingMeta.fteSalary,
+                fte: existingMeta.fte,
+                pensionOptIn: existingMeta.pensionOptIn,
+              });
+              let nextFteSalary = resolved.fteSalary;
+              let nextFte = resolved.fte;
+              let nextPen = resolved.hasPension;
+              if (u.field === "fteSalary") {
+                const cleaned = String(u.value ?? "").replace(/[£$€,\s]/g, "").trim();
+                nextFteSalary = cleaned === "" ? 0 : Math.max(0, Math.round((Number(cleaned) || 0) * 100) / 100);
+              } else if (u.field === "fte") {
+                const parsedF = Number(u.value);
+                nextFte = Number.isFinite(parsedF) && parsedF > 0 ? Math.min(2, parsedF) : resolved.fte;
+              } else if (u.field === "pensionOptIn") {
+                nextPen = parsePensionOptInFlag(u.value, true);
+              }
+              const nextEquiv = Math.round(nextFteSalary * nextFte * 100) / 100;
+              metaMap[u.sheetRow] = {
+                ...existingMeta,
+                fteSalary: nextFteSalary,
+                fte: nextFte,
+                pensionOptIn: nextPen,
+                equivSalary: nextEquiv,
+              };
+              return nextEquiv;
+            };
+
+            let updatedEquiv = null;
+            if (!perFyListsEnabled) {
+              if (!nextMeta) nextMeta = {};
+              updatedEquiv = patchMetaMap(nextMeta);
+            }
+            if (curFyYm) {
+              if (!nextMetaByFy) {
+                nextMetaByFy = {
+                  ...(prev.budgetItemMetaByFyAndRow || {}),
+                  [curFyYm]: { ...(prev.budgetItemMetaByFyAndRow?.[curFyYm] || {}) },
+                };
+              }
+              const fyEquiv = patchMetaMap(nextMetaByFy[curFyYm]);
+              if (updatedEquiv === null) updatedEquiv = fyEquiv;
+            }
+            if (updatedEquiv === null) {
+              if (!nextMeta) nextMeta = {};
+              updatedEquiv = patchMetaMap(nextMeta);
+            }
+            if ((u.field === "fteSalary" || u.field === "fte") && Number.isFinite(updatedEquiv)) {
+              newRow[activeMetaCols.equivCol] = {
+                ...(newRow[activeMetaCols.equivCol] || {}),
+                v: formatMoney2(updatedEquiv),
+              };
+              newMatrix[rIdx] = newRow;
+            }
+            continue;
+          }
+
           const displayVal = formatOptimisticDisplayVal(u.sheetRow, u.colIdx, u.value);
           newRow[u.colIdx] = { ...(newRow[u.colIdx] || {}), v: displayVal };
           newMatrix[rIdx] = newRow;
@@ -1521,7 +1771,7 @@ export default function BudgetView({
         return nextData;
       });
     },
-    [formatOptimisticDisplayVal, getClientId, setCachedClientData, activeFyStartYm, perFyListsEnabled]
+    [formatOptimisticDisplayVal, getClientId, setCachedClientData, activeFyStartYm, perFyListsEnabled, activeMetaCols.equivCol, formatMoney2]
   );
 
   const flushPendingSaves = useCallback(
@@ -1603,6 +1853,10 @@ export default function BudgetView({
               ...(data.budgetItemMetaByRow ? { budgetItemMetaByRow: data.budgetItemMetaByRow } : {}),
               ...(data.budgetItemMetaByFyAndRow ? { budgetItemMetaByFyAndRow: data.budgetItemMetaByFyAndRow } : {}),
               ...(data.clientTargets ? { clientTargets: data.clientTargets } : {}),
+              ...(data.payrollTaxTables ? { payrollTaxTables: data.payrollTaxTables } : {}),
+              ...(data.employmentAllowanceConfig ? { employmentAllowanceConfig: data.employmentAllowanceConfig } : {}),
+              ...(data.salaryParityMinFyStartYm ? { salaryParityMinFyStartYm: data.salaryParityMinFyStartYm } : {}),
+              ...(data.salaryParityByFy ? { salaryParityByFy: data.salaryParityByFy } : {}),
             };
             if (targetKey) {
               setCachedClientData(targetKey, "budget", merged);
@@ -1618,7 +1872,7 @@ export default function BudgetView({
         console.error("save_batch error:", err);
         if (activeClientIdRef.current !== targetKey) return;
         for (const u of updatesToSend) {
-          const k = `${u.sheetRow}_${u.colIdx}`;
+          const k = u.field ? `${u.sheetRow}_${u.field}` : `${u.sheetRow}_${u.colIdx}`;
           if (!pendingUpdatesRef.current.has(k)) pendingUpdatesRef.current.set(k, u);
         }
         for (const n of notesToSend) {
@@ -1662,7 +1916,8 @@ export default function BudgetView({
       applyOptimisticEdits(updates, notes);
 
       for (const u of updates) {
-        pendingUpdatesRef.current.set(`${u.sheetRow}_${u.colIdx}`, u);
+        const k = u.field ? `${u.sheetRow}_${u.field}` : `${u.sheetRow}_${u.colIdx}`;
+        pendingUpdatesRef.current.set(k, u);
       }
       for (const n of notes) {
         pendingNotesRef.current.set(`${n.sheetRow}_${n.colIdx}`, n);
@@ -2330,6 +2585,20 @@ export default function BudgetView({
           return String(name || "").trim();
         case "equivSalary":
           return parseNum(row[activeMetaCols.equivCol]?.v);
+        case "fteSalary":
+        case "fte":
+        case "pensionOptIn": {
+          const meta = activeItemMetaByRow?.[sheetRow] || activeItemMetaByRow?.[String(sheetRow)] || null;
+          const salFields = resolveBudgetSalaryFields({
+            equivSalary: parseNum(row[activeMetaCols.equivCol]?.v),
+            fteSalary: meta?.fteSalary,
+            fte: meta?.fte,
+            pensionOptIn: meta?.pensionOptIn,
+          });
+          if (salarySort.key === "fteSalary") return salFields.fteSalary;
+          if (salarySort.key === "fte") return salFields.fte;
+          return salFields.hasPension ? 1 : 0;
+        }
         case "startDate":
           return parseBudgetDateToSerial(row[activeMetaCols.startCol]?.v);
         case "endDate":
@@ -2371,7 +2640,7 @@ export default function BudgetView({
       if (nameCmp !== 0) return nameCmp;
       return a.sheetRow - b.sheetRow;
     });
-  }, [salaryRows, salariesSearch, salarySort, computedModel, fyCols, activeMetaCols]);
+  }, [salaryRows, salariesSearch, salarySort, computedModel, fyCols, activeMetaCols, activeItemMetaByRow]);
 
   const activeEmployeeCount = useMemo(() => {
     return salaryRows.filter((s) => s.hasContent).length;
@@ -2383,11 +2652,20 @@ export default function BudgetView({
       .filter((s) => String(s.name || "").trim() !== "")
       .map((s) => {
         const meta = itemMetaByRow[s.sheetRow] || itemMetaByRow[String(s.sheetRow)] || null;
+        const salFields = resolveBudgetSalaryFields({
+          equivSalary: parseNum(s.row[activeMetaCols.equivCol]?.v),
+          fteSalary: meta?.fteSalary,
+          fte: meta?.fte,
+          pensionOptIn: meta?.pensionOptIn,
+        });
         return {
           sheetRow: s.sheetRow,
           employeeId: meta?.id || null,
           name: s.name,
-          equivSalary: parseNum(s.row[activeMetaCols.equivCol]?.v),
+          equivSalary: salFields.equivSalary,
+          fteSalary: salFields.fteSalary,
+          fte: salFields.fte,
+          pensionOptIn: salFields.hasPension,
         };
       });
   }, [salaryRows, activeItemMetaByRow, activeMetaCols.equivCol]);
@@ -2466,7 +2744,9 @@ export default function BudgetView({
         sectionCols = fyCols;
       } else if (sheetRow >= 58 && sheetRow <= 112) {
         sectionRowNums = filteredSalaryRows.map((r) => r.sheetRow);
-        sectionCols = [activeMetaCols.nameCol, activeMetaCols.equivCol, activeMetaCols.delCol];
+        sectionCols = isSalaryParityFy
+          ? [activeMetaCols.nameCol, SEMANTIC_COL_FTE_SALARY, SEMANTIC_COL_FTE, activeMetaCols.delCol]
+          : [activeMetaCols.nameCol, activeMetaCols.equivCol, activeMetaCols.delCol];
       } else if (sheetRow === 119) {
         sectionRowNums = [119];
         sectionCols = [4, ...fyCols];
@@ -2491,7 +2771,10 @@ export default function BudgetView({
         colCount: sectionCols.length,
         dir,
         wrapHorizontal,
-        isEditable: (r, c) => isBudgetCellEditable(sectionRowNums[r], sectionCols[c]),
+        isEditable: (r, c) =>
+          sectionCols[c] === SEMANTIC_COL_FTE_SALARY ||
+          sectionCols[c] === SEMANTIC_COL_FTE ||
+          isBudgetCellEditable(sectionRowNums[r], sectionCols[c]),
       });
       if (!nextCoord) return null;
       return {
@@ -2499,18 +2782,43 @@ export default function BudgetView({
         colIdx: sectionCols[nextCoord.col],
       };
     },
-    [fyCols, filteredSalaryRows, filteredContractorRows, filteredExpenseRows, activeMetaCols]
+    [fyCols, filteredSalaryRows, filteredContractorRows, filteredExpenseRows, activeMetaCols, isSalaryParityFy]
+  );
+
+  const handleUpdateSemanticSalaryField = useCallback(
+    (sheetRow, field, rawVal) => {
+      if (!isAdmin || !canViewSalaries || !selectedClient) return;
+      if (field === "fteSalary") {
+        const cleaned = String(rawVal ?? "").replace(/[£$€,\s]/g, "").trim();
+        const num = cleaned === "" ? 0 : parseFloat(cleaned);
+        if (!Number.isFinite(num) || num < 0) return;
+        queueBatchSave([{ sheetRow, field: "fteSalary", value: Math.round(num * 100) / 100 }], [], { immediate: true });
+      } else if (field === "fte") {
+        const num = parseFloat(String(rawVal ?? "").trim());
+        if (!Number.isFinite(num) || num <= 0 || num > 2) return;
+        queueBatchSave([{ sheetRow, field: "fte", value: Math.round(num * 10000) / 10000 }], [], { immediate: true });
+      } else if (field === "pensionOptIn") {
+        const nextPen = parsePensionOptInFlag(rawVal, true);
+        queueBatchSave([{ sheetRow, field: "pensionOptIn", value: nextPen }], [], { immediate: true });
+      }
+    },
+    [isAdmin, canViewSalaries, selectedClient, queueBatchSave]
   );
 
   // Helper for cell editable options
   const getEditableOpts = (sheetRow, colIdx, cellValue) => {
     if (!isAdmin) return null;
-    const isEditable = isBudgetCellEditable(sheetRow, colIdx);
+    const isSemanticFteSalary = colIdx === SEMANTIC_COL_FTE_SALARY;
+    const isSemanticFte = colIdx === SEMANTIC_COL_FTE;
+    const isEditable = isSemanticFteSalary || isSemanticFte || isBudgetCellEditable(sheetRow, colIdx);
     if (!isEditable) return null;
 
     const isEditing = editingCell?.sheetRow === sheetRow && editingCell?.colIdx === colIdx;
     const isSaving = savingKey === `${sheetRow}_${colIdx}`;
-    const initialEditVal = formatBudgetCellSeed(sheetRow, colIdx, cellValue);
+    const initialEditVal =
+      isSemanticFteSalary || isSemanticFte
+        ? String(cellValue ?? "").replace(/[£$€,\s]/g, "").trim()
+        : formatBudgetCellSeed(sheetRow, colIdx, cellValue);
 
     return {
       isEditable,
@@ -2550,7 +2858,13 @@ export default function BudgetView({
 
         if (!cur && overrideVal === undefined) return;
         if (String(rawVal ?? "") !== String(initialEditVal ?? "")) {
-          await handleUpdateCell(sheetRow, colIdx, rawVal);
+          if (isSemanticFteSalary) {
+            handleUpdateSemanticSalaryField(sheetRow, "fteSalary", rawVal);
+          } else if (isSemanticFte) {
+            handleUpdateSemanticSalaryField(sheetRow, "fte", rawVal);
+          } else {
+            await handleUpdateCell(sheetRow, colIdx, rawVal);
+          }
         }
       },
       onStartEdit: () => {
@@ -2659,6 +2973,10 @@ export default function BudgetView({
           ...(data?.budgetItemMetaByRow ? { budgetItemMetaByRow: data.budgetItemMetaByRow } : {}),
           ...(data?.budgetItemMetaByFyAndRow ? { budgetItemMetaByFyAndRow: data.budgetItemMetaByFyAndRow } : {}),
           ...(data?.clientTargets ? { clientTargets: data.clientTargets } : {}),
+          ...(data?.payrollTaxTables ? { payrollTaxTables: data.payrollTaxTables } : {}),
+          ...(data?.employmentAllowanceConfig ? { employmentAllowanceConfig: data.employmentAllowanceConfig } : {}),
+          ...(data?.salaryParityMinFyStartYm ? { salaryParityMinFyStartYm: data.salaryParityMinFyStartYm } : {}),
+          ...(data?.salaryParityByFy ? { salaryParityByFy: data.salaryParityByFy } : {}),
         };
         const targetKey = getClientId(targetClient);
         if (targetKey) {
@@ -2723,6 +3041,12 @@ export default function BudgetView({
     const rawPct = parseFloat(String(newEmpDelPct || "0").replace(/[%\s,]/g, ""));
     const clampedPct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 0;
 
+    const rawFte = parseFloat(String(newEmpFte || "1").trim());
+    const cleanFte = Number.isFinite(rawFte) && rawFte > 0 && rawFte <= 2 ? Math.round(rawFte * 10000) / 10000 : 1;
+    const rawSalNum = parseFloat(String(newEmpSalary || "0").replace(/[£$€,\s]/g, ""));
+    const cleanSalNum = Number.isFinite(rawSalNum) && rawSalNum >= 0 ? rawSalNum : 0;
+    const equivToSend = isSalaryParityFy ? Math.round(cleanSalNum * cleanFte * 100) / 100 : newEmpSalary;
+
     setAddingEmp(true);
     setError(null);
     try {
@@ -2736,7 +3060,10 @@ export default function BudgetView({
           fyIdx: selectedFyIdx,
           ...(activeFyStartYm ? { fyStartYm: activeFyStartYm } : {}),
           name: empName,
-          equivSalary: newEmpSalary,
+          equivSalary: equivToSend,
+          ...(isSalaryParityFy
+            ? { fteSalary: cleanSalNum, fte: cleanFte, pensionOptIn: Boolean(newEmpPension) }
+            : {}),
           startDate: newEmpStartDate,
           endDate: newEmpEndDate,
           deliveryPct: `${clampedPct}%`,
@@ -2748,6 +3075,8 @@ export default function BudgetView({
       }
       setNewEmpName("");
       setNewEmpSalary("");
+      setNewEmpFte("1");
+      setNewEmpPension(true);
       setNewEmpStartDate("");
       setNewEmpEndDate("");
       setNewEmpDelPct("0");
@@ -3499,11 +3828,24 @@ export default function BudgetView({
         e.preventDefault();
         cancellingEditRef.current = false;
         committedByKeyRef.current = false;
-        const rawCell = matrix[sheetRow - 1]?.[colIdx]?.v;
+        let seedVal;
+        if (colIdx === SEMANTIC_COL_FTE_SALARY || colIdx === SEMANTIC_COL_FTE) {
+          const meta = activeItemMetaByRow?.[sheetRow] || activeItemMetaByRow?.[String(sheetRow)] || null;
+          const salFields = resolveBudgetSalaryFields({
+            equivSalary: parseNum(matrix[sheetRow - 1]?.[activeMetaCols.equivCol]?.v),
+            fteSalary: meta?.fteSalary,
+            fte: meta?.fte,
+            pensionOptIn: meta?.pensionOptIn,
+          });
+          seedVal = String(colIdx === SEMANTIC_COL_FTE_SALARY ? salFields.fteSalary : salFields.fte);
+        } else {
+          const rawCell = matrix[sheetRow - 1]?.[colIdx]?.v;
+          seedVal = formatBudgetCellSeed(sheetRow, colIdx, rawCell);
+        }
         setEditingCell({
           sheetRow,
           colIdx,
-          editValue: formatBudgetCellSeed(sheetRow, colIdx, rawCell),
+          editValue: seedVal,
           selectAllOnFocus: action.selectAllOnOpen,
           quickEntry: action.quickEntry,
         });
@@ -3513,7 +3855,11 @@ export default function BudgetView({
       if (action.action === "clearValue") {
         if (kbCanonCol === 0) return;
         e.preventDefault();
-        if (isExpenseMonth) {
+        if (colIdx === SEMANTIC_COL_FTE_SALARY) {
+          handleUpdateSemanticSalaryField(sheetRow, "fteSalary", "0");
+        } else if (colIdx === SEMANTIC_COL_FTE) {
+          handleUpdateSemanticSalaryField(sheetRow, "fte", "1");
+        } else if (isExpenseMonth) {
           applyExpenseChangesWithHistory([{ sheetRow, colIdx, value: 0 }], "Cleared expense amount");
         } else {
           handleUpdateCell(sheetRow, colIdx, "0");
@@ -3559,6 +3905,9 @@ export default function BudgetView({
     handleExpRedo,
     applyExpenseChangesWithHistory,
     handleUpdateCell,
+    handleUpdateSemanticSalaryField,
+    activeItemMetaByRow,
+    activeMetaCols.equivCol,
   ]);
 
   // Keyboard navigation & direct-typing entry for Client Targets row (ready mode)
@@ -4857,23 +5206,79 @@ export default function BudgetView({
                               <span>Name</span>
                               {renderSortArrow("name")}
                             </th>
-                            <th
-                              onClick={() => handleToggleSalarySort("equivSalary")}
-                              aria-sort={getAriaSort("equivSalary")}
-                              title="Sort by equivalent salary"
-                              style={{
-                                padding: "6px var(--sal-cell-px, 3px)",
-                                textAlign: "right",
-                                fontSize: "var(--sal-header-font-size, 10px)",
-                                lineHeight: 1.15,
-                                whiteSpace: "normal",
-                                cursor: "pointer",
-                                userSelect: "none",
-                              }}
-                            >
-                              <span>Equiv salary</span>
-                              {renderSortArrow("equivSalary")}
-                            </th>
+                            {isSalaryParityFy ? (
+                              <>
+                                <th
+                                  onClick={() => handleToggleSalarySort("fteSalary")}
+                                  aria-sort={getAriaSort("fteSalary")}
+                                  title="Sort by FTE salary"
+                                  style={{
+                                    padding: "6px var(--sal-cell-px, 3px)",
+                                    textAlign: "right",
+                                    fontSize: "var(--sal-header-font-size, 10px)",
+                                    lineHeight: 1.15,
+                                    whiteSpace: "normal",
+                                    cursor: "pointer",
+                                    userSelect: "none",
+                                  }}
+                                >
+                                  <span>FTE salary</span>
+                                  {renderSortArrow("fteSalary")}
+                                </th>
+                                <th
+                                  onClick={() => handleToggleSalarySort("fte")}
+                                  aria-sort={getAriaSort("fte")}
+                                  title="Sort by FTE"
+                                  style={{
+                                    padding: "6px 2px",
+                                    textAlign: "center",
+                                    width: "36px",
+                                    fontSize: "var(--sal-header-font-size, 10px)",
+                                    whiteSpace: "nowrap",
+                                    cursor: "pointer",
+                                    userSelect: "none",
+                                  }}
+                                >
+                                  <span>FTE</span>
+                                  {renderSortArrow("fte")}
+                                </th>
+                                <th
+                                  onClick={() => handleToggleSalarySort("pensionOptIn")}
+                                  aria-sort={getAriaSort("pensionOptIn")}
+                                  title="Sort by workplace pension participation"
+                                  style={{
+                                    padding: "6px 2px",
+                                    textAlign: "center",
+                                    width: "46px",
+                                    fontSize: "var(--sal-header-font-size, 10px)",
+                                    whiteSpace: "nowrap",
+                                    cursor: "pointer",
+                                    userSelect: "none",
+                                  }}
+                                >
+                                  <span>Pension</span>
+                                  {renderSortArrow("pensionOptIn")}
+                                </th>
+                              </>
+                            ) : (
+                              <th
+                                onClick={() => handleToggleSalarySort("equivSalary")}
+                                aria-sort={getAriaSort("equivSalary")}
+                                title="Sort by equivalent salary"
+                                style={{
+                                  padding: "6px var(--sal-cell-px, 3px)",
+                                  textAlign: "right",
+                                  fontSize: "var(--sal-header-font-size, 10px)",
+                                  lineHeight: 1.15,
+                                  whiteSpace: "normal",
+                                  cursor: "pointer",
+                                  userSelect: "none",
+                                }}
+                              >
+                                <span>Equiv salary</span>
+                                {renderSortArrow("equivSalary")}
+                              </th>
+                            )}
                             <th
                               onClick={() => handleToggleSalarySort("startDate")}
                               aria-sort={getAriaSort("startDate")}
@@ -4981,7 +5386,10 @@ export default function BudgetView({
                     <tbody>
                       {filteredSalaryRows.length === 0 && (
                         <tr>
-                          <td colSpan={isAdmin ? 20 : 18} style={{ padding: "14px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px" }}>
+                          <td
+                            colSpan={isAdmin ? (isSalaryParityFy ? 22 : 20) : (isSalaryParityFy ? 20 : 18)}
+                            style={{ padding: "14px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px" }}
+                          >
                             <span>
                               No employees listed for {activeFyLabel}.
                               {isAdmin && canViewSalaries && " Use Add employee below, Pull latest employees, or "}
@@ -5015,6 +5423,16 @@ export default function BudgetView({
                           equivRaw !== "" && equivRaw !== null && equivRaw !== undefined
                             ? formatMoney2(parseNum(equivRaw))
                             : "";
+                        const salFields = resolveBudgetSalaryFields({
+                          equivSalary: parseNum(equivRaw),
+                          fteSalary: rowMeta?.fteSalary,
+                          fte: rowMeta?.fte,
+                          pensionOptIn: rowMeta?.pensionOptIn,
+                        });
+                        const fteSalaryDisplay =
+                          hasContent || salFields.fteSalary > 0 ? formatMoney2(salFields.fteSalary) : "";
+                        const fteDisplay =
+                          hasContent || salFields.fteSalary > 0 ? String(salFields.fte) : "";
                         const startMth = formatBudgetSalaryDate(row[activeMetaCols.startCol]?.v, { parseAllDates: true });
                         const endMth = formatBudgetSalaryDate(row[activeMetaCols.endCol]?.v, { parseAllDates: true });
                         const delPct = row[activeMetaCols.delCol]?.v ?? "";
@@ -5145,37 +5563,127 @@ export default function BudgetView({
                               }
                             />
 
-                            {/* Equiv Salary (2 decimal places) */}
-                            <EditableGridCell
-                              sheetRow={sheetRow}
-                              colIdx={activeMetaCols.equivCol}
-                              value={equivDisplay}
-                              align="right"
-                              isCurrency={true}
-                              compact={true}
-                              formatDisplay={formatMoney2}
-                              isSysAdmin={isSysAdmin}
-                              isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === activeMetaCols.equivCol}
-                              editableOpts={getEditableOpts(sheetRow, activeMetaCols.equivCol, equivRaw)}
-                              note={row[activeMetaCols.equivCol]?.note || ""}
-                              sumProps={
-                                equivRaw !== "" && equivRaw !== null && equivRaw !== undefined
-                                  ? {
-                                      "data-sum-key": `bud_sal_eq:${selectedFyIdx}:${sheetRow}`,
-                                      "data-sum-value": parseNum(equivRaw),
-                                      "data-sum-decimals": "2",
-                                    }
-                                  : null
-                              }
-                              onNoteClick={() =>
-                                handleOpenNoteModal(
-                                  sheetRow,
-                                  activeMetaCols.equivCol,
-                                  `Cell note: ${name || "Employee"} (Salary)`,
-                                  `Row ${sheetRow}, Col ${colIndexToLetter(activeMetaCols.equivCol + 1)}`
-                                )
-                              }
-                            />
+                            {/* Equiv Salary OR Parity FTE salary / FTE / Pension */}
+                            {isSalaryParityFy ? (
+                              <>
+                                <EditableGridCell
+                                  sheetRow={sheetRow}
+                                  colIdx={SEMANTIC_COL_FTE_SALARY}
+                                  value={fteSalaryDisplay}
+                                  align="right"
+                                  isCurrency={true}
+                                  compact={true}
+                                  formatDisplay={formatMoney2}
+                                  isSysAdmin={isSysAdmin}
+                                  isSelected={
+                                    selectedExpCell?.sheetRow === sheetRow &&
+                                    selectedExpCell?.colIdx === SEMANTIC_COL_FTE_SALARY
+                                  }
+                                  editableOpts={getEditableOpts(sheetRow, SEMANTIC_COL_FTE_SALARY, salFields.fteSalary)}
+                                  note={row[activeMetaCols.equivCol]?.note || ""}
+                                  sumProps={
+                                    hasContent || salFields.fteSalary > 0
+                                      ? {
+                                          "data-sum-key": `bud_sal_fte_sal:${selectedFyIdx}:${sheetRow}`,
+                                          "data-sum-value": salFields.fteSalary,
+                                          "data-sum-decimals": "2",
+                                        }
+                                      : null
+                                  }
+                                  onNoteClick={() =>
+                                    handleOpenNoteModal(
+                                      sheetRow,
+                                      activeMetaCols.equivCol,
+                                      `Cell note: ${name || "Employee"} (FTE salary)`,
+                                      `Row ${sheetRow}, Col ${colIndexToLetter(activeMetaCols.equivCol + 1)}`
+                                    )
+                                  }
+                                />
+                                <EditableGridCell
+                                  sheetRow={sheetRow}
+                                  colIdx={SEMANTIC_COL_FTE}
+                                  value={fteDisplay}
+                                  align="center"
+                                  compact={true}
+                                  isSysAdmin={isSysAdmin}
+                                  isSelected={
+                                    selectedExpCell?.sheetRow === sheetRow &&
+                                    selectedExpCell?.colIdx === SEMANTIC_COL_FTE
+                                  }
+                                  editableOpts={getEditableOpts(sheetRow, SEMANTIC_COL_FTE, salFields.fte)}
+                                />
+                                <td
+                                  style={{
+                                    padding: "2px 2px",
+                                    textAlign: "center",
+                                    borderRight: "1px solid #f1f5f9",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  {isAdmin ? (
+                                    <select
+                                      aria-label={`Pension participation for ${name || "employee"}`}
+                                      value={salFields.hasPension ? "yes" : "no"}
+                                      onChange={(e) =>
+                                        handleUpdateSemanticSalaryField(
+                                          sheetRow,
+                                          "pensionOptIn",
+                                          e.target.value === "yes"
+                                        )
+                                      }
+                                      style={{
+                                        padding: "1px 3px",
+                                        fontSize: "var(--sal-num-font-size, 10px)",
+                                        borderRadius: "4px",
+                                        border: "1px solid #cbd5e1",
+                                        background: salFields.hasPension ? "#f8fafc" : "#fef2f2",
+                                        color: salFields.hasPension ? "#1e293b" : "#b91c1c",
+                                        fontWeight: salFields.hasPension ? 500 : 600,
+                                        cursor: "pointer",
+                                      }}
+                                    >
+                                      <option value="yes">Yes</option>
+                                      <option value="no">No</option>
+                                    </select>
+                                  ) : (
+                                    <span style={{ fontSize: "var(--sal-num-font-size, 10px)", color: "#475569" }}>
+                                      {salFields.hasPension ? "Yes" : "No"}
+                                    </span>
+                                  )}
+                                </td>
+                              </>
+                            ) : (
+                              <EditableGridCell
+                                sheetRow={sheetRow}
+                                colIdx={activeMetaCols.equivCol}
+                                value={equivDisplay}
+                                align="right"
+                                isCurrency={true}
+                                compact={true}
+                                formatDisplay={formatMoney2}
+                                isSysAdmin={isSysAdmin}
+                                isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === activeMetaCols.equivCol}
+                                editableOpts={getEditableOpts(sheetRow, activeMetaCols.equivCol, equivRaw)}
+                                note={row[activeMetaCols.equivCol]?.note || ""}
+                                sumProps={
+                                  equivRaw !== "" && equivRaw !== null && equivRaw !== undefined
+                                    ? {
+                                        "data-sum-key": `bud_sal_eq:${selectedFyIdx}:${sheetRow}`,
+                                        "data-sum-value": parseNum(equivRaw),
+                                        "data-sum-decimals": "2",
+                                      }
+                                    : null
+                                }
+                                onNoteClick={() =>
+                                  handleOpenNoteModal(
+                                    sheetRow,
+                                    activeMetaCols.equivCol,
+                                    `Cell note: ${name || "Employee"} (Salary)`,
+                                    `Row ${sheetRow}, Col ${colIndexToLetter(activeMetaCols.equivCol + 1)}`
+                                  )
+                                }
+                              />
+                            )}
 
                             {/* Start Date */}
                             <td
@@ -5274,11 +5782,22 @@ export default function BudgetView({
                               const numVal = mCalc ? mCalc.value : parseNum(row[cIdx]?.v);
                               const hasIncrease = Boolean(mCalc?.hasIncrease);
                               const cellDisplay = hasContent || Math.abs(numVal) > 0.005 ? formatMoney2(numVal) : "";
-                              const tooltipTxt = hasIncrease
-                                ? `Effective salary: ${formatMoney2(mCalc.effectiveSalary)} (${(mCalc.appliedRules || [])
+                              const ruleDetails = hasIncrease
+                                ? (mCalc.appliedRules || [])
                                     .map((r) => r.label || `${r.adjustmentType === "pct" ? `${r.value}%` : formatMoney2(r.value)} from ${r.effectiveDate}`)
-                                    .join("; ")})`
-                                : undefined;
+                                    .join("; ")
+                                : "";
+                              let tooltipTxt;
+                              if (mCalc?.isStaticOverride) {
+                                tooltipTxt = `Manual override: ${formatMoney2(numVal)}`;
+                              } else if (isSalaryParityFy && mCalc && Number.isFinite(mCalc.gross) && Math.abs(numVal) > 0.005) {
+                                tooltipTxt = `Gross: ${formatMoney2(mCalc.gross)} + Er NIC: ${formatMoney2(mCalc.erNic)} + Er pension: ${formatMoney2(mCalc.erPension)} = ${formatMoney2(numVal)}`;
+                                if (hasIncrease) {
+                                  tooltipTxt += ` (Effective FTE salary: ${formatMoney2(mCalc.effectiveSalary)}${ruleDetails ? ` · ${ruleDetails}` : ""})`;
+                                }
+                              } else if (hasIncrease) {
+                                tooltipTxt = `Effective salary: ${formatMoney2(mCalc.effectiveSalary)} (${ruleDetails})`;
+                              }
                               return (
                                 <td
                                   key={cIdx}
@@ -5405,6 +5924,30 @@ export default function BudgetView({
                           >
                             —
                           </td>
+                          {isSalaryParityFy && (
+                            <>
+                              <td
+                                style={{
+                                  padding: "4px 2px",
+                                  textAlign: "center",
+                                  color: "#94a3b8",
+                                  fontSize: "var(--sal-num-font-size, 10px)",
+                                }}
+                              >
+                                —
+                              </td>
+                              <td
+                                style={{
+                                  padding: "4px 2px",
+                                  textAlign: "center",
+                                  color: "#94a3b8",
+                                  fontSize: "var(--sal-num-font-size, 10px)",
+                                }}
+                              >
+                                —
+                              </td>
+                            </>
+                          )}
                           <td
                             style={{
                               padding: "4px 2px",
@@ -5547,88 +6090,255 @@ export default function BudgetView({
                     <tfoot>
                       {(() => {
                         const totEquiv = filteredSalaryRows.reduce((s, { row }) => s + parseNum(row[activeMetaCols.equivCol]?.v), 0);
-                        const totMonths = fyCols.map((cIdx, mIdx) =>
+                        const totFteSal = filteredSalaryRows.reduce((s, { sheetRow, row }) => {
+                          const meta = activeItemMetaByRow?.[sheetRow] || activeItemMetaByRow?.[String(sheetRow)] || null;
+                          return (
+                            s +
+                            resolveBudgetSalaryFields({
+                              equivSalary: parseNum(row[activeMetaCols.equivCol]?.v),
+                              fteSalary: meta?.fteSalary,
+                              fte: meta?.fte,
+                              pensionOptIn: meta?.pensionOptIn,
+                            }).fteSalary
+                          );
+                        }, 0);
+                        const totMonthsPreEa = fyCols.map((cIdx, mIdx) =>
                           filteredSalaryRows.reduce(
                             (s, { sheetRow, row }) =>
                               s + (computedModel?.salaryByRow?.[sheetRow]?.months?.[mIdx]?.value ?? parseNum(row[cIdx]?.v)),
                             0
                           ) + (matrix[118] ? parseNum(matrix[118][cIdx]?.v) : 0)
                         );
+                        const eaClaimedMonths = fyCols.map((_, mIdx) =>
+                          isSalaryParityFy && !salariesSearch.trim()
+                            ? Number(computedModel?.eaClaimedByMonth?.[mIdx]) || 0
+                            : 0
+                        );
+                        const showEaFooterRows =
+                          isSalaryParityFy && !salariesSearch.trim() && eaClaimedMonths.some((v) => v > 0.005);
+                        const totMonths = totMonthsPreEa.map((v, mIdx) => v - eaClaimedMonths[mIdx]);
+                        const preEaGrandTotal = totMonthsPreEa.reduce((s, v) => s + v, 0);
+                        const eaGrandTotal = eaClaimedMonths.reduce((s, v) => s + v, 0);
                         const grandTotal = totMonths.reduce((s, v) => s + v, 0);
                         return (
-                          <tr
-                            style={{
-                              background: "#eef2ff",
-                              borderTop: "2px solid #312e81",
-                              color: "#1e1b4b",
-                              fontWeight: 700,
-                            }}
-                          >
-                            {isAdmin && <td style={{ background: "#eef2ff" }} />}
-                            <td
+                          <>
+                            {showEaFooterRows && (
+                              <>
+                                <tr
+                                  style={{
+                                    background: "#f8fafc",
+                                    borderTop: "2px solid #cbd5e1",
+                                    color: "#334155",
+                                    fontWeight: 600,
+                                  }}
+                                >
+                                  {isAdmin && <td style={{ background: "#f8fafc" }} />}
+                                  <td
+                                    style={{
+                                      padding: "5px 6px",
+                                      fontSize: "var(--sal-font-size, 10.5px)",
+                                      lineHeight: 1.2,
+                                      maxWidth: "var(--sal-name-max-w, 110px)",
+                                      whiteSpace: "normal",
+                                    }}
+                                  >
+                                    Subtotal salaries (before Employment Allowance)
+                                  </td>
+                                  <td
+                                    style={{
+                                      padding: "5px var(--sal-cell-px, 3px)",
+                                      textAlign: "right",
+                                      fontSize: "var(--sal-num-font-size, 10px)",
+                                      fontVariantNumeric: "tabular-nums",
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    {formatMoney2(totFteSal)}
+                                  </td>
+                                  <td style={{ padding: "5px 2px" }} />
+                                  <td style={{ padding: "5px 2px" }} />
+                                  <td style={{ padding: "5px 2px" }} />
+                                  <td style={{ padding: "5px 2px" }} />
+                                  <td style={{ padding: "5px 2px" }} />
+                                  {totMonthsPreEa.map((mv, mIdx) => (
+                                    <td
+                                      key={fyCols[mIdx]}
+                                      style={{
+                                        padding: "5px var(--sal-cell-px, 3px)",
+                                        textAlign: "right",
+                                        borderLeft: "1px solid #e2e8f0",
+                                        fontSize: "var(--sal-num-font-size, 10px)",
+                                        letterSpacing: "-0.015em",
+                                        fontVariantNumeric: "tabular-nums",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      {formatMoney2(mv)}
+                                    </td>
+                                  ))}
+                                  <td
+                                    style={{
+                                      padding: "5px 4px",
+                                      textAlign: "right",
+                                      background: "#f1f5f9",
+                                      borderLeft: "1px solid #cbd5e1",
+                                      fontSize: "var(--sal-num-font-size, 10px)",
+                                      letterSpacing: "-0.015em",
+                                      fontVariantNumeric: "tabular-nums",
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    {formatMoney2(preEaGrandTotal)}
+                                  </td>
+                                  {isAdmin && <td style={{ background: "#f8fafc" }} />}
+                                </tr>
+                                <tr
+                                  style={{
+                                    background: "#f0fdf4",
+                                    borderTop: "1px solid #bbf7d0",
+                                    color: "#166534",
+                                    fontWeight: 600,
+                                  }}
+                                >
+                                  {isAdmin && <td style={{ background: "#f0fdf4" }} />}
+                                  <td
+                                    style={{
+                                      padding: "5px 6px",
+                                      fontSize: "var(--sal-font-size, 10.5px)",
+                                      lineHeight: 1.2,
+                                      maxWidth: "var(--sal-name-max-w, 110px)",
+                                      whiteSpace: "normal",
+                                    }}
+                                  >
+                                    Less: Employment Allowance
+                                  </td>
+                                  <td style={{ padding: "5px 2px" }} />
+                                  <td style={{ padding: "5px 2px" }} />
+                                  <td style={{ padding: "5px 2px" }} />
+                                  <td style={{ padding: "5px 2px" }} />
+                                  <td style={{ padding: "5px 2px" }} />
+                                  <td style={{ padding: "5px 2px" }} />
+                                  {eaClaimedMonths.map((mv, mIdx) => {
+                                    const step = computedModel?.eaSteps?.[mIdx];
+                                    const eaTitle = step
+                                      ? `Employment Allowance claimed: ${formatMoney2(mv)} (Available: ${formatMoney2(step.eaAvailable)}, Remaining: ${formatMoney2(step.eaRemaining)})`
+                                      : undefined;
+                                    return (
+                                      <td
+                                        key={fyCols[mIdx]}
+                                        title={eaTitle}
+                                        style={{
+                                          padding: "5px var(--sal-cell-px, 3px)",
+                                          textAlign: "right",
+                                          borderLeft: "1px solid #bbf7d0",
+                                          fontSize: "var(--sal-num-font-size, 10px)",
+                                          letterSpacing: "-0.015em",
+                                          fontVariantNumeric: "tabular-nums",
+                                          whiteSpace: "nowrap",
+                                        }}
+                                      >
+                                        {mv > 0.005 ? `-${formatMoney2(mv)}` : "—"}
+                                      </td>
+                                    );
+                                  })}
+                                  <td
+                                    style={{
+                                      padding: "5px 4px",
+                                      textAlign: "right",
+                                      background: "#dcfce7",
+                                      borderLeft: "1px solid #86efac",
+                                      fontSize: "var(--sal-num-font-size, 10px)",
+                                      letterSpacing: "-0.015em",
+                                      fontVariantNumeric: "tabular-nums",
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    {eaGrandTotal > 0.005 ? `-${formatMoney2(eaGrandTotal)}` : "—"}
+                                  </td>
+                                  {isAdmin && <td style={{ background: "#f0fdf4" }} />}
+                                </tr>
+                              </>
+                            )}
+                            <tr
                               style={{
-                                padding: "6px 6px",
-                                fontSize: "var(--sal-font-size, 10.5px)",
-                                lineHeight: 1.2,
-                                maxWidth: "var(--sal-name-max-w, 110px)",
-                                whiteSpace: "normal",
+                                background: "#eef2ff",
+                                borderTop: "2px solid #312e81",
+                                color: "#1e1b4b",
+                                fontWeight: 700,
                               }}
                             >
-                              Total salaries &amp; staff costs
-                            </td>
-                            <td
-                              data-sum-key={`bud_sal_gtot_eq:${selectedFyIdx}`}
-                              data-sum-value={totEquiv}
-                              style={{
-                                padding: "6px var(--sal-cell-px, 3px)",
-                                textAlign: "right",
-                                fontSize: "var(--sal-num-font-size, 10px)",
-                                letterSpacing: "-0.015em",
-                                fontVariantNumeric: "tabular-nums",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              {formatMoney2(totEquiv)}
-                            </td>
-                            <td style={{ padding: "6px 2px" }} />
-                            <td style={{ padding: "6px 2px" }} />
-                            <td style={{ padding: "6px 2px" }} />
-                            {totMonths.map((mv, mIdx) => (
+                              {isAdmin && <td style={{ background: "#eef2ff" }} />}
                               <td
-                                key={fyCols[mIdx]}
-                                data-sum-key={`bud_sal_gtot:${selectedFyIdx}:${mIdx}`}
-                                data-sum-value={mv}
+                                style={{
+                                  padding: "6px 6px",
+                                  fontSize: "var(--sal-font-size, 10.5px)",
+                                  lineHeight: 1.2,
+                                  maxWidth: "var(--sal-name-max-w, 110px)",
+                                  whiteSpace: "normal",
+                                }}
+                              >
+                                Total salaries &amp; staff costs
+                              </td>
+                              <td
+                                data-sum-key={`bud_sal_gtot_eq:${selectedFyIdx}`}
+                                data-sum-value={isSalaryParityFy ? totFteSal : totEquiv}
                                 style={{
                                   padding: "6px var(--sal-cell-px, 3px)",
                                   textAlign: "right",
-                                  borderLeft: "1px solid #c7d2fe",
                                   fontSize: "var(--sal-num-font-size, 10px)",
                                   letterSpacing: "-0.015em",
                                   fontVariantNumeric: "tabular-nums",
                                   whiteSpace: "nowrap",
                                 }}
                               >
-                                {formatMoney2(mv)}
+                                {showEaFooterRows ? "" : formatMoney2(isSalaryParityFy ? totFteSal : totEquiv)}
                               </td>
-                            ))}
-                            <td
-                              data-sum-key={`bud_sal_gtot_fy:${selectedFyIdx}`}
-                              data-sum-value={grandTotal}
-                              style={{
-                                padding: "6px 4px",
-                                textAlign: "right",
-                                background: "#e0e7ff",
-                                borderLeft: "1px solid #a5b4fc",
-                                fontSize: "var(--sal-num-font-size, 10px)",
-                                letterSpacing: "-0.015em",
-                                fontVariantNumeric: "tabular-nums",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              {formatMoney2(grandTotal)}
-                            </td>
-                            {isAdmin && <td style={{ background: "#eef2ff" }} />}
-                          </tr>
+                              {isSalaryParityFy && (
+                                <>
+                                  <td style={{ padding: "6px 2px" }} />
+                                  <td style={{ padding: "6px 2px" }} />
+                                </>
+                              )}
+                              <td style={{ padding: "6px 2px" }} />
+                              <td style={{ padding: "6px 2px" }} />
+                              <td style={{ padding: "6px 2px" }} />
+                              {totMonths.map((mv, mIdx) => (
+                                <td
+                                  key={fyCols[mIdx]}
+                                  data-sum-key={`bud_sal_gtot:${selectedFyIdx}:${mIdx}`}
+                                  data-sum-value={mv}
+                                  style={{
+                                    padding: "6px var(--sal-cell-px, 3px)",
+                                    textAlign: "right",
+                                    borderLeft: "1px solid #c7d2fe",
+                                    fontSize: "var(--sal-num-font-size, 10px)",
+                                    letterSpacing: "-0.015em",
+                                    fontVariantNumeric: "tabular-nums",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  {formatMoney2(mv)}
+                                </td>
+                              ))}
+                              <td
+                                data-sum-key={`bud_sal_gtot_fy:${selectedFyIdx}`}
+                                data-sum-value={grandTotal}
+                                style={{
+                                  padding: "6px 4px",
+                                  textAlign: "right",
+                                  background: "#e0e7ff",
+                                  borderLeft: "1px solid #a5b4fc",
+                                  fontSize: "var(--sal-num-font-size, 10px)",
+                                  letterSpacing: "-0.015em",
+                                  fontVariantNumeric: "tabular-nums",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {formatMoney2(grandTotal)}
+                              </td>
+                              {isAdmin && <td style={{ background: "#eef2ff" }} />}
+                            </tr>
+                          </>
                         );
                       })()}
                     </tfoot>
@@ -5668,7 +6378,7 @@ export default function BudgetView({
                       }}
                     />
                     <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
-                      <span>Equiv salary ({currencySymbol}):</span>
+                      <span>{isSalaryParityFy ? `FTE salary (${currencySymbol}):` : `Equiv salary (${currencySymbol}):`}</span>
                       <input
                         type="number"
                         min={0}
@@ -5687,6 +6397,47 @@ export default function BudgetView({
                         }}
                       />
                     </label>
+                    {isSalaryParityFy && (
+                      <>
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
+                          <span>FTE:</span>
+                          <input
+                            type="number"
+                            min={0.01}
+                            max={2}
+                            step="0.05"
+                            value={newEmpFte}
+                            onChange={(e) => setNewEmpFte(e.target.value)}
+                            style={{
+                              width: "60px",
+                              padding: "5px 6px",
+                              borderRadius: "5px",
+                              border: "1px solid #cbd5e1",
+                              fontSize: "12.5px",
+                              textAlign: "right",
+                              background: "#ffffff",
+                            }}
+                          />
+                        </label>
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
+                          <span>Pension:</span>
+                          <select
+                            value={newEmpPension ? "yes" : "no"}
+                            onChange={(e) => setNewEmpPension(e.target.value === "yes")}
+                            style={{
+                              padding: "5px 6px",
+                              borderRadius: "5px",
+                              border: "1px solid #cbd5e1",
+                              fontSize: "12.5px",
+                              background: "#ffffff",
+                            }}
+                          >
+                            <option value="yes">Yes</option>
+                            <option value="no">No</option>
+                          </select>
+                        </label>
+                      </>
+                    )}
                     <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
                       <span>Start:</span>
                       <BudgetDateCell
@@ -8450,6 +9201,7 @@ export default function BudgetView({
             selectedFyIdx={selectedFyIdx}
             fyStartYm={activeFyStartYm}
             activeFyLabel={activeFyLabel}
+            isSalaryParityFy={isSalaryParityFy}
             formatMoney2={formatMoney2}
             isSysAdmin={isSysAdmin}
             onApplied={(data) =>
@@ -8478,6 +9230,7 @@ export default function BudgetView({
             fyStartYm={activeFyStartYm}
             fyLabel={activeFyLabel}
             perFyListsEnabled={perFyListsEnabled}
+            isSalaryParityFy={isSalaryParityFy}
             onSaved={(data) => handleServerPayloadApplied(data, "Saved planned salary increase rules")}
           />
 

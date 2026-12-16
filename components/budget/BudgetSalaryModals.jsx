@@ -24,6 +24,7 @@ export function PullEmployeesModal({
   selectedFyIdx,
   fyStartYm = "",
   activeFyLabel,
+  isSalaryParityFy = false,
   formatMoney2,
   onApplied,
   isSysAdmin = false,
@@ -194,6 +195,9 @@ export function PullEmployeesModal({
             additions: visibleActualsForOverwrite.map((e) => ({
               name: e.name,
               equivSalary: e.equivSalary,
+              fteSalary: e.fteSalary,
+              fte: e.fte,
+              pensionOptIn: e.pensionOptIn,
               startDate: e.startDate,
               endDate: e.endDate,
               deliveryPct: e.deliveryPct,
@@ -218,6 +222,9 @@ export function PullEmployeesModal({
           budgetItemUuid: m.budgetItemUuid || null,
           name: m.name,
           equivSalary: m.latest.equivSalary,
+          fteSalary: m.latest.fteSalary,
+          fte: m.latest.fte,
+          pensionOptIn: m.latest.pensionOptIn,
           startDate: m.latest.startDate,
           endDate: m.latest.endDate,
           deliveryPct: m.latest.deliveryPct,
@@ -227,6 +234,9 @@ export function PullEmployeesModal({
         .map((n) => ({
           name: n.name,
           equivSalary: n.equivSalary,
+          fteSalary: n.fteSalary,
+          fte: n.fte,
+          pensionOptIn: n.pensionOptIn,
           startDate: n.startDate,
           endDate: n.endDate,
           deliveryPct: n.deliveryPct,
@@ -456,7 +466,15 @@ export function PullEmployeesModal({
                           <thead>
                             <tr style={{ background: "#f1f5f9", color: "#334155", textAlign: "left" }}>
                               <th style={{ padding: "7px 8px" }}>Employee</th>
-                              <th style={{ padding: "7px 8px", textAlign: "right" }}>Equiv salary</th>
+                              {isSalaryParityFy || preview?.isSalaryParityFy ? (
+                                <>
+                                  <th style={{ padding: "7px 8px", textAlign: "right" }}>FTE salary</th>
+                                  <th style={{ padding: "7px 8px", textAlign: "center" }}>FTE</th>
+                                  <th style={{ padding: "7px 8px", textAlign: "center" }}>Pension</th>
+                                </>
+                              ) : (
+                                <th style={{ padding: "7px 8px", textAlign: "right" }}>Equiv salary</th>
+                              )}
                               <th style={{ padding: "7px 8px", textAlign: "center" }}>Start</th>
                               <th style={{ padding: "7px 8px", textAlign: "center" }}>End</th>
                               <th style={{ padding: "7px 8px", textAlign: "center" }}>Del %</th>
@@ -473,9 +491,23 @@ export function PullEmployeesModal({
                                     </span>
                                   )}
                                 </td>
-                                <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
-                                  {formatMoney2(emp.equivSalary)}
-                                </td>
+                                {isSalaryParityFy || preview?.isSalaryParityFy ? (
+                                  <>
+                                    <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                      {formatMoney2(emp.fteSalary ?? emp.equivSalary)}
+                                    </td>
+                                    <td style={{ padding: "7px 8px", textAlign: "center", fontVariantNumeric: "tabular-nums" }}>
+                                      {emp.fte ?? 1}
+                                    </td>
+                                    <td style={{ padding: "7px 8px", textAlign: "center" }}>
+                                      {emp.pensionOptIn !== false ? "Yes" : "No"}
+                                    </td>
+                                  </>
+                                ) : (
+                                  <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                    {formatMoney2(emp.equivSalary)}
+                                  </td>
+                                )}
                                 <td style={{ padding: "7px 8px", textAlign: "center" }}>{emp.startDate || "—"}</td>
                                 <td style={{ padding: "7px 8px", textAlign: "center" }}>{emp.endDate || "—"}</td>
                                 <td style={{ padding: "7px 8px", textAlign: "center" }}>{emp.deliveryPct}%</td>
@@ -528,7 +560,15 @@ export function PullEmployeesModal({
                         <tr style={{ background: "#f1f5f9", color: "#334155", textAlign: "left" }}>
                           <th style={{ padding: "7px 8px", width: "32px" }} />
                           <th style={{ padding: "7px 8px" }}>Employee</th>
-                          <th style={{ padding: "7px 8px", textAlign: "right" }}>Equiv salary</th>
+                          {isSalaryParityFy || preview?.isSalaryParityFy ? (
+                            <>
+                              <th style={{ padding: "7px 8px", textAlign: "right" }}>FTE salary</th>
+                              <th style={{ padding: "7px 8px", textAlign: "center" }}>FTE</th>
+                              <th style={{ padding: "7px 8px", textAlign: "center" }}>Pension</th>
+                            </>
+                          ) : (
+                            <th style={{ padding: "7px 8px", textAlign: "right" }}>Equiv salary</th>
+                          )}
                           <th style={{ padding: "7px 8px", textAlign: "center" }}>Start</th>
                           <th style={{ padding: "7px 8px", textAlign: "center" }}>End</th>
                           <th style={{ padding: "7px 8px", textAlign: "center" }}>Del %</th>
@@ -538,6 +578,7 @@ export function PullEmployeesModal({
                         {visibleMatched.map((m) => {
                           const mKey = getPullEmployeeMatchKey(m);
                           const checked = selectedUpdateRows.has(mKey);
+                          const showParityCols = isSalaryParityFy || preview?.isSalaryParityFy;
                           return (
                             <tr key={mKey} style={{ borderTop: "1px solid #f1f5f9", background: m.hasChanges ? "#fffbeb" : "#ffffff" }}>
                               <td style={{ padding: "7px 8px", textAlign: "center" }}>
@@ -562,18 +603,59 @@ export function PullEmployeesModal({
                                   </span>
                                 )}
                               </td>
-                              <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
-                                {m.diffs.equivSalary ? (
-                                  <span>
-                                    <span style={{ color: "#94a3b8", textDecoration: "line-through", marginRight: "5px" }}>
-                                      {formatMoney2(m.current.equivSalary)}
+                              {showParityCols ? (
+                                <>
+                                  <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                    {m.diffs.fteSalary ? (
+                                      <span>
+                                        <span style={{ color: "#94a3b8", textDecoration: "line-through", marginRight: "5px" }}>
+                                          {formatMoney2(m.current.fteSalary ?? m.current.equivSalary)}
+                                        </span>
+                                        <strong style={{ color: "#15803d" }}>{formatMoney2(m.latest.fteSalary ?? m.latest.equivSalary)}</strong>
+                                      </span>
+                                    ) : (
+                                      formatMoney2(m.latest.fteSalary ?? m.latest.equivSalary)
+                                    )}
+                                  </td>
+                                  <td style={{ padding: "7px 8px", textAlign: "center", fontVariantNumeric: "tabular-nums" }}>
+                                    {m.diffs.fte ? (
+                                      <span>
+                                        <span style={{ color: "#94a3b8", textDecoration: "line-through", marginRight: "4px" }}>
+                                          {m.current.fte ?? 1}
+                                        </span>
+                                        <strong style={{ color: "#15803d" }}>{m.latest.fte ?? 1}</strong>
+                                      </span>
+                                    ) : (
+                                      m.latest.fte ?? 1
+                                    )}
+                                  </td>
+                                  <td style={{ padding: "7px 8px", textAlign: "center" }}>
+                                    {m.diffs.pensionOptIn ? (
+                                      <span>
+                                        <span style={{ color: "#94a3b8", textDecoration: "line-through", marginRight: "4px" }}>
+                                          {m.current.pensionOptIn !== false ? "Yes" : "No"}
+                                        </span>
+                                        <strong style={{ color: "#15803d" }}>{m.latest.pensionOptIn !== false ? "Yes" : "No"}</strong>
+                                      </span>
+                                    ) : (
+                                      m.latest.pensionOptIn !== false ? "Yes" : "No"
+                                    )}
+                                  </td>
+                                </>
+                              ) : (
+                                <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                  {m.diffs.equivSalary ? (
+                                    <span>
+                                      <span style={{ color: "#94a3b8", textDecoration: "line-through", marginRight: "5px" }}>
+                                        {formatMoney2(m.current.equivSalary)}
+                                      </span>
+                                      <strong style={{ color: "#15803d" }}>{formatMoney2(m.latest.equivSalary)}</strong>
                                     </span>
-                                    <strong style={{ color: "#15803d" }}>{formatMoney2(m.latest.equivSalary)}</strong>
-                                  </span>
-                                ) : (
-                                  formatMoney2(m.latest.equivSalary)
-                                )}
-                              </td>
+                                  ) : (
+                                    formatMoney2(m.latest.equivSalary)
+                                  )}
+                                </td>
+                              )}
                               <td style={{ padding: "7px 8px", textAlign: "center" }}>
                                 {m.diffs.startDate ? (
                                   <span>
@@ -656,7 +738,15 @@ export function PullEmployeesModal({
                         <tr style={{ background: "#f0fdf4", color: "#166534", textAlign: "left" }}>
                           <th style={{ padding: "7px 8px", width: "32px" }} />
                           <th style={{ padding: "7px 8px" }}>Employee</th>
-                          <th style={{ padding: "7px 8px", textAlign: "right" }}>Equiv salary</th>
+                          {isSalaryParityFy || preview?.isSalaryParityFy ? (
+                            <>
+                              <th style={{ padding: "7px 8px", textAlign: "right" }}>FTE salary</th>
+                              <th style={{ padding: "7px 8px", textAlign: "center" }}>FTE</th>
+                              <th style={{ padding: "7px 8px", textAlign: "center" }}>Pension</th>
+                            </>
+                          ) : (
+                            <th style={{ padding: "7px 8px", textAlign: "right" }}>Equiv salary</th>
+                          )}
                           <th style={{ padding: "7px 8px", textAlign: "center" }}>Start</th>
                           <th style={{ padding: "7px 8px", textAlign: "center" }}>End</th>
                           <th style={{ padding: "7px 8px", textAlign: "center" }}>Del %</th>
@@ -665,6 +755,7 @@ export function PullEmployeesModal({
                       <tbody>
                         {visibleNew.map((n) => {
                           const checked = selectedAdditionIds.has(n.employeeId);
+                          const showParityCols = isSalaryParityFy || preview?.isSalaryParityFy;
                           return (
                             <tr key={n.employeeId} style={{ borderTop: "1px solid #dcfce7" }}>
                               <td style={{ padding: "7px 8px", textAlign: "center" }}>
@@ -682,9 +773,23 @@ export function PullEmployeesModal({
                                 />
                               </td>
                               <td style={{ padding: "7px 8px", fontWeight: 600, color: "#1e293b" }}>{n.name}</td>
-                              <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
-                                {formatMoney2(n.equivSalary)}
-                              </td>
+                              {showParityCols ? (
+                                <>
+                                  <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                    {formatMoney2(n.fteSalary ?? n.equivSalary)}
+                                  </td>
+                                  <td style={{ padding: "7px 8px", textAlign: "center", fontVariantNumeric: "tabular-nums" }}>
+                                    {n.fte ?? 1}
+                                  </td>
+                                  <td style={{ padding: "7px 8px", textAlign: "center" }}>
+                                    {n.pensionOptIn !== false ? "Yes" : "No"}
+                                  </td>
+                                </>
+                              ) : (
+                                <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                  {formatMoney2(n.equivSalary)}
+                                </td>
+                              )}
                               <td style={{ padding: "7px 8px", textAlign: "center" }}>{n.startDate || "—"}</td>
                               <td style={{ padding: "7px 8px", textAlign: "center" }}>{n.endDate || "—"}</td>
                               <td style={{ padding: "7px 8px", textAlign: "center" }}>{n.deliveryPct}%</td>
@@ -841,7 +946,7 @@ export function SalaryIncreasesModal({
   isOpen,
   onClose,
   selectedClient,
-  employees = [], // [{ sheetRow?, employeeId, name, equivSalary?, fteSalary?, fte? }]
+  employees = [], // [{ sheetRow?, employeeId, name, equivSalary?, fteSalary?, fte?, pensionOptIn? }]
   rules = [],
   payrollTaxTable,
   currencySymbol = "£",
@@ -854,8 +959,10 @@ export function SalaryIncreasesModal({
   fyStartYm = "",
   fyLabel = "",
   perFyListsEnabled = false,
+  isSalaryParityFy = false,
 }) {
   const isLiveMode = mode === "live";
+  const useFteSalary = isLiveMode || Boolean(isSalaryParityFy);
   const isPortalSurface = surface === "portal";
   const [localRules, setLocalRules] = useState([]);
   const [editingRuleId, setEditingRuleId] = useState(null);
@@ -927,21 +1034,21 @@ export function SalaryIncreasesModal({
   const getEmpBaseSalary = useCallback(
     (e) => {
       if (!e) return 0;
-      if (isLiveMode) {
+      if (useFteSalary) {
         return Number(e.fteSalary ?? e.equivSalary) || 0;
       }
       return Number(e.equivSalary) || 0;
     },
-    [isLiveMode]
+    [useFteSalary]
   );
 
   const getEmpFte = useCallback(
     (e) => {
-      if (!isLiveMode || !e) return 1;
+      if (!useFteSalary || !e) return 1;
       const f = Number(e.fte);
       return Number.isFinite(f) && f >= 0 ? f : 1;
     },
-    [isLiveMode]
+    [useFteSalary]
   );
 
   const previewImpact = useMemo(() => {
@@ -952,6 +1059,7 @@ export function SalaryIncreasesModal({
       if (!emp) return null;
       const baseSal = getEmpBaseSalary(emp);
       const fte = getEmpFte(emp);
+      const hasPension = emp.pensionOptIn !== false;
       const nextSal =
         adjustmentType === "pct"
           ? baseSal * (1 + val / 100)
@@ -963,14 +1071,15 @@ export function SalaryIncreasesModal({
         label: emp.name,
         baseSal,
         nextSal: clamped,
-        baseCostPm: computeEmployerMonthlyCost(baseSal * fte, payrollTaxTable),
-        nextCostPm: computeEmployerMonthlyCost(clamped * fte, payrollTaxTable),
+        baseCostPm: computeEmployerMonthlyCost(baseSal * fte, payrollTaxTable, { hasPension }),
+        nextCostPm: computeEmployerMonthlyCost(clamped * fte, payrollTaxTable, { hasPension }),
       };
     }
     const sample = activeEmployees.find((e) => !excludedKeys.has(getSalaryModalEmpKey(e))) || activeEmployees[0];
     if (!sample) return null;
     const baseSal = getEmpBaseSalary(sample);
     const fte = getEmpFte(sample);
+    const hasPension = sample.pensionOptIn !== false;
     const nextSal = adjustmentType === "pct" ? baseSal * (1 + val / 100) : baseSal + val;
     const clamped = Math.max(0, Math.round(nextSal * 100) / 100);
     const affectedCount = activeEmployees.filter((e) => !excludedKeys.has(getSalaryModalEmpKey(e))).length;
@@ -978,8 +1087,8 @@ export function SalaryIncreasesModal({
       label: `Example (${sample.name} · applies to ${affectedCount} employee${affectedCount === 1 ? "" : "s"})`,
       baseSal,
       nextSal: clamped,
-      baseCostPm: computeEmployerMonthlyCost(baseSal * fte, payrollTaxTable),
-      nextCostPm: computeEmployerMonthlyCost(clamped * fte, payrollTaxTable),
+      baseCostPm: computeEmployerMonthlyCost(baseSal * fte, payrollTaxTable, { hasPension }),
+      nextCostPm: computeEmployerMonthlyCost(clamped * fte, payrollTaxTable, { hasPension }),
     };
   }, [amountInput, scope, selectedEmpKey, activeEmployees, adjustmentType, excludedKeys, payrollTaxTable, getEmpBaseSalary, getEmpFte]);
 
@@ -1766,7 +1875,7 @@ export function SalaryIncreasesModal({
                   <option value="fixed">Fixed increase (+{currencySymbol})</option>
                   {scope === "employee" && (
                     <option value="target_salary">
-                      {isLiveMode ? `New target FTE salary (${currencySymbol})` : `New target equiv salary (${currencySymbol})`}
+                      {useFteSalary ? `New target FTE salary (${currencySymbol})` : `New target equiv salary (${currencySymbol})`}
                     </option>
                   )}
                 </select>
@@ -1777,8 +1886,8 @@ export function SalaryIncreasesModal({
                   {adjustmentType === "pct"
                     ? "Percentage (%)"
                     : adjustmentType === "fixed"
-                      ? `Additional ${isLiveMode ? "FTE" : "equiv"} salary (${currencySymbol})`
-                      : `New ${isLiveMode ? "FTE" : "equiv"} salary (${currencySymbol})`}
+                      ? `Additional ${useFteSalary ? "FTE" : "equiv"} salary (${currencySymbol})`
+                      : `New ${useFteSalary ? "FTE" : "equiv"} salary (${currencySymbol})`}
                 </label>
                 <input
                   type="text"
@@ -1860,7 +1969,7 @@ export function SalaryIncreasesModal({
             {previewImpact && (
               <div style={{ padding: "8px 12px", background: "#eef2ff", border: "1px solid #c7d2fe", borderRadius: "6px", fontSize: "12px", color: "#312e81", marginBottom: "12px" }}>
                 <strong>Preview ({previewImpact.label}):</strong>{" "}
-                {isLiveMode ? "FTE salary" : "Equiv salary"} {formatMoney2(previewImpact.baseSal)} → <strong>{formatMoney2(previewImpact.nextSal)}</strong>{" "}
+                {useFteSalary ? "FTE salary" : "Equiv salary"} {formatMoney2(previewImpact.baseSal)} → <strong>{formatMoney2(previewImpact.nextSal)}</strong>{" "}
                 · Monthly employer cost (incl. NIC &amp; pension) {formatMoney2(previewImpact.baseCostPm)} →{" "}
                 <strong>{formatMoney2(previewImpact.nextCostPm)}</strong>
               </div>

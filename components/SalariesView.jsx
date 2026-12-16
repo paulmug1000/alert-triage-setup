@@ -3567,7 +3567,7 @@ export default function SalariesView({
                   <thead>
                     <tr style={{ background: "#f1f5f9", position: "sticky", top: 0, zIndex: 10, borderBottom: "1px solid #cbd5e1", fontSize: "11px", lineHeight: 1.2 }}>
                       <th style={{ padding: "7px 6px", textAlign: "left", fontWeight: 700, color: "#475569" }}>Employee</th>
-                      <th style={{ padding: "7px 4px", fontWeight: 700, color: "#475569" }}>Salary</th>
+                      <th style={{ padding: "7px 4px", fontWeight: 700, color: "#475569" }}>Gross salary</th>
                       <th style={{ padding: "7px 4px", fontWeight: 700, color: "#475569" }}>Ee NICs</th>
                       <th style={{ padding: "7px 4px", fontWeight: 700, color: "#475569" }}>Er NICs</th>
                       <th style={{ padding: "7px 4px", fontWeight: 700, color: "#475569" }}>Stud. Loan</th>

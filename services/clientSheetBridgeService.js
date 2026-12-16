@@ -1176,7 +1176,17 @@ export function isCellAllowedForOutboundBridgeWrite(
     isNextFormula &&
     (row0 === 112 || row0 === 113 || row0 === 141 || row0 === 143 || row0 === 144 || row0 === 251 || row0 === 252) &&
     ((col0 >= 21 && col0 <= 32) || (col0 >= 36 && col0 <= 47));
-  if (!isCellInEditableBridgePosition(tabName, row0, col0, options) && !isMissingBudgetColFFormulaHeal && !isPerFyBudgetSummaryFormulaHeal) {
+  const isBudgetEaRowOutbound =
+    Boolean(options.allowBudgetEaRowWrite) &&
+    tabName === "Budget" &&
+    row0 === 114 &&
+    ((col0 >= 6 && col0 <= 17) || (col0 >= 21 && col0 <= 32) || (col0 >= 36 && col0 <= 47));
+  if (
+    !isCellInEditableBridgePosition(tabName, row0, col0, options) &&
+    !isMissingBudgetColFFormulaHeal &&
+    !isPerFyBudgetSummaryFormulaHeal &&
+    !isBudgetEaRowOutbound
+  ) {
     return false;
   }
   if (isSheetFormula && !isNextFormula && !options.allowOverrideEditableFormula) {
@@ -1463,6 +1473,41 @@ export function computeThreeWayTabMerge({
         continue;
       }
       const isSupaFormula = typeof supaForm === "string" && supaForm.trim().startsWith("=");
+      const isBudgetMonthColC =
+        (c >= 6 && c <= 17) || (c >= 21 && c <= 32) || (c >= 36 && c <= 47);
+      const isBudgetEaSalarySummaryFormulaRewrite =
+        tabName === "Budget" &&
+        isSheetFormula &&
+        (r === 112 || r === 113) &&
+        isBudgetMonthColC &&
+        ((Number(supaValues?.[114]?.[c]) || 0) > 0.0001 || /115\b/.test(sheetForm));
+      if (isBudgetEaSalarySummaryFormulaRewrite) {
+        const colL = colIdx0ToLetter(c);
+        const delColL = isBudgetPerFyGrid ? (c >= 36 ? "BX" : c >= 21 ? "BS" : "E") : "E";
+        const targetSumExpr =
+          r === 112
+            ? `SUMPRODUCT(${colL}58:${colL}112,$${delColL}58:$${delColL}112)`
+            : `SUMPRODUCT(${colL}58:${colL}112,1-$${delColL}58:$${delColL}112)`;
+        const rewrittenEaSummaryFormula = `=${targetSumExpr}-IF(SUM(${colL}58:${colL}112)=0,0,${colL}115*(${targetSumExpr}/SUM(${colL}58:${colL}112)))`;
+        if (rewrittenEaSummaryFormula !== sheetForm) {
+          outboundCellChanges.push({
+            tabName,
+            row0: r,
+            col0: c,
+            cellA1: `${colL}${r + 1}`,
+            from: sheetForm,
+            to: rewrittenEaSummaryFormula,
+            isFormula: true,
+          });
+          mergedFormulas[r][c] = rewrittenEaSummaryFormula;
+          nextBaseRow[c] = supaVal !== "" ? supaVal : sheetVal;
+          continue;
+        } else {
+          mergedFormulas[r][c] = sheetForm;
+          nextBaseRow[c] = sheetVal;
+          continue;
+        }
+      }
       const isPerFySummaryFormulaRewrite =
         isBudgetPerFyGrid &&
         isSheetFormula &&
@@ -1547,7 +1592,14 @@ export function computeThreeWayTabMerge({
         (c === 5 || c === 71 || c === 76) &&
         !isSheetFormula &&
         isSupaFormula;
-      if (directRelationalProjection && !isEditablePos && !isMissingBudgetColFHealCandidate) {
+      const isBudgetEaRowWriteCandidate =
+        directRelationalProjection &&
+        tabName === "Budget" &&
+        r === 114 &&
+        (c === 0 || isBudgetMonthColC) &&
+        !isSheetFormula &&
+        (supaVal !== "" || (sheetVal !== "" && baseVal !== ""));
+      if (directRelationalProjection && !isEditablePos && !isMissingBudgetColFHealCandidate && !isBudgetEaRowWriteCandidate) {
         const isSheetFormNonEditable = typeof sheetForm === "string" && sheetForm.trim().startsWith("=");
         const isSheetErrNonEditable = typeof sheetVal === "string" && sheetVal.trim().startsWith("#");
         if (isJobsTab && (!isSheetFormNonEditable || isSheetErrNonEditable)) {
@@ -1873,7 +1925,7 @@ export function computeThreeWayTabMerge({
 
       const isOutboundBudgetDriftHeal =
         tabName === "Budget" &&
-        isEditablePos &&
+        (isEditablePos || isBudgetEaRowWriteCandidate) &&
         !isPureFormulaRecalcDrift &&
         !isIdenticalFormulaNoOp &&
         !isHarmlessBudgetSalaryTemplateFormula &&
@@ -1958,6 +2010,7 @@ export function computeThreeWayTabMerge({
         const allowed = isCellAllowedForOutboundBridgeWrite(tabName, r, c, sheetForm, nextCandidate, {
           isJobCosting,
           headerRow,
+          allowBudgetEaRowWrite: isBudgetEaRowWriteCandidate,
           allowOverrideEditableFormula:
             didSupaOverrideEditableFormula ||
             isExternallyLinkedCell ||

@@ -55,6 +55,7 @@ import {
   recordNonJobFormulaOverrides_,
 } from "./formulaOverrideHelper.js";
 import { recordAuthorizedBridgeRowReorder } from "./clientSheetBridgeService.js";
+import { checkBudgetSalaryParitySchemaStatus } from "./budgetSalaryParitySchemaStatus.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { fetchExpensesData, parseBudgetMonthHeader } from "./expensesService.js";
@@ -66,6 +67,7 @@ import {
 } from "./viewsService.js";
 import { sanitizeFormulaInput, stripSheetTextEscape, toSheetDateFormat } from "../utils/helpers.js";
 import {
+  DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
   computeEmployerMonthlyCost,
   extractPayrollTaxTable,
   filterSalaryIncreaseRulesForFy,
@@ -74,11 +76,14 @@ import {
   getBudgetColFyIdx,
   getBudgetFyMetaCols,
   isBudgetPerFyEnabled,
+  isBudgetSalaryParityFy,
   isBudgetSalaryTemplateFormula,
   isPerFyBudgetSection,
   mapBudgetColToCanonicalScalar,
   normalizeBudgetCategoryName,
   parseBudgetDateToSerial,
+  parsePensionOptInFlag,
+  resolveBudgetSalaryFields,
   resolveEffectiveSalaryForMonth,
   shiftBudgetDateByYears,
 } from "../utils/budgetCalcHelper.js";
@@ -370,6 +375,23 @@ async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
     { perFyEnabled: perFyListsEnabled }
   );
   const isIncomeMode = String(tki?.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
+  const payrollTaxTables =
+    tki?.payroll_tax_tables && typeof tki.payroll_tax_tables === "object" ? tki.payroll_tax_tables : {};
+  const employmentAllowanceConfig = {
+    eligible: String(tki?.employment_allowance_eligible || "").trim().toLowerCase() === "yes",
+    amount: Number(tki?.employment_allowance_amount) || 0,
+    openingBalance:
+      tki?.key_info_extra?.employmentAllowanceOpeningBalance ??
+      tki?.employment_allowance_opening_balance ??
+      null,
+  };
+  const salaryParityMinFyStartYm =
+    relBundle?.rollups?._budgetRollups?.salaryParityMinFyStartYm || DEFAULT_SALARY_PARITY_MIN_FY_START_YM;
+  const salaryParityByFy =
+    relBundle?.rollups?._budgetRollups?.salaryParityByFy &&
+    typeof relBundle.rollups._budgetRollups.salaryParityByFy === "object"
+      ? relBundle.rollups._budgetRollups.salaryParityByFy
+      : null;
   const clientTargets = buildClientTargetsViewPayload({
     nbRecord: relBundle?.nbRecord || null,
     existingDashR88Row: dash88Res?.data || null,
@@ -381,6 +403,10 @@ async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
     perFyListsEnabled,
     fyStartYms,
     salaryIncreaseRules,
+    payrollTaxTables,
+    employmentAllowanceConfig,
+    salaryParityMinFyStartYm,
+    salaryParityByFy,
     budgetItemMetaByRow,
     budgetItemMetaByFyAndRow,
     clientTargets,
@@ -585,13 +611,15 @@ function buildEmptyBudgetRowPayload(sbCtx, rowNum, sectionOverride = null, fySta
 }
 
 async function fetchBudgetItemsForClient(supabase, clientId) {
+  const { schemaReady } = await checkBudgetSalaryParitySchemaStatus(supabase);
+  const selectCols = schemaReady
+    ? "id, client_id, client_name, section, sort_order, sheet_row_num, fy_start_ym, name, equiv_salary, fte_salary, fte, pension_opt_in, start_date, end_date, delivery_pct, making_up_cos_pct, monthly_values, monthly_ym_values, fy_totals, raw_scalars, custom_formulas, cell_notes, field_formulas, field_notes"
+    : "id, client_id, client_name, section, sort_order, sheet_row_num, fy_start_ym, name, equiv_salary, start_date, end_date, delivery_pct, making_up_cos_pct, monthly_values, monthly_ym_values, fy_totals, raw_scalars, custom_formulas, cell_notes, field_formulas, field_notes";
   const rows = [];
   for (let from = 0; ; from += 1000) {
     const { data, error } = await supabase
       .from("pulse_budget_items")
-      .select(
-        "id, client_id, client_name, section, sort_order, sheet_row_num, fy_start_ym, name, equiv_salary, start_date, end_date, delivery_pct, making_up_cos_pct, monthly_values, monthly_ym_values, fy_totals, raw_scalars, custom_formulas, cell_notes, field_formulas, field_notes"
-      )
+      .select(selectCols)
       .eq("client_id", clientId)
       .order("sheet_row_num", { ascending: true })
       .range(from, from + 999);
@@ -651,11 +679,13 @@ export async function saveBudgetBatch({
     return { success: true, updatedCount: 0, ...rebuilt };
   }
 
-  const [existingRows, ymLookups, perFyCtx] = await Promise.all([
+  const [existingRows, ymLookups, perFyCtx, paritySchema] = await Promise.all([
     fetchBudgetItemsForClient(supabase, sbCtx.clientId),
     loadClientYmLookups_(sbCtx, supabase),
     loadBudgetPerFyContext_(supabase, sbCtx),
+    checkBudgetSalaryParitySchemaStatus(supabase),
   ]);
+  const salaryParitySchemaReady = Boolean(paritySchema?.schemaReady);
   const perFyEnabled = isBudgetPerFyEnabled(existingRows, perFyCtx?.nbRow?.budget_rollups || null);
   const fyCtx = resolveBudgetFyContext_(ymLookups, { fyIdx, fyStartYm });
 
@@ -683,7 +713,12 @@ export async function saveBudgetBatch({
     endDate: 3,
     deliveryPct: 4,
   };
+  const SEMANTIC_SALARY_FIELDS = new Set(["fteSalary", "fte", "pensionOptIn"]);
   const resolveBudgetColTarget_ = (entry) => {
+    const fieldKey = String(entry?.field || "").trim();
+    if (SEMANTIC_SALARY_FIELDS.has(fieldKey)) {
+      return { origColIdx: 1, cIdx: 1, inferredFyIdx: null, outOfWinYm: null, semanticSalaryField: fieldKey };
+    }
     const rawCIdx = entry?.colIdx;
     if (rawCIdx !== undefined && rawCIdx !== null && rawCIdx !== "" && Number.isInteger(Number(rawCIdx))) {
       const numCol = Number(rawCIdx);
@@ -693,22 +728,22 @@ export async function saveBudgetBatch({
         cIdx: scalarMapped ? scalarMapped.scalarIdx : numCol,
         inferredFyIdx: scalarMapped ? scalarMapped.fyIdx : getBudgetColFyIdx(numCol),
         outOfWinYm: null,
+        semanticSalaryField: null,
       };
     }
-    const fieldKey = String(entry?.field || "").trim();
     if (fieldKey && Object.prototype.hasOwnProperty.call(BUDGET_FIELD_TO_COL, fieldKey)) {
       const canonicalC = BUDGET_FIELD_TO_COL[fieldKey];
-      return { origColIdx: canonicalC, cIdx: canonicalC, inferredFyIdx: null, outOfWinYm: null };
+      return { origColIdx: canonicalC, cIdx: canonicalC, inferredFyIdx: null, outOfWinYm: null, semanticSalaryField: null };
     }
     const cleanYm = String(entry?.monthKey || entry?.isoMonth || "").trim();
     if (/^\d{4}-\d{2}$/.test(cleanYm)) {
       const mapped = ymLookups?.Budget?.ymToCol?.get(cleanYm);
       if (Number.isInteger(mapped)) {
-        return { origColIdx: mapped, cIdx: mapped, inferredFyIdx: getBudgetColFyIdx(mapped), outOfWinYm: null };
+        return { origColIdx: mapped, cIdx: mapped, inferredFyIdx: getBudgetColFyIdx(mapped), outOfWinYm: null, semanticSalaryField: null };
       }
-      return { origColIdx: null, cIdx: null, inferredFyIdx: null, outOfWinYm: cleanYm };
+      return { origColIdx: null, cIdx: null, inferredFyIdx: null, outOfWinYm: cleanYm, semanticSalaryField: null };
     }
-    return { origColIdx: NaN, cIdx: NaN, inferredFyIdx: null, outOfWinYm: null };
+    return { origColIdx: NaN, cIdx: NaN, inferredFyIdx: null, outOfWinYm: null, semanticSalaryField: null };
   };
   const isSemanticBudgetEditable_ = (section, cIdx, outOfWinYm) => {
     if (outOfWinYm) {
@@ -759,13 +794,13 @@ export async function saveBudgetBatch({
   const touchedItems = new Map();
   const normalizedUpdates = [];
   for (const u of updates || []) {
-    const { origColIdx, cIdx, inferredFyIdx, outOfWinYm } = resolveBudgetColTarget_(u);
+    const { origColIdx, cIdx, inferredFyIdx, outOfWinYm, semanticSalaryField } = resolveBudgetColTarget_(u);
     const target = resolveBudgetItemTarget_(u, inferredFyIdx);
     const section = target.existing?.section || (Number.isInteger(target.rn) ? BUDGET_SECTION_BY_ROW.get(target.rn) : null) || "expense";
     const canEdit = target.rn !== null
       ? (outOfWinYm ? isSemanticBudgetEditable_(section, null, outOfWinYm) : Number.isInteger(origColIdx) && isBudgetCellEditable(target.rn, origColIdx))
       : isSemanticBudgetEditable_(section, cIdx, outOfWinYm);
-    if (!canEdit || (target.rn === null && !target.existing?.id)) {
+    if (!canEdit || (target.rn === null && !target.existing?.id) || (semanticSalaryField && section !== "salary")) {
       throw new Error(
         isSysAdmin
           ? `Cell ${colIdxToLetter_(Number.isInteger(origColIdx) ? origColIdx : 0)}${target.rn ?? "?"} is not editable.`
@@ -774,6 +809,19 @@ export async function saveBudgetBatch({
     }
     const rawVal = u?.value ?? "";
     const strVal = String(rawVal).trim();
+    if (semanticSalaryField === "fteSalary") {
+      if (strVal !== "") {
+        const cleanSal = Number(strVal.replace(/[£$€,\s]/g, ""));
+        if (!Number.isFinite(cleanSal) || cleanSal < 0) {
+          throw new Error("FTE salary must be a valid non-negative number.");
+        }
+      }
+    } else if (semanticSalaryField === "fte") {
+      const cleanFte = Number(strVal);
+      if (!Number.isFinite(cleanFte) || cleanFte <= 0 || cleanFte > 2) {
+        throw new Error("FTE must be greater than 0 and at most 2.");
+      }
+    }
     if ((cIdx === 4 || ((target.rn === 142 || section === "making_up_cos") && cIdx === 1)) && strVal !== "" && !strVal.startsWith("=")) {
       const cleanPct = parseFloat(strVal.replace(/[%\s,]/g, ""));
       if (!Number.isFinite(cleanPct) || cleanPct < 0 || cleanPct > 100) {
@@ -789,7 +837,8 @@ export async function saveBudgetBatch({
       colIdx: Number.isInteger(cIdx) ? cIdx : null,
       origColIdx: Number.isInteger(origColIdx) ? origColIdx : null,
       outOfWinYm,
-      value: sanitizeFormulaInput(rawVal),
+      semanticSalaryField: semanticSalaryField || null,
+      value: semanticSalaryField ? rawVal : sanitizeFormulaInput(rawVal),
     });
   }
 
@@ -847,6 +896,7 @@ export async function saveBudgetBatch({
 
   for (const u of normalizedUpdates) {
     if (u.outOfWinYm || !Number.isInteger(u.colIdx)) continue;
+    if (u.semanticSalaryField === "fte" || u.semanticSalaryField === "pensionOptIn") continue;
     const st = rowStates.get(u.stateKey);
     const effRowNum = st.rn ?? st.existing?.sort_order ?? 150;
     const existingVal = u.colIdx <= 4 ? (st.rawScalars[String(u.colIdx)] ?? "") : (st.monthlyValues[String(u.colIdx)] ?? "");
@@ -900,6 +950,53 @@ export async function saveBudgetBatch({
       continue;
     }
     const cIdx = u.colIdx;
+
+    if (u.semanticSalaryField) {
+      const curSalFields = resolveBudgetSalaryFields({
+        ...st.existing,
+        raw_scalars: st.rawScalars,
+        ...st.updatePatch,
+      });
+      if (u.semanticSalaryField === "fteSalary") {
+        const str = String(u.value ?? "").trim();
+        const nextFteSalary = str === "" ? 0 : round2(Number(str.replace(/[£$€,\s]/g, "")));
+        const nextEquiv = round2(nextFteSalary * curSalFields.fte);
+        st.rawScalars._fteSalary = nextFteSalary;
+        st.rawScalars._fte = curSalFields.fte;
+        applyNormalizedCellWrite_(st.rawScalars, st.customFormulas, "1", "Budget", r0, 1, nextEquiv);
+        st.updatePatch.equiv_salary = nextEquiv;
+        if (salaryParitySchemaReady) {
+          st.updatePatch.fte_salary = nextFteSalary;
+          st.updatePatch.fte = curSalFields.fte;
+        }
+      } else if (u.semanticSalaryField === "fte") {
+        const nextFte = Math.round(Number(String(u.value ?? "").trim()) * 10000) / 10000;
+        const nextEquiv = round2(curSalFields.fteSalary * nextFte);
+        st.rawScalars._fteSalary = curSalFields.fteSalary;
+        st.rawScalars._fte = nextFte;
+        applyNormalizedCellWrite_(st.rawScalars, st.customFormulas, "1", "Budget", r0, 1, nextEquiv);
+        st.updatePatch.equiv_salary = nextEquiv;
+        if (salaryParitySchemaReady) {
+          st.updatePatch.fte_salary = curSalFields.fteSalary;
+          st.updatePatch.fte = nextFte;
+        }
+      } else if (u.semanticSalaryField === "pensionOptIn") {
+        const nextPen = parsePensionOptInFlag(u.value, true);
+        st.rawScalars._pensionOptIn = nextPen;
+        if (salaryParitySchemaReady) {
+          st.updatePatch.pension_opt_in = nextPen;
+        }
+      }
+      for (const mc of MONTHLY_36_COLS) {
+        const mk = String(mc);
+        const fStr = st.customFormulas[mk];
+        const isStaticOverride = st.customFormulas[`fg:${mk}`] === "";
+        if (!isStaticOverride && (!fStr || isBudgetSalaryTemplateFormula(fStr))) {
+          delete st.monthlyValues[mk];
+        }
+      }
+      continue;
+    }
 
     if (cIdx <= 4) {
       let valToWrite = u.value;
@@ -966,8 +1063,24 @@ export async function saveBudgetBatch({
         if (cIdx === 0) {
           st.updatePatch.name = String(st.rawScalars["0"] ?? valToWrite).trim();
         } else if (cIdx === 1) {
-          if (section === "salary") st.updatePatch.equiv_salary = parseNumericOrDefault_(st.rawScalars["1"], 0);
-          else if (section === "making_up_cos") st.updatePatch.making_up_cos_pct = parseDeliveryFraction_(st.rawScalars["1"], 0);
+          if (section === "salary") {
+            const nextEquiv = parseNumericOrDefault_(st.rawScalars["1"], 0);
+            st.updatePatch.equiv_salary = nextEquiv;
+            const curSalFields = resolveBudgetSalaryFields({
+              ...st.existing,
+              raw_scalars: st.rawScalars,
+              ...st.updatePatch,
+            });
+            const nextFteSal = curSalFields.fte > 0 ? round2(nextEquiv / curSalFields.fte) : nextEquiv;
+            st.rawScalars._fteSalary = nextFteSal;
+            st.rawScalars._fte = curSalFields.fte;
+            if (salaryParitySchemaReady) {
+              st.updatePatch.fte_salary = nextFteSal;
+              st.updatePatch.fte = curSalFields.fte;
+            }
+          } else if (section === "making_up_cos") {
+            st.updatePatch.making_up_cos_pct = parseDeliveryFraction_(st.rawScalars["1"], 0);
+          }
         } else if (cIdx === 2 && section === "salary") {
           st.updatePatch.start_date = formatBudgetDateDMmmYy(formatExcelSerialOrDateText_(st.rawScalars["2"] ?? ""));
         } else if (cIdx === 3 && section === "salary") {
@@ -2188,6 +2301,11 @@ export async function previewPullLiveSalaryIncreaseRules({
     if (norm && !budgetByNormName.has(norm)) budgetByNormName.set(norm, b);
   }
 
+  const isTargetParityFy = isBudgetSalaryParityFy(fyCtx.fyStartYm, {
+    minFyStartYm: nbRes.data?.budget_rollups?.salaryParityMinFyStartYm,
+    parityByFy: nbRes.data?.budget_rollups?.salaryParityByFy,
+  });
+
   const sourceRules = rawRules.map((r, idx) => {
     const scope = String(r?.scope || "employee").trim().toLowerCase() === "all" ? "all" : "employee";
     const adjustmentType = String(r?.adjustmentType || "pct").trim().toLowerCase();
@@ -2235,6 +2353,7 @@ export async function previewPullLiveSalaryIncreaseRules({
       let convertedValue = rawVal;
       let conversionNote = "";
       if (
+        !isTargetParityFy &&
         (adjustmentType === "fixed" || adjustmentType === "target_salary") &&
         Number.isFinite(fte) &&
         fte > 0 &&
@@ -2321,7 +2440,7 @@ export async function previewPullLatestEmployees({
     loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
     supabase
       .from("pulse_employees")
-      .select("id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, raw_scalars")
+      .select("id, sheet_row_num, sort_order, employee_name, fte_salary, fte, pension_pct, start_date, end_date, delivery_pct, raw_scalars")
       .eq("client_id", sbCtx.clientId)
       .order("sheet_row_num", { ascending: true })
       .range(0, 999),
@@ -2366,9 +2485,10 @@ export async function previewPullLatestEmployees({
     const name = String(emp.employee_name || "").trim();
     if (!name || name.toLowerCase() === "hide") continue;
 
-    const fteSalary = Number(emp.fte_salary) || 0;
+    const fteSalary = round2(Number(emp.fte_salary) || 0);
     const fte = emp.fte !== null && emp.fte !== undefined && emp.fte !== "" ? Number(emp.fte) : 1;
     const equivSalary = round2(fteSalary * fte);
+    const pensionOptIn = parsePensionOptInFlag(emp.pension_pct, true);
     const startDate = formatBudgetDateDMmmYy(emp.start_date || tki?.fy_start_date || "");
     const endDate = formatBudgetDateDMmmYy(emp.end_date || "");
     const delFrac = parseDeliveryFraction_(emp.delivery_pct, 0);
@@ -2380,6 +2500,9 @@ export async function previewPullLatestEmployees({
     actualEmployees.push({
       employeeId: emp.id,
       name,
+      fteSalary,
+      fte,
+      pensionOptIn,
       equivSalary,
       startDate,
       endDate,
@@ -2389,12 +2512,19 @@ export async function previewPullLatestEmployees({
 
     const budMatch = takeBudgetMatch(name);
     if (budMatch) {
-      const curSalary = round2(Number(budMatch.equiv_salary) || 0);
+      const curFields = resolveBudgetSalaryFields(budMatch);
+      const curSalary = round2(curFields.equivSalary);
+      const curFteSalary = round2(curFields.fteSalary);
+      const curFte = curFields.fte;
+      const curPension = curFields.hasPension;
       const curStart = formatBudgetDateDMmmYy(budMatch.start_date || "");
       const curEnd = formatBudgetDateDMmmYy(budMatch.end_date || "");
       const curDel = round2(parseDeliveryFraction_(budMatch.delivery_pct, 0) * 100);
       const diffs = {
         equivSalary: Math.abs(curSalary - equivSalary) > 0.005,
+        fteSalary: Math.abs(curFteSalary - fteSalary) > 0.005,
+        fte: Math.abs(curFte - fte) > 0.001,
+        pensionOptIn: curPension !== pensionOptIn,
         startDate: curStart !== startDate,
         endDate: curEnd !== endDate,
         deliveryPct: Math.abs(curDel - deliveryPct) > 0.01,
@@ -2409,12 +2539,18 @@ export async function previewPullLatestEmployees({
         diffs,
         current: {
           equivSalary: curSalary,
+          fteSalary: curFteSalary,
+          fte: curFte,
+          pensionOptIn: curPension,
           startDate: curStart,
           endDate: curEnd,
           deliveryPct: curDel,
         },
         latest: {
           equivSalary,
+          fteSalary,
+          fte,
+          pensionOptIn,
           startDate,
           endDate,
           deliveryPct,
@@ -2426,6 +2562,9 @@ export async function previewPullLatestEmployees({
         name,
         isHistoricalLeaver,
         equivSalary,
+        fteSalary,
+        fte,
+        pensionOptIn,
         startDate,
         endDate,
         deliveryPct,
@@ -2433,16 +2572,22 @@ export async function previewPullLatestEmployees({
     }
   }
 
-  const budgetOnly = unmatchedBudgetRows.map((b) => ({
-    budgetItemId: b.id,
-    budgetItemUuid: b.id || null,
-    sheetRow: Number(b.sheet_row_num),
-    name: String(b.name || "").trim(),
-    equivSalary: round2(Number(b.equiv_salary) || 0),
-    startDate: formatBudgetDateDMmmYy(b.start_date || ""),
-    endDate: formatBudgetDateDMmmYy(b.end_date || ""),
-    deliveryPct: round2(parseDeliveryFraction_(b.delivery_pct, 0) * 100),
-  }));
+  const budgetOnly = unmatchedBudgetRows.map((b) => {
+    const curFields = resolveBudgetSalaryFields(b);
+    return {
+      budgetItemId: b.id,
+      budgetItemUuid: b.id || null,
+      sheetRow: Number(b.sheet_row_num),
+      name: String(b.name || "").trim(),
+      equivSalary: round2(curFields.equivSalary),
+      fteSalary: round2(curFields.fteSalary),
+      fte: curFields.fte,
+      pensionOptIn: curFields.hasPension,
+      startDate: formatBudgetDateDMmmYy(b.start_date || ""),
+      endDate: formatBudgetDateDMmmYy(b.end_date || ""),
+      deliveryPct: round2(parseDeliveryFraction_(b.delivery_pct, 0) * 100),
+    };
+  });
 
   actualEmployees.sort((a, b) =>
     String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" })
@@ -2486,11 +2631,13 @@ export async function applyPullLatestEmployees({
   });
   const supabase = getSupabaseAdmin();
 
-  const [existingRows, ymLookups, perFyCtx] = await Promise.all([
+  const [existingRows, ymLookups, perFyCtx, paritySchema] = await Promise.all([
     fetchBudgetItemsForClient(supabase, sbCtx.clientId),
     loadClientYmLookups_(sbCtx, supabase),
     loadBudgetPerFyContext_(supabase, sbCtx),
+    checkBudgetSalaryParitySchemaStatus(supabase),
   ]);
+  const salaryParitySchemaReady = Boolean(paritySchema?.schemaReady);
   const perFyEnabled = isBudgetPerFyEnabled(existingRows, perFyCtx?.nbRow?.budget_rollups || null);
   const fyCtx = resolveBudgetFyContext_(ymLookups, { fyIdx: selectedFyIdx, fyStartYm });
   const scopedSalaryRows = filterBudgetRowsForFy_(existingRows, {
@@ -2550,7 +2697,21 @@ export async function applyPullLatestEmployees({
     });
 
     const cleanName = sanitizeFormulaInput(String(itemData.name || "").trim());
-    const equivSalary = round2(Number(itemData.equivSalary) || 0);
+    const hasExplicitFte = itemData.fte !== undefined && itemData.fte !== null && itemData.fte !== "";
+    const parsedFte = hasExplicitFte ? Number(itemData.fte) : NaN;
+    const fte = Number.isFinite(parsedFte) && parsedFte > 0 ? Math.round(parsedFte * 10000) / 10000 : 1;
+    const hasExplicitFteSalary =
+      itemData.fteSalary !== undefined && itemData.fteSalary !== null && itemData.fteSalary !== "";
+    const fteSalary = hasExplicitFteSalary
+      ? round2(Number(itemData.fteSalary) || 0)
+      : round2((Number(itemData.equivSalary) || 0) / fte);
+    const equivSalary = hasExplicitFteSalary || hasExplicitFte
+      ? round2(fteSalary * fte)
+      : round2(Number(itemData.equivSalary) || 0);
+    const pensionOptIn = parsePensionOptInFlag(itemData.pensionOptIn, true);
+    rawScalars._fteSalary = fteSalary;
+    rawScalars._fte = fte;
+    rawScalars._pensionOptIn = pensionOptIn;
     const startFormatted = itemData.startDate ? formatBudgetDateDMmmYy(itemData.startDate) : "";
     const endFormatted = itemData.endDate ? formatBudgetDateDMmmYy(itemData.endDate) : "";
     const delFrac = Math.max(0, Math.min(1, (Number(itemData.deliveryPct) || 0) / 100));
@@ -2593,6 +2754,7 @@ export async function applyPullLatestEmployees({
       ...(perFyEnabled && fyCtx.fyStartYm ? { fy_start_ym: fyCtx.fyStartYm } : {}),
       name: stripSheetTextEscape(cleanName),
       equiv_salary: equivSalary,
+      ...(salaryParitySchemaReady ? { fte_salary: fteSalary, fte, pension_opt_in: pensionOptIn } : {}),
       start_date: startFormatted,
       end_date: endFormatted,
       delivery_pct: delFrac,
@@ -3762,6 +3924,9 @@ export async function addBudgetSalaryEmployee({
   fyStartYm = "",
   name = "",
   equivSalary = 0,
+  fteSalary = undefined,
+  fte = undefined,
+  pensionOptIn = true,
   startDate = "",
   endDate = "",
   deliveryPct = "0%",
@@ -3771,13 +3936,34 @@ export async function addBudgetSalaryEmployee({
   if (!rawName) throw new Error("Employee name is required.");
   if (rawName.length > 150) throw new Error("Employee name must be 150 characters or fewer.");
 
-  const salaryNum = equivSalary === "" || equivSalary === null || equivSalary === undefined
-    ? 0
-    : Number(String(equivSalary).replace(/[£$€,\s]/g, ""));
-  if (!Number.isFinite(salaryNum) || salaryNum < 0) {
-    throw new Error("Equivalent salary must be a valid non-negative number.");
+  const hasFte = fte !== undefined && fte !== null && String(fte).trim() !== "";
+  const fteNum = hasFte ? Number(fte) : 1;
+  if (!Number.isFinite(fteNum) || fteNum <= 0 || fteNum > 2) {
+    throw new Error("FTE must be greater than 0 and at most 2.");
   }
-  const cleanSalary = round2(salaryNum);
+  const cleanFte = Math.round(fteNum * 10000) / 10000;
+
+  const hasFteSalary = fteSalary !== undefined && fteSalary !== null && String(fteSalary).trim() !== "";
+  let cleanFteSalary = 0;
+  let cleanSalary = 0;
+  if (hasFteSalary) {
+    const fteSalNum = String(fteSalary).trim() === "" ? 0 : Number(String(fteSalary).replace(/[£$€,\s]/g, ""));
+    if (!Number.isFinite(fteSalNum) || fteSalNum < 0) {
+      throw new Error("FTE salary must be a valid non-negative number.");
+    }
+    cleanFteSalary = round2(fteSalNum);
+    cleanSalary = round2(cleanFteSalary * cleanFte);
+  } else {
+    const salaryNum = equivSalary === "" || equivSalary === null || equivSalary === undefined
+      ? 0
+      : Number(String(equivSalary).replace(/[£$€,\s]/g, ""));
+    if (!Number.isFinite(salaryNum) || salaryNum < 0) {
+      throw new Error("Equivalent salary must be a valid non-negative number.");
+    }
+    cleanSalary = round2(salaryNum);
+    cleanFteSalary = cleanFte > 0 ? round2(cleanSalary / cleanFte) : cleanSalary;
+  }
+  const cleanPensionOptIn = parsePensionOptInFlag(pensionOptIn, true);
 
   let startFormatted = "";
   if (String(startDate || "").trim() !== "") {
@@ -3805,11 +3991,13 @@ export async function addBudgetSalaryEmployee({
   });
   const supabase = getSupabaseAdmin();
 
-  const [existingRows, ymLookups, perFyCtx] = await Promise.all([
+  const [existingRows, ymLookups, perFyCtx, paritySchema] = await Promise.all([
     fetchBudgetItemsForClient(supabase, sbCtx.clientId),
     loadClientYmLookups_(sbCtx, supabase),
     loadBudgetPerFyContext_(supabase, sbCtx),
+    checkBudgetSalaryParitySchemaStatus(supabase),
   ]);
+  const salaryParitySchemaReady = Boolean(paritySchema?.schemaReady);
   const perFyEnabled = isBudgetPerFyEnabled(existingRows, perFyCtx?.nbRow?.budget_rollups || null);
   const fyCtx = resolveBudgetFyContext_(ymLookups, { fyIdx, fyStartYm });
   const scopedSalaryRows = filterBudgetRowsForFy_(existingRows, {
@@ -3848,6 +4036,9 @@ export async function addBudgetSalaryEmployee({
   });
 
   const safeName = sanitizeFormulaInput(rawName);
+  rawScalars._fteSalary = cleanFteSalary;
+  rawScalars._fte = cleanFte;
+  rawScalars._pensionOptIn = cleanPensionOptIn;
   applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Budget", r0, 0, safeName);
   applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Budget", r0, 1, cleanSalary);
   applyNormalizedCellWrite_(rawScalars, customFormulas, "2", "Budget", r0, 2, startFormatted);
@@ -3882,6 +4073,7 @@ export async function addBudgetSalaryEmployee({
     ...(perFyEnabled && fyCtx.fyStartYm ? { fy_start_ym: fyCtx.fyStartYm } : {}),
     name: stripSheetTextEscape(safeName),
     equiv_salary: cleanSalary,
+    ...(salaryParitySchemaReady ? { fte_salary: cleanFteSalary, fte: cleanFte, pension_opt_in: cleanPensionOptIn } : {}),
     start_date: startFormatted,
     end_date: endFormatted,
     delivery_pct: delFrac,
@@ -5466,6 +5658,7 @@ export async function copyBudgetSectionFromPrevFy({
     throw err;
   }
 
+  const { schemaReady: copyParitySchemaReady } = await checkBudgetSalaryParitySchemaStatus(supabase);
   const toInsert = [];
   const oldIdToNew = new Map();
   const oldRowToNew = new Map();
@@ -5487,7 +5680,14 @@ export async function copyBudgetSectionFromPrevFy({
     applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Budget", r0, 4, delPctStr);
 
     if (cleanSection === "salary") {
-      const equivSalary = round2(Number(src?.equiv_salary) || 0);
+      const srcFields = resolveBudgetSalaryFields(src);
+      const equivSalary = round2(srcFields.equivSalary);
+      const fteSalary = round2(srcFields.fteSalary);
+      const fte = srcFields.fte;
+      const pensionOptIn = srcFields.hasPension;
+      rawScalars._fteSalary = fteSalary;
+      rawScalars._fte = fte;
+      rawScalars._pensionOptIn = pensionOptIn;
       const startFormatted = src?.start_date ? formatBudgetDateDMmmYy(src.start_date) : "";
       const endFormatted = src?.end_date ? formatBudgetDateDMmmYy(src.end_date) : "";
       applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Budget", r0, 1, equivSalary);
@@ -5500,6 +5700,7 @@ export async function copyBudgetSectionFromPrevFy({
         fy_start_ym: targetFyStartYm,
         name: rawName,
         equiv_salary: equivSalary,
+        ...(copyParitySchemaReady ? { fte_salary: fteSalary, fte, pension_opt_in: pensionOptIn } : {}),
         start_date: startFormatted,
         end_date: endFormatted,
         delivery_pct: delFrac,

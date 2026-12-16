@@ -1700,6 +1700,8 @@ export function runPureRelationalCalculation(inputs, options = {}) {
         ? nbToFindRow.budget_rollups.salaryIncreaseRules
         : [],
       perFyListsEnabled: Boolean(nbToFindRow?.budget_rollups?.perFyListsEnabled),
+      salaryParityMinFyStartYm: nbToFindRow?.budget_rollups?.salaryParityMinFyStartYm || undefined,
+      salaryParityByFy: nbToFindRow?.budget_rollups?.salaryParityByFy || null,
     });
   } else {
     budgetResult = {
@@ -3842,10 +3844,20 @@ export async function recalculateClientPureRelational({
       const rNum = Number(rKey.slice(1));
       if (!Number.isInteger(rNum) || rNum <= 0) continue;
       const r0Str = String(rNum - 1);
+      if (rNum === 115) {
+        const hasAnyEa = arr36.some((v) => typeof v === "number" && Number.isFinite(v) && Math.abs(v) > 0.0001);
+        if (!hasAnyEa) {
+          delete budgetRollupPatch.rows[r0Str];
+          continue;
+        }
+      }
       if (!budgetRollupPatch.rows[r0Str] || typeof budgetRollupPatch.rows[r0Str] !== "object") {
         budgetRollupPatch.rows[r0Str] = {};
       }
       const rowObj = budgetRollupPatch.rows[r0Str];
+      if (rNum === 115) {
+        rowObj["0"] = "Employment allowance";
+      }
       for (let bm = 0; bm < 36; bm++) {
         const colStr = String(colIdxForMonth36(bm));
         const v = arr36[bm];
@@ -3921,9 +3933,12 @@ export async function recalculateClientPureRelational({
         ? nbPrev.budget_rollups._prevSalaryRuleCells
         : {};
     const nextRuleCells = {};
+    const nextParityCells = {};
     for (const rc of result.budgetResult?.salaryRuleAppliedCells || []) {
       if (Number.isInteger(rc?.rowNum) && Number.isInteger(rc?.colIdx) && rc.colIdx >= 0) {
-        nextRuleCells[`${rc.rowNum}:${rc.colIdx}`] = rc.value;
+        const rcKey = `${rc.rowNum}:${rc.colIdx}`;
+        nextRuleCells[rcKey] = rc.value;
+        if (rc.isParityOverride) nextParityCells[rcKey] = true;
       }
     }
     const nextPrevRemoved = {};
@@ -3933,6 +3948,26 @@ export async function recalculateClientPureRelational({
       }
     }
     budgetRollupPatch._salaryRuleCells = nextRuleCells;
+    if (Object.keys(nextParityCells).length > 0) {
+      budgetRollupPatch._salaryParityCells = nextParityCells;
+    } else {
+      delete budgetRollupPatch._salaryParityCells;
+    }
+    const eaSchedule36 = Array.isArray(result.budgetResult?.employmentAllowanceSchedule)
+      ? result.budgetResult.employmentAllowanceSchedule.slice(wStart, wStart + 36)
+      : [];
+    const nextEaMonthCols = {};
+    for (let bm = 0; bm < eaSchedule36.length; bm++) {
+      const step = eaSchedule36[bm];
+      if (step?.applied && Number(step.eaClaimed) > 0.0001) {
+        nextEaMonthCols[String(colIdxForMonth36(bm))] = Math.round(step.eaClaimed * 100) / 100;
+      }
+    }
+    if (Object.keys(nextEaMonthCols).length > 0) {
+      budgetRollupPatch._eaMonthCols = nextEaMonthCols;
+    } else {
+      delete budgetRollupPatch._eaMonthCols;
+    }
     if (Object.keys(nextPrevRemoved).length > 0) {
       budgetRollupPatch._prevSalaryRuleCells = nextPrevRemoved;
     } else {

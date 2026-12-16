@@ -33,6 +33,7 @@ import {
   formatBudgetDateDMmmYy,
   formatCleanFyLabel,
   isBudgetPerFyEnabled,
+  isBudgetSalaryParityFy,
   normalizeBudgetCategoryName,
   parseBudgetDateToSerial,
 } from "../utils/budgetCalcHelper.js";
@@ -2824,6 +2825,11 @@ export async function previewPullBudgetSalaryIncreaseRules({
     }
   }
 
+  const isSourceParityFy = isBudgetSalaryParityFy(selectedFyStartYm, {
+    minFyStartYm: nbRes.data?.budget_rollups?.salaryParityMinFyStartYm,
+    parityByFy: nbRes.data?.budget_rollups?.salaryParityByFy,
+  });
+
   const sourceRules = rawRules.map((r, idx) => {
     const scope = String(r?.scope || "employee").trim().toLowerCase() === "all" ? "all" : "employee";
     const adjustmentType = String(r?.adjustmentType || "pct").trim().toLowerCase();
@@ -2867,7 +2873,7 @@ export async function previewPullBudgetSalaryIncreaseRules({
       const fte = liveMatch.fte !== null && liveMatch.fte !== undefined && liveMatch.fte !== "" ? Number(liveMatch.fte) : 1;
       let convertedValue = rawVal;
       let conversionNote = "";
-      if ((adjustmentType === "fixed" || adjustmentType === "target_salary") && Number.isFinite(fte) && fte > 0 && Math.abs(fte - 1) > 1e-6) {
+      if (!isSourceParityFy && (adjustmentType === "fixed" || adjustmentType === "target_salary") && Number.isFinite(fte) && fte > 0 && Math.abs(fte - 1) > 1e-6) {
         convertedValue = Math.round((rawVal / fte) * 100) / 100;
         conversionNote = `Converted from equiv salary using ${fte.toFixed(2)} FTE`;
       }

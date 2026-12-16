@@ -1617,6 +1617,91 @@ export async function evaluateClientAccountingCrossCheck(
     }
   }
 
+  const empCommPhasingDeltaByYm = createSafeMap_();
+  const hasPhasedSysCommRow = pulseEmployees.some(
+    (e) => e?.raw_scalars?._isSystemCommissionRow && e?.raw_scalars?._commissionPhasingActive
+  );
+  if (salariesResult && hasPhasedSysCommRow) {
+    try {
+      const salSubKeys = ["salary", "ee_nic", "er_nic", "student_loan", "ee_pension", "er_pension", "paye"];
+      const actualSplitByBucketYm = { delivery: createSafeMap_(), non_delivery: createSafeMap_() };
+      for (const emp of pulseEmployees) {
+        if (!emp || emp?.raw_scalars?._isSystemCommissionRow) continue;
+        const splitMap = emp?.raw_scalars?._payrollCommissionSplitByYm;
+        if (!splitMap || typeof splitMap !== "object" || Array.isArray(splitMap)) continue;
+        const delFrac = Math.max(0, Math.min(1, toNum_(emp.delivery_pct)));
+        for (const [sYm, rec] of Object.entries(splitMap)) {
+          if (!/^\d{4}-\d{2}$/.test(sYm) || PROTOTYPE_KEYS.has(sYm)) continue;
+          const d7 = Array.isArray(rec?.delta7) ? rec.delta7.map((v) => round2_(toNum_(v))) : null;
+          if (!d7 || d7.length < 7) continue;
+          const del7 = d7.map((v) => round2_(v * delFrac));
+          const nonDel7 = d7.map((v, k) => round2_(v - del7[k]));
+          if (!actualSplitByBucketYm.delivery[sYm]) actualSplitByBucketYm.delivery[sYm] = [0, 0, 0, 0, 0, 0, 0];
+          if (!actualSplitByBucketYm.non_delivery[sYm]) actualSplitByBucketYm.non_delivery[sYm] = [0, 0, 0, 0, 0, 0, 0];
+          for (let k = 0; k < 7; k++) {
+            actualSplitByBucketYm.delivery[sYm][k] = round2_(actualSplitByBucketYm.delivery[sYm][k] + del7[k]);
+            actualSplitByBucketYm.non_delivery[sYm][k] = round2_(actualSplitByBucketYm.non_delivery[sYm][k] + nonDel7[k]);
+          }
+        }
+      }
+
+      const payoutEmployees = pulseEmployees.map((emp) => {
+        if (!emp?.raw_scalars?._isSystemCommissionRow) return emp;
+        const bKey =
+          emp?.raw_scalars?._commissionDeliveryBucket === "non_delivery" || toNum_(emp.delivery_pct) < 0.5
+            ? "non_delivery"
+            : "delivery";
+        const splitBucket = actualSplitByBucketYm[bKey] || createSafeMap_();
+        const actMeta =
+          emp?.raw_scalars?._actualCommissionByYm && typeof emp.raw_scalars._actualCommissionByYm === "object"
+            ? emp.raw_scalars._actualCommissionByYm
+            : {};
+        const nextYmOv = createSafeMap_();
+        const yms = new Set([...Object.keys(splitBucket), ...Object.keys(actMeta)]);
+        for (const aYm of yms) {
+          if (!/^\d{4}-\d{2}$/.test(aYm) || PROTOTYPE_KEYS.has(aYm)) continue;
+          const vals7 =
+            splitBucket[aYm] ||
+            (Array.isArray(actMeta[aYm]?.vals7) ? actMeta[aYm].vals7.map((v) => round2_(toNum_(v))) : null);
+          if (!vals7) continue;
+          for (let k = 0; k < 7; k++) {
+            nextYmOv[`${aYm}:${salSubKeys[k]}`] = round2_(toNum_(vals7[k]));
+          }
+        }
+        return {
+          ...emp,
+          monthly_ym_overrides: nextYmOv,
+          monthly_overrides: {},
+          custom_formulas: {},
+          field_formulas: {},
+        };
+      });
+
+      const payoutSalRes = computeSalariesRollups({
+        employees: payoutEmployees,
+        tenantKeyInfo: safeTki,
+        fyCalendar,
+        eaActualsByYm,
+        eaOpeningBalance,
+        salaryIncreaseRules: liveSalaryIncreaseRules,
+      });
+
+      const phasedRolls = Array.isArray(salariesResult?.monthlyRollups) ? salariesResult.monthlyRollups : [];
+      const payoutRolls = Array.isArray(payoutSalRes?.monthlyRollups) ? payoutSalRes.monthlyRollups : [];
+      for (let i = 0; i < phasedRolls.length; i++) {
+        const mrP = phasedRolls[i];
+        const mrB = payoutRolls[i];
+        if (!mrP?.ym) continue;
+        const phasedNet = round2_(toNum_(mrP.netDeliveryStaffCost) + toNum_(mrP.netNonDeliveryStaffCost));
+        const payoutNet = round2_(toNum_(mrB?.netDeliveryStaffCost) + toNum_(mrB?.netNonDeliveryStaffCost));
+        const d = round2_(phasedNet - payoutNet);
+        if (Math.abs(d) >= 0.005) empCommPhasingDeltaByYm[mrP.ym] = d;
+      }
+    } catch {
+      // Best-effort bridge; leave empCommPhasingDeltaByYm empty if payroll inputs incomplete
+    }
+  }
+
   // Index statements by statement_type -> row_index
   const dashRows = createSafeMap_();
   const perfRows = createSafeMap_();
@@ -1882,6 +1967,13 @@ export async function evaluateClientAccountingCrossCheck(
   const outgNonOpIncomeByYm = createSafeMap_();
   const outgNonOpExpenseByYm = createSafeMap_();
   const outgExpByYmCat = createSafeMap_();
+  const outgCommPhasingOhByYm = createSafeMap_();
+  const isCommissionPhasingItem_ = (item) => {
+    if (!item || typeof item !== "object") return false;
+    if (item?.raw_scalars?._isCommissionPhasingRow) return true;
+    const nm = String(item?.name || "").trim().toLowerCase();
+    return nm === "commission phasing" || nm === "commission phasing (non-delivery)";
+  };
   const outgExpDelPctByNormCat = createSafeMap_();
 
   for (const item of outgoingItemsRes?.data || []) {
@@ -1905,7 +1997,7 @@ export async function evaluateClientAccountingCrossCheck(
       !isNonOpExpenseRow
     ) continue;
 
-    if (isExpenseRow && !isDepreciationLabel_(item.name)) {
+    if (isExpenseRow && !isDepreciationLabel_(item.name) && !isCommissionPhasingItem_(item)) {
       const expNk = normalizePlCategoryKey(item.name) || String(item.name || "").toLowerCase();
       if (expNk && !PROTOTYPE_KEYS.has(expNk)) {
         outgExpDelPctByNormCat[expNk] = useGpNo ? 0 : Math.max(0, Math.min(1, toNum_(item.delivery_pct)));
@@ -1941,7 +2033,12 @@ export async function evaluateClientAccountingCrossCheck(
       } else if (isExpenseRow) {
         const nk = normalizePlCategoryKey(item.name) || String(item.name || "").toLowerCase();
         const delPct = useGpNo ? 0 : Math.max(0, Math.min(1, toNum_(item.delivery_pct)));
-        if (isDepreciationLabel_(item.name)) {
+        if (isCommissionPhasingItem_(item)) {
+          const ohPart = round2_(amt * (1 - delPct));
+          if (Math.abs(ohPart) >= 0.005) {
+            outgCommPhasingOhByYm[ym] = round2_((outgCommPhasingOhByYm[ym] || 0) + ohPart);
+          }
+        } else if (isDepreciationLabel_(item.name)) {
           const depCosPart = round2_(amt * delPct);
           const depOhPart = round2_(amt - depCosPart);
           outgDepCosByYm[ym] = round2_((outgDepCosByYm[ym] || 0) + depCosPart);
@@ -2207,9 +2304,12 @@ export async function evaluateClientAccountingCrossCheck(
       ? 0
       : round2_(acctDirectCostsWithAdj - pulseRecognisedDirect);
     const subcontractorPhasingShift = round2_(acctStaffContractors - pulseContractorsTotal);
+    const outgCommPhasingOh = round2_(outgCommPhasingOhByYm[ym] || 0);
+    const empCommPhasingDelta = round2_(empCommPhasingDeltaByYm[ym] || 0);
+    const commissionPhasingBridge = round2_(-outgCommPhasingOh - empCommPhasingDelta);
     const pulseStructuralDeductions = round2_(-(pulseDivsInPl + pulseDepreciation + pulseMakingUpCos));
     const expectedPulseOpProfit = hasPl
-      ? round2_(computedAcctOpProfit + revPhasingShift + cosPhasingShift + subcontractorPhasingShift - reconAdjTotal + pulseStructuralDeductions)
+      ? round2_(computedAcctOpProfit + revPhasingShift + cosPhasingShift + subcontractorPhasingShift + commissionPhasingBridge - reconAdjTotal + pulseStructuralDeductions)
       : 0;
 
     // Drill-down: job-level revenue phasing breakdown
@@ -2302,6 +2402,12 @@ export async function evaluateClientAccountingCrossCheck(
         isTimingExpected: true,
         signoff: getSignoff(ym, "profit_bridge", "subcontractor_phasing_bridge"),
       }),
+      commission_phasing_bridge: classifyCrossCheckCell({
+        pulseAmount: commissionPhasingBridge,
+        accountingAmount: 0,
+        isTimingExpected: true,
+        signoff: getSignoff(ym, "profit_bridge", "commission_phasing_bridge"),
+      }),
       recon_pl_adjustments: classifyCrossCheckCell({
         pulseAmount: -reconAdjTotal,
         accountingAmount: 0,
@@ -2343,6 +2449,7 @@ export async function evaluateClientAccountingCrossCheck(
         ? classifyCrossCheckCell({
             pulseAmount: pulsePayrollStaff,
             accountingAmount: acctPayrollStaff,
+            isTimingExpected: Math.abs(empCommPhasingDelta) > CROSS_CHECK_TOLERANCE,
             signoff: getSignoff(ym, "pnl_line", "staff_costs"),
           })
         : { status: "missing", pulseAmount: pulsePayrollStaff, accountingAmount: null, variance: null },
@@ -2372,6 +2479,7 @@ export async function evaluateClientAccountingCrossCheck(
         ? classifyCrossCheckCell({
             pulseAmount: pulseOhExpExclDep,
             accountingAmount: useGpNo ? round2_(acctOverheadsWithAdj + acctDirectCostsWithAdj) : acctOverheadsWithAdj,
+            isTimingExpected: Math.abs(outgCommPhasingOh) > CROSS_CHECK_TOLERANCE,
             signoff: getSignoff(ym, "pnl_line", "overheads_expenses"),
           })
         : { status: "missing", pulseAmount: pulseOhExpExclDep, accountingAmount: null, variance: null },

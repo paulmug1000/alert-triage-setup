@@ -24,13 +24,25 @@ import { parseDateToExcelSerial, computeContractorCashScheduleFromEntries } from
 import { evaluateSemanticFormula } from "../semanticFormulaService.js";
 import { parseAccountingFloat } from "../../utils/helpers.js";
 import {
-  isBudgetSalaryTemplateFormula,
+  DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
+  buildMonthMetaFromSerial,
+  buildMonthMetaFromYm,
   computeEmployerMonthlyCost,
-  resolveEffectiveSalaryForMonth,
-  isBudgetPerFyEnabled,
+  computeEmployerPayrollComponents,
+  decomposeEmployerCostOverride,
   filterSalaryIncreaseRulesForFy,
+  isBudgetPerFyEnabled,
+  isBudgetSalaryParityFy,
+  isBudgetSalaryTemplateFormula,
+  isEmployeeActiveInMonthSerial,
+  prorateMonthlySalary,
+  resolveBudgetSalaryFields,
+  resolveEffectiveSalaryForMonth,
   resolveMakingUpCosPctForFy,
+  resolvePayrollTaxTableForMonth,
+  ukTaxYearCodeForYm,
 } from "../../utils/budgetCalcHelper.js";
+import { stepEmploymentAllowanceMonth } from "../../utils/payrollCalcCore.js";
 import {
   ISO_YM_RE,
   PROTOTYPE_KEYS as TARGET_PROTOTYPE_KEYS,
@@ -359,6 +371,8 @@ export function computeBudgetModel({
   windowOffsetMonths = 0,
   salaryIncreaseRules = [],
   perFyListsEnabled = false,
+  salaryParityMinFyStartYm = DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
+  salaryParityByFy = null,
 } = {}) {
   const months = fyCalendar?.months || [];
   const totalMonths = months.length || 36;
@@ -371,6 +385,23 @@ export function computeBudgetModel({
   const profitSharePct = toNumOrZero(tenantKeyInfo.profit_share_pct);
   const profitShareNone = String(tenantKeyInfo.profit_share_accrual || "None").trim().toLowerCase() === "none";
   const taxTbl = getLatestPayrollTaxTable_(tenantKeyInfo.payroll_tax_tables);
+  const eaEligible = isYes_(tenantKeyInfo.employment_allowance_eligible);
+  const eaAmount = toNumOrZero(tenantKeyInfo.employment_allowance_amount);
+  const rawEaOpeningCandidate =
+    tenantKeyInfo?.key_info_extra?.employmentAllowanceOpeningBalance !== null &&
+    tenantKeyInfo?.key_info_extra?.employmentAllowanceOpeningBalance !== undefined &&
+    tenantKeyInfo?.key_info_extra?.employmentAllowanceOpeningBalance !== ""
+      ? tenantKeyInfo.key_info_extra.employmentAllowanceOpeningBalance
+      : tenantKeyInfo?.employment_allowance_opening_balance;
+  const salaryParityByFyMap = {};
+  for (const fyYm of fyStartYmByFyIdx) {
+    if (fyYm) {
+      salaryParityByFyMap[fyYm] = isBudgetSalaryParityFy(fyYm, {
+        minFyStartYm: salaryParityMinFyStartYm,
+        parityByFy: salaryParityByFy,
+      });
+    }
+  }
 
   const itemsByRowNum = new Map();
   const budgetItemsById = new Map();
@@ -436,7 +467,7 @@ export function computeBudgetModel({
     R21: blanksN(totalMonths), R22: blanksN(totalMonths), R23: blanksN(totalMonths), R24: blanksN(totalMonths), R25: blanksN(totalMonths), R26: zerosN(totalMonths),
     R29: blanksN(totalMonths), R30: blanksN(totalMonths), R31: blanksN(totalMonths), R33: blanksN(totalMonths), R35: blanksN(totalMonths), R37: blanksN(totalMonths),
     R40: zerosN(totalMonths), R41: zerosN(totalMonths), R43: zerosN(totalMonths), R45: blanksN(totalMonths), R47: zerosN(totalMonths), R49: blanksN(totalMonths),
-    R113: zerosN(totalMonths), R114: blanksN(totalMonths), R119: zerosN(totalMonths), R121: zerosN(totalMonths), R122: blanksN(totalMonths),
+    R113: zerosN(totalMonths), R114: blanksN(totalMonths), R115: blanksN(totalMonths), R119: zerosN(totalMonths), R121: zerosN(totalMonths), R122: blanksN(totalMonths),
     R142: zerosN(totalMonths), R144: zerosN(totalMonths), R145: blanksN(totalMonths),
     R252: zerosN(totalMonths), R253: blanksN(totalMonths),
     R257: zerosN(totalMonths), R258: blanksN(totalMonths), R259: zerosN(totalMonths), R260: zerosN(totalMonths),
@@ -456,11 +487,34 @@ export function computeBudgetModel({
   const salaryItemCostPmById = new Map();
   const salaryItemCostPmByFyAndRow = new Map();
   const salaryRuleAppliedCells = [];
+  const employmentAllowanceSchedule = [];
+  const eaDelArr = zerosN(totalMonths);
+  const eaNonDelArr = zerosN(totalMonths);
+  let prevEaRemaining = 0;
+
   for (const sItem of salaryItems) {
     const rn = Number(sItem?.sheet_row_num);
     const eqSal = toNumOrZero(sItem?.equiv_salary);
-    const baseCostPm = eqSal !== 0 ? computeEmployerMonthlyCost(eqSal, taxTbl) : 0;
     const itemFyYm = String(sItem?.fy_start_ym || "").trim();
+    const resolvedItemFyYm = itemFyYm || fyStartYmByFyIdx[0] || "";
+    const isItemParity = isBudgetSalaryParityFy(resolvedItemFyYm, {
+      minFyStartYm: salaryParityMinFyStartYm,
+      parityByFy: salaryParityByFy,
+    });
+    let baseCostPm = 0;
+    if (isItemParity) {
+      const { fteSalary, fte, equivSalary, hasPension } = resolveBudgetSalaryFields(sItem);
+      const fyIdx = Math.max(0, fyStartYmByFyIdx.indexOf(resolvedItemFyYm));
+      const fyTaxCode =
+        months[fyIdx * 12]?.ukTaxYearCode || ukTaxYearCodeForYm(resolvedItemFyYm);
+      const fyTaxTbl = resolvePayrollTaxTableForMonth(tenantKeyInfo.payroll_tax_tables, fyTaxCode);
+      baseCostPm =
+        fteSalary !== 0 || equivSalary !== 0
+          ? computeEmployerMonthlyCost(fteSalary * fte, fyTaxTbl, { hasPension })
+          : 0;
+    } else {
+      baseCostPm = eqSal !== 0 ? computeEmployerMonthlyCost(eqSal, taxTbl) : 0;
+    }
     if (Number.isInteger(rn) && rn >= 58 && rn <= 112) {
       if (!salaryItemMonthlyByRow.has(rn)) {
         salaryItemMonthlyByRow.set(rn, blanksN(totalMonths));
@@ -483,9 +537,21 @@ export function computeBudgetModel({
     if (!mInfo) continue;
     const ym = mInfo.ym;
     const mStart = mInfo.startSerial;
+    const metaFallback = buildMonthMetaFromYm(ym) || buildMonthMetaFromSerial(mStart);
+    const mEnd = mInfo.endSerial ?? metaFallback?.endSerial ?? mStart;
+    const mDays = mInfo.daysInMonth ?? metaFallback?.daysInMonth ?? 30;
+    const mMonth1 = mInfo.month1 ?? metaFallback?.month1 ?? 1;
+    const mUkTaxCode = mInfo.ukTaxYearCode || metaFallback?.ukTaxYearCode || ukTaxYearCodeForYm(ym);
     const curFyIdx = Math.floor(m / 12);
     const curFyStartYm = fyStartYmByFyIdx[curFyIdx] || "";
     const fyRules = filterSalaryIncreaseRulesForFy(salaryIncreaseRules, curFyStartYm, perFy);
+    const isParityMonth = isBudgetSalaryParityFy(curFyStartYm, {
+      minFyStartYm: salaryParityMinFyStartYm,
+      parityByFy: salaryParityByFy,
+    });
+    const mTaxTbl = isParityMonth
+      ? resolvePayrollTaxTableForMonth(tenantKeyInfo.payroll_tax_tables, mUkTaxCode)
+      : taxTbl;
 
     // Revenue R5..R9 + any unpinned revenue items
     let r10 = 0;
@@ -542,9 +608,10 @@ export function computeBudgetModel({
       : r10;
     rows.R26[m] = r26;
 
-    // Budget Salaries R58..R112 -> R113, R114
-    let r113 = 0;
-    let r114 = 0;
+    // Budget Salaries R58..R112 -> R113, R114, R115 (Employment Allowance)
+    let r113Gross = 0;
+    let r114Gross = 0;
+    let monthTotalErNic = 0;
     for (let sIdx = 0; sIdx < salaryItems.length; sIdx++) {
       const sItem = salaryItems[sIdx];
       if (!itemMatchesFy_(sItem, curFyStartYm)) continue;
@@ -568,33 +635,94 @@ export function computeBudgetModel({
         : resolveMonthlyLineCell_(sItem, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths });
       let salVal = 0;
       let hasSalVal = false;
-      if (!explicit.isBlank) {
-        salVal = explicit.value;
-        hasSalVal = true;
-      } else {
-        const eqSal = toNumOrZero(sItem.equiv_salary);
-        const sStart = parseDateToExcelSerial(sItem.start_date);
-        const sEnd = parseDateToExcelSerial(sItem.end_date);
-        if (eqSal !== 0 && sStart !== null && sStart <= mStart && (sEnd === null || sEnd > mStart)) {
+      const sStart = parseDateToExcelSerial(sItem.start_date);
+      const sEnd = parseDateToExcelSerial(sItem.end_date);
+
+      if (isParityMonth) {
+        const { fteSalary, fte, equivSalary, hasPension } = resolveBudgetSalaryFields(sItem);
+        const legacyCostPm = equivSalary !== 0 ? computeEmployerMonthlyCost(equivSalary, taxTbl) : 0;
+        const legacyActive = equivSalary !== 0 && sStart !== null && sStart <= mStart && (sEnd === null || sEnd > mStart);
+        const legacyExpected = legacyActive ? legacyCostPm : 0;
+
+        if (!explicit.isBlank) {
+          salVal = explicit.value;
+          hasSalVal = true;
+          const decomp = decomposeEmployerCostOverride(salVal, { hasPension }, mTaxTbl);
+          monthTotalErNic += decomp.erNic;
+        } else if ((fteSalary !== 0 || equivSalary !== 0) && isEmployeeActiveInMonthSerial(sStart, sEnd, mStart, mEnd)) {
           const eff = resolveEffectiveSalaryForMonth({
-            baseEquivSalary: eqSal,
+            baseEquivSalary: fteSalary,
             employeeId: sItem.id || null,
             sheetRow: Number(sItem.sheet_row_num) || null,
             monthStartSerial: mStart,
             rules: fyRules,
           });
-          salVal = computeEmployerMonthlyCost(eff.effectiveSalary, taxTbl);
+          const baseMonthly = (eff.effectiveSalary * fte) / 12;
+          const proratedGross = prorateMonthlySalary(baseMonthly, sStart, sEnd, mStart, mEnd, mDays);
+          const comp = computeEmployerPayrollComponents(proratedGross, { hasPension }, mTaxTbl);
+          salVal = comp.totalCost;
           hasSalVal = true;
-          if (eff.hasIncrease && Number.isInteger(Number(sItem?.sheet_row_num)) && colIdx >= 0) {
+          monthTotalErNic += comp.erNic;
+          if (
+            Number.isInteger(Number(sItem?.sheet_row_num)) &&
+            colIdx >= 0 &&
+            (eff.hasIncrease || Math.abs(salVal - legacyExpected) >= 0.005)
+          ) {
             salaryRuleAppliedCells.push({
               rowNum: Number(sItem.sheet_row_num),
               colIdx,
               ym,
               value: Math.round(salVal * 100) / 100,
+              isParityOverride: true,
             });
+          }
+        } else if (
+          Number.isInteger(Number(sItem?.sheet_row_num)) &&
+          colIdx >= 0 &&
+          Math.abs(legacyExpected) >= 0.005
+        ) {
+          salaryRuleAppliedCells.push({
+            rowNum: Number(sItem.sheet_row_num),
+            colIdx,
+            ym,
+            value: 0,
+            isParityOverride: true,
+          });
+        }
+      } else {
+        const eqSal = toNumOrZero(sItem.equiv_salary);
+        const { hasPension } = resolveBudgetSalaryFields(sItem);
+        const legacyRollTaxTbl = resolvePayrollTaxTableForMonth(tenantKeyInfo.payroll_tax_tables, mUkTaxCode);
+        if (!explicit.isBlank) {
+          salVal = explicit.value;
+          hasSalVal = true;
+          const decomp = decomposeEmployerCostOverride(salVal, { hasPension }, legacyRollTaxTbl);
+          monthTotalErNic += decomp.erNic;
+        } else {
+          if (eqSal !== 0 && sStart !== null && sStart <= mStart && (sEnd === null || sEnd > mStart)) {
+            const eff = resolveEffectiveSalaryForMonth({
+              baseEquivSalary: eqSal,
+              employeeId: sItem.id || null,
+              sheetRow: Number(sItem.sheet_row_num) || null,
+              monthStartSerial: mStart,
+              rules: fyRules,
+            });
+            salVal = computeEmployerMonthlyCost(eff.effectiveSalary, taxTbl);
+            hasSalVal = true;
+            const decomp = decomposeEmployerCostOverride(salVal, { hasPension }, legacyRollTaxTbl);
+            monthTotalErNic += decomp.erNic;
+            if (eff.hasIncrease && Number.isInteger(Number(sItem?.sheet_row_num)) && colIdx >= 0) {
+              salaryRuleAppliedCells.push({
+                rowNum: Number(sItem.sheet_row_num),
+                colIdx,
+                ym,
+                value: Math.round(salVal * 100) / 100,
+              });
+            }
           }
         }
       }
+
       const sRowNum = Number(sItem?.sheet_row_num);
       if (hasSalVal && Number.isInteger(sRowNum) && salaryItemMonthlyByRow.has(sRowNum)) {
         salaryItemMonthlyByRow.get(sRowNum)[m] = salVal;
@@ -603,11 +731,37 @@ export function computeBudgetModel({
         salaryItemMonthlyById.get(sItem.id)[m] = salVal;
       }
       salaryEntries[sIdx].months[m] = salVal;
-      r113 += salVal * delPct;
-      r114 += salVal * (1 - delPct);
+      r113Gross += salVal * delPct;
+      r114Gross += salVal * (1 - delPct);
     }
+
+    const eaStep = stepEmploymentAllowanceMonth({
+      mIndex: m,
+      month1: mMonth1,
+      ukTaxYearCode: mUkTaxCode,
+      totalErNic: monthTotalErNic,
+      deliveryGross: r113Gross,
+      nonDeliveryGross: r114Gross,
+      prevEaRemaining,
+      eaEligible,
+      eaAmount,
+      eaOpeningBalance: rawEaOpeningCandidate,
+      applyToTotals: isParityMonth,
+    });
+    prevEaRemaining = eaStep.eaRemaining;
+    employmentAllowanceSchedule.push({
+      monthIndex: m,
+      ym,
+      ...eaStep,
+    });
+    eaDelArr[m] = eaStep.eaDel;
+    eaNonDelArr[m] = eaStep.eaNonDel;
+
+    const r113 = eaStep.netDelivery;
+    const r114 = eaStep.netNonDelivery;
     rows.R113[m] = r113;
     rows.R114[m] = r114;
+    rows.R115[m] = isParityMonth && eaStep.eaClaimed > 0.0001 ? Math.round(eaStep.eaClaimed * 100) / 100 : "";
 
     // Dividends R119
     const r119 = divItem ? resolveMonthlyLineCell_(divItem, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }).value : 0;
@@ -811,6 +965,10 @@ export function computeBudgetModel({
         delPct: toNumOrZero(e.item?.delivery_pct),
         months: e.months.map(round2_),
       })),
+    employmentAllowance:
+      hasAnyNonZero_(eaDelArr) || hasAnyNonZero_(eaNonDelArr)
+        ? { del: eaDelArr.map(round2_), nonDel: eaNonDelArr.map(round2_) }
+        : null,
     dividends: hasAnyNonZero_(rows.R119)
       ? { name: "Dividends as salary", delPct: del119, months: rows.R119.map(round2_) }
       : null,
@@ -848,6 +1006,8 @@ export function computeBudgetModel({
     salaryItemCostPmById,
     salaryItemCostPmByFyAndRow,
     salaryRuleAppliedCells,
+    employmentAllowanceSchedule,
+    salaryParityByFy: salaryParityByFyMap,
     breakdown,
   };
 }

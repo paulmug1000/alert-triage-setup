@@ -217,6 +217,21 @@ export default async function handler(req, res) {
     clearPortalFeatureFlagsMemoryCache(resolvedClientUuid);
     if (clientSheetId) clearPortalFeatureFlagsMemoryCache(clientSheetId);
 
+    const commDirtyDomains = actionRes?.syncRes?.dirtyDomains || actionRes?.dirtyDomains || [];
+    if (resolvedClientName && Array.isArray(commDirtyDomains) && commDirtyDomains.length > 0) {
+      const bridgeTabs = [];
+      if (commDirtyDomains.includes("salaries")) bridgeTabs.push("Salaries");
+      if (commDirtyDomains.includes("outgoings")) bridgeTabs.push("Outgoings", "OutgNotes");
+      if (commDirtyDomains.includes("cash")) bridgeTabs.push("Cash");
+      if (bridgeTabs.length > 0) {
+        import("../../../services/clientSheetBridgeService.js")
+          .then(({ scheduleOutboundSheetBridgeSync }) =>
+            scheduleOutboundSheetBridgeSync(resolvedClientName, bridgeTabs)
+          )
+          .catch(() => {});
+      }
+    }
+
     logPulseActivity(null, {
       clientName: resolvedClientName,
       category: "COMMISSIONS",

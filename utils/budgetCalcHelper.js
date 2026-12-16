@@ -9,20 +9,46 @@
  * ============================================================================
  */
 
+import {
+  DEFAULT_PAYROLL_TAX_TABLE,
+  DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
+  buildMonthMetaFromSerial,
+  buildMonthMetaFromYm,
+  computeEmployerPayrollComponents,
+  computeEmploymentAllowanceSchedule,
+  decomposeEmployerCostOverride,
+  isBudgetSalaryParityFy,
+  isEmployeeActiveInMonthSerial,
+  parsePensionOptInFlag,
+  prorateMonthlySalary,
+  resolveBudgetSalaryFields,
+  resolvePayrollTaxTableForMonth,
+  ukTaxYearCodeForYm,
+} from "./payrollCalcCore.js";
+
+export {
+  DEFAULT_PAYROLL_TAX_TABLE,
+  DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
+  buildMonthMetaFromSerial,
+  buildMonthMetaFromYm,
+  computeEmployerPayrollComponents,
+  computeEmploymentAllowanceSchedule,
+  decomposeEmployerCostOverride,
+  isBudgetSalaryParityFy,
+  isEmployeeActiveInMonthSerial,
+  parsePensionOptInFlag,
+  prorateMonthlySalary,
+  resolveBudgetSalaryFields,
+  resolvePayrollTaxTableForMonth,
+  ukTaxYearCodeForYm,
+};
+
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MS_PER_DAY = 86400000;
 const EXCEL_EPOCH_UTC_MS = Date.UTC(1899, 11, 30);
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTH_INDEX_BY_ABBR = new Map(SHORT_MONTHS.map((m, idx) => [m.toLowerCase(), idx + 1]));
-
-export const DEFAULT_PAYROLL_TAX_TABLE = Object.freeze({
-  erNicThresholdMonthly: 417,
-  erNicRate: 0.15,
-  pensionLowerMonthly: 520,
-  pensionUpperMonthly: 4189,
-  erPensionRate: 0.03,
-});
 
 function toNum(val, fallback = 0) {
   if (typeof val === "number") return Number.isFinite(val) ? val : fallback;
@@ -330,25 +356,15 @@ export function formatBudgetMonthLabel(val, fallback = "") {
   return s || fallback;
 }
 
-export function computeEmployerMonthlyCost(equivSalary, taxTable = DEFAULT_PAYROLL_TAX_TABLE) {
+export function computeEmployerMonthlyCost(
+  equivSalary,
+  taxTable = DEFAULT_PAYROLL_TAX_TABLE,
+  { hasPension = true } = {}
+) {
   const eq = Number(equivSalary) || 0;
   if (eq === 0) return 0;
   const tbl = taxTable && typeof taxTable === "object" ? taxTable : DEFAULT_PAYROLL_TAX_TABLE;
-  const erNicThresh = Number(tbl.erNicThresholdMonthly ?? DEFAULT_PAYROLL_TAX_TABLE.erNicThresholdMonthly);
-  const erNicRate = Number(tbl.erNicRate ?? DEFAULT_PAYROLL_TAX_TABLE.erNicRate);
-  const pensLow = Number(tbl.pensionLowerMonthly ?? DEFAULT_PAYROLL_TAX_TABLE.pensionLowerMonthly);
-  const pensHigh = Number(tbl.pensionUpperMonthly ?? DEFAULT_PAYROLL_TAX_TABLE.pensionUpperMonthly);
-  const pensRate = Number(tbl.erPensionRate ?? DEFAULT_PAYROLL_TAX_TABLE.erPensionRate);
-
-  const pm = eq / 12;
-  const nic = pm < erNicThresh ? 0 : (pm - erNicThresh) * erNicRate;
-  const pen =
-    pm < pensLow
-      ? 0
-      : pm > pensHigh
-        ? (pensHigh - pensLow) * pensRate
-        : (pm - pensLow) * pensRate;
-  return pm + nic + pen;
+  return computeEmployerPayrollComponents(eq / 12, { hasPension }, tbl).totalCost;
 }
 
 export function resolveEffectiveSalaryForMonth({
@@ -449,7 +465,111 @@ export function computeSalaryRowMonthValue({
   rules = [],
   staticOverrideValue = null,
   isStaticOverride = false,
+  isParityMode = false,
+  fteSalary = null,
+  fte = 1,
+  hasPension = true,
+  monthEndSerial = null,
+  daysInMonth = null,
+  ukTaxYearCode = "",
+  payrollTaxTables = null,
 }) {
+  if (isParityMode) {
+    const cleanFte = Number.isFinite(Number(fte)) && Number(fte) > 0 ? Number(fte) : 1;
+    const baseFteSalary =
+      fteSalary !== null && fteSalary !== undefined && fteSalary !== "" && Number.isFinite(Number(fteSalary))
+        ? Number(fteSalary)
+        : cleanFte > 0
+          ? (Number(baseEquivSalary) || 0) / cleanFte
+          : Number(baseEquivSalary) || 0;
+    const meta =
+      monthEndSerial !== null && monthEndSerial !== undefined && daysInMonth
+        ? {
+            startSerial: monthStartSerial,
+            endSerial: monthEndSerial,
+            daysInMonth,
+            ukTaxYearCode: ukTaxYearCode || "",
+          }
+        : buildMonthMetaFromSerial(monthStartSerial);
+    const resolvedTaxCode = ukTaxYearCode || meta?.ukTaxYearCode || "";
+    const mTaxTbl = resolvePayrollTaxTableForMonth(
+      payrollTaxTables || (taxTable ? { default: taxTable } : null),
+      resolvedTaxCode
+    );
+
+    if (isStaticOverride) {
+      const ovVal = Number(staticOverrideValue) || 0;
+      const decomp = decomposeEmployerCostOverride(ovVal, { hasPension }, mTaxTbl);
+      return {
+        value: ovVal,
+        isActive: ovVal !== 0,
+        hasIncrease: false,
+        appliedRules: [],
+        effectiveSalary: baseFteSalary,
+        fte: cleanFte,
+        hasPension,
+        gross: decomp.gross,
+        erNic: decomp.erNic,
+        erPension: decomp.erPension,
+        isProrated: false,
+        source: "static",
+      };
+    }
+
+    const sStart = parseBudgetDateToSerial(startDate);
+    const sEnd = parseBudgetDateToSerial(endDate);
+    const mStart = meta?.startSerial ?? monthStartSerial;
+    const mEnd = meta?.endSerial ?? monthEndSerial;
+    const mDays = meta?.daysInMonth ?? daysInMonth;
+    const isActive =
+      baseFteSalary !== 0 &&
+      isEmployeeActiveInMonthSerial(sStart, sEnd, mStart, mEnd);
+
+    if (!isActive) {
+      return {
+        value: 0,
+        isActive: false,
+        hasIncrease: false,
+        appliedRules: [],
+        effectiveSalary: baseFteSalary,
+        fte: cleanFte,
+        hasPension,
+        gross: 0,
+        erNic: 0,
+        erPension: 0,
+        isProrated: false,
+        source: "inactive",
+      };
+    }
+
+    const resolved = resolveEffectiveSalaryForMonth({
+      baseEquivSalary: baseFteSalary,
+      employeeId,
+      sheetRow,
+      monthStartSerial: mStart,
+      rules,
+    });
+    const baseMonthly = (resolved.effectiveSalary * cleanFte) / 12;
+    const proratedGross = prorateMonthlySalary(baseMonthly, sStart, sEnd, mStart, mEnd, mDays);
+    const isProrated = Math.abs(proratedGross - baseMonthly) > 0.005;
+    const comp = computeEmployerPayrollComponents(proratedGross, { hasPension }, mTaxTbl);
+
+    return {
+      value: comp.totalCost,
+      isActive: true,
+      hasIncrease: resolved.hasIncrease,
+      appliedRules: resolved.appliedRules,
+      effectiveSalary: resolved.effectiveSalary,
+      fte: cleanFte,
+      hasPension,
+      gross: comp.gross,
+      erNic: comp.erNic,
+      erPension: comp.erPension,
+      isProrated,
+      source: resolved.hasIncrease ? "rule" : "formula",
+    };
+  }
+
   if (isStaticOverride) {
     return {
       value: Number(staticOverrideValue) || 0,

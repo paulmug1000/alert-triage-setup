@@ -584,6 +584,7 @@ export function computePushOutgoingsGridEdits_({
           cat &&
           cat !== expectedDepreciationName &&
           !catLower.startsWith("recharged expenses") &&
+          !catLower.startsWith("commission phasing") &&
           !mainDataMap.has(cat)
         ) {
           mainVals[idx][0] = 0;

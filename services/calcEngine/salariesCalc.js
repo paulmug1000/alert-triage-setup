@@ -19,6 +19,11 @@
 import { evaluateSemanticFormula } from "../semanticFormulaService.js";
 import { parseDateToExcelSerial } from "./jobVectors.js";
 import { resolveEffectiveSalaryForMonth } from "../../utils/budgetCalcHelper.js";
+import {
+  isEmployeeActiveInMonthSerial,
+  prorateMonthlySalary,
+  resolveEaAnnualCapForTaxYear,
+} from "../../utils/payrollCalcCore.js";
 
 if (typeof window !== "undefined") {
   throw new Error("calcEngine/salariesCalc.js is server-only and must not be imported in client code.");
@@ -106,13 +111,7 @@ export function isEmployeeActiveInMonth(empCtxOrRow, mInfo) {
   const mStart = mInfo.startSerial;
   const mEnd = mInfo.endSerial;
 
-  if (startSerial === null || startSerial > mEnd) {
-    return false;
-  }
-  if (endSerial !== null && (endSerial < mStart || endSerial < startSerial)) {
-    return false;
-  }
-  return true;
+  return isEmployeeActiveInMonthSerial(startSerial, endSerial, mStart, mEnd);
 }
 
 /**
@@ -239,19 +238,7 @@ function computeEmployeeForecastForMonth_(empCtx, mInfo, tbl, salaryIncreaseRule
   }
 
   const baseMonthly = (effectiveFteSalary * fte) / 12;
-  let salary = 0;
-  if (startSerial <= mStart && (endSerial === null || endSerial >= mEnd)) {
-    salary = baseMonthly;
-  } else if (startSerial < mStart && endSerial !== null && endSerial < mEnd) {
-    salary = baseMonthly * ((endSerial - mStart + 1) / daysInM);
-  } else if (startSerial > mStart && (endSerial === null || endSerial > mEnd)) {
-    salary = baseMonthly * ((mEnd - startSerial + 1) / daysInM);
-  } else if (endSerial !== null) {
-    salary = baseMonthly * ((endSerial - startSerial + 1) / daysInM);
-  } else {
-    // startSerial === mStart && endSerial === null (covered above, fallback safe)
-    salary = baseMonthly;
-  }
+  const salary = prorateMonthlySalary(baseMonthly, startSerial, endSerial, mStart, mEnd, daysInM);
 
   const taxes = computePayrollTaxesForMonthlySalary(salary, { hasStudentLoan, hasPension }, tbl);
   return {
@@ -353,12 +340,7 @@ function resolveEmployeeOverrideValue_(emp, empCtx, ym, colIdx, fieldKey, monthl
 }
 
 function resolveEaAnnualCapForTaxYear_(ukTaxYearCode, configuredAmount, eaEligible) {
-  const n = toNum_(configuredAmount, 0);
-  if (!eaEligible || n <= 0) return 0;
-  const ty = parseInt(String(ukTaxYearCode || "").replace(/[^\d]/g, ""), 10);
-  // UK statutory Employment Allowance cap was £5,000 for 2024/25 ("25") and earlier, rising to £10,500 from 2025/26 ("26")
-  if (Number.isFinite(ty) && ty <= 25 && n > 5000) return 5000;
-  return n;
+  return resolveEaAnnualCapForTaxYear(ukTaxYearCode, configuredAmount, eaEligible);
 }
 
 /**

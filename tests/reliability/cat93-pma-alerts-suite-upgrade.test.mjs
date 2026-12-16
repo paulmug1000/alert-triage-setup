@@ -10,12 +10,18 @@ const {
   deduplicateProactiveJobAlerts_,
   computeQuickProactiveJobAdjustment_,
   checkUnallocatedCreditNotes_,
+  sumInvSlotBreakdown_,
+  checkRevenueMismatch_,
 } = await import("../../services/proactiveChecks.js");
 const {
   getAlertPriorityTier,
   computeSnoozePresetIso,
   formatSnoozePresetShortDate,
+  classifyRevenueMismatchInvoiceSlot,
 } = await import("../../utils/helpers.js");
+const {
+  hydrateRevenueMismatchPlaceholderInfo_,
+} = await import("../../services/triageShared.js");
 const {
   computeDigestDayOverDayDelta_,
   buildDigestHtml,
@@ -485,4 +491,288 @@ test("Cat93.8: stale pipeline evaluation, likelihood normalization & Rule 13 str
     isAdmin: true,
   });
   assert.equal(adminRes.items[0].sheetRow, 22);
+});
+
+test("Cat93.9: classifyRevenueMismatchInvoiceSlot distinguishes real, auto, and manual placeholders", () => {
+  assert.deepEqual(classifyRevenueMismatchInvoiceSlot("INV-1001", "Sent"), {
+    isPlaceholder: false,
+    isAutoPlaceholder: false,
+    isManualPlaceholder: false,
+  });
+  assert.deepEqual(classifyRevenueMismatchInvoiceSlot("INV-1002", "Draft"), {
+    isPlaceholder: false,
+    isAutoPlaceholder: false,
+    isManualPlaceholder: false,
+  });
+  assert.deepEqual(classifyRevenueMismatchInvoiceSlot("CN-005", "Authorised"), {
+    isPlaceholder: false,
+    isAutoPlaceholder: false,
+    isManualPlaceholder: false,
+  });
+  // Blank ref explicitly marked Paid/Sent/Overdue is treated as real, not a manual placeholder
+  assert.deepEqual(classifyRevenueMismatchInvoiceSlot("", "Paid"), {
+    isPlaceholder: false,
+    isAutoPlaceholder: false,
+    isManualPlaceholder: false,
+  });
+  assert.deepEqual(classifyRevenueMismatchInvoiceSlot("", "Sent"), {
+    isPlaceholder: false,
+    isAutoPlaceholder: false,
+    isManualPlaceholder: false,
+  });
+
+  // Auto placeholder
+  assert.deepEqual(classifyRevenueMismatchInvoiceSlot("PLACE-INV-Jan-26-1234", ""), {
+    isPlaceholder: true,
+    isAutoPlaceholder: true,
+    isManualPlaceholder: false,
+  });
+
+  // Manual placeholders
+  for (const [ref, st] of [
+    ["MANUAL-INV-100", ""],
+    ["", ""],
+    ["", "Placeholder"],
+    ["NO REF", ""],
+    ["REF", ""],
+    ["-", ""],
+    ["PLACEHOLDER", ""],
+  ]) {
+    assert.deepEqual(
+      classifyRevenueMismatchInvoiceSlot(ref, st),
+      {
+        isPlaceholder: true,
+        isAutoPlaceholder: false,
+        isManualPlaceholder: true,
+      },
+      `Expected manual placeholder for ref="${ref}" status="${st}"`
+    );
+  }
+});
+
+test("Cat93.10: sumInvSlotBreakdown_ and checkRevenueMismatch_ emit manual placeholder & actuals breakdown", async () => {
+  const rowParent = new Array(65).fill("");
+  rowParent[0] = "Gong cha Ltd";
+  rowParent[1] = "GC: General account management - 2026";
+  rowParent[2] = "RSC-1640";
+  rowParent[17] = 500; // recharged budget
+  rowParent[32] = 22700; // fee budget -> billableBudget = 23200
+  rowParent[35] = "Project";
+  rowParent[37] = "01-Jan-26";
+  rowParent[38] = "30-Nov-26";
+  // Slot 1: real invoice
+  rowParent[41] = 23200;
+  rowParent[42] = "INV-1001";
+  rowParent[45] = "Paid";
+  rowParent[46] = 500;
+  // Slot 2: manual placeholder (blank ref)
+  rowParent[48] = 2900;
+  rowParent[49] = "";
+  rowParent[45 + 7] = "";
+  rowParent[53] = 0;
+
+  const bd = sumInvSlotBreakdown_(rowParent);
+  assert.equal(bd.total, 26100);
+  assert.equal(bd.rechargedTotal, 500);
+  assert.equal(bd.actualTotal, 23200);
+  assert.equal(bd.actualRechargedTotal, 500);
+  assert.equal(bd.actualFeeTotal, 22700);
+  assert.equal(bd.manualPlaceholderCount, 1);
+  assert.equal(bd.manualPlaceholderTotal, 2900);
+  assert.equal(bd.manualPlaceholderRecharged, 0);
+  assert.equal(bd.manualPlaceholderFeeTotal, 2900);
+  assert.equal(bd.autoPlaceholderCount, 0);
+
+  // Zero-budget branch row
+  const rowZero = new Array(65).fill("");
+  rowZero[0] = "Zero Co";
+  rowZero[1] = "Zero Job";
+  rowZero[2] = "Z-1";
+  rowZero[32] = 0;
+  rowZero[35] = "Project";
+  rowZero[37] = "01-Jan-26";
+  rowZero[38] = "30-Nov-26";
+  rowZero[41] = 1000;
+  rowZero[42] = "MANUAL-INV-1";
+  rowZero[48] = 500;
+  rowZero[49] = "INV-2";
+  rowZero[52] = "Sent";
+
+  const alerts = await checkRevenueMismatch_("Test Client", "sheet-1", {
+    confirmedData: [new Array(65).fill("Header"), rowParent, rowZero],
+    confirmedJobsByRow: new Map([[2, { id: "job-uuid-2" }], [3, { id: "job-uuid-3" }]]),
+  });
+
+  assert.equal(alerts.length, 2);
+  const gongCha = alerts.find((a) => a.endClientName === "Gong cha Ltd");
+  assert.ok(gongCha);
+  assert.equal(gongCha.jobUuid, "job-uuid-2");
+  assert.equal(gongCha.totalInvoiced, "26100.00");
+  assert.equal(gongCha.manualPlaceholderCount, 1);
+  assert.equal(gongCha.manualPlaceholderTotal, "2900.00");
+  assert.equal(gongCha.manualPlaceholderFee, "2900.00");
+  assert.equal(gongCha.manualPlaceholderRecharged, "0.00");
+  assert.equal(gongCha.actualTotalInvoiced, "23200.00");
+  assert.equal(gongCha.actualFeeInvoiced, "22700.00");
+  assert.equal(gongCha.actualRechargedInvoiced, "500.00");
+
+  const zeroAlert = alerts.find((a) => a.endClientName === "Zero Co");
+  assert.ok(zeroAlert);
+  assert.equal(zeroAlert.jobUuid, "job-uuid-3");
+  assert.equal(zeroAlert.manualPlaceholderCount, 1);
+  assert.equal(zeroAlert.manualPlaceholderTotal, "1000.00");
+  assert.equal(zeroAlert.actualTotalInvoiced, "500.00");
+  assert.equal(zeroAlert.actualFeeInvoiced, "500.00");
+});
+
+test("Cat93.11: computeQuickProactiveJobAdjustment_ match_actual_invoices_remove_placeholders", () => {
+  // Case 1: Budget already equals actual invoices, removing manual placeholder resolves alert
+  const alreadyMatched = computeQuickProactiveJobAdjustment_({
+    alertType: "revenue_mismatch",
+    mode: "match_actual_invoices_remove_placeholders",
+    currentFeeRevenue: 23200,
+    currentRechargedExpenses: 0,
+    liveFeeInvoiced: 26100,
+    liveRechargedInvoiced: 0,
+    liveTotalRealInvoiced: 26100,
+    liveActualFeeInvoiced: 23200,
+    liveActualRechargedInvoiced: 0,
+    liveActualTotalInvoiced: 23200,
+    liveManualPlaceholderCount: 1,
+    liveManualPlaceholderTotal: 2900,
+  });
+  assert.equal(alreadyMatched.valid, true);
+  assert.equal(alreadyMatched.resolved, true);
+  assert.equal(alreadyMatched.removeManualPlaceholders, true);
+  assert.equal(alreadyMatched.updates.feeRevenue, 23200);
+  assert.equal(alreadyMatched.manualPlaceholderCount, 0);
+  assert.equal(alreadyMatched.totalInvoiced, 23200);
+  assert.equal(alreadyMatched.diff, 0);
+
+  // Case 2: Budget differs and recharged expenses differ, includeRecharged: true
+  const withRecharged = computeQuickProactiveJobAdjustment_({
+    alertType: "revenue_mismatch",
+    mode: "match_actual_invoices_remove_placeholders",
+    currentFeeRevenue: 10000,
+    currentRechargedExpenses: 200,
+    liveActualFeeInvoiced: 9500,
+    liveActualRechargedInvoiced: 350,
+    liveActualTotalInvoiced: 9850,
+    includeRecharged: true,
+  });
+  assert.equal(withRecharged.valid, true);
+  assert.equal(withRecharged.resolved, true);
+  assert.equal(withRecharged.updates.feeRevenue, 9500);
+  assert.equal(withRecharged.updates.rechargedExpenses, 350);
+  assert.equal(withRecharged.billableBudget, 9850);
+
+  // Case 3: £0 actuals (only manual placeholders existed) -> feeRevenue = 0, resolved = true
+  const zeroActuals = computeQuickProactiveJobAdjustment_({
+    alertType: "revenue_mismatch",
+    mode: "match_actual_invoices_remove_placeholders",
+    currentFeeRevenue: 1500,
+    currentRechargedExpenses: 0,
+    liveActualFeeInvoiced: 0,
+    liveActualRechargedInvoiced: 0,
+    liveActualTotalInvoiced: 0,
+  });
+  assert.equal(zeroActuals.valid, true);
+  assert.equal(zeroActuals.resolved, true);
+  assert.equal(zeroActuals.updates.feeRevenue, 0);
+  assert.equal(zeroActuals.totalInvoiced, 0);
+});
+
+test("Cat93.12: hydrateRevenueMismatchPlaceholderInfo_ hydrates cached alerts without mutating inputs", async () => {
+  const cachedAlert = {
+    alertType: "revenue_mismatch",
+    clientName: "Acme Agency",
+    endClientName: "Gong cha Ltd",
+    jobName: "GC: General account management - 2026",
+    projectCode: "RSC-1640",
+    confirmedRow: 12,
+    revenue: "23200.00",
+    totalInvoiced: "26100.00",
+    metadata: {
+      endClientName: "Gong cha Ltd",
+      jobName: "GC: General account management - 2026",
+      projectCode: "RSC-1640",
+      confirmedRow: 12,
+    },
+  };
+  const alreadyHydrated = {
+    alertType: "revenue_mismatch",
+    clientName: "Acme Agency",
+    manualPlaceholderCount: 0,
+    metadata: { manualPlaceholderCount: 0 },
+  };
+  const unmatchedAlert = {
+    alertType: "revenue_mismatch",
+    clientName: "Unknown Co",
+    endClientName: "Missing",
+    jobName: "Missing",
+  };
+
+  const mockData = {
+    clients: [{ id: "client-1", client_name: "Acme Agency" }],
+    pulse_jobs: [
+      {
+        id: "job-1",
+        client_id: "client-1",
+        sheet_row_num: 12,
+        customer_name: "Gong cha Ltd",
+        job_name: "GC: General account management - 2026",
+        project_code: "RSC-1640",
+      },
+    ],
+    pulse_job_invoices: [
+      { id: "inv-1", client_id: "client-1", job_id: "job-1", invoice_ref: "INV-100", status: "Paid", amount: 23200, of_which_recharged: 0 },
+      { id: "inv-2", client_id: "client-1", job_id: "job-1", invoice_ref: "", status: "", amount: 2900, of_which_recharged: 0 },
+    ],
+  };
+
+  const makeBuilder = (table) => {
+    const state = { filters: {} };
+    const exec = () => {
+      let rows = [...(mockData[table] || [])];
+      if (state.filters.eq) {
+        for (const [k, v] of state.filters.eq) rows = rows.filter((r) => r[k] === v);
+      }
+      if (state.filters.in) {
+        for (const [k, vals] of state.filters.in) rows = rows.filter((r) => vals.includes(r[k]));
+      }
+      if (state.range) {
+        rows = rows.slice(state.range[0], state.range[1] + 1);
+      }
+      return Promise.resolve({ data: rows, error: null });
+    };
+    const builder = {
+      select() { return builder; },
+      eq(k, v) { (state.filters.eq ||= []).push([k, v]); return builder; },
+      in(k, vals) { (state.filters.in ||= []).push([k, vals]); return builder; },
+      order() { return builder; },
+      limit() { return exec(); },
+      range(from, to) { state.range = [from, to]; return exec(); },
+    };
+    return builder;
+  };
+
+  const mockSupabase = { from: (table) => makeBuilder(table) };
+  const inputArr = [cachedAlert, alreadyHydrated, unmatchedAlert];
+  const out = await hydrateRevenueMismatchPlaceholderInfo_(inputArr, { supabase: mockSupabase });
+
+  assert.equal(out.length, 3);
+  // Original cached alert was not mutated
+  assert.equal(cachedAlert.manualPlaceholderCount, undefined);
+  assert.equal(cachedAlert.metadata.manualPlaceholderCount, undefined);
+
+  assert.equal(out[0].jobUuid, "job-1");
+  assert.equal(out[0].manualPlaceholderCount, 1);
+  assert.equal(out[0].manualPlaceholderTotal, "2900.00");
+  assert.equal(out[0].actualTotalInvoiced, "23200.00");
+  assert.equal(out[0].metadata.manualPlaceholderCount, 1);
+  assert.equal(out[0].metadata.actualTotalInvoiced, "23200.00");
+
+  // Already hydrated & unmatched preserved
+  assert.strictEqual(out[1], alreadyHydrated);
+  assert.strictEqual(out[2], unmatchedAlert);
 });

@@ -1763,6 +1763,11 @@ export default function NonAdminAlertListView({
                           const rechDiffNum = parseFloat(m.rechargedDiff ?? alert.rechargedDiff ?? 0);
                           const diff = m.diff || alert.diff || parsed.diff;
                           const hasRechargedContext = rechExpNum > 0 || rechInvNum > 0;
+                          const manualPhCount = parseInt(m.manualPlaceholderCount ?? alert.manualPlaceholderCount ?? 0, 10) || 0;
+                          const manualPhTotal = parseFloat(m.manualPlaceholderTotal ?? alert.manualPlaceholderTotal ?? 0) || 0;
+                          const manualPhNote = manualPhCount > 0
+                            ? `Includes ${manualPhCount} manual placeholder${manualPhCount === 1 ? "" : "s"} (${formatSignedGbp(manualPhTotal, { useCommas: true })})`
+                            : "";
 
                           return (
                             <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
@@ -1778,7 +1783,15 @@ export default function NonAdminAlertListView({
                                     { label: "Fee revenue", budget: feeRevNum, actuals: feeInvNum, diff: feeInvNum - feeRevNum, signedDiff: true },
                                     { label: "Recharged expenses", budget: rechExpNum, actuals: rechInvNum, diff: rechInvNum - rechExpNum, signedDiff: true },
                                   ] : []),
-                                  { label: "Total billable", budget: parseFloat(rev || 0), actuals: parseFloat(inv || 0), diff: parseFloat(inv || 0) - parseFloat(rev || 0), signedDiff: true, isTotal: true },
+                                  {
+                                    label: "Total billable",
+                                    budget: parseFloat(rev || 0),
+                                    actuals: parseFloat(inv || 0),
+                                    ...(manualPhNote ? { actualsNote: manualPhNote } : {}),
+                                    diff: parseFloat(inv || 0) - parseFloat(rev || 0),
+                                    signedDiff: true,
+                                    isTotal: true,
+                                  },
                                 ]}
                               />
                               {diff && (

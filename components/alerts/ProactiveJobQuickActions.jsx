@@ -30,6 +30,20 @@ export default function ProactiveJobQuickActions({
   const totalInvoiced = parseFloat(m.totalInvoiced ?? alert?.totalInvoiced ?? 0) || 0;
   const showRecharged = rechargedExpenses > 0.01 || rechargedInvoiced > 0.01;
   const hasRechargedDiff = Math.abs(rechargedExpenses - rechargedInvoiced) > 0.01;
+  const manualPlaceholderCount = parseInt(m.manualPlaceholderCount ?? alert?.manualPlaceholderCount ?? 0, 10) || 0;
+  const manualPlaceholderTotal = parseFloat(m.manualPlaceholderTotal ?? alert?.manualPlaceholderTotal ?? 0) || 0;
+  const manualPlaceholderRecharged = parseFloat(m.manualPlaceholderRecharged ?? alert?.manualPlaceholderRecharged ?? 0) || 0;
+  const hasManualPlaceholders = manualPlaceholderCount > 0;
+  const actualTotalInvoiced = parseFloat(
+    m.actualTotalInvoiced ?? alert?.actualTotalInvoiced ?? Math.max(0, totalInvoiced - manualPlaceholderTotal)
+  ) || 0;
+  const actualRechargedInvoiced = parseFloat(
+    m.actualRechargedInvoiced ?? alert?.actualRechargedInvoiced ?? Math.max(0, rechargedInvoiced - manualPlaceholderRecharged)
+  ) || 0;
+  const actualFeeInvoiced = parseFloat(
+    m.actualFeeInvoiced ?? alert?.actualFeeInvoiced ?? Math.max(0, actualTotalInvoiced - actualRechargedInvoiced)
+  ) || 0;
+  const hasActualRechargedDiff = Math.abs(rechargedExpenses - actualRechargedInvoiced) > 0.01;
 
   const directCostsBudget = parseFloat(m.directCosts ?? alert?.directCosts ?? 0) || 0;
   const totalExpenses = parseFloat(m.totalExpenses ?? alert?.totalExpenses ?? 0) || 0;
@@ -206,6 +220,30 @@ export default function ProactiveJobQuickActions({
                   ? `Match budget to invoiced (${formatSignedGbp(totalInvoiced, { useCommas: true })})`
                   : `Match revenue to invoiced (${formatSignedGbp(feeInvoiced, { useCommas: true })})`}
             </button>
+            {hasManualPlaceholders && (
+              <button
+                type="button"
+                className="triage-btn"
+                disabled={isBusy}
+                onClick={() =>
+                  submitAdjustment({
+                    mode: "match_actual_invoices_remove_placeholders",
+                    includeRecharged: hasActualRechargedDiff,
+                  })
+                }
+                style={{
+                  fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                  backgroundColor: "#ffffff", color: "#1e40af", border: "1px solid #93c5fd", borderRadius: "5px",
+                  cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
+                }}
+              >
+                {busyMode === "match_actual_invoices_remove_placeholders"
+                  ? "Updating..."
+                  : hasActualRechargedDiff
+                    ? `Match budget to actual invoices (${formatSignedGbp(actualTotalInvoiced, { useCommas: true })}) & remove placeholders`
+                    : `Match revenue to actual invoices (${formatSignedGbp(actualFeeInvoiced, { useCommas: true })}) & remove placeholders`}
+              </button>
+            )}
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
             <span style={{ fontSize: "11px", color: "#475569", fontWeight: "500" }}>

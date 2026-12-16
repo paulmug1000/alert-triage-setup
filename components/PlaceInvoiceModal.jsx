@@ -5,22 +5,7 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/u
 import { useModalEscape } from "../hooks/useModalEscape";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import { extractSplitMonths } from "../services/splitHelper";
-import { isPlaceholderInvoice, isDraftInvoice, isVariableRetainerRow, parseSheetDate, isNoEndDateSentinel } from "../utils/helpers";
-
-const parseAnyDate = (val) => {
-  if (!val) return null;
-  if (val instanceof Date) return isNaN(val.getTime()) ? null : val;
-  const parsed = parseSheetDate(val);
-  if (parsed && !isNaN(parsed.getTime())) return parsed;
-  const d = new Date(val);
-  return isNaN(d.getTime()) ? null : d;
-};
-
-const formatDateShort = (d) => {
-  if (!d || isNaN(d.getTime())) return "";
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  return `${d.getDate()}-${months[d.getMonth()]}-${d.getFullYear()}`;
-};
+import { isPlaceholderInvoice, isDraftInvoice, isVariableRetainerRow, evaluateInvoicePlacementDateMismatch } from "../utils/helpers";
 
 const parseMoney = (v) => {
   const n = parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
@@ -166,73 +151,27 @@ export default function PlaceInvoiceModal({
     );
   }, [job]);
 
+  const effectiveIsRetainer = useMemo(() => {
+    const parentRow = job?.rows?.[0] || null;
+    const typeStr = String(
+      parentRow?.projectRetainer || job?.projectRetainer || job?.type || ""
+    ).trim().toLowerCase();
+    return Boolean(isRetainer || isVarRetainer || typeStr.includes("retainer"));
+  }, [isRetainer, isVarRetainer, job]);
+
   const extRevLink = job?.externalSheetLinks?.revenue || job?.rows?.[0]?.externalSheetLinks?.revenue || null;
   const hasExtRevLink = Boolean(extRevLink?.spreadsheetId);
 
-  const dateMismatch = useMemo(() => {
-    const rawStart = job?.rows?.[0]?.startDate || job?.startDate || "";
-    const rawEnd = job?.rows?.[0]?.endDate || job?.endDate || "";
-    const jobStart = parseAnyDate(rawStart);
-    const jobEnd = isNoEndDateSentinel(rawEnd) ? null : parseAnyDate(rawEnd);
-    if (!jobStart && !jobEnd) return null;
-
-    const isSingleMonthWindow = Boolean(
-      isVarRetainer ||
-      (jobStart && jobEnd && jobStart.getFullYear() === jobEnd.getFullYear() && jobStart.getMonth() === jobEnd.getMonth())
-    );
-
-    let worst = null;
-    for (const inv of invoiceList) {
-      const invDate = parseAnyDate(inv?.sentDate);
-      if (!invDate) continue;
-      if (isSingleMonthWindow && jobStart) {
-        const monthDiff = (invDate.getFullYear() - jobStart.getFullYear()) * 12 + (invDate.getMonth() - jobStart.getMonth());
-        const absMonths = Math.abs(monthDiff);
-        if (absMonths >= 2) {
-          const diffYear = invDate.getFullYear() !== jobStart.getFullYear();
-          const requireAck = absMonths >= 3 || diffYear;
-          const candidate = {
-            invNo: inv?.invoiceNo || "",
-            invDateStr: formatDateShort(invDate),
-            jobWindowStr: rawEnd ? `${rawStart} to ${rawEnd}` : rawStart,
-            absMonths,
-            diffYear,
-            requireAck,
-            message: `Invoice #${inv?.invoiceNo || "N/A"} is dated ${formatDateShort(invDate)}, which is ${absMonths} month${absMonths === 1 ? "" : "s"} ${monthDiff > 0 ? "after" : "before"} this retainer month (${rawStart}${rawEnd ? ` to ${rawEnd}` : ""}).`,
-          };
-          if (!worst || candidate.absMonths > worst.absMonths) worst = candidate;
-        }
-      } else {
-        const msPerDay = 86400000;
-        if (jobStart && invDate.getTime() < jobStart.getTime() - 60 * msPerDay) {
-          const daysBefore = Math.round((jobStart.getTime() - invDate.getTime()) / msPerDay);
-          const requireAck = daysBefore > 90;
-          const candidate = {
-            invNo: inv?.invoiceNo || "",
-            invDateStr: formatDateShort(invDate),
-            jobWindowStr: rawEnd ? `${rawStart} to ${rawEnd}` : rawStart,
-            absMonths: Math.max(2, Math.round(daysBefore / 30)),
-            requireAck,
-            message: `Invoice #${inv?.invoiceNo || "N/A"} is dated ${formatDateShort(invDate)}, which is ${daysBefore} days before the job start date (${rawStart}).`,
-          };
-          if (!worst || candidate.absMonths > worst.absMonths) worst = candidate;
-        } else if (jobEnd && invDate.getTime() > jobEnd.getTime() + 90 * msPerDay) {
-          const daysAfter = Math.round((invDate.getTime() - jobEnd.getTime()) / msPerDay);
-          const requireAck = daysAfter > 120;
-          const candidate = {
-            invNo: inv?.invoiceNo || "",
-            invDateStr: formatDateShort(invDate),
-            jobWindowStr: rawStart ? `${rawStart} to ${rawEnd}` : rawEnd,
-            absMonths: Math.max(3, Math.round(daysAfter / 30)),
-            requireAck,
-            message: `Invoice #${inv?.invoiceNo || "N/A"} is dated ${formatDateShort(invDate)}, which is ${daysAfter} days after the job end date (${rawEnd}).`,
-          };
-          if (!worst || candidate.absMonths > worst.absMonths) worst = candidate;
-        }
-      }
-    }
-    return worst;
-  }, [invoiceList, job, isVarRetainer]);
+  const dateMismatch = useMemo(
+    () =>
+      evaluateInvoicePlacementDateMismatch({
+        invoiceList,
+        job,
+        isRetainer: effectiveIsRetainer,
+        isVarRetainer,
+      }),
+    [invoiceList, job, effectiveIsRetainer, isVarRetainer]
+  );
 
   const [perInvoiceRech, setPerInvoiceRech] = useState(() => ({}));
   const [excessChoice, setExcessChoice] = useState("increase_revenue");
@@ -645,7 +584,7 @@ export default function PlaceInvoiceModal({
   };
 
   const displayTargetMonth =
-    isRetainer &&
+    effectiveIsRetainer &&
     (monthLabel || slotLabel) &&
     !isPlaceholderInvoice(monthLabel || slotLabel) &&
     !String(monthLabel || slotLabel).toLowerCase().includes("invoice") &&
@@ -1155,7 +1094,7 @@ export default function PlaceInvoiceModal({
               Date mismatch warning
             </div>
             <div style={{ lineHeight: 1.45 }}>
-              {dateMismatch.message} Please double-check you are placing this invoice on the intended {isVarRetainer ? "retainer month" : "job"}.
+              {dateMismatch.message} Please double-check you are placing this invoice on the intended {dateMismatch.isRetainerMonth ? "retainer month" : "job"}.
             </div>
             {dateMismatch.requireAck && (
               <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #fde68a", cursor: "pointer", fontWeight: "600", color: "#78350f" }}>

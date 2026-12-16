@@ -1609,7 +1609,7 @@ export function stampAndNormalizeAlertsForParity_(alerts = []) {
         delete a.periodYm;
         delete meta.periodYm;
       }
-      if (a.alertType === "uninvoiced_revenue") {
+      if (a.alertType === "uninvoiced_revenue" || a.alertType === "revenue_mismatch") {
         delete a.jobUuid;
         delete meta.jobUuid;
       }

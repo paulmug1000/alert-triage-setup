@@ -21,6 +21,7 @@ const {
   extractProjectCodeFromLineText,
   normalizeMissingInvoiceLineItems,
   buildLineNewJobDefaults,
+  evaluateInvoicePlacementDateMismatch,
 } = await import("../../utils/helpers.js");
 
 function makeFullConfirmedHeaders() {
@@ -803,4 +804,51 @@ test("Cat29.9: Browser-safe line helpers extract project codes safely, preserve 
   assert.equal(def3.projectCode, "");
   assert.equal(def3.jobName, "Brand facts and llms.txt");
   assert.equal(def3.vatAmount, 0);
+});
+
+test("Cat29.10: evaluateInvoicePlacementDateMismatch only applies retainer-month phrasing and thresholds to retainers, not same-month projects", () => {
+  const sameMonthProject = {
+    client: "Gong cha Ltd",
+    jobName: "Short Oct Project",
+    projectRetainer: "Project",
+    rows: [{ rowNum: 10, startDate: "22-Oct-26", endDate: "27-Oct-26", projectRetainer: "Project" }],
+  };
+
+  // Same-month Project with invoice 49 days after end date (<= 90 days): no warning and no "retainer month" wording
+  const withinWindow = evaluateInvoicePlacementDateMismatch({
+    invoiceList: [{ invoiceNo: "1234", sentDate: "15-Dec-2026" }],
+    job: sameMonthProject,
+    isRetainer: false,
+  });
+  assert.equal(withinWindow, null);
+
+  // Same-month Project with invoice > 90 days after end date: warns as a job end-date mismatch, never a retainer
+  const farAfterProject = evaluateInvoicePlacementDateMismatch({
+    invoiceList: [{ invoiceNo: "1234", sentDate: "15-Feb-2027" }],
+    job: sameMonthProject,
+    isRetainer: false,
+  });
+  assert.ok(farAfterProject);
+  assert.equal(farAfterProject.isRetainerMonth, false);
+  assert.equal(farAfterProject.requireAck, false);
+  assert.ok(farAfterProject.message.includes("days after the job end date (27-Oct-26)"));
+  assert.equal(/retainer/i.test(farAfterProject.message), false);
+
+  // Variable Retainer or single-month Retainer: uses retainer-month check and phrasing
+  const singleMonthRetainer = {
+    client: "Gong cha Ltd",
+    jobName: "Monthly Support Retainer",
+    projectRetainer: "Retainer",
+    isVariableRetainer: true,
+    rows: [{ rowNum: 20, startDate: "1-Oct-26", endDate: "31-Oct-26", projectRetainer: "Retainer", isVariableRetainer: true }],
+  };
+  const retainerMismatch = evaluateInvoicePlacementDateMismatch({
+    invoiceList: [{ invoiceNo: "1234", sentDate: "15-Dec-2026" }],
+    job: singleMonthRetainer,
+    isRetainer: true,
+    isVarRetainer: true,
+  });
+  assert.ok(retainerMismatch);
+  assert.equal(retainerMismatch.isRetainerMonth, true);
+  assert.ok(retainerMismatch.message.includes("2 months after this retainer month (1-Oct-26 to 31-Oct-26)"));
 });

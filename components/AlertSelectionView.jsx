@@ -1956,6 +1956,17 @@ export default function AlertSelectionView({
           ...(upd.feeRevenue !== undefined ? { feeRevenue: String(upd.feeRevenue) } : {}),
           ...(upd.rechargedExpenses !== undefined ? { rechargedExpenses: String(upd.rechargedExpenses) } : {}),
           ...(upd.billableBudget !== undefined ? { billableBudget: String(upd.billableBudget), revenue: String(upd.billableBudget) } : {}),
+          ...(data.billableBudget !== undefined && upd.billableBudget === undefined ? { billableBudget: String(data.billableBudget), revenue: String(data.billableBudget) } : {}),
+          ...(data.totalInvoiced !== undefined ? { totalInvoiced: String(Number(data.totalInvoiced).toFixed(2)) } : {}),
+          ...(data.feeInvoiced !== undefined ? { feeInvoiced: String(Number(data.feeInvoiced).toFixed(2)) } : {}),
+          ...(data.rechargedInvoiced !== undefined ? { rechargedInvoiced: String(Number(data.rechargedInvoiced).toFixed(2)) } : {}),
+          ...(data.manualPlaceholderCount !== undefined ? { manualPlaceholderCount: Number(data.manualPlaceholderCount) } : {}),
+          ...(data.manualPlaceholderTotal !== undefined ? { manualPlaceholderTotal: String(Number(data.manualPlaceholderTotal).toFixed(2)) } : {}),
+          ...(data.manualPlaceholderFee !== undefined ? { manualPlaceholderFee: String(Number(data.manualPlaceholderFee).toFixed(2)) } : {}),
+          ...(data.manualPlaceholderRecharged !== undefined ? { manualPlaceholderRecharged: String(Number(data.manualPlaceholderRecharged).toFixed(2)) } : {}),
+          ...(data.actualTotalInvoiced !== undefined ? { actualTotalInvoiced: String(Number(data.actualTotalInvoiced).toFixed(2)) } : {}),
+          ...(data.actualFeeInvoiced !== undefined ? { actualFeeInvoiced: String(Number(data.actualFeeInvoiced).toFixed(2)) } : {}),
+          ...(data.actualRechargedInvoiced !== undefined ? { actualRechargedInvoiced: String(Number(data.actualRechargedInvoiced).toFixed(2)) } : {}),
           ...(upd.directCosts !== undefined ? { directCosts: String(upd.directCosts) } : {}),
           ...(upd.startDateSheet ? { startDate: String(upd.startDateSheet) } : {}),
           ...(upd.endDateSheet ? { endDate: String(upd.endDateSheet) } : {}),
@@ -1970,6 +1981,16 @@ export default function AlertSelectionView({
           ...(nextMeta.feeRevenue !== undefined ? { feeRevenue: nextMeta.feeRevenue } : {}),
           ...(nextMeta.rechargedExpenses !== undefined ? { rechargedExpenses: nextMeta.rechargedExpenses } : {}),
           ...(nextMeta.billableBudget !== undefined ? { billableBudget: nextMeta.billableBudget, revenue: nextMeta.billableBudget } : {}),
+          ...(nextMeta.totalInvoiced !== undefined ? { totalInvoiced: nextMeta.totalInvoiced } : {}),
+          ...(nextMeta.feeInvoiced !== undefined ? { feeInvoiced: nextMeta.feeInvoiced } : {}),
+          ...(nextMeta.rechargedInvoiced !== undefined ? { rechargedInvoiced: nextMeta.rechargedInvoiced } : {}),
+          ...(nextMeta.manualPlaceholderCount !== undefined ? { manualPlaceholderCount: nextMeta.manualPlaceholderCount } : {}),
+          ...(nextMeta.manualPlaceholderTotal !== undefined ? { manualPlaceholderTotal: nextMeta.manualPlaceholderTotal } : {}),
+          ...(nextMeta.manualPlaceholderFee !== undefined ? { manualPlaceholderFee: nextMeta.manualPlaceholderFee } : {}),
+          ...(nextMeta.manualPlaceholderRecharged !== undefined ? { manualPlaceholderRecharged: nextMeta.manualPlaceholderRecharged } : {}),
+          ...(nextMeta.actualTotalInvoiced !== undefined ? { actualTotalInvoiced: nextMeta.actualTotalInvoiced } : {}),
+          ...(nextMeta.actualFeeInvoiced !== undefined ? { actualFeeInvoiced: nextMeta.actualFeeInvoiced } : {}),
+          ...(nextMeta.actualRechargedInvoiced !== undefined ? { actualRechargedInvoiced: nextMeta.actualRechargedInvoiced } : {}),
           ...(nextMeta.directCosts !== undefined ? { directCosts: nextMeta.directCosts } : {}),
           ...(nextMeta.startDate !== undefined ? { startDate: nextMeta.startDate } : {}),
           ...(nextMeta.endDate !== undefined ? { endDate: nextMeta.endDate } : {}),
@@ -4152,6 +4173,11 @@ export default function AlertSelectionView({
                                       const rechDiffNum = parseFloat(m.rechargedDiff ?? alert.rechargedDiff ?? 0);
                                       const diff = m.diff || alert.diff || parsed.diff;
                                       const hasRechargedContext = rechExpNum > 0 || rechInvNum > 0;
+                                      const manualPhCount = parseInt(m.manualPlaceholderCount ?? alert.manualPlaceholderCount ?? 0, 10) || 0;
+                                      const manualPhTotal = parseFloat(m.manualPlaceholderTotal ?? alert.manualPlaceholderTotal ?? 0) || 0;
+                                      const manualPhNote = manualPhCount > 0
+                                        ? `Includes ${manualPhCount} manual placeholder${manualPhCount === 1 ? "" : "s"} (${formatSignedGbp(manualPhTotal, { useCommas: true })})`
+                                        : "";
 
                                       return (
                                         <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
@@ -4167,7 +4193,15 @@ export default function AlertSelectionView({
                                                 { label: "Fee revenue", budget: feeRevNum, actuals: feeInvNum, diff: feeInvNum - feeRevNum, signedDiff: true },
                                                 { label: "Recharged expenses", budget: rechExpNum, actuals: rechInvNum, diff: rechInvNum - rechExpNum, signedDiff: true },
                                               ] : []),
-                                              { label: "Total billable", budget: parseFloat(rev || 0), actuals: parseFloat(inv || 0), diff: parseFloat(inv || 0) - parseFloat(rev || 0), signedDiff: true, isTotal: true },
+                                              {
+                                                label: "Total billable",
+                                                budget: parseFloat(rev || 0),
+                                                actuals: parseFloat(inv || 0),
+                                                ...(manualPhNote ? { actualsNote: manualPhNote } : {}),
+                                                diff: parseFloat(inv || 0) - parseFloat(rev || 0),
+                                                signedDiff: true,
+                                                isTotal: true,
+                                              },
                                             ]}
                                           />
                                           {diff && (

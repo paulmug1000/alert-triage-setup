@@ -69,6 +69,28 @@ export function isPlaceholderInvoice(ref, status) {
   );
 }
 
+/**
+ * Classifies an invoice slot for `revenue_mismatch` calculations into:
+ * - real/actual invoice (including drafts with real numbers & credit notes)
+ * - automatic placeholder (`PLACE-INV-...`)
+ * - manual placeholder (blank ref without Sent/Paid/Overdue status, `MANUAL-INV-...`, `NO REF`, `REF`, `-`, `PLACEHOLDER`, etc.)
+ */
+export function classifyRevenueMismatchInvoiceSlot(ref, status) {
+  const refStr = String(
+    typeof ref === "object" && ref !== null ? (ref.ref ?? ref.invoice_ref ?? "") : (ref ?? "")
+  ).trim();
+  const statusStr = String(
+    typeof ref === "object" && ref !== null ? (ref.status ?? "") : (status ?? "")
+  ).trim();
+  const stLow = statusStr.toLowerCase();
+  const isSentOrPaid = stLow.includes("sent") || stLow.includes("paid") || stLow.includes("overdue");
+  // A blank-ref invoice explicitly marked Sent/Paid/Overdue is treated as real, not a manual placeholder
+  const isPlaceholder = isPlaceholderInvoice(refStr, statusStr) && !(refStr === "" && isSentOrPaid);
+  const isAutoPlaceholder = isPlaceholder && /^PLACE-INV/i.test(refStr);
+  const isManualPlaceholder = isPlaceholder && !isAutoPlaceholder;
+  return { isPlaceholder, isAutoPlaceholder, isManualPlaceholder };
+}
+
 export function isPlaceholderExpense(appId, description, status) {
   const id = String(typeof appId === "object" ? (appId?.transactionId || appId?.appId || appId?.id || appId?.ref || "") : appId || "").trim().toUpperCase();
   const desc = String(typeof appId === "object" ? (appId?.description || appId?.desc || appId?.rawDesc || "") : description || "").trim().toUpperCase();
@@ -6215,6 +6237,114 @@ export function buildLineNewJobDefaults(line, parentInvoice = {}) {
     detectedRechargedAmount,
     vatAmount,
   };
+}
+
+const parsePlacementDate_ = (val) => {
+  if (!val) return null;
+  if (val instanceof Date) return isNaN(val.getTime()) ? null : val;
+  const parsed = parseSheetDate(val);
+  if (parsed && !isNaN(parsed.getTime())) return parsed;
+  const d = new Date(val);
+  return isNaN(d.getTime()) ? null : d;
+};
+
+const formatPlacementDateShort_ = (d) => {
+  if (!d || isNaN(d.getTime())) return "";
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${d.getDate()}-${months[d.getMonth()]}-${d.getFullYear()}`;
+};
+
+/**
+ * Evaluates whether an invoice's sentDate falls materially outside a target job or retainer month's date window.
+ */
+export function evaluateInvoicePlacementDateMismatch({
+  invoiceList = [],
+  job = null,
+  isRetainer = false,
+  isVarRetainer = false,
+} = {}) {
+  const parentRow = job?.rows?.[0] || null;
+  const effectiveVarRet = Boolean(
+    isVarRetainer ||
+    job?.isVariableRetainer ||
+    parentRow?.isVariableRetainer ||
+    isVariableRetainerRow(parentRow || job)
+  );
+  const typeStr = String(
+    parentRow?.projectRetainer || job?.projectRetainer || job?.type || ""
+  ).trim().toLowerCase();
+  const effectiveIsRetainer = Boolean(isRetainer || effectiveVarRet || typeStr.includes("retainer"));
+
+  const rawStart = parentRow?.startDate || job?.startDate || "";
+  const rawEnd = parentRow?.endDate || job?.endDate || "";
+  const jobStart = parsePlacementDate_(rawStart);
+  const jobEnd = isNoEndDateSentinel(rawEnd) ? null : parsePlacementDate_(rawEnd);
+  if (!jobStart && !jobEnd) return null;
+
+  const isSingleMonthRetainerWindow = Boolean(
+    effectiveVarRet ||
+    (effectiveIsRetainer &&
+      jobStart &&
+      jobEnd &&
+      jobStart.getFullYear() === jobEnd.getFullYear() &&
+      jobStart.getMonth() === jobEnd.getMonth())
+  );
+
+  let worst = null;
+  const list = Array.isArray(invoiceList) ? invoiceList : [];
+  for (const inv of list) {
+    const invDate = parsePlacementDate_(inv?.sentDate);
+    if (!invDate) continue;
+    if (isSingleMonthRetainerWindow && jobStart) {
+      const monthDiff = (invDate.getFullYear() - jobStart.getFullYear()) * 12 + (invDate.getMonth() - jobStart.getMonth());
+      const absMonths = Math.abs(monthDiff);
+      if (absMonths >= 2) {
+        const diffYear = invDate.getFullYear() !== jobStart.getFullYear();
+        const requireAck = absMonths >= 3 || diffYear;
+        const candidate = {
+          invNo: inv?.invoiceNo || "",
+          invDateStr: formatPlacementDateShort_(invDate),
+          jobWindowStr: rawEnd ? `${rawStart} to ${rawEnd}` : rawStart,
+          absMonths,
+          diffYear,
+          requireAck,
+          isRetainerMonth: true,
+          message: `Invoice #${inv?.invoiceNo || "N/A"} is dated ${formatPlacementDateShort_(invDate)}, which is ${absMonths} month${absMonths === 1 ? "" : "s"} ${monthDiff > 0 ? "after" : "before"} this retainer month (${rawStart}${rawEnd ? ` to ${rawEnd}` : ""}).`,
+        };
+        if (!worst || candidate.absMonths > worst.absMonths) worst = candidate;
+      }
+    } else {
+      const msPerDay = 86400000;
+      if (jobStart && invDate.getTime() < jobStart.getTime() - 60 * msPerDay) {
+        const daysBefore = Math.round((jobStart.getTime() - invDate.getTime()) / msPerDay);
+        const requireAck = daysBefore > 90;
+        const candidate = {
+          invNo: inv?.invoiceNo || "",
+          invDateStr: formatPlacementDateShort_(invDate),
+          jobWindowStr: rawEnd ? `${rawStart} to ${rawEnd}` : rawStart,
+          absMonths: Math.max(2, Math.round(daysBefore / 30)),
+          requireAck,
+          isRetainerMonth: false,
+          message: `Invoice #${inv?.invoiceNo || "N/A"} is dated ${formatPlacementDateShort_(invDate)}, which is ${daysBefore} days before the job start date (${rawStart}).`,
+        };
+        if (!worst || candidate.absMonths > worst.absMonths) worst = candidate;
+      } else if (jobEnd && invDate.getTime() > jobEnd.getTime() + 90 * msPerDay) {
+        const daysAfter = Math.round((invDate.getTime() - jobEnd.getTime()) / msPerDay);
+        const requireAck = daysAfter > 120;
+        const candidate = {
+          invNo: inv?.invoiceNo || "",
+          invDateStr: formatPlacementDateShort_(invDate),
+          jobWindowStr: rawStart ? `${rawStart} to ${rawEnd}` : rawEnd,
+          absMonths: Math.max(3, Math.round(daysAfter / 30)),
+          requireAck,
+          isRetainerMonth: false,
+          message: `Invoice #${inv?.invoiceNo || "N/A"} is dated ${formatPlacementDateShort_(invDate)}, which is ${daysAfter} days after the job end date (${rawEnd}).`,
+        };
+        if (!worst || candidate.absMonths > worst.absMonths) worst = candidate;
+      }
+    }
+  }
+  return worst;
 }
 
 

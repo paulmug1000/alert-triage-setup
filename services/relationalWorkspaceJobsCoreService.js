@@ -13,6 +13,7 @@ import {
   canonicalizeExpenseStatus,
   stripSheetTextEscape,
   isPlaceholderInvoice,
+  classifyRevenueMismatchInvoiceSlot,
   isPlaceholderExpense,
   parseVariableRetainerTag,
   isFixedScheduleRetainer,
@@ -4414,5 +4415,132 @@ export async function updateExpenseSlotDirect({
     endClient: reconcRes.job.customer_name || "",
     jobName: reconcRes.job.job_name || "",
     didInvalidateCache: true,
+  };
+}
+
+/**
+ * Removes all placeholder invoice slots (manual placeholders and stale auto placeholders)
+ * from a Confirmed or Pipeline job, repacks remaining real invoices, syncs Supabase +
+ * live Google Sheet Bridge, and leaves zero placeholders when job revenue matches actuals.
+ */
+export async function removePlaceholderInvoicesFromJobDirect({
+  clientSheetId,
+  masterSheetId = "",
+  clientName = "",
+  tabName = "Confirmed",
+  jobUuid = null,
+  rowNum = null,
+}) {
+  const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
+  if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
+  if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = masterSheetId;
+
+  const supabase = getSupabaseAdmin();
+  const job = await resolveJobByUuidOrRowDirect_({
+    sbCtx,
+    supabase,
+    tabName,
+    jobUuid,
+    rowNum,
+  });
+  if (!job?.id) return { handled: false };
+
+  const isRetainerJob = Boolean(
+    job.retainer_series_id || String(job.job_type || "").toLowerCase().includes("retainer")
+  );
+  if (isRetainerJob) {
+    return {
+      handled: true,
+      success: false,
+      statusCode: 400,
+      error: "Placeholder removal is not supported for retainers.",
+    };
+  }
+
+  const tolerances = await getToleranceValues(null, sbCtx.masterSheetId || clientSheetId, {
+    clientName: sbCtx.clientName,
+    clientId: sbCtx.clientId,
+  }).catch(() => null);
+
+  const reconcRes = await reconcileAndPersistJobSlotsDirect_({
+    sbCtx,
+    supabase,
+    tabName,
+    job,
+    normalizeKind: "invoice",
+    tolerances,
+    repackSlots: true,
+    mutateProjectedGridFn: async ({ group, valuesGrid, notesGrid, writeCell }) => {
+      const width = tabName === "Confirmed" ? 7 : 5;
+      let removedManualCount = 0;
+      let removedAutoCount = 0;
+      let removedTotalCount = 0;
+      let notesChanged = false;
+
+      for (const vRowNum of group.allRowNums) {
+        const r0 = vRowNum - 1;
+        const vRow = valuesGrid[r0] || [];
+        for (const baseCol of [41, 48, 55]) {
+          const amt = parseFloat(String(vRow[baseCol] ?? "").replace(/[£$€,\s]/g, "")) || 0;
+          const ref = String(vRow[baseCol + 1] ?? "").trim();
+          const sent = String(vRow[baseCol + 2] ?? "").trim();
+          const status = String(vRow[baseCol + 4] ?? "").trim();
+          const rech = tabName === "Confirmed"
+            ? (parseFloat(String(vRow[baseCol + 5] ?? "").replace(/[£$€,\s]/g, "")) || 0)
+            : 0;
+
+          if (!ref && Math.abs(amt) < 0.005 && Math.abs(rech) < 0.005 && !sent && !status) {
+            continue;
+          }
+
+          const cls = classifyRevenueMismatchInvoiceSlot(ref, status);
+          if (cls.isPlaceholder) {
+            for (let k = 0; k < width; k++) {
+              writeCell(r0, baseCol + k, "");
+            }
+            if (clearSlotNotesInVirtualGrid_(notesGrid, r0, baseCol, width)) {
+              notesChanged = true;
+            }
+            removedTotalCount++;
+            if (cls.isManualPlaceholder) removedManualCount++;
+            else removedAutoCount++;
+          }
+        }
+      }
+
+      if (removedTotalCount === 0) {
+        return {
+          shortCircuitResult: {
+            handled: true,
+            success: true,
+            noOp: true,
+            jobUuid: job.id,
+            removedManualCount: 0,
+            removedAutoCount: 0,
+            removedTotalCount: 0,
+          },
+        };
+      }
+
+      return {
+        removedManualCount,
+        removedAutoCount,
+        removedTotalCount,
+        notesChanged,
+        pruneEmptyChildRows: true,
+      };
+    },
+  });
+
+  if (!reconcRes?.handled) return { handled: false };
+  if (reconcRes.noOp) return reconcRes;
+
+  return {
+    handled: true,
+    success: true,
+    jobUuid: reconcRes.job?.id || job.id,
+    removedManualCount: reconcRes.mutRes?.removedManualCount || 0,
+    removedAutoCount: reconcRes.mutRes?.removedAutoCount || 0,
+    removedTotalCount: reconcRes.mutRes?.removedTotalCount || 0,
   };
 }

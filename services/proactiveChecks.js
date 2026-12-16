@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import { isPlaceholderInvoice, isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, isVariableRetainerRow, isFixedScheduleRetainer, parseVariableRetainerTag, computeInclusiveRetainerMonths, sanitizeSpreadsheetTerms, isNoEndDateSentinel } from "../utils/helpers.js";
+import { isPlaceholderInvoice, classifyRevenueMismatchInvoiceSlot, isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, isVariableRetainerRow, isFixedScheduleRetainer, parseVariableRetainerTag, computeInclusiveRetainerMonths, sanitizeSpreadsheetTerms, isNoEndDateSentinel } from "../utils/helpers.js";
 import { serialToDate, formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { withRetry, colIndexToLetter, applySheetFontFormat, getSheetGid, sanitizeFormulaInput } from "./sheetsClient.js";
 import { formatTextForSheetUserEntered } from "../utils/helpers.js";
@@ -45,7 +45,7 @@ import {
   provisionPlCategoryInOutgoingsDirect,
   updatePartPaidDateDirect,
 } from "./relationalWorkspaceService.js";
-import { updateJobFieldsDirect } from "./relationalWorkspaceJobsCoreService.js";
+import { updateJobFieldsDirect, removePlaceholderInvoicesFromJobDirect } from "./relationalWorkspaceJobsCoreService.js";
 
 export function formatAccountingToolName_(rawTool) {
   const s = String(rawTool || "").trim();
@@ -150,16 +150,68 @@ export function detectPeriodMultiplier_(childRow, monthlyRevenue) {
 export function sumInvSlotBreakdown_(row) {
   let total = 0;
   let rechargedTotal = 0;
-  const slotPairs = [[41, 46], [48, 53], [55, 60]];
-  for (let s = 0; s < slotPairs.length; s++) {
-    const [amtIdx, rechIdx] = slotPairs[s];
-    total += parseMoney_(row?.[amtIdx]);
-    rechargedTotal += parseMoney_(row?.[rechIdx]);
+  let actualTotal = 0;
+  let actualRechargedTotal = 0;
+  let manualPlaceholderCount = 0;
+  let manualPlaceholderTotal = 0;
+  let manualPlaceholderRecharged = 0;
+  let autoPlaceholderCount = 0;
+  let autoPlaceholderTotal = 0;
+  let autoPlaceholderRecharged = 0;
+  const slots = [
+    { amtIdx: 41, refIdx: 42, statusIdx: 45, rechIdx: 46 },
+    { amtIdx: 48, refIdx: 49, statusIdx: 52, rechIdx: 53 },
+    { amtIdx: 55, refIdx: 56, statusIdx: 59, rechIdx: 60 },
+  ];
+  for (let s = 0; s < slots.length; s++) {
+    const { amtIdx, refIdx, statusIdx, rechIdx } = slots[s];
+    const amt = parseMoney_(row?.[amtIdx]);
+    const rech = parseMoney_(row?.[rechIdx]);
+    total += amt;
+    rechargedTotal += rech;
+    if (Math.abs(amt) > 0.004 || Math.abs(rech) > 0.004) {
+      const cls = classifyRevenueMismatchInvoiceSlot(row?.[refIdx], row?.[statusIdx]);
+      if (cls.isManualPlaceholder) {
+        manualPlaceholderCount++;
+        manualPlaceholderTotal += amt;
+        manualPlaceholderRecharged += rech;
+      } else if (cls.isAutoPlaceholder) {
+        autoPlaceholderCount++;
+        autoPlaceholderTotal += amt;
+        autoPlaceholderRecharged += rech;
+      } else {
+        actualTotal += amt;
+        actualRechargedTotal += rech;
+      }
+    }
   }
-  total = Math.round(total * 100) / 100;
-  rechargedTotal = Math.round(rechargedTotal * 100) / 100;
-  const feeTotal = Math.round((total - rechargedTotal) * 100) / 100;
-  return { total, rechargedTotal, feeTotal };
+  const r2 = (n) => Math.round(n * 100) / 100;
+  total = r2(total);
+  rechargedTotal = r2(rechargedTotal);
+  const feeTotal = r2(total - rechargedTotal);
+  actualTotal = r2(actualTotal);
+  actualRechargedTotal = r2(actualRechargedTotal);
+  const actualFeeTotal = r2(actualTotal - actualRechargedTotal);
+  manualPlaceholderTotal = r2(manualPlaceholderTotal);
+  manualPlaceholderRecharged = r2(manualPlaceholderRecharged);
+  const manualPlaceholderFeeTotal = r2(manualPlaceholderTotal - manualPlaceholderRecharged);
+  autoPlaceholderTotal = r2(autoPlaceholderTotal);
+  autoPlaceholderRecharged = r2(autoPlaceholderRecharged);
+  return {
+    total,
+    rechargedTotal,
+    feeTotal,
+    actualTotal,
+    actualRechargedTotal,
+    actualFeeTotal,
+    manualPlaceholderCount,
+    manualPlaceholderTotal,
+    manualPlaceholderRecharged,
+    manualPlaceholderFeeTotal,
+    autoPlaceholderCount,
+    autoPlaceholderTotal,
+    autoPlaceholderRecharged,
+  };
 }
 
 export function sumInvSlotAmounts_(row) {
@@ -1285,24 +1337,49 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
         const jobRows0 = collectJobRows_(data, r);
         let totalInvoiced0 = 0;
         let rechargedInvoiced0 = 0;
+        let actualTotalInvoiced0 = 0;
+        let actualRechargedInvoiced0 = 0;
+        let manualPlaceholderCount0 = 0;
+        let manualPlaceholderTotal0 = 0;
+        let manualPlaceholderRecharged0 = 0;
+        let autoPlaceholderCount0 = 0;
+        let autoPlaceholderTotal0 = 0;
         for (let jr0 = 0; jr0 < jobRows0.length; jr0++) {
           const bd0 = sumInvSlotBreakdown_(jobRows0[jr0].row);
           totalInvoiced0 += bd0.total;
           rechargedInvoiced0 += bd0.rechargedTotal;
+          actualTotalInvoiced0 += bd0.actualTotal;
+          actualRechargedInvoiced0 += bd0.actualRechargedTotal;
+          manualPlaceholderCount0 += bd0.manualPlaceholderCount;
+          manualPlaceholderTotal0 += bd0.manualPlaceholderTotal;
+          manualPlaceholderRecharged0 += bd0.manualPlaceholderRecharged;
+          autoPlaceholderCount0 += bd0.autoPlaceholderCount;
+          autoPlaceholderTotal0 += bd0.autoPlaceholderTotal;
         }
         totalInvoiced0 = Math.round(totalInvoiced0 * 100) / 100;
         rechargedInvoiced0 = Math.round(rechargedInvoiced0 * 100) / 100;
         const feeInvoiced0 = Math.round((totalInvoiced0 - rechargedInvoiced0) * 100) / 100;
+        actualTotalInvoiced0 = Math.round(actualTotalInvoiced0 * 100) / 100;
+        actualRechargedInvoiced0 = Math.round(actualRechargedInvoiced0 * 100) / 100;
+        const actualFeeInvoiced0 = Math.round((actualTotalInvoiced0 - actualRechargedInvoiced0) * 100) / 100;
+        manualPlaceholderTotal0 = Math.round(manualPlaceholderTotal0 * 100) / 100;
+        manualPlaceholderRecharged0 = Math.round(manualPlaceholderRecharged0 * 100) / 100;
+        const manualPlaceholderFee0 = Math.round((manualPlaceholderTotal0 - manualPlaceholderRecharged0) * 100) / 100;
+        autoPlaceholderTotal0 = Math.round(autoPlaceholderTotal0 * 100) / 100;
         if (totalInvoiced0 > 0) {
           const jobClient0 = String(row[0] || "").trim();
           const jobName0 = String(row[1] || "").trim();
           const projectCode0 = String(row[2] || "").trim();
           const stableKey0 = buildStableJobKey_(jobClient0, jobName0, projectCode0, startVal, endVal);
+          const matchedRelJob0 =
+            sharedData?.confirmedJobsByRow instanceof Map ? sharedData.confirmedJobsByRow.get(r + 1) : null;
+          const jobUuid0 = matchedRelJob0?.id || null;
           alerts.push({
             alertType: "revenue_mismatch",
             alertKey: `revenue_mismatch|${clientName}|${jobClient0}|${jobName0}${projectCode0 ? `|${projectCode0}` : ""}|rev:0.00|inv:${totalInvoiced0.toFixed(2)}`,
             legacyAlertKey: `revenue_mismatch|${clientName}|${jobClient0}|${jobName0}${projectCode0 ? `|${projectCode0}` : ""}`,
             stableJobKey: stableKey0,
+            ...(jobUuid0 ? { jobUuid: jobUuid0 } : {}),
             rechargedOnlyMismatch: false,
             heading: "Revenue / total invoiced mismatch",
             detail: `${jobClient0} | ${jobName0}${projectCode0 ? ` [${projectCode0}]` : ""}: revenue = £0.00 but total invoiced (incl. placeholders) = £${totalInvoiced0.toFixed(2)} - job revenue appears to be missing or not yet set.`,
@@ -1310,6 +1387,15 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
             endDate: endVal ? toSheetDateFormat(endVal) : "",
             revenue: "0.00", feeRevenue: "0.00", rechargedExpenses: "0.00", billableBudget: "0.00",
             totalInvoiced: totalInvoiced0.toFixed(2), feeInvoiced: feeInvoiced0.toFixed(2), rechargedInvoiced: rechargedInvoiced0.toFixed(2),
+            manualPlaceholderCount: manualPlaceholderCount0,
+            manualPlaceholderTotal: manualPlaceholderTotal0.toFixed(2),
+            manualPlaceholderFee: manualPlaceholderFee0.toFixed(2),
+            manualPlaceholderRecharged: manualPlaceholderRecharged0.toFixed(2),
+            autoPlaceholderCount: autoPlaceholderCount0,
+            autoPlaceholderTotal: autoPlaceholderTotal0.toFixed(2),
+            actualTotalInvoiced: actualTotalInvoiced0.toFixed(2),
+            actualFeeInvoiced: actualFeeInvoiced0.toFixed(2),
+            actualRechargedInvoiced: actualRechargedInvoiced0.toFixed(2),
             diff: totalInvoiced0.toFixed(2), rechargedDiff: rechargedInvoiced0.toFixed(2),
           });
         }
@@ -1330,19 +1416,43 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
       const jobRows = collectJobRows_(data, r);
 
       let mismatch = false, detail = "", mismatchTotalInvoiced = 0, mismatchFeeInvoiced = 0, mismatchRechargedInvoiced = 0;
+      let mismatchActualTotalInvoiced = 0, mismatchActualFeeInvoiced = 0, mismatchActualRechargedInvoiced = 0;
+      let mismatchManualPhCount = 0, mismatchManualPhTotal = 0, mismatchManualPhFee = 0, mismatchManualPhRecharged = 0;
+      let mismatchAutoPhCount = 0, mismatchAutoPhTotal = 0;
       let billableDiff = 0, rechargedDiff = 0;
 
       if (!isFixedRetainer) {
         let totalInvoiced = 0;
         let rechargedInvoiced = 0;
+        let actualTotalInvoiced = 0;
+        let actualRechargedInvoiced = 0;
+        let manualPlaceholderCount = 0;
+        let manualPlaceholderTotal = 0;
+        let manualPlaceholderRecharged = 0;
+        let autoPlaceholderCount = 0;
+        let autoPlaceholderTotal = 0;
         for (let jr = 0; jr < jobRows.length; jr++) {
           const bd = sumInvSlotBreakdown_(jobRows[jr].row);
           totalInvoiced += bd.total;
           rechargedInvoiced += bd.rechargedTotal;
+          actualTotalInvoiced += bd.actualTotal;
+          actualRechargedInvoiced += bd.actualRechargedTotal;
+          manualPlaceholderCount += bd.manualPlaceholderCount;
+          manualPlaceholderTotal += bd.manualPlaceholderTotal;
+          manualPlaceholderRecharged += bd.manualPlaceholderRecharged;
+          autoPlaceholderCount += bd.autoPlaceholderCount;
+          autoPlaceholderTotal += bd.autoPlaceholderTotal;
         }
         totalInvoiced = Math.round(totalInvoiced * 100) / 100;
         rechargedInvoiced = Math.round(rechargedInvoiced * 100) / 100;
         const feeInvoiced = Math.round((totalInvoiced - rechargedInvoiced) * 100) / 100;
+        actualTotalInvoiced = Math.round(actualTotalInvoiced * 100) / 100;
+        actualRechargedInvoiced = Math.round(actualRechargedInvoiced * 100) / 100;
+        const actualFeeInvoiced = Math.round((actualTotalInvoiced - actualRechargedInvoiced) * 100) / 100;
+        manualPlaceholderTotal = Math.round(manualPlaceholderTotal * 100) / 100;
+        manualPlaceholderRecharged = Math.round(manualPlaceholderRecharged * 100) / 100;
+        const manualPlaceholderFee = Math.round((manualPlaceholderTotal - manualPlaceholderRecharged) * 100) / 100;
+        autoPlaceholderTotal = Math.round(autoPlaceholderTotal * 100) / 100;
         if (totalInvoiced === 0) { r += jobRows.length; continue; }
 
         billableDiff = Math.round((totalInvoiced - billableBudget) * 100) / 100;
@@ -1352,6 +1462,15 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
           mismatchTotalInvoiced = totalInvoiced;
           mismatchFeeInvoiced = feeInvoiced;
           mismatchRechargedInvoiced = rechargedInvoiced;
+          mismatchActualTotalInvoiced = actualTotalInvoiced;
+          mismatchActualFeeInvoiced = actualFeeInvoiced;
+          mismatchActualRechargedInvoiced = actualRechargedInvoiced;
+          mismatchManualPhCount = manualPlaceholderCount;
+          mismatchManualPhTotal = manualPlaceholderTotal;
+          mismatchManualPhFee = manualPlaceholderFee;
+          mismatchManualPhRecharged = manualPlaceholderRecharged;
+          mismatchAutoPhCount = autoPlaceholderCount;
+          mismatchAutoPhTotal = autoPlaceholderTotal;
           if (Math.abs(billableDiff) > TOLERANCE) {
             const budgetDesc = rechargedBudget > 0
               ? `billable budget = £${billableBudget.toFixed(2)} (£${feeBudget.toFixed(2)} fee + £${rechargedBudget.toFixed(2)} recharged)`
@@ -1378,11 +1497,15 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
           : baseAlertKey;
         const reportedDiff = Math.abs(billableDiff) > TOLERANCE ? Math.abs(billableDiff) : Math.abs(rechargedDiff);
         const stableKey = buildStableJobKey_(jobClient, jobName, projectCode, startVal, endVal);
+        const matchedRelJob =
+          sharedData?.confirmedJobsByRow instanceof Map ? sharedData.confirmedJobsByRow.get(r + 1) : null;
+        const jobUuid = matchedRelJob?.id || null;
         alerts.push({
           alertType: "revenue_mismatch",
           alertKey,
           legacyAlertKey: `revenue_mismatch|${clientName}|${jobClient}|${jobName}${projectCode ? `|${projectCode}` : ""}`,
           stableJobKey: stableKey,
+          ...(jobUuid ? { jobUuid } : {}),
           rechargedOnlyMismatch: isRechOnly,
           heading: "Revenue / total invoiced mismatch", detail, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, isRetainer,
           endDate: endVal ? toSheetDateFormat(endVal) : "",
@@ -1393,6 +1516,15 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
           totalInvoiced: mismatchTotalInvoiced.toFixed(2),
           feeInvoiced: mismatchFeeInvoiced.toFixed(2),
           rechargedInvoiced: mismatchRechargedInvoiced.toFixed(2),
+          manualPlaceholderCount: mismatchManualPhCount,
+          manualPlaceholderTotal: mismatchManualPhTotal.toFixed(2),
+          manualPlaceholderFee: mismatchManualPhFee.toFixed(2),
+          manualPlaceholderRecharged: mismatchManualPhRecharged.toFixed(2),
+          autoPlaceholderCount: mismatchAutoPhCount,
+          autoPlaceholderTotal: mismatchAutoPhTotal.toFixed(2),
+          actualTotalInvoiced: mismatchActualTotalInvoiced.toFixed(2),
+          actualFeeInvoiced: mismatchActualFeeInvoiced.toFixed(2),
+          actualRechargedInvoiced: mismatchActualRechargedInvoiced.toFixed(2),
           diff: reportedDiff.toFixed(2),
           rechargedDiff: Math.abs(rechargedDiff).toFixed(2),
         });
@@ -6434,7 +6566,7 @@ export async function handleRevalidateProactiveAlert(sheets, {
 }
 
 const VALID_QUICK_ADJUST_MODES = {
-  revenue_mismatch: new Set(["match_invoiced_revenue", "custom_revenue"]),
+  revenue_mismatch: new Set(["match_invoiced_revenue", "match_actual_invoices_remove_placeholders", "custom_revenue"]),
   direct_costs_mismatch: new Set(["match_expenses_budget", "custom_direct_costs"]),
   unreceived_expenses: new Set(["match_received_expenses", "zero_direct_costs", "custom_direct_costs"]),
   uninvoiced_new_job: new Set(["push_start_date"]),
@@ -6455,6 +6587,11 @@ export function computeQuickProactiveJobAdjustment_({
   liveFeeInvoiced = 0,
   liveRechargedInvoiced = 0,
   liveTotalRealInvoiced = 0,
+  liveActualFeeInvoiced = 0,
+  liveActualRechargedInvoiced = 0,
+  liveActualTotalInvoiced = 0,
+  liveManualPlaceholderCount = 0,
+  liveManualPlaceholderTotal = 0,
   liveTotalExpenses = 0,
   liveTotalRealReceived = 0,
   includeRecharged = false,
@@ -6476,6 +6613,34 @@ export function computeQuickProactiveJobAdjustment_({
     if (mode === "match_invoiced_revenue") {
       targetFeeRevenue = Math.max(0, round2(liveFeeInvoiced));
       targetRechargedExpenses = includeRecharged ? Math.max(0, round2(liveRechargedInvoiced)) : targetRechargedExpenses;
+    } else if (mode === "match_actual_invoices_remove_placeholders") {
+      targetFeeRevenue = Math.max(0, round2(liveActualFeeInvoiced));
+      targetRechargedExpenses = includeRecharged ? Math.max(0, round2(liveActualRechargedInvoiced)) : targetRechargedExpenses;
+      const billableBudget = round2(targetFeeRevenue + targetRechargedExpenses);
+      const totalInv = round2(liveActualTotalInvoiced);
+      const billableDiff = Math.abs(round2(totalInv - billableBudget));
+      const rechargedDiff = Math.abs(round2(round2(liveActualRechargedInvoiced) - targetRechargedExpenses));
+      return {
+        valid: true,
+        updates: {
+          feeRevenue: targetFeeRevenue,
+          rechargedExpenses: targetRechargedExpenses,
+        },
+        removeManualPlaceholders: true,
+        billableBudget,
+        totalInvoiced: totalInv,
+        feeInvoiced: round2(liveActualFeeInvoiced),
+        rechargedInvoiced: round2(liveActualRechargedInvoiced),
+        manualPlaceholderCount: 0,
+        manualPlaceholderTotal: 0,
+        manualPlaceholderFee: 0,
+        manualPlaceholderRecharged: 0,
+        actualTotalInvoiced: totalInv,
+        actualFeeInvoiced: round2(liveActualFeeInvoiced),
+        actualRechargedInvoiced: round2(liveActualRechargedInvoiced),
+        resolved: billableDiff <= 1.0 && rechargedDiff <= 1.0,
+        diff: billableDiff,
+      };
     } else {
       if (newFeeRevenue === undefined || newFeeRevenue === null || String(newFeeRevenue).trim() === "") {
         return { valid: false, error: "Enter a revenue amount." };
@@ -6694,10 +6859,18 @@ export async function handleQuickAdjustProactiveJob(sheets, {
   if (alertType === "direct_costs_mismatch" && isRetainerJob) {
     return { success: false, statusCode: 400, error: "Quick budget adjustment is not supported for retainers." };
   }
+  if (mode === "match_actual_invoices_remove_placeholders" && isRetainerJob) {
+    return { success: false, statusCode: 400, error: "Quick placeholder removal is not supported for retainers." };
+  }
 
   let liveTotalRealInvoiced = 0;
   let liveRechargedInvoiced = 0;
   let liveFeeInvoiced = 0;
+  let liveActualTotalInvoiced = 0;
+  let liveActualRechargedInvoiced = 0;
+  let liveActualFeeInvoiced = 0;
+  let liveManualPlaceholderCount = 0;
+  let liveManualPlaceholderTotal = 0;
   let liveTotalExpenses = 0;
   let liveTotalRealReceived = 0;
 
@@ -6705,20 +6878,41 @@ export async function handleQuickAdjustProactiveJob(sheets, {
     const { data: jobInvoices } = await fetchAllPagedRows(() =>
       supabase
         .from("pulse_job_invoices")
-        .select("id, invoice_ref, amount, of_which_recharged")
+        .select("id, invoice_ref, status, amount, of_which_recharged")
         .eq("client_id", sbCtx.clientId)
         .eq("job_id", job.id)
         .order("slot_order", { ascending: true })
         .order("id", { ascending: true })
     ).catch(() => ({ data: [] }));
     for (const inv of jobInvoices || []) {
-      if (inv?.amount === "" || inv?.amount === null || inv?.amount === undefined) continue;
-      liveTotalRealInvoiced += parseMoney_(inv.amount);
-      liveRechargedInvoiced += parseMoney_(inv.of_which_recharged);
+      const amt = parseMoney_(inv?.amount);
+      const rech = parseMoney_(inv?.of_which_recharged);
+      if (
+        (inv?.amount === "" || inv?.amount === null || inv?.amount === undefined) &&
+        Math.abs(rech) < 0.005
+      ) {
+        continue;
+      }
+      liveTotalRealInvoiced += amt;
+      liveRechargedInvoiced += rech;
+      if (Math.abs(amt) > 0.004 || Math.abs(rech) > 0.004) {
+        const cls = classifyRevenueMismatchInvoiceSlot(inv?.invoice_ref, inv?.status);
+        if (cls.isManualPlaceholder) {
+          liveManualPlaceholderCount++;
+          liveManualPlaceholderTotal += amt;
+        } else if (!cls.isAutoPlaceholder) {
+          liveActualTotalInvoiced += amt;
+          liveActualRechargedInvoiced += rech;
+        }
+      }
     }
     liveTotalRealInvoiced = Math.round(liveTotalRealInvoiced * 100) / 100;
     liveRechargedInvoiced = Math.round(liveRechargedInvoiced * 100) / 100;
     liveFeeInvoiced = Math.round((liveTotalRealInvoiced - liveRechargedInvoiced) * 100) / 100;
+    liveActualTotalInvoiced = Math.round(liveActualTotalInvoiced * 100) / 100;
+    liveActualRechargedInvoiced = Math.round(liveActualRechargedInvoiced * 100) / 100;
+    liveActualFeeInvoiced = Math.round((liveActualTotalInvoiced - liveActualRechargedInvoiced) * 100) / 100;
+    liveManualPlaceholderTotal = Math.round(liveManualPlaceholderTotal * 100) / 100;
   } else if (alertType === "direct_costs_mismatch" || alertType === "unreceived_expenses") {
     const { data: jobExpenses } = await fetchAllPagedRows(() =>
       supabase
@@ -6760,6 +6954,11 @@ export async function handleQuickAdjustProactiveJob(sheets, {
     liveFeeInvoiced,
     liveRechargedInvoiced,
     liveTotalRealInvoiced,
+    liveActualFeeInvoiced,
+    liveActualRechargedInvoiced,
+    liveActualTotalInvoiced,
+    liveManualPlaceholderCount,
+    liveManualPlaceholderTotal,
     liveTotalExpenses,
     liveTotalRealReceived,
     includeRecharged: Boolean(includeRecharged),
@@ -6775,14 +6974,16 @@ export async function handleQuickAdjustProactiveJob(sheets, {
 
   const parentRow = Number(job.sheet_row_num) || (Number.isInteger(parsedRow) && parsedRow >= 2 ? parsedRow : 2);
   const normalizedUpdates = [];
-  if (calc.updates.feeRevenue !== undefined) {
+  const feeChanged = calc.updates.feeRevenue !== undefined && Math.abs(calc.updates.feeRevenue - currentFeeRevenue) >= 0.01;
+  const rechChanged = calc.updates.rechargedExpenses !== undefined && Math.abs(calc.updates.rechargedExpenses - currentRechargedExpenses) >= 0.01;
+  if (calc.updates.feeRevenue !== undefined && (mode !== "match_actual_invoices_remove_placeholders" || feeChanged)) {
     normalizedUpdates.push({
       cellRef: `AG${parentRow}`,
       value: String(calc.updates.feeRevenue),
       _coord: { colLetters: "AG", rowNum: parentRow, cellRef: `AG${parentRow}` },
     });
   }
-  if (calc.updates.rechargedExpenses !== undefined && Math.abs(calc.updates.rechargedExpenses - currentRechargedExpenses) >= 0.01) {
+  if (rechChanged) {
     normalizedUpdates.push({
       cellRef: `R${parentRow}`,
       value: String(calc.updates.rechargedExpenses),
@@ -6811,46 +7012,96 @@ export async function handleQuickAdjustProactiveJob(sheets, {
     });
   }
 
-  const updateRes = await updateJobFieldsDirect({
-    clientSheetId: effectiveClientSheetId,
-    masterSheetId: effectiveMasterSheetId,
-    clientName: effectiveClientName,
-    tabName: "Confirmed",
-    rowNum: parentRow,
-    jobUuid: job.id,
-    normalizedUpdates,
-    endClientName: job.customer_name || endClientName,
-    jobName: job.job_name || jobName,
-    isSysAdmin: Boolean(isSysAdmin),
-    canOverrideCrm: Boolean(canOverrideCrm),
-    confirmFormulaOverride: Boolean(confirmFormulaOverride),
-    crmOverride: Boolean(crmOverride),
-    crmOverrideNote: String(crmOverrideNote || ""),
-    userEmail: String(userEmail || ""),
-    userRole: String(userRole || ""),
-  });
+  if (normalizedUpdates.length > 0) {
+    const updateRes = await updateJobFieldsDirect({
+      clientSheetId: effectiveClientSheetId,
+      masterSheetId: effectiveMasterSheetId,
+      clientName: effectiveClientName,
+      tabName: "Confirmed",
+      rowNum: parentRow,
+      jobUuid: job.id,
+      normalizedUpdates,
+      endClientName: job.customer_name || endClientName,
+      jobName: job.job_name || jobName,
+      isSysAdmin: Boolean(isSysAdmin),
+      canOverrideCrm: Boolean(canOverrideCrm),
+      confirmFormulaOverride: Boolean(confirmFormulaOverride),
+      crmOverride: Boolean(crmOverride),
+      crmOverrideNote: String(crmOverrideNote || ""),
+      userEmail: String(userEmail || ""),
+      userRole: String(userRole || ""),
+    });
 
-  if (!updateRes?.handled) {
-    return { success: false, statusCode: 500, error: "Direct job update is unavailable for this client." };
+    if (!updateRes?.handled) {
+      return { success: false, statusCode: 500, error: "Direct job update is unavailable for this client." };
+    }
+
+    if (updateRes.requiresCrmOverride || updateRes.requiresFormulaOverride || updateRes.success === false) {
+      const rawErr = updateRes.error || updateRes.message || "Could not update job.";
+      const safeErr = isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr);
+      return {
+        ...updateRes,
+        success: false,
+        statusCode: updateRes.statusCode || (updateRes.requiresCrmOverride || updateRes.requiresFormulaOverride ? 409 : 400),
+        error: safeErr,
+        ...(typeof updateRes.message === "string" ? { message: isSysAdmin ? updateRes.message : sanitizeSpreadsheetTerms(updateRes.message) } : {}),
+      };
+    }
   }
 
-  if (updateRes.requiresCrmOverride || updateRes.requiresFormulaOverride || updateRes.success === false) {
-    const rawErr = updateRes.error || updateRes.message || "Could not update job.";
-    const safeErr = isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr);
-    return {
-      ...updateRes,
-      success: false,
-      statusCode: updateRes.statusCode || (updateRes.requiresCrmOverride || updateRes.requiresFormulaOverride ? 409 : 400),
-      error: safeErr,
-      ...(typeof updateRes.message === "string" ? { message: isSysAdmin ? updateRes.message : sanitizeSpreadsheetTerms(updateRes.message) } : {}),
-    };
+  let remRes = null;
+  if (calc.removeManualPlaceholders) {
+    remRes = await removePlaceholderInvoicesFromJobDirect({
+      clientSheetId: effectiveClientSheetId,
+      masterSheetId: effectiveMasterSheetId,
+      clientName: effectiveClientName,
+      tabName: "Confirmed",
+      jobUuid: job.id,
+      rowNum: parentRow,
+    });
+    if (!remRes?.handled) {
+      return { success: false, statusCode: 500, error: "Direct placeholder removal is unavailable for this client." };
+    }
+    if (remRes.success === false) {
+      const rawRemErr = remRes.error || "Could not remove manual placeholders.";
+      return {
+        success: false,
+        statusCode: remRes.statusCode || 400,
+        error: isSysAdmin ? rawRemErr : sanitizeSpreadsheetTerms(rawRemErr),
+      };
+    }
   }
 
   let summaryMsg = "Job updated.";
+  let removedPhCount = 0;
   if (alertType === "revenue_mismatch") {
-    summaryMsg = calc.resolved
-      ? `Revenue updated to £${calc.updates.feeRevenue.toFixed(2)} — alert resolved.`
-      : `Revenue updated to £${calc.updates.feeRevenue.toFixed(2)} (difference £${calc.diff.toFixed(2)}).`;
+    if (mode === "match_actual_invoices_remove_placeholders") {
+      removedPhCount = Math.max(remRes?.removedManualCount || 0, liveManualPlaceholderCount);
+      const phPhrase = `${removedPhCount} manual placeholder${removedPhCount === 1 ? "" : "s"}`;
+      if (removedPhCount > 0) {
+        if (feeChanged || rechChanged) {
+          summaryMsg = calc.resolved
+            ? `Revenue updated to £${calc.updates.feeRevenue.toFixed(2)} and ${phPhrase} removed — alert resolved.`
+            : `Revenue updated to £${calc.updates.feeRevenue.toFixed(2)} and ${phPhrase} removed (difference £${calc.diff.toFixed(2)}).`;
+        } else {
+          summaryMsg = calc.resolved
+            ? `Removed ${phPhrase} (revenue already matches actual invoices at £${calc.updates.feeRevenue.toFixed(2)}) — alert resolved.`
+            : `Removed ${phPhrase} (difference £${calc.diff.toFixed(2)}).`;
+        }
+      } else if (feeChanged || rechChanged) {
+        summaryMsg = calc.resolved
+          ? `Revenue updated to £${calc.updates.feeRevenue.toFixed(2)} — alert resolved.`
+          : `Revenue updated to £${calc.updates.feeRevenue.toFixed(2)} (difference £${calc.diff.toFixed(2)}).`;
+      } else {
+        summaryMsg = calc.resolved
+          ? `No manual placeholders remain and revenue matches actual invoices (£${calc.updates.feeRevenue.toFixed(2)}) — alert resolved.`
+          : `No manual placeholders remain (difference £${calc.diff.toFixed(2)}).`;
+      }
+    } else {
+      summaryMsg = calc.resolved
+        ? `Revenue updated to £${calc.updates.feeRevenue.toFixed(2)} — alert resolved.`
+        : `Revenue updated to £${calc.updates.feeRevenue.toFixed(2)} (difference £${calc.diff.toFixed(2)}).`;
+    }
   } else if (alertType === "direct_costs_mismatch" || alertType === "unreceived_expenses") {
     summaryMsg = calc.resolved
       ? `Direct cost budget updated to £${calc.updates.directCosts.toFixed(2)} — alert resolved.`
@@ -6884,6 +7135,7 @@ export async function handleQuickAdjustProactiveJob(sheets, {
     resolved: Boolean(calc.resolved),
     jobUuid: job.id,
     alertType,
+    ...(calc.removeManualPlaceholders ? { removedManualPlaceholderCount: removedPhCount } : {}),
     ...calc,
     message: summaryMsg,
   };

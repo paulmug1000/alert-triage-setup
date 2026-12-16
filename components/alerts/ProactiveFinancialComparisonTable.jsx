@@ -15,14 +15,26 @@ export default function ProactiveFinancialComparisonTable({ alertType, rows = []
   if (!Array.isArray(rows) || rows.length === 0) return null;
 
   return (
-    <div style={{ marginTop: "6px", marginBottom: "6px", border: "1px solid #e2e8f0", borderRadius: "6px", overflow: "hidden", backgroundColor: "#ffffff" }}>
-      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11.5px", fontVariantNumeric: "tabular-nums" }}>
+    <div
+      style={{
+        marginTop: "6px",
+        marginBottom: "6px",
+        border: "1px solid #e2e8f0",
+        borderRadius: "6px",
+        overflowX: "auto",
+        backgroundColor: "#ffffff",
+        width: "fit-content",
+        maxWidth: "100%",
+        alignSelf: "flex-start",
+      }}
+    >
+      <table style={{ width: "auto", borderCollapse: "collapse", fontSize: "11.5px", fontVariantNumeric: "tabular-nums" }}>
         <thead>
           <tr style={{ backgroundColor: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", textAlign: "left" }}>
-            <th style={{ padding: "5px 8px", fontWeight: "700" }}>Category</th>
-            <th style={{ padding: "5px 8px", fontWeight: "700", textAlign: "right" }}>Budget</th>
-            <th style={{ padding: "5px 8px", fontWeight: "700", textAlign: "right" }}>{actualsHeader}</th>
-            <th style={{ padding: "5px 8px", fontWeight: "700", textAlign: "right" }}>{diffHeader}</th>
+            <th style={{ padding: "5px 12px", fontWeight: "700", whiteSpace: "nowrap" }}>Category</th>
+            <th style={{ padding: "5px 12px", fontWeight: "700", textAlign: "right", whiteSpace: "nowrap" }}>Budget</th>
+            <th style={{ padding: "5px 12px", fontWeight: "700", textAlign: "right", whiteSpace: "nowrap" }}>{actualsHeader}</th>
+            <th style={{ padding: "5px 12px", fontWeight: "700", textAlign: "right", whiteSpace: "nowrap" }}>{diffHeader}</th>
           </tr>
         </thead>
         <tbody>
@@ -40,10 +52,17 @@ export default function ProactiveFinancialComparisonTable({ alertType, rows = []
                   fontWeight: isTotal ? "700" : "500",
                 }}
               >
-                <td style={{ padding: "5px 8px", color: "#334155" }}>{row.label}</td>
-                <td style={{ padding: "5px 8px", textAlign: "right", color: "#0f172a" }}>{fmtGbp(row.budget)}</td>
-                <td style={{ padding: "5px 8px", textAlign: "right", color: "#0f172a" }}>{fmtGbp(row.actuals)}</td>
-                <td style={{ padding: "5px 8px", textAlign: "right", fontWeight: "700", color: hasDiff ? "#b91c1c" : "#15803d" }}>
+                <td style={{ padding: "5px 12px", color: "#334155", whiteSpace: "nowrap", verticalAlign: "top" }}>{row.label}</td>
+                <td style={{ padding: "5px 12px", textAlign: "right", color: "#0f172a", whiteSpace: "nowrap", verticalAlign: "top" }}>{fmtGbp(row.budget)}</td>
+                <td style={{ padding: "5px 12px", textAlign: "right", color: "#0f172a", whiteSpace: "nowrap", verticalAlign: "top" }}>
+                  <div>{fmtGbp(row.actuals)}</div>
+                  {row.actualsNote && (
+                    <div style={{ fontSize: "10.5px", fontWeight: "500", color: "#b45309", marginTop: "2px", whiteSpace: "nowrap" }}>
+                      {row.actualsNote}
+                    </div>
+                  )}
+                </td>
+                <td style={{ padding: "5px 12px", textAlign: "right", fontWeight: "700", color: hasDiff ? "#b91c1c" : "#15803d", whiteSpace: "nowrap", verticalAlign: "top" }}>
                   {hasDiff ? `${diffPrefix}${fmtGbp(row.diff)}` : "£0.00"}
                 </td>
               </tr>

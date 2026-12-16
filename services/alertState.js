@@ -24,7 +24,7 @@ import {
 } from "../utils/helpers.js";
 import { getAllClients } from "./workspaces.js";
 import { invalidatePrecomputedMemoryCache, getExcludedClientNamesSet, writePrecomputedCache, bumpPrecomputedCacheVersion } from "./triageEngine.js";
-import { hydrateExpenseAlertSourceTypes_ } from "./triageShared.js";
+import { hydrateExpenseAlertSourceTypes_, hydrateRevenueMismatchPlaceholderInfo_ } from "./triageShared.js";
 export { writePrecomputedCache };
 
 export const PRECOMPUTED_KEY = "triage_precomputed";
@@ -297,7 +297,10 @@ export async function handleGetAlerts(req, res) {
       });
     }
 
-    const hydratedAlerts = await hydrateExpenseAlertSourceTypes_(alerts || []);
+    const [hydratedAlerts, hydratedProactiveAlerts] = await Promise.all([
+      hydrateExpenseAlertSourceTypes_(alerts || []),
+      hydrateRevenueMismatchPlaceholderInfo_(proactiveAlerts || []),
+    ]);
     const isAdminAlertsSession = Boolean(
       sessionUser && !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin")
     );
@@ -308,8 +311,8 @@ export async function handleGetAlerts(req, res) {
       ? (noActionAlerts || [])
       : sanitizeTriageAlertCollectionForNonAdmin_(noActionAlerts || []);
     const outProactiveAlerts = isAdminAlertsSession
-      ? (proactiveAlerts || [])
-      : sanitizeTriageAlertCollectionForNonAdmin_(proactiveAlerts || []);
+      ? hydratedProactiveAlerts
+      : sanitizeTriageAlertCollectionForNonAdmin_(hydratedProactiveAlerts);
     const outClientsWithFlags = isAdminAlertsSession
       ? (clientsWithFlags || [])
       : sanitizeClientsWithFlagsForNonAdmin_(clientsWithFlags || []);
@@ -2658,8 +2661,10 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
       "frequencyDays", "lastInvoiceDate", "expectedByDate", "timestamp", "sequenceType", "summary", "jobInfo", "detailsSnippet",
       "childRowNum", "clientJobStr", "pipelineRow", "likelihood", "copiedToConf", "jobType",
       "possibleMatchInvoiceNo", "possibleMatchAmount", "possibleMatchSentDate", "possibleMatchConfidence", "possibleMatchConfirmedRow", "possibleMatchVatAmount", "possibleMatchStatus", "possibleMatchCase",
-      "uninvoicedAmount", "projectCode", "draftCount", "draftTotal", "stableJobKey", "isRetainer", "tab",
+      "uninvoicedAmount", "projectCode", "draftCount", "draftTotal", "stableJobKey", "isRetainer", "tab", "jobUuid",
       "directCosts", "unreceivedAmount", "placeholderCount", "placeholderTotal",
+      "manualPlaceholderCount", "manualPlaceholderTotal", "manualPlaceholderFee", "manualPlaceholderRecharged",
+      "autoPlaceholderCount", "autoPlaceholderTotal", "actualTotalInvoiced", "actualFeeInvoiced", "actualRechargedInvoiced",
       "feeRevenue", "rechargedExpenses", "billableBudget", "feeInvoiced", "rechargedInvoiced", "uninvoicedFee", "uninvoicedRecharged", "rechargedDiff",
       "totalInvoiced", "totalExpenses", "diff", "childExp", "expectedForRow",
       "categoryName", "cleanName", "quarantineRow",
@@ -2849,7 +2854,8 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
       }
     }
 
-    return res.status(200).json({ success: true, alerts, countsByClient });
+    const hydratedAlertsOut = await hydrateRevenueMismatchPlaceholderInfo_(alerts);
+    return res.status(200).json({ success: true, alerts: hydratedAlertsOut, countsByClient });
   } catch (err) {
     console.error(`❌ Error in get_proactive_alerts:`, err);
     return res.status(500).json({ success: false, error: err.message });

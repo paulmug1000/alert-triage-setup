@@ -578,7 +578,13 @@ export default function ClientSettingsView({
     }
 
     const rawRows = settings?.crm?.rawCrmRows;
-    const mappings = settings?.crm?.fieldMappings || CRM_PULSE_FIELDS.map(f => ({ key: f.key, label: f.label, crmField: "", formatRule: f.defaultFormat }));
+    const isJobCostingMode = settings?.jobs?.jobCostingStyle === "JobCosting";
+    const mappings = settings?.crm?.fieldMappings || CRM_PULSE_FIELDS.map(f => ({
+      key: f.key,
+      label: isJobCostingMode && f.key === "directCosts" ? "External costs" : f.label,
+      crmField: "",
+      formatRule: f.defaultFormat
+    }));
     const jobDefs = settings?.crm?.jobDefinitions || {};
     const statusMappings = settings?.crmStatusMapping || [];
     const leadMappings = settings?.jobs?.leadSourceMappings || [];
@@ -606,6 +612,7 @@ export default function ClientSettingsView({
     settings?.crm?.rawCrmRows,
     positionalCrmHeaders,
     settings?.crm?.fieldMappings,
+    settings?.jobs?.jobCostingStyle,
     settings?.crm?.jobDefinitions,
     settings?.crmStatusMapping,
     settings?.jobs?.leadSourceMappings,
@@ -5327,9 +5334,11 @@ export default function ClientSettingsView({
                         <thead style={{ position: "sticky", top: 0, zIndex: 5, background: "#F8FAFC", boxShadow: "0 2px 4px rgba(0,0,0,0.06)" }}>
                           <tr>
                             {CRM_PULSE_FIELDS.map((f, idx) => {
+                              const isJobCostingMode = settings?.jobs?.jobCostingStyle === "JobCosting";
+                              const displayFieldLabel = isJobCostingMode && f.key === "directCosts" ? "External costs" : f.label;
                               const mapping = (settings.crm?.fieldMappings || []).find(m => m.key === f.key) || {
                                 key: f.key,
-                                label: f.label,
+                                label: displayFieldLabel,
                                 crmField: "",
                                 formatRule: f.defaultFormat
                               };
@@ -5362,7 +5371,7 @@ export default function ClientSettingsView({
                                   {/* Field Title & Ref */}
                                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
                                     <span style={{ fontWeight: "700", color: "#0F172A", fontSize: "12.5px" }}>
-                                      {f.label}
+                                      {displayFieldLabel}
                                     </span>
                                     {effectiveIsAdmin && showCellRefs && (
                                       <span style={{ fontSize: "10px", color: "#94A3B8", fontFamily: "monospace" }}>
@@ -5381,9 +5390,10 @@ export default function ClientSettingsView({
                                       onChange={(e) => {
                                         const nextField = e.target.value;
                                         updateSettingsField(prev => {
+                                          const jcMode = prev.jobs?.jobCostingStyle === "JobCosting";
                                           const currentMappings = prev.crm?.fieldMappings || CRM_PULSE_FIELDS.map(item => ({
                                             key: item.key,
-                                            label: item.label,
+                                            label: jcMode && item.key === "directCosts" ? "External costs" : item.label,
                                             crmField: "",
                                             formatRule: item.defaultFormat
                                           }));
@@ -5421,9 +5431,10 @@ export default function ClientSettingsView({
                                         onChange={(e) => {
                                           const nextRule = e.target.value;
                                           updateSettingsField(prev => {
+                                            const jcMode = prev.jobs?.jobCostingStyle === "JobCosting";
                                             const currentMappings = prev.crm?.fieldMappings || CRM_PULSE_FIELDS.map(item => ({
                                               key: item.key,
-                                              label: item.label,
+                                              label: jcMode && item.key === "directCosts" ? "External costs" : item.label,
                                               crmField: "",
                                               formatRule: item.defaultFormat
                                             }));
@@ -6027,7 +6038,9 @@ export default function ClientSettingsView({
                               <th style={{ padding: "7px 10px", fontWeight: "700", color: "#475569" }}>Client</th>
                               <th style={{ padding: "7px 10px", fontWeight: "700", color: "#475569" }}>Job</th>
                               <th style={{ padding: "7px 10px", fontWeight: "700", color: "#475569" }}>Revenue</th>
-                              <th style={{ padding: "7px 10px", fontWeight: "700", color: "#475569" }}>Direct costs</th>
+                              <th style={{ padding: "7px 10px", fontWeight: "700", color: "#475569" }}>
+                                {settings?.jobs?.jobCostingStyle === "JobCosting" ? "External costs" : "Direct costs"}
+                              </th>
                               <th style={{ padding: "7px 10px", fontWeight: "700", color: "#475569" }}>
                                 Start date <span style={{ fontSize: "10px", color: "#64748B" }}>↑</span>
                               </th>

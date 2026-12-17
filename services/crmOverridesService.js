@@ -95,7 +95,7 @@ export function normalizeCrmOverrideScalarValue(fieldKey, val) {
     const formatted = toSheetDateFormat(val);
     return formatted || String(val).trim();
   }
-  if (fieldKey === "revenue" || fieldKey === "directCosts") {
+  if (fieldKey === "revenue" || fieldKey === "directCosts" || fieldKey === "externalCosts") {
     if (typeof val === "number" && Number.isFinite(val)) return val;
     const cleaned = String(val).replace(/[£$€,\s]/g, "").trim();
     if (!cleaned) return "";
@@ -308,6 +308,7 @@ export function mappedCrmARowToSnapshot_(aRowCells = []) {
     projectCode: c[2] ?? "",
     revenue: c[3] ?? "",
     directCosts: c[4] ?? "",
+    externalCosts: c[4] ?? "",
     startDate: c[5] ?? "",
     endDate: c[6] ?? "",
     likelihood: c[7] ?? "",

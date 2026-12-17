@@ -67,7 +67,10 @@ export function getSettingsToHeadersMap_(isJobCosting) {
     "Client mismatch?": ["client"],
     "Job name mismatch?": ["job name", "job"],
     "Revenue mismatch?": ["revenue", "revenue (proj total / ongoing pm) - excl vat"],
-    "Direct costs mismatch?": isJobCosting ? [] : ["direct costs", "direct costs (proj total / ongoing pm) - excl vat"],
+    "Direct costs mismatch?": isJobCosting
+      ? ["external costs", "direct costs", "direct costs (proj total / ongoing pm) - excl vat"]
+      : ["direct costs", "direct costs (proj total / ongoing pm) - excl vat"],
+    "External costs mismatch?": ["external costs", "direct costs", "direct costs (proj total / ongoing pm) - excl vat"],
     "Start date mismatch?": ["start date"],
     "End date mismatch?": ["end date"],
     "% likel. mismatch": ["% likel.", "% likel"],

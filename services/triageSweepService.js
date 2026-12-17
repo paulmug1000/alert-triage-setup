@@ -1583,7 +1583,7 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
             /client/i,
             /job\s*name/i,
             /revenue/i,
-            /direct\s*cost/i,
+            /(?:direct|external)\s*cost/i,
             /start\s*date/i,
             /end\s*date/i,
             /likel/i,
@@ -1700,6 +1700,9 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
             }
           }
 
+          const isJobCostingCrm =
+            Boolean(crmDisc?.meta?.app_snapshot?.isJobCosting) ||
+            String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting";
           const relAlerts = [];
           const SETTING_KEYS = [
             "missing_job",
@@ -1719,7 +1722,7 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
             "Client name",
             "Job name",
             "Revenue",
-            "Direct costs",
+            isJobCostingCrm ? "External costs" : "Direct costs",
             "Start date",
             "End date",
             "% Likelihood",
@@ -1802,7 +1805,7 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
                 if (fOv.client) filteredFlags[1] = "0";
                 if (fOv.jobName) filteredFlags[2] = "0";
                 if (fOv.revenue) filteredFlags[3] = "0";
-                if (fOv.directCosts) filteredFlags[4] = "0";
+                if (fOv.directCosts || (isJobCostingCrm && fOv.externalCosts)) filteredFlags[4] = "0";
                 if (fOv.startDate) filteredFlags[5] = "0";
                 if (fOv.endDate) filteredFlags[6] = "0";
                 if (fOv.likelihood) filteredFlags[7] = "0";
@@ -1913,16 +1916,18 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
     await ensureFreshMasterComparisons(sheets, { spreadsheetId: masterSheetId || spreadsheetId });
     let triageSettings = null;
     let currentB2 = null;
+    let isJobCostingGrid = false;
     const dcaSheetId = masterSheetId || spreadsheetId;
     try {
       const batchResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
         spreadsheetId: dcaSheetId,
-        ranges: ["DataChgAlert!C59:C66", "DataChgAlert!F59:F66", "DataChgAlert!C72:C79", "DataChgAlert!F72:F79", "KeyInfo!Q8:Q9", "DataChgAlert!B4:I4", "CRMComp!B2"]
+        ranges: ["DataChgAlert!C59:C66", "DataChgAlert!F59:F66", "DataChgAlert!C72:C79", "DataChgAlert!F72:F79", "KeyInfo!Q8:Q9", "DataChgAlert!B4:I4", "CRMComp!B2", "KeyInfo!D11"]
       }));
       const ranges = batchResp.data.valueRanges || [];
       const crmToolVal = String(ranges[4]?.values?.[0]?.[0] || "").trim();
       const crmModeVal = String(ranges[4]?.values?.[1]?.[0] || "").trim();
       currentB2 = String(ranges[6]?.values?.[0]?.[0] || "").trim();
+      isJobCostingGrid = String(ranges[7]?.values?.[0]?.[0] || "").trim().toLowerCase() === "jobcosting";
       if (!hasActiveCrmIntegration(crmToolVal)) {
         console.log(`  ⏭ Client has no active CRM integration ("${crmToolVal || "None"}") - skipping CRMComp alerts.`);
         return [];
@@ -2165,7 +2170,7 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
         const isNotFound = filteredFlags[0] === "1";
         const mismatchFlags = filteredFlags.slice(1);
         const subType = isNotFound ? "not_found" : "field_mismatch";
-        const MISMATCH_FIELD_NAMES = ["Client name", "Job name", "Revenue", "Direct costs", "Start date", "End date", "% Likelihood"];
+        const MISMATCH_FIELD_NAMES = ["Client name", "Job name", "Revenue", isJobCostingGrid ? "External costs" : "Direct costs", "Start date", "End date", "% Likelihood"];
         const mismatchFields = mismatchFlags.map((v, i) => v === "1" ? MISMATCH_FIELD_NAMES[i] : null).filter(Boolean);
         const padSlice = (arr, start, end) => {
           const slice = arr.slice(start, end);

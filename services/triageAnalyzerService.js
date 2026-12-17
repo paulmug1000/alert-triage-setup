@@ -3119,8 +3119,12 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         const unmappedItems = [];
         const unWritable = [];
 
+        let lastExplainedName = "";
         for (const fc of fieldConfig) {
-          if (!mismatchFields.includes(fc.name)) continue;
+          const matchedName = mismatchFields.find(
+            (m) => m === fc.name || (Array.isArray(fc.altNames) && fc.altNames.includes(m))
+          );
+          if (!matchedName) continue;
           if (!fc.writable) {
             unWritable.push(fc.name);
             continue;
@@ -3140,6 +3144,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             blankCrmStructuredUpdates.push({ cell: `${fc.col}${jobRow}`, value: "" });
             continue;
           }
+          lastExplainedName = fc.name;
           explanations.push(expl);
           const valStr = String(fc.crm ?? "").replace(/"/g, "'");
           if (fc.name === "Client name" || fc.name === "Job name") {
@@ -3158,8 +3163,14 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           let titleStr = "";
           let btnText = "";
           if (explanations.length === 1) {
-            const singleField = mismatchFields.find((m) => explanations[0]?.startsWith(`${m} (`)) || mismatchFields[0] || "field";
-            const fc = fieldConfig.find((f) => f.name === singleField);
+            const singleField =
+              lastExplainedName ||
+              mismatchFields.find((m) => explanations[0]?.startsWith(`${m} (`)) ||
+              mismatchFields[0] ||
+              "field";
+            const fc = fieldConfig.find(
+              (f) => f.name === singleField || (Array.isArray(f.altNames) && f.altNames.includes(singleField))
+            );
             titleStr = `Update ${singleField.toLowerCase()} in Pulse to "${fc?.crm || ""}"`;
             btnText = `Update ${singleField.toLowerCase()} in Pulse`;
           } else {
@@ -3418,7 +3429,14 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             { name: "Client name", sheet: client, crm: crmClient, col: "A", writable: true },
             { name: "Job name", sheet: jobName, crm: crmJob, col: "B", writable: true },
             { name: "Revenue", sheet: revenue, crm: crmRevenue, col: "AG", writable: true },
-            { name: "Direct costs", sheet: dirCosts, crm: crmDirCosts, col: "AH", writable: !isJobCostingTab },
+            {
+              name: isJobCostingTab || mismatchFields.includes("External costs") ? "External costs" : "Direct costs",
+              altNames: ["Direct costs", "External costs"],
+              sheet: dirCosts,
+              crm: crmDirCosts,
+              col: isJobCostingTab ? "Q" : "AH",
+              writable: true,
+            },
             { name: "Start date", sheet: startDate, crm: crmStart, col: "AL", writable: true },
             { name: "End date", sheet: endDate, crm: crmEnd, col: "AM", writable: true },
             { name: "% Likelihood", sheet: likelihood, crm: crmLikely, col: "AN", writable: tabName === "Pipeline" },
@@ -3737,7 +3755,14 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           { name: "Client name", crm: crmClient, sheet: shtClient, col: "A", writable: true },
           { name: "Job name", crm: crmJob, sheet: shtJob, col: "B", writable: true },
           { name: "Revenue", crm: crmRevenue, sheet: shtRevenue, col: "AG", writable: true },
-          { name: "Direct costs", crm: crmDirCosts, sheet: shtDirCosts, col: "AH", writable: !isJobCostingTab },
+          {
+            name: isJobCostingTab || mismatchFields.includes("External costs") ? "External costs" : "Direct costs",
+            altNames: ["Direct costs", "External costs"],
+            crm: crmDirCosts,
+            sheet: shtDirCosts,
+            col: isJobCostingTab ? "Q" : "AH",
+            writable: true,
+          },
           { name: "Start date", crm: crmStart, sheet: shtStart, col: "AL", writable: true },
           { name: "End date", crm: crmEnd, sheet: shtEnd, col: "AM", writable: true },
           { name: "% Likelihood", crm: crmLikely, sheet: shtLikely, col: "AN", writable: tabName === "Pipeline" },
@@ -3953,6 +3978,18 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
       });
       console.log(`  Mode: ${crmMode}`);
       const dashTabName = crmMode === "Pipeline" ? "Pipeline" : "Confirmed";
+      const relDashRows = await relLoader.getJobRows(dashTabName).catch(() => null);
+      let isDashJobCostingTab = Boolean(relSbCtxCrm?.metadata?.jobCosting);
+      if (Array.isArray(relDashRows) && relDashRows.length > 0) {
+        isDashJobCostingTab = isJobCostingStyle({ headers: relDashRows[0] || [] });
+      } else if (!isDashJobCostingTab && alert.clientId) {
+        const hdrResp = await sheets.spreadsheets.values
+          .get({ spreadsheetId: alert.clientId, range: `${dashTabName}!A1:Q1` })
+          .catch(() => null);
+        if (hdrResp?.data?.values?.[0]) {
+          isDashJobCostingTab = isJobCostingStyle({ headers: hdrResp.data.values[0] });
+        }
+      }
 
       // Extract CRM data - layout: [0]=client,[1]=job,[2]=code,[3]=revenue,[4]=dirCosts,[5]=start,[6]=end,[7]=likelihood
       const dashCrmArr = alert.data?.crmData || [];
@@ -4027,6 +4064,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
             projectCode: dashCode,
             revenue: dashRevenue,
             directCosts: dashDirCosts,
+            externalCosts: isDashJobCostingTab ? dashDirCosts : "",
             directCostBudget: dashDirCosts,
             startDate: dashStart,
             endDate: dashEnd,
@@ -4038,7 +4076,11 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
           recommendedActions: [
             `Create new job in ${dashTabName} tab: "${dashJobDesc}"`,
             `Write client name "${dashClient}" to col A, job name "${dashJob}" to col B, code "${dashCode}" to col C`,
-            `Write revenue "${dashRevenue}" to col AG, direct costs "${dashDirCosts}" to col AH`,
+            isDashJobCostingTab
+              ? (parseFloat(String(dashDirCosts || "0").replace(/[£$€,\s]/g, "")) > 0
+                ? `Write revenue "${dashRevenue}" to col AG, external costs "${dashDirCosts}" to col Q`
+                : `Write revenue "${dashRevenue}" to col AG`)
+              : `Write revenue "${dashRevenue}" to col AG, direct costs "${dashDirCosts}" to col AH`,
             `Write start date "${dashStart}" to col AL, end date "${dashEnd}" to col AM`,
           ],
         },

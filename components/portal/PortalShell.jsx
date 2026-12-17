@@ -751,14 +751,6 @@ export default function PortalShell({
                       >
                         Salaries
                       </a>
-                      <a
-                        href={getPortalViewHref("dividends")}
-                        className={`portal-dropdown-item${activeView === "dividends" ? " is-active" : ""}`}
-                        onClick={(e) => handleLinkClick(e, "dividends")}
-                        style={dropdownItemStyle(activeView === "dividends")}
-                      >
-                        Dividends
-                      </a>
                       {hasCommissions && (
                         <a
                           href={getPortalViewHref("commissions")}
@@ -1471,9 +1463,6 @@ export default function PortalShell({
                       <>
                         <a href={getPortalViewHref("salaries")} onClick={(e) => handleLinkClick(e, "salaries")} style={mobileSubItemStyle(activeView === "salaries")}>
                           Salaries
-                        </a>
-                        <a href={getPortalViewHref("dividends")} onClick={(e) => handleLinkClick(e, "dividends")} style={mobileSubItemStyle(activeView === "dividends")}>
-                          Dividends
                         </a>
                         {hasCommissions && (
                           <a href={getPortalViewHref("commissions")} onClick={(e) => handleLinkClick(e, "commissions")} style={mobileSubItemStyle(activeView === "commissions")}>

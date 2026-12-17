@@ -8,6 +8,7 @@ export const CRM_OVERRIDE_FIELD_LABELS = Object.freeze({
   projectCode: "Project code",
   revenue: "Revenue",
   directCosts: "Direct costs",
+  externalCosts: "External costs",
   startDate: "Start date",
   endDate: "End date",
   likelihood: "% likelihood",
@@ -235,7 +236,8 @@ export const CRM_STAGE_RULE_CATALOG = Object.freeze([
     fieldKey: "directCosts",
     storedLabel: "Direct costs mismatch?",
     displayLabel: "Direct costs",
-    regex: /direct\s*cost/i,
+    jobCostingDisplayLabel: "External costs",
+    regex: /(?:direct|external)\s*cost/i,
     defaultIdx: 4,
     pipeOnly: false,
     confOnly: false,
@@ -409,7 +411,7 @@ export function buildUnifiedCrmStageRuleViewModel(
 
     const isUnmappedInCrm = Boolean(
       spec.mappingKey &&
-      hasMappingsConfigured &&
+      (hasMappingsConfigured || (isJobCosting && spec.fieldKey === "directCosts")) &&
       !isCrmExtraFieldMapped(crmFieldMappings, spec.mappingKey, {
         productLineMappings,
         leadSourceMappings,
@@ -417,10 +419,17 @@ export function buildUnifiedCrmStageRuleViewModel(
       })
     );
 
+    const resolvedDisplayLabel =
+      isJobCosting && spec.jobCostingDisplayLabel
+        ? spec.jobCostingDisplayLabel
+        : isConfirmed && spec.confirmedDisplayLabel
+          ? spec.confirmedDisplayLabel
+          : spec.displayLabel;
+
     fieldRows.push({
       fieldKey: spec.fieldKey,
       storedLabel: spec.storedLabel,
-      displayLabel: isConfirmed && spec.confirmedDisplayLabel ? spec.confirmedDisplayLabel : spec.displayLabel,
+      displayLabel: resolvedDisplayLabel,
       noteKey: spec.noteKey,
       dashPair,
       crmPair,
@@ -428,7 +437,7 @@ export function buildUnifiedCrmStageRuleViewModel(
       isSymmetric,
       isAlertOnlyConfirmed,
       isUnmappedInCrm,
-      isManagedByJobCosting: Boolean(isJobCosting && spec.fieldKey === "directCosts"),
+      isManagedByJobCosting: false,
     });
   }
 
@@ -724,7 +733,12 @@ export function resolveCrmTabFieldLocks({
     revenue: !isBothSidesAutoIgnored_(dashList, crmList, "revenue"),
     directCosts: Boolean(isJobCosting) ? false : !isBothSidesAutoIgnored_(dashList, crmList, "directCosts"),
     contractorCosts: Boolean(isJobCosting) ? false : !isBothSidesAutoIgnored_(dashList, crmList, "directCosts"),
-    externalCosts: false,
+    externalCosts: Boolean(
+      isJobCosting &&
+      hasExplicitCrmFieldMappings_(crmFieldMappings) &&
+      hasMapping_(crmFieldMappings, "directCosts") &&
+      !isBothSidesAutoIgnored_(dashList, crmList, "directCosts")
+    ),
     startDate: !isBothSidesAutoIgnored_(dashList, crmList, "startDate"),
     endDate: !isBothSidesAutoIgnored_(dashList, crmList, "endDate"),
     likelihood: isConfirmedTab ? false : !isBothSidesAutoIgnored_(dashList, crmList, "likelihood"),
@@ -830,9 +844,6 @@ export function isCrmJobFieldLocked(job, fieldKey, { crmTool, crmDrives, crmFiel
   if (fieldKey === "vat") return false;
   if (fieldKey === "dateConf" && tabKey === "Confirmed") return false;
   if (fieldKey === "likelihood" && tabKey === "Confirmed") return false;
-  if (fieldKey === "externalCosts") {
-    return false;
-  }
 
   const lockedMap = crmFieldLocks?.[tabKey]?.lockedFields || null;
   if (fieldKey === "contractorCosts") {
@@ -847,6 +858,9 @@ export function isCrmJobFieldLocked(job, fieldKey, { crmTool, crmDrives, crmFiel
   }
   if (lockedMap && Object.prototype.hasOwnProperty.call(lockedMap, fieldKey)) {
     return Boolean(lockedMap[fieldKey]);
+  }
+  if (fieldKey === "externalCosts") {
+    return false;
   }
   return true;
 }

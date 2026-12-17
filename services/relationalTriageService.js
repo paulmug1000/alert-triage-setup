@@ -802,12 +802,16 @@ export async function createTriageJobDirect({
         ["BJ", strVal(d.inv3CostMonth)],
       ]
       : [];
+    const rawExtCost = numVal(d.externalCosts ?? d.directCosts ?? d.directCostBudget ?? "");
+    const hasNonZeroExternalCost =
+      rawExtCost !== "" && !Number.isNaN(Number(rawExtCost)) && Number(rawExtCost) !== 0;
     const fieldMap = isJobCosting
       ? [
         ["A", strVal(d.clientName)],
         ["B", strVal(d.jobName)],
         ["C", strVal(d.projectCode)],
         ["D", toSheetDateFormat(new Date())],
+        ...(hasNonZeroExternalCost ? [["Q", rawExtCost]] : []),
         ["AG", numVal(d.revenue)],
         ["AI", strVal(d.vatYesNo || "No")],
         ["AJ", strVal(d.projectType || "Project")],

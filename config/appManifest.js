@@ -184,15 +184,7 @@ export const APP_MANIFEST = {
           path: "/pulse",
           query: { view: "salaries" },
           restrictedToSenior: true,
-          description: "Staff compensation breakdown (restricted to Senior role).",
-        },
-        {
-          id: "dividends",
-          name: "Dividends",
-          path: "/pulse",
-          query: { view: "dividends" },
-          restrictedToSenior: true,
-          description: "Director dividends and salary adjustments (restricted to Senior role).",
+          description: "Staff compensation breakdown and director dividends beneath the employee list (restricted to Senior role).",
         },
         {
           id: "nbtofind",

@@ -1869,7 +1869,10 @@ test("Cat117.16 (Phase 2): Unified CRM stage rule view-model helpers preserve al
     crmDrives: "PipeAndConf",
     isJobCosting: true,
   });
-  assert.equal(vmConf.fieldRows.find((r) => r.fieldKey === "directCosts").isManagedByJobCosting, true);
+  const dcRowJc = vmConf.fieldRows.find((r) => r.fieldKey === "directCosts");
+  assert.equal(dcRowJc.displayLabel, "External costs");
+  assert.equal(dcRowJc.isManagedByJobCosting, false);
+  assert.equal(dcRowJc.isUnmappedInCrm, true);
   assert.equal(
     vmConf.fieldRows.find((r) => r.fieldKey === "likelihood").displayLabel,
     "Stage transition (deal no longer won in CRM)"

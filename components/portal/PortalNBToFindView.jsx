@@ -7,6 +7,7 @@ import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
 import { downloadCsv } from "../../utils/helpers";
+import { computeNbToFindKpis } from "../../utils/portalKeyDataKpis";
 import {
   readPortalSearchParams,
   syncPortalViewParams,
@@ -19,6 +20,7 @@ export default function PortalNBToFindView({
   clientName,
   clientId,
   data,
+  performanceData = null,
   currencySymbol: propCurrencySymbol,
   thousandsSeparator: propThousandsSeparator,
   isLoading,
@@ -142,6 +144,17 @@ export default function PortalNBToFindView({
   const totalDirectCosts = useMemo(() => {
     return numDirectCosts.reduce((acc, v) => acc + v, 0);
   }, [numDirectCosts]);
+
+  const nbKpis = useMemo(() => {
+    if (!nbData) return null;
+    return computeNbToFindKpis({
+      nbData,
+      performanceData,
+      selectedYear,
+      fyLabel: fyLabels?.[selectedYear] || `FY${selectedYear}`,
+      thousandsSeparator,
+    });
+  }, [nbData, performanceData, selectedYear, fyLabels, thousandsSeparator]);
 
   const formatGBP = (val) => {
     return formatMoney(val, 0, currencySymbol, thousandsSeparator);
@@ -333,6 +346,185 @@ export default function PortalNBToFindView({
         </div>
       </div>
 
+      {/* 4 Summary KPI Cards */}
+      {nbKpis && (
+        <div
+          className="portal-kpi-grid"
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+            gap: "12px",
+          }}
+        >
+          {/* Card 1: Total to find */}
+          <div
+            className="portal-kpi-card"
+            style={{
+              background: "#ffffff",
+              border: "1px solid #e2e8f0",
+              borderRadius: "10px",
+              padding: "10px 14px",
+              minHeight: "96px",
+              boxSizing: "border-box",
+              boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "2px",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                Total to find
+              </span>
+              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                {nbKpis.totalToFind.fyLabel}
+              </span>
+            </div>
+            <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15 }}>
+              {formatGBP(nbKpis.totalToFind.amount)}
+            </div>
+            <div style={{ fontSize: "12px", color: "#64748b" }}>
+              {nbKpis.totalToFind.activeMonthCount > 0
+                ? `${nbKpis.totalToFind.activeMonthCount} ${nbKpis.totalToFind.activeMonthCount === 1 ? "month" : "months"} with target · Avg ${formatGBP(nbKpis.totalToFind.avgPerActiveMonth)} / active mo`
+                : "No new business gap set"}
+            </div>
+            <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
+              {nbKpis.totalToFind.isRevenueMode && nbKpis.totalToFind.directCosts > 0
+                ? `${formatGBP(nbKpis.totalToFind.netContribution)} net after ${dcTerm}`
+                : `Avg ${formatGBP(nbKpis.totalToFind.avgMonthly)} / month across FY`}
+            </div>
+          </div>
+
+          {/* Card 2: Remaining to find */}
+          <div
+            className="portal-kpi-card"
+            style={{
+              background: "#ffffff",
+              border: "1px solid #e2e8f0",
+              borderRadius: "10px",
+              padding: "10px 14px",
+              minHeight: "96px",
+              boxSizing: "border-box",
+              boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "2px",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                Remaining to find
+              </span>
+              <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600 }}>
+                {nbKpis.remaining.windowBadge}
+              </span>
+            </div>
+            <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
+              {formatGBP(nbKpis.remaining.amount)}
+            </div>
+            <div style={{ fontSize: "12px", color: "#64748b" }}>
+              {nbKpis.remaining.isCurrentFy
+                ? `This month: ${formatGBP(nbKpis.remaining.thisMonthAmount)} · Next month: ${formatGBP(nbKpis.remaining.nextMonthAmount)}`
+                : nbKpis.remaining.isFutureFy
+                  ? `Full year ahead · Avg ${formatGBP(nbKpis.totalToFind.avgMonthly)} / mo`
+                  : "Financial year closed"}
+            </div>
+            {!nbKpis.remaining.isPastFy && (
+              <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
+                {`${nbKpis.remaining.remainingMonthCount} ${nbKpis.remaining.remainingMonthCount === 1 ? "month" : "months"} remaining`}
+                {nbKpis.remaining.remainingWithTargetCount !== nbKpis.remaining.remainingMonthCount &&
+                nbKpis.remaining.remainingWithTargetCount > 0
+                  ? ` · ${nbKpis.remaining.remainingWithTargetCount} with target`
+                  : ""}
+              </div>
+            )}
+          </div>
+
+          {/* Card 3: Share of FY plan */}
+          <div
+            className="portal-kpi-card"
+            style={{
+              background: "#ffffff",
+              border: "1px solid #e2e8f0",
+              borderRadius: "10px",
+              padding: "10px 14px",
+              minHeight: "96px",
+              boxSizing: "border-box",
+              boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "2px",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                Share of FY plan
+              </span>
+              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                {nbKpis.shareOfPlan.fyLabel}
+              </span>
+            </div>
+            <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15 }}>
+              {nbKpis.shareOfPlan.hasPlanData ? `${nbKpis.shareOfPlan.sharePct}%` : "—"}
+              {nbKpis.shareOfPlan.hasPlanData && (
+                <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+                  of FY {modeTermLower}
+                </span>
+              )}
+            </div>
+            <div style={{ fontSize: "12px", color: "#64748b" }}>
+              {nbKpis.shareOfPlan.hasPlanData
+                ? `${formatGBP(nbKpis.shareOfPlan.securedAndPipeline)} confirmed & weighted pipeline`
+                : "FY forecast loading"}
+            </div>
+            {nbKpis.shareOfPlan.hasPlanData && (
+              <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
+                {`${formatGBP(nbKpis.shareOfPlan.totalPlanRevenue)} total FY ${modeTermLower}`}
+              </div>
+            )}
+          </div>
+
+          {/* Card 4: Peak month gap */}
+          <div
+            className="portal-kpi-card"
+            style={{
+              background: "#ffffff",
+              border: "1px solid #e2e8f0",
+              borderRadius: "10px",
+              padding: "10px 14px",
+              minHeight: "96px",
+              boxSizing: "border-box",
+              boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "2px",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                Peak month gap
+              </span>
+              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                {nbKpis.peakMonth.monthLabel || nbKpis.totalToFind.fyLabel}
+              </span>
+            </div>
+            <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
+              {formatGBP(nbKpis.peakMonth.amount)}
+            </div>
+            <div style={{ fontSize: "12px", color: "#64748b" }}>
+              {nbKpis.remaining.isCurrentFy
+                ? `Next 3 months: ${formatGBP(nbKpis.peakMonth.next3MonthsTotal)}`
+                : nbKpis.peakMonth.hasGap
+                  ? `${nbKpis.peakMonth.peakSharePct}% of selected FY gap`
+                  : "No remaining monthly gap"}
+            </div>
+            <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
+              {`Monthly avg: ${formatGBP(nbKpis.peakMonth.avgMonthly)}`}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Mobile horizontal scroll hint */}
       <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
 
@@ -520,6 +712,22 @@ export default function PortalNBToFindView({
             color: #64748b;
             font-weight: 500;
             margin-bottom: -6px;
+          }
+          .portal-kpi-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            gap: 8px !important;
+          }
+          .portal-kpi-card {
+            min-height: auto !important;
+            padding: 9px 11px !important;
+          }
+          .portal-kpi-value {
+            font-size: 1.18rem !important;
+          }
+        }
+        @media (max-width: 479px) {
+          .portal-kpi-grid {
+            grid-template-columns: 1fr !important;
           }
         }
         @media (max-width: 640px) {

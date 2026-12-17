@@ -967,7 +967,11 @@ function copyPipelineJobToConfirmedPure_({
         vrTag.baseRev > 0
           ? vrTag.baseRev
           : parseFloat(String(effectiveRevenue || "0").replace(/[^0-9.-]/g, "")) || 0;
-      const dynamicDCVal = getDynamicVal_(["Direct costs", "Direct Costs", "Direct costs (Proj total / Ongoing pm) - excl VAT"]);
+      const dynamicDCVal = getDynamicVal_(
+        isTargetJobCosting
+          ? ["External costs", "Direct costs", "Direct Costs", "Direct costs (Proj total / Ongoing pm) - excl VAT"]
+          : ["Direct costs", "Direct Costs", "Direct costs (Proj total / Ongoing pm) - excl VAT"]
+      );
       const hasExplicitBaseDC = /\bbaseDC\s*:/i.test(String(details.revUnevenSplit || ""));
       const rawBaseDC =
         hasExplicitBaseDC && vrTag.baseDC >= 0
@@ -1069,6 +1073,8 @@ function copyPipelineJobToConfirmedPure_({
         applyHeaderValToJob_(mJob, "Revenue", rawBaseRev);
         if (!isTargetJobCosting) {
           applyHeaderValToJob_(mJob, "Direct costs", rawBaseDC);
+        } else if (rawBaseDC > 0) {
+          applyHeaderValToJob_(mJob, "External costs", rawBaseDC);
         }
 
         repo.upsertJob("Confirmed", mJob);
@@ -2554,6 +2560,12 @@ function processInstantConfirmedJobsPure_({
       setPipeHeaderVal(["Revenue", "Revenue (Proj total / Ongoing pm) - excl VAT"], revenue);
       if (!isPipeJobCosting) {
         setPipeHeaderVal(["Direct costs", "Direct costs (proj total / ongoing pm) - excl vat"], directCosts);
+      } else {
+        const extRawStr = String(directCosts ?? "").trim();
+        const extNum = parseFloat(extRawStr.replace(/[£$€,\s]/g, ""));
+        if (extRawStr !== "" && !/^<?ignore>?$/i.test(extRawStr) && Number.isFinite(extNum) && extNum !== 0) {
+          setPipeHeaderVal(["External costs"], directCosts);
+        }
       }
       setPipeHeaderVal(["Start date"], startDate);
       setPipeHeaderVal(["End date"], endDate);

@@ -667,7 +667,7 @@ export default function PortalPage({
   // Fetch performance data when switching to a performance view or budget view (for actuals), or home view (if payload didn't bundle it).
   // Wait for any in-flight payload request first because /api/portal/payload bundles performanceData in 1 round-trip.
   useEffect(() => {
-    if (["dashboard", "ytd", "perfBreakdown", "scenarios", "viewBudget", "budgetVariance"].includes(activeView) && selectedClient?.clientId) {
+    if (["dashboard", "ytd", "perfBreakdown", "scenarios", "viewBudget", "budgetVariance", "nbtofind"].includes(activeView) && selectedClient?.clientId) {
       if (!loadingPayload && !inFlightPayloadRef.current && !performanceData && !loadingPerformance && !perfError) {
         fetchPerformance(selectedClient, false);
       }
@@ -2282,12 +2282,52 @@ export default function PortalPage({
     }
   }, [payload, hasLeadSourceAnalysis, activeView, fallbackViewToMonth]);
 
+  const [salariesExpandDividendsNonce, setSalariesExpandDividendsNonce] = useState(0);
+
+  useEffect(() => {
+    if (activeView !== "salaries" && activeView !== "dividends") {
+      setSalariesExpandDividendsNonce(0);
+    }
+  }, [activeView]);
+
+  useEffect(() => {
+    setSalariesExpandDividendsNonce(0);
+  }, [selectedClient?.clientId]);
+
   // Guard salaries & dividends for senior restricted users
   useEffect(() => {
     if (isSeniorRestricted && (activeView === "salaries" || activeView === "dividends" || activeView === "commissions")) {
       fallbackViewToMonth();
     }
   }, [isSeniorRestricted, activeView, fallbackViewToMonth]);
+
+  // Redirect legacy ?view=dividends links into Salaries (expanded & scrolled to Dividends)
+  useEffect(() => {
+    if (!isSeniorRestricted && activeView === "dividends") {
+      setSalariesExpandDividendsNonce((n) => n + 1);
+      setActiveView("salaries");
+      if (typeof window !== "undefined") {
+        try {
+          const curParams = new URLSearchParams(window.location.search);
+          const rawFy = curParams.get("fy");
+          const baseUrl = buildPortalViewSwitchUrl(
+            window.location.pathname,
+            window.location.search,
+            "salaries",
+            { stripViewParams: true }
+          );
+          const u = new URL(baseUrl, window.location.origin);
+          if (rawFy) u.searchParams.set("fy", rawFy);
+          u.searchParams.set("section", "dividends");
+          const nextUrl = `${u.pathname}${u.search}`;
+          const curUrl = `${window.location.pathname}${window.location.search}`;
+          if (nextUrl !== curUrl) {
+            window.history.replaceState(window.history.state, "", nextUrl);
+          }
+        } catch { }
+      }
+    }
+  }, [isSeniorRestricted, activeView]);
 
   // Guard pass-through costs screen when client operates in Contractors mode
   useEffect(() => {
@@ -2792,23 +2832,6 @@ export default function PortalPage({
                 />
               )}
 
-              {activeView === "dividends" && !isSeniorRestricted && (
-                <PortalOutgoingsView
-                  key={`${selectedClient?.clientId || "client"}_dividends`}
-                  category="dividends"
-                  clientName={selectedClient?.clientName || "Client"}
-                  clientId={selectedClient?.clientId}
-                  data={keyData}
-                  currencySymbol={currencySymbol}
-                  thousandsSeparator={thousandsSeparator}
-                  isLoading={loadingKeyData}
-                  error={keyDataError}
-                  onRefresh={handleRefreshKeyData}
-                  isReadOnly={isReadOnly}
-                  isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
-                />
-              )}
-
               {activeView === "salaries" && !isSeniorRestricted && (
                 <PortalSalariesView
                   key={selectedClient?.clientId || "salaries"}
@@ -2822,6 +2845,9 @@ export default function PortalPage({
                   onRefresh={handleRefreshKeyData}
                   isReadOnly={isReadOnly}
                   isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
+                  isSeniorRestricted={isSeniorRestricted}
+                  initialExpandDividends={salariesExpandDividendsNonce > 0}
+                  initialExpandDividendsNonce={salariesExpandDividendsNonce}
                 />
               )}
 
@@ -2852,6 +2878,7 @@ export default function PortalPage({
                   clientName={selectedClient?.clientName || "Client"}
                   clientId={selectedClient?.clientId}
                   data={keyData}
+                  performanceData={performanceData}
                   currencySymbol={currencySymbol}
                   thousandsSeparator={thousandsSeparator}
                   isLoading={loadingKeyData}
@@ -3096,7 +3123,7 @@ function getViewTitle(key) {
     expenses: "Expenses",
     salaries: "Salaries",
     commissions: "Commissions",
-    dividends: "Dividends",
+    dividends: "Salaries",
     nbtofind: "New business to find",
     scenarios: "Scenario planning",
     leadSourceAnalysis: "Bookings & pipeline",

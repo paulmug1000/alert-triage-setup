@@ -86,11 +86,13 @@ const CRM_KNOWN_FIELD_MATCHERS = {
     /^total$/i
   ],
   directCosts: [
+    /^external\s*costs?$/i,
+    /^ext(?:ernal)?\.?\s*(?:direct\s*)?costs?$/i,
+    /^third[\s-]*party\s*costs?$/i,
     /^direct\s*costs?$/i,
     /^costs?$/i,
     /^cogs$/i,
     /^pass\s*through$/i,
-    /^external\s*costs?$/i,
     /^disbursements?$/i,
     /^expenses?$/i
   ],
@@ -321,7 +323,8 @@ export async function suggestCrmMappings({ clientName, masterSheetId }) {
           "CRMList!AB2:AN2",
           "CRMList!A2:M2",
           "CRMList!DD2:DH2",
-          "CRMList!EE2"
+          "CRMList!EE2",
+          "KeyInfo!D11"
         ]
       })).catch(() => ({ data: { valueRanges: [] } }))
     ]);
@@ -335,7 +338,17 @@ export async function suggestCrmMappings({ clientName, masterSheetId }) {
     existingConfirmedStatus = String(dd2dh2[2] || "").trim();
     existingConfirmedOperator = String(dd2dh2[4] || "Or").trim();
     existingPipelineExcluded = String(valRanges[3]?.values?.[0]?.[0] || "").trim();
+    const sheetJobCostingStyle = String(valRanges[4]?.values?.[0]?.[0] || "").trim();
+    if (sheetJobCostingStyle) {
+      cachedTki = { ...(cachedTki || {}), job_costing_style: sheetJobCostingStyle };
+    }
   }
+
+  if ((!cachedTki || !cachedTki.job_costing_style) && supaCtx?.clientId) {
+    const loadedTki = await loadTenantKeyInfo(supaCtx.clientId).catch(() => null);
+    if (loadedTki) cachedTki = loadedTki;
+  }
+  const isJobCosting = String(cachedTki?.job_costing_style || "").trim().toLowerCase() === "jobcosting";
 
   const rawHeaders = (rawRows[0] || []).map(h => String(h || "").trim());
   const sampleDataRows = rawRows.slice(1);
@@ -429,7 +442,7 @@ export async function suggestCrmMappings({ clientName, masterSheetId }) {
 
     suggestedFieldMappings.push({
       key: field.key,
-      label: field.label,
+      label: isJobCosting && field.key === "directCosts" ? "External costs" : field.label,
       crmField: bestHeader,
       formatRule,
       formatOptions: field.formatOptions,
@@ -438,9 +451,6 @@ export async function suggestCrmMappings({ clientName, masterSheetId }) {
   });
 
   // 2b. Suggest optional CRM commission field mappings (Commission payee, rate/amount, terms)
-  if (!cachedTki && supaCtx?.clientId) {
-    cachedTki = await loadTenantKeyInfo(supaCtx.clientId).catch(() => null);
-  }
   const existingCommMappings = normalizeClientCommissionsConfig(
     cachedTki?.key_info_extra?.commissions
   ).crmFieldMappings;

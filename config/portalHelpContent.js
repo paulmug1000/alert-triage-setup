@@ -254,7 +254,7 @@ export const PORTAL_HELP_ARTICLES = [
       },
       {
         heading: "Dividends",
-        body: "Displays recorded and planned dividend-in-lieu-of-salary payments feeding the cashflow forecast.",
+        body: "Sits beneath the employee list on the Salaries screen, displaying recorded and planned dividend-in-lieu-of-salary payments feeding the cashflow forecast.",
       },
     ],
     relatedArticles: ["portal-contractors-expenses", "portal-cashflow"],
@@ -390,7 +390,7 @@ const PORTAL_VIEW_LABELS = new Map([
   ["contractors", "Key data · Contractors"],
   ["expenses", "Key data · Expenses"],
   ["salaries", "Key data · Salaries"],
-  ["dividends", "Key data · Dividends"],
+  ["dividends", "Key data · Salaries"],
   ["commissions", "Key data · Commissions"],
   ["nbtofind", "Key data · New business to find"],
   ["scenarios", "Analysis · Scenarios"],

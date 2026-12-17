@@ -6,6 +6,8 @@ import PortalErrorCard from "./PortalErrorCard";
 import { PortalTableSkeleton } from "../Skeleton";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
 import { downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { computeSalariesAndDividendsKpis, hasAnyDividendsData } from "../../utils/portalKeyDataKpis";
+import PortalOutgoingsView from "./PortalOutgoingsView";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildEmployeeNoteKey } from "../../utils/pulseNotesKeys";
@@ -14,6 +16,8 @@ import {
   syncPortalViewParams,
   parseBoolParam,
   matchCaseInsensitiveOption,
+  formatFyParam,
+  findYearNumberByParam,
 } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 import { useClientCommissions } from "../../hooks/useClientCommissions";
@@ -199,8 +203,47 @@ export default function PortalSalariesView({
   onRefresh,
   isReadOnly = false,
   isAdmin = false,
+  isSeniorRestricted = false,
+  initialExpandDividends = false,
+  initialExpandDividendsNonce = 0,
 }) {
   const salariesData = data?.salaries;
+  const outgoingsData = data?.outgoings;
+
+  const fyLabels = useMemo(() => {
+    if (outgoingsData?.fyLabels && Object.keys(outgoingsData.fyLabels).length > 0) {
+      return outgoingsData.fyLabels;
+    }
+    const hdrKeys = Object.keys(outgoingsData?.headers || {})
+      .map(Number)
+      .filter((n) => Number.isInteger(n) && n >= 1)
+      .sort((a, b) => a - b);
+    if (hdrKeys.length === 0) return {};
+    const out = {};
+    hdrKeys.forEach((yr) => {
+      const hdrs = outgoingsData?.headers?.[yr] || [];
+      const last = hdrs[hdrs.length - 1] || hdrs[0];
+      const m = String(last || "").match(/(\d{2,4})/);
+      out[yr] = m ? `FY${m[1].slice(-2)}` : `FY${24 + yr}`;
+    });
+    return out;
+  }, [outgoingsData]);
+
+  const defaultYear = outgoingsData?.currentYear || 1;
+  const [userSelectedYear, setUserSelectedYear] = useState(null);
+  const selectedYear = userSelectedYear !== null ? userSelectedYear : defaultYear;
+  const setSelectedYear = useCallback((next) => {
+    setUserSelectedYear((prev) => {
+      const base = prev !== null ? prev : defaultYear;
+      return typeof next === "function" ? next(base) : next;
+    });
+  }, [defaultYear]);
+
+  const maxOutgoingsYear = useMemo(() => {
+    const k1 = Object.keys(outgoingsData?.headers || {}).length;
+    const k2 = Object.keys(fyLabels || {}).length;
+    return Math.max(3, k1, k2);
+  }, [outgoingsData?.headers, fyLabels]);
 
   const rawSymbol =
     (propCurrencySymbol && propCurrencySymbol !== "£" ? propCurrencySymbol : null) ||
@@ -221,9 +264,17 @@ export default function PortalSalariesView({
   const [showFormer, setShowFormer] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [deliveryFilter, setDeliveryFilter] = useState("all");
+  const [dividendsUserToggle, setDividendsUserToggle] = useState(null);
+  const [dividendsDeepLinkActive, setDividendsDeepLinkActive] = useState(Boolean(initialExpandDividends));
+  const [focusedGrid, setFocusedGrid] = useState("salaries"); // "salaries" | "dividends"
+  const [dividendsClearFocusTick, setDividendsClearFocusTick] = useState(0);
+  const dividendsSectionRef = useRef(null);
+  const pendingDividendsScrollRef = useRef(Boolean(initialExpandDividends));
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
   const [urlHydratedKey, setUrlHydratedKey] = useState("");
+  const [fyUrlHydratedKey, setFyUrlHydratedKey] = useState("");
+  const fyReady = Object.keys(fyLabels || {}).length > 0;
 
   useEffect(() => {
     if (urlHydratedKey === hydrateKey) return;
@@ -231,17 +282,56 @@ export default function PortalSalariesView({
     setShowFormer(parseBoolParam(sp.get("showFormer")));
     setSearchTerm(sp.get("q") || "");
     setDeliveryFilter(matchCaseInsensitiveOption(sp.get("filter"), ALLOWED_SALARY_FILTERS) || "all");
+    const rawSection = String(sp.get("section") || "").trim().toLowerCase();
+    if (rawSection === "dividends") {
+      setDividendsUserToggle(true);
+      setDividendsDeepLinkActive(true);
+      pendingDividendsScrollRef.current = true;
+    } else if (popstateTick > 0) {
+      setDividendsDeepLinkActive(false);
+    }
     setUrlHydratedKey(hydrateKey);
-  }, [urlHydratedKey, hydrateKey]);
+  }, [urlHydratedKey, hydrateKey, popstateTick]);
+
+  useEffect(() => {
+    if (!fyReady || fyUrlHydratedKey === hydrateKey) return;
+    const sp = readPortalSearchParams();
+    const rawFy = sp.get("fy");
+    if (rawFy) {
+      const yrNum = findYearNumberByParam(fyLabels, rawFy);
+      if (yrNum !== null) {
+        setUserSelectedYear(yrNum);
+      }
+    } else if (popstateTick > 0) {
+      setUserSelectedYear(null);
+    }
+    setFyUrlHydratedKey(hydrateKey);
+  }, [fyReady, fyUrlHydratedKey, hydrateKey, popstateTick, fyLabels]);
 
   useEffect(() => {
     if (urlHydratedKey !== hydrateKey) return;
-    syncPortalViewParams("salaries", {
+    const updates = {
       showFormer: showFormer ? "1" : null,
       q: searchTerm.trim() ? searchTerm.trim() : null,
       filter: deliveryFilter !== "all" ? deliveryFilter : null,
-    });
-  }, [urlHydratedKey, hydrateKey, showFormer, searchTerm, deliveryFilter]);
+      section: dividendsDeepLinkActive ? "dividends" : null,
+    };
+    if (fyReady && fyUrlHydratedKey === hydrateKey) {
+      updates.fy = formatFyParam(fyLabels?.[selectedYear] || "");
+    }
+    syncPortalViewParams("salaries", updates);
+  }, [
+    urlHydratedKey,
+    fyUrlHydratedKey,
+    hydrateKey,
+    showFormer,
+    searchTerm,
+    deliveryFilter,
+    dividendsDeepLinkActive,
+    fyReady,
+    fyLabels,
+    selectedYear,
+  ]);
 
   // Sorting (default Name ascending)
   const [sortConfig, setSortConfig] = useState({ colIdx: 0, dir: "asc" });
@@ -354,7 +444,28 @@ export default function PortalSalariesView({
     setDeleteEmployeeTarget(null);
     setSalaryIncreasesOpen(false);
     setTempAdjustmentsOpen(null);
-  }, [clientId]);
+    setUserSelectedYear(null);
+    setDividendsUserToggle(null);
+    if (!initialExpandDividends) {
+      setDividendsDeepLinkActive(false);
+    }
+    setFocusedGrid("salaries");
+  }, [clientId, initialExpandDividends]);
+
+  useEffect(() => {
+    if (initialExpandDividendsNonce > 0) {
+      setDividendsUserToggle(true);
+      setDividendsDeepLinkActive(true);
+      pendingDividendsScrollRef.current = true;
+    }
+  }, [initialExpandDividendsNonce]);
+
+  useEffect(() => {
+    if (activeCell || inlineEdit) {
+      setFocusedGrid("salaries");
+      setDividendsClearFocusTick((t) => t + 1);
+    }
+  }, [activeCell, inlineEdit]);
 
   useModalEscape(Boolean(addEmployeeOpen), () => setAddEmployeeOpen(false), {
     isSaving: Boolean(addingEmployee),
@@ -587,6 +698,60 @@ export default function PortalSalariesView({
         ? salariesData.temporaryAdjustments.filter((a) => a && a.enabled !== false).length
         : 0)
   );
+
+  const formatMoney0 = useCallback(
+    (val) => formatMoney(val, 0, currencySymbol, thousandsSeparator),
+    [currencySymbol, thousandsSeparator]
+  );
+
+  const hasDividends = useMemo(
+    () => !isSeniorRestricted && hasAnyDividendsData(outgoingsData?.dividends, thousandsSeparator),
+    [isSeniorRestricted, outgoingsData?.dividends, thousandsSeparator]
+  );
+
+  const dividendsExpanded =
+    dividendsUserToggle !== null
+      ? dividendsUserToggle
+      : Boolean(initialExpandDividends || dividendsDeepLinkActive || hasDividends);
+
+  useEffect(() => {
+    if (!pendingDividendsScrollRef.current || !salariesData || !dividendsExpanded || isSeniorRestricted) return;
+    pendingDividendsScrollRef.current = false;
+    const timer = window.setTimeout(() => {
+      dividendsSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [salariesData, dividendsExpanded, isSeniorRestricted]);
+
+  const salariesKpis = useMemo(() => {
+    if (isSeniorRestricted || !salariesData) return null;
+    return computeSalariesAndDividendsKpis({
+      employees: allEmployees,
+      outgoingsMeta: data?.outgoingsMeta || null,
+      dividends: outgoingsData?.dividends || [],
+      monthYms: outgoingsData?.monthYms || {},
+      headers: outgoingsData?.headers || {},
+      selectedYear,
+      fyLabel: fyLabels?.[selectedYear] || `FY${selectedYear}`,
+      salaryIncreaseRuleCount: activeSalaryIncreaseRuleCount,
+      tempAdjustmentCount: activeTempAdjustmentCount,
+      thousandsSeparator,
+      isSeniorRestricted,
+    });
+  }, [
+    isSeniorRestricted,
+    salariesData,
+    allEmployees,
+    data?.outgoingsMeta,
+    outgoingsData?.dividends,
+    outgoingsData?.monthYms,
+    outgoingsData?.headers,
+    selectedYear,
+    fyLabels,
+    activeSalaryIncreaseRuleCount,
+    activeTempAdjustmentCount,
+    thousandsSeparator,
+  ]);
 
   const formatMoney2 = useCallback(
     (val) => formatMoney(val, 2, currencySymbol, thousandsSeparator),
@@ -1327,7 +1492,7 @@ export default function PortalSalariesView({
       }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
-        if (isReadOnly) return;
+        if (isReadOnly || (focusedGrid === "dividends" && !activeCell)) return;
         e.preventDefault();
         handleDirectUndo();
         return;
@@ -1337,7 +1502,7 @@ export default function PortalSalariesView({
         ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") ||
         ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "z")
       ) {
-        if (isReadOnly) return;
+        if (isReadOnly || (focusedGrid === "dividends" && !activeCell)) return;
         e.preventDefault();
         handleDirectRedo();
         return;
@@ -1507,6 +1672,7 @@ export default function PortalSalariesView({
     copiedCell,
     activeCell,
     isReadOnly,
+    focusedGrid,
     handleDirectUndo,
     handleDirectRedo,
     handleCopyActiveCell,
@@ -1763,6 +1929,10 @@ export default function PortalSalariesView({
 
     downloadCsv(`Pulse_Salaries_${dateStr}.csv`, [header, ...rowsData]);
   };
+
+  if (isSeniorRestricted) {
+    return null;
+  }
 
   if (error && !salariesData) {
     return (
@@ -2024,7 +2194,275 @@ export default function PortalSalariesView({
             </button>
           </div>
         </div>
+
+        {/* Row 2: Financial Year Selector */}
+        {fyReady && (
+          <div
+            className="portal-subbar-row"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "8px 10px",
+              width: "100%",
+            }}
+          >
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
+              <button
+                type="button"
+                onClick={() => setSelectedYear((prev) => Math.max(1, prev - 1))}
+                disabled={selectedYear <= 1}
+                aria-label="Previous year"
+                title="Previous year"
+                style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear > 1 ? "#0047AB" : "#94a3b8", cursor: selectedYear > 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
+              </button>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+                {fyLabels[selectedYear]}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedYear((prev) => Math.min(maxOutgoingsYear, prev + 1))}
+                disabled={selectedYear >= maxOutgoingsYear}
+                aria-label="Next year"
+                title="Next year"
+                style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < maxOutgoingsYear ? "#0047AB" : "#94a3b8", cursor: selectedYear < maxOutgoingsYear ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* 4 Summary KPI Cards */}
+      {salariesKpis && (
+        <div
+          className="portal-kpi-grid"
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+            gap: "12px",
+          }}
+        >
+          {/* Card 1: Active team (clickable to reset delivery filter) */}
+          <button
+            type="button"
+            className="portal-kpi-card"
+            onClick={() => setDeliveryFilter("all")}
+            style={{
+              textAlign: "left",
+              background: deliveryFilter !== "all" ? "#f8fafc" : "#ffffff",
+              border: "1px solid #e2e8f0",
+              borderRadius: "10px",
+              padding: "10px 14px",
+              minHeight: "96px",
+              boxSizing: "border-box",
+              boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "2px",
+              cursor: "pointer",
+              fontFamily: "inherit",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                Active team
+              </span>
+              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                Current
+              </span>
+            </div>
+            <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15 }}>
+              {salariesKpis.activeTeam.activeCount}{" "}
+              {salariesKpis.activeTeam.activeCount === 1 ? "employee" : "employees"}
+              <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+                {salariesKpis.activeTeam.totalFte} FTE
+              </span>
+            </div>
+            <div style={{ fontSize: "12px", color: "#64748b" }}>
+              {salariesKpis.activeTeam.deliveryCount} delivery ·{" "}
+              {salariesKpis.activeTeam.nonDeliveryCount} non-delivery
+            </div>
+            <div style={{ fontSize: "11.5px", color: "#475569", marginTop: 2, fontWeight: 600 }}>
+              {(() => {
+                const parts = [];
+                if (salariesKpis.activeTeam.upcomingStarterCount > 0) {
+                  parts.push(
+                    `${salariesKpis.activeTeam.upcomingStarterCount} upcoming ${salariesKpis.activeTeam.upcomingStarterCount === 1 ? "starter" : "starters"}`
+                  );
+                }
+                if (salariesKpis.activeTeam.upcomingLeaverCount > 0) {
+                  parts.push(
+                    `${salariesKpis.activeTeam.upcomingLeaverCount} upcoming ${salariesKpis.activeTeam.upcomingLeaverCount === 1 ? "leaver" : "leavers"}`
+                  );
+                }
+                if (parts.length > 0) return parts.join(" · ");
+                if (salariesKpis.activeTeam.formerCount > 0) {
+                  return `${salariesKpis.activeTeam.formerCount} former ${salariesKpis.activeTeam.formerCount === 1 ? "employee" : "employees"}`;
+                }
+                return "All team active";
+              })()}
+            </div>
+          </button>
+
+          {/* Card 2: This month's people cost */}
+          <div
+            className="portal-kpi-card"
+            style={{
+              background: "#ffffff",
+              border: "1px solid #e2e8f0",
+              borderRadius: "10px",
+              padding: "10px 14px",
+              minHeight: "96px",
+              boxSizing: "border-box",
+              boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "2px",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                This month&apos;s people cost
+              </span>
+              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                {salariesKpis.thisMonth.label || "Current month"}
+              </span>
+            </div>
+            <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
+              {formatMoney0(salariesKpis.thisMonth.total)}
+            </div>
+            <div style={{ fontSize: "12px", color: "#64748b" }}>
+              {!salariesKpis.thisMonth.inWindow
+                ? "Outside schedule window"
+                : Math.abs(salariesKpis.thisMonth.dividendsTotal) >= 0.005
+                  ? `${formatMoney0(salariesKpis.thisMonth.salariesTotal)} salaries & on-costs · ${formatMoney0(salariesKpis.thisMonth.dividendsTotal)} dividends`
+                  : "Incl. employer NI & pension"}
+            </div>
+            {salariesKpis.thisMonth.inWindow && salariesKpis.thisMonth.nextMonthInWindow && (
+              <div
+                style={{
+                  fontSize: "11.5px",
+                  marginTop: 2,
+                  fontWeight: 600,
+                  color:
+                    Math.abs(salariesKpis.thisMonth.deltaToNext) < 0.5
+                      ? "#64748b"
+                      : salariesKpis.thisMonth.deltaToNext > 0
+                        ? "#b91c1c"
+                        : "#15803d",
+                }}
+              >
+                {`Next month: ${formatMoney0(salariesKpis.thisMonth.nextMonthTotal)} `}
+                {Math.abs(salariesKpis.thisMonth.deltaToNext) < 0.5
+                  ? "(flat)"
+                  : `(${salariesKpis.thisMonth.deltaToNext > 0 ? "+" : "-"}${formatMoney0(Math.abs(salariesKpis.thisMonth.deltaToNext))}${
+                    salariesKpis.thisMonth.deltaToNextPct !== null
+                      ? `, ${salariesKpis.thisMonth.deltaToNextPct > 0 ? "+" : ""}${salariesKpis.thisMonth.deltaToNextPct}%`
+                      : ""
+                  })`}
+              </div>
+            )}
+          </div>
+
+          {/* Card 3: Selected FY people cost */}
+          <div
+            className="portal-kpi-card"
+            style={{
+              background: "#ffffff",
+              border: "1px solid #e2e8f0",
+              borderRadius: "10px",
+              padding: "10px 14px",
+              minHeight: "96px",
+              boxSizing: "border-box",
+              boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "2px",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                Selected FY people cost
+              </span>
+              <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600 }}>
+                {salariesKpis.selectedFy.fyLabel}
+              </span>
+            </div>
+            <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
+              {formatMoney0(salariesKpis.selectedFy.total)}
+            </div>
+            <div style={{ fontSize: "12px", color: "#64748b" }}>
+              {Math.abs(salariesKpis.selectedFy.dividendsTotal) >= 0.005
+                ? `${formatMoney0(salariesKpis.selectedFy.salariesTotal)} salaries & on-costs · ${formatMoney0(salariesKpis.selectedFy.dividendsTotal)} dividends`
+                : `Avg ${formatMoney0(salariesKpis.selectedFy.avgMonthly)} / month · Incl. NI & pension`}
+            </div>
+            <div style={{ fontSize: "11.5px", color: "#475569", marginTop: 2, fontWeight: 600 }}>
+              {(() => {
+                const modParts = [];
+                if (salariesKpis.selectedFy.salaryIncreaseRuleCount > 0) {
+                  modParts.push(
+                    `${salariesKpis.selectedFy.salaryIncreaseRuleCount} salary ${salariesKpis.selectedFy.salaryIncreaseRuleCount === 1 ? "increase" : "increases"}`
+                  );
+                }
+                if (salariesKpis.selectedFy.tempAdjustmentCount > 0) {
+                  modParts.push(`${salariesKpis.selectedFy.tempAdjustmentCount} temp. adj.`);
+                }
+                if (Math.abs(salariesKpis.selectedFy.dividendsTotal) >= 0.005) {
+                  return `Avg ${formatMoney0(salariesKpis.selectedFy.avgMonthly)} / month${modParts.length > 0 ? ` · ${modParts.join(" · ")}` : ""}`;
+                }
+                if (modParts.length > 0) {
+                  return modParts.join(" · ");
+                }
+                return `Base annual roll: ${formatMoney0(salariesKpis.selectedFy.annualBasePayroll)}`;
+              })()}
+            </div>
+          </div>
+
+          {/* Card 4: Delivery vs non-delivery */}
+          <div
+            className="portal-kpi-card"
+            style={{
+              background: "#ffffff",
+              border: "1px solid #e2e8f0",
+              borderRadius: "10px",
+              padding: "10px 14px",
+              minHeight: "96px",
+              boxSizing: "border-box",
+              boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "2px",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                Delivery vs non-delivery
+              </span>
+              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                {salariesKpis.deliverySplit.fyLabel}
+              </span>
+            </div>
+            <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15 }}>
+              {formatMoney0(salariesKpis.deliverySplit.deliveryTotal)}
+              <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+                delivery ({salariesKpis.deliverySplit.deliverySharePct}%)
+              </span>
+            </div>
+            <div style={{ fontSize: "12px", color: "#64748b" }}>
+              {formatMoney0(salariesKpis.deliverySplit.nonDeliveryTotal)} non-delivery (
+              {salariesKpis.deliverySplit.nonDeliverySharePct}%)
+            </div>
+            <div style={{ fontSize: "11.5px", color: "#475569", marginTop: 2, fontWeight: 600 }}>
+              {salariesKpis.deliverySplit.deliveryFte} delivery FTE ·{" "}
+              {salariesKpis.deliverySplit.nonDeliveryFte} non-delivery FTE
+            </div>
+          </div>
+        </div>
+      )}
 
       {saveError && (
         <div
@@ -3064,9 +3502,108 @@ export default function PortalSalariesView({
         </div>
         </div>
       </div>
+
+      {/* Dividends Section (below employee list; collapsed by default if client has no dividends) */}
+      {!isSeniorRestricted && outgoingsData && outgoingsData.dividends !== null && (
+        <div
+          id="portal-salaries-dividends-section"
+          ref={dividendsSectionRef}
+          style={{ marginTop: "0.75rem", width: "100%" }}
+        >
+          {!dividendsExpanded ? (
+            <div
+              style={{
+                background: "#ffffff",
+                border: "1px solid #e2e8f0",
+                borderRadius: "8px",
+                padding: "12px 16px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: "10px",
+                boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                <h3 style={{ margin: 0, fontSize: "1.05rem", fontWeight: 700, color: "#0047AB" }}>
+                  Dividends
+                </h3>
+                <span
+                  style={{
+                    fontSize: "11.5px",
+                    fontWeight: 600,
+                    color: "#64748b",
+                    background: "#f8fafc",
+                    border: "1px solid #e2e8f0",
+                    borderRadius: "999px",
+                    padding: "2px 9px",
+                  }}
+                >
+                  {hasDividends && salariesKpis
+                    ? `${formatMoney0(salariesKpis.selectedFy.dividendsTotal)} in ${fyLabels[selectedYear] || `FY${selectedYear}`}`
+                    : "No dividends recorded"}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDividendsUserToggle(true)}
+                style={{
+                  background: "#f8fafc",
+                  border: "1px solid #cbd5e1",
+                  color: "#0047AB",
+                  borderRadius: "6px",
+                  padding: "5px 12px",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  fontFamily: "inherit",
+                }}
+              >
+                <span>Show dividends</span>
+                <span aria-hidden="true" style={{ fontSize: "10px" }}>▾</span>
+              </button>
+            </div>
+          ) : (
+            <PortalOutgoingsView
+              key={`${clientId || "client"}_embedded_dividends`}
+              category="dividends"
+              embedded={true}
+              sectionTitle="Dividends"
+              controlledSelectedYear={selectedYear}
+              onControlledSelectYear={setSelectedYear}
+              externalClearFocusTick={dividendsClearFocusTick}
+              onGridActivated={() => {
+                setFocusedGrid("dividends");
+                setActiveCell(null);
+                setCopiedCell(null);
+              }}
+              isGridFocused={focusedGrid === "dividends"}
+              onToggleCollapse={() => {
+                setDividendsUserToggle(false);
+                setDividendsDeepLinkActive(false);
+              }}
+              clientName={clientName}
+              clientId={clientId}
+              data={data}
+              currencySymbol={currencySymbol}
+              thousandsSeparator={thousandsSeparator}
+              isLoading={isLoading}
+              error={error}
+              onRefresh={onRefresh}
+              isReadOnly={isReadOnly}
+              isAdmin={isAdmin}
+            />
+          )}
+        </div>
+      )}
+
       <PmaQuickSumBar
         scopeRef={quickSumScopeRef}
-        resetKey={`${clientId || ""}_salaries_${showFormer}_${deliveryFilter}_${searchTerm}_${isEditing}`}
+        resetKey={`${clientId || ""}_salaries_${selectedYear}_${dividendsExpanded}_${showFormer}_${deliveryFilter}_${searchTerm}_${isEditing}`}
       />
 
       {/* Add Employee Modal */}
@@ -3433,6 +3970,22 @@ export default function PortalSalariesView({
             color: #64748b;
             font-weight: 500;
             margin-bottom: -6px;
+          }
+          .portal-kpi-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            gap: 8px !important;
+          }
+          .portal-kpi-card {
+            min-height: auto !important;
+            padding: 9px 11px !important;
+          }
+          .portal-kpi-value {
+            font-size: 1.18rem !important;
+          }
+        }
+        @media (max-width: 479px) {
+          .portal-kpi-grid {
+            grid-template-columns: 1fr !important;
           }
         }
         @media (max-width: 640px) {

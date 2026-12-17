@@ -159,6 +159,12 @@ export const CRM_COMMISSION_OPTIONAL_FIELDS = [
   { key: "commissionTerms", label: "Commission terms" },
 ];
 
+export function resolveCrmPulseFieldLabel_(field, isJobCosting = false) {
+  if (!field) return "";
+  if (isJobCosting && field.key === "directCosts") return "External costs";
+  return field.label;
+}
+
 /**
  * Normalizes a client key for Redis storage.
  */
@@ -590,6 +596,8 @@ function buildSettingsObjectFromRelational_({
     effectiveTki?.crm_field_mappings && typeof effectiveTki.crm_field_mappings === "object"
       ? effectiveTki.crm_field_mappings
       : {};
+  const isJobCosting =
+    String(effectiveTki?.job_costing_style || "").trim().toLowerCase() === "jobcosting";
   const fieldMappings = CRM_PULSE_FIELDS.map((f, idx) => {
     const typed = typedCrmFields[f.key];
     const crmField =
@@ -606,7 +614,7 @@ function buildSettingsObjectFromRelational_({
           : "";
     return {
       key: f.key,
-      label: f.label,
+      label: resolveCrmPulseFieldLabel_(f, isJobCosting),
       crmField,
       formatRule: rawFmt !== "" ? rawFmt : f.defaultFormat,
     };
@@ -1211,9 +1219,11 @@ export async function getClientSettings({
     ? sparse.crmListRow2.crmFormatRules
     : (getFb("crmFormats")?.[0] || []).map(c => String(c || "").trim());
 
+  const isJobCostingSheet =
+    String(keyA1F20[10]?.[3] || "").trim().toLowerCase() === "jobcosting";
   const fieldMappings = CRM_PULSE_FIELDS.map((f, idx) => ({
     key: f.key,
-    label: f.label,
+    label: resolveCrmPulseFieldLabel_(f, isJobCostingSheet),
     crmField: crmMappedCols[idx] || "",
     formatRule: crmFormatRules[idx] !== undefined && crmFormatRules[idx] !== "" ? crmFormatRules[idx] : f.defaultFormat
   }));

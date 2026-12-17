@@ -969,10 +969,11 @@ function getJobDateCellForComp_(job = {}, fieldName, col0) {
 function getJobFieldByHeaderForCrm_(
   job,
   rawHeader,
-  { isConfMode = false, isChild = false, childRowCols = null } = {}
+  { isConfMode = false, isChild = false, childRowCols = null, isJobCosting = false } = {}
 ) {
   const h = String(rawHeader || "").trim().toLowerCase().replace(/\s+/g, " ");
   if (!h) return "";
+  const useExternalCostsForDirect = isJobCosting || Boolean(job?.is_job_costing);
   if (isChild) {
     let col0 = null;
     if (h === "client") col0 = 0;
@@ -987,7 +988,7 @@ function getJobFieldByHeaderForCrm_(
     else if (h === "external costs") col0 = 16;
     else if (h === "recharged expenses") col0 = 17;
     else if (h === "revenue" || h.startsWith("revenue (proj total")) col0 = 32;
-    else if (h === "direct costs" || h.startsWith("direct costs (proj total")) col0 = 33;
+    else if (h === "direct costs" || h.startsWith("direct costs (proj total")) col0 = useExternalCostsForDirect ? 16 : 33;
     else if (h === "vat?") col0 = 34;
     else if (h === "project / retainer") col0 = 35;
     else if (h === "prod. line" || h === "product line") col0 = 36;
@@ -1020,6 +1021,9 @@ function getJobFieldByHeaderForCrm_(
     return rev;
   }
   if (h === "direct costs" || h.startsWith("direct costs (proj total")) {
+    if (useExternalCostsForDirect) {
+      return getJobScalarForComp_(job, "jc_external_costs", 16, "");
+    }
     return getJobScalarForComp_(job, "direct_costs", 33, "");
   }
   if (h === "vat?") return getJobParentCellForComp_(job, "vat_applicable", 34, "");
@@ -1064,7 +1068,7 @@ function getJobFieldByHeaderForCrm_(
   return "";
 }
 
-function buildCrmPulseRowsFromEntityInputs_(entityInputs, isConfMode, dmHeaders, efHeaders, c2Start) {
+function buildCrmPulseRowsFromEntityInputs_(entityInputs, isConfMode, dmHeaders, efHeaders, c2Start, { isJobCosting = false } = {}) {
   const placed = buildEntityPlacedJobsForComp_(entityInputs, isConfMode ? "Confirmed" : "Pipeline");
   const dmLimitR = isConfMode ? 5001 : 1002;
   const efLimitR = isConfMode ? 1001 : 1002;
@@ -1119,15 +1123,15 @@ function buildCrmPulseRowsFromEntityInputs_(entityInputs, isConfMode, dmHeaders,
       const rowB = isChild ? childRowCols["1"] : (Object.prototype.hasOwnProperty.call(rawScalars, "1") ? rawScalars["1"] : job.job_name);
       const hasClientOrJob = !isBlankCell(rowA) || !isBlankCell(rowB);
       const extraFieldsObj = {
-        leadSource: getJobFieldByHeaderForCrm_(job, "Lead src", { isConfMode, isChild, childRowCols }),
-        dateAdded: isConfMode ? "" : getJobFieldByHeaderForCrm_(job, "Date originally added to pipeline", { isConfMode, isChild, childRowCols }),
-        productLine: getJobFieldByHeaderForCrm_(job, "Prod. line", { isConfMode, isChild, childRowCols }),
-        projectRetainer: getJobFieldByHeaderForCrm_(job, "Project / retainer", { isConfMode, isChild, childRowCols }),
+        leadSource: getJobFieldByHeaderForCrm_(job, "Lead src", { isConfMode, isChild, childRowCols, isJobCosting }),
+        dateAdded: isConfMode ? "" : getJobFieldByHeaderForCrm_(job, "Date originally added to pipeline", { isConfMode, isChild, childRowCols, isJobCosting }),
+        productLine: getJobFieldByHeaderForCrm_(job, "Prod. line", { isConfMode, isChild, childRowCols, isJobCosting }),
+        projectRetainer: getJobFieldByHeaderForCrm_(job, "Project / retainer", { isConfMode, isChild, childRowCols, isJobCosting }),
       };
       if (hasClientOrJob && r0 < dmLimitR) {
         const mappedDm = dmHeaders.map((h, cIdx) => {
           if (isConfMode && (cIdx === 7 || cIdx === 8)) return "";
-          return getJobFieldByHeaderForCrm_(job, h, { isConfMode, isChild, childRowCols });
+          return getJobFieldByHeaderForCrm_(job, h, { isConfMode, isChild, childRowCols, isJobCosting });
         });
         dmObjs.push({ mapped: mappedDm, jobId: job.id || null, sheetRowNum, extraFields: extraFieldsObj });
       }
@@ -1139,7 +1143,7 @@ function buildCrmPulseRowsFromEntityInputs_(entityInputs, isConfMode, dmHeaders,
         if (alStart !== null && alStart >= c2Start) {
           const mappedEf = efHeaders.map((h, cIdx) => {
             if (isConfMode && cIdx >= 7 && cIdx <= 11) return "";
-            return getJobFieldByHeaderForCrm_(job, h, { isConfMode, isChild, childRowCols });
+            return getJobFieldByHeaderForCrm_(job, h, { isConfMode, isChild, childRowCols, isJobCosting });
           });
           efObjs.push({ mapped: mappedEf, jobId: job.id || null, sheetRowNum, extraFields: extraFieldsObj });
         }
@@ -2618,6 +2622,8 @@ export function evaluateRelationalCrmDomain({
     }
     setH4(94, "Ignore");
     setH4(203, "Ignore");
+    setH5(77, "External costs");
+    setH5(186, "External costs");
     if (isBlankCell(getH5(209)) || String(getH5(209)).trim().startsWith("=")) setH5(209, "% likel.");
     const hc5Val = String(getH5(210) ?? "").trim();
     if (isBlankCell(hc5Val) || hc5Val.startsWith("=") || hc5Val === "Total direct costs check") {
@@ -2820,7 +2826,11 @@ export function evaluateRelationalCrmDomain({
         }
       }
     }
-    const E = isBlankCell(D) ? "" : isBlankCell(AF) ? 0 : (toNumOrNull(AF) ?? AF);
+    const E = isBlankCell(D)
+      ? (isJobCosting && !isBlankCell(AF) ? (toNumOrNull(AF) ?? AF) : "")
+      : isBlankCell(AF)
+        ? 0
+        : (toNumOrNull(AF) ?? AF);
 
     let J = "";
     const akStr = String(AK ?? "");
@@ -3019,13 +3029,21 @@ export function evaluateRelationalCrmDomain({
   let efObjs = [];
 
   if (useEntityCrm) {
-    const built = buildCrmPulseRowsFromEntityInputs_(entityInputs, isConfMode, dmHeaders, efHeaders, c2Start);
+    const built = buildCrmPulseRowsFromEntityInputs_(entityInputs, isConfMode, dmHeaders, efHeaders, c2Start, { isJobCosting });
     dmObjs = built.dmObjs;
     efObjs = built.efObjs;
   } else {
     const dashGrid = isConfMode ? confCalcsGrid : pipeCalcsGrid;
     const dashHeaders = Array.isArray(dashGrid) && dashGrid[0] ? dashGrid[0] : [];
-    const dmColMap = dmHeaders.map((h) => matchInRow0(h, dashHeaders));
+    const matchDashCrmCol_ = (h) => {
+      const hNorm = String(h || "").trim().toLowerCase();
+      if (isJobCosting && (hNorm === "direct costs" || hNorm.startsWith("direct costs (proj total"))) {
+        const extIdx = matchInRow0("External costs", dashHeaders);
+        if (extIdx >= 0) return extIdx;
+      }
+      return matchInRow0(h, dashHeaders);
+    };
+    const dmColMap = dmHeaders.map(matchDashCrmCol_);
     const leadColIdx = matchInRow0("Lead src", dashHeaders);
     const dateAddedColIdx = matchInRow0("Date originally added to pipeline", dashHeaders);
     const prodLineColIdx = matchInRow0("Prod. line", dashHeaders);
@@ -3051,7 +3069,14 @@ export function evaluateRelationalCrmDomain({
       }
     }
 
-    const efColMap = efHeaders.map((h) => matchInRow0(h, dashHeaders));
+    const efColMap = efHeaders.map((h) => {
+      const hNorm = String(h || "").trim().toLowerCase();
+      if (isJobCosting && (hNorm === "direct costs" || hNorm.startsWith("direct costs (proj total"))) {
+        const extIdx = matchInRow0("External costs", dashHeaders);
+        if (extIdx >= 0) return extIdx;
+      }
+      return matchInRow0(h, dashHeaders);
+    });
     if (Array.isArray(dashGrid)) {
       const limitR = isConfMode ? 1001 : 1002;
       for (let r = 1; r < dashGrid.length && r < limitR; r++) {
@@ -3197,13 +3222,14 @@ export function evaluateRelationalCrmDomain({
     const ov = getActiveCrmOverride(Z);
     const ovFields = ov?.field_overrides || {};
     const ovStage = ov?.stage_override?.forcedStage || null;
+    const hasCostOverrideLeft = Boolean(ovFields.directCosts || (isJobCosting && ovFields.externalCosts));
 
     let AY = !isBlankCell(Z) && isBlankCell(AO) ? 1 : "";
     const hasAO = !isBlankCell(AO);
     let AZ = hasAO && !gsValEq(AP, X) ? 1 : "";
     let BA = String(AO ?? "").trim() !== "" && !gsEq(String(AQ ?? "").trim(), String(Y ?? "").trim()) ? 1 : "";
     let BB = hasAO && !(isConfMode ? gsValEq(AR, AA) : pipelineNumEq(AR, AA)) ? 1 : "";
-    let BC = !isJobCosting && isDirectCostsMapped && hasAO && !gsValEq(AS, AB) ? 1 : "";
+    let BC = isDirectCostsMapped && hasAO && !(isJobCosting ? pipelineNumEq(AS, AB) : gsValEq(AS, AB)) ? 1 : "";
     let BD = hasAO && !crmDateEq(AT, AC) ? 1 : "";
     let BE = hasAO && !crmDateEq(AU, AD) ? 1 : "";
     let BF = isConfMode ? "" : hasAO && !pipelineNumEq(AV, AE) ? 1 : "";
@@ -3215,7 +3241,7 @@ export function evaluateRelationalCrmDomain({
     if (ovFields.client) AZ = "";
     if (ovFields.jobName) BA = "";
     if (ovFields.revenue) BB = "";
-    if (ovFields.directCosts) BC = "";
+    if (hasCostOverrideLeft) BC = "";
     if (ovFields.startDate) BD = "";
     if (ovFields.endDate) BE = "";
     if (ovFields.likelihood) BF = "";
@@ -3248,7 +3274,7 @@ export function evaluateRelationalCrmDomain({
       const BN = (alertIgnoreField(null, /lead\s*source/i) || Boolean(ovFields.leadSrc)) ? "<IGNORE>" : AH;
 
       const CP = (alertIgnoreField(61, /revenue/i) || colIgnore4(93) || Boolean(ovFields.revenue)) ? "<IGNORE>" : AA;
-      const CQ = (!isDirectCostsMapped || alertIgnoreField(62, /direct\s*cost/i) || colIgnore4(94) || Boolean(ovFields.directCosts)) ? "<IGNORE>" : AB;
+      const CQ = (!isDirectCostsMapped || alertIgnoreField(62, /(?:direct|external)\s*cost/i) || colIgnore4(94) || hasCostOverrideLeft) ? "<IGNORE>" : AB;
       const CR = isBlankCell(CP) ? "" : isBlankCell(AX) ? "Yes" : colIgnore4(95) ? "<IGNORE>" : AX;
       const CS = (isBlankCell(CP) && !fProjRet) ? "" : (alertIgnoreField(null, /project\s*\/?\s*retainer/i) || colIgnore4(96) || Boolean(ovFields.projectRetainer)) ? "<IGNORE>" : AG;
       const CT = (isBlankCell(CQ) && !fProdLine) ? "" : (alertIgnoreField(null, /product\s*line/i) || colIgnore4(97) || Boolean(ovFields.prodLine)) ? "<IGNORE>" : AJ;
@@ -3259,13 +3285,25 @@ export function evaluateRelationalCrmDomain({
         ? (ovStage === "confirmed" || ovStage === "pipeline" ? "" : (BF === 1 ? "DELETE" : ""))
         : (ovStage === "confirmed" ? "Yes" : ovStage === "pipeline" ? "No" : (toNumOrZero(AE) === 1 ? "Yes" : "No"));
 
+      if (isJobCosting) {
+        const ignoreExtLeft =
+          !isDirectCostsMapped ||
+          alertIgnoreField(62, /(?:direct|external)\s*cost/i) ||
+          colIgnore4(77) ||
+          hasCostOverrideLeft;
+        const bzVal = ignoreExtLeft
+          ? "<IGNORE>"
+          : ((toNumOrNull(AB) ?? 0) === 0 && isBlankCell(AS) ? "" : AB);
+        actionJC = { ...(actionJC || {}), BZ: bzVal };
+      }
+
       actionLeft = [BJ, BK, BL, BM, BN];
       actionRight = [CP, CQ, CR, CS, CT, CU, CV, CW, CX];
     } else if (isConfMode && BF === 1 && ovStage !== "confirmed" && ovStage !== "pipeline") {
       cxDeleteOnly = true;
     }
 
-    const isDashTriggerFlagged = [AY, AZ, BA, BB, BD, BE, BF, fProdLine, fLeadSrc, fProjRet, fDateAdded].some((v) => v === 1);
+    const isDashTriggerFlagged = [AY, AZ, BA, BB, ...(isJobCosting ? [BC] : []), BD, BE, BF, fProdLine, fLeadSrc, fProjRet, fDateAdded].some((v) => v === 1);
     if (isDashTriggerFlagged) crmDashDiscrepancyCount++;
 
     leftEvalRows.push({
@@ -3354,6 +3392,7 @@ export function evaluateRelationalCrmDomain({
           BO: actionJC?.BO ?? "",
           BP: actionJC?.BP ?? "",
           BR: actionJC?.BR ?? "",
+          BZ: actionJC?.BZ ?? "",
           CP: actionRight?.[0] ?? "",
           CQ: actionRight?.[1] ?? "",
           CR: actionRight?.[2] ?? "",
@@ -3412,12 +3451,13 @@ export function evaluateRelationalCrmDomain({
     const ovRight = getActiveCrmOverride(EH);
     const ovRightFields = ovRight?.field_overrides || {};
     const ovRightStage = ovRight?.stage_override?.forcedStage || null;
+    const hasCostOverrideRight = Boolean(ovRightFields.directCosts || (isJobCosting && ovRightFields.externalCosts));
 
     const FE = !isBlankCell(EG) && isBlankCell(EU) ? 1 : "";
     let FF = FE === 1 ? "" : !gsValEq(EF, EV) ? 1 : "";
     let FG = FE === 1 ? "" : !gsEq(String(EG ?? "").trim(), String(EW ?? "").trim()) ? 1 : "";
     let FH = FE === 1 ? "" : !(isConfMode ? gsValEq(EI, EX) : pipelineNumEq(EI, EX)) ? 1 : "";
-    let FI = (FE === 1 || isJobCosting || !isDirectCostsMapped) ? "" : !gsValEq(EJ, EY) ? 1 : "";
+    let FI = (FE === 1 || !isDirectCostsMapped) ? "" : !(isJobCosting ? pipelineNumEq(EJ, EY) : gsValEq(EJ, EY)) ? 1 : "";
     let FJ = FE === 1 ? "" : !crmDateEq(EK, EZ) ? 1 : "";
     let FK = FE === 1 ? "" : !crmDateEq(EL, FA) ? 1 : "";
     let fProdLineR = FE === 1 ? "" : (extraMapped.productLine && !ovRightFields.prodLine && !bothBlank(pulseProdLineRight, crmProdLineRight) && !crmTextEq(pulseProdLineRight, crmProdLineRight) ? 1 : "");
@@ -3458,7 +3498,7 @@ export function evaluateRelationalCrmDomain({
     if (ovRightFields.client) FF = "";
     if (ovRightFields.jobName) FG = "";
     if (ovRightFields.revenue) FH = "";
-    if (ovRightFields.directCosts) FI = "";
+    if (hasCostOverrideRight) FI = "";
     if (ovRightFields.startDate) FJ = "";
     if (ovRightFields.endDate) FK = "";
     if (ovRightFields.likelihood) FL = "";
@@ -3488,12 +3528,24 @@ export function evaluateRelationalCrmDomain({
       const FS = (isAlertIgnore(null, alertCol0, /lead\s*source/i, "right") || Boolean(ovRightFields.leadSrc)) ? "<IGNORE>" : (!isBlankCell(crmLeadSrcRight) ? crmLeadSrcRight : pulseLeadSrcRight);
 
       const GU = (isAlertIgnore(74, alertCol0, /revenue/i, "right") || colIgnore4(202) || Boolean(ovRightFields.revenue)) ? "<IGNORE>" : EX;
-      const GV = (!isDirectCostsMapped || isAlertIgnore(75, alertCol0, /direct\s*cost/i, "right") || colIgnore4(203) || Boolean(ovRightFields.directCosts)) ? "<IGNORE>" : EY;
+      const GV = (!isDirectCostsMapped || isAlertIgnore(75, alertCol0, /(?:direct|external)\s*cost/i, "right") || colIgnore4(203) || hasCostOverrideRight) ? "<IGNORE>" : EY;
       const GW = isBlankCell(GU) ? "" : isBlankCell(ER) ? "Yes" : colIgnore4(204) ? "<IGNORE>" : ER;
       const GX = (isBlankCell(GU) && !fProjRetR) ? "" : (isAlertIgnore(null, alertCol0, /project\s*\/?\s*retainer/i, "right") || colIgnore4(205) || Boolean(ovRightFields.projectRetainer)) ? "<IGNORE>" : (!isBlankCell(FD) ? FD : pulseProjRetRight);
       const GY = (isBlankCell(GU) && !fProdLineR) ? "" : (isAlertIgnore(null, alertCol0, /product\s*line/i, "right") || colIgnore4(206) || Boolean(ovRightFields.prodLine)) ? "<IGNORE>" : (!isBlankCell(crmProdLineRight) ? crmProdLineRight : pulseProdLineRight);
       const GZ = (isAlertIgnore(76, alertCol0, /start\s*date/i, "right") || colIgnore4(207) || Boolean(ovRightFields.startDate)) ? "<IGNORE>" : EZ;
       const HA = (isAlertIgnore(77, alertCol0, /end\s*date/i, "right") || colIgnore4(208) || Boolean(ovRightFields.endDate)) ? "<IGNORE>" : FA;
+
+      if (isJobCosting) {
+        const ignoreExtRight =
+          !isDirectCostsMapped ||
+          isAlertIgnore(75, alertCol0, /(?:direct|external)\s*cost/i, "right") ||
+          colIgnore4(186) ||
+          hasCostOverrideRight;
+        const geVal = ignoreExtRight
+          ? "<IGNORE>"
+          : ((toNumOrNull(EY) ?? 0) === 0 && isBlankCell(EJ) ? "" : EY);
+        actionJC = { ...(actionJC || {}), GE: geVal };
+      }
 
       actionFO = [FO, FP, FQ, FR, FS];
       actionGU = [GU, GV, GW, GX, GY, GZ, HA];
@@ -3512,7 +3564,7 @@ export function evaluateRelationalCrmDomain({
       actionHC = "DELETE";
     }
 
-    const isAppTriggerFlagged = [FF, FG, FH, FJ, FK, FL, fProdLineR, fLeadSrcR, fProjRetR, fDateAddedR].some((v) => v === 1);
+    const isAppTriggerFlagged = [FF, FG, FH, ...(isJobCosting ? [FI] : []), FJ, FK, FL, fProdLineR, fLeadSrcR, fProjRetR, fDateAddedR].some((v) => v === 1);
     if (isAppTriggerFlagged) crmAppDiscrepancyCount++;
 
     rightEvalRows.push({
@@ -3602,6 +3654,7 @@ export function evaluateRelationalCrmDomain({
           FT: actionJC?.FT ?? "",
           FU: actionJC?.FU ?? "",
           FW: actionJC?.FW ?? "",
+          GE: actionJC?.GE ?? "",
           GU: actionGU?.[0] ?? "",
           GV: actionGU?.[1] ?? "",
           GW: actionGU?.[2] ?? "",
@@ -3852,9 +3905,10 @@ export function serializeCrmTab_(domainRes, tabName, seedTabs) {
       writeRect(g, r0, 61, [rowEval.actionLeft], 5);
     }
     if (rowEval.actionJC) {
-      setCell(g, r0, 66, rowEval.actionJC.BO);
-      setCell(g, r0, 67, rowEval.actionJC.BP);
-      setCell(g, r0, 69, rowEval.actionJC.BR);
+      if (rowEval.actionJC.BO !== undefined) setCell(g, r0, 66, rowEval.actionJC.BO);
+      if (rowEval.actionJC.BP !== undefined) setCell(g, r0, 67, rowEval.actionJC.BP);
+      if (rowEval.actionJC.BR !== undefined) setCell(g, r0, 69, rowEval.actionJC.BR);
+      if (rowEval.actionJC.BZ !== undefined) setCell(g, r0, 77, rowEval.actionJC.BZ);
     }
     if (rowEval.actionRight) {
       writeRect(g, r0, 93, [rowEval.actionRight], 9);
@@ -3872,9 +3926,10 @@ export function serializeCrmTab_(domainRes, tabName, seedTabs) {
       writeRect(g, r0, 170, [rowEval.actionFO], 5);
     }
     if (rowEval.actionJC) {
-      setCell(g, r0, 175, rowEval.actionJC.FT);
-      setCell(g, r0, 176, rowEval.actionJC.FU);
-      setCell(g, r0, 178, rowEval.actionJC.FW);
+      if (rowEval.actionJC.FT !== undefined) setCell(g, r0, 175, rowEval.actionJC.FT);
+      if (rowEval.actionJC.FU !== undefined) setCell(g, r0, 176, rowEval.actionJC.FU);
+      if (rowEval.actionJC.FW !== undefined) setCell(g, r0, 178, rowEval.actionJC.FW);
+      if (rowEval.actionJC.GE !== undefined) setCell(g, r0, 186, rowEval.actionJC.GE);
     }
     if (rowEval.actionGU) {
       writeRect(g, r0, 202, [rowEval.actionGU], 7);

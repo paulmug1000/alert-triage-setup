@@ -1059,16 +1059,15 @@ function buildConfirmedParentWriteSlices(rowNum, job, isJobCosting) {
   rowArray[39] = 1; // AN: 100% likelihood
 
   if (isJobCosting) {
-    rowArray[5] = startDateVal; // F: Date job will start
-    rowArray[6] = endDateVal;   // G: Date job will end
-    rowArray[8] = "Fixed";      // I: Fixed / variable
-    rowArray[9] = round2(job.revenue); // J: Job revenue
-    rowArray[10] = 0;           // K: Contractor costs = 0
-    rowArray[11] = 0;           // L: External costs = 0
+    rowArray[32] = round2(job.revenue); // AG: Revenue (excl VAT)
+    rowArray[37] = startDateVal;         // AL: Start date
+    rowArray[38] = endDateVal;           // AM: End date
+    rowArray[10] = 0;                    // K: Contractor costs = 0
+    rowArray[16] = 0;                    // Q: External costs = 0
     const fMap = getJobCostingRowFormulasMap("Confirmed", rowNum);
     for (const [colStr, formula] of Object.entries(fMap)) {
       const c = Number(colStr);
-      if (c === 10 || c === 11) continue;
+      if (c === 10 || c === 16) continue;
       rowArray[c] = formula;
     }
   } else {

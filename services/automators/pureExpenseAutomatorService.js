@@ -2679,13 +2679,12 @@ function applyLockedContractorCostsOnRepoJob_(repo, job) {
   const exps = repo.getExpensesForJob(job.id) || [];
   const realAttachedBills = sumRealReceivedJobExpenses(exps);
   const extNum = Math.max(0, parseMoneyLocal_(job.jc_external_costs));
-  const legacyU = Math.max(0, parseMoneyLocal_(job.jc_prop_succ_fee_amt ?? job.raw_scalars?.["20"]));
   const nextContractor = computeJobCostingContractorFromBills({
     realAttachedBills,
     externalCosts: extNum,
-    legacyPropSuccFeeAmt: legacyU,
+    legacyPropSuccFeeAmt: 0,
   });
-  const nextDirectCosts = round2_(nextContractor + extNum + legacyU);
+  const nextDirectCosts = round2_(nextContractor + extNum);
 
   const hasContractorFormula =
     Boolean(job.field_formulas?.jc_contractor_costs && String(job.field_formulas.jc_contractor_costs).trim().startsWith("=")) ||

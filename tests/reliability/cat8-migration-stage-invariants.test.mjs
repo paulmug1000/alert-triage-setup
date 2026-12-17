@@ -1159,13 +1159,14 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
   assert.equal(out112.name, "12.5%");
   assert.equal(out112.raw_scalars["0"], 0.125);
 
-  // JobCosting headers provisioned onto tenant_key_info.connector_state.crm_comp_controls
+  // JobCosting unified headers provisioned onto tenant_key_info.connector_state.crm_comp_controls (legacy F/G/I headers cleared, CQ/GV direct costs Ignore)
   const { data: savedTkiCfg } = await supabase
     .from("tenant_key_info")
     .select("connector_state")
     .eq("client_id", fixture.clientId)
     .single();
-  assert.equal(savedTkiCfg?.connector_state?.crm_comp_controls?.headerRows?.[4]?.[66], "Date job will start");
+  assert.equal(savedTkiCfg?.connector_state?.crm_comp_controls?.headerRows?.[4]?.[66], "");
+  assert.equal(savedTkiCfg?.connector_state?.crm_comp_controls?.headerRows?.[3]?.[94], "Ignore");
   // Azure secret persisted encrypted via Central Vault (tenant_integrations tool = excel), never in plaintext
   const secretRows = supabase.__getRows("tenant_integrations").filter((r) => r.tool === "excel");
   assert.equal(secretRows.length, 1);

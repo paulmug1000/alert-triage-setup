@@ -390,8 +390,8 @@ test("Cat12.1 (Items C3, H1, H2, H3, H4, H7, H9, M2, M3, L3, L6): invoice assign
   assert.equal(varRetJobAfter.revenue, 0, "M3: Variable Retainer JobCosting revenue saved as 0");
   assert.equal(
     varRetJobAfter.custom_formulas?.["0:32"],
-    '=if(I6=0,"",I6)',
-    "M3: JobCosting Col AG keeps live formula instead of static fg drift"
+    undefined,
+    "M3: Phase 1 direct unified AG write replaces legacy =if(I6=0,\"\",I6) mirror"
   );
   assert.equal(h.rawSheets.__calls.length, 0, "Zero Sheets API calls");
 });

@@ -3414,33 +3414,19 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
 
           const mismatchFields = alert.mismatchFields || [];
           const isJobCostingTab = isJobCostingStyle({ headers: tabRows[0] || [] });
-          const APP_FIELD_CONFIG = isJobCostingTab
-            ? [
-              { name: "Client name", sheet: client, crm: crmClient, col: "A", writable: true },
-              { name: "Job name", sheet: jobName, crm: crmJob, col: "B", writable: true },
-              { name: "Revenue", sheet: revenue, crm: crmRevenue, col: "I", writable: true },
-              { name: "Direct costs", sheet: dirCosts, crm: crmDirCosts, col: "AH", writable: false },
-              { name: "Start date", sheet: startDate, crm: crmStart, col: "F", writable: true },
-              { name: "End date", sheet: endDate, crm: crmEnd, col: "G", writable: true },
-              { name: "% Likelihood", sheet: likelihood, crm: crmLikely, col: "J", writable: tabName === "Pipeline" },
-              { name: "Product line", sheet: prodLine, crm: crmProdLine, col: "AK", writable: true, isExtraField: true },
-              { name: "Lead source", sheet: leadSrc, crm: crmLeadSrc, col: "E", writable: true, isExtraField: true },
-              { name: "Project / retainer", sheet: projRet, crm: crmProjRet, col: "AJ", writable: tabName === "Pipeline", isExtraField: true },
-              { name: "Date added", sheet: dateAdded, crm: crmDateAdded, col: "D", writable: tabName === "Pipeline", isExtraField: true },
-            ]
-            : [
-              { name: "Client name", sheet: client, crm: crmClient, col: "A", writable: true },
-              { name: "Job name", sheet: jobName, crm: crmJob, col: "B", writable: true },
-              { name: "Revenue", sheet: revenue, crm: crmRevenue, col: "AG", writable: true },
-              { name: "Direct costs", sheet: dirCosts, crm: crmDirCosts, col: "AH", writable: true },
-              { name: "Start date", sheet: startDate, crm: crmStart, col: "AL", writable: true },
-              { name: "End date", sheet: endDate, crm: crmEnd, col: "AM", writable: true },
-              { name: "% Likelihood", sheet: likelihood, crm: crmLikely, col: "AN", writable: tabName === "Pipeline" },
-              { name: "Product line", sheet: prodLine, crm: crmProdLine, col: "AK", writable: true, isExtraField: true },
-              { name: "Lead source", sheet: leadSrc, crm: crmLeadSrc, col: "E", writable: true, isExtraField: true },
-              { name: "Project / retainer", sheet: projRet, crm: crmProjRet, col: "AJ", writable: tabName === "Pipeline", isExtraField: true },
-              { name: "Date added", sheet: dateAdded, crm: crmDateAdded, col: "D", writable: tabName === "Pipeline", isExtraField: true },
-            ];
+          const APP_FIELD_CONFIG = [
+            { name: "Client name", sheet: client, crm: crmClient, col: "A", writable: true },
+            { name: "Job name", sheet: jobName, crm: crmJob, col: "B", writable: true },
+            { name: "Revenue", sheet: revenue, crm: crmRevenue, col: "AG", writable: true },
+            { name: "Direct costs", sheet: dirCosts, crm: crmDirCosts, col: "AH", writable: !isJobCostingTab },
+            { name: "Start date", sheet: startDate, crm: crmStart, col: "AL", writable: true },
+            { name: "End date", sheet: endDate, crm: crmEnd, col: "AM", writable: true },
+            { name: "% Likelihood", sheet: likelihood, crm: crmLikely, col: "AN", writable: tabName === "Pipeline" },
+            { name: "Product line", sheet: prodLine, crm: crmProdLine, col: "AK", writable: true, isExtraField: true },
+            { name: "Lead source", sheet: leadSrc, crm: crmLeadSrc, col: "E", writable: true, isExtraField: true },
+            { name: "Project / retainer", sheet: projRet, crm: crmProjRet, col: "AJ", writable: tabName === "Pipeline", isExtraField: true },
+            { name: "Date added", sheet: dateAdded, crm: crmDateAdded, col: "D", writable: tabName === "Pipeline", isExtraField: true },
+          ];
 
           if (jobRow) {
             // Collect child rows to safely batch structural updates (Client/Job names)
@@ -3747,33 +3733,19 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
 
         // Field config: [flagName, crmValue, sheetValue, tabCol, isWritable, note]
         const isJobCostingTab = isJobCostingStyle({ headers: tabRows[0] || [] });
-        const FIELD_CONFIG = isJobCostingTab
-          ? [
-            { name: "Client name", crm: crmClient, sheet: shtClient, col: "A", writable: true },
-            { name: "Job name", crm: crmJob, sheet: shtJob, col: "B", writable: true },
-            { name: "Revenue", crm: crmRevenue, sheet: shtRevenue, col: "I", writable: true },
-            { name: "Direct costs", crm: crmDirCosts, sheet: shtDirCosts, col: "AH", writable: false },
-            { name: "Start date", crm: crmStart, sheet: shtStart, col: "F", writable: true },
-            { name: "End date", crm: crmEnd, sheet: shtEnd, col: "G", writable: true },
-            { name: "% Likelihood", crm: crmLikely, sheet: shtLikely, col: "J", writable: tabName === "Pipeline" },
-            { name: "Product line", crm: crmProdLine, sheet: shtProdLine, col: "AK", writable: true, isExtraField: true },
-            { name: "Lead source", crm: crmLeadSrc, sheet: shtLeadSrc, col: "E", writable: true, isExtraField: true },
-            { name: "Project / retainer", crm: crmProjRet, sheet: shtProjRet, col: "AJ", writable: tabName === "Pipeline", isExtraField: true },
-            { name: "Date added", crm: crmDateAdded, sheet: shtDateAdded, col: "D", writable: tabName === "Pipeline", isExtraField: true },
-          ]
-          : [
-            { name: "Client name", crm: crmClient, sheet: shtClient, col: "A", writable: true },
-            { name: "Job name", crm: crmJob, sheet: shtJob, col: "B", writable: true },
-            { name: "Revenue", crm: crmRevenue, sheet: shtRevenue, col: "AG", writable: true },
-            { name: "Direct costs", crm: crmDirCosts, sheet: shtDirCosts, col: "AH", writable: true },
-            { name: "Start date", crm: crmStart, sheet: shtStart, col: "AL", writable: true },
-            { name: "End date", crm: crmEnd, sheet: shtEnd, col: "AM", writable: true },
-            { name: "% Likelihood", crm: crmLikely, sheet: shtLikely, col: "AN", writable: tabName === "Pipeline" },
-            { name: "Product line", crm: crmProdLine, sheet: shtProdLine, col: "AK", writable: true, isExtraField: true },
-            { name: "Lead source", crm: crmLeadSrc, sheet: shtLeadSrc, col: "E", writable: true, isExtraField: true },
-            { name: "Project / retainer", crm: crmProjRet, sheet: shtProjRet, col: "AJ", writable: tabName === "Pipeline", isExtraField: true },
-            { name: "Date added", crm: crmDateAdded, sheet: shtDateAdded, col: "D", writable: tabName === "Pipeline", isExtraField: true },
-          ];
+        const FIELD_CONFIG = [
+          { name: "Client name", crm: crmClient, sheet: shtClient, col: "A", writable: true },
+          { name: "Job name", crm: crmJob, sheet: shtJob, col: "B", writable: true },
+          { name: "Revenue", crm: crmRevenue, sheet: shtRevenue, col: "AG", writable: true },
+          { name: "Direct costs", crm: crmDirCosts, sheet: shtDirCosts, col: "AH", writable: !isJobCostingTab },
+          { name: "Start date", crm: crmStart, sheet: shtStart, col: "AL", writable: true },
+          { name: "End date", crm: crmEnd, sheet: shtEnd, col: "AM", writable: true },
+          { name: "% Likelihood", crm: crmLikely, sheet: shtLikely, col: "AN", writable: tabName === "Pipeline" },
+          { name: "Product line", crm: crmProdLine, sheet: shtProdLine, col: "AK", writable: true, isExtraField: true },
+          { name: "Lead source", crm: crmLeadSrc, sheet: shtLeadSrc, col: "E", writable: true, isExtraField: true },
+          { name: "Project / retainer", crm: crmProjRet, sheet: shtProjRet, col: "AJ", writable: tabName === "Pipeline", isExtraField: true },
+          { name: "Date added", crm: crmDateAdded, sheet: shtDateAdded, col: "D", writable: tabName === "Pipeline", isExtraField: true },
+        ];
 
         if (jobRow) {
           // Collect child rows to safely batch structural updates (Client/Job names)

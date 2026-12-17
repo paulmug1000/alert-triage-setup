@@ -4134,6 +4134,12 @@ export function isJobCostingStyle({ headers, keyInfoD11, d11Val, keyInfoStyle } 
   const rawStyle = keyInfoD11 ?? d11Val ?? keyInfoStyle ?? "";
   if (String(rawStyle).trim().toLowerCase() === "jobcosting") return true;
   if (Array.isArray(headers)) {
+    const h10 = String(headers[10] || "").trim().toLowerCase();
+    const h12 = String(headers[12] || "").trim().toLowerCase();
+    const h16 = String(headers[16] || "").trim().toLowerCase();
+    if (h10 === "contractor costs" || h12.startsWith("equiv no of days") || h16 === "external costs") {
+      return true;
+    }
     const h5 = String(headers[5] || "").trim().toLowerCase();
     const h8 = String(headers[8] || "").trim().toLowerCase();
     if (h5 === "date job will start" || h8 === "job revenue") return true;
@@ -4151,14 +4157,10 @@ export function getJobCostingRowFormulasMap(sheetNameOrRowNum, maybeRowNumOrOpts
   }
   return {
     10: `=M${rowNum}*KeyInfo!$D$13`,
-    12: `=I${rowNum}/KeyInfo!$D$12`,
+    12: `=AG${rowNum}/KeyInfo!$D$12`,
     13: `=M${rowNum}*KeyInfo!$D$13`,
     14: `=N${rowNum}-K${rowNum}`,
-    20: `=(I${rowNum}-Q${rowNum})*T${rowNum}`,
-    32: `=if(I${rowNum}=0,"",I${rowNum})`,
-    33: `=if(K${rowNum}+Q${rowNum}+U${rowNum}=0,"",K${rowNum}+Q${rowNum}+U${rowNum})`,
-    37: `=F${rowNum}`,
-    38: `=G${rowNum}`,
+    33: `=if(K${rowNum}+Q${rowNum}=0,"",K${rowNum}+Q${rowNum})`,
     40: `=if(AL${rowNum}>AM${rowNum},"Err","")`,
   };
 }
@@ -4168,12 +4170,7 @@ const JOB_COSTING_COL_INDEX_TO_LETTER = {
   12: "M",
   13: "N",
   14: "O",
-  20: "U",
-  24: "Y",
-  32: "AG",
   33: "AH",
-  37: "AL",
-  38: "AM",
   40: "AO",
 };
 
@@ -4211,7 +4208,7 @@ export function getJobCostingRowFormulasLetterMap(sheetNameOrRowNum, maybeRowNum
 
 /**
  * Builds a safe clearRanges + restoreData plan for clearing/deleting job rows on Confirmed or Pipeline.
- * On JobCosting sheets, preserves formula columns (M:O, U, Y, AG:AH, AL:AM, AO) and resets row formulas cleanly.
+ * On JobCosting sheets, preserves active formula columns (K, M:O, AH, AO) and resets row formulas cleanly.
  */
 export function buildJobRowClearAndRestorePlan({
   sheetName,
@@ -4240,10 +4237,8 @@ export function buildJobRowClearAndRestorePlan({
       clearRanges.push(
         `${sheetName}!A${r}:J${r}`,
         `${sheetName}!L${r}`,
-        `${sheetName}!P${r}:T${r}`,
-        `${sheetName}!V${r}:AF${r}`,
-        `${sheetName}!AI${r}:AK${r}`,
-        `${sheetName}!AN${r}`,
+        `${sheetName}!P${r}:AG${r}`,
+        `${sheetName}!AI${r}:AN${r}`,
         `${sheetName}!AP${r}:${invRangeSuffix}${r}`,
         `${sheetName}!BX${r}:CR${r}`
       );
@@ -4253,19 +4248,12 @@ export function buildJobRowClearAndRestorePlan({
         { range: `${sheetName}!K${r}`, values: [[`=M${r}*KeyInfo!$D$13`]] },
         {
           range: `${sheetName}!M${r}:O${r}`,
-          values: [[`=I${r}/KeyInfo!$D$12`, `=M${r}*KeyInfo!$D$13`, `=N${r}-K${r}`]],
+          values: [[`=AG${r}/KeyInfo!$D$12`, `=M${r}*KeyInfo!$D$13`, `=N${r}-K${r}`]],
         },
-        { range: `${sheetName}!U${r}`, values: [[`=(I${r}-Q${r})*T${r}`]] },
         {
-          range: `${sheetName}!AG${r}:AH${r}`,
-          values: [
-            [
-              `=if(I${r}=0,"",I${r})`,
-              `=if(K${r}+Q${r}+U${r}=0,"",K${r}+Q${r}+U${r})`,
-            ],
-          ],
+          range: `${sheetName}!AH${r}`,
+          values: [[`=if(K${r}+Q${r}=0,"",K${r}+Q${r})`]],
         },
-        { range: `${sheetName}!AL${r}:AM${r}`, values: [[`=F${r}`, `=G${r}`]] },
         { range: `${sheetName}!AO${r}`, values: [[`=if(AL${r}>AM${r},"Err","")`]] }
       );
     }
@@ -4305,11 +4293,14 @@ export function rewriteRowFormulasToTargetRow(
     }
   }
   if (isJobCosting && targetSheetName) {
-    const hasFGI =
+    const hasCoreFields =
+      (out[32] !== "" && out[32] !== null && out[32] !== undefined) ||
+      (out[37] !== "" && out[37] !== null && out[37] !== undefined) ||
+      (out[38] !== "" && out[38] !== null && out[38] !== undefined) ||
       (out[5] !== "" && out[5] !== null && out[5] !== undefined) ||
       (out[6] !== "" && out[6] !== null && out[6] !== undefined) ||
       (out[8] !== "" && out[8] !== null && out[8] !== undefined);
-    if (hasFGI || !isParentRow) {
+    if (hasCoreFields || !isParentRow) {
       const fMap = getJobCostingRowFormulasMap(targetSheetName, targetRowNum, { commissionsEnabled });
       for (const [colStr, formula] of Object.entries(fMap)) {
         const c = Number(colStr);
@@ -5406,12 +5397,11 @@ export function isContiguousJobChildRow({
   const rechEmptyOrZero =
     rRech === "" || Math.abs(parseFloat(rRech.replace(/[£$€,\s]/g, "")) || 0) <= 0.001;
 
-  if (isJobCosting && rRev.startsWith("=")) {
-    return (
-      String(row[jobRevIdx] ?? "").trim() === "" &&
-      String(row[jobStartIdx] ?? "").trim() === "" &&
-      rechEmptyOrZero
-    );
+  if (isJobCosting) {
+    const revOk = rRev === "" || (rRev.startsWith("=") && String(row[jobRevIdx] ?? "").trim() === "");
+    const dcOk = rDc === "" || rDc.startsWith("=");
+    const startOk = rStart === "" || (rStart.startsWith("=") && String(row[jobStartIdx] ?? "").trim() === "");
+    return revOk && dcOk && startOk && rechEmptyOrZero;
   }
   return rRev === "" && rDc === "" && rStart === "" && rechEmptyOrZero;
 }

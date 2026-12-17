@@ -84,14 +84,24 @@ import {
   normalizeJobMoneyFieldsForSave,
 } from "../utils/helpers.js";
 
+const isDangerousFormulaStr_ = (val) =>
+  typeof val === "string" &&
+  /=\s*[\s\S]*\b(IMPORT(?:XML|DATA|HTML|FEED|RANGE)|IMAGE|HYPERLINK|QUERY|WEBSERVICE|GOOGLEFINANCE|FILTERXML)\s*\(/i.test(val);
+
 function parseMoneyVal_(val) {
   const num = parseAccountingFloat(val, { stripPercent: false, strict: false });
   return num !== null ? num : 0;
 }
 
-function parseMoneyOrBlank_(val) {
+function parseMoneyOrBlank_(val, canEnterFormulas = false) {
   if (val === undefined || val === null || val === "") return "";
-  if (typeof val === "string" && val.trim().startsWith("=")) return sanitizeFormulaInput(val);
+  if (typeof val === "string" && val.trim().startsWith("=")) {
+    const trimmedF = val.trim();
+    if (canEnterFormulas && !isDangerousFormulaStr_(trimmedF)) {
+      return trimmedF;
+    }
+    return sanitizeFormulaInput(val);
+  }
   const num = parseAccountingFloat(val, { stripPercent: false, strict: false });
   return num !== null ? num : sanitizeFormulaInput(String(val).trim());
 }
@@ -129,10 +139,6 @@ function slicePad_(row, start, end) {
   }
   return out;
 }
-
-const isDangerousFormulaStr_ = (val) =>
-  typeof val === "string" &&
-  /=\s*[\s\S]*\b(IMPORT(?:XML|DATA|HTML|FEED|RANGE)|IMAGE|HYPERLINK|QUERY|WEBSERVICE|GOOGLEFINANCE|FILTERXML)\s*\(/i.test(val);
 
 function readCrmConfigFromKeyInfoGrid_(keyInfoGrid) {
   let crmTool = "None";
@@ -176,16 +182,9 @@ function buildHeaderColDict_(headerRow, isTargetConfirmed) {
     lead: getColIdx(["lead"], -1),
     dateConfirmed: getColIdx(["date conf", "date originally added to pipeline", "date confirmed", "date added"], 3),
     leadSource: getColIdx(["lead src", "lead source"], 4),
-    jobStartDate: getColIdx(["date job will start"], isJc ? 5 : -1),
-    jobEndDate: getColIdx(["date job will end"], isJc ? 6 : -1),
-    fixedVariable: getColIdx(["fixed / variable"], isJc ? 7 : -1),
-    jobRevenue: getColIdx(["job revenue"], isJc ? 8 : -1),
     contractorCosts: getColIdx(["contractor costs"], isJc ? 10 : -1),
     externalCosts: getColIdx(["external costs"], isJc ? 16 : -1),
     rechargedExpenses: isTargetConfirmed ? getColIdx(["recharged expenses (excl vat)", "rechgd exp", "recharged expenses"], 17) : -1,
-    propSuccFeePct: getColIdx(["% prop succ fee"], isJc ? 19 : -1),
-    propSuccFeeRec: getColIdx(["prop succ. fee rec", "prop succ fee rec"], isJc ? 21 : -1),
-    invNo: getColIdx(["inv no"], isJc ? 27 : -1),
     splitStr: getColIdx(["revunevensplit", "rev uneven split", "rev_uneven_split", "uneven split"], 30),
     revenue: getColIdx(["revenue (proj total / ongoing pm) - excl vat", "revenue"], 32),
     directCosts: getColIdx(["direct costs (proj total / ongoing pm) - excl vat", "direct costs"], 33),
@@ -283,82 +282,45 @@ function applyParentRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseS
         : undefined;
 
   if (isJobCosting) {
-    const hasExistingFGI =
-      (rowArray[5] !== "" && rowArray[5] !== undefined) ||
-      (rowArray[6] !== "" && rowArray[6] !== undefined) ||
-      (rowArray[8] !== "" && rowArray[8] !== undefined);
-    const hasFormulasInAgAl =
-      (typeof rowArray[32] === "string" && rowArray[32].startsWith("=")) ||
-      (typeof rowArray[37] === "string" && rowArray[37].startsWith("="));
-    const isLegacyStaticRow =
-      !hasExistingFGI &&
-      !hasFormulasInAgAl &&
-      ((rowArray[32] !== "" && rowArray[32] !== undefined) || (rowArray[37] !== "" && rowArray[37] !== undefined)) &&
-      job.jobRevenue === undefined &&
-      job.contractorCosts === undefined &&
-      job.rechargedExpenses === undefined;
-
-    if (isLegacyStaticRow) {
-      if (cols.revenue !== -1 && job.revenue !== undefined) rowArray[cols.revenue] = parseMoneyOrBlank_(job.revenue);
-      if (cols.directCosts !== -1 && job.directCosts !== undefined) rowArray[cols.directCosts] = parseMoneyOrBlank_(job.directCosts);
-      if (cols.startDate !== -1 && job.startDate !== undefined) rowArray[cols.startDate] = toSheetDateFormat(job.startDate);
-      if (cols.endDate !== -1 && resolvedEndDate !== undefined) rowArray[cols.endDate] = resolvedEndDate;
-    } else {
-      if (cols.jobStartDate !== -1 && job.startDate !== undefined) rowArray[cols.jobStartDate] = toSheetDateFormat(job.startDate);
-      if (cols.jobEndDate !== -1 && resolvedEndDate !== undefined) rowArray[cols.jobEndDate] = resolvedEndDate;
-      if (cols.fixedVariable !== -1 && job.fixedVariable !== undefined) rowArray[cols.fixedVariable] = parseTextVal_(job.fixedVariable);
-      const baseJobRev = job.jobRevenue !== undefined ? job.jobRevenue : job.revenue;
-      if (cols.jobRevenue !== -1 && baseJobRev !== undefined) rowArray[cols.jobRevenue] = parseMoneyOrBlank_(baseJobRev);
-      if (cols.contractorCosts !== -1 && job.contractorCosts !== undefined) {
-        const rawCc = String(job.contractorCosts ?? "").trim();
-        if (rawCc === "") {
-          rowArray[cols.contractorCosts] = `=M${rowNum}*KeyInfo!$D$13`;
-        } else if (rawCc.startsWith("=")) {
-          rowArray[cols.contractorCosts] = canEnterFormulas ? rawCc : sanitizeFormulaInput(rawCc);
-        } else {
-          rowArray[cols.contractorCosts] = parseMoneyOrBlank_(rawCc);
-        }
-      }
-      if (cols.externalCosts !== -1 && job.externalCosts !== undefined) rowArray[cols.externalCosts] = parseMoneyOrBlank_(job.externalCosts);
-      if (cols.propSuccFeePct !== -1 && job.propSuccFeePct !== undefined) {
-        const rawPct = String(job.propSuccFeePct ?? "").replace(/[%\s]/g, "");
-        if (rawPct === "") rowArray[cols.propSuccFeePct] = "";
-        else {
-          const n = parseFloat(rawPct);
-          rowArray[cols.propSuccFeePct] = isNaN(n) ? "" : n > 1 ? n / 100 : n;
-        }
-      }
-      if (cols.propSuccFeeRec !== -1 && job.propSuccFeeRec !== undefined) rowArray[cols.propSuccFeeRec] = parseTextVal_(job.propSuccFeeRec);
-      if (cols.invNo !== -1 && job.invNo !== undefined) rowArray[cols.invNo] = parseTextVal_(job.invNo);
-
-      const fMap = getJobCostingRowFormulasMap(sheetName, rowNum, { commissionsEnabled });
-      for (const [colStr, formula] of Object.entries(fMap)) {
-        const c = Number(colStr);
-        if (c === 10 && rowArray[10] !== "" && rowArray[10] !== undefined) continue;
-        rowArray[c] = formula;
-      }
-      if (sheetName === "Pipeline" && typeof rowArray[24] === "string" && /^=\s*\$?I\$?\d+\s*\*\s*\$?X\$?\d+\s*$/i.test(rowArray[24].trim())) {
-        rowArray[24] = `=I${rowNum}*X${rowNum}`;
+    const revVal = job.revenue !== undefined ? job.revenue : job.jobRevenue;
+    if (cols.revenue !== -1 && revVal !== undefined) rowArray[cols.revenue] = parseMoneyOrBlank_(revVal, canEnterFormulas);
+    if (cols.startDate !== -1 && job.startDate !== undefined) rowArray[cols.startDate] = toSheetDateFormat(job.startDate);
+    if (cols.endDate !== -1 && resolvedEndDate !== undefined) rowArray[cols.endDate] = resolvedEndDate;
+    if (cols.contractorCosts !== -1 && job.contractorCosts !== undefined) {
+      const rawCc = String(job.contractorCosts ?? "").trim();
+      if (rawCc === "") {
+        rowArray[cols.contractorCosts] = `=M${rowNum}*KeyInfo!$D$13`;
+      } else if (rawCc.startsWith("=")) {
+        rowArray[cols.contractorCosts] = canEnterFormulas ? rawCc : sanitizeFormulaInput(rawCc);
+      } else {
+        rowArray[cols.contractorCosts] = parseMoneyOrBlank_(rawCc, canEnterFormulas);
       }
     }
+    if (cols.externalCosts !== -1 && job.externalCosts !== undefined) {
+      rowArray[cols.externalCosts] = parseMoneyOrBlank_(job.externalCosts, canEnterFormulas);
+    }
+
+    const fMap = getJobCostingRowFormulasMap(sheetName, rowNum, { commissionsEnabled });
+    for (const [colStr, formula] of Object.entries(fMap)) {
+      const c = Number(colStr);
+      if (c === 10 && rowArray[10] !== "" && rowArray[10] !== undefined) continue;
+      rowArray[c] = formula;
+    }
   } else {
-    if (cols.revenue !== -1 && job.revenue !== undefined) rowArray[cols.revenue] = parseMoneyOrBlank_(job.revenue);
-    if (cols.directCosts !== -1 && job.directCosts !== undefined) rowArray[cols.directCosts] = parseMoneyOrBlank_(job.directCosts);
+    if (cols.revenue !== -1 && job.revenue !== undefined) rowArray[cols.revenue] = parseMoneyOrBlank_(job.revenue, canEnterFormulas);
+    if (cols.directCosts !== -1 && job.directCosts !== undefined) rowArray[cols.directCosts] = parseMoneyOrBlank_(job.directCosts, canEnterFormulas);
     if (cols.startDate !== -1 && job.startDate !== undefined) rowArray[cols.startDate] = toSheetDateFormat(job.startDate);
     if (cols.endDate !== -1 && resolvedEndDate !== undefined) rowArray[cols.endDate] = resolvedEndDate;
   }
 
   if (cols.rechargedExpenses !== -1 && job.rechargedExpenses !== undefined) {
-    const rechVal = parseMoneyOrBlank_(job.rechargedExpenses);
+    const rechVal = parseMoneyOrBlank_(job.rechargedExpenses, canEnterFormulas);
     rowArray[cols.rechargedExpenses] = rechVal === 0 ? "" : rechVal;
   }
 
   if (cols.likelihood !== -1 && job.likelihood !== undefined) {
     const normalizedLikel = normalizeLikelihoodInput(parseTextVal_(job.likelihood));
-    if (isJobCosting && sheetName === "Pipeline" && isJobCostingColJLikelihoodFormula(rowArray[cols.likelihood])) {
-      rowArray[9] = normalizedLikel;
-      rowArray[cols.likelihood] = `=J${rowNum}`;
-    } else if (!(typeof rowArray[cols.likelihood] === "string" && rowArray[cols.likelihood].startsWith("="))) {
+    if (!(typeof rowArray[cols.likelihood] === "string" && rowArray[cols.likelihood].startsWith("="))) {
       rowArray[cols.likelihood] = normalizedLikel;
     }
   }
@@ -368,13 +330,13 @@ function applyParentRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseS
     const invMap = cols.inv[s - 1];
     const inv = invoiceSlots?.[s];
     if (inv) {
-      if (invMap.amount !== -1) rowArray[invMap.amount] = parseMoneyOrBlank_(inv.amount);
+      if (invMap.amount !== -1) rowArray[invMap.amount] = parseMoneyOrBlank_(inv.amount, canEnterFormulas);
       if (invMap.ref !== -1) rowArray[invMap.ref] = stripSheetTextEscape(inv.ref);
       if (invMap.sendDate !== -1) rowArray[invMap.sendDate] = toSheetDateFormat(inv.sendDate);
       if (invMap.days !== -1) rowArray[invMap.days] = parseNumberOrFallback_(inv.days, 30);
       if (invMap.status !== -1) rowArray[invMap.status] = parseInvoiceStatusVal_(inv.status);
       if (invMap.rechgd !== -1 && inv.ofWhichRechgd !== undefined) {
-        const rv = parseMoneyOrBlank_(inv.ofWhichRechgd);
+        const rv = parseMoneyOrBlank_(inv.ofWhichRechgd, canEnterFormulas);
         rowArray[invMap.rechgd] = rv === 0 ? "" : rv;
       }
       if (invMap.costMonth !== -1 && inv.costMonth !== undefined) rowArray[invMap.costMonth] = parseTextVal_(inv.costMonth);
@@ -396,7 +358,7 @@ function applyParentRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseS
     const exp = expenseSlots?.[s];
     if (exp) {
       if (dirMap.desc !== -1) rowArray[dirMap.desc] = parseTextVal_(exp.desc);
-      if (dirMap.amount !== -1) rowArray[dirMap.amount] = parseMoneyOrBlank_(exp.amount);
+      if (dirMap.amount !== -1) rowArray[dirMap.amount] = parseMoneyOrBlank_(exp.amount, canEnterFormulas);
       if (dirMap.vat !== -1) rowArray[dirMap.vat] = parseTextVal_(exp.vat || "Yes");
       if (dirMap.recDate !== -1) rowArray[dirMap.recDate] = toSheetDateFormat(exp.recDate);
       if (dirMap.days !== -1) rowArray[dirMap.days] = parseNumberOrFallback_(exp.days, 30);
@@ -415,7 +377,7 @@ function applyParentRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseS
 }
 
 function applyChildRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseSlots, options = {}) {
-  const { isJobCosting = false, sheetName = "Confirmed", rowNum = 3, commissionsEnabled = false } = options;
+  const { isJobCosting = false, sheetName = "Confirmed", rowNum = 3, canEnterFormulas = false, commissionsEnabled = false } = options;
 
   if (cols.client !== -1 && job.client !== undefined) rowArray[cols.client] = parseTextVal_(job.client);
   if (cols.jobName !== -1 && job.jobName !== undefined) rowArray[cols.jobName] = parseTextVal_(job.jobName);
@@ -430,7 +392,7 @@ function applyChildRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseSl
   if (cols.rechargedExpenses !== -1) rowArray[cols.rechargedExpenses] = "";
 
   if (isJobCosting) {
-    for (const c of [5, 6, 7, 8, 9, 11, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 28, 29, 31]) {
+    for (const c of [5, 6, 7, 8, 9, 11, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 31, 32, 37, 38]) {
       rowArray[c] = "";
     }
     const fMap = getJobCostingRowFormulasMap(sheetName, rowNum, { commissionsEnabled });
@@ -448,13 +410,13 @@ function applyChildRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseSl
     const invMap = cols.inv[s - 1];
     const inv = invoiceSlots?.[s];
     if (inv) {
-      if (invMap.amount !== -1) rowArray[invMap.amount] = parseMoneyOrBlank_(inv.amount);
+      if (invMap.amount !== -1) rowArray[invMap.amount] = parseMoneyOrBlank_(inv.amount, canEnterFormulas);
       if (invMap.ref !== -1) rowArray[invMap.ref] = stripSheetTextEscape(inv.ref);
       if (invMap.sendDate !== -1) rowArray[invMap.sendDate] = toSheetDateFormat(inv.sendDate);
       if (invMap.days !== -1) rowArray[invMap.days] = parseNumberOrFallback_(inv.days, 30);
       if (invMap.status !== -1) rowArray[invMap.status] = parseInvoiceStatusVal_(inv.status);
       if (invMap.rechgd !== -1 && inv.ofWhichRechgd !== undefined) {
-        const rv = parseMoneyOrBlank_(inv.ofWhichRechgd);
+        const rv = parseMoneyOrBlank_(inv.ofWhichRechgd, canEnterFormulas);
         rowArray[invMap.rechgd] = rv === 0 ? "" : rv;
       }
       if (invMap.costMonth !== -1 && inv.costMonth !== undefined) rowArray[invMap.costMonth] = parseTextVal_(inv.costMonth);
@@ -476,7 +438,7 @@ function applyChildRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseSl
     const exp = expenseSlots?.[s];
     if (exp) {
       if (dirMap.desc !== -1) rowArray[dirMap.desc] = parseTextVal_(exp.desc);
-      if (dirMap.amount !== -1) rowArray[dirMap.amount] = parseMoneyOrBlank_(exp.amount);
+      if (dirMap.amount !== -1) rowArray[dirMap.amount] = parseMoneyOrBlank_(exp.amount, canEnterFormulas);
       if (dirMap.vat !== -1) rowArray[dirMap.vat] = parseTextVal_(exp.vat || "Yes");
       if (dirMap.recDate !== -1) rowArray[dirMap.recDate] = toSheetDateFormat(exp.recDate);
       if (dirMap.days !== -1) rowArray[dirMap.days] = parseNumberOrFallback_(exp.days, 30);
@@ -693,16 +655,16 @@ async function persistSingleIsolatedJobGridDirect_({
     likelihood_pct: pj.likelihood_pct ?? null,
     copied_to_confirmed: pj.copied_to_confirmed || "",
     is_job_costing: Boolean(pj.is_job_costing),
-    jc_start_date: pj.jc_start_date || "",
-    jc_end_date: pj.jc_end_date || "",
-    jc_fixed_variable: pj.jc_fixed_variable || "",
-    jc_job_revenue: pj.jc_job_revenue ?? null,
-    jc_likelihood_input: pj.jc_likelihood_input ?? null,
+    jc_start_date: "",
+    jc_end_date: "",
+    jc_fixed_variable: "",
+    jc_job_revenue: null,
+    jc_likelihood_input: null,
     jc_contractor_costs: pj.jc_contractor_costs ?? null,
     jc_external_costs: pj.jc_external_costs ?? null,
-    jc_prop_succ_fee_pct: pj.jc_prop_succ_fee_pct ?? null,
-    jc_prop_succ_fee_rec: pj.jc_prop_succ_fee_rec || "",
-    jc_inv_no: pj.jc_inv_no || "",
+    jc_prop_succ_fee_pct: null,
+    jc_prop_succ_fee_rec: "",
+    jc_inv_no: "",
     raw_scalars: pj.raw_scalars || {},
     custom_formulas: pj.custom_formulas || {},
     field_formulas: jobSplit.fieldFormulas,
@@ -1223,14 +1185,13 @@ export async function savePortalJobDirect({
   if (isMatchEligible && effectiveMatchToBills) {
     const realAttachedBills = sumRealReceivedJobExpenses(validExpenses);
     const extCostsNum = Math.max(0, parseMoneyVal_(workingJob.externalCosts));
-    const legacyPropSuccFee = Math.max(0, parseMoneyVal_(workingJob.propSuccFeeAmt));
     const lockedContractor = computeJobCostingContractorFromBills({
       realAttachedBills,
       externalCosts: extCostsNum,
-      legacyPropSuccFeeAmt: legacyPropSuccFee,
+      legacyPropSuccFeeAmt: 0,
     });
     workingJob.contractorCosts = String(lockedContractor);
-    workingJob.directCosts = String(Math.round((lockedContractor + extCostsNum + legacyPropSuccFee) * 100) / 100);
+    workingJob.directCosts = String(Math.round((lockedContractor + extCostsNum) * 100) / 100);
   }
 
   // BRANCH A: Creating new Confirmed Variable Retainer (or promoting Pipeline -> Confirmed)
@@ -1885,16 +1846,10 @@ export async function savePortalJobDirect({
     if (cols.startDate !== -1 && existingParentMixed[cols.startDate] !== undefined) {
       updatedParentRow[cols.startDate] = existingParentMixed[cols.startDate];
     }
-    if (isJobCosting && cols.jobStartDate !== -1 && existingParentMixed[cols.jobStartDate] !== undefined) {
-      updatedParentRow[cols.jobStartDate] = existingParentMixed[cols.jobStartDate];
-    }
   }
   if (didPortalRetainerEndChange) {
     if (cols.endDate !== -1 && existingParentMixed[cols.endDate] !== undefined) {
       updatedParentRow[cols.endDate] = existingParentMixed[cols.endDate];
-    }
-    if (isJobCosting && cols.jobEndDate !== -1 && existingParentMixed[cols.jobEndDate] !== undefined) {
-      updatedParentRow[cols.jobEndDate] = existingParentMixed[cols.jobEndDate];
     }
   }
 
@@ -1998,7 +1953,6 @@ export async function savePortalJobDirect({
       workingJob.noEndDate || isNoEndDateSentinel(workingJob.endDate)
         ? NO_END_DATE_SHEET_VALUE
         : toSheetDateFormat(workingJob.endDate) ||
-        nonFormulaDateCell_(isJobCosting ? cols.jobEndDate : cols.endDate) ||
         nonFormulaDateCell_(cols.endDate) ||
         NO_END_DATE_SHEET_VALUE;
     const provRes = await provisionRetainerChildRowsDirect({
@@ -2403,26 +2357,20 @@ export async function confirmPortalJobDirect({
     const nextScalars = { ...(pipeJob.raw_scalars || {}), "107": "Yes" };
     const nextForms = { ...(pipeJob.custom_formulas || {}) };
     const nextSemForms = pipeJob.semantic_formulas && typeof pipeJob.semantic_formulas === "object" ? { ...pipeJob.semantic_formulas } : null;
-    const isJCLikeFormula = isJobCosting && isJobCostingColJLikelihoodFormula(parentData[39]);
     const patch = {
       copied_to_confirmed: "Yes",
       raw_scalars: nextScalars,
       custom_formulas: nextForms,
+      likelihood_pct: 1,
+      jc_likelihood_input: null,
     };
-    if (isJCLikeFormula) {
-      patch.jc_likelihood_input = 1;
-      patch.likelihood_pct = 1;
-      nextScalars["9"] = 1;
-      nextScalars["39"] = 1;
-      delete nextForms["0:9"];
-      if (nextSemForms) delete nextSemForms.jc_likelihood_input;
-    } else {
-      patch.likelihood_pct = 1;
-      nextScalars["39"] = 1;
-      delete nextForms["0:39"];
-      if (nextSemForms) delete nextSemForms.likelihood_pct;
-    }
+    nextScalars["39"] = 1;
+    delete nextScalars["9"];
+    delete nextForms["0:9"];
+    delete nextForms["0:39"];
     if (nextSemForms) {
+      delete nextSemForms.jc_likelihood_input;
+      delete nextSemForms.likelihood_pct;
       delete nextSemForms.copied_to_confirmed;
       patch.semantic_formulas = nextSemForms;
     }
@@ -2479,8 +2427,8 @@ export async function confirmPortalJobDirect({
       baseRevenue: varRetMeta.baseRev || parseMoneyVal_(parentValRow[32]),
       baseDirectCosts: varRetMeta.baseDC || parseMoneyVal_(parentValRow[33]),
       vat: String(parentValRow[34] || pipeJob.vat_applicable || "Yes").trim(),
-      startDate: parentValRow[isJobCosting ? 5 : 37],
-      endDate: varRetMeta.endDate || parentValRow[isJobCosting ? 6 : 38],
+      startDate: parentValRow[37] || parentValRow[5],
+      endDate: varRetMeta.endDate || parentValRow[38] || parentValRow[6],
       noEndDate: varRetMeta.noEndDate,
       invoiceSendDay: varRetMeta.sendDay,
       initialInvoices,
@@ -2686,7 +2634,7 @@ export async function confirmPortalJobDirect({
         parseMoneyVal_(parentValRow[8]) ||
         0,
       vat: parentValRow[34] || "No",
-      startDate: persistConf.savedJob.start_date || toSheetDateFormat(parentValRow[isJobCosting ? 5 : 37]),
+      startDate: persistConf.savedJob.start_date || toSheetDateFormat(parentValRow[37] || parentValRow[5]),
       endDate:
         persistConf.savedJob.no_end_date
           ? NO_END_DATE_SHEET_VALUE
@@ -3095,12 +3043,7 @@ export async function unconfirmPortalJobDirect({
 
   const parentMixed = new Array(maxCols).fill("");
   for (let c = 0; c < 39; c++) parentMixed[c] = parentA_AM[c] ?? "";
-  if (isJobCosting && isExistingJob && isJobCostingColJLikelihoodFormula(existingPipeJob.custom_formulas?.["0:39"])) {
-    parentMixed[9] = sanitizeFormulaInput(targetLikelihood);
-    parentMixed[39] = `=J${targetPipelineRow}`;
-  } else {
-    parentMixed[39] = sanitizeFormulaInput(targetLikelihood);
-  }
+  parentMixed[39] = sanitizeFormulaInput(targetLikelihood);
 
   const parentAP_BH = sanitizeJobSlice(parentData.slice(41, 60));
   while (parentAP_BH.length < 19) parentAP_BH.push("");

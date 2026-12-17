@@ -141,9 +141,9 @@ function extractPipelineRows(pipeValues, jobUuidByRowNum = null) {
   const cIdx = findHeaderCol(headers, ["Client"], 0);
   const jIdx = findHeaderCol(headers, ["Job name", "Job"], 1);
   const idIdx = findHeaderCol(headers, ["Project code", "Code", "Job ID"], 2);
-  const revIdx = findHeaderCol(headers, ["Job revenue", "Revenue (Proj total / Ongoing pm) - excl VAT", "Revenue"], 30);
-  const startIdx = findHeaderCol(headers, ["Date job will start", "Start date"], 35);
-  const endIdx = findHeaderCol(headers, ["Date job will end", "End date"], 36);
+  const revIdx = findHeaderCol(headers, ["Revenue (Proj total / Ongoing pm) - excl VAT", "Revenue", "Job revenue"], 32);
+  const startIdx = findHeaderCol(headers, ["Start date", "Date job will start"], 37);
+  const endIdx = findHeaderCol(headers, ["End date", "Date job will end"], 38);
   const likelIdx = findHeaderCol(headers, ["% likel.", "Likelihood"], 39);
 
   const rows = [];

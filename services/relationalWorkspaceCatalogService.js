@@ -75,7 +75,11 @@ import {
   resolveSemanticSalariesColMap_,
   syncOutgoingsContractorEntriesForCells_,
 } from "./relationalWorkspaceInputsService.js";
-import { detectNonJobExternalFormulaConflicts_, recordNonJobFormulaOverrides_ } from "./formulaOverrideHelper.js";
+import {
+  detectNonJobExternalFormulaConflicts_,
+  isOverridableJobCostingDefaultFormula_,
+  recordNonJobFormulaOverrides_,
+} from "./formulaOverrideHelper.js";
 import {
   applyA1BatchToVirtualGrid_,
   clearSlotNotesInVirtualGrid_,
@@ -197,17 +201,11 @@ export async function assignInvoiceToJobDirect({
       let effectiveRevenue = undefined;
       if (updateJobRevenue && newJobRevenue !== undefined) {
         const requestedBillable = parseFloat(String(newJobRevenue ?? "0").replace(/[£$€,\s]/g, "")) || 0;
-        const isJC = isJobCostingStyle({ headers: headerRow });
         const rechargedExp = isConfTab
           ? (parseFloat(String(valuesGrid?.[1]?.[17] || "0").replace(/[£$€,\s]/g, "")) || 0)
           : 0;
         const pureFee = Math.max(0, Math.round((requestedBillable - rechargedExp) * 100) / 100);
-        if (isJC) {
-          writeCell(1, 8, pureFee);
-          writeCell(1, 32, isConfTab ? `=if(I2=0,"",I2)` : `=I2`);
-        } else {
-          writeCell(1, 32, pureFee);
-        }
+        writeCell(1, 32, pureFee);
         effectiveRevenue = pureFee;
       }
 
@@ -370,16 +368,14 @@ export async function assignInvoiceToJobDirect({
         realFeeTotal = Math.round(realFeeTotal * 100) / 100;
         if (realInvCount > 0) {
           const isJC = isJobCostingStyle({ headers: headerRow });
-          const revCol = isJC ? 8 : 32;
-          const existingF = String(formulasGrid[1]?.[revCol] ?? "").trim();
-          if (!existingF.startsWith("=")) {
+          const existingF = String(formulasGrid[1]?.[32] ?? "").trim();
+          const hasProtectedCustomFormula =
+            existingF.startsWith("=") &&
+            !isOverridableJobCostingDefaultFormula_(isConfTab ? "Confirmed" : "Pipeline", 32, existingF, isJC);
+          if (!hasProtectedCustomFormula) {
             varRetUpdatedRev = realFeeTotal;
             effectiveRevenue = realFeeTotal;
-            writeCell(1, revCol, realFeeTotal);
-            if (isJC) {
-              writeCell(1, 32, `=if(I2=0,"",I2)`);
-              valuesGrid[1][32] = realFeeTotal;
-            }
+            writeCell(1, 32, realFeeTotal);
           }
         }
       }
@@ -883,15 +879,9 @@ export async function moveInvoiceToJobDirect({
         let effectiveTargetRevenue = undefined;
         if (updateTargetRevenue && newTargetRevenue !== undefined) {
           const reqBill = parseFloat(newTargetRevenue) || 0;
-          const isJC = isJobCostingStyle({ headers: headerRow });
           const rechExp = isConfTab ? (parseFloat(String(valuesGrid[1]?.[17] || "0").replace(/[£$€,\s]/g, "")) || 0) : 0;
           const pureFee = Math.max(0, Math.round((reqBill - rechExp) * 100) / 100);
-          if (isJC) {
-            writeCell(1, 8, pureFee);
-            writeCell(1, 32, isConfTab ? `=if(I2=0,"",I2)` : `=I2`);
-          } else {
-            writeCell(1, 32, pureFee);
-          }
+          writeCell(1, 32, pureFee);
           effectiveTargetRevenue = pureFee;
         }
 
@@ -1010,15 +1000,9 @@ export async function moveInvoiceToJobDirect({
       let effectiveTargetRevenue = undefined;
       if (updateTargetRevenue && newTargetRevenue !== undefined) {
         const reqBill = parseFloat(newTargetRevenue) || 0;
-        const isJC = isJobCostingStyle({ headers: headerRow });
         const rechExp = isConfTab ? (parseFloat(String(valuesGrid[1]?.[17] || "0").replace(/[£$€,\s]/g, "")) || 0) : 0;
         const pureFee = Math.max(0, Math.round((reqBill - rechExp) * 100) / 100);
-        if (isJC) {
-          writeCell(1, 8, pureFee);
-          writeCell(1, 32, isConfTab ? `=if(I2=0,"",I2)` : `=I2`);
-        } else {
-          writeCell(1, 32, pureFee);
-        }
+        writeCell(1, 32, pureFee);
         effectiveTargetRevenue = pureFee;
       }
 
@@ -1636,7 +1620,7 @@ export async function createJobFromInvoiceDirect({
   ];
   if (parsedRechgd > 0) scalarEntries.push([17, parsedRechgd]);
   if (isJobCosting) {
-    scalarEntries.push([5, resolvedStartStr], [6, resolvedEndStr], [8, parsedRev]);
+    scalarEntries.push([32, parsedRev], [37, resolvedStartStr], [38, resolvedEndStr]);
     if (parsedDir > 0) scalarEntries.push([10, parsedDir]);
     const jcFormulas = getJobCostingRowFormulasLetterMap("Confirmed", effRow, { hasExplicitContractorCosts: parsedDir > 0 });
     for (const [fCol, fStr] of Object.entries(jcFormulas)) {
@@ -1720,9 +1704,9 @@ export async function createJobFromInvoiceDirect({
           recharged_expenses: parsedRechgd,
           start_date: resolvedStartStr,
           end_date: resolvedEndStr,
-          jc_start_date: isJobCosting ? resolvedStartStr : "",
-          jc_end_date: isJobCosting ? resolvedEndStr : "",
-          jc_job_revenue: isJobCosting ? parsedRev : null,
+          jc_start_date: "",
+          jc_end_date: "",
+          jc_job_revenue: null,
           jc_contractor_costs: isJobCosting && parsedDir > 0 ? parsedDir : null,
           raw_scalars: rawScalars,
           custom_formulas: prefixedF,
@@ -1764,9 +1748,9 @@ export async function createJobFromInvoiceDirect({
       likelihood_pct: null,
       copied_to_confirmed: "",
       is_job_costing: isJobCosting,
-      jc_start_date: isJobCosting ? resolvedStartStr : "",
-      jc_end_date: isJobCosting ? resolvedEndStr : "",
-      jc_job_revenue: isJobCosting ? parsedRev : null,
+      jc_start_date: "",
+      jc_end_date: "",
+      jc_job_revenue: null,
       jc_contractor_costs: isJobCosting && parsedDir > 0 ? parsedDir : null,
       raw_scalars: pureEvalResult?.job?.raw_scalars || rawScalars,
       custom_formulas: prefixedF,

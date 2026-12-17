@@ -117,11 +117,8 @@ const buildJobsViewFieldMap = (tabName, isJobCosting) => ({
   ...(tabName === "Confirmed" ? { rechargedExpenses: { colLetter: "R", fieldName: "Recharged expenses" } } : {}),
   ...(isJobCosting
     ? {
-        fixedVariable: { colLetter: "H", fieldName: "Fixed or variable" },
         contractorCosts: { colLetter: "K", fieldName: "Contractor costs" },
         externalCosts: { colLetter: "Q", fieldName: "External costs" },
-        propSuccFeePct: { colLetter: "T", fieldName: "Proposal success fee %" },
-        propSuccFeeRec: { colLetter: "V", fieldName: "Proposal success fee recipient" },
       }
     : {}),
 });
@@ -144,8 +141,6 @@ const resolveContractorOverrideDisplay = (parentRow, revVal, chargeOutRate, dayR
 const computeJobsViewJobCostingInfo = (parentRow, draft, revVal, chargeOutRate, dayRate) => {
   const effChargeOut = Number(chargeOutRate) || 2750;
   const effDayRate = Number(dayRate) || 2000;
-  const fixedVariableVal =
-    draft?.fixedVariable !== undefined ? draft.fixedVariable : (parentRow?.fixedVariable || "Fixed");
   const contractorCostsVal =
     draft?.contractorCosts !== undefined
       ? draft.contractorCosts
@@ -156,10 +151,6 @@ const computeJobsViewJobCostingInfo = (parentRow, draft, revVal, chargeOutRate, 
       : (parentRow?.externalCosts !== undefined && parentRow?.externalCosts !== ""
         ? formatCurrency(parentRow.externalCosts)
         : "");
-  const propSuccFeePctVal =
-    draft?.propSuccFeePct !== undefined ? draft.propSuccFeePct : (parentRow?.propSuccFeePct ?? "");
-  const propSuccFeeRecVal =
-    draft?.propSuccFeeRec !== undefined ? draft.propSuccFeeRec : (parentRow?.propSuccFeeRec ?? "");
 
   const jobRevNum = parseFloat(String(stripCurrency(revVal) ?? "").replace(/[£$€,\s]/g, "")) || 0;
   const rawContractor = String(contractorCostsVal ?? "").trim();
@@ -172,17 +163,11 @@ const computeJobsViewJobCostingInfo = (parentRow, draft, revVal, chargeOutRate, 
     : (effChargeOut > 0 ? jobRevNum / effChargeOut : 0);
   const equivContractorCosts = equivDays * effDayRate;
   const extCostsNum = parseFloat(String(stripCurrency(externalCostsVal) ?? "").replace(/[£$€,\s]/g, "")) || 0;
-  const succPctRaw = parseFloat(String(propSuccFeePctVal ?? "").replace(/[%,\s]/g, ""));
-  const succPct = !isNaN(succPctRaw) ? (succPctRaw > 1 ? succPctRaw / 100 : succPctRaw) : 0;
-  const propSuccFeeAmt = Math.max(0, jobRevNum - extCostsNum) * succPct;
-  const totalDcNum = equivContractorCosts + extCostsNum + propSuccFeeAmt;
+  const totalDcNum = equivContractorCosts + extCostsNum;
 
   return {
-    fixedVariableVal,
     contractorCostsVal,
     externalCostsVal,
-    propSuccFeePctVal,
-    propSuccFeeRecVal,
     jcTotals: {
       equivDays,
       equivDaysFormatted: Number.isInteger(equivDays) ? String(equivDays) : equivDays.toFixed(2).replace(/\.?0+$/, ""),
@@ -190,8 +175,6 @@ const computeJobsViewJobCostingInfo = (parentRow, draft, revVal, chargeOutRate, 
       equivContractorFormatted: formatCurrency(equivContractorCosts),
       extCostsNum,
       extCostsFormatted: formatCurrency(extCostsNum),
-      propSuccFeeAmt,
-      propSuccFeeAmtFormatted: formatCurrency(propSuccFeeAmt),
       totalDcNum,
       totalDcFormatted: formatCurrency(totalDcNum),
     },
@@ -985,14 +968,14 @@ export default function JobsView({
         }
       }
       if (effIsJc && isConf && !isRet && (fieldKey === "matchContractorToBills" ? Boolean(newValue) : (nextJobDraft.matchContractorToBills !== undefined ? Boolean(nextJobDraft.matchContractorToBills) : Boolean(job.matchContractorToBills || parentRow.matchContractorToBills)))) {
-        if (fieldKey === "matchContractorToBills" || fieldKey === "externalCosts" || fieldKey === "propSuccFeePct" || fieldKey === "revenue") {
+        if (fieldKey === "matchContractorToBills" || fieldKey === "externalCosts" || fieldKey === "revenue") {
           const revSrc = nextJobDraft.revenue !== undefined ? nextJobDraft.revenue : parentRow.revenue;
           const jcComputed = computeJobsViewJobCostingInfo(parentRow, nextJobDraft, revSrc, standardChargeOutRate, contractorDayRate);
           const m = getJobFinancialMetrics(job, false, true, revSrc, jcComputed.jcTotals.totalDcFormatted, noEndDateRetainerMonths, parentRow.endDate, parentRow.rechargedExpenses);
           const lockedVal = computeJobCostingContractorFromBills({
             realAttachedBills: m.realCostsReceived,
             externalCosts: jcComputed.jcTotals.extCostsNum,
-            legacyPropSuccFeeAmt: jcComputed.jcTotals.propSuccFeeAmt,
+            legacyPropSuccFeeAmt: 0,
           });
           nextJobDraft.contractorCosts = formatCurrency(lockedVal);
         }
@@ -1747,11 +1730,8 @@ export default function JobsView({
       projectCode: "",
       isJobCosting: dupIsJobCosting,
       ...(jcDupInfo ? {
-        fixedVariable: jcDupInfo.fixedVariableVal || "Fixed",
         contractorCosts: toJcModalMoney(jcDupInfo.contractorCostsVal),
         externalCosts: toJcModalMoney(jcDupInfo.externalCostsVal),
-        propSuccFeePct: jcDupInfo.propSuccFeePctVal || "",
-        propSuccFeeRec: jcDupInfo.propSuccFeeRecVal || "",
       } : {}),
       creationOrigin: "duplicate",
       modalTitle: "Add new job (duplicated)"
@@ -1806,11 +1786,8 @@ export default function JobsView({
       projectCode: "",
       isJobCosting: renIsJobCosting,
       ...(jcRenInfo ? {
-        fixedVariable: jcRenInfo.fixedVariableVal || "Fixed",
         contractorCosts: toJcModalMoney(jcRenInfo.contractorCostsVal),
         externalCosts: toJcModalMoney(jcRenInfo.externalCostsVal),
-        propSuccFeePct: jcRenInfo.propSuccFeePctVal || "",
-        propSuccFeeRec: jcRenInfo.propSuccFeeRecVal || "",
       } : {}),
       creationOrigin: "renewal",
       modalTitle: "Add renewal in pipeline"
@@ -1989,7 +1966,7 @@ export default function JobsView({
             nextRow[f] = nextVal;
           }
         });
-        if (rIdx === 0 && isJobCostingRow && ["revenue", "contractorCosts", "externalCosts", "propSuccFeePct", "fixedVariable", "propSuccFeeRec", "matchContractorToBills"].some((k) => currentDraft[k] !== undefined)) {
+        if (rIdx === 0 && isJobCostingRow && ["revenue", "contractorCosts", "externalCosts", "matchContractorToBills"].some((k) => currentDraft[k] !== undefined)) {
           const effRevForDc = currentDraft.revenue !== undefined ? currentDraft.revenue : nextRow.revenue;
           const jcComputed = computeJobsViewJobCostingInfo(nextRow, currentDraft, effRevForDc, standardChargeOutRate, contractorDayRate);
           nextRow.directCosts = jcComputed.jcTotals.totalDcFormatted;
@@ -3726,11 +3703,8 @@ export default function JobsView({
                               jobDraft.directCosts !== undefined ||
                               jobDraft.endDate !== undefined ||
                               jobDraft.rechargedExpenses !== undefined ||
-                              jobDraft.fixedVariable !== undefined ||
                               jobDraft.contractorCosts !== undefined ||
                               jobDraft.externalCosts !== undefined ||
-                              jobDraft.propSuccFeePct !== undefined ||
-                              jobDraft.propSuccFeeRec !== undefined ||
                               jobDraft.matchContractorToBills !== undefined)
                           );
 
@@ -4604,7 +4578,7 @@ export default function JobsView({
                                             ? (parseFloat(String(stripCurrency(jcInfo.contractorCostsVal) ?? "").replace(/[£$€,\s]/g, "")) || 0)
                                             : (jcInfo?.jcTotals?.equivContractorCosts || 0),
                                           externalCosts: jcInfo?.jcTotals?.extCostsNum || 0,
-                                          legacyPropSuccFeeAmt: jcInfo?.jcTotals?.propSuccFeeAmt || 0,
+                                          legacyPropSuccFeeAmt: 0,
                                           realAttachedBills: metrics.realCostsReceived,
                                           isContractorCostsBlank: String(jcInfo?.contractorCostsVal ?? "").trim() === "",
                                           isDisabled: isFieldLockedForJob(job, "contractorCosts", isCrmUnlocked),
@@ -5146,11 +5120,8 @@ export default function JobsView({
                           jobDraft.directCosts !== undefined ||
                           jobDraft.endDate !== undefined ||
                           jobDraft.rechargedExpenses !== undefined ||
-                          jobDraft.fixedVariable !== undefined ||
                           jobDraft.contractorCosts !== undefined ||
                           jobDraft.externalCosts !== undefined ||
-                          jobDraft.propSuccFeePct !== undefined ||
-                          jobDraft.propSuccFeeRec !== undefined ||
                           jobDraft.matchContractorToBills !== undefined)
                       );
                       const shouldProjectRetainerPreview = Boolean(

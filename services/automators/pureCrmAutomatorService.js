@@ -242,11 +242,7 @@ const JC_SEMANTIC_FIELD_COL0_ = Object.freeze({
   jc_equiv_days: 12,
   jc_equiv_contractor_costs: 13,
   jc_contractor_costs_check: 14,
-  jc_prop_succ_fee_amt: 20,
-  revenue: 32,
   direct_costs: 33,
-  start_date: 37,
-  end_date: 38,
   jc_date_err_check: 40,
 });
 
@@ -255,11 +251,7 @@ const JC_SEMANTIC_FIELD_COL_LETTER_ = Object.freeze({
   jc_equiv_days: "M",
   jc_equiv_contractor_costs: "N",
   jc_contractor_costs_check: "O",
-  jc_prop_succ_fee_amt: "U",
-  revenue: "AG",
   direct_costs: "AH",
-  start_date: "AL",
-  end_date: "AM",
   jc_date_err_check: "AO",
 });
 
@@ -311,14 +303,10 @@ export function ensureJobCostingSemanticFormulasLocal_(
   const nextSf = job.semantic_formulas && typeof job.semantic_formulas === "object" ? { ...job.semantic_formulas } : {};
   const map = {
     jc_contractor_costs: "=@{job.jc_equiv_days}*@{keyinfo.contractor_day_rate}",
-    jc_equiv_days: "=@{job.jc_job_revenue}/@{keyinfo.standard_charge_out_rate}",
+    jc_equiv_days: "=@{job.revenue}/@{keyinfo.standard_charge_out_rate}",
     jc_equiv_contractor_costs: "=@{job.jc_equiv_days}*@{keyinfo.contractor_day_rate}",
     jc_contractor_costs_check: "=@{job.jc_equiv_contractor_costs}-@{job.jc_contractor_costs}",
-    jc_prop_succ_fee_amt: "=(@{job.jc_job_revenue}-@{job.jc_external_costs})*@{job.jc_prop_succ_fee_pct}",
-    revenue: "=if(@{job.jc_job_revenue}=0,\"\",@{job.jc_job_revenue})",
-    direct_costs: "=if(@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt}=0,\"\",@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt})",
-    start_date: "=@{job.jc_start_date}",
-    end_date: "=@{job.jc_end_date}",
+    direct_costs: "=if(@{job.jc_contractor_costs}+@{job.jc_external_costs}=0,\"\",@{job.jc_contractor_costs}+@{job.jc_external_costs})",
     jc_date_err_check: "=if(@{job.start_date}>@{job.end_date},\"Err\",\"\")",
   };
   const normFormula = (s) => String(s || "").replace(/\s+/g, "");
@@ -329,17 +317,29 @@ export function ensureJobCostingSemanticFormulasLocal_(
       (normFormula(nextSf.direct_costs) === normFormula(LEGACY_JC_PIPELINE_DC_SEMANTIC_FORMULA) ||
         normFormula(nextSf.direct_costs) === normFormula(COMM_JC_PIPELINE_DC_SEMANTIC_FORMULA))
   );
+  // Remove legacy mirror semantic formulas from unified revenue/start_date/end_date columns
+  // while preserving genuine user custom formulas on revenue.
+  if (
+    nextSf.revenue &&
+    (normFormula(nextSf.revenue) === '=if(@{job.jc_job_revenue}=0,"",@{job.jc_job_revenue})' ||
+      normFormula(nextSf.revenue) === "=@{job.jc_job_revenue}")
+  ) {
+    delete nextSf.revenue;
+  }
+  if (nextSf.start_date && normFormula(nextSf.start_date) === "=@{job.jc_start_date}") {
+    delete nextSf.start_date;
+  }
+  if (nextSf.end_date && normFormula(nextSf.end_date) === "=@{job.jc_end_date}") {
+    delete nextSf.end_date;
+  }
+  delete nextSf.jc_prop_succ_fee_amt;
   const tabLabel = isConfirmed ? "Confirmed" : "Pipeline";
   for (const [k, f] of Object.entries(map)) {
     if (forceReset) {
       nextSf[k] = f;
       continue;
     }
-    if (
-      wasLegacyPipelineFormulaJob &&
-      (k === "direct_costs" ||
-        (k === "revenue" && normFormula(nextSf.revenue) === "=@{job.jc_job_revenue}"))
-    ) {
+    if (wasLegacyPipelineFormulaJob && k === "direct_costs") {
       nextSf[k] = f;
       continue;
     }
@@ -374,17 +374,9 @@ const JOB_COL_META = Object.freeze({
   2: { field: "project_code", type: "text" },
   3: { field: "date_confirmed", type: "date" },
   4: { field: "lead_source", type: "text" },
-  5: { field: "jc_start_date", type: "date" },
-  6: { field: "jc_end_date", type: "date" },
-  7: { field: "jc_fixed_variable", type: "text" },
-  8: { field: "jc_job_revenue", type: "numNullable" },
-  9: { field: "jc_likelihood_input", type: "numNullable" },
   10: { field: "jc_contractor_costs", type: "numNullable" },
   16: { field: "jc_external_costs", type: "numNullable" },
   17: { field: "recharged_expenses", type: "numZeroBlank" },
-  19: { field: "jc_prop_succ_fee_pct", type: "numNullable" },
-  21: { field: "jc_prop_succ_fee_rec", type: "text" },
-  27: { field: "jc_inv_no", type: "text" },
   30: { field: "uneven_split", type: "text" },
   32: { field: "revenue", type: "numZeroBlank" },
   33: { field: "direct_costs", type: "numZeroBlank" },
@@ -411,7 +403,11 @@ function readJobColForComparison_(job, col0) {
 
   if (meta.type === "date") {
     if (hasRaw && rawVal !== undefined && rawVal !== null && rawVal !== "") return rawVal;
-    const typed = job[meta.field];
+    let typed = job[meta.field];
+    if (!typed && job.is_job_costing) {
+      if (col0 === 37) typed = job.jc_start_date;
+      else if (col0 === 38) typed = job.jc_end_date;
+    }
     if (!typed) return "";
     const ser = parseDateToExcelSerial(typed);
     return ser !== null ? ser : typed;
@@ -421,7 +417,12 @@ function readJobColForComparison_(job, col0) {
     return rawVal;
   }
 
-  const typed = job[meta.field];
+  let typed = job[meta.field];
+  if (col0 === 32 && job.is_job_costing && (typed === undefined || typed === null || Number(typed) === 0)) {
+    if (job.jc_job_revenue !== undefined && job.jc_job_revenue !== null && Number(job.jc_job_revenue) !== 0) {
+      typed = job.jc_job_revenue;
+    }
+  }
   if (typed === undefined || typed === null) return "";
   if (meta.type === "numZeroBlank" && Number(typed) === 0) return "";
   return typed;
@@ -826,12 +827,8 @@ function copyPipelineJobToConfirmedPure_({
         }
         if (isTargetJobCosting) {
           if (
-            hNorm === "revenue" ||
-            hNorm === "revenue (proj total / ongoing pm) - excl vat" ||
             hNorm === "direct costs" ||
             hNorm === "direct costs (proj total / ongoing pm) - excl vat" ||
-            hNorm === "start date" ||
-            hNorm === "end date" ||
             hNorm === "gross profit" ||
             hNorm === "gross profit (excl. direct costs)" ||
             hNorm === "% margin" ||
@@ -841,7 +838,7 @@ function copyPipelineJobToConfirmedPure_({
             continue;
           }
           const mappedCol1 = resolveTabHeaderCol1_(confirmedHeaders, header);
-          if (mappedCol1 && [11, 13, 14, 15, 21, 33, 34, 38, 39, 41].includes(mappedCol1)) {
+          if (mappedCol1 && [11, 13, 14, 15, 34, 41].includes(mappedCol1)) {
             continue;
           }
         }
@@ -854,17 +851,9 @@ function copyPipelineJobToConfirmedPure_({
     applyHeaderValToJob_(job, "Project code", details.projCode);
     applyHeaderValToJob_(job, "Date conf", details.dateConf);
     applyHeaderValToJob_(job, "Project / retainer", details.jobType);
-    if (isTargetJobCosting) {
-      const finalJobRev =
-        effectiveRevenue !== "_SKIP_THIS_CELL_" ? effectiveRevenue : dynamicJobRev || dynamicRev || "";
-      applyHeaderValToJob_(job, "Job revenue", finalJobRev);
-      applyHeaderValToJob_(job, "Date job will start", effectiveStartDate !== "_SKIP_THIS_CELL_" ? effectiveStartDate : "");
-      applyHeaderValToJob_(job, "Date job will end", effectiveEndDate !== "_SKIP_THIS_CELL_" ? effectiveEndDate : "");
-    } else {
-      applyHeaderValToJob_(job, "Revenue", effectiveRevenue !== "_SKIP_THIS_CELL_" ? effectiveRevenue : "");
-      applyHeaderValToJob_(job, "Start date", effectiveStartDate !== "_SKIP_THIS_CELL_" ? effectiveStartDate : "");
-      applyHeaderValToJob_(job, "End date", effectiveEndDate !== "_SKIP_THIS_CELL_" ? effectiveEndDate : "");
-    }
+    applyHeaderValToJob_(job, "Revenue", effectiveRevenue !== "_SKIP_THIS_CELL_" ? effectiveRevenue : (dynamicRev ?? dynamicJobRev ?? ""));
+    applyHeaderValToJob_(job, "Start date", effectiveStartDate !== "_SKIP_THIS_CELL_" ? effectiveStartDate : "");
+    applyHeaderValToJob_(job, "End date", effectiveEndDate !== "_SKIP_THIS_CELL_" ? effectiveEndDate : "");
     if (details.revUnevenSplit) applyHeaderValToJob_(job, "RevUnevenSplit", details.revUnevenSplit);
   };
 
@@ -1074,14 +1063,10 @@ function copyPipelineJobToConfirmedPure_({
         }
         applyHeaderValToJob_(mJob, "Job name", mJobName);
         applyHeaderValToJob_(mJob, "RevUnevenSplit", aeTagStr);
-        if (isTargetJobCosting) {
-          applyHeaderValToJob_(mJob, "Date job will start", mStart);
-          applyHeaderValToJob_(mJob, "Date job will end", mEnd);
-          applyHeaderValToJob_(mJob, "Job revenue", rawBaseRev);
-        } else {
-          applyHeaderValToJob_(mJob, "Start date", mStart);
-          applyHeaderValToJob_(mJob, "End date", mEnd);
-          applyHeaderValToJob_(mJob, "Revenue", rawBaseRev);
+        applyHeaderValToJob_(mJob, "Start date", mStart);
+        applyHeaderValToJob_(mJob, "End date", mEnd);
+        applyHeaderValToJob_(mJob, "Revenue", rawBaseRev);
+        if (!isTargetJobCosting) {
           applyHeaderValToJob_(mJob, "Direct costs", rawBaseDC);
         }
 
@@ -1837,14 +1822,14 @@ function updateCheckedRowsOnRepo_({
             effectiveIncomingStr !== ""
           ) {
             const colToUpdate = sourceDataStartCol + j;
-            if (isJobCosting && [11, 13, 14, 15, 21, 33, 34, 38, 39, 41].includes(colToUpdate)) continue;
+            if (isJobCosting && [11, 13, 14, 15, 34, 41].includes(colToUpdate)) continue;
             if (sourceSheetName === "Confirmed" && colToUpdate === 36) continue;
             const isCrmTextCol = [1, 2, 3, 5, 37].includes(colToUpdate) || colToUpdate === actualSourceIdCol;
             writeJobColFromCrmCell_(repo, targetJob, colToUpdate - 1, effectiveVal, { isTextCol: isCrmTextCol });
             if (CRM_INVOICE_GAP_IMPACT_COLS_1BASED_.has(colToUpdate)) {
               result.needsInvoiceGapAudit = true;
             }
-            if (isJobCosting && [6, 7, 9, 11, 17, 20].includes(colToUpdate)) {
+            if (isJobCosting && [11, 17, 33].includes(colToUpdate)) {
               touchedJcInput = true;
             }
             wasUpdated = true;
@@ -2011,7 +1996,7 @@ function updateCheckedRowsOnRepo_({
           const val = dataToCopy[j];
           const str = String(val).trim().toUpperCase();
           const destColAbs = sourceDataStartCol + j;
-          if (isJobCosting && [11, 13, 14, 15, 21, 33, 34, 38, 39, 41].includes(destColAbs)) continue;
+          if (isJobCosting && [11, 13, 14, 15, 34, 41].includes(destColAbs)) continue;
           if (str !== "IGNORE" && str !== "<IGNORE>" && str !== "") {
             const isCrmTextCol = [1, 2, 3, 5, 37].includes(destColAbs) || destColAbs === actualSourceIdCol;
             writeJobColFromCrmCell_(repo, newJob, destColAbs - 1, val, { isTextCol: isCrmTextCol });
@@ -2402,16 +2387,12 @@ function processInstantConfirmedJobsPure_({
       setPipeHeaderVal(["Client"], client);
       setPipeHeaderVal(["Job name", "Job"], job);
       setPipeHeaderVal(["Project code", "Code", "Job ID"], projCode);
-      if (isPipeJobCosting) {
-        setPipeHeaderVal(["Job revenue"], revenue);
-        setPipeHeaderVal(["Date job will start"], startDate);
-        setPipeHeaderVal(["Date job will end"], endDate);
-      } else {
-        setPipeHeaderVal(["Revenue", "Revenue (Proj total / Ongoing pm) - excl VAT"], revenue);
+      setPipeHeaderVal(["Revenue", "Revenue (Proj total / Ongoing pm) - excl VAT"], revenue);
+      if (!isPipeJobCosting) {
         setPipeHeaderVal(["Direct costs", "Direct costs (proj total / ongoing pm) - excl vat"], directCosts);
-        setPipeHeaderVal(["Start date"], startDate);
-        setPipeHeaderVal(["End date"], endDate);
       }
+      setPipeHeaderVal(["Start date"], startDate);
+      setPipeHeaderVal(["End date"], endDate);
       setPipeHeaderVal(["% likel.", "Likelihood", "Probability"], 1);
       setPipeHeaderVal(["Status"], status);
       setPipeHeaderVal(["Project / retainer", "Job Type", "Type"], jobType);

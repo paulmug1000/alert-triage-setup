@@ -1004,15 +1004,9 @@ export function isCellInEditableBridgePosition(tabName, row0, col0, options = {}
           : false
     );
     if (isJc) {
-      if (
-        (col0 >= 12 && col0 <= 14) ||
-        col0 === 20 ||
-        (tabName === "Pipeline" && col0 === 24) ||
-        col0 === 32 ||
-        col0 === 33 ||
-        col0 === 37 ||
-        col0 === 38
-      ) {
+      const isAllowedJcMidCol =
+        col0 === 10 || col0 === 16 || (tabName === "Confirmed" && col0 === 17);
+      if (((col0 >= 5 && col0 <= 29) && !isAllowedJcMidCol) || col0 === 31 || col0 === 33) {
         return false;
       }
     } else {
@@ -1819,7 +1813,7 @@ export function computeThreeWayTabMerge({
       const isHarmlessJobCostingTailDefault =
         isUnoccupiedTailTemplateRow &&
         isJobCosting &&
-        (c === 10 || c === 16 || c === 17 || c === 19) &&
+        (c === 10 || c === 16 || c === 17) &&
         !uRow[32] &&
         !uRow[33] &&
         !uRow[41] &&

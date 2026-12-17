@@ -712,20 +712,12 @@ export async function syncRelationalJobCustomFormulasDirect_(
         "revenue",
         "direct_costs",
         "recharged_expenses",
-        "jc_job_revenue",
-        "jc_likelihood_input",
         "jc_contractor_costs",
         "jc_external_costs",
-        "jc_prop_succ_fee_pct",
         "likelihood_pct",
         "date_confirmed",
         "start_date",
         "end_date",
-        "jc_start_date",
-        "jc_end_date",
-        "jc_fixed_variable",
-        "jc_prop_succ_fee_rec",
-        "jc_inv_no",
       ];
       const fieldToCol = getCompilerJobFieldToColMap(st.isJc);
       const nextScalars = { ...evJob.raw_scalars };

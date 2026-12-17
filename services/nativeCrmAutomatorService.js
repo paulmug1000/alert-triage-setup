@@ -37,6 +37,12 @@ export function formatLogField_(val) {
 
 export function isJobCostingSheet_(headers, keyInfoTab = null) {
   if (Array.isArray(headers)) {
+    const h10 = String(headers[10] || "").trim().toLowerCase();
+    const h12 = String(headers[12] || "").trim().toLowerCase();
+    const h16 = String(headers[16] || "").trim().toLowerCase();
+    if (h10 === "contractor costs" || h12.startsWith("equiv no of days") || h16 === "external costs") {
+      return true;
+    }
     const h5 = String(headers[5] || "").trim().toLowerCase();
     const h8 = String(headers[8] || "").trim().toLowerCase();
     if (h5 === "date job will start" || h8 === "job revenue") return true;
@@ -57,23 +63,11 @@ export function getSettingsToHeadersMap_(isJobCosting) {
     "Project / retainer mismatch?": ["project / retainer", "type"],
     "Date added mismatch?": ["date originally added to pipeline", "date added"],
   };
-  if (isJobCosting) {
-    return {
-      "Client mismatch?": ["client"],
-      "Job name mismatch?": ["job name", "job"],
-      "Revenue mismatch?": ["job revenue"],
-      "Direct costs mismatch?": [], // Formula-derived on JobCosting (Cols AH & AO)
-      "Start date mismatch?": ["date job will start"],
-      "End date mismatch?": ["date job will end"],
-      "% likel. mismatch": ["% likel.", "% likel"],
-      ...extraFields,
-    };
-  }
   return {
     "Client mismatch?": ["client"],
     "Job name mismatch?": ["job name", "job"],
     "Revenue mismatch?": ["revenue", "revenue (proj total / ongoing pm) - excl vat"],
-    "Direct costs mismatch?": ["direct costs", "direct costs (proj total / ongoing pm) - excl vat"],
+    "Direct costs mismatch?": isJobCosting ? [] : ["direct costs", "direct costs (proj total / ongoing pm) - excl vat"],
     "Start date mismatch?": ["start date"],
     "End date mismatch?": ["end date"],
     "% likel. mismatch": ["% likel.", "% likel"],
@@ -81,13 +75,15 @@ export function getSettingsToHeadersMap_(isJobCosting) {
   };
 }
 
-function getPipelineBlankZeroFieldKind_(crmHeader, destHeader, isJobCosting) {
-  if (isJobCosting) {
-    if (crmHeader === "jobrevenue" || destHeader === "jobrevenue") return "revenue";
-  } else {
-    if (crmHeader === "revenue" || destHeader === "revenue" || destHeader === "revenueprojtotalongoingpmexclvat") {
-      return "revenue";
-    }
+function getPipelineBlankZeroFieldKind_(crmHeader, destHeader, _isJobCosting) {
+  if (
+    crmHeader === "revenue" ||
+    destHeader === "revenue" ||
+    destHeader === "revenueprojtotalongoingpmexclvat" ||
+    crmHeader === "jobrevenue" ||
+    destHeader === "jobrevenue"
+  ) {
+    return "revenue";
   }
   if (crmHeader === "likel" || crmHeader === "likelihood" || destHeader === "likel" || destHeader === "likelihood") {
     return "likelihood";
@@ -467,9 +463,9 @@ export function buildBlankCodePipelineCandidates_(headers, allSourceData, actual
   const cIdx = findCol(["Client"], 0);
   const jIdx = findCol(["Job name", "Job"], 1);
   const idIdx = actualSourceIdCol > 0 ? actualSourceIdCol - 1 : findCol(["Project code", "Code", "Job ID"], 2);
-  const revIdx = findCol(["Job revenue", "Revenue (Proj total / Ongoing pm) - excl VAT", "Revenue"], 30);
-  const startIdx = findCol(["Date job will start", "Start date"], 35);
-  const endIdx = findCol(["Date job will end", "End date"], 36);
+  const revIdx = findCol(["Revenue (Proj total / Ongoing pm) - excl VAT", "Revenue", "Job revenue"], 32);
+  const startIdx = findCol(["Start date", "Date job will start"], 37);
+  const endIdx = findCol(["End date", "Date job will end"], 38);
   const likelIdx = findCol(["% likel.", "Likelihood"], 39);
 
   const candidates = [];

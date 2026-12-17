@@ -387,7 +387,7 @@ export async function executeChangeRetainerEndDate(sheets, params = {}) {
     const timingMonthAdjust = invoiceTimingOffset === "before" ? 1 : (invoiceTimingOffset === "after" ? -1 : 0);
 
     const isJobCosting = isJobCostingStyle({ headers: rows[0] || [] });
-    const endDateCol = isJobCosting ? "G" : "AM";
+    const endDateCol = "AM";
     const isNewFiniteEnd = !isNoEndDateSentinel(newEndDate) && newEnd.getFullYear() < 2035;
     const durationMonths = (isNewFiniteEnd && startDate) ? computeInclusiveRetainerMonths(startDate, newEnd, tolerance?.retainerDurationMode) : 1;
     const effectiveEndVal = isNewFiniteEnd
@@ -1050,9 +1050,9 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
     }
 
     const isJobCosting = isJobCostingStyle({ headers: rows[0] || [] });
-    const startDateCol = isJobCosting ? "F" : "AL";
-    const endDateCol = isJobCosting ? "G" : "AM";
-    const revCol = isJobCosting ? "I" : "AG";
+    const startDateCol = "AL";
+    const endDateCol = "AM";
+    const revCol = "AG";
     const oldStartDate = retParseSheetDate(parentRow[37]);
     const childDates = childRows.map(cr => retParseSheetDate(cr.row[43])).filter(Boolean);
     const realChildRows = childRows.filter(cr => retRowHasRealData(cr.row));
@@ -2381,9 +2381,9 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
     }
 
     const isJobCosting = isJobCostingStyle({ headers: rows[0] || [] });
-    const startDateCol = isJobCosting ? "F" : "AL";
-    const endDateCol = isJobCosting ? "G" : "AM";
-    const revCol = isJobCosting ? "I" : "AG";
+    const startDateCol = "AL";
+    const endDateCol = "AM";
+    const revCol = "AG";
     const isWholeRetainerUpdate = !!changeWholeRetainer || (changeMonthVal !== null && startMonthVal !== null && changeMonthVal <= startMonthVal);
 
     if (isWholeRetainerUpdate) {
@@ -2662,12 +2662,12 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
       const newEndVal = oldEndDate ? retFmtDate(oldEndDate) : sanitizeFormulaInput(String(copiedAGtoAM[6] || ""));
       const dirCostVal = retParseMoney(copiedAGtoAM[1]);
       allWriteData.push(
-        { range: `Confirmed!F${newParentRowNum}`, values: [[retFmtDate(newJobStartDate)]] },
-        { range: `Confirmed!G${newParentRowNum}`, values: [[newEndVal]] },
-        { range: `Confirmed!I${newParentRowNum}`, values: [[newMonthlyAmount]] },
+        { range: `Confirmed!AG${newParentRowNum}`, values: [[newMonthlyAmount]] },
         { range: `Confirmed!AI${newParentRowNum}`, values: [[sanitizeFormulaInput(String(copiedAGtoAM[2] ?? ""))]] },
         { range: `Confirmed!AJ${newParentRowNum}`, values: [[sanitizeFormulaInput(String(copiedAGtoAM[3] ?? ""))]] },
         { range: `Confirmed!AK${newParentRowNum}`, values: [[sanitizeFormulaInput(String(copiedAGtoAM[4] ?? ""))]] },
+        { range: `Confirmed!AL${newParentRowNum}`, values: [[retFmtDate(newJobStartDate)]] },
+        { range: `Confirmed!AM${newParentRowNum}`, values: [[newEndVal]] },
       );
       if (dirCostVal > 0) {
         allWriteData.push({ range: `Confirmed!K${newParentRowNum}`, values: [[dirCostVal]] });

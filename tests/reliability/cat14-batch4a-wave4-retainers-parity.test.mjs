@@ -808,8 +808,9 @@ test("Cat14.2: Fixed Start/End date shifts (relocations, notes, 0-day, JC), Send
   assert.equal(endRes.success, true);
   assert.equal(endRes.trimmed, 1);
   const retBAfter = supabase.__getRows("pulse_jobs").find((j) => j.id === retBId);
-  assert.equal(retBAfter.jc_end_date, "31-Jan-26");
-  assert.equal(retBAfter.custom_formulas?.["0:38"], "=G12", "JC AM formula preserved");
+  assert.equal(retBAfter.end_date, "31-Jan-26");
+  assert.equal(retBAfter.jc_end_date, "");
+  assert.equal(retBAfter.custom_formulas?.["0:38"], undefined, "Unified Phase 1 clears mirror AM formula");
 
   // 5. changeRetainerMonthlyAmountDirect Mode A & Mode B non-admin block (Rule 13 via handleChangeRetainerMonthlyAmount) + Mode B split (post-repack source deletion preserves neighbor & prunes oldJob.cell_notes!)
   const amtBlocked = await changeRetainerMonthlyAmountDirect({
@@ -1150,7 +1151,8 @@ test("Cat14.3: computeRetainerAlertResolutionDirect (Slot 2 match, unmatched nul
   const extraJob = supabase.__getRows("pulse_jobs").find((j) => j.job_name === "Apr 26 retainer extra revenue");
   assert.ok(extraJob);
   assert.equal(extraJob.is_job_costing, true);
-  assert.equal(extraJob.jc_job_revenue, 600);
+  assert.equal(extraJob.revenue, 600);
+  assert.equal(extraJob.jc_job_revenue, null);
   const extraInv = supabase.__getRows("pulse_job_invoices").find((i) => i.job_id === extraJob.id);
   assert.equal(extraInv.days_to_pay, 14);
 
@@ -1357,9 +1359,10 @@ test("Cat14.4: Variable Retainer empty pure_relational JC create, confirmPortalJ
     assert.ok(stdConfirmedJobs.length >= 2, "Confirmed month jobs created");
     for (const cm of stdConfirmedJobs) {
       assert.equal(cm.is_job_costing, true, "useJobCostingCols preserves is_job_costing even when tenant_key_info is Standard");
-      assert.ok(cm.jc_start_date, "jc_start_date populated");
-      assert.ok(cm.jc_end_date, "jc_end_date populated");
-      assert.equal(cm.jc_job_revenue, 2000);
+      assert.ok(cm.start_date, "start_date populated");
+      assert.ok(cm.end_date, "end_date populated");
+      assert.equal(cm.revenue, 2000);
+      assert.equal(cm.jc_job_revenue, null);
     }
     assert.equal(stdRawSheets.__calls.length, 0);
   }

@@ -263,15 +263,10 @@ export function isProtectedTriageJobCol_(colLetters, writeTab, isJobCostingTab) 
   if (revFormulaProtected || dirCostTotalProtected) return true;
   if (isJobCostingTab) {
     return (
-      colIdx0 === 10 ||
-      (colIdx0 >= 12 && colIdx0 <= 14) ||
-      colIdx0 === 20 ||
-      colIdx0 === 24 ||
-      colIdx0 === 32 ||
-      colIdx0 === 33 ||
-      colIdx0 === 37 ||
-      colIdx0 === 38 ||
-      (writeTab === "Pipeline" && colIdx0 === 39)
+      (colIdx0 >= 5 && colIdx0 <= 15) ||
+      (colIdx0 >= 18 && colIdx0 <= 29 && !(writeTab === "Confirmed" && colIdx0 === 17)) ||
+      colIdx0 === 31 ||
+      colIdx0 === 33
     );
   }
   return (colIdx0 >= 5 && colIdx0 <= 29 && !(writeTab === "Confirmed" && colIdx0 === 17)) || colIdx0 === 31;
@@ -789,12 +784,12 @@ export async function createTriageJobDirect({
         ["B", strVal(d.jobName)],
         ["C", strVal(d.projectCode)],
         ["D", toSheetDateFormat(new Date())],
-        ["F", strVal(d.startDate)],
-        ["G", strVal(d.endDate)],
-        ["I", numVal(d.revenue)],
-        ...(writeTab === "Pipeline" && strVal(d.likelihood) ? [["J", strVal(d.likelihood)]] : []),
+        ["AG", numVal(d.revenue)],
         ["AI", strVal(d.vatYesNo || "No")],
         ["AJ", strVal(d.projectType || "Project")],
+        ["AL", strVal(d.startDate)],
+        ["AM", strVal(d.endDate)],
+        ...(writeTab === "Pipeline" && strVal(d.likelihood) ? [["AN", strVal(d.likelihood)]] : []),
         ["AP", numVal(d.inv1Amount)],
         ["AQ", strVal(d.inv1Ref)],
         ["AR", strVal(d.inv1SentDate)],
@@ -2091,13 +2086,7 @@ export async function applyTriageCellUpdatesDirect({
             const newInvAmt = parseFloat(String(tgtRowArr[tgtBase] || "0").replace(/[£$€,\s]/g, "")) || 0;
             const newInvRech = Math.max(0, parseFloat(String(tgtRowArr[tgtBase + 5] || "0").replace(/[£$€,\s]/g, "")) || 0);
             const targetFeeRevenue = Math.max(0, round2(newInvAmt - newInvRech));
-            if (isJobCostingWriteTab) {
-              writeCell(1, 8, targetFeeRevenue);
-              writeCell(1, 32, `=if(I2=0,"",I2)`);
-              valuesGrid[1][32] = targetFeeRevenue;
-            } else {
-              writeCell(1, 32, targetFeeRevenue);
-            }
+            writeCell(1, 32, targetFeeRevenue);
             didUpdateJobRevenue = true;
             anyUpdatedJobRevenue = true;
             if (job?.extra_fields?._externalLinks?.revenue?.spreadsheetId) {
@@ -2829,12 +2818,7 @@ export async function applyTriageSplitInvoiceDirect({
           const requestedBillable = parseNumericOrDefault_(alloc.newJobRevenue, 0);
           const rechargedExp = parseNumericOrDefault_(valuesGrid?.[1]?.[17], 0);
           const pureFeeRevenue = Math.max(0, round2(requestedBillable - rechargedExp));
-          if (isJobCostingWriteTab) {
-            writeCell(1, 8, pureFeeRevenue);
-            writeCell(1, 32, `=if(I2=0,"",I2)`);
-          } else {
-            writeCell(1, 32, pureFeeRevenue);
-          }
+          writeCell(1, 32, pureFeeRevenue);
           totalCellsWritten++;
         }
 

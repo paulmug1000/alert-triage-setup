@@ -723,18 +723,14 @@ test("Cat10.4 (C1, H6, M4, M5, M6, C4): confirmPortalJobDirect & unconfirmPortal
       customer_name: "Omega Ltd",
       job_name: "Omega Retainer",
       project_code: "OMG-1",
-      revenue: 0, // unevaluated formula in Pipeline AG
-      jc_job_revenue: 1500,
+      revenue: 1500,
       job_type: "Retainer",
       start_date: "1-Nov-26",
       end_date: "31-Dec-26",
       likelihood_pct: 0.75,
       is_job_costing: true,
-      jc_start_date: "1-Nov-26",
-      jc_end_date: "31-Dec-26",
-      jc_likelihood_input: 0.75,
-      raw_scalars: { "0": "Omega Ltd", "1": "Omega Retainer", "2": "OMG-1", "5": "1-Nov-26", "6": "31-Dec-26", "8": 1500, "9": 0.75, "34": "Yes", "35": "Retainer" },
-      custom_formulas: { "0:32": '=if(I3=0,"",I3)', "0:37": "=F3", "0:38": "=G3", "0:39": "=J3" },
+      raw_scalars: { "0": "Omega Ltd", "1": "Omega Retainer", "2": "OMG-1", "32": 1500, "34": "Yes", "35": "Retainer", "37": "1-Nov-26", "38": "31-Dec-26", "39": 0.75 },
+      custom_formulas: {},
       extra_fields: { _externalLinks: { sheetUrl: "https://docs.google.com/spreadsheets/d/omega" } },
     },
     {
@@ -806,7 +802,7 @@ test("Cat10.4 (C1, H6, M4, M5, M6, C4): confirmPortalJobDirect & unconfirmPortal
   });
   assert.equal(confRes.handled, true);
   assert.equal(confRes.success, true);
-  assert.equal(confRes.childRows.length, 2, "H6: JC Fixed Retainer reads jc_job_revenue (1500) to provision 2 child rows");
+  assert.equal(confRes.childRows.length, 2, "H6: JC Fixed Retainer reads unified revenue (1500) to provision 2 child rows");
 
   const confJob = supabase.__getRows("pulse_jobs").find((j) => j.id === confRes.confirmedJobUuid);
   assert.equal(confJob.extra_fields?._externalLinks?.sheetUrl, "https://docs.google.com/spreadsheets/d/omega", "C1: confirmPortalJobDirect forwards _externalLinks");

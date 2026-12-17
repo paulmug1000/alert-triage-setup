@@ -1012,7 +1012,12 @@ function getJobFieldByHeaderForCrm_(
     return getJobDateCellForComp_(job, "date_confirmed", 3);
   }
   if (h === "revenue" || h.startsWith("revenue (proj total")) {
-    return getJobScalarForComp_(job, "revenue", 32, "");
+    const rev = getJobScalarForComp_(job, "revenue", 32, "");
+    if ((rev === "" || Number(rev) === 0) && job?.is_job_costing) {
+      const legacyRev = getJobScalarForComp_(job, "jc_job_revenue", 8, "");
+      if (legacyRev !== "" && Number(legacyRev) !== 0) return legacyRev;
+    }
+    return rev;
   }
   if (h === "direct costs" || h.startsWith("direct costs (proj total")) {
     return getJobScalarForComp_(job, "direct_costs", 33, "");
@@ -1020,7 +1025,11 @@ function getJobFieldByHeaderForCrm_(
   if (h === "vat?") return getJobParentCellForComp_(job, "vat_applicable", 34, "");
   if (h === "project / retainer") return getJobParentCellForComp_(job, "job_type", 35, "");
   if (h === "prod. line" || h === "product line") return getJobParentCellForComp_(job, "product_line", 36, "");
-  if (h === "start date") return getJobDateCellForComp_(job, "start_date", 37);
+  if (h === "start date") {
+    const sd = getJobDateCellForComp_(job, "start_date", 37);
+    if (sd === "" && job?.is_job_costing) return getJobDateCellForComp_(job, "jc_start_date", 5);
+    return sd;
+  }
   if (h === "end date") {
     const rs = job?.raw_scalars && typeof job.raw_scalars === "object" ? job.raw_scalars : null;
     if (rs && Object.prototype.hasOwnProperty.call(rs, "38")) {
@@ -1031,7 +1040,11 @@ function getJobFieldByHeaderForCrm_(
     }
     const rawEnd = parseDateCellForComp_(job?.end_date);
     if (rawEnd !== "") return rawEnd;
-    if (job.no_end_date && isBlankCell(job.end_date)) return NO_END_DATE_SERIAL;
+    if (job?.is_job_costing) {
+      const legacyEnd = parseDateCellForComp_(job?.jc_end_date);
+      if (legacyEnd !== "") return legacyEnd;
+    }
+    if (job?.no_end_date && isBlankCell(job?.end_date)) return NO_END_DATE_SERIAL;
     return "";
   }
   if (h === "% likel." || h === "% likelihood" || h === "likelihood") {
@@ -2588,24 +2601,27 @@ export function evaluateRelationalCrmDomain({
   setH5(173, dateHeader5);
 
   if (isJobCosting) {
-    const needsJobCostingHeader = (v) => isBlankCell(v) || String(v ?? "").trim().startsWith("=");
-    if (needsJobCostingHeader(getH5(66))) setH5(66, "Date job will start");
-    if (needsJobCostingHeader(getH5(67))) setH5(67, "Date job will end");
-    if (needsJobCostingHeader(getH5(69))) setH5(69, "Job revenue");
-    if (needsJobCostingHeader(getH5(175))) setH5(175, "Date job will start");
-    if (needsJobCostingHeader(getH5(176))) setH5(176, "Date job will end");
-    if (needsJobCostingHeader(getH5(178))) setH5(178, "Job revenue");
-    if (needsJobCostingHeader(getH5(209))) setH5(209, "% likel.");
-    const hc5Val = String(getH5(210) ?? "").trim();
-    if (needsJobCostingHeader(hc5Val) || hc5Val === "Total direct costs check") {
-      setH5(210, "Copied to confirmed tab?");
+    const hadLegacyJcHeaders =
+      gsEq(getH5(66), "Date job will start") ||
+      gsEq(getH5(67), "Date job will end") ||
+      gsEq(getH5(69), "Job revenue") ||
+      gsEq(getH5(175), "Date job will start") ||
+      gsEq(getH5(176), "Date job will end") ||
+      gsEq(getH5(178), "Job revenue");
+    for (const c of [66, 67, 69, 175, 176, 178]) {
+      setH5(c, "");
     }
-
-    if (isBlankCell(getH4(93))) setH4(93, "Ignore");
-    if (isBlankCell(getH4(98))) setH4(98, "Ignore");
-    if (isBlankCell(getH4(99))) setH4(99, "Ignore");
-    for (let offset = 0; offset < 8; offset++) {
-      setH4(202 + offset, getH4(93 + offset));
+    if (hadLegacyJcHeaders) {
+      for (const c of [93, 98, 99, 202, 207, 208]) {
+        if (gsEq(getH4(c), "Ignore")) setH4(c, "");
+      }
+    }
+    setH4(94, "Ignore");
+    setH4(203, "Ignore");
+    if (isBlankCell(getH5(209)) || String(getH5(209)).trim().startsWith("=")) setH5(209, "% likel.");
+    const hc5Val = String(getH5(210) ?? "").trim();
+    if (isBlankCell(hc5Val) || hc5Val.startsWith("=") || hc5Val === "Total direct costs check") {
+      setH5(210, "Copied to confirmed tab?");
     }
   }
 
@@ -3180,7 +3196,7 @@ export function evaluateRelationalCrmDomain({
     let AZ = hasAO && !gsValEq(AP, X) ? 1 : "";
     let BA = String(AO ?? "").trim() !== "" && !gsEq(String(AQ ?? "").trim(), String(Y ?? "").trim()) ? 1 : "";
     let BB = hasAO && !(isConfMode ? gsValEq(AR, AA) : pipelineNumEq(AR, AA)) ? 1 : "";
-    let BC = hasAO && !gsValEq(AS, AB) ? 1 : "";
+    let BC = !isJobCosting && hasAO && !gsValEq(AS, AB) ? 1 : "";
     let BD = hasAO && !crmDateEq(AT, AC) ? 1 : "";
     let BE = hasAO && !crmDateEq(AU, AD) ? 1 : "";
     let BF = isConfMode ? "" : hasAO && !pipelineNumEq(AV, AE) ? 1 : "";
@@ -3237,12 +3253,6 @@ export function evaluateRelationalCrmDomain({
         : (ovStage === "confirmed" ? "Yes" : ovStage === "pipeline" ? "No" : (toNumOrZero(AE) === 1 ? "Yes" : "No"));
 
       actionLeft = [BJ, BK, BL, BM, BN];
-      if (isJobCosting || !isBlankCell(getH5(66))) {
-        const BO = (alertIgnoreField(63, /start\s*date/i) || colIgnore4(66) || Boolean(ovFields.startDate)) ? "<IGNORE>" : AC;
-        const BP = (alertIgnoreField(64, /end\s*date/i) || colIgnore4(67) || Boolean(ovFields.endDate)) ? "<IGNORE>" : AD;
-        const BR = (alertIgnoreField(61, /revenue/i) || colIgnore4(69) || Boolean(ovFields.revenue)) ? "<IGNORE>" : AA;
-        actionJC = { BO, BP, BR };
-      }
       actionRight = [CP, CQ, CR, CS, CT, CU, CV, CW, CX];
     } else if (isConfMode && BF === 1 && ovStage !== "confirmed" && ovStage !== "pipeline") {
       cxDeleteOnly = true;
@@ -3400,7 +3410,7 @@ export function evaluateRelationalCrmDomain({
     let FF = FE === 1 ? "" : !gsValEq(EF, EV) ? 1 : "";
     let FG = FE === 1 ? "" : !gsEq(String(EG ?? "").trim(), String(EW ?? "").trim()) ? 1 : "";
     let FH = FE === 1 ? "" : !(isConfMode ? gsValEq(EI, EX) : pipelineNumEq(EI, EX)) ? 1 : "";
-    let FI = FE === 1 ? "" : !gsValEq(EJ, EY) ? 1 : "";
+    let FI = (FE === 1 || isJobCosting) ? "" : !gsValEq(EJ, EY) ? 1 : "";
     let FJ = FE === 1 ? "" : !crmDateEq(EK, EZ) ? 1 : "";
     let FK = FE === 1 ? "" : !crmDateEq(EL, FA) ? 1 : "";
     let fProdLineR = FE === 1 ? "" : (extraMapped.productLine && !ovRightFields.prodLine && !bothBlank(pulseProdLineRight, crmProdLineRight) && !crmTextEq(pulseProdLineRight, crmProdLineRight) ? 1 : "");
@@ -3479,12 +3489,6 @@ export function evaluateRelationalCrmDomain({
       const HA = (isAlertIgnore(77, alertCol0, /end\s*date/i, "right") || colIgnore4(208) || Boolean(ovRightFields.endDate)) ? "<IGNORE>" : FA;
 
       actionFO = [FO, FP, FQ, FR, FS];
-      if (isJobCosting || !isBlankCell(getH5(175))) {
-        const FT = (isAlertIgnore(76, alertCol0, /start\s*date/i, "right") || colIgnore4(175) || Boolean(ovRightFields.startDate)) ? "<IGNORE>" : EZ;
-        const FU = (isAlertIgnore(77, alertCol0, /end\s*date/i, "right") || colIgnore4(176) || Boolean(ovRightFields.endDate)) ? "<IGNORE>" : FA;
-        const FW = (isAlertIgnore(74, alertCol0, /revenue/i, "right") || colIgnore4(178) || Boolean(ovRightFields.revenue)) ? "<IGNORE>" : EX;
-        actionJC = { FT, FU, FW };
-      }
       actionGU = [GU, GV, GW, GX, GY, GZ, HA];
       if (isJobCosting || !isBlankCell(getH5(209))) {
         hasHB = true;

@@ -443,17 +443,14 @@ export function buildTypedJobReadRecordsFromBundle(
       107: job.copied_to_confirmed || "",
     };
     if (job.is_job_costing) {
-      scalarFallback[5] = job.jc_start_date || "";
-      scalarFallback[6] = job.jc_end_date || "";
-      scalarFallback[7] = job.jc_fixed_variable || "";
-      scalarFallback[8] = job.jc_job_revenue ?? "";
-      scalarFallback[9] = job.jc_likelihood_input ?? "";
+      if ((scalarFallback[32] === "" || scalarFallback[32] === undefined || scalarFallback[32] === null || Number(scalarFallback[32]) === 0) && job.jc_job_revenue !== null && job.jc_job_revenue !== undefined && Number(job.jc_job_revenue) !== 0) {
+        scalarFallback[32] = job.jc_job_revenue;
+      }
+      if (!scalarFallback[37] && job.jc_start_date) scalarFallback[37] = job.jc_start_date;
+      if (!scalarFallback[38] && job.jc_end_date) scalarFallback[38] = job.jc_end_date;
       scalarFallback[10] = job.jc_contractor_costs ?? "";
       scalarFallback[16] = job.jc_external_costs ?? "";
       scalarFallback[17] = job.recharged_expenses ?? "";
-      scalarFallback[19] = job.jc_prop_succ_fee_pct ?? "";
-      scalarFallback[21] = job.jc_prop_succ_fee_rec || "";
-      scalarFallback[27] = job.jc_inv_no || "";
     } else if (tabName === "Confirmed") {
       scalarFallback[17] = job.recharged_expenses ?? "";
     }
@@ -479,6 +476,7 @@ export function buildTypedJobReadRecordsFromBundle(
       // 1. Non-slot parent/child scalars
       for (let c = 0; c <= 39; c++) {
         if (Number.isInteger(maxColLimit) && c > maxColLimit) continue;
+        if (job.is_job_costing && (c === 5 || c === 6 || c === 7 || c === 8 || c === 9 || c === 19 || c === 20 || c === 21 || c === 23 || c === 24 || c === 27)) continue;
         const k = `${off}:${c}`;
         let val = "";
         if (off === 0) {
@@ -1025,17 +1023,17 @@ export function buildPortalJobsDirectFromBundle(
       rechargedExpenses,
       ...(isJobCosting
         ? {
-            fixedVariable: cells[7] !== undefined ? String(cells[7]).trim() : "",
-            jobRevenue: cells[8] !== undefined ? String(cells[8]).trim() : "",
+            fixedVariable: "",
+            jobRevenue: String(revNum || ""),
             contractorCosts: cells[10] !== undefined ? String(cells[10]).trim() : "",
             equivDays: cells[12] !== undefined ? String(cells[12]).trim() : "",
             equivContractorCosts: cells[13] !== undefined ? String(cells[13]).trim() : "",
             contractorCostsCheck: cells[14] !== undefined ? String(cells[14]).trim() : "",
             externalCosts: cells[16] !== undefined ? String(cells[16]).trim() : "",
-            propSuccFeePct: cells[19] !== undefined ? String(cells[19]).trim() : "",
-            propSuccFeeAmt: cells[20] !== undefined ? String(cells[20]).trim() : "",
-            propSuccFeeRec: cells[21] !== undefined ? String(cells[21]).trim() : "",
-            invNo: cells[27] !== undefined ? String(cells[27]).trim() : "",
+            propSuccFeePct: "",
+            propSuccFeeAmt: "",
+            propSuccFeeRec: "",
+            invNo: "",
           }
         : {}),
       ...(relJob?.extra_fields?._matchContractorToBills ? { matchContractorToBills: true } : {}),
@@ -1436,17 +1434,17 @@ export function buildAllClientJobsDirectFromBundle(
       rechargedExpenses: currentTab === "Confirmed" ? getCellRawStr_(cells, 17) : "",
       ...(isJobCosting
         ? {
-            fixedVariable: getCellRawStr_(cells, 7),
-            jobRevenue: getCellRawStr_(cells, 8),
+            fixedVariable: "",
+            jobRevenue: getCellRawStr_(cells, 32),
             contractorCosts: getCellRawStr_(cells, 10),
             equivDays: getCellRawStr_(cells, 12),
             equivContractorCosts: getCellRawStr_(cells, 13),
             contractorCostsCheck: getCellRawStr_(cells, 14),
             externalCosts: getCellRawStr_(cells, 16),
-            propSuccFeePct: getCellRawStr_(cells, 19),
-            propSuccFeeAmt: getCellRawStr_(cells, 20),
-            propSuccFeeRec: getCellRawStr_(cells, 21),
-            invNo: getCellRawStr_(cells, 27),
+            propSuccFeePct: "",
+            propSuccFeeAmt: "",
+            propSuccFeeRec: "",
+            invNo: "",
           }
         : {}),
       ...(rowsByNum?.get(rowNum)?.relJob?.extra_fields?._matchContractorToBills || relLookup?.jobsByTabAndRow?.get(`${currentTab.toLowerCase()}:${rowNum}`)?.extra_fields?._matchContractorToBills

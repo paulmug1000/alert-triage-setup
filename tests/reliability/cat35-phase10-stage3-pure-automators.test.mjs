@@ -1751,7 +1751,7 @@ test("S3.9 3D pure CRM automator preserves manual JobCosting direct cost overrid
 
   const brandNewConfJob = {
     is_job_costing: true,
-    jc_job_revenue: 2750,
+    revenue: 2750,
     jc_contractor_costs: null,
     raw_scalars: {},
     custom_formulas: {},

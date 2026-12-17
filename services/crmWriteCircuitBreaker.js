@@ -150,12 +150,18 @@ export function snapshotEntityJobsForCrmBreaker(jobs = [], tabType = "confirmed"
     if (!customerName && !jobName) continue;
     const projectCode = String(j.project_code || "").trim().toUpperCase();
     const seriesId = String(j.retainer_series_id || "").trim();
-    const useJcRev = Boolean(j.is_job_costing) && hasUsableNumericValue_(j.jc_job_revenue);
-    const revenue = useJcRev ? j.jc_job_revenue : j.revenue;
+    const revenue =
+      hasUsableNumericValue_(j.revenue)
+        ? j.revenue
+        : Boolean(j.is_job_costing) && hasUsableNumericValue_(j.jc_job_revenue)
+          ? j.jc_job_revenue
+          : j.revenue;
     const startDate =
-      Boolean(j.is_job_costing) && String(j.jc_start_date || "").trim() ? j.jc_start_date : j.start_date;
+      String(j.start_date || "").trim() ||
+      (Boolean(j.is_job_costing) ? String(j.jc_start_date || "").trim() : "");
     const endDate =
-      Boolean(j.is_job_costing) && String(j.jc_end_date || "").trim() ? j.jc_end_date : j.end_date;
+      String(j.end_date || "").trim() ||
+      (Boolean(j.is_job_costing) ? String(j.jc_end_date || "").trim() : "");
     out.push({
       rowKey: String(j.id || ""),
       tabType: normTab,
@@ -191,8 +197,8 @@ export function snapshotGridJobsForCrmBreaker(valuesGrid = [], tabType = "confir
   const codeIdx = findCol(["Project code", "Code", "Job ID"], 2);
   const revIdx = findCol(["Revenue (Proj total / Ongoing pm) - excl VAT", "Revenue"], 30);
   const jcRevIdx = findCol(["Job revenue"], -1);
-  const startIdx = findCol(["Date job will start", "Start date"], 35);
-  const endIdx = findCol(["Date job will end", "End date"], 36);
+  const startIdx = findCol(["Start date", "Date job will start"], 37);
+  const endIdx = findCol(["End date", "Date job will end"], 38);
 
   const out = [];
   for (let r = 1; r < valuesGrid.length; r++) {

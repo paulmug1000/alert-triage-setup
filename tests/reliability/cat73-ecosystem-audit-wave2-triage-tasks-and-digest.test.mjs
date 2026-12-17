@@ -106,14 +106,13 @@ test("Cat73 Wave2: hardened parseRecommendedActionCellUpdates_ handles quoted va
   ]);
 });
 
-test("Cat73 Wave2: JobCosting Pipeline % Likelihood protects col AN and analyzer targets col J", () => {
-  assert.equal(isProtectedTriageJobCol_("AN", "Pipeline", true), true);
-  assert.equal(isProtectedTriageJobCol_("J", "Pipeline", true), false);
+test("Cat73 Wave2: JobCosting Pipeline % Likelihood allows col AN directly and protects retired col J", () => {
+  assert.equal(isProtectedTriageJobCol_("AN", "Pipeline", true), false);
+  assert.equal(isProtectedTriageJobCol_("J", "Pipeline", true), true);
   assert.equal(isProtectedTriageJobCol_("AN", "Pipeline", false), false);
 
   const analyzerSrc = fs.readFileSync(path.join(REPO_ROOT, "services/triageAnalyzerService.js"), "utf8");
-  assert.match(analyzerSrc, /name:\s*"% Likelihood"[^}]*col:\s*"J"/);
-  assert.doesNotMatch(analyzerSrc, /isJobCostingTab[\s\S]{0,600}name:\s*"% Likelihood"[^}]*col:\s*"AN"/);
+  assert.match(analyzerSrc, /name:\s*"% Likelihood"[^}]*col:\s*"AN"/);
 });
 
 test("Cat73 Wave2: task_resolved included in AlertMemory handled hashes and preserved cleanly in sweeps", () => {

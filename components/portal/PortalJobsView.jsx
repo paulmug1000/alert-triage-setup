@@ -246,14 +246,9 @@ export default function PortalJobsView({
       likelihood: jobObj.likelihood || "",
       revenue: jobObj.revenue || "",
       directCosts: jobObj.directCosts || "",
-      jobRevenue: jobObj.jobRevenue || "",
       rechargedExpenses: jobObj.rechargedExpenses || "",
-      fixedVariable: jobObj.fixedVariable || "Fixed",
       contractorCosts: jobObj.contractorCosts || "",
       externalCosts: jobObj.externalCosts || "",
-      propSuccFeePct: jobObj.propSuccFeePct || "",
-      propSuccFeeRec: jobObj.propSuccFeeRec || "",
-      invNo: jobObj.invNo || "",
       startDate: jobObj.startDate || "",
       endDate: jobObj.endDate || "",
       noEndDate: Boolean(jobObj.noEndDate),
@@ -1423,7 +1418,7 @@ export default function PortalJobsView({
     const raw = String(job?.contractorCosts ?? "").trim();
     if (!raw || raw === "—" || raw === "-") return "";
     const kNum = parseMoney(raw, thousandsSeparator);
-    const iNum = parseMoney(job?.jobRevenue || job?.revenue, thousandsSeparator);
+    const iNum = parseMoney(job?.revenue, thousandsSeparator);
     if (!job?.matchContractorToBills && iNum > 0 && standardChargeOutRate > 0) {
       const autoVal = (iNum / standardChargeOutRate) * contractorDayRate;
       if (Math.abs(kNum - autoVal) <= 0.05) {
@@ -1434,7 +1429,7 @@ export default function PortalJobsView({
   };
 
   const computeJobCostingTotals = (jobState) => {
-    const jobRevNum = parseMoney(jobState?.jobRevenue, thousandsSeparator) || 0;
+    const jobRevNum = parseMoney(jobState?.revenue, thousandsSeparator) || 0;
     const rechExpNum = parseMoney(jobState?.rechargedExpenses, thousandsSeparator) || 0;
     const totalRevNum = jobRevNum + rechExpNum;
 
@@ -1448,11 +1443,7 @@ export default function PortalJobsView({
     const equivContractorCosts = equivDays * contractorDayRate;
 
     const extCostsNum = parseMoney(jobState?.externalCosts, thousandsSeparator) || 0;
-    const succPctRaw = parseFloat(String(jobState?.propSuccFeePct ?? "").replace(/[%,\s]/g, ""));
-    const succPct = !isNaN(succPctRaw) ? (succPctRaw > 1 ? succPctRaw / 100 : succPctRaw) : 0;
-    const propSuccFeeAmt = Math.max(0, jobRevNum - extCostsNum) * succPct;
-
-    const totalDcNum = equivContractorCosts + extCostsNum + propSuccFeeAmt;
+    const totalDcNum = equivContractorCosts + extCostsNum;
 
     return {
       jobRevNum,
@@ -1462,11 +1453,9 @@ export default function PortalJobsView({
       equivDays,
       equivContractorCosts,
       extCostsNum,
-      propSuccFeeAmt,
       totalDcNum,
       totalRevFormatted: formatMoney(totalRevNum, 2, currencySymbol, thousandsSeparator),
       equivContractorFormatted: formatMoney(equivContractorCosts, 2, currencySymbol, thousandsSeparator),
-      propSuccFeeAmtFormatted: formatMoney(propSuccFeeAmt, 2, currencySymbol, thousandsSeparator),
       totalDcFormatted: formatMoney(totalDcNum, 2, currencySymbol, thousandsSeparator),
     };
   };
@@ -1490,7 +1479,7 @@ export default function PortalJobsView({
       (isPersistedEditingJob && editingJob.originalIsVariableRetainer)
     );
     const isJc = Boolean(editingJob.isJobCosting || isClientJobCosting);
-    const activeRevStr = isJc ? (editingJob.jobRevenue ?? editingJob.revenue ?? "") : (editingJob.revenue ?? "");
+    const activeRevStr = editingJob.revenue ?? "";
     const activeRevNum = parseMoney(activeRevStr, thousandsSeparator) || 0;
     const isRechargedActive = isConfirmed && (
       editingJob.hasRechargedExpenses !== undefined
@@ -1548,7 +1537,7 @@ export default function PortalJobsView({
     );
     const isJc = Boolean(editingJob.isJobCosting || isClientJobCosting);
     const realAttachedBills = sumRealReceivedJobExpenses(editingJob.directExpenses || []);
-    const jobRevNum = parseMoney(editingJob?.jobRevenue ?? editingJob?.revenue, thousandsSeparator) || 0;
+    const jobRevNum = parseMoney(editingJob?.revenue, thousandsSeparator) || 0;
     const rawContractorStr = String(editingJob?.contractorCosts ?? "").trim();
     const hasContractorOverride = rawContractorStr !== "";
     const manualContractorNum = hasContractorOverride ? (parseMoney(rawContractorStr, thousandsSeparator) || 0) : 0;
@@ -1557,9 +1546,6 @@ export default function PortalJobsView({
       : (standardChargeOutRate > 0 ? jobRevNum / standardChargeOutRate : 0);
     const equivContractorCosts = equivDays * contractorDayRate;
     const extCostsNum = parseMoney(editingJob?.externalCosts, thousandsSeparator) || 0;
-    const succPctRaw = parseFloat(String(editingJob?.propSuccFeePct ?? "").replace(/[%,\s]/g, ""));
-    const succPct = !isNaN(succPctRaw) ? (succPctRaw > 1 ? succPctRaw / 100 : succPctRaw) : 0;
-    const propSuccFeeAmt = Math.max(0, jobRevNum - extCostsNum) * succPct;
     const currentContractorNum = hasContractorOverride ? manualContractorNum : equivContractorCosts;
     const contractorMatchTarget = computeMatchBilledContractorCostsTarget({
       isConfirmed,
@@ -1568,7 +1554,7 @@ export default function PortalJobsView({
       isJobCostingStyle: isJc,
       contractorCosts: currentContractorNum,
       externalCosts: extCostsNum,
-      legacyPropSuccFeeAmt: propSuccFeeAmt,
+      legacyPropSuccFeeAmt: 0,
       realAttachedBills,
       isContractorCostsBlank: !hasContractorOverride,
       isDisabled: false,
@@ -1703,19 +1689,15 @@ export default function PortalJobsView({
       if (next.matchContractorToBills && isConfProj && (patch.contractorCosts === undefined || patch.matchContractorToBills === true)) {
         const realAttachedBills = sumRealReceivedJobExpenses(next.directExpenses || []);
         const extCostsNum = Math.max(0, parseMoney(next.externalCosts, thousandsSeparator) || 0);
-        const rawPct = parseFloat(String(next.propSuccFeePct ?? "").replace(/[%,\s]/g, ""));
-        const succPct = !isNaN(rawPct) ? (rawPct > 1 ? rawPct / 100 : rawPct) : 0;
-        const jobRevNum = parseMoney(next.jobRevenue !== undefined ? next.jobRevenue : (prev.revenue ?? ""), thousandsSeparator) || 0;
-        const legacyFee = Math.max(0, jobRevNum - extCostsNum) * succPct;
         const lockedContractor = computeJobCostingContractorFromBills({
           realAttachedBills,
           externalCosts: extCostsNum,
-          legacyPropSuccFeeAmt: legacyFee,
+          legacyPropSuccFeeAmt: 0,
         });
         next.contractorCosts = formatMoney(lockedContractor, 2, currencySymbol, thousandsSeparator);
       }
       const totals = computeJobCostingTotals(next);
-      const rawPureFee = next.jobRevenue !== undefined ? next.jobRevenue : (prev.revenue ?? "");
+      const rawPureFee = next.revenue !== undefined ? next.revenue : (prev.revenue ?? "");
       const parsedPureFee = parseMoney(rawPureFee, thousandsSeparator);
       const formattedPureFee =
         String(rawPureFee ?? "").trim() !== "" && !isNaN(parsedPureFee)
@@ -1723,7 +1705,6 @@ export default function PortalJobsView({
           : String(rawPureFee ?? "");
       return {
         ...next,
-        jobRevenue: next.jobRevenue !== undefined ? next.jobRevenue : prev.revenue,
         revenue: formattedPureFee,
         directCosts: totals.totalDcFormatted,
       };
@@ -1750,14 +1731,9 @@ export default function PortalJobsView({
       revenue: formatMoney(0, 2, currencySymbol, thousandsSeparator),
       directCosts: formatMoney(0, 2, currencySymbol, thousandsSeparator),
       isJobCosting: isClientJobCosting,
-      jobRevenue: formatMoney(0, 2, currencySymbol, thousandsSeparator),
       rechargedExpenses: "",
-      fixedVariable: "Fixed",
       contractorCosts: "",
       externalCosts: "",
-      propSuccFeePct: "",
-      propSuccFeeRec: "",
-      invNo: "",
       startDate: getTodayLocalIsoDate(),
       endDate: "",
       noEndDate: false,
@@ -1911,17 +1887,12 @@ export default function PortalJobsView({
       sendDay: String(job?.varRetainerMeta?.sendDay || 28),
       likelihood: job?.likelihood ? formatLikelihood(job.likelihood) : (String(job?.type || "").toLowerCase() === "confirmed" ? "100%" : "50%"),
       isJobCosting: jobIsJobCosting,
-      jobRevenue: normalizeAmount(job?.jobRevenue || job?.revenue),
-      originalRevenue: normalizeAmount(job?.jobRevenue || job?.revenue),
+      originalRevenue: normalizeAmount(job?.revenue),
       originalRechargedExpenses: normalizeAmount(job?.rechargedExpenses),
       rechargedExpenses: normalizeAmount(job?.rechargedExpenses),
-      fixedVariable: job?.fixedVariable || "Fixed",
       contractorCosts: resolveInitialContractorCostsOverride(job),
       matchContractorToBills: Boolean(job?.matchContractorToBills),
       externalCosts: normalizeAmount(job?.externalCosts),
-      propSuccFeePct: job?.propSuccFeePct || "",
-      propSuccFeeRec: job?.propSuccFeeRec || "",
-      invNo: job?.invNo || "",
       dateConfirmed: toInputDateFormat(job?.dateConfirmed),
       originalDateConfirmed: toInputDateFormat(job?.dateConfirmed),
       _dateConfirmedManuallyEdited: false,
@@ -2091,15 +2062,10 @@ export default function PortalJobsView({
       revenue: normalizeAmount(job.revenue),
       directCosts: normalizeAmount(job.directCosts),
       isJobCosting: jobIsJobCosting,
-      jobRevenue: normalizeAmount(job.jobRevenue || job.revenue),
       rechargedExpenses: normalizeAmount(job.rechargedExpenses),
-      fixedVariable: job.fixedVariable || "Fixed",
       contractorCosts: resolveInitialContractorCostsOverride(job),
       matchContractorToBills: false,
       externalCosts: normalizeAmount(job.externalCosts),
-      propSuccFeePct: job.propSuccFeePct || "",
-      propSuccFeeRec: job.propSuccFeeRec || "",
-      invNo: "",
       startDate: toInputDateFormat(job.startDate),
       endDate: hasNoEndDate ? "" : toInputDateFormat(job.endDate),
       noEndDate: hasNoEndDate,
@@ -2145,15 +2111,10 @@ export default function PortalJobsView({
       revenue: normalizeAmount(job.revenue),
       directCosts: normalizeAmount(job.directCosts),
       isJobCosting: jobIsJobCosting,
-      jobRevenue: normalizeAmount(job.jobRevenue || job.revenue),
       rechargedExpenses: normalizeAmount(job.rechargedExpenses),
-      fixedVariable: job.fixedVariable || "Fixed",
       contractorCosts: resolveInitialContractorCostsOverride(job),
       matchContractorToBills: false,
       externalCosts: normalizeAmount(job.externalCosts),
-      propSuccFeePct: job.propSuccFeePct || "",
-      propSuccFeeRec: job.propSuccFeeRec || "",
-      invNo: "",
       startDate: dates.startDateISO,
       endDate: dates.endDateISO,
       noEndDate: false,
@@ -2612,7 +2573,7 @@ export default function PortalJobsView({
               leadSource: editingJob.leadSource,
               productLine: editingJob.productLine,
               vat: editingJob.vat,
-              baseRevenue: serializeAmountForSave(editingJob.revenue) || serializeAmountForSave(editingJob.jobRevenue),
+              baseRevenue: serializeAmountForSave(editingJob.revenue),
               baseDirectCosts: serializeAmountForSave(editingJob.directCosts),
               startDate: editingJob.startDate,
               endDate: resolvedEndDateForConvert,
@@ -2781,7 +2742,6 @@ export default function PortalJobsView({
       likelihood: normalizedLikelihoodForSave,
       revenue: serializeAmountForSave(editingJob.revenue),
       directCosts: serializeAmountForSave(editingJob.directCosts),
-      ...(editingJob.jobRevenue !== undefined ? { jobRevenue: serializeAmountForSave(editingJob.jobRevenue) } : {}),
       ...(editingJob.contractorCosts !== undefined ? { contractorCosts: serializeAmountForSave(editingJob.contractorCosts) } : {}),
       ...(editingJob.externalCosts !== undefined ? { externalCosts: serializeAmountForSave(editingJob.externalCosts) } : {}),
       matchContractorToBills: Boolean(
@@ -5740,22 +5700,22 @@ export default function PortalJobsView({
                       <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "0.85rem" }}>
                         <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: showRechRow ? "2fr 2fr 2fr 1fr 2fr" : "2fr 1fr 2fr", gap: "0.75rem" }}>
                           <div title={jcRevLockedTitle}>
-                            <label style={formLabelStyle}>Job revenue (excl. VAT) *</label>
+                            <label style={formLabelStyle}>Revenue (excl. VAT) *</label>
                             <input
                               type="text"
                               required
                               disabled={jcRevDisabled}
                               readOnly={jcRevDisabled}
                               title={jcRevLockedTitle}
-                              value={editingJob.jobRevenue ?? editingJob.revenue ?? ""}
+                              value={editingJob.revenue ?? ""}
                               onChange={(e) => {
                                 if (jcRevDisabled) return;
-                                updateJobCostingField({ jobRevenue: e.target.value });
+                                updateJobCostingField({ revenue: e.target.value });
                               }}
                               onBlur={(e) => {
                                 if (jcRevDisabled) return;
                                 const fmt = normalizeAmount(e.target.value);
-                                if (fmt) updateJobCostingField({ jobRevenue: fmt });
+                                if (fmt) updateJobCostingField({ revenue: fmt });
                               }}
                               style={{
                                 ...getFieldInputStyle("revenue", false),
@@ -5789,7 +5749,7 @@ export default function PortalJobsView({
                                     type="button"
                                     onClick={() =>
                                       updateJobCostingField({
-                                        jobRevenue: formatMoney(
+                                        revenue: formatMoney(
                                           editingJobInvoiceMatchInfo.matchInvoicedTarget.targetRevenue,
                                           2,
                                           currencySymbol,
@@ -5874,23 +5834,7 @@ export default function PortalJobsView({
                           </div>
                         </div>
 
-                        {(() => {
-                          const existingFeePctNum = parseFloat(String(editingJob.propSuccFeePct ?? "").replace(/[%,\s]/g, "")) || 0;
-                          const showLegacyPropSuccFee = !effectiveCommissionsEnabled || existingFeePctNum > 0;
-                          return (
-                        <div className="modal-form-row modal-form-row-jc" style={{ display: "grid", gridTemplateColumns: showLegacyPropSuccFee ? "1.2fr 2fr 2fr 1.4fr 1.4fr 2fr" : "1.2fr 2fr 2fr 2fr", gap: "0.75rem" }}>
-                          <div>
-                            <label style={formLabelStyle}>Fixed or variable</label>
-                            <select
-                              value={editingJob.fixedVariable || "Fixed"}
-                              disabled={isReadOnly}
-                              onChange={(e) => updateJobCostingField({ fixedVariable: e.target.value })}
-                              style={formSelectStyle}
-                            >
-                              <option value="Fixed">Fixed</option>
-                              <option value="Variable">Variable</option>
-                            </select>
-                          </div>
+                        <div className="modal-form-row modal-form-row-jc" style={{ display: "grid", gridTemplateColumns: "2fr 2fr 2fr", gap: "0.75rem" }}>
                           <div>
                             <label style={formLabelStyle}>Contractor costs (override)</label>
                             <input
@@ -5982,37 +5926,6 @@ export default function PortalJobsView({
                               style={formInputStyle}
                             />
                           </div>
-                          {showLegacyPropSuccFee && (
-                            <>
-                          <div>
-                            <label style={formLabelStyle}>% prop. success fee</label>
-                            <input
-                              type="text"
-                              disabled={isReadOnly}
-                              value={editingJob.propSuccFeePct || ""}
-                              placeholder="0%"
-                              onChange={(e) => updateJobCostingField({ propSuccFeePct: e.target.value })}
-                              style={formInputStyle}
-                            />
-                          </div>
-                          <div>
-                            <label style={formLabelStyle}>Prop. success fee rec.</label>
-                            <input
-                              type="text"
-                              disabled={isReadOnly}
-                              value={editingJob.propSuccFeeRec || ""}
-                              placeholder="e.g. Patrick"
-                              onChange={(e) => updateJobCostingField({ propSuccFeeRec: e.target.value })}
-                              style={formInputStyle}
-                            />
-                            {jcTotals.propSuccFeeAmt > 0 && (
-                              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
-                                Fee: {jcTotals.propSuccFeeAmtFormatted}
-                              </div>
-                            )}
-                          </div>
-                            </>
-                          )}
                           <div>
                             <label style={formLabelStyle}>Total direct costs (excl. VAT)</label>
                             <input
@@ -6024,8 +5937,6 @@ export default function PortalJobsView({
                             />
                           </div>
                         </div>
-                          );
-                        })()}
                       </div>
                     );
                   })() : (() => {
@@ -9577,14 +9488,10 @@ export default function PortalJobsView({
                     ) {
                       const realAttachedBills = sumRealReceivedJobExpenses(next.directExpenses);
                       const extCostsNum = Math.max(0, parseMoney(next.externalCosts, thousandsSeparator) || 0);
-                      const rawPct = parseFloat(String(next.propSuccFeePct ?? "").replace(/[%,\s]/g, ""));
-                      const succPct = !isNaN(rawPct) ? (rawPct > 1 ? rawPct / 100 : rawPct) : 0;
-                      const jobRevNum = parseMoney(next.jobRevenue !== undefined ? next.jobRevenue : next.revenue, thousandsSeparator) || 0;
-                      const legacyFee = Math.max(0, jobRevNum - extCostsNum) * succPct;
                       const lockedContractor = computeJobCostingContractorFromBills({
                         realAttachedBills,
                         externalCosts: extCostsNum,
-                        legacyPropSuccFeeAmt: legacyFee,
+                        legacyPropSuccFeeAmt: 0,
                       });
                       next.contractorCosts = formatMoney(lockedContractor, 2, currencySymbol, thousandsSeparator);
                       next.directCosts = computeJobCostingTotals(next).totalDcFormatted;
@@ -9608,9 +9515,7 @@ export default function PortalJobsView({
                   }
                 } else {
                   if (res?.updatedRevenue !== undefined) {
-                    const fmtRev = normalizeAmount(res.updatedRevenue);
-                    next.revenue = fmtRev;
-                    next.jobRevenue = fmtRev;
+                    next.revenue = normalizeAmount(res.updatedRevenue);
                   }
                   if (res?.updatedDirectCosts !== undefined) {
                     next.directCosts = normalizeAmount(res.updatedDirectCosts);

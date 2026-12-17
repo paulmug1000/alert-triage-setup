@@ -1544,7 +1544,7 @@ test("23. Job Costing legacy static and hybrid row edits preserve static values,
     assert.equal(row21.custom_formulas?.[forbiddenKey], undefined, `Case A2: must not stamp ${forbiddenKey}`);
   }
 
-  // Case B1: Hybrid row with JC AG formula (=if(I25=0,"",I25)) and static AH/AL/AM: edit AG -> routes to I and keeps static AH/AL/AM intact
+  // Case B1: Phase 1 unified AG edit writes directly to revenue without redirecting to retired Col I, keeping static AH/AL/AM intact
   const hybridAgRes = await updateJobFieldsDirect({
     clientSheetId: f.clientSheetId,
     clientName: f.clientName,
@@ -1557,9 +1557,8 @@ test("23. Job Costing legacy static and hybrid row edits preserve static values,
   assert.equal(hybridAgRes.success, true);
 
   let row25 = h.supabase.__getRows("pulse_jobs").find((j) => j.id === hybridRowId);
-  assert.equal(row25.jc_job_revenue, 22000, "Case B1: AG routes to I on JC formula col");
-  assert.equal(row25.revenue, 22000, "Case B1: AG formula evaluates to 22000");
-  assert.equal(row25.custom_formulas?.["0:32"], '=if(I25=0,"",I25)', "Case B1: AG JC formula kept anchored");
+  assert.equal(row25.revenue, 22000, "Case B1: AG writes 22000 directly");
+  assert.equal(row25.custom_formulas?.["0:32"], undefined, "Case B1: legacy AG=if(I...) mirror cleared on direct Phase 1 write");
   assert.equal(row25.direct_costs, 8320, "Case B1: static AH preserved");
   assert.equal(row25.start_date, "1-Mar-25", "Case B1: static AL preserved");
   assert.equal(row25.end_date, "30-Apr-25", "Case B1: static AM preserved");
@@ -1567,7 +1566,7 @@ test("23. Job Costing legacy static and hybrid row edits preserve static values,
     assert.equal(row25.custom_formulas?.[forbiddenKey], undefined, `Case B1: must not stamp ${forbiddenKey}`);
   }
 
-  // Case B2: Hybrid row edit AH -> writes AH directly (does not redirect to K), preserves JC AG formula & dates
+  // Case B2: Hybrid row edit AH -> writes AH directly (does not redirect to K), preserves revenue & dates
   const hybridAhRes = await updateJobFieldsDirect({
     clientSheetId: f.clientSheetId,
     clientName: f.clientName,
@@ -1583,7 +1582,7 @@ test("23. Job Costing legacy static and hybrid row edits preserve static values,
   assert.equal(row25.direct_costs, 9000, "Case B2: AH written directly");
   assert.equal(row25.jc_contractor_costs, null, "Case B2: K untouched");
   assert.equal(row25.revenue, 22000, "Case B2: revenue preserved");
-  assert.equal(row25.custom_formulas?.["0:32"], '=if(I25=0,"",I25)', "Case B2: AG JC formula preserved");
+  assert.equal(row25.custom_formulas?.["0:32"], undefined, "Case B2: no stale AG=if(I...) mirror formula");
   assert.equal(row25.start_date, "1-Mar-25", "Case B2: start_date preserved");
   assert.equal(row25.end_date, "30-Apr-25", "Case B2: end_date preserved");
 
@@ -2721,11 +2720,11 @@ test("computeThreeWayTabMerge preserves cleared JobCosting Col K default formula
     h[0] = "Client";
     h[1] = "Job name";
     h[2] = "Project code";
-    h[8] = "Job revenue";
     h[10] = "Contractor costs";
     h[12] = "Equiv no of days in project";
     h[13] = "Equiv contr costs";
     h[14] = "Cont. costs check";
+    h[16] = "External costs";
     h[32] = "Revenue (Proj total / Ongoing pm) - excl VAT";
     h[33] = "Direct costs (Proj total / Ongoing pm) - excl VAT";
     return h;
@@ -2733,11 +2732,10 @@ test("computeThreeWayTabMerge preserves cleared JobCosting Col K default formula
   const mkFormulaRow = (r1) => {
     const f = new Array(45).fill("");
     f[10] = `=M${r1}*KeyInfo!$D$13`;
-    f[12] = `=I${r1}/KeyInfo!$D$12`;
+    f[12] = `=AG${r1}/KeyInfo!$D$12`;
     f[13] = `=M${r1}*KeyInfo!$D$13`;
     f[14] = `=N${r1}-K${r1}`;
-    f[32] = `=if(I${r1}=0,"",I${r1})`;
-    f[33] = `=if(K${r1}+Q${r1}+U${r1}=0,"",K${r1}+Q${r1}+U${r1})`;
+    f[33] = `=if(K${r1}+Q${r1}=0,"",K${r1}+Q${r1})`;
     return f;
   };
   const mkJobValRow = (rev = 55000, cost = 40000) => {
@@ -2745,7 +2743,6 @@ test("computeThreeWayTabMerge preserves cleared JobCosting Col K default formula
     v[0] = "Channel 4";
     v[1] = "IT Transformation";
     v[2] = "job-uuid-1";
-    v[8] = rev;
     v[10] = cost;
     v[12] = 20;
     v[13] = cost;
@@ -2794,7 +2791,7 @@ test("computeThreeWayTabMerge preserves cleared JobCosting Col K default formula
     directRelationalProjection: true,
   });
   const inCellsB = new Set(resB.inboundCellChanges.map((c) => c.cellA1));
-  assert.equal(inCellsB.has("A2") && inCellsB.has("B2") && inCellsB.has("I2"), true, "Cleared A2/B2/I2 still pull inbound");
+  assert.equal(inCellsB.has("A2") && inCellsB.has("B2") && inCellsB.has("AG2"), true, "Cleared A2/B2/AG2 still pull inbound");
   assert.equal(inCellsB.has("K2"), false, "Cleared row Col K template formula must NOT enter inboundCellChanges");
   assert.equal(resB.outboundCellChanges.some((c) => c.cellA1 === "K2"), false);
   assert.equal(resB.mergedFormulas[1][10], "=M2*KeyInfo!$D$13");
@@ -2811,5 +2808,5 @@ test("computeThreeWayTabMerge preserves cleared JobCosting Col K default formula
     directRelationalProjection: true,
   });
   const outCellsC = new Set(resC.outboundCellChanges.map((c) => c.cellA1));
-  assert.equal(outCellsC.has("A2") && outCellsC.has("B2") && outCellsC.has("I2"), true, "New Pulse job pushes out normally");
+  assert.equal(outCellsC.has("A2") && outCellsC.has("B2") && outCellsC.has("AG2"), true, "New Pulse job pushes out normally");
 });

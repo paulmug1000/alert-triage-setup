@@ -7,7 +7,6 @@
 
 import { CORE_CLIENT_TABS, colLetterToIdx0 } from "./masterEngineCore.js";
 import {
-  isJobCostingColJLikelihoodFormula,
   parseSheetDate,
   isNoEndDateSentinel,
   normalizeLikelihoodInput,
@@ -29,17 +28,9 @@ const JOB_COL_TO_SQL_FIELD = new Map([
   [2, "project_code"],
   [3, "date_confirmed"],
   [4, "lead_source"],
-  [5, "jc_start_date"],
-  [6, "jc_end_date"],
-  [7, "jc_fixed_variable"],
-  [8, "jc_job_revenue"],
-  [9, "jc_likelihood_input"],
   [10, "jc_contractor_costs"],
   [16, "jc_external_costs"],
   [17, "recharged_expenses"],
-  [19, "jc_prop_succ_fee_pct"],
-  [21, "jc_prop_succ_fee_rec"],
-  [27, "jc_inv_no"],
   [30, "uneven_split"],
   [32, "revenue"],
   [33, "direct_costs"],
@@ -79,13 +70,25 @@ export function formulaRefsExternalOrCustomTab_(formulaStr) {
  * when explicit contractor costs are saved.
  */
 export function isOverridableJobCostingDefaultFormula_(tabName, col0, formulaStr, isJobCosting) {
-  if (!isJobCosting || (tabName !== "Confirmed" && tabName !== "Pipeline") || col0 !== 10) {
+  if (!isJobCosting || (tabName !== "Confirmed" && tabName !== "Pipeline") || typeof formulaStr !== "string") {
     return false;
   }
-  return (
-    typeof formulaStr === "string" &&
-    /^=\s*\$?M\$?\d+\s*\*\s*KeyInfo!\$?D\$?13\s*$/i.test(formulaStr.trim())
-  );
+  const f = formulaStr.trim();
+  if (col0 === 10) {
+    return /^=\s*\$?M\$?\d+\s*\*\s*KeyInfo!\$?D\$?13\s*$/i.test(f);
+  }
+  // Pre-cutover legacy JobCosting mirror formulas on unified AG/AL/AM/AN may be cleanly replaced by direct writes
+  if (col0 === 32) {
+    return (
+      /^=\s*\$?I\$?\d+\s*$/i.test(f) ||
+      /^=\s*if\s*\(\s*\$?I\$?\d+\s*=\s*0\s*,\s*""\s*,\s*\$?I\$?\d+\s*\)\s*$/i.test(f) ||
+      /^=\s*if\s*\(\s*\$?I\$?\d+\s*=\s*""\s*,\s*""\s*,\s*\$?I\$?\d+\s*\)\s*$/i.test(f)
+    );
+  }
+  if (col0 === 37) return /^=\s*\$?F\$?\d+\s*$/i.test(f);
+  if (col0 === 38) return /^=\s*\$?G\$?\d+\s*$/i.test(f);
+  if (col0 === 39 && tabName === "Pipeline") return /^=\s*\$?J\$?\d+\s*$/i.test(f);
+  return false;
 }
 
 /**
@@ -115,21 +118,18 @@ export function getJobFieldLabelByColLetter_(colLetters, tabName = "Confirmed") 
   return `Field ${up || "unknown"}`;
 }
 
-const SUMMARY_COL_IDX = { AL: 37, AM: 38, AG: 32, AH: 33 };
+const SUMMARY_COL_IDX = { AH: 33 };
 
 /**
- * Returns true when `formulaStr` on a JobCosting summary column (AG/AH/AL/AM)
- * is a genuine JobCosting summary formula reading from F/G/I/K rather than an
- * unrelated user/custom formula.
+ * Returns true when `formulaStr` on a JobCosting summary column (AH)
+ * is a genuine JobCosting summary formula reading from K (contractor costs)
+ * rather than an unrelated user/custom formula.
  */
 export function isJobCostingSummaryFormula_(colLetters, formulaStr) {
   if (typeof formulaStr !== "string") return false;
   const f = formulaStr.trim();
   if (!f.startsWith("=") || formulaRefsExternalOrCustomTab_(f)) return false;
   const up = String(colLetters || "").trim().toUpperCase();
-  if (up === "AL") return /^=\s*\$?F\$?\d+\s*$/i.test(f);
-  if (up === "AM") return /^=\s*\$?G\$?\d+\s*$/i.test(f);
-  if (up === "AG") return /^=.*(?<![A-Z0-9_])\$?I\$?\d+(?![A-Z0-9_])/i.test(f);
   if (up === "AH") return /^=.*(?<![A-Z0-9_])\$?K\$?\d+(?![A-Z0-9_])/i.test(f);
   return false;
 }
@@ -142,9 +142,6 @@ export function isJobCostingFormulaColumnFormula_(colLetters, formulaStr, tabNam
   const f = formulaStr.trim();
   if (!f.startsWith("=") || formulaRefsExternalOrCustomTab_(f)) return false;
   const up = String(colLetters || "").trim().toUpperCase();
-  if (up === "AG" || up === "AL" || up === "AM") {
-    return isJobCostingSummaryFormula_(up, f);
-  }
   if (up === "AH") {
     return (
       isJobCostingSummaryFormula_("AH", f) ||
@@ -152,19 +149,18 @@ export function isJobCostingFormulaColumnFormula_(colLetters, formulaStr, tabNam
     );
   }
   if (up === "K") return isOverridableJobCostingDefaultFormula_("Confirmed", 10, f, true);
-  if (up === "M") return /^=\s*\$?I\$?\d+\s*\/\s*KeyInfo!\$?D\$?12\s*$/i.test(f);
+  if (up === "M") return /^=\s*\$?(?:AG|I)\$?\d+\s*\/\s*KeyInfo!\$?D\$?12\s*$/i.test(f);
   if (up === "N") return /^=\s*\$?M\$?\d+\s*\*\s*KeyInfo!\$?D\$?13\s*$/i.test(f);
   if (up === "O") return /^=\s*\$?N\$?\d+\s*-\s*\$?K\$?\d+\s*$/i.test(f);
-  if (up === "U") return /^=\s*\(\s*\$?I\$?\d+\s*-\s*\$?Q\$?\d+\s*\)\s*\*\s*\$?T\$?\d+\s*$/i.test(f);
   if (up === "AO") return /^=\s*if\s*\(\s*\$?AL\$?\d+\s*>\s*\$?AM\$?\d+/i.test(f);
   return false;
 }
 
 /**
- * Determines whether an edit to a JobCosting summary column (AL/AM/AG/AH) should
- * redirect to its corresponding JobCosting input column (F/G/I/K) on parent row edits.
- * Prevents legacy static rows, hybrid rows, and custom-formula cells from being
- * silently redirected or overwritten.
+ * Determines whether an edit to JobCosting summary column AH should redirect to
+ * contractor costs input column K on parent row edits.
+ * Prevents legacy static rows and custom-formula cells from being silently redirected.
+ * Revenue (AG), Start date (AL), End date (AM), and Likelihood (AN) always write directly.
  */
 export function shouldRedirectJobCostingSummaryCol_({
   tabName = "Confirmed",
@@ -199,17 +195,12 @@ export function shouldRedirectJobCostingSummaryCol_({
       const rv = job.raw_scalars[String(cIdx)];
       return rv !== undefined && rv !== null && String(rv).trim() !== "";
     }
-    if (letter === "AL") return String(job.start_date || "").trim() !== "";
-    if (letter === "AM") return String(job.end_date || "").trim() !== "";
-    if (letter === "AG") return Number(job.revenue || 0) !== 0;
     if (letter === "AH") return Number(job.direct_costs || 0) !== 0;
-    if (letter === "F") return String(job.jc_start_date || "").trim() !== "";
-    if (letter === "G") return String(job.jc_end_date || "").trim() !== "";
-    if (letter === "I") {
-      return job.jc_job_revenue !== null && job.jc_job_revenue !== undefined && String(job.jc_job_revenue).trim() !== "";
-    }
     if (letter === "K") {
       return job.jc_contractor_costs !== null && job.jc_contractor_costs !== undefined && String(job.jc_contractor_costs).trim() !== "";
+    }
+    if (letter === "Q") {
+      return job.jc_external_costs !== null && job.jc_external_costs !== undefined && String(job.jc_external_costs).trim() !== "";
     }
     return false;
   };
@@ -225,29 +216,11 @@ export function shouldRedirectJobCostingSummaryCol_({
     return false;
   }
 
-  const hasAnySummaryJcFormula = [
-    ["AL", 37],
-    ["AM", 38],
-    ["AG", 32],
-    ["AH", 33],
-  ].some(([letter, idx]) => isJobCostingSummaryFormula_(letter, readFormulaAt_(idx)));
   const hasAnyJcInput = [
-    [5, "F"],
-    [6, "G"],
-    [8, "I"],
     [10, "K"],
+    [16, "Q"],
   ].some(([idx, letter]) => hasNonEmptyStaticAt_(idx, letter) || Boolean(readFormulaAt_(idx)));
-  const hasAnyOtherStaticSummary = [
-    [32, "AG"],
-    [33, "AH"],
-    [37, "AL"],
-    [38, "AM"],
-  ].some(([idx, letter]) => hasNonEmptyStaticAt_(idx, letter));
-
-  if (!hasAnySummaryJcFormula && !hasAnyJcInput && hasAnyOtherStaticSummary) {
-    return false;
-  }
-  return true;
+  return hasAnyJcInput;
 }
 
 /**
@@ -265,6 +238,7 @@ export function shouldStampJobCostingFormulaCol_({
   isBlankNewRow = false,
 }) {
   const up = String(fCol || "").trim().toUpperCase();
+  if (["AG", "AL", "AM", "U"].includes(up)) return false;
   if (writtenColsParent?.has?.(up)) return false;
 
   const rawF = Array.isArray(formulasRow) ? formulasRow[fIdx] : "";
@@ -279,30 +253,22 @@ export function shouldStampJobCostingFormulaCol_({
 
   const isActiveJcRow = Boolean(
     isBlankNewRow ||
-    writtenColsParent?.has?.("F") ||
-    writtenColsParent?.has?.("G") ||
-    writtenColsParent?.has?.("I") ||
+    writtenColsParent?.has?.("AG") ||
     writtenColsParent?.has?.("K") ||
     writtenColsParent?.has?.("Q") ||
-    writtenColsParent?.has?.("T") ||
-    (Array.isArray(valuesRow) && String(valuesRow[8] ?? "").trim() !== "") ||
+    (Array.isArray(valuesRow) && String(valuesRow[32] ?? "").trim() !== "") ||
     (Array.isArray(formulasRow) &&
-      (isJobCostingFormulaColumnFormula_("AG", formulasRow[32], tabName) ||
+      (isJobCostingFormulaColumnFormula_("M", formulasRow[12], tabName) ||
         isJobCostingFormulaColumnFormula_("AH", formulasRow[33], tabName)))
   );
 
-  if (up === "AL") return Boolean(writtenColsParent?.has?.("F") || (isBlankNewRow && isActiveJcRow));
-  if (up === "AM") return Boolean(writtenColsParent?.has?.("G") || (isBlankNewRow && isActiveJcRow));
-  if (up === "AG") return Boolean(writtenColsParent?.has?.("I") || (isBlankNewRow && isActiveJcRow));
   if (up === "AH") {
     return Boolean(
       isActiveJcRow &&
       (isBlankNewRow ||
-        writtenColsParent?.has?.("I") ||
+        writtenColsParent?.has?.("AG") ||
         writtenColsParent?.has?.("K") ||
-        writtenColsParent?.has?.("Q") ||
-        writtenColsParent?.has?.("T") ||
-        writtenColsParent?.has?.("U"))
+        writtenColsParent?.has?.("Q"))
     );
   }
   const rawAhF = Array.isArray(formulasRow) ? formulasRow[33] : "";
@@ -311,19 +277,17 @@ export function shouldStampJobCostingFormulaCol_({
   const hasStaticAh = !existingAhF && existingAhV !== undefined && existingAhV !== null && String(existingAhV).trim() !== "";
   const wroteJcCostInput = Boolean(
     writtenColsParent?.has?.("K") ||
-    writtenColsParent?.has?.("Q") ||
-    writtenColsParent?.has?.("T")
+    writtenColsParent?.has?.("Q")
   );
-  if (["K", "M", "N", "O", "U"].includes(up) && !isBlankNewRow && hasStaticAh && !wroteJcCostInput) {
+  if (["K", "M", "N", "O"].includes(up) && !isBlankNewRow && hasStaticAh && !wroteJcCostInput) {
     return false;
   }
   return Boolean(
     isActiveJcRow &&
     (isBlankNewRow ||
-      writtenColsParent?.has?.("I") ||
+      writtenColsParent?.has?.("AG") ||
       writtenColsParent?.has?.("K") ||
-      writtenColsParent?.has?.("Q") ||
-      writtenColsParent?.has?.("T"))
+      writtenColsParent?.has?.("Q"))
   );
 }
 
@@ -344,23 +308,10 @@ export function resolveEffectiveJobWriteCol_({
   if (
     isJobCosting &&
     rowOffset === 0 &&
-    ["AL", "AM", "AG", "AH"].includes(colUp) &&
+    colUp === "AH" &&
     shouldRedirectJobCostingSummaryCol_({ tabName, colLetters: colUp, rowOffset, job, valuesRow, formulasRow, isJobCosting })
   ) {
-    if (colUp === "AL") writeCol = "F";
-    else if (colUp === "AM") writeCol = "G";
-    else if (colUp === "AG") writeCol = "I";
-    else if (colUp === "AH") writeCol = "K";
-  }
-  const existingAnFormula = Array.isArray(formulasRow) ? formulasRow[39] : job?.custom_formulas?.["0:39"];
-  if (
-    tabName === "Pipeline" &&
-    colUp === "AN" &&
-    rowOffset === 0 &&
-    isJobCosting &&
-    isJobCostingColJLikelihoodFormula(existingAnFormula)
-  ) {
-    writeCol = "J";
+    writeCol = "K";
   }
   const writeColIdx0 = colLetterToIdx0(writeCol);
   return { writeCol, writeColIdx0 };

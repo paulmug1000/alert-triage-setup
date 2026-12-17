@@ -254,11 +254,7 @@ function applySimpleJobScalarField_({ job, tabName, colLetters, colIdx, safeValu
     else if (effColLetters === "AI") patch.vat_applicable = String(storedVal ?? "").trim();
     else if (effColLetters === "AK") patch.product_line = String(storedVal ?? "").trim();
     else if (effColLetters === "AN") patch.likelihood_pct = parseNullableLikelihood_(storedVal);
-    else if (effColLetters === "J") {
-      const parsedL = parseNullableLikelihood_(storedVal);
-      patch.jc_likelihood_input = parsedL;
-      patch.likelihood_pct = parsedL;
-    } else if (effColLetters === "DD") patch.copied_to_confirmed = String(storedVal ?? "").trim();
+    else if (effColLetters === "DD") patch.copied_to_confirmed = String(storedVal ?? "").trim();
   }
 
   return { canApply: true, patch, storedVal, effColLetters };
@@ -798,7 +794,7 @@ export async function updateJobFieldDirect({
           commissionsEnabled: commissionsEnabledField,
         });
         for (const [fCol, fStr] of Object.entries(jcFormulas)) {
-          if (["K", "AG", "AH", "AL", "AM", "M", "N", "O", "U", "AO"].includes(fCol)) {
+          if (["K", "AH", "M", "N", "O", "AO"].includes(fCol)) {
             const fIdx = colLetterToNum(fCol) - 1;
             if (
               fIdx >= 0 &&
@@ -1413,7 +1409,7 @@ export async function updateJobFieldsDirect({
         commissionsEnabled: commissionsEnabledBatch,
       });
       for (const [fCol, fStr] of Object.entries(jcFormulas)) {
-        if (["K", "AG", "AH", "AL", "AM", "M", "N", "O", "U", "AO"].includes(fCol)) {
+        if (["K", "AH", "M", "N", "O", "AO"].includes(fCol)) {
           const fIdx = colLetterToNum(fCol) - 1;
           if (
             fIdx >= 0 &&
@@ -3087,11 +3083,10 @@ export async function addNewJobDirect({
     const preRawScalars = {};
     const preTmpF = {};
     const preScalarEntries = [
-      [5, resolvedStartStr],
-      [6, resolvedEndDate],
-      [8, parsedRev],
+      [32, parsedRev],
+      [37, resolvedStartStr],
+      [38, resolvedEndDate],
     ];
-    if (jobData.fixedVariable !== undefined) preScalarEntries.push([7, sanitizeFormulaInput(jobData.fixedVariable || "")]);
     const preHasExplicitContractor =
       (jobData.contractorCosts !== undefined && String(jobData.contractorCosts).trim() !== "") ||
       (jobData.contractorCosts === undefined && parsedDir > 0);
@@ -3109,22 +3104,6 @@ export async function addNewJobDirect({
         : null;
     if (preExternalVal !== null) {
       preScalarEntries.push([16, preExternalVal]);
-    }
-    let prePctVal = null;
-    if (jobData.propSuccFeePct !== undefined && String(jobData.propSuccFeePct).trim() !== "") {
-      let pValPre = parseFloat(String(jobData.propSuccFeePct).replace(/[%,\s]/g, ""));
-      if (!Number.isNaN(pValPre)) {
-        if (pValPre > 1) pValPre = pValPre / 100;
-        prePctVal = pValPre;
-        preScalarEntries.push([19, pValPre]);
-      }
-    }
-    const preRecVal =
-      jobData.propSuccFeeRec !== undefined && String(jobData.propSuccFeeRec).trim() !== ""
-        ? sanitizeFormulaInput(String(jobData.propSuccFeeRec).trim())
-        : "";
-    if (preRecVal) {
-      preScalarEntries.push([21, preRecVal]);
     }
     const preJcFormulas = getJobCostingRowFormulasLetterMap(effectiveTab, 2, {
       hasExplicitContractorCosts: preHasExplicitContractor,
@@ -3150,16 +3129,17 @@ export async function addNewJobDirect({
       tabName: effectiveTab,
       job: {
         is_job_costing: true,
+        revenue: parsedRev,
         start_date: resolvedStartStr,
         end_date: resolvedEndDate,
-        jc_start_date: resolvedStartStr,
-        jc_end_date: resolvedEndDate,
-        jc_fixed_variable: jobData.fixedVariable !== undefined ? sanitizeFormulaInput(jobData.fixedVariable || "") : "",
-        jc_job_revenue: parsedRev,
+        jc_start_date: "",
+        jc_end_date: "",
+        jc_fixed_variable: "",
+        jc_job_revenue: null,
         jc_contractor_costs: preContractorVal,
         jc_external_costs: preExternalVal,
-        jc_prop_succ_fee_pct: prePctVal,
-        jc_prop_succ_fee_rec: preRecVal,
+        jc_prop_succ_fee_pct: null,
+        jc_prop_succ_fee_rec: "",
         raw_scalars: preRawScalars,
         custom_formulas: prePrefixedF,
         field_formulas: preJobSplit.fieldFormulas,
@@ -3383,18 +3363,11 @@ export async function addNewJobDirect({
   let jcInvNo = "";
 
   if (isJobCosting) {
-    jcStart = resolvedStartStr;
-    jcEnd = resolvedEndDate;
-    jcRev = parseFloat(String(jobData.jobRevenue ?? jobData.revenue ?? "").replace(/[£$€,\s]/g, "")) || 0;
-    scalarEntries.push([5, resolvedStartStr], [6, resolvedEndDate], [8, jcRev]);
-    if (effectiveTab === "Pipeline" && formattedLikelihood && jcLikel === null) {
-      jcLikel = parseNullableLikelihood_(formattedLikelihood);
-      scalarEntries.push([9, formattedLikelihood]);
-    }
-    if (jobData.fixedVariable !== undefined) {
-      jcFixedVar = sanitizeFormulaInput(jobData.fixedVariable || "");
-      scalarEntries.push([7, jcFixedVar]);
-    }
+    scalarEntries.push(
+      [32, parsedRev],
+      [37, resolvedStartStr],
+      [38, resolvedEndDate]
+    );
     const hasExplicitContractor =
       (jobData.contractorCosts !== undefined && String(jobData.contractorCosts).trim() !== "") ||
       (jobData.contractorCosts === undefined && parsedDir > 0);
@@ -3408,22 +3381,6 @@ export async function addNewJobDirect({
     if (jobData.externalCosts !== undefined && String(jobData.externalCosts).trim() !== "") {
       jcExt = parseFloat(String(jobData.externalCosts).replace(/[£$€,\s]/g, "")) || 0;
       scalarEntries.push([16, jcExt]);
-    }
-    if (jobData.propSuccFeePct !== undefined && String(jobData.propSuccFeePct).trim() !== "") {
-      let pVal = parseFloat(String(jobData.propSuccFeePct).replace(/[%,\s]/g, ""));
-      if (!Number.isNaN(pVal)) {
-        if (pVal > 1) pVal = pVal / 100;
-        jcPct = pVal;
-        scalarEntries.push([19, pVal]);
-      }
-    }
-    if (jobData.propSuccFeeRec !== undefined && String(jobData.propSuccFeeRec).trim() !== "") {
-      jcRec = sanitizeFormulaInput(String(jobData.propSuccFeeRec).trim());
-      if (jcRec) scalarEntries.push([21, jcRec]);
-    }
-    if (jobData.invNo !== undefined) {
-      jcInvNo = sanitizeFormulaInput(jobData.invNo || "");
-      scalarEntries.push([27, jcInvNo]);
     }
     const jcFormulas = getJobCostingRowFormulasLetterMap(effectiveTab, targetRow, {
       hasExplicitContractorCosts: hasExplicitContractor,

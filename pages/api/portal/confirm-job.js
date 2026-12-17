@@ -346,8 +346,8 @@ export default async function handler(req, res) {
         baseRevenue: varRetMeta.baseRev || parseNum(parentData[32]),
         baseDirectCosts: varRetMeta.baseDC || parseNum(parentData[33]),
         vat: String(parentData[34] || "Yes").trim(),
-        startDate: parentData[isJobCosting ? 5 : 37],
-        endDate: varRetMeta.endDate || parentData[isJobCosting ? 6 : 38],
+        startDate: parentData[37] || (isJobCosting ? parentData[5] : ""),
+        endDate: varRetMeta.endDate || parentData[38] || (isJobCosting ? parentData[6] : ""),
         noEndDate: varRetMeta.noEndDate,
         invoiceSendDay: varRetMeta.sendDay,
         initialInvoices,
@@ -428,11 +428,7 @@ export default async function handler(req, res) {
     const todayStr = `${now.getDate()}-${months[now.getMonth()]}-${String(now.getFullYear()).slice(-2)}`;
     parentA_AM[3] = todayStr;
     if (isRetainer) {
-      if (isJobCosting && String(parentA_AM[38] || "").startsWith("=")) {
-        if (!String(parentA_AM[6] || "").trim() || isNoEndDateSentinel(parentA_AM[6])) {
-          parentA_AM[6] = NO_END_DATE_SHEET_VALUE;
-        }
-      } else if (!String(parentA_AM[38] || "").trim() || isNoEndDateSentinel(parentA_AM[38])) {
+      if (!String(parentA_AM[38] || "").trim() || isNoEndDateSentinel(parentA_AM[38])) {
         parentA_AM[38] = NO_END_DATE_SHEET_VALUE;
       }
     }
@@ -507,7 +503,7 @@ export default async function handler(req, res) {
       childA_AM[1] = parentJobName;
       childA_AM[3] = "";
       if (isJobCosting) {
-        for (const c of [5, 6, 7, 8, 9, 11, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 28, 29, 31]) {
+        for (const c of [5, 6, 7, 8, 9, 11, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 31, 32, 37, 38]) {
           childA_AM[c] = "";
         }
         childA_AM = rewriteRowFormulasToTargetRow(
@@ -565,10 +561,10 @@ export default async function handler(req, res) {
         parentRowNum: targetParentRow,
         client: parentClient,
         jobName: parentJobName,
-        monthlyRevenue: isJobCosting && String(parentData[32] || "").startsWith("=") ? parentData[8] : parentData[32],
+        monthlyRevenue: parentData[32] || (isJobCosting ? parentData[8] : ""),
         vat: parentData[34] || "No",
-        startDate: isJobCosting && String(parentData[37] || "").startsWith("=") ? parentData[5] : parentData[37],
-        endDate: (isJobCosting && String(parentA_AM[38] || "").startsWith("=") ? parentA_AM[6] : parentA_AM[38]) || NO_END_DATE_SHEET_VALUE,
+        startDate: parentData[37] || (isJobCosting ? parentData[5] : ""),
+        endDate: (parentA_AM[38] || (isJobCosting ? parentA_AM[6] : "")) || NO_END_DATE_SHEET_VALUE,
         b51TargetDay: tolerance?.retainerInvoiceDay || 28,
         defaultDaysToPay: tolerance?.defaultDaysToPay || 30,
         initialInvoices: initialRetainerInvoices,

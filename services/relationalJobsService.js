@@ -57,7 +57,8 @@ import {
 } from "../utils/helpers.js";
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const JC_AUTO_FORMULA_COLS = new Set([10, 12, 13, 14, 20, 24, 32, 33, 37, 38]);
+const JC_AUTO_FORMULA_COLS = new Set([10, 12, 13, 14, 33]);
+const JC_RETIRED_COLS_SET = new Set([5, 6, 7, 8, 9, 19, 20, 21, 23, 24, 27]);
 
 /**
  * Extracts normalized recency/origin metadata from a `pulse_jobs` row.
@@ -480,13 +481,15 @@ function isOverflowChildRow_(vRow, fRow, rowNotes, parentJob, { tabName, isJobCo
   }
 
   if (isJobCosting) {
-    const jcRevEmpty =
+    const jcDatesEmpty = !isNonEmptyCell_(vRow[37]) && !isNonEmptyCell_(vRow[38]) && !isNonEmptyCell_(vRow[5]) && !isNonEmptyCell_(vRow[6]);
+    const revEmptyJc =
+      (!isNonEmptyCell_(vRow[32]) || parseNumericOrDefault_(vRow[32], 0) === 0) &&
+      !isFormulaStr_(fRow[32]) &&
       (!isNonEmptyCell_(vRow[8]) || parseNumericOrDefault_(vRow[8], 0) === 0) &&
       !isFormulaStr_(fRow[8]);
-    const jcDatesEmpty = !isNonEmptyCell_(vRow[5]) && !isNonEmptyCell_(vRow[6]);
     const rechEmpty = !isNonEmptyCell_(vRow[17]) || parseNumericOrDefault_(vRow[17], 0) === 0;
-    const revFormulaSafe = !isNonEmptyCell_(vRow[32]);
-    return jcRevEmpty && jcDatesEmpty && rechEmpty && revFormulaSafe;
+    const dcEmptyJc = !isNonEmptyCell_(vRow[33]) || parseNumericOrDefault_(vRow[33], 0) === 0;
+    return revEmptyJc && jcDatesEmpty && rechEmpty && dcEmptyJc;
   }
 
   const rechEmpty =
@@ -804,6 +807,7 @@ function captureNonSlotRowIntoJob_(vRow, fRow, rowNotes, job, { tabName, rowOffs
   for (const c of captureCols) {
     if (c >= 41 && c < revCalcStart) continue;
     if (c >= 75 && c <= 95) continue;
+    if (job?.is_job_costing && JC_RETIRED_COLS_SET.has(c)) continue;
     const meta = captureCellMeta_(vRow, fRow, rowNotes, c);
     if (meta.hasFormula) {
       job.custom_formulas[`${rowOffset}:${c}`] = meta.f;
@@ -938,8 +942,8 @@ export function parseTabGridToRelationalModel({
     const dateConf = parseCellDateText_(vRow[3]);
     const leadSrc = String(vRow[4] ?? "").trim();
     const unevenSplit = String(vRow[30] ?? "").trim();
-    const startRaw = isJobCosting ? vRow[5] || vRow[37] : vRow[37];
-    const endRaw = isJobCosting ? vRow[6] || vRow[38] : vRow[38];
+    const startRaw = isJobCosting ? vRow[37] || vRow[5] : vRow[37];
+    const endRaw = isJobCosting ? vRow[38] || vRow[6] : vRow[38];
     const startDate = parseCellDateText_(startRaw);
     const endDate = parseCellDateText_(endRaw);
     const noEndDate = isNoEndDateSentinel(endRaw) || isNoEndDateSentinel(endDate) || isNoEndDateSentinel(vRow[38]);
@@ -1002,6 +1006,12 @@ export function parseTabGridToRelationalModel({
       }
     }
 
+    const rawRevCell =
+      vRow[32] !== "" && vRow[32] !== undefined && vRow[32] !== null
+        ? vRow[32]
+        : isJobCosting
+          ? vRow[8]
+          : 0;
     const jobObj = {
       client_id: clientId,
       client_name: clientName,
@@ -1018,7 +1028,7 @@ export function parseTabGridToRelationalModel({
       date_confirmed: dateConf,
       lead_source: leadSrc,
       uneven_split: unevenSplit,
-      revenue: parseNumericOrDefault_(vRow[32], 0),
+      revenue: parseNumericOrDefault_(rawRevCell, 0),
       direct_costs: parseNumericOrDefault_(vRow[33], 0),
       recharged_expenses: parseNumericOrDefault_(vRow[17], 0),
       vat_applicable: vatVal,
@@ -1030,16 +1040,16 @@ export function parseTabGridToRelationalModel({
       likelihood_pct: parseNullableLikelihood_(vRow[39]),
       copied_to_confirmed: String(vRow[107] ?? "").trim(),
       is_job_costing: isJobCosting,
-      jc_start_date: isJobCosting ? parseCellDateText_(vRow[5]) : "",
-      jc_end_date: isJobCosting ? parseCellDateText_(vRow[6]) : "",
-      jc_fixed_variable: isJobCosting ? String(vRow[7] ?? "").trim() : "",
-      jc_job_revenue: isJobCosting ? parseNullableNumeric_(vRow[8]) : null,
-      jc_likelihood_input: isJobCosting ? parseNullableLikelihood_(vRow[9]) : null,
+      jc_start_date: "",
+      jc_end_date: "",
+      jc_fixed_variable: "",
+      jc_job_revenue: null,
+      jc_likelihood_input: null,
       jc_contractor_costs: isJobCosting ? parseNullableNumeric_(vRow[10]) : null,
       jc_external_costs: isJobCosting ? parseNullableNumeric_(vRow[16]) : null,
-      jc_prop_succ_fee_pct: isJobCosting ? parseNullableLikelihood_(vRow[19]) : null,
-      jc_prop_succ_fee_rec: isJobCosting ? String(vRow[21] ?? "").trim() : "",
-      jc_inv_no: isJobCosting ? String(vRow[27] ?? "").trim() : "",
+      jc_prop_succ_fee_pct: null,
+      jc_prop_succ_fee_rec: "",
+      jc_inv_no: "",
       raw_scalars: {},
       custom_formulas: {},
       extra_fields: {},
@@ -1292,17 +1302,14 @@ export function projectRelationalModelToTabGrid({
       107: job.copied_to_confirmed || "",
     };
     if (job.is_job_costing) {
-      scalarFallback[5] = job.jc_start_date || "";
-      scalarFallback[6] = job.jc_end_date || "";
-      scalarFallback[7] = job.jc_fixed_variable || "";
-      scalarFallback[8] = job.jc_job_revenue ?? "";
-      scalarFallback[9] = job.jc_likelihood_input ?? "";
+      if ((scalarFallback[32] === "" || scalarFallback[32] === undefined || scalarFallback[32] === null || Number(scalarFallback[32]) === 0) && job.jc_job_revenue !== null && job.jc_job_revenue !== undefined && Number(job.jc_job_revenue) !== 0) {
+        scalarFallback[32] = job.jc_job_revenue;
+      }
+      if (!scalarFallback[37] && job.jc_start_date) scalarFallback[37] = job.jc_start_date;
+      if (!scalarFallback[38] && job.jc_end_date) scalarFallback[38] = job.jc_end_date;
       scalarFallback[10] = job.jc_contractor_costs ?? "";
       scalarFallback[16] = job.jc_external_costs ?? "";
       scalarFallback[17] = job.recharged_expenses ?? "";
-      scalarFallback[19] = job.jc_prop_succ_fee_pct ?? "";
-      scalarFallback[21] = job.jc_prop_succ_fee_rec || "";
-      scalarFallback[27] = job.jc_inv_no || "";
     } else if (tabName === "Confirmed") {
       scalarFallback[17] = job.recharged_expenses ?? "";
     }
@@ -1330,6 +1337,7 @@ export function projectRelationalModelToTabGrid({
       const NUMERIC_JOB_SCALAR_COLS = new Set([8, 9, 10, 16, 17, 19, 32, 33, 39]);
 
       for (const c of nonSlotCols) {
+        if (job.is_job_costing && JC_RETIRED_COLS_SET.has(c)) continue;
         const key = `${off}:${c}`;
         const fStr = Object.prototype.hasOwnProperty.call(customFormulas, key) ? customFormulas[key] : undefined;
         const fgOverride = Object.prototype.hasOwnProperty.call(customFormulas, `fg:${key}`) ? customFormulas[`fg:${key}`] : undefined;
@@ -4647,19 +4655,11 @@ export function buildCanonicalJobTabHeaderRow(tabName = "Confirmed", { isJobCost
   row[3] = isPipeline ? "Date originally added to pipeline" : "Date conf";
   row[4] = "Lead src";
   if (isJobCosting) {
-    row[5] = "Date job will start";
-    row[6] = "Date job will end";
-    row[7] = "Fixed / variable";
-    row[8] = "Job revenue";
     row[10] = "Contractor costs";
     row[12] = "Equiv no of days in project";
     row[13] = "Equiv contr costs";
     row[14] = "Cont. costs check";
     row[16] = "External costs";
-    row[19] = "% prop succ fee";
-    row[20] = "£ prop succ fee";
-    row[21] = "Prop succ. fee rec";
-    row[27] = "Inv no";
   }
   if (!isPipeline) {
     row[17] = "Recharged expenses (excl VAT)";
@@ -4881,17 +4881,14 @@ export function buildRelationalFormattedTabRowsFromBundle(
       107: job.copied_to_confirmed || "",
     };
     if (job.is_job_costing) {
-      scalarFallback[5] = job.jc_start_date || "";
-      scalarFallback[6] = job.jc_end_date || "";
-      scalarFallback[7] = job.jc_fixed_variable || "";
-      scalarFallback[8] = job.jc_job_revenue ?? "";
-      scalarFallback[9] = job.jc_likelihood_input ?? "";
+      if ((scalarFallback[32] === "" || scalarFallback[32] === undefined || scalarFallback[32] === null || Number(scalarFallback[32]) === 0) && job.jc_job_revenue !== null && job.jc_job_revenue !== undefined && Number(job.jc_job_revenue) !== 0) {
+        scalarFallback[32] = job.jc_job_revenue;
+      }
+      if (!scalarFallback[37] && job.jc_start_date) scalarFallback[37] = job.jc_start_date;
+      if (!scalarFallback[38] && job.jc_end_date) scalarFallback[38] = job.jc_end_date;
       scalarFallback[10] = job.jc_contractor_costs ?? "";
       scalarFallback[16] = job.jc_external_costs ?? "";
       scalarFallback[17] = job.recharged_expenses ?? "";
-      scalarFallback[19] = job.jc_prop_succ_fee_pct ?? "";
-      scalarFallback[21] = job.jc_prop_succ_fee_rec || "";
-      scalarFallback[27] = job.jc_inv_no || "";
     } else if (tabName === "Confirmed") {
       scalarFallback[17] = job.recharged_expenses ?? "";
     }
@@ -4920,6 +4917,7 @@ export function buildRelationalFormattedTabRowsFromBundle(
       nonSlotCols.push(107);
       for (const c of nonSlotCols) {
         if (Number.isInteger(maxColLimit) && c > maxColLimit) continue;
+        if (job.is_job_costing && JC_RETIRED_COLS_SET.has(c)) continue;
         const k = `${off}:${c}`;
         let val = "";
         if (off === 0) {
@@ -5470,17 +5468,17 @@ export function parsePortalJobsFromFormattedRows({
         dcNum,
         rechargedExpenses,
         ...(isJobCosting ? {
-          fixedVariable: row[7] !== undefined ? String(row[7]).trim() : "",
-          jobRevenue: row[8] !== undefined ? String(row[8]).trim() : "",
+          fixedVariable: "",
+          jobRevenue: String(revNum || ""),
           contractorCosts: row[10] !== undefined ? String(row[10]).trim() : "",
           equivDays: row[12] !== undefined ? String(row[12]).trim() : "",
           equivContractorCosts: row[13] !== undefined ? String(row[13]).trim() : "",
           contractorCostsCheck: row[14] !== undefined ? String(row[14]).trim() : "",
           externalCosts: row[16] !== undefined ? String(row[16]).trim() : "",
-          propSuccFeePct: row[19] !== undefined ? String(row[19]).trim() : "",
-          propSuccFeeAmt: row[20] !== undefined ? String(row[20]).trim() : "",
-          propSuccFeeRec: row[21] !== undefined ? String(row[21]).trim() : "",
-          invNo: row[27] !== undefined ? String(row[27]).trim() : "",
+          propSuccFeePct: "",
+          propSuccFeeAmt: "",
+          propSuccFeeRec: "",
+          invNo: "",
         } : {}),
         leftToInvoice: row[74] !== undefined ? String(row[74]).trim() : "",
         grossProfit: getValueByHeader(row, ["gross profit"]),

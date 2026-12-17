@@ -962,7 +962,8 @@ test("Cat15.5 pureCrmAutomatorService: brand-new 100% CRM deal populates initial
     const newFlagged = evalCreate.flaggedRows.find((r) => r.side === "app_vs_pulse" && r.entity_key === "NEXT15-NEW");
     assert.ok(newFlagged, "Brand-new 100% deal should emit app_vs_pulse missingInDash row");
     assert.equal(newFlagged.discrepancy_flags.missingInDash, true);
-    assert.equal(newFlagged.action_payload.BR, 15000, "New missing job must emit CRM Job revenue (15000), not <IGNORE>");
+    assert.equal(newFlagged.action_payload.CP, 15000, "New missing job must emit CRM Revenue in unified col CP (15000), not <IGNORE>");
+    assert.equal(newFlagged.action_payload.BR, "", "Phase 1 clears retired legacy actionJC col BR");
 
     const crmRes1 = await runPureCrmSequenceDirect(ctx, {
       dryRun: false,
@@ -975,8 +976,8 @@ test("Cat15.5 pureCrmAutomatorService: brand-new 100% CRM deal populates initial
       .__getRows("pulse_jobs")
       .find((j) => j.project_code === "NEXT15-NEW" && j.tab_type === "confirmed");
     assert.ok(createdJob, "New Confirmed JobCosting job NEXT15-NEW must be created");
-    assert.equal(Number(createdJob.jc_job_revenue), 15000, "New Confirmed JobCosting job must receive jc_job_revenue = 15000");
-    assert.equal(Number(createdJob.revenue), 15000, "New Confirmed JobCosting job must evaluate revenue = 15000");
+    assert.equal(createdJob.jc_job_revenue, null, "New Confirmed JobCosting job keeps retired jc_job_revenue null");
+    assert.equal(Number(createdJob.revenue), 15000, "New Confirmed JobCosting job receives unified revenue = 15000");
     assert.ok(Number(createdJob.direct_costs) > 0, "New Confirmed JobCosting job must evaluate direct_costs > 0");
     assert.equal(Boolean(createdJob.semantic_formulas?.direct_costs), true, "JobCosting semantic_formulas.direct_costs must be preserved");
 
@@ -1013,7 +1014,6 @@ test("Cat15.5 pureCrmAutomatorService: brand-new 100% CRM deal populates initial
     assert.ok(existingFlagged, "Existing Confirmed job revenue difference should still flag for PMA awareness");
     assert.equal(existingFlagged.discrepancy_flags.missingInDash, false);
     assert.equal(existingFlagged.discrepancy_flags.revenueMismatch, true);
-    assert.equal(existingFlagged.action_payload.BR, "<IGNORE>", "Existing Confirmed job BR must honor Revenue mismatch = Ignore");
     assert.equal(existingFlagged.action_payload.CP, "<IGNORE>", "Existing Confirmed job CP must honor Revenue mismatch = Ignore");
 
     const crmRes2 = await runPureCrmSequenceDirect(ctx, {
@@ -1026,7 +1026,7 @@ test("Cat15.5 pureCrmAutomatorService: brand-new 100% CRM deal populates initial
     const jobAfterUpdate = harness.supabase
       .__getRows("pulse_jobs")
       .find((j) => j.project_code === "NEXT15-NEW" && j.tab_type === "confirmed");
-    assert.equal(Number(jobAfterUpdate.jc_job_revenue), 15000, "Automation must NOT overwrite existing Confirmed jc_job_revenue when Revenue mismatch = Ignore");
+    assert.equal(jobAfterUpdate.jc_job_revenue, null, "Retired jc_job_revenue remains null");
     assert.equal(Number(jobAfterUpdate.revenue), 15000, "Automation must NOT overwrite existing Confirmed revenue when Revenue mismatch = Ignore");
   }
 

@@ -306,25 +306,18 @@ test("Cat35.3: commitInboundBridgeMergesDirect does not map Job Costing '0:10'/'
     masterComputeMode: "grid",
   };
 
-  const hdr = buildCanonicalJobTabHeaderRow("Confirmed", true);
-  hdr[5] = "Date job will start";
-  hdr[8] = "Job revenue";
+  const hdr = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: true });
   const rowVals = Array(108).fill("");
   rowVals[0] = "Transform UK";
   rowVals[1] = "Jane Barrett Coaching (Q3 2026)";
   rowVals[2] = f.tables.pulse_jobs[0].project_code;
-  rowVals[5] = "1-Sep-26";
-  rowVals[6] = "31-Dec-26";
-  rowVals[8] = 4400; // inbound human edit to jc_job_revenue triggers Confirmed commit
   rowVals[10] = 3200;
   rowVals[12] = 2;
   rowVals[13] = 3200;
   rowVals[14] = 0;
   rowVals[16] = 0;
-  rowVals[19] = 0.1;
-  rowVals[20] = 440;
-  rowVals[32] = 4400;
-  rowVals[33] = 3640;
+  rowVals[32] = 4400; // inbound human edit to unified Col AG triggers Confirmed commit
+  rowVals[33] = 3200;
   rowVals[34] = "Yes";
   rowVals[35] = "Project";
   rowVals[36] = "PL6 - 121 Coaching";
@@ -333,17 +326,13 @@ test("Cat35.3: commitInboundBridgeMergesDirect does not map Job Costing '0:10'/'
 
   const rowForms = [...rowVals];
   rowForms[10] = "=M2*KeyInfo!$D$13";
-  rowForms[12] = "=I2/KeyInfo!$D$12";
+  rowForms[12] = "=AG2/KeyInfo!$D$12";
   rowForms[13] = "=M2*KeyInfo!$D$13";
   rowForms[14] = "=N2-K2";
-  rowForms[20] = "=(I2-Q2)*T2";
-  rowForms[32] = '=if(I2=0,"",I2)';
-  rowForms[33] = '=if(K2+Q2+U2=0,"",K2+Q2+U2)';
-  rowForms[37] = "=F2";
-  rowForms[38] = "=G2";
+  rowForms[33] = '=if(K2+Q2=0,"",K2+Q2)';
 
   const baseVals = [hdr, [...rowVals]];
-  baseVals[1][8] = 3500;
+  baseVals[1][32] = 3500;
 
   const merge = computeThreeWayTabMerge({
     tabName: "Confirmed",
@@ -671,45 +660,36 @@ test("Cat35.6: directRelationalProjection guards missing JobCosting Confirmed fo
   baseRow[0] = "Transform UK";
   baseRow[1] = "Domains team way forward";
   baseRow[2] = f.tables.pulse_jobs[0].project_code;
-  baseRow[5] = "1-Jul-26";
-  baseRow[6] = "15-Sep-26";
-  baseRow[8] = 16500;
   baseRow[10] = 12000;
   baseRow[12] = 6;
   baseRow[13] = 12000;
   baseRow[14] = 0;
-  baseRow[19] = 0.1;
-  baseRow[20] = 1650;
   baseRow[32] = 16500;
-  baseRow[33] = 13650;
+  baseRow[33] = 12000;
   baseRow[34] = "Yes";
   baseRow[35] = "Project";
   baseRow[36] = "PL2";
   baseRow[37] = "1-Jul-26";
   baseRow[38] = "15-Sep-26";
 
-  // Simulate broken Sheet: M, N, O, U, AG, AH, AL, AM formulas were wiped (blank),
-  // causing Col K (=M2*KeyInfo!$D$13) to evaluate to 0 on the Sheet.
+  // Simulate broken Sheet: M, N, O, AH formulas were wiped (blank),
+  // causing Col K (=M2*KeyInfo!$D$13) to evaluate to 0 on the Sheet while scalars AG/AL/AM remain intact.
   const brokenSheetVals = [...baseRow];
   brokenSheetVals[10] = 0;
   brokenSheetVals[12] = "";
   brokenSheetVals[13] = "";
   brokenSheetVals[14] = "";
-  brokenSheetVals[20] = "";
-  brokenSheetVals[32] = "";
   brokenSheetVals[33] = "";
-  brokenSheetVals[37] = "";
-  brokenSheetVals[38] = "";
 
   const brokenSheetForms = [...brokenSheetVals];
   brokenSheetForms[10] = "=M2*KeyInfo!$D$13";
 
   const supaForms = [...baseRow];
   supaForms[10] = "=M2*KeyInfo!$D$13";
-  supaForms[32] = '=if(I2=0,"",I2)';
-  supaForms[33] = '=if(K2+Q2+U2=0,"",K2+Q2+U2)';
-  supaForms[37] = "=F2";
-  supaForms[38] = "=G2";
+  supaForms[12] = "=AG2/KeyInfo!$D$12";
+  supaForms[13] = "=M2*KeyInfo!$D$13";
+  supaForms[14] = "=N2-K2";
+  supaForms[33] = '=if(K2+Q2=0,"",K2+Q2)';
 
   const merge = computeThreeWayTabMerge({
     tabName: "Confirmed",
@@ -730,7 +710,7 @@ test("Cat35.6: directRelationalProjection guards missing JobCosting Confirmed fo
     "Broken Col K (=M2*D13 evaluating to 0 because M2 is blank) must NOT pull 0 inbound"
   );
   assert.equal(merge.mergedValues[1][32], 16500, "Authoritative Supabase revenue must remain 16500");
-  assert.equal(merge.mergedValues[1][33], 13650, "Authoritative Supabase direct_costs must remain 13650");
+  assert.equal(merge.mergedValues[1][33], 12000, "Authoritative Supabase direct_costs must remain 12000");
   assert.equal(merge.mergedValues[1][37], "1-Jul-26", "Authoritative Supabase start_date must remain preserved");
   assert.equal(merge.mergedValues[1][38], "15-Sep-26", "Authoritative Supabase end_date must remain preserved");
 
@@ -748,13 +728,13 @@ test("Cat35.6: directRelationalProjection guards missing JobCosting Confirmed fo
     .select("revenue, direct_costs, start_date, end_date, jc_contractor_costs")
     .eq("id", jcJobId);
   assert.equal(storedRows?.[0]?.revenue, 16500);
-  assert.equal(storedRows?.[0]?.direct_costs, 13650);
+  assert.equal(storedRows?.[0]?.direct_costs, 12000);
   assert.equal(storedRows?.[0]?.jc_contractor_costs, 12000);
   assert.equal(storedRows?.[0]?.start_date, "1-Jul-26");
   assert.equal(storedRows?.[0]?.end_date, "15-Sep-26");
 });
 
-test("Cat35.7: directRelationalProjection ignores static non-editable Pipeline AG/AH/AL/AM values on Sheet", async () => {
+test("Cat35.7: directRelationalProjection ignores static non-editable Pipeline AH & retired F:J values on Sheet", async () => {
   const f = buildPureRelationalPhase9TenantFixture();
   f.tables.tenant_key_info[0].job_costing_style = "JobCosting";
   const pipeJobId = makeSyntheticUuid(9561);
@@ -778,10 +758,7 @@ test("Cat35.7: directRelationalProjection ignores static non-editable Pipeline A
       start_date: "1-Feb-27",
       end_date: "31-Mar-27",
       is_job_costing: true,
-      jc_start_date: "1-Feb-27",
-      jc_end_date: "31-Mar-27",
-      jc_job_revenue: 55000,
-      raw_scalars: { 0: "Channel 4", 1: "Commercial Strategy", 8: 55000, 32: 55000, 33: 45500 },
+      raw_scalars: { 0: "Channel 4", 1: "Commercial Strategy", 32: 55000, 33: 45500 },
       custom_formulas: {},
       field_formulas: {},
       semantic_formulas: {},
@@ -799,32 +776,27 @@ test("Cat35.7: directRelationalProjection ignores static non-editable Pipeline A
   const supaRow = Array(108).fill("");
   supaRow[0] = "Channel 4";
   supaRow[1] = "Commercial Strategy";
-  supaRow[5] = "1-Feb-27";
-  supaRow[6] = "31-Mar-27";
-  supaRow[8] = 55000;
   supaRow[32] = 55000;
   supaRow[33] = 45500;
   supaRow[37] = "1-Feb-27";
   supaRow[38] = "31-Mar-27";
 
-  // Simulate shifted static Sheet row where non-editable AG/AH hold stale numbers from another row
+  // Simulate shifted static Sheet row where non-editable AH (33) and retired F:J hold stale numbers
   const sheetRow = [...supaRow];
-  sheetRow[32] = 1234;
+  sheetRow[8] = 1234;
   sheetRow[33] = 567;
-  sheetRow[37] = "";
-  sheetRow[38] = "";
 
   const merge = computeThreeWayTabMerge({
     tabName: "Pipeline",
     baselineValues: [hdr, [], supaRow],
     sheetValues: [hdr, [], sheetRow],
-    sheetFormulas: [hdr, [], sheetRow], // No formulas on non-editable AG/AH/AL/AM
+    sheetFormulas: [hdr, [], sheetRow], // No formulas on non-editable AH / retired F:J
     supaValues: [hdr, [], supaRow],
     supaFormulas: [hdr, [], supaRow],
     directRelationalProjection: true,
   });
 
-  assert.equal(merge.mergedValues[2][32], 55000, "Shifted static Sheet AG must NOT overwrite Supabase revenue");
+  assert.equal(merge.mergedValues[2][32], 55000);
   assert.equal(merge.mergedValues[2][33], 45500, "Shifted static Sheet AH must NOT overwrite Supabase direct_costs");
   assert.equal(merge.mergedValues[2][37], "1-Feb-27");
   assert.equal(merge.mergedValues[2][38], "31-Mar-27");
@@ -1025,5 +997,165 @@ test("Cat35.11: buildCanonicalInsertedRowFormulaRequests_ rewrites BW/DC templat
     assert.ok(bwF.includes(`(N(AG${r1})+N(R${r1}))`), `BW row ${r1} AG/R mismatch: ${bwF}`);
     assert.ok(dcF.includes(`OR(A${r1}="", B${r1}="")`), `DC row ${r1} mismatch: ${dcF}`);
     assert.ok(dcF.includes(`AH${r1}-(N(BY${r1})+N(CF${r1})+N(CM${r1}))`), `DC row ${r1} AH/BY mismatch: ${dcF}`);
+  }
+});
+
+test("Cat35.12 (Phase 1 Unification): Col AG custom formula chain, bridge editability bounds, and BC/FI directCostsMismatch suppression", async () => {
+  const { evaluateJobSemanticFormulasInMemory } = await import(
+    "../../services/sheetBridge/sheetBridgeFormulaCompiler.js"
+  );
+  const { evaluateRelationalCrmDomain } = await import("../../services/relationalComparisonEngine.js");
+  const { buildMasterComparisonSeedGridsFromBundle } = await import("../../services/relationalMasterService.js");
+  const { loadPureAutomatorRepo } = await import("../../services/automators/relationalAutomatorRepo.js");
+
+  // 1. Custom Col AG formula (=9750-AG37 style) feeding M (=AG/D12) -> K (=M*D13) -> AH (=if(K+Q=0,"",K+Q))
+  const peerJob = {
+    id: makeSyntheticUuid(9590),
+    tab_type: "confirmed",
+    sheet_row_num: 37,
+    is_job_costing: true,
+    revenue: 6555,
+    raw_scalars: {},
+    semantic_formulas: {},
+  };
+  const customAgJob = {
+    id: makeSyntheticUuid(9591),
+    tab_type: "confirmed",
+    sheet_row_num: 38,
+    is_job_costing: true,
+    revenue: 0,
+    jc_external_costs: 100,
+    direct_costs: 0,
+    raw_scalars: {},
+    custom_formulas: {
+      "0:32": "=43750+31500",
+    },
+    semantic_formulas: {
+      revenue: `=9750-@{job_ref.${peerJob.id}.revenue}`,
+      jc_equiv_days: "=@{job.revenue}/@{keyinfo.standard_charge_out_rate}",
+      jc_contractor_costs: "=@{job.jc_equiv_days}*@{keyinfo.contractor_day_rate}",
+      jc_equiv_contractor_costs: "=@{job.jc_equiv_days}*@{keyinfo.contractor_day_rate}",
+      jc_contractor_costs_check: "=@{job.jc_equiv_contractor_costs}-@{job.jc_contractor_costs}",
+      direct_costs: '=if(@{job.jc_contractor_costs}+@{job.jc_external_costs}=0,"",@{job.jc_contractor_costs}+@{job.jc_external_costs})',
+    },
+  };
+  const evalChain = evaluateJobSemanticFormulasInMemory({
+    job: customAgJob,
+    tenantKeyInfo: { standard_charge_out_rate: 2750, contractor_day_rate: 2000 },
+    peerData: {
+      jobsById: new Map([
+        [peerJob.id, peerJob],
+        [customAgJob.id, customAgJob],
+      ]),
+    },
+  });
+  assert.equal(evalChain.job.revenue, 3195, "9750 - 6555 evaluates AG revenue cleanly");
+  assert.ok(Math.abs(evalChain.job.jc_contractor_costs - (3195 / 2750) * 2000) < 0.02);
+  assert.ok(Math.abs(evalChain.job.direct_costs - ((3195 / 2750) * 2000 + 100)) < 0.02);
+
+  // 2. isCellInEditableBridgePosition allows AG/AL/AM/AN (32,37,38,39) & K/Q/R while blocking retired & formula cols
+  for (const editableCol of [10, 16, 17, 32, 37, 38, 39]) {
+    assert.equal(
+      isCellInEditableBridgePosition("Confirmed", 2, editableCol, { isJobCosting: true }),
+      true,
+      `Confirmed JC col ${editableCol} must be editable in bridge`
+    );
+  }
+  assert.equal(isCellInEditableBridgePosition("Pipeline", 2, 17, { isJobCosting: true }), false, "Pipeline Col R stays blocked");
+  for (const blockedCol of [5, 6, 7, 8, 9, 12, 13, 14, 19, 20, 21, 23, 24, 27, 33]) {
+    assert.equal(
+      isCellInEditableBridgePosition("Confirmed", 2, blockedCol, { isJobCosting: true }),
+      false,
+      `Confirmed JC col ${blockedCol} must be blocked in bridge`
+    );
+  }
+
+  // 3. CRMComp evaluation suppresses directCostsMismatch (BC Left & FI Right) on Job Costing
+  const f = buildPureRelationalPhase9TenantFixture();
+  f.tables.tenant_key_info[0].job_costing_style = "JobCosting";
+  const jobIdConf = makeSyntheticUuid(9592);
+  const jobIdPipe = makeSyntheticUuid(9593);
+  f.tables.pulse_jobs = [
+    {
+      ...f.tables.pulse_jobs[0],
+      id: jobIdConf,
+      tab_type: "confirmed",
+      sheet_row_num: 2,
+      project_code: "JC-CONF-DC",
+      revenue: 10000,
+      direct_costs: 7272.73,
+      start_date: "1-Aug-26",
+      end_date: "31-Oct-26",
+      is_job_costing: true,
+    },
+    {
+      ...f.tables.pulse_jobs[1],
+      id: jobIdPipe,
+      tab_type: "pipeline",
+      sheet_row_num: 3,
+      project_code: "JC-PIPE-DC",
+      revenue: 10000,
+      direct_costs: 7272.73,
+      start_date: "1-Sep-26",
+      end_date: "30-Nov-26",
+      likelihood_pct: 0.5,
+      is_job_costing: true,
+    },
+  ];
+  f.tables.crm_deals_raw = [
+    {
+      id: makeSyntheticUuid(9594),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      project_code: "JC-CONF-DC",
+      company_name: "Conf Co",
+      deal_name: "Conf Job",
+      revenue: 10000,
+      direct_costs: 0,
+      start_date: "2026-08-01",
+      end_date: "2026-10-31",
+      likelihood: 1,
+      stage: "Won",
+      deal_type: "Project",
+      raw_row: ["Conf Co", "Conf Job", "JC-CONF-DC", 10000, 0, "2026-08-01", "2026-10-31", 1, "Won", "Project", "", "", "", "Yes", ""],
+    },
+    {
+      id: makeSyntheticUuid(9595),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      project_code: "JC-PIPE-DC",
+      company_name: "Pipe Co",
+      deal_name: "Pipe Job",
+      revenue: 10000,
+      direct_costs: 0,
+      start_date: "2026-09-01",
+      end_date: "2026-11-30",
+      likelihood: 0.5,
+      stage: "Proposal",
+      deal_type: "Project",
+      raw_row: ["Pipe Co", "Pipe Job", "JC-PIPE-DC", 10000, 0, "2026-09-01", "2026-11-30", 0.5, "Proposal", "Project", "", "", "", "Yes", ""],
+    },
+  ];
+
+  const { resolveSupabaseSheetContext } = await import("../../services/masterEngineService.js");
+  makeStrictHarness(f);
+  const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
+  const repo = await loadPureAutomatorRepo(ctx, { includeConfirmed: true, includePipeline: true, includeMasterTables: ["crmDeals"] });
+  const seed = buildMasterComparisonSeedGridsFromBundle(repo.masterBundle);
+  const crmEval = evaluateRelationalCrmDomain({
+    clientId: repo.clientId,
+    clientName: repo.clientName,
+    masterBundle: repo.masterBundle,
+    confCalcsGrid: [],
+    pipeCalcsGrid: [],
+    dataChgAlertGrid: repo.masterBundle.config.data_chg_alert_grid,
+    keyInfoGrid: repo.masterBundle.config.master_key_info_grid,
+    crmListSeed: seed.CRMList,
+    crmCompSeed: seed.CRMComp,
+    crmMode: "Both",
+    entityInputs: repo.buildComparisonEntityInputs(),
+  });
+  for (const row of crmEval.flaggedRows) {
+    assert.equal(row.discrepancy_flags.directCostsMismatch, false, `JC row ${row.entity_key} must suppress directCostsMismatch`);
   }
 });

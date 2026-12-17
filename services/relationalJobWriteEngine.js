@@ -1779,7 +1779,7 @@ export async function reconcileJobPureEntityAdapter_({
     const nextContractor = computeJobCostingContractorFromBills({
       realAttachedBills,
       externalCosts: evalRes.job.jc_external_costs,
-      legacyPropSuccFeeAmt: evalRes.job.jc_prop_succ_fee_amt,
+      legacyPropSuccFeeAmt: 0,
     });
     const prevContractor = Number(evalRes.job.jc_contractor_costs);
     const hadContractorFormula =

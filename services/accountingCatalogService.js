@@ -67,6 +67,7 @@ import {
   syncOutgNotesAndTriggerRefresh_,
   cleanNoteBlockField_,
 } from "./workspaces.js";
+import { isOverridableJobCostingDefaultFormula_ } from "./formulaOverrideHelper.js";
 
 const MAX_BATCH_OPERATIONS = 50;
 const ALLOWED_LOOKBACK_MONTHS = new Set([3, 6, 12]);
@@ -1704,7 +1705,10 @@ export function buildRevenueOrBudgetWrites_(group, itemType, { updateJobRevenue,
   const parentRow = group.parentRow || group.allRows?.[parentRowNum - 1] || [];
   const isVarRet = isVariableRetainerRow(parentRow);
   const isJobCosting = isJobCostingStyle({ headers: group.allRows?.[0] || [] });
-  const hasFormulaAt = (colIdx) => String(formulaRow?.[colIdx] || "").trim().startsWith("=");
+  const hasFormulaAt = (colIdx) => {
+    const f = String(formulaRow?.[colIdx] || "").trim();
+    return f.startsWith("=") && !isOverridableJobCostingDefaultFormula_("Confirmed", colIdx, f, isJobCosting);
+  };
   let updatedRevenue;
   let updatedDirectCosts;
 
@@ -1712,17 +1716,8 @@ export function buildRevenueOrBudgetWrites_(group, itemType, { updateJobRevenue,
     const requestedBillable = Math.max(0, round2_(parseMoney_(newJobRevenue)));
     const rechargedExp = Math.max(0, round2_(parseMoney_(group.allRows?.[parentRowNum - 1]?.[17])));
     const pureFee = Math.max(0, round2_(requestedBillable - rechargedExp));
-    if (isJobCosting) {
-      if (!isVarRet || !hasFormulaAt(8)) {
-        writes.push({ range: `Confirmed!I${parentRowNum}`, values: [[pureFee]] });
-      }
-      if (!isVarRet || !hasFormulaAt(32)) {
-        writes.push({ range: `Confirmed!AG${parentRowNum}`, values: [[`=if(I${parentRowNum}=0,"",I${parentRowNum})`]] });
-      }
-    } else if (!isVarRet || !hasFormulaAt(32)) {
+    if (!isVarRet || !hasFormulaAt(32)) {
       writes.push({ range: `Confirmed!AG${parentRowNum}`, values: [[pureFee]] });
-    }
-    if (!isVarRet || (!isJobCosting && !hasFormulaAt(32)) || (isJobCosting && !hasFormulaAt(8))) {
       if (group.allRows?.[parentRowNum - 1]) {
         group.allRows[parentRowNum - 1][32] = pureFee;
       }

@@ -81,11 +81,8 @@ export default function JobsNewJobModal({
     (initialJobData?.isJobCosting ?? isJobCosting) &&
     !(projectRetainer === "Retainer" && isVariableRetainer)
   );
-  const [fixedVariable, setFixedVariable] = useState(initialJobData?.fixedVariable || "Fixed");
   const [contractorCosts, setContractorCosts] = useState(initialJobData?.contractorCosts || "");
   const [externalCosts, setExternalCosts] = useState(initialJobData?.externalCosts || "");
-  const [propSuccFeePct, setPropSuccFeePct] = useState(initialJobData?.propSuccFeePct || "");
-  const [propSuccFeeRec, setPropSuccFeeRec] = useState(initialJobData?.propSuccFeeRec || "");
   const [vat, setVat] = useState(initialJobData?.vat || "Yes");
   const [dateConfirmed, setDateConfirmed] = useState(initialJobData?.dateConfirmed || todayISO);
   const [startDate, setStartDate] = useState(initialJobData?.startDate || "");
@@ -158,11 +155,8 @@ export default function JobsNewJobModal({
       hasRechargedExpenses,
       rechargedExpenses,
       directCosts,
-      fixedVariable,
       contractorCosts,
       externalCosts,
-      propSuccFeePct,
-      propSuccFeeRec,
       vat,
       dateConfirmed,
       startDate,
@@ -358,19 +352,14 @@ export default function JobsNewJobModal({
       : (effChargeOut > 0 ? revNum / effChargeOut : 0);
     const equivContractorCosts = equivDays * effDayRate;
     const extCostsNum = parseFloat(String(externalCosts || "").replace(/[£$€,\s]/g, "")) || 0;
-    const succPctRaw = parseFloat(String(propSuccFeePct ?? "").replace(/[%,\s]/g, ""));
-    const succPct = !isNaN(succPctRaw) ? (succPctRaw > 1 ? succPctRaw / 100 : succPctRaw) : 0;
-    const propSuccFeeAmt = Math.max(0, revNum - extCostsNum) * succPct;
-    const totalDcNum = equivContractorCosts + extCostsNum + propSuccFeeAmt;
+    const totalDcNum = equivContractorCosts + extCostsNum;
     return {
       equivDaysFormatted: Number.isInteger(equivDays) ? String(equivDays) : equivDays.toFixed(2).replace(/\.?0+$/, ""),
       equivContractorFormatted: formatCurrency(equivContractorCosts),
-      propSuccFeeAmt,
-      propSuccFeeAmtFormatted: formatCurrency(propSuccFeeAmt),
       totalDcNum,
       totalDcFormatted: formatCurrency(totalDcNum),
     };
-  }, [revenue, contractorCosts, externalCosts, propSuccFeePct, standardChargeOutRate, contractorDayRate]);
+  }, [revenue, contractorCosts, externalCosts, standardChargeOutRate, contractorDayRate]);
 
   const parseModalDate = (dStr) => {
     if (!dStr) return null;
@@ -648,12 +637,8 @@ export default function JobsNewJobModal({
               : (directCosts === "" ? 0 : parseFloat(directCosts) || 0),
             ...(effectiveIsJobCosting
               ? {
-                  jobRevenue: revenue === "" ? 0 : parseFloat(revenue) || 0,
-                  fixedVariable: fixedVariable || "Fixed",
                   contractorCosts,
                   externalCosts,
-                  propSuccFeePct,
-                  propSuccFeeRec,
                 }
               : {}),
             vat,
@@ -1029,7 +1014,7 @@ export default function JobsNewJobModal({
                       color: "#334155",
                       fontWeight: "600",
                     }}
-                    title="Calculated from contractor costs, external costs, and any proposal success fee"
+                    title="Calculated from contractor costs and external costs"
                   >
                     {jcTotals.totalDcFormatted}
                   </div>
@@ -1101,92 +1086,48 @@ export default function JobsNewJobModal({
               </div>
             </div>
 
-            {effectiveIsJobCosting && (() => {
-              const existingFeePctNum = parseFloat(String(propSuccFeePct ?? "").replace(/[%,\s]/g, "")) || 0;
-              const showLegacyPropSuccFee = !commissionsEnabled || existingFeePctNum > 0;
-              return (
-                <div style={{ padding: "10px 12px", background: "#f8fafc", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px", gap: "8px", flexWrap: "wrap" }}>
-                    <div style={{ fontSize: "12px", fontWeight: "700", color: "#334155" }}>Job costing breakdown</div>
-                    <div style={{ fontSize: "12px", fontWeight: "700", color: "#0f172a" }}>
-                      Total direct costs (excl. VAT): {jcTotals.totalDcFormatted}
-                    </div>
-                  </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-                    <div>
-                      <label style={labelStyle}>Fixed or variable</label>
-                      <select
-                        style={inputStyle}
-                        value={fixedVariable}
-                        onChange={(e) => setFixedVariable(e.target.value)}
-                      >
-                        <option value="Fixed">Fixed</option>
-                        <option value="Variable">Variable</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label style={labelStyle}>Contractor costs (override)</label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        style={inputStyle}
-                        value={contractorCosts}
-                        onChange={(e) => setContractorCosts(e.target.value)}
-                        onBlur={(e) => {
-                          const s = String(e.target.value ?? "").trim();
-                          if (s !== "" && !isNaN(parseFloat(s))) setContractorCosts(parseFloat(s).toFixed(2));
-                        }}
-                        placeholder={`Auto (${jcTotals.equivDaysFormatted}d · ${jcTotals.equivContractorFormatted})`}
-                      />
-                    </div>
-                    <div style={!showLegacyPropSuccFee ? { gridColumn: "1 / -1" } : undefined}>
-                      <label style={labelStyle}>External costs</label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        style={inputStyle}
-                        value={externalCosts}
-                        onChange={(e) => setExternalCosts(e.target.value)}
-                        onBlur={(e) => {
-                          const s = String(e.target.value ?? "").trim();
-                          if (s !== "" && !isNaN(parseFloat(s))) setExternalCosts(parseFloat(s).toFixed(2));
-                        }}
-                        placeholder="0.00"
-                      />
-                    </div>
-                    {showLegacyPropSuccFee && (
-                      <>
-                        <div>
-                          <label style={labelStyle}>% prop. success fee</label>
-                          <input
-                            type="text"
-                            style={inputStyle}
-                            value={propSuccFeePct}
-                            onChange={(e) => setPropSuccFeePct(e.target.value)}
-                            placeholder="0%"
-                          />
-                        </div>
-                        <div style={{ gridColumn: "1 / -1" }}>
-                          <label style={labelStyle}>Prop. success fee rec.</label>
-                          <input
-                            type="text"
-                            style={inputStyle}
-                            value={propSuccFeeRec}
-                            onChange={(e) => setPropSuccFeeRec(e.target.value)}
-                            placeholder="Recipient name"
-                          />
-                          {jcTotals.propSuccFeeAmt > 0 && (
-                            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
-                              Fee: {jcTotals.propSuccFeeAmtFormatted}
-                            </div>
-                          )}
-                        </div>
-                      </>
-                    )}
+            {effectiveIsJobCosting && (
+              <div style={{ padding: "10px 12px", background: "#f8fafc", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px", gap: "8px", flexWrap: "wrap" }}>
+                  <div style={{ fontSize: "12px", fontWeight: "700", color: "#334155" }}>Job costing breakdown</div>
+                  <div style={{ fontSize: "12px", fontWeight: "700", color: "#0f172a" }}>
+                    Total direct costs (excl. VAT): {jcTotals.totalDcFormatted}
                   </div>
                 </div>
-              );
-            })()}
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                  <div>
+                    <label style={labelStyle}>Contractor costs (override)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      style={inputStyle}
+                      value={contractorCosts}
+                      onChange={(e) => setContractorCosts(e.target.value)}
+                      onBlur={(e) => {
+                        const s = String(e.target.value ?? "").trim();
+                        if (s !== "" && !isNaN(parseFloat(s))) setContractorCosts(parseFloat(s).toFixed(2));
+                      }}
+                      placeholder={`Auto (${jcTotals.equivDaysFormatted}d · ${jcTotals.equivContractorFormatted})`}
+                    />
+                  </div>
+                  <div>
+                    <label style={labelStyle}>External costs</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      style={inputStyle}
+                      value={externalCosts}
+                      onChange={(e) => setExternalCosts(e.target.value)}
+                      onBlur={(e) => {
+                        const s = String(e.target.value ?? "").trim();
+                        if (s !== "" && !isNaN(parseFloat(s))) setExternalCosts(parseFloat(s).toFixed(2));
+                      }}
+                      placeholder="0.00"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
 
             {status === "Confirmed" && (() => {
               const rechNum = hasRechargedExpenses ? (parseFloat(String(rechargedExpenses || "").replace(/[£$€,\s]/g, "")) || 0) : 0;

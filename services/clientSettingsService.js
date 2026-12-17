@@ -2364,17 +2364,16 @@ async function saveClientSettingsRelational_({
         const ensureLen = (r, c) => {
           while (headerRows[r].length <= c) headerRows[r].push("");
         };
-        ensureLen(3, 99);
+        ensureLen(3, 210);
         ensureLen(4, 210);
-        headerRows[4][66] = "Date job will start";
-        headerRows[4][67] = "Date job will end";
-        headerRows[4][69] = "Job revenue";
-        headerRows[3][93] = "Ignore";
-        headerRows[3][98] = "Ignore";
-        headerRows[3][99] = "Ignore";
-        headerRows[4][175] = "Date job will start";
-        headerRows[4][176] = "Date job will end";
-        headerRows[4][178] = "Job revenue";
+        for (const c of [66, 67, 69, 175, 176, 178]) {
+          headerRows[4][c] = "";
+        }
+        for (const c of [93, 98, 99, 202, 207, 208]) {
+          headerRows[3][c] = "";
+        }
+        headerRows[3][94] = "Ignore";
+        headerRows[3][203] = "Ignore";
         headerRows[4][209] = "% likel.";
         headerRows[4][210] = "Copied to confirmed tab?";
         nextCrmCompControls = { ...(nextCrmCompControls || {}), headerRows };
@@ -3416,33 +3415,31 @@ export async function saveClientSettings({
       });
 
       if (jcStyle === "JobCosting") {
-        // Ensure CRMComp JobCosting headers & ignore flags are provisioned on Master
+        // Ensure CRMComp uses unified standard Revenue/Start/End headers while Ignoring Direct Costs
         masterUpdates.push(
-          { range: "CRMComp!BO5:BP5", values: [["Date job will start", "Date job will end"]] },
-          { range: "CRMComp!BR5", values: [["Job revenue"]] },
-          { range: "CRMComp!CP4", values: [["Ignore"]] },
-          { range: "CRMComp!CU4:CV4", values: [["Ignore", "Ignore"]] },
-          { range: "CRMComp!FT5:FU5", values: [["Date job will start", "Date job will end"]] },
-          { range: "CRMComp!FW5", values: [["Job revenue"]] },
+          { range: "CRMComp!BO5:BP5", values: [["", ""]] },
+          { range: "CRMComp!BR5", values: [[""]] },
+          { range: "CRMComp!CP4:CQ4", values: [["", "Ignore"]] },
+          { range: "CRMComp!CU4:CV4", values: [["", ""]] },
+          { range: "CRMComp!FT5:FU5", values: [["", ""]] },
+          { range: "CRMComp!FW5", values: [[""]] },
+          { range: "CRMComp!GU4:GV4", values: [["", "Ignore"]] },
+          { range: "CRMComp!GZ4:HA4", values: [["", ""]] },
           { range: "CRMComp!HB5:HC5", values: [["% likel.", "Copied to confirmed tab?"]] }
         );
 
-        // If Client Sheet has not yet been provisioned with JobCosting headers in F1:AB1, provision headers & Row 2 formulas
+        // If Client Sheet has not yet been provisioned with active JobCosting breakdown headers, provision K/M:O/Q & active formulas
         if (clientSheetId) {
           try {
             const hdrCheck = await withRetry(() => sheets.spreadsheets.values.batchGet({
               spreadsheetId: clientSheetId,
-              ranges: ["Confirmed!F1", "Pipeline!F1"],
+              ranges: ["Confirmed!K1", "Pipeline!K1"],
               valueRenderOption: "FORMATTED_VALUE",
             }));
-            const confF1 = String(hdrCheck.data?.valueRanges?.[0]?.values?.[0]?.[0] || "").trim().toLowerCase();
-            const pipeF1 = String(hdrCheck.data?.valueRanges?.[1]?.values?.[0]?.[0] || "").trim().toLowerCase();
-            const confHeadersFtoV = [[
-              "Date job will start",
-              "Date job will end",
-              "Fixed / variable",
-              "Job revenue",
-              "",
+            const confK1 = String(hdrCheck.data?.valueRanges?.[0]?.values?.[0]?.[0] || "").trim().toLowerCase();
+            const pipeK1 = String(hdrCheck.data?.valueRanges?.[1]?.values?.[0]?.[0] || "").trim().toLowerCase();
+            const jcHeadersFtoRConf = [[
+              "", "", "", "", "",
               "Contractor costs",
               "",
               "Equiv no of days in project",
@@ -3450,34 +3447,34 @@ export async function saveClientSettings({
               "Cont. costs check",
               "",
               "External costs",
-              "Rechgd exp",
-              "",
-              "% prop succ fee",
-              "£ prop succ fee",
-              "Prop succ. fee rec",
+              "Recharged expenses (excl VAT)",
             ]];
-            const pipeHeadersFtoI = [[
-              "Date job will start",
-              "Date job will end",
+            const jcHeadersFtoRPipe = [[
+              "", "", "", "", "",
+              "Contractor costs",
               "",
-              "Job revenue",
+              "Equiv no of days in project",
+              "Equiv contr costs",
+              "Cont. costs check",
+              "",
+              "External costs",
+              "",
             ]];
-            if (confF1 !== "date job will start") {
+            if (confK1 !== "contractor costs") {
               clientUpdates.push(
-                { range: "Confirmed!F1:V1", values: confHeadersFtoV },
+                { range: "Confirmed!F1:R1", values: jcHeadersFtoRConf },
                 { range: "Confirmed!K2", values: [["=M2*KeyInfo!$D$13"]] },
-                { range: "Confirmed!M2:O2", values: [["=I2/KeyInfo!$D$12", "=M2*KeyInfo!$D$13", "=N2-K2"]] },
-                { range: "Confirmed!U2", values: [["=(I2-Q2)*T2"]] },
-                { range: "Confirmed!AG2:AH2", values: [['=if(I2=0,"",I2)', '=if(K2+Q2+U2=0,"",K2+Q2+U2)']] },
-                { range: "Confirmed!AL2:AM2", values: [["=F2", "=G2"]] },
+                { range: "Confirmed!M2:O2", values: [["=AG2/KeyInfo!$D$12", "=M2*KeyInfo!$D$13", "=N2-K2"]] },
+                { range: "Confirmed!AH2", values: [['=if(K2+Q2=0,"",K2+Q2)']] },
                 { range: "Confirmed!AO2", values: [['=if(AL2>AM2,"Err","")']] }
               );
             }
-            if (pipeF1 !== "date job will start") {
+            if (pipeK1 !== "contractor costs") {
               clientUpdates.push(
-                { range: "Pipeline!F1:I1", values: pipeHeadersFtoI },
-                { range: "Pipeline!AG2:AH2", values: [["=I2", '=if(AG2="","",((AG2/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG2*0.1))']] },
-                { range: "Pipeline!AL2:AM2", values: [["=F2", "=G2"]] },
+                { range: "Pipeline!F1:R1", values: jcHeadersFtoRPipe },
+                { range: "Pipeline!K2", values: [["=M2*KeyInfo!$D$13"]] },
+                { range: "Pipeline!M2:O2", values: [["=AG2/KeyInfo!$D$12", "=M2*KeyInfo!$D$13", "=N2-K2"]] },
+                { range: "Pipeline!AH2", values: [['=if(K2+Q2=0,"",K2+Q2)']] },
                 { range: "Pipeline!AO2", values: [['=if(AL2>AM2,"Err","")']] }
               );
             }

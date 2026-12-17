@@ -87,26 +87,26 @@ const JC_JOB_COL_TO_FIELD = Object.freeze({
   2: "project_code", // C
   3: "date_confirmed", // D
   4: "lead_source", // E
-  5: "jc_start_date", // F (JC start)
-  6: "jc_end_date", // G (JC end)
-  7: "jc_fixed_variable", // H
-  8: "jc_job_revenue", // I (JC job_revenue)
-  9: "jc_likelihood_input", // J (JC likelihood_input)
+  5: "jc_start_date", // F (pre-cutover compile safety)
+  6: "jc_end_date", // G (pre-cutover compile safety)
+  7: "jc_fixed_variable", // H (pre-cutover compile safety)
+  8: "jc_job_revenue", // I (pre-cutover compile safety)
+  9: "jc_likelihood_input", // J (pre-cutover compile safety)
   10: "jc_contractor_costs", // K (JC contractor_costs)
-  12: "jc_equiv_days", // M (JC equiv days = I/KeyInfo!$D$12)
-  13: "jc_equiv_contractor_costs", // N (JC equiv contractor costs = M*KeyInfo!$D$13)
+  12: "jc_equiv_days", // M (=AG/KeyInfo!$D$12)
+  13: "jc_equiv_contractor_costs", // N (=M*KeyInfo!$D$13)
   14: "jc_contractor_costs_check", // O (=N-K)
   16: "jc_external_costs", // Q
   17: "recharged_expenses", // R
-  19: "jc_prop_succ_fee_pct", // T
-  20: "jc_prop_succ_fee_amt", // U (=(I-Q)*T)
-  21: "jc_prop_succ_fee_rec", // V
-  23: "jc_col_x", // X
-  24: "jc_col_y", // Y (=I*X)
-  27: "jc_inv_no", // AB
+  19: "jc_prop_succ_fee_pct", // T (pre-cutover compile safety)
+  20: "jc_prop_succ_fee_amt", // U (pre-cutover compile safety)
+  21: "jc_prop_succ_fee_rec", // V (pre-cutover compile safety)
+  23: "jc_col_x", // X (pre-cutover compile safety)
+  24: "jc_col_y", // Y (pre-cutover compile safety)
+  27: "jc_inv_no", // AB (pre-cutover compile safety)
   30: "uneven_split", // AE
-  32: "revenue", // AG (computed total)
-  33: "direct_costs", // AH (computed direct costs)
+  32: "revenue", // AG
+  33: "direct_costs", // AH (=if(K+Q=0,"",K+Q))
   34: "vat_applicable", // AI
   35: "job_type", // AJ
   36: "product_line", // AK

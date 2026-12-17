@@ -1690,12 +1690,12 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             ["B", strVal(d.jobName)],
             ["C", strVal(d.projectCode)],
             ["D", toSheetDateFormat(new Date())],
-            ["F", strVal(d.startDate)],
-            ["G", strVal(d.endDate)],
-            ["I", numVal(d.revenue)],
-            ...(writeTab === "Pipeline" && strVal(d.likelihood) ? [["J", strVal(d.likelihood)]] : []),
+            ["AG", numVal(d.revenue)],
             ["AI", strVal(d.vatYesNo || "No")],
             ["AJ", strVal(d.projectType || "Project")],
+            ["AL", strVal(d.startDate)],
+            ["AM", strVal(d.endDate)],
+            ...(writeTab === "Pipeline" && strVal(d.likelihood) ? [["AN", strVal(d.likelihood)]] : []),
             // Inv1
             ["AP", numVal(d.inv1Amount)],
             ["AQ", strVal(d.inv1Ref)],
@@ -1824,14 +1824,10 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         if (revFormulaProtected || dirCostTotalProtected) return true;
         if (isJobCostingTabForCreate) {
           return (
-            colIdx0 === 10 ||
-            (colIdx0 >= 12 && colIdx0 <= 14) ||
-            colIdx0 === 20 ||
-            colIdx0 === 24 ||
-            colIdx0 === 32 ||
-            colIdx0 === 33 ||
-            colIdx0 === 37 ||
-            colIdx0 === 38
+            (colIdx0 >= 5 && colIdx0 <= 15) ||
+            (colIdx0 >= 18 && colIdx0 <= 29 && !(writeTab === "Confirmed" && colIdx0 === 17)) ||
+            colIdx0 === 31 ||
+            colIdx0 === 33
           );
         }
         return (colIdx0 >= 5 && colIdx0 <= 29 && !(writeTab === "Confirmed" && colIdx0 === 17)) || colIdx0 === 31;
@@ -2755,13 +2751,6 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             console.warn(`Header lookup skipped for ${writeTab}:`, hdrErr.message);
           }
         }
-        if (isJobCostingWriteTab && writeTab === "Pipeline") {
-          for (const u of cellUpdates) {
-            if (/^AN(\d+)$/i.test(String(u.cell || ""))) {
-              u.cell = String(u.cell).replace(/^AN(\d+)$/i, "J$1");
-            }
-          }
-        }
       }
 
       const protectedOutgoingsRows = new Set();
@@ -2798,15 +2787,10 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         if (revFormulaProtected || dirCostTotalProtected) return true;
         if (isJobCostingWriteTab) {
           return (
-            colIdx0 === 10 ||
-            (colIdx0 >= 12 && colIdx0 <= 14) ||
-            colIdx0 === 20 ||
-            colIdx0 === 24 ||
-            colIdx0 === 32 ||
-            colIdx0 === 33 ||
-            colIdx0 === 37 ||
-            colIdx0 === 38 ||
-            (writeTab === "Pipeline" && colIdx0 === 39)
+            (colIdx0 >= 5 && colIdx0 <= 15) ||
+            (colIdx0 >= 18 && colIdx0 <= 29 && !(writeTab === "Confirmed" && colIdx0 === 17)) ||
+            colIdx0 === 31 ||
+            colIdx0 === 33
           );
         }
         return (colIdx0 >= 5 && colIdx0 <= 29 && !(writeTab === "Confirmed" && colIdx0 === 17)) || colIdx0 === 31;
@@ -2955,17 +2939,9 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
                 const targetFeeRevenue = Math.max(0, Math.round((newInvAmt - newInvRech) * 100) / 100);
                 if (!acceptNormGroup.allRows[pRowNum - 1]) acceptNormGroup.allRows[pRowNum - 1] = [];
                 acceptNormGroup.allRows[pRowNum - 1][32] = targetFeeRevenue;
-                if (isJobCostingWriteTab) {
-                  acceptNormGroup.allRows[pRowNum - 1][8] = targetFeeRevenue;
-                  finalBatchData = mergeSlotBatchWrites_(finalBatchData, [
-                    { range: `Confirmed!I${pRowNum}`, values: [[targetFeeRevenue]] },
-                    { range: `Confirmed!AG${pRowNum}`, values: [[`=if(I${pRowNum}=0,"",I${pRowNum})`]] },
-                  ]);
-                } else {
-                  finalBatchData = mergeSlotBatchWrites_(finalBatchData, [
-                    { range: `Confirmed!AG${pRowNum}`, values: [[targetFeeRevenue]] },
-                  ]);
-                }
+                finalBatchData = mergeSlotBatchWrites_(finalBatchData, [
+                  { range: `Confirmed!AG${pRowNum}`, values: [[targetFeeRevenue]] },
+                ]);
                 didLegacyUpdateJobRevenue = true;
               }
             }

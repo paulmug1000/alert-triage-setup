@@ -539,14 +539,10 @@ export function buildCanonicalInsertedRowFormulaRequests_({
     if (isJobCosting) {
       cellEntries.push(
         [10, `=M${r1}*KeyInfo!$D$13`],
-        [12, `=I${r1}/KeyInfo!$D$12`],
+        [12, `=AG${r1}/KeyInfo!$D$12`],
         [13, `=M${r1}*KeyInfo!$D$13`],
         [14, `=N${r1}-K${r1}`],
-        [20, `=(I${r1}-Q${r1})*T${r1}`],
-        [32, `=if(I${r1}=0,"",I${r1})`],
-        [33, `=if(K${r1}+Q${r1}+U${r1}=0,"",K${r1}+Q${r1}+U${r1})`],
-        [37, `=F${r1}`],
-        [38, `=G${r1}`]
+        [33, `=if(K${r1}+Q${r1}=0,"",K${r1}+Q${r1})`]
       );
     }
     cellEntries.push(

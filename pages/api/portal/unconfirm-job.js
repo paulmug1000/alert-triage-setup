@@ -497,7 +497,7 @@ export default async function handler(req, res) {
       childA_AM[3] = "";
       childA_AM[17] = "";
       if (isJobCosting) {
-        for (const c of [5, 6, 7, 8, 9, 11, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 28, 29, 31]) {
+        for (const c of [5, 6, 7, 8, 9, 11, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 31, 32, 37, 38]) {
           childA_AM[c] = "";
         }
         childA_AM = rewriteRowFormulasToTargetRow(

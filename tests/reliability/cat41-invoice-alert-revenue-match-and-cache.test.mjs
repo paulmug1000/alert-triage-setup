@@ -422,7 +422,7 @@ test("Cat41.3: applyTriageCellUpdatesDirect keeps job revenue (and blocks variab
   assert.equal(Number(mJobAfter.revenue), 4000, "Multi-invoice job revenue must not be overwritten server-side");
 });
 
-test("Cat41.4: applyTriageCellUpdatesDirect updates jc_job_revenue and preserves =if(I2=0,\"\",I2) on Job Costing jobs", async () => {
+test("Cat41.4: applyTriageCellUpdatesDirect updates unified revenue on Job Costing jobs", async () => {
   const f = makePureRelFixture();
   const jobId = makeSyntheticUuid(41021);
   const invId = makeSyntheticUuid(41022);
@@ -454,7 +454,7 @@ test("Cat41.4: applyTriageCellUpdatesDirect updates jc_job_revenue and preserves
   assert.equal(res.success, true);
   assert.equal(res.updatedJobRevenue, true);
   const jobRow = h.supabase.__getRows("pulse_jobs").find((j) => j.id === jobId);
-  assert.equal(Number(jobRow.jc_job_revenue), 3750);
+  assert.equal(jobRow.jc_job_revenue, null);
   assert.equal(Number(jobRow.revenue), 3750);
 });
 

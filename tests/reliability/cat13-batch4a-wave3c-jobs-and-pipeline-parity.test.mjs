@@ -284,11 +284,8 @@ test("Cat13.1 (Jobs C2, C3, C5, C9, H5, H6, H8, H10, H11, M2, M10): updateJobFie
     project_code: "",
     is_job_costing: true,
     likelihood_pct: 0.5,
-    jc_likelihood_input: 0.5,
     raw_scalars: {},
-    custom_formulas: {
-      "0:39": "=J5",
-    },
+    custom_formulas: {},
     extra_fields: {},
     cell_notes: {},
     field_formulas: {},
@@ -298,7 +295,7 @@ test("Cat13.1 (Jobs C2, C3, C5, C9, H5, H6, H8, H10, H11, M2, M10): updateJobFie
   const h = makeStrictHarness(f);
   h.rawSheets.__failNext({ method: "*", error: new Error("Should not call Google Sheets in Cat13.1") });
 
-  // 1) C2: Update Revenue on Row 6 JobCosting job while K = 400 explicit contractor cost exists -> K must stay 400 (not overwritten by formula) & AG formula remains anchored cleanly
+  // 1) C2: Update Revenue on Row 6 JobCosting job while K = 400 explicit contractor cost exists -> K must stay 400 (not overwritten by formula) & direct AG updates revenue cleanly
   const jcRes = await updateJobFieldDirect({
     clientSheetId: f.clientSheetId,
     clientName: f.clientName,
@@ -313,7 +310,7 @@ test("Cat13.1 (Jobs C2, C3, C5, C9, H5, H6, H8, H10, H11, M2, M10): updateJobFie
   const jcRowAfter = h.supabase.__getRows("pulse_jobs").find((j) => j.id === jcJobId);
   assert.equal(jcRowAfter.direct_costs, 400, "C2: explicit contractor cost in Col K preserved on AG update");
   assert.equal(jcRowAfter.revenue, 2500, "C2: JC revenue updated to 2500");
-  assert.equal(jcRowAfter.custom_formulas?.["0:32"], '=if(I6=0,"",I6)', "C2: Row 6 JC formula cell reference anchored to I6");
+  assert.equal(jcRowAfter.custom_formulas?.["0:32"], undefined, "C2: legacy AG=if(I...) mirror cleared on Phase 1 unified AG write");
 
   // 2) C3: Non-double-subtracted rowDelta in updateJobFieldsDirect on Row 6 JC job updating AG + placeholder shift check
   const jcBatchRes = await updateJobFieldsDirect({
@@ -406,7 +403,7 @@ test("Cat13.1 (Jobs C2, C3, C5, C9, H5, H6, H8, H10, H11, M2, M10): updateJobFie
   assert.equal(updatedRetJob.extra_fields?.["1:1"], "Monthly Care Pro", "H8: child extra_fields Col B synced");
   assert.equal(updatedRetJob.extra_fields?.["1:34"], "No", "H8: child extra_fields Col AI synced");
 
-  // 6) H11: Pipeline JC AN -> J redirect updates BOTH jc_likelihood_input and likelihood_pct
+  // 6) H11: Pipeline JC AN updates unified likelihood_pct directly (legacy jc_likelihood_input retired)
   const pipeLRes = await updateJobFieldDirect({
     clientSheetId: f.clientSheetId,
     clientName: f.clientName,
@@ -418,8 +415,8 @@ test("Cat13.1 (Jobs C2, C3, C5, C9, H5, H6, H8, H10, H11, M2, M10): updateJobFie
   });
   assert.equal(pipeLRes.handled, true);
   const updatedJcPipe = h.supabase.__getRows("pulse_jobs").find((j) => j.id === jcPipeJobId);
-  assert.equal(updatedJcPipe.jc_likelihood_input, 0.8, "H11: jc_likelihood_input updated");
-  assert.equal(updatedJcPipe.likelihood_pct, 0.8, "H11: likelihood_pct synced alongside jc_likelihood_input");
+  assert.equal(updatedJcPipe.jc_likelihood_input ?? null, null, "Phase 1: retired jc_likelihood_input stays null/unset");
+  assert.equal(updatedJcPipe.likelihood_pct, 0.8, "H11: likelihood_pct updated directly on AN edit");
 
   assert.equal(h.rawSheets.__calls.length, 0, "Zero Google Sheets calls in Cat13.1");
 });

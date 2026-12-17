@@ -338,8 +338,8 @@ test("Cat9.2: isNoEndDateSentinel(55153) & reconcileAndPersistJobSlotsDirect_ ev
     normalizeKind: "invoice",
     repackSlots: true,
     mutateProjectedGridFn: async ({ writeCell, appendVirtualChildRow }) => {
-      // Mutate Job Revenue (Col I = idx 8) on virtual Row 2 -> JC formula =if(I2=0,"",I2) must evaluate to 600
-      writeCell(1, 8, 600);
+      // Mutate unified Revenue (Col AG = idx 32) on virtual Row 2 -> M/K/AH evaluate cleanly and direct revenue updates to 600
+      writeCell(1, 32, 600);
       // Blank invoice slot 1 on virtual Row 2 so stale note-carrying slot becomes empty
       for (let c = 41; c <= 47; c++) writeCell(1, c, "");
       // Write direct cost slot 1 on child Row 3 (r0 = 2, row_offset = 1 -> period0Id) with lowercase "ext-99"
@@ -373,8 +373,7 @@ test("Cat9.2: isNoEndDateSentinel(55153) & reconcileAndPersistJobSlotsDirect_ ev
   });
 
   assert.equal(reconcRes.handled, true);
-  assert.equal(reconcRes.job.revenue, 600, "In-memory JC formula =if(I5=0,'',I5) must evaluate I2=600 cleanly");
-  assert.equal(reconcRes.job.custom_formulas?.["0:32"], '=if(I5=0,"",I5)', "JC formula shifted symmetrically back to Row 5");
+  assert.equal(reconcRes.job.revenue, 600, "In-memory unified Col AG edit updates revenue to 600 cleanly");
   const appendedOffset = reconcRes.mutRes?.appendedChildOffset;
   assert.equal(reconcRes.job.extra_fields?.[`${appendedOffset}:34`], "Yes", "Appended child row Col 34 (AI VAT) preserved");
 
@@ -730,7 +729,7 @@ test("Cat9.3: moveAccountingItemToJobDirect preserves source-job fields & restor
   assert.equal(batchRes.unassignedCount, 1);
 
   const jcJobAfter = supabase.__getRows("pulse_jobs").find((j) => j.id === jcJobId);
-  assert.equal(jcJobAfter.revenue, 2400, "Batch updateJobRevenue on non-Row-2 JC job updates revenue cleanly via standardized I2");
+  assert.equal(jcJobAfter.revenue, 2400, "Batch updateJobRevenue on non-Row-2 JC job updates revenue cleanly via unified AG");
   const jcInvsAfter = supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === jcJobId);
   assert.equal(
     jcInvsAfter.some((i) => i.row_offset === 1 && i.slot_index === 0 && Number(i.amount) > 0 && i.invoice_ref !== "INV-UNASSIGN-1"),

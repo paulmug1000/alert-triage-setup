@@ -1165,17 +1165,17 @@ export async function handleGetAllClientJobs(req, res, sheets) {
           startDate: colVal(row, 37), endDate: colVal(row, 38),
           rechargedExpenses: currentTab === "Confirmed" ? colVal(row, 17) : "",
           ...(isJobCosting ? {
-            fixedVariable: colVal(row, 7),
-            jobRevenue: colVal(row, 8),
+            fixedVariable: "",
+            jobRevenue: colVal(row, 32),
             contractorCosts: colVal(row, 10),
             equivDays: colVal(row, 12),
             equivContractorCosts: colVal(row, 13),
             contractorCostsCheck: colVal(row, 14),
             externalCosts: colVal(row, 16),
-            propSuccFeePct: colVal(row, 19),
-            propSuccFeeAmt: colVal(row, 20),
-            propSuccFeeRec: colVal(row, 21),
-            invNo: colVal(row, 27),
+            propSuccFeePct: "",
+            propSuccFeeAmt: "",
+            propSuccFeeRec: "",
+            invNo: "",
           } : {}),
           ...(relLookup?.jobsByTabAndRow?.get(`${currentTab.toLowerCase()}:${rowNum}`)?.extra_fields?._matchContractorToBills
             ? { matchContractorToBills: true }
@@ -1915,7 +1915,7 @@ export async function handleUpdateJobField(req, res, sheets) {
           hasExplicitContractorCosts: writeCol === "K" && String(safeValue || "").trim() !== ""
         });
         for (const [fCol, fStr] of Object.entries(jcFormulas)) {
-          if (["AG", "AH", "AL", "AM", "M", "N", "O", "U", "AO"].includes(fCol)) {
+          if (["AH", "M", "N", "O", "AO"].includes(fCol)) {
             const fIdx = fCol.split("").reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
             if (
               shouldStampJobCostingFormulaCol_({
@@ -2701,7 +2701,7 @@ export async function handleUpdateJobFields(req, res, sheets) {
         hasExplicitContractorCosts: Boolean(writtenColsParentLegacy.has("K") && costUpdate && String(costUpdate.value || "").trim() !== "")
       });
       for (const [fCol, fStr] of Object.entries(jcFormulas)) {
-        if (["AG", "AH", "AL", "AM", "M", "N", "O", "U", "AO"].includes(fCol)) {
+        if (["AH", "M", "N", "O", "AO"].includes(fCol)) {
           const fIdx = fCol.split("").reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
           if (
             shouldStampJobCostingFormulaCol_({
@@ -3466,9 +3466,9 @@ export async function handleCreateJobFromInvoice(req, res, sheets) {
 
     if (isJobCosting) {
       updateData.push(
-        { range: `Confirmed!F${newRow}`, values: [[resolvedStartStr]] },
-        { range: `Confirmed!G${newRow}`, values: [[resolvedEndStr]] },
-        { range: `Confirmed!I${newRow}`, values: [[parsedRev]] },
+        { range: `Confirmed!AG${newRow}`, values: [[parsedRev]] },
+        { range: `Confirmed!AL${newRow}`, values: [[resolvedStartStr]] },
+        { range: `Confirmed!AM${newRow}`, values: [[resolvedEndStr]] },
       );
       if (parsedDir > 0) {
         updateData.push({ range: `Confirmed!K${newRow}`, values: [[parsedDir]] });
@@ -4012,13 +4012,10 @@ export async function handleAddNewJob(req, res, sheets) {
 
     if (isJobCosting) {
       updateData.push(
-        { range: `${targetTab}!F${targetRow}`, values: [[resolvedStartStr]] },
-        { range: `${targetTab}!G${targetRow}`, values: [[resolvedEndDate]] },
-        { range: `${targetTab}!I${targetRow}`, values: [[parsedRev]] },
+        { range: `${targetTab}!AG${targetRow}`, values: [[parsedRev]] },
+        { range: `${targetTab}!AL${targetRow}`, values: [[resolvedStartStr]] },
+        { range: `${targetTab}!AM${targetRow}`, values: [[resolvedEndDate]] },
       );
-      if (jobData.fixedVariable !== undefined) {
-        updateData.push({ range: `${targetTab}!H${targetRow}`, values: [[formatTextForSheetUserEntered(jobData.fixedVariable || "")]] });
-      }
       const hasExplicitContractor =
         (jobData.contractorCosts !== undefined && String(jobData.contractorCosts).trim() !== "") ||
         (jobData.contractorCosts === undefined && parsedDir > 0);
@@ -4033,19 +4030,6 @@ export async function handleAddNewJob(req, res, sheets) {
           range: `${targetTab}!Q${targetRow}`,
           values: [[parseFloat(String(jobData.externalCosts).replace(/[£$€,\s]/g, "")) || 0]],
         });
-      }
-      if (jobData.propSuccFeePct !== undefined && String(jobData.propSuccFeePct).trim() !== "") {
-        let pVal = parseFloat(String(jobData.propSuccFeePct).replace(/[%,\s]/g, ""));
-        if (!isNaN(pVal)) {
-          if (pVal > 1) pVal = pVal / 100;
-          updateData.push({ range: `${targetTab}!T${targetRow}`, values: [[pVal]] });
-        }
-      }
-      if (jobData.propSuccFeeRec !== undefined && String(jobData.propSuccFeeRec).trim() !== "") {
-        updateData.push({ range: `${targetTab}!V${targetRow}`, values: [[formatTextForSheetUserEntered(jobData.propSuccFeeRec || "")]] });
-      }
-      if (jobData.invNo !== undefined) {
-        updateData.push({ range: `${targetTab}!AB${targetRow}`, values: [[formatTextForSheetUserEntered(jobData.invNo || "")]] });
       }
       const jcFormulas = getJobCostingRowFormulasLetterMap(targetTab, targetRow, { hasExplicitContractorCosts: hasExplicitContractor });
       for (const [fCol, fStr] of Object.entries(jcFormulas)) {

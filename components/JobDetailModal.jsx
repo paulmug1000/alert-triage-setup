@@ -790,15 +790,11 @@ export default function JobDetailModal({
         ).toLowerCase().includes("retainer");
         if (curMatched && curJc && isConfirmed && !curRet) {
           const curExtNum = Math.max(0, parseFloat(String(stripCurrency(val) ?? "").replace(/[£$€,\s]/g, "")) || 0);
-          const curRevNum = parseFloat(String(stripCurrency(prev.revenue !== undefined ? prev.revenue : parentRow?.revenue) ?? "").replace(/[£$€,\s]/g, "")) || 0;
-          const rawPct = parseFloat(String((prev.propSuccFeePct !== undefined ? prev.propSuccFeePct : parentRow?.propSuccFeePct) ?? "").replace(/[%,\s]/g, ""));
-          const succPct = !isNaN(rawPct) ? (rawPct > 1 ? rawPct / 100 : rawPct) : 0;
-          const legacyFee = Math.max(0, curRevNum - curExtNum) * succPct;
           const curRealBills = getJobFinancialMetrics(job, false, true)?.realCostsReceived || 0;
           const lockedVal = computeJobCostingContractorFromBills({
             realAttachedBills: curRealBills,
             externalCosts: curExtNum,
-            legacyPropSuccFeeAmt: legacyFee,
+            legacyPropSuccFeeAmt: 0,
           });
           next.contractorCosts = formatCurrency(lockedVal);
         }
@@ -937,13 +933,10 @@ export default function JobDetailModal({
     return formatCurrency(raw);
   })();
 
-  const fixedVariableVal = draftEdits.fixedVariable !== undefined ? draftEdits.fixedVariable : (parentRow.fixedVariable || "Fixed");
   const contractorCostsVal = draftEdits.contractorCosts !== undefined ? draftEdits.contractorCosts : initialContractorOverride;
   const externalCostsVal = draftEdits.externalCosts !== undefined
     ? draftEdits.externalCosts
     : (parentRow.externalCosts !== undefined && parentRow.externalCosts !== "" ? formatCurrency(parentRow.externalCosts) : "");
-  const propSuccFeePctVal = draftEdits.propSuccFeePct !== undefined ? draftEdits.propSuccFeePct : (parentRow.propSuccFeePct || "");
-  const propSuccFeeRecVal = draftEdits.propSuccFeeRec !== undefined ? draftEdits.propSuccFeeRec : (parentRow.propSuccFeeRec || "");
 
   const jcTotals = (() => {
     const jobRevNum = parseFloat(String(stripCurrency(revVal) ?? "").replace(/[£$€,\s]/g, "")) || 0;
@@ -957,18 +950,13 @@ export default function JobDetailModal({
       : (jcChargeOutRate > 0 ? jobRevNum / jcChargeOutRate : 0);
     const equivContractorCosts = equivDays * jcDayRate;
     const extCostsNum = parseFloat(String(stripCurrency(externalCostsVal) ?? "").replace(/[£$€,\s]/g, "")) || 0;
-    const succPctRaw = parseFloat(String(propSuccFeePctVal ?? "").replace(/[%,\s]/g, ""));
-    const succPct = !isNaN(succPctRaw) ? (succPctRaw > 1 ? succPctRaw / 100 : succPctRaw) : 0;
-    const propSuccFeeAmt = Math.max(0, jobRevNum - extCostsNum) * succPct;
-    const totalDcNum = equivContractorCosts + extCostsNum + propSuccFeeAmt;
+    const totalDcNum = equivContractorCosts + extCostsNum;
     return {
       equivDays,
       equivContractorCosts,
       extCostsNum,
-      propSuccFeeAmt,
       totalDcNum,
       equivContractorFormatted: formatCurrency(equivContractorCosts),
-      propSuccFeeAmtFormatted: formatCurrency(propSuccFeeAmt),
       totalDcFormatted: formatCurrency(totalDcNum),
     };
   })();
@@ -1557,11 +1545,8 @@ export default function JobDetailModal({
       leadSrc: { colLetter: "E", fieldName: "Lead Source" },
       ...(isConfirmed ? { rechargedExpenses: { colLetter: "R", fieldName: "Recharged Expenses" } } : {}),
       ...(effectiveIsJobCosting ? {
-        fixedVariable: { colLetter: "H", fieldName: "Fixed or variable" },
         contractorCosts: { colLetter: "K", fieldName: "Contractor costs" },
         externalCosts: { colLetter: "Q", fieldName: "External costs" },
-        propSuccFeePct: { colLetter: "T", fieldName: "Proposal success fee %" },
-        propSuccFeeRec: { colLetter: "V", fieldName: "Proposal success fee recipient" },
       } : {}),
       revenue: { colLetter: "AG", fieldName: "Revenue" },
       directCosts: { colLetter: "AH", fieldName: "Direct Costs" },
@@ -1768,7 +1753,7 @@ export default function JobDetailModal({
       });
 
       hasSavedChangesRef.current = true;
-      if (effectiveIsJobCosting && ["revenue", "contractorCosts", "externalCosts", "propSuccFeePct", "fixedVariable", "propSuccFeeRec", "matchContractorToBills"].some((k) => draftEdits[k] !== undefined)) {
+      if (effectiveIsJobCosting && ["revenue", "contractorCosts", "externalCosts", "matchContractorToBills"].some((k) => draftEdits[k] !== undefined)) {
         setReloadTrigger((t) => t + 1);
       }
       const jobSavedPayload = {
@@ -3108,8 +3093,6 @@ export default function JobDetailModal({
                     </div>
 
                     {effectiveIsJobCosting && (() => {
-                      const existingFeePctNum = parseFloat(String(propSuccFeePctVal ?? "").replace(/[%,\s]/g, "")) || 0;
-                      const showLegacyPropSuccFee = !effectiveCommissionsEnabled || existingFeePctNum > 0;
                       const jcFieldLocked = (key) => isFieldLocked(key);
                       return (
                         <div style={{ gridColumn: "1 / -1", padding: "10px 12px", background: "#f8fafc", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
@@ -3117,24 +3100,6 @@ export default function JobDetailModal({
                             Job costing breakdown
                           </div>
                           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px" }}>
-                            <div>
-                              <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>Fixed or variable</label>
-                              <select
-                                value={fixedVariableVal || "Fixed"}
-                                disabled={jcFieldLocked("fixedVariable")}
-                                title={getFieldLockTooltip(jcFieldLocked("fixedVariable"))}
-                                onChange={(e) => handleDraftFieldChange("fixedVariable", e.target.value)}
-                                style={{
-                                  width: "100%", padding: "6px 8px", borderRadius: "5px",
-                                  border: draftEdits.fixedVariable !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
-                                  fontSize: "13px", color: "#0f172a", background: "#ffffff", outline: "none", boxSizing: "border-box",
-                                  ...getFieldLockedStyle(jcFieldLocked("fixedVariable")),
-                                }}
-                              >
-                                <option value="Fixed">Fixed</option>
-                                <option value="Variable">Variable</option>
-                              </select>
-                            </div>
                             <div>
                               <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>Contractor costs (override)</label>
                               <input
@@ -3178,7 +3143,7 @@ export default function JobDetailModal({
                                   isJobCostingStyle: effectiveIsJobCosting,
                                   contractorCosts: currentContractorNum,
                                   externalCosts: jcTotals.extCostsNum,
-                                  legacyPropSuccFeeAmt: jcTotals.propSuccFeeAmt,
+                                  legacyPropSuccFeeAmt: 0,
                                   realAttachedBills: metrics.realCostsReceived,
                                   isContractorCostsBlank: String(contractorCostsVal ?? "").trim() === "",
                                   isDisabled: ccLocked,
@@ -3186,7 +3151,7 @@ export default function JobDetailModal({
                                 const lockedVal = computeJobCostingContractorFromBills({
                                   realAttachedBills: metrics.realCostsReceived,
                                   externalCosts: jcTotals.extCostsNum,
-                                  legacyPropSuccFeeAmt: jcTotals.propSuccFeeAmt,
+                                  legacyPropSuccFeeAmt: 0,
                                 });
                                 return (
                                   <div style={{ marginTop: "5px", display: "flex", flexDirection: "column", gap: "4px" }}>
@@ -3291,51 +3256,6 @@ export default function JobDetailModal({
                                 }}
                               />
                             </div>
-                            {showLegacyPropSuccFee && (
-                              <>
-                                <div>
-                                  <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>% prop. success fee</label>
-                                  <input
-                                    type="text"
-                                    value={propSuccFeePctVal}
-                                    disabled={jcFieldLocked("propSuccFeePct")}
-                                    readOnly={jcFieldLocked("propSuccFeePct")}
-                                    title={getFieldLockTooltip(jcFieldLocked("propSuccFeePct"))}
-                                    placeholder="0%"
-                                    onChange={(e) => handleDraftFieldChange("propSuccFeePct", e.target.value)}
-                                    style={{
-                                      width: "100%", padding: "6px 8px", borderRadius: "5px",
-                                      border: draftEdits.propSuccFeePct !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
-                                      fontSize: "13px", color: "#0f172a", outline: "none", boxSizing: "border-box",
-                                      ...getFieldLockedStyle(jcFieldLocked("propSuccFeePct")),
-                                    }}
-                                  />
-                                </div>
-                                <div>
-                                  <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>Prop. success fee rec.</label>
-                                  <input
-                                    type="text"
-                                    value={propSuccFeeRecVal}
-                                    disabled={jcFieldLocked("propSuccFeeRec")}
-                                    readOnly={jcFieldLocked("propSuccFeeRec")}
-                                    title={getFieldLockTooltip(jcFieldLocked("propSuccFeeRec"))}
-                                    placeholder="e.g. Patrick"
-                                    onChange={(e) => handleDraftFieldChange("propSuccFeeRec", e.target.value)}
-                                    style={{
-                                      width: "100%", padding: "6px 8px", borderRadius: "5px",
-                                      border: draftEdits.propSuccFeeRec !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
-                                      fontSize: "13px", color: "#0f172a", outline: "none", boxSizing: "border-box",
-                                      ...getFieldLockedStyle(jcFieldLocked("propSuccFeeRec")),
-                                    }}
-                                  />
-                                  {jcTotals.propSuccFeeAmt > 0 && (
-                                    <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "3px" }}>
-                                      Fee: {jcTotals.propSuccFeeAmtFormatted}
-                                    </div>
-                                  )}
-                                </div>
-                              </>
-                            )}
                           </div>
                         </div>
                       );

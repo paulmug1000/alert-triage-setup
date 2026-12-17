@@ -368,9 +368,9 @@ export async function createVariableRetainerSeries_(sheets, params = {}) {
 
     if (isJobCosting) {
       allWriteData.push(
-        { range: `Confirmed!F${rowNum}`, values: [[mStartStr]] },
-        { range: `Confirmed!G${rowNum}`, values: [[mEndStr]] },
-        { range: `Confirmed!I${rowNum}`, values: [[rowRev]] },
+        { range: `Confirmed!AG${rowNum}`, values: [[rowRev]] },
+        { range: `Confirmed!AL${rowNum}`, values: [[mStartStr]] },
+        { range: `Confirmed!AM${rowNum}`, values: [[mEndStr]] },
         ...(rowDc > 0 ? [{ range: `Confirmed!K${rowNum}`, values: [[rowDc]] }] : []),
       );
       const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", rowNum, { hasExplicitContractorCosts: rowDc > 0 });
@@ -2583,13 +2583,12 @@ export async function handleUpdateVariableRetainerBase(req, res, sheets) {
           const st = String(m.row[idx + 3] ?? "").trim().toLowerCase();
           return (r && !isPlaceholderInvoice(r, st)) || st.includes("sent") || st.includes("paid");
         });
-        const revFormula = String(fRow[isJobCosting ? 8 : 32] ?? "").trim();
+        const revFormula = String(fRow[32] ?? "").trim();
         const dcFormula = String(fRow[isJobCosting ? 10 : 33] ?? "").trim();
         const apFormula = String(fRow[41] ?? "").trim();
 
         if (!hasRealInv && !m.vrMeta?.overrideRev && !revFormula.startsWith("=")) {
-          const revColLetter = isJobCosting ? "I" : "AG";
-          batchData.push({ range: `Confirmed!${revColLetter}${m.rowNum}`, values: [[newBaseRev]] });
+          batchData.push({ range: `Confirmed!AG${m.rowNum}`, values: [[newBaseRev]] });
           const s1Ref = String(m.row[42] ?? "").trim();
           if ((!s1Ref || isPlaceholderInvoice(s1Ref)) && !apFormula.startsWith("=")) {
             const maxDim = new Date(mStart.getFullYear(), mStart.getMonth() + 1, 0).getDate();
@@ -2735,9 +2734,9 @@ export async function handleUpdateVariableRetainerBase(req, res, sheets) {
           );
           if (isJobCosting) {
             batchData.push(
-              { range: `Confirmed!F${rNum}`, values: [[retFmtDate(mStart)]] },
-              { range: `Confirmed!G${rNum}`, values: [[retFmtDate(mEnd)]] },
-              { range: `Confirmed!I${rNum}`, values: [[newBaseRev]] },
+              { range: `Confirmed!AG${rNum}`, values: [[newBaseRev]] },
+              { range: `Confirmed!AL${rNum}`, values: [[retFmtDate(mStart)]] },
+              { range: `Confirmed!AM${rNum}`, values: [[retFmtDate(mEnd)]] },
               ...(newBaseDC > 0 ? [{ range: `Confirmed!K${rNum}`, values: [[newBaseDC]] }] : []),
             );
             const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", rNum, { hasExplicitContractorCosts: newBaseDC > 0 });
@@ -2908,7 +2907,7 @@ export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
       return res.status(400).json({ success: false, error: "Revenue and direct costs cannot be negative." });
     }
 
-    const revColIdx0 = isJobCosting ? 8 : 32;
+    const revColIdx0 = 32;
     const dcColIdx0 = isJobCosting ? 10 : 33;
     const revFormula = String(fRow[revColIdx0] ?? "").trim();
     const dcFormula = String(fRow[dcColIdx0] ?? "").trim();
@@ -2922,7 +2921,7 @@ export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
     if (revChanged && revHasFormula) {
       formulaConflicts.push({
         fieldName: "Revenue",
-        colLetter: isJobCosting ? "I" : "AG",
+        colLetter: "AG",
         rowNum: rNum,
         formula: revFormula,
         isExternalOrCustomTab: formulaRefsExternalOrCustomTab_(revFormula),
@@ -2963,7 +2962,7 @@ export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
     ];
 
     if (!extLinksForRow?.revenue && (!revHasFormula || (revChanged && confirmFormulaOverride))) {
-      batchData.push({ range: `Confirmed!${isJobCosting ? "I" : "AG"}${rNum}`, values: [[targetRev]] });
+      batchData.push({ range: `Confirmed!AG${rNum}`, values: [[targetRev]] });
     }
     if (!extLinksForRow?.directCosts && (!dcHasFormula || (dcChanged && confirmFormulaOverride && !dcIsDefaultJcFormula))) {
       batchData.push({ range: `Confirmed!${isJobCosting ? "K" : "AH"}${rNum}`, values: [[targetDC]] });
@@ -3486,7 +3485,7 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
         targetDC = realBillsTotal;
       }
 
-      const revFormula = String(fRow[isJobCosting ? 8 : 32] ?? "").trim();
+      const revFormula = String(fRow[32] ?? "").trim();
       const dcFormula = String(fRow[isJobCosting ? 10 : 33] ?? "").trim();
       const apFormula = String(fRow[41] ?? "").trim();
 
@@ -3500,7 +3499,7 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
       }
 
       if (!rowExtLinks?.revenue && !revFormula.startsWith("=") && Math.abs(targetRev - curRev) > 0.01) {
-        batchData.push({ range: `Confirmed!${isJobCosting ? "I" : "AG"}${rNum}`, values: [[targetRev]] });
+        batchData.push({ range: `Confirmed!AG${rNum}`, values: [[targetRev]] });
       }
       if (!rowExtLinks?.directCosts && !dcFormula.startsWith("=") && Math.abs(targetDC - curDC) > 0.01) {
         batchData.push({ range: `Confirmed!${isJobCosting ? "K" : "AH"}${rNum}`, values: [[targetDC]] });
@@ -3695,8 +3694,8 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
           );
           if (isJobCosting) {
             batchData.push(
-              { range: `Confirmed!F${rNum}:G${rNum}`, values: [[retFmtDate(mStart), retFmtDate(mEnd)]] },
-              { range: `Confirmed!I${rNum}`, values: [[newBaseRev]] },
+              { range: `Confirmed!AG${rNum}`, values: [[newBaseRev]] },
+              { range: `Confirmed!AL${rNum}:AM${rNum}`, values: [[retFmtDate(mStart), retFmtDate(mEnd)]] },
               ...(newBaseDC > 0 ? [{ range: `Confirmed!K${rNum}`, values: [[newBaseDC]] }] : [])
             );
             const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", rNum, { hasExplicitContractorCosts: newBaseDC > 0 });
@@ -4045,10 +4044,10 @@ export async function handleConvertJobToVariableRetainer(req, res, sheets) {
 
     const rawRevInput = baseRevenue !== undefined && baseRevenue !== null && String(baseRevenue).trim() !== ""
       ? baseRevenue
-      : (isJobCosting ? parentRow[8] : parentRow[32]);
+      : (parentRow[32] || (isJobCosting ? parentRow[8] : ""));
     const rawDcInput = baseDirectCosts !== undefined && baseDirectCosts !== null && String(baseDirectCosts).trim() !== ""
       ? baseDirectCosts
-      : (isJobCosting ? parentRow[10] : parentRow[33]);
+      : (isJobCosting ? (parentRow[10] || parentRow[33]) : parentRow[33]);
     const finalBaseRev = Math.round(retParseMoney(rawRevInput) * 100) / 100;
     const finalBaseDC = Math.round(retParseMoney(rawDcInput) * 100) / 100;
     if (!(finalBaseRev > 0) || finalBaseDC < 0) {
@@ -4057,7 +4056,7 @@ export async function handleConvertJobToVariableRetainer(req, res, sheets) {
 
     const rawStartInput = startDate !== undefined && startDate !== null && String(startDate).trim() !== ""
       ? startDate
-      : (isJobCosting ? (parentRow[5] || parentRow[37]) : parentRow[37]);
+      : (parentRow[37] || (isJobCosting ? parentRow[5] : ""));
     const parsedStart = retParseSheetDate(rawStartInput);
     if (!parsedStart) {
       return res.status(400).json({ success: false, error: "Please enter a valid start date." });
@@ -4065,7 +4064,7 @@ export async function handleConvertJobToVariableRetainer(req, res, sheets) {
 
     const rawEndInput = endDate !== undefined && endDate !== null && String(endDate).trim() !== ""
       ? endDate
-      : (isJobCosting ? (parentRow[6] || parentRow[38]) : parentRow[38]);
+      : (parentRow[38] || (isJobCosting ? parentRow[6] : ""));
     const finalNoEndDate = Boolean(noEndDate || isNoEndDateSentinel(rawEndInput));
     const parsedEnd = finalNoEndDate ? new Date(2050, 11, 31) : retParseSheetDate(rawEndInput);
     if (!parsedEnd || parsedEnd.getTime() < parsedStart.getTime()) {
@@ -4161,8 +4160,8 @@ export async function handleConvertJobToVariableRetainer(req, res, sheets) {
       ];
       if (isJobCosting) {
         pipeBatch.push(
-          { range: `Pipeline!F${targetRow}:G${targetRow}`, values: [[formattedStart, formattedEnd]] },
-          { range: `Pipeline!I${targetRow}`, values: [[finalBaseRev]] },
+          { range: `Pipeline!AG${targetRow}`, values: [[finalBaseRev]] },
+          { range: `Pipeline!AL${targetRow}:AM${targetRow}`, values: [[formattedStart, formattedEnd]] },
           { range: `Pipeline!K${targetRow}`, values: [[finalBaseDC > 0 ? finalBaseDC : ""]] }
         );
         const jcMap = getJobCostingRowFormulasLetterMap("Pipeline", targetRow, { hasExplicitContractorCosts: finalBaseDC > 0 });
@@ -4176,8 +4175,7 @@ export async function handleConvertJobToVariableRetainer(req, res, sheets) {
         );
       }
       if (likelihood !== undefined && String(likelihood).trim() !== "") {
-        const likCol = isJobCosting && String(parentFormRow[39] || "").trim().startsWith("=") ? "J" : "AN";
-        pipeBatch.push({ range: `Pipeline!${likCol}${targetRow}`, values: [[sanitizeFormulaInput(String(likelihood).trim())]] });
+        pipeBatch.push({ range: `Pipeline!AN${targetRow}`, values: [[sanitizeFormulaInput(String(likelihood).trim())]] });
       }
 
       const keptRowNums = groupRowNums.slice(0, rowsNeeded);

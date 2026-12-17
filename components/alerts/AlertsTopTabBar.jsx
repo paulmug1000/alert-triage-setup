@@ -3,7 +3,7 @@ import HelpTooltip from "../HelpTooltip";
 
 /**
  * Top navigation tabs for PMA > Alerts:
- *   Alerts | Snoozed | Actioned | Ignored (Admin only)
+ *   Live | Snoozed | Actioned | Ignored (Admin only)
  */
 export default function AlertsTopTabBar({
   activeTab = "alerts",
@@ -15,7 +15,7 @@ export default function AlertsTopTabBar({
   isAdmin = false,
 }) {
   const tabs = [
-    { key: "alerts", label: "Alerts", count: alertsCount, tone: "alerts" },
+    { key: "alerts", label: "Live", count: alertsCount, tone: "alerts" },
     { key: "snoozed", label: "Snoozed", count: snoozedCount, tone: "snoozed" },
     { key: "actioned", label: "Actioned", count: actionedCount, tone: "neutral" },
     ...(isAdmin ? [{ key: "ignored", label: "Ignored", count: ignoredCount, tone: "neutral" }] : []),

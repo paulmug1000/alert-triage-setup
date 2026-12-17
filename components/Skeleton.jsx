@@ -427,48 +427,102 @@ export function MonthViewSkeleton() {
               background: "#ffffff",
               borderRadius: "8px",
               border: "1px solid #e2e8f0",
-              padding: "20px 24px",
+              padding: "18px 24px",
               boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
-              height: "460px",
-              minHeight: "460px",
+              height: "266px",
+              minHeight: "266px",
               boxSizing: "border-box",
               display: "flex",
               flexDirection: "column",
             }}
           >
-            <Skeleton width="130px" height="13px" style={{ marginBottom: "20px" }} />
+            <Skeleton width="130px" height="12px" style={{ marginBottom: "14px" }} />
 
             <div
+              className="glance-skeleton-grid"
               style={{
                 display: "grid",
-                gridTemplateColumns: "repeat(3, 1fr)",
-                gap: "20px",
-                flex: 1,
+                gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                gap: "24px",
+                alignItems: "start",
               }}
             >
+              {/* Col 1: Revenue / Income with taller sparkline */}
+              <div
+                className="glance-skeleton-rev"
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "16px",
+                  paddingTop: "12px",
+                  minWidth: 0,
+                }}
+              >
+                <div
+                  className="glance-skeleton-rev-top"
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "16px",
+                    minWidth: 0,
+                  }}
+                >
+                  <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+                    <Skeleton width="75px" height="14px" />
+                    <Skeleton width="115px" height="22px" borderRadius="4px" />
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                    <Skeleton width="62%" height="11px" />
+                    <Skeleton width="56%" height="11px" />
+                  </div>
+                </div>
+                <Skeleton
+                  className="glance-skeleton-rev-spark"
+                  width="100%"
+                  height="50px"
+                  borderRadius="5px"
+                  style={{ maxWidth: "200px" }}
+                />
+              </div>
+
+              {/* Col 2 & 3: GP & OP with compact margin footers */}
               {[
-                { titleW: "75px", valW: "125px" },
-                { titleW: "95px", valW: "115px" },
+                { titleW: "95px", valW: "110px" },
                 { titleW: "115px", valW: "105px" },
               ].map((col, idx) => (
                 <div
                   key={idx}
                   style={{
-                    background: "#f8fafc",
-                    borderRadius: "6px",
-                    border: "1px solid #f1f5f9",
-                    padding: "16px 18px",
                     display: "flex",
                     flexDirection: "column",
-                    gap: "10px",
-                    height: "360px",
-                    boxSizing: "border-box",
+                    gap: "6px",
+                    minWidth: 0,
                   }}
                 >
-                  <Skeleton width={col.titleW} height="13px" />
-                  <Skeleton width={col.valW} height="28px" borderRadius="4px" />
-                  <Skeleton width="60%" height="11px" />
-                  <Skeleton width="100%" height="220px" borderRadius="5px" style={{ marginTop: "auto" }} />
+                  <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+                    <Skeleton width={col.titleW} height="14px" />
+                    <Skeleton width={col.valW} height="22px" borderRadius="4px" />
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                    <Skeleton width="62%" height="11px" />
+                    <Skeleton width="56%" height="11px" />
+                  </div>
+                  <Skeleton width="100%" height="32px" borderRadius="4px" style={{ maxWidth: "200px" }} />
+
+                  <div
+                    style={{
+                      marginTop: "2px",
+                      paddingTop: "8px",
+                      borderTop: "1px solid #f1f5f9",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "4px",
+                    }}
+                  >
+                    <Skeleton width="80px" height="18px" borderRadius="4px" />
+                    <Skeleton width="64%" height="11px" />
+                    <Skeleton width="58%" height="11px" />
+                  </div>
                 </div>
               ))}
             </div>
@@ -523,6 +577,36 @@ export function MonthViewSkeleton() {
         @media (max-width: 768px) {
           .home-action-bar {
             margin-top: -4px !important;
+          }
+        }
+        @media (max-width: 640px) {
+          .home-glance-card {
+            height: auto !important;
+            min-height: 0 !important;
+            padding: 16px !important;
+          }
+          .glance-skeleton-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            gap: 16px !important;
+          }
+          .glance-skeleton-rev {
+            grid-column: 1 / -1 !important;
+            flex-direction: row !important;
+            align-items: center !important;
+            justify-content: space-between !important;
+            gap: 14px !important;
+            padding-top: 0 !important;
+            padding-bottom: 12px;
+            border-bottom: 1px solid #f1f5f9;
+          }
+          .glance-skeleton-rev-top {
+            flex: 0 0 auto;
+            gap: 8px !important;
+          }
+          .glance-skeleton-rev-spark {
+            flex: 0 1 150px !important;
+            max-width: 150px !important;
+            height: 44px !important;
           }
         }
       `}</style>

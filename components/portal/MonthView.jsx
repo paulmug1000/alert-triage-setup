@@ -931,7 +931,7 @@ export default function MonthView({
               background: "#ffffff",
               borderRadius: "8px",
               border: "1px solid #e2e8f0",
-              padding: "20px 24px",
+              padding: "18px 24px",
               boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
             }}
           >
@@ -942,7 +942,7 @@ export default function MonthView({
                 letterSpacing: "0.8px",
                 textTransform: "uppercase",
                 color: "#64748b",
-                marginBottom: "18px",
+                marginBottom: "14px",
                 fontFamily: "var(--font-pulse-sans)",
               }}
             >
@@ -951,48 +951,54 @@ export default function MonthView({
 
             <div className="glance-grid">
               {/* Column 1: Income / Revenue */}
-              <div className="glance-col-revenue" style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                <div>
-                  <h4 style={{ margin: "0 0 4px 0", color: "#0047AB", fontSize: "16px", fontWeight: 700, fontFamily: "var(--font-pulse-sans)" }}>
-                    {primaryLabel}
-                  </h4>
-                  <div style={{ fontSize: "19px", fontWeight: 700, color: "#0f172a", letterSpacing: "-0.5px", fontFamily: "var(--font-pulse-sans)" }}>
-                    {glanceMetrics.revDisplay}
+              <div className="glance-col-revenue">
+                <div className="glance-rev-top">
+                  <div>
+                    <h4 style={{ margin: "0 0 3px 0", color: "#0047AB", fontSize: "16px", fontWeight: 700, lineHeight: 1.25, fontFamily: "var(--font-pulse-sans)" }}>
+                      {primaryLabel}
+                    </h4>
+                    <div style={{ fontSize: "19px", fontWeight: 700, color: "#0f172a", letterSpacing: "-0.5px", lineHeight: 1.2, fontVariantNumeric: "tabular-nums", fontFamily: "var(--font-pulse-sans)" }}>
+                      {glanceMetrics.revDisplay}
+                    </div>
+                  </div>
+
+                  <div style={{ display: "flex", flexDirection: "column", gap: "4px", minHeight: "38px", justifyContent: "flex-start" }}>
+                    {glanceMetrics.revMoM !== null && (
+                      <DeltaRow
+                        isPositive={glanceMetrics.revMoM >= 0}
+                        valueText={`${glanceMetrics.revMoM >= 0 ? "" : "-"}${Math.round(Math.abs(glanceMetrics.revMoM))}%`}
+                        periodText="prev month"
+                      />
+                    )}
+                    {glanceMetrics.revYoY !== null && (
+                      <DeltaRow
+                        isPositive={glanceMetrics.revYoY >= 0}
+                        valueText={`${glanceMetrics.revYoY >= 0 ? "" : "-"}${Math.round(Math.abs(glanceMetrics.revYoY))}%`}
+                        periodText="prev year"
+                      />
+                    )}
                   </div>
                 </div>
 
-                <div style={{ display: "flex", flexDirection: "column", gap: "3px", minHeight: "38px", justifyContent: "flex-start" }}>
-                  {glanceMetrics.revMoM !== null && (
-                    <DeltaRow
-                      isPositive={glanceMetrics.revMoM >= 0}
-                      valueText={`${glanceMetrics.revMoM >= 0 ? "" : "-"}${Math.round(Math.abs(glanceMetrics.revMoM))}%`}
-                      periodText="prev month"
-                    />
-                  )}
-                  {glanceMetrics.revYoY !== null && (
-                    <DeltaRow
-                      isPositive={glanceMetrics.revYoY >= 0}
-                      valueText={`${glanceMetrics.revYoY >= 0 ? "" : "-"}${Math.round(Math.abs(glanceMetrics.revYoY))}%`}
-                      periodText="prev year"
-                    />
-                  )}
-                </div>
-
-                <Sparkline data={glanceMetrics.revSeries} id="rev-spark" />
+                {glanceMetrics.revSeries?.length > 0 && (
+                  <div className="glance-rev-spark">
+                    <Sparkline data={glanceMetrics.revSeries} width={200} height={50} id="rev-spark" />
+                  </div>
+                )}
               </div>
 
               {/* Column 2: Gross profit */}
-              <div className="glance-col-gp" style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              <div className="glance-col-gp">
                 <div>
-                  <h4 style={{ margin: "0 0 4px 0", color: "#0047AB", fontSize: "16px", fontWeight: 700, fontFamily: "var(--font-pulse-sans)" }}>
+                  <h4 style={{ margin: "0 0 3px 0", color: "#0047AB", fontSize: "16px", fontWeight: 700, lineHeight: 1.25, fontFamily: "var(--font-pulse-sans)" }}>
                     Gross profit
                   </h4>
-                  <div style={{ fontSize: "19px", fontWeight: 700, color: "#0f172a", letterSpacing: "-0.5px", fontFamily: "var(--font-pulse-sans)" }}>
+                  <div style={{ fontSize: "19px", fontWeight: 700, color: "#0f172a", letterSpacing: "-0.5px", lineHeight: 1.2, fontVariantNumeric: "tabular-nums", fontFamily: "var(--font-pulse-sans)" }}>
                     {glanceMetrics.gpDisplay}
                   </div>
                 </div>
 
-                <div style={{ display: "flex", flexDirection: "column", gap: "3px", minHeight: "38px", justifyContent: "flex-start" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "2px", minHeight: "34px", justifyContent: "flex-start" }}>
                   {glanceMetrics.gpMoM !== null && (
                     <DeltaRow
                       isPositive={glanceMetrics.gpMoM >= 0}
@@ -1009,15 +1015,18 @@ export default function MonthView({
                   )}
                 </div>
 
-                <Sparkline data={glanceMetrics.gpSeries} id="gp-spark" />
+                <Sparkline data={glanceMetrics.gpSeries} width={200} height={32} id="gp-spark" />
 
-                {/* Margin Section */}
-                <div style={{ marginTop: "14px", paddingTop: "12px", borderTop: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "10px" }}>
-                  <div style={{ fontSize: "17px", fontWeight: 700, color: "#0f172a", fontFamily: "var(--font-pulse-sans)" }}>
-                    {glanceMetrics.gpMarginDisplay}
+                {/* Compact Margin Footer */}
+                <div style={{ marginTop: "2px", paddingTop: "8px", borderTop: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "3px" }}>
+                  <div style={{ display: "flex", alignItems: "baseline", gap: "6px", fontFamily: "var(--font-pulse-sans)" }}>
+                    <span style={{ fontSize: "17px", fontWeight: 700, color: "#0f172a", lineHeight: 1.2, fontVariantNumeric: "tabular-nums" }}>
+                      {glanceMetrics.gpMarginDisplay}
+                    </span>
+                    <span style={{ fontSize: "11.5px", fontWeight: 500, color: "#64748b" }}>margin</span>
                   </div>
 
-                  <div style={{ display: "flex", flexDirection: "column", gap: "3px", minHeight: "38px", justifyContent: "flex-start" }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "2px", minHeight: "34px", justifyContent: "flex-start" }}>
                     {glanceMetrics.prevMonthPoint && (
                       <DeltaRow
                         isPositive={glanceMetrics.currentPoint.gpMargin >= glanceMetrics.prevMonthPoint.gpMargin}
@@ -1033,23 +1042,21 @@ export default function MonthView({
                       />
                     )}
                   </div>
-
-                  <Sparkline data={glanceMetrics.gpMarginSeries} id="gp-margin-spark" />
                 </div>
               </div>
 
               {/* Column 3: Operating profit */}
-              <div className="glance-col-op" style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              <div className="glance-col-op">
                 <div>
-                  <h4 style={{ margin: "0 0 4px 0", color: "#0047AB", fontSize: "16px", fontWeight: 700, fontFamily: "var(--font-pulse-sans)" }}>
+                  <h4 style={{ margin: "0 0 3px 0", color: "#0047AB", fontSize: "16px", fontWeight: 700, lineHeight: 1.25, fontFamily: "var(--font-pulse-sans)" }}>
                     Operating profit
                   </h4>
-                  <div style={{ fontSize: "19px", fontWeight: 700, color: "#0f172a", letterSpacing: "-0.5px", fontFamily: "var(--font-pulse-sans)" }}>
+                  <div style={{ fontSize: "19px", fontWeight: 700, color: "#0f172a", letterSpacing: "-0.5px", lineHeight: 1.2, fontVariantNumeric: "tabular-nums", fontFamily: "var(--font-pulse-sans)" }}>
                     {glanceMetrics.opDisplay}
                   </div>
                 </div>
 
-                <div style={{ display: "flex", flexDirection: "column", gap: "3px", minHeight: "38px", justifyContent: "flex-start" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "2px", minHeight: "34px", justifyContent: "flex-start" }}>
                   {glanceMetrics.opMoM !== null && (
                     <DeltaRow
                       isPositive={glanceMetrics.opMoM >= 0}
@@ -1066,15 +1073,18 @@ export default function MonthView({
                   )}
                 </div>
 
-                <Sparkline data={glanceMetrics.opSeries} id="op-spark" />
+                <Sparkline data={glanceMetrics.opSeries} width={200} height={32} id="op-spark" />
 
-                {/* Margin Section */}
-                <div style={{ marginTop: "14px", paddingTop: "12px", borderTop: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "10px" }}>
-                  <div style={{ fontSize: "17px", fontWeight: 700, color: "#0f172a", fontFamily: "var(--font-pulse-sans)" }}>
-                    {glanceMetrics.opMarginDisplay}
+                {/* Compact Margin Footer */}
+                <div style={{ marginTop: "2px", paddingTop: "8px", borderTop: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "3px" }}>
+                  <div style={{ display: "flex", alignItems: "baseline", gap: "6px", fontFamily: "var(--font-pulse-sans)" }}>
+                    <span style={{ fontSize: "17px", fontWeight: 700, color: "#0f172a", lineHeight: 1.2, fontVariantNumeric: "tabular-nums" }}>
+                      {glanceMetrics.opMarginDisplay}
+                    </span>
+                    <span style={{ fontSize: "11.5px", fontWeight: 500, color: "#64748b" }}>margin</span>
                   </div>
 
-                  <div style={{ display: "flex", flexDirection: "column", gap: "3px", minHeight: "38px", justifyContent: "flex-start" }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "2px", minHeight: "34px", justifyContent: "flex-start" }}>
                     {glanceMetrics.prevMonthPoint && (
                       <DeltaRow
                         isPositive={glanceMetrics.currentPoint.opMargin >= glanceMetrics.prevMonthPoint.opMargin}
@@ -1090,8 +1100,6 @@ export default function MonthView({
                       />
                     )}
                   </div>
-
-                  <Sparkline data={glanceMetrics.opMarginSeries} id="op-margin-spark" />
                 </div>
               </div>
             </div>
@@ -1182,8 +1190,33 @@ export default function MonthView({
     }
     .glance-grid {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 20px;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 24px;
+      align-items: start;
+    }
+    .glance-col-revenue {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      padding-top: 12px;
+      min-width: 0;
+    }
+    .glance-col-gp,
+    .glance-col-op {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+    .glance-rev-top {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-width: 0;
+    }
+    .glance-rev-spark {
+      width: 100%;
+      min-width: 0;
     }
     .home-chart-axis-label {
       font-size: 11.5px;
@@ -1323,14 +1356,34 @@ export default function MonthView({
       .home-exec-body {
         font-size: 17.3px !important;
       }
+      .home-glance-card {
+        padding: 16px 16px !important;
+      }
       .glance-grid {
-        grid-template-columns: 1fr 1fr !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
         gap: 16px !important;
       }
       .glance-col-revenue {
         grid-column: 1 / -1 !important;
+        flex-direction: row !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        gap: 14px !important;
+        padding-top: 0 !important;
         padding-bottom: 12px;
         border-bottom: 1px solid #f1f5f9;
+      }
+      .glance-rev-top {
+        flex: 0 0 auto;
+        gap: 8px !important;
+      }
+      .glance-rev-spark {
+        flex: 0 1 150px;
+        max-width: 150px;
+        min-width: 96px;
+      }
+      .glance-rev-spark > div {
+        height: 44px !important;
       }
     }
 
@@ -1355,9 +1408,10 @@ export default function MonthView({
 function Sparkline({ data = [], width = 140, height = 36, color = "#0047AB", id = "spark" }) {
   if (!data || data.length === 0) return null;
   const paddingX = 4;
-  const paddingY = 4;
+  const paddingTop = 4;
+  const paddingBottom = Math.max(4, Math.round(height * 0.1));
   const innerW = width - paddingX * 2;
-  const innerH = height - paddingY * 2;
+  const innerH = height - paddingTop - paddingBottom;
 
   const safeData = data.length === 1 ? [data[0], data[0]] : data;
   const minVal = Math.min(...safeData);
@@ -1366,7 +1420,7 @@ function Sparkline({ data = [], width = 140, height = 36, color = "#0047AB", id 
 
   const points = safeData.map((val, idx) => {
     const x = paddingX + (idx / (safeData.length - 1)) * innerW;
-    const y = paddingY + innerH - ((val - minVal) / span) * innerH;
+    const y = paddingTop + innerH - ((val - minVal) / span) * innerH;
     return { x, y, val };
   });
 

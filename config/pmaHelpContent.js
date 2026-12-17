@@ -1736,9 +1736,9 @@ export const PMA_SETTING_HELP = {
   // ── 9. INLINE SCREEN HELP (NON-SETTINGS) ────────────────────────────────────
   "pma.alerts.tabs": {
     title: "Alerts views",
-    summary: "Switch between active Triage alerts, Snoozed follow-ups, Actioned audit history, and Ignored alerts.",
+    summary: "Switch between Live triage alerts, Snoozed follow-ups, Actioned audit history, and Ignored alerts.",
     options: [
-      { label: "Alerts", description: "Live discrepancies and proactive checks waiting for a decision." },
+      { label: "Live", description: "Live discrepancies and proactive checks waiting for a decision." },
       { label: "Snoozed / Actioned", description: "Alerts deferred until a reminder date or previously resolved/dismissed." },
     ],
     articleId: "pma-alerts-workflow",

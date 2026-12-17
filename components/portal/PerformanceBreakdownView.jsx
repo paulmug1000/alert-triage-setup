@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from "react";
 import Spinner from "../Spinner";
 import { BreakdownViewSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
-import { DeepDiveEngine, buildDeepDiveData, getDeepDiveType, parseMoney, formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
+import { DeepDiveEngine, buildDeepDiveData, getDeepDiveType, parseMoney, formatMoney as universalFormatMoney, sortPerformanceBreakdownItems } from "../../services/deepDiveHelper";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
@@ -314,22 +314,10 @@ export default function PerformanceBreakdownView({
 
   const hasSections = Array.isArray(ddData?.sections) && ddData.sections.length > 0;
   const sections = ddData?.sections || [];
-  const items = useMemo(() => {
-    const list = ddData?.items || [];
-    return [...list].sort((a, b) => {
-      const isAdjA = String(a.name || "").toLowerCase().includes("adjustment");
-      const isAdjB = String(b.name || "").toLowerCase().includes("adjustment");
-      if (isAdjA && !isAdjB) return 1;
-      if (!isAdjA && isAdjB) return -1;
-      if (sortBy === "amount_desc") {
-        const diff = (Number(b.amount) || 0) - (Number(a.amount) || 0);
-        if (Math.abs(diff) > 0.001) return diff;
-      }
-      const cmp = String(a.vendor || a.name || "").localeCompare(String(b.vendor || b.name || ""), undefined, { sensitivity: "base" });
-      if (cmp !== 0) return cmp;
-      return String(a.jobLabel || "").localeCompare(String(b.jobLabel || ""), undefined, { sensitivity: "base" });
-    });
-  }, [ddData, sortBy]);
+  const items = useMemo(
+    () => sortPerformanceBreakdownItems(ddData?.items, sortBy),
+    [ddData, sortBy]
+  );
 
   const totalAmount = useMemo(() => {
     if (Array.isArray(ddData?.sections) && ddData.sections.length > 0) {
@@ -593,7 +581,7 @@ export default function PerformanceBreakdownView({
 
       {/* Breakdown List Container */}
       <div style={{ maxWidth: "960px", width: "100%" }}>
-        {/* Column header strip + sort toggle + right-aligned Total */}
+        {/* Sort toggle + right-aligned Total */}
         <div
           style={{
             display: "flex",
@@ -606,30 +594,25 @@ export default function PerformanceBreakdownView({
             flexWrap: "wrap",
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-              Item / category
-            </span>
-            {!hasSections && items.length > 1 && (
-              <button
-                type="button"
-                onClick={() => setSortBy((prev) => (prev === "amount_desc" ? "name_asc" : "amount_desc"))}
-                style={{
-                  background: "#f8fafc",
-                  border: "1px solid #cbd5e1",
-                  borderRadius: "6px",
-                  padding: "3px 9px",
-                  fontSize: "11.5px",
-                  fontWeight: 600,
-                  color: "#475569",
-                  cursor: "pointer",
-                }}
-                title="Toggle sort order"
-              >
-                {sortBy === "amount_desc" ? "Sorted: Amount (high to low)" : "Sorted: Name (A–Z)"}
-              </button>
-            )}
-          </div>
+          {!hasSections && items.length > 1 && (
+            <button
+              type="button"
+              onClick={() => setSortBy((prev) => (prev === "amount_desc" ? "name_asc" : "amount_desc"))}
+              style={{
+                background: "#f8fafc",
+                border: "1px solid #cbd5e1",
+                borderRadius: "6px",
+                padding: "3px 9px",
+                fontSize: "11.5px",
+                fontWeight: 600,
+                color: "#475569",
+                cursor: "pointer",
+              }}
+              title="Toggle sort order"
+            >
+              {sortBy === "amount_desc" ? "Sorted: Amount (high to low)" : "Sorted: Name (A–Z)"}
+            </button>
+          )}
           <div style={{ display: "flex", alignItems: "baseline", gap: "10px", marginLeft: "auto" }}>
             <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px" }}>
               Total

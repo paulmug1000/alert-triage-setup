@@ -5181,3 +5181,40 @@ export function formatCashPopoverMeta(item) {
 
   return { descPart, statusLabel, dateLabel, tailText, fullText, isPaid };
 }
+
+/**
+ * Sorts flat Performance breakdown items (confirmed/pipeline revenue, direct costs, expenses).
+ * - Keeps adjustment rows ("Rounding adjustment", "Scenario adjustment", etc.) pinned to the bottom.
+ * - For amount_desc, sorts highest amount first, falling back to name order on ties.
+ * - For name_asc (and tie-breaks):
+ *   - Direct cost rows (`isDirectCost: true`) sort by vendor/name, then `jobLabel`/`jobName`.
+ *   - Job revenue/pipeline rows sort by client name (`client`), then job name (`jobName`/`name`).
+ *   - Expense categories (no `client`/`vendor`) sort by category `name`.
+ */
+export function sortPerformanceBreakdownItems(list, sortBy = "name_asc") {
+  return [...(Array.isArray(list) ? list : [])].sort((a, b) => {
+    const isAdjA = String(a?.name || "").toLowerCase().includes("adjustment");
+    const isAdjB = String(b?.name || "").toLowerCase().includes("adjustment");
+    if (isAdjA && !isAdjB) return 1;
+    if (!isAdjA && isAdjB) return -1;
+    if (sortBy === "amount_desc") {
+      const diff = (Number(b?.amount) || 0) - (Number(a?.amount) || 0);
+      if (Math.abs(diff) > 0.001) return diff;
+    }
+    const primaryA = a?.isDirectCost
+      ? String(a?.vendor || a?.name || "").trim()
+      : (String(a?.client || "").trim() || String(a?.vendor || "").trim() || String(a?.name || "").trim());
+    const primaryB = b?.isDirectCost
+      ? String(b?.vendor || b?.name || "").trim()
+      : (String(b?.client || "").trim() || String(b?.vendor || "").trim() || String(b?.name || "").trim());
+    const cmp = primaryA.localeCompare(primaryB, undefined, { sensitivity: "base" });
+    if (cmp !== 0) return cmp;
+    const secondaryA = a?.isDirectCost
+      ? (String(a?.jobLabel || "").trim() || String(a?.jobName || "").trim())
+      : (String(a?.jobName || "").trim() || String(a?.name || "").trim() || String(a?.jobLabel || "").trim());
+    const secondaryB = b?.isDirectCost
+      ? (String(b?.jobLabel || "").trim() || String(b?.jobName || "").trim())
+      : (String(b?.jobName || "").trim() || String(b?.name || "").trim() || String(b?.jobLabel || "").trim());
+    return secondaryA.localeCompare(secondaryB, undefined, { sensitivity: "base" });
+  });
+}

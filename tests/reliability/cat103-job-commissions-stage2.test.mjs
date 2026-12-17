@@ -825,4 +825,37 @@ test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", asyn
   assert.ok(pmaCommSrc.includes(".pma-comm-defaults-grid"), "CommissionsView must define responsive Defaults & aliases grid styles");
   assert.ok(pmaCommSrc.includes("<JobDetailModal"), "CommissionsView must support opening JobDetailModal directly");
   assert.ok(portalJobsSrc.includes("modalOnly = false"), "PortalJobsView must support modalOnly direct job modal rendering");
+
+  // Verify deleting final commission auto-closes JobCommissionsModal & avoids redundant reloads
+  const { countRemainingAgreementsForDeal } = withMockedFrontendLoader(() =>
+    require(path.join(ROOT, "components/JobCommissionsModal.jsx"))
+  );
+  const twoAgreementsOnJob = [
+    { id: "a1", jobId: "j1", retainerSeriesId: null },
+    { id: "a2", jobId: "j1", retainerSeriesId: null },
+    { id: "a3", jobId: "j2", retainerSeriesId: null },
+    { id: "s1", jobId: null, retainerSeriesId: "ser-1" },
+  ];
+  assert.equal(countRemainingAgreementsForDeal(twoAgreementsOnJob, { jobId: "j1" }, "a1"), 1);
+  assert.equal(countRemainingAgreementsForDeal([{ id: "a1", jobId: "j1" }, { id: "a3", jobId: "j2" }], { jobId: "j1" }, "a1"), 0);
+  assert.equal(countRemainingAgreementsForDeal(twoAgreementsOnJob, { retainerSeriesId: "ser-1" }, "s1"), 0);
+  assert.equal(countRemainingAgreementsForDeal(twoAgreementsOnJob, { jobId: "j2" }, "a1"), 1);
+
+  assert.ok(
+    jobCommModalSrc.includes("closingAfterDeleteRef.current = true;") &&
+      jobCommModalSrc.includes("if (closingAfterDeleteRef.current) return;") &&
+      jobCommModalSrc.includes("if (activeDeal && remainingCount === 0)"),
+    "JobCommissionsModal must auto-close when final commission on a deal is deleted without flashing Add form"
+  );
+  assert.equal(/\bawait\s+onSaved\b/.test(jobCommModalSrc), false, "postCommissionMutation must not block modal saving spinner on parent background reloads");
+
+  const jobsModalSection = pmaJobsSrc.slice(pmaJobsSrc.indexOf("<JobCommissionsModal"));
+  assert.equal(jobsModalSection.includes("loadJobsData("), false, "JobsView JobCommissionsModal.onSaved must not reload all client jobs");
+
+  const pmaRouteSrc = fs.readFileSync(path.join(ROOT, "pages/api/pma/commissions.js"), "utf8");
+  const portalRouteSrc = fs.readFileSync(path.join(ROOT, "pages/api/portal/commissions.js"), "utf8");
+  const bridgeSrc = fs.readFileSync(path.join(ROOT, "services/clientSheetBridgeService.js"), "utf8");
+  assert.ok(pmaRouteSrc.includes("markClientRecentDirectEdit"), "/api/pma/commissions must stamp markClientRecentDirectEdit");
+  assert.ok(portalRouteSrc.includes("markClientRecentDirectEdit"), "/api/portal/commissions must stamp markClientRecentDirectEdit");
+  assert.ok(bridgeSrc.includes("markClientRecentDirectEdit(cleanName)"), "scheduleOutboundSheetBridgeSync must stamp markClientRecentDirectEdit");
 });

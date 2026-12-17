@@ -177,6 +177,7 @@ export default function PortalCommissionsView({
 
   const {
     data,
+    setData,
     loading,
     error,
     reload,
@@ -317,7 +318,8 @@ export default function PortalCommissionsView({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.success === false) throw new Error(json.error || "Failed updating commission status.");
-      await reload({ silent: true });
+      if (typeof setData === "function" && Array.isArray(json?.agreements)) setData(json);
+      else reload({ silent: true });
       onCommissionsChanged?.();
       setBanner({ type: "success", message: `Marked commission for ${inst.payeeDisplayName} as paid.` });
     } catch (err) {
@@ -345,7 +347,8 @@ export default function PortalCommissionsView({
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.success === false) throw new Error(json.error || "Failed deleting commission agreement.");
       setConfirmDeleteAgrId(null);
-      await reload({ silent: true });
+      if (typeof setData === "function" && Array.isArray(json?.agreements)) setData(json);
+      else reload({ silent: true });
       onCommissionsChanged?.();
       setBanner({ type: "success", message: "Commission agreement deleted." });
     } catch (err) {
@@ -1152,8 +1155,12 @@ export default function PortalCommissionsView({
           thousandsSeparator={thousandsSeparator}
           isReadOnly={isReadOnly}
           isSysAdmin={isSysAdmin}
-          onSaved={() => {
-            reload({ silent: true });
+          onSaved={(savedPayload) => {
+            if (typeof setData === "function" && Array.isArray(savedPayload?.agreements)) {
+              setData(savedPayload);
+            } else {
+              reload({ silent: true });
+            }
             onCommissionsChanged?.();
           }}
         />

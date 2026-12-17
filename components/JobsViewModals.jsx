@@ -936,10 +936,12 @@ export function JobsViewBottomModals({ ctx }) {
     loadJobsData,
     outgoingsPullPendingRef,
     pullingFromSheet,
+    reloadCommissions,
     retainersEditJob,
     savingJobKeys,
     selectedJobForDetail,
     setAssignModalConfig,
+    setCommissionsData,
     setConvertVarRetainerTarget,
     setDraftEdits,
     setExtLinkModalTarget,
@@ -1181,7 +1183,15 @@ export function JobsViewBottomModals({ ctx }) {
               await loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);
             }
           }}
-          onJobSaved={() => {
+          onJobSaved={(info) => {
+            if (info?.commissionsOnly) {
+              if (typeof setCommissionsData === "function" && Array.isArray(info?.commissionsPayload?.agreements)) {
+                setCommissionsData(info.commissionsPayload);
+              } else {
+                reloadCommissions?.({ silent: true });
+              }
+              return;
+            }
             invalidateClientJobCaches();
           }}
         />

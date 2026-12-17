@@ -13,7 +13,7 @@ import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import EditClientSelector from "./EditClientSelector";
 import RetainerExpandedPanel from "./RetainerExpandedPanel";
 import JobCommissionsModal from "./JobCommissionsModal";
-import { useClientCommissions } from "../hooks/useClientCommissions";
+import { useClientCommissions, COMMISSION_DOWNSTREAM_CACHE_TYPES } from "../hooks/useClientCommissions";
 import PulseNoteTrigger from "./portal/PulseNoteTrigger";
 import { PulseNotesProvider, usePulseNotes } from "../contexts/PulseNotesContext";
 import { useRetainers } from "../hooks/useRetainers";
@@ -118,6 +118,7 @@ function RetainersViewContent({
 
   const {
     data: commissionsData,
+    setData: setCommissionsData,
     reload: reloadCommissions,
     getDealCommissionSummary,
     getDealAgreements,
@@ -954,7 +955,20 @@ function RetainersViewContent({
             setSelectedJobForDetail(null);
             if (saved) refreshAfterMutation();
           }}
-          onJobSaved={refreshAfterMutation}
+          onJobSaved={(info) => {
+            if (info?.commissionsOnly) {
+              if (typeof setCommissionsData === "function" && Array.isArray(info?.commissionsPayload?.agreements)) {
+                setCommissionsData(info.commissionsPayload);
+              } else {
+                reloadCommissions({ silent: true });
+              }
+              if (retainersClient?.clientId) {
+                invalidateCachedClientData?.(retainersClient.clientId, COMMISSION_DOWNSTREAM_CACHE_TYPES);
+              }
+              return;
+            }
+            refreshAfterMutation();
+          }}
           onJobDeleted={refreshAfterMutation}
         />
       )}
@@ -1060,9 +1074,15 @@ function RetainersViewContent({
         thousandsSeparator={thousandsSeparator}
         isReadOnly={isReadOnly}
         isSysAdmin={isSysAdmin}
-        onSaved={async () => {
-          await reloadCommissions({ silent: true });
-          refreshAfterMutation();
+        onSaved={(savedPayload) => {
+          if (typeof setCommissionsData === "function" && Array.isArray(savedPayload?.agreements)) {
+            setCommissionsData(savedPayload);
+          } else {
+            reloadCommissions({ silent: true });
+          }
+          if (retainersClient?.clientId) {
+            invalidateCachedClientData?.(retainersClient.clientId, COMMISSION_DOWNSTREAM_CACHE_TYPES);
+          }
         }}
       />
 

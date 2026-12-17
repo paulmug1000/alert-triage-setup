@@ -25,8 +25,11 @@ import {
 } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
-import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
-import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
+import {
+  resolveSupabaseSheetContext,
+  flushImmediateAndScheduleBackgroundClientRecomputes,
+  markClientRecentDirectEdit,
+} from "../../../services/masterEngineService.js";
 import { recalculateClientPureRelational } from "../../../services/calcEngine/pureRelationalCalcEngine.js";
 import { invalidatePmaClientCache } from "../../../services/cacheService.js";
 import { clearPortalFeatureFlagsMemoryCache } from "../../../services/portalDataService.js";
@@ -201,23 +204,29 @@ export default async function handler(req, res) {
 
     const commDirtyDomains = actionRes?.syncRes?.dirtyDomains || actionRes?.dirtyDomains || [];
     const hasSyncRes = Boolean(actionRes?.syncRes);
-    if (!hasSyncRes || commDirtyDomains.length > 0) {
-      await recalculateClientPureRelational({
+    const shouldRecalc = !hasSyncRes || commDirtyDomains.length > 0;
+    const [, payload] = await Promise.all([
+      shouldRecalc
+        ? recalculateClientPureRelational({
+            clientId: resolvedClientUuid,
+            clientName: resolvedClientName,
+            persist: true,
+            ...(commDirtyDomains.length > 0 ? { dirtyDomains: commDirtyDomains } : {}),
+            ...(hasSyncRes ? { skipCommissionsSync: true } : {}),
+          }).catch((err) => {
+            console.warn(`[portal/commissions] Recalc warning (${resolvedClientUuid}):`, err?.message || err);
+          })
+        : Promise.resolve(),
+      loadClientCommissionsPayload({
         clientId: resolvedClientUuid,
         clientName: resolvedClientName,
-        persist: true,
-        ...(commDirtyDomains.length > 0 ? { dirtyDomains: commDirtyDomains } : {}),
-        ...(hasSyncRes ? { skipCommissionsSync: true } : {}),
-      }).catch((err) => {
-        console.warn(`[portal/commissions] Recalc warning (${resolvedClientUuid}):`, err?.message || err);
-      });
-    }
+      }),
+      resolvedClientName ? markClientRecentDirectEdit(resolvedClientName).catch(() => {}) : Promise.resolve(),
+    ]);
 
     await invalidatePmaClientCache(clientSheetId || resolvedClientUuid, null, [
       "salaries",
       "outgoings",
-      "jobs",
-      "retainers",
       "cash",
       "views",
     ]).catch(() => {});
@@ -250,10 +259,6 @@ export default async function handler(req, res) {
       user: sessionUser.email || sessionUser.name || "Portal User",
     }).catch(() => {});
 
-    const payload = await loadClientCommissionsPayload({
-      clientId: resolvedClientUuid,
-      clientName: resolvedClientName,
-    });
     return res.status(200).json({
       success: true,
       result: actionRes,

@@ -4,7 +4,7 @@ import DeferredSearchInput from "./DeferredSearchInput";
 import EditClientSelector from "./EditClientSelector";
 import JobCommissionsModal from "./JobCommissionsModal";
 import JobDetailModal from "./JobDetailModal";
-import { useClientCommissions } from "../hooks/useClientCommissions";
+import { useClientCommissions, COMMISSION_DOWNSTREAM_CACHE_TYPES } from "../hooks/useClientCommissions";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { downloadCsv, sanitizeSpreadsheetTerms, toSheetDateFormat, isNoEndDateSentinel } from "../utils/helpers";
@@ -224,6 +224,7 @@ export default function CommissionsView({
 
   const {
     data,
+    setData,
     loading,
     error,
     reload,
@@ -484,6 +485,20 @@ export default function CommissionsView({
     setModalOpen(true);
   };
 
+  const applySavedPayload = (json, { fullCacheBust = false } = {}) => {
+    if (typeof setData === "function" && Array.isArray(json?.agreements)) {
+      setData(json);
+    } else {
+      reload({ silent: true });
+    }
+    if (selectedClient?.clientId) {
+      invalidateCachedClientData?.(
+        selectedClient.clientId,
+        fullCacheBust ? null : COMMISSION_DOWNSTREAM_CACHE_TYPES
+      );
+    }
+  };
+
   const handleMarkPaid = async (inst) => {
     if (isReadOnly || !selectedClient?.clientId) return;
     setBusyInstId(inst.id);
@@ -501,8 +516,7 @@ export default function CommissionsView({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.success === false) throw new Error(json.error || "Failed updating commission status.");
-      await reload({ silent: true });
-      invalidateCachedClientData?.(selectedClient.clientId);
+      applySavedPayload(json);
       setBanner({ type: "success", message: `Marked commission for ${inst.payeeDisplayName} as paid.` });
     } catch (err) {
       setBanner({ type: "error", message: fmtErr(err?.message) });
@@ -529,8 +543,7 @@ export default function CommissionsView({
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.success === false) throw new Error(json.error || "Failed deleting commission.");
       setConfirmDeleteAgrId(null);
-      await reload({ silent: true });
-      invalidateCachedClientData?.(selectedClient.clientId);
+      applySavedPayload(json);
       setBanner({ type: "success", message: "Commission agreement deleted." });
     } catch (err) {
       setBanner({ type: "error", message: fmtErr(err?.message) });
@@ -585,8 +598,7 @@ export default function CommissionsView({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.success === false) throw new Error(json.error || "Failed saving commission settings.");
-      await reload({ silent: true });
-      invalidateCachedClientData?.(selectedClient.clientId);
+      applySavedPayload(json, { fullCacheBust: true });
       setBanner({ type: "success", message: "Commission defaults saved and forecasts recalculated." });
     } catch (err) {
       setBanner({ type: "error", message: fmtErr(err?.message) });
@@ -663,8 +675,7 @@ export default function CommissionsView({
         newContractorName: nextUnmapped,
         newContractorVat: "No",
       });
-      await reload({ silent: true });
-      invalidateCachedClientData?.(selectedClient.clientId);
+      applySavedPayload(json);
       setBanner({ type: "success", message: "Payee alias saved and unlinked items re-matched." });
     } catch (err) {
       setBanner({ type: "error", message: fmtErr(err?.message) });
@@ -690,8 +701,7 @@ export default function CommissionsView({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.success === false) throw new Error(json.error || "Failed removing payee alias.");
-      await reload({ silent: true });
-      invalidateCachedClientData?.(selectedClient.clientId);
+      applySavedPayload(json);
     } catch (err) {
       setBanner({ type: "error", message: fmtErr(err?.message) });
     } finally {
@@ -2236,6 +2246,11 @@ export default function CommissionsView({
               invalidateCachedClientData?.(selectedClient.clientId);
             }
           }}
+          onJobSaved={(info) => {
+            if (info?.commissionsSaved) {
+              applySavedPayload(info.commissionsPayload);
+            }
+          }}
         />
       )}
 
@@ -2253,10 +2268,7 @@ export default function CommissionsView({
           thousandsSeparator={thousandsSeparator}
           isReadOnly={isReadOnly}
           isSysAdmin={isSysAdmin}
-          onSaved={() => {
-            reload({ silent: true });
-            invalidateCachedClientData?.(selectedClient.clientId);
-          }}
+          onSaved={(savedPayload) => applySavedPayload(savedPayload)}
         />
       )}
 

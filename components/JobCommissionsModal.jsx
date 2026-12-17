@@ -101,6 +101,16 @@ function getDefaultAgreementForm(settings = {}) {
   };
 }
 
+export function countRemainingAgreementsForDeal(agreementsList, targetDeal, excludeAgreementId = null) {
+  if (!targetDeal || !Array.isArray(agreementsList)) return 0;
+  return agreementsList.filter((a) => {
+    if (!a || (excludeAgreementId && a.id === excludeAgreementId)) return false;
+    if (targetDeal.retainerSeriesId && a.retainerSeriesId === targetDeal.retainerSeriesId) return true;
+    if (targetDeal.jobId && a.jobId === targetDeal.jobId) return true;
+    return false;
+  }).length;
+}
+
 export default function JobCommissionsModal({
   isOpen,
   onClose,
@@ -144,6 +154,7 @@ export default function JobCommissionsModal({
   const [successMsg, setSuccessMsg] = useState("");
   const formBaselineRef = useRef("");
   const instBaselineRef = useRef("");
+  const closingAfterDeleteRef = useRef(false);
 
   useEffect(() => {
     if (commissionsData) setLocalData(commissionsData);
@@ -151,6 +162,7 @@ export default function JobCommissionsModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    closingAfterDeleteRef.current = false;
     setErrorMsg("");
     setSuccessMsg("");
     setConfirmDeleteId(null);
@@ -255,6 +267,7 @@ export default function JobCommissionsModal({
   }, [activeData.agreements, activeDeal]);
 
   useEffect(() => {
+    if (closingAfterDeleteRef.current) return;
     if (isOpen && deal && dealAgreements.length === 0 && !form.id) {
       setShowForm(true);
     }
@@ -319,7 +332,9 @@ export default function JobCommissionsModal({
       throw new Error(d?.error || `Request failed (${res.status}).`);
     }
     setLocalData(d);
-    await onSaved?.(d);
+    try {
+      Promise.resolve(onSaved?.(d)).catch(() => {});
+    } catch {}
     return d;
   };
 
@@ -419,13 +434,22 @@ export default function JobCommissionsModal({
     setErrorMsg("");
     setSuccessMsg("");
     try {
-      await postCommissionMutation({
+      const d = await postCommissionMutation({
         action: "delete_commission",
         clientId,
         clientName,
         commissionId: agrId,
       });
       setConfirmDeleteId(null);
+      const nextAgreements = Array.isArray(d?.agreements)
+        ? d.agreements
+        : dealAgreements.filter((a) => a.id !== agrId);
+      const remainingCount = countRemainingAgreementsForDeal(nextAgreements, activeDeal, agrId);
+      if (activeDeal && remainingCount === 0) {
+        closingAfterDeleteRef.current = true;
+        onClose?.();
+        return;
+      }
       setSuccessMsg("Commission deleted and forecasts updated.");
     } catch (err) {
       setErrorMsg(fmtErr(err.message));

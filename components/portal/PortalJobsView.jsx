@@ -324,6 +324,7 @@ export default function PortalJobsView({
 
   const {
     data: commissionsData,
+    setData: setCommissionsData,
     reload: reloadCommissions,
     getDealCommissionSummary,
     getDealAgreements,
@@ -9675,10 +9676,14 @@ export default function PortalJobsView({
           thousandsSeparator={thousandsSeparator}
           isReadOnly={isReadOnly}
           isSysAdmin={false}
-          onSaved={async () => {
-            await reloadCommissions({ silent: true });
+          onSaved={(savedPayload) => {
+            if (typeof setCommissionsData === "function" && Array.isArray(savedPayload?.agreements)) {
+              setCommissionsData(savedPayload);
+            } else {
+              reloadCommissions({ silent: true });
+            }
             onRefresh?.();
-            await onCommissionsChanged?.();
+            onCommissionsChanged?.();
           }}
         />
       )}

@@ -409,13 +409,13 @@ test("Cat36.3: pre-commit content-duplicate and automated spike circuit breakers
   dcaGrid[62][0] = "Start date mismatch?"; dcaGrid[62][1] = "Include";
   dcaGrid[63][0] = "End date mismatch?"; dcaGrid[63][1] = "Include";
   dcaGrid[64][0] = "% likel. mismatch"; dcaGrid[64][1] = "Include";
-  dcaGrid[71][0] = "Client mismatch?"; dcaGrid[71][1] = "Include";
-  dcaGrid[72][0] = "Job name mismatch?"; dcaGrid[72][1] = "Include";
-  dcaGrid[73][0] = "Revenue mismatch?"; dcaGrid[73][1] = "Include";
-  dcaGrid[74][0] = "Start date mismatch?"; dcaGrid[74][1] = "Include";
-  dcaGrid[75][0] = "End date mismatch?"; dcaGrid[75][1] = "Include";
-  dcaGrid[76][0] = "% likel. mismatch"; dcaGrid[76][1] = "Include";
-  dcaGrid[77][0] = "Missing job?"; dcaGrid[77][1] = "Include";
+  dcaGrid[71][0] = "Missing job?"; dcaGrid[71][1] = "Include";
+  dcaGrid[72][0] = "Client mismatch?"; dcaGrid[72][1] = "Include";
+  dcaGrid[73][0] = "Job name mismatch?"; dcaGrid[73][1] = "Include";
+  dcaGrid[74][0] = "Revenue mismatch?"; dcaGrid[74][1] = "Include";
+  dcaGrid[75][0] = "Start date mismatch?"; dcaGrid[75][1] = "Include";
+  dcaGrid[76][0] = "End date mismatch?"; dcaGrid[76][1] = "Include";
+  dcaGrid[77][0] = "% likel. mismatch"; dcaGrid[77][1] = "Include";
   dcaGrid[81][1] = "No";
 
   const crmRawHeaders = [
@@ -455,12 +455,19 @@ test("Cat36.3: pre-commit content-duplicate and automated spike circuit breakers
   crmComp[3][149] = "CRM compare";
   crmComp[3][168] = "CRM compare";
   crmComp[3][170] = "Actions required 2";
-  crmRawHeaders.forEach((h, i) => { crmComp[4][23 + i] = h; });
+  crmRawHeaders.forEach((h, i) => {
+    if (i < 13) crmComp[4][i] = h;
+    crmComp[4][23 + i] = h;
+  });
   ["Client", "Job name", "Project code", "Revenue", "Direct costs", "Start date", "End date", "% likel.", "Copied to confirmed tab?", "Date originally added to pipeline", "Lead src", "Project / retainer", "VAT?"].forEach((h, i) => {
     crmComp[4][116 + i] = h;
     crmComp[4][135 + i] = h;
-    if (i < 10) crmComp[4][40 + i] = h;
-    if (i < 10) crmComp[4][150 + i] = h;
+  });
+  ["Project code", "Client", "Job name", "Revenue", "Direct costs", "Start date", "End date", "% likel.", "Project / retainer", "VAT?"].forEach((h, i) => {
+    crmComp[4][40 + i] = h;
+  });
+  ["Project code", "Client", "Job name", "Revenue", "Direct costs", "Start date", "End date", "% likel.", "Status", "Project / retainer"].forEach((h, i) => {
+    crmComp[4][150 + i] = h;
   });
   ["Missing job?", "Client mismatch?", "Job name mismatch?", "Revenue mismatch?", "Direct costs mismatch?", "Start date mismatch?", "End date mismatch?", "% likel. mismatch"].forEach((h, i) => {
     crmComp[4][50 + i] = h;

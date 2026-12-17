@@ -31,6 +31,7 @@ import {
   colIdx0ToLetter,
   getTabWriteRevision_,
   getLastClientEditTimestamp,
+  markClientRecentDirectEdit,
 } from "./masterEngineService.js";
 import { isCashCellEditable } from "./cashEditService.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
@@ -3909,6 +3910,7 @@ export function scheduleOutboundSheetBridgeSync(clientName, dirtyTabs = []) {
   if (relevantTabs.length === 0) return null;
 
   markBridgeDirtyTabsInRedis_(key, relevantTabs, { bumpSeq: true });
+  markClientRecentDirectEdit(cleanName).catch(() => {});
 
   let entry = _pendingOutboundByClient.get(key);
   if (!entry) {

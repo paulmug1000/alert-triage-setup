@@ -28,7 +28,10 @@ import {
   upsertClientJobCommission,
 } from "../../../services/commissionsService.js";
 import { recalculateClientPureRelational } from "../../../services/calcEngine/pureRelationalCalcEngine.js";
-import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
+import {
+  flushImmediateAndScheduleBackgroundClientRecomputes,
+  markClientRecentDirectEdit,
+} from "../../../services/masterEngineService.js";
 import { getClients } from "../../../services/workspaces.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
@@ -228,26 +231,31 @@ export default async function handler(req, res) {
 
     const commDirtyDomains = actionRes?.syncRes?.dirtyDomains || actionRes?.dirtyDomains || [];
     const hasSyncRes = Boolean(actionRes?.syncRes);
-    if (!hasSyncRes || commDirtyDomains.length > 0) {
-      await recalculateClientPureRelational({
-        clientId,
-        clientName,
-        persist: true,
-        ...(commDirtyDomains.length > 0 ? { dirtyDomains: commDirtyDomains } : {}),
-        ...(hasSyncRes ? { skipCommissionsSync: true } : {}),
-      }).catch((err) => {
-        console.warn(`[pma/commissions] Recalc warning (${clientId}):`, err?.message || err);
-      });
-    }
+    const shouldRecalc = !hasSyncRes || commDirtyDomains.length > 0;
+    const [, payload] = await Promise.all([
+      shouldRecalc
+        ? recalculateClientPureRelational({
+            clientId,
+            clientName,
+            persist: true,
+            ...(commDirtyDomains.length > 0 ? { dirtyDomains: commDirtyDomains } : {}),
+            ...(hasSyncRes ? { skipCommissionsSync: true } : {}),
+          }).catch((err) => {
+            console.warn(`[pma/commissions] Recalc warning (${clientId}):`, err?.message || err);
+          })
+        : Promise.resolve(),
+      loadClientCommissionsPayload({ clientId, clientName }),
+      clientName ? markClientRecentDirectEdit(clientName).catch(() => {}) : Promise.resolve(),
+    ]);
 
-    await invalidatePmaClientCache(clientSheetId || clientId, null, [
+    const cacheScopes = [
       "salaries",
       "outgoings",
-      "jobs",
-      "retainers",
       "cash",
       "views",
-    ]).catch(() => {});
+      ...(action === "save_settings" ? ["jobs", "retainers"] : []),
+    ];
+    await invalidatePmaClientCache(clientSheetId || clientId, null, cacheScopes).catch(() => {});
     clearPortalFeatureFlagsMemoryCache(clientId);
     if (clientSheetId) clearPortalFeatureFlagsMemoryCache(clientSheetId);
 
@@ -276,7 +284,6 @@ export default async function handler(req, res) {
       user: sessionUser.name || sessionUser.email || "PMA User",
     }).catch(() => {});
 
-    const payload = await loadClientCommissionsPayload({ clientId, clientName });
     return res.status(200).json({
       success: true,
       result: actionRes,

@@ -15,7 +15,7 @@ import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import CrmOverrideUnlockModal from "./CrmOverrideUnlockModal";
 import JobCommissionsModal from "./JobCommissionsModal";
-import { useClientCommissions } from "../hooks/useClientCommissions";
+import { useClientCommissions, COMMISSION_DOWNSTREAM_CACHE_TYPES } from "../hooks/useClientCommissions";
 import {
   canUserOverrideCrm,
   isCrmJobFieldLocked,
@@ -236,12 +236,13 @@ export default function JobDetailModal({
   onSaved
 }) {
   const hasSavedChangesRef = useRef(false);
+  const commissionsSavedRef = useRef(false);
   const handleCloseModal = useCallback(() => {
     if (typeof onClose === "function") {
-      onClose(hasSavedChangesRef.current);
+      onClose(hasSavedChangesRef.current, { commissionsSaved: commissionsSavedRef.current });
     }
   }, [onClose]);
-  const { allClientsMap } = useAppGlobals();
+  const { allClientsMap, invalidateCachedClientData } = useAppGlobals();
   const [internalClientsMap, setInternalClientsMap] = useState(null);
 
   const [loading, setLoading] = useState(false);
@@ -396,6 +397,7 @@ export default function JobDetailModal({
 
   const {
     data: commissionsData,
+    setData: setCommissionsData,
     reload: reloadCommissions,
     getDealCommissionSummary,
     getDealAgreements,
@@ -435,6 +437,8 @@ export default function JobDetailModal({
   // Fetch job details on-demand when opened
   useEffect(() => {
     if (!isOpen) {
+      hasSavedChangesRef.current = false;
+      commissionsSavedRef.current = false;
       loadedTargetKeyRef.current = "";
       prevUnlockTargetKeyRef.current = "";
       setCrmOverrideUnlocked(false);
@@ -5165,12 +5169,24 @@ export default function JobDetailModal({
           thousandsSeparator=","
           isReadOnly={Boolean(isReadOnly)}
           isSysAdmin={isSysAdmin}
-          onSaved={async () => {
-            await reloadCommissions({ silent: true });
-            hasSavedChangesRef.current = true;
-            setReloadTrigger((t) => t + 1);
-            if (typeof onJobSaved === "function") onJobSaved({ rowNum: parentRow?.rowNum, commissionsSaved: true });
-            if (typeof onSaved === "function") onSaved({ rowNum: parentRow?.rowNum, commissionsSaved: true });
+          onSaved={(savedPayload) => {
+            if (typeof setCommissionsData === "function" && Array.isArray(savedPayload?.agreements)) {
+              setCommissionsData(savedPayload);
+            } else {
+              reloadCommissions({ silent: true });
+            }
+            commissionsSavedRef.current = true;
+            if (resolvedClientInfo?.clientId && typeof invalidateCachedClientData === "function") {
+              invalidateCachedClientData(resolvedClientInfo.clientId, COMMISSION_DOWNSTREAM_CACHE_TYPES);
+            }
+            const payloadInfo = {
+              rowNum: parentRow?.rowNum,
+              commissionsSaved: true,
+              commissionsOnly: true,
+              commissionsPayload: savedPayload,
+            };
+            if (typeof onJobSaved === "function") onJobSaved(payloadInfo);
+            if (typeof onSaved === "function") onSaved(payloadInfo);
           }}
         />
       )}

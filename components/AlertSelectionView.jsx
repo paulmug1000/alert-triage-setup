@@ -5340,13 +5340,15 @@ export default function AlertSelectionView({
           isOpen={Boolean(viewingJobTarget)}
           target={viewingJobTarget}
           isAdmin={isAdmin}
-          onClose={(saved) => {
+          onClose={(saved, closeMeta) => {
             const target = viewingJobTarget;
             setViewingJobTarget(null);
-            if (saved === true && target) {
+            if ((saved === true || closeMeta?.commissionsSaved) && target) {
               const cName = target.clientName || target.client?.clientName || selectedClient?.clientName;
               const cacheKey = target.clientId || target.client?.clientId || selectedClient?.clientId || (cName && allClientsMap?.[cName]?.clientId) || cName || "";
-              if (cacheKey) invalidateCachedClientData?.(cacheKey);
+              if (cacheKey) {
+                invalidateCachedClientData?.(cacheKey, saved === true ? null : undefined);
+              }
               const srcAlert = target.sourceProactiveAlert;
               if (srcAlert?.alertType) {
                 fetch("/api/triage", {

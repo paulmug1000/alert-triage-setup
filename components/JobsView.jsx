@@ -87,7 +87,7 @@ export {
 import { JobsViewTopModals, JobsViewBottomModals } from "./JobsViewModals";
 import JobsViewExpandedRow from "./JobsViewExpandedRow";
 import JobCommissionsModal from "./JobCommissionsModal";
-import { useClientCommissions } from "../hooks/useClientCommissions";
+import { useClientCommissions, COMMISSION_DOWNSTREAM_CACHE_TYPES } from "../hooks/useClientCommissions";
 import { handleAlwaysRenderedGridKeyDown } from "../utils/spreadsheetNav";
 
 const JOB_FIELD_COL_MAP = {
@@ -249,6 +249,7 @@ export default function JobsView({
 
   const {
     data: commissionsData,
+    setData: setCommissionsData,
     reload: reloadCommissions,
     getDealCommissionSummary,
     getDealAgreements,
@@ -5963,7 +5964,7 @@ export default function JobsView({
         )}
       </div>
 
-      <JobsViewBottomModals ctx={{ assignModalConfig, confirmingJobKeys, convertVarRetainerTarget, effectiveViewMode, extLinkModalTarget, formulaOverridePrompt, handlePullJobsFromSheet, invalidateClientJobCaches, isAdmin, isSysAdmin, jobsClient, jobsTab, loadJobsData, outgoingsPullPendingRef, pullingFromSheet, retainersEditJob, savingJobKeys, selectedJobForDetail, setAssignModalConfig, setConvertVarRetainerTarget, setDraftEdits, setExtLinkModalTarget, setFormulaOverridePrompt, setRetainersEditJob, setSelectedJobForDetail, setShowPullFromSheetConfirm, showPullFromSheetConfirm }} />
+      <JobsViewBottomModals ctx={{ assignModalConfig, confirmingJobKeys, convertVarRetainerTarget, effectiveViewMode, extLinkModalTarget, formulaOverridePrompt, handlePullJobsFromSheet, invalidateClientJobCaches, isAdmin, isSysAdmin, jobsClient, jobsTab, loadJobsData, outgoingsPullPendingRef, pullingFromSheet, reloadCommissions, retainersEditJob, savingJobKeys, selectedJobForDetail, setAssignModalConfig, setCommissionsData, setConvertVarRetainerTarget, setDraftEdits, setExtLinkModalTarget, setFormulaOverridePrompt, setRetainersEditJob, setSelectedJobForDetail, setShowPullFromSheetConfirm, showPullFromSheetConfirm }} />
       <JobCommissionsModal
         key={jobsClientKey || "none"}
         isOpen={Boolean(commissionsModalDeal)}
@@ -5977,11 +5978,14 @@ export default function JobsView({
         thousandsSeparator=","
         isReadOnly={Boolean(auth?.user?.isReadOnly)}
         isSysAdmin={isSysAdmin}
-        onSaved={async () => {
-          await reloadCommissions({ silent: true });
-          invalidateClientJobCaches(jobsClient);
-          if (jobsClient) {
-            await loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true, true);
+        onSaved={(savedPayload) => {
+          if (typeof setCommissionsData === "function" && Array.isArray(savedPayload?.agreements)) {
+            setCommissionsData(savedPayload);
+          } else {
+            reloadCommissions({ silent: true });
+          }
+          if (jobsClient?.clientId && typeof invalidateCachedClientData === "function") {
+            invalidateCachedClientData(jobsClient.clientId, COMMISSION_DOWNSTREAM_CACHE_TYPES);
           }
         }}
       />

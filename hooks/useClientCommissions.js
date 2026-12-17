@@ -1,5 +1,20 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 
+export const COMMISSION_DOWNSTREAM_CACHE_TYPES = Object.freeze([
+  "outgoings",
+  "portal_payload",
+  "portal_perf",
+  "portal_key_data",
+  "portal_cash",
+  "portal_budget",
+  "salaries",
+  "expenses",
+  "nbtofind",
+  "budget",
+  "cash",
+  "vat",
+]);
+
 export function useClientCommissions({
   clientId = "",
   clientName = "",

@@ -5853,7 +5853,7 @@ export default function PortalJobsView({
                   {/* Row 1: Client Name (25%) | Job Name (75%) */}
                   <div className="modal-form-row modal-form-row-1" style={{ display: "grid", gridTemplateColumns: "1fr 3fr", gap: "0.75rem" }}>
                     <div title={getFieldLockTitle("client")}>
-                      <label style={formLabelStyle}>Client name *</label>
+                      <label style={formLabelStyle} title="Compulsory field">Client name *</label>
                       <input
                         type="text"
                         required
@@ -5865,7 +5865,7 @@ export default function PortalJobsView({
                       />
                     </div>
                     <div title={getFieldLockTitle("jobName")}>
-                      <label style={formLabelStyle}>Job name *</label>
+                      <label style={formLabelStyle} title="Compulsory field">Job name *</label>
                       <input
                         type="text"
                         required
@@ -5878,10 +5878,10 @@ export default function PortalJobsView({
                     </div>
                   </div>
 
-                  {/* Row 2: Type | Status | % Likelihood | Project Code */}
-                  <div className="modal-form-row modal-form-row-2" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "0.75rem" }}>
+                  {/* Row 2: Type | Status | % likelihood (Pipeline only) */}
+                  <div className="modal-form-row modal-form-row-2" style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "0.75rem" }}>
                     <div title={getFieldLockTitle("projectRetainer")}>
-                      <label style={formLabelStyle}>Type *</label>
+                      <label style={formLabelStyle} title="Compulsory field">Type *</label>
                       <select
                         value={editingJob.projectRetainer || "Project"}
                         disabled={isEditFieldLocked("projectRetainer") || Boolean(editingJob.isVariableRetainerSeries)}
@@ -5948,11 +5948,14 @@ export default function PortalJobsView({
                           Variable monthly amount
                         </label>
                       ) : (isPersistedEditingJob && editingJob.projectRetainer === "Retainer" && existingVarConvertEligibility) ? (
-                        <div style={{ marginTop: "6px" }}>
+                        <div
+                          style={{ marginTop: "6px" }}
+                          title={existingVarConvertEligibility.eligible ? "Convert to a variable-rate retainer" : existingVarConvertEligibility.reason}
+                        >
                           <label
                             title={existingVarConvertEligibility.eligible ? "Convert to a variable-rate retainer" : existingVarConvertEligibility.reason}
                             style={{
-                              display: "flex",
+                              display: "inline-flex",
                               alignItems: "center",
                               gap: "5px",
                               fontSize: "11px",
@@ -5960,6 +5963,7 @@ export default function PortalJobsView({
                               color: !existingVarConvertEligibility.eligible
                                 ? "#94a3b8"
                                 : (editingJob.isVariableRetainer ? "#0369a1" : "#475569"),
+                              opacity: !existingVarConvertEligibility.eligible ? 0.65 : 1,
                               cursor: (isReadOnly || !existingVarConvertEligibility.eligible) ? "not-allowed" : "pointer",
                               userSelect: "none",
                             }}
@@ -5968,6 +5972,7 @@ export default function PortalJobsView({
                               type="checkbox"
                               disabled={isReadOnly || !existingVarConvertEligibility.eligible}
                               checked={Boolean(editingJob.isVariableRetainer)}
+                              title={existingVarConvertEligibility.eligible ? "Convert to a variable-rate retainer" : existingVarConvertEligibility.reason}
                               onChange={(e) => {
                                 if (!existingVarConvertEligibility.eligible) return;
                                 const checked = e.target.checked;
@@ -5982,20 +5987,19 @@ export default function PortalJobsView({
                                   ...(checked ? { hasRechargedExpenses: false, rechargedExpenses: "", sendDay: editingJob.sendDay || "28" } : {}),
                                 });
                               }}
-                              style={{ margin: 0, cursor: (isReadOnly || !existingVarConvertEligibility.eligible) ? "not-allowed" : "pointer" }}
+                              style={{
+                                margin: 0,
+                                opacity: !existingVarConvertEligibility.eligible ? 0.65 : 1,
+                                cursor: (isReadOnly || !existingVarConvertEligibility.eligible) ? "not-allowed" : "pointer",
+                              }}
                             />
                             Variable monthly amount
                           </label>
-                          {!existingVarConvertEligibility.eligible && existingVarConvertEligibility.reason && (
-                            <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "3px", lineHeight: 1.35 }}>
-                              {existingVarConvertEligibility.reason}
-                            </div>
-                          )}
                         </div>
                       ) : null}
                     </div>
                     <div title={crmLockedTooltip}>
-                      <label style={formLabelStyle}>Status *</label>
+                      <label style={formLabelStyle} title="Compulsory field">Status *</label>
                       <select
                         value={editingJob.type || ""}
                         disabled={isReadOnly || isEditingCrmDeal || isEditingCrmPipelineDeal || Boolean(editingJob.isVariableRetainerSeries)}
@@ -6059,12 +6063,13 @@ export default function PortalJobsView({
                         <option value="Pipeline">Pipeline</option>
                       </select>
                     </div>
+                    {String(editingJob.type || "").toLowerCase() === "pipeline" && (
                     <div title={getFieldLockTitle("likelihood")}>
-                      <label style={formLabelStyle}>% Likelihood</label>
+                      <label style={formLabelStyle}>% likelihood</label>
                       <input
                         type="text"
-                        value={editingJob.type === "Confirmed" ? "100%" : (editingJob.likelihood !== undefined ? editingJob.likelihood : "50%")}
-                        disabled={isEditFieldLocked("likelihood") || editingJob.type === "Confirmed"}
+                        value={editingJob.likelihood !== undefined ? editingJob.likelihood : "50%"}
+                        disabled={isEditFieldLocked("likelihood")}
                         title={getFieldLockTitle("likelihood")}
                         onChange={(e) => {
                           if (isEditFieldLocked("likelihood")) return;
@@ -6121,23 +6126,13 @@ export default function PortalJobsView({
                         }}
                         style={{
                           ...formInputStyle,
-                          cursor: (isEditFieldLocked("likelihood") || editingJob.type === "Confirmed") ? "not-allowed" : "text",
-                          backgroundColor: (isEditFieldLocked("likelihood") || editingJob.type === "Confirmed") ? "#f8fafc" : "#ffffff",
-                          opacity: (isEditFieldLocked("likelihood") || editingJob.type === "Confirmed") ? 0.85 : 1,
+                          cursor: isEditFieldLocked("likelihood") ? "not-allowed" : "text",
+                          backgroundColor: isEditFieldLocked("likelihood") ? "#f8fafc" : "#ffffff",
+                          opacity: isEditFieldLocked("likelihood") ? 0.85 : 1,
                         }}
                       />
                     </div>
-                    <div title={getFieldLockTitle("projectCode")}>
-                      <label style={formLabelStyle}>Project code</label>
-                      <input
-                        type="text"
-                        value={editingJob.projectCode || ""}
-                        disabled={isEditFieldLocked("projectCode")}
-                        title={getFieldLockTitle("projectCode")}
-                        onChange={(e) => setEditingJob({ ...editingJob, projectCode: e.target.value })}
-                        style={getFieldInputStyle("projectCode", false)}
-                      />
-                    </div>
+                    )}
                   </div>
 
                   {/* Variable conversion panel when converting an existing job */}
@@ -6194,28 +6189,30 @@ export default function PortalJobsView({
                   })()}
 
                   {/* Recharged expenses toggle (Confirmed jobs only) */}
-                  {editingJob.type === "Confirmed" && !editingJob.isVariableRetainerSeries && !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer) && (
+                  {editingJob.type === "Confirmed" && !editingJob.isVariableRetainerSeries && !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer) && (() => {
+                    const isRechOn = isRechargedActiveForJob(editingJob);
+                    return (
                     <div
                       style={{
                         display: "flex",
                         alignItems: "center",
-                        justifyContent: "space-between",
                         flexWrap: "wrap",
                         gap: "6px",
-                        padding: "6px 10px",
-                        borderRadius: "6px",
-                        background: isRechargedActiveForJob(editingJob) ? "#eff6ff" : "#f8fafc",
-                        border: `1px solid ${isRechargedActiveForJob(editingJob) ? "#bfdbfe" : "#e2e8f0"}`,
+                        padding: isRechOn ? "6px 10px" : "2px 0",
+                        borderRadius: isRechOn ? "6px" : 0,
+                        background: isRechOn ? "#eff6ff" : "transparent",
+                        border: isRechOn ? "1px solid #bfdbfe" : "none",
                       }}
                     >
                       <label
+                        title="Costs incurred on behalf of clients and added to invoices (excluded from revenue)"
                         style={{
                           display: "inline-flex",
                           alignItems: "center",
                           gap: "7px",
-                          fontSize: "12px",
+                          fontSize: "12.5px",
                           fontWeight: 600,
-                          color: "#1e293b",
+                          color: isRechOn ? "#0047AB" : "#334155",
                           cursor: isReadOnly ? "default" : "pointer",
                           margin: 0,
                           userSelect: "none",
@@ -6223,20 +6220,19 @@ export default function PortalJobsView({
                       >
                         <input
                           type="checkbox"
-                          checked={isRechargedActiveForJob(editingJob)}
+                          checked={isRechOn}
                           disabled={isReadOnly}
+                          title="Costs incurred on behalf of clients and added to invoices (excluded from revenue)"
                           onChange={(e) => toggleRechargedExpenses(e.target.checked)}
                           style={{ cursor: isReadOnly ? "default" : "pointer" }}
                         />
                         <span>Recharged expenses?</span>
                       </label>
-                      <span style={{ fontSize: "11px", color: "#64748b" }}>
-                        Pass-through client costs added to invoices (excluded from fee revenue)
-                      </span>
                     </div>
-                  )}
+                    );
+                  })()}
 
-                  {/* Row 3: Revenue | Direct Costs | VAT | Date Confirmed */}
+                  {/* Row 3: Revenue | Direct Costs | VAT */}
                   {Boolean(editingJob.isJobCosting || isClientJobCosting) ? (() => {
                     const jcTotals = computeJobCostingTotals(editingJob);
                     const rechActive = !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer) && isRechargedActiveForJob(editingJob);
@@ -6244,11 +6240,20 @@ export default function PortalJobsView({
                     const jcRevExtLinked = Boolean(editingJob?.externalSheetLinks?.revenue?.linked);
                     const jcRevDisabled = Boolean(isEditFieldLocked("revenue") || jcRevExtLinked);
                     const jcRevLockedTitle = jcRevExtLinked ? "Synced with Google Sheet" : getFieldLockTitle("revenue");
+                    const isRetainerRow3 = String(editingJob.projectRetainer || "").toLowerCase() === "retainer";
+                    const isVarRetainerRow3 = Boolean(
+                      editingJob.isVariableRetainerSeries ||
+                      isConvertingExistingToVar ||
+                      (isPersistedEditingJob && editingJob.originalIsVariableRetainer) ||
+                      (isRetainerRow3 && editingJob.isVariableRetainer)
+                    );
                     return (
                       <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "0.85rem" }}>
-                        <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: showRechRow ? "2fr 2fr 2fr 1fr 2fr" : "2fr 1fr 2fr", gap: "0.75rem" }}>
+                        <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: showRechRow ? "2fr 2fr 2fr 1fr" : "2fr 1fr", gap: "0.75rem" }}>
                           <div title={jcRevLockedTitle}>
-                            <label style={formLabelStyle}>Revenue (excl. VAT) *</label>
+                            <label style={formLabelStyle} title="Compulsory field">
+                              {isVarRetainerRow3 ? "Base monthly revenue (excl. VAT) *" : (isRetainerRow3 ? "Monthly revenue (excl. VAT) *" : "Revenue (excl. VAT) *")}
+                            </label>
                             <input
                               type="text"
                               required
@@ -6275,13 +6280,11 @@ export default function PortalJobsView({
                                 <CrmSyncIcon size={11} color="#0369a1" strokeWidth={2.2} />
                                 <span>Synced with Google Sheet</span>
                               </div>
-                            ) : (
+                            ) : isVarRetainerRow3 ? (
                               <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
-                                {editingJob.projectRetainer === "Retainer" && editingJob.isVariableRetainer
-                                  ? "Enter the base monthly forecast (each month can vary)"
-                                  : "For retainers, enter the monthly amount"}
+                                Enter the base monthly forecast (each month can vary)
                               </div>
-                            )}
+                            ) : null}
                             {editingJobInvoiceMatchInfo?.isConfirmed && !editingJobInvoiceMatchInfo.isRetainer && !editingJobInvoiceMatchInfo.isVariableRetainer && (
                               editingJobInvoiceMatchInfo.liveComp.leftToInvoice > 0.01 ||
                               (editingJobInvoiceMatchInfo.matchInvoicedTarget && !jcRevDisabled)
@@ -6355,7 +6358,7 @@ export default function PortalJobsView({
                             </>
                           )}
                           <div title={getFieldLockTitle("vat")}>
-                            <label style={formLabelStyle}>VAT? *</label>
+                            <label style={formLabelStyle} title="Compulsory field">VAT? *</label>
                             <select
                               value={editingJob.vat || "Yes"}
                               disabled={isEditFieldLocked("vat")}
@@ -6366,19 +6369,6 @@ export default function PortalJobsView({
                               <option value="Yes">Yes</option>
                               <option value="No">No</option>
                             </select>
-                          </div>
-                          <div title={getFieldLockTitle("dateConf")}>
-                            <label style={formLabelStyle}>
-                              {editingJob.type === "Pipeline" ? "Date added" : "Date confirmed"}
-                            </label>
-                            <DateInput
-                              outputFormat="iso"
-                              disabled={isEditFieldLocked("dateConf")}
-                              title={getFieldLockTitle("dateConf")}
-                              value={editingJob.dateConfirmed || ""}
-                              onChange={(e) => setEditingJob({ ...editingJob, dateConfirmed: e.target.value, _dateConfirmedManuallyEdited: true })}
-                              style={getFieldInputStyle("dateConf", false)}
-                            />
                           </div>
                         </div>
 
@@ -6475,7 +6465,9 @@ export default function PortalJobsView({
                             />
                           </div>
                           <div>
-                            <label style={formLabelStyle}>Total direct costs (excl. VAT)</label>
+                            <label style={formLabelStyle}>
+                              {isRetainerRow3 ? "Total monthly direct costs (excl. VAT)" : "Total direct costs (excl. VAT)"}
+                            </label>
                             <input
                               type="text"
                               readOnly
@@ -6498,11 +6490,18 @@ export default function PortalJobsView({
                     const stdDcDisabled = Boolean(isEditFieldLocked("directCosts") || stdDcExtLinked);
                     const stdRevTitle = stdRevExtLinked ? "Synced with Google Sheet" : getFieldLockTitle("revenue");
                     const stdDcTitle = stdDcExtLinked ? "Synced with Google Sheet" : getFieldLockTitle("directCosts");
+                    const isRetainerRow3 = String(editingJob.projectRetainer || "").toLowerCase() === "retainer";
+                    const isVarRetainerRow3 = Boolean(
+                      editingJob.isVariableRetainerSeries ||
+                      isConvertingExistingToVar ||
+                      (isPersistedEditingJob && editingJob.originalIsVariableRetainer) ||
+                      (isRetainerRow3 && editingJob.isVariableRetainer)
+                    );
                     return (
-                    <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: stdRechActive ? "2fr 2fr 2fr 2fr 1fr 2fr" : "2fr 2fr 1fr 2fr", gap: "0.75rem" }}>
+                    <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: stdRechActive ? "2fr 2fr 2fr 2fr 1fr" : "2fr 2fr 1fr", gap: "0.75rem" }}>
                       <div title={stdRevTitle}>
-                        <label style={formLabelStyle}>
-                          {editingJob.isVariableRetainerSeries || isConvertingExistingToVar || (isPersistedEditingJob && editingJob.originalIsVariableRetainer) ? "Base monthly revenue (excl. VAT) *" : "Revenue (excl. VAT) *"}
+                        <label style={formLabelStyle} title="Compulsory field">
+                          {isVarRetainerRow3 ? "Base monthly revenue (excl. VAT) *" : (isRetainerRow3 ? "Monthly revenue (excl. VAT) *" : "Revenue (excl. VAT) *")}
                         </label>
                         <input
                           type="text"
@@ -6530,13 +6529,11 @@ export default function PortalJobsView({
                             <CrmSyncIcon size={11} color="#0369a1" strokeWidth={2.2} />
                             <span>Synced with Google Sheet</span>
                           </div>
-                        ) : (
+                        ) : isVarRetainerRow3 ? (
                           <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
-                            {editingJob.isVariableRetainerSeries || isConvertingExistingToVar || (isPersistedEditingJob && editingJob.originalIsVariableRetainer)
-                              ? "Base monthly forecast for uninvoiced future months"
-                              : "For retainers, enter the monthly amount"}
+                            Base monthly forecast for uninvoiced future months
                           </div>
-                        )}
+                        ) : null}
                         {editingJobInvoiceMatchInfo?.isConfirmed && !editingJobInvoiceMatchInfo.isRetainer && !editingJobInvoiceMatchInfo.isVariableRetainer && (
                           editingJobInvoiceMatchInfo.liveComp.leftToInvoice > 0.01 ||
                           (editingJobInvoiceMatchInfo.matchInvoicedTarget && !stdRevDisabled)
@@ -6615,8 +6612,8 @@ export default function PortalJobsView({
                         </>
                       )}
                       <div title={stdDcTitle}>
-                        <label style={formLabelStyle}>
-                          {editingJob.isVariableRetainerSeries || isConvertingExistingToVar || (isPersistedEditingJob && editingJob.originalIsVariableRetainer) ? "Base monthly direct costs (excl. VAT) *" : "Direct costs (excl. VAT) *"}
+                        <label style={formLabelStyle} title="Compulsory field">
+                          {isVarRetainerRow3 ? "Base monthly direct costs (excl. VAT) *" : (isRetainerRow3 ? "Monthly direct costs (excl. VAT) *" : "Direct costs (excl. VAT) *")}
                         </label>
                         <input
                           type="text"
@@ -6683,7 +6680,7 @@ export default function PortalJobsView({
                         )}
                       </div>
                       <div title={getFieldLockTitle("vat")}>
-                        <label style={formLabelStyle}>VAT? *</label>
+                        <label style={formLabelStyle} title="Compulsory field">VAT? *</label>
                         <select
                           value={editingJob.vat || "Yes"}
                           disabled={isEditFieldLocked("vat")}
@@ -6695,27 +6692,14 @@ export default function PortalJobsView({
                           <option value="No">No</option>
                         </select>
                       </div>
-                      <div title={getFieldLockTitle("dateConf")}>
-                        <label style={formLabelStyle}>
-                          {editingJob.type === "Pipeline" ? "Date added" : "Date confirmed"}
-                        </label>
-                        <DateInput
-                          outputFormat="iso"
-                          disabled={isEditFieldLocked("dateConf")}
-                          title={getFieldLockTitle("dateConf")}
-                          value={editingJob.dateConfirmed || ""}
-                          onChange={(e) => setEditingJob({ ...editingJob, dateConfirmed: e.target.value, _dateConfirmedManuallyEdited: true })}
-                          style={getFieldInputStyle("dateConf", false)}
-                        />
-                      </div>
                     </div>
                     );
                   })()}
 
-                  {/* Row 4: Start Date | End Date | Product Line | Lead Source */}
-                  <div className="modal-form-row modal-form-row-4" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "0.75rem" }}>
+                  {/* Row 4: Start date | End date | Product line (only when defined) */}
+                  <div className="modal-form-row modal-form-row-4" style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "0.75rem" }}>
                     <div title={getFieldLockTitle("startDate")}>
-                      <label style={formLabelStyle}>Start date *</label>
+                      <label style={formLabelStyle} title="Compulsory field">Start date *</label>
                       <DateInput
                         outputFormat="iso"
                         required
@@ -6731,7 +6715,7 @@ export default function PortalJobsView({
                     </div>
                     <div title={getFieldLockTitle("endDate")}>
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "4px" }}>
-                        <label style={{ ...formLabelStyle, marginBottom: 0 }}>End date *</label>
+                        <label style={{ ...formLabelStyle, marginBottom: 0 }} title="Compulsory field">End date *</label>
                         {String(editingJob.projectRetainer || "").toLowerCase() === "retainer" && (
                           <label
                             style={{
@@ -6789,39 +6773,71 @@ export default function PortalJobsView({
                         />
                       )}
                     </div>
-                    <div title={getFieldLockTitle("prodLine")}>
-                      <label style={formLabelStyle}>Product line</label>
-                      <select
-                        value={editingJob.productLine || ""}
-                        disabled={isEditFieldLocked("prodLine")}
-                        title={getFieldLockTitle("prodLine")}
-                        onChange={(e) => setEditingJob({ ...editingJob, productLine: e.target.value })}
-                        style={getFieldInputStyle("prodLine", true)}
-                      >
-                        <option value="">Select...</option>
-                        {productLineOptions.map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div title={getFieldLockTitle("leadSrc")}>
-                      <label style={formLabelStyle}>Lead source</label>
-                      <select
-                        value={editingJob.leadSource || ""}
-                        disabled={isEditFieldLocked("leadSrc")}
-                        title={getFieldLockTitle("leadSrc")}
-                        onChange={(e) => setEditingJob({ ...editingJob, leadSource: e.target.value })}
-                        style={getFieldInputStyle("leadSrc", true)}
-                      >
-                        <option value="">Select...</option>
-                        {leadSourceOptions.map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ))}
-                      </select>
+                    {(productLineOptions.length > 0 || Boolean(String(editingJob.productLine || "").trim())) && (
+                      <div title={getFieldLockTitle("prodLine")}>
+                        <label style={formLabelStyle}>Product line</label>
+                        <select
+                          value={editingJob.productLine || ""}
+                          disabled={isEditFieldLocked("prodLine")}
+                          title={getFieldLockTitle("prodLine")}
+                          onChange={(e) => setEditingJob({ ...editingJob, productLine: e.target.value })}
+                          style={getFieldInputStyle("prodLine", true)}
+                        >
+                          <option value="">Select...</option>
+                          {productLineOptions.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Row 5: Date added / confirmed | Lead source | Project code */}
+                  <div style={{ borderTop: "1px solid #f1f5f9", paddingTop: "0.75rem" }}>
+                    <div className="modal-form-row modal-form-row-5" style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "0.75rem" }}>
+                      <div title={getFieldLockTitle("dateConf")}>
+                        <label style={formLabelStyle}>
+                          {editingJob.type === "Pipeline" ? "Date added" : "Date confirmed"}
+                        </label>
+                        <DateInput
+                          outputFormat="iso"
+                          disabled={isEditFieldLocked("dateConf")}
+                          title={getFieldLockTitle("dateConf")}
+                          value={editingJob.dateConfirmed || ""}
+                          onChange={(e) => setEditingJob({ ...editingJob, dateConfirmed: e.target.value, _dateConfirmedManuallyEdited: true })}
+                          style={getFieldInputStyle("dateConf", false)}
+                        />
+                      </div>
+                      <div title={getFieldLockTitle("leadSrc")}>
+                        <label style={formLabelStyle}>Lead source</label>
+                        <select
+                          value={editingJob.leadSource || ""}
+                          disabled={isEditFieldLocked("leadSrc")}
+                          title={getFieldLockTitle("leadSrc")}
+                          onChange={(e) => setEditingJob({ ...editingJob, leadSource: e.target.value })}
+                          style={getFieldInputStyle("leadSrc", true)}
+                        >
+                          <option value="">Select...</option>
+                          {leadSourceOptions.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div title={getFieldLockTitle("projectCode")}>
+                        <label style={formLabelStyle}>Project code</label>
+                        <input
+                          type="text"
+                          value={editingJob.projectCode || ""}
+                          disabled={isEditFieldLocked("projectCode")}
+                          title={getFieldLockTitle("projectCode")}
+                          onChange={(e) => setEditingJob({ ...editingJob, projectCode: e.target.value })}
+                          style={getFieldInputStyle("projectCode", false)}
+                        />
+                      </div>
                     </div>
                   </div>
 
@@ -7074,12 +7090,12 @@ export default function PortalJobsView({
                       id="split-revenue-section"
                       title={splitTooltip}
                       style={{
-                        marginTop: "1rem",
-                        marginBottom: "0.75rem",
-                        padding: "1rem",
-                        border: `1px solid ${isSplitError ? "#ef4444" : "#cbd5e1"}`,
-                        borderRadius: "8px",
-                        background: "#f8fafc",
+                        marginTop: enableSplit ? "0.5rem" : "0.15rem",
+                        marginBottom: enableSplit ? "0.5rem" : "0.1rem",
+                        padding: enableSplit ? "0.85rem 1rem" : "2px 0",
+                        border: enableSplit ? `1px solid ${isSplitError ? "#ef4444" : "#cbd5e1"}` : "none",
+                        borderRadius: enableSplit ? "8px" : 0,
+                        background: enableSplit ? "#f8fafc" : "transparent",
                         transition: "border-color 0.2s ease",
                       }}
                     >
@@ -7100,7 +7116,7 @@ export default function PortalJobsView({
                               lockedMonthsRef.current = {};
                             }
                           }}
-                          style={{ width: "18px", height: "18px", cursor: isSplitLocked ? "not-allowed" : "pointer" }}
+                          style={{ width: enableSplit ? "16px" : "15px", height: enableSplit ? "16px" : "15px", cursor: isSplitLocked ? "not-allowed" : "pointer" }}
                         />
                         <label
                           htmlFor="enable-split"
@@ -7109,7 +7125,7 @@ export default function PortalJobsView({
                             color: isSplitLocked ? "#64748b" : "#0047AB",
                             cursor: isSplitLocked ? "not-allowed" : "pointer",
                             userSelect: "none",
-                            fontSize: "14px",
+                            fontSize: "12.5px",
                           }}
                         >
                           Uneven revenue split?
@@ -7377,9 +7393,9 @@ export default function PortalJobsView({
                         {/* Invoices Section */}
                         <div
                           style={{
-                            marginTop: "0.5rem",
-                            borderTop: "1px solid #e2e8f0",
-                            paddingTop: "0.75rem",
+                            marginTop: isPipelineModalJob ? "0.15rem" : "0.5rem",
+                            borderTop: isPipelineModalJob ? "1px solid #f1f5f9" : "1px solid #e2e8f0",
+                            paddingTop: isPipelineModalJob ? "0.45rem" : "0.75rem",
                           }}
                         >
                           {isPipelineModalJob ? (
@@ -7392,54 +7408,54 @@ export default function PortalJobsView({
                                 display: "flex",
                                 justifyContent: "space-between",
                                 alignItems: "center",
-                                gap: "10px",
-                                padding: "10px 12px",
-                                borderRadius: "8px",
-                                border: "1px solid #e2e8f0",
-                                background: pipelineInvoicesExpanded ? "#eff6ff" : "#f8fafc",
+                                gap: "8px",
+                                padding: "5px 8px",
+                                borderRadius: "6px",
+                                border: pipelineInvoicesExpanded ? "1px solid #dbeafe" : "1px solid transparent",
+                                background: pipelineInvoicesExpanded ? "#f8fafc" : "transparent",
                                 cursor: "pointer",
                                 textAlign: "left",
-                                marginBottom: pipelineInvoicesExpanded ? "0.65rem" : 0,
+                                marginBottom: pipelineInvoicesExpanded ? "0.5rem" : 0,
                               }}
                             >
-                              <div style={{ minWidth: 0, flex: 1 }}>
-                                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                                  <span style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>
-                                    Forecast invoices
-                                  </span>
+                              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", minWidth: 0, flex: 1 }}>
+                                <svg
+                                  width="12"
+                                  height="12"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="#64748b"
+                                  strokeWidth="2.2"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  style={{ transform: pipelineInvoicesExpanded ? "rotate(0deg)" : "rotate(-90deg)", transition: "transform 0.15s ease", flexShrink: 0 }}
+                                >
+                                  <polyline points="6 9 12 15 18 9" />
+                                </svg>
+                                <span style={{ fontSize: "12px", fontWeight: 600, color: "#0047AB" }}>
+                                  Invoices
+                                </span>
+                                {modalHasRealOrManualInvs && (
                                   <span
                                     style={{
                                       fontSize: "10.5px",
                                       fontWeight: 600,
-                                      padding: "1px 7px",
-                                      borderRadius: "10px",
-                                      background: modalHasRealOrManualInvs ? "#fef3c7" : "#e2e8f0",
-                                      color: modalHasRealOrManualInvs ? "#92400e" : "#475569",
+                                      padding: "1px 6px",
+                                      borderRadius: "8px",
+                                      background: "#fef3c7",
+                                      color: "#92400e",
                                     }}
                                   >
-                                    {modalHasRealOrManualInvs ? "Customised" : "Auto-scheduled"}
+                                    Customised
                                   </span>
-                                </div>
-                                <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "3px" }}>
-                                  {pipelineInvSummaryText}
-                                </div>
+                                )}
+                                <span style={{ fontSize: "11.5px", color: "#64748b", fontWeight: 400 }}>
+                                  {modalHasRealOrManualInvs ? `· ${pipelineInvSummaryText}` : `· Auto-scheduled · ${pipelineInvSummaryText}`}
+                                </span>
                               </div>
-                              <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", fontWeight: 600, color: "#1d4ed8", flexShrink: 0 }}>
-                                <span>{pipelineInvoicesExpanded ? "Hide" : "Show"}</span>
-                                <svg
-                                  width="14"
-                                  height="14"
-                                  viewBox="0 0 24 24"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  strokeWidth="2.2"
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                  style={{ transform: pipelineInvoicesExpanded ? "rotate(180deg)" : "rotate(0deg)", transition: "transform 0.15s ease" }}
-                                >
-                                  <polyline points="6 9 12 15 18 9" />
-                                </svg>
-                              </div>
+                              <span style={{ fontSize: "11.5px", fontWeight: 500, color: "#64748b", flexShrink: 0 }}>
+                                {pipelineInvoicesExpanded ? "Hide" : "Show"}
+                              </span>
                             </button>
                           ) : (
                             <div
@@ -7452,7 +7468,7 @@ export default function PortalJobsView({
                                 marginBottom: "0.6rem",
                               }}
                             >
-                              <h4 style={{ margin: 0, fontSize: "13px", fontWeight: 700, color: "#0047AB", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                              <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#0047AB", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                                 <span>Invoices</span>
                                 {editingJob.type === "Confirmed" && isRechargedActiveForJob(editingJob) && (() => {
                                   const targetRech = Math.max(0, parseMoney(editingJob.rechargedExpenses, thousandsSeparator) || 0);
@@ -8676,9 +8692,9 @@ export default function PortalJobsView({
                         {!hidePipelineDirectCostsSection && (
                           <div
                             style={{
-                              marginTop: "0.25rem",
-                              borderTop: "1px solid #e2e8f0",
-                              paddingTop: "0.75rem",
+                              marginTop: isPipelineModalJob ? "0.1rem" : "0.25rem",
+                              borderTop: isPipelineModalJob ? "none" : "1px solid #e2e8f0",
+                              paddingTop: isPipelineModalJob ? 0 : "0.75rem",
                             }}
                           >
                             {isPipelineModalJob ? (
@@ -8691,54 +8707,54 @@ export default function PortalJobsView({
                                   display: "flex",
                                   justifyContent: "space-between",
                                   alignItems: "center",
-                                  gap: "10px",
-                                  padding: "10px 12px",
-                                  borderRadius: "8px",
-                                  border: "1px solid #e2e8f0",
-                                  background: pipelineExpensesExpanded ? "#eff6ff" : "#f8fafc",
+                                  gap: "8px",
+                                  padding: "5px 8px",
+                                  borderRadius: "6px",
+                                  border: pipelineExpensesExpanded ? "1px solid #dbeafe" : "1px solid transparent",
+                                  background: pipelineExpensesExpanded ? "#f8fafc" : "transparent",
                                   cursor: "pointer",
                                   textAlign: "left",
-                                  marginBottom: pipelineExpensesExpanded ? "0.65rem" : 0,
+                                  marginBottom: pipelineExpensesExpanded ? "0.5rem" : 0,
                                 }}
                               >
-                                <div style={{ minWidth: 0, flex: 1 }}>
-                                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                                    <span style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>
-                                      Forecast direct costs
-                                    </span>
+                                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", minWidth: 0, flex: 1 }}>
+                                  <svg
+                                    width="12"
+                                    height="12"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="#64748b"
+                                    strokeWidth="2.2"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    style={{ transform: pipelineExpensesExpanded ? "rotate(0deg)" : "rotate(-90deg)", transition: "transform 0.15s ease", flexShrink: 0 }}
+                                  >
+                                    <polyline points="6 9 12 15 18 9" />
+                                  </svg>
+                                  <span style={{ fontSize: "12px", fontWeight: 600, color: "#0047AB" }}>
+                                    Direct costs
+                                  </span>
+                                  {modalHasRealOrManualExps && (
                                     <span
                                       style={{
                                         fontSize: "10.5px",
                                         fontWeight: 600,
-                                        padding: "1px 7px",
-                                        borderRadius: "10px",
-                                        background: modalHasRealOrManualExps ? "#fef3c7" : "#e2e8f0",
-                                        color: modalHasRealOrManualExps ? "#92400e" : "#475569",
+                                        padding: "1px 6px",
+                                        borderRadius: "8px",
+                                        background: "#fef3c7",
+                                        color: "#92400e",
                                       }}
                                     >
-                                      {modalHasRealOrManualExps ? "Customised" : "Auto-scheduled"}
+                                      Customised
                                     </span>
-                                  </div>
-                                  <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "3px" }}>
-                                    {pipelineExpSummaryText}
-                                  </div>
+                                  )}
+                                  <span style={{ fontSize: "11.5px", color: "#64748b", fontWeight: 400 }}>
+                                    {modalHasRealOrManualExps ? `· ${pipelineExpSummaryText}` : `· Auto-scheduled · ${pipelineExpSummaryText}`}
+                                  </span>
                                 </div>
-                                <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", fontWeight: 600, color: "#1d4ed8", flexShrink: 0 }}>
-                                  <span>{pipelineExpensesExpanded ? "Hide" : "Show"}</span>
-                                  <svg
-                                    width="14"
-                                    height="14"
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    strokeWidth="2.2"
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    style={{ transform: pipelineExpensesExpanded ? "rotate(180deg)" : "rotate(0deg)", transition: "transform 0.15s ease" }}
-                                  >
-                                    <polyline points="6 9 12 15 18 9" />
-                                  </svg>
-                                </div>
+                                <span style={{ fontSize: "11.5px", fontWeight: 500, color: "#64748b", flexShrink: 0 }}>
+                                  {pipelineExpensesExpanded ? "Hide" : "Show"}
+                                </span>
                               </button>
                             ) : (
                               <div
@@ -8751,7 +8767,7 @@ export default function PortalJobsView({
                                   marginBottom: "0.6rem",
                                 }}
                               >
-                                <h4 style={{ margin: 0, fontSize: "13px", fontWeight: 700, color: "#0047AB", display: "flex", alignItems: "center", gap: "8px" }}>
+                                <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#0047AB", display: "flex", alignItems: "center", gap: "8px" }}>
                                   <span>Direct expenses</span>
                                   {hasAccounting && (
                                     <span
@@ -9787,6 +9803,43 @@ export default function PortalJobsView({
                       );
                     }
 
+                    if (!canManageDeal && modalAgreements.length === 0 && commTotal <= 0) {
+                      return null;
+                    }
+
+                    if (modalAgreements.length === 0 && commTotal <= 0) {
+                      return (
+                        <div style={{ borderTop: "1px solid #f1f5f9", padding: "6px 8px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                            <span style={{ fontSize: "12px", fontWeight: 600, color: "#0047AB" }}>
+                              Commissions
+                            </span>
+                            <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+                              · None
+                            </span>
+                          </div>
+                          {!isReadOnly && canManageDeal && (
+                            <button
+                              type="button"
+                              onClick={() => setCommissionsModalDeal(modalDeal)}
+                              style={{
+                                padding: "2px 6px",
+                                borderRadius: "4px",
+                                border: "none",
+                                background: "transparent",
+                                color: "#0047AB",
+                                fontSize: "11.5px",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                              }}
+                            >
+                              + Add commission
+                            </button>
+                          )}
+                        </div>
+                      );
+                    }
+
                     return (
                       <div style={{ padding: "0.85rem 1rem", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "8px", display: "flex", flexDirection: "column", gap: "8px" }}>
                         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
@@ -9795,11 +9848,7 @@ export default function PortalJobsView({
                               Commissions ({modalAgreements.length})
                             </div>
                             <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
-                              {commTotal > 0
-                                ? `Total commission: ${formatGBP(commTotal)}`
-                                : canManageDeal
-                                  ? "No commissions attached yet."
-                                  : "Save this new job first before adding a commission."}
+                              {`Total commission: ${formatGBP(commTotal)}`}
                             </div>
                           </div>
                           {!isReadOnly && canManageDeal && (
@@ -9817,7 +9866,7 @@ export default function PortalJobsView({
                                 cursor: "pointer",
                               }}
                             >
-                              {modalAgreements.length > 0 ? "Manage commissions" : "Add commission"}
+                              Manage commissions
                             </button>
                           )}
                         </div>
@@ -10761,6 +10810,7 @@ export default function PortalJobsView({
           .modal-form-row-2,
           .modal-form-row-3,
           .modal-form-row-4,
+          .modal-form-row-5,
           .modal-form-row-jc,
           .modal-form-row-var,
           .modal-tranche-grid {
@@ -10777,20 +10827,19 @@ export default function PortalJobsView({
 
 const formLabelStyle = {
   display: "block",
-  fontSize: "11px",
+  fontSize: "12px",
   fontWeight: 700,
-  color: "#475569",
-  textTransform: "uppercase",
+  color: "#0047AB",
   marginBottom: "4px",
 };
 
 const formInputStyle = {
   width: "100%",
   boxSizing: "border-box",
-  padding: "6px 10px",
+  padding: "6.5px 10px",
   borderRadius: "6px",
   border: "1px solid #cbd5e1",
-  fontSize: "12.5px",
+  fontSize: "13.2px",
   color: "#0f172a",
   background: "#ffffff",
 };

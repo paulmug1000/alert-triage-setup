@@ -424,11 +424,27 @@ test("Cat134.6: runPureAuditAllOutgoingsGapsDirect respects defaultDirectCostVat
   assert.equal(exps[0].vat_applicable, "No");
 });
 
-test("Cat134.7: PortalJobsView renders two separate Pipeline collapsible sections, hides zero direct costs, and avoids spreadsheet jargon", () => {
+test("Cat134.7: PortalJobsView renders slim Pipeline sections ('Invoices' / 'Direct costs'), blue mixed-case labels, dynamic retainer headings, conditional Product line, always-shown Lead source, and zero spreadsheet jargon", () => {
   const src = fs.readFileSync(path.join(ROOT, "components", "portal", "PortalJobsView.jsx"), "utf8");
 
-  assert.match(src, /Forecast invoices/);
-  assert.match(src, /Forecast direct costs/);
+  assert.equal(/Forecast invoices/.test(src), false, "Renamed Forecast invoices to Invoices");
+  assert.equal(/Forecast direct costs/.test(src), false, "Renamed Forecast direct costs to Direct costs");
+  assert.equal(/For retainers, enter the monthly amount/.test(src), false, "Replaced static helper caption with dynamic Monthly labels");
+
+  const labelStyleMatch = src.match(/const formLabelStyle\s*=\s*\{[\s\S]*?\};/);
+  assert.ok(labelStyleMatch, "formLabelStyle found");
+  assert.match(labelStyleMatch[0], /color:\s*"#0047AB"/);
+  assert.match(labelStyleMatch[0], /fontSize:\s*"12px"/);
+  assert.equal(/textTransform:\s*"uppercase"/i.test(labelStyleMatch[0]), false, "Labels use mixed case, not uppercase");
+
+  const inputStyleMatch = src.match(/const formInputStyle\s*=\s*\{[\s\S]*?\};/);
+  assert.ok(inputStyleMatch, "formInputStyle found");
+  assert.match(inputStyleMatch[0], /fontSize:\s*"13\.2px"/);
+
+  assert.match(src, /Monthly revenue \(excl\. VAT\) \*/);
+  assert.match(src, /Monthly direct costs \(excl\. VAT\) \*/);
+  assert.match(src, /productLineOptions\.length > 0/);
+  assert.match(src, /className="modal-form-row modal-form-row-5"/);
   assert.match(src, /hidePipelineDirectCostsSection/);
   assert.match(src, /hasRealOrManualInvoices/);
   assert.match(src, /hasRealOrManualExpenses/);
@@ -440,8 +456,8 @@ test("Cat134.7: PortalJobsView renders two separate Pipeline collapsible section
   const autoBlockMatch = src.slice(src.indexOf("{/* Invoices & Direct Costs Sections */}"), src.indexOf("{/* Commissions section inside Edit Job modal */}"));
   assert.ok(autoBlockMatch.length > 500);
   const newLabels = [
-    "Forecast invoices",
-    "Forecast direct costs",
+    "Invoices",
+    "Direct costs",
     "Auto-scheduled",
     "Customised",
     "Auto-scheduled forecast",
@@ -453,6 +469,8 @@ test("Cat134.7: PortalJobsView renders two separate Pipeline collapsible section
     "Add custom invoices",
     "Add custom direct costs",
     "Use automatic schedule",
+    "Monthly revenue (excl. VAT) *",
+    "Monthly direct costs (excl. VAT) *",
     "Only the first month is scheduled below — it repeats automatically each month across the retainer dates.",
   ];
   for (const label of newLabels) {

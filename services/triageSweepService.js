@@ -4499,7 +4499,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 ...stale,
                 status: newStatus,
                 lastRechecked: new Date().toISOString(),
-                dataSnapshot: updatedSnapshot
+                dataSnapshot: updatedSnapshot,
+                ...(stale.status === "accepted" ? { preserveLastSeen: true } : {}),
               });
               console.log(`  🩹 AUTO-RESOLVED stale ${item.alertType} ${stale.status} for ${item.clientName}: ${stale.fingerprintHash} -> ${newStatus}`);
               stale.status = newStatus;
@@ -4717,16 +4718,27 @@ export async function handleRunFlagSweep(req, res, sheets) {
                   raisedDetail.push({ clientName: item.clientName, flagKey: item.alertType, status: "task_reopened" });
                   continue;
                 } else {
-                  // Preserve manually resolved task status & metadata (taskKey, resolvedAt, taskNotes, etc.)
-                  await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
-                    ...exRow,
-                    _previousFingerprintHash: exRow.fingerprintHash,
-                    fingerprintHash: alert._fingerprint || exRow.fingerprintHash,
-                    status: "task_resolved",
-                    lastRechecked: detectedAtIso,
-                  });
-                  exRow.status = "task_resolved";
-                  exRow.lastRechecked = detectedAtIso;
+                  // Only write when migrating a changed fingerprint hash; never bump lastSeen on routine sweeps.
+                  if (alert._fingerprint && exRow.fingerprintHash !== alert._fingerprint) {
+                    let mergedSnap = {};
+                    try { mergedSnap = JSON.parse(exRow.dataSnapshot || "{}"); } catch (e) { }
+                    if (!mergedSnap.actionedAt && !mergedSnap.resolvedAt && exRow.lastSeen) {
+                      mergedSnap.resolvedAt = exRow.lastSeen;
+                    }
+                    // Preserve manually resolved task status & metadata (taskKey, resolvedAt, taskNotes, etc.)
+                    await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
+                      ...exRow,
+                      _previousFingerprintHash: exRow.fingerprintHash,
+                      fingerprintHash: alert._fingerprint,
+                      status: "task_resolved",
+                      lastRechecked: detectedAtIso,
+                      dataSnapshot: JSON.stringify(mergedSnap),
+                      preserveLastSeen: true,
+                    });
+                    exRow.fingerprintHash = alert._fingerprint;
+                    exRow.dataSnapshot = JSON.stringify(mergedSnap);
+                    exRow.lastRechecked = detectedAtIso;
+                  }
                   continue;
                 }
               }
@@ -4855,17 +4867,33 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 }
 
                 if (exRow.fingerprintHash !== alert._fingerprint) {
-                  let mergedSnap = alertForSnapshot;
+                  let mergedSnap = { ...alertForSnapshot };
                   try {
                     const existingSnap = JSON.parse(exRow.dataSnapshot || "{}");
-                    mergedSnap = { ...existingSnap, ...alertForSnapshot };
+                    mergedSnap = {
+                      ...existingSnap,
+                      ...alertForSnapshot,
+                      ...(existingSnap.detectedAt ? { detectedAt: existingSnap.detectedAt } : {}),
+                      ...(existingSnap.actionedAt ? { actionedAt: existingSnap.actionedAt } : {}),
+                      ...(existingSnap.resolvedAt ? { resolvedAt: existingSnap.resolvedAt } : {}),
+                      ...(existingSnap.actionedByEmail ? { actionedByEmail: existingSnap.actionedByEmail } : {}),
+                      ...(existingSnap.actionedByName ? { actionedByName: existingSnap.actionedByName } : {}),
+                      ...(existingSnap.actionKind ? { actionKind: existingSnap.actionKind } : {}),
+                      ...(existingSnap.actionTaken ? { actionTaken: existingSnap.actionTaken } : {}),
+                      ...(Array.isArray(existingSnap.furtherNotes) && existingSnap.furtherNotes.length > 0 ? { furtherNotes: existingSnap.furtherNotes } : {}),
+                      ...(existingSnap.taskNote ? { taskNote: existingSnap.taskNote } : {}),
+                    };
+                    if (exRow.status === "accepted" && !mergedSnap.actionedAt && !mergedSnap.resolvedAt && exRow.lastSeen) {
+                      mergedSnap.actionedAt = exRow.lastSeen;
+                    }
                   } catch (e) { }
                   await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
                     ...exRow,
                     _previousFingerprintHash: exRow.fingerprintHash,
                     fingerprintHash: alert._fingerprint,
                     lastRechecked: detectedAtIso,
-                    dataSnapshot: JSON.stringify(mergedSnap)
+                    dataSnapshot: JSON.stringify(mergedSnap),
+                    preserveLastSeen: true,
                   });
                   exRow.fingerprintHash = alert._fingerprint;
                   exRow.dataSnapshot = JSON.stringify(mergedSnap);

@@ -1246,20 +1246,36 @@ export async function appendAlertMemoryRowsBatch(sheets, automationCommanderShee
   return constructedRows;
 }
 
+export function resolveAlertMemoryLastSeen_({ preserveLastSeen = false, preservedHandled = false, existingLastSeen = "", now = "" } = {}) {
+  if ((preserveLastSeen || preservedHandled) && existingLastSeen) {
+    return existingLastSeen;
+  }
+  return now || new Date().toISOString();
+}
+
 export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, rowIndex, updates) {
-  const { preserveHandledStatus, _previousFingerprintHash, ...cleanUpdates } = updates || {};
+  const { preserveHandledStatus, preserveLastSeen, _previousFingerprintHash, ...cleanUpdates } = updates || {};
   let effectiveStatus = cleanUpdates.status;
+  let preservedHandled = false;
   if (preserveHandledStatus && (effectiveStatus === "cached" || effectiveStatus === "pending_automation") && cleanUpdates.fingerprintHash) {
     const handledMap = await readHandledAlertHashes(sheets, automationCommanderSheetId, false);
     const existingHandled = handledMap[cleanUpdates.fingerprintHash] || (_previousFingerprintHash ? handledMap[_previousFingerprintHash] : undefined);
     if (existingHandled === "accepted" || existingHandled === "ignored" || existingHandled === "task" || existingHandled === "task_resolved") {
       console.log(`  🛡️ [updateAlertMemoryRow] Preserving handled status "${existingHandled}" for ${cleanUpdates.fingerprintHash} (row ${rowIndex}) instead of overwriting to "${effectiveStatus}"`);
       effectiveStatus = existingHandled;
+      preservedHandled = true;
     }
   }
   const compressedOptions = compressOptionsJSON_(cleanUpdates.cachedOptionsJSON);
   const now = new Date().toISOString();
   const firstSeenVal = cleanUpdates.firstSeen || now;
+  const shouldPreserveLastSeen = Boolean(preserveLastSeen || preservedHandled);
+  const lastSeenVal = resolveAlertMemoryLastSeen_({
+    preserveLastSeen,
+    preservedHandled,
+    existingLastSeen: cleanUpdates.lastSeen,
+    now,
+  });
   const lastRecheckedVal = cleanUpdates.lastRechecked || now;
   const targetCategory = normalizeCategoryForType(cleanUpdates.alertType, cleanUpdates.category);
   const values = [
@@ -1271,7 +1287,7 @@ export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, r
     effectiveStatus,
     cleanUpdates.ignoreReason || "",
     firstSeenVal,
-    now,
+    lastSeenVal,
     lastRecheckedVal,
     cleanUpdates.dataSnapshot || "",
     targetCategory,
@@ -1295,7 +1311,7 @@ export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, r
         status: effectiveStatus,
         cachedOptionsJSON: compressedOptions !== undefined ? compressedOptions : cache[idx].cachedOptionsJSON,
         firstSeen: cleanUpdates.firstSeen || cache[idx].firstSeen || firstSeenVal,
-        lastSeen: now,
+        lastSeen: shouldPreserveLastSeen ? (cleanUpdates.lastSeen || cache[idx].lastSeen || now) : now,
         lastRechecked: lastRecheckedVal,
         category: targetCategory || cache[idx].category || "discrepancy",
         rowIndex: rowIndex ?? cache[idx].rowIndex ?? null,
@@ -1306,7 +1322,7 @@ export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, r
         status: effectiveStatus,
         cachedOptionsJSON: compressedOptions || "",
         firstSeen: firstSeenVal,
-        lastSeen: now,
+        lastSeen: lastSeenVal,
         lastRechecked: lastRecheckedVal,
         category: targetCategory || "discrepancy",
         rowIndex: rowIndex ?? null,
@@ -1341,7 +1357,7 @@ export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, r
               status: effectiveStatus || "cached",
               ignore_reason: cleanUpdates.ignoreReason || "",
               first_seen: firstSeenVal,
-              last_seen: now,
+              last_seen: lastSeenVal,
               last_rechecked: lastRecheckedVal,
               data_snapshot: cleanUpdates.dataSnapshot || "",
               category: targetCategory,
@@ -1392,25 +1408,36 @@ export async function updateAlertMemoryRowsBatch(sheets, automationCommanderShee
   const handledMap = await readHandledAlertHashes(sheets, automationCommanderSheetId, false);
   const now = new Date().toISOString();
   const normalizedUpdateItems = updateItems.map(({ rowIndex, updates }) => {
-    const { preserveHandledStatus, _previousFingerprintHash, ...cleanUpdates } = updates || {};
+    const { preserveHandledStatus, preserveLastSeen, _previousFingerprintHash, ...cleanUpdates } = updates || {};
     let effectiveStatus = cleanUpdates.status;
+    let preservedHandled = false;
     if (preserveHandledStatus !== false && (preserveHandledStatus || effectiveStatus === "cached" || effectiveStatus === "pending_automation") && cleanUpdates.fingerprintHash) {
       const existingHandled = handledMap[cleanUpdates.fingerprintHash] || (_previousFingerprintHash ? handledMap[_previousFingerprintHash] : undefined);
       if ((effectiveStatus === "cached" || effectiveStatus === "pending_automation") && (existingHandled === "accepted" || existingHandled === "ignored" || existingHandled === "task" || existingHandled === "task_resolved")) {
         console.log(`  🛡️ [updateAlertMemoryRowsBatch] Preserving handled status "${existingHandled}" for ${cleanUpdates.fingerprintHash} (row ${rowIndex}) instead of overwriting to "${effectiveStatus}"`);
         effectiveStatus = existingHandled;
+        preservedHandled = true;
       }
     }
+    const shouldPreserveLastSeen = Boolean(preserveLastSeen || preservedHandled);
+    const effectiveLastSeen = resolveAlertMemoryLastSeen_({
+      preserveLastSeen,
+      preservedHandled,
+      existingLastSeen: cleanUpdates.lastSeen,
+      now,
+    });
     return {
       rowIndex,
       previousFingerprintHash: _previousFingerprintHash || "",
+      shouldPreserveLastSeen,
+      effectiveLastSeen,
       updates: {
         ...cleanUpdates,
         status: effectiveStatus,
       },
     };
   });
-  const data = normalizedUpdateItems.map(({ rowIndex, updates }) => {
+  const data = normalizedUpdateItems.map(({ rowIndex, updates, effectiveLastSeen }) => {
     const compressedOptions = compressOptionsJSON_(updates.cachedOptionsJSON);
     const targetCategory = normalizeCategoryForType(updates.alertType, updates.category);
     const values = [
@@ -1422,7 +1449,7 @@ export async function updateAlertMemoryRowsBatch(sheets, automationCommanderShee
       updates.status,
       updates.ignoreReason || "",
       updates.firstSeen || now,
-      now,
+      effectiveLastSeen,
       updates.lastRechecked || now,
       updates.dataSnapshot || "",
       targetCategory,
@@ -1463,7 +1490,7 @@ export async function updateAlertMemoryRowsBatch(sheets, automationCommanderShee
           ...item.updates,
           cachedOptionsJSON: compressedOpts !== undefined ? compressedOpts : cache[idx].cachedOptionsJSON,
           firstSeen: item.updates?.firstSeen || cache[idx].firstSeen || now,
-          lastSeen: now,
+          lastSeen: item.shouldPreserveLastSeen ? (item.updates?.lastSeen || cache[idx].lastSeen || now) : now,
           lastRechecked: item.updates?.lastRechecked || now,
           rowIndex: item.rowIndex ?? cache[idx].rowIndex ?? null,
         };
@@ -1487,7 +1514,7 @@ export async function updateAlertMemoryRowsBatch(sheets, automationCommanderShee
         const sb = getSupabaseAdmin();
         if (sb) {
           const sbRowsByHash = new Map();
-          for (const { rowIndex, updates } of normalizedUpdateItems) {
+          for (const { rowIndex, updates, effectiveLastSeen } of normalizedUpdateItems) {
             if (!updates?.fingerprintHash) continue;
             sbRowsByHash.set(updates.fingerprintHash, {
               fingerprint_hash: updates.fingerprintHash,
@@ -1498,7 +1525,7 @@ export async function updateAlertMemoryRowsBatch(sheets, automationCommanderShee
               status: updates.status || "cached",
               ignore_reason: updates.ignoreReason || "",
               first_seen: updates.firstSeen || now,
-              last_seen: now,
+              last_seen: effectiveLastSeen,
               last_rechecked: updates.lastRechecked || now,
               data_snapshot: updates.dataSnapshot || "",
               category: normalizeCategoryForType(updates.alertType, updates.category),

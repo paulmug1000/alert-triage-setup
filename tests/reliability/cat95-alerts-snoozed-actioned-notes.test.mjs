@@ -271,3 +271,59 @@ test("Cat95.11: PMA Alerts filter search bar and priority pills hide and reset o
     );
   }
 });
+
+test("Cat95.12: preserveLastSeen helper, sweep timestamp preservation, handleResolveTask actioned metadata, and dry-run backfill script", async () => {
+  const { resolveAlertMemoryLastSeen_ } = await import("../../services/alertMemory.js");
+
+  const nowIso = "2026-12-17T19:00:00.000Z";
+  const oldIso = "2026-11-09T10:13:17.363Z";
+
+  assert.equal(
+    resolveAlertMemoryLastSeen_({ preserveLastSeen: false, preservedHandled: false, existingLastSeen: oldIso, now: nowIso }),
+    nowIso
+  );
+  assert.equal(
+    resolveAlertMemoryLastSeen_({ preserveLastSeen: true, preservedHandled: false, existingLastSeen: oldIso, now: nowIso }),
+    oldIso
+  );
+  assert.equal(
+    resolveAlertMemoryLastSeen_({ preserveLastSeen: false, preservedHandled: true, existingLastSeen: oldIso, now: nowIso }),
+    oldIso
+  );
+  assert.equal(
+    resolveAlertMemoryLastSeen_({ preserveLastSeen: true, preservedHandled: false, existingLastSeen: "", now: nowIso }),
+    nowIso
+  );
+
+  const memSrc = readRel("services/alertMemory.js");
+  assert.match(memSrc, /export async function updateAlertMemoryRow[\s\S]*?preserveLastSeen/);
+  assert.match(memSrc, /export async function updateAlertMemoryRowsBatch[\s\S]*?preserveLastSeen/);
+  assert.ok(memSrc.includes("preservedHandled"), "alertMemory must track preservedHandled");
+  assert.ok(memSrc.includes("resolveAlertMemoryLastSeen_("), "alertMemory must use resolveAlertMemoryLastSeen_");
+
+  const sweepSrc = readRel("services/triageSweepService.js");
+  assert.match(
+    sweepSrc,
+    /exRow\.status === "task_resolved"[\s\S]*?if \(alert\._fingerprint && exRow\.fingerprintHash !== alert\._fingerprint\)[\s\S]*?mergedSnap\.resolvedAt = exRow\.lastSeen[\s\S]*?preserveLastSeen:\s*true/
+  );
+  assert.match(
+    sweepSrc,
+    /if \(exRow\.fingerprintHash !== alert\._fingerprint\)[\s\S]*?existingSnap\.actionedAt[\s\S]*?existingSnap\.resolvedAt[\s\S]*?existingSnap\.actionedByEmail[\s\S]*?existingSnap\.actionedByName[\s\S]*?existingSnap\.actionKind[\s\S]*?existingSnap\.actionTaken[\s\S]*?exRow\.status === "accepted" && !mergedSnap\.actionedAt && !mergedSnap\.resolvedAt && exRow\.lastSeen[\s\S]*?preserveLastSeen:\s*true/
+  );
+  assert.match(
+    sweepSrc,
+    /stale\.status === "accepted"\s*\?\s*\{\s*preserveLastSeen:\s*true\s*\}\s*:\s*\{\}/
+  );
+
+  const ctrlSrc = readRel("services/tasksController.js");
+  assert.match(
+    ctrlSrc,
+    /export async function handleResolveTask[\s\S]*?resolveLiveSessionUser[\s\S]*?mergeActionedSnapshotJson_[\s\S]*?actionKind:\s*"actioned"[\s\S]*?userEmail:\s*sessionUser\.email \|\| ""/
+  );
+
+  const backfillPath = path.join(REPO_ROOT, "scripts/backfill-actioned-alert-timestamps.mjs");
+  assert.equal(fs.existsSync(backfillPath), true, "Backfill script must exist");
+  const backfillSrc = fs.readFileSync(backfillPath, "utf8");
+  assert.ok(backfillSrc.includes('process.argv.includes("--apply")'), "Backfill script must default to dry-run with --apply opt-in");
+  assert.equal(/\.select\(\s*["']\*["']\s*\)/.test(backfillSrc), false, "Backfill script must never use .select('*')");
+});

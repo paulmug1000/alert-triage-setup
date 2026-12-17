@@ -21,7 +21,7 @@ import {
   getAlertPriorityTier,
   stripRowInfo,
 } from "../utils/helpers";
-import { restoreAlertToCacheAndSession, applyAlertRemovalToTriageData, PRECOMPUTED_KEY, prunePrecomputedInBackground_, buildScopedPrecomputedRemovalTargetIds_, buildClientScopedRemovalCheck_, TRIAGE_SESSION_TTL_SECONDS } from "./alertState";
+import { mergeActionedSnapshotJson_, restoreAlertToCacheAndSession, applyAlertRemovalToTriageData, PRECOMPUTED_KEY, prunePrecomputedInBackground_, buildScopedPrecomputedRemovalTargetIds_, buildClientScopedRemovalCheck_, TRIAGE_SESSION_TTL_SECONDS } from "./alertState";
 import { invalidatePrecomputedMemoryCache, getExcludedClientNamesSet } from "./triageEngine";
 
 async function assertAlertHashesOwnedByClient_({ sheets, acId, expectedByHash, sessionUser }) {
@@ -1113,7 +1113,7 @@ export async function handleResolveTask(req, res, sheets) {
   try {
     await ensureAlertMemoryTab(sheets, acId);
     const memoryRows = await queryAlertMemoryTargeted(sheets, acId, { hashes });
-    const sessionUser = getSessionUser(req);
+    const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res)) || getSessionUser(req);
     if (!sessionUser) return res.status(401).json({ success: false, error: "Unauthorized" });
 
     const batchUpdates = [];
@@ -1135,9 +1135,14 @@ export async function handleResolveTask(req, res, sheets) {
       if (!sessionUser.isAdmin && !isTaskOwnedByUser_(taskMeta, sessionUser)) {
         continue;
       }
-      taskMeta.resolvedAt = new Date().toISOString();
-
-      const updatedRow = { ...memoryRow, status: "task_resolved", dataSnapshot: JSON.stringify(taskMeta) };
+      const resolvedIso = new Date().toISOString();
+      const updatedSnapshot = mergeActionedSnapshotJson_(
+        taskMeta,
+        { resolvedAt: resolvedIso },
+        sessionUser,
+        { actionKind: "actioned", actionTaken: taskMeta.actionTaken || "Resolved" }
+      );
+      const updatedRow = { ...memoryRow, status: "task_resolved", dataSnapshot: updatedSnapshot };
       batchUpdates.push({
         rowIndex: memoryRow.rowIndex,
         updates: updatedRow
@@ -1159,7 +1164,8 @@ export async function handleResolveTask(req, res, sheets) {
         category: "TRIAGE",
         action: "Task Resolved",
         summary: `Resolved task for ${resolvedTasks[0].clientName || "Client"}: ${resolvedTasks[0].alertSummary || "Task"}`,
-        details: { fingerprintHash: resolvedTasks[0].fingerprintHash, clientName: resolvedTasks[0].clientName }
+        details: { fingerprintHash: resolvedTasks[0].fingerprintHash, clientName: resolvedTasks[0].clientName },
+        userEmail: sessionUser.email || "",
       });
     } else {
       logPmaActivity(sheets, {
@@ -1168,7 +1174,8 @@ export async function handleResolveTask(req, res, sheets) {
         category: "TRIAGE",
         action: "Tasks Resolved (Bulk)",
         summary: `Resolved ${resolvedTasks.length} tasks in bulk across ${new Set(resolvedTasks.map(t => t.clientName)).size} client(s)`,
-        details: { count: resolvedTasks.length, hashes: resolvedTasks.map(t => t.fingerprintHash) }
+        details: { count: resolvedTasks.length, hashes: resolvedTasks.map(t => t.fingerprintHash) },
+        userEmail: sessionUser.email || "",
       });
     }
 

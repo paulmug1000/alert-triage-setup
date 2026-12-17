@@ -231,7 +231,7 @@ export async function buildPortalInvoicesPayload({
   }
 
   return {
-    _schemaV: 5,
+    _schemaV: 6,
     _cachedAt: new Date().toISOString(),
     accountingTool,
     hasAccountingIntegration: hasActiveAccountingIntegration(accountingTool),

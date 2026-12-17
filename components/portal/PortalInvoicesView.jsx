@@ -485,7 +485,7 @@ export default function PortalInvoicesView({
   const invoicesViewportLayoutKey = `${Boolean(data)}|${periodPreset}|${filterType}|${
     showPaidInvoices ? 1 : 0
   }|${Boolean(hasAccountingIntegration)}`;
-  const { maxHeightStyle: tableMaxHeightStyle, measureAndApplyMaxHeight } =
+  const { maxHeightStyle: tableMaxHeightStyle, measureAndApplyMaxHeight, outsideScrollbarWidth } =
     usePortalTableViewportMaxHeight(tableScrollRef, invoicesViewportLayoutKey, { useViewportTop });
 
   useIsomorphicLayoutEffect(() => {
@@ -1281,7 +1281,7 @@ export default function PortalInvoicesView({
           borderRadius: "8px",
           boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
           border: "1px solid #e2e8f0",
-          overflow: "hidden",
+          overflow: "visible",
           width: "100%",
         }}
       >
@@ -1297,6 +1297,7 @@ export default function PortalInvoicesView({
             padding: "0.65rem 1rem",
             background: "#ffffff",
             borderBottom: "1px solid #e2e8f0",
+            borderRadius: "7px 7px 0 0",
           }}
         >
           <DeferredSearchInput
@@ -1410,12 +1411,22 @@ export default function PortalInvoicesView({
         {/* Table */}
         <div
           ref={tableScrollRef}
-          className="portal-invoices-table-scroll"
+          className={`portal-invoices-table-scroll pulse-outside-table-scroll${isTableScrollEnabled ? " is-scroll-enabled" : ""}`}
           style={{
             overflowX: "auto",
             overflowY: isTableScrollEnabled ? "auto" : undefined,
             maxHeight: isTableScrollEnabled ? tableMaxHeightStyle : undefined,
-            width: "100%",
+            width:
+              isTableScrollEnabled && outsideScrollbarWidth > 0
+                ? `calc(100% + ${outsideScrollbarWidth}px)`
+                : "100%",
+            marginRight:
+              isTableScrollEnabled && outsideScrollbarWidth > 0
+                ? `-${outsideScrollbarWidth}px`
+                : undefined,
+            background: "transparent",
+            borderBottomLeftRadius: "7px",
+            borderBottomRightRadius: isTableScrollEnabled ? 0 : "7px",
             WebkitOverflowScrolling: "touch",
           }}
         >
@@ -1426,6 +1437,7 @@ export default function PortalInvoicesView({
               minWidth: "1100px",
               borderCollapse: "separate",
               borderSpacing: 0,
+              background: "#ffffff",
               fontSize: "13.5px",
               tableLayout: "fixed",
             }}
@@ -1460,9 +1472,9 @@ export default function PortalInvoicesView({
                         width: col.width,
                         fontSize: "12.8px",
                         background: "#0047AB",
-                        position: isTableScrollEnabled ? "sticky" : undefined,
-                        top: isTableScrollEnabled ? 0 : undefined,
-                        zIndex: isTableScrollEnabled ? 4 : undefined,
+                        position: "sticky",
+                        top: 0,
+                        zIndex: 4,
                         whiteSpace: col.wrapHeader ? "normal" : "nowrap",
                         lineHeight: col.wrapHeader ? "1.15" : undefined,
                         cursor: "pointer",
@@ -1601,6 +1613,10 @@ export default function PortalInvoicesView({
                       )
                     : [];
                   const baseRowBg = isOutsideFilter ? "#f8fafc" : idx % 2 === 0 ? "#ffffff" : "#fbfcfe";
+                  const showSeparateOverdueDue = Boolean(
+                    inv.isOverdue && inv.accountingDueDate && inv.accountingDueDate !== inv.paymentDate
+                  );
+                  const expectedDatePastDue = Boolean(inv.isOverdue && !showSeparateOverdueDue);
 
                   return (
                     <tr
@@ -1894,6 +1910,11 @@ export default function PortalInvoicesView({
                           </span>
                           {inv.isOverdue && (
                             <span
+                              title={
+                                inv.accountingDueDate
+                                  ? `Invoice due date: ${formatInvoiceDateDdMmmYy(inv.accountingDueDate)}`
+                                  : undefined
+                              }
                               style={{
                                 padding: "1px 6px",
                                 borderRadius: "8px",
@@ -1959,15 +1980,25 @@ export default function PortalInvoicesView({
                         <div
                           style={{
                             fontSize: "12.5px",
-                            fontWeight: inv.paymentDateKind === "actual" || inv.isOverdue ? 700 : 500,
-                            color: inv.paymentDateKind === "actual" ? "#15803d" : inv.isOverdue ? "#b91c1c" : "#475569",
+                            fontWeight: inv.paymentDateKind === "actual" || expectedDatePastDue ? 700 : 500,
+                            color:
+                              inv.paymentDateKind === "actual"
+                                ? "#15803d"
+                                : expectedDatePastDue
+                                  ? "#b91c1c"
+                                  : "#475569",
                           }}
                         >
                           {formatInvoiceDateDdMmmYy(inv.paymentDate)}
                         </div>
                         {inv.paymentDate && inv.paymentDateKind === "due" && (
-                          <div style={{ fontSize: "10px", color: inv.isOverdue ? "#b91c1c" : "#94a3b8" }}>
+                          <div style={{ fontSize: "10px", color: expectedDatePastDue ? "#b91c1c" : "#94a3b8" }}>
                             Expected
+                          </div>
+                        )}
+                        {showSeparateOverdueDue && (
+                          <div style={{ fontSize: "10px", fontWeight: 600, color: "#b91c1c" }}>
+                            Due {formatInvoiceDateDdMmmYy(inv.accountingDueDate)}
                           </div>
                         )}
                       </td>
@@ -2080,6 +2111,10 @@ export default function PortalInvoicesView({
                         !r.endsWith(" status")
                     )
                   : [];
+                const showSeparateOverdueDue = Boolean(
+                  inv.isOverdue && inv.accountingDueDate && inv.accountingDueDate !== inv.paymentDate
+                );
+                const expectedDatePastDue = Boolean(inv.isOverdue && !showSeparateOverdueDue);
 
                 return (
                   <div
@@ -2199,6 +2234,11 @@ export default function PortalInvoicesView({
                         </span>
                         {inv.isOverdue && (
                           <span
+                            title={
+                              inv.accountingDueDate
+                                ? `Invoice due date: ${formatInvoiceDateDdMmmYy(inv.accountingDueDate)}`
+                                : undefined
+                            }
                             style={{
                               padding: "1px 6px",
                               borderRadius: "8px",
@@ -2335,13 +2375,26 @@ export default function PortalInvoicesView({
                         <span>·</span>
                         <span
                           style={{
-                            fontWeight: inv.paymentDateKind === "actual" || inv.isOverdue ? 700 : 500,
-                            color: inv.paymentDateKind === "actual" ? "#15803d" : inv.isOverdue ? "#b91c1c" : "#475569",
+                            fontWeight: inv.paymentDateKind === "actual" || expectedDatePastDue ? 700 : 500,
+                            color:
+                              inv.paymentDateKind === "actual"
+                                ? "#15803d"
+                                : expectedDatePastDue
+                                  ? "#b91c1c"
+                                  : "#475569",
                           }}
                         >
                           Pay: {formatInvoiceDateDdMmmYy(inv.paymentDate)}
                           {inv.paymentDate && inv.paymentDateKind === "due" ? " (Expected)" : ""}
                         </span>
+                        {showSeparateOverdueDue && (
+                          <>
+                            <span>·</span>
+                            <span style={{ fontWeight: 600, color: "#b91c1c" }}>
+                              Due: {formatInvoiceDateDdMmmYy(inv.accountingDueDate)}
+                            </span>
+                          </>
+                        )}
                       </div>
 
                       <PulseNoteTrigger

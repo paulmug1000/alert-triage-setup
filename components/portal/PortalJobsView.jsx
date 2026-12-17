@@ -1440,7 +1440,7 @@ export default function PortalJobsView({
   }, []);
 
   const jobsViewportLayoutKey = `${Boolean(data)}|${periodPreset}|${filterType}|${jobTypeFilter}|${showCompletedJobs ? 1 : 0}`;
-  const { maxHeightStyle: tableMaxHeightStyle, measureAndApplyMaxHeight } =
+  const { maxHeightStyle: tableMaxHeightStyle, measureAndApplyMaxHeight, outsideScrollbarWidth } =
     usePortalTableViewportMaxHeight(tableScrollRef, jobsViewportLayoutKey);
 
   useIsomorphicLayoutEffect(() => {
@@ -3883,7 +3883,7 @@ export default function PortalJobsView({
           borderRadius: "8px",
           boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
           border: "1px solid #e2e8f0",
-          overflow: "hidden",
+          overflow: "visible",
           width: "100%",
         }}
       >
@@ -3899,6 +3899,7 @@ export default function PortalJobsView({
             padding: "0.65rem 1rem",
             background: "#ffffff",
             borderBottom: "1px solid #e2e8f0",
+            borderRadius: "7px 7px 0 0",
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", flex: "1 1 320px", minWidth: "240px" }}>
@@ -4107,12 +4108,22 @@ export default function PortalJobsView({
         </div>
         <div
           ref={tableScrollRef}
-          className="portal-jobs-table-scroll"
+          className={`portal-jobs-table-scroll pulse-outside-table-scroll${isTableScrollEnabled ? " is-scroll-enabled" : ""}`}
           style={{
             overflowX: "auto",
             overflowY: isTableScrollEnabled ? "auto" : undefined,
             maxHeight: isTableScrollEnabled ? tableMaxHeightStyle : undefined,
-            width: "100%",
+            width:
+              isTableScrollEnabled && outsideScrollbarWidth > 0
+                ? `calc(100% + ${outsideScrollbarWidth}px)`
+                : "100%",
+            marginRight:
+              isTableScrollEnabled && outsideScrollbarWidth > 0
+                ? `-${outsideScrollbarWidth}px`
+                : undefined,
+            background: "transparent",
+            borderBottomLeftRadius: "7px",
+            borderBottomRightRadius: isTableScrollEnabled ? 0 : "7px",
             WebkitOverflowScrolling: "touch",
           }}
         >
@@ -4123,6 +4134,7 @@ export default function PortalJobsView({
               minWidth: "1160px",
               borderCollapse: "separate",
               borderSpacing: 0,
+              background: "#ffffff",
               fontSize: "13.5px",
               tableLayout: "fixed",
             }}

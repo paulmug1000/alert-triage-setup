@@ -890,11 +890,12 @@ export function assembleUnifiedPortalInvoices({
       }
     }
 
-    // Overdue calculations
+    // Overdue calculations (use original accounting due date when available; fall back to expected payment date)
+    const overdueDueDate = acctDueYmd || paymentDate;
     let isOverdue = false;
     let overdueDays = 0;
-    if (!isCreditNote && (status === "Sent" || status === "Part-paid") && paymentDate && paymentDate < cleanToday) {
-      const diff = diffDaysBetweenYmd(paymentDate, cleanToday);
+    if (!isCreditNote && (status === "Sent" || status === "Part-paid") && overdueDueDate && overdueDueDate < cleanToday) {
+      const diff = diffDaysBetweenYmd(overdueDueDate, cleanToday);
       if (diff !== null && diff > 0) {
         isOverdue = true;
         overdueDays = diff;

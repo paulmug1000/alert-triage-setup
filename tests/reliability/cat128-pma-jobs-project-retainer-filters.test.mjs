@@ -69,24 +69,26 @@ test("Cat128.2: PMA JobsView wires Projects and Retainers filter pills, counts, 
   );
 
   assert.ok(
-    jobsSrc.includes("project: scopedProject") &&
-      jobsSrc.includes("retainer: scopedRetainer"),
-    "JobsView must compute scopedProject and scopedRetainer counts"
+    jobsSrc.includes("const isRet = isJobRetainerRecord(j);") &&
+      jobsSrc.includes('const [jobTypeFilter, setJobTypeFilter] = useState("all");') &&
+      jobsSrc.includes('(jobTypeFilter === "project" && !isRet)') &&
+      jobsSrc.includes('(jobTypeFilter === "retainer" && isRet)'),
+    "JobsView must evaluate additive jobTypeFilter for project and retainer using isJobRetainerRecord"
   );
 
   assert.ok(
-    jobsSrc.includes('filterType === "project"') &&
-      jobsSrc.includes("list.filter((j) => !isJobRetainerRecord(j))") &&
-      jobsSrc.includes('filterType === "retainer"') &&
-      jobsSrc.includes("list.filter(isJobRetainerRecord)"),
-    "JobsView must filter processedJobs for project and retainer using isJobRetainerRecord"
+    jobsSrc.includes("typeAll,") &&
+      jobsSrc.includes("project,") &&
+      jobsSrc.includes("retainer,"),
+    "JobsView must compute cross-filtered typeAll, project, and retainer counts"
   );
 
   assert.ok(
-    jobsSrc.includes('{ key: "project", label: "Projects", count: counts.project }') &&
+    jobsSrc.includes('{ key: "all", label: "All", count: counts.typeAll }') &&
+      jobsSrc.includes('{ key: "project", label: "Projects", count: counts.project }') &&
       jobsSrc.includes('{ key: "retainer", label: "Retainers", count: counts.retainer }') &&
       jobsSrc.includes('whiteSpace: "nowrap"'),
-    "JobsView must render Projects and Retainers filter pill buttons with nowrap styling"
+    "JobsView must render All, Projects, and Retainers Type filter pill buttons with nowrap styling"
   );
 
   assert.ok(

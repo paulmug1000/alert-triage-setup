@@ -4,7 +4,7 @@ import { resolveAuthorizedApiTenant } from "../../../services/userPermissions.js
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { buildPortalInvoicesPayload } from "../../../services/portalInvoicesService.js";
-import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { assertTrustedOrigin, getTodayLocalIsoDate, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 const INVOICES_CACHE_TTL_SECS = 60;
 const INVOICES_REDIS_TTL_SECS = 86400;
@@ -69,7 +69,8 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: INVOICES_CACHE_TTL_SECS,
       redisTtlSecs: INVOICES_REDIS_TTL_SECS,
-      isValidPayload: (p) => Boolean(p && p._schemaV === 5 && Array.isArray(p.invoices)),
+      isValidPayload: (p) =>
+        Boolean(p && p._schemaV === 6 && p.todayYmd === getTodayLocalIsoDate() && Array.isArray(p.invoices)),
       fetchFreshFn: () =>
         buildPortalInvoicesPayload({
           sheets,

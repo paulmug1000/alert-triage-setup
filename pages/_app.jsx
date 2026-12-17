@@ -116,6 +116,37 @@ export default function App({ Component, pageProps }) {
           -webkit-overflow-scrolling: touch;
           scrollbar-width: thin;
         }
+        @media (min-width: 769px) {
+          .pulse-outside-table-scroll.is-scroll-enabled {
+            scrollbar-gutter: stable;
+            scrollbar-width: thin;
+            scrollbar-color: #cbd5e1 transparent;
+          }
+          .pulse-outside-table-scroll.is-scroll-enabled::-webkit-scrollbar {
+            width: 10px;
+            height: 10px;
+          }
+          .pulse-outside-table-scroll.is-scroll-enabled::-webkit-scrollbar-track {
+            background: transparent;
+          }
+          .pulse-outside-table-scroll.is-scroll-enabled::-webkit-scrollbar-thumb {
+            background-color: #cbd5e1;
+            border-radius: 999px;
+            border: 2px solid transparent;
+            background-clip: content-box;
+          }
+          .pulse-outside-table-scroll.is-scroll-enabled::-webkit-scrollbar-thumb:hover {
+            background-color: #94a3b8;
+          }
+        }
+        @media (max-width: 768px) {
+          .pulse-outside-table-scroll {
+            width: 100% !important;
+            margin-right: 0 !important;
+            overflow-y: visible !important;
+            max-height: none !important;
+          }
+        }
         @keyframes triage-spin {
           0% {
             transform: rotate(0deg);

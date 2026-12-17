@@ -324,7 +324,11 @@ export default function JobsView({
           userSelect: "none",
           whiteSpace: "nowrap",
           color: isActive ? "#1d4ed8" : isRelevanceOverride ? "#64748b" : style.color,
-          ...(isTableScrollEnabled ? { position: "sticky", top: 0, zIndex: 4, background: "#f8fafc" } : {}),
+          position: "sticky",
+          top: 0,
+          zIndex: 4,
+          background: "#f8fafc",
+          boxShadow: "inset 0 -1px 0 #e2e8f0",
           ...style,
         }}
       >
@@ -2810,7 +2814,7 @@ export default function JobsView({
   }, []);
 
   const pmaJobsViewportLayoutKey = `${jobsClientKey}|${timeScope}|${filterType}|${jobTypeFilter}|${showCompletedJobs ? 1 : 0}`;
-  const { maxHeightStyle: tableMaxHeightStyle, measureAndApplyMaxHeight } =
+  const { maxHeightStyle: tableMaxHeightStyle, measureAndApplyMaxHeight, outsideScrollbarWidth } =
     usePortalTableViewportMaxHeight(tableScrollRef, pmaJobsViewportLayoutKey);
 
   // Reset progressive render window when filter, tab, client, or search changes
@@ -3890,24 +3894,41 @@ export default function JobsView({
                   <>
                   {/* Modern Table Container (desktop) */}
                   <div
-                    ref={tableScrollRef}
                     className="pma-jobs-desktop-table"
                     style={{
                       background: "#ffffff",
                       borderRadius: "10px",
                       border: "1px solid #e2e8f0",
-                      overflowX: "auto",
-                      overflowY: isTableScrollEnabled ? "auto" : undefined,
-                      maxHeight: isTableScrollEnabled ? tableMaxHeightStyle : undefined,
-                      boxShadow: "0 1px 3px rgba(0,0,0,0.04)"
+                      overflow: "visible",
+                      boxShadow: "0 1px 3px rgba(0,0,0,0.04)",
                     }}
                   >
-                    <table style={{ width: "100%", borderCollapse: isTableScrollEnabled ? "separate" : "collapse", borderSpacing: 0, fontSize: "13px", textAlign: "left", minWidth: "1040px" }}>
-                      <thead>
-                        <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", fontWeight: "600", fontSize: "12px", letterSpacing: "0.02em" }}>
-                          <th style={{ padding: "10px 10px", width: "36px", textAlign: "center", ...(isTableScrollEnabled ? { position: "sticky", top: 0, zIndex: 4, background: "#f8fafc" } : {}) }}></th>
-                          {renderSortableTh({ label: "Status", colBase: "status", defaultDir: "asc", style: { padding: "10px 10px", width: "110px" } })}
-                          <th style={{ padding: "10px 4px", width: "36px", textAlign: "center", ...(isTableScrollEnabled ? { position: "sticky", top: 0, zIndex: 4, background: "#f8fafc" } : {}) }} title="Job notes"></th>
+                    <div
+                      ref={tableScrollRef}
+                      className={`pulse-outside-table-scroll${isTableScrollEnabled ? " is-scroll-enabled" : ""}`}
+                      style={{
+                        overflowX: "auto",
+                        overflowY: isTableScrollEnabled ? "auto" : undefined,
+                        maxHeight: isTableScrollEnabled ? tableMaxHeightStyle : undefined,
+                        width:
+                          isTableScrollEnabled && outsideScrollbarWidth > 0
+                            ? `calc(100% + ${outsideScrollbarWidth}px)`
+                            : "100%",
+                        marginRight:
+                          isTableScrollEnabled && outsideScrollbarWidth > 0
+                            ? `-${outsideScrollbarWidth}px`
+                            : undefined,
+                        background: "transparent",
+                        borderRadius: isTableScrollEnabled ? "9px 0 0 9px" : "9px",
+                        WebkitOverflowScrolling: "touch",
+                      }}
+                    >
+                      <table style={{ width: "100%", borderCollapse: "collapse", borderSpacing: 0, background: "#ffffff", fontSize: "13px", textAlign: "left", minWidth: "1040px" }}>
+                        <thead>
+                          <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", fontWeight: "600", fontSize: "12px", letterSpacing: "0.02em" }}>
+                            <th style={{ padding: "10px 10px", width: "36px", textAlign: "center", position: "sticky", top: 0, zIndex: 4, background: "#f8fafc", boxShadow: "inset 0 -1px 0 #e2e8f0" }}></th>
+                            {renderSortableTh({ label: "Status", colBase: "status", defaultDir: "asc", style: { padding: "10px 10px", width: "110px" } })}
+                            <th style={{ padding: "10px 4px", width: "36px", textAlign: "center", position: "sticky", top: 0, zIndex: 4, background: "#f8fafc", boxShadow: "inset 0 -1px 0 #e2e8f0" }} title="Job notes"></th>
                           {renderSortableTh({ label: "Client", colBase: "clientName", defaultDir: "asc", style: { padding: "10px 10px", width: "180px", minWidth: "160px" } })}
                           {renderSortableTh({ label: "Job name", colBase: "jobName", defaultDir: "asc", style: { padding: "10px 10px", width: "240px", minWidth: "200px" } })}
                           {renderSortableTh({ label: "Type", colBase: "type", defaultDir: "asc", style: { padding: "10px 10px", width: "115px" } })}
@@ -5436,6 +5457,7 @@ export default function JobsView({
                         )}
                       </tbody>
                     </table>
+                    </div>
                   </div>
 
                   {/* Mobile Card List (<= 768px) */}

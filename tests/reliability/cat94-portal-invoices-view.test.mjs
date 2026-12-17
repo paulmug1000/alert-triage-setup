@@ -310,9 +310,41 @@ test("Cat94.2: Collapses part-paid tranches and multi-job split invoices into 1 
   assert.equal(row.balanceNetAmount, 8000);
   assert.equal(row.percentPaid, 20);
   // Balance tranche edited days (45d) drives expected payment date: 2026-11-10 + 45d = 2026-12-25
+  // Overdue uses accountingDueDate (2026-12-10) rather than expected payment date (2026-12-25)
   assert.equal(row.daysToPay, 45);
   assert.equal(row.paymentDate, "2026-12-25");
-  assert.equal(row.isOverdue, false);
+  assert.equal(row.accountingDueDate, "2026-12-10");
+  assert.equal(row.isOverdue, true);
+  assert.equal(row.overdueDays, 2);
+
+  // Sent invoice without accounting due date falls back to expected payment date for overdue calculation
+  const fallbackRows = assembleUnifiedPortalInvoices({
+    confirmedJobs: [
+      {
+        id: "confirmed-fallback",
+        jobUuid: "job-fb",
+        rowNumber: 12,
+        type: "Confirmed",
+        client: "Fallback Ltd",
+        jobName: "Audit",
+        projectRetainer: "Project",
+        vat: "No",
+        revenue: "1000",
+        directCosts: "0",
+        rechargedExpenses: "0",
+        startDate: "2026-11-01",
+        endDate: "2026-11-30",
+        invoices: [{ amount: "1000", ref: "INV-2099", sendDate: "2026-11-01", days: "30", status: "Sent" }],
+      },
+    ],
+    pipelineJobs: [],
+    accountingInvoices: [],
+    tenantVatRate: 0.2,
+    todayYmd: "2026-12-12",
+  });
+  assert.equal(fallbackRows[0].paymentDate, "2026-12-01");
+  assert.equal(fallbackRows[0].isOverdue, true);
+  assert.equal(fallbackRows[0].overdueDays, 11);
 });
 
 test("Cat94.3: Default filter/sort (1st of month onwards, sendDateAsc), all-dates widening, and Option A KPIs", () => {
@@ -504,6 +536,7 @@ test("Cat94.4: PortalShell placement, API security guards, and Rule 11/13 struct
   assert.ok(apiSrc.includes("resolveAuthorizedApiTenant"), "API route must enforce tenant binding");
   assert.ok(apiSrc.includes("assertClientPortalLive"), "API route must enforce setup holding gate");
   assert.ok(apiSrc.includes("sanitizeSpreadsheetTerms"), "API route must sanitize non-admin errors");
+  assert.ok(apiSrc.includes("p._schemaV === 6") && apiSrc.includes("getTodayLocalIsoDate()"), "API route must validate _schemaV === 6 and same-day todayYmd freshness");
 
   const viewSrc = readRel("components/portal/PortalInvoicesView.jsx");
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(viewSrc), "PortalInvoicesView must not contain decorative emojis");
@@ -1011,21 +1044,32 @@ test("Cat94.10: Invoice numbers omit '#', Jobs/Invoices share matching tall tabl
   assert.ok(
     hookSrc.includes("PORTAL_TABLE_SHARED_MAX_HEIGHT") &&
       hookSrc.includes("clamp(560px, calc(100vh - 180px), 840px)") &&
+      hookSrc.includes("export function measureOutsideTableScrollbarWidth") &&
+      hookSrc.includes("outsideScrollbarWidth") &&
       !hookSrc.includes("topInDoc"),
-    "usePortalTableViewportMaxHeight must use shared clamp(560px, calc(100vh - 180px), 840px) without topInDoc starvation"
+    "usePortalTableViewportMaxHeight must use shared clamp(560px, calc(100vh - 180px), 840px), export measureOutsideTableScrollbarWidth, return outsideScrollbarWidth, and avoid topInDoc starvation"
   );
 
   const invSrc = readRel("components/portal/PortalInvoicesView.jsx");
   const jobsSrc = readRel("components/portal/PortalJobsView.jsx");
+  const pmaJobsSrc = readRel("components/JobsView.jsx");
   assert.ok(invSrc.includes("usePortalTableViewportMaxHeight"), "PortalInvoicesView must use shared viewport maxHeight hook");
   assert.ok(jobsSrc.includes("usePortalTableViewportMaxHeight"), "PortalJobsView must use shared viewport maxHeight hook");
   assert.ok(
-    invSrc.includes('overflowY: isTableScrollEnabled ? "auto" : undefined'),
-    "PortalInvoicesView must enable scrollable container conditionally when paid invoices are shown"
+    invSrc.includes('overflowY: isTableScrollEnabled ? "auto" : undefined') &&
+      invSrc.includes("pulse-outside-table-scroll") &&
+      invSrc.includes("outsideScrollbarWidth"),
+    "PortalInvoicesView must enable scrollable container conditionally outside the table width when paid invoices are shown"
   );
   assert.ok(
-    jobsSrc.includes('overflowY: isTableScrollEnabled ? "auto" : undefined'),
-    "PortalJobsView must enable scrollable container conditionally when completed jobs are shown"
+    jobsSrc.includes('overflowY: isTableScrollEnabled ? "auto" : undefined') &&
+      jobsSrc.includes("pulse-outside-table-scroll") &&
+      jobsSrc.includes("outsideScrollbarWidth"),
+    "PortalJobsView must enable scrollable container conditionally outside the table width when completed jobs are shown"
+  );
+  assert.ok(
+    pmaJobsSrc.includes("pulse-outside-table-scroll") && pmaJobsSrc.includes("outsideScrollbarWidth"),
+    "PMA JobsView must place conditional scrollbar outside the table width"
   );
   assert.ok(invSrc.includes("measureAndApplyMaxHeight()"), "PortalInvoicesView must measure viewport maxHeight before synchronous anchor positioning");
   assert.ok(jobsSrc.includes("measureAndApplyMaxHeight()"), "PortalJobsView must measure viewport maxHeight before synchronous anchor positioning");
@@ -1034,6 +1078,7 @@ test("Cat94.10: Invoice numbers omit '#', Jobs/Invoices share matching tall tabl
   assert.ok(!modalSrc.includes("Edit days to pay"), "Edit days to pay must no longer appear in Attached job header");
   assert.ok(modalSrc.includes("portal-invoice-edit-days"), "Focused Days to pay editor must render inline below metadata strip");
   assert.ok(modalSrc.includes("are synced from your accounting software"), "Focused Days to pay editor must explain synced fields");
+  assert.ok(modalSrc.includes("invoice.accountingDueDate") && modalSrc.includes(">Due date<"), "PortalInvoiceDetailModal must display accounting Due date");
   assert.ok(!modalSrc.includes('isCurrent ? "#eff6ff"'), "Invoices on this job rows must not apply confusing blue shading");
   assert.ok(modalSrc.includes("tabular-nums"), "Invoices on this job amount column must align cleanly with tabular-nums");
 });

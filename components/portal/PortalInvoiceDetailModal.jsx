@@ -1098,6 +1098,20 @@ export default function PortalInvoiceDetailModal({
                 )}
               </div>
             </div>
+            {invoice.accountingDueDate && invoice.paymentDateKind !== "actual" && (
+              <div>
+                <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>Due date</div>
+                <div
+                  style={{
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    color: invoice.isOverdue ? "#b91c1c" : "#0f172a",
+                  }}
+                >
+                  {formatInvoiceDateDdMmmYy(invoice.accountingDueDate)}
+                </div>
+              </div>
+            )}
             <div>
               <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>
                 {invoice.paymentDateKind === "actual" ? "Paid date" : "Expected payment date"}
@@ -1106,7 +1120,12 @@ export default function PortalInvoiceDetailModal({
                 style={{
                   fontSize: "13px",
                   fontWeight: 600,
-                  color: invoice.paymentDateKind === "actual" ? "#15803d" : invoice.isOverdue ? "#b91c1c" : "#0f172a",
+                  color:
+                    invoice.paymentDateKind === "actual"
+                      ? "#15803d"
+                      : invoice.isOverdue && (!invoice.accountingDueDate || invoice.paymentDate === invoice.accountingDueDate)
+                        ? "#b91c1c"
+                        : "#0f172a",
                 }}
               >
                 {formatInvoiceDateDdMmmYy(invoice.paymentDate)}

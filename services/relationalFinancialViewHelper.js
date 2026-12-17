@@ -149,9 +149,10 @@ export async function loadRelationalKeyInfoContext(
           .filter(Boolean)
       : [];
 
-  const f11ProfitPctRaw = tki?.profit_share_pct != null ? `${Math.round(Number(tki.profit_share_pct) * 100)}%` : "";
+  const f11ProfitPctRaw = tki?.profit_share_pct != null ? `${Number((Number(tki.profit_share_pct) * 100).toFixed(4))}%` : "";
   const f12ProfitSwitch = String(tki?.profit_share_accrual || "").trim();
   const f12Val = f12ProfitSwitch || (Number(tki?.profit_share_pct || 0) > 0 ? "Yes" : "");
+  const f13ProfitPay = String(tki?.profit_share_payment || "None").trim();
 
   return {
     tki,
@@ -198,6 +199,7 @@ export async function loadRelationalKeyInfoContext(
         : Boolean(tki?.external_sheet_linking),
     profitSharePctRaw: f11ProfitPctRaw,
     profitShareSwitch: f12Val,
+    profitSharePayment: f13ProfitPay,
     reconSheetUrl: String(sbCtx.reconSheetId || "").trim(),
     bankAccounts,
     thresholdsRaw,

@@ -542,7 +542,7 @@ export default function PerformanceFYView({
     }
 
     if (isYear0) return;
-    const ddType = getDeepDiveType(rowLabel);
+    const ddType = getDeepDiveType(rowLabel, { isNoGrossProfitMode });
     const norm = normalizeComparisonMetric(rowLabel);
     const isComposite = COMPOSITE_METRIC_KEYS.has(norm.metricKey);
     if ((!ddType && !isComposite) || !val || val === "—" || val === "" || Math.abs(parseMoney(val)) < 0.001) return;
@@ -865,7 +865,7 @@ export default function PerformanceFYView({
       if (Math.abs(subVal) < 0.005) return null;
 
       if (!isYear0 && keyData) {
-        const ddType = getDeepDiveType(subRow.label);
+        const ddType = getDeepDiveType(subRow.label, { isNoGrossProfitMode });
         if (ddType) {
           const dd = buildDeepDiveData({
             ddType,
@@ -2114,7 +2114,7 @@ export default function PerformanceFYView({
                     {/* 12 Monthly Value Columns */}
                     {row.monthlyValues?.map((val, mIdx) => {
                       const mBadge = isPercentageRow ? getMarginBadgeStyle(label, val) : null;
-                      const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label) : null;
+                      const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label, { isNoGrossProfitMode }) : null;
                       const normMetric = normalizeComparisonMetric(label);
                       const isCompositeRow = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
                       const isClickable = !isYear0 && Boolean((ddType || isCompositeRow) && val && val !== "—" && val !== "" && Math.abs(parseMoney(val)) >= 0.001);
@@ -2271,7 +2271,7 @@ export default function PerformanceFYView({
 
                     {/* FY Total Column (Continuous unbroken Total column shading) */}
                     {(() => {
-                      const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label) : null;
+                      const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label, { isNoGrossProfitMode }) : null;
                       const normMetric = normalizeComparisonMetric(label);
                       const isCompositeRow = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
                       const isClickable = !isYear0 && Boolean((ddType || isCompositeRow) && totalVal && totalVal !== "—" && totalVal !== "" && Math.abs(parseMoney(totalVal)) >= 0.001);

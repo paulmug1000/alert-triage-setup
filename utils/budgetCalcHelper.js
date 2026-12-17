@@ -1639,3 +1639,79 @@ export function allocateMonthlyRechargedDeductions({
     effectiveTargetKey,
   };
 }
+
+/**
+ * Semantically matches an Actual/Performance row for Budget Variance Analysis,
+ * preventing broad labels (e.g. "staff costs" in No-GP mode) from colliding with
+ * earlier Costs of Sale delivery rows or ratio lines.
+ */
+export function findPerformanceRowForBudgetVariance(rows = [], labelMatch = "", excludeTerms = []) {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const cleanStr = (s) => String(s || "").toLowerCase().replace(/[–—]/g, "-").replace(/\s+/g, " ").trim();
+  const target = cleanStr(labelMatch);
+  if (!target) return null;
+  const excludes = (Array.isArray(excludeTerms) ? excludeTerms : []).map(cleanStr).filter(Boolean);
+
+  return (
+    rows.find((row) => {
+      const l = cleanStr(row?.label);
+      if (!l || l === "hide") return false;
+      if (excludes.some((term) => l.includes(term))) return false;
+
+      if (target === "staff costs - delivery") {
+        return (
+          (l.includes("staff costs") && l.includes("delivery") && !l.includes("non")) ||
+          (l.includes("delivery staff") && !l.includes("non"))
+        );
+      }
+      if (target === "staff costs - non-delivery") {
+        return (
+          (l.includes("staff costs") && (l.includes("non-delivery") || l.includes("nondelivery") || l.includes("non delivery"))) ||
+          l.includes("non-delivery staff")
+        );
+      }
+      if (target === "staff costs") {
+        return (
+          l === "staff costs" ||
+          (l.includes("staff costs") && (l.includes("non-delivery") || l.includes("nondelivery") || l.includes("non delivery"))) ||
+          l.includes("non-delivery staff")
+        );
+      }
+      if (target === "other expenses - delivery") {
+        return (l.includes("other expenses") || l.includes("expenses")) && l.includes("delivery") && !l.includes("non");
+      }
+      if (target === "other expenses - non-delivery") {
+        return (
+          (l.includes("other expenses") || l.includes("expenses")) &&
+          (l.includes("non-delivery") || l.includes("nondelivery") || l.includes("non delivery"))
+        );
+      }
+      if (target === "other expenses") {
+        return (
+          l === "other expenses" ||
+          ((l.includes("other expenses") || l.includes("expenses")) &&
+            (l.includes("non-delivery") || l.includes("nondelivery") || l.includes("non delivery")))
+        );
+      }
+      if (target === "direct costs" || target === "pass-through costs") {
+        return (
+          l === "direct costs" ||
+          l === "pass-through costs" ||
+          l.includes("pass-through costs") ||
+          (l.includes("direct costs") &&
+            !l.includes("after") &&
+            !l.includes("confirmed") &&
+            !l.includes("pipeline") &&
+            !l.includes("nb "))
+        );
+      }
+      if (target === "total costs of sale") {
+        return l.includes("total costs of sale") || l.includes("total cost of sales");
+      }
+      if (target === "total outgoings" || target === "total overheads") {
+        return l === "total outgoings" || l === "total overheads" || l.includes(target);
+      }
+      return l.includes(target);
+    }) || null
+  );
+}

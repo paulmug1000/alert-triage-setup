@@ -519,7 +519,7 @@ export async function buildPortalKeyDataPayload({
   if (needProxyKeyInfo) {
     batchRanges.push("KeyInfo!G32:G75"); // Lead sources
     batchRanges.push("KeyInfo!C23:C26"); // Product lines
-    batchRanges.push("KeyInfo!F11:F12"); // Profit share % and switch
+    batchRanges.push("KeyInfo!F11:F13"); // Profit share %, accrual switch, payment schedule
     batchRanges.push("KeyInfo!B15");     // Mode (Revenue vs Income)
     batchRanges.push("KeyInfo!D8");      // Direct costs mode (Contractors vs Pass-through)
     batchRanges.push("KeyInfo!B20");     // Contractor source
@@ -739,7 +739,7 @@ export async function buildPortalKeyDataPayload({
     : (preloadedKiCtx?.productLines || []).map((v) => [v]);
   const profitShareRows = needProxyKeyInfo
     ? (valueRanges[rangeIdx++]?.values || [])
-    : [[preloadedKiCtx?.profitSharePctRaw || "0%"], [preloadedKiCtx?.profitShareSwitch || ""]];
+    : [[preloadedKiCtx?.profitSharePctRaw || "0%"], [preloadedKiCtx?.profitShareSwitch || ""], [preloadedKiCtx?.profitSharePayment || "None"]];
   const modeRows = needProxyKeyInfo
     ? (valueRanges[rangeIdx++]?.values || [])
     : [[preloadedKiCtx?.revenueFocus || "Revenue"]];
@@ -856,6 +856,7 @@ export async function buildPortalKeyDataPayload({
   const profitSharePctRaw = profitShareRows[0]?.[0] || "0%";
   const profitSharePct = parsePercentDecimal_(profitSharePctRaw);
   const profitShareSwitch = String(profitShareRows[1]?.[0] || "").trim();
+  const profitSharePayment = String(profitShareRows[2]?.[0] || preloadedKiCtx?.profitSharePayment || "None").trim();
   const mode = String(modeRows[0]?.[0] || "Revenue").trim();
   const rawDirectCostsMode = String(directCostsModeRows[0]?.[0] || "Contractors").trim();
   const directCostsMode =
@@ -1917,10 +1918,13 @@ export async function buildPortalKeyDataPayload({
     isNotesMode,
     contractorTransactions,
     makingUpCosVat: "",
+    makingUpCosInvTiming: "Curr",
     makingUpCosTiming: "Curr",
+    makingUpCosDeliveryPct: 1,
     profitSharePct,
     profitShareSwitch,
-    profitSharePayment: profitShareSwitch,
+    profitSharePayment,
+    revenueSpreadMethod: splitMethod,
     mode,
     directCostsMode,
   };
@@ -1930,10 +1934,20 @@ export async function buildPortalKeyDataPayload({
     outgoingsRawRows[111]?.[0] ??
     "0%";
   outgoingsMeta.makingUpCosPct = parsePercentDecimal_(makingUpCosPctRaw);
+  const hasMakingUpCosCfg = Number(outgoingsMeta.makingUpCosPct) > 0;
+  outgoingsMeta.makingUpCosVat = hasMakingUpCosCfg ? "Yes" : "No";
+  outgoingsMeta.makingUpCosTiming = hasMakingUpCosCfg ? "Next" : "Curr";
 
   if (outgoingsRows[110]) {
-    outgoingsMeta.makingUpCosVat = outgoingsRows[110][1] || "";
-    outgoingsMeta.makingUpCosTiming = outgoingsRows[110][3] || "Curr";
+    if (String(outgoingsRows[110][1] || "").trim()) outgoingsMeta.makingUpCosVat = String(outgoingsRows[110][1]).trim();
+    if (String(outgoingsRows[110][2] || "").trim()) outgoingsMeta.makingUpCosInvTiming = String(outgoingsRows[110][2]).trim();
+    if (String(outgoingsRows[110][3] || "").trim()) outgoingsMeta.makingUpCosTiming = String(outgoingsRows[110][3]).trim();
+    if (String(outgoingsRows[110][4] || "").trim()) {
+      const d111 = parsePercentDecimal_(outgoingsRows[110][4]);
+      if (Number.isFinite(d111) && d111 >= 0 && d111 <= 1) {
+        outgoingsMeta.makingUpCosDeliveryPct = d111;
+      }
+    }
   }
 
   const getOutgoingsNum = (rIdx, cIdx) => {
@@ -2051,12 +2065,31 @@ export async function buildPortalKeyDataPayload({
     ),
   };
 
+  const fallbackTki = portalSalTki || preloadedKiCtx?.tki || null;
+  if (fallbackTki?.profit_share_payment) {
+    outgoingsMeta.profitSharePayment = String(fallbackTki.profit_share_payment).trim();
+  }
+  if (fallbackTki?.revenue_spread_method) {
+    outgoingsMeta.revenueSpreadMethod = String(fallbackTki.revenue_spread_method).trim();
+  }
+  const fallbackCorpTaxRaw = Number(fallbackTki?.key_info_extra?.corpTaxRate);
+  const fallbackTaxMeta = {
+    vatRate: Number.isFinite(Number(fallbackTki?.vat_rate)) ? Number(fallbackTki.vat_rate) : effVatRate,
+    vatLagMonths: 2,
+    vatQuarters: String(fallbackTki?.vat_quarters || preloadedKiCtx?.vatQuarters || "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec").trim(),
+    vatPaymentScheme: String(fallbackTki?.vat_payment_scheme || preloadedKiCtx?.vatScheme || "Accrual").trim(),
+    taxPaymentMethod: String(fallbackTki?.tax_payment_method || preloadedKiCtx?.taxPaymentMethod || "Standard").trim(),
+    corpTaxRate: Number.isFinite(fallbackCorpTaxRaw) && fallbackCorpTaxRaw > 0 && fallbackCorpTaxRaw <= 1 ? fallbackCorpTaxRaw : 0.25,
+    corpTaxPaymentMonthOffset: 9,
+  };
+
   const keyDataPayload = {
     _horizonV: 3,
     _salCashV: 2,
     _scenCommV: 1,
     _cachedAt: new Date().toISOString(),
     showExpansionBreakdowns,
+    taxMeta: fallbackTaxMeta,
     outgoingsMeta,
     jobs: {
       all: allJobs,
@@ -2168,6 +2201,7 @@ export async function buildPortalKeyDataPayload({
     },
     splitEnabled,
     splitMethod,
+    revenueSpreadMethod: String(outgoingsMeta.revenueSpreadMethod || splitMethod || "EvenByMonth").trim(),
     currencySymbol,
     thousandsSeparator,
     vatRate: effVatRate,

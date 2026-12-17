@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from "react";
 import { BudgetSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
 import { getMarginThresholdColor } from "../../utils/marginThresholds";
+import { findPerformanceRowForBudgetVariance } from "../../utils/budgetCalcHelper";
 import { formatMoney as universalFormatMoney, parseMoney as universalParseMoney, hasNBToFindInPerformance, hasNBToFindInBudget } from "../../services/deepDiveHelper";
 import {
   getAvailableGroupDimensions,
@@ -30,6 +31,7 @@ import {
   findMonthIndexByParam,
   parseMonthLabelToYm,
   matchCaseInsensitiveOption,
+  parseBoolParam,
 } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 
@@ -53,6 +55,8 @@ export default function BudgetVarianceView({
       keyData?.showExpansionBreakdowns !== false
   );
   const [viewMode, setViewMode] = useState("ytd"); // 'month' | 'ytd' | 'fy'
+  const [showMonthVariances, setShowMonthVariances] = useState(false);
+  const [monthVarMode, setMonthVarMode] = useState("amount"); // 'amount' | 'pct' | 'columns'
   const [userMonthIdx, setUserMonthIdx] = useState(null);
   const [userYearIdx, setUserYearIdx] = useState(null);
   const [expandedRows, setExpandedRows] = useState({});
@@ -171,6 +175,20 @@ export default function BudgetVarianceView({
       setViewMode("ytd");
     }
 
+    const rawMonthVars = sp.get("monthVars");
+    if (rawMonthVars !== null) {
+      setShowMonthVariances(parseBoolParam(rawMonthVars));
+    } else if (popstateTick > 0) {
+      setShowMonthVariances(false);
+    }
+
+    const matchedVarDisplay = matchCaseInsensitiveOption(sp.get("varDisplay"), ["amount", "pct", "columns"]);
+    if (matchedVarDisplay) {
+      setMonthVarMode(matchedVarDisplay);
+    } else if (popstateTick > 0) {
+      setMonthVarMode("amount");
+    }
+
     const rawFy = sp.get("fy");
     const rawMonth = sp.get("month");
     let matchedYearIdx = rawFy ? findFyIndexByParam(budgetFyLabels, rawFy) : -1;
@@ -216,8 +234,10 @@ export default function BudgetVarianceView({
       mode: viewMode,
       fy: formatFyParam(activeFyLabel),
       month: viewMode === "fy" ? null : formatMonthParam(months, selectedMonthIdx),
+      monthVars: showMonthVariances ? "1" : null,
+      varDisplay: showMonthVariances && monthVarMode !== "amount" ? monthVarMode : null,
     });
-  }, [dataReady, urlHydratedKey, hydrateKey, viewMode, activeFyLabel, months, selectedMonthIdx]);
+  }, [dataReady, urlHydratedKey, hydrateKey, viewMode, activeFyLabel, months, selectedMonthIdx, showMonthVariances, monthVarMode]);
 
   const formatShortMonth = (mLabel) => {
     const s = String(mLabel || "").trim();
@@ -370,30 +390,17 @@ export default function BudgetVarianceView({
     return row;
   };
 
+  const isNoGrossProfitMode = Boolean(
+    keyData?.outgoingsMeta?.useGrossProfitMethod === false ||
+    String(keyData?.outgoingsMeta?.useGrossProfitMethod || "").trim().toLowerCase() === "no" ||
+    data?.breakdown?.useGpMethod === false ||
+    data?.years?.[selectedYearIdx]?.rows?.some((r) => String(r?.label || "").toLowerCase().trim() === "total outgoings") ||
+    activeYear?.rows?.some((r) => String(r?.label || "").toLowerCase().trim() === "total outgoings") ||
+    rawVals?.some((r) => String(r?.[0] || "").toLowerCase().trim() === "total outgoings")
+  );
+
   const findActRow = (labelMatch, excludeTerms = []) => {
-    const target = cleanStr(labelMatch);
-    return activeYear?.rows?.find((row) => {
-      const l = cleanStr(row.label);
-      if (excludeTerms.some((term) => l.includes(cleanStr(term)))) return false;
-      if (l.includes(target)) return true;
-      if (target === "total costs of sale" && l.includes("total cost of sales")) return true;
-      if (target === "direct costs" || target === "pass-through costs") {
-        return l.includes("direct costs") || l.includes("pass-through costs");
-      }
-      if (target === "staff costs - delivery") {
-        return l.includes("staff costs") && l.includes("delivery") && !l.includes("non");
-      }
-      if (target === "other expenses - delivery") {
-        return (l.includes("other expenses") || l.includes("expenses")) && l.includes("delivery") && !l.includes("non");
-      }
-      if (target === "staff costs - non-delivery") {
-        return l.includes("staff costs") && (l.includes("non-delivery") || l.includes("nondelivery") || l.includes("non delivery"));
-      }
-      if (target === "other expenses - non-delivery") {
-        return (l.includes("other expenses") || l.includes("expenses")) && (l.includes("non-delivery") || l.includes("nondelivery") || l.includes("non delivery"));
-      }
-      return false;
-    });
+    return findPerformanceRowForBudgetVariance(activeYear?.rows, labelMatch, excludeTerms);
   };
 
   // Actual metric getter from activeYear in performanceData
@@ -409,23 +416,25 @@ export default function BudgetVarianceView({
 
   const isStaffRedacted = useMemo(() => {
     if (isSenior) return true;
-    const actStaffDel = findActRow("staff costs - delivery");
-    const actStaffNonDel = findActRow("staff costs - non-delivery");
-    const actMasked = Boolean(
-      actStaffDel &&
-      Array.from({ length: 12 }).every((_, m) => {
-        const mv = actStaffDel.monthlyValues?.[m] ?? actStaffDel.monthVals?.[m];
-        return (mv === undefined || mv === "" || mv === "—") && actStaffDel.monthlyMath?.[m] == null;
-      }) &&
-      (!actStaffNonDel || Array.from({ length: 12 }).every((_, m) => {
-        const mv = actStaffNonDel.monthlyValues?.[m] ?? actStaffNonDel.monthVals?.[m];
-        return (mv === undefined || mv === "" || mv === "—") && actStaffNonDel.monthlyMath?.[m] == null;
-      }))
-    );
+    const actStaffDel = isNoGrossProfitMode ? null : findActRow("staff costs - delivery");
+    const actStaffNonDel = isNoGrossProfitMode
+      ? findActRow("staff costs", ["staff costs - delivery", "delivery staff", "%", "ratio", "to "])
+      : findActRow("staff costs - non-delivery");
+    const isActRowBlank = (row) =>
+      Boolean(
+        row &&
+        Array.from({ length: 12 }).every((_, m) => {
+          const mv = row.monthlyValues?.[m] ?? row.monthVals?.[m];
+          return (mv === undefined || mv === "" || mv === "—") && row.monthlyMath?.[m] == null;
+        })
+      );
+    const actMasked = isNoGrossProfitMode
+      ? isActRowBlank(actStaffNonDel)
+      : Boolean(isActRowBlank(actStaffDel) && (!actStaffNonDel || isActRowBlank(actStaffNonDel)));
     const hasTypedRows = Array.isArray(data?.years?.[selectedYearIdx]?.rows) && data.years[selectedYearIdx].rows.length > 0;
-    const isTypedBudRowBlank = (metricKey, fallbackLabel) => {
+    const isTypedBudRowBlank = (metricKey, fallbackLabel, excludeTerms = []) => {
       if (!hasTypedRows) return null;
-      const tr = findTypedBudRow(metricKey, fallbackLabel);
+      const tr = findTypedBudRow(metricKey, fallbackLabel, excludeTerms);
       if (!tr) return true;
       for (let m = 0; m < 12; m++) {
         const rawCell = String(tr.values?.[m] ?? "").trim();
@@ -435,13 +444,17 @@ export default function BudgetVarianceView({
       }
       return true;
     };
-    const typedDelBlank = isTypedBudRowBlank("staff_costs_delivery", "staff costs - delivery");
-    const typedNonDelBlank = isTypedBudRowBlank("staff_costs_non_delivery", "staff costs - non-delivery");
+    const typedDelBlank = isNoGrossProfitMode ? null : isTypedBudRowBlank("staff_costs_delivery", "staff costs - delivery");
+    const typedNonDelBlank = isNoGrossProfitMode
+      ? isTypedBudRowBlank("staff_costs_non_delivery", "staff costs", ["staff costs - delivery", "delivery staff", "%", "ratio", "to "])
+      : isTypedBudRowBlank("staff_costs_non_delivery", "staff costs - non-delivery");
     if (typedDelBlank !== null || typedNonDelBlank !== null) {
       return actMasked || (Boolean(typedDelBlank ?? true) && Boolean(typedNonDelBlank ?? true));
     }
     const budDelIdx = resolveLegacyBudPosition(28, "staff costs - delivery");
-    const budNonDelIdx = resolveLegacyBudPosition(39, "staff costs - non-delivery");
+    const budNonDelIdx = isNoGrossProfitMode
+      ? resolveLegacyBudPosition(39, "staff costs", ["staff costs - delivery", "delivery staff", "%", "ratio", "to "])
+      : resolveLegacyBudPosition(39, "staff costs - non-delivery");
     const isBudRowBlank = (idx) => {
       const r = rawVals[idx];
       if (!r) return false;
@@ -453,9 +466,9 @@ export default function BudgetVarianceView({
       }
       return true;
     };
-    return actMasked || (isBudRowBlank(budDelIdx) && isBudRowBlank(budNonDelIdx));
+    return actMasked || (isNoGrossProfitMode ? isBudRowBlank(budNonDelIdx) : (isBudRowBlank(budDelIdx) && isBudRowBlank(budNonDelIdx)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isSenior, activeYear, rawVals, mathVals, yearMonthOffset]);
+  }, [isSenior, isNoGrossProfitMode, activeYear, rawVals, mathVals, yearMonthOffset]);
 
   const mapMetrics = (arrGet, isBud) => {
     const conf = isBud
@@ -469,22 +482,34 @@ export default function BudgetVarianceView({
       : getAct("new business to find");
 
     const hasPassThroughRow = isRevMode && directCostsMode === "Pass-through";
-    const staffDel = isBud
-      ? getBud("staff_costs_delivery", 28, "staff costs - delivery")
-      : getAct("staff costs - delivery");
-    const dirCosts = hasPassThroughRow
+    const staffDel = isNoGrossProfitMode
+      ? new Array(12).fill(0)
+      : isBud
+        ? getBud("staff_costs_delivery", 28, "staff costs - delivery")
+        : getAct("staff costs - delivery");
+    const dirCosts = !isNoGrossProfitMode && hasPassThroughRow
       ? (isBud ? getBud("direct_costs_cos", 29, "pass-through costs") : getAct("pass-through costs"))
       : new Array(12).fill(0);
-    const expDel = isBud
-      ? getBud("other_expenses_delivery", hasPassThroughRow ? 30 : 29, "other expenses - delivery")
-      : getAct("other expenses - delivery");
+    const expDel = isNoGrossProfitMode
+      ? new Array(12).fill(0)
+      : isBud
+        ? getBud("other_expenses_delivery", hasPassThroughRow ? 30 : 29, "other expenses - delivery")
+        : getAct("other expenses - delivery");
 
-    const staffNonDel = isBud
-      ? getBud("staff_costs_non_delivery", 39, "staff costs")
-      : getAct("staff costs");
-    const expNonDel = isBud
-      ? getBud("other_expenses_non_delivery", 40, "other expenses")
-      : getAct("other expenses");
+    const staffNonDel = isNoGrossProfitMode
+      ? (isBud
+          ? getBud("staff_costs_non_delivery", 39, "staff costs", ["staff costs - delivery", "delivery staff", "%", "ratio", "to "])
+          : getAct("staff costs", ["staff costs - delivery", "delivery staff", "%", "ratio", "to "]))
+      : (isBud
+          ? getBud("staff_costs_non_delivery", 39, "staff costs - non-delivery")
+          : getAct("staff costs - non-delivery"));
+    const expNonDel = isNoGrossProfitMode
+      ? (isBud
+          ? getBud("other_expenses_non_delivery", 40, "other expenses", ["other expenses - delivery", "delivery expenses", "%"])
+          : getAct("other expenses", ["other expenses - delivery", "delivery expenses", "%"]))
+      : (isBud
+          ? getBud("other_expenses_non_delivery", 40, "other expenses - non-delivery")
+          : getAct("other expenses - non-delivery"));
 
     const totalRev = conf.map((v, i) => v + pipe[i] + nb[i]);
     const totalCoS = isStaffRedacted
@@ -523,17 +548,21 @@ export default function BudgetVarianceView({
     };
   };
 
-  const isNoGrossProfitMode = Boolean(
-    keyData?.outgoingsMeta?.useGrossProfitMethod === false ||
-    String(keyData?.outgoingsMeta?.useGrossProfitMethod || "").trim().toLowerCase() === "no" ||
-    data?.breakdown?.useGpMethod === false ||
-    data?.years?.[selectedYearIdx]?.rows?.some((r) => String(r?.label || "").toLowerCase().trim() === "total outgoings") ||
-    activeYear?.rows?.some((r) => String(r?.label || "").toLowerCase().trim() === "total outgoings") ||
-    rawVals?.some((r) => String(r?.[0] || "").toLowerCase().trim() === "total outgoings")
-  );
-
   const budMetrics = mapMetrics(getBud, true);
   const actMetrics = mapMetrics(getAct, false);
+
+  const budMakingUpCosMonthly = useMemo(() => {
+    if (isStaffRedacted || isNoGrossProfitMode || !data?.breakdown?.makingUpCos) {
+      return new Array(12).fill(0);
+    }
+    const rawDel = Number(data.breakdown.makingUpCos.delPct);
+    const delPct = Number.isFinite(rawDel) ? Math.max(0, Math.min(1, rawDel)) : 1;
+    const startM = selectedYearIdx * 12;
+    return Array.from({ length: 12 }, (_, m) => {
+      const v = Number(data.breakdown.makingUpCos.months?.[startM + m]);
+      return Number.isFinite(v) ? v * delPct : 0;
+    });
+  }, [isStaffRedacted, isNoGrossProfitMode, data?.breakdown?.makingUpCos, selectedYearIdx]);
 
   const sumArr = (arr, limit) => arr.slice(0, limit).reduce((a, b) => a + b, 0);
 
@@ -605,7 +634,11 @@ export default function BudgetVarianceView({
 
   const limit = viewMode === "month" ? 1 : viewMode === "ytd" ? selectedMonthIdx + 1 : 12;
   const displayedMonths = viewMode === "month" ? [months[selectedMonthIdx]] : months.slice(0, limit);
-  const numTotalCols = viewMode === "month" ? 6 : displayedMonths.length + 7;
+  const effectiveShowMonthVars = Boolean(showMonthVariances && viewMode !== "month");
+  const isMultiColMonthVars = Boolean(effectiveShowMonthVars && monthVarMode === "columns");
+  const isStackedMonthVars = Boolean(effectiveShowMonthVars && monthVarMode !== "columns");
+  const numTotalCols = viewMode === "month" ? 6 : isMultiColMonthVars ? displayedMonths.length * 4 + 7 : displayedMonths.length + 7;
+  const periodMakingUpCosBud = viewMode === "month" ? (budMakingUpCosMonthly[selectedMonthIdx] || 0) : sumArr(budMakingUpCosMonthly, limit);
 
   const colPercents = (() => {
     if (viewMode === "month") {
@@ -617,6 +650,20 @@ export default function BudgetVarianceView({
         gap2: "2%",
         varAmt: "15%",
         varPct: "15%",
+      };
+    }
+    if (isMultiColMonthVars) {
+      return {
+        colA: "220px",
+        monthAct: "84px",
+        monthBud: "84px",
+        monthVarAmt: "82px",
+        monthVarPct: "68px",
+        gap: "12px",
+        act: "102px",
+        bud: "102px",
+        varAmt: "92px",
+        varPct: "78px",
       };
     }
     if (viewMode === "fy") {
@@ -783,7 +830,12 @@ export default function BudgetVarianceView({
     if (r.isRedacted) {
       return {
         monthlyDisplays: Array(limit).fill("—"),
+        monthlyBudDisplays: Array(limit).fill("—"),
         monthlyMarginBgs: Array(limit).fill(null),
+        monthlyVarCells: Array.from({ length: limit }, () => [
+          { v: "", bg: r.bg, color: r.bg },
+          { v: "", bg: r.bg, color: r.bg },
+        ]),
         actSumDisplay: "—",
         budSumDisplay: "—",
         actTotalMarginBg: null,
@@ -821,9 +873,14 @@ export default function BudgetVarianceView({
     }
 
     const monthlyValues = Array.from({ length: limit }, (_, m) => actArr[m] || 0);
+    const monthlyBudValues = Array.from({ length: limit }, (_, m) => budArr[m] || 0);
     return {
       monthlyDisplays: monthlyValues.map(fmtVal),
+      monthlyBudDisplays: monthlyBudValues.map(fmtVal),
       monthlyMarginBgs: monthlyValues.map((actV) => (r.isMargin ? getMarginColor(r.label, actV) : null)),
+      monthlyVarCells: Array.from({ length: limit }, (_, m) =>
+        getVarCells(monthlyValues[m], monthlyBudValues[m], r.isCost, r.isMargin, r.hideVariance, r.bg)
+      ),
       actSumDisplay: fmtVal(actSum),
       budSumDisplay: fmtVal(budSum),
       actTotalMarginBg: r.isMargin ? getMarginColor(r.label, actSum) : null,
@@ -996,11 +1053,12 @@ export default function BudgetVarianceView({
     });
   };
 
-  const handleExplainVariance = (e, r) => {
+  const handleExplainVariance = (e, r, explicitMonthIdx = null) => {
     if (!compareApi || !r || r.isRedacted || r.isMargin || r.hideVariance) return;
+    if (compareApi.shouldInterceptCellClick?.(e)) return;
     e.stopPropagation();
-    const budSnap = buildVarianceCompareSnapshot(r, "budget");
-    const actSnap = buildVarianceCompareSnapshot(r, "actual");
+    const budSnap = buildVarianceCompareSnapshot(r, "budget", explicitMonthIdx);
+    const actSnap = buildVarianceCompareSnapshot(r, "actual", explicitMonthIdx);
     if (budSnap && actSnap) {
       compareApi.comparePairImmediately(budSnap, actSnap);
     }
@@ -1014,6 +1072,22 @@ export default function BudgetVarianceView({
     exportRows.push([]);
     if (viewMode === "month") {
       exportRows.push(["Metric", "Actual", "", "Budget", "", `Variance (${currencySymbol})`, "Variance (%)"]);
+    } else if (effectiveShowMonthVars) {
+      exportRows.push([
+        "Metric",
+        ...displayedMonths.flatMap((m) => [
+          `${m} (Act)`,
+          `${m} (Bud)`,
+          `${m} (Var ${currencySymbol})`,
+          `${m} (Var %)`,
+        ]),
+        "Act Total",
+        "",
+        "Budget Total",
+        "",
+        `Var (${currencySymbol})`,
+        "Var (%)",
+      ]);
     } else {
       exportRows.push(["Metric", ...displayedMonths.map((m) => `${m} (Act)`), "Act Total", "", "Budget Total", "", `Var (${currencySymbol})`, "Var (%)"]);
     }
@@ -1024,6 +1098,25 @@ export default function BudgetVarianceView({
         const rowDisp = computeRowDisplay(r);
         if (viewMode === "month") {
           exportRows.push([r.label, rowDisp.actDisplay, "", rowDisp.budDisplay, "", rowDisp.varCells[0]?.v || "", rowDisp.varCells[1]?.v || ""]);
+        } else if (effectiveShowMonthVars) {
+          exportRows.push([
+            r.label,
+            ...displayedMonths.flatMap((_, mIdx) => {
+              const mVar = rowDisp.monthlyVarCells?.[mIdx] || [{ v: "" }, { v: "" }];
+              return [
+                rowDisp.monthlyDisplays?.[mIdx] ?? "",
+                rowDisp.monthlyBudDisplays?.[mIdx] ?? "",
+                mVar[0]?.v || "",
+                mVar[1]?.v || "",
+              ];
+            }),
+            rowDisp.actSumDisplay,
+            "",
+            rowDisp.budSumDisplay,
+            "",
+            rowDisp.varCells[0]?.v || "",
+            rowDisp.varCells[1]?.v || "",
+          ]);
         } else {
           exportRows.push([r.label, ...rowDisp.monthlyDisplays, rowDisp.actSumDisplay, "", rowDisp.budSumDisplay, "", rowDisp.varCells[0]?.v || "", rowDisp.varCells[1]?.v || ""]);
         }
@@ -1033,9 +1126,9 @@ export default function BudgetVarianceView({
             const indent = "  ".repeat(node.depth || 1);
             const lbl = node.subLabel ? `${indent}${node.label} (${node.subLabel})` : `${indent}${node.label}`;
             if (node.isDimensionGroup || node.isDimensionEmpty) {
-              return viewMode === "month"
-                ? [lbl, "", "", "", "", "", ""]
-                : [lbl, ...Array(limit).fill(""), "", "", "", "", "", ""];
+              if (viewMode === "month") return [lbl, "", "", "", "", "", ""];
+              if (effectiveShowMonthVars) return [lbl, ...Array(limit * 4).fill(""), "", "", "", "", "", ""];
+              return [lbl, ...Array(limit).fill(""), "", "", "", "", "", ""];
             }
             const showBud = node.budTotal !== null && node.budTotal !== undefined;
             const vc =
@@ -1044,6 +1137,34 @@ export default function BudgetVarianceView({
                 : [{ v: "" }, { v: "" }];
             if (viewMode === "month") {
               return [lbl, formatMoney(node.actTotal), "", showBud ? formatMoney(node.budTotal) : "", "", vc[0]?.v || "", vc[1]?.v || ""];
+            }
+            if (effectiveShowMonthVars) {
+              const hasMonthBudArr = Array.isArray(node.budMonthlyValues);
+              const monthCells = Array.from({ length: limit }).flatMap((_, mIdx) => {
+                const actV = Number(node.actMonthlyValues?.[mIdx]) || 0;
+                const hasMBud = hasMonthBudArr && node.budMonthlyValues[mIdx] !== null && node.budMonthlyValues[mIdx] !== undefined;
+                const budV = hasMBud ? Number(node.budMonthlyValues[mIdx]) || 0 : 0;
+                const mVc =
+                  hasMBud && !node.hideVariance
+                    ? getVarCells(actV, budV, node.isCost, false, false, "#ffffff")
+                    : [{ v: "" }, { v: "" }];
+                return [
+                  formatMoney(actV),
+                  hasMBud ? formatMoney(budV) : "",
+                  mVc[0]?.v || "",
+                  mVc[1]?.v || "",
+                ];
+              });
+              return [
+                lbl,
+                ...monthCells,
+                formatMoney(node.actTotal),
+                "",
+                showBud ? formatMoney(node.budTotal) : "",
+                "",
+                vc[0]?.v || "",
+                vc[1]?.v || "",
+              ];
             }
             return [
               lbl,
@@ -1260,6 +1381,83 @@ export default function BudgetVarianceView({
               </select>
             </div>
           )}
+
+          {/* Individual month variances checkbox & display switcher (hidden in single-month mode) */}
+          {viewMode !== "month" && (
+            <div style={{ display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  cursor: "pointer",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  color: "#0047AB",
+                  userSelect: "none",
+                  padding: "4px 10px",
+                  borderRadius: "6px",
+                  background: showMonthVariances ? "#eff6ff" : "#ffffff",
+                  border: `1px solid ${showMonthVariances ? "#93c5fd" : "#cbd5e1"}`,
+                  lineHeight: 1.3,
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={showMonthVariances}
+                  onChange={(e) => setShowMonthVariances(e.target.checked)}
+                  style={{
+                    cursor: "pointer",
+                    accentColor: "#0047AB",
+                    width: "13px",
+                    height: "13px",
+                    margin: 0,
+                  }}
+                />
+                <span>Show individual month variances</span>
+              </label>
+
+              {showMonthVariances && (
+                <div
+                  role="group"
+                  aria-label="Individual month variance display mode"
+                  style={{
+                    display: "inline-flex",
+                    background: "#f1f5f9",
+                    borderRadius: "6px",
+                    padding: "2px",
+                    border: "1px solid #cbd5e1",
+                  }}
+                >
+                  {[
+                    { id: "amount", label: currencySymbol, title: `Show monthly variance in ${currencySymbol}` },
+                    { id: "pct", label: "%", title: "Show monthly variance as %" },
+                    { id: "columns", label: "Columns", title: "Show Actual, Budget, variance amount and variance % columns for each month" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setMonthVarMode(opt.id)}
+                      title={opt.title}
+                      style={{
+                        padding: "3px 9px",
+                        fontSize: "11.5px",
+                        fontWeight: 600,
+                        border: "none",
+                        borderRadius: "4px",
+                        cursor: "pointer",
+                        background: monthVarMode === opt.id ? "#0047AB" : "transparent",
+                        color: monthVarMode === opt.id ? "#ffffff" : "#64748b",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -1267,7 +1465,7 @@ export default function BudgetVarianceView({
       <div className="portal-table-scroll-hint">Scroll sideways to view all columns →</div>
 
       {/* Main Budget Variance Table */}
-      <div style={{ position: "relative", width: viewMode === "fy" ? "100%" : "fit-content", maxWidth: "100%", display: "flex", alignItems: "center" }}>
+      <div style={{ position: "relative", width: viewMode === "fy" && !isMultiColMonthVars ? "100%" : "fit-content", maxWidth: "100%", display: "flex", alignItems: "center" }}>
 
         <div
           className="fy-table-scroll-wrapper"
@@ -1277,25 +1475,228 @@ export default function BudgetVarianceView({
             boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
             border: "1px solid #e2e8f0",
             overflow: "hidden",
-            width: viewMode === "fy" ? "100%" : "fit-content",
+            width: viewMode === "fy" && !isMultiColMonthVars ? "100%" : "fit-content",
             maxWidth: "100%",
           }}
         >
           <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
             <table
               style={{
-                width: viewMode === "fy" ? "100%" : "max-content",
+                width: viewMode === "fy" && !isMultiColMonthVars ? "100%" : "max-content",
                 maxWidth: viewMode === "month" ? "680px" : "100%",
                 margin: viewMode === "month" ? "0 auto" : "0",
-                minWidth: viewMode === "month" ? "480px" : (viewMode === "ytd" ? "790px" : "1050px"),
+                minWidth: viewMode === "month" ? "480px" : isMultiColMonthVars ? "900px" : (viewMode === "ytd" ? "790px" : "1050px"),
                 borderCollapse: "separate",
                 borderSpacing: 0,
                 tableLayout: "fixed",
-                fontSize: viewMode === "fy" ? "11px" : "12px",
+                fontSize: isMultiColMonthVars ? "11.5px" : viewMode === "fy" ? "11px" : "12px",
                 fontFamily: "var(--font-pulse-sans)",
               }}
             >
               <thead>
+                {isMultiColMonthVars ? (
+                  <>
+                    <tr style={{ background: "#0047AB", color: "#ffffff", height: "29px" }}>
+                      <th
+                        style={{
+                          padding: "5px 12px",
+                          textAlign: "left",
+                          fontWeight: 700,
+                          width: colPercents.colA,
+                          position: "sticky",
+                          left: 0,
+                          background: "#0047AB",
+                          zIndex: 3,
+                          fontSize: "12px",
+                          whiteSpace: "nowrap",
+                        }}
+                      />
+                      {displayedMonths.map((mLabel, idx) => (
+                        <th
+                          key={idx}
+                          colSpan={4}
+                          style={{
+                            padding: "5px 4px",
+                            textAlign: "center",
+                            fontWeight: 700,
+                            fontSize: "11.5px",
+                            background: "#0047AB",
+                            borderLeft: "1.5px solid rgba(255,255,255,0.28)",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {mLabel} · {getMonthStatusText(idx)}
+                        </th>
+                      ))}
+                      <th style={{ width: colPercents.gap, background: "#0047AB", padding: 0 }} />
+                      <th
+                        colSpan={6}
+                        style={{
+                          padding: "5px 6px",
+                          textAlign: "center",
+                          fontWeight: 700,
+                          fontSize: "11.5px",
+                          background: "#0047AB",
+                          borderLeft: "2px solid rgba(255,255,255,0.4)",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {viewMode === "ytd" ? "YTD summary" : `${activeFyLabel} summary`}
+                      </th>
+                    </tr>
+                    <tr style={{ background: "#f8fafc", borderBottom: "1px solid #cbd5e1", height: "22px" }}>
+                      <td
+                        style={{
+                          padding: "2px 8px",
+                          background: "#f8fafc",
+                          position: "sticky",
+                          left: 0,
+                          zIndex: 3,
+                          borderBottom: "1px solid #cbd5e1",
+                        }}
+                      />
+                      {displayedMonths.map((_, idx) => {
+                        const isAct = getMonthIsAct(idx);
+                        return (
+                          <React.Fragment key={idx}>
+                            <td
+                              style={{
+                                width: colPercents.monthAct,
+                                padding: "2px 4px",
+                                textAlign: "right",
+                                color: "#475569",
+                                fontWeight: 700,
+                                fontSize: "10.5px",
+                                background: isAct ? "#f4f7fa" : "#f8fafc",
+                                borderLeft: "1.5px solid #cbd5e1",
+                                borderBottom: "1px solid #cbd5e1",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {isAct ? "Actual" : "Forecast"}
+                            </td>
+                            <td
+                              style={{
+                                width: colPercents.monthBud,
+                                padding: "2px 4px",
+                                textAlign: "right",
+                                color: "#475569",
+                                fontWeight: 700,
+                                fontStyle: "italic",
+                                fontSize: "10.5px",
+                                background: "#f8fafc",
+                                borderBottom: "1px solid #cbd5e1",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              Budget
+                            </td>
+                            <td
+                              style={{
+                                width: colPercents.monthVarAmt,
+                                padding: "2px 4px",
+                                textAlign: "right",
+                                color: "#475569",
+                                fontWeight: 700,
+                                fontStyle: "italic",
+                                fontSize: "10.5px",
+                                background: "#f8fafc",
+                                borderBottom: "1px solid #cbd5e1",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              Var ({currencySymbol})
+                            </td>
+                            <td
+                              style={{
+                                width: colPercents.monthVarPct,
+                                padding: "2px 4px",
+                                textAlign: "right",
+                                color: "#475569",
+                                fontWeight: 700,
+                                fontStyle: "italic",
+                                fontSize: "10.5px",
+                                background: "#f8fafc",
+                                borderBottom: "1px solid #cbd5e1",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              Var %
+                            </td>
+                          </React.Fragment>
+                        );
+                      })}
+                      <td style={{ width: colPercents.gap, background: "#f8fafc", borderBottom: "1px solid #cbd5e1", padding: 0 }} />
+                      <td
+                        style={{
+                          width: colPercents.act,
+                          padding: "2px 6px",
+                          textAlign: "right",
+                          color: "#475569",
+                          fontWeight: 700,
+                          fontSize: "10.5px",
+                          background: "#f4f7fa",
+                          borderLeft: "2px solid #cbd5e1",
+                          borderBottom: "1px solid #cbd5e1",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {viewMode === "ytd" ? "YTD actual" : (Array.from({ length: 12 }).every((_, mIdx) => getMonthIsAct(mIdx)) ? "FY actual" : "FY forecast")}
+                      </td>
+                      <td style={{ width: colPercents.gap, background: "#f8fafc", borderBottom: "1px solid #cbd5e1", padding: 0 }} />
+                      <td
+                        style={{
+                          width: colPercents.bud,
+                          padding: "2px 6px",
+                          textAlign: "right",
+                          color: "#475569",
+                          fontWeight: 700,
+                          fontStyle: "italic",
+                          fontSize: "10.5px",
+                          background: "#f8fafc",
+                          borderBottom: "1px solid #cbd5e1",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {viewMode === "ytd" ? "YTD budget" : "FY budget"}
+                      </td>
+                      <td style={{ width: colPercents.gap, background: "#f8fafc", borderBottom: "1px solid #cbd5e1", padding: 0 }} />
+                      <td
+                        style={{
+                          width: colPercents.varAmt,
+                          padding: "2px 6px",
+                          textAlign: "right",
+                          color: "#475569",
+                          fontWeight: 700,
+                          fontStyle: "italic",
+                          fontSize: "10.5px",
+                          background: "#f8fafc",
+                          borderBottom: "1px solid #cbd5e1",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        Var ({currencySymbol})
+                      </td>
+                      <td
+                        style={{
+                          width: colPercents.varPct,
+                          padding: "2px 6px",
+                          textAlign: "right",
+                          color: "#475569",
+                          fontWeight: 700,
+                          fontStyle: "italic",
+                          fontSize: "10.5px",
+                          background: "#f8fafc",
+                          borderBottom: "1px solid #cbd5e1",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        Var %
+                      </td>
+                    </tr>
+                  </>
+                ) : (
+                  <>
                 <tr style={{ background: "#0047AB", color: "#ffffff", height: "31px" }}>
                   <th
                     style={{
@@ -1401,6 +1802,8 @@ export default function BudgetVarianceView({
                     <td style={{ padding: 0, background: "#ffffff", border: "none" }} />
                   </tr>
                 )}
+                  </>
+                )}
               </thead>
 
               <tbody>
@@ -1435,6 +1838,27 @@ export default function BudgetVarianceView({
                             <td style={{ width: colPercents.gap1, background: "#ffffff", border: "none", padding: 0 }} />
                             <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
                             <td style={{ width: colPercents.gap2, background: "#ffffff", border: "none", padding: 0 }} />
+                            <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
+                            <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
+                          </>
+                        ) : isMultiColMonthVars ? (
+                          <>
+                            {displayedMonths.map((_, mIdx) => {
+                              const isAct = getMonthIsAct(mIdx);
+                              return (
+                                <React.Fragment key={mIdx}>
+                                  <td style={{ padding: 0, border: "none", background: isAct ? "#f4f7fa" : "#ffffff", borderLeft: "1.5px solid #e2e8f0" }} />
+                                  <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
+                                  <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
+                                  <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
+                                </React.Fragment>
+                              );
+                            })}
+                            <td style={{ width: colPercents.gap, background: "#ffffff", border: "none", padding: 0 }} />
+                            <td style={{ padding: 0, border: "none", background: "#f4f7fa" }} />
+                            <td style={{ width: colPercents.gap, background: "#ffffff", border: "none", padding: 0 }} />
+                            <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
+                            <td style={{ width: colPercents.gap, background: "#ffffff", border: "none", padding: 0 }} />
                             <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
                             <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
                           </>
@@ -1489,6 +1913,27 @@ export default function BudgetVarianceView({
                             <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
                             <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
                           </>
+                        ) : isMultiColMonthVars ? (
+                          <>
+                            {displayedMonths.map((_, mIdx) => {
+                              const isAct = getMonthIsAct(mIdx);
+                              return (
+                                <React.Fragment key={mIdx}>
+                                  <td style={{ padding: 0, border: "none", background: isAct ? "#f4f7fa" : "#ffffff", borderLeft: "1.5px solid #e2e8f0" }} />
+                                  <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
+                                  <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
+                                  <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
+                                </React.Fragment>
+                              );
+                            })}
+                            <td style={{ width: colPercents.gap, background: "#ffffff", border: "none", padding: 0 }} />
+                            <td style={{ padding: 0, border: "none", background: "#f4f7fa" }} />
+                            <td style={{ width: colPercents.gap, background: "#ffffff", border: "none", padding: 0 }} />
+                            <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
+                            <td style={{ width: colPercents.gap, background: "#ffffff", border: "none", padding: 0 }} />
+                            <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
+                            <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
+                          </>
                         ) : (
                           <>
                             {displayedMonths.map((_, mIdx) => {
@@ -1518,8 +1963,12 @@ export default function BudgetVarianceView({
                   const isMargin = r.isMargin;
                   const isCost = r.isCost;
                   const rowHeight = isBigTotal ? "32px" : isMargin ? "21px" : "25px";
-                  const fontSize = isBigTotal ? 13 : isMargin ? 11 : (viewMode === "fy" ? 10.5 : 11.5);
+                  const fontSize = isBigTotal ? 13 : isMargin ? 11 : (isMultiColMonthVars ? 11.5 : viewMode === "fy" ? 10.5 : 11.5);
                   const borderBottom = isBigTotal ? "2px solid #cbd5e1" : "1px solid #f1f5f9";
+                  const hasPeriodCosNote = r.metricKey === "staffDel" && periodMakingUpCosBud >= 0.5;
+                  const periodCosNoteText = hasPeriodCosNote
+                    ? `Budget includes ${formatMoney(periodMakingUpCosBud)} of unallocated Making up CoS allowance across total costs of sale.`
+                    : "";
 
                   const rowDisp = computeRowDisplay(r);
                   const canExpand = canExpandVarianceRow(r);
@@ -1544,6 +1993,7 @@ export default function BudgetVarianceView({
                         >
                           <td
                             onClick={canExpand ? toggleRow : undefined}
+                            title={hasPeriodCosNote ? `${r.label} — ${periodCosNoteText}` : r.label}
                             style={{
                               padding: isMargin ? "2px 10px" : "4.5px 10px",
                               paddingLeft: isMargin ? "20px" : isBigTotal ? "10px" : "16px",
@@ -1574,6 +2024,26 @@ export default function BudgetVarianceView({
                               />
                             )}
                             {r.label}
+                            {hasPeriodCosNote && (
+                              <span
+                                title={periodCosNoteText}
+                                aria-label={periodCosNoteText}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  marginLeft: "5px",
+                                  verticalAlign: "-1.5px",
+                                  opacity: 0.72,
+                                  color: isBigTotal ? "#ffffff" : "#0047AB",
+                                }}
+                              >
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                  <circle cx="12" cy="12" r="10" />
+                                  <line x1="12" y1="16" x2="12" y2="12" />
+                                  <line x1="12" y1="8" x2="12.01" y2="8" />
+                                </svg>
+                              </span>
+                            )}
                           </td>
 
                         {/* Actual Cell */}
@@ -1652,6 +2122,7 @@ export default function BudgetVarianceView({
                           });
                           return (
                         <td
+                          title={hasPeriodCosNote ? periodCosNoteText : undefined}
                           onMouseDown={(e) => {
                             if (budSnap) compareApi?.handleCompareMouseDown?.(e, budSnap);
                           }}
@@ -1688,7 +2159,7 @@ export default function BudgetVarianceView({
                         {/* Var (£) */}
                         <td
                           onClick={(e) => !isMargin && varCells[0]?.v && handleExplainVariance(e, r)}
-                          title={!isMargin && varCells[0]?.v ? "Explain variance" : undefined}
+                          title={!isMargin && varCells[0]?.v ? (hasPeriodCosNote ? `Explain variance — ${periodCosNoteText}` : "Explain variance") : undefined}
                           style={{
                             padding: isBigTotal || isMargin ? "2px 4px" : "2px 4px",
                             textAlign: "right",
@@ -1721,7 +2192,7 @@ export default function BudgetVarianceView({
                         {/* Var (%) */}
                         <td
                           onClick={(e) => !isMargin && varCells[1]?.v && handleExplainVariance(e, r)}
-                          title={!isMargin && varCells[1]?.v ? "Explain variance" : undefined}
+                          title={!isMargin && varCells[1]?.v ? (hasPeriodCosNote ? `Explain variance — ${periodCosNoteText}` : "Explain variance") : undefined}
                           style={{
                             padding: isBigTotal || isMargin ? "2px 4px" : "2px 4px",
                             textAlign: "right",
@@ -1773,12 +2244,15 @@ export default function BudgetVarianceView({
                   // YTD or FY Mode
                   const varCells = rowDisp.varCells;
                   const actTotalBg = rowDisp.actTotalMarginBg;
+                  const hasRowMonthVar = Boolean(!r.isRedacted && !r.isMargin && !r.hideVariance);
+                  const effectiveYtdFyRowHeight =
+                    isStackedMonthVars && hasRowMonthVar ? (isBigTotal ? "44px" : "39px") : rowHeight;
 
                   return (
                     <React.Fragment key={rIdx}>
                       <tr
                         style={{
-                          height: rowHeight,
+                          height: effectiveYtdFyRowHeight,
                           background: isBigTotal ? rowBg : "#ffffff",
                           borderBottom,
                           fontWeight: isBold ? 700 : 400,
@@ -1787,7 +2261,7 @@ export default function BudgetVarianceView({
                         <td
                           onClick={canExpand ? toggleRow : undefined}
                           style={{
-                            padding: isMargin ? "2px 10px" : viewMode === "fy" ? (isBigTotal ? "4px 6px" : "4px 8px") : (isBigTotal ? "4.5px 8px" : "4.5px 10px"),
+                            padding: isMargin ? "2px 10px" : viewMode === "fy" && !isMultiColMonthVars ? (isBigTotal ? "4px 6px" : "4px 8px") : (isBigTotal ? "4.5px 8px" : "4.5px 10px"),
                             paddingLeft: isMargin ? "20px" : isBigTotal ? "10px" : "16px",
                             textAlign: "left",
                             color: isBigTotal ? "#ffffff" : rowColor,
@@ -1805,7 +2279,7 @@ export default function BudgetVarianceView({
                             cursor: canExpand ? "pointer" : "default",
                             boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
                           }}
-                          title={r.label}
+                          title={hasPeriodCosNote ? `${r.label} — ${periodCosNoteText}` : r.label}
                         >
                           {canExpand && (
                             <SubtleExpansionArrow
@@ -1817,13 +2291,42 @@ export default function BudgetVarianceView({
                             />
                           )}
                           {r.label}
+                          {hasPeriodCosNote && (
+                            <span
+                              title={periodCosNoteText}
+                              aria-label={periodCosNoteText}
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                marginLeft: "5px",
+                                verticalAlign: "-1.5px",
+                                opacity: 0.72,
+                                color: isBigTotal ? "#ffffff" : "#0047AB",
+                              }}
+                            >
+                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                <circle cx="12" cy="12" r="10" />
+                                <line x1="12" y1="16" x2="12" y2="12" />
+                                <line x1="12" y1="8" x2="12.01" y2="8" />
+                              </svg>
+                            </span>
+                          )}
                         </td>
 
-                      {/* Monthly actuals */}
+                      {/* Monthly actuals (and optional monthly budget/variances) */}
                       {Array.from({ length: limit }).map((_, m) => {
                         const isAct = getMonthIsAct(m);
                         const colBg = isAct ? "#f4f7fa" : "#ffffff";
                         const displayVal = rowDisp.monthlyDisplays[m];
+                        const budDisplayVal = rowDisp.monthlyBudDisplays?.[m] ?? "";
+                        const mVar = rowDisp.monthlyVarCells?.[m] || [
+                          { v: "", bg: rowBg, color: rowBg },
+                          { v: "", bg: rowBg, color: rowBg },
+                        ];
+                        const mCosBud = r.metricKey === "staffDel" ? (budMakingUpCosMonthly[m] || 0) : 0;
+                        const mCosNote = mCosBud >= 0.5
+                          ? `Budget includes ${formatMoney(mCosBud)} of unallocated Making up CoS allowance across total costs of sale.`
+                          : "";
                         const mSnap = !r.isRedacted ? buildVarianceCompareSnapshot(r, "actual", m) : null;
                         const mOrder = mSnap ? compareApi?.getSelectionOrder(mSnap.id) || 0 : 0;
                         const mCompareStyle = getCompareCellOverlayStyle({
@@ -1832,6 +2335,243 @@ export default function BudgetVarianceView({
                           isCompareMode: Boolean(compareApi?.isCompareMode),
                           isSelectable: Boolean(mSnap),
                         });
+
+                        if (isMultiColMonthVars) {
+                          const budSnap = !r.isRedacted ? buildVarianceCompareSnapshot(r, "budget", m) : null;
+                          const budOrder = budSnap ? compareApi?.getSelectionOrder(budSnap.id) || 0 : 0;
+                          const budCompareStyle = getCompareCellOverlayStyle({
+                            isSelected: budOrder > 0,
+                            isMajor: Boolean(isBigTotal),
+                            isCompareMode: Boolean(compareApi?.isCompareMode),
+                            isSelectable: Boolean(budSnap),
+                          });
+                          const groupBorderLeft = isBigTotal ? "1.5px solid rgba(255,255,255,0.28)" : "1.5px solid #e2e8f0";
+                          const cellBg = rowDisp.monthlyMarginBgs[m];
+
+                          return (
+                            <React.Fragment key={m}>
+                              <td
+                                onMouseDown={(e) => {
+                                  if (mSnap) compareApi?.handleCompareMouseDown?.(e, mSnap);
+                                }}
+                                onMouseEnter={(e) => {
+                                  if (mSnap) compareApi?.handleCompareMouseEnter?.(e, mSnap);
+                                }}
+                                onClick={(e) => {
+                                  if (mSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                    e.stopPropagation();
+                                    compareApi.toggleFigure(mSnap);
+                                  }
+                                }}
+                                style={{
+                                  padding: isMargin ? "1px 2px" : "4.5px 4px",
+                                  textAlign: "right",
+                                  background: isBigTotal ? "transparent" : colBg,
+                                  borderLeft: groupBorderLeft,
+                                  color: isBigTotal ? "#ffffff" : (isMargin ? "#0047AB" : rowColor),
+                                  fontWeight: isBold ? 700 : 400,
+                                  fontStyle: isMargin ? "italic" : "normal",
+                                  fontSize: fontSize,
+                                  whiteSpace: "nowrap",
+                                  fontVariantNumeric: "tabular-nums",
+                                  height: isMargin ? "21px" : undefined,
+                                  ...mCompareStyle,
+                                }}
+                              >
+                                <CompareSelectionBadge order={mOrder} isMajor={Boolean(isBigTotal)} />
+                                {isMargin ? (
+                                  <div
+                                    style={{
+                                      display: "inline-block",
+                                      width: "100%",
+                                      padding: "1.5px 3px",
+                                      borderRadius: "4px",
+                                      background: cellBg || "transparent",
+                                      color: "#0047AB",
+                                      border: cellBg ? `1.5px solid ${colBg}` : "none",
+                                      fontStyle: "italic",
+                                      fontSize: "11px",
+                                      fontWeight: 700,
+                                      fontVariantNumeric: "tabular-nums",
+                                      boxSizing: "border-box",
+                                    }}
+                                  >
+                                    {displayVal}
+                                  </div>
+                                ) : (
+                                  displayVal
+                                )}
+                              </td>
+                              <td
+                                title={mCosNote || undefined}
+                                onMouseDown={(e) => {
+                                  if (budSnap) compareApi?.handleCompareMouseDown?.(e, budSnap);
+                                }}
+                                onMouseEnter={(e) => {
+                                  if (budSnap) compareApi?.handleCompareMouseEnter?.(e, budSnap);
+                                }}
+                                onClick={(e) => {
+                                  if (budSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                    e.stopPropagation();
+                                    compareApi.toggleFigure(budSnap);
+                                  }
+                                }}
+                                style={{
+                                  padding: "4.5px 4px",
+                                  textAlign: "right",
+                                  background: isBigTotal ? "transparent" : "#ffffff",
+                                  color: isBigTotal ? "#ffffff" : rowColor,
+                                  fontWeight: isBold ? 700 : 400,
+                                  fontStyle: "italic",
+                                  fontSize: fontSize,
+                                  whiteSpace: "nowrap",
+                                  fontVariantNumeric: "tabular-nums",
+                                  ...budCompareStyle,
+                                }}
+                              >
+                                <CompareSelectionBadge order={budOrder} isMajor={Boolean(isBigTotal)} />
+                                {budDisplayVal}
+                              </td>
+                              <td
+                                onClick={(e) => !isMargin && mVar[0]?.v && handleExplainVariance(e, r, m)}
+                                title={!isMargin && mVar[0]?.v ? (mCosNote ? `Explain variance — ${mCosNote}` : "Explain variance") : undefined}
+                                style={{
+                                  padding: "2px 3px",
+                                  textAlign: "right",
+                                  background: isBigTotal ? "transparent" : "#ffffff",
+                                  whiteSpace: "nowrap",
+                                  fontVariantNumeric: "tabular-nums",
+                                  cursor: !isMargin && mVar[0]?.v ? "pointer" : "default",
+                                }}
+                              >
+                                {!isMargin && mVar[0]?.v ? (
+                                  <div
+                                    style={{
+                                      display: "inline-block",
+                                      width: "100%",
+                                      padding: "1.5px 4px",
+                                      borderRadius: "4px",
+                                      background: isBigTotal ? (mVar[0].pillBg || "#f8fafc") : mVar[0].bg,
+                                      color: isBigTotal ? (mVar[0].pillColor || "#0f172a") : mVar[0].color,
+                                      fontWeight: 700,
+                                      fontStyle: "italic",
+                                      fontSize: fontSize,
+                                      boxSizing: "border-box",
+                                    }}
+                                  >
+                                    {mVar[0].v}
+                                  </div>
+                                ) : null}
+                              </td>
+                              <td
+                                onClick={(e) => !isMargin && mVar[1]?.v && handleExplainVariance(e, r, m)}
+                                title={!isMargin && mVar[1]?.v ? (mCosNote ? `Explain variance — ${mCosNote}` : "Explain variance") : undefined}
+                                style={{
+                                  padding: "2px 3px",
+                                  textAlign: "right",
+                                  background: isBigTotal ? "transparent" : "#ffffff",
+                                  whiteSpace: "nowrap",
+                                  fontVariantNumeric: "tabular-nums",
+                                  cursor: !isMargin && mVar[1]?.v ? "pointer" : "default",
+                                }}
+                              >
+                                {!isMargin && mVar[1]?.v ? (
+                                  <div
+                                    style={{
+                                      display: "inline-block",
+                                      width: "100%",
+                                      padding: "1.5px 4px",
+                                      borderRadius: "4px",
+                                      background: isBigTotal ? (mVar[1].pillBg || "#f8fafc") : mVar[1].bg,
+                                      color: isBigTotal ? (mVar[1].pillColor || "#0f172a") : mVar[1].color,
+                                      fontWeight: 700,
+                                      fontStyle: "italic",
+                                      fontSize: fontSize,
+                                      boxSizing: "border-box",
+                                    }}
+                                  >
+                                    {mVar[1].v}
+                                  </div>
+                                ) : null}
+                              </td>
+                            </React.Fragment>
+                          );
+                        }
+
+                        if (isStackedMonthVars && hasRowMonthVar) {
+                          const pill = monthVarMode === "pct" ? mVar[1] : mVar[0];
+                          const pillText =
+                            pill?.v === "Unbudgeted" && viewMode === "fy" && monthVarMode === "pct"
+                              ? "Unbudg."
+                              : pill?.v || "";
+                          const monthLbl = months[m] || `M${m + 1}`;
+                          const statusLbl = getMonthStatusText(m);
+                          const stackTitle = `${monthLbl} (${statusLbl} vs budget) — ${statusLbl}: ${displayVal} · Budget: ${budDisplayVal} · Variance: ${mVar[0]?.v || formatMoney(0)} (${mVar[1]?.v || "0%"})${mCosNote ? `\n${mCosNote}` : ""}`;
+
+                          return (
+                            <td
+                              key={m}
+                              title={stackTitle}
+                              onMouseDown={(e) => {
+                                if (mSnap) compareApi?.handleCompareMouseDown?.(e, mSnap);
+                              }}
+                              onMouseEnter={(e) => {
+                                if (mSnap) compareApi?.handleCompareMouseEnter?.(e, mSnap);
+                              }}
+                              onClick={(e) => {
+                                if (mSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                  e.stopPropagation();
+                                  compareApi.toggleFigure(mSnap);
+                                }
+                              }}
+                              style={{
+                                padding: viewMode === "fy" ? "2.5px 2px" : "2.5px 4px",
+                                textAlign: "right",
+                                background: isBigTotal ? "transparent" : colBg,
+                                color: isBigTotal ? "#ffffff" : rowColor,
+                                fontWeight: isBold ? 700 : 400,
+                                fontSize: fontSize,
+                                whiteSpace: "nowrap",
+                                fontVariantNumeric: "tabular-nums",
+                                verticalAlign: "middle",
+                                ...mCompareStyle,
+                              }}
+                            >
+                              <CompareSelectionBadge order={mOrder} isMajor={Boolean(isBigTotal)} />
+                              <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "1.5px", lineHeight: 1.15 }}>
+                                <span>{displayVal}</span>
+                                {pillText ? (
+                                  <span
+                                    role="button"
+                                    tabIndex={0}
+                                    onClick={(e) => handleExplainVariance(e, r, m)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter" || e.key === " ") {
+                                        e.preventDefault();
+                                        handleExplainVariance(e, r, m);
+                                      }
+                                    }}
+                                    title={`Explain ${monthLbl} variance`}
+                                    style={{
+                                      display: "inline-block",
+                                      padding: "0.5px 4px",
+                                      borderRadius: "3px",
+                                      background: isBigTotal ? (pill.pillBg || "#f8fafc") : pill.bg,
+                                      color: isBigTotal ? (pill.pillColor || "#0f172a") : pill.color,
+                                      fontWeight: 700,
+                                      fontStyle: "italic",
+                                      fontSize: viewMode === "fy" ? 9 : 9.5,
+                                      lineHeight: 1.25,
+                                      cursor: "pointer",
+                                    }}
+                                  >
+                                    {pillText}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </td>
+                          );
+                        }
 
                         if (isBigTotal) {
                           return (
@@ -2031,6 +2771,7 @@ export default function BudgetVarianceView({
                         });
                         return (
                       <td
+                        title={hasPeriodCosNote ? periodCosNoteText : undefined}
                         onMouseDown={(e) => {
                           if (budTotSnap) compareApi?.handleCompareMouseDown?.(e, budTotSnap);
                         }}
@@ -2068,7 +2809,7 @@ export default function BudgetVarianceView({
                       {/* Var (£) */}
                       <td
                         onClick={(e) => !isMargin && varCells[0]?.v && handleExplainVariance(e, r)}
-                        title={!isMargin && varCells[0]?.v ? "Explain variance" : undefined}
+                        title={!isMargin && varCells[0]?.v ? (hasPeriodCosNote ? `Explain variance — ${periodCosNoteText}` : "Explain variance") : undefined}
                         style={{
                           padding: isBigTotal || isMargin ? "2px 3px" : "2px 3px",
                           textAlign: "right",
@@ -2101,7 +2842,7 @@ export default function BudgetVarianceView({
                       {/* Var (%) */}
                       <td
                         onClick={(e) => !isMargin && varCells[1]?.v && handleExplainVariance(e, r)}
-                        title={!isMargin && varCells[1]?.v ? "Explain variance" : undefined}
+                        title={!isMargin && varCells[1]?.v ? (hasPeriodCosNote ? `Explain variance — ${periodCosNoteText}` : "Explain variance") : undefined}
                         style={{
                           padding: isBigTotal || isMargin ? "2px 3px" : "2px 3px",
                           textAlign: "right",
@@ -2144,6 +2885,10 @@ export default function BudgetVarianceView({
                           thousandsSeparator={thousandsSeparator}
                           getVarCells={getVarCells}
                           isLoading={!keyData && !data?.breakdown}
+                          showMonthVariances={effectiveShowMonthVars}
+                          monthVarMode={monthVarMode}
+                          months={displayedMonths}
+                          getMonthStatusText={getMonthStatusText}
                         />
                       )}
                     </React.Fragment>

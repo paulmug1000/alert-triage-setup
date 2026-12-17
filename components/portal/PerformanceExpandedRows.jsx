@@ -502,9 +502,16 @@ export function VarianceExpandedRows({
   getVarCells,
   isLoading = false,
   disableJobLinks = false,
+  showMonthVariances = false,
+  monthVarMode = "amount",
+  months = [],
+  getMonthStatusText = null,
 }) {
   const { openJobModal } = usePortalJobModal();
   const fmt = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
+  const effectiveMonthVars = Boolean(showMonthVariances && viewMode !== "month");
+  const isMultiCol = Boolean(effectiveMonthVars && monthVarMode === "columns");
+  const isStacked = Boolean(effectiveMonthVars && monthVarMode !== "columns");
 
   if (isLoading) {
     return (
@@ -535,6 +542,24 @@ export function VarianceExpandedRows({
             <td style={{ width: colPercents.gap1, background: "#ffffff", padding: 0 }} />
             <td style={{ padding: 0, background: "#ffffff" }} />
             <td style={{ width: colPercents.gap2, background: "#ffffff", padding: 0 }} />
+            <td style={{ padding: 0, background: "#ffffff" }} />
+            <td style={{ padding: 0, background: "#ffffff" }} />
+          </>
+        ) : isMultiCol ? (
+          <>
+            {Array.from({ length: limit }).map((_, m) => (
+              <React.Fragment key={m}>
+                <td style={{ padding: 0, background: getMonthIsAct?.(m) ? "#f4f7fa" : "#ffffff", borderLeft: "1.5px solid #e2e8f0" }} />
+                <td style={{ padding: 0, background: "#ffffff" }} />
+                <td style={{ padding: 0, background: "#ffffff" }} />
+                <td style={{ padding: 0, background: "#ffffff" }} />
+              </React.Fragment>
+            ))}
+            <td style={{ width: colPercents.gap, background: "#ffffff", padding: 0 }} />
+            <td style={{ padding: 0, background: "#f4f7fa" }} />
+            <td style={{ width: colPercents.gap, background: "#ffffff", padding: 0 }} />
+            <td style={{ padding: 0, background: "#ffffff" }} />
+            <td style={{ width: colPercents.gap, background: "#ffffff", padding: 0 }} />
             <td style={{ padding: 0, background: "#ffffff" }} />
             <td style={{ padding: 0, background: "#ffffff" }} />
           </>
@@ -584,6 +609,10 @@ export function VarianceExpandedRows({
             typeof openJobModal === "function"
         );
         const showBud = !hideCellNumbers && node.budTotal !== null && node.budTotal !== undefined;
+        const hasMonthBudArr = !hideCellNumbers && Array.isArray(node.budMonthlyValues);
+        const showNodeMonthVar = Boolean(
+          effectiveMonthVars && hasMonthBudArr && !node.hideVariance && typeof getVarCells === "function"
+        );
         const varCells =
           showBud && !node.hideVariance && typeof getVarCells === "function"
             ? getVarCells(node.actTotal, node.budTotal, node.isCost, false, false, rowBg)
@@ -596,7 +625,7 @@ export function VarianceExpandedRows({
           <tr
             key={node.key}
             style={{
-              height: depth >= 3 ? "21px" : "23px",
+              height: isStacked && showNodeMonthVar ? "35px" : depth >= 3 ? "21px" : "23px",
               background: rowBg,
               borderBottom: "1px solid #f1f5f9",
             }}
@@ -660,6 +689,153 @@ export function VarianceExpandedRows({
                   const val = Number(node.actMonthlyValues?.[m]) || 0;
                   const isAct = Boolean(getMonthIsAct?.(m));
                   const isNonZero = Math.abs(val) >= 0.005;
+                  const actStr = hideCellNumbers ? "" : !isNonZero && node.isTransaction ? "" : fmt(val);
+
+                  if (isMultiCol) {
+                    const hasMBud = hasMonthBudArr && node.budMonthlyValues[m] !== null && node.budMonthlyValues[m] !== undefined;
+                    const budVal = hasMBud ? Number(node.budMonthlyValues[m]) || 0 : 0;
+                    const isBudNonZero = Math.abs(budVal) >= 0.005;
+                    const mVarCells =
+                      showNodeMonthVar && hasMBud
+                        ? getVarCells(val, budVal, node.isCost, false, false, rowBg)
+                        : [
+                            { v: "", bg: rowBg, color: rowBg },
+                            { v: "", bg: rowBg, color: rowBg },
+                          ];
+                    return (
+                      <React.Fragment key={m}>
+                        <td
+                          title={!hideCellNumbers && isNonZero ? universalFormatMoney(val, 2, currencySymbol, thousandsSeparator) : undefined}
+                          style={{
+                            padding: "3.5px 4px",
+                            textAlign: "right",
+                            background: isAct ? "#f4f7fa" : "#ffffff",
+                            borderLeft: "1.5px solid #e2e8f0",
+                            color: !isNonZero ? "rgba(0, 71, 171, 0.55)" : "#0047AB",
+                            fontSize,
+                            fontStyle: isAdj ? "italic" : "normal",
+                            whiteSpace: "nowrap",
+                            fontVariantNumeric: "tabular-nums",
+                          }}
+                        >
+                          {actStr}
+                        </td>
+                        <td
+                          title={hasMBud && isBudNonZero ? universalFormatMoney(budVal, 2, currencySymbol, thousandsSeparator) : undefined}
+                          style={{
+                            padding: "3.5px 4px",
+                            textAlign: "right",
+                            background: "#ffffff",
+                            color: !isBudNonZero ? "rgba(0, 71, 171, 0.55)" : "#0047AB",
+                            fontSize,
+                            fontStyle: "italic",
+                            whiteSpace: "nowrap",
+                            fontVariantNumeric: "tabular-nums",
+                          }}
+                        >
+                          {hasMBud ? fmt(budVal) : ""}
+                        </td>
+                        <td style={{ padding: "2px 3px", textAlign: "right", background: rowBg, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                          {mVarCells[0]?.v ? (
+                            <div
+                              style={{
+                                display: "inline-block",
+                                width: "100%",
+                                padding: "1px 4px",
+                                borderRadius: "4px",
+                                background: mVarCells[0].bg,
+                                color: mVarCells[0].color,
+                                fontWeight: 600,
+                                fontStyle: "italic",
+                                fontSize,
+                                boxSizing: "border-box",
+                              }}
+                            >
+                              {mVarCells[0].v}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td style={{ padding: "2px 3px", textAlign: "right", background: rowBg, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                          {mVarCells[1]?.v ? (
+                            <div
+                              style={{
+                                display: "inline-block",
+                                width: "100%",
+                                padding: "1px 4px",
+                                borderRadius: "4px",
+                                background: mVarCells[1].bg,
+                                color: mVarCells[1].color,
+                                fontWeight: 600,
+                                fontStyle: "italic",
+                                fontSize,
+                                boxSizing: "border-box",
+                              }}
+                            >
+                              {mVarCells[1].v}
+                            </div>
+                          ) : null}
+                        </td>
+                      </React.Fragment>
+                    );
+                  }
+
+                  if (isStacked && showNodeMonthVar) {
+                    const hasMBud = node.budMonthlyValues[m] !== null && node.budMonthlyValues[m] !== undefined;
+                    const budVal = hasMBud ? Number(node.budMonthlyValues[m]) || 0 : 0;
+                    const mVarCells = hasMBud ? getVarCells(val, budVal, node.isCost, false, false, rowBg) : null;
+                    const pill = mVarCells ? (monthVarMode === "pct" ? mVarCells[1] : mVarCells[0]) : null;
+                    const pillText =
+                      pill?.v === "Unbudgeted" && viewMode === "fy" && monthVarMode === "pct"
+                        ? "Unbudg."
+                        : pill?.v || "";
+                    const monthLabel = months[m] || `M${m + 1}`;
+                    const statusLabel = getMonthStatusText ? getMonthStatusText(m) : isAct ? "Actual" : "Forecast";
+                    const stackTitle =
+                      hasMBud && mVarCells
+                        ? `${monthLabel} (${statusLabel} vs budget) — ${statusLabel}: ${fmt(val)} · Budget: ${fmt(budVal)} · Variance: ${mVarCells[0]?.v || fmt(0)} (${mVarCells[1]?.v || "0%"})`
+                        : !hideCellNumbers && isNonZero
+                          ? universalFormatMoney(val, 2, currencySymbol, thousandsSeparator)
+                          : undefined;
+                    return (
+                      <td
+                        key={m}
+                        title={stackTitle}
+                        style={{
+                          padding: viewMode === "fy" ? "2px 2px" : "2px 4px",
+                          textAlign: "right",
+                          background: isAct ? "#f4f7fa" : "#ffffff",
+                          color: !isNonZero ? "rgba(0, 71, 171, 0.55)" : "#0047AB",
+                          fontSize,
+                          fontStyle: isAdj ? "italic" : "normal",
+                          whiteSpace: "nowrap",
+                          fontVariantNumeric: "tabular-nums",
+                          verticalAlign: "middle",
+                        }}
+                      >
+                        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "1px", lineHeight: 1.15 }}>
+                          <span>{actStr}</span>
+                          {pillText ? (
+                            <span
+                              style={{
+                                display: "inline-block",
+                                padding: "0.5px 3px",
+                                borderRadius: "3px",
+                                background: pill.bg,
+                                color: pill.color,
+                                fontWeight: 600,
+                                fontStyle: "italic",
+                                fontSize: viewMode === "fy" ? 9 : 9.5,
+                                lineHeight: 1.2,
+                              }}
+                            >
+                              {pillText}
+                            </span>
+                          ) : null}
+                        </div>
+                      </td>
+                    );
+                  }
+
                   return (
                     <td
                       key={m}
@@ -675,7 +851,7 @@ export function VarianceExpandedRows({
                         fontVariantNumeric: "tabular-nums",
                       }}
                     >
-                      {hideCellNumbers ? "" : !isNonZero && node.isTransaction ? "" : fmt(val)}
+                      {actStr}
                     </td>
                   );
                 })}

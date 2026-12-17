@@ -703,7 +703,13 @@ export function buildPortalJobsDirectFromBundle(
   let realLastRowNum = 0;
   for (let i = typed.rowRecords.length - 1; i >= 0; i--) {
     const c = typed.rowRecords[i].cells;
-    if ((c[0] && String(c[0]).trim() !== "") || (c[1] && String(c[1]).trim() !== "")) {
+    if (
+      (c[0] && String(c[0]).trim() !== "") ||
+      (c[1] && String(c[1]).trim() !== "") ||
+      (c[32] !== undefined && String(c[32]).trim() !== "") ||
+      (c[33] !== undefined && String(c[33]).trim() !== "") ||
+      (tabName === "Confirmed" && c[17] !== undefined && String(c[17]).trim() !== "")
+    ) {
       realLastRowNum = typed.rowRecords[i].rowNum;
       break;
     }
@@ -733,7 +739,12 @@ export function buildPortalJobsDirectFromBundle(
           (cells[17] !== undefined ? String(cells[17]).trim() : "")
         : "";
 
-    if (!client && !jobName) {
+    const isParent =
+      (revenue && String(revenue).trim() !== "" && Math.abs(parseMoneyLocal_(revenue)) > 0.001) ||
+      (directCosts && String(directCosts).trim() !== "" && Math.abs(parseMoneyLocal_(directCosts)) > 0.001) ||
+      (rechargedExpenses && String(rechargedExpenses).trim() !== "" && Math.abs(parseMoneyLocal_(rechargedExpenses)) > 0.001);
+
+    if (!client && !jobName && !isParent) {
       curRowNum++;
       continue;
     }
@@ -747,11 +758,6 @@ export function buildPortalJobsDirectFromBundle(
         continue;
       }
     }
-
-    const isParent =
-      (revenue && String(revenue).trim() !== "" && Math.abs(parseMoneyLocal_(revenue)) > 0.001) ||
-      (directCosts && String(directCosts).trim() !== "" && Math.abs(parseMoneyLocal_(directCosts)) > 0.001) ||
-      (rechargedExpenses && String(rechargedExpenses).trim() !== "" && Math.abs(parseMoneyLocal_(rechargedExpenses)) > 0.001);
 
     if (!isParent) {
       curRowNum++;
@@ -767,7 +773,8 @@ export function buildPortalJobsDirectFromBundle(
 
     let nextRowNum = rowNum + 1;
     const childRows = [];
-    while (nextRowNum <= realLastRowNum) {
+    const hasIdentityForChildren = Boolean(client) || Boolean(jobName);
+    while (hasIdentityForChildren && nextRowNum <= realLastRowNum) {
       const nextRec = rowsByNum.get(nextRowNum);
       if (!nextRec) break;
       const nc = nextRec.cells;

@@ -227,7 +227,7 @@ export function buildDimensionFolderNodes({
                 monthlyValues: [],
                 totalValue: 0,
                 ...(isVariance
-                  ? { actMonthlyValues: [], actTotal: 0, budTotal: null, hideVariance: true }
+                  ? { actMonthlyValues: [], budMonthlyValues: null, actTotal: 0, budTotal: null, hideVariance: true }
                   : {}),
                 children: [],
               },
@@ -243,7 +243,7 @@ export function buildDimensionFolderNodes({
       monthlyValues: [],
       totalValue: 0,
       ...(isVariance
-        ? { actMonthlyValues: [], actTotal: 0, budTotal: null, hideVariance: true }
+        ? { actMonthlyValues: [], budMonthlyValues: null, actTotal: 0, budTotal: null, hideVariance: true }
         : {}),
       children,
     };
@@ -340,6 +340,14 @@ function getEffectiveClientConfig(keyData, isIncomeMode = false) {
       : keyData?.formOptions?.splitEnabled !== undefined
         ? Boolean(keyData.formOptions.splitEnabled)
         : true;
+  const revenueSpreadMethod = String(
+    keyData?.revenueSpreadMethod ||
+      keyData?.outgoingsMeta?.revenueSpreadMethod ||
+      keyData?.splitMethod ||
+      keyData?.formOptions?.splitMethod ||
+      "EvenByMonth"
+  ).trim();
+  const ccySep = keyData?.thousandsSeparator || null;
   const rawTenantVat = keyData?.vatRate ?? keyData?.keyInfo?.vatRate;
   const tenantVatRate = (() => {
     if (rawTenantVat === undefined || rawTenantVat === null || rawTenantVat === "") return 0.2;
@@ -347,7 +355,7 @@ function getEffectiveClientConfig(keyData, isIncomeMode = false) {
     if (!Number.isFinite(n) || n < 0) return 0.2;
     return n > 1 ? n / 100 : n;
   })();
-  return { effectiveIncomeMode, directCostsMode, effectiveSplitEnabled, tenantVatRate };
+  return { effectiveIncomeMode, directCostsMode, effectiveSplitEnabled, revenueSpreadMethod, ccySep, tenantVatRate };
 }
 
 function getNbDirectCostsForMonth(currDate, fallbackYearIdx, fallbackColIdx, keyData, isIncomeMode, isScenarioView, scenariosConfig) {
@@ -371,8 +379,10 @@ function getNbDirectCostsForMonth(currDate, fallbackYearIdx, fallbackColIdx, key
   if (isScenarioView && scenariosConfig?.adjs?.nbChecked && scenariosConfig.adjs.nbChecked[foundC] === false) {
     return 0;
   }
+  const cfg = getEffectiveClientConfig(keyData, isIncomeMode);
+  const ccySep = cfg.ccySep;
   const dcArr = keyData.nbtofind.directCosts[foundY] || keyData.nbtofind.directCosts[`y${foundY}`] || [];
-  return round2(parseMoney(dcArr[foundC] || 0));
+  return round2(parseMoney(dcArr[foundC] || 0, ccySep));
 }
 
 function appendMonthlyAdjustmentNodes({
@@ -983,6 +993,8 @@ function buildExpenseCategoryAndSupplierNodes({
       ...(keyData?.jobs?.confirmed || []),
       ...(keyData?.jobs?.pipeline || []),
     ];
+    const cfgEx = getEffectiveClientConfig(keyData, false);
+    const effSpreadEx = scenariosConfig?.revenueSpreadMethod || cfgEx.revenueSpreadMethod;
     const dcMonthly = new Array(monthCount).fill(0);
     for (let m = 0; m < monthCount; m++) {
       const items = DeepDiveEngine.getJobsForMonth(
@@ -992,7 +1004,9 @@ function buildExpenseCategoryAndSupplierNodes({
         false,
         isScenarioView,
         scenariosConfig,
-        true
+        cfgEx.effectiveSplitEnabled,
+        effSpreadEx,
+        cfgEx.ccySep
       );
       dcMonthly[m] = round2(
         items.reduce((s, x) => s + (Number(x.amount) || 0), 0) +
@@ -1242,6 +1256,8 @@ function buildStaffNodes({
       ...(keyData?.jobs?.confirmed || []),
       ...(keyData?.jobs?.pipeline || []),
     ];
+    const cfgDc = getEffectiveClientConfig(keyData, false);
+    const effSpreadDc = scenariosConfig?.revenueSpreadMethod || cfgDc.revenueSpreadMethod;
     const dcJobMap = new Map();
     const nbDcMonthly = new Array(monthCount).fill(0);
     for (let m = 0; m < monthCount; m++) {
@@ -1253,7 +1269,9 @@ function buildStaffNodes({
         false,
         isScenarioView,
         scenariosConfig,
-        true
+        cfgDc.effectiveSplitEnabled,
+        effSpreadDc,
+        cfgDc.ccySep
       );
       for (const j of dcItems) {
         const jobLabel = j.client ? `${j.client} – ${j.name}` : j.name;
@@ -1368,6 +1386,11 @@ function buildStaffNodes({
   }
 
   // Making up CoS, Profit share & Profit share accrual release
+  const ccySepStaff = keyData?.thousandsSeparator || null;
+  const del111PctStaff = Number.isFinite(Number(keyData?.outgoingsMeta?.makingUpCosDeliveryPct))
+    ? Number(keyData.outgoingsMeta.makingUpCosDeliveryPct)
+    : 1;
+  const cosShareStaff = includeBoth ? 1 : (isDel ? del111PctStaff : (1 - del111PctStaff));
   const cosMonthly = new Array(monthCount).fill(0);
   const psMonthly = new Array(monthCount).fill(0);
   const psReleaseMonthly = new Array(monthCount).fill(0);
@@ -1391,23 +1414,22 @@ function buildStaffNodes({
     if (foundYIdx !== -1 && foundMIdx !== -1) {
       if (isScenarioView && scenariosConfig?.scenarioMeta) {
         const sm = scenariosConfig.scenarioMeta;
-        if (isDel || includeBoth) {
-          cosMonthly[m] = round2(
-            sm.mCos?.[foundMIdx] !== undefined
-              ? sm.mCos[foundMIdx]
-              : parseMoney(keyData?.outgoingsMeta?.makingUpCosBase?.[foundYIdx]?.[foundMIdx] || 0)
-          );
+        if (cosShareStaff > 0) {
+          const mRaw = sm.mCos?.[foundMIdx] !== undefined
+            ? sm.mCos[foundMIdx]
+            : parseMoney(keyData?.outgoingsMeta?.makingUpCosBase?.[foundYIdx]?.[foundMIdx] || 0, ccySepStaff);
+          cosMonthly[m] = round2(mRaw * cosShareStaff);
         }
         let ps = 0;
         if (isDel || includeBoth) {
           ps += sm.psDel?.[foundMIdx] !== undefined
             ? sm.psDel[foundMIdx]
-            : parseMoney(keyData?.outgoingsMeta?.profitShareBaseDel?.[foundYIdx]?.[foundMIdx] || 0);
+            : parseMoney(keyData?.outgoingsMeta?.profitShareBaseDel?.[foundYIdx]?.[foundMIdx] || 0, ccySepStaff);
         }
         if (!isDel || includeBoth) {
           ps += sm.psNonDel?.[foundMIdx] !== undefined
             ? sm.psNonDel[foundMIdx]
-            : parseMoney(keyData?.outgoingsMeta?.profitShareBaseNonDel?.[foundYIdx]?.[foundMIdx] || 0);
+            : parseMoney(keyData?.outgoingsMeta?.profitShareBaseNonDel?.[foundYIdx]?.[foundMIdx] || 0, ccySepStaff);
         }
         psMonthly[m] = round2(ps);
         if (manualAdjValues) {
@@ -1417,25 +1439,25 @@ function buildStaffNodes({
           manualAdjValues[m] = round2(adj);
         }
       } else {
-        if ((isDel || includeBoth) && keyData?.outgoingsMeta?.makingUpCosBase?.[foundYIdx]) {
-          cosMonthly[m] = round2(parseMoney(keyData.outgoingsMeta.makingUpCosBase[foundYIdx][foundMIdx] || 0));
+        if (cosShareStaff > 0 && keyData?.outgoingsMeta?.makingUpCosBase?.[foundYIdx]) {
+          cosMonthly[m] = round2(parseMoney(keyData.outgoingsMeta.makingUpCosBase[foundYIdx][foundMIdx] || 0, ccySepStaff) * cosShareStaff);
         }
         let ps = 0;
         if ((isDel || includeBoth) && keyData?.outgoingsMeta?.profitShareBaseDel?.[foundYIdx]) {
-          ps += parseMoney(keyData.outgoingsMeta.profitShareBaseDel[foundYIdx][foundMIdx] || 0);
+          ps += parseMoney(keyData.outgoingsMeta.profitShareBaseDel[foundYIdx][foundMIdx] || 0, ccySepStaff);
         }
         if ((!isDel || includeBoth) && keyData?.outgoingsMeta?.profitShareBaseNonDel?.[foundYIdx]) {
-          ps += parseMoney(keyData.outgoingsMeta.profitShareBaseNonDel[foundYIdx][foundMIdx] || 0);
+          ps += parseMoney(keyData.outgoingsMeta.profitShareBaseNonDel[foundYIdx][foundMIdx] || 0, ccySepStaff);
         }
         psMonthly[m] = round2(ps);
       }
 
       let psRel = 0;
       if ((isDel || includeBoth) && keyData?.outgoingsMeta?.profitShareReleaseDel?.[foundYIdx]) {
-        psRel += parseMoney(keyData.outgoingsMeta.profitShareReleaseDel[foundYIdx][foundMIdx] || 0);
+        psRel += parseMoney(keyData.outgoingsMeta.profitShareReleaseDel[foundYIdx][foundMIdx] || 0, ccySepStaff);
       }
       if ((!isDel || includeBoth) && keyData?.outgoingsMeta?.profitShareReleaseNonDel?.[foundYIdx]) {
-        psRel += parseMoney(keyData.outgoingsMeta.profitShareReleaseNonDel[foundYIdx][foundMIdx] || 0);
+        psRel += parseMoney(keyData.outgoingsMeta.profitShareReleaseNonDel[foundYIdx][foundMIdx] || 0, ccySepStaff);
       }
       psReleaseMonthly[m] = round2(-psRel);
     }
@@ -1545,6 +1567,8 @@ export function buildPerformanceExpansionNodes({
   const monthDates = resolveMonthDates(headerMonths, yearIdx);
   const monthCount = monthDates.length;
   const cfg = getEffectiveClientConfig(keyData, isIncomeMode);
+  const ccySep = cfg.ccySep;
+  const effectiveSpreadMethod = scenariosConfig?.revenueSpreadMethod || cfg.revenueSpreadMethod;
   const effectiveDcMode = directCostsMode || cfg.directCostsMode;
   const configuredPls = keyData?.formOptions?.productLines || keyData?.productLines || [];
   const allJobs = keyData?.jobs?.all || [
@@ -1562,7 +1586,9 @@ export function buildPerformanceExpansionNodes({
         cfg.effectiveIncomeMode,
         isScenarioView,
         scenariosConfig,
-        cfg.effectiveSplitEnabled
+        cfg.effectiveSplitEnabled,
+        effectiveSpreadMethod,
+        ccySep
       )
     );
     const nodes = buildGroupedJobNodes({
@@ -1598,7 +1624,9 @@ export function buildPerformanceExpansionNodes({
         cfg.effectiveIncomeMode,
         isScenarioView,
         scenariosConfig,
-        cfg.effectiveSplitEnabled
+        cfg.effectiveSplitEnabled,
+        effectiveSpreadMethod,
+        ccySep
       )
     );
     const pipeLists = monthDates.map((d) =>
@@ -1609,12 +1637,14 @@ export function buildPerformanceExpansionNodes({
         cfg.effectiveIncomeMode,
         isScenarioView,
         scenariosConfig,
-        cfg.effectiveSplitEnabled
+        cfg.effectiveSplitEnabled,
+        effectiveSpreadMethod,
+        ccySep
       )
     );
 
     const nbClean = Array.isArray(nbMonthlyValues)
-      ? nbMonthlyValues.slice(0, monthCount).map((v) => round2(parseMoney(v)))
+      ? nbMonthlyValues.slice(0, monthCount).map((v) => round2(parseMoney(v, ccySep)))
       : new Array(monthCount).fill(0);
     const manualAdj =
       isScenarioView && scenariosConfig?.scenarioMeta?.adjRev
@@ -1624,10 +1654,10 @@ export function buildPerformanceExpansionNodes({
     if (resolvedGroupBy === "line") {
       const nodes = [];
       const confParent = Array.isArray(confMonthlyValues)
-        ? confMonthlyValues.slice(0, monthCount).map((v) => round2(parseMoney(v)))
+        ? confMonthlyValues.slice(0, monthCount).map((v) => round2(parseMoney(v, ccySep)))
         : confLists.map((l) => round2(l.reduce((s, x) => s + (Number(x.amount) || 0), 0)));
       const pipeParent = Array.isArray(pipeMonthlyValues)
-        ? pipeMonthlyValues.slice(0, monthCount).map((v) => round2(parseMoney(v)))
+        ? pipeMonthlyValues.slice(0, monthCount).map((v) => round2(parseMoney(v, ccySep)))
         : pipeLists.map((l) => round2(l.reduce((s, x) => s + (Number(x.amount) || 0), 0)));
 
       if (hasNonZero(confParent) || confLists.some((l) => l.length > 0)) {
@@ -1722,7 +1752,9 @@ export function buildPerformanceExpansionNodes({
         cfg.effectiveIncomeMode,
         isScenarioView,
         scenariosConfig,
-        cfg.effectiveSplitEnabled
+        cfg.effectiveSplitEnabled,
+        effectiveSpreadMethod,
+        ccySep
       )
     );
     const nbDcArr = monthDates.map((d, m) =>
@@ -2150,15 +2182,20 @@ export function buildBudgetVarianceExpansionNodes({
     return round2(s);
   };
 
+  const isNoGp = Boolean(
+    budgetBreakdown?.useGpMethod === false ||
+    keyData?.outgoingsMeta?.useGrossProfitMethod === false ||
+    String(keyData?.outgoingsMeta?.useGrossProfitMethod || "").trim().toLowerCase() === "no"
+  );
   const actExpTypeMap = {
     conf: "confRev",
     pipe: "pipeRev",
     totalRev: "totalRevSummary",
     dirCosts: "dirCosts",
     staffDel: "staffDel",
-    staffNonDel: "staffNonDel",
+    staffNonDel: isNoGp ? "staffCombined" : "staffNonDel",
     expDel: "expDel",
-    expNonDel: "expNonDel",
+    expNonDel: isNoGp ? "expCombined" : "expNonDel",
   };
   const expType = actExpTypeMap[metricKey];
   if (!expType) return [];
@@ -2198,6 +2235,7 @@ export function buildBudgetVarianceExpansionNodes({
       const actSlice = toViewSlice(node.monthlyValues);
       const actTotal = sumPeriodSlice(node.monthlyValues);
       const budArr = node.depth === 1 ? budLineMap.get(normNameKey(node.label)) : null;
+      const budSlice = budArr ? toViewSlice(budArr) : null;
       const budTotal = budArr ? sumPeriodSlice(budArr) : null;
       const children = (node.children || []).map(mapActualOnlyNode).filter((c) => hasNonZero(c.actMonthlyValues) || Math.abs(c.actTotal) >= 0.005);
       return {
@@ -2207,10 +2245,11 @@ export function buildBudgetVarianceExpansionNodes({
         depth: node.depth,
         isAdjustment: Boolean(node.isAdjustment),
         actMonthlyValues: actSlice,
+        budMonthlyValues: budSlice,
         actTotal,
         budTotal,
         isCost,
-        hideVariance: budTotal === null || metricKey === "conf" || metricKey === "pipe",
+        hideVariance: true,
         ...(node.jobTarget ? { jobTarget: node.jobTarget } : {}),
         children,
       };
@@ -2222,7 +2261,7 @@ export function buildBudgetVarianceExpansionNodes({
   }
 
   // Staff & Expenses: merge Actual + Budget trees by normalized label
-  const budNodes12 = budgetBreakdown
+  const rawBudNodes12 = budgetBreakdown
     ? buildBudgetExpansionNodes({
         ddType: metricKey,
         selectedYearIdx,
@@ -2233,10 +2272,59 @@ export function buildBudgetVarianceExpansionNodes({
       })
     : [];
 
+  const foldMakingUpCosIntoContractors = (nodesList = [], keyPrefix = "bv") => {
+    if (!Array.isArray(nodesList) || nodesList.length === 0) return [];
+    const cosKey = normNameKey("Making up CoS");
+    const conKey = normNameKey("Contractors");
+    const cosIdx = nodesList.findIndex((n) => normNameKey(n?.label) === cosKey);
+    if (cosIdx === -1) return nodesList;
+
+    const cosNode = nodesList[cosIdx];
+    const rest = nodesList.filter((_, idx) => idx !== cosIdx);
+    const cosMonthlyCopy = Array.from({ length: fullMonthCount }, (_, m) => round2(Number(cosNode?.monthlyValues?.[m]) || 0));
+    const cosChild = {
+      ...cosNode,
+      key: `${keyPrefix}:con:making_up_cos`,
+      depth: 2,
+      isMakingUpCos: true,
+      monthlyValues: cosMonthlyCopy,
+      totalValue: round2(sumArr(cosMonthlyCopy)),
+      children: [],
+    };
+
+    const conIdx = rest.findIndex((n) => normNameKey(n?.label) === conKey);
+    if (conIdx !== -1) {
+      const conNode = rest[conIdx];
+      const nextMonthly = Array.from({ length: fullMonthCount }, (_, m) =>
+        round2((Number(conNode?.monthlyValues?.[m]) || 0) + (cosMonthlyCopy[m] || 0))
+      );
+      rest[conIdx] = {
+        ...conNode,
+        monthlyValues: nextMonthly,
+        totalValue: round2(sumArr(nextMonthly)),
+        children: [...(conNode.children || []), cosChild],
+      };
+    } else {
+      rest.push({
+        key: `${keyPrefix}:contractors`,
+        label: "Contractors",
+        depth: 1,
+        monthlyValues: cosMonthlyCopy,
+        totalValue: round2(sumArr(cosMonthlyCopy)),
+        children: [cosChild],
+      });
+    }
+    return rest;
+  };
+
+  const isStaffMetric = metricKey === "staffDel" || metricKey === "staffNonDel";
+  const effectiveActNodes12 = isStaffMetric ? foldMakingUpCosIntoContractors(actNodes12, `act:${metricKey}`) : actNodes12;
+  const budNodes12 = isStaffMetric ? foldMakingUpCosIntoContractors(rawBudNodes12, `bud:${metricKey}`) : rawBudNodes12;
+
   const mergeTrees = (actList = [], budList = [], depth = 1, keyPrefix = "bv") => {
     const mergedMap = new Map();
 
-    const ensureEntry = (rawLabel, isAdj = false) => {
+    const ensureEntry = (rawLabel, isAdj = false, isMakingUpCos = false) => {
       const nk = normNameKey(rawLabel);
       let entry = mergedMap.get(nk);
       if (!entry) {
@@ -2246,6 +2334,7 @@ export function buildBudgetVarianceExpansionNodes({
           subLabel: undefined,
           depth,
           isAdjustment: isAdj,
+          isMakingUpCos: Boolean(isMakingUpCos),
           actMonthly12: new Array(fullMonthCount).fill(0),
           budMonthly12: new Array(fullMonthCount).fill(0),
           actChildren: [],
@@ -2260,8 +2349,9 @@ export function buildBudgetVarianceExpansionNodes({
     };
 
     for (const a of actList) {
-      const e = ensureEntry(a.label, Boolean(a.isAdjustment));
+      const e = ensureEntry(a.label, Boolean(a.isAdjustment), Boolean(a.isMakingUpCos));
       e.hasActualNode = true;
+      if (a.isMakingUpCos) e.isMakingUpCos = true;
       if (a.subLabel) e.subLabel = a.subLabel;
       if (a.jobTarget && !e.jobTarget) e.jobTarget = a.jobTarget;
       for (let m = 0; m < fullMonthCount; m++) {
@@ -2271,8 +2361,9 @@ export function buildBudgetVarianceExpansionNodes({
     }
 
     for (const b of budList) {
-      const e = ensureEntry(b.label, Boolean(b.isAdjustment));
+      const e = ensureEntry(b.label, Boolean(b.isAdjustment), Boolean(b.isMakingUpCos));
       e.hasBudgetNode = true;
+      if (b.isMakingUpCos) e.isMakingUpCos = true;
       for (let m = 0; m < fullMonthCount; m++) {
         e.budMonthly12[m] = round2(e.budMonthly12[m] + (Number(b.monthlyValues?.[m]) || 0));
       }
@@ -2283,7 +2374,9 @@ export function buildBudgetVarianceExpansionNodes({
     mergedMap.forEach((e) => {
       const actSlice = toViewSlice(e.actMonthly12);
       const actTotal = sumPeriodSlice(e.actMonthly12);
-      const budTotal = sumPeriodSlice(e.budMonthly12);
+      const hasBudValue = depth === 1 || e.hasBudgetNode;
+      const budSlice = hasBudValue ? toViewSlice(e.budMonthly12) : null;
+      const budTotal = hasBudValue ? sumPeriodSlice(e.budMonthly12) : null;
 
       let children = [];
       if (depth === 1 && (metricKey === "expDel" || metricKey === "expNonDel")) {
@@ -2295,6 +2388,7 @@ export function buildBudgetVarianceExpansionNodes({
           depth: node.depth,
           isAdjustment: Boolean(node.isAdjustment),
           actMonthlyValues: toViewSlice(node.monthlyValues),
+          budMonthlyValues: null,
           actTotal: sumPeriodSlice(node.monthlyValues),
           budTotal: null,
           isCost: true,
@@ -2309,7 +2403,8 @@ export function buildBudgetVarianceExpansionNodes({
       if (
         !hasNonZero(actSlice) &&
         Math.abs(actTotal) < 0.005 &&
-        Math.abs(budTotal) < 0.005 &&
+        (budTotal === null || Math.abs(budTotal) < 0.005) &&
+        (!budSlice || !hasNonZero(budSlice)) &&
         children.length === 0
       ) {
         return;
@@ -2322,24 +2417,27 @@ export function buildBudgetVarianceExpansionNodes({
         depth,
         isAdjustment: e.isAdjustment,
         actMonthlyValues: actSlice,
+        budMonthlyValues: budSlice,
         actTotal,
         budTotal,
         isCost,
-        hideVariance: Boolean(e.isAdjustment),
+        isMakingUpCos: Boolean(e.isMakingUpCos),
+        hideVariance: Boolean(e.isAdjustment) || depth > 1,
         ...(e.jobTarget ? { jobTarget: e.jobTarget } : {}),
         children,
       });
     });
 
-    // Keep standard ordering: non-adjustments sorted alphabetically (or by name), adjustments at bottom
+    // Keep standard ordering: non-adjustments sorted alphabetically (with Making up CoS after named contractors), adjustments at bottom
     result.sort((a, b) => {
       if (Boolean(a.isAdjustment) !== Boolean(b.isAdjustment)) return a.isAdjustment ? 1 : -1;
+      if (Boolean(a.isMakingUpCos) !== Boolean(b.isMakingUpCos)) return a.isMakingUpCos ? 1 : -1;
       return compareAlphaWithUnassignedLast(a.label, b.label);
     });
     return result;
   };
 
-  return mergeTrees(actNodes12, budNodes12, 1, `bv:${metricKey}`);
+  return mergeTrees(effectiveActNodes12, budNodes12, 1, `bv:${metricKey}`);
 }
 
 function buildCashSalariesBreakdownNodes({

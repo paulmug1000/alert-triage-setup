@@ -873,12 +873,12 @@ function buildCompositeSubLinesFromDataset({
     return Number.isFinite(v) ? v : 0;
   };
 
-  const pushIfRow = (arr, targetKey, sign = 1, prefix = "", pnlGroup = "") => {
+  const pushIfRow = (arr, targetKey, sign = 1, prefix = "", pnlGroup = "", noGpMode = false) => {
     const r = findByMetric(targetKey);
     if (!r || r.isRedacted) return 0;
     const val = readRowValue(r);
     if (!Number.isFinite(val) || Math.abs(val) < 0.005) return 0;
-    const ddType = r.ddType || getDeepDiveType(r.label);
+    const ddType = r.ddType || getDeepDiveType(r.label, { isNoGrossProfitMode: noGpMode });
     const resolvedGroup = pnlGroup || getPnlGroupForLineKey(targetKey, r.label);
     arr.push({
       key: targetKey,
@@ -976,12 +976,13 @@ function buildCompositeSubLinesFromDataset({
       return;
     }
 
+    const noGp = !hasGp;
     const before = out.length;
-    pushIfRow(out, "staff_non_del", sign, prefix, "overheads");
-    pushIfRow(out, "exp_non_del", sign, prefix, "overheads");
-    pushIfRow(out, "dividends", sign, prefix, "overheads");
+    pushIfRow(out, "staff_non_del", sign, prefix, "overheads", noGp);
+    pushIfRow(out, "exp_non_del", sign, prefix, "overheads", noGp);
+    pushIfRow(out, "dividends", sign, prefix, "overheads", noGp);
     if (out.length === before) {
-      pushIfRow(out, "total_overheads", sign, prefix, "overheads");
+      pushIfRow(out, "total_overheads", sign, prefix, "overheads", noGp);
     }
   };
 
@@ -995,7 +996,8 @@ function buildCompositeSubLinesFromDataset({
     pushRevenueLeaves();
     pushCosLeaves(-1, "Less: ");
   } else if (metricKey === "total_overheads") {
-    pushOverheadLeaves(1, "", false);
+    const hasGpForTotalOvh = Boolean(findByMetric("gross_profit"));
+    pushOverheadLeaves(1, "", hasGpForTotalOvh);
   } else if (metricKey === "op_profit") {
     const hasGp = Boolean(findByMetric("gross_profit"));
     pushRevenueLeaves();

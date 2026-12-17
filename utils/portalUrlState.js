@@ -128,6 +128,8 @@ export const ALL_VIEW_STATE_PARAM_KEYS = Object.freeze([
   "pl",
   "source",
   "article",
+  "monthVars",
+  "varDisplay",
 ]);
 
 export const VIEW_ALLOWED_PARAM_KEYS = Object.freeze({
@@ -147,7 +149,7 @@ export const VIEW_ALLOWED_PARAM_KEYS = Object.freeze({
   commissions: Object.freeze(["section", "status", "payee", "month", "q", "sort"]),
   nbtofind: Object.freeze(["fy"]),
   viewBudget: Object.freeze(["fy"]),
-  budgetVariance: Object.freeze(["mode", "fy", "month"]),
+  budgetVariance: Object.freeze(["mode", "fy", "month", "monthVars", "varDisplay"]),
   scenarios: Object.freeze(["scenario", "mode", "fy", "sort"]),
   leadSourceAnalysis: Object.freeze(["metric", "chart", "months", "endMonth", "breakdown", "weighting", "weeks", "pl", "source"]),
   help: Object.freeze(["article", "category"]),

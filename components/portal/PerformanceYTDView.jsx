@@ -555,7 +555,8 @@ export default function PerformanceYTDView({
     }
 
     if (isYear0) return;
-    const ddType = getDeepDiveType(rowLabel);
+    const isNoGpForClick = Boolean(activeYear?.rows?.some((r) => String(r?.label || "").toLowerCase().trim() === "total outgoings"));
+    const ddType = getDeepDiveType(rowLabel, { isNoGrossProfitMode: isNoGpForClick });
     const norm = normalizeComparisonMetric(rowLabel);
     const isComposite = COMPOSITE_METRIC_KEYS.has(norm.metricKey);
     if ((!ddType && !isComposite) || !val || val === "—" || val === "" || Math.abs(parseMoney(val, thousandsSeparator)) < 0.001) return;
@@ -1278,7 +1279,7 @@ export default function PerformanceYTDView({
                   {/* Monthly Value Columns */}
                   {row.monthVals.map((val, mIdx) => {
                     const mBadge = isPercentageRow ? getMarginBadgeStyle(label, val) : null;
-                    const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label) : null;
+                    const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label, { isNoGrossProfitMode }) : null;
                     const normMetric = normalizeComparisonMetric(label);
                     const isCompositeRow = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
                     const isClickable = !isYear0 && Boolean((ddType || isCompositeRow) && val && val !== "—" && val !== "" && Math.abs(parseMoney(val)) >= 0.001);
@@ -1433,7 +1434,7 @@ export default function PerformanceYTDView({
 
                   {/* YTD Total Column (Continuous unbroken Total column shading) */}
                   {(() => {
-                    const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label) : null;
+                    const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label, { isNoGrossProfitMode }) : null;
                     const normMetric = normalizeComparisonMetric(label);
                     const isCompositeRow = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
                     const isClickable = !isYear0 && Boolean((ddType || isCompositeRow) && ytdDisplay && ytdDisplay !== "—" && ytdDisplay !== "" && Math.abs(parseMoney(ytdDisplay)) >= 0.001);

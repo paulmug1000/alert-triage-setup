@@ -540,9 +540,113 @@ export function parseLikelihood(likelihoodVal, fallback = 0.5) {
   return parsed;
 }
 
+const EXCEL_EPOCH_UTC_MS_ = Date.UTC(1899, 11, 30);
+
+function parseYmdDateParts_(val) {
+  if (!val) return null;
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    return { year: val.getFullYear(), month1: val.getMonth() + 1, day: val.getDate() };
+  }
+  const s = String(val).trim();
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s);
+  if (iso) {
+    return { year: parseInt(iso[1], 10), month1: parseInt(iso[2], 10), day: parseInt(iso[3], 10) };
+  }
+  const uk = /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/.exec(s);
+  if (uk) {
+    return { year: parseInt(uk[3], 10), month1: parseInt(uk[2], 10), day: parseInt(uk[1], 10) };
+  }
+  const d = new Date(s);
+  if (!isNaN(d.getTime())) {
+    return { year: d.getUTCFullYear(), month1: d.getUTCMonth() + 1, day: d.getUTCDate() };
+  }
+  return null;
+}
+
+function utcDaysInMonth_(year, month1) {
+  return new Date(Date.UTC(year, month1, 0)).getUTCDate();
+}
+
+function utcYmdToSerial_(year, month1, day) {
+  return Math.floor((Date.UTC(year, month1 - 1, day) - EXCEL_EPOCH_UTC_MS_) / 86400000);
+}
+
+function serialToUtcYmd_(serial) {
+  const d = new Date(EXCEL_EPOCH_UTC_MS_ + serial * 86400000);
+  return { year: d.getUTCFullYear(), month1: d.getUTCMonth() + 1, day: d.getUTCDate() };
+}
+
+function edateUtcSerial_(serial, deltaMonths) {
+  const ymd = serialToUtcYmd_(serial);
+  const rawM = ymd.month1 - 1 + deltaMonths;
+  const targetYear = ymd.year + Math.floor(rawM / 12);
+  const targetMonth1 = ((rawM % 12) + 12) % 12 + 1;
+  const clampedDay = Math.min(ymd.day, utcDaysInMonth_(targetYear, targetMonth1));
+  return utcYmdToSerial_(targetYear, targetMonth1, clampedDay);
+}
+
+function computeSpreadMonthFraction_(job, eqStart, eqEnd, targetYear, targetMonth, isPipeline, spreadMethod) {
+  const spreadKey = String(spreadMethod || "EvenByMonth").trim().toLowerCase().replace(/\s+/g, "");
+  if (spreadKey !== "evenbyday" && spreadKey !== "evenbydayflatmonths") return null;
+
+  const rawStartParts = parseYmdDateParts_(job.startDate) || { year: eqStart.getFullYear(), month1: eqStart.getMonth() + 1, day: eqStart.getDate() };
+  const rawEndParts = parseYmdDateParts_(job.endDate) || { year: eqEnd.getFullYear(), month1: eqEnd.getMonth() + 1, day: eqEnd.getDate() };
+  const alSerial = utcYmdToSerial_(rawStartParts.year, rawStartParts.month1, rawStartParts.day);
+  const amSerial = utcYmdToSerial_(rawEndParts.year, rawEndParts.month1, rawEndParts.day);
+  const eqSerial = utcYmdToSerial_(eqStart.getFullYear(), eqStart.getMonth() + 1, 1);
+  const erSerial = utcYmdToSerial_(eqEnd.getFullYear(), eqEnd.getMonth() + 1, utcDaysInMonth_(eqEnd.getFullYear(), eqEnd.getMonth() + 1));
+
+  let dayStartSerial = alSerial;
+  let dayEndSerial = amSerial;
+  const origMStart = utcYmdToSerial_(rawStartParts.year, rawStartParts.month1, 1);
+  if (isPipeline && eqSerial !== origMStart) {
+    const mShift = (eqStart.getFullYear() * 12 + eqStart.getMonth()) - (rawStartParts.year * 12 + (rawStartParts.month1 - 1));
+    dayStartSerial = edateUtcSerial_(alSerial, mShift);
+    dayEndSerial = edateUtcSerial_(amSerial, mShift);
+  }
+  dayStartSerial = Math.max(dayStartSerial, eqSerial);
+  dayEndSerial = Math.min(dayEndSerial, erSerial);
+  if (dayEndSerial < dayStartSerial) {
+    dayStartSerial = eqSerial;
+    dayEndSerial = erSerial;
+  }
+
+  const targetM1 = targetMonth + 1;
+  const daysInM = utcDaysInMonth_(targetYear, targetM1);
+  const mStart = utcYmdToSerial_(targetYear, targetM1, 1);
+  const mEnd = utcYmdToSerial_(targetYear, targetM1, daysInM);
+  if (dayEndSerial < mStart || dayStartSerial > mEnd) return 0;
+
+  const overlap = Math.min(dayEndSerial, mEnd) - Math.max(dayStartSerial, mStart) + 1;
+  if (overlap <= 0) return 0;
+
+  if (spreadKey === "evenbyday") {
+    const totalDays = dayEndSerial - dayStartSerial + 1;
+    return totalDays > 0 ? overlap / totalDays : 0;
+  }
+
+  const aS = serialToUtcYmd_(dayStartSerial);
+  const aE = serialToUtcYmd_(dayEndSerial);
+  const startMStart = utcYmdToSerial_(aS.year, aS.month1, 1);
+  const endMStart = utcYmdToSerial_(aE.year, aE.month1, 1);
+  const startMDays = utcDaysInMonth_(aS.year, aS.month1);
+  const endMDays = utcDaysInMonth_(aE.year, aE.month1);
+  let totalFlatMonths = 0;
+  if (startMStart === endMStart) {
+    totalFlatMonths = (aE.day - aS.day + 1) / startMDays;
+  } else {
+    const startMFrac = (startMDays - aS.day + 1) / startMDays;
+    const endMFrac = aE.day / endMDays;
+    const rawMid = (aE.year * 12 + aE.month1) - (aS.year * 12 + aS.month1) - 1;
+    totalFlatMonths = startMFrac + endMFrac + Math.max(0, rawMid);
+  }
+  return totalFlatMonths > 0 ? (overlap / daysInM) / totalFlatMonths : 0;
+}
+
 export const PulseMath = {
-  calcMonthly(job, targetDate, valueType = "revenue", isIncomeMode = false, ignoreLikelihood = false, splitEnabled = true) {
+  calcMonthly(job, targetDate, valueType = "revenue", isIncomeMode = false, ignoreLikelihood = false, splitEnabled = true, spreadMethod = "EvenByMonth", thousandsSeparator = null) {
     if (!job || !targetDate) return 0;
+    const pm = (v) => parseMoney(v, thousandsSeparator);
     const eqStart = job.eqStartDate ? new Date(job.eqStartDate) : (job.startDate ? new Date(job.startDate) : null);
     const eqEnd = job.erEndDate ? new Date(job.erEndDate) : (job.endDate ? new Date(job.endDate) : null);
     if (!eqStart || !eqEnd || isNaN(eqStart.getTime()) || isNaN(eqEnd.getTime())) return 0;
@@ -556,7 +660,7 @@ export const PulseMath = {
       String(job.projectRetainer || "").toLowerCase().includes("retainer") ||
       String(job.type || "").toLowerCase().includes("retainer");
     const isPipeline = String(job.type || "").toLowerCase() === "pipeline";
-    const hasSplit = String(job.hasSplit || "").toLowerCase() === "true" || Boolean(job.splitStr && String(job.splitStr).trim());
+    const hasSplit = !isRetainer && (String(job.hasSplit || "").toLowerCase() === "true" || /^\[split\]/i.test(String(job.splitStr || "").trim()));
 
     const hasChildRetainers = isRetainer && Array.isArray(job.childRetainers) && job.childRetainers.length > 0;
     const withinParentDates = (eqEnd >= tStart && eqStart <= tEnd);
@@ -571,10 +675,10 @@ export const PulseMath = {
       const mStr = `${monthNames[targetMonth]}-${String(targetYear).slice(-2)}`;
       const regex = new RegExp(`${mStr}\\s*:\\s*([^,]+)`, "i");
       const match = splitStr.match(regex);
-      let splitRevVal = match ? parseMoney(match[1]) : 0;
+      let splitRevVal = match ? pm(match[1]) : 0;
 
-      let unadjustedRawRev = parseMoney(job.totalAmount || job.totalRev || job.revenue);
-      let rawDC = parseMoney(job.totalDC || job.directCosts);
+      let unadjustedRawRev = pm(job.totalAmount || job.totalRev || job.revenue);
+      let rawDC = pm(job.totalDC || job.directCosts);
       let prop = unadjustedRawRev !== 0 ? rawDC / unadjustedRawRev : 0;
 
       let valToReturn = 0;
@@ -635,8 +739,8 @@ export const PulseMath = {
       // Fallback: If no active child invoice for this month, use parent planned retainer fee if within parent contract dates
       if (!withinParentDates) return 0;
 
-      const rev = parseMoney(job.revenue || job.revNum);
-      const dc = parseMoney(job.directCosts || job.dcNum);
+      const rev = pm(job.revenue || job.revNum);
+      const dc = pm(job.directCosts || job.dcNum);
       const retRev = rev * prob;
       const retDC = dc * prob;
       const retIncome = retRev - retDC;
@@ -648,9 +752,20 @@ export const PulseMath = {
       return 0;
     }
 
-    // --- STANDARD PROJECT LOGIC (Matches Calcs!K2 std_sum) ---
-    const rev = parseMoney(job.revenue || job.revNum);
-    const dc = parseMoney(job.directCosts || job.dcNum);
+    // --- STANDARD PROJECT LOGIC (Matches Calcs!K2 std_sum + EvenByDay / EvenByDayFlatMonths) ---
+    const rev = pm(job.revenue || job.revNum);
+    const dc = pm(job.directCosts || job.dcNum);
+    const spreadFrac = computeSpreadMonthFraction_(job, eqStart, eqEnd, targetYear, targetMonth, isPipeline, spreadMethod);
+    if (spreadFrac !== null) {
+      let prob = 1;
+      if (isPipeline && !ignoreLikelihood) {
+        prob = parseLikelihood(job.likelihoodNum !== undefined ? job.likelihoodNum : job.likelihood, 0.5);
+      }
+      if (valueType === "directCosts") return dc * spreadFrac * prob;
+      if (valueType === "revenue") return (isIncomeMode ? (rev - dc) : rev) * spreadFrac * prob;
+      return 0;
+    }
+
     const totalMonths = Math.max(1, (eqEnd.getFullYear() - eqStart.getFullYear()) * 12 + (eqEnd.getMonth() - eqStart.getMonth()) + 1);
 
     if (ignoreLikelihood) {
@@ -664,8 +779,8 @@ export const PulseMath = {
       return 0;
     }
 
-    let origBaseRev = parseMoney(job.origBaseRev);
-    let origBaseIncome = parseMoney(job.origBaseIncome);
+    let origBaseRev = pm(job.origBaseRev);
+    let origBaseIncome = pm(job.origBaseIncome);
     let origBaseDC = origBaseRev - origBaseIncome;
 
     if (origBaseRev === 0 && origBaseIncome === 0) {
@@ -782,7 +897,7 @@ export const DeepDiveEngine = {
     });
   },
 
-  getJobsForMonth(allJobs, targetDate, type, isIncomeMode = false, isScenarioView = false, scenariosConfig = null, splitEnabled = true) {
+  getJobsForMonth(allJobs, targetDate, type, isIncomeMode = false, isScenarioView = false, scenariosConfig = null, splitEnabled = true, spreadMethod = "EvenByMonth", thousandsSeparator = null) {
     let results = [];
     if (!allJobs || allJobs.length === 0) return results;
 
@@ -810,16 +925,16 @@ export const DeepDiveEngine = {
       if (type === "pipeRev" && effectiveType !== "pipeline") return;
 
       const valueType = type === "dirCosts" ? "directCosts" : "revenue";
-      const monthlyAmount = PulseMath.calcMonthly(job, targetDate, valueType, isIncomeMode, isAssumedConfirmed, splitEnabled);
+      const monthlyAmount = PulseMath.calcMonthly(job, targetDate, valueType, isIncomeMode, isAssumedConfirmed, splitEnabled, spreadMethod, thousandsSeparator);
 
       if (Math.abs(monthlyAmount) >= 0.01) {
         let rawAmount = 0;
         if (type === "dirCosts") {
-          rawAmount = parseMoney(job.directCosts);
+          rawAmount = parseMoney(job.directCosts, thousandsSeparator);
         } else {
           rawAmount = isIncomeMode
-            ? parseMoney(job.revenue) - parseMoney(job.directCosts)
-            : parseMoney(job.revenue);
+            ? parseMoney(job.revenue, thousandsSeparator) - parseMoney(job.directCosts, thousandsSeparator)
+            : parseMoney(job.revenue, thousandsSeparator);
         }
 
         const isRetainer = String(job.projectRetainer || "").toLowerCase().includes("retainer");
@@ -2281,13 +2396,15 @@ export const CashDeepDiveEngine = {
   },
 };
 
-export function getDeepDiveType(rowLabel = "") {
+export function getDeepDiveType(rowLabel = "", { isNoGrossProfitMode = false, isCash = false } = {}) {
   const l = String(rowLabel).toLowerCase().trim();
 
   // Explicit exclusions - NEVER open popover for totals or margins
   if (
     l === "total overheads" ||
     l.includes("total overheads") ||
+    l === "total outgoings" ||
+    l.includes("total outgoings") ||
     l.includes("overheads as %") ||
     l.includes("overheads %") ||
     l.includes("gross profit") ||
@@ -2305,6 +2422,7 @@ export function getDeepDiveType(rowLabel = "") {
   if (l.includes("pipeline revenue") || l.includes("pipeline income") || l.includes("pipeline opportunity")) return "pipeRev";
   if (l.includes("staff costs - delivery") || l.includes("delivery staff")) return "staffDel";
   if (l.includes("staff costs - non-delivery") || l.includes("non-delivery staff")) return "staffNonDel";
+  if (isNoGrossProfitMode && !isCash && l === "staff costs") return "staffCombined";
   if (
     l.includes("direct cost payments") ||
     l.includes("direct costs") ||
@@ -2316,6 +2434,7 @@ export function getDeepDiveType(rowLabel = "") {
   }
   if (l.includes("other expenses - delivery") || l.includes("delivery expenses")) return "expDel";
   if (l.includes("other expenses - non-delivery") || l.includes("non-delivery expenses")) return "expNonDel";
+  if (isNoGrossProfitMode && !isCash && l === "other expenses") return "expCombined";
   if (l.includes("dividends as salary") || l === "dividends") return "dividends";
 
   // Cash flow items
@@ -2414,6 +2533,14 @@ export function buildDeepDiveData({
     keyData?.splitEnabled !== undefined
       ? Boolean(keyData.splitEnabled)
       : (keyData?.formOptions?.splitEnabled !== undefined ? Boolean(keyData.formOptions.splitEnabled) : true);
+  const ccySep = keyData?.thousandsSeparator || null;
+  const effectiveSpreadMethod =
+    scenariosConfig?.revenueSpreadMethod ||
+    keyData?.revenueSpreadMethod ||
+    keyData?.outgoingsMeta?.revenueSpreadMethod ||
+    keyData?.splitMethod ||
+    keyData?.formOptions?.splitMethod ||
+    "EvenByMonth";
 
   const calcNbDirectCosts = (startDateObj, numMonths) => {
     if (effectiveIncomeMode || !keyData?.nbtofind?.directCosts) return 0;
@@ -2445,7 +2572,7 @@ export function buildDeepDiveData({
         keyData.nbtofind.directCosts[foundY] ||
         keyData.nbtofind.directCosts[`y${foundY}`] ||
         [];
-      totalNbDc += parseMoney(dcArr[foundC] || 0);
+      totalNbDc += parseMoney(dcArr[foundC] || 0, ccySep);
     }
     return Math.round(totalNbDc * 100) / 100;
   };
@@ -2457,10 +2584,10 @@ export function buildDeepDiveData({
 
     if (count > 1) {
       items = DeepDiveEngine.aggregatePeriods(effectiveDate, count, (d) =>
-        DeepDiveEngine.getJobsForMonth(allJobs, d, "confRev", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled)
+        DeepDiveEngine.getJobsForMonth(allJobs, d, "confRev", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled, effectiveSpreadMethod, ccySep)
       );
     } else {
-      items = DeepDiveEngine.getJobsForMonth(allJobs, effectiveDate, "confRev", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled);
+      items = DeepDiveEngine.getJobsForMonth(allJobs, effectiveDate, "confRev", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled, effectiveSpreadMethod, ccySep);
     }
 
     const totalJobs = items.reduce((s, i) => s + i.amount, 0);
@@ -2475,7 +2602,7 @@ export function buildDeepDiveData({
     if (isScenarioView && Math.abs(manualRevAdj) >= 0.01) {
       items.push({ name: "Manual scenario adjustment", amount: manualRevAdj });
     }
-    let drift = Math.round((parseMoney(cellValue) - (totalJobs + manualRevAdj)) * 100) / 100;
+    let drift = Math.round((parseMoney(cellValue, ccySep) - (totalJobs + manualRevAdj)) * 100) / 100;
     const hasDriftAdj = Math.abs(drift) > 2;
     if (hasDriftAdj) {
       items.push({
@@ -2506,14 +2633,14 @@ export function buildDeepDiveData({
 
     if (count > 1) {
       items = DeepDiveEngine.aggregatePeriods(effectiveDate, count, (d) =>
-        DeepDiveEngine.getJobsForMonth(allJobs, d, "pipeRev", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled)
+        DeepDiveEngine.getJobsForMonth(allJobs, d, "pipeRev", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled, effectiveSpreadMethod, ccySep)
       );
     } else {
-      items = DeepDiveEngine.getJobsForMonth(allJobs, effectiveDate, "pipeRev", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled);
+      items = DeepDiveEngine.getJobsForMonth(allJobs, effectiveDate, "pipeRev", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled, effectiveSpreadMethod, ccySep);
     }
 
     const totalJobs = items.reduce((s, i) => s + i.amount, 0);
-    const drift = Math.round((parseMoney(cellValue) - totalJobs) * 100) / 100;
+    const drift = Math.round((parseMoney(cellValue, ccySep) - totalJobs) * 100) / 100;
     const hasDriftAdj = Math.abs(drift) > 1;
     if (isScenarioView && hasDriftAdj) {
       items.push({ name: "Scenario adjustment", amount: drift });
@@ -2536,16 +2663,40 @@ export function buildDeepDiveData({
     };
   }
 
-  // 3 & 4. Staff Costs - Delivery & Non-Delivery (Matching Original WebApp lines 16413-16527)
-  if (ddType === "staffDel" || ddType === "staffNonDel") {
+  // 3 & 4. Staff Costs - Delivery, Non-Delivery & Combined No-GP (Matching Original WebApp lines 16413-16527)
+  if (ddType === "staffDel" || ddType === "staffNonDel" || ddType === "staffCombined") {
+    const includeBothStaff = ddType === "staffCombined";
     const isDel = ddType === "staffDel";
+    const staffDelModes = includeBothStaff ? [true, false] : [isDel];
     const targetYear = effectiveDate.getFullYear();
     const targetMonth = effectiveDate.getMonth();
     const monthCount = count > 1 ? count : 1;
 
     // A. Salaries
     let salaries = [];
-    if (count > 1) {
+    if (includeBothStaff) {
+      const mergedSalMap = new Map();
+      const collectSalSide = (delFlag) => {
+        const list = count > 1
+          ? DeepDiveEngine.aggregatePeriods(effectiveDate, count, (d) =>
+              DeepDiveEngine.getSalariesForMonth(keyData.salaries, d, delFlag)
+            )
+          : DeepDiveEngine.getSalariesForMonth(keyData.salaries, effectiveDate, delFlag);
+        for (const emp of list) {
+          const k = `${emp.name || ""}|${emp.role || ""}`;
+          const prev = mergedSalMap.get(k);
+          if (prev) {
+            prev.amount = Math.round((prev.amount + (emp.amount || 0)) * 100) / 100;
+            prev.pct = Math.min(1, (prev.pct || 0) + (emp.pct || 0));
+          } else {
+            mergedSalMap.set(k, { ...emp });
+          }
+        }
+      };
+      collectSalSide(true);
+      collectSalSide(false);
+      salaries = Array.from(mergedSalMap.values());
+    } else if (count > 1) {
       salaries = DeepDiveEngine.aggregatePeriods(effectiveDate, count, (d) =>
         DeepDiveEngine.getSalariesForMonth(keyData.salaries, d, isDel)
       );
@@ -2574,27 +2725,31 @@ export function buildDeepDiveData({
       }
 
       if (foundYIdx !== -1 && foundMIdx !== -1) {
-        if (isDel && keyData.outgoingsMeta.salariesDel?.[foundYIdx]) {
-          actualSalaries +=
-            parseMoney(keyData.outgoingsMeta.salariesDel[foundYIdx][foundMIdx]) +
-            parseMoney(keyData.outgoingsMeta.profitShareReleaseDel?.[foundYIdx]?.[foundMIdx] || 0);
-        } else if (!isDel && keyData.outgoingsMeta.salariesNonDel?.[foundYIdx]) {
-          actualSalaries +=
-            parseMoney(keyData.outgoingsMeta.salariesNonDel[foundYIdx][foundMIdx]) +
-            parseMoney(keyData.outgoingsMeta.profitShareReleaseNonDel?.[foundYIdx]?.[foundMIdx] || 0);
+        for (const delFlag of staffDelModes) {
+          if (delFlag && keyData.outgoingsMeta.salariesDel?.[foundYIdx]) {
+            actualSalaries +=
+              parseMoney(keyData.outgoingsMeta.salariesDel[foundYIdx][foundMIdx], ccySep) +
+              parseMoney(keyData.outgoingsMeta.profitShareReleaseDel?.[foundYIdx]?.[foundMIdx] || 0, ccySep);
+          } else if (!delFlag && keyData.outgoingsMeta.salariesNonDel?.[foundYIdx]) {
+            actualSalaries +=
+              parseMoney(keyData.outgoingsMeta.salariesNonDel[foundYIdx][foundMIdx], ccySep) +
+              parseMoney(keyData.outgoingsMeta.profitShareReleaseNonDel?.[foundYIdx]?.[foundMIdx] || 0, ccySep);
+          }
         }
       } else if (!keyData.outgoings?.headers && yearIndex >= 1) {
         // Fallback to yearIndex - 1 and (mIdx + i) when headers are absent
         const fallbackY = yearIndex - 1;
         const fallbackM = (mIdx + i) % 12;
-        if (isDel && keyData.outgoingsMeta?.salariesDel?.[fallbackY]) {
-          actualSalaries +=
-            parseMoney(keyData.outgoingsMeta.salariesDel[fallbackY][fallbackM]) +
-            parseMoney(keyData.outgoingsMeta.profitShareReleaseDel?.[fallbackY]?.[fallbackM] || 0);
-        } else if (!isDel && keyData.outgoingsMeta?.salariesNonDel?.[fallbackY]) {
-          actualSalaries +=
-            parseMoney(keyData.outgoingsMeta.salariesNonDel[fallbackY][fallbackM]) +
-            parseMoney(keyData.outgoingsMeta.profitShareReleaseNonDel?.[fallbackY]?.[fallbackM] || 0);
+        for (const delFlag of staffDelModes) {
+          if (delFlag && keyData.outgoingsMeta?.salariesDel?.[fallbackY]) {
+            actualSalaries +=
+              parseMoney(keyData.outgoingsMeta.salariesDel[fallbackY][fallbackM], ccySep) +
+              parseMoney(keyData.outgoingsMeta.profitShareReleaseDel?.[fallbackY]?.[fallbackM] || 0, ccySep);
+          } else if (!delFlag && keyData.outgoingsMeta?.salariesNonDel?.[fallbackY]) {
+            actualSalaries +=
+              parseMoney(keyData.outgoingsMeta.salariesNonDel[fallbackY][fallbackM], ccySep) +
+              parseMoney(keyData.outgoingsMeta.profitShareReleaseNonDel?.[fallbackY]?.[fallbackM] || 0, ccySep);
+          }
         }
       }
     }
@@ -2633,62 +2788,64 @@ export function buildDeepDiveData({
 
     if (isScenarioView && !isRestricted && scenariosConfig?.scenarioMeta) {
       const sm = scenariosConfig.scenarioMeta;
-      let empCommDelta = 0;
-      let eaCommDelta = 0;
-      for (const smM of scenMonthIndices) {
-        empCommDelta += Number(isDel ? sm.commEmpDelStaff?.[smM] : sm.commEmpNonDelStaff?.[smM]) || 0;
-        eaCommDelta += Number(isDel ? sm.commEaDelStaff?.[smM] : sm.commEaNonDelStaff?.[smM]) || 0;
-      }
-      empCommDelta = Math.round(empCommDelta * 100) / 100;
-      eaCommDelta = Math.round(eaCommDelta * 100) / 100;
-
-      if (Math.abs(empCommDelta) >= 0.01) {
-        const empCommLabel = isDel ? "Employee commissions (delivery)" : "Employee commissions (non-delivery)";
-        const existingIdx = salaries.findIndex(
-          (s) => String(s.name || "").trim().toLowerCase() === empCommLabel.toLowerCase()
-        );
-        if (existingIdx !== -1) {
-          const nextAmt = Math.round((salaries[existingIdx].amount + empCommDelta) * 100) / 100;
-          if (Math.abs(nextAmt) < 0.01) {
-            salaries.splice(existingIdx, 1);
-          } else {
-            salaries[existingIdx].amount = nextAmt;
-            salaries[existingIdx].totalCost = Math.round(((salaries[existingIdx].totalCost ?? nextAmt - empCommDelta) + empCommDelta) * 100) / 100;
-          }
-        } else {
-          salaries.push({
-            name: empCommLabel,
-            role: "Auto-calculated commissions",
-            amount: empCommDelta,
-            totalCost: empCommDelta,
-            pct: 1,
-          });
+      for (const delFlag of staffDelModes) {
+        let empCommDelta = 0;
+        let eaCommDelta = 0;
+        for (const smM of scenMonthIndices) {
+          empCommDelta += Number(delFlag ? sm.commEmpDelStaff?.[smM] : sm.commEmpNonDelStaff?.[smM]) || 0;
+          eaCommDelta += Number(delFlag ? sm.commEaDelStaff?.[smM] : sm.commEaNonDelStaff?.[smM]) || 0;
         }
-        calcSalTotal = Math.round((calcSalTotal + empCommDelta) * 100) / 100;
-      }
+        empCommDelta = Math.round(empCommDelta * 100) / 100;
+        eaCommDelta = Math.round(eaCommDelta * 100) / 100;
 
-      if (Math.abs(eaCommDelta) >= 0.01) {
-        const eaIdx = salaries.findIndex(
-          (s) => String(s.name || "").trim().toLowerCase() === "employment allowance"
-        );
-        if (eaIdx !== -1) {
-          const nextEa = Math.round((salaries[eaIdx].amount + eaCommDelta) * 100) / 100;
-          if (Math.abs(nextEa) < 0.01) {
-            salaries.splice(eaIdx, 1);
+        if (Math.abs(empCommDelta) >= 0.01) {
+          const empCommLabel = delFlag ? "Employee commissions (delivery)" : "Employee commissions (non-delivery)";
+          const existingIdx = salaries.findIndex(
+            (s) => String(s.name || "").trim().toLowerCase() === empCommLabel.toLowerCase()
+          );
+          if (existingIdx !== -1) {
+            const nextAmt = Math.round((salaries[existingIdx].amount + empCommDelta) * 100) / 100;
+            if (Math.abs(nextAmt) < 0.01) {
+              salaries.splice(existingIdx, 1);
+            } else {
+              salaries[existingIdx].amount = nextAmt;
+              salaries[existingIdx].totalCost = Math.round(((salaries[existingIdx].totalCost ?? nextAmt - empCommDelta) + empCommDelta) * 100) / 100;
+            }
           } else {
-            salaries[eaIdx].amount = nextEa;
-            salaries[eaIdx].totalCost = Math.round(((salaries[eaIdx].totalCost ?? nextEa - eaCommDelta) + eaCommDelta) * 100) / 100;
+            salaries.push({
+              name: empCommLabel,
+              role: "Auto-calculated commissions",
+              amount: empCommDelta,
+              totalCost: empCommDelta,
+              pct: 1,
+            });
           }
-        } else if (Math.abs(eaCommDelta) > 2) {
-          salaries.push({
-            name: "Employment allowance",
-            role: "",
-            amount: eaCommDelta,
-            totalCost: eaCommDelta,
-            pct: 1,
-          });
+          calcSalTotal = Math.round((calcSalTotal + empCommDelta) * 100) / 100;
         }
-        calcSalTotal = Math.round((calcSalTotal + eaCommDelta) * 100) / 100;
+
+        if (Math.abs(eaCommDelta) >= 0.01) {
+          const eaIdx = salaries.findIndex(
+            (s) => String(s.name || "").trim().toLowerCase() === "employment allowance"
+          );
+          if (eaIdx !== -1) {
+            const nextEa = Math.round((salaries[eaIdx].amount + eaCommDelta) * 100) / 100;
+            if (Math.abs(nextEa) < 0.01) {
+              salaries.splice(eaIdx, 1);
+            } else {
+              salaries[eaIdx].amount = nextEa;
+              salaries[eaIdx].totalCost = Math.round(((salaries[eaIdx].totalCost ?? nextEa - eaCommDelta) + eaCommDelta) * 100) / 100;
+            }
+          } else if (Math.abs(eaCommDelta) > 2) {
+            salaries.push({
+              name: "Employment allowance",
+              role: "",
+              amount: eaCommDelta,
+              totalCost: eaCommDelta,
+              pct: 1,
+            });
+          }
+          calcSalTotal = Math.round((calcSalTotal + eaCommDelta) * 100) / 100;
+        }
       }
     }
     const salTotal = Math.round(calcSalTotal * 100) / 100;
@@ -2698,11 +2855,11 @@ export function buildDeepDiveData({
     (keyData.outgoings?.dividends || []).forEach((d) => {
       let delPct = 0.5; // default 50%
       if (d.deliveryPct !== undefined && String(d.deliveryPct).trim() !== "") {
-        delPct = parseMoney(d.deliveryPct);
+        delPct = parseMoney(d.deliveryPct, ccySep);
         if (String(d.deliveryPct).includes("%")) delPct = delPct / 100;
         else if (delPct > 1) delPct = delPct / 100;
       }
-      const applicablePct = isDel ? delPct : (1 - delPct);
+      const applicablePct = includeBothStaff ? 1 : (isDel ? delPct : (1 - delPct));
       if (applicablePct <= 0.001) return;
 
       let rawAmt = 0;
@@ -2713,7 +2870,7 @@ export function buildDeepDiveData({
         const dHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
         if (dHit) { foundY = dHit.y; foundC = dHit.c; }
         const allocs = d.rawAllocations?.[foundY] || d.allocations?.[foundY] || d.rawMonthlyAllocations || d.monthlyAllocations || [];
-        rawAmt += parseMoney(allocs[foundC] || 0);
+        rawAmt += parseMoney(allocs[foundC] || 0, ccySep);
       }
 
       const amt = Math.round(rawAmt * applicablePct * 100) / 100;
@@ -2734,11 +2891,11 @@ export function buildDeepDiveData({
     (keyData.outgoings?.contractors || []).forEach((c) => {
       let delPct = 1.0; // default 100%
       if (c.deliveryPct !== undefined && String(c.deliveryPct).trim() !== "") {
-        delPct = parseMoney(c.deliveryPct);
+        delPct = parseMoney(c.deliveryPct, ccySep);
         if (String(c.deliveryPct).includes("%")) delPct = delPct / 100;
         else if (delPct > 1) delPct = delPct / 100;
       }
-      const applicablePct = isDel ? delPct : (1 - delPct);
+      const applicablePct = includeBothStaff ? 1 : (isDel ? delPct : (1 - delPct));
       if (applicablePct <= 0.001) return;
 
       let rawAmt = 0;
@@ -2749,7 +2906,7 @@ export function buildDeepDiveData({
         const cHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
         if (cHit) { foundY = cHit.y; foundC = cHit.c; }
         const allocs = c.rawAllocations?.[foundY] || c.allocations?.[foundY] || c.rawMonthlyAllocations || c.monthlyAllocations || [];
-        rawAmt += parseMoney(allocs[foundC] || 0);
+        rawAmt += parseMoney(allocs[foundC] || 0, ccySep);
       }
 
       const amt = Math.round(rawAmt * applicablePct * 100) / 100;
@@ -2765,7 +2922,7 @@ export function buildDeepDiveData({
       }
     });
 
-    if (isDel && !effectiveIncomeMode && directCostsMode === "Contractors") {
+    if ((isDel || includeBothStaff) && !effectiveIncomeMode && directCostsMode === "Contractors") {
       const allJobs = keyData.jobs?.all || [...(keyData.jobs?.confirmed || []), ...(keyData.jobs?.pipeline || [])];
       const expandContractorDcForDate = (d) => {
         const rawJobDc = DeepDiveEngine.getJobsForMonth(
@@ -2775,7 +2932,9 @@ export function buildDeepDiveData({
           effectiveIncomeMode,
           isScenarioView,
           scenariosConfig,
-          effectiveSplitEnabled
+          effectiveSplitEnabled,
+          effectiveSpreadMethod,
+          ccySep
         );
         const expanded = [];
         for (const jItem of rawJobDc) {
@@ -2828,8 +2987,11 @@ export function buildDeepDiveData({
     if (isScenarioView && scenariosConfig?.scenarioMeta) {
       const sm = scenariosConfig.scenarioMeta;
       const conByNameMap = new Map();
-      const mapArr = isDel ? sm.commContractorByNameDel : sm.commContractorByNameNonDel;
-      if (Array.isArray(mapArr)) {
+      const mapArrs = includeBothStaff
+        ? [sm.commContractorByNameDel, sm.commContractorByNameNonDel]
+        : [isDel ? sm.commContractorByNameDel : sm.commContractorByNameNonDel];
+      for (const mapArr of mapArrs) {
+        if (!Array.isArray(mapArr)) continue;
         for (const smM of scenMonthIndices) {
           const monthMap = mapArr[smM];
           if (!monthMap || typeof monthMap !== "object") continue;
@@ -2874,6 +3036,10 @@ export function buildDeepDiveData({
     let psTotal = 0;
     let psReleaseTotal = 0;
     let manualStaffAdjTotal = 0;
+    const del111Pct = Number.isFinite(Number(keyData?.outgoingsMeta?.makingUpCosDeliveryPct))
+      ? Number(keyData.outgoingsMeta.makingUpCosDeliveryPct)
+      : 1;
+    const cosShare = includeBothStaff ? 1 : (isDel ? del111Pct : (1 - del111Pct));
 
     for (let i = 0; i < monthCount; i++) {
       const currDate = new Date(targetYear, targetMonth + i, 1);
@@ -2891,40 +3057,48 @@ export function buildDeepDiveData({
       if (foundYIdx !== -1 && foundMIdx !== -1) {
         if (isScenarioView && scenariosConfig?.scenarioMeta) {
           const sm = scenariosConfig.scenarioMeta;
-          if (isDel) {
-            cosTotal += (sm.mCos?.[foundMIdx] !== undefined)
+          if (cosShare > 0) {
+            const mVal = sm.mCos?.[foundMIdx] !== undefined
               ? sm.mCos[foundMIdx]
-              : parseMoney(keyData.outgoingsMeta?.makingUpCosBase?.[foundYIdx]?.[foundMIdx] || 0);
+              : parseMoney(keyData.outgoingsMeta?.makingUpCosBase?.[foundYIdx]?.[foundMIdx] || 0, ccySep);
+            cosTotal += mVal * cosShare;
+          }
+          if (isDel || includeBothStaff) {
             psTotal += (sm.psDel?.[foundMIdx] !== undefined)
               ? sm.psDel[foundMIdx]
-              : parseMoney(keyData.outgoingsMeta?.profitShareBaseDel?.[foundYIdx]?.[foundMIdx] || 0);
+              : parseMoney(keyData.outgoingsMeta?.profitShareBaseDel?.[foundYIdx]?.[foundMIdx] || 0, ccySep);
             manualStaffAdjTotal += sm.adjDelStaff?.[foundMIdx] || 0;
-          } else {
+          }
+          if (!isDel || includeBothStaff) {
             psTotal += (sm.psNonDel?.[foundMIdx] !== undefined)
               ? sm.psNonDel[foundMIdx]
-              : parseMoney(keyData.outgoingsMeta?.profitShareBaseNonDel?.[foundYIdx]?.[foundMIdx] || 0);
+              : parseMoney(keyData.outgoingsMeta?.profitShareBaseNonDel?.[foundYIdx]?.[foundMIdx] || 0, ccySep);
             manualStaffAdjTotal += sm.adjNonDelStaff?.[foundMIdx] || 0;
           }
         } else {
-          if (isDel && keyData.outgoingsMeta?.makingUpCosBase?.[foundYIdx]) {
-            cosTotal += parseMoney(keyData.outgoingsMeta.makingUpCosBase[foundYIdx][foundMIdx] || 0);
+          if (cosShare > 0 && keyData.outgoingsMeta?.makingUpCosBase?.[foundYIdx]) {
+            cosTotal += parseMoney(keyData.outgoingsMeta.makingUpCosBase[foundYIdx][foundMIdx] || 0, ccySep) * cosShare;
           }
 
           if (keyData.outgoingsMeta) {
-            const psArr = isDel
-              ? keyData.outgoingsMeta.profitShareBaseDel?.[foundYIdx]
-              : keyData.outgoingsMeta.profitShareBaseNonDel?.[foundYIdx];
-            if (psArr) {
-              psTotal += parseMoney(psArr[foundMIdx] || 0);
+            for (const delFlag of staffDelModes) {
+              const psArr = delFlag
+                ? keyData.outgoingsMeta.profitShareBaseDel?.[foundYIdx]
+                : keyData.outgoingsMeta.profitShareBaseNonDel?.[foundYIdx];
+              if (psArr) {
+                psTotal += parseMoney(psArr[foundMIdx] || 0, ccySep);
+              }
             }
           }
         }
         if (keyData.outgoingsMeta) {
-          const psRelArr = isDel
-            ? keyData.outgoingsMeta.profitShareReleaseDel?.[foundYIdx]
-            : keyData.outgoingsMeta.profitShareReleaseNonDel?.[foundYIdx];
-          if (psRelArr) {
-            psReleaseTotal += parseMoney(psRelArr[foundMIdx] || 0);
+          for (const delFlag of staffDelModes) {
+            const psRelArr = delFlag
+              ? keyData.outgoingsMeta.profitShareReleaseDel?.[foundYIdx]
+              : keyData.outgoingsMeta.profitShareReleaseNonDel?.[foundYIdx];
+            if (psRelArr) {
+              psReleaseTotal += parseMoney(psRelArr[foundMIdx] || 0, ccySep);
+            }
           }
         }
       }
@@ -2936,7 +3110,7 @@ export function buildDeepDiveData({
 
     // Build expandable and flat sections matching original WebApp (WebApp.html lines 16428-16520)
     const sections = [];
-    const targetCellVal = parseMoney(cellValue);
+    const targetCellVal = parseMoney(cellValue, ccySep);
 
     if (isRestricted) {
       // In the original app (WebApp.html line 16431):
@@ -3049,7 +3223,7 @@ export function buildDeepDiveData({
     }
 
     return {
-      title: isDel ? "Delivery staff costs" : "Non-delivery staff costs",
+      title: includeBothStaff ? "Staff costs" : (isDel ? "Delivery staff costs" : "Non-delivery staff costs"),
       period: periodLabel,
       total: resolvePopoverTotal_(cellValue, calculatedTotal, hasStaffDriftAdj, sections.length > 0),
       sections,
@@ -3069,7 +3243,9 @@ export function buildDeepDiveData({
         effectiveIncomeMode,
         isScenarioView,
         scenariosConfig,
-        effectiveSplitEnabled
+        effectiveSplitEnabled,
+        effectiveSpreadMethod,
+        ccySep
       );
       const expanded = [];
       for (const jItem of rawJobs) {
@@ -3125,7 +3301,7 @@ export function buildDeepDiveData({
     }
 
     const totalJobs = items.reduce((s, i) => s + i.amount, 0);
-    let drift = Math.round((parseMoney(cellValue) - totalJobs) * 100) / 100;
+    let drift = Math.round((parseMoney(cellValue, ccySep) - totalJobs) * 100) / 100;
     const hasDriftAdj = Math.abs(drift) > 2;
     if (hasDriftAdj) {
       items.push({ name: "Rounding adjustment", amount: drift });
@@ -3141,12 +3317,13 @@ export function buildDeepDiveData({
   }
 
   // 6. Overhead & Delivery Expenses (NO VAT or Timing per user instructions)
-  if (ddType === "expNonDel" || ddType === "expDel") {
+  if (ddType === "expNonDel" || ddType === "expDel" || ddType === "expCombined") {
+    const includeAllExp = ddType === "expCombined";
     const isDel = ddType === "expDel";
     const allOutgoingsExpenses = keyData.outgoings?.expenses || [];
-    const expenses = allOutgoingsExpenses.filter((e) =>
-      isDel ? e.isDelivery : !e.isDelivery
-    );
+    const expenses = includeAllExp
+      ? allOutgoingsExpenses
+      : allOutgoingsExpenses.filter((e) => (isDel ? e.isDelivery : !e.isDelivery));
     const targetYear = effectiveDate.getFullYear();
     const targetMonth = effectiveDate.getMonth();
     const monthCount = count > 1 ? count : 1;
@@ -3172,7 +3349,7 @@ export function buildDeepDiveData({
         const eHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
         if (eHit) { foundY = eHit.y; foundC = eHit.c; }
         const allocs = e.rawAllocations?.[foundY] || e.allocations?.[foundY] || e.rawMonthlyAllocations || e.monthlyAllocations || [];
-        let monthAllocAmt = parseMoney(allocs[foundC] || 0);
+        let monthAllocAmt = parseMoney(allocs[foundC] || 0, ccySep);
 
         // Extract transactions for this month matching category name
         const mList = txnsByMonth[foundY]?.[foundC] || [];
@@ -3282,7 +3459,7 @@ export function buildDeepDiveData({
 
           // Check if unknown category is delivery vs non-delivery
           const isCategoryDelivery = norm.includes("cost of sale") || norm.includes("direct expense") || norm.includes("direct cost");
-          if (isCategoryDelivery === isDel) {
+          if (includeAllExp || isCategoryDelivery === isDel) {
             if (!unmappedCatMap.has(norm)) {
               unmappedCatMap.set(norm, { name: t.c, txns: [] });
             }
@@ -3315,7 +3492,9 @@ export function buildDeepDiveData({
     if (isScenarioView && scenariosConfig?.scenarioMeta) {
       const sm = scenariosConfig.scenarioMeta;
       const expCatByNorm = new Map();
-      const mapArr = isDel ? sm.commExpByCategoryDel : sm.commExpByCategoryNonDel;
+      const mapArrs = includeAllExp
+        ? [sm.commExpByCategoryDel, sm.commExpByCategoryNonDel]
+        : [isDel ? sm.commExpByCategoryDel : sm.commExpByCategoryNonDel];
       const scenExpMonthIndices = [];
       for (let i = 0; i < monthCount; i++) {
         const currDate = new Date(targetYear, targetMonth + i, 1);
@@ -3332,7 +3511,8 @@ export function buildDeepDiveData({
           scenExpMonthIndices.push(foundC);
         }
       }
-      if (Array.isArray(mapArr)) {
+      for (const mapArr of mapArrs) {
+        if (!Array.isArray(mapArr)) continue;
         for (const smM of scenExpMonthIndices) {
           const monthMap = mapArr[smM];
           if (!monthMap || typeof monthMap !== "object") continue;
@@ -3382,22 +3562,56 @@ export function buildDeepDiveData({
       });
     }
 
+    if (includeAllExp && !effectiveIncomeMode && directCostsMode !== "Contractors") {
+      const allJobs = keyData.jobs?.all || [...(keyData.jobs?.confirmed || []), ...(keyData.jobs?.pipeline || [])];
+      const expandPtDcForDate = (d) =>
+        DeepDiveEngine.getJobsForMonth(
+          allJobs,
+          d,
+          "dirCosts",
+          false,
+          isScenarioView,
+          scenariosConfig,
+          effectiveSplitEnabled,
+          effectiveSpreadMethod,
+          ccySep
+        );
+      const ptList = count > 1
+        ? DeepDiveEngine.aggregatePeriods(effectiveDate, count, expandPtDcForDate)
+        : expandPtDcForDate(effectiveDate);
+      const ptTotal = Math.round((ptList.reduce((s, x) => s + (x.amount || 0), 0) + calcNbDirectCosts(effectiveDate, monthCount)) * 100) / 100;
+      if (Math.abs(ptTotal) >= 0.01) {
+        items.push({ name: "Pass-through costs", detail: "", amount: ptTotal });
+      }
+    }
+
     const totalExp = items.reduce((s, i) => s + i.amount, 0);
     let manualExpAdj = 0;
     if (isScenarioView && scenariosConfig?.scenarioMeta) {
-      const adjArr = isDel ? scenariosConfig.scenarioMeta.adjDelExp : scenariosConfig.scenarioMeta.adjNonDelExp;
-      if (adjArr) {
-        if (count > 1) {
-          manualExpAdj = adjArr.reduce((s, v) => s + (Number(v) || 0), 0);
-        } else if (monthIndex >= 0 && monthIndex < 12) {
-          manualExpAdj = Number(adjArr[monthIndex]) || 0;
+      const sm = scenariosConfig.scenarioMeta;
+      if (includeAllExp) {
+        const readSum = (arr) =>
+          !Array.isArray(arr)
+            ? 0
+            : count > 1
+              ? arr.reduce((s, v) => s + (Number(v) || 0), 0)
+              : (monthIndex >= 0 && monthIndex < 12 ? Number(arr[monthIndex]) || 0 : 0);
+        manualExpAdj = readSum(sm.adjDelExp) + readSum(sm.adjNonDelExp);
+      } else {
+        const adjArr = isDel ? sm.adjDelExp : sm.adjNonDelExp;
+        if (adjArr) {
+          if (count > 1) {
+            manualExpAdj = adjArr.reduce((s, v) => s + (Number(v) || 0), 0);
+          } else if (monthIndex >= 0 && monthIndex < 12) {
+            manualExpAdj = Number(adjArr[monthIndex]) || 0;
+          }
         }
       }
     }
     if (isScenarioView && Math.abs(manualExpAdj) >= 0.01) {
       items.push({ name: "Manual scenario adjustment", amount: manualExpAdj });
     }
-    let drift = Math.round((parseMoney(cellValue) - (totalExp + manualExpAdj)) * 100) / 100;
+    let drift = Math.round((parseMoney(cellValue, ccySep) - (totalExp + manualExpAdj)) * 100) / 100;
     const hasDriftAdj = Math.abs(drift) > 2;
     if (hasDriftAdj) {
       items.push({
@@ -3416,7 +3630,7 @@ export function buildDeepDiveData({
     });
 
     return {
-      title: isDel ? "Delivery expenses" : "Non-delivery expenses",
+      title: includeAllExp ? "Other expenses" : (isDel ? "Delivery expenses" : "Non-delivery expenses"),
       period: periodLabel,
       total: resolvePopoverTotal_(cellValue, totalExp + manualExpAdj, hasDriftAdj, items.length > 0),
       items,
@@ -4385,17 +4599,22 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
   const isContractorsDirectMode = isRevMode && directCostsMode === "Contractors";
   const otherExpDelRowIdx = String(rows[12]?.label || "").toLowerCase().includes("other expenses") ? 12 : 13;
   const effectiveSplitEnabled = scenariosConfig?.splitEnabled !== undefined ? Boolean(scenariosConfig.splitEnabled) : true;
+  const effectiveSpreadMethod =
+    scenariosConfig?.revenueSpreadMethod ||
+    outgoingsMeta?.revenueSpreadMethod ||
+    "EvenByMonth";
 
-  // Calculate New Business Direct Costs baseline & deduction array respecting monthly checkboxes (Revenue mode only)
+  // Calculate New Business Direct Costs baseline & deduction array respecting monthly checkboxes
+  // Reads nbtofind.directCosts even in Income mode so Cash Runway can decompose gross NB rev vs gross NB DC
   const baseNbDCArr = new Array(12).fill(0);
   const nbDCDeduction = new Array(12).fill(0);
-  if (isRevMode && yearIdx > 0 && nbtofind?.directCosts) {
+  if (yearIdx > 0 && nbtofind?.directCosts) {
     const nbDcYearKey = `y${yearIdx}`;
     const nbDcArr = nbtofind.directCosts[nbDcYearKey] || nbtofind.directCosts[yearIdx] || [];
     for (let m = 0; m < 12; m++) {
       const dcVal = parseMoney(nbDcArr[m] || 0, ccySep);
       baseNbDCArr[m] = dcVal;
-      if (!adjs.nbChecked[m]) {
+      if (isRevMode && !adjs.nbChecked[m]) {
         nbDCDeduction[m] = dcVal;
       }
     }
@@ -4407,6 +4626,8 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
 
   const scenarioMeta = {
     mCos: new Array(12).fill(0),
+    mCosDel: new Array(12).fill(0),
+    mCosNonDel: new Array(12).fill(0),
     psDel: new Array(12).fill(0),
     psNonDel: new Array(12).fill(0),
     adjDelStaff: new Array(12).fill(0),
@@ -4446,9 +4667,24 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
     basePipeDC: new Array(12).fill(0),
     baseNbDC: new Array(12).fill(0),
     activeNbDC: new Array(12).fill(0),
+    // Gross cash streams (separated Revenue & Direct Costs even when P&L is Income mode, plus job VAT tracking)
+    cashConfirmedJobsGrossRev: new Array(12).fill(0),
+    cashConfirmedJobsWeightedRev: new Array(12).fill(0),
+    cashDisabledJobsWeightedRev: new Array(12).fill(0),
+    cashConfirmedJobsVatRev: new Array(12).fill(0),
+    cashConfirmedJobsWeightedVatRev: new Array(12).fill(0),
+    cashDisabledJobsWeightedVatRev: new Array(12).fill(0),
+    cashConfirmedJobsGrossDC: new Array(12).fill(0),
+    cashConfirmedJobsWeightedDC: new Array(12).fill(0),
+    cashDisabledJobsWeightedDC: new Array(12).fill(0),
+    cashBaseNbGrossRev: new Array(12).fill(0),
+    cashActiveNbGrossRev: new Array(12).fill(0),
+    cashBaseNbDC: new Array(12).fill(0),
+    cashActiveNbDC: new Array(12).fill(0),
     deltaMCos: new Array(12).fill(0),
     deltaProfitShare: new Array(12).fill(0),
     outgoingsSolveBase: new Array(12).fill(null),
+    outgoingsSolveBaseConf: new Array(12).fill(null),
   };
 
   const isSeniorRestricted = Boolean(scenariosConfig?.isSenior);
@@ -4500,6 +4736,9 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
       let exactPipeRevDeduction = 0, exactAssumedConfRev = 0, exactDCDeduction = 0, exactAssumedConfDCAdd = 0;
       let exactConfirmedPipeWeightedRev = 0, exactDisabledPipeWeightedRev = 0;
       let exactConfirmedPipeGrossDC = 0, exactConfirmedPipeWeightedDC = 0, exactTotalPipeDC = 0;
+      let cashConfirmedPipeGrossRev = 0, cashConfirmedPipeWeightedRev = 0, cashDisabledPipeWeightedRev = 0;
+      let cashConfirmedPipeVatRev = 0, cashConfirmedPipeWeightedVatRev = 0, cashDisabledPipeWeightedVatRev = 0;
+      let cashConfirmedPipeGrossDC = 0, cashConfirmedPipeWeightedDC = 0, cashDisabledPipeWeightedDC = 0;
       let hasActivePipeJobs = false;
 
       jobsList.forEach((job) => {
@@ -4509,8 +4748,14 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
 
         if (!monthDates[m]) return;
 
-        const jobRevMonthWeighted = PulseMath.calcMonthly(job, monthDates[m], "revenue", !isRevMode, false, effectiveSplitEnabled);
-        const jobDcMonthWeighted = PulseMath.calcMonthly(job, monthDates[m], "directCosts", !isRevMode, false, effectiveSplitEnabled);
+        const jobRevMonthWeighted = PulseMath.calcMonthly(job, monthDates[m], "revenue", !isRevMode, false, effectiveSplitEnabled, effectiveSpreadMethod, ccySep);
+        const jobDcMonthWeighted = PulseMath.calcMonthly(job, monthDates[m], "directCosts", !isRevMode, false, effectiveSplitEnabled, effectiveSpreadMethod, ccySep);
+        const rawGrossRevWeighted = isRevMode
+          ? jobRevMonthWeighted
+          : PulseMath.calcMonthly(job, monthDates[m], "revenue", false, false, effectiveSplitEnabled, effectiveSpreadMethod, ccySep);
+        const rawGrossDcWeighted = jobDcMonthWeighted;
+        const jobVatYes = String(job.vat ?? "Yes").trim().toLowerCase() !== "no";
+
         if (isRevMode) {
           exactTotalPipeDC += jobDcMonthWeighted;
         }
@@ -4522,10 +4767,21 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
         }
 
         if (isConfirmed) {
-          const grossRevMonth = PulseMath.calcMonthly(job, monthDates[m], "revenue", !isRevMode, true, effectiveSplitEnabled);
-          const grossDcMonth = PulseMath.calcMonthly(job, monthDates[m], "directCosts", !isRevMode, true, effectiveSplitEnabled);
+          const grossRevMonth = PulseMath.calcMonthly(job, monthDates[m], "revenue", !isRevMode, true, effectiveSplitEnabled, effectiveSpreadMethod, ccySep);
+          const grossDcMonth = PulseMath.calcMonthly(job, monthDates[m], "directCosts", !isRevMode, true, effectiveSplitEnabled, effectiveSpreadMethod, ccySep);
+          const rawGrossRev100 = isRevMode
+            ? grossRevMonth
+            : PulseMath.calcMonthly(job, monthDates[m], "revenue", false, true, effectiveSplitEnabled, effectiveSpreadMethod, ccySep);
           exactAssumedConfRev += grossRevMonth;
           exactConfirmedPipeWeightedRev += jobRevMonthWeighted;
+          cashConfirmedPipeGrossRev += rawGrossRev100;
+          cashConfirmedPipeWeightedRev += rawGrossRevWeighted;
+          if (jobVatYes) {
+            cashConfirmedPipeVatRev += rawGrossRev100;
+            cashConfirmedPipeWeightedVatRev += rawGrossRevWeighted;
+          }
+          cashConfirmedPipeGrossDC += grossDcMonth;
+          cashConfirmedPipeWeightedDC += rawGrossDcWeighted;
           if (isRevMode) {
             exactAssumedConfDCAdd += grossDcMonth - jobDcMonthWeighted;
             exactConfirmedPipeGrossDC += grossDcMonth;
@@ -4533,6 +4789,11 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
           }
         } else if (isUnchecked) {
           exactDisabledPipeWeightedRev += jobRevMonthWeighted;
+          cashDisabledPipeWeightedRev += rawGrossRevWeighted;
+          if (jobVatYes) {
+            cashDisabledPipeWeightedVatRev += rawGrossRevWeighted;
+          }
+          cashDisabledPipeWeightedDC += rawGrossDcWeighted;
           if (isRevMode) exactDCDeduction += jobDcMonthWeighted;
         }
       });
@@ -4565,6 +4826,20 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
       scenarioMeta.basePipeDC[m] = exactTotalPipeDC;
       scenarioMeta.baseNbDC[m] = isRevMode ? baseNbDCArr[m] : 0;
       scenarioMeta.activeNbDC[m] = isRevMode && adjs.nbChecked[m] ? baseNbDCArr[m] : 0;
+      scenarioMeta.cashConfirmedJobsGrossRev[m] = cashConfirmedPipeGrossRev;
+      scenarioMeta.cashConfirmedJobsWeightedRev[m] = cashConfirmedPipeWeightedRev;
+      scenarioMeta.cashDisabledJobsWeightedRev[m] = cashDisabledPipeWeightedRev;
+      scenarioMeta.cashConfirmedJobsVatRev[m] = cashConfirmedPipeVatRev;
+      scenarioMeta.cashConfirmedJobsWeightedVatRev[m] = cashConfirmedPipeWeightedVatRev;
+      scenarioMeta.cashDisabledJobsWeightedVatRev[m] = cashDisabledPipeWeightedVatRev;
+      scenarioMeta.cashConfirmedJobsGrossDC[m] = cashConfirmedPipeGrossDC;
+      scenarioMeta.cashConfirmedJobsWeightedDC[m] = cashConfirmedPipeWeightedDC;
+      scenarioMeta.cashDisabledJobsWeightedDC[m] = cashDisabledPipeWeightedDC;
+      const nbGrossRevM = isRevMode ? exactOldNB : (exactOldNB + baseNbDCArr[m]);
+      scenarioMeta.cashBaseNbGrossRev[m] = nbGrossRevM;
+      scenarioMeta.cashActiveNbGrossRev[m] = adjs.nbChecked[m] ? nbGrossRevM : 0;
+      scenarioMeta.cashBaseNbDC[m] = baseNbDCArr[m];
+      scenarioMeta.cashActiveNbDC[m] = adjs.nbChecked[m] ? baseNbDCArr[m] : 0;
 
       deltaConfRev = Math.round(exactNewConfRev) - Math.round(exactOldConfRev);
       deltaPipeRev = Math.round(exactNewPipeRev) - Math.round(exactOldPipeRev);
@@ -4641,9 +4916,13 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
 
       let p = 0;
       const psSwitch = String(scenariosConfig.profitShareSwitch || outgoingsMeta.profitShareSwitch || "").trim().toLowerCase();
-      if (psSwitch === "monthly") {
+      if (psSwitch && psSwitch !== "none" && psSwitch !== "no") {
         p = scenariosConfig.profitSharePct !== undefined ? scenariosConfig.profitSharePct : (outgoingsMeta.profitSharePct || 0);
       }
+      const del111 =
+        outgoingsMeta.makingUpCosDeliveryPct !== undefined && Number.isFinite(Number(outgoingsMeta.makingUpCosDeliveryPct))
+          ? Math.max(0, Math.min(1, Number(outgoingsMeta.makingUpCosDeliveryPct)))
+          : 1;
 
       const preRatio = outIdx >= 0 ? outgoingsMeta.salaryDelRatio?.[outIdx]?.[m] : undefined;
       const hasPreRatio = typeof preRatio === "number" && Number.isFinite(preRatio);
@@ -4684,7 +4963,7 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
 
       if (isNoGrossProfitMode) {
         // KeyInfo!B16 = "No": Outgoings!G122 = G6+G9+G113+G118+G234 rolled into Row 22 (Staff costs),
-        // expenses + PT DC rolled into Row 23 (Other expenses), Row 25 = Total outgoings, no Making up CoS.
+        // expenses + PT DC rolled into Row 23 (Other expenses), Row 25 = Total outgoings.
         const dcInExpDelta = isRevMode && !isContractorsDirectMode ? (exactNewDC - exactOldDC) : 0;
         const dcInStaffDelta = isContractorsDirectMode ? (exactNewDC - exactOldDC) : 0;
         const row22Masked = isSeniorRestricted || isSourceRowRedacted(22, m);
@@ -4693,28 +4972,50 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
           : getOldVal(22);
 
         if (derivedStaffTotal === null) {
+          M = baseM;
           B_del = basePS_del;
           B_nonDel = basePS_nonDel;
           B = B_del + B_nonDel;
-          M = 0;
         } else {
-          const trueStaffTotal = (derivedStaffTotal - basePS_del - basePS_nonDel) + dcInStaffDelta + adjDelStaffRaw + adjNonDelStaffRaw + commDelStaffRaw + commNonDelStaffRaw;
+          const trueStaffTotal = (derivedStaffTotal - baseM - basePS_del - basePS_nonDel) + dcInStaffDelta + adjDelStaffRaw + adjNonDelStaffRaw + commDelStaffRaw + commNonDelStaffRaw;
           const newOtherExpTotal = getOldVal(23) + exactAdjDelExp + exactAdjNonDelExp + commDelExpRaw + commNonDelExpRaw + dcInExpDelta;
           const pBaseNoGP = newTotalRev - trueStaffTotal - newOtherExpTotal;
 
           if (!hasFinancialDeltas) {
+            M = baseM;
             B_del = basePS_del;
             B_nonDel = basePS_nonDel;
             B = B_del + B_nonDel;
+          } else if (M_tgt > 0 && !forceZeroM && derivedStaffTotal > 0 && hasSalaries && baseM >= 0) {
+            // Exact incremental No-GP solve preserving baseline M when delivery costs exceed M_tgt * rev
+            const revOld = getOldVal(8);
+            const rawNoGpTargetShift = (newTotalRev - revOld) * M_tgt - dcInStaffDelta - dcInExpDelta - exactAdjDelExp - commDelExpRaw - adjDelStaffRaw - commDelStaffRaw;
+            const denom = Math.abs(1 - p * d) < 1e-9 ? 1 : (1 - p * d);
+            const baseTrueBaseCoSNoGp = Math.max(0, revOld * M_tgt - baseM - basePS_del);
+            const newTargetCoSNoGp = newTotalRev * M_tgt;
+            const newTrueBaseCoSNoGp = baseTrueBaseCoSNoGp + (isContractorsDirectMode ? dcInStaffDelta : dcInExpDelta) + adjDelStaffRaw + commDelStaffRaw + exactAdjDelExp + commDelExpRaw;
+            const bTemp = (p * (pBaseNoGP - newTargetCoSNoGp + newTrueBaseCoSNoGp)) / denom;
+            const mTemp = newTargetCoSNoGp - newTrueBaseCoSNoGp - (bTemp * d);
+            if (mTemp < 0 || (baseM === 0 && rawNoGpTargetShift <= 0)) {
+              M = 0;
+              B = p * pBaseNoGP;
+            } else {
+              M = mTemp;
+              B = bTemp;
+            }
+            B_del = B * d;
+            B_nonDel = B * (1 - d);
           } else {
+            M = 0;
             B = p * pBaseNoGP;
             B_del = B;
             B_nonDel = 0;
           }
-          M = 0;
         }
 
-        scenarioMeta.mCos[m] = 0;
+        scenarioMeta.mCos[m] = Math.round(M);
+        scenarioMeta.mCosDel[m] = Math.round(M);
+        scenarioMeta.mCosNonDel[m] = 0;
         scenarioMeta.psDel[m] = Math.round(B_del);
         scenarioMeta.psNonDel[m] = Math.round(B_nonDel);
         scenarioMeta.adjDelStaff[m] = adjDelStaffRaw;
@@ -4724,29 +5025,33 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
         scenarioMeta.adjRev[m] = adjs.rev[m] || 0;
         scenarioMeta.exactAdjDelExp[m] = exactAdjDelExp;
         scenarioMeta.exactAdjNonDelExp[m] = exactAdjNonDelExp;
-        scenarioMeta.deltaMCos[m] = 0;
+        scenarioMeta.deltaMCos[m] = M - baseM;
         scenarioMeta.deltaProfitShare[m] = (B_del - basePS_del) + (B_nonDel - basePS_nonDel);
+        const revOldNoGp = getOldVal(8);
+        const baseTargetCoSNoGp = revOldNoGp * M_tgt;
+        const baseTrueBaseCoSNoGp = M_tgt > 0 ? Math.max(0, baseTargetCoSNoGp - baseM - basePS_del) : 0;
         scenarioMeta.outgoingsSolveBase[m] =
-          derivedStaffTotal !== null && p !== 0
+          derivedStaffTotal !== null && (M_tgt !== 0 || p !== 0)
             ? {
                 canSolve: true,
                 isNoGp: true,
-                M_tgt: 0,
+                M_tgt,
                 p,
-                d: 0,
-                forceZeroM: true,
-                hasSalaries: true,
-                baseM: 0,
+                d,
+                del111: 1,
+                forceZeroM,
+                hasSalaries,
+                baseM,
                 basePS: basePS_del + basePS_nonDel,
-                basePBase: getOldVal(8) - (derivedStaffTotal - basePS_del - basePS_nonDel) - getOldVal(23),
-                baseTargetCoS: 0,
-                baseTrueBaseCoS: 0,
+                basePBase: revOldNoGp - (derivedStaffTotal - baseM - basePS_del - basePS_nonDel) - getOldVal(23),
+                baseTargetCoS: baseTargetCoSNoGp,
+                baseTrueBaseCoS: baseTrueBaseCoSNoGp,
               }
             : null;
 
         adjDelStaff = 0;
         adjNonDelStaff =
-          Math.round((B - (basePS_del + basePS_nonDel)) + adjDelStaffRaw + adjNonDelStaffRaw + commDelStaffRaw + commNonDelStaffRaw) +
+          Math.round((M - baseM) + (B - (basePS_del + basePS_nonDel)) + adjDelStaffRaw + adjNonDelStaffRaw + commDelStaffRaw + commNonDelStaffRaw) +
           (isContractorsDirectMode ? deltaDC : 0);
         adjDelExp = 0;
         adjNonDelExp = Math.round(exactAdjDelExp + exactAdjNonDelExp + commDelExpRaw + commNonDelExpRaw) + (isRevMode && !isContractorsDirectMode ? deltaDC : 0);
@@ -4755,6 +5060,8 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
         let newOtherExpDel = getOldVal(otherExpDelRowIdx) + exactAdjDelExp + commDelExpRaw;
         let newOtherExpNonDel = getOldVal(23) + exactAdjNonDelExp + commNonDelExpRaw;
 
+        const mBaseDel = baseM * del111;
+        const mBaseNonDel = baseM * (1 - del111);
         const row11Masked = isSeniorRestricted || isSourceRowRedacted(11, m);
         const row22Masked = isSeniorRestricted || isSourceRowRedacted(22, m);
         const oldStaffDel = row11Masked
@@ -4771,11 +5078,11 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
           B = B_del + B_nonDel;
         } else {
           let trueStaffDel =
-            (oldStaffDel - baseM - basePS_del) +
+            (oldStaffDel - mBaseDel - basePS_del) +
             (isContractorsDirectMode ? (exactNewDC - exactOldDC) : 0) +
             adjDelStaffRaw +
             commDelStaffRaw;
-          let trueStaffNonDel = (oldStaffNonDel - basePS_nonDel) + adjNonDelStaffRaw + commNonDelStaffRaw;
+          let trueStaffNonDel = (oldStaffNonDel - mBaseNonDel - basePS_nonDel) + adjNonDelStaffRaw + commNonDelStaffRaw;
 
           let pBase = newTotalRev - newDirectCosts - newOtherExpDel - newOtherExpNonDel - trueStaffDel - trueStaffNonDel;
 
@@ -4819,7 +5126,11 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
           }
         }
 
+        const mDel = M * del111;
+        const mNonDel = M * (1 - del111);
         scenarioMeta.mCos[m] = Math.round(M);
+        scenarioMeta.mCosDel[m] = Math.round(mDel);
+        scenarioMeta.mCosNonDel[m] = Math.round(mNonDel);
         scenarioMeta.psDel[m] = Math.round(B_del);
         scenarioMeta.psNonDel[m] = Math.round(B_nonDel);
         scenarioMeta.adjDelStaff[m] = adjDelStaffRaw;
@@ -4834,32 +5145,63 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
         if (oldStaffDel !== null && oldStaffNonDel !== null && (M_tgt !== 0 || p !== 0)) {
           const baseOldRev = getOldVal(8);
           const baseDcCos = isRevMode && !isContractorsDirectMode ? exactOldDC : 0;
-          const baseTrueStaffDel = oldStaffDel - baseM - basePS_del;
-          const baseTrueStaffNonDel = oldStaffNonDel - basePS_nonDel;
+          const baseTrueStaffDel = oldStaffDel - mBaseDel - basePS_del;
+          const baseTrueStaffNonDel = oldStaffNonDel - mBaseNonDel - basePS_nonDel;
           const baseOtherExpDel = getOldVal(otherExpDelRowIdx);
           const baseOtherExpNonDel = getOldVal(23);
+          const baseSolveP = baseOldRev - baseDcCos - baseOtherExpDel - baseOtherExpNonDel - baseTrueStaffDel - baseTrueStaffNonDel;
           scenarioMeta.outgoingsSolveBase[m] = {
             canSolve: true,
             isNoGp: false,
             M_tgt,
             p,
             d,
+            del111,
             forceZeroM,
             hasSalaries,
             baseM,
             basePS: basePS_del + basePS_nonDel,
-            basePBase: baseOldRev - baseDcCos - baseOtherExpDel - baseOtherExpNonDel - baseTrueStaffDel - baseTrueStaffNonDel,
+            basePBase: baseSolveP,
             baseTargetCoS: baseOldRev * M_tgt,
             baseTrueBaseCoS: baseDcCos + baseOtherExpDel + baseTrueStaffDel,
           };
+          const hasBaseConfArr = outIdx >= 0 && Array.isArray(outgoingsMeta.makingUpCosBaseConf?.[outIdx]);
+          if (hasBaseConfArr) {
+            const baseConfM = parseMoney(outgoingsMeta.makingUpCosBaseConf[outIdx][m], ccySep);
+            const basePipeAndNbDc = exactTotalPipeDC + baseNbDCArr[m];
+            const confDcCos = Math.max(0, baseDcCos - (isRevMode && !isContractorsDirectMode ? basePipeAndNbDc : 0));
+            const confTrueStaffDel = Math.max(0, baseTrueStaffDel - (isContractorsDirectMode ? basePipeAndNbDc : 0));
+            const nonConfPnlRev = exactOldPipeRev + exactOldNB;
+            const baseConfRev = isRevMode ? exactOldConfRev : Math.max(0, baseOldRev - nonConfPnlRev);
+            const confTrueBaseCoS = confDcCos + baseOtherExpDel + confTrueStaffDel;
+            const confPBase = baseConfRev - confDcCos - baseOtherExpDel - baseOtherExpNonDel - confTrueStaffDel - baseTrueStaffNonDel;
+            scenarioMeta.outgoingsSolveBaseConf[m] = {
+              canSolve: true,
+              isNoGp: false,
+              M_tgt,
+              p,
+              d,
+              del111,
+              forceZeroM,
+              hasSalaries,
+              baseM: baseConfM,
+              basePS: basePS_del + basePS_nonDel,
+              basePBase: confPBase,
+              baseTargetCoS: baseConfRev * M_tgt,
+              baseTrueBaseCoS: confTrueBaseCoS,
+            };
+          } else {
+            scenarioMeta.outgoingsSolveBaseConf[m] = null;
+          }
         } else {
           scenarioMeta.outgoingsSolveBase[m] = null;
+          scenarioMeta.outgoingsSolveBaseConf[m] = null;
         }
 
         adjDelStaff =
-          Math.round((M - baseM) + (B_del - basePS_del) + adjDelStaffRaw + commDelStaffRaw) +
+          Math.round((mDel - mBaseDel) + (B_del - basePS_del) + adjDelStaffRaw + commDelStaffRaw) +
           (isContractorsDirectMode ? deltaDC : 0);
-        adjNonDelStaff = Math.round((B_nonDel - basePS_nonDel) + adjNonDelStaffRaw + commNonDelStaffRaw);
+        adjNonDelStaff = Math.round((mNonDel - mBaseNonDel) + (B_nonDel - basePS_nonDel) + adjNonDelStaffRaw + commNonDelStaffRaw);
       }
 
       sumDeltaConfRev += deltaConfRev;

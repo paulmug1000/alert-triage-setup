@@ -195,10 +195,14 @@ export default function MonthView({
     return 0;
   };
 
+  const isNoGrossProfitMode = Boolean(
+    currMonth?.tableRows?.some((r) => String(r?.label || "").toLowerCase().trim() === "total outgoings")
+  );
+
   const handleCellClick = (e, rowLabel, val) => {
     const l = String(rowLabel || "").toLowerCase();
-    if (l.includes("total overheads") || l.includes("overheads as %") || l.includes("overheads %")) return;
-    const ddType = getDeepDiveType(rowLabel);
+    if (l.includes("total overheads") || l.includes("total outgoings") || l.includes("overheads as %") || l.includes("overheads %")) return;
+    const ddType = getDeepDiveType(rowLabel, { isNoGrossProfitMode });
     if (!ddType || !val || val === "£0" || val === `${currencySymbol}0` || val === "0" || val === "—") return;
 
     const rect = e.currentTarget.getBoundingClientRect();
@@ -664,7 +668,7 @@ export default function MonthView({
                       isTotalOverheads ||
                       normLabel.includes("overheads as %") ||
                       normLabel.includes("overheads %");
-                    const ddType = !isSpacer && !isHide && !isBlockedRow && !isSectionHeader ? getDeepDiveType(label) : null;
+                    const ddType = !isSpacer && !isHide && !isBlockedRow && !isSectionHeader ? getDeepDiveType(label, { isNoGrossProfitMode }) : null;
                     const isClickable = Boolean(ddType && value && value !== "£0" && value !== `${currencySymbol}0` && value !== "0" && value !== "—" && value !== "");
 
                     let displayVal = value;

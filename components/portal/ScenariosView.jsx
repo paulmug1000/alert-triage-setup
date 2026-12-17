@@ -165,6 +165,10 @@ export default function ScenariosView({
     [years, adjsByYear, roleHires, recurringAdjustments, isSenior, precompiledStaffDeltaByYm]
   );
 
+  const manualAdjs = useMemo(
+    () => adjsByYear[activeYearIdx] || createEmptyAdjs(),
+    [adjsByYear, activeYearIdx]
+  );
   const adjs = useMemo(
     () => effectiveAdjsByYear[activeYearIdx] || createEmptyAdjs(),
     [effectiveAdjsByYear, activeYearIdx]
@@ -204,16 +208,20 @@ export default function ScenariosView({
   // Master checkboxes status (matching WebApp.html updateMasterStates lines 15171-15187)
   const isScenarioDataReady = Boolean(keyData);
   const isJobsLoading = (!keyData && !error) || Boolean(isLoading);
+  const getScenarioJobKey = (job) => job?.jobUuid || job?.id;
+  const isJobInScenarioSet = (set, job) =>
+    Boolean((job?.jobUuid && set.has(job.jobUuid)) || (job?.id && set.has(job.id)));
+
   const unconfirmedJobs = useMemo(
-    () => pipelineJobs.filter((j) => !confirmedJobIds.has(j.id)),
+    () => pipelineJobs.filter((j) => !isJobInScenarioSet(confirmedJobIds, j)),
     [pipelineJobs, confirmedJobIds]
   );
   const includedCount = useMemo(
-    () => unconfirmedJobs.filter((j) => !disabledJobIds.has(j.id)).length,
+    () => unconfirmedJobs.filter((j) => !isJobInScenarioSet(disabledJobIds, j)).length,
     [unconfirmedJobs, disabledJobIds]
   );
   const confirmedCount = useMemo(
-    () => pipelineJobs.filter((j) => confirmedJobIds.has(j.id)).length,
+    () => pipelineJobs.filter((j) => isJobInScenarioSet(confirmedJobIds, j)).length,
     [pipelineJobs, confirmedJobIds]
   );
   const allIncluded = unconfirmedJobs.length > 0 && includedCount === unconfirmedJobs.length;
@@ -227,14 +235,20 @@ export default function ScenariosView({
       // Exclude all unconfirmed jobs
       setDisabledJobIds((prev) => {
         const next = new Set(prev);
-        unconfirmedJobs.forEach((j) => next.add(j.id));
+        unconfirmedJobs.forEach((j) => {
+          const k = getScenarioJobKey(j);
+          if (k) next.add(k);
+        });
         return next;
       });
     } else {
       // Include all unconfirmed jobs
       setDisabledJobIds((prev) => {
         const next = new Set(prev);
-        unconfirmedJobs.forEach((j) => next.delete(j.id));
+        unconfirmedJobs.forEach((j) => {
+          if (j.jobUuid) next.delete(j.jobUuid);
+          if (j.id) next.delete(j.id);
+        });
         return next;
       });
     }
@@ -246,37 +260,46 @@ export default function ScenariosView({
       setConfirmedJobIds(new Set());
       setDisabledJobIds(new Set());
     } else {
-      setConfirmedJobIds(new Set(pipelineJobs.map((j) => j.id)));
+      setConfirmedJobIds(new Set(pipelineJobs.map((j) => getScenarioJobKey(j)).filter(Boolean)));
       setDisabledJobIds(new Set());
     }
   };
 
-  const toggleJobIncluded = (id) => {
-    if (isYear0 || !isScenarioDataReady || confirmedJobIds.has(id)) return; // disabled if confirmed, loading, or Year 0
+  const toggleJobIncluded = (job) => {
+    if (isYear0 || !isScenarioDataReady || isJobInScenarioSet(confirmedJobIds, job)) return; // disabled if confirmed, loading, or Year 0
+    const primaryKey = getScenarioJobKey(job);
     setDisabledJobIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (isJobInScenarioSet(next, job)) {
+        if (job?.jobUuid) next.delete(job.jobUuid);
+        if (job?.id) next.delete(job.id);
+      } else if (primaryKey) {
+        next.add(primaryKey);
+      }
       return next;
     });
   };
 
-  const toggleJobConfirmed = (id) => {
+  const toggleJobConfirmed = (job) => {
     if (isYear0 || !isScenarioDataReady) return;
+    const primaryKey = getScenarioJobKey(job);
     setConfirmedJobIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
+      if (isJobInScenarioSet(next, job)) {
+        if (job?.jobUuid) next.delete(job.jobUuid);
+        if (job?.id) next.delete(job.id);
         setDisabledJobIds((dPrev) => {
           const dNext = new Set(dPrev);
-          dNext.delete(id);
+          if (job?.jobUuid) dNext.delete(job.jobUuid);
+          if (job?.id) dNext.delete(job.id);
           return dNext;
         });
-      } else {
-        next.add(id);
+      } else if (primaryKey) {
+        next.add(primaryKey);
         setDisabledJobIds((dPrev) => {
           const dNext = new Set(dPrev);
-          dNext.delete(id);
+          if (job?.jobUuid) dNext.delete(job.jobUuid);
+          if (job?.id) dNext.delete(job.id);
           return dNext;
         });
       }
@@ -322,7 +345,7 @@ export default function ScenariosView({
 
   const handleToggleMasterNB = () => {
     if (isYear0 || !isScenarioDataReady) return;
-    const anyUnchecked = adjs.nbChecked.some((c) => !c);
+    const anyUnchecked = manualAdjs.nbChecked.some((c) => !c);
     setAdjsByYear((prev) => {
       const current = prev[activeYearIdx] || createEmptyAdjs();
       return {
@@ -662,6 +685,14 @@ export default function ScenariosView({
   }, [pipelineJobs, pipelineSort]);
 
   // Calculate Scenario Deltas using the exact algebraic resolution engine from WebApp.html
+  const revenueSpreadMethod =
+    keyData?.revenueSpreadMethod ||
+    keyData?.outgoingsMeta?.revenueSpreadMethod ||
+    keyData?.splitMethod ||
+    keyData?.formOptions?.splitMethod ||
+    performanceData?.splitMethod ||
+    "EvenByMonth";
+
   const mutatedYearData = useMemo(() => {
     if (!activeYear?.rows) return null;
     if (isYear0 || !isScenarioDataReady) return activeYear;
@@ -677,13 +708,14 @@ export default function ScenariosView({
       profitShareSwitch: keyData?.outgoingsMeta?.profitShareSwitch,
       profitSharePct: keyData?.outgoingsMeta?.profitSharePct,
       splitEnabled: keyData?.splitEnabled,
+      revenueSpreadMethod,
       scenarioCommissions: keyData?.scenarioCommissions || null,
       yearIndex: activeYearIdx,
       currencySymbol,
       thousandsSeparator,
       isSenior: Boolean(isSenior),
     });
-  }, [activeYear, isYear0, isScenarioDataReady, confirmedJobIds, disabledJobIds, adjs, pipelineJobs, performanceData?.mode, directCostsMode, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, activeYearIdx, currencySymbol, thousandsSeparator, isSenior]);
+  }, [activeYear, isYear0, isScenarioDataReady, confirmedJobIds, disabledJobIds, adjs, pipelineJobs, performanceData?.mode, directCostsMode, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, revenueSpreadMethod, activeYearIdx, currencySymbol, thousandsSeparator, isSenior]);
 
   // Calculate Scenario Deltas across all forecast years for Cash Runway
   const mutatedYearsByIdx = useMemo(() => {
@@ -710,6 +742,7 @@ export default function ScenariosView({
         profitShareSwitch: keyData?.outgoingsMeta?.profitShareSwitch,
         profitSharePct: keyData?.outgoingsMeta?.profitSharePct,
         splitEnabled: keyData?.splitEnabled,
+        revenueSpreadMethod,
         scenarioCommissions: keyData?.scenarioCommissions || null,
         yearIndex: yIdx,
         currencySymbol,
@@ -718,7 +751,7 @@ export default function ScenariosView({
       });
     });
     return out;
-  }, [years, activeYearIdx, mutatedYearData, isScenarioDataReady, confirmedJobIds, disabledJobIds, effectiveAdjsByYear, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, performanceData?.mode, directCostsMode, currencySymbol, thousandsSeparator, isSenior]);
+  }, [years, activeYearIdx, mutatedYearData, isScenarioDataReady, confirmedJobIds, disabledJobIds, effectiveAdjsByYear, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, revenueSpreadMethod, performanceData?.mode, directCostsMode, currencySymbol, thousandsSeparator, isSenior]);
 
   const nowDate = new Date();
   const currentCalendarYm = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}`;
@@ -761,9 +794,10 @@ export default function ScenariosView({
     profitShareSwitch: keyData?.outgoingsMeta?.profitShareSwitch,
     profitSharePct: keyData?.outgoingsMeta?.profitSharePct,
     splitEnabled: keyData?.splitEnabled,
+    revenueSpreadMethod,
     scenarioCommissions: keyData?.scenarioCommissions || null,
     scenarioMeta: mutatedYearData?.scenarioMeta,
-  }), [confirmedJobIds, disabledJobIds, adjs, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, performanceData?.mode, directCostsMode, mutatedYearData?.scenarioMeta]);
+  }), [confirmedJobIds, disabledJobIds, adjs, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, revenueSpreadMethod, performanceData?.mode, directCostsMode, mutatedYearData?.scenarioMeta]);
 
   const scenarioSignature = useMemo(() => {
     const base = activeScenarioId || "unsaved";
@@ -910,7 +944,7 @@ export default function ScenariosView({
     }
 
     if (isYear0) return;
-    const ddType = getDeepDiveType(rowLabel);
+    const ddType = getDeepDiveType(rowLabel, { isNoGrossProfitMode });
     const norm = normalizeComparisonMetric(rowLabel);
     const isComposite = COMPOSITE_METRIC_KEYS.has(norm.metricKey);
     if ((!ddType && !isComposite) || !val || val === "—" || val === "" || Math.abs(parseMoney(val, thousandsSeparator)) < 0.001) return;
@@ -1759,7 +1793,7 @@ export default function ScenariosView({
                       {/* 12 Month Values */}
                       {row.monthlyValues?.map((val, mIdx) => {
                         const mBadge = isPercentageRow ? getMarginBadgeStyle(label, val) : null;
-                        const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label) : null;
+                        const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label, { isNoGrossProfitMode }) : null;
                         const normMetric = normalizeComparisonMetric(label);
                         const isCompositeRow = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
                         const isClickable = !isYear0 && Boolean((ddType || isCompositeRow) && val && val !== "—" && val !== "" && Math.abs(parseMoney(val, thousandsSeparator)) >= 0.001);
@@ -1913,7 +1947,7 @@ export default function ScenariosView({
 
                       {/* Total Column (Continuous unbroken Total column shading) */}
                       {(() => {
-                        const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label) : null;
+                        const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label, { isNoGrossProfitMode }) : null;
                         const normMetric = normalizeComparisonMetric(label);
                         const isCompositeRow = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
                         const isClickable = !isYear0 && Boolean((ddType || isCompositeRow) && totalVal && totalVal !== "—" && totalVal !== "" && Math.abs(parseMoney(totalVal, thousandsSeparator)) >= 0.001);
@@ -2227,13 +2261,25 @@ export default function ScenariosView({
                     )}
 
                     {/* Monthly Scenario Adjustment Inputs */}
-                    {[
-                      { key: "rev", label: isIncomeMode ? "Addl. income" : "Addl. revenue", hasBottomBorder: true },
-                      ...(!isSenior ? [{ key: "delStaff", label: "Addl. delivery staff costs", hasBottomBorder: true }] : []),
-                      { key: "delExp", label: "Addl. delivery expenses", hasBottomBorder: true },
-                      ...(!isSenior ? [{ key: "nonDelStaff", label: "Addl. non-delivery staff costs", hasBottomBorder: true }] : []),
-                      { key: "nonDelExp", label: "Addl. non-delivery expenses", hasBottomBorder: false },
-                    ].map((adjRow) => (
+                    {(() => {
+                      const hasDelManual =
+                        manualAdjs.delStaff.some((v) => Math.abs(Number(v) || 0) >= 0.001) ||
+                        manualAdjs.delExp.some((v) => Math.abs(Number(v) || 0) >= 0.001);
+                      const useCompactNoGpRows = isNoGrossProfitMode && !hasDelManual;
+                      const manualAdjRows = useCompactNoGpRows
+                        ? [
+                            { key: "rev", label: isIncomeMode ? "Addl. income" : "Addl. revenue", hasBottomBorder: true },
+                            ...(!isSenior ? [{ key: "nonDelStaff", label: "Addl. staff costs", hasBottomBorder: true }] : []),
+                            { key: "nonDelExp", label: "Addl. other expenses", hasBottomBorder: false },
+                          ]
+                        : [
+                            { key: "rev", label: isIncomeMode ? "Addl. income" : "Addl. revenue", hasBottomBorder: true },
+                            ...(!isSenior ? [{ key: "delStaff", label: "Addl. delivery staff costs", hasBottomBorder: true }] : []),
+                            { key: "delExp", label: "Addl. delivery expenses", hasBottomBorder: true },
+                            ...(!isSenior ? [{ key: "nonDelStaff", label: "Addl. non-delivery staff costs", hasBottomBorder: true }] : []),
+                            { key: "nonDelExp", label: "Addl. non-delivery expenses", hasBottomBorder: false },
+                          ];
+                      return manualAdjRows.map((adjRow) => (
                       <tr
                         key={adjRow.key}
                         style={{
@@ -2264,10 +2310,10 @@ export default function ScenariosView({
                           const isAct = st === "actual";
                           const rawStr = rawAdjInputs[adjRow.key][mIdx];
                           const inputVal =
-                            rawStr !== undefined && rawStr !== ""
+                            rawStr !== undefined
                               ? rawStr
-                              : adjs[adjRow.key][mIdx]
-                                ? String(adjs[adjRow.key][mIdx])
+                              : manualAdjs[adjRow.key][mIdx]
+                                ? String(manualAdjs[adjRow.key][mIdx])
                                 : "";
                           return (
                             <td key={mIdx} style={{ padding: "3px 3px", background: isAct ? "#f4f7fa" : "#ffffff" }}>
@@ -2298,10 +2344,11 @@ export default function ScenariosView({
                             borderLeft: "1px solid #cbd5e1",
                           }}
                         >
-                          {formatMoney(adjs[adjRow.key].reduce((a, b) => a + b, 0))}
+                          {formatMoney(manualAdjs[adjRow.key].reduce((a, b) => a + b, 0))}
                         </td>
                       </tr>
-                    ))}
+                    ));
+                    })()}
                   </>
                 )}
               </tbody>
@@ -2552,8 +2599,8 @@ export default function ScenariosView({
                 )
               ) : (
                 sortedPipelineJobs.map((job, idx) => {
-                  const isConf = confirmedJobIds.has(job.id);
-                  const isUnchecked = disabledJobIds.has(job.id);
+                  const isConf = isJobInScenarioSet(confirmedJobIds, job);
+                  const isUnchecked = isJobInScenarioSet(disabledJobIds, job);
                   const isIncluded = !isUnchecked && !isConf;
 
                   const isRetainer = String(job.projectRetainer || job.type || "").toLowerCase().includes("retain");
@@ -2570,7 +2617,7 @@ export default function ScenariosView({
 
                   return (
                     <tr
-                      key={job.id || idx}
+                      key={job.jobUuid || job.id || idx}
                       style={{
                         borderBottom: "1px solid #f1f5f9",
                         backgroundColor: isConf ? "#f8fafc" : "transparent",
@@ -2582,7 +2629,7 @@ export default function ScenariosView({
                           type="checkbox"
                           checked={isIncluded}
                           disabled={isYear0 || isConf}
-                          onChange={() => toggleJobIncluded(job.id)}
+                          onChange={() => toggleJobIncluded(job)}
                           style={{
                             width: "16px",
                             height: "16px",
@@ -2599,7 +2646,7 @@ export default function ScenariosView({
                           type="checkbox"
                           checked={isConf}
                           disabled={isYear0}
-                          onChange={() => toggleJobConfirmed(job.id)}
+                          onChange={() => toggleJobConfirmed(job)}
                           style={{
                             width: "16px",
                             height: "16px",

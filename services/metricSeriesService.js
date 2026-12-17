@@ -2155,6 +2155,19 @@ export function extendPortalKeyDataFromSeries(
   if (!(Number(nextMeta.makingUpCosPct) > 0) && Number.isFinite(outRes.a112) && outRes.a112 > 0) {
     nextMeta.makingUpCosPct = outRes.a112;
   }
+  const hasMakingUpCos = Number(nextMeta.makingUpCosPct) > 0 || (Number(outRes.a112) || 0) > 0;
+  nextMeta.makingUpCosDeliveryPct = Number.isFinite(outRes.del111) && (outRes.del111 > 0 || hasMakingUpCos)
+    ? (hasMakingUpCos ? outRes.del111 : 1)
+    : (prevMeta.makingUpCosDeliveryPct !== undefined ? Number(prevMeta.makingUpCosDeliveryPct) : 1);
+  nextMeta.makingUpCosVat = typeof outRes.row111VatYes === "boolean" && hasMakingUpCos
+    ? (outRes.row111VatYes ? "Yes" : "No")
+    : (prevMeta.makingUpCosVat || (hasMakingUpCos ? "Yes" : "No"));
+  nextMeta.makingUpCosTiming = hasMakingUpCos && outRes.row111PayTiming
+    ? outRes.row111PayTiming
+    : (prevMeta.makingUpCosTiming || (hasMakingUpCos ? "Next" : "Curr"));
+  nextMeta.makingUpCosInvTiming = hasMakingUpCos && outRes.row111InvTiming
+    ? outRes.row111InvTiming
+    : (prevMeta.makingUpCosInvTiming || "Curr");
   nextMeta.profitShareBaseDel = padFyArr(prevMeta.profitShareBaseDel, outRes.R235 || []);
   nextMeta.profitShareBaseNonDel = padFyArr(prevMeta.profitShareBaseNonDel, outRes.R236 || []);
   nextMeta.profitShareCash = padFyArr(null, outRes.profitShareCashByMonth || []);
@@ -2162,6 +2175,14 @@ export function extendPortalKeyDataFromSeries(
   nextMeta.profitShareReleaseNonDel = padFyArr(null, outRes.profitShareReleaseNonDel || []);
   nextMeta.profitShareReleaseTotal = padFyArr(null, outRes.profitShareReleaseTotal || []);
   nextMeta.profitSharePayment = series.tenantKeyInfo?.profit_share_payment || prevMeta.profitSharePayment || "None";
+  const resolvedSpreadMethod = String(
+    series.tenantKeyInfo?.revenue_spread_method ||
+    prevMeta.revenueSpreadMethod ||
+    baseKeyData.revenueSpreadMethod ||
+    baseKeyData.splitMethod ||
+    "EvenByMonth"
+  ).trim();
+  nextMeta.revenueSpreadMethod = resolvedSpreadMethod;
 
   const prevNb = baseKeyData.nbtofind || {};
   const nextNbHeaders = { ...(prevNb.headers || {}) };
@@ -2246,17 +2267,32 @@ export function extendPortalKeyDataFromSeries(
 
   const tki = series.tenantKeyInfo || {};
   const corpTaxRaw = Number(tki?.key_info_extra?.corpTaxRate);
+  const resolvedCorpTax = Number.isFinite(corpTaxRaw) && corpTaxRaw > 0 && corpTaxRaw <= 1 ? corpTaxRaw : 0.25;
+  const rawCashTaxArr =
+    series.scopes?.performance?.taxRateCashByFy ||
+    series.result?.inputs?.performanceMeta?.taxRateCashByFy ||
+    null;
+  const taxRateCashByFy = Array.isArray(rawCashTaxArr) && rawCashTaxArr.length > 0
+    ? Array.from({ length: fyCount }, (_, fy) => {
+        const v = Number(rawCashTaxArr[Math.min(fy, rawCashTaxArr.length - 1)]);
+        return Number.isFinite(v) && v >= 0 && v <= 1 ? v : (Number.isFinite(corpTaxRaw) && corpTaxRaw > 0 && corpTaxRaw <= 1 ? corpTaxRaw : 0.2);
+      })
+    : null;
   const taxMeta = {
     vatRate: Number.isFinite(Number(tki.vat_rate)) ? Number(tki.vat_rate) : 0.2,
-    vatLagMonths: 1,
+    vatLagMonths: 2,
     vatQuarters: String(tki.vat_quarters || "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec").trim(),
-    corpTaxRate: Number.isFinite(corpTaxRaw) && corpTaxRaw > 0 && corpTaxRaw <= 1 ? corpTaxRaw : 0.25,
+    vatPaymentScheme: String(tki.vat_payment_scheme || "Accrual").trim(),
+    taxPaymentMethod: String(tki.tax_payment_method || "Standard").trim(),
+    corpTaxRate: resolvedCorpTax,
+    ...(taxRateCashByFy ? { taxRateCashByFy } : {}),
     corpTaxPaymentMonthOffset: 9,
   };
 
   return {
     ...baseKeyData,
     _horizonV: 4,
+    revenueSpreadMethod: resolvedSpreadMethod,
     horizon: {
       fyCount,
       fyStartIso: series.fyStartIso || series.fyCalendar?.fyStartIso || null,

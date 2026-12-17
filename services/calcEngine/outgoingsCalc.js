@@ -2085,6 +2085,10 @@ export function computeOutgoingsRollups({
     contr12_111ForCash,
     exp125_226ForCash,
     a112,
+    del111,
+    row111VatYes,
+    row111PayTiming,
+    row111InvTiming,
     del118,
     rechargedDelPct,
   };

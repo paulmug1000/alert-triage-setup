@@ -5104,7 +5104,13 @@ export function parsePortalJobsFromFormattedRows({
   let realLastRow = 1;
   for (let i = maxRow - 1; i >= 1; i--) {
     const r = rows[i] || [];
-    if ((r[0] && String(r[0]).trim() !== "") || (r[1] && String(r[1]).trim() !== "")) {
+    if (
+      (r[0] && String(r[0]).trim() !== "") ||
+      (r[1] && String(r[1]).trim() !== "") ||
+      (r[32] !== undefined && String(r[32]).trim() !== "") ||
+      (r[33] !== undefined && String(r[33]).trim() !== "") ||
+      (jobType === "Confirmed" && r[17] !== undefined && String(r[17]).trim() !== "")
+    ) {
       realLastRow = i + 1;
       break;
     }
@@ -5202,7 +5208,11 @@ export function parsePortalJobsFromFormattedRows({
         (row[17] !== undefined ? String(row[17]).trim() : ""))
       : "";
 
-    if (!client && !jobName) { i++; continue; }
+    const isParent = (revenue && String(revenue).trim() !== "" && Math.abs(parseMoneyLocal(revenue)) > 0.001) ||
+      (directCosts && String(directCosts).trim() !== "" && Math.abs(parseMoneyLocal(directCosts)) > 0.001) ||
+      (rechargedExpenses && String(rechargedExpenses).trim() !== "" && Math.abs(parseMoneyLocal(rechargedExpenses)) > 0.001);
+
+    if (!client && !jobName && !isParent) { i++; continue; }
 
     if (jobType === "Pipeline") {
       const copied =
@@ -5210,10 +5220,6 @@ export function parsePortalJobsFromFormattedRows({
         (row[107] !== undefined ? String(row[107]).trim() : "");
       if (["yes", "y", "true"].includes(String(copied).toLowerCase().trim())) { i++; continue; }
     }
-
-    const isParent = (revenue && String(revenue).trim() !== "" && Math.abs(parseMoneyLocal(revenue)) > 0.001) ||
-      (directCosts && String(directCosts).trim() !== "" && Math.abs(parseMoneyLocal(directCosts)) > 0.001) ||
-      (rechargedExpenses && String(rechargedExpenses).trim() !== "" && Math.abs(parseMoneyLocal(rechargedExpenses)) > 0.001);
 
     if (isParent) {
       const projectRetainer = getValueByHeader(row, ["project / retainer", "proj / ret"]) || "Project";
@@ -5225,7 +5231,8 @@ export function parsePortalJobsFromFormattedRows({
 
       let j = i + 1;
       const childRows = [];
-      while (j < realLastRow) {
+      const hasIdentityForChildren = Boolean(client) || Boolean(jobName);
+      while (hasIdentityForChildren && j < realLastRow) {
         const nextRow = rows[j] || [];
         const nextClient = getValueByHeader(nextRow, "client");
         const nextJobName = getValueByHeader(nextRow, ["job name", "job"]);

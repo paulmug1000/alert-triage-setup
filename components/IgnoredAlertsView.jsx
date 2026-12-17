@@ -171,7 +171,11 @@ export default function IgnoredAlertsView({
           </div>
         ) : (
           <div>
-            {filteredAlerts.map((a) => (
+            {filteredAlerts.map((a) => {
+              const ignoredTimestampLabel = a.ignoredAt
+                ? formatSeenTimestamp(a.ignoredAt)
+                : (a.lastSeen ? formatSeenTimestamp(a.lastSeen) : "—");
+              return (
               <div key={a.fingerprintHash} style={{
                 ...styles.ignoredAlertCard,
                 ...(a.status === "superseded" ? { background: "#fff8f2", borderColor: "#fed7aa" } : {}),
@@ -182,6 +186,19 @@ export default function IgnoredAlertsView({
                     <span style={{ fontSize: "11px", fontWeight: "600", padding: "2px 8px", borderRadius: "999px", background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe" }}>
                       {getReadableType(a)}
                     </span>
+                    {a.status === "superseded" && (
+                      <span style={{
+                        fontSize: "11px",
+                        fontWeight: "600",
+                        padding: "2px 8px",
+                        borderRadius: "999px",
+                        background: "#fff7ed",
+                        color: "#c2410c",
+                        border: "1px solid #fdba74",
+                      }}>
+                        Data changed since ignored
+                      </span>
+                    )}
                     {a.reviewAfterDate && (
                       <span style={{
                         fontSize: "11px",
@@ -200,7 +217,8 @@ export default function IgnoredAlertsView({
                     {a.alertSummary || "(no summary)"}
                   </div>
                   <div style={styles.ignoredAlertMeta}>
-                    {a.clientName} · {a.status === "superseded" ? "⚠ Data changed since ignored" : `Ignored ${a.lastSeen ? formatSeenTimestamp(a.lastSeen) : "—"}`}
+                    {a.clientName} · Ignored {ignoredTimestampLabel}
+                    {a.ignoredBy ? ` by ${a.ignoredBy}` : ""}
                   </div>
                   {a.ignoreReason && (
                     <div style={{ fontSize: "12px", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
@@ -224,7 +242,8 @@ export default function IgnoredAlertsView({
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
 

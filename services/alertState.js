@@ -16,6 +16,7 @@ import {
   matchesClientName,
   ADMIN_ONLY_ALERT_TYPES,
   toSheetDateFormat,
+  parseSheetDate,
   KNOWN_PROACTIVE_ALERT_TYPES,
   isPlaceholderInvoice,
   isPlaceholderExpense,
@@ -1605,9 +1606,12 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
   const cleanReviewAfterDate = /^\d{4}-\d{2}-\d{2}$/.test(String(reviewAfterDate || "").trim())
     ? String(reviewAfterDate).trim()
     : "";
-  const sessionUser = getSessionUser(req, res);
+  const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res)) || getSessionUser(req, res);
   try {
     await ensureAlertMemoryTab(sheets, acId);
+    const ignoredAtIso = new Date().toISOString();
+    const ignoredByEmail = String(sessionUser?.email || "").trim();
+    const ignoredByName = String(sessionUser?.name || "").trim();
     const batchHashes = alertsToIgnore.map(a => a?.fingerprintHash || buildAlertFingerprint(a)).filter(Boolean);
     const memoryRows = await queryAlertMemoryTargeted(sheets, acId, { hashes: batchHashes });
     const rowsToAppend = [];
@@ -1637,6 +1641,9 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
         job: String(alert.summary?.job || ""), flagType: alert.flagType || "",
         masterSheetId: alert.masterSheetId || "", crmJobName: crmIdentitySnap?.jobName || "",
         crmEndClient: crmIdentitySnap?.clientName || "", crmFields: crmIdentitySnap?.fields || null,
+        ignoredAt: ignoredAtIso,
+        ignoredByEmail,
+        ignoredByName,
         ...(cleanReviewAfterDate ? { reviewAfterDate: cleanReviewAfterDate } : {}),
       });
       if (memoryRow && (!memoryRow.clientName || !alert.clientName || matchesClientName(alert.clientName, memoryRow.clientName))) {
@@ -1697,7 +1704,8 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
       category: alertCat,
       action: "Alert(s) Ignored",
       summary: `Ignored ${alertsToIgnore.length} alert${alertsToIgnore.length > 1 ? "s" : ""} (${firstAlert?.clientName || "Client"}): ${ignoreReason || "No reason specified"}`,
-      details: { count: alertsToIgnore.length, ignoreReason, clientName: firstAlert?.clientName }
+      details: { count: alertsToIgnore.length, ignoreReason, clientName: firstAlert?.clientName },
+      userEmail: sessionUser?.email || "",
     });
 
     return res.status(200).json({ success: true, count: alertsToIgnore.length });
@@ -2589,6 +2597,27 @@ export async function handleUnignoreAlert(req, res, sheets) {
   }
 }
 
+export function parseIgnoredTimestampMs_(ts) {
+  if (!ts) return 0;
+  if (ts instanceof Date) {
+    const ms = ts.getTime();
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  const str = String(ts).trim();
+  if (!str) return 0;
+  if (str.includes("T") || /\d{1,2}:\d{2}/.test(str)) {
+    const parsed = Date.parse(str);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const sheetDate = parseSheetDate(str);
+  if (sheetDate) {
+    const ms = sheetDate.getTime();
+    if (Number.isFinite(ms)) return ms;
+  }
+  const fallback = Date.parse(str);
+  return Number.isFinite(fallback) ? fallback : 0;
+}
+
 export async function handleGetIgnoredAlerts(req, res, sheets) {
   const automationCommanderSheetId = req.body.automationCommanderSheetId || req.query.automationCommanderSheetId;
   if (!automationCommanderSheetId) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
@@ -2606,6 +2635,8 @@ export async function handleGetIgnoredAlerts(req, res, sheets) {
         const revDate = /^\d{4}-\d{2}-\d{2}$/.test(String(snap?.reviewAfterDate || "").trim())
           ? String(snap.reviewAfterDate).trim()
           : "";
+        const ignoredAt = String(snap?.ignoredAt || r.lastSeen || r.firstSeen || "").trim();
+        const ignoredBy = String(snap?.ignoredByName || snap?.ignoredByEmail || "").trim();
         return {
           fingerprintHash: r.fingerprintHash,
           alertType: r.alertType,
@@ -2615,6 +2646,8 @@ export async function handleGetIgnoredAlerts(req, res, sheets) {
           ignoreReason: r.ignoreReason,
           firstSeen: r.firstSeen,
           lastSeen: r.lastSeen,
+          ignoredAt,
+          ignoredBy,
           status: r.status,
           reviewAfterDate: revDate,
           isReviewDue: Boolean(revDate && revDate <= todayIso),
@@ -2634,6 +2667,15 @@ export async function handleGetIgnoredAlerts(req, res, sheets) {
         (allowSalaries || (a.alertType !== "salary_forecast_in_actual_month" && a.alertType !== "unlinked_commission_payee" && a.alertType !== "commission_payable_on_payment"))
       );
     }
+
+    ignoredAlerts.sort((a, b) => {
+      const bMs = parseIgnoredTimestampMs_(b.ignoredAt || b.lastSeen || b.firstSeen);
+      const aMs = parseIgnoredTimestampMs_(a.ignoredAt || a.lastSeen || a.firstSeen);
+      if (bMs !== aMs) return bMs - aMs;
+      const aActive = a.status === "ignored" ? 1 : 0;
+      const bActive = b.status === "ignored" ? 1 : 0;
+      return bActive - aActive;
+    });
 
     return res.status(200).json({ success: true, ignoredAlerts });
   } catch (err) {

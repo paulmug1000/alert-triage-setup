@@ -1373,7 +1373,7 @@ export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, r
                 .update({
                   status: oldStatus || "superseded",
                   ignore_reason: cleanUpdates.ignoreReason || "",
-                  last_seen: now,
+                  last_seen: lastSeenVal,
                   last_rechecked: lastRecheckedVal,
                 })
                 .eq("fingerprint_hash", oldHash)

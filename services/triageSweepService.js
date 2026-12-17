@@ -4880,11 +4880,18 @@ export async function handleRunFlagSweep(req, res, sheets) {
                       ...(existingSnap.actionedByName ? { actionedByName: existingSnap.actionedByName } : {}),
                       ...(existingSnap.actionKind ? { actionKind: existingSnap.actionKind } : {}),
                       ...(existingSnap.actionTaken ? { actionTaken: existingSnap.actionTaken } : {}),
+                      ...(existingSnap.ignoredAt ? { ignoredAt: existingSnap.ignoredAt } : {}),
+                      ...(existingSnap.ignoredByEmail ? { ignoredByEmail: existingSnap.ignoredByEmail } : {}),
+                      ...(existingSnap.ignoredByName ? { ignoredByName: existingSnap.ignoredByName } : {}),
+                      ...(existingSnap.reviewAfterDate ? { reviewAfterDate: existingSnap.reviewAfterDate } : {}),
                       ...(Array.isArray(existingSnap.furtherNotes) && existingSnap.furtherNotes.length > 0 ? { furtherNotes: existingSnap.furtherNotes } : {}),
                       ...(existingSnap.taskNote ? { taskNote: existingSnap.taskNote } : {}),
                     };
                     if (exRow.status === "accepted" && !mergedSnap.actionedAt && !mergedSnap.resolvedAt && exRow.lastSeen) {
                       mergedSnap.actionedAt = exRow.lastSeen;
+                    }
+                    if (exRow.status === "ignored" && !mergedSnap.ignoredAt && exRow.lastSeen) {
+                      mergedSnap.ignoredAt = exRow.lastSeen;
                     }
                   } catch (e) { }
                   await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {

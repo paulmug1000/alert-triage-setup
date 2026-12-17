@@ -655,6 +655,11 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       const alertSummary = alert.summary?.summary || alert.summary || mr?.alertSummary || `${alert.type || alert.flagType || "Alert"} - ${alert.clientName || ""}`.trim();
       const ignoreReason = option.title || "Accepted IGNORE option";
 
+      const callerUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
+      const ignoredAtIso = new Date().toISOString();
+      const ignoredByEmail = String(callerUser?.email || "").trim();
+      const ignoredByName = String(callerUser?.name || "").trim();
+
       let dataSnapshot = mr?.dataSnapshot || "";
       try {
         const existingSnap = JSON.parse(dataSnapshot || "{}");
@@ -663,14 +668,22 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           alertType: alert.type || alert.flagType || existingSnap.alertType || "",
           flagType: alert.flagType || existingSnap.flagType || "",
           masterSheetId: alert.masterSheetId || existingSnap.masterSheetId || "",
-          ignoredAt: new Date().toISOString(),
+          ignoredAt: ignoredAtIso,
+          ignoredByEmail,
+          ignoredByName,
           ignoreOptionTitle: option.title || ""
         });
       } catch (e) {
-        dataSnapshot = JSON.stringify({ alertType: alert.type || alert.flagType || "", flagType: alert.flagType || "", masterSheetId: alert.masterSheetId || "" });
+        dataSnapshot = JSON.stringify({
+          alertType: alert.type || alert.flagType || "",
+          flagType: alert.flagType || "",
+          masterSheetId: alert.masterSheetId || "",
+          ignoredAt: ignoredAtIso,
+          ignoredByEmail,
+          ignoredByName,
+        });
       }
 
-      const callerUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
       const ownership = checkAlertMemoryRowOwnership_(mr, {
         alertClientName: alert.clientName || "",
         callerUser,

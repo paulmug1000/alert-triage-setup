@@ -327,3 +327,58 @@ test("Cat95.12: preserveLastSeen helper, sweep timestamp preservation, handleRes
   assert.ok(backfillSrc.includes('process.argv.includes("--apply")'), "Backfill script must default to dry-run with --apply opt-in");
   assert.equal(/\.select\(\s*["']\*["']\s*\)/.test(backfillSrc), false, "Backfill script must never use .select('*')");
 });
+
+test("Cat95.13: Ignored alerts sort newest-first across mixed timestamp formats and always render ignored date/time", async () => {
+  const { parseIgnoredTimestampMs_ } = await import("../../services/alertState.js");
+
+  const tsNewest = parseIgnoredTimestampMs_("2026-12-17T15:49:27.721Z");
+  const tsEarlierToday = parseIgnoredTimestampMs_("2026-12-17T11:23:05.507Z");
+  const tsAug = parseIgnoredTimestampMs_("2026-08-23");
+  const tsApr = parseIgnoredTimestampMs_("10-Apr-2026");
+  const tsMar = parseIgnoredTimestampMs_("25-Mar-2026");
+  const tsEmpty = parseIgnoredTimestampMs_("");
+
+  assert.ok(tsNewest > tsEarlierToday, "Later ISO timestamp must sort before earlier ISO timestamp");
+  assert.ok(tsEarlierToday > tsAug, "ISO timestamp must sort before older YYYY-MM-DD date");
+  assert.ok(tsAug > tsApr, "August date must sort before April d-Mmm-yyyy date");
+  assert.ok(tsApr > tsMar, "April date must sort before March d-Mmm-yyyy date");
+  assert.equal(tsEmpty, 0);
+
+  const stateSrc = readRel("services/alertState.js");
+  assert.match(
+    stateSrc,
+    /export async function handleBulkIgnoreAlerts[\s\S]*?resolveLiveSessionUser[\s\S]*?ignoredAt:\s*ignoredAtIso[\s\S]*?ignoredByEmail[\s\S]*?ignoredByName[\s\S]*?userEmail:\s*sessionUser\?\.email \|\| ""/
+  );
+  assert.match(
+    stateSrc,
+    /export async function handleGetIgnoredAlerts[\s\S]*?ignoredAt[\s\S]*?ignoredBy[\s\S]*?ignoredAlerts\.sort\([\s\S]*?parseIgnoredTimestampMs_/
+  );
+
+  const actionsSrc = readRel("services/triageActionsService.js");
+  assert.match(
+    actionsSrc,
+    /option\.matchType === "ignore"[\s\S]*?ignoredAt:\s*ignoredAtIso[\s\S]*?ignoredByEmail[\s\S]*?ignoredByName/
+  );
+
+  const sweepSrc = readRel("services/triageSweepService.js");
+  assert.match(
+    sweepSrc,
+    /existingSnap\.ignoredAt[\s\S]*?existingSnap\.ignoredByEmail[\s\S]*?existingSnap\.ignoredByName[\s\S]*?existingSnap\.reviewAfterDate[\s\S]*?exRow\.status === "ignored" && !mergedSnap\.ignoredAt && exRow\.lastSeen[\s\S]*?mergedSnap\.ignoredAt = exRow\.lastSeen/
+  );
+
+  const memSrc = readRel("services/alertMemory.js");
+  assert.match(
+    memSrc,
+    /status:\s*oldStatus \|\| "superseded"[\s\S]*?last_seen:\s*lastSeenVal/
+  );
+
+  const ignoredViewSrc = readRel("components/IgnoredAlertsView.jsx");
+  assert.ok(ignoredViewSrc.includes("formatSeenTimestamp(a.ignoredAt)"), "IgnoredAlertsView must prefer a.ignoredAt");
+  assert.ok(ignoredViewSrc.includes("formatSeenTimestamp(a.lastSeen)"), "IgnoredAlertsView must fall back to a.lastSeen");
+  assert.ok(ignoredViewSrc.includes("Ignored {ignoredTimestampLabel}"), "IgnoredAlertsView must render ignored timestamp unconditionally");
+  assert.doesNotMatch(
+    ignoredViewSrc,
+    /a\.status === "superseded"\s*\?\s*["']⚠ Data changed since ignored["']/,
+    "IgnoredAlertsView must not replace the ignored timestamp with the superseded notice"
+  );
+});

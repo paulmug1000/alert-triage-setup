@@ -68,6 +68,15 @@ import {
   parseOutgoingsHeaderMonthDate_,
   repairCrossMonthPlaceholderNote_,
 } from "./nativeExpenseAutomatorService.js";
+import { parseBtbConversationsCell, DEFAULT_BTB_CONVERSATIONS_CELL } from "../utils/btbTasksHelpers.js";
+
+function resolveDeliveredTargetCoord_(ctx) {
+  const rawCell = ctx?.metadata?.btb_conversations_cell || DEFAULT_BTB_CONVERSATIONS_CELL;
+  const parsed = parseBtbConversationsCell(rawCell);
+  if (!parsed.ok) return { row0: 80, col0: 3 };
+  if (parsed.tabName !== "Delivered") return null;
+  return { row0: parsed.row0, col0: parsed.col0 };
+}
 
 export { BRIDGE_RELATIONAL_SYNC_TABLES };
 
@@ -1113,7 +1122,9 @@ export function isCellInEditableBridgePosition(tabName, row0, col0, options = {}
   }
 
   if (tabName === "Delivered") {
-    return row0 === 80 && col0 === 3;
+    if (options.deliveredTargetCoord === null) return false;
+    const target = options.deliveredTargetCoord || { row0: 80, col0: 3 };
+    return row0 === target.row0 && col0 === target.col0;
   }
 
   if (tabName === "Performance") {
@@ -1381,6 +1392,7 @@ export function computeThreeWayTabMerge({
   directRelationalProjection = false,
   sheetUnchanged = false,
   authorizedRowReorder = null,
+  deliveredTargetCoord = undefined,
 }) {
   const isOutboundOnly = !allowInbound || BRIDGE_OUTBOUND_ONLY_SET.has(tabName);
   const effectiveForceHeal =
@@ -1590,6 +1602,7 @@ export function computeThreeWayTabMerge({
       const isEditablePos = isCellInEditableBridgePosition(tabName, r, c, {
         isJobCosting,
         headerRow,
+        deliveredTargetCoord,
       });
       const isMissingBudgetColFHealCandidate =
         tabName === "Budget" &&
@@ -2038,6 +2051,7 @@ export function computeThreeWayTabMerge({
         const allowed = isCellAllowedForOutboundBridgeWrite(tabName, r, c, sheetForm, nextCandidate, {
           isJobCosting,
           headerRow,
+          deliveredTargetCoord,
           allowBudgetEaRowWrite: isBudgetEaRowWriteCandidate,
           allowOverrideEditableFormula:
             didSupaOverrideEditableFormula ||
@@ -2133,7 +2147,7 @@ export function computeThreeWayTabMerge({
       }
       if (
         directRelationalProjection &&
-        !isCellInEditableBridgePosition(tabName, coords.r0, coords.c0, { isJobCosting, headerRow })
+        !isCellInEditableBridgePosition(tabName, coords.r0, coords.c0, { isJobCosting, headerRow, deliveredTargetCoord })
       ) {
         if (safeBaseNotes[k]) nextBaselineNotes[k] = safeBaseNotes[k];
         continue;
@@ -4830,13 +4844,17 @@ export async function checkAndSyncClientSheetBridge(
             return [tName, null];
           })
         );
+        const deliveredTargetCoord = resolveDeliveredTargetCoord_(ctx);
+        const fallbackDeliveredVal = deliveredTargetCoord
+          ? baseline.tabs?.Delivered?.values?.[deliveredTargetCoord.row0]?.[deliveredTargetCoord.col0]
+          : undefined;
         if (isDirectSqlCodec || codecMode === "shadow") {
           preloadedDirectBatch = await projectRelationalTabsForBridge(
             ctx,
             tabsToLoad.filter((t) => BRIDGE_ALL_SYNCED_TABS.includes(t) || t === "OutgNotes"),
             {
               includeNotes: true,
-              fallbackDeliveredD81: baseline.tabs?.Delivered?.values?.[80]?.[3],
+              fallbackDeliveredD81: fallbackDeliveredVal,
               keyInfoBaselineGrid: baseline.tabs?.KeyInfo?.values || null,
             }
           ).catch((projErr) => {
@@ -4922,12 +4940,15 @@ export async function checkAndSyncClientSheetBridge(
 
         const curRev = getTabWriteRevision_(ctx.clientName, "client", tabName);
         const hasFreshPreload = Boolean(preloadedSupaByTab[tabName]) && preloadedRevByTab[tabName] === curRev;
+        const deliveredTargetCoordForLoop = resolveDeliveredTargetCoord_(ctx);
         const supaRec = hasFreshPreload
           ? preloadedSupaByTab[tabName]
           : await loadBridgeProjectedTabRecord_(ctx, tabName, rawSheets, {
               includeNotes: true,
               preloadedDirectBatch,
-              fallbackDeliveredD81: baseline.tabs?.Delivered?.values?.[80]?.[3],
+              fallbackDeliveredD81: deliveredTargetCoordForLoop
+                ? baseline.tabs?.Delivered?.values?.[deliveredTargetCoordForLoop.row0]?.[deliveredTargetCoordForLoop.col0]
+                : undefined,
               keyInfoBaselineGrid: baseline.tabs?.KeyInfo?.values || null,
             }).catch(() => null);
         if (!supaRec) continue;
@@ -4977,6 +4998,7 @@ export async function checkAndSyncClientSheetBridge(
           directRelationalProjection: isDirectSqlCodec,
           sheetUnchanged: Boolean(hasExistingBaselineTab && initialSheetUnchanged),
           authorizedRowReorder: activeReordersByTab?.[tabName] || null,
+          deliveredTargetCoord: resolveDeliveredTargetCoord_(ctx),
         });
         if (tabName === "Outgoings" && Array.isArray(merge.inboundNoteChanges) && merge.inboundNoteChanges.length > 0) {
           normalizeInboundOutgoingsCopiedPlaceholders_(merge, {
@@ -6100,9 +6122,12 @@ export async function pushSupabaseClientToSheet(clientName, options = {}) {
         .maybeSingle();
       pushCommissionsEnabled = Boolean(pushTkiRow?.key_info_extra?.commissions?.enabled);
     }
+    const deliveredTargetCoordForPush = resolveDeliveredTargetCoord_(ctx);
     const directBatch = await projectRelationalTabsForBridge(ctx, tabsToSync, {
       includeNotes: true,
-      fallbackDeliveredD81: existingPushBase?.tabs?.Delivered?.values?.[80]?.[3],
+      fallbackDeliveredD81: deliveredTargetCoordForPush
+        ? existingPushBase?.tabs?.Delivered?.values?.[deliveredTargetCoordForPush.row0]?.[deliveredTargetCoordForPush.col0]
+        : undefined,
       keyInfoBaselineGrid: existingPushBase?.tabs?.KeyInfo?.values || null,
     });
 
@@ -6199,6 +6224,7 @@ export async function pushSupabaseClientToSheet(clientName, options = {}) {
         externallyLinkedCells: extLinksByTab[tabName]?.size ? extLinksByTab[tabName] : null,
         formulaOverrideCells: formulaOverridesByTab[tabName]?.size ? formulaOverridesByTab[tabName] : null,
         directRelationalProjection: true,
+        deliveredTargetCoord: deliveredTargetCoordForPush,
       });
       if (tabName === "Confirmed" || tabName === "Pipeline" || tabName === "Outgoings") {
         pushJobMergeResults.push({ tabName, merge, supaRec, sheetTab });

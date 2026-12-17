@@ -24,11 +24,11 @@ const GLOBAL_STYLES = `
   }
   .refresh-btn:active:not(:disabled) { transform: scale(0.92); }
   .refresh-btn:disabled { cursor: wait !important; opacity: 0.7; }
-  .pma-edit-subbar, .pma-views-subbar {
+  .pma-edit-subbar, .pma-views-subbar, .pma-admintools-subbar {
     -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
   }
-  .pma-edit-subbar::-webkit-scrollbar, .pma-views-subbar::-webkit-scrollbar {
+  .pma-edit-subbar::-webkit-scrollbar, .pma-views-subbar::-webkit-scrollbar, .pma-admintools-subbar::-webkit-scrollbar {
     display: none;
   }
   .triage-btn { transition: filter 0.15s, transform 0.1s, background 0.15s, box-shadow 0.15s !important; }
@@ -47,7 +47,8 @@ const GLOBAL_STYLES = `
     .pma-pulse-dropdown a:hover,
     .pma-manage-dropdown a:hover,
     .pma-edit-dropdown a:hover,
-    .pma-views-dropdown a:hover {
+    .pma-views-dropdown a:hover,
+    .pma-adminTools-dropdown a:hover {
       background: #f0f7ff !important;
       color: #0047AB !important;
     }
@@ -291,6 +292,7 @@ const GLOBAL_STYLES = `
     .pma-navbar,
     .pma-edit-subbar,
     .pma-views-subbar,
+    .pma-admintools-subbar,
     .pma-managed-banner,
     .pma-page-container {
       padding-left: max(2.5rem, calc(env(safe-area-inset-left, 0px) + 1.25rem)) !important;
@@ -346,7 +348,7 @@ if (typeof document !== "undefined") {
 export default function NavShell({
   activeNav, activeViewTab = "fyPerformance", onSelectViewTab,
   onHome, onAlerts, onOverview, onNotes, onActivity, onAppLog,
-  onOutgoings, onPassThrough, onInvoices, onRetainers, onJobs, onSalaries, onCommissions, onExpenses, onNBToFind, onBudget, onCash, onVat, onViews, onTools, onIntegrations, onSetup, onSettings, onCrossCheck, onDb,
+  onOutgoings, onPassThrough, onInvoices, onRetainers, onJobs, onSalaries, onCommissions, onExpenses, onNBToFind, onBudget, onCash, onVat, onViews, onTools, onIntegrations, onSetup, onSettings, onCrossCheck, onClientTasks, onDb,
   homeAlertCount, homeWarning = false, notesCount = 0, integrationsCount, user, onLogout, clients = [],
   managedClient, activeEditClient, onSelectManagedClient, onClearManagedClient,
   isSingleClientUser: propIsSingleClientUser, singleClient: propSingleClient,
@@ -365,6 +367,7 @@ export default function NavShell({
   const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
   const [editDropdownOpen, setEditDropdownOpen] = useState(false);
   const [viewsDropdownOpen, setViewsDropdownOpen] = useState(false);
+  const [adminToolsDropdownOpen, setAdminToolsDropdownOpen] = useState(false);
   const [mobileExpandedGroup, setMobileExpandedGroup] = useState(null);
   const [navigatingPulseClient, setNavigatingPulseClient] = useState(null);
   const [portalClients, setPortalClients] = useState(() => (clients && clients.length > 0 ? clients : []));
@@ -440,7 +443,7 @@ export default function NavShell({
 
   // Close dropdowns when clicking outside
   useEffect(() => {
-    if (!showMore && !manageDropdownOpen && !pulseDropdownOpen && !profileDropdownOpen && !editDropdownOpen && !viewsDropdownOpen) return;
+    if (!showMore && !manageDropdownOpen && !pulseDropdownOpen && !profileDropdownOpen && !editDropdownOpen && !viewsDropdownOpen && !adminToolsDropdownOpen) return;
     const close = (e) => {
       if (showMore && !e.target.closest(".nav-more-dropdown") && !e.target.closest(".nav-more-btn")) {
         setShowMore(false);
@@ -460,6 +463,9 @@ export default function NavShell({
       if (viewsDropdownOpen && !e.target.closest(".pma-views-dropdown") && !e.target.closest(".pma-nav-dropdown-btn-views")) {
         setViewsDropdownOpen(false);
       }
+      if (adminToolsDropdownOpen && !e.target.closest(".pma-adminTools-dropdown") && !e.target.closest(".pma-nav-dropdown-btn-adminTools")) {
+        setAdminToolsDropdownOpen(false);
+      }
     };
     const handleKey = (e) => {
       if (e.key === "Escape") {
@@ -471,6 +477,7 @@ export default function NavShell({
         setProfileDropdownOpen(false);
         setEditDropdownOpen(false);
         setViewsDropdownOpen(false);
+        setAdminToolsDropdownOpen(false);
       }
     };
     document.addEventListener("mousedown", close);
@@ -479,7 +486,7 @@ export default function NavShell({
       document.removeEventListener("mousedown", close);
       document.removeEventListener("keydown", handleKey, true);
     };
-  }, [showMore, manageDropdownOpen, pulseDropdownOpen, profileDropdownOpen, editDropdownOpen, viewsDropdownOpen]);
+  }, [showMore, manageDropdownOpen, pulseDropdownOpen, profileDropdownOpen, editDropdownOpen, viewsDropdownOpen, adminToolsDropdownOpen]);
 
   const handleSelectPulseClient = (client) => {
     if (!client || navigatingPulseClient) return;
@@ -649,7 +656,15 @@ export default function NavShell({
     { key: "setup", label: "Setup", handler: onSetup },
     { key: "activity", label: "Activity", handler: onActivity || onAppLog },
     { key: "settings", label: "Settings", handler: onSettings },
-    ...(isAdmin ? [{ key: "crosscheck", label: "Check", handler: onCrossCheck }] : []),
+    ...(isAdmin ? [{
+      key: "adminTools",
+      label: "Tools",
+      isDropdown: true,
+      children: [
+        { key: "crosscheck", label: "Cross-check", handler: onCrossCheck },
+        { key: "clientTasks", label: "Client-specific tasks", handler: onClientTasks },
+      ],
+    }] : []),
     ...(isAdmin ? [{ key: "db", label: "DB", handler: onDb }] : []),
   ];
 
@@ -657,6 +672,8 @@ export default function NavShell({
   const isEditSubActive = Boolean(editGroupItem?.children?.some((c) => isChildActive(c)));
   const viewsGroupItem = allNavItems.find((n) => n.key === "views");
   const isViewsSubActive = activeNav === "views";
+  const adminToolsGroupItem = allNavItems.find((n) => n.key === "adminTools");
+  const isAdminToolsSubActive = Boolean(adminToolsGroupItem?.children?.some((c) => isChildActive(c)));
 
   if (navigatingPulseClient) {
     return (
@@ -714,6 +731,7 @@ export default function NavShell({
                       setProfileDropdownOpen(false);
                       setEditDropdownOpen(false);
                       setViewsDropdownOpen(false);
+                      setAdminToolsDropdownOpen(false);
                     }}
                     style={{
                       background: managedClient ? "#ffffff" : "rgba(255, 255, 255, 0.72)",
@@ -920,6 +938,7 @@ export default function NavShell({
                       setManageDropdownOpen(false);
                       setEditDropdownOpen(false);
                       setViewsDropdownOpen(false);
+                      setAdminToolsDropdownOpen(false);
                     }
                   }}
                   style={{
@@ -1098,6 +1117,7 @@ export default function NavShell({
                   setProfileDropdownOpen(false);
                   setEditDropdownOpen(false);
                   setViewsDropdownOpen(false);
+                  setAdminToolsDropdownOpen(false);
                   pmaHelp.openHelpDrawer();
                 }}
                 style={{
@@ -1146,6 +1166,7 @@ export default function NavShell({
                   setManageDropdownOpen(false);
                   setEditDropdownOpen(false);
                   setViewsDropdownOpen(false);
+                  setAdminToolsDropdownOpen(false);
                 }}
                 style={{
                   background: "#0047AB",
@@ -1291,14 +1312,24 @@ export default function NavShell({
         {!isMobile && allNavItems.map((item) => {
           if (item.isDropdown) {
             const isSubActive = item.children.some((c) => isChildActive(c));
-            const isOpen = item.key === "edit" ? editDropdownOpen : viewsDropdownOpen;
+            const isOpen = item.key === "edit"
+              ? editDropdownOpen
+              : item.key === "views"
+                ? viewsDropdownOpen
+                : adminToolsDropdownOpen;
             const toggleOpen = () => {
               if (item.key === "edit") {
                 setEditDropdownOpen((v) => !v);
                 setViewsDropdownOpen(false);
-              } else {
+                setAdminToolsDropdownOpen(false);
+              } else if (item.key === "views") {
                 setViewsDropdownOpen((v) => !v);
                 setEditDropdownOpen(false);
+                setAdminToolsDropdownOpen(false);
+              } else {
+                setAdminToolsDropdownOpen((v) => !v);
+                setEditDropdownOpen(false);
+                setViewsDropdownOpen(false);
               }
               setManageDropdownOpen(false);
               setPulseDropdownOpen(false);
@@ -1306,7 +1337,8 @@ export default function NavShell({
             };
             const closeOpen = () => {
               if (item.key === "edit") setEditDropdownOpen(false);
-              else setViewsDropdownOpen(false);
+              else if (item.key === "views") setViewsDropdownOpen(false);
+              else setAdminToolsDropdownOpen(false);
             };
             return (
               <div key={item.key} style={{ position: "relative", display: "flex", alignItems: "stretch" }}>
@@ -1474,6 +1506,7 @@ export default function NavShell({
                   if (next) {
                     if (isEditSubActive) setMobileExpandedGroup("edit");
                     else if (isViewsSubActive) setMobileExpandedGroup("views");
+                    else if (isAdminToolsSubActive) setMobileExpandedGroup("adminTools");
                   }
                   return next;
                 });
@@ -1689,6 +1722,71 @@ export default function NavShell({
             Views:
           </span>
           {viewsGroupItem.children.map((sub) => {
+            const active = isChildActive(sub);
+            return (
+              <a
+                key={sub.key}
+                href={getChildHref(sub)}
+                onClick={(e) => handleNavClick(e, sub.handler)}
+                style={{
+                  padding: "4px 11px",
+                  borderRadius: "6px",
+                  fontSize: "12.5px",
+                  fontWeight: active ? 600 : 500,
+                  color: active ? "#ffffff" : "#475569",
+                  background: active ? "#0047AB" : "transparent",
+                  boxShadow: active ? "0 1px 2px rgba(0, 71, 171, 0.2)" : "none",
+                  textDecoration: "none",
+                  whiteSpace: "nowrap",
+                  transition: "all 0.15s ease",
+                }}
+                onMouseEnter={(e) => {
+                  if (!active) {
+                    e.currentTarget.style.background = "#ffffff";
+                    e.currentTarget.style.color = "#0047AB";
+                  }
+                }}
+                onMouseLeave={(e) => {
+                  if (!active) {
+                    e.currentTarget.style.background = "transparent";
+                    e.currentTarget.style.color = "#475569";
+                  }
+                }}
+              >
+                {sub.label}
+              </a>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Persistent Tools Sub-Navigation Bar when viewing any admin Tools screen */}
+      {isAdmin && isAdminToolsSubActive && adminToolsGroupItem && (
+        <div
+          className="pma-admintools-subbar"
+          style={{
+            background: "#f1f5f9",
+            borderBottom: "1px solid #e2e8f0",
+            padding: isMobile ? "7px 16px" : "7px max(32px, calc((100% - 1440px) / 2 + 32px))",
+            display: "flex",
+            alignItems: "center",
+            gap: "6px",
+            overflowX: "auto",
+            boxSizing: "border-box",
+          }}
+        >
+          <span
+            style={{
+              fontSize: "11.5px",
+              fontWeight: 600,
+              color: "#64748b",
+              marginRight: "4px",
+              whiteSpace: "nowrap",
+            }}
+          >
+            Tools:
+          </span>
+          {adminToolsGroupItem.children.map((sub) => {
             const active = isChildActive(sub);
             return (
               <a

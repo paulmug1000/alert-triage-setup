@@ -39,6 +39,8 @@ test("getPmaPageTitle resolves auth gate, Pulse-only redirect, and core PMA view
   assert.equal(getPmaPageTitle({ activeNav: "settings" }), "PMA - Settings");
   assert.equal(getPmaPageTitle({ activeNav: "crosscheck", isAdmin: true }), "PMA - Cross-check");
   assert.equal(getPmaPageTitle({ activeNav: "crosscheck", isAdmin: false }), "PMA - Home");
+  assert.equal(getPmaPageTitle({ activeNav: "clientTasks", isAdmin: true }), "PMA - Client-specific tasks");
+  assert.equal(getPmaPageTitle({ activeNav: "clientTasks", isAdmin: false }), "PMA - Home");
   assert.equal(getPmaPageTitle({ activeNav: "db", isAdmin: true }), "PMA - DB");
   assert.equal(getPmaPageTitle({ activeNav: "db", isAdmin: false }), "PMA - Home");
 });

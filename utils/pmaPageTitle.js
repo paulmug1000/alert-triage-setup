@@ -146,6 +146,8 @@ export function getPmaPageTitle({
       return "PMA - Settings";
     case "crosscheck":
       return isAdmin ? "PMA - Cross-check" : "PMA - Home";
+    case "clientTasks":
+      return isAdmin ? "PMA - Client-specific tasks" : "PMA - Home";
     case "db":
       return isAdmin ? "PMA - DB" : "PMA - Home";
     case "help":

@@ -2144,10 +2144,10 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-admin-crosscheck",
     category: "admin-tools",
-    title: "Accounting Cross-check (Admin)",
+    title: "Tools > Cross-check (Admin)",
     summary: "Verifying monthly P&L, cash, debtors, creditors, and VAT totals between Pulse and the accounting platform.",
     screens: ["crosscheck"],
-    keywords: ["cross-check", "crosscheck", "reconciliation", "xero", "quickbooks", "admin"],
+    keywords: ["tools", "cross-check", "crosscheck", "reconciliation", "xero", "quickbooks", "admin"],
     adminOnly: true,
     sections: [
       {
@@ -2155,7 +2155,23 @@ export const PMA_HELP_ARTICLES = [
         body: "Runs side-by-side comparisons of Revenue, Cost of Sales, Overheads, Net Profit, Bank Cash, Trade Debtors, Trade Creditors, and VAT balances against the live accounting API for any month.",
       },
     ],
-    relatedArticles: ["pma-admin-db-and-system", "pma-eom-cashflow-recon"],
+    relatedArticles: ["pma-admin-client-tasks", "pma-admin-db-and-system", "pma-eom-cashflow-recon"],
+  },
+  {
+    id: "pma-admin-client-tasks",
+    category: "admin-tools",
+    title: "Tools > Client-specific tasks (Admin)",
+    summary: "Guided admin workflows for bespoke client spreadsheets, monthly close routines, and partner reporting.",
+    screens: ["clientTasks"],
+    keywords: ["tools", "client-specific tasks", "beyond the blueprint", "btb", "bd fees", "dashnos", "win fees", "admin"],
+    adminOnly: true,
+    sections: [
+      {
+        heading: "Beyond the Blueprint workflow",
+        body: "Provides a step-by-step review and approval process for Beyond the Blueprint monthly close tasks, BD fees reconciliation against Xero, partner win fee accruals, potential month-end invoice summaries, and active conversation count syncing.",
+      },
+    ],
+    relatedArticles: ["pma-admin-crosscheck", "pma-admin-db-and-system"],
   },
   {
     id: "pma-admin-db-and-system",
@@ -2231,7 +2247,8 @@ const NAV_LABELS = new Map([
   ["activity", "Activity"],
   ["appLog", "Activity"],
   ["settings", "Settings"],
-  ["crosscheck", "Check"],
+  ["crosscheck", "Cross-check"],
+  ["clientTasks", "Client-specific tasks"],
   ["db", "DB"],
   ["help", "Help centre"],
 ]);

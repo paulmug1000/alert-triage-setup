@@ -104,6 +104,7 @@ const SERVER_ONLY_IMPORTS = [
   "commissionsService",
   "employeeBonusesSchemaStatus",
   "employeeBonusesService",
+  "btbTasksService",
 ];
 
 const STAGE3_AUTOMATOR_FORBIDDEN_TOKENS = [

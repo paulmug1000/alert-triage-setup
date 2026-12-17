@@ -50,6 +50,7 @@ import {
 } from "../calcEngine/statementsCalc.js";
 import { isOverridableJobCostingDefaultFormula_ } from "../formulaOverrideHelper.js";
 import { isJobCostingStyle } from "../../utils/helpers.js";
+import { parseBtbConversationsCell, DEFAULT_BTB_CONVERSATIONS_CELL } from "../../utils/btbTasksHelpers.js";
 import {
   getBudgetColFyIdx,
   getBudgetFyMetaCols,
@@ -198,11 +199,16 @@ function clearUnoccupiedBudgetInputs_(valuesGrid, formulasGrid, notesGrid, rowsT
   }
 }
 
-function buildDeliveredGridForBridge_(countVal) {
-  const valuesGrid = Array.from({ length: 81 }, () => []);
+function buildDeliveredGridForBridge_(countVal, targetCoord = { row0: 80, col0: 3 }) {
+  if (!targetCoord || !Number.isInteger(targetCoord.row0) || !Number.isInteger(targetCoord.col0)) {
+    return [];
+  }
+  const valuesGrid = Array.from({ length: targetCoord.row0 + 1 }, () => []);
   valuesGrid[0] = [];
   if (countVal !== undefined && countVal !== null && countVal !== "") {
-    valuesGrid[80] = ["", "", "", Number.isFinite(Number(countVal)) ? Number(countVal) : countVal];
+    const row = Array.from({ length: targetCoord.col0 }, () => "");
+    row[targetCoord.col0] = Number.isFinite(Number(countVal)) ? Number(countVal) : countVal;
+    valuesGrid[targetCoord.row0] = row;
   }
   return valuesGrid;
 }
@@ -1020,15 +1026,24 @@ export async function projectRelationalTabsForBridge(
     }
 
     if (tabName === "Delivered") {
-      const metaCount = deliveredMetaRes?.data?.metadata?.btb_conversations_count;
+      const meta = deliveredMetaRes?.data?.metadata || ctx.metadata || {};
+      const parsedCell = parseBtbConversationsCell(meta.btb_conversations_cell || DEFAULT_BTB_CONVERSATIONS_CELL);
+      const isDeliveredTabTarget = !parsedCell.ok || parsedCell.tabName === "Delivered";
+      const targetCoord = isDeliveredTabTarget
+        ? {
+            row0: parsedCell.ok ? parsedCell.row0 : 80,
+            col0: parsedCell.ok ? parsedCell.col0 : 3,
+          }
+        : null;
+      const metaCount = meta.btb_conversations_count;
       const effectiveCount =
         metaCount !== undefined && metaCount !== null ? metaCount : fallbackDeliveredD81;
-      const deliveredVals = buildDeliveredGridForBridge_(effectiveCount);
+      const deliveredVals = buildDeliveredGridForBridge_(effectiveCount, targetCoord);
       outByTab[tabName] = {
         sheet_role: "client",
         tab_name: tabName,
         row_count: deliveredVals.length,
-        col_count: 4,
+        col_count: targetCoord ? Math.max(4, targetCoord.col0 + 1) : 4,
         values_grid: deliveredVals,
         formulas_grid: !valuesOnly ? deliveredVals : [],
         notes_grid: {},

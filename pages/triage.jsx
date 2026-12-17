@@ -48,6 +48,7 @@ const ClientNotesView = dynamic(() => import("../components/ClientNotesView"), {
 const ToolsView = dynamic(() => import("../components/ToolsView"), { loading: () => <PmaSetupOverviewSkeleton standalone /> });
 const SettingsView = dynamic(() => import("../components/SettingsView"), { loading: () => <PmaSetupOverviewSkeleton standalone /> });
 const CrossCheckView = dynamic(() => import("../components/CrossCheckView"), { ssr: false, loading: () => <PmaSetupOverviewSkeleton standalone /> });
+const ClientTasksView = dynamic(() => import("../components/ClientTasksView"), { ssr: false, loading: () => <PmaSetupOverviewSkeleton standalone /> });
 const DbView = dynamic(() => import("../components/DbView"), { loading: () => <PmaSetupOverviewSkeleton standalone /> });
 const IntegrationsView = dynamic(() => import("../components/IntegrationsView"), { loading: () => <PmaIntegrationsSkeleton /> });
 const SetupView = dynamic(() => import("../components/SetupView"), { loading: () => <PmaSetupOverviewSkeleton standalone /> });
@@ -175,7 +176,7 @@ function TriageSystemContent({
 
   const [screen, setScreen] = useState("initial");
   const [activeNav, setActiveNav] = useState(() => {
-    const normalizeNav = (n) => (n === "vat" ? "taxes" : n === "tasks" ? "alerts" : n);
+    const normalizeNav = (n) => (n === "vat" ? "taxes" : n === "tasks" ? "alerts" : n === "client-tasks" ? "clientTasks" : n);
     if (initialNav) return normalizeNav(initialNav);
     if (initialQuery && typeof initialQuery === "object") {
       if (initialQuery.integration) return "integrations";
@@ -238,7 +239,7 @@ function TriageSystemContent({
     return "alerts";
   });
   useEffect(() => {
-    if (!authChecking && isAuthenticated && !isAdmin && activeNav === "db") {
+    if (!authChecking && isAuthenticated && !isAdmin && (activeNav === "db" || activeNav === "crosscheck" || activeNav === "clientTasks")) {
       setActiveNav("home");
     }
   }, [authChecking, isAuthenticated, isAdmin, activeNav]);
@@ -284,6 +285,13 @@ function TriageSystemContent({
     if (typeof window !== "undefined") {
       const p = new URLSearchParams(window.location.search);
       return p.get("month") || "";
+    }
+    return "";
+  });
+  const [clientTasksClientName, setClientTasksClientName] = useState(() => {
+    if (typeof window !== "undefined") {
+      const p = new URLSearchParams(window.location.search);
+      return p.get("client") || "";
     }
     return "";
   });
@@ -342,7 +350,7 @@ function TriageSystemContent({
         setActiveNav("alerts");
         setAlertsTab(query.filter === "resolved" ? "actioned" : "snoozed");
       } else {
-        setActiveNav(query.nav === "vat" ? "taxes" : query.nav);
+        setActiveNav(query.nav === "vat" ? "taxes" : query.nav === "client-tasks" ? "clientTasks" : query.nav);
         if ((query.nav === "alerts" || asPath.toLowerCase().includes("/alerts")) && typeof query.tab === "string" && VALID_ALERTS_TABS.has(query.tab)) {
           setAlertsTab(query.tab);
         }
@@ -353,6 +361,7 @@ function TriageSystemContent({
       setSettingsClientName(query.client);
       setDbClientName(query.client);
       setCrossCheckClientName(query.client);
+      setClientTasksClientName(query.client);
       if (query.nav === "alerts" || asPath.toLowerCase().includes("/alerts")) {
         deepLinkAlertsClientRef.current = query.client;
       }
@@ -1269,6 +1278,15 @@ function TriageSystemContent({
     setActiveNav("crosscheck");
     loadClients();
   });
+  const handleNavClientTasks = (clientName = "") => navigateWithGuard(() => {
+    if (!isAdmin) return;
+    fireOutgoingsPullIfPending();
+    if (typeof clientName === "string" && clientName.trim()) {
+      setClientTasksClientName(clientName.trim());
+    }
+    setActiveNav("clientTasks");
+    loadClients();
+  });
   const handleNavIntegrations = () => navigateWithGuard(() => { fireOutgoingsPullIfPending(); setSettingsSubsection(""); setActiveNav("integrations"); loadClients(true); });
   const handleNavSetup = (clientName = "") => navigateWithGuard(() => {
     fireOutgoingsPullIfPending();
@@ -1401,6 +1419,8 @@ function TriageSystemContent({
       } else if (normalizedNav === "crosscheck") {
         urlClient = managedName || crossCheckClientName;
         if (crossCheckMonth) params.set("month", crossCheckMonth);
+      } else if (normalizedNav === "clientTasks") {
+        urlClient = managedName || clientTasksClientName;
       } else if (normalizedNav === "views") {
         urlClient = managedName || stickyViewName;
         if (activeViewTab && activeViewTab !== "fyPerformance") params.set("tab", activeViewTab);
@@ -1430,7 +1450,7 @@ function TriageSystemContent({
         window.history.replaceState(historyState, "", target);
       }
     }
-  }, [activeNav, activeViewTab, eomSubView, setupEditingProcess, isAdmin, setupClientName, settingsClientName, settingsSection, settingsSubsection, helpArticleId, helpCategory, dbClientName, crossCheckClientName, crossCheckMonth, editStickyClient, viewsStickyClient, managedClient, EDIT_NAV_KEYS, authChecking, isAuthenticated, isPulseOnly, user?.isReadOnly, triageEngine.selectedClient?.clientName, screen, alertsTab]);
+  }, [activeNav, activeViewTab, eomSubView, setupEditingProcess, isAdmin, setupClientName, settingsClientName, settingsSection, settingsSubsection, helpArticleId, helpCategory, dbClientName, crossCheckClientName, crossCheckMonth, clientTasksClientName, editStickyClient, viewsStickyClient, managedClient, EDIT_NAV_KEYS, authChecking, isAuthenticated, isPulseOnly, user?.isReadOnly, triageEngine.selectedClient?.clientName, screen, alertsTab]);
 
   useEffect(() => {
     const onPopState = (e) => {
@@ -1443,7 +1463,7 @@ function TriageSystemContent({
           setActiveNav("alerts");
           setAlertsTab(p.get("filter") === "resolved" ? "actioned" : "snoozed");
         } else if (navFromState) {
-          setActiveNav(navFromState === "vat" ? "taxes" : navFromState);
+          setActiveNav(navFromState === "vat" ? "taxes" : navFromState === "client-tasks" ? "clientTasks" : navFromState);
         } else if (path.includes("/alerts")) {
           setActiveNav("alerts");
         } else {
@@ -1455,6 +1475,7 @@ function TriageSystemContent({
           setSettingsClientName(clientParam);
           setDbClientName(clientParam);
           setCrossCheckClientName(clientParam);
+          setClientTasksClientName(clientParam);
           deepLinkClientRef.current = clientParam;
           const match = (allOutgoingsClients || []).find(
             (c) => String(c?.clientName || "").trim().toLowerCase() === clientParam.toLowerCase()
@@ -1505,6 +1526,7 @@ function TriageSystemContent({
         setSettingsClientName(clientParam);
         setDbClientName(clientParam);
         setCrossCheckClientName(clientParam);
+        setClientTasksClientName(clientParam);
         deepLinkClientRef.current = clientParam;
       }
       const monthParam = p.get("month");
@@ -1514,6 +1536,7 @@ function TriageSystemContent({
         setSettingsClientName(manageParam);
         setDbClientName(manageParam);
         setCrossCheckClientName(manageParam);
+        setClientTasksClientName(manageParam);
         deepLinkClientRef.current = manageParam;
         if (!managedClient || managedClient.clientName !== manageParam) {
           setManagedClient(manageParam);
@@ -1534,7 +1557,7 @@ function TriageSystemContent({
       if (categoryParam) setHelpCategory(categoryParam);
       const path = window.location.pathname.toLowerCase();
       if (initialNav) {
-        const normalizedInitial = initialNav === "vat" ? "taxes" : initialNav === "tasks" ? "alerts" : initialNav;
+        const normalizedInitial = initialNav === "vat" ? "taxes" : initialNav === "tasks" ? "alerts" : initialNav === "client-tasks" ? "clientTasks" : initialNav;
         setActiveNav(normalizedInitial);
         if (initialNav === "tasks") {
           setAlertsTab(p.get("filter") === "resolved" ? "actioned" : "snoozed");
@@ -1555,7 +1578,7 @@ function TriageSystemContent({
         setActiveNav("alerts");
         setAlertsTab(filterParam === "resolved" ? "actioned" : "snoozed");
       } else if (navParam) {
-        setActiveNav(navParam === "vat" ? "taxes" : navParam);
+        setActiveNav(navParam === "vat" ? "taxes" : navParam === "client-tasks" ? "clientTasks" : navParam);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2278,6 +2301,20 @@ function TriageSystemContent({
       );
     }
 
+    // ── CLIENT-SPECIFIC TASKS SCREEN (ADMIN ONLY) ──────────────────────────────
+    if (activeNav === "clientTasks" && isAdmin) {
+      return (
+        <ClientTasksView
+          isAdmin={isAdmin}
+          user={user}
+          allClients={allOutgoingsClients}
+          managedClient={managedClient}
+          initialClientKey={clientTasksClientName}
+          onSelectClientKey={(val) => setClientTasksClientName(val || "")}
+        />
+      );
+    }
+
     // ── DB SCREEN (ADMIN ONLY) ─────────────────────────────────────────────────
     if (activeNav === "db" && isAdmin) {
       return (
@@ -2420,6 +2457,7 @@ function TriageSystemContent({
         onSetup={handleNavSetup}
         onSettings={handleNavSettings}
         onCrossCheck={handleNavCrossCheck}
+        onClientTasks={handleNavClientTasks}
         onDb={handleNavDb}
         homeAlertCount={triageEngine.triageComplete ? (managedClient ? (managedClientAlertCount ?? 0) : currentLiveAlertCount) : undefined}
         homeWarning={Boolean(isAdmin && triageEngine.systemHealth && !triageEngine.systemHealth.healthy && triageEngine.systemHealth.issues?.length > 0)}

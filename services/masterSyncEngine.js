@@ -52,6 +52,7 @@ import {
 } from "./nativeAccountingPullService.js";
 import { pullNativeBalanceSheetSnapshots } from "./accountingBalanceSheetPullService.js";
 import { pullNativeCrmDeals } from "./nativeCrmPullService.js";
+import { parseBtbConversationsCell, DEFAULT_BTB_CONVERSATIONS_CELL } from "../utils/btbTasksHelpers.js";
 import {
   pushOutgoingsToClientSheetDirect,
   pullOutgoingsNotesDirect,
@@ -680,7 +681,7 @@ function hasAnyNonEmptyCellAt_(row, indices) {
 }
 
 /**
- * Counts Beyond the Blueprint active conversation rows from a CRMExcelCopy grid.
+ * Extracts Beyond the Blueprint active conversation rows from a CRMExcelCopy grid.
  * Only includes entries inside:
  *  - Proposal sent (e.g. "PROPOSAL SENT/SUBJECT TO FINAL AGREEMENT")
  *  - Requested Proposal
@@ -689,8 +690,8 @@ function hasAnyNonEmptyCellAt_(row, indices) {
  * Any known non-target section heading or any blank-row-preceded heading with
  * empty main-table deal columns (Cols A, C–P) ends the active target section.
  */
-export function countBeyondTheBlueprintConversationsFromGrid(grid) {
-  if (!Array.isArray(grid) || grid.length === 0) return 0;
+export function extractBeyondTheBlueprintConversationsFromGrid(grid) {
+  if (!Array.isArray(grid) || grid.length === 0) return { count: 0, items: [] };
 
   // Locate table header row ("Client" in Col B + at least one adjacent header col), default row 3 (idx 2)
   let headerIdx = 2;
@@ -707,8 +708,9 @@ export function countBeyondTheBlueprintConversationsFromGrid(grid) {
   }
 
   let inTarget = false;
+  let currentSection = "";
   let afterBlankRow = true;
-  let count = 0;
+  const items = [];
 
   for (let r = headerIdx + 1; r < grid.length; r++) {
     const row = grid[r] || [];
@@ -731,6 +733,7 @@ export function countBeyondTheBlueprintConversationsFromGrid(grid) {
 
     if (matchedTarget) {
       inTarget = true;
+      currentSection = clientVal;
       afterBlankRow = false;
       continue;
     }
@@ -743,6 +746,7 @@ export function countBeyondTheBlueprintConversationsFromGrid(grid) {
 
     if (matchedKnownNonTarget || isUnknownSectionHeaderAfterBlank) {
       inTarget = false;
+      currentSection = "";
       afterBlankRow = false;
       continue;
     }
@@ -750,16 +754,29 @@ export function countBeyondTheBlueprintConversationsFromGrid(grid) {
     afterBlankRow = false;
 
     if (inTarget) {
-      count++;
+      const dealName = String(row[2] ?? row[3] ?? "").trim();
+      items.push({
+        rowNum: r + 1,
+        section: currentSection,
+        client: clientVal,
+        deal: dealName,
+      });
     }
   }
 
-  return count;
+  return { count: items.length, items };
+}
+
+/**
+ * Counts Beyond the Blueprint active conversation rows from a CRMExcelCopy grid.
+ */
+export function countBeyondTheBlueprintConversationsFromGrid(grid) {
+  return extractBeyondTheBlueprintConversationsFromGrid(grid).count;
 }
 
 /**
  * Calculates Beyond the Blueprint's active conversation count from CRMExcelCopy
- * and updates cell Delivered!D81 in the client Google Sheet.
+ * and updates the configured destination cell (default Delivered!D81) in the client Google Sheet.
  * Target sections:
  *  - Proposal sent
  *  - Requested Proposal
@@ -802,8 +819,10 @@ export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ct
 
     if (!Array.isArray(grid) || grid.length === 0) return;
 
-    const count = countBeyondTheBlueprintConversationsFromGrid(grid);
+    const extracted = extractBeyondTheBlueprintConversationsFromGrid(grid);
+    const count = extracted.count;
 
+    let rawDestCell = ctx?.metadata?.btb_conversations_cell || DEFAULT_BTB_CONVERSATIONS_CELL;
     if (supabase) {
       const { data: curClient, error: curErr } = await supabase
         .from("clients")
@@ -813,11 +832,15 @@ export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ct
 
       if (!curErr && curClient) {
         const prevMeta = curClient.metadata && typeof curClient.metadata === "object" ? curClient.metadata : {};
+        if (prevMeta.btb_conversations_cell) {
+          rawDestCell = prevMeta.btb_conversations_cell;
+        }
         await supabase
           .from("clients")
           .update({
             metadata: {
               ...prevMeta,
+              btb_conversations_cell: rawDestCell || DEFAULT_BTB_CONVERSATIONS_CELL,
               btb_conversations_count: count,
               btb_conversations_updated_at: new Date().toISOString(),
             },
@@ -826,21 +849,29 @@ export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ct
       }
     }
 
-    if (ctx?.clientMode === "supabase") {
-      if (ctx.sheetBridgeMode && ctx.sheetBridgeMode !== "off") {
-        const { scheduleOutboundSheetBridgeSync } = await import("./clientSheetBridgeService.js");
-        scheduleOutboundSheetBridgeSync(targetClient, ["Delivered"]);
-      }
+    const parsedDest = parseBtbConversationsCell(rawDestCell);
+    const targetCoord = parsedDest.ok
+      ? parsedDest
+      : parseBtbConversationsCell(DEFAULT_BTB_CONVERSATIONS_CELL);
+
+    if (
+      targetCoord.tabName === "Delivered" &&
+      ctx?.clientMode === "supabase" &&
+      ctx.sheetBridgeMode &&
+      ctx.sheetBridgeMode !== "off"
+    ) {
+      const { scheduleOutboundSheetBridgeSync } = await import("./clientSheetBridgeService.js");
+      scheduleOutboundSheetBridgeSync(targetClient, ["Delivered"]);
     } else {
       const clientSheetId = ctx?.clientSheetId;
       if (!clientSheetId) {
-        return { skipped: true, reason: "missing_client_sheet_id", count };
+        return { skipped: true, reason: "missing_client_sheet_id", count, items: extracted.items, targetCell: targetCoord.fullRef };
       }
       const sheetsClient = sheets || (await (await import("./sheetsClient.js")).getSheetsClient());
 
       await sheetsClient.spreadsheets.values.update({
         spreadsheetId: clientSheetId,
-        range: "Delivered!D81",
+        range: targetCoord.quotedRange,
         valueInputOption: "RAW",
         requestBody: {
           values: [[count]],
@@ -848,7 +879,7 @@ export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ct
       });
     }
 
-    console.log(`[BtB Hook] Updated Delivered!D81 to ${count} active conversations.`);
+    console.log(`[BtB Hook] Updated ${targetCoord.fullRef} to ${count} active conversations.`);
     return count;
   } catch (err) {
     console.warn("[BtB Hook] Note updating Beyond the Blueprint conversation count:", err.message);

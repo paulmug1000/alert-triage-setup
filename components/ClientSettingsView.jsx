@@ -6845,9 +6845,13 @@ export default function ClientSettingsView({
                   showHeader
                   highlightedSettingId={highlightedSettingId}
                   settingNotes={adminSettingNotes}
+                  accountingTool={settings.accounting?.toolInUse || "None"}
                   crmDrives={settings.crm?.crmDrives || "Pipeline"}
                   crmTool={settings.crm?.toolInUse || "None"}
                   isJobCosting={settings.jobs?.jobCostingStyle === "JobCosting"}
+                  invoiceMethod={settings.customisation?.invoiceMethod || "Lines"}
+                  directCostsMode={settings.customisation?.directCostsMode || "Contractors"}
+                  revenueFocus={settings.customisation?.revenueFocus || "Revenue"}
                   crmFieldMappings={settings.crm?.fieldMappings || []}
                   productLineMappings={settings.jobs?.productLineMappings || null}
                   leadSourceMappings={settings.jobs?.leadSourceMappings || null}

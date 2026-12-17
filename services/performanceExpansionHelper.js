@@ -877,6 +877,89 @@ function buildExpenseCategoryAndSupplierNodes({
     });
   });
 
+  if (isScenarioView && scenariosConfig?.scenarioMeta) {
+    const sm = scenariosConfig.scenarioMeta;
+    const catDeltaMap = new Map();
+    const limitM = Math.min(monthCount, 12);
+    const collectCatArr = (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (let m = 0; m < limitM; m++) {
+        const monthMap = arr[m];
+        if (!monthMap || typeof monthMap !== "object") continue;
+        for (const [catName, dVal] of Object.entries(monthMap)) {
+          const dNum = round2(Number(dVal) || 0);
+          if (Math.abs(dNum) < 0.005) continue;
+          const nKey = normCategory(catName);
+          let entry = catDeltaMap.get(nKey);
+          if (!entry) {
+            entry = { label: catName, monthly: new Array(monthCount).fill(0) };
+            catDeltaMap.set(nKey, entry);
+          }
+          entry.monthly[m] = round2(entry.monthly[m] + dNum);
+        }
+      }
+    };
+    if (includeAllDelivery) {
+      collectCatArr(sm.commExpByCategoryDel);
+      collectCatArr(sm.commExpByCategoryNonDel);
+    } else {
+      collectCatArr(isDel ? sm.commExpByCategoryDel : sm.commExpByCategoryNonDel);
+    }
+
+    catDeltaMap.forEach(({ label: catLabel, monthly }, nKey) => {
+      if (!hasNonZero(monthly)) return;
+      const existingIdx = nodes.findIndex((n) => normCategory(n.label) === nKey);
+      if (existingIdx !== -1) {
+        const node = nodes[existingIdx];
+        for (let m = 0; m < monthCount; m++) {
+          node.monthlyValues[m] = round2((Number(node.monthlyValues[m]) || 0) + monthly[m]);
+        }
+        node.totalValue = round2(sumArr(node.monthlyValues));
+        if (Array.isArray(node.children) && node.children.length > 0) {
+          let remNode = node.children.find(
+            (ch) =>
+              String(ch.key || "").includes(":forecast_rem") ||
+              String(ch.key || "").includes(":scen_comm_adj") ||
+              String(ch.label || "").trim().toLowerCase() === "forecast / unallocated"
+          );
+          if (remNode) {
+            for (let m = 0; m < monthCount; m++) {
+              remNode.monthlyValues[m] = round2((Number(remNode.monthlyValues[m]) || 0) + monthly[m]);
+            }
+            remNode.totalValue = round2(sumArr(remNode.monthlyValues));
+            if (!hasNonZero(remNode.monthlyValues, 0.01)) {
+              node.children = node.children.filter((ch) => ch !== remNode);
+            }
+          } else {
+            node.children.push({
+              key: `${prefix}:cat:${nKey}:scen_comm_adj`,
+              label: "Scenario pipeline commission adjustment",
+              depth: 2,
+              monthlyValues: [...monthly],
+              totalValue: round2(sumArr(monthly)),
+              isAdjustment: true,
+              children: [],
+            });
+          }
+        }
+        if (!hasNonZero(node.monthlyValues) && (!Array.isArray(node.children) || node.children.length === 0)) {
+          nodes.splice(existingIdx, 1);
+        } else if (!hasNonZero(node.monthlyValues) && node.children.every((ch) => ch.isAdjustment)) {
+          nodes.splice(existingIdx, 1);
+        }
+      } else {
+        nodes.push({
+          key: `${prefix}:cat:${nKey}`,
+          label: catLabel,
+          depth: 1,
+          monthlyValues: monthly,
+          totalValue: round2(sumArr(monthly)),
+          children: [],
+        });
+      }
+    });
+  }
+
   nodes.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
 
   let manualAdjValues = null;
@@ -1016,6 +1099,42 @@ function buildStaffNodes({
       salMonthly[m] = round2(calcMonthSum + diff);
     } else {
       salMonthly[m] = round2(calcMonthSum);
+    }
+  }
+
+  if (isScenarioView && !isRestricted && scenariosConfig?.scenarioMeta) {
+    const sm = scenariosConfig.scenarioMeta;
+    const limitM = Math.min(monthCount, 12);
+    for (const delFlag of modes) {
+      const empArr = delFlag ? sm.commEmpDelStaff : sm.commEmpNonDelStaff;
+      const eaArr = delFlag ? sm.commEaDelStaff : sm.commEaNonDelStaff;
+      const empLabel = delFlag ? "Employee commissions (delivery)" : "Employee commissions (non-delivery)";
+      let empRec = null;
+      salEmpMap.forEach((rec) => {
+        if (!empRec && String(rec.name || "").trim().toLowerCase() === empLabel.toLowerCase()) {
+          empRec = rec;
+        }
+      });
+      for (let m = 0; m < limitM; m++) {
+        const dEmp = round2(Number(empArr?.[m]) || 0);
+        if (Math.abs(dEmp) >= 0.005) {
+          if (!empRec) {
+            empRec = {
+              name: empLabel,
+              role: "Auto-calculated commissions",
+              monthlyValues: new Array(monthCount).fill(0),
+            };
+            salEmpMap.set(`${empLabel}|Auto-calculated commissions`, empRec);
+          }
+          empRec.monthlyValues[m] = round2((Number(empRec.monthlyValues[m]) || 0) + dEmp);
+          salMonthly[m] = round2((Number(salMonthly[m]) || 0) + dEmp);
+        }
+        const dEa = round2(Number(eaArr?.[m]) || 0);
+        if (Math.abs(dEa) >= 0.005) {
+          allowanceMonthly[m] = round2((Number(allowanceMonthly[m]) || 0) + dEa);
+          salMonthly[m] = round2((Number(salMonthly[m]) || 0) + dEa);
+        }
+      }
     }
   }
 
@@ -1184,6 +1303,63 @@ function buildStaffNodes({
         children: [],
       });
     }
+  }
+
+  if (isScenarioView && !isRestricted && scenariosConfig?.scenarioMeta) {
+    const sm = scenariosConfig.scenarioMeta;
+    const limitM = Math.min(monthCount, 12);
+    const conDeltaMap = new Map();
+    const collectConArr = (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (let m = 0; m < limitM; m++) {
+        const monthMap = arr[m];
+        if (!monthMap || typeof monthMap !== "object") continue;
+        for (const [cName, dVal] of Object.entries(monthMap)) {
+          const dNum = round2(Number(dVal) || 0);
+          if (Math.abs(dNum) < 0.005) continue;
+          const lcKey = String(cName || "").trim().toLowerCase();
+          let entry = conDeltaMap.get(lcKey);
+          if (!entry) {
+            entry = { name: cName, monthly: new Array(monthCount).fill(0) };
+            conDeltaMap.set(lcKey, entry);
+          }
+          entry.monthly[m] = round2(entry.monthly[m] + dNum);
+        }
+      }
+    };
+    if (includeBoth) {
+      collectConArr(sm.commContractorByNameDel);
+      collectConArr(sm.commContractorByNameNonDel);
+    } else {
+      collectConArr(isDel ? sm.commContractorByNameDel : sm.commContractorByNameNonDel);
+    }
+
+    conDeltaMap.forEach(({ name: cName, monthly }, lcKey) => {
+      if (!hasNonZero(monthly)) return;
+      const existingIdx = contractorChildren.findIndex(
+        (ch) => !ch.jobTarget && String(ch.label || "").trim().toLowerCase() === lcKey
+      );
+      if (existingIdx !== -1) {
+        const ch = contractorChildren[existingIdx];
+        for (let m = 0; m < monthCount; m++) {
+          ch.monthlyValues[m] = round2((Number(ch.monthlyValues[m]) || 0) + monthly[m]);
+        }
+        ch.totalValue = round2(sumArr(ch.monthlyValues));
+        if (!hasNonZero(ch.monthlyValues)) {
+          contractorChildren.splice(existingIdx, 1);
+        }
+      } else {
+        contractorChildren.push({
+          key: `${prefix}:con:scen_comm:${cName}`,
+          label: cName,
+          staffKind: "contractor",
+          depth: 2,
+          monthlyValues: monthly,
+          totalValue: round2(sumArr(monthly)),
+          children: [],
+        });
+      }
+    });
   }
 
   const conMonthly = new Array(monthCount).fill(0);

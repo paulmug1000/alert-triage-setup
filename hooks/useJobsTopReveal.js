@@ -2,10 +2,28 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   computeJobsTopRevealAnchorIndex,
   computeNextTopRevealStartIndex,
+  formatJobsRevealMonthKey,
   formatJobsRevealMonthLabel,
 } from "../utils/portalInvoicesHelpers";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+function buildRevealMonthRangeLabel(firstJob, lastJob) {
+  const firstLabel = formatJobsRevealMonthLabel(firstJob);
+  const lastLabel = formatJobsRevealMonthLabel(lastJob);
+  if (!firstLabel && !lastLabel) return "";
+  const firstYm = formatJobsRevealMonthKey(firstJob);
+  const lastYm = formatJobsRevealMonthKey(lastJob);
+  if (firstYm && lastYm && firstYm === lastYm) return firstLabel;
+  if (firstLabel && lastLabel) {
+    if (firstYm && lastYm && firstYm.slice(0, 4) === lastYm.slice(0, 4)) {
+      const firstShortMonth = firstLabel.split(" ")[0];
+      if (firstShortMonth) return `${firstShortMonth}\u2013${lastLabel}`;
+    }
+    return `${firstLabel} \u2013 ${lastLabel}`;
+  }
+  return firstLabel || lastLabel;
+}
 
 /**
  * Subscribes to `(min-width: ${minWidthPx}px)` so desktop-only UX (scroll-up-at-top reveal)
@@ -36,17 +54,17 @@ export function useIsDesktopViewport(minWidthPx = 769) {
 
 /**
  * Manages single-page ascending Jobs lists on desktop: opens anchored at the current month
- * with earlier months hidden above, and seamlessly prepends previous months when scrolling
- * upward at the top of the window with synchronous scroll-anchor compensation.
+ * with earlier months hidden above, and reveals previous rows smoothly in place at scrollY = 0
+ * when scrolling upward at the top or clicking "Load earlier" without jumping the page.
  */
 export function useJobsTopReveal({
   jobs = [],
-  getRowKey,
   todayYmd,
   enabled = true,
   isPaused = false,
   resetKey = "",
-  minRevealRows = 8,
+  wheelMaxRows = 4,
+  buttonMinRows = 1,
   fallbackRecentCount = 15,
 } = {}) {
   const anchorIdx = useMemo(
@@ -55,6 +73,8 @@ export function useJobsTopReveal({
   );
 
   const [revealState, setRevealState] = useState({ key: "", startIdx: 0, initialized: false });
+  const [recentReveal, setRecentReveal] = useState(null);
+  const [lastRevealNotice, setLastRevealNotice] = useState(null);
 
   const visibleStartIdx = useMemo(() => {
     if (!enabled || !Array.isArray(jobs) || jobs.length === 0) return 0;
@@ -65,11 +85,54 @@ export function useJobsTopReveal({
   }, [enabled, jobs, revealState, resetKey, anchorIdx]);
 
   const tbodyRef = useRef(null);
-  const pendingAnchorRef = useRef(null);
+  const recentRevealTimerRef = useRef(null);
+  const noticeTimerRef = useRef(null);
+  const revealTokenRef = useRef(0);
   const lastNonTopScrollTsRef = useRef(0);
   const lastRevealTsRef = useRef(0);
   const lastWheelUpTsRef = useRef(0);
   const upwardAccumRef = useRef(0);
+
+  const clearFeedbackTimers = useCallback(() => {
+    if (recentRevealTimerRef.current) {
+      clearTimeout(recentRevealTimerRef.current);
+      recentRevealTimerRef.current = null;
+    }
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    clearFeedbackTimers();
+    setRecentReveal(null);
+    setLastRevealNotice(null);
+    return clearFeedbackTimers;
+  }, [resetKey, enabled, clearFeedbackTimers]);
+
+  const scheduleRevealFeedback = useCallback(
+    ({ key, startIdx, endIdx, noticeText }) => {
+      clearFeedbackTimers();
+      revealTokenRef.current += 1;
+      setRecentReveal({ key, startIdx, endIdx, token: revealTokenRef.current });
+      recentRevealTimerRef.current = setTimeout(() => {
+        recentRevealTimerRef.current = null;
+        setRecentReveal(null);
+      }, 1600);
+
+      if (noticeText) {
+        setLastRevealNotice({ key, text: noticeText });
+        noticeTimerRef.current = setTimeout(() => {
+          noticeTimerRef.current = null;
+          setLastRevealNotice(null);
+        }, 3500);
+      } else {
+        setLastRevealNotice(null);
+      }
+    },
+    [clearFeedbackTimers]
+  );
 
   const latestRef = useRef({});
   latestRef.current = {
@@ -79,71 +142,71 @@ export function useJobsTopReveal({
     visibleStartIdx,
     anchorIdx,
     resetKey,
-    minRevealRows,
-    getRowKey,
+    wheelMaxRows,
+    buttonMinRows,
   };
 
-  const findAnchorRowEl = useCallback((keyStr) => {
-    const tbody = tbodyRef.current;
-    if (!tbody || !keyStr) return null;
-    const rows = tbody.children;
-    for (let i = 0; i < rows.length; i++) {
-      const el = rows[i];
-      if (el && el.getAttribute && el.getAttribute("data-top-reveal-key") === keyStr) {
-        return el;
-      }
-    }
-    return null;
-  }, []);
-
   const revealEarlier = useCallback(
-    ({ nudgePx = 0 } = {}) => {
+    ({ mode = "button" } = {}) => {
       const cur = latestRef.current;
       if (!cur.enabled || !Array.isArray(cur.jobs) || cur.visibleStartIdx <= 0) return;
 
-      const nextIdx = computeNextTopRevealStartIndex(cur.jobs, cur.visibleStartIdx, {
-        minRows: cur.minRevealRows,
-      });
+      const nextIdx =
+        mode === "wheel"
+          ? computeNextTopRevealStartIndex(cur.jobs, cur.visibleStartIdx, {
+              minRows: 1,
+              maxRows: cur.wheelMaxRows,
+            })
+          : computeNextTopRevealStartIndex(cur.jobs, cur.visibleStartIdx, {
+              minRows: cur.buttonMinRows,
+              maxRows: 0,
+            });
       if (nextIdx >= cur.visibleStartIdx) return;
 
-      const firstJob = cur.jobs[cur.visibleStartIdx];
-      const anchorKey =
-        firstJob && typeof cur.getRowKey === "function"
-          ? String(cur.getRowKey(firstJob, cur.visibleStartIdx))
-          : "";
-      const anchorEl = anchorKey ? findAnchorRowEl(anchorKey) : null;
-      if (anchorEl) {
-        pendingAnchorRef.current = {
-          key: anchorKey,
-          prevTop: anchorEl.getBoundingClientRect().top,
-          nudgePx: Number(nudgePx) || 0,
-        };
-      } else {
-        pendingAnchorRef.current = null;
-      }
+      const addedCount = cur.visibleStartIdx - nextIdx;
+      const monthRangeLabel = buildRevealMonthRangeLabel(cur.jobs[nextIdx], cur.jobs[cur.visibleStartIdx - 1]);
+      const noticeText = `Added ${addedCount} earlier ${addedCount === 1 ? "job" : "jobs"}${monthRangeLabel ? ` (${monthRangeLabel})` : ""}`;
 
       setRevealState({
         key: cur.resetKey,
         startIdx: nextIdx,
         initialized: true,
       });
+      scheduleRevealFeedback({
+        key: cur.resetKey,
+        startIdx: nextIdx,
+        endIdx: cur.visibleStartIdx,
+        noticeText,
+      });
     },
-    [findAnchorRowEl]
+    [scheduleRevealFeedback]
   );
 
   const revealAll = useCallback(() => {
     const cur = latestRef.current;
-    pendingAnchorRef.current = null;
+    if (!cur.enabled || !Array.isArray(cur.jobs) || cur.visibleStartIdx <= 0) return;
+
+    const addedCount = cur.visibleStartIdx;
+    const noticeText = `Showing all ${addedCount} earlier ${addedCount === 1 ? "job" : "jobs"}`;
+
     setRevealState({
       key: cur.resetKey,
       startIdx: 0,
       initialized: true,
     });
-  }, []);
+    scheduleRevealFeedback({
+      key: cur.resetKey,
+      startIdx: 0,
+      endIdx: addedCount,
+      noticeText,
+    });
+  }, [scheduleRevealFeedback]);
 
   const resetToCurrentMonth = useCallback(() => {
     const cur = latestRef.current;
-    pendingAnchorRef.current = null;
+    clearFeedbackTimers();
+    setRecentReveal(null);
+    setLastRevealNotice(null);
     setRevealState({
       key: cur.resetKey,
       startIdx: cur.anchorIdx,
@@ -152,23 +215,7 @@ export function useJobsTopReveal({
     if (typeof window !== "undefined") {
       window.scrollTo(0, 0);
     }
-  }, []);
-
-  useIsomorphicLayoutEffect(() => {
-    const pending = pendingAnchorRef.current;
-    if (!pending || typeof window === "undefined") return;
-    pendingAnchorRef.current = null;
-
-    const anchorEl = findAnchorRowEl(pending.key);
-    if (!anchorEl) return;
-
-    const addedHeight = anchorEl.getBoundingClientRect().top - pending.prevTop;
-    if (addedHeight > 0) {
-      const nudge = pending.nudgePx > 0 ? Math.min(addedHeight, pending.nudgePx) : 0;
-      const curScrollY = window.scrollY || document.documentElement.scrollTop || 0;
-      window.scrollTo(0, Math.max(0, Math.round(curScrollY + addedHeight - nudge)));
-    }
-  }, [visibleStartIdx, enabled, findAnchorRowEl]);
+  }, [clearFeedbackTimers]);
 
   useEffect(() => {
     if (!enabled || typeof window === "undefined") return undefined;
@@ -217,41 +264,57 @@ export function useJobsTopReveal({
       }
 
       const now = performance.now();
-      if (now - lastNonTopScrollTsRef.current < 350) {
+      if (now - lastNonTopScrollTsRef.current < 400) {
         upwardAccumRef.current = 0;
         return;
       }
-      if (now - lastRevealTsRef.current < 280) {
+      if (now - lastRevealTsRef.current < 420) {
+        upwardAccumRef.current = 0;
         if (e.cancelable) e.preventDefault();
         return;
       }
 
       const multiplier = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 400 : 1;
       const normalizedDelta = Math.abs(e.deltaY * multiplier);
-      if (now - lastWheelUpTsRef.current > 300) {
+      if (now - lastWheelUpTsRef.current > 320) {
         upwardAccumRef.current = 0;
       }
       upwardAccumRef.current += normalizedDelta;
       lastWheelUpTsRef.current = now;
 
-      if (upwardAccumRef.current < 28) return;
+      if (upwardAccumRef.current < 36) return;
 
-      const nudgePx = Math.max(56, Math.min(140, Math.round(upwardAccumRef.current)));
       upwardAccumRef.current = 0;
       lastRevealTsRef.current = now;
       if (e.cancelable) e.preventDefault();
-      revealEarlier({ nudgePx });
+      revealEarlier({ mode: "wheel" });
     };
 
     window.addEventListener("wheel", onWheel, { passive: false });
     return () => window.removeEventListener("wheel", onWheel);
   }, [enabled, visibleStartIdx, revealEarlier]);
 
+  const isRecentlyRevealedIndex = useCallback(
+    (globalIdx) =>
+      Boolean(
+        recentReveal &&
+          recentReveal.key === resetKey &&
+          globalIdx >= recentReveal.startIdx &&
+          globalIdx < recentReveal.endIdx
+      ),
+    [recentReveal, resetKey]
+  );
+
   const hiddenEarlierCount = enabled ? visibleStartIdx : 0;
   const hasRevealedEarlier = Boolean(enabled && anchorIdx > 0 && visibleStartIdx < anchorIdx);
   const latestHiddenMonthLabel =
     hiddenEarlierCount > 0 ? formatJobsRevealMonthLabel(jobs[visibleStartIdx - 1]) : "";
   const currentMonthLabel = formatJobsRevealMonthLabel(todayYmd);
+  const currentMonthKey = formatJobsRevealMonthKey(todayYmd);
+  const earliestVisibleMonthLabel =
+    jobs.length > 0 && visibleStartIdx < jobs.length ? formatJobsRevealMonthLabel(jobs[visibleStartIdx]) : "";
+  const lastRevealNoticeText =
+    lastRevealNotice && lastRevealNotice.key === resetKey ? lastRevealNotice.text : "";
 
   return {
     tbodyRef,
@@ -261,6 +324,10 @@ export function useJobsTopReveal({
     hasRevealedEarlier,
     latestHiddenMonthLabel,
     currentMonthLabel,
+    currentMonthKey,
+    earliestVisibleMonthLabel,
+    lastRevealNoticeText,
+    isRecentlyRevealedIndex,
     revealEarlier,
     revealAll,
     resetToCurrentMonth,

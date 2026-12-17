@@ -304,7 +304,7 @@ export const PORTAL_HELP_ARTICLES = [
     sections: [
       {
         heading: "Safe modelling",
-        body: "Changes made in Scenarios never overwrite your live forecast. Toggle individual pipeline jobs to confirmed or excluded, turn off new business to find months, or add custom revenue, staff, or cost adjustments.",
+        body: "Changes made in Scenarios never overwrite your live forecast. Toggle individual pipeline jobs to assume confirmed or exclude (which also automatically recalculates any linked job commissions and employer on-costs across your P&L and cash runway), turn off new business to find months, or add custom revenue, staff, or cost adjustments.",
       },
       {
         heading: "Saving & sharing",

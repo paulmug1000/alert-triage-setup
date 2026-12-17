@@ -2386,26 +2386,47 @@ export function computeJobsTopRevealAnchorIndex(
   return Math.max(0, jobs.length - fallbackCount);
 }
 
+const FULL_MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
 /**
  * Walks backward by whole calendar months from `currentStartIdx` until at least `minRows`
- * earlier rows are gathered (or index 0 is reached).
+ * earlier rows are gathered (or index 0 is reached), optionally capping any step at `maxRows`
+ * so large months reveal smoothly in place.
  */
 export function computeNextTopRevealStartIndex(
   jobs = [],
   currentStartIdx = 0,
-  { minRows = 8 } = {}
+  { minRows = 8, maxRows = 0 } = {}
 ) {
   if (!Array.isArray(jobs) || currentStartIdx <= 0) return 0;
   const startCap = Math.min(currentStartIdx, jobs.length);
   const minCount = Math.max(1, Number(minRows) || 8);
+  const parsedMax = Number(maxRows);
+  const maxCap = Number.isFinite(parsedMax) && parsedMax > 0 ? Math.max(1, Math.floor(parsedMax)) : 0;
   const getJobStartYmd = (j) => parseInvoiceDateToYmd(j?.startDate || j?.rows?.[0]?.startDate);
 
   let idx = startCap - 1;
+  let acceptedStartIdx = startCap;
+
   while (idx >= 0) {
     const ymd = getJobStartYmd(jobs[idx]);
     const ym = ymd ? ymd.slice(0, 7) : "";
     if (!ym) {
-      return Math.max(0, startCap - minCount);
+      if (acceptedStartIdx < startCap) break;
+      return Math.max(0, startCap - (maxCap > 0 ? maxCap : minCount));
     }
     while (idx >= 0) {
       const curYmd = getJobStartYmd(jobs[idx]);
@@ -2413,11 +2434,32 @@ export function computeNextTopRevealStartIndex(
       if (curYm !== ym) break;
       idx--;
     }
-    if (startCap - (idx + 1) >= minCount) {
+    const monthStartIdx = idx + 1;
+    const candidateCount = startCap - monthStartIdx;
+    if (maxCap > 0 && candidateCount > maxCap) {
+      if (acceptedStartIdx < startCap) {
+        break;
+      }
+      return Math.max(0, startCap - maxCap);
+    }
+    acceptedStartIdx = monthStartIdx;
+    if (candidateCount >= minCount) {
       break;
     }
   }
-  return Math.max(0, idx + 1);
+  return Math.max(0, acceptedStartIdx);
+}
+
+/**
+ * Formats a job's start date or ISO/date string as "YYYY-MM" for top-reveal month grouping.
+ */
+export function formatJobsRevealMonthKey(jobOrDate) {
+  const raw =
+    jobOrDate && typeof jobOrDate === "object"
+      ? (jobOrDate.startDate || jobOrDate.rows?.[0]?.startDate || "")
+      : (jobOrDate || "");
+  const ymd = parseInvoiceDateToYmd(raw);
+  return ymd ? ymd.slice(0, 7) : "";
 }
 
 /**
@@ -2432,5 +2474,20 @@ export function formatJobsRevealMonthLabel(jobOrDate) {
   if (!ymd) return "";
   const [yStr, mStr] = ymd.split("-");
   const mName = SHORT_MONTHS[parseInt(mStr, 10) - 1] || "";
+  return mName ? `${mName} ${yStr}` : "";
+}
+
+/**
+ * Formats a job's start date or ISO/date string as "Month YYYY" (e.g. "November 2026") for month dividers.
+ */
+export function formatJobsRevealFullMonthLabel(jobOrDate) {
+  const raw =
+    jobOrDate && typeof jobOrDate === "object"
+      ? (jobOrDate.startDate || jobOrDate.rows?.[0]?.startDate || "")
+      : (jobOrDate || "");
+  const ymd = parseInvoiceDateToYmd(raw);
+  if (!ymd) return "";
+  const [yStr, mStr] = ymd.split("-");
+  const mName = FULL_MONTHS[parseInt(mStr, 10) - 1] || "";
   return mName ? `${mName} ${yStr}` : "";
 }

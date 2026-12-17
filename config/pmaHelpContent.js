@@ -942,6 +942,22 @@ export const PMA_SETTING_HELP = {
   },
 
   // ── 6. AUTOMATIONS (ADMIN ONLY) ─────────────────────────────────────────────
+  "automation.inv.presets": {
+    title: "Invoice automation presets",
+    summary: "Quick presets that configure how unmatched accounting invoices are handled and whether invoice amount differences (>5p) auto-sync or hold in Triage.",
+    options: [
+      { label: "Forecast-protected", description: "Looks for planned slots on existing jobs and holds both unmatched invoices and amount differences (>5p) in Triage." },
+      { label: "Auto-slot invoices, review amount changes", description: "Slots new invoices automatically into matching Confirmed jobs, while holding amount differences (>5p) in Triage." },
+      { label: "Accounting-led on existing jobs", description: "Slots new invoices automatically into matching Confirmed jobs and syncs amount, date, and payment updates from accounting." },
+      { label: "Auto-create jobs from unmatched invoices", description: "Matches an existing Confirmed job slot first, or creates a new Confirmed job automatically when no matching slot exists." },
+    ],
+    settingId: "setting-automation-inv-presets",
+    section: "automation",
+    sectionLabel: "Automations",
+    group: "Invoices",
+    articleId: "pma-settings-automations",
+    adminOnly: true,
+  },
   "automation.inv.monthsToCompare": {
     title: "Invoices: months to compare",
     summary: "Rolling lookback/forward month window inspected when matching accounting invoices against jobs.",
@@ -1179,6 +1195,20 @@ export const PMA_SETTING_HELP = {
     adminOnly: true,
     legacyNoteKey: "automation.inv.duplicateInvNo",
   },
+  "automation.exp.presets": {
+    title: "Expense automation presets",
+    summary: "Quick presets that configure whether supplier bills and direct costs auto-match and sync from accounting or hold in Triage for review.",
+    options: [
+      { label: "Accounting-led", description: "Matches incoming bills into planned job or contractor slots and auto-syncs net amounts, VAT, dates, and payment status." },
+      { label: "Supervised costs", description: "Syncs dates, VAT, and payment status on matched entries, while holding unmatched bills and amount changes in Triage." },
+    ],
+    settingId: "setting-automation-exp-presets",
+    section: "automation",
+    sectionLabel: "Automations",
+    group: "Expenses",
+    articleId: "pma-settings-automations",
+    adminOnly: true,
+  },
   "automation.exp.monthsToCompare": {
     title: "Expenses: months to compare",
     summary: "Rolling month window inspected when matching accounting bills/expenses against job direct costs.",
@@ -1333,6 +1363,22 @@ export const PMA_SETTING_HELP = {
     articleId: "pma-settings-automations",
     adminOnly: true,
     legacyNoteKey: "automation.exp.amountAndVatMismatch",
+  },
+  "automation.crm.presets": {
+    title: "CRM automation presets",
+    summary: "Presets that set how Pipeline and Confirmed jobs sync with your CRM, automatically leaving unmapped optional fields managed in Pulse.",
+    options: [
+      { label: "CRM-led pipeline, protected confirmed jobs", description: "Default recommendation. Syncs pipeline deals and promotes won deals while holding confirmed revenue changes and missing jobs in Triage so pipeline history stays intact." },
+      { label: "Clean pipeline mirror, protected confirmed jobs", description: "Auto-removes open pipeline deals deleted from CRM (with an info alert) while permanently preserving 100% won, 0% lost, and invoice/bill-linked jobs and protecting Confirmed." },
+      { label: "Full CRM mirror", description: "Available when CRM drives Confirmed jobs: auto-syncs all mapped CRM fields across Pipeline and Confirmed, including confirmed revenue updates." },
+      { label: "Supervised sync", description: "Syncs dates and likelihood automatically while holding new/missing jobs, renames, and commercial figures in Triage." },
+    ],
+    settingId: "setting-automation-crm-presets",
+    section: "automation",
+    sectionLabel: "Automations",
+    group: "CRM discrepancy rules",
+    articleId: "pma-settings-automations",
+    adminOnly: true,
   },
   "automation.crm.monthsToCompare": {
     title: "CRM months to compare",
@@ -2208,6 +2254,14 @@ export const PMA_HELP_ARTICLES = [
     keywords: ["automations", "tolerances", "sync rules", "discrepancy", "managed in pulse", "auto-remove", "stale push", "drafts", "retainer invoices"],
     adminOnly: true,
     sections: [
+      {
+        heading: "Automation presets & plain-English summaries",
+        bullets: [
+          "Each domain (Invoices, Expenses, and CRM sync rules) offers quick presets paired with a live 'What happens in practice' summary explaining how new items, value changes, won deals, and deletions behave.",
+          "Setup and client recommendations adapt to your configuration: job costing setups recommend Forecast-protected invoices, clients without a CRM recommend Auto-create jobs from unmatched invoices, and CRM clients default to CRM-led pipeline, protected confirmed jobs (protecting 100% won and 0% lost pipeline history).",
+          "Technical tolerances and individual rule dropdowns remain neatly tucked behind 'Customise individual rules & tolerances', and tweaking any single rule switches the section pill to Custom with a one-click reset.",
+        ],
+      },
       {
         heading: "Invoice & expense sync rules",
         bullets: [

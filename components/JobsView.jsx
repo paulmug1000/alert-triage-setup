@@ -31,7 +31,13 @@ import {
   resolveJobAddedBadgeInfo,
   getTodayLocalIsoDate,
 } from "../utils/helpers";
-import { evaluatePmaJobCompletion, isJobRetainerRecord, matchesJobActiveInPeriod } from "../utils/portalInvoicesHelpers";
+import {
+  evaluatePmaJobCompletion,
+  formatJobsRevealFullMonthLabel,
+  formatJobsRevealMonthKey,
+  isJobRetainerRecord,
+  matchesJobActiveInPeriod,
+} from "../utils/portalInvoicesHelpers";
 import { useIsDesktopViewport, useJobsTopReveal } from "../hooks/useJobsTopReveal";
 import {
   canUserOverrideCrm,
@@ -3720,12 +3726,13 @@ export default function JobsView({
                         </tr>
                       </thead>
                       <tbody ref={topReveal.tbodyRef} style={{ overflowAnchor: "none" }}>
-                        {visibleJobs.length > 0 && topReveal.hiddenEarlierCount > 0 && (
+                        {visibleJobs.length > 0 && (topReveal.hiddenEarlierCount > 0 || topReveal.hasRevealedEarlier) && (
                           <tr
                             data-top-reveal-banner="true"
                             style={{
-                              background: "#f8fafc",
-                              borderBottom: "1px solid #e2e8f0",
+                              background: topReveal.lastRevealNoticeText ? "#eff6ff" : "#f8fafc",
+                              borderBottom: topReveal.lastRevealNoticeText ? "1px solid #bfdbfe" : "1px solid #e2e8f0",
+                              transition: "background-color 0.25s ease",
                             }}
                           >
                             <td colSpan={12} style={{ padding: "7px 14px" }}>
@@ -3740,43 +3747,90 @@ export default function JobsView({
                                   color: "#475569",
                                 }}
                               >
-                                <span style={{ fontWeight: 500 }}>
-                                  {"\u2191"} Scroll up at top to load earlier jobs ({topReveal.hiddenEarlierCount} earlier
-                                  {topReveal.latestHiddenMonthLabel ? ` · up to ${topReveal.latestHiddenMonthLabel}` : ""})
+                                <span style={{ fontWeight: 500, display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                  {topReveal.hiddenEarlierCount > 0 ? (
+                                    <span>
+                                      {"\u2191"} Scroll up at top to load earlier jobs ({topReveal.hiddenEarlierCount} earlier
+                                      {topReveal.latestHiddenMonthLabel ? ` · up to ${topReveal.latestHiddenMonthLabel}` : ""})
+                                    </span>
+                                  ) : (
+                                    <span>
+                                      Showing all earlier jobs
+                                      {topReveal.earliestVisibleMonthLabel ? ` (from ${topReveal.earliestVisibleMonthLabel})` : ""}
+                                    </span>
+                                  )}
+                                  {topReveal.lastRevealNoticeText && (
+                                    <span
+                                      style={{
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        padding: "2px 8px",
+                                        borderRadius: "999px",
+                                        background: "#dbeafe",
+                                        color: "#1e40af",
+                                        fontSize: "11px",
+                                        fontWeight: "600",
+                                      }}
+                                    >
+                                      {topReveal.lastRevealNoticeText}
+                                    </span>
+                                  )}
                                 </span>
-                                <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
-                                  <button
-                                    type="button"
-                                    onClick={() => topReveal.revealEarlier({ nudgePx: 220 })}
-                                    style={{
-                                      padding: "3px 9px",
-                                      borderRadius: "6px",
-                                      border: "1px solid #cbd5e1",
-                                      background: "#ffffff",
-                                      color: "#1d4ed8",
-                                      fontSize: "11.5px",
-                                      fontWeight: "600",
-                                      cursor: "pointer",
-                                    }}
-                                  >
-                                    Load earlier
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={topReveal.revealAll}
-                                    style={{
-                                      padding: "3px 9px",
-                                      borderRadius: "6px",
-                                      border: "1px solid #cbd5e1",
-                                      background: "#ffffff",
-                                      color: "#475569",
-                                      fontSize: "11.5px",
-                                      fontWeight: "600",
-                                      cursor: "pointer",
-                                    }}
-                                  >
-                                    Show all
-                                  </button>
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                  {topReveal.hiddenEarlierCount > 0 && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => topReveal.revealEarlier()}
+                                        style={{
+                                          padding: "3px 9px",
+                                          borderRadius: "6px",
+                                          border: "1px solid #cbd5e1",
+                                          background: "#ffffff",
+                                          color: "#1d4ed8",
+                                          fontSize: "11.5px",
+                                          fontWeight: "600",
+                                          cursor: "pointer",
+                                        }}
+                                      >
+                                        Load earlier
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={topReveal.revealAll}
+                                        style={{
+                                          padding: "3px 9px",
+                                          borderRadius: "6px",
+                                          border: "1px solid #cbd5e1",
+                                          background: "#ffffff",
+                                          color: "#475569",
+                                          fontSize: "11.5px",
+                                          fontWeight: "600",
+                                          cursor: "pointer",
+                                        }}
+                                      >
+                                        Show all
+                                      </button>
+                                    </>
+                                  )}
+                                  {topReveal.hasRevealedEarlier && (
+                                    <button
+                                      type="button"
+                                      onClick={topReveal.resetToCurrentMonth}
+                                      style={{
+                                        padding: "3px 9px",
+                                        borderRadius: "6px",
+                                        border: "1px solid #93c5fd",
+                                        background: "#eff6ff",
+                                        color: "#1d4ed8",
+                                        fontSize: "11.5px",
+                                        fontWeight: "600",
+                                        cursor: "pointer",
+                                      }}
+                                    >
+                                      {topReveal.currentMonthLabel ? `Back to ${topReveal.currentMonthLabel}` : "Back to current month"}
+                                    </button>
+                                  )}
                                 </span>
                               </div>
                             </td>
@@ -3919,13 +3973,82 @@ export default function JobsView({
                             })
                             : null;
 
+                          const globalIdx = topReveal.visibleStartIdx + jobRowIdx;
+                          const isNewlyRevealed = topReveal.isRecentlyRevealedIndex(globalIdx);
+                          const rowMonthKey = topReveal.hasRevealedEarlier ? formatJobsRevealMonthKey(job) : "";
+                          const prevRowMonthKey =
+                            topReveal.hasRevealedEarlier && jobRowIdx > 0
+                              ? formatJobsRevealMonthKey(visibleJobs[jobRowIdx - 1])
+                              : null;
+                          const showAnchorDivider = Boolean(
+                            topReveal.hasRevealedEarlier && globalIdx === topReveal.anchorIdx
+                          );
+                          const showMonthDivider = Boolean(
+                            topReveal.hasRevealedEarlier &&
+                              globalIdx < topReveal.anchorIdx &&
+                              (jobRowIdx === 0 || rowMonthKey !== prevRowMonthKey)
+                          );
+                          const anchorDividerLabel = showAnchorDivider
+                            ? (formatJobsRevealFullMonthLabel(job) || topReveal.currentMonthLabel || "Current view")
+                            : "";
+                          const anchorBadgeText = showAnchorDivider
+                            ? (rowMonthKey === topReveal.currentMonthKey
+                                ? "Current month"
+                                : (rowMonthKey && topReveal.currentMonthKey && rowMonthKey > topReveal.currentMonthKey
+                                    ? "From current month onward"
+                                    : "Starting view"))
+                            : "";
+                          const monthDividerLabel = showMonthDivider
+                            ? (formatJobsRevealFullMonthLabel(job) || "Earlier jobs")
+                            : "";
+
                           return (
                             <React.Fragment key={jobKey}>
+                              {(showMonthDivider || showAnchorDivider) && (
+                                <tr
+                                  data-top-reveal-divider={showAnchorDivider ? "anchor" : "month"}
+                                  style={{
+                                    background: showAnchorDivider ? "#eff6ff" : "#f8fafc",
+                                    borderTop: showAnchorDivider ? "2px solid #93c5fd" : "1px solid #e2e8f0",
+                                    borderBottom: "1px solid #e2e8f0",
+                                  }}
+                                >
+                                  <td
+                                    colSpan={12}
+                                    style={{
+                                      padding: "5px 12px",
+                                      fontSize: "11px",
+                                      fontWeight: "700",
+                                      letterSpacing: "0.02em",
+                                      color: showAnchorDivider ? "#1d4ed8" : "#475569",
+                                    }}
+                                  >
+                                    <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                                      <span>{showAnchorDivider ? anchorDividerLabel : monthDividerLabel}</span>
+                                      {showAnchorDivider && anchorBadgeText && (
+                                        <span
+                                          style={{
+                                            padding: "1px 7px",
+                                            borderRadius: "999px",
+                                            background: "#dbeafe",
+                                            color: "#1e40af",
+                                            fontSize: "10.5px",
+                                            fontWeight: "600",
+                                          }}
+                                        >
+                                          {anchorBadgeText}
+                                        </span>
+                                      )}
+                                    </span>
+                                  </td>
+                                </tr>
+                              )}
                               {/* Main Job Row */}
                               <tr
                                 id={`pma-job-row-${jobKey}`}
                                 data-job-key={jobKey}
                                 data-top-reveal-key={jobKey}
+                                className={isNewlyRevealed ? "jobs-top-reveal-fresh" : undefined}
                                 onClick={(e) => {
                                   // Don't toggle if user clicked directly inside an input, select, textarea, or button
                                   const tag = e.target.tagName.toLowerCase();
@@ -6002,6 +6125,35 @@ export default function JobsView({
         @media (min-width: 769px) {
           .pma-jobs-mobile-scope-bar {
             display: none !important;
+          }
+        }
+        @keyframes jobsTopRevealRowFlash {
+          0% {
+            background-color: #dbeafe;
+          }
+          100% {
+            background-color: transparent;
+          }
+        }
+        @keyframes jobsTopRevealRowSlide {
+          0% {
+            opacity: 0;
+            transform: translateY(-6px);
+          }
+          100% {
+            opacity: 1;
+            transform: translateY(0);
+          }
+        }
+        tr.jobs-top-reveal-fresh > td {
+          animation: jobsTopRevealRowFlash 1.5s ease-out forwards, jobsTopRevealRowSlide 0.22s ease-out;
+        }
+        tr.jobs-top-reveal-fresh > td:first-child {
+          box-shadow: inset 3px 0 0 #2563eb;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          tr.jobs-top-reveal-fresh > td {
+            animation: jobsTopRevealRowFlash 1.5s ease-out forwards;
           }
         }
         @media (max-width: 1100px) {

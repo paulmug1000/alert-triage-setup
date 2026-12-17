@@ -53,6 +53,8 @@ import {
   convertColMapToYmMap,
   splitEntityFormulasAndNotes,
 } from "./phase8BridgeLayoutService.js";
+import { resolveBudgetSalaryFields } from "../utils/budgetCalcHelper.js";
+import { checkBudgetSalaryParitySchemaStatus } from "./budgetSalaryParitySchemaStatus.js";
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -578,11 +580,45 @@ export async function saveBudgetSetupData({
     const toUpsert = [];
     const toInsert = [];
     const toDeleteIds = [];
+    const salaryParitySchemaReady = Boolean(
+      (await checkBudgetSalaryParitySchemaStatus(supabase).catch(() => null))?.schemaReady
+    );
 
-    const stageRow = (rowNum, { section, sortOrder, defaultName, name, equivSalary = 0, startDate = "", endDate = "", deliveryPct = 0, makingUpCosPctVal = 0, monthlyPatch = {}, clearFy1Blank = false, rawScalarsPatch = {} }) => {
+    const stageRow = (
+      rowNum,
+      {
+        section,
+        sortOrder,
+        defaultName,
+        name,
+        equivSalary = 0,
+        startDate = "",
+        endDate = "",
+        deliveryPct = 0,
+        makingUpCosPctVal = 0,
+        monthlyPatch = {},
+        clearFy1Blank = false,
+        rawScalarsPatch = {},
+      }
+    ) => {
       const ex = byRow.get(rowNum);
       const isPerFySec = section === "salary" || section === "contractor" || section === "expense";
       const nextRawScalars = { ...(ex?.raw_scalars || {}), ...rawScalarsPatch };
+      let salaryCols = {};
+      if (section === "salary") {
+        const curSalFields = resolveBudgetSalaryFields(ex || {});
+        const nextFte = curSalFields.fte > 0 ? curSalFields.fte : 1;
+        const nextPension = curSalFields.hasPension;
+        const nextFteSal = round2(equivSalary / nextFte);
+        nextRawScalars._fteSalary = nextFteSal;
+        nextRawScalars._fte = nextFte;
+        nextRawScalars._pensionOptIn = nextPension;
+        if (salaryParitySchemaReady) {
+          salaryCols = { fte_salary: nextFteSal, fte: nextFte, pension_opt_in: nextPension };
+        }
+      } else if (salaryParitySchemaReady) {
+        salaryCols = { fte_salary: ex?.fte_salary ?? null, fte: ex?.fte ?? 1, pension_opt_in: ex?.pension_opt_in ?? true };
+      }
       const rawResolvedName = name ?? ex?.name ?? defaultName ?? "";
       const resolvedName = stripSheetTextEscape(rawResolvedName);
       if (!Object.prototype.hasOwnProperty.call(nextRawScalars, "0") && rawResolvedName) {
@@ -629,6 +665,7 @@ export async function saveBudgetSetupData({
         ...(isPerFySec && mCols[0]?.monthKey ? { fy_start_ym: mCols[0].monthKey } : {}),
         name: resolvedName,
         equiv_salary: equivSalary,
+        ...salaryCols,
         start_date: startDate,
         end_date: endDate,
         delivery_pct: deliveryPct,

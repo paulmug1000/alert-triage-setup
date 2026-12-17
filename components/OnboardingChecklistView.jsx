@@ -81,6 +81,7 @@ export default function OnboardingChecklistView({
   const [feedback, setFeedback] = useState(null);
   const [openPhaseId, setOpenPhaseId] = useState("");
   const [expandedTaskIds, setExpandedTaskIds] = useState({});
+  const [automationRefreshKey, setAutomationRefreshKey] = useState(0);
   const initialPhaseSetForClientRef = useRef("");
 
   useEffect(() => {
@@ -178,7 +179,7 @@ export default function OnboardingChecklistView({
       p3_initial_tax_payments: "Update initial tax payment amounts",
       p4_crm_list_tab: "Set up CRM field mappings and Confirmed & Pipeline definitions",
       p4_ac_enrollment: "Enrol client in automated sync scheduler",
-      p4_datachg_flags: "Configure automated alert flags as required",
+      p4_datachg_flags: "Configure automation presets and sync rules",
       p4_rep_control: "Enrol client in month-end reporting",
       p5_make_live: "Make Pulse live",
       p5_email_client: "Email client saying Pulse is live and requesting further information"
@@ -1409,17 +1410,18 @@ export default function OnboardingChecklistView({
           </div>
         )}
 
-        {/* Step 1: Update other DataChgAlert / automation flags */}
+        {/* Step 3: Configure automation presets and sync rules */}
         {task.id === "p4_datachg_flags" && (
           <SetupAutomationFlagsPanel
             clientName={clientName}
             clientId={effectiveClientId}
             isAdmin={isUserAdmin}
+            refreshKey={automationRefreshKey}
             onSaved={() => {
               handleAutoCompleteTask("p4_datachg_flags");
               setFeedback({
                 type: "success",
-                message: "Automation flags and discrepancy rules saved."
+                message: "Automation presets and sync rules saved."
               });
             }}
           />
@@ -1964,6 +1966,7 @@ export default function OnboardingChecklistView({
         isOpen={showCrmModal}
         onClose={() => setShowCrmModal(false)}
         onApplied={() => {
+          setAutomationRefreshKey((n) => n + 1);
           handleAutoCompleteTask("p4_crm_list_tab");
           setFeedback({ type: "success", message: isUserAdmin ? "CRM field mappings and job definitions applied to Master Sheet CRMList." : "CRM field mappings and job definitions applied." });
         }}

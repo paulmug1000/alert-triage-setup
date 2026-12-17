@@ -37,6 +37,7 @@ import {
   isPerFyBudgetSection,
   isBudgetSalaryTemplateFormula,
   isBudgetMakingUpCosTemplateFormula,
+  resolveBudgetSalaryFields,
   resolveMakingUpCosPctForFy,
 } from "../utils/budgetCalcHelper.js";
 import {
@@ -68,6 +69,7 @@ import {
 } from "./stage3SchemaStatus.js";
 import { checkContractorCategoriesSchemaStatus } from "./contractorCategoriesSchemaStatus.js";
 import { checkOutgoingFyVisibilitySchemaStatus } from "./outgoingFyVisibilitySchemaStatus.js";
+import { checkBudgetSalaryParitySchemaStatus } from "./budgetSalaryParitySchemaStatus.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/relationalInputsService.js must never run in browser code.");
@@ -3430,11 +3432,20 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         return `${x.section}::${normalizeTextKey_(x.name)}`;
       };
       const existingOutByKey = new Map();
+      const existingOutByRow = new Map();
       for (const ex of existingOuts || []) {
         existingOutByKey.set(outMatchKey(ex), ex);
+        if (Number.isInteger(Number(ex?.sheet_row_num))) {
+          existingOutByRow.set(`${ex.section}::${Number(ex.sheet_row_num)}`, ex);
+        }
       }
       for (const item of desiredOuts) {
-        const matchedOut = existingOutByKey.get(outMatchKey(item)) || null;
+        const matchedOut =
+          existingOutByKey.get(outMatchKey(item)) ||
+          (Number.isInteger(Number(item?.sheet_row_num))
+            ? existingOutByRow.get(`${item.section}::${Number(item.sheet_row_num)}`)
+            : null) ||
+          null;
         if (matchedOut?.raw_scalars) {
           for (const ik of ["_commissionProjectedByYm", "_commissionExclusiveRow", "_isCommissionPhasingRow", "_commissionPhasingBucket", "_fyVisibility"]) {
             if (Object.prototype.hasOwnProperty.call(matchedOut.raw_scalars, ik)) {
@@ -3646,10 +3657,14 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         ? preloadedBundle.budgetItems
         : await fetchAllRowsForClient_(supabase, "pulse_budget_items", ctx.clientId);
     const prevBudRollups = existingNbSnapshot?.budget_rollups || fallbackRollupsSnapshot?._budgetRollups || null;
+    const existingBudgetByRow = new Map();
     const existingSalaryByRow = new Map();
     for (const eb of existingBudget) {
-      if (eb?.section === "salary" && Number.isInteger(Number(eb?.sheet_row_num))) {
-        existingSalaryByRow.set(Number(eb.sheet_row_num), eb);
+      if (Number.isInteger(Number(eb?.sheet_row_num))) {
+        existingBudgetByRow.set(Number(eb.sheet_row_num), eb);
+        if (eb?.section === "salary") {
+          existingSalaryByRow.set(Number(eb.sheet_row_num), eb);
+        }
       }
     }
     const desiredBudget = parseBudgetTabToItems({
@@ -3685,6 +3700,9 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     const budLookups = buildClientHeaderYmLookups({
       rollups: { ...fallbackRollupsSnapshot, _budgetRollups: budRollups },
     });
+    const budgetParityReady = Boolean(
+      (await checkBudgetSalaryParitySchemaStatus(supabase).catch(() => null))?.schemaReady
+    );
     for (const bItem of desiredBudget) {
       bItem.monthly_ym_values = convertColMapToYmMap(bItem.monthly_values, budLookups.Budget.colToYm);
       const split = splitEntityFormulasAndNotes({
@@ -3695,14 +3713,65 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       });
       bItem.field_formulas = split.fieldFormulas;
       bItem.field_notes = split.fieldNotes;
+
+      const exBud = existingBudgetByRow.get(Number(bItem.sheet_row_num)) || null;
+      if (bItem.section === "salary") {
+        const curSalFields = resolveBudgetSalaryFields(exBud || bItem);
+        const curFte = curSalFields.fte > 0 ? curSalFields.fte : 1;
+        const curPension = curSalFields.hasPension;
+        const prevEquiv = exBud ? Number(exBud.equiv_salary ?? 0) : null;
+        const newEquiv = Number(bItem.equiv_salary ?? 0);
+        const equivChanged = !exBud || Math.abs(newEquiv - prevEquiv) > 0.005;
+        const nextFteSal = equivChanged
+          ? Math.round((newEquiv / curFte) * 100) / 100
+          : curSalFields.fteSalary;
+        if (equivChanged) {
+          bItem.raw_scalars = {
+            ...(bItem.raw_scalars || {}),
+            _fteSalary: nextFteSal,
+            _fte: curFte,
+            _pensionOptIn: curPension,
+          };
+        } else if (exBud?.raw_scalars && typeof exBud.raw_scalars === "object") {
+          const nextRs = { ...(bItem.raw_scalars || {}) };
+          for (const ik of ["_fteSalary", "_fte", "_pensionOptIn"]) {
+            if (Object.prototype.hasOwnProperty.call(exBud.raw_scalars, ik)) {
+              nextRs[ik] = exBud.raw_scalars[ik];
+            }
+          }
+          bItem.raw_scalars = nextRs;
+        }
+        if (budgetParityReady) {
+          bItem.fte_salary = nextFteSal;
+          bItem.fte = curFte;
+          bItem.pension_opt_in = curPension;
+        }
+      } else {
+        if (bItem.section === "making_up_cos" && exBud?.raw_scalars?._pctByFy && typeof exBud.raw_scalars._pctByFy === "object") {
+          const nextPctByFy = structuredClone(exBud.raw_scalars._pctByFy);
+          const fy1Ym = budLookups?.Budget?.colToYm?.get(6) || "";
+          if (fy1Ym && Math.abs(Number(bItem.making_up_cos_pct ?? 0) - Number(exBud.making_up_cos_pct ?? 0)) > 0.0001) {
+            nextPctByFy[fy1Ym] = bItem.making_up_cos_pct;
+          }
+          bItem.raw_scalars = { ...(bItem.raw_scalars || {}), _pctByFy: nextPctByFy };
+        }
+        if (budgetParityReady) {
+          bItem.fte_salary = exBud?.fte_salary ?? null;
+          bItem.fte = exBud?.fte ?? 1;
+          bItem.pension_opt_in = exBud?.pension_opt_in ?? true;
+        }
+      }
     }
+    const budNumericCols = budgetParityReady
+      ? ["sort_order", "sheet_row_num", "equiv_salary", "fte_salary", "fte", "delivery_pct", "making_up_cos_pct"]
+      : ["sort_order", "sheet_row_num", "equiv_salary", "delivery_pct", "making_up_cos_pct"];
     const r = await reconcileRowBasedTable_(
       supabase,
       "pulse_budget_items",
       desiredBudget,
       existingBudget,
       (x) => (x.name ? `${x.section}::${x.sheet_row_num}::${normalizeTextKey_(x.name)}` : `${x.section}::row:${x.sheet_row_num}`),
-      ["sort_order", "sheet_row_num", "equiv_salary", "delivery_pct", "making_up_cos_pct"],
+      budNumericCols,
       [
         "monthly_values",
         "monthly_ym_values",

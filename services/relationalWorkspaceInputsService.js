@@ -3234,6 +3234,14 @@ export async function saveExpenseMetadataDirect({
 
   applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", r0, 0, cleanCategory);
   applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Outgoings", r0, 1, cleanVat);
+  const resolvedInvTiming = _resetExistingData ? "Curr" : (existing?.invoice_timing || "Curr");
+  const resolvedPayTiming = _resetExistingData ? "Curr" : (existing?.payment_timing || "Curr");
+  if (_resetExistingData || !Object.prototype.hasOwnProperty.call(rawScalars, "2")) {
+    rawScalars["2"] = resolvedInvTiming;
+  }
+  if (_resetExistingData || !Object.prototype.hasOwnProperty.call(rawScalars, "3")) {
+    rawScalars["3"] = resolvedPayTiming;
+  }
   applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Outgoings", r0, 4, cleanDelPct);
 
   const split = splitEntityFormulasAndNotes({
@@ -3261,8 +3269,8 @@ export async function saveExpenseMetadataDirect({
     sheet_row_num: effectiveSheetRow,
     name: String(rawScalars["0"] ?? cleanCategory).trim(),
     vat_applicable: cleanVat,
-    invoice_timing: _resetExistingData ? "Curr" : (existing?.invoice_timing || "Curr"),
-    payment_timing: _resetExistingData ? "Curr" : (existing?.payment_timing || "Curr"),
+    invoice_timing: resolvedInvTiming,
+    payment_timing: resolvedPayTiming,
     delivery_pct: parseDeliveryFraction_(rawScalars["4"] ?? cleanDelPct, 0),
     is_hidden: String(rawScalars["0"] ?? cleanCategory).trim().toLowerCase() === "hide",
     is_system_row: false,
@@ -5846,6 +5854,12 @@ async function ensureOutgoingItemRowDirect_(supabase, sbCtx, rowNum, fallbackNam
   if (!section) return null;
 
   const cleanName = String(fallbackName || "").trim();
+  const initialRawScalars =
+    cleanName && (section === "contractor" || section === "expense")
+      ? { "0": cleanName, "1": "No", "2": "Curr", "3": "Curr", "4": section === "contractor" ? 1 : 0 }
+      : cleanName
+        ? { "0": cleanName }
+        : {};
   const payload = {
     client_id: sbCtx.clientId,
     client_name: sbCtx.clientName,
@@ -5862,7 +5876,7 @@ async function ensureOutgoingItemRowDirect_(supabase, sbCtx, rowNum, fallbackNam
     monthly_amounts: {},
     monthly_ym_amounts: {},
     fy_totals: {},
-    raw_scalars: cleanName ? { "0": cleanName } : {},
+    raw_scalars: initialRawScalars,
     custom_formulas: {},
     cell_notes: {},
     field_formulas: {},
@@ -6081,7 +6095,11 @@ export async function updateOutgoingNoteDirect({
           is_hidden: false,
           is_system_row: false,
           monthly_amounts: m112,
-          monthly_ym_amounts: convertColMapToYmMap(m112, ymLookups.Outgoings.colToYm),
+          monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(
+            row112?.monthly_ym_amounts,
+            convertColMapToYmMap(m112, ymLookups.Outgoings.colToYm),
+            ymLookups.Outgoings.ymToCol
+          ),
           fy_totals: row112?.fy_totals || {},
           raw_scalars: row112?.raw_scalars || {},
           custom_formulas: f112,
@@ -7412,7 +7430,11 @@ export async function provisionPlCategoryInOutgoingsDirect({
     is_hidden: cleanName.toLowerCase() === "hide",
     is_system_row: false,
     monthly_amounts: monthlyAmounts,
-    monthly_ym_amounts: convertColMapToYmMap(monthlyAmounts, ymLookups.Outgoings.colToYm),
+    monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(
+      existingRow?.monthly_ym_amounts,
+      convertColMapToYmMap(monthlyAmounts, ymLookups.Outgoings.colToYm),
+      ymLookups.Outgoings.ymToCol
+    ),
     fy_totals: fyTotals,
     raw_scalars: rawScalars,
     custom_formulas: customFormulas,

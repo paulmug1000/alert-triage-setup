@@ -72,7 +72,7 @@ export const SETUP_PHASES = [
   {
     id: "phase_4",
     title: "Step 3: CRM setup and initial data",
-    description: "CRM field mappings, confirmed and pipeline definitions, and pipeline deal matching."
+    description: "CRM field mappings, confirmed and pipeline definitions, automation presets, and pipeline deal matching."
   },
   {
     id: "phase_5",
@@ -97,7 +97,6 @@ export const SETUP_TASKS_CATALOG = [
   { id: "p2_connect_accounting", phaseId: "phase_2", title: "Awaiting client connection to accounting tool", autoCompletable: true },
   { id: "p2_connect_crm", phaseId: "phase_2", title: "Awaiting client connection to CRM tool", autoCompletable: true },
   { id: "p2_keyinfo_settings", phaseId: "phase_2", title: "Adjust core settings in KeyInfo (Start date, VAT, PAYE, Revenue focus, Profit share %, Invoice formatting, Automation cadences)" },
-  { id: "p4_datachg_flags", phaseId: "phase_2", title: "Update other DataChgAlert flags as required" },
 
   // Phase 3: Accounting Setup & Baseline
   { id: "p3_chart_of_accounts", phaseId: "phase_3", title: "Pull Chart of Accounts and select manual categories" },
@@ -112,6 +111,7 @@ export const SETUP_TASKS_CATALOG = [
 
   // Phase 4: Automations & Cadence
   { id: "p4_crm_list_tab", phaseId: "phase_4", title: "Set up CRMList tab (mappings, Confirmed & Pipeline definitions)" },
+  { id: "p4_datachg_flags", phaseId: "phase_4", title: "Configure automation presets and sync rules" },
   { id: "p4_review_crm", phaseId: "phase_4", title: "Review CRM data, match existing pipeline jobs, and check assumptions" },
 
   // Phase 5: Go live and final data capture
@@ -1165,6 +1165,13 @@ const RENAMED_SETUP_TASK_TITLES = {
     legacyMatches: ["email client with login details and launch live access"],
     title: "Email client saying Pulse is live and requesting further information",
   },
+  p4_datachg_flags: {
+    legacyMatches: [
+      "update other datachgalert flags as required",
+      "configure automated alert flags as required",
+    ],
+    title: "Configure automation presets and sync rules",
+  },
 };
 
 function normalizeSetupTasks(tasks = []) {
@@ -1239,7 +1246,7 @@ function normalizeSetupTasks(tasks = []) {
     changed = true;
   }
 
-  // Ensure built-in phase order constraints (p4_crm_list_tab before p4_review_crm; p4_datachg_flags after p2_keyinfo_settings)
+  // Ensure built-in phase order constraints (p4_crm_list_tab -> p4_datachg_flags -> p4_review_crm)
   const ensureRelativeOrder = (firstId, secondId) => {
     const first = kept.find((x) => x.id === firstId);
     const second = kept.find((x) => x.id === secondId);
@@ -1254,8 +1261,9 @@ function normalizeSetupTasks(tasks = []) {
   ensureRelativeOrder("p2_request_connections_email", "p2_connect_accounting");
   ensureRelativeOrder("p2_connect_accounting", "p2_connect_crm");
   ensureRelativeOrder("p2_connect_accounting", "p2_keyinfo_settings");
+  ensureRelativeOrder("p4_crm_list_tab", "p4_datachg_flags");
+  ensureRelativeOrder("p4_datachg_flags", "p4_review_crm");
   ensureRelativeOrder("p4_crm_list_tab", "p4_review_crm");
-  ensureRelativeOrder("p2_keyinfo_settings", "p4_datachg_flags");
   ensureRelativeOrder("p5_make_live", "p5_email_client");
 
   kept.sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));

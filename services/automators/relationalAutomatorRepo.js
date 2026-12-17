@@ -1052,9 +1052,17 @@ export async function loadPureAutomatorRepo(
         project_code: "2",
         date_confirmed: "3",
         lead_source: "4",
+        jc_start_date: "5",
+        jc_end_date: "6",
+        jc_fixed_variable: "7",
+        jc_job_revenue: "8",
+        jc_likelihood_input: "9",
         jc_contractor_costs: "10",
         jc_external_costs: "16",
         recharged_expenses: "17",
+        jc_prop_succ_fee_pct: "19",
+        jc_prop_succ_fee_rec: "21",
+        jc_inv_no: "22",
         uneven_split: "30",
         revenue: "32",
         direct_costs: "33",
@@ -1071,7 +1079,7 @@ export async function loadPureAutomatorRepo(
         job[k] = v;
         const colKey = fieldToCol[k];
         if (colKey) {
-          if (k === "date_confirmed" || k === "start_date" || k === "end_date") {
+          if (k === "date_confirmed" || k === "start_date" || k === "end_date" || k === "jc_start_date" || k === "jc_end_date") {
             const ser = parseDateToExcelSerial(v);
             job.raw_scalars[colKey] = ser !== null ? ser : (v ?? "");
           } else {

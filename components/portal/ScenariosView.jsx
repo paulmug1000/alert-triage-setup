@@ -677,12 +677,13 @@ export default function ScenariosView({
       profitShareSwitch: keyData?.outgoingsMeta?.profitShareSwitch,
       profitSharePct: keyData?.outgoingsMeta?.profitSharePct,
       splitEnabled: keyData?.splitEnabled,
+      scenarioCommissions: keyData?.scenarioCommissions || null,
       yearIndex: activeYearIdx,
       currencySymbol,
       thousandsSeparator,
       isSenior: Boolean(isSenior),
     });
-  }, [activeYear, isYear0, isScenarioDataReady, confirmedJobIds, disabledJobIds, adjs, pipelineJobs, performanceData?.mode, directCostsMode, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, activeYearIdx, currencySymbol, thousandsSeparator, isSenior]);
+  }, [activeYear, isYear0, isScenarioDataReady, confirmedJobIds, disabledJobIds, adjs, pipelineJobs, performanceData?.mode, directCostsMode, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, activeYearIdx, currencySymbol, thousandsSeparator, isSenior]);
 
   // Calculate Scenario Deltas across all forecast years for Cash Runway
   const mutatedYearsByIdx = useMemo(() => {
@@ -709,6 +710,7 @@ export default function ScenariosView({
         profitShareSwitch: keyData?.outgoingsMeta?.profitShareSwitch,
         profitSharePct: keyData?.outgoingsMeta?.profitSharePct,
         splitEnabled: keyData?.splitEnabled,
+        scenarioCommissions: keyData?.scenarioCommissions || null,
         yearIndex: yIdx,
         currencySymbol,
         thousandsSeparator,
@@ -716,7 +718,7 @@ export default function ScenariosView({
       });
     });
     return out;
-  }, [years, activeYearIdx, mutatedYearData, isScenarioDataReady, confirmedJobIds, disabledJobIds, effectiveAdjsByYear, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, performanceData?.mode, directCostsMode, currencySymbol, thousandsSeparator, isSenior]);
+  }, [years, activeYearIdx, mutatedYearData, isScenarioDataReady, confirmedJobIds, disabledJobIds, effectiveAdjsByYear, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, performanceData?.mode, directCostsMode, currencySymbol, thousandsSeparator, isSenior]);
 
   const nowDate = new Date();
   const currentCalendarYm = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}`;
@@ -736,8 +738,12 @@ export default function ScenariosView({
         startYm: currentCalendarYm,
         maxFutureFys: 2,
         thousandsSeparator,
+        confirmedJobs: confirmedJobIds,
+        disabledJobs: disabledJobIds,
+        jobs: pipelineJobs,
+        scenarioCommissions: keyData?.scenarioCommissions || null,
       }),
-    [years, mutatedYearsByIdx, effectiveAdjsByYear, cashData, keyData, recurringAdjustments, revCashLagMonths, includePipelineInCash, includeNbInCash, currentCalendarYm, thousandsSeparator]
+    [years, mutatedYearsByIdx, effectiveAdjsByYear, cashData, keyData, recurringAdjustments, revCashLagMonths, includePipelineInCash, includeNbInCash, currentCalendarYm, thousandsSeparator, confirmedJobIds, disabledJobIds, pipelineJobs]
   );
 
   const mutatedRows = mutatedYearData?.rows || activeYear?.rows || [];
@@ -755,8 +761,9 @@ export default function ScenariosView({
     profitShareSwitch: keyData?.outgoingsMeta?.profitShareSwitch,
     profitSharePct: keyData?.outgoingsMeta?.profitSharePct,
     splitEnabled: keyData?.splitEnabled,
+    scenarioCommissions: keyData?.scenarioCommissions || null,
     scenarioMeta: mutatedYearData?.scenarioMeta,
-  }), [confirmedJobIds, disabledJobIds, adjs, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, performanceData?.mode, directCostsMode, mutatedYearData?.scenarioMeta]);
+  }), [confirmedJobIds, disabledJobIds, adjs, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, performanceData?.mode, directCostsMode, mutatedYearData?.scenarioMeta]);
 
   const scenarioSignature = useMemo(() => {
     const base = activeScenarioId || "unsaved";
@@ -2648,6 +2655,26 @@ export default function ScenariosView({
                       {/* Revenue */}
                       <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 600, color: "#0f172a" }}>
                         {formatMoney(job.revenue || job.revNum, 2, currencySymbol, thousandsSeparator)}
+                        {Number(job.commissionSummary?.totalUnweightedCommission) > 0 && (
+                          <div style={{ marginTop: "3px" }}>
+                            <span
+                              title={`Linked commission: ${formatMoney(job.commissionSummary.totalEffectiveCommission ?? 0, 2, currencySymbol, thousandsSeparator)} weighted baseline (${formatMoney(job.commissionSummary.totalUnweightedCommission, 2, currencySymbol, thousandsSeparator)} at 100% assumed confirmed)`}
+                              style={{
+                                display: "inline-block",
+                                background: "#eef2ff",
+                                color: "#3730a3",
+                                border: "1px solid #c7d2fe",
+                                padding: "1px 6px",
+                                borderRadius: "6px",
+                                fontSize: "10.5px",
+                                fontWeight: 600,
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              Comm: {formatMoney(job.commissionSummary.totalUnweightedCommission, 2, currencySymbol, thousandsSeparator)}
+                            </span>
+                          </div>
+                        )}
                       </td>
 
                       {/* Direct Costs */}

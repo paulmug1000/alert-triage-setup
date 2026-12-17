@@ -80,6 +80,7 @@ import {
   detectNonJobExternalFormulaConflicts_,
   recordNonJobFormulaOverrides_,
 } from "./formulaOverrideHelper.js";
+import { checkBudgetSalaryParitySchemaStatus } from "./budgetSalaryParitySchemaStatus.js";
 
 const VIEW_PAGE_SIZE = 1000;
 async function fetchAllClientRowsPaged_(buildQuery) {
@@ -1048,8 +1049,26 @@ export async function updateViewCellDirect({
         if (effColIdx === 0) {
           updatePatch.name = String(rawScalars["0"] ?? normalizedSafeValue).trim();
         } else if (effColIdx === 1) {
-          if (existing.section === "salary") updatePatch.equiv_salary = parseNumericOrDefault_(rawScalars["1"], 0);
-          else if (existing.section === "making_up_cos") updatePatch.making_up_cos_pct = parseDeliveryFraction_(rawScalars["1"], 0);
+          if (existing.section === "salary") {
+            const nextEquiv = parseNumericOrDefault_(rawScalars["1"], 0);
+            updatePatch.equiv_salary = nextEquiv;
+            const curSalFields = resolveBudgetSalaryFields({
+              ...existing,
+              raw_scalars: rawScalars,
+              ...updatePatch,
+            });
+            const nextFteSal =
+              curSalFields.fte > 0 ? Math.round((nextEquiv / curSalFields.fte) * 100) / 100 : nextEquiv;
+            rawScalars._fteSalary = nextFteSal;
+            rawScalars._fte = curSalFields.fte;
+            const parityStatus = await checkBudgetSalaryParitySchemaStatus(supabase).catch(() => null);
+            if (parityStatus?.schemaReady) {
+              updatePatch.fte_salary = nextFteSal;
+              updatePatch.fte = curSalFields.fte;
+            }
+          } else if (existing.section === "making_up_cos") {
+            updatePatch.making_up_cos_pct = parseDeliveryFraction_(rawScalars["1"], 0);
+          }
         } else if (effColIdx === 2 && existing.section === "salary") {
           updatePatch.start_date = formatBudgetDateDMmmYy(formatExcelSerialOrDateText_(rawScalars["2"] ?? ""));
         } else if (effColIdx === 3 && existing.section === "salary") {
@@ -3164,22 +3183,41 @@ export async function applyExternalSheetJobUpdatesDirect({
 
     const rawScalars = job.raw_scalars && typeof job.raw_scalars === "object" ? { ...job.raw_scalars } : {};
     const customFormulas = job.custom_formulas && typeof job.custom_formulas === "object" ? { ...job.custom_formulas } : {};
+    const fieldFormulasInput = job.field_formulas && typeof job.field_formulas === "object" ? { ...job.field_formulas } : {};
+    const semanticFormulas = job.semantic_formulas && typeof job.semantic_formulas === "object" ? structuredClone(job.semantic_formulas) : {};
+    const clearSemanticField_ = (fieldName) => {
+      delete semanticFormulas[fieldName];
+      if (semanticFormulas._exact && Object.prototype.hasOwnProperty.call(semanticFormulas._exact, fieldName)) {
+        delete semanticFormulas._exact[fieldName];
+        if (Object.keys(semanticFormulas._exact).length === 0) delete semanticFormulas._exact;
+      }
+      if (semanticFormulas._computed && Object.prototype.hasOwnProperty.call(semanticFormulas._computed, fieldName)) {
+        delete semanticFormulas._computed[fieldName];
+        if (Object.keys(semanticFormulas._computed).length === 0) delete semanticFormulas._computed;
+      }
+    };
     const patch = {};
 
     if (upd.revenue !== undefined) {
       patch.revenue = upd.revenue;
       rawScalars["32"] = upd.revenue;
       delete customFormulas["0:32"];
+      delete customFormulas["fg:0:32"];
+      delete fieldFormulasInput.revenue;
+      clearSemanticField_("revenue");
     }
     if (upd.directCosts !== undefined) {
       patch.direct_costs = upd.directCosts;
       rawScalars["33"] = upd.directCosts;
       delete customFormulas["0:33"];
+      delete customFormulas["fg:0:33"];
+      delete fieldFormulasInput.direct_costs;
+      clearSemanticField_("direct_costs");
     }
 
     const sp = splitEntityFormulasAndNotes({
       entityType: "job",
-      record: { ...job, custom_formulas: customFormulas },
+      record: { ...job, custom_formulas: customFormulas, field_formulas: fieldFormulasInput },
       tabName: resolvedTab,
     });
 
@@ -3189,6 +3227,7 @@ export async function applyExternalSheetJobUpdatesDirect({
         ...patch,
         raw_scalars: rawScalars,
         custom_formulas: customFormulas,
+        semantic_formulas: semanticFormulas,
         field_formulas: sp.fieldFormulas,
         field_notes: sp.fieldNotes,
         updated_at: new Date().toISOString(),

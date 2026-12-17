@@ -510,6 +510,15 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
 
   // ── 6. AUTOMATIONS (ADMIN ONLY) ─────────────────────────────────────────────
   {
+    id: "setting-automation-inv-presets",
+    section: "automation",
+    sectionLabel: "Automations",
+    group: "Invoices",
+    label: "Invoice automation preset",
+    keywords: "invoice automation preset forecast protected accounting led look for slot look then create what happens",
+    adminOnly: true,
+  },
+  {
     id: "setting-automation-inv-monthsToCompare",
     section: "automation",
     sectionLabel: "Automations",
@@ -639,6 +648,15 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     adminOnly: true,
   },
   {
+    id: "setting-automation-exp-presets",
+    section: "automation",
+    sectionLabel: "Automations",
+    group: "Expenses",
+    label: "Expense automation preset",
+    keywords: "expense automation preset accounting led supervised costs what happens",
+    adminOnly: true,
+  },
+  {
     id: "setting-automation-exp-monthsToCompare",
     section: "automation",
     sectionLabel: "Automations",
@@ -705,6 +723,15 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     label: "Expense sync rules",
     keywords: "expense sync discrepancy rules unmatched cost duplicate accounting id description net amount vat received paid date status managed in pulse",
     cellRef: "DataChgAlert!B111:B118",
+    adminOnly: true,
+  },
+  {
+    id: "setting-automation-crm-presets",
+    section: "automation",
+    sectionLabel: "Automations",
+    group: "CRM discrepancy rules",
+    label: "CRM automation preset",
+    keywords: "crm automation preset pipeline protected confirmed clean mirror full mirror supervised sync what happens",
     adminOnly: true,
   },
   {

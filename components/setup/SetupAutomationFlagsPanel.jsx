@@ -6,6 +6,7 @@ export default function SetupAutomationFlagsPanel({
   clientId = "",
   clientName,
   isAdmin = false,
+  refreshKey = 0,
   onSaved,
 }) {
   const [loading, setLoading] = useState(false);
@@ -33,9 +34,13 @@ export default function SetupAutomationFlagsPanel({
         if (data.success && data.settings?.automation) {
           setAutomation(data.settings.automation);
           setCrmContext({
+            accountingTool: data.settings.accounting?.toolInUse || "None",
             crmDrives: data.settings.crm?.crmDrives || "",
             crmTool: data.settings.crm?.toolInUse || "",
             isJobCosting: data.settings.jobs?.jobCostingStyle === "JobCosting",
+            invoiceMethod: data.settings.customisation?.invoiceMethod || "Lines",
+            directCostsMode: data.settings.customisation?.directCostsMode || "Contractors",
+            revenueFocus: data.settings.customisation?.revenueFocus || "Revenue",
             crmFieldMappings: data.settings.crm?.fieldMappings || null,
             productLineMappings: data.settings.jobs?.productLineMappings || null,
             leadSourceMappings: data.settings.jobs?.leadSourceMappings || null,
@@ -57,12 +62,12 @@ export default function SetupAutomationFlagsPanel({
     return () => {
       active = false;
     };
-  }, [clientId, clientName, isAdmin]);
+  }, [clientId, clientName, isAdmin, refreshKey]);
 
   if (!isAdmin) {
     return (
       <div style={{ padding: "14px 16px", borderRadius: "10px", background: "#F8FAFC", border: "1px solid #E2E8F0", fontSize: "12px", color: "#475569" }}>
-        Administrator privileges are required to view and modify automation flags and discrepancy rules.
+        Administrator privileges are required to view and modify automation presets and sync rules.
       </div>
     );
   }
@@ -85,7 +90,7 @@ export default function SetupAutomationFlagsPanel({
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to save automation settings.");
       }
-      setFeedback({ type: "success", message: "Automation flags and discrepancy rules saved successfully." });
+      setFeedback({ type: "success", message: "Automation presets and sync rules saved successfully." });
       onSaved?.();
     } catch (err) {
       setFeedback({ type: "error", message: err.message || "Failed to save automation settings." });
@@ -99,7 +104,7 @@ export default function SetupAutomationFlagsPanel({
       <div style={{ padding: "24px", borderRadius: "10px", background: "#FFFFFF", border: "1px solid #E2E8F0", textAlign: "center" }}>
         <Spinner size={24} color="#023f98" />
         <p style={{ marginTop: "8px", fontSize: "12px", color: "#64748B" }}>
-          Loading automation flags and tolerances...
+          Loading automation presets and sync rules...
         </p>
       </div>
     );
@@ -132,9 +137,14 @@ export default function SetupAutomationFlagsPanel({
             isAdmin={isAdmin}
             showCellRefs={isAdmin}
             showHeader
+            isSetupMode
+            accountingTool={crmContext.accountingTool || "None"}
             crmDrives={crmContext.crmDrives || ""}
             crmTool={crmContext.crmTool || ""}
             isJobCosting={Boolean(crmContext.isJobCosting)}
+            invoiceMethod={crmContext.invoiceMethod || "Lines"}
+            directCostsMode={crmContext.directCostsMode || "Contractors"}
+            revenueFocus={crmContext.revenueFocus || "Revenue"}
             crmFieldMappings={crmContext.crmFieldMappings || null}
             productLineMappings={crmContext.productLineMappings || null}
             leadSourceMappings={crmContext.leadSourceMappings || null}
@@ -160,7 +170,7 @@ export default function SetupAutomationFlagsPanel({
               }}
             >
               {saving && <Spinner size={14} color="#FFFFFF" />}
-              <span>{saving ? "Saving automation flags..." : "Save automation flags"}</span>
+              <span>{saving ? "Saving automation settings..." : "Save automation settings"}</span>
             </button>
           </div>
         </>

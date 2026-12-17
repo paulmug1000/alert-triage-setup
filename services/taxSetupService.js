@@ -40,7 +40,9 @@ import { logPmaActivity } from "./pmaLogger.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { calculateUkTieredCorpTax } from "../utils/helpers.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
-import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { loadTenantKeyInfo, checkPhase9FoundationSchemaStatus } from "./tenantKeyInfoService.js";
+import { compileA1FormulaToSemantic } from "./semanticFormulaService.js";
+import { isCanonicalCashBlueprintFormula } from "./calcEngine/statementsCalc.js";
 import { loadRelationalFinancialGrids } from "./relationalFinancialViewHelper.js";
 import { buildCashSemanticKeys_ } from "./relationalInputsService.js";
 import { isDirectRelationalWriteEnabled } from "./relationalWorkspaceService.js";
@@ -1291,8 +1293,9 @@ export async function saveInitialTaxSetupData({
     const cleanClientId = resolveCleanId(sbCtx.clientSheetId || "") || `sb-client-${sbCtx.normalizedKey || sbCtx.clientId}`;
     const resolvedClientName = sbCtx.clientName || clientName || "";
 
-    const [tki, { data: existingAdj }, { data: existingVatRows }] = await Promise.all([
+    const [tki, schema9, { data: existingAdj }, { data: existingVatRows }] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId),
+      checkPhase9FoundationSchemaStatus({ supabase }).catch(() => null),
       supabase
         .from("pulse_cash_adjustments")
         .select("*")
@@ -1304,6 +1307,34 @@ export async function saveInitialTaxSetupData({
         .eq("client_id", sbCtx.clientId)
         .in("row_index", [32, 33, 34, 35]),
     ]);
+    const cashSemanticReady = Boolean(schema9?.cashSemanticFormulaReady);
+    const fyCalendarForSem = tki?.bridgeFyCalendar || tki?.fyCalendar || null;
+
+    const compileTaxCashSemanticFormula_ = (formulaStr, rowNum, colIdx) => {
+      if (!cashSemanticReady) return "";
+      const f = String(formulaStr || "").trim();
+      if (!f.startsWith("=") || isCanonicalCashBlueprintFormula(f, rowNum) || !fyCalendarForSem) {
+        return "";
+      }
+      const comp = compileA1FormulaToSemantic(f, {
+        contextTab: "Cash",
+        fyCalendar: fyCalendarForSem,
+        rowIndex1: rowNum || null,
+        colIndex0: Number.isInteger(Number(colIdx)) ? Number(colIdx) : null,
+      });
+      if (
+        comp.ok &&
+        comp.semanticFormula &&
+        comp.semanticFormula.startsWith("=") &&
+        comp.kind !== "literal" &&
+        comp.kind !== "standard_template" &&
+        Array.isArray(comp.unresolvedRefs) &&
+        comp.unresolvedRefs.length === 0
+      ) {
+        return comp.semanticFormula;
+      }
+      return "";
+    };
 
     const startDate = parseYear0Date(tki?.fy_start_date);
     const vatQuarters = String(tki?.vat_quarters || "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec").trim();
@@ -1337,6 +1368,7 @@ export async function saveInitialTaxSetupData({
         section_key: rowNum >= 43 ? "secondary" : "primary",
         semantic_line_key: ex?.semantic_line_key || sem.semantic_line_key,
         formula: formula ?? "",
+        ...(cashSemanticReady ? { semantic_formula: compileTaxCashSemanticFormula_(formula, rowNum, colIdx) } : {}),
         raw_value: rawValue,
         numeric_value: numericValue,
         cell_note: ex?.cell_note || "",

@@ -140,6 +140,399 @@ export const normalizeExpenseCategoryName = (name) =>
     .toLowerCase()
     .replace(/\s+/g, " ");
 
+const RECH_PROTOTYPE_KEYS_ = new Set(["__proto__", "constructor", "prototype"]);
+
+const round2ExpHelper_ = (n) => {
+  const v = Number(n);
+  return Number.isFinite(v) ? Math.round(v * 100) / 100 : 0;
+};
+
+function allocateRechargedDeductionLocal_({
+  items = [],
+  recoveryAmount = 0,
+  mode = "proportional",
+  targetKey = "",
+} = {}) {
+  const cleanRecovery = Math.max(0, round2ExpHelper_(recoveryAmount));
+  const safeItems = (Array.isArray(items) ? items : [])
+    .map((it, idx) => {
+      if (!it || typeof it !== "object") return null;
+      const key = String(it.key ?? it.name ?? "");
+      if (!key || RECH_PROTOTYPE_KEYS_.has(key)) return null;
+      const name = String(it.name ?? key);
+      const grossAmount = round2ExpHelper_(it.grossAmount);
+      return {
+        key,
+        name,
+        grossAmount,
+        isEligible: Boolean(it.isEligible),
+        idx,
+      };
+    })
+    .filter(Boolean);
+
+  const deductionByKey = {};
+  const netByKey = {};
+  for (const it of safeItems) {
+    deductionByKey[it.key] = 0;
+    netByKey[it.key] = it.grossAmount;
+  }
+
+  const positiveEligible = safeItems.filter((it) => it.isEligible && it.grossAmount > 0.005);
+  const eligibleGrossTotal = round2ExpHelper_(
+    positiveEligible.reduce((sum, it) => sum + it.grossAmount, 0)
+  );
+
+  if (cleanRecovery <= 0.005 || positiveEligible.length === 0) {
+    return {
+      deductionByKey,
+      netByKey,
+      eligibleGrossTotal,
+      appliedTotal: 0,
+      unallocatedTotal: cleanRecovery,
+      effectiveMode: mode === "single" ? "single" : "proportional",
+      effectiveTargetKey: "",
+    };
+  }
+
+  const effectiveMode =
+    positiveEligible.length === 1 ? "single" : mode === "single" ? "single" : "proportional";
+
+  if (effectiveMode === "single") {
+    const normTarget = normalizeExpenseCategoryName(targetKey);
+    let target =
+      positiveEligible.find((it) => it.key === targetKey) ||
+      (normTarget
+        ? positiveEligible.find((it) => normalizeExpenseCategoryName(it.name) === normTarget)
+        : null);
+    if (!target) {
+      target = [...positiveEligible].sort(
+        (a, b) => b.grossAmount - a.grossAmount || a.idx - b.idx
+      )[0];
+    }
+    const applied = round2ExpHelper_(Math.min(target.grossAmount, cleanRecovery));
+    deductionByKey[target.key] = applied;
+    netByKey[target.key] = round2ExpHelper_(target.grossAmount - applied);
+    return {
+      deductionByKey,
+      netByKey,
+      eligibleGrossTotal,
+      appliedTotal: applied,
+      unallocatedTotal: round2ExpHelper_(Math.max(0, cleanRecovery - applied)),
+      effectiveMode,
+      effectiveTargetKey: target.key,
+    };
+  }
+
+  const targetDeduction = round2ExpHelper_(Math.min(cleanRecovery, eligibleGrossTotal));
+  const targetCents = Math.round(targetDeduction * 100);
+  const rows = positiveEligible.map((it) => {
+    const capCents = Math.round(it.grossAmount * 100);
+    const exactCents =
+      eligibleGrossTotal > 0 ? ((targetDeduction * it.grossAmount) / eligibleGrossTotal) * 100 : 0;
+    const floorCents = Math.min(capCents, Math.floor(exactCents));
+    return {
+      it,
+      capCents,
+      cents: floorCents,
+      frac: exactCents - floorCents,
+    };
+  });
+
+  let rem = targetCents - rows.reduce((sum, r) => sum + r.cents, 0);
+  if (rem > 0) {
+    const byRemainder = [...rows].sort(
+      (a, b) => b.frac - a.frac || b.it.grossAmount - a.it.grossAmount || a.it.idx - b.it.idx
+    );
+    while (rem > 0) {
+      let progressed = false;
+      for (const r of byRemainder) {
+        if (rem <= 0) break;
+        if (r.cents < r.capCents) {
+          r.cents += 1;
+          rem -= 1;
+          progressed = true;
+        }
+      }
+      if (!progressed) break;
+    }
+  }
+
+  for (const r of rows) {
+    const ded = round2ExpHelper_(r.cents / 100);
+    deductionByKey[r.it.key] = ded;
+    netByKey[r.it.key] = round2ExpHelper_(r.it.grossAmount - ded);
+  }
+
+  return {
+    deductionByKey,
+    netByKey,
+    eligibleGrossTotal,
+    appliedTotal: targetDeduction,
+    unallocatedTotal: round2ExpHelper_(Math.max(0, cleanRecovery - targetDeduction)),
+    effectiveMode,
+    effectiveTargetKey: "",
+  };
+}
+
+function allocateMonthlyRechargedDeductionsLocal_({
+  items = [],
+  monthlyRecoveries = [],
+  activeMonthIndices = null,
+  mode = "proportional",
+  targetKey = "",
+} = {}) {
+  const activeIndices = Array.isArray(activeMonthIndices)
+    ? Array.from(
+        new Set(
+          activeMonthIndices
+            .map((v) => Number(v))
+            .filter((n) => Number.isInteger(n) && n >= 0 && n < 12)
+        )
+      ).sort((a, b) => a - b)
+    : Array.from({ length: 12 }, (_, m) => m);
+
+  const safeItems = (Array.isArray(items) ? items : [])
+    .map((it, idx) => {
+      if (!it || typeof it !== "object") return null;
+      const key = String(it.key ?? it.name ?? "");
+      if (!key || RECH_PROTOTYPE_KEYS_.has(key)) return null;
+      const name = String(it.name ?? key);
+      const monthlyValues = Array.from({ length: 12 }, (_, m) =>
+        round2ExpHelper_(Array.isArray(it.monthlyValues) ? it.monthlyValues[m] : 0)
+      );
+      return {
+        key,
+        name,
+        isEligible: Boolean(it.isEligible),
+        monthlyValues,
+        idx,
+      };
+    })
+    .filter(Boolean);
+
+  const deductionsByKeyMonth = {};
+  const netByKeyMonth = {};
+  for (const it of safeItems) {
+    deductionsByKeyMonth[it.key] = new Array(12).fill(0);
+    netByKeyMonth[it.key] = [...it.monthlyValues];
+  }
+
+  const positiveEligibleTotals = [];
+  let eligibleGrossTotal = 0;
+  for (const it of safeItems) {
+    if (!it.isEligible) continue;
+    let itemPosSum = 0;
+    for (const m of activeIndices) {
+      if (it.monthlyValues[m] > 0.005) itemPosSum += it.monthlyValues[m];
+    }
+    itemPosSum = round2ExpHelper_(itemPosSum);
+    if (itemPosSum > 0.005) {
+      eligibleGrossTotal = round2ExpHelper_(eligibleGrossTotal + itemPosSum);
+      positiveEligibleTotals.push({ key: it.key, name: it.name, grossAmount: itemPosSum, idx: it.idx });
+    }
+  }
+
+  const effectiveMode =
+    positiveEligibleTotals.length === 1 ? "single" : mode === "single" ? "single" : "proportional";
+  let effectiveTargetKey = "";
+  if (effectiveMode === "single" && positiveEligibleTotals.length > 0) {
+    const normTarget = normalizeExpenseCategoryName(targetKey);
+    const matched =
+      positiveEligibleTotals.find((it) => it.key === targetKey) ||
+      (normTarget
+        ? positiveEligibleTotals.find((it) => normalizeExpenseCategoryName(it.name) === normTarget)
+        : null) ||
+      [...positiveEligibleTotals].sort(
+        (a, b) => b.grossAmount - a.grossAmount || a.idx - b.idx
+      )[0];
+    effectiveTargetKey = matched.key;
+  }
+
+  const rawSum = activeIndices.reduce((s, m) => s + (Number(monthlyRecoveries?.[m]) || 0), 0);
+  const requestedTotal = Math.max(0, round2ExpHelper_(rawSum));
+
+  if (requestedTotal <= 0.005 || positiveEligibleTotals.length === 0 || activeIndices.length === 0) {
+    return {
+      deductionsByKeyMonth,
+      netByKeyMonth,
+      requestedTotal,
+      appliedTotal: 0,
+      unallocatedTotal: requestedTotal,
+      eligibleGrossTotal,
+      usedTimingLagCarryover: false,
+      effectiveMode,
+      effectiveTargetKey,
+    };
+  }
+
+  const posMonthSum = activeIndices.reduce(
+    (s, m) => s + Math.max(0, Number(monthlyRecoveries?.[m]) || 0),
+    0
+  );
+  const scale = posMonthSum > requestedTotal + 0.005 ? requestedTotal / posMonthSum : 1;
+
+  let pass1Applied = 0;
+  for (const m of activeIndices) {
+    const mRec = round2ExpHelper_(Math.max(0, Number(monthlyRecoveries?.[m]) || 0) * scale);
+    if (mRec <= 0.005) continue;
+    const monthAlloc = allocateRechargedDeductionLocal_({
+      items: safeItems.map((it) => ({
+        key: it.key,
+        name: it.name,
+        grossAmount: netByKeyMonth[it.key][m],
+        isEligible:
+          it.isEligible && (effectiveMode !== "single" || it.key === effectiveTargetKey),
+      })),
+      recoveryAmount: mRec,
+      mode: effectiveMode,
+      targetKey: effectiveTargetKey,
+    });
+    for (const it of safeItems) {
+      const ded = monthAlloc.deductionByKey[it.key] || 0;
+      if (ded > 0) {
+        deductionsByKeyMonth[it.key][m] = round2ExpHelper_(deductionsByKeyMonth[it.key][m] + ded);
+        netByKeyMonth[it.key][m] = round2ExpHelper_(netByKeyMonth[it.key][m] - ded);
+        pass1Applied = round2ExpHelper_(pass1Applied + ded);
+      }
+    }
+  }
+
+  let pass2Applied = 0;
+  const carryover = round2ExpHelper_(Math.max(0, requestedTotal - pass1Applied));
+  if (activeIndices.length > 1 && carryover > 0.005) {
+    const flatCells = [];
+    for (const it of safeItems) {
+      if (!it.isEligible) continue;
+      if (effectiveMode === "single" && it.key !== effectiveTargetKey) continue;
+      for (const m of activeIndices) {
+        const remVal = netByKeyMonth[it.key][m];
+        if (remVal > 0.005) {
+          flatCells.push({
+            key: `${it.key}::${m}`,
+            itemKey: it.key,
+            m,
+            name: it.name,
+            grossAmount: remVal,
+            isEligible: true,
+          });
+        }
+      }
+    }
+    if (flatCells.length > 0) {
+      const pass2Alloc = allocateRechargedDeductionLocal_({
+        items: flatCells,
+        recoveryAmount: carryover,
+        mode: "proportional",
+      });
+      for (const cell of flatCells) {
+        const ded = pass2Alloc.deductionByKey[cell.key] || 0;
+        if (ded > 0) {
+          deductionsByKeyMonth[cell.itemKey][cell.m] = round2ExpHelper_(
+            deductionsByKeyMonth[cell.itemKey][cell.m] + ded
+          );
+          netByKeyMonth[cell.itemKey][cell.m] = round2ExpHelper_(
+            netByKeyMonth[cell.itemKey][cell.m] - ded
+          );
+          pass2Applied = round2ExpHelper_(pass2Applied + ded);
+        }
+      }
+    }
+  }
+
+  const appliedTotal = round2ExpHelper_(pass1Applied + pass2Applied);
+  const unallocatedTotal = round2ExpHelper_(Math.max(0, requestedTotal - appliedTotal));
+
+  return {
+    deductionsByKeyMonth,
+    netByKeyMonth,
+    requestedTotal,
+    appliedTotal,
+    unallocatedTotal,
+    eligibleGrossTotal,
+    usedTimingLagCarryover: pass2Applied > 0.005,
+    effectiveMode,
+    effectiveTargetKey,
+  };
+}
+
+export function extractSourceRechargedRecovery({
+  expensesData,
+  sourceMode = "month",
+  sourceFyIdx = 0,
+  sourceMonthIdx = 0,
+  targetMonthIndices = null,
+  categoryScope = "all",
+} = {}) {
+  const allExpenses = Array.isArray(expensesData?.expenses) ? expensesData.expenses : [];
+  const srcFy = expensesData?.fyConfigs?.[sourceFyIdx] || null;
+  const row225 = allExpenses.find(
+    (e) =>
+      Number(e?.sheetRow) === 225 ||
+      /^recharged expenses\s*\(forecast\)$/i.test(String(e?.category || "").trim())
+  );
+  const row226 = allExpenses.find(
+    (e) =>
+      Number(e?.sheetRow) === 226 ||
+      /^recharged expenses recovery$/i.test(String(e?.category || "").trim())
+  );
+  const rechargedSection =
+    expensesData?.useGpMethod === false
+      ? "all"
+      : (row226
+            ? Boolean(row226.isDelivery) || parseNum(row226.deliveryPct) > 0
+            : expensesData?.rechargedDeliveryPct !== 0)
+        ? "delivery"
+        : "non-delivery";
+  const sectionLabel =
+    rechargedSection === "delivery"
+      ? "delivery"
+      : rechargedSection === "non-delivery"
+        ? "non-delivery"
+        : "expense";
+  const scopeApplies =
+    rechargedSection === "all" || categoryScope === "all" || categoryScope === rechargedSection;
+
+  const monthlyRecoveries = new Array(12).fill(0);
+  let recoveryAmount = 0;
+
+  if (srcFy && (row225 || row226)) {
+    if (sourceMode === "month") {
+      const r225 = parseNum(row225?.fyData?.[srcFy.id]?.months?.[sourceMonthIdx]?.value);
+      const r226 = parseNum(row226?.fyData?.[srcFy.id]?.months?.[sourceMonthIdx]?.value);
+      recoveryAmount = Math.max(0, round2ExpHelper_(-(r225 + r226)));
+      if (Number.isInteger(sourceMonthIdx) && sourceMonthIdx >= 0 && sourceMonthIdx < 12) {
+        monthlyRecoveries[sourceMonthIdx] = recoveryAmount;
+      }
+    } else if (sourceMode === "fy") {
+      const mCount = Array.isArray(srcFy.monthCols) ? srcFy.monthCols.length : 12;
+      const activeIndices =
+        Array.isArray(targetMonthIndices) && targetMonthIndices.length > 0
+          ? targetMonthIndices
+          : Array.from({ length: mCount }, (_, i) => i);
+      let sum = 0;
+      for (const mIdx of activeIndices) {
+        if (!Number.isInteger(mIdx) || mIdx < 0 || mIdx >= 12) continue;
+        const r225 = parseNum(row225?.fyData?.[srcFy.id]?.months?.[mIdx]?.value);
+        const r226 = parseNum(row226?.fyData?.[srcFy.id]?.months?.[mIdx]?.value);
+        const netRec = round2ExpHelper_(-(r225 + r226));
+        monthlyRecoveries[mIdx] = netRec;
+        sum += netRec;
+      }
+      recoveryAmount = Math.max(0, round2ExpHelper_(sum));
+    }
+  }
+
+  return {
+    hasRecovery: Boolean(scopeApplies && recoveryAmount > 0.005),
+    recoveryAmount,
+    monthlyRecoveries,
+    rechargedSection,
+    sectionLabel,
+    scopeApplies,
+  };
+}
+
 /**
  * Pure planner for column, full-FY, and Budget expense copies.
  * Always skips Auto system rows and reconciled (locked) months, and NEVER copies notes.
@@ -158,6 +551,9 @@ export function computeBulkCopyPlan({
   overrideValuesByRow = null, // optional Map/object of sheetRow -> numeric/formatted value for snapshot paste
   createMissingCategories = false,
   newCategoryVatMap = null,
+  deductRecharged = false,
+  rechargedMode = "proportional",
+  rechargedTargetKey = "",
 }) {
   const targetFy = expensesData?.fyConfigs?.[targetFyIdx] || null;
   const allExpenses = Array.isArray(expensesData?.expenses) ? expensesData.expenses : [];
@@ -209,6 +605,7 @@ export function computeBulkCopyPlan({
       skippedBudgetOnlyTotal: 0,
       missingSlotsShortfall: 0,
       budgetFullSelectedTotal: 0,
+      rechargedInfo: null,
     };
   }
 
@@ -433,6 +830,127 @@ export function computeBulkCopyPlan({
   const skippedBudgetOnlyTotal = skippedBudgetOnlyItems.reduce((sum, it) => sum + it.total, 0);
   const categoriesToCreateCellCount = categoriesToCreate.reduce((sum, it) => sum + it.changedMonthCount, 0);
 
+  let rechargedInfo = null;
+  const singleMonthDeductionByKey = {};
+  let fyDeductionsByKeyMonth = {};
+
+  if ((sourceMode === "month" && !overrideValuesByRow) || sourceMode === "fy") {
+    const extracted = extractSourceRechargedRecovery({
+      expensesData,
+      sourceMode,
+      sourceFyIdx,
+      sourceMonthIdx,
+      targetMonthIndices: unlockedTargetMonths,
+      categoryScope,
+    });
+    const matchesRechSection = (exp) =>
+      extracted.rechargedSection === "all"
+        ? true
+        : extracted.rechargedSection === "non-delivery"
+          ? !exp.isDelivery
+          : Boolean(exp.isDelivery);
+
+    if (extracted.hasRecovery) {
+      if (sourceMode === "month") {
+        const eligibleCategories = scopedRows
+          .filter(matchesRechSection)
+          .map((exp) => {
+            const key = rowKeyForExp(exp);
+            const srcCell = srcFy ? exp.fyData?.[srcFy.id]?.months?.[sourceMonthIdx] : null;
+            const grossTotal = Math.max(0, round2ExpHelper_(parseNum(srcCell?.value)));
+            return { key, category: exp.category, name: exp.category, grossTotal };
+          })
+          .filter((c) => c.grossTotal > 0.005)
+          .sort((a, b) => b.grossTotal - a.grossTotal);
+
+        const alloc = allocateRechargedDeductionLocal_({
+          items: scopedRows.map((exp) => {
+            const key = rowKeyForExp(exp);
+            const srcCell = srcFy ? exp.fyData?.[srcFy.id]?.months?.[sourceMonthIdx] : null;
+            return {
+              key,
+              name: exp.category,
+              grossAmount: parseNum(srcCell?.value),
+              isEligible: matchesRechSection(exp),
+            };
+          }),
+          recoveryAmount: extracted.recoveryAmount,
+          mode: rechargedMode,
+          targetKey: rechargedTargetKey,
+        });
+        if (deductRecharged) {
+          Object.assign(singleMonthDeductionByKey, alloc.deductionByKey);
+        }
+        rechargedInfo = {
+          hasRecovery: true,
+          isSingleMonthSource: true,
+          sourceLabel: srcFy?.monthCols?.[sourceMonthIdx]?.label || "selected month",
+          recoveryAmount: extracted.recoveryAmount,
+          rechargedSection: extracted.rechargedSection,
+          sectionLabel: extracted.sectionLabel,
+          grossEligibleTotal: alloc.eligibleGrossTotal,
+          appliedTotal: alloc.appliedTotal,
+          netEligibleTotal: round2ExpHelper_(Math.max(0, alloc.eligibleGrossTotal - alloc.appliedTotal)),
+          unallocatedTotal: alloc.unallocatedTotal,
+          usedTimingLagCarryover: false,
+          eligibleCategories,
+          effectiveMode: alloc.effectiveMode,
+          effectiveTargetKey: alloc.effectiveTargetKey,
+        };
+      } else {
+        const eligibleCategories = scopedRows
+          .filter(matchesRechSection)
+          .map((exp) => {
+            const key = rowKeyForExp(exp);
+            const grossTotal = round2ExpHelper_(
+              unlockedTargetMonths.reduce((sum, mIdx) => {
+                const srcCell = srcFy ? exp.fyData?.[srcFy.id]?.months?.[mIdx] : null;
+                return sum + Math.max(0, parseNum(srcCell?.value));
+              }, 0)
+            );
+            return { key, category: exp.category, name: exp.category, grossTotal };
+          })
+          .filter((c) => c.grossTotal > 0.005)
+          .sort((a, b) => b.grossTotal - a.grossTotal);
+
+        const alloc = allocateMonthlyRechargedDeductionsLocal_({
+          items: scopedRows.map((exp) => ({
+            key: rowKeyForExp(exp),
+            name: exp.category,
+            isEligible: matchesRechSection(exp),
+            monthlyValues: Array.from({ length: 12 }, (_, mIdx) => {
+              const srcCell = srcFy ? exp.fyData?.[srcFy.id]?.months?.[mIdx] : null;
+              return parseNum(srcCell?.value);
+            }),
+          })),
+          monthlyRecoveries: extracted.monthlyRecoveries,
+          activeMonthIndices: unlockedTargetMonths,
+          mode: rechargedMode,
+          targetKey: rechargedTargetKey,
+        });
+        if (deductRecharged) {
+          fyDeductionsByKeyMonth = alloc.deductionsByKeyMonth;
+        }
+        rechargedInfo = {
+          hasRecovery: true,
+          isSingleMonthSource: false,
+          sourceLabel: srcFy?.label || "source year",
+          recoveryAmount: extracted.recoveryAmount,
+          rechargedSection: extracted.rechargedSection,
+          sectionLabel: extracted.sectionLabel,
+          grossEligibleTotal: alloc.eligibleGrossTotal,
+          appliedTotal: alloc.appliedTotal,
+          netEligibleTotal: round2ExpHelper_(Math.max(0, alloc.eligibleGrossTotal - alloc.appliedTotal)),
+          unallocatedTotal: alloc.unallocatedTotal,
+          usedTimingLagCarryover: alloc.usedTimingLagCarryover,
+          eligibleCategories,
+          effectiveMode: alloc.effectiveMode,
+          effectiveTargetKey: alloc.effectiveTargetKey,
+        };
+      }
+    }
+  }
+
   const changes = [];
   const changedCellValueMap = new Map();
   const affectedRows = new Set();
@@ -469,10 +987,18 @@ export function computeBulkCopyPlan({
         } else {
           const srcCell = srcFy ? exp.fyData?.[srcFy.id]?.months?.[sourceMonthIdx] : null;
           srcNum = parseNum(srcCell?.value);
+          const ded = singleMonthDeductionByKey[expRowKey] || 0;
+          if (deductRecharged && ded > 0) {
+            srcNum = Math.max(0, round2ExpHelper_(srcNum - ded));
+          }
         }
       } else if (sourceMode === "fy") {
         const srcCell = srcFy ? exp.fyData?.[srcFy.id]?.months?.[mIdx] : null;
         srcNum = parseNum(srcCell?.value);
+        const ded = fyDeductionsByKeyMonth[expRowKey]?.[mIdx] || 0;
+        if (deductRecharged && ded > 0) {
+          srcNum = Math.max(0, round2ExpHelper_(srcNum - ded));
+        }
       } else if (sourceMode === "budget") {
         const matches = rowBudgetMatches.get(expRowKey) || [];
         srcNum = matches.reduce((sum, entry) => sum + getBudgetMonthAmount(entry, targetMonth, mIdx), 0);
@@ -569,6 +1095,7 @@ export function computeBulkCopyPlan({
     skippedBudgetOnlyTotal,
     missingSlotsShortfall,
     budgetFullSelectedTotal,
+    rechargedInfo,
   };
 }
 
@@ -657,6 +1184,9 @@ export default function ExpensesView({
     overwriteMode: "overwrite", // "overwrite" | "zero-only"
     createMissingCategories: true,
     newCategoryVatMap: {},
+    deductRecharged: true,
+    rechargedMode: "proportional",
+    rechargedTargetKey: "",
     showUnmatchedDetails: false,
   });
   const copyModalBaselineRef = useRef("");
@@ -730,6 +1260,9 @@ export default function ExpensesView({
             overwriteMode: copyModal.overwriteMode,
             createMissingCategories: copyModal.createMissingCategories,
             newCategoryVatMap: copyModal.newCategoryVatMap,
+            deductRecharged: copyModal.deductRecharged,
+            rechargedMode: copyModal.rechargedMode,
+            rechargedTargetKey: copyModal.rechargedTargetKey,
           }) !== copyModalBaselineRef.current
       ),
     }
@@ -2127,6 +2660,9 @@ export default function ExpensesView({
       currencySymbol,
       createMissingCategories: copyModal.createMissingCategories,
       newCategoryVatMap: copyModal.newCategoryVatMap,
+      deductRecharged: copyModal.deductRecharged,
+      rechargedMode: copyModal.rechargedMode,
+      rechargedTargetKey: copyModal.rechargedTargetKey,
     });
   }, [copyModal, expensesData, budgetExpensesData, currencySymbol]);
 
@@ -2187,6 +2723,9 @@ export default function ExpensesView({
       overwriteMode: overrides.overwriteMode || "overwrite",
       createMissingCategories: overrides.createMissingCategories ?? true,
       newCategoryVatMap: overrides.newCategoryVatMap || {},
+      deductRecharged: overrides.deductRecharged ?? true,
+      rechargedMode: overrides.rechargedMode || "proportional",
+      rechargedTargetKey: overrides.rechargedTargetKey || "",
       showUnmatchedDetails: false,
     };
     copyModalBaselineRef.current = JSON.stringify({
@@ -2199,6 +2738,9 @@ export default function ExpensesView({
       overwriteMode: nextCopyModal.overwriteMode,
       createMissingCategories: nextCopyModal.createMissingCategories,
       newCategoryVatMap: nextCopyModal.newCategoryVatMap,
+      deductRecharged: nextCopyModal.deductRecharged,
+      rechargedMode: nextCopyModal.rechargedMode,
+      rechargedTargetKey: nextCopyModal.rechargedTargetKey,
     });
     setCopyModal(nextCopyModal);
 
@@ -3992,6 +4534,24 @@ export default function ExpensesView({
                   <button
                     type="button"
                     onClick={() => {
+                      const rec = extractSourceRechargedRecovery({
+                        expensesData,
+                        sourceMode: "month",
+                        sourceFyIdx: prevFyQuickMonthSource.fyIdx,
+                        sourceMonthIdx: prevFyQuickMonthSource.monthIdx,
+                        targetMonthIndices: currentFyUnlockedMonthIndices,
+                        categoryScope: "all",
+                      });
+                      if (rec.hasRecovery) {
+                        openCopyModal({
+                          sourceMode: "month",
+                          sourceFyIdx: prevFyQuickMonthSource.fyIdx,
+                          sourceMonthIdx: prevFyQuickMonthSource.monthIdx,
+                          targetFyIdx: selectedFyIdx,
+                          targetMonthIndices: currentFyUnlockedMonthIndices,
+                        });
+                        return;
+                      }
                       const plan = computeBulkCopyPlan({
                         expensesData,
                         sourceMode: "month",
@@ -4027,6 +4587,22 @@ export default function ExpensesView({
                   <button
                     type="button"
                     onClick={() => {
+                      const rec = extractSourceRechargedRecovery({
+                        expensesData,
+                        sourceMode: "fy",
+                        sourceFyIdx: prevFyQuickMonthSource.fyIdx,
+                        targetMonthIndices: currentFyUnlockedMonthIndices,
+                        categoryScope: "all",
+                      });
+                      if (rec.hasRecovery) {
+                        openCopyModal({
+                          sourceMode: "fy",
+                          sourceFyIdx: prevFyQuickMonthSource.fyIdx,
+                          targetFyIdx: selectedFyIdx,
+                          targetMonthIndices: currentFyUnlockedMonthIndices,
+                        });
+                        return;
+                      }
                       const plan = computeBulkCopyPlan({
                         expensesData,
                         sourceMode: "fy",
@@ -5484,13 +6060,19 @@ export default function ExpensesView({
             return;
           }
           let label = `Updated ${copyModalPlan.changedCount} expense values in ${targetFyObj.label}`;
+          const rechSuffix =
+            copyModalPlan?.rechargedInfo?.hasRecovery &&
+            copyModal.deductRecharged &&
+            copyModalPlan.rechargedInfo.appliedTotal > 0.5
+              ? " (net of recharged recovery)"
+              : "";
           if (copyModal.sourceMode === "month") {
             const sFy = fys[copyModal.sourceFyIdx];
             const sMonth = sFy?.monthCols?.[copyModal.sourceMonthIdx];
-            label = `Copied ${sMonth?.label || "month"} into ${copyModalPlan.targetMonthCount} month${copyModalPlan.targetMonthCount === 1 ? "" : "s"} of ${targetFyObj.label}`;
+            label = `Copied ${sMonth?.label || "month"} into ${copyModalPlan.targetMonthCount} month${copyModalPlan.targetMonthCount === 1 ? "" : "s"} of ${targetFyObj.label}${rechSuffix}`;
           } else if (copyModal.sourceMode === "fy") {
             const sFy = fys[copyModal.sourceFyIdx];
-            label = `Copied ${sFy?.label || "FY"} month-for-month into ${targetFyObj.label}`;
+            label = `Copied ${sFy?.label || "FY"} month-for-month into ${targetFyObj.label}${rechSuffix}`;
           } else if (copyModal.sourceMode === "budget") {
             label = `Copied ${copyModalPlan.matchedCategoryCount} budget ${copyModalPlan.matchedCategoryCount === 1 ? "category" : "categories"} into ${copyModalPlan.targetMonthCount} month${copyModalPlan.targetMonthCount === 1 ? "" : "s"} of ${targetFyObj.label}`;
           }
@@ -6084,6 +6666,148 @@ export default function ExpensesView({
               <p style={{ margin: "0 0 14px", fontSize: "11.5px", color: "#64748b" }}>
                 Amounts only — notes are not copied. Reconciled months and auto-calculated items are skipped.
               </p>
+
+              {/* Recharged recovery netting helper */}
+              {copyModalPlan?.rechargedInfo?.hasRecovery && (() => {
+                const ri = copyModalPlan.rechargedInfo;
+                const sLbl = ri.sectionLabel;
+                const eligCats = ri.eligibleCategories || [];
+                const activeTarget = copyModal.rechargedTargetKey || ri.effectiveTargetKey || eligCats[0]?.key || "";
+                const targetCatObj = eligCats.find((c) => c.key === activeTarget) || eligCats[0] || null;
+                return (
+                  <div
+                    style={{
+                      padding: "10px 12px",
+                      borderRadius: "6px",
+                      background: copyModal.deductRecharged ? "#f0fdfa" : "#fffbeb",
+                      border: copyModal.deductRecharged ? "1px solid #99f6e4" : "1px solid #fde68a",
+                      color: copyModal.deductRecharged ? "#115e59" : "#92400e",
+                      fontSize: "12px",
+                      marginBottom: "14px",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "6px",
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, fontSize: "12.5px" }}>
+                      Recharged expenses recovery in {ri.sourceLabel}
+                    </div>
+                    <div>
+                      <strong>{formatMoneyRounded(ri.recoveryAmount, currencySymbol)}</strong> of {sLbl} expenses were recharged
+                      {eligCats.length > 0 ? (
+                        <>
+                          {" "}({formatMoneyRounded(ri.grossEligibleTotal, currencySymbol)} gross →{" "}
+                          <strong>
+                            {formatMoneyRounded(
+                              copyModal.deductRecharged ? ri.netEligibleTotal : ri.grossEligibleTotal,
+                              currencySymbol
+                            )}
+                          </strong>{" "}
+                          net{ri.isSingleMonthSource ? " per month" : ""})
+                        </>
+                      ) : null}
+                      .
+                    </div>
+                    <label style={{ display: "flex", alignItems: "center", gap: "6px", fontWeight: 600, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(copyModal.deductRecharged)}
+                        onChange={(e) =>
+                          setCopyModal((prev) => ({ ...prev, deductRecharged: e.target.checked }))
+                        }
+                      />
+                      <span>
+                        Net off {formatMoneyRounded(ri.recoveryAmount, currencySymbol)} recharged recovery from {sLbl} categories
+                      </span>
+                    </label>
+                    {copyModal.deductRecharged ? (
+                      eligCats.length === 0 ? (
+                        <div style={{ fontSize: "11.5px", color: "#92400e", paddingLeft: "20px" }}>
+                          No {sLbl} categories have positive spend to offset.
+                        </div>
+                      ) : eligCats.length === 1 && targetCatObj ? (
+                        <div style={{ fontSize: "11.5px", color: "#0f766e", paddingLeft: "20px" }}>
+                          Deducting from <strong>{targetCatObj.category}</strong> (
+                          {formatMoneyRounded(targetCatObj.grossTotal, currencySymbol)} →{" "}
+                          <strong>
+                            {formatMoneyRounded(Math.max(0, targetCatObj.grossTotal - ri.appliedTotal), currencySymbol)}
+                          </strong>
+                          ).
+                        </div>
+                      ) : (
+                        <div style={{ display: "flex", flexDirection: "column", gap: "6px", paddingLeft: "20px", fontSize: "11.5px" }}>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: "12px" }}>
+                            <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
+                              <input
+                                type="radio"
+                                name="expCopyRechMode"
+                                checked={copyModal.rechargedMode !== "single"}
+                                onChange={() =>
+                                  setCopyModal((prev) => ({ ...prev, rechargedMode: "proportional" }))
+                                }
+                              />
+                              <span>Proportional across {sLbl} categories</span>
+                            </label>
+                            <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
+                              <input
+                                type="radio"
+                                name="expCopyRechMode"
+                                checked={copyModal.rechargedMode === "single"}
+                                onChange={() =>
+                                  setCopyModal((prev) => ({
+                                    ...prev,
+                                    rechargedMode: "single",
+                                    rechargedTargetKey: prev.rechargedTargetKey || eligCats[0]?.key || "",
+                                  }))
+                                }
+                              />
+                              <span>Deduct from one category</span>
+                            </label>
+                          </div>
+                          {copyModal.rechargedMode === "single" && (
+                            <select
+                              value={activeTarget}
+                              onChange={(e) =>
+                                setCopyModal((prev) => ({ ...prev, rechargedTargetKey: e.target.value }))
+                              }
+                              style={{
+                                padding: "5px 8px",
+                                borderRadius: "5px",
+                                border: "1px solid #99f6e4",
+                                background: "#ffffff",
+                                color: "#0f172a",
+                                fontSize: "12px",
+                                width: "100%",
+                              }}
+                            >
+                              {eligCats.map((c) => (
+                                <option key={c.key} value={c.key}>
+                                  {c.category} ({formatMoneyRounded(c.grossTotal, currencySymbol)})
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                      )
+                    ) : (
+                      <div style={{ fontSize: "11.5px", color: "#92400e", paddingLeft: "20px" }}>
+                        Gross amounts will be copied without deducting recharged recovery.
+                      </div>
+                    )}
+                    {copyModal.deductRecharged && eligCats.length > 0 && ri.unallocatedTotal > 0.5 && (
+                      <div style={{ fontSize: "11.5px", color: "#92400e", paddingLeft: "20px" }}>
+                        {formatMoneyRounded(ri.unallocatedTotal, currencySymbol)} of recovery exceeds the selected{" "}
+                        {ri.effectiveMode === "single" ? "category" : `${sLbl} categories`} and was capped at {currencySymbol}0.
+                      </div>
+                    )}
+                    {copyModal.deductRecharged && ri.usedTimingLagCarryover && (
+                      <div style={{ fontSize: "11.5px", color: "#0f766e", paddingLeft: "20px" }}>
+                        Includes cross-month timing adjustment where recharged invoices fell in a different month from supplier costs.
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* 4. Live Preview */}
               <div

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import HelpTooltip from "./HelpTooltip";
 import {
   EXPENSE_SYNC_RULE_CATALOG,
@@ -9,6 +9,44 @@ import {
   getActiveCrmRuleStages,
   getCrmRuleModeOptions,
 } from "../utils/crmSyncPermissions";
+import {
+  EXPENSE_AUTOMATION_PRESETS,
+  INVOICE_AUTOMATION_PRESETS,
+  applyAllRecommendedPresets,
+  applyCrmPreset,
+  applyExpensePreset,
+  applyInvoicePreset,
+  areAllRecommendedPresetsActive,
+  describeCrmAutomationBehaviour,
+  describeExpenseAutomationBehaviour,
+  describeInvoiceAutomationBehaviour,
+  detectActiveCrmPreset,
+  detectActiveExpensePreset,
+  detectActiveInvoicePreset,
+  getAvailableCrmPresets,
+  isCrmConnectedForPresets,
+  recommendCrmPreset,
+  recommendExpensePreset,
+  recommendInvoicePreset,
+} from "../utils/automationPresets";
+
+const ALWAYS_VISIBLE_AUTOMATION_IDS = new Set([
+  "setting-automation-inv-presets",
+  "setting-automation-inv-defaultProjectInvoicing",
+  "setting-automation-inv-defaultDaysToPay",
+  "setting-automation-exp-presets",
+  "setting-automation-exp-defaultDirectCostDetails",
+  "setting-automation-crm-presets",
+]);
+
+function getSectionForCollapsedSettingId(settingId) {
+  const id = String(settingId || "").trim();
+  if (!id || ALWAYS_VISIBLE_AUTOMATION_IDS.has(id)) return null;
+  if (id.startsWith("setting-automation-inv-")) return "invoices";
+  if (id.startsWith("setting-automation-exp-")) return "expenses";
+  if (id.startsWith("setting-automation-crm-")) return "crm";
+  return null;
+}
 
 const MONTHS_COMPARE_OPTIONS = ["1", "3", "6", "7", "12", "13"];
 const INVOICE_HANDLING_METHOD_OPTIONS = ["None", "Look for slot", "Create new job", "Look then create"];
@@ -76,17 +114,89 @@ export default function AutomationSettingsPanel({
   isAdmin = false,
   showCellRefs = true,
   showHeader = true,
+  isSetupMode = false,
   highlightedSettingId = "",
   settingNotes = null,
+  accountingTool = "",
   crmDrives = "",
   crmTool = "",
   isJobCosting = false,
+  invoiceMethod = "",
+  directCostsMode = "",
+  revenueFocus = "",
   crmFieldMappings = null,
   productLineMappings = null,
   leadSourceMappings = null,
   availableCrmHeaders = null,
 }) {
   const [expandedDirectionalStages, setExpandedDirectionalStages] = useState({});
+  const [expandedSections, setExpandedSections] = useState({
+    invoices: false,
+    expenses: false,
+    crm: false,
+  });
+
+  const forcedExpandedSection = getSectionForCollapsedSettingId(highlightedSettingId);
+
+  useEffect(() => {
+    const section = getSectionForCollapsedSettingId(highlightedSettingId);
+    if (!section) return;
+    setExpandedSections((prev) => (prev[section] ? prev : { ...prev, [section]: true }));
+  }, [highlightedSettingId]);
+
+  const presetContext = useMemo(
+    () => ({
+      accountingTool,
+      crmTool,
+      crmDrives,
+      isJobCosting: Boolean(isJobCosting),
+      invoiceMethod,
+      directCostsMode,
+      revenueFocus,
+      crmFieldMappings,
+      productLineMappings,
+      leadSourceMappings,
+      availableCrmHeaders,
+    }),
+    [
+      accountingTool,
+      crmTool,
+      crmDrives,
+      isJobCosting,
+      invoiceMethod,
+      directCostsMode,
+      revenueFocus,
+      crmFieldMappings,
+      productLineMappings,
+      leadSourceMappings,
+      availableCrmHeaders,
+    ]
+  );
+
+  const crmConnected = isCrmConnectedForPresets(presetContext);
+  const invDetection = detectActiveInvoicePreset(automation?.invoices || {});
+  const invRec = recommendInvoicePreset(presetContext, automation);
+  const invBehaviour = describeInvoiceAutomationBehaviour(automation?.invoices || {}, presetContext);
+
+  const expDetection = detectActiveExpensePreset(automation?.expenses || {});
+  const expRec = recommendExpensePreset(presetContext);
+  const expBehaviour = describeExpenseAutomationBehaviour(automation?.expenses || {}, presetContext);
+
+  const availableCrmPresets = getAvailableCrmPresets(presetContext);
+  const crmDetection = crmConnected
+    ? detectActiveCrmPreset(automation?.crm || {}, presetContext)
+    : { activePresetId: null, closestPresetId: null, diffCount: 0, diffLabels: [] };
+  const crmRec = recommendCrmPreset(presetContext);
+  const crmBehaviour = describeCrmAutomationBehaviour(automation?.crm || {}, presetContext);
+  const allRecommendedActive = areAllRecommendedPresetsActive(automation, presetContext);
+
+  const toggleSectionDrawer = (key) => {
+    setExpandedSections((prev) => ({
+      ...prev,
+      [key]: !(prev[key] || forcedExpandedSection === key),
+    }));
+  };
+
   const highlightStyle = (settingId) =>
     highlightedSettingId && settingId && highlightedSettingId === settingId
       ? {
@@ -247,88 +357,479 @@ export default function AutomationSettingsPanel({
     </div>
   );
 
+  const renderSectionHeader = (title, presets, detection, noteKey) => {
+    const activePreset = detection?.activePresetId
+      ? presets.find((p) => p.id === detection.activePresetId)
+      : null;
+    return (
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "12px" }}>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+          <h4 style={{ margin: 0, fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>{title}</h4>
+          {noteKey && renderAdminNote(noteKey)}
+        </div>
+        {detection && (
+          <span
+            style={{
+              fontSize: "11px",
+              fontWeight: "600",
+              padding: "3px 9px",
+              borderRadius: "999px",
+              background: activePreset ? "#EFF6FF" : "#FEF3C7",
+              color: activePreset ? "#1D4ED8" : "#92400E",
+              border: `1px solid ${activePreset ? "#BFDBFE" : "#FDE68A"}`,
+            }}
+          >
+            {activePreset
+              ? `Active preset: ${activePreset.title}`
+              : `Custom (${detection.diffCount} ${detection.diffCount === 1 ? "rule difference" : "rule differences"})`}
+          </span>
+        )}
+      </div>
+    );
+  };
+
+  const renderPresetCards = ({ settingId, presets, detection, recommendation, onSelectPreset }) => (
+    <div
+      data-setting-id={settingId}
+      style={{
+        ...highlightStyle(settingId),
+        display: "grid",
+        gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 230px), 1fr))",
+        gap: "10px",
+        marginBottom: "12px",
+      }}
+    >
+      {presets.map((preset) => {
+        const isActive = detection?.activePresetId === preset.id;
+        const isRec = recommendation?.presetId === preset.id;
+        return (
+          <button
+            key={preset.id}
+            type="button"
+            onClick={() => onSelectPreset(preset.id)}
+            style={{
+              textAlign: "left",
+              padding: "12px 14px",
+              borderRadius: "8px",
+              border: isActive ? "2px solid #2563EB" : "1px solid #CBD5E1",
+              background: isActive ? "#EFF6FF" : "#FFFFFF",
+              cursor: "pointer",
+              display: "flex",
+              flexDirection: "column",
+              justifyContent: "space-between",
+              gap: "8px",
+              transition: "border-color 0.15s ease, background 0.15s ease",
+            }}
+          >
+            <div>
+              <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "6px", marginBottom: "5px" }}>
+                <span style={{ fontSize: "12.5px", fontWeight: "700", color: isActive ? "#1E3A8A" : "#0F172A", lineHeight: 1.3 }}>
+                  {preset.title}
+                </span>
+                <div style={{ display: "inline-flex", flexWrap: "wrap", gap: "4px", flexShrink: 0 }}>
+                  {isRec && (
+                    <span
+                      style={{
+                        fontSize: "10px",
+                        fontWeight: "700",
+                        padding: "1px 6px",
+                        borderRadius: "999px",
+                        background: "#ECFDF5",
+                        color: "#047857",
+                        border: "1px solid #A7F3D0",
+                      }}
+                    >
+                      Recommended
+                    </span>
+                  )}
+                  {isActive && (
+                    <span
+                      style={{
+                        fontSize: "10px",
+                        fontWeight: "700",
+                        padding: "1px 6px",
+                        borderRadius: "999px",
+                        background: "#2563EB",
+                        color: "#FFFFFF",
+                      }}
+                    >
+                      Active
+                    </span>
+                  )}
+                </div>
+              </div>
+              <p style={{ margin: 0, fontSize: "11.5px", color: "#475569", lineHeight: 1.45 }}>
+                {preset.summary}
+              </p>
+            </div>
+            {isRec && recommendation?.reason && (
+              <div style={{ fontSize: "11px", color: "#065F46", background: "#F0FDF4", border: "1px solid #DCFCE7", borderRadius: "5px", padding: "5px 8px", lineHeight: 1.35 }}>
+                {recommendation.reason}
+              </div>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const renderBehaviourSummaryBox = (bullets = []) => (
+    <div
+      style={{
+        background: "#F8FAFC",
+        border: "1px solid #E2E8F0",
+        borderRadius: "8px",
+        padding: "11px 14px",
+        marginBottom: "12px",
+      }}
+    >
+      <div style={{ fontSize: "11.5px", fontWeight: "700", color: "#334155", marginBottom: "6px" }}>
+        What happens in practice
+      </div>
+      <div style={{ display: "grid", gap: "5px" }}>
+        {bullets.map((b, idx) => (
+          <div key={idx} style={{ fontSize: "12px", color: "#475569", lineHeight: 1.45 }}>
+            <strong style={{ color: "#0F172A" }}>{b.scenario}:</strong> {b.outcome}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+
+  const renderDrawerToggle = ({ sectionKey, isOpen, detection, onResetRecommended }) => (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        flexWrap: "wrap",
+        gap: "8px",
+        marginTop: "8px",
+        paddingTop: "4px",
+      }}
+    >
+      <button
+        type="button"
+        onClick={() => toggleSectionDrawer(sectionKey)}
+        style={{
+          background: "transparent",
+          border: "none",
+          padding: "4px 0",
+          fontSize: "12px",
+          fontWeight: "600",
+          color: "#2563EB",
+          cursor: "pointer",
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "5px",
+        }}
+      >
+        <span>{isOpen ? "▾ Hide individual rules & tolerances" : "▸ Customise individual rules & tolerances"}</span>
+      </button>
+
+      {detection && detection.activePresetId === null && onResetRecommended && (
+        <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+          <span style={ruleBadgeStyle("warning")}>
+            Custom rules active{detection.diffLabels?.length > 0 ? `: ${detection.diffLabels.slice(0, 2).join(", ")}${detection.diffLabels.length > 2 ? ` +${detection.diffLabels.length - 2} more` : ""}` : ""}
+          </span>
+          <button
+            type="button"
+            onClick={onResetRecommended}
+            style={{
+              background: "#FFFFFF",
+              border: "1px solid #CBD5E1",
+              borderRadius: "5px",
+              padding: "3px 9px",
+              fontSize: "11px",
+              fontWeight: "600",
+              color: "#334155",
+              cursor: "pointer",
+            }}
+          >
+            Reset to recommended preset
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  const isInvExpanded = Boolean(expandedSections.invoices || forcedExpandedSection === "invoices");
+  const isExpExpanded = Boolean(expandedSections.expenses || forcedExpandedSection === "expenses");
+  const isCrmExpanded = Boolean(expandedSections.crm || forcedExpandedSection === "crm");
+
+  const contextTags = [
+    accountingTool && String(accountingTool).toLowerCase() !== "none" ? `Accounting: ${accountingTool}` : "Accounting: Not set",
+    crmConnected ? `CRM: ${crmTool} (${String(crmDrives || "").toLowerCase() === "pipeandconf" ? "Pipeline & Confirmed" : "Pipeline only"})` : "CRM: None",
+    isJobCosting ? "Job costing mode" : "Standard costing mode",
+    String(directCostsMode || "").toLowerCase().includes("pass") ? "Pass-through costs" : "Contractors mode",
+  ];
+
   return (
     <div>
       {showHeader && (
         <div style={{ marginBottom: "20px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px" }}>
           <h3 style={{ margin: "0 0 4px", fontSize: "18px", fontWeight: "700", color: "#0F172A" }}>Automations & tolerances</h3>
           <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
-            Comparison rolling windows, tolerance thresholds, and discrepancy rules.
+            Choose an automation preset per domain or expand individual tolerances and sync rules below.
           </p>
+        </div>
+      )}
+
+      {isSetupMode && (
+        <div
+          style={{
+            marginBottom: "22px",
+            padding: "14px 16px",
+            borderRadius: "10px",
+            background: "#EFF6FF",
+            border: "1px solid #BFDBFE",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "12px",
+          }}
+        >
+          <div style={{ flex: "1 1 320px" }}>
+            <div style={{ fontSize: "13px", fontWeight: "700", color: "#1E3A8A", marginBottom: "4px" }}>
+              Recommended setup presets detected
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+              {contextTags.map((tag) => (
+                <span
+                  key={tag}
+                  style={{
+                    fontSize: "11px",
+                    fontWeight: "600",
+                    padding: "2px 8px",
+                    borderRadius: "999px",
+                    background: "#FFFFFF",
+                    color: "#1E40AF",
+                    border: "1px solid #BFDBFE",
+                  }}
+                >
+                  {tag}
+                </span>
+              ))}
+            </div>
+          </div>
+          {allRecommendedActive ? (
+            <span
+              style={{
+                fontSize: "12px",
+                fontWeight: "700",
+                padding: "7px 14px",
+                borderRadius: "6px",
+                background: "#ECFDF5",
+                color: "#065F46",
+                border: "1px solid #A7F3D0",
+              }}
+            >
+              Recommended presets active
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onUpdateAutomation?.((prev) => applyAllRecommendedPresets(prev, presetContext))}
+              style={{
+                padding: "8px 16px",
+                borderRadius: "6px",
+                border: "none",
+                background: "#023f98",
+                color: "#FFFFFF",
+                fontSize: "12.5px",
+                fontWeight: "700",
+                cursor: "pointer",
+              }}
+            >
+              Apply recommended presets
+            </button>
+          )}
         </div>
       )}
 
       {/* Sub-section 1: Invoices */}
       <div style={{ marginBottom: "28px" }}>
-        <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>Invoices</h4>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "20px" }}>
-          {renderSelectField("Months to compare", String(automation?.invoices?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionCompareMonths("invoices", v), { cell: "DataChgAlert!B32", noteKey: "automation.inv.monthsToCompare", suffix: " months", settingId: "setting-automation-inv-monthsToCompare" })}
-          {renderSelectField("Handling method", automation?.invoices?.handlingMethod || INVOICE_HANDLING_METHOD_OPTIONS[1], INVOICE_HANDLING_METHOD_OPTIONS, (v) => updateSectionField("invoices", "handlingMethod", v), { cell: "DataChgAlert!D39", noteKey: "automation.inv.handlingMethod", settingId: "setting-automation-inv-handlingMethod" })}
-          {renderTextField("Month tolerance", automation?.invoices?.monthTolerance || "0", (v) => updateSectionField("invoices", "monthTolerance", v), { cell: "DataChgAlert!F39", noteKey: "automation.inv.monthTolerance", settingId: "setting-automation-inv-monthTolerance" })}
-          {renderSelectField("Include half/third amounts?", automation?.invoices?.includeHalfThird || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "includeHalfThird", v), { cell: "DataChgAlert!H39", noteKey: "automation.inv.includeHalfThird", settingId: "setting-automation-inv-includeHalfThird" })}
+        {renderSectionHeader("Invoices", INVOICE_AUTOMATION_PRESETS, invDetection, "automation.inv.presets")}
+        {renderPresetCards({
+          settingId: "setting-automation-inv-presets",
+          presets: INVOICE_AUTOMATION_PRESETS,
+          detection: invDetection,
+          recommendation: invRec,
+          onSelectPreset: (presetId) =>
+            onUpdateAutomation?.((prev) => ({
+              ...prev,
+              invoices: applyInvoicePreset(prev?.invoices || {}, presetId),
+            })),
+        })}
+        {renderBehaviourSummaryBox(invBehaviour)}
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "10px" }}>
           {renderSelectField("Default project invoicing", automation?.invoices?.defaultProjectInvoiceDetails || DEFAULT_INVOICING_DETAILS_OPTIONS[2], DEFAULT_INVOICING_DETAILS_OPTIONS, (v) => updateSectionField("invoices", "defaultProjectInvoiceDetails", v), { cell: "DataChgAlert!B50", noteKey: "automation.inv.defaultProjectInvoicing", settingId: "setting-automation-inv-defaultProjectInvoicing" })}
-          {renderTextField("Default retainer invoice date", automation?.invoices?.defaultRetainerInvoiceDate || "28", (v) => updateSectionField("invoices", "defaultRetainerInvoiceDate", v), { cell: "DataChgAlert!B51", noteKey: "automation.inv.defaultRetainerInvoiceDate", settingId: "setting-automation-inv-defaultRetainerInvoiceDate" })}
           {renderTextField("Default days to pay", automation?.invoices?.defaultDaysToPay || "30", (v) => updateSectionField("invoices", "defaultDaysToPay", v), { cell: "DataChgAlert!B52", noteKey: "automation.inv.defaultDaysToPay", settingId: "setting-automation-inv-defaultDaysToPay" })}
-          {renderSelectField("Select rows with invoice mismatches if duplicate invoice number?", automation?.invoices?.discrepancies?.selectDuplicateOverride || "Yes", YES_NO_OPTIONS, (v) => updateDiscrepancy("invoices", "selectDuplicateOverride", v), { cell: "DataChgAlert!B46", noteKey: "automation.inv.selectDuplicateOverride", settingId: "setting-automation-inv-selectDuplicateOverride" })}
-          {renderSelectField("Update days to pay on new month", automation?.invoices?.updateDaysToPayNewMonth || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "updateDaysToPayNewMonth", v), { cell: "DataChgAlert!B47", noteKey: "automation.inv.updateDaysToPayNewMonth", settingId: "setting-automation-inv-updateDaysToPayNewMonth" })}
-          {renderTextField("Push stale / overdue invoices by (days)", automation?.invoices?.stalePushDays ?? "10", (v) => updateSectionField("invoices", "stalePushDays", v), { noteKey: "automation.inv.stalePushDays", settingId: "setting-automation-inv-stalePushDays" })}
-          {renderSelectField("Auto-match draft invoices", automation?.invoices?.autoMatchDrafts || "Yes", AUTO_MATCH_DRAFTS_OPTIONS, (v) => updateSectionField("invoices", "autoMatchDrafts", v), { noteKey: "automation.inv.autoMatchDrafts", settingId: "setting-automation-inv-autoMatchDrafts" })}
-          {renderSelectField("Create invoices for retainers", automation?.invoices?.createInvoiceRowsRetainers || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "createInvoiceRowsRetainers", v), { cell: "DataChgAlert!B48", noteKey: "automation.inv.createInvoiceRowsRetainers", settingId: "setting-automation-inv-createInvoiceRowsRetainers" })}
         </div>
 
-        <div data-setting-id="setting-automation-inv-discrepancies" style={highlightStyle("setting-automation-inv-discrepancies")}>
-          {renderAccountingSyncRulesCard("Invoice sync rules", "invoices", INVOICE_SYNC_RULE_CATALOG, "automation.inv.discrepancies", "DataChgAlert!B39:B45")}
-        </div>
+        {renderDrawerToggle({
+          sectionKey: "invoices",
+          isOpen: isInvExpanded,
+          detection: invDetection,
+          onResetRecommended: () =>
+            onUpdateAutomation?.((prev) => ({
+              ...prev,
+              invoices: applyInvoicePreset(prev?.invoices || {}, invRec.presetId),
+            })),
+        })}
+
+        {isInvExpanded && (
+          <div style={{ marginTop: "12px", paddingTop: "14px", borderTop: "1px dashed #CBD5E1" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "18px" }}>
+              {renderSelectField("Months to compare", String(automation?.invoices?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionCompareMonths("invoices", v), { cell: "DataChgAlert!B32", noteKey: "automation.inv.monthsToCompare", suffix: " months", settingId: "setting-automation-inv-monthsToCompare" })}
+              {renderSelectField("Handling method", automation?.invoices?.handlingMethod || INVOICE_HANDLING_METHOD_OPTIONS[1], INVOICE_HANDLING_METHOD_OPTIONS, (v) => updateSectionField("invoices", "handlingMethod", v), { cell: "DataChgAlert!D39", noteKey: "automation.inv.handlingMethod", settingId: "setting-automation-inv-handlingMethod" })}
+              {renderTextField("Month tolerance", automation?.invoices?.monthTolerance || "0", (v) => updateSectionField("invoices", "monthTolerance", v), { cell: "DataChgAlert!F39", noteKey: "automation.inv.monthTolerance", settingId: "setting-automation-inv-monthTolerance" })}
+              {renderSelectField("Include half/third amounts?", automation?.invoices?.includeHalfThird || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "includeHalfThird", v), { cell: "DataChgAlert!H39", noteKey: "automation.inv.includeHalfThird", settingId: "setting-automation-inv-includeHalfThird" })}
+              {renderTextField("Default retainer invoice date", automation?.invoices?.defaultRetainerInvoiceDate || "28", (v) => updateSectionField("invoices", "defaultRetainerInvoiceDate", v), { cell: "DataChgAlert!B51", noteKey: "automation.inv.defaultRetainerInvoiceDate", settingId: "setting-automation-inv-defaultRetainerInvoiceDate" })}
+              {renderSelectField("Select rows with invoice mismatches if duplicate invoice number?", automation?.invoices?.discrepancies?.selectDuplicateOverride || "Yes", YES_NO_OPTIONS, (v) => updateDiscrepancy("invoices", "selectDuplicateOverride", v), { cell: "DataChgAlert!B46", noteKey: "automation.inv.selectDuplicateOverride", settingId: "setting-automation-inv-selectDuplicateOverride" })}
+              {renderSelectField("Update days to pay on new month", automation?.invoices?.updateDaysToPayNewMonth || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "updateDaysToPayNewMonth", v), { cell: "DataChgAlert!B47", noteKey: "automation.inv.updateDaysToPayNewMonth", settingId: "setting-automation-inv-updateDaysToPayNewMonth" })}
+              {renderTextField("Push stale / overdue invoices by (days)", automation?.invoices?.stalePushDays ?? "10", (v) => updateSectionField("invoices", "stalePushDays", v), { noteKey: "automation.inv.stalePushDays", settingId: "setting-automation-inv-stalePushDays" })}
+              {renderSelectField("Auto-match draft invoices", automation?.invoices?.autoMatchDrafts || "Yes", AUTO_MATCH_DRAFTS_OPTIONS, (v) => updateSectionField("invoices", "autoMatchDrafts", v), { noteKey: "automation.inv.autoMatchDrafts", settingId: "setting-automation-inv-autoMatchDrafts" })}
+              {renderSelectField("Create invoices for retainers", automation?.invoices?.createInvoiceRowsRetainers || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "createInvoiceRowsRetainers", v), { cell: "DataChgAlert!B48", noteKey: "automation.inv.createInvoiceRowsRetainers", settingId: "setting-automation-inv-createInvoiceRowsRetainers" })}
+            </div>
+
+            <div data-setting-id="setting-automation-inv-discrepancies" style={highlightStyle("setting-automation-inv-discrepancies")}>
+              {renderAccountingSyncRulesCard("Invoice sync rules", "invoices", INVOICE_SYNC_RULE_CATALOG, "automation.inv.discrepancies", "DataChgAlert!B39:B45")}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Sub-section 2: Expenses */}
       <div style={{ marginBottom: "28px", paddingTop: "20px", borderTop: "1px solid #F1F5F9" }}>
-        <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>Expenses</h4>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "20px" }}>
-          {renderSelectField("Months to compare", String(automation?.expenses?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionCompareMonths("expenses", v), { cell: "DataChgAlert!B101", noteKey: "automation.exp.monthsToCompare", suffix: " months", settingId: "setting-automation-exp-monthsToCompare" })}
+        {renderSectionHeader("Expenses", EXPENSE_AUTOMATION_PRESETS, expDetection, "automation.exp.presets")}
+        {renderPresetCards({
+          settingId: "setting-automation-exp-presets",
+          presets: EXPENSE_AUTOMATION_PRESETS,
+          detection: expDetection,
+          recommendation: expRec,
+          onSelectPreset: (presetId) =>
+            onUpdateAutomation?.((prev) => ({
+              ...prev,
+              expenses: applyExpensePreset(prev?.expenses || {}, presetId),
+            })),
+        })}
+        {renderBehaviourSummaryBox(expBehaviour)}
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "10px" }}>
           {renderSelectField("Default direct cost receiving", automation?.expenses?.defaultDirectCostDetails || DEFAULT_INVOICING_DETAILS_OPTIONS[2], DEFAULT_INVOICING_DETAILS_OPTIONS, (v) => updateSectionField("expenses", "defaultDirectCostDetails", v), { cell: "DataChgAlert!B105", noteKey: "automation.exp.defaultDirectCostDetails", settingId: "setting-automation-exp-defaultDirectCostDetails" })}
-          {renderTextField("Default retainer expense date", automation?.expenses?.defaultRetainerExpenseDate || "28", (v) => updateSectionField("expenses", "defaultRetainerExpenseDate", v), { cell: "DataChgAlert!B106", noteKey: "automation.exp.defaultRetainerExpenseDate", settingId: "setting-automation-exp-defaultRetainerExpenseDate" })}
-          {renderSelectField("Handling method", automation?.expenses?.handlingMethod || EXPENSE_HANDLING_METHOD_OPTIONS[1], EXPENSE_HANDLING_METHOD_OPTIONS, (v) => updateSectionField("expenses", "handlingMethod", v), { cell: "DataChgAlert!H111", noteKey: "automation.exp.handlingMethod", settingId: "setting-automation-exp-handlingMethod" })}
-          {renderTextField("Month tolerance", automation?.expenses?.monthTolerance || "0", (v) => updateSectionField("expenses", "monthTolerance", v), { cell: "DataChgAlert!J111", noteKey: "automation.exp.monthTolerance", settingId: "setting-automation-exp-monthTolerance" })}
-          {renderTextField("Push stale / overdue direct costs by (days)", automation?.expenses?.stalePushDays ?? "10", (v) => updateSectionField("expenses", "stalePushDays", v), { noteKey: "automation.exp.stalePushDays", settingId: "setting-automation-exp-stalePushDays" })}
         </div>
 
-        <div data-setting-id="setting-automation-exp-discrepancies" style={highlightStyle("setting-automation-exp-discrepancies")}>
-          {renderAccountingSyncRulesCard("Expense sync rules", "expenses", EXPENSE_SYNC_RULE_CATALOG, "automation.exp.discrepancies", "DataChgAlert!B111:B118")}
-        </div>
+        {renderDrawerToggle({
+          sectionKey: "expenses",
+          isOpen: isExpExpanded,
+          detection: expDetection,
+          onResetRecommended: () =>
+            onUpdateAutomation?.((prev) => ({
+              ...prev,
+              expenses: applyExpensePreset(prev?.expenses || {}, expRec.presetId),
+            })),
+        })}
+
+        {isExpExpanded && (
+          <div style={{ marginTop: "12px", paddingTop: "14px", borderTop: "1px dashed #CBD5E1" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "18px" }}>
+              {renderSelectField("Months to compare", String(automation?.expenses?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionCompareMonths("expenses", v), { cell: "DataChgAlert!B101", noteKey: "automation.exp.monthsToCompare", suffix: " months", settingId: "setting-automation-exp-monthsToCompare" })}
+              {renderTextField("Default retainer expense date", automation?.expenses?.defaultRetainerExpenseDate || "28", (v) => updateSectionField("expenses", "defaultRetainerExpenseDate", v), { cell: "DataChgAlert!B106", noteKey: "automation.exp.defaultRetainerExpenseDate", settingId: "setting-automation-exp-defaultRetainerExpenseDate" })}
+              {renderSelectField("Handling method", automation?.expenses?.handlingMethod || EXPENSE_HANDLING_METHOD_OPTIONS[1], EXPENSE_HANDLING_METHOD_OPTIONS, (v) => updateSectionField("expenses", "handlingMethod", v), { cell: "DataChgAlert!H111", noteKey: "automation.exp.handlingMethod", settingId: "setting-automation-exp-handlingMethod" })}
+              {renderTextField("Month tolerance", automation?.expenses?.monthTolerance || "0", (v) => updateSectionField("expenses", "monthTolerance", v), { cell: "DataChgAlert!J111", noteKey: "automation.exp.monthTolerance", settingId: "setting-automation-exp-monthTolerance" })}
+              {renderTextField("Push stale / overdue direct costs by (days)", automation?.expenses?.stalePushDays ?? "10", (v) => updateSectionField("expenses", "stalePushDays", v), { noteKey: "automation.exp.stalePushDays", settingId: "setting-automation-exp-stalePushDays" })}
+            </div>
+
+            <div data-setting-id="setting-automation-exp-discrepancies" style={highlightStyle("setting-automation-exp-discrepancies")}>
+              {renderAccountingSyncRulesCard("Expense sync rules", "expenses", EXPENSE_SYNC_RULE_CATALOG, "automation.exp.discrepancies", "DataChgAlert!B111:B118")}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Sub-section 3: CRM Sync Rules */}
       <div style={{ paddingTop: "20px", borderTop: "1px solid #F1F5F9" }}>
-        <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>CRM discrepancy rules</h4>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "18px" }}>
-          {renderSelectField("CRM months to compare", String(automation?.crm?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("crm", "monthsToCompare", v), { cell: "DataChgAlert!B55", noteKey: "automation.crm.monthsToCompare", suffix: " months", settingId: "setting-automation-crm-monthsToCompare" })}
-          {renderSelectField("Pipeline mode - add jobs to confirmed?", automation?.crm?.pipelineAddJobsToConf || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("crm", "pipelineAddJobsToConf", v), { cell: "DataChgAlert!B82", noteKey: "automation.crm.pipelineAddJobsToConf", settingId: "setting-automation-crm-pipelineAddJobsToConf" })}
-        </div>
+        {renderSectionHeader("CRM sync rules", availableCrmPresets, crmConnected ? crmDetection : null, "automation.crm.presets")}
 
-        <div data-setting-id="setting-automation-crm-rules" style={highlightStyle("setting-automation-crm-rules")}>
-        {(() => {
-          const activeStages = getActiveCrmRuleStages(crmDrives);
-          const hasCrmTool = Boolean(crmTool && String(crmTool).trim().toLowerCase() !== "none");
-          const drivesNorm = String(crmDrives || "").trim().toLowerCase();
-          const showPipelineOnlyHint = activeStages.length === 1 && activeStages[0] === "Pipeline" && drivesNorm === "pipeline";
+        {crmConnected ? (
+          renderPresetCards({
+            settingId: "setting-automation-crm-presets",
+            presets: availableCrmPresets,
+            detection: crmDetection,
+            recommendation: crmRec,
+            onSelectPreset: (presetId) =>
+              onUpdateAutomation?.((prev) => ({
+                ...prev,
+                crm: applyCrmPreset(prev?.crm || {}, presetId, presetContext),
+              })),
+          })
+        ) : (
+          <div
+            data-setting-id="setting-automation-crm-presets"
+            style={{
+              ...highlightStyle("setting-automation-crm-presets"),
+              padding: "12px 14px",
+              borderRadius: "8px",
+              background: "#F8FAFC",
+              border: "1px solid #E2E8F0",
+              fontSize: "12px",
+              color: "#475569",
+              marginBottom: "12px",
+            }}
+          >
+            No CRM tool is connected for this client. Pipeline and Confirmed jobs are managed directly in Pulse.
+          </div>
+        )}
 
-          const handleStageRuleChange = (stageName, editParams) => {
-            onUpdateAutomation?.((prev) => ({
-              ...prev,
-              crm: {
-                ...(prev?.crm || {}),
-                rules: applyUnifiedCrmStageRuleEdit(prev?.crm?.rules || {}, {
-                  stageName,
-                  crmDrives,
-                  ...editParams,
-                }),
-              },
-            }));
-          };
+        {renderBehaviourSummaryBox(crmBehaviour)}
 
-          return (
-            <>
+        {renderDrawerToggle({
+          sectionKey: "crm",
+          isOpen: isCrmExpanded,
+          detection: crmConnected ? crmDetection : null,
+          onResetRecommended:
+            crmConnected && crmRec?.presetId
+              ? () =>
+                  onUpdateAutomation?.((prev) => ({
+                    ...prev,
+                    crm: applyCrmPreset(prev?.crm || {}, crmRec.presetId, presetContext),
+                  }))
+              : null,
+        })}
+
+        {isCrmExpanded && (
+          <div style={{ marginTop: "12px", paddingTop: "14px", borderTop: "1px dashed #CBD5E1" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "18px" }}>
+              {renderSelectField("CRM months to compare", String(automation?.crm?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("crm", "monthsToCompare", v), { cell: "DataChgAlert!B55", noteKey: "automation.crm.monthsToCompare", suffix: " months", settingId: "setting-automation-crm-monthsToCompare" })}
+              {renderSelectField("Pipeline mode - add jobs to confirmed?", automation?.crm?.pipelineAddJobsToConf || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("crm", "pipelineAddJobsToConf", v), { cell: "DataChgAlert!B82", noteKey: "automation.crm.pipelineAddJobsToConf", settingId: "setting-automation-crm-pipelineAddJobsToConf" })}
+            </div>
+
+            <div data-setting-id="setting-automation-crm-rules" style={highlightStyle("setting-automation-crm-rules")}>
+            {(() => {
+              const activeStages = getActiveCrmRuleStages(crmDrives);
+              const hasCrmTool = Boolean(crmTool && String(crmTool).trim().toLowerCase() !== "none");
+              const drivesNorm = String(crmDrives || "").trim().toLowerCase();
+              const showPipelineOnlyHint = activeStages.length === 1 && activeStages[0] === "Pipeline" && drivesNorm === "pipeline";
+
+              const handleStageRuleChange = (stageName, editParams) => {
+                onUpdateAutomation?.((prev) => ({
+                  ...prev,
+                  crm: {
+                    ...(prev?.crm || {}),
+                    rules: applyUnifiedCrmStageRuleEdit(prev?.crm?.rules || {}, {
+                      stageName,
+                      crmDrives,
+                      ...editParams,
+                    }),
+                  },
+                }));
+              };
+
+              return (
+                <>
               {showPipelineOnlyHint && (
                 <div
                   style={{
@@ -639,10 +1140,12 @@ export default function AutomationSettingsPanel({
                   </div>
                 );
               })}
-            </>
-          );
-        })()}
-        </div>
+                </>
+              );
+            })()}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

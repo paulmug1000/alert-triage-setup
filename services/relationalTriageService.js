@@ -54,7 +54,10 @@ import {
   flushImmediateAndScheduleBackgroundClientRecomputes,
   resolveStage2WriteMode_,
 } from "./masterEngineService.js";
-import { syncAndEvaluatePureJobFormulas_ } from "./relationalJobWriteEngine.js";
+import {
+  buildEvaluatedPureJobUpdatePayloads_,
+  syncAndEvaluatePureJobFormulas_,
+} from "./relationalJobWriteEngine.js";
 import {
   canonicalizeInvoiceStatus,
   formatTextForSheetUserEntered,
@@ -569,26 +572,47 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
       loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({})),
     ]);
     if (kjRes?.data?.id) {
+      const kInvs = kInvsRes.data || [];
+      const kExps = kExpsRes.data || [];
       const evalOut = syncAndEvaluatePureJobFormulas_({
         tabName: "Confirmed",
         job: kjRes.data,
-        invoices: kInvsRes.data || [],
-        expenses: kExpsRes.data || [],
+        invoices: kInvs,
+        expenses: kExps,
         retainerPeriods: kPersRes.data || [],
         tenantKeyInfo: tki || {},
         realParentRow1: Number.isInteger(Number(kjRes.data.sheet_row_num)) && Number(kjRes.data.sheet_row_num) >= 2 ? Number(kjRes.data.sheet_row_num) : 2,
       });
-      if (evalOut?.job?.id) {
-        await supabase
-          .from("pulse_jobs")
-          .update({
-            semantic_formulas: evalOut.job.semantic_formulas || {},
-            raw_scalars: evalOut.job.raw_scalars || {},
-            extra_fields: evalOut.job.extra_fields || {},
-          })
-          .eq("id", evalOut.job.id)
-          .eq("client_id", sbCtx.clientId);
+      const { jobPatch, invoicePatches, expensePatches } = buildEvaluatedPureJobUpdatePayloads_(kjRes.data, kInvs, kExps, evalOut);
+      const mergeUpds = [];
+      if (jobPatch && evalOut?.job?.id) {
+        mergeUpds.push(
+          supabase
+            .from("pulse_jobs")
+            .update(jobPatch)
+            .eq("id", evalOut.job.id)
+            .eq("client_id", sbCtx.clientId)
+        );
       }
+      for (const invUpd of invoicePatches) {
+        mergeUpds.push(
+          supabase
+            .from("pulse_job_invoices")
+            .update(invUpd.patch)
+            .eq("id", invUpd.id)
+            .eq("client_id", sbCtx.clientId)
+        );
+      }
+      for (const expUpd of expensePatches) {
+        mergeUpds.push(
+          supabase
+            .from("pulse_job_expenses")
+            .update(expUpd.patch)
+            .eq("id", expUpd.id)
+            .eq("client_id", sbCtx.clientId)
+        );
+      }
+      if (mergeUpds.length > 0) await Promise.all(mergeUpds);
     }
   }
 
@@ -1039,37 +1063,37 @@ export async function createTriageJobDirect({
       tenantKeyInfo: tki || {},
       realParentRow1: newRow,
     });
+    const { jobPatch, invoicePatches, expensePatches } = buildEvaluatedPureJobUpdatePayloads_(
+      insertedJob,
+      persistedTriageInvs,
+      persistedTriageExps,
+      evalOut
+    );
     const semUpds = [];
-    if (evalOut?.job?.id) {
+    if (jobPatch && evalOut?.job?.id) {
       semUpds.push(
         supabase
           .from("pulse_jobs")
-          .update({
-            semantic_formulas: evalOut.job.semantic_formulas || {},
-            raw_scalars: evalOut.job.raw_scalars || {},
-            extra_fields: evalOut.job.extra_fields || {},
-          })
+          .update(jobPatch)
           .eq("id", evalOut.job.id)
           .eq("client_id", sbCtx.clientId)
       );
     }
-    for (const inv of evalOut?.invoices || []) {
-      if (!inv?.id) continue;
+    for (const invUpd of invoicePatches) {
       semUpds.push(
         supabase
           .from("pulse_job_invoices")
-          .update({ semantic_formulas: inv.semantic_formulas || {}, raw_cells: inv.raw_cells || [] })
-          .eq("id", inv.id)
+          .update(invUpd.patch)
+          .eq("id", invUpd.id)
           .eq("client_id", sbCtx.clientId)
       );
     }
-    for (const exp of evalOut?.expenses || []) {
-      if (!exp?.id) continue;
+    for (const expUpd of expensePatches) {
       semUpds.push(
         supabase
           .from("pulse_job_expenses")
-          .update({ semantic_formulas: exp.semantic_formulas || {}, raw_cells: exp.raw_cells || [] })
-          .eq("id", exp.id)
+          .update(expUpd.patch)
+          .eq("id", expUpd.id)
           .eq("client_id", sbCtx.clientId)
       );
     }
@@ -1380,7 +1404,10 @@ export async function applyTriageCellUpdatesDirect({
           invoice_timing: "Curr",
           payment_timing: "Curr",
           delivery_pct: outgSection === "contractor" ? 1 : 0,
-          raw_scalars: outgSection === "contractor" ? { "4": 1 } : outgSection === "expense" ? { "4": 0 } : {},
+          raw_scalars:
+            outgSection === "contractor" || outgSection === "expense"
+              ? { "1": "No", "2": "Curr", "3": "Curr", "4": outgSection === "contractor" ? 1 : 0 }
+              : {},
           monthly_amounts: {},
           custom_formulas: {},
           cell_notes: {},

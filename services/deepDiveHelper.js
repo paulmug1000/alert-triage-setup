@@ -4,6 +4,7 @@
  */
 import { isNoEndDateSentinel, NO_END_DATE_DISPLAY_LABEL } from "../utils/helpers.js";
 import { isCommissionPhasingExpenseLabel } from "../utils/outgoingFyVisibilityHelpers.js";
+import { evaluateScenarioCommissionsDeltas, normalizeHeaderMonthToYm } from "./scenarioCommissionsHelper.js";
 
 /**
  * Normalizes float/formatting artifacts in auto-generated Making up CoS labels
@@ -2598,6 +2599,26 @@ export function buildDeepDiveData({
       }
     }
 
+    const scenMonthIndices = [];
+    for (let i = 0; i < monthCount; i++) {
+      const currDate = new Date(targetYear, targetMonth + i, 1);
+      let foundYIdx = -1;
+      let foundMIdx = -1;
+      if (keyData.outgoings?.headers && outgHeaderYmMap.size > 0) {
+        const hHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
+        if (hHit) {
+          foundYIdx = hHit.y - 1;
+          foundMIdx = hHit.c;
+        }
+      } else if (yearIndex >= 1) {
+        foundYIdx = yearIndex - 1;
+        foundMIdx = (mIdx + i) % 12;
+      }
+      if (foundYIdx === yearIndex - 1 && foundMIdx >= 0 && foundMIdx < 12) {
+        scenMonthIndices.push(foundMIdx);
+      }
+    }
+
     const allowanceDiff = Math.round((actualSalaries - calcSalTotal) * 100) / 100;
     if (Math.abs(allowanceDiff) > 2) {
       salaries.push({
@@ -2608,6 +2629,67 @@ export function buildDeepDiveData({
         pct: 1,
       });
       calcSalTotal = Math.round((calcSalTotal + allowanceDiff) * 100) / 100;
+    }
+
+    if (isScenarioView && !isRestricted && scenariosConfig?.scenarioMeta) {
+      const sm = scenariosConfig.scenarioMeta;
+      let empCommDelta = 0;
+      let eaCommDelta = 0;
+      for (const smM of scenMonthIndices) {
+        empCommDelta += Number(isDel ? sm.commEmpDelStaff?.[smM] : sm.commEmpNonDelStaff?.[smM]) || 0;
+        eaCommDelta += Number(isDel ? sm.commEaDelStaff?.[smM] : sm.commEaNonDelStaff?.[smM]) || 0;
+      }
+      empCommDelta = Math.round(empCommDelta * 100) / 100;
+      eaCommDelta = Math.round(eaCommDelta * 100) / 100;
+
+      if (Math.abs(empCommDelta) >= 0.01) {
+        const empCommLabel = isDel ? "Employee commissions (delivery)" : "Employee commissions (non-delivery)";
+        const existingIdx = salaries.findIndex(
+          (s) => String(s.name || "").trim().toLowerCase() === empCommLabel.toLowerCase()
+        );
+        if (existingIdx !== -1) {
+          const nextAmt = Math.round((salaries[existingIdx].amount + empCommDelta) * 100) / 100;
+          if (Math.abs(nextAmt) < 0.01) {
+            salaries.splice(existingIdx, 1);
+          } else {
+            salaries[existingIdx].amount = nextAmt;
+            salaries[existingIdx].totalCost = Math.round(((salaries[existingIdx].totalCost ?? nextAmt - empCommDelta) + empCommDelta) * 100) / 100;
+          }
+        } else {
+          salaries.push({
+            name: empCommLabel,
+            role: "Auto-calculated commissions",
+            amount: empCommDelta,
+            totalCost: empCommDelta,
+            pct: 1,
+          });
+        }
+        calcSalTotal = Math.round((calcSalTotal + empCommDelta) * 100) / 100;
+      }
+
+      if (Math.abs(eaCommDelta) >= 0.01) {
+        const eaIdx = salaries.findIndex(
+          (s) => String(s.name || "").trim().toLowerCase() === "employment allowance"
+        );
+        if (eaIdx !== -1) {
+          const nextEa = Math.round((salaries[eaIdx].amount + eaCommDelta) * 100) / 100;
+          if (Math.abs(nextEa) < 0.01) {
+            salaries.splice(eaIdx, 1);
+          } else {
+            salaries[eaIdx].amount = nextEa;
+            salaries[eaIdx].totalCost = Math.round(((salaries[eaIdx].totalCost ?? nextEa - eaCommDelta) + eaCommDelta) * 100) / 100;
+          }
+        } else if (Math.abs(eaCommDelta) > 2) {
+          salaries.push({
+            name: "Employment allowance",
+            role: "",
+            amount: eaCommDelta,
+            totalCost: eaCommDelta,
+            pct: 1,
+          });
+        }
+        calcSalTotal = Math.round((calcSalTotal + eaCommDelta) * 100) / 100;
+      }
     }
     const salTotal = Math.round(calcSalTotal * 100) / 100;
 
@@ -2741,6 +2823,48 @@ export function buildDeepDiveData({
           pct: 1,
         });
       }
+    }
+
+    if (isScenarioView && scenariosConfig?.scenarioMeta) {
+      const sm = scenariosConfig.scenarioMeta;
+      const conByNameMap = new Map();
+      const mapArr = isDel ? sm.commContractorByNameDel : sm.commContractorByNameNonDel;
+      if (Array.isArray(mapArr)) {
+        for (const smM of scenMonthIndices) {
+          const monthMap = mapArr[smM];
+          if (!monthMap || typeof monthMap !== "object") continue;
+          for (const [cName, dVal] of Object.entries(monthMap)) {
+            const dNum = Number(dVal) || 0;
+            if (Math.abs(dNum) < 0.005) continue;
+            const prev = conByNameMap.get(cName) || 0;
+            conByNameMap.set(cName, Math.round((prev + dNum) * 100) / 100);
+          }
+        }
+      }
+      conByNameMap.forEach((delta, cName) => {
+        if (Math.abs(delta) < 0.01) return;
+        const cIdx = contractors.findIndex(
+          (c) => !c.isJobDirectCost && String(c.name || "").trim().toLowerCase() === String(cName).trim().toLowerCase()
+        );
+        if (cIdx !== -1) {
+          const nextAmt = Math.round((contractors[cIdx].amount + delta) * 100) / 100;
+          if (Math.abs(nextAmt) < 0.01) {
+            contractors.splice(cIdx, 1);
+          } else {
+            contractors[cIdx].amount = nextAmt;
+            contractors[cIdx].totalCost = Math.round(((contractors[cIdx].totalCost ?? nextAmt - delta) + delta) * 100) / 100;
+          }
+        } else {
+          contractors.push({
+            name: cName,
+            role: "",
+            staffKind: "contractor",
+            amount: Math.round(delta * 100) / 100,
+            totalCost: Math.round(delta * 100) / 100,
+            pct: 1,
+          });
+        }
+      });
     }
 
     const conTotal = Math.round(contractors.reduce((s, c) => s + c.amount, 0) * 100) / 100;
@@ -3187,6 +3311,76 @@ export function buildDeepDiveData({
         transactions: txns,
       });
     });
+
+    if (isScenarioView && scenariosConfig?.scenarioMeta) {
+      const sm = scenariosConfig.scenarioMeta;
+      const expCatByNorm = new Map();
+      const mapArr = isDel ? sm.commExpByCategoryDel : sm.commExpByCategoryNonDel;
+      const scenExpMonthIndices = [];
+      for (let i = 0; i < monthCount; i++) {
+        const currDate = new Date(targetYear, targetMonth + i, 1);
+        let foundY = yearIndex;
+        let foundC = (mIdx + i) % 12;
+        if (keyData.outgoings?.headers && outgHeaderYmMap.size > 0) {
+          const eHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
+          if (eHit) {
+            foundY = eHit.y;
+            foundC = eHit.c;
+          }
+        }
+        if (foundY === yearIndex && foundC >= 0 && foundC < 12) {
+          scenExpMonthIndices.push(foundC);
+        }
+      }
+      if (Array.isArray(mapArr)) {
+        for (const smM of scenExpMonthIndices) {
+          const monthMap = mapArr[smM];
+          if (!monthMap || typeof monthMap !== "object") continue;
+          for (const [catName, dVal] of Object.entries(monthMap)) {
+            const dNum = Number(dVal) || 0;
+            if (Math.abs(dNum) < 0.005) continue;
+            const nKey = normCategory(catName);
+            const cur = expCatByNorm.get(nKey) || { name: catName, delta: 0 };
+            cur.delta = Math.round((cur.delta + dNum) * 100) / 100;
+            expCatByNorm.set(nKey, cur);
+          }
+        }
+      }
+      expCatByNorm.forEach(({ name: catName, delta }, nKey) => {
+        if (Math.abs(delta) < 0.01) return;
+        const idx = items.findIndex((it) => normCategory(it.name) === nKey);
+        const roundedDelta = Math.round(delta * 100) / 100;
+        const synthTxn = {
+          date: "",
+          supplier: "Scenario pipeline commission adjustment",
+          ref: "Scenario",
+          net: roundedDelta,
+          vat: 0,
+          gross: roundedDelta,
+          amount: roundedDelta,
+          datePaid: "",
+          isUnreconciled: false,
+        };
+        if (idx !== -1) {
+          const nextAmt = Math.round((items[idx].amount + roundedDelta) * 100) / 100;
+          if (Math.abs(nextAmt) < 0.01) {
+            items.splice(idx, 1);
+          } else {
+            items[idx].amount = nextAmt;
+            if (Array.isArray(items[idx].transactions) && items[idx].transactions.length > 0) {
+              items[idx].transactions.push(synthTxn);
+            }
+          }
+        } else {
+          items.push({
+            name: catName,
+            detail: "",
+            amount: roundedDelta,
+            transactions: isCommissionPhasingExpenseLabel(nKey) ? [synthTxn] : [],
+          });
+        }
+      });
+    }
 
     const totalExp = items.reduce((s, i) => s + i.amount, 0);
     let manualExpAdj = 0;
@@ -4149,6 +4343,18 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
       adjDelExp: new Array(12).fill(0),
       adjNonDelExp: new Array(12).fill(0),
       adjRev: new Array(12).fill(0),
+      commDelStaff: new Array(12).fill(0),
+      commNonDelStaff: new Array(12).fill(0),
+      commDelExp: new Array(12).fill(0),
+      commNonDelExp: new Array(12).fill(0),
+      commEmpDelStaff: new Array(12).fill(0),
+      commEmpNonDelStaff: new Array(12).fill(0),
+      commEaDelStaff: new Array(12).fill(0),
+      commEaNonDelStaff: new Array(12).fill(0),
+      commExpByCategoryDel: Array.from({ length: 12 }, () => ({})),
+      commExpByCategoryNonDel: Array.from({ length: 12 }, () => ({})),
+      commContractorByNameDel: Array.from({ length: 12 }, () => ({})),
+      commContractorByNameNonDel: Array.from({ length: 12 }, () => ({})),
     };
     return yearData;
   }
@@ -4208,6 +4414,19 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
     adjDelExp: new Array(12).fill(0),
     adjNonDelExp: new Array(12).fill(0),
     adjRev: new Array(12).fill(0),
+    // Auto-calculated pipeline commission deltas
+    commDelStaff: new Array(12).fill(0),
+    commNonDelStaff: new Array(12).fill(0),
+    commDelExp: new Array(12).fill(0),
+    commNonDelExp: new Array(12).fill(0),
+    commEmpDelStaff: new Array(12).fill(0),
+    commEmpNonDelStaff: new Array(12).fill(0),
+    commEaDelStaff: new Array(12).fill(0),
+    commEaNonDelStaff: new Array(12).fill(0),
+    commExpByCategoryDel: Array.from({ length: 12 }, () => ({})),
+    commExpByCategoryNonDel: Array.from({ length: 12 }, () => ({})),
+    commContractorByNameDel: Array.from({ length: 12 }, () => ({})),
+    commContractorByNameNonDel: Array.from({ length: 12 }, () => ({})),
     // Cash Runway decomposition metadata (used by scenarioCashRunwayHelper.js)
     hasCashDecomposition: true,
     mode: isRevMode ? "Revenue" : "Income",
@@ -4243,6 +4462,14 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
     const mm = row.monthlyMath?.[colM];
     return mv === "—" || (mm === null && (mv === undefined || mv === "" || mv === "—"));
   };
+
+  const monthYms = Array.from({ length: 12 }, (_, m) => normalizeHeaderMonthToYm(headerMonths[m]));
+  const commEval = evaluateScenarioCommissionsDeltas({
+    jobs: jobsList,
+    confirmedJobs,
+    disabledJobs,
+    scenarioCommissions: scenariosConfig.scenarioCommissions || null,
+  });
 
   for (let m = 0; m <= 12; m++) {
     const isTotalCol = m === 12;
@@ -4365,8 +4592,28 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
       let adjNonDelStaffRaw = Number(adjs.nonDelStaff?.[m]) || 0;
       let exactAdjDelExp = adjs.delExp[m] || 0;
       let exactAdjNonDelExp = adjs.nonDelExp[m] || 0;
-      adjDelExp = Math.round(exactAdjDelExp);
-      adjNonDelExp = Math.round(exactAdjNonDelExp);
+
+      const ym = monthYms[m] || "";
+      const commDelStaffRaw = ym ? (Number(commEval.pnlDelStaffByYm[ym]) || 0) : 0;
+      const commNonDelStaffRaw = ym ? (Number(commEval.pnlNonDelStaffByYm[ym]) || 0) : 0;
+      const commDelExpRaw = ym ? (Number(commEval.pnlDelExpByYm[ym]) || 0) : 0;
+      const commNonDelExpRaw = ym ? (Number(commEval.pnlNonDelExpByYm[ym]) || 0) : 0;
+
+      scenarioMeta.commDelStaff[m] = commDelStaffRaw;
+      scenarioMeta.commNonDelStaff[m] = commNonDelStaffRaw;
+      scenarioMeta.commDelExp[m] = commDelExpRaw;
+      scenarioMeta.commNonDelExp[m] = commNonDelExpRaw;
+      scenarioMeta.commEmpDelStaff[m] = ym ? (Number(commEval.empDelStaffByYm[ym]) || 0) : 0;
+      scenarioMeta.commEmpNonDelStaff[m] = ym ? (Number(commEval.empNonDelStaffByYm[ym]) || 0) : 0;
+      scenarioMeta.commEaDelStaff[m] = ym ? (Number(commEval.empEaDelByYm[ym]) || 0) : 0;
+      scenarioMeta.commEaNonDelStaff[m] = ym ? (Number(commEval.empEaNonDelByYm[ym]) || 0) : 0;
+      scenarioMeta.commExpByCategoryDel[m] = ym && commEval.expByCategoryDelByYm[ym] ? { ...commEval.expByCategoryDelByYm[ym] } : {};
+      scenarioMeta.commExpByCategoryNonDel[m] = ym && commEval.expByCategoryNonDelByYm[ym] ? { ...commEval.expByCategoryNonDelByYm[ym] } : {};
+      scenarioMeta.commContractorByNameDel[m] = ym && commEval.contractorByNameDelByYm[ym] ? { ...commEval.contractorByNameDelByYm[ym] } : {};
+      scenarioMeta.commContractorByNameNonDel[m] = ym && commEval.contractorByNameNonDelByYm[ym] ? { ...commEval.contractorByNameNonDelByYm[ym] } : {};
+
+      adjDelExp = Math.round(exactAdjDelExp + commDelExpRaw);
+      adjNonDelExp = Math.round(exactAdjNonDelExp + commNonDelExpRaw);
 
       let salaryDel = 0, salaryNonDel = 0;
       if (outIdx >= 0 && outgoingsMeta.salariesDel && outgoingsMeta.salariesDel[outIdx]) {
@@ -4404,7 +4651,20 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
       const hasSalaries = hasPreRatio || totalSalaries > 0;
       const d = hasPreRatio ? preRatio : (totalSalaries > 0 ? (salaryDel / totalSalaries) : 0);
 
-      let hasFinancialDeltas = (deltaConfRev !== 0 || deltaPipeRev !== 0 || deltaNB !== 0 || deltaDC !== 0 || adjDelStaffRaw !== 0 || adjNonDelStaffRaw !== 0 || adjDelExp !== 0 || adjNonDelExp !== 0);
+      let hasFinancialDeltas = (
+        deltaConfRev !== 0 ||
+        deltaPipeRev !== 0 ||
+        deltaNB !== 0 ||
+        deltaDC !== 0 ||
+        adjDelStaffRaw !== 0 ||
+        adjNonDelStaffRaw !== 0 ||
+        commDelStaffRaw !== 0 ||
+        commNonDelStaffRaw !== 0 ||
+        adjDelExp !== 0 ||
+        adjNonDelExp !== 0 ||
+        commDelExpRaw !== 0 ||
+        commNonDelExpRaw !== 0
+      );
 
       let M = 0, B = 0, B_del = 0, B_nonDel = 0;
 
@@ -4424,8 +4684,8 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
           B = B_del + B_nonDel;
           M = 0;
         } else {
-          const trueStaffTotal = (derivedStaffTotal - basePS_del - basePS_nonDel) + dcInStaffDelta + adjDelStaffRaw + adjNonDelStaffRaw;
-          const newOtherExpTotal = getOldVal(23) + exactAdjDelExp + exactAdjNonDelExp + dcInExpDelta;
+          const trueStaffTotal = (derivedStaffTotal - basePS_del - basePS_nonDel) + dcInStaffDelta + adjDelStaffRaw + adjNonDelStaffRaw + commDelStaffRaw + commNonDelStaffRaw;
+          const newOtherExpTotal = getOldVal(23) + exactAdjDelExp + exactAdjNonDelExp + commDelExpRaw + commNonDelExpRaw + dcInExpDelta;
           const pBaseNoGP = newTotalRev - trueStaffTotal - newOtherExpTotal;
 
           if (!hasFinancialDeltas) {
@@ -4445,8 +4705,8 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
         scenarioMeta.psNonDel[m] = Math.round(B_nonDel);
         scenarioMeta.adjDelStaff[m] = adjDelStaffRaw;
         scenarioMeta.adjNonDelStaff[m] = adjNonDelStaffRaw;
-        scenarioMeta.adjDelExp[m] = adjDelExp;
-        scenarioMeta.adjNonDelExp[m] = adjNonDelExp;
+        scenarioMeta.adjDelExp[m] = Math.round(exactAdjDelExp);
+        scenarioMeta.adjNonDelExp[m] = Math.round(exactAdjNonDelExp);
         scenarioMeta.adjRev[m] = adjs.rev[m] || 0;
         scenarioMeta.exactAdjDelExp[m] = exactAdjDelExp;
         scenarioMeta.exactAdjNonDelExp[m] = exactAdjNonDelExp;
@@ -4472,14 +4732,14 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
 
         adjDelStaff = 0;
         adjNonDelStaff =
-          Math.round((B - (basePS_del + basePS_nonDel)) + adjDelStaffRaw + adjNonDelStaffRaw) +
+          Math.round((B - (basePS_del + basePS_nonDel)) + adjDelStaffRaw + adjNonDelStaffRaw + commDelStaffRaw + commNonDelStaffRaw) +
           (isContractorsDirectMode ? deltaDC : 0);
         adjDelExp = 0;
-        adjNonDelExp = Math.round(exactAdjDelExp + exactAdjNonDelExp) + (isRevMode && !isContractorsDirectMode ? deltaDC : 0);
+        adjNonDelExp = Math.round(exactAdjDelExp + exactAdjNonDelExp + commDelExpRaw + commNonDelExpRaw) + (isRevMode && !isContractorsDirectMode ? deltaDC : 0);
       } else {
         let newDirectCosts = isRevMode && !isContractorsDirectMode ? exactNewDC : 0;
-        let newOtherExpDel = getOldVal(otherExpDelRowIdx) + exactAdjDelExp;
-        let newOtherExpNonDel = getOldVal(23) + exactAdjNonDelExp;
+        let newOtherExpDel = getOldVal(otherExpDelRowIdx) + exactAdjDelExp + commDelExpRaw;
+        let newOtherExpNonDel = getOldVal(23) + exactAdjNonDelExp + commNonDelExpRaw;
 
         const row11Masked = isSeniorRestricted || isSourceRowRedacted(11, m);
         const row22Masked = isSeniorRestricted || isSourceRowRedacted(22, m);
@@ -4499,8 +4759,9 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
           let trueStaffDel =
             (oldStaffDel - baseM - basePS_del) +
             (isContractorsDirectMode ? (exactNewDC - exactOldDC) : 0) +
-            adjDelStaffRaw;
-          let trueStaffNonDel = (oldStaffNonDel - basePS_nonDel) + adjNonDelStaffRaw;
+            adjDelStaffRaw +
+            commDelStaffRaw;
+          let trueStaffNonDel = (oldStaffNonDel - basePS_nonDel) + adjNonDelStaffRaw + commNonDelStaffRaw;
 
           let pBase = newTotalRev - newDirectCosts - newOtherExpDel - newOtherExpNonDel - trueStaffDel - trueStaffNonDel;
 
@@ -4549,8 +4810,8 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
         scenarioMeta.psNonDel[m] = Math.round(B_nonDel);
         scenarioMeta.adjDelStaff[m] = adjDelStaffRaw;
         scenarioMeta.adjNonDelStaff[m] = adjNonDelStaffRaw;
-        scenarioMeta.adjDelExp[m] = adjDelExp;
-        scenarioMeta.adjNonDelExp[m] = adjNonDelExp;
+        scenarioMeta.adjDelExp[m] = Math.round(exactAdjDelExp);
+        scenarioMeta.adjNonDelExp[m] = Math.round(exactAdjNonDelExp);
         scenarioMeta.adjRev[m] = adjs.rev[m] || 0;
         scenarioMeta.exactAdjDelExp[m] = exactAdjDelExp;
         scenarioMeta.exactAdjNonDelExp[m] = exactAdjNonDelExp;
@@ -4582,9 +4843,9 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
         }
 
         adjDelStaff =
-          Math.round((M - baseM) + (B_del - basePS_del) + adjDelStaffRaw) +
+          Math.round((M - baseM) + (B_del - basePS_del) + adjDelStaffRaw + commDelStaffRaw) +
           (isContractorsDirectMode ? deltaDC : 0);
-        adjNonDelStaff = Math.round((B_nonDel - basePS_nonDel) + adjNonDelStaffRaw);
+        adjNonDelStaff = Math.round((B_nonDel - basePS_nonDel) + adjNonDelStaffRaw + commNonDelStaffRaw);
       }
 
       sumDeltaConfRev += deltaConfRev;

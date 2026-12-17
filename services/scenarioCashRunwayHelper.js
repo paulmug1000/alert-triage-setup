@@ -19,6 +19,7 @@
  */
 
 import { parseMoney } from "./deepDiveHelper.js";
+import { evaluateScenarioCommissionsDeltas } from "./scenarioCommissionsHelper.js";
 
 const MONTHS_SHORT_MAP = {
   jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
@@ -314,6 +315,10 @@ export function computeScenarioCashRunway({
   startYm = "",
   maxFutureFys = null,
   thousandsSeparator = ",",
+  confirmedJobs = null,
+  disabledJobs = null,
+  jobs = null,
+  scenarioCommissions = null,
 } = {}) {
   const forecastYears = [];
   years.forEach((yr, yIdx) => {
@@ -369,6 +374,15 @@ export function computeScenarioCashRunway({
   const corpTaxPayOffset = Math.max(1, Math.min(12, Math.round(Number(taxMeta.corpTaxPaymentMonthOffset ?? 9))));
   const defaultRevLag = Math.max(0, Math.min(6, Math.round(Number(revCashLagMonths ?? 1))));
 
+  const effScenarioCommissions = scenarioCommissions || keyData?.scenarioCommissions || null;
+  const commEval = evaluateScenarioCommissionsDeltas({
+    jobs: Array.isArray(jobs) ? jobs : (keyData?.jobs?.pipeline || []),
+    confirmedJobs: confirmedJobs instanceof Set ? confirmedJobs : new Set(),
+    disabledJobs: disabledJobs instanceof Set ? disabledJobs : new Set(),
+    scenarioCommissions: effScenarioCommissions,
+  });
+  const hasPayoutTimedCommModel = Boolean(effScenarioCommissions);
+
   // Build continuous T-month timeline
   const entries = [];
   for (let fySeq = 0; fySeq < forecastYears.length; fySeq++) {
@@ -418,23 +432,37 @@ export function computeScenarioCashRunway({
           const dcNb = includeNbInCash ? Number(sm.activeNbDC?.[m]) || 0 : 0;
           const deltaDcCash = dcPipelineToggle + dcNb;
 
-          const dDelStaff = Number(sm.adjDelStaff?.[m]) || 0;
-          const dNonDelStaff = Number(sm.adjNonDelStaff?.[m]) || 0;
-          const dDelExp = Number(sm.exactAdjDelExp?.[m] ?? sm.adjDelExp?.[m]) || 0;
-          const dNonDelExp = Number(sm.exactAdjNonDelExp?.[m] ?? sm.adjNonDelExp?.[m]) || 0;
+          const manualDelStaff = Number(sm.adjDelStaff?.[m]) || 0;
+          const manualNonDelStaff = Number(sm.adjNonDelStaff?.[m]) || 0;
+          const manualDelExp = Number(sm.exactAdjDelExp?.[m] ?? sm.adjDelExp?.[m]) || 0;
+          const manualNonDelExp = Number(sm.exactAdjNonDelExp?.[m] ?? sm.adjNonDelExp?.[m]) || 0;
+
+          const commDelStaffPnl = Number(sm.commDelStaff?.[m]) || 0;
+          const commNonDelStaffPnl = Number(sm.commNonDelStaff?.[m]) || 0;
+          const commDelExpPnl = Number(sm.commDelExp?.[m]) || 0;
+          const commNonDelExpPnl = Number(sm.commNonDelExp?.[m]) || 0;
 
           const { deltaM, deltaPS } = solveIncrementalMAndPS_(sm.outgoingsSolveBase?.[m], {
             dRev: revManual + revPipelineToggle,
             dDc: dcPipelineToggle,
-            dDelStaff,
-            dNonDelStaff,
-            dDelExp,
-            dNonDelExp,
+            dDelStaff: manualDelStaff + commDelStaffPnl,
+            dNonDelStaff: manualNonDelStaff + commNonDelStaffPnl,
+            dDelExp: manualDelExp + commDelExpPnl,
+            dNonDelExp: manualNonDelExp + commNonDelExpPnl,
           });
 
-          deltaStaff = dDelStaff + dNonDelStaff + deltaPS;
-          deltaExpExStaff = dDelExp + dNonDelExp + deltaDcCash + deltaM;
-          deltaOp = deltaRevTotal - deltaStaff - deltaExpExStaff;
+          const totalPnlStaffDelta =
+            manualDelStaff + manualNonDelStaff + commDelStaffPnl + commNonDelStaffPnl + deltaPS;
+          const totalPnlExpExStaffDelta =
+            manualDelExp + manualNonDelExp + commDelExpPnl + commNonDelExpPnl + deltaDcCash + deltaM;
+
+          deltaStaff = hasPayoutTimedCommModel
+            ? manualDelStaff + manualNonDelStaff + deltaPS
+            : totalPnlStaffDelta;
+          deltaExpExStaff = hasPayoutTimedCommModel
+            ? manualDelExp + manualNonDelExp + deltaDcCash + deltaM
+            : totalPnlExpExStaffDelta;
+          deltaOp = deltaRevTotal - totalPnlStaffDelta - totalPnlExpExStaffDelta;
         }
       } else {
         const basePipe = getRowMonthNum_(yr, 4, m, thousandsSeparator);
@@ -580,10 +608,17 @@ export function computeScenarioCashRunway({
       outputVatDelta[t] += stdRevDelta * vatRate;
     }
 
-    // Staff & Expenses hit cash in accrual month t (Staff 0% VAT, Expenses +VAT)
-    staffCashOutDelta[t] = e.deltaStaff;
-    expCashOutDelta[t] = e.deltaExpExStaff * (1 + vatRate);
-    inputVatDelta[t] = e.deltaExpExStaff * vatRate;
+    // Staff & Expenses hit cash in accrual month t (Staff 0% VAT, Expenses +VAT),
+    // while pipeline commissions use payout-timed cash schedules and item VAT applicability.
+    const commCashStaff = hasPayoutTimedCommModel && e.ym ? (Number(commEval.cashStaffByYm[e.ym]) || 0) : 0;
+    const commCashExpGross = hasPayoutTimedCommModel && e.ym
+      ? (Number(commEval.cashExpNetByYm[e.ym]) || 0) + (Number(commEval.cashExpVatByYm[e.ym]) || 0)
+      : 0;
+    const commInputVat = hasPayoutTimedCommModel && e.ym ? (Number(commEval.inputVatByYm[e.ym]) || 0) : 0;
+
+    staffCashOutDelta[t] = e.deltaStaff + commCashStaff;
+    expCashOutDelta[t] = e.deltaExpExStaff * (1 + vatRate) + commCashExpGross;
+    inputVatDelta[t] = e.deltaExpExStaff * vatRate + commInputVat;
   }
 
   // Quarterly VAT settlement delta (remit accrued output VAT minus input VAT on quarterEnd + vatLagMonths)

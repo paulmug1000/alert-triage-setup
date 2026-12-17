@@ -307,6 +307,7 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
     let relLookup = null;
     let relBundleOutgoingItems = [];
     let relBundleOutgoingTxns = null;
+    let relTenantKeyInfo = null;
     let usedRelReads = false;
 
     if (useRelReads && sbCtx?.clientId) {
@@ -326,6 +327,7 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
       }
       if (relBundle?.rollups?._outgoingsRollups) {
         usedRelReads = true;
+        relTenantKeyInfo = relBundle?.tenantKeyInfo || null;
         const outState = reconstructRelationalTabFromBundle(relBundle, "Outgoings");
         row1 = sliceRelationalTabValues(outState, "Outgoings", { startRow0: 0, endRow0: 1, startCol0: 0, endCol0: 51, formatted: true })?.[0] || [];
         row300 = sliceRelationalTabValues(outState, "Outgoings", { startRow0: 299, endRow0: 299, startCol0: 0, endCol0: 51, formatted: true })?.[0] || [];
@@ -633,6 +635,24 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
       });
     });
 
+    const row226Exp = expenses.find(
+      (e) => e.sheetRow === 226 || /^recharged expenses recovery$/i.test(String(e.category || "").trim())
+    );
+    const useGpMethod = relTenantKeyInfo
+      ? String(relTenantKeyInfo.use_gross_profit_method ?? "").trim().toLowerCase() !== "no"
+      : true;
+    const rawTkiRechDel = relTenantKeyInfo?.recharged_expenses_delivery_pct;
+    const rechargedDeliveryPct =
+      rawTkiRechDel !== null && rawTkiRechDel !== undefined && String(rawTkiRechDel).trim() !== ""
+        ? Number(rawTkiRechDel) === 0
+          ? 0
+          : 100
+        : row226Exp
+          ? row226Exp.isDelivery
+            ? 100
+            : 0
+          : 100;
+
     const result = {
       success: true,
       clientName,
@@ -645,6 +665,8 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
       totals,
       transactionsByMonth,
       firstAvailableRow: firstEmptyRow || null,
+      useGpMethod,
+      rechargedDeliveryPct,
       inputsReadMode: usedRelReads ? "relational" : "grid",
       lastUpdated: new Date().toISOString(),
     };

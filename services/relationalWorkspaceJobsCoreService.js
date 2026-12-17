@@ -47,6 +47,7 @@ import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import {
   reconcileJobPureEntityAdapter_,
   syncAndEvaluatePureJobFormulas_,
+  syncRetainerPeriodsFromJobSave_,
 } from "./relationalJobWriteEngine.js";
 import {
   getCompilerJobColToFieldMap,
@@ -71,6 +72,7 @@ import {
   isClientSheetBridgeOff,
   isDirectRelationalWriteEnabled,
   parseNullableLikelihood_,
+  parseNumericOrDefault_,
   parseValidSheetRow_,
   resolveDirectWriteContext_,
   shiftFormulaRowsForIsolatedJob_,
@@ -146,20 +148,105 @@ async function syncRetainerPeriodMetadataOnParentEdit_(supabase, sbCtx, jobId, m
   await Promise.all(
     retPeriods.map((rp) => {
       const patch = {};
-      if (hasCust) patch.customer_name = mergedPatch.customer_name;
-      if (hasName) patch.job_name = mergedPatch.job_name;
+      const nextChildCols = { ...(rp.metadata?.childCols || {}) };
+      if (hasCust) {
+        patch.customer_name = mergedPatch.customer_name;
+        if (mergedPatch.customer_name === "") delete nextChildCols["0"];
+        else nextChildCols["0"] = mergedPatch.customer_name;
+      }
+      if (hasName) {
+        patch.job_name = mergedPatch.job_name;
+        if (mergedPatch.job_name === "") delete nextChildCols["1"];
+        else nextChildCols["1"] = mergedPatch.job_name;
+      }
       if (hasVat) {
-        const nextChildCols = { ...(rp.metadata?.childCols || {}) };
+        patch.vat_applicable = mergedPatch.vat_applicable;
         if (mergedPatch.vat_applicable === "") delete nextChildCols["34"];
         else nextChildCols["34"] = mergedPatch.vat_applicable;
-        patch.metadata = { ...(rp.metadata || {}), childCols: nextChildCols };
       }
+      patch.metadata = { ...(rp.metadata || {}), childCols: nextChildCols };
       return supabase
         .from("pulse_retainer_periods")
         .update(patch)
         .eq("id", rp.id)
         .eq("client_id", sbCtx.clientId);
     })
+  );
+}
+
+const RETAINER_CHILD_COL_TO_FIELD = {
+  0: { field: "customer_name", kind: "str" },
+  1: { field: "job_name", kind: "str" },
+  2: { field: "project_code", kind: "str" },
+  32: { field: "revenue", kind: "num" },
+  33: { field: "direct_costs", kind: "num" },
+  34: { field: "vat_applicable", kind: "str" },
+  35: { field: "job_type", kind: "str" },
+  36: { field: "product_line", kind: "str" },
+  39: { field: "likelihood_pct", kind: "likelihood" },
+};
+
+async function syncRetainerPeriodChildEdits_(supabase, sbCtx, jobId, childEdits = []) {
+  if (!Array.isArray(childEdits) || childEdits.length === 0) return;
+  const { data: retPeriods, error: rpErr } = await supabase
+    .from("pulse_retainer_periods")
+    .select("id, period_index, metadata")
+    .eq("client_id", sbCtx.clientId)
+    .eq("job_id", jobId);
+  if (rpErr || !Array.isArray(retPeriods) || retPeriods.length === 0) return;
+
+  const rpByOffset = new Map();
+  for (const rp of retPeriods) {
+    const metaOff = Number(rp?.metadata?.sourceRowOffset);
+    const off = Number.isInteger(metaOff) && metaOff >= 1 ? metaOff : (Number(rp.period_index) || 0) + 1;
+    rpByOffset.set(off, rp);
+  }
+
+  const updatesByRpId = new Map();
+  for (const edit of childEdits) {
+    const off = Number(edit?.rowOffset);
+    const cIdx = Number(edit?.colIdx);
+    const rp = rpByOffset.get(off);
+    if (!rp?.id) continue;
+    let entry = updatesByRpId.get(rp.id);
+    if (!entry) {
+      entry = { rp, patch: {}, nextChildCols: { ...(rp.metadata?.childCols || {}) }, touched: false };
+      updatesByRpId.set(rp.id, entry);
+    }
+    const cKey = String(cIdx);
+    const stored = edit?.storedVal;
+    if (stored === "" || stored === null || stored === undefined) {
+      delete entry.nextChildCols[cKey];
+    } else {
+      entry.nextChildCols[cKey] = stored;
+    }
+    const spec = RETAINER_CHILD_COL_TO_FIELD[cIdx];
+    if (spec) {
+      if (spec.kind === "str") {
+        entry.patch[spec.field] = String(stored ?? "").trim();
+      } else if (spec.kind === "num") {
+        entry.patch[spec.field] = parseNumericOrDefault_(stored, 0);
+      } else if (spec.kind === "likelihood") {
+        entry.patch[spec.field] = parseNullableLikelihood_(stored);
+      }
+    }
+    entry.touched = true;
+  }
+
+  if (updatesByRpId.size === 0) return;
+  await Promise.all(
+    [...updatesByRpId.values()]
+      .filter((e) => e.touched)
+      .map((e) =>
+        supabase
+          .from("pulse_retainer_periods")
+          .update({
+            ...e.patch,
+            metadata: { ...(e.rp.metadata || {}), childCols: e.nextChildCols },
+          })
+          .eq("id", e.rp.id)
+          .eq("client_id", sbCtx.clientId)
+      )
   );
 }
 
@@ -254,7 +341,13 @@ function applySimpleJobScalarField_({ job, tabName, colLetters, colIdx, safeValu
     else if (effColLetters === "AI") patch.vat_applicable = String(storedVal ?? "").trim();
     else if (effColLetters === "AK") patch.product_line = String(storedVal ?? "").trim();
     else if (effColLetters === "AN") patch.likelihood_pct = parseNullableLikelihood_(storedVal);
-    else if (effColLetters === "DD") patch.copied_to_confirmed = String(storedVal ?? "").trim();
+    else if (effColLetters === "J") {
+      const parsedLk = parseNullableLikelihood_(storedVal);
+      patch.jc_likelihood_input = parsedLk;
+      patch.likelihood_pct = parsedLk;
+      if (parsedLk === null) delete rawScalars["39"];
+      else rawScalars["39"] = parsedLk;
+    } else if (effColLetters === "DD") patch.copied_to_confirmed = String(storedVal ?? "").trim();
   }
 
   return { canApply: true, patch, storedVal, effColLetters };
@@ -580,6 +673,10 @@ export async function updateJobFieldDirect({
           newJobLabel: buildJobNoteLabel({ client: nextClient, jobName: nextJobName }),
         }).catch(() => { });
       }
+    } else if (rowOffset > 0) {
+      await syncRetainerPeriodChildEdits_(supabase, sbCtx, job.id, [
+        { rowOffset, colIdx: colDef.colIdx, storedVal: applied.storedVal },
+      ]);
     }
 
     await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName, jobId: job.id, repackSlots: false });
@@ -1192,14 +1289,22 @@ export async function updateJobFieldsDirect({
     };
     let mergedPatch = {};
     const mutParentRow = parseValidSheetRow_(mutableJob.sheet_row_num);
-    for (const u of workingUpdates) {
-      const rowOffset = Number.isInteger(u?._coord?.rowOffset)
+    const resolveFastRowOffset_ = (u) =>
+      Number.isInteger(u?._coord?.rowOffset)
         ? u._coord.rowOffset
         : mutParentRow !== null && u._coord.rowNum
           ? Number(u._coord.rowNum) - mutParentRow
           : !u._coord.rowNum || Number(mutableJob.sheet_child_row_count || 0) === 0
             ? 0
             : -1;
+    const explicitChildColsFast = new Set(
+      workingUpdates
+        .filter((u) => resolveFastRowOffset_(u) > 0 && u?._coord?.colLetters)
+        .map((u) => u._coord.colLetters)
+    );
+    const childCellEditsFast = [];
+    for (const u of workingUpdates) {
+      const rowOffset = resolveFastRowOffset_(u);
       if (rowOffset < 0 || rowOffset > Math.max(0, Number(mutableJob.sheet_child_row_count) || 0)) {
         return { handled: false };
       }
@@ -1213,7 +1318,15 @@ export async function updateJobFieldsDirect({
         rowOffset,
       });
       if (!applied.canApply) return { handled: false };
-      if (rowOffset === 0 && ["A", "B", "AI"].includes(u._coord.colLetters) && (Number(mutableJob.sheet_child_row_count) || 0) > 0) {
+      if (rowOffset > 0) {
+        childCellEditsFast.push({ rowOffset, colIdx: colDef.colIdx, storedVal: applied.storedVal });
+      }
+      if (
+        rowOffset === 0 &&
+        ["A", "B", "AI"].includes(u._coord.colLetters) &&
+        !explicitChildColsFast.has(u._coord.colLetters) &&
+        (Number(mutableJob.sheet_child_row_count) || 0) > 0
+      ) {
         const nextExtra = { ...(applied.patch.extra_fields || {}) };
         const nextForms = { ...(applied.patch.custom_formulas || {}) };
         const cIdx = colDef.colIdx;
@@ -1250,7 +1363,12 @@ export async function updateJobFieldsDirect({
       .eq("client_id", sbCtx.clientId);
     if (error) throw new Error(`Failed updating job fields directly: ${error.message}`);
 
-    await syncRetainerPeriodMetadataOnParentEdit_(supabase, sbCtx, job.id, mergedPatch);
+    const parentOnlyPeriodPatch = { ...mergedPatch };
+    if (explicitChildColsFast.has("A")) delete parentOnlyPeriodPatch.customer_name;
+    if (explicitChildColsFast.has("B")) delete parentOnlyPeriodPatch.job_name;
+    if (explicitChildColsFast.has("AI")) delete parentOnlyPeriodPatch.vat_applicable;
+    await syncRetainerPeriodMetadataOnParentEdit_(supabase, sbCtx, job.id, parentOnlyPeriodPatch);
+    await syncRetainerPeriodChildEdits_(supabase, sbCtx, job.id, childCellEditsFast);
     await syncRetainerSeriesOnParentEdit_(supabase, sbCtx, job, mergedPatch);
     if (
       Object.prototype.hasOwnProperty.call(mergedPatch, "customer_name") ||
@@ -1320,6 +1438,18 @@ export async function updateJobFieldsDirect({
     const touchedAnyParentMeta = { a: false, b: false, ai: false, k: false };
     const writtenColsParent = new Set();
     const childCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
+    const explicitChildColsOnGrid = new Set(
+      initialUpdates
+        .filter((u) => {
+          const rOff = Number.isInteger(u?._coord?.rowOffset)
+            ? u._coord.rowOffset
+            : realParentRow !== null && u?._coord?.rowNum
+              ? Number(u._coord.rowNum) - realParentRow
+              : 0;
+          return rOff > 0 && u?._coord?.colLetters;
+        })
+        .map((u) => u._coord.colLetters)
+    );
     let hadExistingExplicitContractor =
       String(preEditValuesRow[10] ?? "").trim() !== "" &&
       !(typeof preEditFormulasRow[10] === "string" && preEditFormulasRow[10].trim().startsWith("="));
@@ -1373,7 +1503,7 @@ export async function updateJobFieldsDirect({
         if (writeCol === "B") touchedAnyParentMeta.b = true;
         if (writeCol === "AI") touchedAnyParentMeta.ai = true;
         if (writeCol === "K") touchedAnyParentMeta.k = true;
-        if ((writeCol === "A" || writeCol === "B" || writeCol === "AI") && childCount > 0) {
+        if ((writeCol === "A" || writeCol === "B" || writeCol === "AI") && !explicitChildColsOnGrid.has(writeCol) && childCount > 0) {
           for (let off = 1; off <= childCount; off++) {
             writeCell(1 + off, writeColIdx0, safeVal);
           }
@@ -1763,14 +1893,6 @@ export async function updateJobFieldsDirect({
       };
     },
   });
-
-  if (reconcRes.mutRes?.touched && (reconcRes.mutRes.touched.a || reconcRes.mutRes.touched.b || reconcRes.mutRes.touched.ai)) {
-    await syncRetainerPeriodMetadataOnParentEdit_(supabase, sbCtx, job.id, {
-      ...(reconcRes.mutRes.touched.a ? { customer_name: reconcRes.job?.customer_name || "" } : {}),
-      ...(reconcRes.mutRes.touched.b ? { job_name: reconcRes.job?.job_name || "" } : {}),
-      ...(reconcRes.mutRes.touched.ai ? { vat_applicable: reconcRes.job?.vat_applicable || "" } : {}),
-    });
-  }
 
   const respParentRow = parseValidSheetRow_(reconcRes.job?.sheet_row_num) ?? realParentRow ?? 2;
   if (
@@ -2711,31 +2833,9 @@ export async function reconcileAndPersistJobSlotsDirect_({
     .single();
   if (jobUpdErr) throw new Error(`Failed updating reconciled job ${job.id}: ${jobUpdErr.message}`);
 
-  if (
-    existingRetPeriods.length > 0 &&
-    (
-      jobUpdatePayload.customer_name !== String(job.customer_name || "") ||
-      jobUpdatePayload.job_name !== String(job.job_name || "") ||
-      jobUpdatePayload.vat_applicable !== String(job.vat_applicable || "")
-    )
-  ) {
-    await Promise.all(
-      existingRetPeriods.map((rp) => {
-        const nextChildCols = { ...(rp.metadata?.childCols || {}) };
-        if (jobUpdatePayload.vat_applicable) nextChildCols["34"] = jobUpdatePayload.vat_applicable;
-        else delete nextChildCols["34"];
-        return supabase
-          .from("pulse_retainer_periods")
-          .update({
-            customer_name: jobUpdatePayload.customer_name,
-            job_name: jobUpdatePayload.job_name,
-            metadata: { ...(rp.metadata || {}), childCols: nextChildCols },
-          })
-          .eq("id", rp.id)
-          .eq("client_id", sbCtx.clientId);
-      })
-    );
-  }
+  await syncRetainerPeriodsFromJobSave_(supabase, sbCtx, job, jobUpdatePayload, existingRetPeriods, {
+    hasMutatedChildGrid: true,
+  });
 
   await syncRetainerSeriesOnParentEdit_(supabase, sbCtx, job, jobUpdatePayload);
 

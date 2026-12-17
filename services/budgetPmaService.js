@@ -61,6 +61,8 @@ import { DEFAULT_MATERNITY_POLICY, normalizeMaternityPolicy } from "../utils/sal
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { fetchExpensesData, parseBudgetMonthHeader } from "./expensesService.js";
+import { computeRechargedExpensesByMonth } from "./calcEngine/jobVectors.js";
+import { normalizeAccountingInvoiceDbRow } from "./sharedHelpers.js";
 import { evaluatePmaExpenseFyRelevance, isCommissionPhasingExpenseLabel } from "../utils/outgoingFyVisibilityHelpers.js";
 import {
   isBudgetCellEditable,
@@ -129,6 +131,50 @@ const BUDGET_SECTION_BY_ROW = (() => {
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+async function fetchAllClientTableRows_(supabase, table, clientId, selectCols, applyFilterFn = null) {
+  const pageSize = 1000;
+  const rows = [];
+  for (let from = 0; ; from += pageSize) {
+    let q = supabase.from(table).select(selectCols).eq("client_id", clientId);
+    if (typeof applyFilterFn === "function") {
+      q = applyFilterFn(q);
+    }
+    const { data, error } = await q.range(from, from + pageSize - 1);
+    if (error) throw new Error(`Failed loading ${table}: ${error.message}`);
+    const batch = Array.isArray(data) ? data : [];
+    rows.push(...batch);
+    if (batch.length < pageSize) break;
+  }
+  return rows;
+}
+
+function resolveRechargedSectionMeta_(tki, fallback = {}) {
+  const useGpNo =
+    tki && tki.use_gross_profit_method !== undefined && tki.use_gross_profit_method !== null
+      ? String(tki.use_gross_profit_method).trim().toLowerCase() === "no"
+      : fallback.useGpMethod === false;
+  const rawDel = tki?.recharged_expenses_delivery_pct;
+  const hasTkiDel =
+    rawDel !== undefined && rawDel !== null && String(rawDel).trim() !== "";
+  const rechargedDeliveryPct = hasTkiDel
+    ? Number(rawDel) === 0
+      ? 0
+      : 100
+    : fallback.rechargedDeliveryPct === 0
+      ? 0
+      : 100;
+  const section = useGpNo
+    ? "all"
+    : rechargedDeliveryPct > 0
+      ? "delivery"
+      : "non-delivery";
+  return {
+    useGpMethod: !useGpNo,
+    rechargedDeliveryPct,
+    section,
+  };
 }
 
 const EXCEL_EPOCH_UTC_MS = Date.UTC(1899, 11, 30);
@@ -3090,11 +3136,12 @@ export async function previewPullCurrentExpenses({
   const { sbCtx, cleanClientId } = await resolveBudgetContext({ clientName, clientSheetId, masterSheetId });
   const supabase = getSupabaseAdmin();
 
-  const [expData, budItems, ymLookups, perFyCtx] = await Promise.all([
+  const [expData, budItems, ymLookups, perFyCtx, tki] = await Promise.all([
     fetchExpensesData(sbCtx.clientName || clientName || "Client", cleanClientId, true),
     fetchBudgetItemsForClient(supabase, sbCtx.clientId),
     loadClientYmLookups_(sbCtx, supabase),
     loadBudgetPerFyContext_(supabase, sbCtx),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
   ]);
 
   const perFyEnabled = isBudgetPerFyEnabled(budItems, perFyCtx?.nbRow?.budget_rollups || null);
@@ -3197,6 +3244,38 @@ export async function previewPullCurrentExpenses({
     }
   }
 
+  const allExpsList = expData?.expenses || [];
+  const row225Exp = allExpsList.find(
+    (e) =>
+      Number(e?.sheetRow) === 225 ||
+      /^recharged expenses\s*\(forecast\)$/i.test(String(e?.category || "").trim())
+  );
+  const row226Exp = allExpsList.find(
+    (e) =>
+      Number(e?.sheetRow) === 226 ||
+      /^recharged expenses recovery$/i.test(String(e?.category || "").trim())
+  );
+  const rechargedMonthlyAmounts = Array.from({ length: 12 }, (_, mIdx) => {
+    const r225 = parseNumericOrDefault_(row225Exp?.fyData?.[fyCfg.id]?.months?.[mIdx]?.value, 0);
+    const r226 = parseNumericOrDefault_(row226Exp?.fyData?.[fyCfg.id]?.months?.[mIdx]?.value, 0);
+    return round2(-(r225 + r226));
+  });
+  const rechargedAnnualTotal = round2(
+    Math.max(
+      0,
+      rechargedMonthlyAmounts.reduce((s, n) => s + n, 0)
+    )
+  );
+  const curSectionMeta = resolveRechargedSectionMeta_(tki, {
+    useGpMethod: expData?.useGpMethod,
+    rechargedDeliveryPct:
+      row226Exp !== undefined
+        ? row226Exp.isDelivery
+          ? 100
+          : 0
+        : expData?.rechargedDeliveryPct,
+  });
+
   return {
     success: true,
     fyLabel: formatCleanFyLabel(fyCfg.label, `FY${fyIdx + 1}`),
@@ -3204,6 +3283,16 @@ export async function previewPullCurrentExpenses({
     items,
     unlistedWithBudget,
     unnamedWithBudget,
+    rechargedRecovery: {
+      monthlyAmounts: rechargedMonthlyAmounts,
+      annualTotal: rechargedAnnualTotal,
+      completedTotal: rechargedAnnualTotal,
+      fullYearTotal: rechargedAnnualTotal,
+      rechargedDeliveryPct: curSectionMeta.rechargedDeliveryPct,
+      section: curSectionMeta.section,
+      useGpMethod: curSectionMeta.useGpMethod,
+      source: rechargedAnnualTotal > 0.005 ? "outgoings_recovery" : "none",
+    },
   };
 }
 
@@ -3291,6 +3380,11 @@ export async function previewPullPrevFyActualExpenses({
   let monthLabels = [];
   let completedMonthCount = 12;
   const rawCategories = [];
+  const sectionMeta = resolveRechargedSectionMeta_(tki);
+  let rechargedMonthly = new Array(12).fill(0);
+  let rechargedSource = "none";
+  let rechargedCompletedTotal = 0;
+  let rechargedFullYearTotal = 0;
 
   if (fyIdx === 0) {
     // Year 0 P&L actuals
@@ -3372,6 +3466,83 @@ export async function previewPullPrevFyActualExpenses({
         monthlyBreakdown,
       });
     }
+
+    // Compute Year 0 recharged recovery: canonical Pulse Confirmed invoices first, accounting_invoices fallback
+    const fy1Start = cal?.months?.[0];
+    const y0Cal =
+      fy1Start && Number.isInteger(fy1Start.year) && Number.isInteger(fy1Start.month1)
+        ? computeFyCalendar(
+            `${fy1Start.year - 1}-${String(fy1Start.month1).padStart(2, "0")}-01`,
+            { fyCount: 1 }
+          )
+        : null;
+    if (y0Cal?.months?.length === 12) {
+      const [y0ConfJobs, y0JobInvs] = await Promise.all([
+        fetchAllClientTableRows_(supabase, "pulse_jobs", sbCtx.clientId, "id, tab_type", (q) =>
+          q.eq("tab_type", "confirmed")
+        ).catch(() => []),
+        fetchAllClientTableRows_(
+          supabase,
+          "pulse_job_invoices",
+          sbCtx.clientId,
+          "job_id, of_which_recharged, cost_month, send_date, raw_cells, field_formulas, semantic_formulas",
+          (q) => q.or("of_which_recharged.neq.0,cost_month.ilike.[split]%")
+        ).catch(() => []),
+      ]);
+      if (y0ConfJobs.length > 0 && y0JobInvs.length > 0) {
+        const { rechargedPositiveByMonth } = computeRechargedExpensesByMonth({
+          confirmedJobs: y0ConfJobs,
+          confirmedInvoices: y0JobInvs,
+          fyCalendar: y0Cal,
+        });
+        if (rechargedPositiveByMonth.some((v) => Math.abs(v) > 0.005)) {
+          rechargedMonthly = rechargedPositiveByMonth.map(round2);
+          rechargedSource = "confirmed_invoices";
+        }
+      }
+      if (rechargedSource === "none") {
+        const acctInvs = await fetchAllClientTableRows_(
+          supabase,
+          "accounting_invoices",
+          sbCtx.clientId,
+          "id, external_id, invoice_number, contact_name, invoice_type, status, issue_date, currency_code, currency_rate, sub_total, tax_total, total, amount_paid, amount_due, recharged_amount, line_items, raw_row",
+          (q) => q.eq("record_kind", "invoice").neq("recharged_amount", 0)
+        ).catch(() => []);
+        const y0YmToIdx = new Map(y0Cal.months.map((m, i) => [m.ym, i]));
+        const acctMonthly = new Array(12).fill(0);
+        for (const rec of acctInvs) {
+          const st = String(rec?.status || "").trim().toUpperCase();
+          if (st === "VOIDED" || st === "DELETED" || st === "DRAFT") continue;
+          const detail = normalizeAccountingInvoiceDbRow(rec, {
+            accountingTool: tki?.accounting_tool || "None",
+            baseCurrency: tki?.currency || "GBP",
+          });
+          const rawDate = String(rec?.issue_date || detail?.issueDate || "").trim();
+          const isoM = rawDate.match(/^(\d{4})-(\d{2})/);
+          const ym = isoM ? `${isoM[1]}-${isoM[2]}` : headerValToIsoYm_(rawDate);
+          const idx = ym ? y0YmToIdx.get(ym) : undefined;
+          if (idx !== undefined) {
+            acctMonthly[idx] += Number(detail?.rechargedAmountGbp || 0);
+          }
+        }
+        rechargedMonthly = acctMonthly.map(round2);
+        if (rechargedMonthly.some((v) => Math.abs(v) > 0.005)) {
+          rechargedSource = "accounting_invoices";
+        }
+      }
+    }
+    rechargedCompletedTotal = round2(
+      Math.max(
+        0,
+        effectiveActiveCols.reduce((s, m) => s + (rechargedMonthly[m] || 0), 0)
+      )
+    );
+    rechargedFullYearTotal = round2(
+      Math.max(
+        0,
+        rechargedMonthly.reduce((s, n) => s + n, 0)
+      )
+    );
   } else {
     // FY2 or FY3 prior FY
     const prevFyIdx = fyIdx - 1;
@@ -3392,9 +3563,9 @@ export async function previewPullPrevFyActualExpenses({
         .range(0, 999),
       supabase
         .from("pulse_outgoing_items")
-        .select("id, sheet_row_num, name, delivery_pct, is_hidden, is_system_row, monthly_amounts, monthly_ym_amounts")
+        .select("id, section, sheet_row_num, name, delivery_pct, is_hidden, is_system_row, monthly_amounts, monthly_ym_amounts")
         .eq("client_id", sbCtx.clientId)
-        .eq("section", "expense")
+        .in("section", ["expense", "system"])
         .order("sheet_row_num", { ascending: true })
         .range(0, 999),
       supabase
@@ -3473,7 +3644,56 @@ export async function previewPullPrevFyActualExpenses({
 
     const seenNorms = new Set();
     const startOutgCol = prevFyIdx === 0 ? 6 : 21;
-    for (const exp of outgRes.data || []) {
+    const outgRowsList = outgRes.data || [];
+    const row225Item = outgRowsList.find(
+      (it) =>
+        Number(it?.sheet_row_num) === 225 ||
+        /^recharged expenses\s*\(forecast\)$/i.test(String(it?.name || "").trim())
+    );
+    const row226Item = outgRowsList.find(
+      (it) =>
+        Number(it?.sheet_row_num) === 226 ||
+        /^recharged expenses recovery$/i.test(String(it?.name || "").trim())
+    );
+    const row225Map = row225Item
+      ? resolveSemanticMonthlyColMap_(
+          row225Item,
+          "monthly_ym_amounts",
+          "monthly_amounts",
+          ymLookups.Outgoings.ymToCol
+        )
+      : {};
+    const row226Map = row226Item
+      ? resolveSemanticMonthlyColMap_(
+          row226Item,
+          "monthly_ym_amounts",
+          "monthly_amounts",
+          ymLookups.Outgoings.ymToCol
+        )
+      : {};
+    rechargedMonthly = Array.from({ length: 12 }, (_, mIdx) => {
+      const r225 = parseNumericOrDefault_(row225Map[String(startOutgCol + mIdx)], 0);
+      const r226 = parseNumericOrDefault_(row226Map[String(startOutgCol + mIdx)], 0);
+      return round2(-(r225 + r226));
+    });
+    rechargedCompletedTotal = round2(
+      Math.max(
+        0,
+        rechargedMonthly.reduce((s, n, idx) => (completedIdxSet.has(idx) ? s + n : s), 0)
+      )
+    );
+    rechargedFullYearTotal = round2(
+      Math.max(
+        0,
+        rechargedMonthly.reduce((s, n) => s + n, 0)
+      )
+    );
+    if (rechargedCompletedTotal > 0.005 || rechargedFullYearTotal > 0.005) {
+      rechargedSource = "outgoings_recovery";
+    }
+
+    for (const exp of outgRowsList) {
+      if (exp.section !== "expense") continue;
       const rn = Number(exp.sheet_row_num);
       if (exp.is_hidden || exp.is_system_row || rn === 225 || rn === 226 || rn === 238) continue;
       const name = String(exp.name || "").trim();
@@ -3583,6 +3803,15 @@ export async function previewPullPrevFyActualExpenses({
     categories: rawCategories,
     unlistedWithBudget,
     unnamedWithBudget,
+    rechargedRecovery: {
+      completedTotal: rechargedCompletedTotal,
+      fullYearTotal: rechargedFullYearTotal,
+      monthlyAmounts: rechargedMonthly,
+      rechargedDeliveryPct: sectionMeta.rechargedDeliveryPct,
+      section: sectionMeta.section,
+      useGpMethod: sectionMeta.useGpMethod,
+      source: rechargedSource,
+    },
   };
 }
 

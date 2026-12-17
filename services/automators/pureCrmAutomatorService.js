@@ -1213,13 +1213,17 @@ function copyPipelineJobToConfirmedPure_({
       parentJob.retainer_series_id = seriesRec.id;
       parentJob.retainer_period_ym = `${startDate.getFullYear()}-${String(startDate.getMonth() + 1).padStart(2, "0")}`;
       parentJob.sheet_child_row_count = rowsToCreate;
-      repo.upsertJob("Confirmed", parentJob);
+      parentJob.extra_fields = parentJob.extra_fields && typeof parentJob.extra_fields === "object" ? { ...parentJob.extra_fields } : {};
 
       for (let m = 0; m < rowsToCreate; m++) {
         const pMonthDate = new Date(startDate.getFullYear(), startDate.getMonth() + m, 1);
         const maxDaysInMonth = new Date(startDate.getFullYear(), startDate.getMonth() + m + 1, 0).getDate();
         const invDate = new Date(startDate.getFullYear(), startDate.getMonth() + m, Math.min(targetDayVal, maxDaysInMonth));
         const pVat = recurringAmt > 0 ? "Yes" : "No";
+        const rowOff = m + 1;
+        parentJob.extra_fields[`${rowOff}:0`] = String(details.client || "");
+        parentJob.extra_fields[`${rowOff}:1`] = String(details.jobName || "");
+        parentJob.extra_fields[`${rowOff}:34`] = pVat;
         const periodRec = {
           id: repo.newUuid(),
           client_id: repo.clientId,
@@ -1235,7 +1239,7 @@ function copyPipelineJobToConfirmedPure_({
           revenue: 0,
           direct_costs: 0,
           metadata: {
-            sourceRowOffset: m + 1,
+            sourceRowOffset: rowOff,
             childCols: {
               "0": String(details.client || ""),
               "1": String(details.jobName || ""),
@@ -1252,7 +1256,7 @@ function copyPipelineJobToConfirmedPure_({
             job_id: parentJob.id,
             retainer_period_id: periodRec.id,
             accounting_invoice_id: null,
-            row_offset: m + 1,
+            row_offset: rowOff,
             slot_index: 0,
             slot_order: repo.getInvoicesForJob(parentJob.id).length,
             amount: recurringAmt,
@@ -1275,6 +1279,7 @@ function copyPipelineJobToConfirmedPure_({
           repo.upsertInvoice(phInv);
         }
       }
+      repo.upsertJob("Confirmed", parentJob);
 
       if (isTargetJobCosting) {
         applyEvaluatedJobSemanticFormulas_(repo, parentJob);

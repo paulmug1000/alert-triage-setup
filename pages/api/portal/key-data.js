@@ -42,6 +42,8 @@ import {
   getAvailableReconTabsFromBundle,
   sliceReconTabValues,
 } from "../../../services/relationalReconService.js";
+import { buildPortalScenarioCommissionsModel } from "../../../services/commissionsService.js";
+import { redactScenarioCommissionsForRestrictedUser } from "../../../services/scenarioCommissionsHelper.js";
 
 const KEYDATA_CACHE_TTL_SECS = 60; // 60s L1 fresh window
 const KEYDATA_REDIS_TTL_SECS = 86400; // 24h Redis SWR retention
@@ -288,6 +290,14 @@ export default async function handler(req, res) {
     return {
       ...data,
       salaries: null,
+      ...(data.scenarioCommissions
+        ? {
+          scenarioCommissions: redactScenarioCommissionsForRestrictedUser(
+            data.scenarioCommissions,
+            (name) => isRestrictedCat(name) || matchesRestrictedPerson(name)
+          ),
+        }
+        : {}),
       outgoingsMeta: data.outgoingsMeta
         ? {
           ...data.outgoingsMeta,
@@ -330,6 +340,7 @@ export default async function handler(req, res) {
           p &&
           (p._horizonV === 3 || p._horizonV === 4) &&
           p._salCashV === 2 &&
+          p._scenCommV === 1 &&
           p.outgoingsMeta &&
           (p.salaries === null ||
             (Array.isArray(p.salaries?.salaryIncreaseRules) &&
@@ -2020,6 +2031,7 @@ export async function buildPortalKeyDataPayload({
   const keyDataPayload = {
     _horizonV: 3,
     _salCashV: 2,
+    _scenCommV: 1,
     _cachedAt: new Date().toISOString(),
     showExpansionBreakdowns,
     outgoingsMeta,
@@ -2155,15 +2167,49 @@ export async function buildPortalKeyDataPayload({
     },
   };
 
-  if ((useRelationalInputReads || useRelFinReads) && sbCtx?.clientId && (isGridRetired || (forceInputMode !== "grid" && forceFinMode !== "grid"))) {
-    const series = await loadClientContinuousMetricSeries(sbCtx, { includeInputs: true }).catch(() => null);
-    if (series) {
-      return extendPortalKeyDataFromSeries(series, keyDataPayload, {
-        currencySymbol,
-        thousandsSeparator,
-        isSenior: false,
-      });
+  const canLoadSeries = Boolean(
+    (useRelationalInputReads || useRelFinReads) &&
+      sbCtx?.clientId &&
+      (isGridRetired || (forceInputMode !== "grid" && forceFinMode !== "grid"))
+  );
+  const series = canLoadSeries
+    ? await loadClientContinuousMetricSeries(sbCtx, { includeInputs: true }).catch(() => null)
+    : null;
+
+  const rawCommCfgEnabled =
+    portalSalTki?.key_info_extra?.commissions?.enabled ??
+    preloadedKiCtx?.tki?.key_info_extra?.commissions?.enabled ??
+    series?.tenantKeyInfo?.key_info_extra?.commissions?.enabled;
+  const scenarioCommissions =
+    rawCommCfgEnabled !== false && sbCtx?.clientId && pipelineJobs.length > 0
+      ? await buildPortalScenarioCommissionsModel({
+          clientId: sbCtx.clientId,
+          clientName: sbCtx.clientName || clientName,
+          portalPipelineJobs: pipelineJobs,
+          tenantKeyInfo: portalSalTki || preloadedKiCtx?.tki || series?.tenantKeyInfo || null,
+          relBundle,
+          relInputsBundle,
+          series,
+          vatRate: effVatRate,
+        }).catch(() => null)
+      : null;
+
+  if (scenarioCommissions?.byJob) {
+    for (const pj of pipelineJobs) {
+      const sum = scenarioCommissions.byJob[String(pj.id)]?.summary;
+      if (sum && sum.agreementCount > 0) {
+        pj.commissionSummary = sum;
+      }
     }
+  }
+  keyDataPayload.scenarioCommissions = scenarioCommissions;
+
+  if (series) {
+    return extendPortalKeyDataFromSeries(series, keyDataPayload, {
+      currencySymbol,
+      thousandsSeparator,
+      isSenior: false,
+    });
   }
 
   return keyDataPayload;

@@ -6,8 +6,166 @@ import {
   normalizeBudgetCategoryName,
   roundToIncrement,
   formatCleanFyLabel,
+  allocateRechargedExpenseDeduction,
+  allocateMonthlyRechargedDeductions,
 } from "../../utils/budgetCalcHelper";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+
+function round2Local(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function RechargedRecoveryHelperBanner({
+  recoveryAmount = 0,
+  periodLabel = "",
+  section = "delivery",
+  source = "",
+  grossTotal = 0,
+  appliedTotal = 0,
+  unallocatedTotal = 0,
+  usedTimingLagCarryover = false,
+  eligibleCategories = [],
+  deductRecharged = true,
+  onToggleDeduct,
+  rechargedMode = "proportional",
+  onChangeMode,
+  effectiveMode = "proportional",
+  effectiveTargetKey = "",
+  onChangeTargetKey,
+  currencySymbol = "£",
+  formatMoney,
+}) {
+  if (!(recoveryAmount > 0.005)) return null;
+  const fmt = (val) => (formatMoney ? formatMoney(val) : `${currencySymbol}${round2Local(val)}`);
+  const sectionLabel =
+    section === "delivery" ? "delivery" : section === "non-delivery" ? "non-delivery" : "expense";
+  const netAfter = Math.max(0, round2Local(grossTotal - appliedTotal));
+
+  return (
+    <div
+      style={{
+        padding: "11px 14px",
+        background: deductRecharged ? "#f0fdfa" : "#fffbeb",
+        border: `1px solid ${deductRecharged ? "#99f6e4" : "#fde68a"}`,
+        borderRadius: "8px",
+        fontSize: "12.5px",
+        color: deductRecharged ? "#115e59" : "#92400e",
+        display: "flex",
+        flexDirection: "column",
+        gap: "7px",
+      }}
+    >
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", justifyContent: "space-between", gap: "8px" }}>
+        <div style={{ fontWeight: 700, fontSize: "13px" }}>
+          Recharged expenses recovery{periodLabel ? ` in ${periodLabel}` : ""}
+        </div>
+        {source === "accounting_invoices" && (
+          <span style={{ fontSize: "11px", color: "#475569" }}>
+            Detected from prior-year accounting invoices.
+          </span>
+        )}
+      </div>
+
+      <div style={{ fontSize: "12px", lineHeight: 1.45 }}>
+        <strong>{fmt(recoveryAmount)}</strong> of {sectionLabel} expenses were recharged
+        {eligibleCategories.length > 0 ? (
+          <>
+            {" "}({fmt(grossTotal)} gross → <strong>{fmt(deductRecharged ? netAfter : grossTotal)}</strong> net)
+          </>
+        ) : null}
+        .
+      </div>
+
+      <label style={{ display: "flex", alignItems: "center", gap: "7px", cursor: "pointer", fontWeight: 600 }}>
+        <input
+          type="checkbox"
+          checked={Boolean(deductRecharged)}
+          onChange={(e) => onToggleDeduct?.(e.target.checked)}
+        />
+        <span>
+          Net off {fmt(recoveryAmount)} recharged recovery from {sectionLabel} categories
+        </span>
+      </label>
+
+      {deductRecharged ? (
+        eligibleCategories.length === 0 ? (
+          <div style={{ fontSize: "11.5px", color: "#92400e", paddingLeft: "21px" }}>
+            No selected {sectionLabel} categories have positive spend to offset.
+          </div>
+        ) : eligibleCategories.length === 1 ? (
+          <div style={{ fontSize: "11.5px", color: "#0f766e", paddingLeft: "21px" }}>
+            Deducting from <strong>{eligibleCategories[0].name}</strong> ({fmt(eligibleCategories[0].grossTotal)} →{" "}
+            <strong>{fmt(Math.max(0, eligibleCategories[0].grossTotal - appliedTotal))}</strong>).
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "12px", paddingLeft: "21px", fontSize: "12px" }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
+              <input
+                type="radio"
+                name={`rechMode_${periodLabel}_${section}`}
+                checked={rechargedMode !== "single"}
+                onChange={() => onChangeMode?.("proportional")}
+              />
+              <span>Proportional across selected {sectionLabel} categories</span>
+            </label>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
+              <input
+                type="radio"
+                name={`rechMode_${periodLabel}_${section}`}
+                checked={rechargedMode === "single"}
+                onChange={() => {
+                  onChangeMode?.("single");
+                  if (!effectiveTargetKey && eligibleCategories[0]?.key) {
+                    onChangeTargetKey?.(eligibleCategories[0].key);
+                  }
+                }}
+              />
+              <span>Deduct from one category</span>
+            </label>
+            {rechargedMode === "single" && (
+              <select
+                value={effectiveTargetKey || eligibleCategories[0]?.key || ""}
+                onChange={(e) => onChangeTargetKey?.(e.target.value)}
+                style={{
+                  padding: "4px 8px",
+                  borderRadius: "5px",
+                  border: "1px solid #99f6e4",
+                  background: "#ffffff",
+                  color: "#0f172a",
+                  fontSize: "12px",
+                  maxWidth: "280px",
+                }}
+              >
+                {eligibleCategories.map((c) => (
+                  <option key={c.key} value={c.key}>
+                    {c.name} ({fmt(c.grossTotal)})
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        )
+      ) : (
+        <div style={{ fontSize: "11.5px", color: "#92400e", paddingLeft: "21px" }}>
+          Gross amounts will be applied without deducting recharged recovery.
+        </div>
+      )}
+
+      {deductRecharged && eligibleCategories.length > 0 && unallocatedTotal > 0.005 && (
+        <div style={{ fontSize: "11.5px", color: "#92400e", paddingLeft: "21px" }}>
+          {fmt(unallocatedTotal)} of recovery exceeds the selected{" "}
+          {effectiveMode === "single" ? "category" : `${sectionLabel} categories`} and was capped at {currencySymbol}0.
+        </div>
+      )}
+
+      {deductRecharged && usedTimingLagCarryover && (
+        <div style={{ fontSize: "11.5px", color: "#0f766e", paddingLeft: "21px" }}>
+          Includes cross-month timing adjustment where recharged invoices fell in a different month from supplier costs.
+        </div>
+      )}
+    </div>
+  );
+}
 
 function parseLocalNum(val) {
   if (val === null || val === undefined || val === "") return 0;
@@ -175,6 +333,9 @@ export function PullCurrentExpensesModal({
   const [overwriteMode, setOverwriteMode] = useState("overwrite");
   const [updateDeliveryPct, setUpdateDeliveryPct] = useState(true);
   const [clearUnlisted, setClearUnlisted] = useState(!isSingleMonth);
+  const [deductRecharged, setDeductRecharged] = useState(true);
+  const [rechargedMode, setRechargedMode] = useState("proportional");
+  const [rechargedTargetName, setRechargedTargetName] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const baselineRef = useRef(null);
 
@@ -192,6 +353,9 @@ export function PullCurrentExpensesModal({
     setOverwriteMode("overwrite");
     setUpdateDeliveryPct(true);
     setClearUnlisted(!isSingleMonth);
+    setDeductRecharged(true);
+    setRechargedMode("proportional");
+    setRechargedTargetName("");
     fetch("/api/pma/budget", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -215,6 +379,9 @@ export function PullCurrentExpensesModal({
           overwriteMode: "overwrite",
           updateDeliveryPct: true,
           clearUnlisted: !isSingleMonth,
+          deductRecharged: true,
+          rechargedMode: "proportional",
+          rechargedTargetName: "",
         });
       })
       .catch((err) => {
@@ -229,13 +396,6 @@ export function PullCurrentExpensesModal({
     };
   }, [isOpen, selectedClient, selectedFyIdx, fyStartYm, isSysAdmin, isSingleMonth]);
 
-  const visibleItems = useMemo(() => {
-    const items = preview?.items || [];
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter((it) => it.name.toLowerCase().includes(q));
-  }, [preview, searchQuery]);
-
   const monthLabels = useMemo(() => {
     const raw = preview?.monthLabels;
     if (Array.isArray(raw) && raw.length >= 12) return raw.slice(0, 12);
@@ -246,12 +406,124 @@ export function PullCurrentExpensesModal({
     ? targetMonthLabel || monthLabels[targetMonthIdx] || `M${targetMonthIdx + 1}`
     : "";
 
+  const { effectiveItems, rechargedInfo } = useMemo(() => {
+    const rawItems = preview?.items || [];
+    const rr = preview?.rechargedRecovery || null;
+    const activeIndices = isSingleMonth ? [targetMonthIdx] : Array.from({ length: 12 }, (_, m) => m);
+    const rawRecovery = rr
+      ? isSingleMonth
+        ? Math.max(0, round2Local(rr.monthlyAmounts?.[targetMonthIdx] || 0))
+        : Math.max(0, round2Local(rr.annualTotal || 0))
+      : 0;
+    const section = rr?.section || "delivery";
+    const matchesSection = (it) =>
+      section === "all" ? true : section === "non-delivery" ? !it.isDelivery : Boolean(it.isDelivery);
+
+    const eligibleCategories = rawItems
+      .filter((it) => selectedNames.has(it.name) && matchesSection(it))
+      .map((it) => {
+        const grossTotal = round2Local(
+          activeIndices.reduce((s, m) => s + Math.max(0, Number(it.monthlyValues?.[m]) || 0), 0)
+        );
+        return { key: it.name, name: it.name, grossTotal };
+      })
+      .filter((c) => c.grossTotal > 0.005)
+      .sort((a, b) => b.grossTotal - a.grossTotal);
+
+    const grossTotal = round2Local(eligibleCategories.reduce((s, c) => s + c.grossTotal, 0));
+
+    if (rawRecovery <= 0.005) {
+      return {
+        effectiveItems: rawItems.map((it) => ({
+          ...it,
+          grossMonthlyValues: it.monthlyValues,
+          grossAnnualTotal: it.annualTotal,
+          rechargedDeductionTotal: 0,
+        })),
+        rechargedInfo: {
+          hasRecovery: false,
+          recoveryAmount: 0,
+          section,
+          source: rr?.source || "none",
+          grossTotal,
+          appliedTotal: 0,
+          unallocatedTotal: 0,
+          usedTimingLagCarryover: false,
+          eligibleCategories,
+          effectiveMode: "proportional",
+          effectiveTargetKey: "",
+        },
+      };
+    }
+
+    const alloc = allocateMonthlyRechargedDeductions({
+      items: rawItems.map((it) => ({
+        key: it.name,
+        name: it.name,
+        isEligible: selectedNames.has(it.name) && matchesSection(it),
+        monthlyValues: it.monthlyValues,
+      })),
+      monthlyRecoveries: rr?.monthlyAmounts || [],
+      activeMonthIndices: activeIndices,
+      mode: rechargedMode,
+      targetKey: rechargedTargetName,
+    });
+
+    const mapped = rawItems.map((it) => {
+      const grossVals = Array.from({ length: 12 }, (_, m) => Number(it.monthlyValues?.[m]) || 0);
+      const grossAnnual = round2Local(grossVals.reduce((s, v) => s + v, 0));
+      if (!deductRecharged) {
+        return {
+          ...it,
+          grossMonthlyValues: grossVals,
+          grossAnnualTotal: grossAnnual,
+          rechargedDeductionTotal: 0,
+        };
+      }
+      const nextVals = alloc.netByKeyMonth[it.name] || grossVals;
+      const deds = alloc.deductionsByKeyMonth[it.name] || new Array(12).fill(0);
+      const dedTotal = round2Local(deds.reduce((s, v) => s + v, 0));
+      const nextAnnual = round2Local(nextVals.reduce((s, v) => s + v, 0));
+      return {
+        ...it,
+        monthlyValues: nextVals,
+        annualTotal: nextAnnual,
+        grossMonthlyValues: grossVals,
+        grossAnnualTotal: grossAnnual,
+        rechargedDeductionTotal: dedTotal,
+      };
+    });
+
+    return {
+      effectiveItems: mapped,
+      rechargedInfo: {
+        hasRecovery: true,
+        recoveryAmount: rawRecovery,
+        section,
+        source: rr?.source || "outgoings_recovery",
+        grossTotal,
+        appliedTotal: alloc.appliedTotal,
+        unallocatedTotal: alloc.unallocatedTotal,
+        usedTimingLagCarryover: alloc.usedTimingLagCarryover,
+        eligibleCategories,
+        effectiveMode: alloc.effectiveMode,
+        effectiveTargetKey: alloc.effectiveTargetKey,
+      },
+    };
+  }, [preview, isSingleMonth, targetMonthIdx, selectedNames, deductRecharged, rechargedMode, rechargedTargetName]);
+
+  const visibleItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return effectiveItems;
+    return effectiveItems.filter((it) => it.name.toLowerCase().includes(q));
+  }, [effectiveItems, searchQuery]);
+
   const selectedTotals = useMemo(() => {
     const monthly = new Array(12).fill(0);
     let annual = 0;
     let singleMonthExpenseTotal = 0;
     let singleMonthExistingTotal = 0;
-    for (const it of preview?.items || []) {
+    for (const it of effectiveItems) {
       if (!selectedNames.has(it.name)) continue;
       for (let m = 0; m < 12; m++) {
         monthly[m] += Number(it.monthlyValues?.[m]) || 0;
@@ -263,7 +535,7 @@ export function PullCurrentExpensesModal({
       }
     }
     return { monthly, annual, singleMonthExpenseTotal, singleMonthExistingTotal };
-  }, [preview, selectedNames, isSingleMonth, targetMonthIdx]);
+  }, [effectiveItems, selectedNames, isSingleMonth, targetMonthIdx]);
 
   const unlistedToClear = overwriteMode === "overwrite" && clearUnlisted ? (preview?.unlistedWithBudget || []) : [];
   const unnamedToClear = overwriteMode === "overwrite" && clearUnlisted ? (preview?.unnamedWithBudget || []) : [];
@@ -279,6 +551,9 @@ export function PullCurrentExpensesModal({
           overwriteMode,
           updateDeliveryPct,
           clearUnlisted,
+          deductRecharged,
+          rechargedMode,
+          rechargedTargetName,
         }) !== baselineRef.current
     ),
   });
@@ -287,7 +562,7 @@ export function PullCurrentExpensesModal({
 
   const handleApply = async () => {
     if (!preview || applying || !canApply) return;
-    const chosen = (preview.items || []).filter((it) => selectedNames.has(it.name));
+    const chosen = effectiveItems.filter((it) => selectedNames.has(it.name));
     setApplying(true);
     setError("");
     try {
@@ -450,6 +725,29 @@ export function PullCurrentExpensesModal({
                 />
               </div>
 
+              {rechargedInfo.hasRecovery && (
+                <RechargedRecoveryHelperBanner
+                  recoveryAmount={rechargedInfo.recoveryAmount}
+                  periodLabel={isSingleMonth ? activeMonthLabel : activeFyLabel}
+                  section={rechargedInfo.section}
+                  source={rechargedInfo.source}
+                  grossTotal={rechargedInfo.grossTotal}
+                  appliedTotal={rechargedInfo.appliedTotal}
+                  unallocatedTotal={rechargedInfo.unallocatedTotal}
+                  usedTimingLagCarryover={rechargedInfo.usedTimingLagCarryover}
+                  eligibleCategories={rechargedInfo.eligibleCategories}
+                  deductRecharged={deductRecharged}
+                  onToggleDeduct={setDeductRecharged}
+                  rechargedMode={rechargedMode}
+                  onChangeMode={setRechargedMode}
+                  effectiveMode={rechargedInfo.effectiveMode}
+                  effectiveTargetKey={rechargedTargetName || rechargedInfo.effectiveTargetKey}
+                  onChangeTargetKey={setRechargedTargetName}
+                  currencySymbol={currencySymbol}
+                  formatMoney={formatMoney}
+                />
+              )}
+
               {(unlistedToClear.length > 0 || unnamedToClear.length > 0) && (
                 <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12px", color: "#92400e", display: "flex", flexDirection: "column", gap: "4px" }}>
                   {unlistedToClear.length > 0 && (
@@ -557,7 +855,12 @@ export function PullCurrentExpensesModal({
                               {formatMoney(curVal)}
                             </td>
                             <td style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: 600, borderLeft: "1px solid #f1f5f9", color: nextRaw === 0 ? "#94a3b8" : "#1e293b" }}>
-                              {formatMoney(nextRaw)}
+                              <div>{formatMoney(nextRaw)}</div>
+                              {it.rechargedDeductionTotal > 0.005 && (
+                                <div style={{ fontSize: "10px", fontWeight: 500, color: "#0f766e" }}>
+                                  −{formatMoney(it.rechargedDeductionTotal)} rech.
+                                </div>
+                              )}
                             </td>
                             <td
                               style={{
@@ -697,7 +1000,12 @@ export function PullCurrentExpensesModal({
                               background: "#f8fafc",
                             }}
                           >
-                            {formatMoney(it.annualTotal)}
+                            <div>{formatMoney(it.annualTotal)}</div>
+                            {it.rechargedDeductionTotal > 0.005 && (
+                              <div style={{ fontSize: "10px", fontWeight: 500, color: "#0f766e" }}>
+                                −{formatMoney(it.rechargedDeductionTotal)} rech.
+                              </div>
+                            )}
                           </td>
                         </tr>
                       );
@@ -814,6 +1122,9 @@ export function PullPrevFyActualsModal({
   const [roundingInc, setRoundingInc] = useState(10); // 0=exact, 1, 5, 10 (default), 50, 100
   const [overwriteMode, setOverwriteMode] = useState("overwrite");
   const [clearUnlisted, setClearUnlisted] = useState(true);
+  const [deductRecharged, setDeductRecharged] = useState(true);
+  const [rechargedMode, setRechargedMode] = useState("proportional");
+  const [rechargedTargetName, setRechargedTargetName] = useState("");
   const [selectedNames, setSelectedNames] = useState(new Set());
   const [manualAmounts, setManualAmounts] = useState({}); // { [name]: string }
   const baselineRef = useRef(null);
@@ -833,6 +1144,9 @@ export function PullPrevFyActualsModal({
     setRoundingInc(10);
     setOverwriteMode("overwrite");
     setClearUnlisted(true);
+    setDeductRecharged(true);
+    setRechargedMode("proportional");
+    setRechargedTargetName("");
 
     fetch("/api/pma/budget", {
       method: "POST",
@@ -858,6 +1172,9 @@ export function PullPrevFyActualsModal({
           roundingInc: 10,
           overwriteMode: "overwrite",
           clearUnlisted: true,
+          deductRecharged: true,
+          rechargedMode: "proportional",
+          rechargedTargetName: "",
           manualAmounts: {},
         });
       })
@@ -879,16 +1196,75 @@ export function PullPrevFyActualsModal({
     return Math.max(1, Number(preview.completedMonthCount) || 12);
   }, [preview, divisorMode]);
 
-  const computedCategories = useMemo(() => {
-    if (!preview?.categories) return [];
-    return preview.categories.map((cat) => {
-      const total = divisorMode === "full12" ? cat.fullYearTotal : cat.completedTotal;
+  const { computedCategories, rechargedInfo } = useMemo(() => {
+    if (!preview?.categories) {
+      return {
+        computedCategories: [],
+        rechargedInfo: {
+          hasRecovery: false,
+          recoveryAmount: 0,
+          section: "delivery",
+          source: "none",
+          grossTotal: 0,
+          appliedTotal: 0,
+          unallocatedTotal: 0,
+          eligibleCategories: [],
+          effectiveMode: "proportional",
+          effectiveTargetKey: "",
+        },
+      };
+    }
+
+    const rr = preview?.rechargedRecovery || null;
+    const rawRecovery = rr
+      ? Math.max(0, round2Local(divisorMode === "full12" ? rr.fullYearTotal : rr.completedTotal))
+      : 0;
+    const section = rr?.section || "delivery";
+    const matchesSection = (cat) =>
+      section === "all" ? true : section === "non-delivery" ? !cat.isDelivery : Boolean(cat.isDelivery);
+
+    const eligibleCategories = preview.categories
+      .filter((cat) => selectedNames.has(cat.name) && matchesSection(cat))
+      .map((cat) => ({
+        key: cat.name,
+        name: cat.name,
+        grossTotal: round2Local(divisorMode === "full12" ? cat.fullYearTotal : cat.completedTotal),
+      }))
+      .filter((c) => c.grossTotal > 0.005)
+      .sort((a, b) => b.grossTotal - a.grossTotal);
+
+    const grossTotal = round2Local(eligibleCategories.reduce((s, c) => s + c.grossTotal, 0));
+
+    const alloc =
+      rawRecovery > 0.005
+        ? allocateRechargedExpenseDeduction({
+            items: preview.categories.map((cat) => ({
+              key: cat.name,
+              name: cat.name,
+              grossAmount: divisorMode === "full12" ? cat.fullYearTotal : cat.completedTotal,
+              isEligible: selectedNames.has(cat.name) && matchesSection(cat),
+            })),
+            recoveryAmount: rawRecovery,
+            mode: rechargedMode,
+            targetKey: rechargedTargetName,
+          })
+        : null;
+
+    const cats = preview.categories.map((cat) => {
+      const grossPriorTotal = round2Local(divisorMode === "full12" ? cat.fullYearTotal : cat.completedTotal);
+      const rechargedDeduction =
+        deductRecharged && alloc && rawRecovery > 0.005
+          ? round2Local(alloc.deductionByKey[cat.name] || 0)
+          : 0;
+      const total = round2Local(grossPriorTotal - rechargedDeduction);
       const exactAvg = total / effectiveDivisor;
       const roundedAvg = roundToIncrement(exactAvg, roundingInc);
       const hasManual = Object.prototype.hasOwnProperty.call(manualAmounts, cat.name);
       const effectiveMonthly = hasManual ? parseLocalNum(manualAmounts[cat.name]) : roundedAvg;
       return {
         ...cat,
+        grossPriorTotal,
+        rechargedDeduction,
         priorTotal: total,
         exactAvg,
         roundedAvg,
@@ -896,7 +1272,33 @@ export function PullPrevFyActualsModal({
         inputVal: hasManual ? manualAmounts[cat.name] : String(roundedAvg),
       };
     });
-  }, [preview, divisorMode, effectiveDivisor, roundingInc, manualAmounts]);
+
+    return {
+      computedCategories: cats,
+      rechargedInfo: {
+        hasRecovery: rawRecovery > 0.005,
+        recoveryAmount: rawRecovery,
+        section,
+        source: rr?.source || "none",
+        grossTotal,
+        appliedTotal: alloc ? alloc.appliedTotal : 0,
+        unallocatedTotal: alloc ? alloc.unallocatedTotal : 0,
+        eligibleCategories,
+        effectiveMode: alloc ? alloc.effectiveMode : "proportional",
+        effectiveTargetKey: alloc ? alloc.effectiveTargetKey : "",
+      },
+    };
+  }, [
+    preview,
+    divisorMode,
+    effectiveDivisor,
+    roundingInc,
+    manualAmounts,
+    selectedNames,
+    deductRecharged,
+    rechargedMode,
+    rechargedTargetName,
+  ]);
 
   useModalEscape(Boolean(isOpen), () => onClose?.(), {
     isSaving: Boolean(applying),
@@ -908,6 +1310,9 @@ export function PullPrevFyActualsModal({
           roundingInc,
           overwriteMode,
           clearUnlisted,
+          deductRecharged,
+          rechargedMode,
+          rechargedTargetName,
           manualAmounts,
         }) !== baselineRef.current
     ),
@@ -1101,6 +1506,38 @@ export function PullPrevFyActualsModal({
                 </div>
               </div>
 
+              {rechargedInfo.hasRecovery && (
+                <RechargedRecoveryHelperBanner
+                  recoveryAmount={rechargedInfo.recoveryAmount}
+                  periodLabel={preview.prevFyLabel || "prior year"}
+                  section={rechargedInfo.section}
+                  source={rechargedInfo.source}
+                  grossTotal={rechargedInfo.grossTotal}
+                  appliedTotal={rechargedInfo.appliedTotal}
+                  unallocatedTotal={rechargedInfo.unallocatedTotal}
+                  usedTimingLagCarryover={false}
+                  eligibleCategories={rechargedInfo.eligibleCategories}
+                  deductRecharged={deductRecharged}
+                  onToggleDeduct={(nextVal) => {
+                    setDeductRecharged(nextVal);
+                    setManualAmounts({});
+                  }}
+                  rechargedMode={rechargedMode}
+                  onChangeMode={(nextMode) => {
+                    setRechargedMode(nextMode);
+                    setManualAmounts({});
+                  }}
+                  effectiveMode={rechargedInfo.effectiveMode}
+                  effectiveTargetKey={rechargedTargetName || rechargedInfo.effectiveTargetKey}
+                  onChangeTargetKey={(nextKey) => {
+                    setRechargedTargetName(nextKey);
+                    setManualAmounts({});
+                  }}
+                  currencySymbol={currencySymbol}
+                  formatMoney={formatMoney}
+                />
+              )}
+
               {(unlistedToZero.length > 0 || unnamedToZero.length > 0) && (
                 <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12px", color: "#92400e", display: "flex", flexDirection: "column", gap: "4px" }}>
                   {unlistedToZero.length > 0 && (
@@ -1194,7 +1631,12 @@ export function PullPrevFyActualsModal({
                               </span>
                             </td>
                             <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#475569" }}>
-                              {formatMoney(c.priorTotal)}
+                              <div>{formatMoney(c.priorTotal)}</div>
+                              {c.rechargedDeduction > 0.005 && (
+                                <div style={{ fontSize: "10px", color: "#0f766e", marginTop: "1px" }}>
+                                  {formatMoney(c.grossPriorTotal)} gross − {formatMoney(c.rechargedDeduction)} rech.
+                                </div>
+                              )}
                             </td>
                             <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#64748b" }}>
                               {currencySymbol}{c.exactAvg.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}

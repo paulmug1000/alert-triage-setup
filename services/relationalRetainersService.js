@@ -32,7 +32,10 @@ import {
   buildTypedJobReadRecordsFromBundle,
   buildCompatRowArrayFromTypedRecords,
 } from "./relationalJobReadService.js";
-import { syncAndEvaluatePureJobFormulas_ } from "./relationalJobWriteEngine.js";
+import {
+  buildEvaluatedPureJobUpdatePayloads_,
+  syncAndEvaluatePureJobFormulas_,
+} from "./relationalJobWriteEngine.js";
 import {
   preloadClientRelationalJobsBundle,
   buildRelationalFormattedTabRowsFromBundle,
@@ -604,12 +607,40 @@ export async function syncFixedRetainerPeriodsAndSeriesDirect_(
   }
 
   // Mirror child row labels into pulse_jobs.extra_fields so both legacy & Phase 8 readers match
+  const { data: existingPeriodRows } = await supabase
+    .from("pulse_retainer_periods")
+    .select("id, period_index, customer_name, job_name, project_code, revenue, direct_costs, vat_applicable, job_type, product_line, metadata")
+    .eq("client_id", sbCtx.clientId)
+    .eq("job_id", job.id)
+    .order("period_index", { ascending: true });
   const maxOffset = Math.max(
     Number(job.sheet_child_row_count) || 0,
     ...invList.map((i) => Number(i.row_offset) || 0),
     ...expList.map((e) => Number(e.row_offset) || 0)
   );
   const nextExtra = job.extra_fields && typeof job.extra_fields === "object" ? { ...job.extra_fields } : {};
+  for (const ep of existingPeriodRows || []) {
+    const metaOff = Number(ep?.metadata?.sourceRowOffset);
+    const off = Number.isInteger(metaOff) && metaOff >= 1 ? metaOff : (Number(ep.period_index) || 0) + 1;
+    if (off < 1 || off > maxOffset) continue;
+    const cc = ep.metadata?.childCols && typeof ep.metadata.childCols === "object" ? ep.metadata.childCols : {};
+    const fillMissingExtra = (cKey, val) => {
+      const ek = `${off}:${cKey}`;
+      if (!Object.prototype.hasOwnProperty.call(nextExtra, ek) && val !== undefined && val !== null && val !== "") {
+        nextExtra[ek] = val;
+      }
+    };
+    fillMissingExtra("0", cc["0"] ?? ep.customer_name);
+    fillMissingExtra("1", cc["1"] ?? ep.job_name);
+    fillMissingExtra("2", cc["2"] ?? ep.project_code);
+    fillMissingExtra("34", cc["34"] ?? ep.vat_applicable);
+    fillMissingExtra("35", cc["35"] ?? ep.job_type);
+    fillMissingExtra("36", cc["36"] ?? ep.product_line);
+    for (const [cKey, val] of Object.entries(cc)) {
+      if (PROTOTYPE_KEYS.has(cKey)) continue;
+      fillMissingExtra(cKey, val);
+    }
+  }
   for (const k of Object.keys(nextExtra)) {
     if (k.startsWith("_") || PROTOTYPE_KEYS.has(k)) continue;
     const colon = k.indexOf(":");
@@ -808,51 +839,42 @@ async function syncPureRetainerJobSemanticFormulasDirect_(
 
   const updates = [];
   for (const job of jobsRes.data || []) {
+    const jobInvs = invByJob.get(job.id) || [];
+    const jobExps = expByJob.get(job.id) || [];
     const evalOut = syncAndEvaluatePureJobFormulas_({
       tabName,
       job,
-      invoices: invByJob.get(job.id) || [],
-      expenses: expByJob.get(job.id) || [],
+      invoices: jobInvs,
+      expenses: jobExps,
       retainerPeriods: perByJob.get(job.id) || [],
       tenantKeyInfo: tki,
       realParentRow1: parseValidRowNum_(job.sheet_row_num) ?? 2,
     });
-    if (evalOut?.job?.id) {
+    const { jobPatch, invoicePatches, expensePatches } = buildEvaluatedPureJobUpdatePayloads_(job, jobInvs, jobExps, evalOut);
+    if (jobPatch && evalOut?.job?.id) {
       updates.push(
         supabase
           .from("pulse_jobs")
-          .update({
-            semantic_formulas: evalOut.job.semantic_formulas || {},
-            raw_scalars: evalOut.job.raw_scalars || {},
-            extra_fields: evalOut.job.extra_fields || {},
-          })
+          .update(jobPatch)
           .eq("id", evalOut.job.id)
           .eq("client_id", sbCtx.clientId)
       );
     }
-    for (const inv of evalOut?.invoices || []) {
-      if (!inv?.id) continue;
+    for (const invUpd of invoicePatches) {
       updates.push(
         supabase
           .from("pulse_job_invoices")
-          .update({
-            semantic_formulas: inv.semantic_formulas || {},
-            raw_cells: inv.raw_cells || [],
-          })
-          .eq("id", inv.id)
+          .update(invUpd.patch)
+          .eq("id", invUpd.id)
           .eq("client_id", sbCtx.clientId)
       );
     }
-    for (const exp of evalOut?.expenses || []) {
-      if (!exp?.id) continue;
+    for (const expUpd of expensePatches) {
       updates.push(
         supabase
           .from("pulse_job_expenses")
-          .update({
-            semantic_formulas: exp.semantic_formulas || {},
-            raw_cells: exp.raw_cells || [],
-          })
-          .eq("id", exp.id)
+          .update(expUpd.patch)
+          .eq("id", expUpd.id)
           .eq("client_id", sbCtx.clientId)
       );
     }

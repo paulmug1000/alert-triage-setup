@@ -650,7 +650,13 @@ function rollVariableRetainerRunwaysOnRepo_(repo, { targetDay = 28, defaultDays 
         copied_to_confirmed: "",
         is_job_costing: false,
         uneven_split: aeTag,
-        raw_scalars: { ...(anchorJob.raw_scalars || {}), "30": aeTag },
+        raw_scalars: (() => {
+          const rs = { ...(anchorJob.raw_scalars || {}), "30": aeTag };
+          delete rs["3"];
+          delete rs["39"];
+          delete rs["107"];
+          return rs;
+        })(),
         extra_fields: anchorJob.extra_fields ? { ...anchorJob.extra_fields } : {},
         custom_formulas: {},
         cell_notes: {},
@@ -661,6 +667,8 @@ function rollVariableRetainerRunwaysOnRepo_(repo, { targetDay = 28, defaultDays 
       repo.syncJobRawScalars(newJob, {
         customer_name: entry.client,
         job_name: jobName,
+        vat_applicable: newJob.vat_applicable,
+        job_type: "Retainer",
         revenue: entry.baseRev,
         direct_costs: entry.baseDc,
         recharged_expenses: 0,
@@ -987,12 +995,16 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
         const baseOffset = (sortedOffsets[sortedOffsets.length - 1] || 0) + 1;
         const desiredDay = childDates.length > 0 ? lastDate.getDate() : targetDay;
         const jobVat = job.vat_applicable || "Yes";
+        job.extra_fields = job.extra_fields && typeof job.extra_fields === "object" ? { ...job.extra_fields } : {};
         for (let k = 0; k < rowsToAdd; k++) {
           const pDate = new Date(lastDate.getFullYear(), lastDate.getMonth() + (k + 1) * intervalMonths, 1);
           const maxD = new Date(pDate.getFullYear(), pDate.getMonth() + 1, 0).getDate();
           pDate.setDate(Math.min(desiredDay, maxD));
           const rowOff = baseOffset + k;
           const periodIdx = rowOff - 1;
+          job.extra_fields[`${rowOff}:0`] = job.customer_name || "";
+          job.extra_fields[`${rowOff}:1`] = job.job_name || "";
+          job.extra_fields[`${rowOff}:34`] = jobVat;
           const periodRec = {
             id: repo.newUuid(),
             client_id: repo.clientId,
@@ -2268,7 +2280,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
   return { count: updateCount, logs };
 }
 
-function maybeRenameJobClientOnRepo_(repo, job, srcClient, invClientByRef, changeDetails = null) {
+export function maybeRenameJobClientOnRepo_(repo, job, srcClient, invClientByRef, changeDetails = null) {
   if (!repo || !job || !srcClient || job.customer_name === srcClient) return false;
   const jobInvs = repo.getInvoicesForJob(job.id);
   const distinctInvClients = new Set();
@@ -2286,6 +2298,21 @@ function maybeRenameJobClientOnRepo_(repo, job, srcClient, invClientByRef, chang
   const childCount = Number(job.sheet_child_row_count) || 0;
   if (childCount > 0) {
     syncProjectChildRowExtraFields(job, childCount, { syncClientFromPrev: oldClient });
+  }
+  const jobPeriods = repo.getPeriodsForJob(job.id) || [];
+  for (const p of jobPeriods) {
+    if (!p.metadata) p.metadata = {};
+    if (!p.metadata.childCols) p.metadata.childCols = {};
+    p.customer_name = srcClient;
+    p.metadata.childCols["0"] = srcClient;
+    repo.upsertPeriod(p);
+  }
+  if (job.retainer_series_id && repo.seriesById instanceof Map) {
+    const ser = repo.seriesById.get(job.retainer_series_id);
+    if (ser && String(ser.series_type || "").trim().toLowerCase() === "fixed") {
+      ser.customer_name = srcClient;
+      repo.upsertSeries(ser);
+    }
   }
   repo.upsertJob("Confirmed", job);
 

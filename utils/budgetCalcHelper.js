@@ -1313,3 +1313,329 @@ export function computeBudgetSectionCopyPlan({
         : 0,
   };
 }
+
+function round2Rech_(n) {
+  const v = Number(n);
+  return Number.isFinite(v) ? Math.round(v * 100) / 100 : 0;
+}
+
+/**
+ * Allocates a recharged expenses recovery amount across eligible expense categories
+ * (proportional by gross spend using largest-remainder penny rounding, or onto a single
+ * selected category), clamping deductions so no category goes below zero.
+ */
+export function allocateRechargedExpenseDeduction({
+  items = [],
+  recoveryAmount = 0,
+  mode = "proportional",
+  targetKey = "",
+} = {}) {
+  const cleanRecovery = Math.max(0, round2Rech_(recoveryAmount));
+  const safeItems = (Array.isArray(items) ? items : [])
+    .map((it, idx) => {
+      if (!it || typeof it !== "object") return null;
+      const key = String(it.key ?? it.name ?? "");
+      if (!key || PROTOTYPE_KEYS.has(key)) return null;
+      const name = String(it.name ?? key);
+      const grossAmount = round2Rech_(it.grossAmount);
+      return {
+        key,
+        name,
+        grossAmount,
+        isEligible: Boolean(it.isEligible),
+        idx,
+      };
+    })
+    .filter(Boolean);
+
+  const deductionByKey = {};
+  const netByKey = {};
+  for (const it of safeItems) {
+    deductionByKey[it.key] = 0;
+    netByKey[it.key] = it.grossAmount;
+  }
+
+  const positiveEligible = safeItems.filter((it) => it.isEligible && it.grossAmount > 0.005);
+  const eligibleGrossTotal = round2Rech_(
+    positiveEligible.reduce((sum, it) => sum + it.grossAmount, 0)
+  );
+
+  if (cleanRecovery <= 0.005 || positiveEligible.length === 0) {
+    return {
+      deductionByKey,
+      netByKey,
+      eligibleGrossTotal,
+      appliedTotal: 0,
+      unallocatedTotal: cleanRecovery,
+      effectiveMode: mode === "single" ? "single" : "proportional",
+      effectiveTargetKey: "",
+    };
+  }
+
+  const effectiveMode =
+    positiveEligible.length === 1 ? "single" : mode === "single" ? "single" : "proportional";
+
+  if (effectiveMode === "single") {
+    const normTarget = normalizeBudgetCategoryName(targetKey);
+    let target =
+      positiveEligible.find((it) => it.key === targetKey) ||
+      (normTarget
+        ? positiveEligible.find((it) => normalizeBudgetCategoryName(it.name) === normTarget)
+        : null);
+    if (!target) {
+      target = [...positiveEligible].sort(
+        (a, b) => b.grossAmount - a.grossAmount || a.idx - b.idx
+      )[0];
+    }
+    const applied = round2Rech_(Math.min(target.grossAmount, cleanRecovery));
+    deductionByKey[target.key] = applied;
+    netByKey[target.key] = round2Rech_(target.grossAmount - applied);
+    return {
+      deductionByKey,
+      netByKey,
+      eligibleGrossTotal,
+      appliedTotal: applied,
+      unallocatedTotal: round2Rech_(Math.max(0, cleanRecovery - applied)),
+      effectiveMode,
+      effectiveTargetKey: target.key,
+    };
+  }
+
+  const targetDeduction = round2Rech_(Math.min(cleanRecovery, eligibleGrossTotal));
+  const targetCents = Math.round(targetDeduction * 100);
+  const rows = positiveEligible.map((it) => {
+    const capCents = Math.round(it.grossAmount * 100);
+    const exactCents =
+      eligibleGrossTotal > 0 ? ((targetDeduction * it.grossAmount) / eligibleGrossTotal) * 100 : 0;
+    const floorCents = Math.min(capCents, Math.floor(exactCents));
+    return {
+      it,
+      capCents,
+      cents: floorCents,
+      frac: exactCents - floorCents,
+    };
+  });
+
+  let rem = targetCents - rows.reduce((sum, r) => sum + r.cents, 0);
+  if (rem > 0) {
+    const byRemainder = [...rows].sort(
+      (a, b) => b.frac - a.frac || b.it.grossAmount - a.it.grossAmount || a.it.idx - b.it.idx
+    );
+    while (rem > 0) {
+      let progressed = false;
+      for (const r of byRemainder) {
+        if (rem <= 0) break;
+        if (r.cents < r.capCents) {
+          r.cents += 1;
+          rem -= 1;
+          progressed = true;
+        }
+      }
+      if (!progressed) break;
+    }
+  }
+
+  for (const r of rows) {
+    const ded = round2Rech_(r.cents / 100);
+    deductionByKey[r.it.key] = ded;
+    netByKey[r.it.key] = round2Rech_(r.it.grossAmount - ded);
+  }
+
+  return {
+    deductionByKey,
+    netByKey,
+    eligibleGrossTotal,
+    appliedTotal: targetDeduction,
+    unallocatedTotal: round2Rech_(Math.max(0, cleanRecovery - targetDeduction)),
+    effectiveMode,
+    effectiveTargetKey: "",
+  };
+}
+
+/**
+ * Allocates monthly recharged recoveries across up to 12 months of eligible expense items.
+ * Pass 1 deducts month-by-month; Pass 2 carries over any cross-month timing lag when multiple
+ * months are active (e.g. supplier cost in Jan, recharged invoice in Feb).
+ */
+export function allocateMonthlyRechargedDeductions({
+  items = [],
+  monthlyRecoveries = [],
+  activeMonthIndices = null,
+  mode = "proportional",
+  targetKey = "",
+} = {}) {
+  const activeIndices = Array.isArray(activeMonthIndices)
+    ? Array.from(
+        new Set(
+          activeMonthIndices
+            .map((v) => Number(v))
+            .filter((n) => Number.isInteger(n) && n >= 0 && n < 12)
+        )
+      ).sort((a, b) => a - b)
+    : Array.from({ length: 12 }, (_, m) => m);
+
+  const safeItems = (Array.isArray(items) ? items : [])
+    .map((it, idx) => {
+      if (!it || typeof it !== "object") return null;
+      const key = String(it.key ?? it.name ?? "");
+      if (!key || PROTOTYPE_KEYS.has(key)) return null;
+      const name = String(it.name ?? key);
+      const monthlyValues = Array.from({ length: 12 }, (_, m) =>
+        round2Rech_(Array.isArray(it.monthlyValues) ? it.monthlyValues[m] : 0)
+      );
+      return {
+        key,
+        name,
+        isEligible: Boolean(it.isEligible),
+        monthlyValues,
+        idx,
+      };
+    })
+    .filter(Boolean);
+
+  const deductionsByKeyMonth = {};
+  const netByKeyMonth = {};
+  for (const it of safeItems) {
+    deductionsByKeyMonth[it.key] = new Array(12).fill(0);
+    netByKeyMonth[it.key] = [...it.monthlyValues];
+  }
+
+  const positiveEligibleTotals = [];
+  let eligibleGrossTotal = 0;
+  for (const it of safeItems) {
+    if (!it.isEligible) continue;
+    let itemPosSum = 0;
+    for (const m of activeIndices) {
+      if (it.monthlyValues[m] > 0.005) itemPosSum += it.monthlyValues[m];
+    }
+    itemPosSum = round2Rech_(itemPosSum);
+    if (itemPosSum > 0.005) {
+      eligibleGrossTotal = round2Rech_(eligibleGrossTotal + itemPosSum);
+      positiveEligibleTotals.push({ key: it.key, name: it.name, grossAmount: itemPosSum, idx: it.idx });
+    }
+  }
+
+  const effectiveMode =
+    positiveEligibleTotals.length === 1 ? "single" : mode === "single" ? "single" : "proportional";
+  let effectiveTargetKey = "";
+  if (effectiveMode === "single" && positiveEligibleTotals.length > 0) {
+    const normTarget = normalizeBudgetCategoryName(targetKey);
+    const matched =
+      positiveEligibleTotals.find((it) => it.key === targetKey) ||
+      (normTarget
+        ? positiveEligibleTotals.find((it) => normalizeBudgetCategoryName(it.name) === normTarget)
+        : null) ||
+      [...positiveEligibleTotals].sort(
+        (a, b) => b.grossAmount - a.grossAmount || a.idx - b.idx
+      )[0];
+    effectiveTargetKey = matched.key;
+  }
+
+  const rawSum = activeIndices.reduce((s, m) => s + (Number(monthlyRecoveries?.[m]) || 0), 0);
+  const requestedTotal = Math.max(0, round2Rech_(rawSum));
+
+  if (requestedTotal <= 0.005 || positiveEligibleTotals.length === 0 || activeIndices.length === 0) {
+    return {
+      deductionsByKeyMonth,
+      netByKeyMonth,
+      requestedTotal,
+      appliedTotal: 0,
+      unallocatedTotal: requestedTotal,
+      eligibleGrossTotal,
+      usedTimingLagCarryover: false,
+      effectiveMode,
+      effectiveTargetKey,
+    };
+  }
+
+  const posMonthSum = activeIndices.reduce(
+    (s, m) => s + Math.max(0, Number(monthlyRecoveries?.[m]) || 0),
+    0
+  );
+  const scale = posMonthSum > requestedTotal + 0.005 ? requestedTotal / posMonthSum : 1;
+
+  // Pass 1: Month-by-month deduction
+  let pass1Applied = 0;
+  for (const m of activeIndices) {
+    const mRec = round2Rech_(Math.max(0, Number(monthlyRecoveries?.[m]) || 0) * scale);
+    if (mRec <= 0.005) continue;
+    const monthAlloc = allocateRechargedExpenseDeduction({
+      items: safeItems.map((it) => ({
+        key: it.key,
+        name: it.name,
+        grossAmount: netByKeyMonth[it.key][m],
+        isEligible:
+          it.isEligible && (effectiveMode !== "single" || it.key === effectiveTargetKey),
+      })),
+      recoveryAmount: mRec,
+      mode: effectiveMode,
+      targetKey: effectiveTargetKey,
+    });
+    for (const it of safeItems) {
+      const ded = monthAlloc.deductionByKey[it.key] || 0;
+      if (ded > 0) {
+        deductionsByKeyMonth[it.key][m] = round2Rech_(deductionsByKeyMonth[it.key][m] + ded);
+        netByKeyMonth[it.key][m] = round2Rech_(netByKeyMonth[it.key][m] - ded);
+        pass1Applied = round2Rech_(pass1Applied + ded);
+      }
+    }
+  }
+
+  // Pass 2: Cross-month timing-lag carryover when multiple months are active
+  let pass2Applied = 0;
+  const carryover = round2Rech_(Math.max(0, requestedTotal - pass1Applied));
+  if (activeIndices.length > 1 && carryover > 0.005) {
+    const flatCells = [];
+    for (const it of safeItems) {
+      if (!it.isEligible) continue;
+      if (effectiveMode === "single" && it.key !== effectiveTargetKey) continue;
+      for (const m of activeIndices) {
+        const remVal = netByKeyMonth[it.key][m];
+        if (remVal > 0.005) {
+          flatCells.push({
+            key: `${it.key}::${m}`,
+            itemKey: it.key,
+            m,
+            name: it.name,
+            grossAmount: remVal,
+            isEligible: true,
+          });
+        }
+      }
+    }
+    if (flatCells.length > 0) {
+      const pass2Alloc = allocateRechargedExpenseDeduction({
+        items: flatCells,
+        recoveryAmount: carryover,
+        mode: "proportional",
+      });
+      for (const cell of flatCells) {
+        const ded = pass2Alloc.deductionByKey[cell.key] || 0;
+        if (ded > 0) {
+          deductionsByKeyMonth[cell.itemKey][cell.m] = round2Rech_(
+            deductionsByKeyMonth[cell.itemKey][cell.m] + ded
+          );
+          netByKeyMonth[cell.itemKey][cell.m] = round2Rech_(
+            netByKeyMonth[cell.itemKey][cell.m] - ded
+          );
+          pass2Applied = round2Rech_(pass2Applied + ded);
+        }
+      }
+    }
+  }
+
+  const appliedTotal = round2Rech_(pass1Applied + pass2Applied);
+  const unallocatedTotal = round2Rech_(Math.max(0, requestedTotal - appliedTotal));
+
+  return {
+    deductionsByKeyMonth,
+    netByKeyMonth,
+    requestedTotal,
+    appliedTotal,
+    unallocatedTotal,
+    eligibleGrossTotal,
+    usedTimingLagCarryover: pass2Applied > 0.005,
+    effectiveMode,
+    effectiveTargetKey,
+  };
+}

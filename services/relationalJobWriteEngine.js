@@ -817,6 +817,132 @@ export function syncAndEvaluatePureJobFormulas_({
   };
 }
 
+const PURE_EVAL_JOB_SCALAR_FIELDS = [
+  "customer_name",
+  "job_name",
+  "project_code",
+  "lead_owner",
+  "date_confirmed",
+  "lead_source",
+  "uneven_split",
+  "revenue",
+  "direct_costs",
+  "recharged_expenses",
+  "vat_applicable",
+  "job_type",
+  "product_line",
+  "start_date",
+  "end_date",
+  "no_end_date",
+  "likelihood_pct",
+  "copied_to_confirmed",
+  "jc_start_date",
+  "jc_end_date",
+  "jc_fixed_variable",
+  "jc_job_revenue",
+  "jc_likelihood_input",
+  "jc_contractor_costs",
+  "jc_external_costs",
+  "jc_prop_succ_fee_pct",
+  "jc_prop_succ_fee_rec",
+  "jc_inv_no",
+];
+
+const PURE_EVAL_INV_SCALAR_FIELDS = [
+  "amount",
+  "of_which_recharged",
+  "invoice_ref",
+  "send_date",
+  "days_to_pay",
+  "status",
+  "cost_month",
+];
+
+const PURE_EVAL_EXP_SCALAR_FIELDS = [
+  "description",
+  "amount",
+  "vat_applicable",
+  "received_date",
+  "days_to_pay",
+  "status",
+  "external_app_id",
+];
+
+function scalarFieldsDiffer_(a, b) {
+  if (typeof a === "number" && typeof b === "number") {
+    return Math.abs(a - b) > 1e-9;
+  }
+  return (a ?? "") !== (b ?? "");
+}
+
+/**
+ * Builds Supabase `.update()` payloads for `pulse_jobs`, `pulse_job_invoices`,
+ * and `pulse_job_expenses` after `syncAndEvaluatePureJobFormulas_()` so typed
+ * evaluated columns stay synchronized with `raw_scalars` / `raw_cells`.
+ */
+export function buildEvaluatedPureJobUpdatePayloads_(origJob, origInvs = [], origExps = [], evalOut = null) {
+  if (!evalOut) return { jobPatch: null, invoicePatches: [], expensePatches: [] };
+
+  let jobPatch = null;
+  if (evalOut.job?.id) {
+    jobPatch = {
+      semantic_formulas: evalOut.job.semantic_formulas || {},
+      raw_scalars: evalOut.job.raw_scalars || {},
+      extra_fields: evalOut.job.extra_fields || {},
+    };
+    for (const field of PURE_EVAL_JOB_SCALAR_FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(evalOut.job, field)) {
+        const nextVal = evalOut.job[field];
+        if (!origJob || scalarFieldsDiffer_(origJob[field], nextVal)) {
+          jobPatch[field] = nextVal;
+        }
+      }
+    }
+  }
+
+  const origInvById = new Map((origInvs || []).filter((x) => x?.id).map((x) => [x.id, x]));
+  const invoicePatches = [];
+  for (const inv of evalOut.invoices || []) {
+    if (!inv?.id) continue;
+    const orig = origInvById.get(inv.id);
+    const patch = {
+      semantic_formulas: inv.semantic_formulas || {},
+      raw_cells: inv.raw_cells || [],
+    };
+    for (const field of PURE_EVAL_INV_SCALAR_FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(inv, field)) {
+        const nextVal = inv[field];
+        if (!orig || scalarFieldsDiffer_(orig[field], nextVal)) {
+          patch[field] = nextVal;
+        }
+      }
+    }
+    invoicePatches.push({ id: inv.id, patch });
+  }
+
+  const origExpById = new Map((origExps || []).filter((x) => x?.id).map((x) => [x.id, x]));
+  const expensePatches = [];
+  for (const exp of evalOut.expenses || []) {
+    if (!exp?.id) continue;
+    const orig = origExpById.get(exp.id);
+    const patch = {
+      semantic_formulas: exp.semantic_formulas || {},
+      raw_cells: exp.raw_cells || [],
+    };
+    for (const field of PURE_EVAL_EXP_SCALAR_FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(exp, field)) {
+        const nextVal = exp[field];
+        if (!orig || scalarFieldsDiffer_(orig[field], nextVal)) {
+          patch[field] = nextVal;
+        }
+      }
+    }
+    expensePatches.push({ id: exp.id, patch });
+  }
+
+  return { jobPatch, invoicePatches, expensePatches };
+}
+
 /**
  * Compiles an arbitrary job scalar/item input string (`"=..."` or literal) and updates
  * `semantic_formulas`, `field_formulas`, and `custom_formulas` cleanly (clearing stale
@@ -882,30 +1008,119 @@ export function applyPureEntityFormulaAwareValue_({
   return entity;
 }
 
-async function syncRetainerSeriesAndPeriodsOnJobSave_(supabase, sbCtx, oldJob, savedJobPayload, existingRetPeriods) {
-  if (
-    existingRetPeriods.length > 0 &&
-    (savedJobPayload.customer_name !== String(oldJob?.customer_name || "") ||
-      savedJobPayload.job_name !== String(oldJob?.job_name || "") ||
-      savedJobPayload.vat_applicable !== String(oldJob?.vat_applicable || ""))
-  ) {
-    await Promise.all(
-      existingRetPeriods.map((rp) => {
-        const nextChildCols = { ...(rp.metadata?.childCols || {}) };
-        if (savedJobPayload.vat_applicable === "") delete nextChildCols["34"];
-        else nextChildCols["34"] = savedJobPayload.vat_applicable;
-        return supabase
-          .from("pulse_retainer_periods")
-          .update({
-            customer_name: savedJobPayload.customer_name,
-            job_name: savedJobPayload.job_name,
-            metadata: { ...(rp.metadata || {}), childCols: nextChildCols },
-          })
-          .eq("id", rp.id)
-          .eq("client_id", sbCtx.clientId);
-      })
-    );
-  }
+function resolvePeriodRowOffset_(rp) {
+  const metaOff = Number(rp?.metadata?.sourceRowOffset);
+  if (Number.isInteger(metaOff) && metaOff >= 1) return metaOff;
+  return (Number(rp?.period_index) || 0) + 1;
+}
+
+const RETAINER_PERIOD_MIRROR_FIELDS = [
+  { colKey: "0", field: "customer_name", core: true },
+  { colKey: "1", field: "job_name", core: true },
+  { colKey: "2", field: "project_code", core: false },
+  { colKey: "34", field: "vat_applicable", core: true },
+  { colKey: "35", field: "job_type", core: false },
+  { colKey: "36", field: "product_line", core: false },
+];
+
+/**
+ * Keeps `pulse_retainer_periods` typed columns and `metadata.childCols` in sync
+ * after a job save (per-period from mutated child grid when `hasMutatedChildGrid`,
+ * or independently for changed parent fields without clobbering mixed VAT splits).
+ */
+export async function syncRetainerPeriodsFromJobSave_(
+  supabase,
+  sbCtx,
+  oldJob,
+  savedJobPayload,
+  existingRetPeriods,
+  { hasMutatedChildGrid = false, childGridExtraFields = null } = {}
+) {
+  const oldCust = String(oldJob?.customer_name || "");
+  const oldName = String(oldJob?.job_name || "");
+  const oldVat = String(oldJob?.vat_applicable || "");
+  const nextCust = String(savedJobPayload.customer_name || "");
+  const nextName = String(savedJobPayload.job_name || "");
+  const nextVat = String(savedJobPayload.vat_applicable || "");
+  const custChanged = nextCust !== oldCust;
+  const nameChanged = nextName !== oldName;
+  const vatChanged = nextVat !== oldVat;
+
+  if (!Array.isArray(existingRetPeriods) || existingRetPeriods.length === 0) return;
+  if (!hasMutatedChildGrid && !custChanged && !nameChanged && !vatChanged) return;
+
+  const ef = childGridExtraFields || savedJobPayload.extra_fields || {};
+  await Promise.all(
+    existingRetPeriods.map((rp) => {
+      const prevChildCols = rp.metadata?.childCols && typeof rp.metadata.childCols === "object" ? rp.metadata.childCols : {};
+      const nextChildCols = { ...prevChildCols };
+      const patch = {};
+      let childColsChanged = false;
+
+      const setSyncedPeriodField = (colKey, typedField, nextVal) => {
+        const clean = String(nextVal ?? "").trim();
+        if (String(rp?.[typedField] ?? "").trim() !== clean) {
+          patch[typedField] = clean;
+        }
+        if (clean === "") {
+          if (Object.prototype.hasOwnProperty.call(nextChildCols, colKey)) {
+            delete nextChildCols[colKey];
+            childColsChanged = true;
+          }
+        } else if (String(nextChildCols[colKey] ?? "").trim() !== clean) {
+          nextChildCols[colKey] = clean;
+          childColsChanged = true;
+        }
+      };
+
+      if (hasMutatedChildGrid) {
+        const off = resolvePeriodRowOffset_(rp);
+        for (const spec of RETAINER_PERIOD_MIRROR_FIELDS) {
+          const efKey = `${off}:${spec.colKey}`;
+          const hasEfKey = Object.prototype.hasOwnProperty.call(ef, efKey);
+          const hasMetaKey = Object.prototype.hasOwnProperty.call(prevChildCols, spec.colKey);
+          if (!spec.core && !hasEfKey && !hasMetaKey) continue;
+
+          let targetVal = hasEfKey ? String(ef[efKey] ?? "").trim() : "";
+          if (spec.colKey === "0" && custChanged && (!hasEfKey || targetVal === oldCust.trim())) {
+            targetVal = nextCust;
+          } else if (spec.colKey === "1" && nameChanged && (!hasEfKey || targetVal === oldName.trim())) {
+            targetVal = nextName;
+          }
+          setSyncedPeriodField(spec.colKey, spec.field, targetVal);
+        }
+      } else {
+        if (custChanged) setSyncedPeriodField("0", "customer_name", nextCust);
+        if (nameChanged) setSyncedPeriodField("1", "job_name", nextName);
+        if (vatChanged) setSyncedPeriodField("34", "vat_applicable", nextVat);
+      }
+
+      if (childColsChanged) {
+        patch.metadata = { ...(rp.metadata || {}), childCols: nextChildCols };
+      }
+      if (Object.keys(patch).length === 0) return Promise.resolve({ error: null });
+
+      return supabase
+        .from("pulse_retainer_periods")
+        .update(patch)
+        .eq("id", rp.id)
+        .eq("client_id", sbCtx.clientId);
+    })
+  );
+}
+
+async function syncRetainerSeriesAndPeriodsOnJobSave_(
+  supabase,
+  sbCtx,
+  oldJob,
+  savedJobPayload,
+  existingRetPeriods,
+  { hasMutatedChildGrid = false, childGridExtraFields = null } = {}
+) {
+  await syncRetainerPeriodsFromJobSave_(supabase, sbCtx, oldJob, savedJobPayload, existingRetPeriods, {
+    hasMutatedChildGrid,
+    childGridExtraFields,
+  });
   if (!oldJob?.retainer_series_id) return;
   const { data: ser, error: serErr } = await supabase
     .from("pulse_retainer_series")
@@ -954,6 +1169,7 @@ export async function persistPureJobStateDiffDirect_({
   notesDidChange = false,
   insertNewJob = false,
   deferComparisonRecompute = true,
+  hasMutatedChildGrid = false,
 }) {
   const { invFkByRef, expFkByExtId } = await resolveSlotFkMapsEngine_(supabase, sbCtx.clientId, {
     invoiceRefs: nextInvs.filter((i) => !i.is_placeholder && i.invoice_ref).map((i) => i.invoice_ref),
@@ -1033,7 +1249,9 @@ export async function persistPureJobStateDiffDirect_({
       .single();
     if (error) throw new Error(`Failed updating pure-entity ${tabName} job ${existingJob.id}: ${error.message}`);
     savedJobRow = data;
-    await syncRetainerSeriesAndPeriodsOnJobSave_(supabase, sbCtx, existingJob, jobPayload, existingRetPeriods);
+    await syncRetainerSeriesAndPeriodsOnJobSave_(supabase, sbCtx, existingJob, jobPayload, existingRetPeriods, {
+      hasMutatedChildGrid,
+    });
   }
 
   const targetJobId = savedJobRow.id;
@@ -1957,6 +2175,7 @@ export async function reconcileJobPureEntityAdapter_({
     skipBridgeSync,
     notesDidChange,
     deferComparisonRecompute,
+    hasMutatedChildGrid: true,
   });
 
   if (mutRes && typeof mutRes === "object" && Object.prototype.hasOwnProperty.call(mutRes, "valuesGridRef")) {
@@ -2239,7 +2458,9 @@ export async function persistIsolatedJobPureEntityAdapter_({
       .single();
     if (error) throw new Error(`Failed updating ${tabName} job ${existingJob.id}: ${error.message}`);
     savedJobRow = data;
-    await syncRetainerSeriesAndPeriodsOnJobSave_(supabase, sbCtx, existingJob, jobPayload, existingRetPeriods);
+    await syncRetainerSeriesAndPeriodsOnJobSave_(supabase, sbCtx, existingJob, jobPayload, existingRetPeriods, {
+      hasMutatedChildGrid: true,
+    });
   } else {
     const { data, error } = await supabase.from("pulse_jobs").insert(jobPayload).select("*").single();
     if (error) throw new Error(`Failed inserting ${tabName} job at row ${realParentRowNum}: ${error.message}`);

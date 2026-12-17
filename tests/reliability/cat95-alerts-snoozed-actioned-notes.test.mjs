@@ -238,3 +238,32 @@ test("Cat95.10: formatSeenTimestamp formats alert first/last seen timestamps in 
   const ignoredSrc = readRel("components/IgnoredAlertsView.jsx");
   assert.ok(ignoredSrc.includes("formatSeenTimestamp(a.lastSeen)"));
 });
+
+test("Cat95.11: PMA Alerts filter search bar and priority pills hide and reset on mobile portrait (<= 768px and portrait)", () => {
+  for (const [label, relPath] of [
+    ["ClientSelectionView", "components/ClientSelectionView.jsx"],
+    ["AlertSelectionView", "components/AlertSelectionView.jsx"],
+  ]) {
+    const src = readRel(relPath);
+    assert.ok(
+      src.includes('className="pma-alerts-filter-bar"'),
+      `${label} must apply className="pma-alerts-filter-bar" to its filter bar`
+    );
+    assert.ok(
+      src.includes('window.matchMedia("(max-width: 768px) and (orientation: portrait)")'),
+      `${label} must reset filter state on (max-width: 768px) and (orientation: portrait)`
+    );
+  }
+
+  for (const [label, relPath] of [
+    ["components/NavShell.jsx", "components/NavShell.jsx"],
+    ["utils/styles.js", "utils/styles.js"],
+  ]) {
+    const src = readRel(relPath);
+    assert.match(
+      src,
+      /@media\s*\(\s*max-width:\s*768px\s*\)\s*and\s*\(\s*orientation:\s*portrait\s*\)\s*\{[\s\S]*?\.pma-alerts-filter-bar\s*\{[\s\S]*?display:\s*none\s*!important\s*;/,
+      `${label} must hide .pma-alerts-filter-bar on @media (max-width: 768px) and (orientation: portrait)`
+    );
+  }
+});

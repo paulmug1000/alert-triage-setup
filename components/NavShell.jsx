@@ -105,6 +105,11 @@ const GLOBAL_STYLES = `
       padding: 4px 8px !important;
     }
   }
+  @media (max-width: 768px) and (orientation: portrait) {
+    .pma-alerts-filter-bar {
+      display: none !important;
+    }
+  }
   body.pma-quick-sum-dragging,
   body.pma-quick-sum-dragging * {
     user-select: none !important;

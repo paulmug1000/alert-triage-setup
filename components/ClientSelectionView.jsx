@@ -40,6 +40,27 @@ export default function ClientSelectionView({
   const [searchQuery, setSearchQuery] = React.useState("");
   const [priorityFilter, setPriorityFilter] = React.useState("all");
 
+  React.useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 768px) and (orientation: portrait)");
+    const resetIfPortrait = (matches) => {
+      if (matches) {
+        setSearchQuery("");
+        setPriorityFilter("all");
+      }
+    };
+    resetIfPortrait(mq.matches);
+    const handleChange = (e) => resetIfPortrait(e.matches);
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", handleChange);
+      return () => mq.removeEventListener("change", handleChange);
+    }
+    if (typeof mq.addListener === "function") {
+      mq.addListener(handleChange);
+      return () => mq.removeListener(handleChange);
+    }
+  }, []);
+
   const isFlagVisible = (flagKey) => isAdmin || !ADMIN_ONLY_FLAG_KEYS.has(flagKey);
   const isProactiveVisible = (alertType) => isAdmin || !ADMIN_ONLY_PROACTIVE_TYPES.has(alertType);
 
@@ -458,7 +479,7 @@ export default function ClientSelectionView({
               return (
                 <>
                   {preparedCards.length > 1 && (
-                    <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", paddingBottom: "8px", borderBottom: "1px solid #e2e8f0" }}>
+                    <div className="pma-alerts-filter-bar" style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", paddingBottom: "8px", borderBottom: "1px solid #e2e8f0" }}>
                       <input
                         type="text"
                         value={searchQuery}

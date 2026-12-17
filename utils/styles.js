@@ -70,6 +70,11 @@ export const GLOBAL_STYLES = `
       padding: 4px 8px !important;
     }
   }
+  @media (max-width: 768px) and (orientation: portrait) {
+    .pma-alerts-filter-bar {
+      display: none !important;
+    }
+  }
   @media (orientation: landscape) and (max-height: 520px), (orientation: landscape) and (max-width: 1024px) {
     .pma-topbar,
     .pma-navbar,

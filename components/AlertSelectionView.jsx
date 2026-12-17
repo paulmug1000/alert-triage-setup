@@ -132,6 +132,28 @@ export default function AlertSelectionView({
     setAlertTypeFilter("all");
   }, [selectedClient?.clientId, selectedClient?.clientName]);
 
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 768px) and (orientation: portrait)");
+    const resetIfPortrait = (matches) => {
+      if (matches) {
+        setAlertSearchQuery("");
+        setAlertPriorityFilter("all");
+        setAlertTypeFilter("all");
+      }
+    };
+    resetIfPortrait(mq.matches);
+    const handleChange = (e) => resetIfPortrait(e.matches);
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", handleChange);
+      return () => mq.removeEventListener("change", handleChange);
+    }
+    if (typeof mq.addListener === "function") {
+      mq.addListener(handleChange);
+      return () => mq.removeListener(handleChange);
+    }
+  }, []);
+
   const clientHasManager = useMemo(() => {
     if (selectedClient?.hasClientManager !== undefined) return !!selectedClient.hasClientManager;
     const cName = selectedClient?.clientName;
@@ -2664,7 +2686,7 @@ export default function AlertSelectionView({
         {acceptError && <div style={styles.errorBanner}>{acceptError}</div>}
 
         {totalVisibleAlertsCount > 1 && (
-          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", marginBottom: "16px", padding: "10px 12px", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px" }}>
+          <div className="pma-alerts-filter-bar" style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", marginBottom: "16px", padding: "10px 12px", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px" }}>
             <input
               type="text"
               value={alertSearchQuery}

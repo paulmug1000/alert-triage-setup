@@ -43,7 +43,11 @@ import {
   evaluateVariableRetainerConversionEligibility,
   sanitizeSpreadsheetTerms,
   getTodayLocalIsoDate,
-  resolveJobAddedBadgeInfo
+  resolveJobAddedBadgeInfo,
+  DEFAULT_DIRECT_COST_VAT,
+  resolveDirectCostPlaceholderVat,
+  extractCopiedJobPlaceholderDefaults,
+  buildPipelineRetainerRecurrenceLabel
 } from "../../utils/helpers";
 import {
   sumRealReceivedJobExpenses,
@@ -243,6 +247,10 @@ export default function PortalJobsView({
   const [isMovingInvoice, setIsMovingInvoice] = useState(false);
   const [crmWarningPrompt, setCrmWarningPrompt] = useState(null); // { type: "duplicate" | "renewal", job }
   const [commissionsModalDeal, setCommissionsModalDeal] = useState(null);
+  const [pipelineInvoicesExpanded, setPipelineInvoicesExpanded] = useState(false);
+  const [pipelineExpensesExpanded, setPipelineExpensesExpanded] = useState(false);
+  const [pipelineCustomInvoicesMode, setPipelineCustomInvoicesMode] = useState(false);
+  const [pipelineCustomExpensesMode, setPipelineCustomExpensesMode] = useState(false);
   const editingJobBaselineRef = useRef("");
   const prevEditingJobOpenRef = useRef(false);
   const syncEditingJobBaselineRef = useRef(false);
@@ -277,6 +285,7 @@ export default function PortalJobsView({
       sendDay: jobObj.sendDay || "",
       effectiveMonth: jobObj.effectiveMonth || "",
       varMonthForecasts: jobObj.varMonthForecasts || null,
+      inheritedPlaceholderDefaults: jobObj.inheritedPlaceholderDefaults || null,
       invoices: jobObj.invoices || [],
       directExpenses: jobObj.directExpenses || [],
       enableSplit: Boolean(splitVal),
@@ -1707,6 +1716,75 @@ export default function PortalJobsView({
     };
   };
 
+  const rawPlaceholderDefaults = data?.formOptions?.placeholderDefaults || data?.clientInfo?.placeholderDefaults || {};
+  const clientPlaceholderDefaults = {
+    invoiceLogicMode: String(rawPlaceholderDefaults.invoiceLogicMode || "50-50").trim(),
+    retainerInvoiceDay: Math.min(28, Math.max(1, parseInt(rawPlaceholderDefaults.retainerInvoiceDay, 10) || 28)),
+    defaultDaysToPay: (() => {
+      const v = parseInt(rawPlaceholderDefaults.defaultDaysToPay, 10);
+      return !Number.isNaN(v) && v >= 0 && v <= 365 ? v : 30;
+    })(),
+    expenseLogicMode: String(rawPlaceholderDefaults.expenseLogicMode || "100 at start").trim(),
+    retainerExpenseDay: Math.min(28, Math.max(1, parseInt(rawPlaceholderDefaults.retainerExpenseDay, 10) || 28)),
+    defaultDirectCostVat: rawPlaceholderDefaults.defaultDirectCostVat || DEFAULT_DIRECT_COST_VAT,
+  };
+
+  const isPortalAutoInvoiceItem = (inv) =>
+    Boolean(isPlaceholderInvoice(inv?.ref, inv?.status) && isAutoPlaceholder(inv?.ref));
+
+  const hasNonEmptyInvoiceItem = (inv) =>
+    Boolean(
+      inv &&
+      (Math.abs(parseMoney(inv.amount, thousandsSeparator) || 0) > 0.001 ||
+        String(inv.ref || "").trim() !== "" ||
+        String(inv.sendDate || "").trim() !== "" ||
+        String(inv.status || "").trim() !== "")
+    );
+
+  const hasAnyNonEmptyInvoices = (invs) =>
+    Array.isArray(invs) && invs.some(hasNonEmptyInvoiceItem);
+
+  const hasRealOrManualInvoices = (invs) =>
+    Array.isArray(invs) && invs.some((inv) => hasNonEmptyInvoiceItem(inv) && !isPortalAutoInvoiceItem(inv));
+
+  const isPortalAutoExpenseItem = (exp) => {
+    const id = String(exp?.appId || exp?.transactionId || "").trim();
+    const desc = String(exp?.desc || "").trim();
+    const st = String(exp?.status || "").trim().toLowerCase();
+    const isPaid = ["paid", "complete", "part-paid (paid)"].includes(st);
+    return !isPaid && (/^(PLACE-EXP|PLACE-GAP|MANUAL-ENTRY|MANUAL-GAP|UNRECON-GAP)/i.test(id) || (!id && /^placeholder/i.test(desc)));
+  };
+
+  const hasNonEmptyExpenseItem = (exp) =>
+    Boolean(
+      exp &&
+      (Math.abs(parseMoney(exp.amount, thousandsSeparator) || 0) > 0.001 ||
+        String(exp.desc || "").trim() !== "" ||
+        String(exp.appId || exp.transactionId || "").trim() !== "" ||
+        String(exp.recDate || "").trim() !== "" ||
+        String(exp.status || "").trim() !== "")
+    );
+
+  const hasAnyNonEmptyExpenses = (exps) =>
+    Array.isArray(exps) && exps.some(hasNonEmptyExpenseItem);
+
+  const hasRealOrManualExpenses = (exps) =>
+    Array.isArray(exps) && exps.some((exp) => hasNonEmptyExpenseItem(exp) && !isPortalAutoExpenseItem(exp));
+
+  const resolveDefaultExpenseVatForJob = (jobLike) =>
+    resolveDirectCostPlaceholderVat({
+      directCostVatOverride: jobLike?.inheritedPlaceholderDefaults?.directCostVat,
+      defaultDirectCostVat: clientPlaceholderDefaults.defaultDirectCostVat,
+      jobVat: jobLike?.vat || "Yes",
+    });
+
+  const resetPipelineSectionStates = (invs, exps) => {
+    setPipelineInvoicesExpanded(hasRealOrManualInvoices(invs));
+    setPipelineExpensesExpanded(hasRealOrManualExpenses(exps));
+    setPipelineCustomInvoicesMode(false);
+    setPipelineCustomExpensesMode(false);
+  };
+
   const isRechargedActiveForJob = (jobObj) => {
     if (!jobObj || jobObj.type === "Pipeline") return false;
     if (jobObj.hasRechargedExpenses !== undefined) return Boolean(jobObj.hasRechargedExpenses);
@@ -1967,6 +2045,12 @@ export default function PortalJobsView({
     lockedMonthsRef.current = {};
     setVarItemMonthFilter("all");
     setShowVarMonthlyForecasts(false);
+    resetPipelineSectionStates([], []);
+    const defaultDaysStr = String(clientPlaceholderDefaults.defaultDaysToPay);
+    const defaultExpVat = resolveDirectCostPlaceholderVat({
+      defaultDirectCostVat: clientPlaceholderDefaults.defaultDirectCostVat,
+      jobVat: "Yes",
+    });
     setEditingJob({
       id: "new",
       rowNumber: null,
@@ -1991,9 +2075,10 @@ export default function PortalJobsView({
       dateConfirmed: getTodayLocalIsoDate(),
       _creationOrigin: "manual",
       _dateConfirmedManuallyEdited: false,
+      inheritedPlaceholderDefaults: null,
       childRowNumbers: [],
-      invoices: [{ num: 1, amount: "", ref: "", sendDate: "", days: "30", status: "" }],
-      directExpenses: [{ num: 1, desc: "", amount: "", vat: "Yes", recDate: "", days: "30", status: "" }],
+      invoices: [{ num: 1, amount: "", ref: "", sendDate: "", days: defaultDaysStr, status: "" }],
+      directExpenses: [{ num: 1, desc: "", amount: "", vat: defaultExpVat, recDate: "", days: defaultDaysStr, status: "" }],
     });
   };
 
@@ -2071,6 +2156,7 @@ export default function PortalJobsView({
       lockedMonthsRef.current = {};
       setVarItemMonthFilter("all");
       setShowVarMonthlyForecasts(false);
+      resetPipelineSectionStates(flatInvs, flatExps);
       setEditingJob({
         ...job,
         id: job.id,
@@ -2123,6 +2209,30 @@ export default function PortalJobsView({
 
     const hasNoEndDate = isNoEndDateSentinel(job?.endDate);
     const jobIsJobCosting = Boolean(job?.isJobCosting || isClientJobCosting);
+    const defaultDaysStr = String(clientPlaceholderDefaults.defaultDaysToPay);
+    const defaultExpVat = resolveDirectCostPlaceholderVat({
+      defaultDirectCostVat: clientPlaceholderDefaults.defaultDirectCostVat,
+      jobVat: job?.vat || "Yes",
+    });
+    const mappedInvs = Array.isArray(job.invoices) && job.invoices.length > 0
+      ? job.invoices.map((inv, i) => ({
+        ...inv,
+        num: i + 1,
+        amount: normalizeAmount(inv.amount),
+        ofWhichRechgd: normalizeAmount(inv.ofWhichRechgd),
+        costMonth: inv.costMonth || "",
+        status: inv.status || "",
+      }))
+      : [{ num: 1, amount: "", ofWhichRechgd: "", costMonth: "", ref: "", sendDate: "", days: defaultDaysStr, status: "" }];
+    const mappedExps = Array.isArray(job.directExpenses) && job.directExpenses.length > 0
+      ? job.directExpenses.map((exp, i) => ({
+        ...exp,
+        num: i + 1,
+        amount: normalizeAmount(exp.amount),
+        status: exp.status || "",
+      }))
+      : [{ num: 1, desc: "", amount: "", vat: defaultExpVat, recDate: "", days: defaultDaysStr, status: "" }];
+    resetPipelineSectionStates(mappedInvs, mappedExps);
     setEditingJob({
       ...job,
       originalType: job?.type || "",
@@ -2148,25 +2258,10 @@ export default function PortalJobsView({
       noEndDate: hasNoEndDate,
       revenue: normalizeAmount(job?.revenue),
       directCosts: normalizeAmount(job?.directCosts),
+      inheritedPlaceholderDefaults: null,
       childRowNumbers: Array.isArray(job.childRowNumbers) ? job.childRowNumbers : [],
-      invoices: Array.isArray(job.invoices) && job.invoices.length > 0
-        ? job.invoices.map((inv, i) => ({
-          ...inv,
-          num: i + 1,
-          amount: normalizeAmount(inv.amount),
-          ofWhichRechgd: normalizeAmount(inv.ofWhichRechgd),
-          costMonth: inv.costMonth || "",
-          status: inv.status || "",
-        }))
-        : [{ num: 1, amount: "", ofWhichRechgd: "", costMonth: "", ref: "", sendDate: "", days: "30", status: "" }],
-      directExpenses: Array.isArray(job.directExpenses) && job.directExpenses.length > 0
-        ? job.directExpenses.map((exp, i) => ({
-          ...exp,
-          num: i + 1,
-          amount: normalizeAmount(exp.amount),
-          status: exp.status || "",
-        }))
-        : [{ num: 1, desc: "", amount: "", vat: "Yes", recDate: "", days: "30", status: "" }],
+      invoices: mappedInvs,
+      directExpenses: mappedExps,
     });
   };
   handleOpenEditJobRef.current = handleOpenEditJob;
@@ -2293,6 +2388,15 @@ export default function PortalJobsView({
     const newJobName = generateDuplicateJobName(job.jobName);
     const hasNoEndDate = Boolean(job.noEndDate || isNoEndDateSentinel(job.endDate));
     const jobIsJobCosting = Boolean(job?.isJobCosting || isClientJobCosting);
+    const inheritedPlaceholderDefaults = extractCopiedJobPlaceholderDefaults(job);
+    const defaultExpVat = resolveDirectCostPlaceholderVat({
+      directCostVatOverride: inheritedPlaceholderDefaults?.directCostVat,
+      defaultDirectCostVat: clientPlaceholderDefaults.defaultDirectCostVat,
+      jobVat: job.vat || "Yes",
+    });
+    const defaultInvDays = String(inheritedPlaceholderDefaults?.invoiceDaysToPay ?? clientPlaceholderDefaults.defaultDaysToPay);
+    const defaultExpDays = String(inheritedPlaceholderDefaults?.expenseDaysToPay ?? clientPlaceholderDefaults.defaultDaysToPay);
+    resetPipelineSectionStates([], []);
 
     setCustomModalHeading("Add new job (duplicated)");
     setEditingJob({
@@ -2323,8 +2427,10 @@ export default function PortalJobsView({
       dateConfirmed: getTodayLocalIsoDate(),
       _creationOrigin: "duplicate",
       _dateConfirmedManuallyEdited: false,
-      invoices: [{ num: 1, amount: "", ref: "", sendDate: "", days: "30", status: "" }],
-      directExpenses: [{ num: 1, desc: "", amount: "", vat: "Yes", recDate: "", days: "30", status: "" }],
+      inheritedPlaceholderDefaults,
+      _copiedDirectCostVatFromSource: Boolean(inheritedPlaceholderDefaults?.directCostVat),
+      invoices: [{ num: 1, amount: "", ref: "", sendDate: "", days: defaultInvDays, status: "" }],
+      directExpenses: [{ num: 1, desc: "", amount: "", vat: defaultExpVat, recDate: "", days: defaultExpDays, status: "" }],
     });
   };
 
@@ -2343,6 +2449,15 @@ export default function PortalJobsView({
 
     const renewalJobName = generateRenewalJobName(job.jobName, dates.renewalStartDate);
     const jobIsJobCosting = Boolean(job?.isJobCosting || isClientJobCosting);
+    const inheritedPlaceholderDefaults = extractCopiedJobPlaceholderDefaults(job);
+    const defaultExpVat = resolveDirectCostPlaceholderVat({
+      directCostVatOverride: inheritedPlaceholderDefaults?.directCostVat,
+      defaultDirectCostVat: clientPlaceholderDefaults.defaultDirectCostVat,
+      jobVat: job.vat || "Yes",
+    });
+    const defaultInvDays = String(inheritedPlaceholderDefaults?.invoiceDaysToPay ?? clientPlaceholderDefaults.defaultDaysToPay);
+    const defaultExpDays = String(inheritedPlaceholderDefaults?.expenseDaysToPay ?? clientPlaceholderDefaults.defaultDaysToPay);
+    resetPipelineSectionStates([], []);
 
     setCustomModalHeading("Add renewal in pipeline");
     setEditingJob({
@@ -2372,8 +2487,10 @@ export default function PortalJobsView({
       dateConfirmed: getTodayLocalIsoDate(),
       _creationOrigin: "renewal",
       _dateConfirmedManuallyEdited: false,
-      invoices: [{ num: 1, amount: "", ref: "", sendDate: "", days: "30", status: "" }],
-      directExpenses: [{ num: 1, desc: "", amount: "", vat: "Yes", recDate: "", days: "30", status: "" }],
+      inheritedPlaceholderDefaults,
+      _copiedDirectCostVatFromSource: Boolean(inheritedPlaceholderDefaults?.directCostVat),
+      invoices: [{ num: 1, amount: "", ref: "", sendDate: "", days: defaultInvDays, status: "" }],
+      directExpenses: [{ num: 1, desc: "", amount: "", vat: defaultExpVat, recDate: "", days: defaultExpDays, status: "" }],
     });
   };
 
@@ -2476,6 +2593,7 @@ export default function PortalJobsView({
   const addInvoice = () => {
     setEditingJob((prev) => {
       const tm = prev?.isVariableRetainerSeries ? resolveVarTargetMonthMeta(prev) : null;
+      const defaultInvDays = String(prev?.inheritedPlaceholderDefaults?.invoiceDaysToPay ?? clientPlaceholderDefaults.defaultDaysToPay);
       return {
         ...prev,
         invoices: [
@@ -2487,7 +2605,7 @@ export default function PortalJobsView({
             costMonth: "",
             ref: "",
             sendDate: "",
-            days: "30",
+            days: defaultInvDays,
             status: "",
             ...(tm ? { monthRowNumber: tm.rowNumber, monthKey: tm.monthKey, monthLabel: tm.monthLabel } : {}),
           },
@@ -2514,6 +2632,8 @@ export default function PortalJobsView({
   const addExpense = () => {
     setEditingJob((prev) => {
       const tm = prev?.isVariableRetainerSeries ? resolveVarTargetMonthMeta(prev) : null;
+      const defaultExpVat = resolveDefaultExpenseVatForJob(prev);
+      const defaultExpDays = String(prev?.inheritedPlaceholderDefaults?.expenseDaysToPay ?? clientPlaceholderDefaults.defaultDaysToPay);
       return {
         ...prev,
         directExpenses: [
@@ -2522,9 +2642,9 @@ export default function PortalJobsView({
             num: (prev.directExpenses?.length || 0) + 1,
             desc: "",
             amount: "",
-            vat: "Yes",
+            vat: defaultExpVat,
             recDate: "",
-            days: "30",
+            days: defaultExpDays,
             status: "",
             ...(tm ? { monthRowNumber: tm.rowNumber, monthKey: tm.monthKey, monthLabel: tm.monthLabel } : {}),
           },
@@ -3020,6 +3140,7 @@ export default function PortalJobsView({
           }
         : {}),
       splitStr: splitStrResult,
+      ...(editingJob.inheritedPlaceholderDefaults ? { inheritedPlaceholderDefaults: editingJob.inheritedPlaceholderDefaults } : {}),
       ...(editingJob._creationOrigin ? { creationOrigin: editingJob._creationOrigin } : {}),
     };
 
@@ -5901,6 +6022,9 @@ export default function PortalJobsView({
                               ofWhichRechgd: "",
                               costMonth: "",
                             }));
+                            if (newType === "Pipeline") {
+                              resetPipelineSectionStates(cleanedInvoices, editingJob.directExpenses);
+                            }
                             setEditingJob({
                               ...editingJob,
                               type: newType,
@@ -7124,118 +7248,433 @@ export default function PortalJobsView({
                     );
                   })()}
 
-                  {/* Invoices Section */}
-                  <div
-                    style={{
-                      marginTop: "0.5rem",
-                      borderTop: "1px solid #e2e8f0",
-                      paddingTop: "0.75rem",
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        flexWrap: "wrap",
-                        gap: "8px",
-                        marginBottom: "0.6rem",
-                      }}
-                    >
-                      <h4 style={{ margin: 0, fontSize: "13px", fontWeight: 700, color: "#0047AB", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                        <span>Invoices</span>
-                        {editingJob.type === "Confirmed" && isRechargedActiveForJob(editingJob) && (() => {
-                          const targetRech = Math.max(0, parseMoney(editingJob.rechargedExpenses, thousandsSeparator) || 0);
-                          const allocRech = (editingJob.invoices || []).reduce(
-                            (s, item) => s + Math.max(0, parseMoney(item.ofWhichRechgd, thousandsSeparator) || 0),
-                            0
-                          );
-                          const rechMatched = Math.abs(allocRech - targetRech) <= 0.01;
-                          return (
-                            <span
+                  {/* Invoices & Direct Costs Sections */}
+                  {(() => {
+                    const isPipelineModalJob = String(editingJob?.type || "").toLowerCase() === "pipeline";
+                    const isPipelineFixedRetainerModal = Boolean(
+                      isPipelineModalJob &&
+                      String(editingJob?.projectRetainer || "").toLowerCase() === "retainer" &&
+                      !editingJob?.isVariableRetainer &&
+                      !editingJob?.isVariableRetainerSeries
+                    );
+                    const effectiveModalRevNum = Math.max(0, parseMoney(editingJob?.revenue, thousandsSeparator) || 0);
+                    const effectiveModalDirectCostsNum = Boolean(editingJob?.isJobCosting || isClientJobCosting)
+                      ? Math.max(0, Number(computeJobCostingTotals(editingJob).totalDcNum) || 0)
+                      : Math.max(0, parseMoney(editingJob?.directCosts, thousandsSeparator) || 0);
+                    const modalHasRealOrManualInvs = hasRealOrManualInvoices(editingJob?.invoices);
+                    const modalHasRealOrManualExps = hasRealOrManualExpenses(editingJob?.directExpenses);
+                    const modalHasAnyNonEmptyInvs = hasAnyNonEmptyInvoices(editingJob?.invoices);
+                    const modalHasAnyNonEmptyExps = hasAnyNonEmptyExpenses(editingJob?.directExpenses);
+                    const showPipelineAutoInvCard = Boolean(isPipelineModalJob && !modalHasAnyNonEmptyInvs && !pipelineCustomInvoicesMode);
+                    const showPipelineAutoExpCard = Boolean(isPipelineModalJob && !modalHasAnyNonEmptyExps && !pipelineCustomExpensesMode);
+                    const hidePipelineDirectCostsSection = Boolean(
+                      isPipelineModalJob && effectiveModalDirectCostsNum <= 0.005 && !modalHasRealOrManualExps
+                    );
+                    const pipelineRetainerRecurrenceText = isPipelineFixedRetainerModal
+                      ? buildPipelineRetainerRecurrenceLabel({
+                          startDate: editingJob?.startDate,
+                          endDate: editingJob?.endDate,
+                          noEndDate: editingJob?.noEndDate,
+                          likelihood: editingJob?.likelihood,
+                        })
+                      : "";
+
+                    const updateInheritedPlaceholderField = (patch) => {
+                      setEditingJob((prev) => ({
+                        ...prev,
+                        inheritedPlaceholderDefaults: {
+                          ...(prev?.inheritedPlaceholderDefaults || {}),
+                          ...patch,
+                        },
+                        ...(patch.directCostVat !== undefined ? { _copiedDirectCostVatFromSource: false } : {}),
+                      }));
+                    };
+
+                    const extractDomDay = (dateStr) => {
+                      if (!dateStr) return null;
+                      const s = String(dateStr).trim();
+                      const isoM = s.match(/^\d{4}-\d{2}-(\d{2})/);
+                      if (isoM) return parseInt(isoM[1], 10);
+                      const ukM = s.match(/^(\d{1,2})\//);
+                      return ukM ? parseInt(ukM[1], 10) : null;
+                    };
+
+                    const existingAutoInv = (editingJob?.invoices || []).find((inv) => hasNonEmptyInvoiceItem(inv) && isPortalAutoInvoiceItem(inv)) || null;
+                    const existingAutoExp = (editingJob?.directExpenses || []).find((exp) => hasNonEmptyExpenseItem(exp) && isPortalAutoExpenseItem(exp)) || null;
+
+                    const effInvDay = editingJob?.inheritedPlaceholderDefaults?.invoiceSendDay
+                      || extractDomDay(existingAutoInv?.sendDate)
+                      || clientPlaceholderDefaults.retainerInvoiceDay;
+                    const effInvDays = editingJob?.inheritedPlaceholderDefaults?.invoiceDaysToPay
+                      ?? (existingAutoInv && existingAutoInv.days !== "" && !Number.isNaN(parseInt(existingAutoInv.days, 10))
+                        ? parseInt(existingAutoInv.days, 10)
+                        : clientPlaceholderDefaults.defaultDaysToPay);
+                    const effExpDay = editingJob?.inheritedPlaceholderDefaults?.expenseRecDay
+                      || extractDomDay(existingAutoExp?.recDate)
+                      || clientPlaceholderDefaults.retainerExpenseDay;
+                    const effExpDays = editingJob?.inheritedPlaceholderDefaults?.expenseDaysToPay
+                      ?? (existingAutoExp && existingAutoExp.days !== "" && !Number.isNaN(parseInt(existingAutoExp.days, 10))
+                        ? parseInt(existingAutoExp.days, 10)
+                        : clientPlaceholderDefaults.defaultDaysToPay);
+                    const effExpVat = (editingJob?.id !== "new" && existingAutoExp && (existingAutoExp.vat === "Yes" || existingAutoExp.vat === "No"))
+                      ? existingAutoExp.vat
+                      : resolveDefaultExpenseVatForJob(editingJob);
+
+                    const realOrManualInvCount = modalHasRealOrManualInvs
+                      ? (editingJob?.invoices || []).filter((inv) => hasNonEmptyInvoiceItem(inv) && !isPortalAutoInvoiceItem(inv)).length
+                      : 0;
+                    const realOrManualExpCount = modalHasRealOrManualExps
+                      ? (editingJob?.directExpenses || []).filter((exp) => hasNonEmptyExpenseItem(exp) && !isPortalAutoExpenseItem(exp)).length
+                      : 0;
+
+                    const pipelineInvSummaryText = modalHasRealOrManualInvs
+                      ? `${realOrManualInvCount} ${realOrManualInvCount === 1 ? "entry" : "entries"} added${pipelineRetainerRecurrenceText ? ` · ${pipelineRetainerRecurrenceText}` : ""}`
+                      : isPipelineFixedRetainerModal
+                        ? `${formatGBP(effectiveModalRevNum)}/month · Day ${effInvDay} · ${effInvDays} days${pipelineRetainerRecurrenceText ? ` · ${pipelineRetainerRecurrenceText}` : ""}`
+                        : `${formatGBP(effectiveModalRevNum)} · ${clientPlaceholderDefaults.invoiceLogicMode} · ${effInvDays} days`;
+
+                    const pipelineExpSummaryText = modalHasRealOrManualExps
+                      ? `${realOrManualExpCount} ${realOrManualExpCount === 1 ? "entry" : "entries"} added · VAT: ${effExpVat}${pipelineRetainerRecurrenceText ? ` · ${pipelineRetainerRecurrenceText}` : ""}`
+                      : `${formatGBP(effectiveModalDirectCostsNum)}${isPipelineFixedRetainerModal ? "/month" : ""} · VAT: ${effExpVat}${editingJob.id === "new" && editingJob._copiedDirectCostVatFromSource ? " (copied from source)" : ""} · ${isPipelineFixedRetainerModal ? `Day ${effExpDay} · ` : ""}${effExpDays} days`;
+
+                    const hasCopiedInvDefaults = Boolean(
+                      editingJob.id === "new" &&
+                      (editingJob._creationOrigin === "duplicate" || editingJob._creationOrigin === "renewal") &&
+                      editingJob.inheritedPlaceholderDefaults &&
+                      (editingJob.inheritedPlaceholderDefaults.invoiceSendDay || editingJob.inheritedPlaceholderDefaults.invoiceDaysToPay !== undefined)
+                    );
+                    const hasCopiedExpDefaults = Boolean(
+                      editingJob.id === "new" &&
+                      (editingJob._creationOrigin === "duplicate" || editingJob._creationOrigin === "renewal") &&
+                      (editingJob._copiedDirectCostVatFromSource ||
+                        editingJob.inheritedPlaceholderDefaults?.expenseRecDay ||
+                        editingJob.inheritedPlaceholderDefaults?.expenseDaysToPay !== undefined)
+                    );
+
+                    const renderRecurrenceBanner = () =>
+                      isPipelineFixedRetainerModal && pipelineRetainerRecurrenceText ? (
+                        <div
+                          style={{
+                            padding: "8px 10px",
+                            borderRadius: "6px",
+                            background: "#eff6ff",
+                            border: "1px solid #bfdbfe",
+                            fontSize: "11.5px",
+                            color: "#1e40af",
+                            lineHeight: 1.45,
+                            marginBottom: "8px",
+                          }}
+                        >
+                          <div style={{ fontWeight: 600 }}>{pipelineRetainerRecurrenceText}</div>
+                          <div style={{ color: "#1d4ed8", fontSize: "11px" }}>
+                            Only the first month is scheduled below — it repeats automatically each month across the retainer dates.
+                          </div>
+                        </div>
+                      ) : null;
+
+                    return (
+                      <>
+                        {/* Invoices Section */}
+                        <div
+                          style={{
+                            marginTop: "0.5rem",
+                            borderTop: "1px solid #e2e8f0",
+                            paddingTop: "0.75rem",
+                          }}
+                        >
+                          {isPipelineModalJob ? (
+                            <button
+                              type="button"
+                              onClick={() => setPipelineInvoicesExpanded((v) => !v)}
+                              aria-expanded={pipelineInvoicesExpanded}
                               style={{
-                                fontSize: "11px",
-                                fontWeight: 600,
-                                padding: "2px 8px",
-                                borderRadius: "10px",
-                                background: rechMatched ? "#dcfce7" : "#fef3c7",
-                                color: rechMatched ? "#166534" : "#92400e",
-                                border: rechMatched ? "1px solid #bbf7d0" : "1px solid #fde68a",
+                                width: "100%",
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                gap: "10px",
+                                padding: "10px 12px",
+                                borderRadius: "8px",
+                                border: "1px solid #e2e8f0",
+                                background: pipelineInvoicesExpanded ? "#eff6ff" : "#f8fafc",
+                                cursor: "pointer",
+                                textAlign: "left",
+                                marginBottom: pipelineInvoicesExpanded ? "0.65rem" : 0,
                               }}
                             >
-                              Recharged allocated: {currencySymbol}{formatSummaryNum(allocRech)} / {currencySymbol}{formatSummaryNum(targetRech)}
-                            </span>
-                          );
-                        })()}
-                        {hasAccounting && (
-                          <span
-                            title="Invoices are syncing with your accounting software."
-                            style={{
-                              fontSize: "11px",
-                              fontWeight: "normal",
-                              color: "#64748b",
-                              background: "#f1f5f9",
-                              padding: "2px 7px",
-                              borderRadius: "4px",
-                              border: "1px solid #e2e8f0",
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "5px",
-                            }}
-                          >
-                            <CrmSyncIcon size={11} color="#64748b" />
-                            <span>Syncing with accounting</span>
-                          </span>
-                        )}
-                      </h4>
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                        {editingJob.isVariableRetainerSeries && Array.isArray(editingJob.varMonthForecasts) && editingJob.varMonthForecasts.length > 0 && (
-                          <select
-                            value={varItemMonthFilter}
-                            onChange={(e) => setVarItemMonthFilter(e.target.value)}
-                            disabled={false}
-                            aria-label="Filter invoices by month"
-                            style={{
-                              ...formSelectStyle,
-                              width: "auto",
-                              minWidth: "125px",
-                              padding: "3px 8px",
-                              fontSize: "11.5px",
-                              fontWeight: 600,
-                            }}
-                          >
-                            <option value="all">All months</option>
-                            {editingJob.varMonthForecasts.map((mf) => (
-                              <option key={mf.rowNumber} value={String(mf.rowNumber)}>
-                                {mf.monthLabel}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                        {!isReadOnly && hasAccounting && editingJob.type === "Confirmed" && (
-                          <button
-                            type="button"
-                            onClick={() => isPersistedEditingJob && setAssignModalType("invoice")}
-                            disabled={!isPersistedEditingJob}
-                            title={!isPersistedEditingJob ? "Save this job first to assign invoices" : "Assign or reassign invoices from accounting"}
-                            style={{
-                              background: isPersistedEditingJob ? "#eff6ff" : "#f1f5f9",
-                              border: `1px solid ${isPersistedEditingJob ? "#bfdbfe" : "#e2e8f0"}`,
-                              color: isPersistedEditingJob ? "#1d4ed8" : "#94a3b8",
-                              fontSize: "11px",
-                              fontWeight: 700,
-                              padding: "4px 10px",
-                              borderRadius: "5px",
-                              cursor: isPersistedEditingJob ? "pointer" : "not-allowed",
-                            }}
-                          >
-                            Assign invoice
-                          </button>
-                        )}
-                      </div>
-                    </div>
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                  <span style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>
+                                    Forecast invoices
+                                  </span>
+                                  <span
+                                    style={{
+                                      fontSize: "10.5px",
+                                      fontWeight: 600,
+                                      padding: "1px 7px",
+                                      borderRadius: "10px",
+                                      background: modalHasRealOrManualInvs ? "#fef3c7" : "#e2e8f0",
+                                      color: modalHasRealOrManualInvs ? "#92400e" : "#475569",
+                                    }}
+                                  >
+                                    {modalHasRealOrManualInvs ? "Customised" : "Auto-scheduled"}
+                                  </span>
+                                </div>
+                                <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "3px" }}>
+                                  {pipelineInvSummaryText}
+                                </div>
+                              </div>
+                              <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", fontWeight: 600, color: "#1d4ed8", flexShrink: 0 }}>
+                                <span>{pipelineInvoicesExpanded ? "Hide" : "Show"}</span>
+                                <svg
+                                  width="14"
+                                  height="14"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="2.2"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  style={{ transform: pipelineInvoicesExpanded ? "rotate(180deg)" : "rotate(0deg)", transition: "transform 0.15s ease" }}
+                                >
+                                  <polyline points="6 9 12 15 18 9" />
+                                </svg>
+                              </div>
+                            </button>
+                          ) : (
+                            <div
+                              style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                flexWrap: "wrap",
+                                gap: "8px",
+                                marginBottom: "0.6rem",
+                              }}
+                            >
+                              <h4 style={{ margin: 0, fontSize: "13px", fontWeight: 700, color: "#0047AB", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                <span>Invoices</span>
+                                {editingJob.type === "Confirmed" && isRechargedActiveForJob(editingJob) && (() => {
+                                  const targetRech = Math.max(0, parseMoney(editingJob.rechargedExpenses, thousandsSeparator) || 0);
+                                  const allocRech = (editingJob.invoices || []).reduce(
+                                    (s, item) => s + Math.max(0, parseMoney(item.ofWhichRechgd, thousandsSeparator) || 0),
+                                    0
+                                  );
+                                  const rechMatched = Math.abs(allocRech - targetRech) <= 0.01;
+                                  return (
+                                    <span
+                                      style={{
+                                        fontSize: "11px",
+                                        fontWeight: 600,
+                                        padding: "2px 8px",
+                                        borderRadius: "10px",
+                                        background: rechMatched ? "#dcfce7" : "#fef3c7",
+                                        color: rechMatched ? "#166534" : "#92400e",
+                                        border: rechMatched ? "1px solid #bbf7d0" : "1px solid #fde68a",
+                                      }}
+                                    >
+                                      Recharged allocated: {currencySymbol}{formatSummaryNum(allocRech)} / {currencySymbol}{formatSummaryNum(targetRech)}
+                                    </span>
+                                  );
+                                })()}
+                                {hasAccounting && (
+                                  <span
+                                    title="Invoices are syncing with your accounting software."
+                                    style={{
+                                      fontSize: "11px",
+                                      fontWeight: "normal",
+                                      color: "#64748b",
+                                      background: "#f1f5f9",
+                                      padding: "2px 7px",
+                                      borderRadius: "4px",
+                                      border: "1px solid #e2e8f0",
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      gap: "5px",
+                                    }}
+                                  >
+                                    <CrmSyncIcon size={11} color="#64748b" />
+                                    <span>Syncing with accounting</span>
+                                  </span>
+                                )}
+                              </h4>
+                              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                                {editingJob.isVariableRetainerSeries && Array.isArray(editingJob.varMonthForecasts) && editingJob.varMonthForecasts.length > 0 && (
+                                  <select
+                                    value={varItemMonthFilter}
+                                    onChange={(e) => setVarItemMonthFilter(e.target.value)}
+                                    disabled={false}
+                                    aria-label="Filter invoices by month"
+                                    style={{
+                                      ...formSelectStyle,
+                                      width: "auto",
+                                      minWidth: "125px",
+                                      padding: "3px 8px",
+                                      fontSize: "11.5px",
+                                      fontWeight: 600,
+                                    }}
+                                  >
+                                    <option value="all">All months</option>
+                                    {editingJob.varMonthForecasts.map((mf) => (
+                                      <option key={mf.rowNumber} value={String(mf.rowNumber)}>
+                                        {mf.monthLabel}
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+                                {!isReadOnly && hasAccounting && editingJob.type === "Confirmed" && (
+                                  <button
+                                    type="button"
+                                    onClick={() => isPersistedEditingJob && setAssignModalType("invoice")}
+                                    disabled={!isPersistedEditingJob}
+                                    title={!isPersistedEditingJob ? "Save this job first to assign invoices" : "Assign or reassign invoices from accounting"}
+                                    style={{
+                                      background: isPersistedEditingJob ? "#eff6ff" : "#f1f5f9",
+                                      border: `1px solid ${isPersistedEditingJob ? "#bfdbfe" : "#e2e8f0"}`,
+                                      color: isPersistedEditingJob ? "#1d4ed8" : "#94a3b8",
+                                      fontSize: "11px",
+                                      fontWeight: 700,
+                                      padding: "4px 10px",
+                                      borderRadius: "5px",
+                                      cursor: isPersistedEditingJob ? "pointer" : "not-allowed",
+                                    }}
+                                  >
+                                    Assign invoice
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
 
-                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                          {(!isPipelineModalJob || pipelineInvoicesExpanded) && (
+                            <>
+                              {isPipelineModalJob && renderRecurrenceBanner()}
+                              {showPipelineAutoInvCard ? (
+                                <div
+                                  style={{
+                                    background: "#f8fafc",
+                                    border: "1px solid #cbd5e1",
+                                    borderRadius: "8px",
+                                    padding: "10px 12px",
+                                    display: "flex",
+                                    flexDirection: "column",
+                                    gap: "8px",
+                                  }}
+                                >
+                                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                      <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+                                        Auto-scheduled forecast
+                                      </span>
+                                      {hasCopiedInvDefaults && (
+                                        <span
+                                          style={{
+                                            fontSize: "10.5px",
+                                            fontWeight: 600,
+                                            padding: "1px 7px",
+                                            borderRadius: "10px",
+                                            background: "#dbeafe",
+                                            color: "#1e40af",
+                                          }}
+                                        >
+                                          Copied from source
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span style={{ fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                                      {formatGBP(effectiveModalRevNum)}{isPipelineFixedRetainerModal ? " / month" : ""}
+                                    </span>
+                                  </div>
+                                  <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                                    {isPipelineFixedRetainerModal
+                                      ? `Monthly on day ${effInvDay}`
+                                      : `Project schedule rule: ${clientPlaceholderDefaults.invoiceLogicMode}`}
+                                  </div>
+                                  <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+                                    {isPipelineFixedRetainerModal && (
+                                      <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                        <label style={{ fontSize: "11px", color: "#475569", fontWeight: 600 }}>
+                                          Invoice send day (1–28)
+                                        </label>
+                                        <input
+                                          type="number"
+                                          min="1"
+                                          max="28"
+                                          disabled={isReadOnly}
+                                          value={effInvDay}
+                                          onChange={(e) => {
+                                            const raw = parseInt(e.target.value, 10);
+                                            if (!Number.isNaN(raw)) {
+                                              updateInheritedPlaceholderField({ invoiceSendDay: Math.min(28, Math.max(1, raw)) });
+                                            }
+                                          }}
+                                          style={{ ...formInputStyle, width: "64px", padding: "3px 6px", fontSize: "11.5px", textAlign: "center" }}
+                                        />
+                                      </div>
+                                    )}
+                                    <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                      <label style={{ fontSize: "11px", color: "#475569", fontWeight: 600 }}>
+                                        Days to pay
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        max="365"
+                                        disabled={isReadOnly}
+                                        value={effInvDays}
+                                        onChange={(e) => {
+                                          const raw = parseInt(e.target.value, 10);
+                                          if (!Number.isNaN(raw)) {
+                                            updateInheritedPlaceholderField({ invoiceDaysToPay: Math.min(365, Math.max(0, raw)) });
+                                          }
+                                        }}
+                                        style={{ ...formInputStyle, width: "64px", padding: "3px 6px", fontSize: "11.5px", textAlign: "center" }}
+                                      />
+                                    </div>
+                                    {!isPipelineFixedRetainerModal && !isReadOnly && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setPipelineCustomInvoicesMode(true)}
+                                        style={{
+                                          marginLeft: "auto",
+                                          padding: "4px 10px",
+                                          borderRadius: "5px",
+                                          border: "1px solid #cbd5e1",
+                                          background: "#ffffff",
+                                          color: "#334155",
+                                          fontSize: "11px",
+                                          fontWeight: 600,
+                                          cursor: "pointer",
+                                        }}
+                                      >
+                                        Add custom invoices
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              ) : (
+                                <>
+                                  {!isPipelineFixedRetainerModal && isPipelineModalJob && !modalHasAnyNonEmptyInvs && pipelineCustomInvoicesMode && !isReadOnly && (
+                                    <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: "6px" }}>
+                                      <button
+                                        type="button"
+                                        onClick={() => setPipelineCustomInvoicesMode(false)}
+                                        style={{
+                                          padding: "3px 9px",
+                                          borderRadius: "5px",
+                                          border: "1px solid #cbd5e1",
+                                          background: "#f8fafc",
+                                          color: "#475569",
+                                          fontSize: "11px",
+                                          fontWeight: 600,
+                                          cursor: "pointer",
+                                        }}
+                                      >
+                                        Use automatic schedule
+                                      </button>
+                                    </div>
+                                  )}
+                                  <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                       {groupInvoicesForDisplay(editingJob.invoices || [])
                         .filter((inv) => {
                           if (!editingJob.isVariableRetainerSeries || !varItemMonthFilter || varItemMonthFilter === "all") return true;
@@ -8012,7 +8451,7 @@ export default function PortalJobsView({
                         );
                       })}
 
-                      {!isReadOnly && (
+                      {!isReadOnly && !(isPipelineFixedRetainerModal && modalHasAnyNonEmptyInvs) && (
                         <button
                           type="button"
                           onClick={addInvoice}
@@ -8040,6 +8479,8 @@ export default function PortalJobsView({
                         </button>
                       )}
                     </div>
+                                </>
+                              )}
 
                     {deletePromptInvoice && (
                       <div
@@ -8227,97 +8668,303 @@ export default function PortalJobsView({
                         </div>
                       </div>
                     )}
-                  </div>
+                            </>
+                          )}
+                        </div>
 
-                  {/* Direct Expenses Section */}
-                  <div
-                    style={{
-                      marginTop: "0.25rem",
-                      borderTop: "1px solid #e2e8f0",
-                      paddingTop: "0.75rem",
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        flexWrap: "wrap",
-                        gap: "8px",
-                        marginBottom: "0.6rem",
-                      }}
-                    >
-                      <h4 style={{ margin: 0, fontSize: "13px", fontWeight: 700, color: "#0047AB", display: "flex", alignItems: "center", gap: "8px" }}>
-                        <span>Direct expenses</span>
-                        {hasAccounting && (
-                          <span
-                            title="Direct expenses are syncing with your accounting software."
+                        {/* Direct Expenses Section */}
+                        {!hidePipelineDirectCostsSection && (
+                          <div
                             style={{
-                              fontSize: "11px",
-                              fontWeight: "normal",
-                              color: "#64748b",
-                              background: "#f1f5f9",
-                              padding: "2px 7px",
-                              borderRadius: "4px",
-                              border: "1px solid #e2e8f0",
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "5px",
+                              marginTop: "0.25rem",
+                              borderTop: "1px solid #e2e8f0",
+                              paddingTop: "0.75rem",
                             }}
                           >
-                            <CrmSyncIcon size={11} color="#64748b" />
-                            <span>Syncing with accounting</span>
-                          </span>
-                        )}
-                      </h4>
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                        {editingJob.isVariableRetainerSeries && Array.isArray(editingJob.varMonthForecasts) && editingJob.varMonthForecasts.length > 0 && (
-                          <select
-                            value={varItemMonthFilter}
-                            onChange={(e) => setVarItemMonthFilter(e.target.value)}
-                            disabled={false}
-                            aria-label="Filter direct expenses by month"
-                            style={{
-                              ...formSelectStyle,
-                              width: "auto",
-                              minWidth: "125px",
-                              padding: "3px 8px",
-                              fontSize: "11.5px",
-                              fontWeight: 600,
-                            }}
-                          >
-                            <option value="all">All months</option>
-                            {editingJob.varMonthForecasts.map((mf) => (
-                              <option key={mf.rowNumber} value={String(mf.rowNumber)}>
-                                {mf.monthLabel}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                        {!isReadOnly && hasAccounting && editingJob.type === "Confirmed" && (
-                          <button
-                            type="button"
-                            onClick={() => isPersistedEditingJob && setAssignModalType("directCost")}
-                            disabled={!isPersistedEditingJob}
-                            title={!isPersistedEditingJob ? "Save this job first to assign direct costs" : "Assign or reassign direct costs from accounting"}
-                            style={{
-                              background: isPersistedEditingJob ? "#eff6ff" : "#f1f5f9",
-                              border: `1px solid ${isPersistedEditingJob ? "#bfdbfe" : "#e2e8f0"}`,
-                              color: isPersistedEditingJob ? "#1d4ed8" : "#94a3b8",
-                              fontSize: "11px",
-                              fontWeight: 700,
-                              padding: "4px 10px",
-                              borderRadius: "5px",
-                              cursor: isPersistedEditingJob ? "pointer" : "not-allowed",
-                            }}
-                          >
-                            Assign direct cost
-                          </button>
-                        )}
-                      </div>
-                    </div>
+                            {isPipelineModalJob ? (
+                              <button
+                                type="button"
+                                onClick={() => setPipelineExpensesExpanded((v) => !v)}
+                                aria-expanded={pipelineExpensesExpanded}
+                                style={{
+                                  width: "100%",
+                                  display: "flex",
+                                  justifyContent: "space-between",
+                                  alignItems: "center",
+                                  gap: "10px",
+                                  padding: "10px 12px",
+                                  borderRadius: "8px",
+                                  border: "1px solid #e2e8f0",
+                                  background: pipelineExpensesExpanded ? "#eff6ff" : "#f8fafc",
+                                  cursor: "pointer",
+                                  textAlign: "left",
+                                  marginBottom: pipelineExpensesExpanded ? "0.65rem" : 0,
+                                }}
+                              >
+                                <div style={{ minWidth: 0, flex: 1 }}>
+                                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                    <span style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>
+                                      Forecast direct costs
+                                    </span>
+                                    <span
+                                      style={{
+                                        fontSize: "10.5px",
+                                        fontWeight: 600,
+                                        padding: "1px 7px",
+                                        borderRadius: "10px",
+                                        background: modalHasRealOrManualExps ? "#fef3c7" : "#e2e8f0",
+                                        color: modalHasRealOrManualExps ? "#92400e" : "#475569",
+                                      }}
+                                    >
+                                      {modalHasRealOrManualExps ? "Customised" : "Auto-scheduled"}
+                                    </span>
+                                  </div>
+                                  <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "3px" }}>
+                                    {pipelineExpSummaryText}
+                                  </div>
+                                </div>
+                                <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", fontWeight: 600, color: "#1d4ed8", flexShrink: 0 }}>
+                                  <span>{pipelineExpensesExpanded ? "Hide" : "Show"}</span>
+                                  <svg
+                                    width="14"
+                                    height="14"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="2.2"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    style={{ transform: pipelineExpensesExpanded ? "rotate(180deg)" : "rotate(0deg)", transition: "transform 0.15s ease" }}
+                                  >
+                                    <polyline points="6 9 12 15 18 9" />
+                                  </svg>
+                                </div>
+                              </button>
+                            ) : (
+                              <div
+                                style={{
+                                  display: "flex",
+                                  justifyContent: "space-between",
+                                  alignItems: "center",
+                                  flexWrap: "wrap",
+                                  gap: "8px",
+                                  marginBottom: "0.6rem",
+                                }}
+                              >
+                                <h4 style={{ margin: 0, fontSize: "13px", fontWeight: 700, color: "#0047AB", display: "flex", alignItems: "center", gap: "8px" }}>
+                                  <span>Direct expenses</span>
+                                  {hasAccounting && (
+                                    <span
+                                      title="Direct expenses are syncing with your accounting software."
+                                      style={{
+                                        fontSize: "11px",
+                                        fontWeight: "normal",
+                                        color: "#64748b",
+                                        background: "#f1f5f9",
+                                        padding: "2px 7px",
+                                        borderRadius: "4px",
+                                        border: "1px solid #e2e8f0",
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        gap: "5px",
+                                      }}
+                                    >
+                                      <CrmSyncIcon size={11} color="#64748b" />
+                                      <span>Syncing with accounting</span>
+                                    </span>
+                                  )}
+                                </h4>
+                                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                                  {editingJob.isVariableRetainerSeries && Array.isArray(editingJob.varMonthForecasts) && editingJob.varMonthForecasts.length > 0 && (
+                                    <select
+                                      value={varItemMonthFilter}
+                                      onChange={(e) => setVarItemMonthFilter(e.target.value)}
+                                      disabled={false}
+                                      aria-label="Filter direct expenses by month"
+                                      style={{
+                                        ...formSelectStyle,
+                                        width: "auto",
+                                        minWidth: "125px",
+                                        padding: "3px 8px",
+                                        fontSize: "11.5px",
+                                        fontWeight: 600,
+                                      }}
+                                    >
+                                      <option value="all">All months</option>
+                                      {editingJob.varMonthForecasts.map((mf) => (
+                                        <option key={mf.rowNumber} value={String(mf.rowNumber)}>
+                                          {mf.monthLabel}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                  {!isReadOnly && hasAccounting && editingJob.type === "Confirmed" && (
+                                    <button
+                                      type="button"
+                                      onClick={() => isPersistedEditingJob && setAssignModalType("directCost")}
+                                      disabled={!isPersistedEditingJob}
+                                      title={!isPersistedEditingJob ? "Save this job first to assign direct costs" : "Assign or reassign direct costs from accounting"}
+                                      style={{
+                                        background: isPersistedEditingJob ? "#eff6ff" : "#f1f5f9",
+                                        border: `1px solid ${isPersistedEditingJob ? "#bfdbfe" : "#e2e8f0"}`,
+                                        color: isPersistedEditingJob ? "#1d4ed8" : "#94a3b8",
+                                        fontSize: "11px",
+                                        fontWeight: 700,
+                                        padding: "4px 10px",
+                                        borderRadius: "5px",
+                                        cursor: isPersistedEditingJob ? "pointer" : "not-allowed",
+                                      }}
+                                    >
+                                      Assign direct cost
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            )}
 
-                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                            {(!isPipelineModalJob || pipelineExpensesExpanded) && (
+                              <>
+                                {isPipelineModalJob && renderRecurrenceBanner()}
+                                {showPipelineAutoExpCard ? (
+                                  <div
+                                    style={{
+                                      background: "#f8fafc",
+                                      border: "1px solid #cbd5e1",
+                                      borderRadius: "8px",
+                                      padding: "10px 12px",
+                                      display: "flex",
+                                      flexDirection: "column",
+                                      gap: "8px",
+                                    }}
+                                  >
+                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
+                                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                        <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+                                          Auto-scheduled forecast
+                                        </span>
+                                        {hasCopiedExpDefaults && (
+                                          <span
+                                            style={{
+                                              fontSize: "10.5px",
+                                              fontWeight: 600,
+                                              padding: "1px 7px",
+                                              borderRadius: "10px",
+                                              background: "#dbeafe",
+                                              color: "#1e40af",
+                                            }}
+                                          >
+                                            Copied from source
+                                          </span>
+                                        )}
+                                      </div>
+                                      <span style={{ fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                                        {formatGBP(effectiveModalDirectCostsNum)}{isPipelineFixedRetainerModal ? " / month" : ""}
+                                      </span>
+                                    </div>
+                                    <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                                      {isPipelineFixedRetainerModal
+                                        ? `Monthly on day ${effExpDay}`
+                                        : `Project schedule rule: ${clientPlaceholderDefaults.expenseLogicMode}`}
+                                    </div>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+                                      <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                        <label style={{ fontSize: "11px", color: "#475569", fontWeight: 600 }}>
+                                          Direct cost VAT
+                                        </label>
+                                        <select
+                                          disabled={isReadOnly}
+                                          value={effExpVat}
+                                          onChange={(e) => updateInheritedPlaceholderField({ directCostVat: e.target.value })}
+                                          style={{ ...formSelectStyle, width: "auto", padding: "3px 8px", fontSize: "11.5px" }}
+                                        >
+                                          <option value="Yes">Yes</option>
+                                          <option value="No">No</option>
+                                        </select>
+                                      </div>
+                                      {isPipelineFixedRetainerModal && (
+                                        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                          <label style={{ fontSize: "11px", color: "#475569", fontWeight: 600 }}>
+                                            Received day (1–28)
+                                          </label>
+                                          <input
+                                            type="number"
+                                            min="1"
+                                            max="28"
+                                            disabled={isReadOnly}
+                                            value={effExpDay}
+                                            onChange={(e) => {
+                                              const raw = parseInt(e.target.value, 10);
+                                              if (!Number.isNaN(raw)) {
+                                                updateInheritedPlaceholderField({ expenseRecDay: Math.min(28, Math.max(1, raw)) });
+                                              }
+                                            }}
+                                            style={{ ...formInputStyle, width: "64px", padding: "3px 6px", fontSize: "11.5px", textAlign: "center" }}
+                                          />
+                                        </div>
+                                      )}
+                                      <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                        <label style={{ fontSize: "11px", color: "#475569", fontWeight: 600 }}>
+                                          Days to pay
+                                        </label>
+                                        <input
+                                          type="number"
+                                          min="0"
+                                          max="365"
+                                          disabled={isReadOnly}
+                                          value={effExpDays}
+                                          onChange={(e) => {
+                                            const raw = parseInt(e.target.value, 10);
+                                            if (!Number.isNaN(raw)) {
+                                              updateInheritedPlaceholderField({ expenseDaysToPay: Math.min(365, Math.max(0, raw)) });
+                                            }
+                                          }}
+                                          style={{ ...formInputStyle, width: "64px", padding: "3px 6px", fontSize: "11.5px", textAlign: "center" }}
+                                        />
+                                      </div>
+                                      {!isPipelineFixedRetainerModal && !isReadOnly && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setPipelineCustomExpensesMode(true)}
+                                          style={{
+                                            marginLeft: "auto",
+                                            padding: "4px 10px",
+                                            borderRadius: "5px",
+                                            border: "1px solid #cbd5e1",
+                                            background: "#ffffff",
+                                            color: "#334155",
+                                            fontSize: "11px",
+                                            fontWeight: 600,
+                                            cursor: "pointer",
+                                          }}
+                                        >
+                                          Add custom direct costs
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <>
+                                    {!isPipelineFixedRetainerModal && isPipelineModalJob && !modalHasAnyNonEmptyExps && pipelineCustomExpensesMode && !isReadOnly && (
+                                      <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: "6px" }}>
+                                        <button
+                                          type="button"
+                                          onClick={() => setPipelineCustomExpensesMode(false)}
+                                          style={{
+                                            padding: "3px 9px",
+                                            borderRadius: "5px",
+                                            border: "1px solid #cbd5e1",
+                                            background: "#f8fafc",
+                                            color: "#475569",
+                                            fontSize: "11px",
+                                            fontWeight: 600,
+                                            cursor: "pointer",
+                                          }}
+                                        >
+                                          Use automatic schedule
+                                        </button>
+                                      </div>
+                                    )}
+                                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                       {groupExpensesForDisplay(editingJob.directExpenses || [])
                         .filter((exp) => {
                           if (!editingJob.isVariableRetainerSeries || !varItemMonthFilter || varItemMonthFilter === "all") return true;
@@ -9083,7 +9730,7 @@ export default function PortalJobsView({
                         );
                       })}
 
-                      {!isReadOnly && (
+                      {!isReadOnly && !(isPipelineFixedRetainerModal && modalHasAnyNonEmptyExps) && (
                         <button
                           type="button"
                           onClick={addExpense}
@@ -9111,7 +9758,15 @@ export default function PortalJobsView({
                         </button>
                       )}
                     </div>
-                  </div>
+                                  </>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
 
                   {/* Commissions section inside Edit Job modal */}
                   {commissionsEnabled !== false && (() => {

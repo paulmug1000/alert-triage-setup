@@ -98,6 +98,7 @@ import {
   isCrmDrivenTab,
   ALLOWED_JOB_ADDED_SOURCES,
   buildJobAddedMeta,
+  resolveDirectCostPlaceholderVat,
 } from "../utils/helpers.js";
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -211,7 +212,7 @@ async function repackConfirmedAndSyncBridgeSafely_(
 async function rebalanceVariableRetainerAutoPlaceholderExpense_(
   supabase,
   sbCtx,
-  { job, monthStart, targetDC, existingExps = [], expDay = 28, defaultDaysToPay = 30, vatClean = "Yes" }
+  { job, monthStart, targetDC, existingExps = [], expDay = 28, defaultDaysToPay = 30, vatClean = "Yes", defaultDirectCostVat = undefined }
 ) {
   const isAutoPlaceholderExp = (e) => {
     const extId = String(e?.external_app_id || "").trim();
@@ -263,6 +264,10 @@ async function rebalanceVariableRetainerAutoPlaceholderExpense_(
           if (!occ.has(`${rOff}:${sIdx}`)) break outer;
         }
       }
+      const resolvedAutoExpVat = resolveDirectCostPlaceholderVat({
+        defaultDirectCostVat,
+        jobVat: vatClean || job?.vat_applicable || "Yes",
+      });
       await supabase.from("pulse_job_expenses").insert({
         job_id: job.id,
         client_id: sbCtx.clientId,
@@ -272,13 +277,13 @@ async function rebalanceVariableRetainerAutoPlaceholderExpense_(
         slot_order: (existingExps || []).length,
         description: "Placeholder - Direct cost",
         amount: gap,
-        vat_applicable: vatClean || job?.vat_applicable || "Yes",
+        vat_applicable: resolvedAutoExpVat,
         received_date: expDateStr,
         days_to_pay: defaultDaysToPay,
         status: "",
         external_app_id: phId,
         is_placeholder: true,
-        raw_cells: ["Placeholder - Direct cost", gap, vatClean || job?.vat_applicable || "Yes", expDateStr, defaultDaysToPay, "", phId],
+        raw_cells: ["Placeholder - Direct cost", gap, resolvedAutoExpVat, expDateStr, defaultDaysToPay, "", phId],
         custom_formulas: {},
         field_formulas: {},
         cell_notes: {},
@@ -3525,6 +3530,7 @@ export async function provisionRetainerChildRowsDirect({
   invoiceFrequency = "monthly",
   invoiceIntervalMonths = null,
   invoiceSendDay = undefined,
+  defaultDaysToPay: overrideDaysToPay = undefined,
   initialInvoices = [],
   initialExpenses = [],
   preserveParentPlaceholderExpenses = false,
@@ -3654,7 +3660,11 @@ export async function provisionRetainerChildRowsDirect({
     clientId: sbCtx.clientId,
   }).catch(() => null);
   const b51TargetDay = parseInt(tolerances?.retainerInvoiceDay, 10) > 0 ? parseInt(tolerances.retainerInvoiceDay, 10) : 28;
-  const defaultDaysToPay = parseNonNegDays_(tolerances?.defaultDaysToPay, 30);
+  const baseDefaultDaysToPay = parseNonNegDays_(tolerances?.defaultDaysToPay, 30);
+  const defaultDaysToPay =
+    overrideDaysToPay !== undefined && overrideDaysToPay !== null && overrideDaysToPay !== ""
+      ? parseNonNegDays_(overrideDaysToPay, baseDefaultDaysToPay)
+      : baseDefaultDaysToPay;
   const effectiveFreq = invoiceIntervalMonths
     ? invoiceIntervalMonths === 3
       ? "quarterly"
@@ -3833,6 +3843,7 @@ export async function createFixedRetainerJobDirect({
   noEndDate = false,
   invoiceFrequency = "monthly",
   invoiceSendDay = undefined,
+  defaultDaysToPay: overrideDaysToPay = undefined,
   initialInvoices = [],
   initialExpenses = [],
   useJobCostingCols = false,
@@ -3905,7 +3916,11 @@ export async function createFixedRetainerJobDirect({
 
   const isJobCosting = Boolean((useJobCostingCols || isJcHint) && isJobCostingStyle({ headers: headerRow }));
   const b51TargetDay = parseInt(tolerances?.retainerInvoiceDay, 10) > 0 ? parseInt(tolerances.retainerInvoiceDay, 10) : 28;
-  const defaultDaysToPay = parseNonNegDays_(tolerances?.defaultDaysToPay, 30);
+  const baseDefaultDaysToPay = parseNonNegDays_(tolerances?.defaultDaysToPay, 30);
+  const defaultDaysToPay =
+    overrideDaysToPay !== undefined && overrideDaysToPay !== null && overrideDaysToPay !== ""
+      ? parseNonNegDays_(overrideDaysToPay, baseDefaultDaysToPay)
+      : baseDefaultDaysToPay;
   const revNum = parseFloat(monthlyRevenue) || 0;
   const dcNum = parseFloat(monthlyDirectCosts) || 0;
   const rechNum = Math.round((parseFloat(rechargedExpenses) || 0) * 100) / 100;
@@ -5514,7 +5529,10 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
         desc: "Placeholder - Direct cost",
         description: "Placeholder - Direct cost",
         amount: Math.round((targetRowDc - realBillsTotal) * 100) / 100,
-        vat: vatClean,
+        vat: resolveDirectCostPlaceholderVat({
+          defaultDirectCostVat: tolerance?.defaultDirectCostVat,
+          jobVat: vatClean,
+        }),
         recDate: expD,
         date: expD,
         days: defaultDaysToPay,
@@ -5820,6 +5838,10 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
       const yShort = String(mStart.getFullYear()).slice(-2);
       const rand4 = Math.floor(1000 + Math.random() * 9000);
       const phId = `PLACE-EXP-${mShort}-${yShort}-${rand4}`;
+      const defaultExpVat = resolveDirectCostPlaceholderVat({
+        defaultDirectCostVat: tolerance?.defaultDirectCostVat,
+        jobVat: vatClean,
+      });
       mExps.push({
         accounting_direct_cost_id: null,
         row_offset: 0,
@@ -5827,13 +5849,13 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
         slot_order: 0,
         description: "Placeholder - Direct cost",
         amount: rowDc,
-        vat_applicable: vatClean,
+        vat_applicable: defaultExpVat,
         received_date: expDateStr,
         days_to_pay: defaultDaysToPay,
         status: "",
         external_app_id: phId,
         is_placeholder: true,
-        raw_cells: ["Placeholder - Direct cost", rowDc, vatClean, expDateStr, defaultDaysToPay, "", phId],
+        raw_cells: ["Placeholder - Direct cost", rowDc, defaultExpVat, expDateStr, defaultDaysToPay, "", phId],
         custom_formulas: {},
         field_formulas: {},
         cell_notes: {},
@@ -5843,7 +5865,7 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
         slotNum: 1,
         description: "Placeholder - Direct cost",
         amount: String(rowDc),
-        vat: vatClean,
+        vat: defaultExpVat,
         date: expDateStr,
         daysToPay: String(defaultDaysToPay),
         status: "",
@@ -6202,6 +6224,7 @@ export async function updateVariableRetainerBaseDirect({
         expDay,
         defaultDaysToPay,
         vatClean: targetSeries.vat || "Yes",
+        defaultDirectCostVat: tolerance?.defaultDirectCostVat,
       });
     }
   }
@@ -6362,13 +6385,27 @@ export async function updateVariableRetainerBaseDirect({
             slot_order: 0,
             description: "Placeholder - Direct cost",
             amount: newBaseDC,
-            vat_applicable: vatClean,
+            vat_applicable: resolveDirectCostPlaceholderVat({
+              defaultDirectCostVat: tolerance?.defaultDirectCostVat,
+              jobVat: vatClean,
+            }),
             received_date: expDateStr,
             days_to_pay: defaultDaysToPay,
             status: "",
             external_app_id: phId,
             is_placeholder: true,
-            raw_cells: ["Placeholder - Direct cost", newBaseDC, vatClean, expDateStr, defaultDaysToPay, "", phId],
+            raw_cells: [
+              "Placeholder - Direct cost",
+              newBaseDC,
+              resolveDirectCostPlaceholderVat({
+                defaultDirectCostVat: tolerance?.defaultDirectCostVat,
+                jobVat: vatClean,
+              }),
+              expDateStr,
+              defaultDaysToPay,
+              "",
+              phId,
+            ],
             custom_formulas: {},
             field_formulas: {},
             cell_notes: {},
@@ -6723,6 +6760,7 @@ export async function updateVariableRetainerMonthDirect({
     expDay: parseInt(tolerance?.retainerExpenseDay, 10) > 0 ? Math.min(28, parseInt(tolerance.retainerExpenseDay, 10)) : 28,
     defaultDaysToPay,
     vatClean: String(row[34] || job.vat_applicable || "Yes"),
+    defaultDirectCostVat: tolerance?.defaultDirectCostVat,
   });
 
   await syncPureRetainerJobSemanticFormulasDirect_(supabase, sbCtx, {
@@ -7489,6 +7527,7 @@ export async function saveVariableRetainerSeriesDirect({
         expDay,
         defaultDaysToPay,
         vatClean: cleanVat,
+        defaultDirectCostVat: tolerance?.defaultDirectCostVat,
       });
     }
 
@@ -7659,13 +7698,27 @@ export async function saveVariableRetainerSeriesDirect({
             slot_order: 0,
             description: "Placeholder - Direct cost",
             amount: newBaseDC,
-            vat_applicable: cleanVat,
+            vat_applicable: resolveDirectCostPlaceholderVat({
+              defaultDirectCostVat: tolerance?.defaultDirectCostVat,
+              jobVat: cleanVat,
+            }),
             received_date: expDateStr,
             days_to_pay: defaultDaysToPay,
             status: "",
             external_app_id: phId,
             is_placeholder: true,
-            raw_cells: ["Placeholder - Direct cost", newBaseDC, cleanVat, expDateStr, defaultDaysToPay, "", phId],
+            raw_cells: [
+              "Placeholder - Direct cost",
+              newBaseDC,
+              resolveDirectCostPlaceholderVat({
+                defaultDirectCostVat: tolerance?.defaultDirectCostVat,
+                jobVat: cleanVat,
+              }),
+              expDateStr,
+              defaultDaysToPay,
+              "",
+              phId,
+            ],
             custom_formulas: {},
             field_formulas: {},
             cell_notes: {},
@@ -8101,7 +8154,10 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
         accounting_direct_cost_id: null,
         description: "Placeholder - Direct cost",
         amount: Math.round((finalBaseDC - realBillsTotal) * 100) / 100,
-        vat_applicable: finalVat,
+        vat_applicable: resolveDirectCostPlaceholderVat({
+          defaultDirectCostVat: tolerance?.defaultDirectCostVat,
+          jobVat: finalVat,
+        }),
         received_date: propExpDateStr,
         days_to_pay: defaultDaysToPay,
         status: "",

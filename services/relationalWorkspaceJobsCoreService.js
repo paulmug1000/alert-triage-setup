@@ -28,6 +28,8 @@ import {
   getCrmDisplayName,
   stripCurrency,
   formatInvoiceNumber,
+  sanitizeInheritedPlaceholderDefaults,
+  resolveDirectCostPlaceholderVat,
 } from "../utils/helpers.js";
 import { relinkNotesForJobChange } from "./pulseNotesService.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../utils/pulseNotesKeys.js";
@@ -3306,6 +3308,7 @@ export async function addNewJobDirect({
     !isConfTarget &&
     isRetainerJob &&
     !parseVariableRetainerTag(jobData.unevenSplit || jobData.splitStr);
+  const inherited = sanitizeInheritedPlaceholderDefaults(jobData?.inheritedPlaceholderDefaults);
 
   const billableRev = Math.round((parsedRev + parsedRechgd) * 100) / 100;
   if (
@@ -3318,7 +3321,8 @@ export async function addNewJobDirect({
       const endDate = jobData.endDate ? parseSheetDate(jobData.endDate) : startDate;
       let allocations;
       if (isPipelineFixedRetainer) {
-        const retInvDay = parseInt(effectiveTols?.retainerInvoiceDay, 10) > 0 ? parseInt(effectiveTols.retainerInvoiceDay, 10) : 28;
+        const defaultInvDay = parseInt(effectiveTols?.retainerInvoiceDay, 10) > 0 ? parseInt(effectiveTols.retainerInvoiceDay, 10) : 28;
+        const retInvDay = inherited?.invoiceSendDay || defaultInvDay;
         const baseD = startDate instanceof Date && !Number.isNaN(startDate.getTime()) ? startDate : new Date();
         const maxD = new Date(baseD.getFullYear(), baseD.getMonth() + 1, 0).getDate();
         let invDate = new Date(baseD.getFullYear(), baseD.getMonth(), Math.min(retInvDay, maxD));
@@ -3334,6 +3338,7 @@ export async function addNewJobDirect({
       if (parsedRechgd > 0 && allocations.length > 0) {
         allocations[allocations.length - 1].amt = Math.round(((allocations[allocations.length - 1].amt || 0) + parsedRechgd) * 100) / 100;
       }
+      const invDaysDefault = inherited?.invoiceDaysToPay ?? clientDefaultDays;
       allocations.forEach((alloc, idx) => {
         const isLast = idx === allocations.length - 1;
         finalInvoicesList.push({
@@ -3342,7 +3347,7 @@ export async function addNewJobDirect({
           amt: alloc.amt,
           ref: generateAutoPlaceholderRef_("PLACE-INV"),
           sent: toSheetDateFormat(alloc.date),
-          days: clientDefaultDays,
+          days: invDaysDefault,
           st: "",
           ofWhichRechgd: isConfTarget && isLast && parsedRechgd > 0 ? parsedRechgd : 0,
           costMonth: "",
@@ -3356,7 +3361,8 @@ export async function addNewJobDirect({
       let allocations;
       let placeholderDesc = "Placeholder - Direct cost";
       if (isPipelineFixedRetainer) {
-        const retExpDay = parseInt(effectiveTols?.retainerExpenseDay, 10) > 0 ? parseInt(effectiveTols.retainerExpenseDay, 10) : 28;
+        const defaultExpDay = parseInt(effectiveTols?.retainerExpenseDay, 10) > 0 ? parseInt(effectiveTols.retainerExpenseDay, 10) : 28;
+        const retExpDay = inherited?.expenseRecDay || defaultExpDay;
         const baseD = startDate instanceof Date && !Number.isNaN(startDate.getTime()) ? startDate : new Date();
         const maxD = new Date(baseD.getFullYear(), baseD.getMonth() + 1, 0).getDate();
         let expDate = new Date(baseD.getFullYear(), baseD.getMonth(), Math.min(retExpDay, maxD));
@@ -3368,15 +3374,21 @@ export async function addNewJobDirect({
       } else {
         allocations = calculateRevenueSplit(parsedDir, effectiveTols?.expenseLogicMode || "100 at start", startDate, endDate, effectiveTols?.retainerExpenseDay || 28, 0);
       }
+      const expVatResolved = resolveDirectCostPlaceholderVat({
+        directCostVatOverride: inherited?.directCostVat || "",
+        defaultDirectCostVat: effectiveTols?.defaultDirectCostVat,
+        jobVat: jobData.vat || "Yes",
+      });
+      const expDaysDefault = inherited?.expenseDaysToPay ?? clientDefaultDays;
       allocations.forEach((alloc, idx) => {
         finalExpensesList.push({
           rowOffset: Math.floor(idx / 3),
           slotNum: (idx % 3) + 1,
           desc: placeholderDesc,
           amt: alloc.amt,
-          vatVal: sanitizeFormulaInput(jobData.vat || "Yes"),
+          vatVal: sanitizeFormulaInput(expVatResolved),
           dt: toSheetDateFormat(alloc.date),
-          dp: clientDefaultDays,
+          dp: expDaysDefault,
           st: "",
           txId: generateAutoPlaceholderRef_("PLACE-EXP"),
         });

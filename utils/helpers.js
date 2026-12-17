@@ -28,6 +28,42 @@ export function parseAutoMatchDrafts(raw, fallback = DEFAULT_AUTO_MATCH_DRAFTS) 
   return fallback;
 }
 
+export const DEFAULT_DIRECT_COST_VAT = "Match job VAT";
+export const DEFAULT_DIRECT_COST_VAT_OPTIONS = ["Match job VAT", "Yes", "No"];
+
+/**
+ * Normalizes the per-tenant default direct cost placeholder VAT setting.
+ */
+export function parseDefaultDirectCostVat(raw, fallback = DEFAULT_DIRECT_COST_VAT) {
+  if (raw === undefined || raw === null) return fallback;
+  const s = String(raw).trim().toLowerCase();
+  if (!s) return fallback;
+  if (s === "yes" || s === "true" || s === "1") return "Yes";
+  if (s === "no" || s === "false" || s === "0") return "No";
+  if (s === "match" || s === "match job vat" || s === "match_job_vat" || s === "job" || s === "same") {
+    return "Match job VAT";
+  }
+  return fallback;
+}
+
+/**
+ * Resolves the VAT applicability ("Yes" | "No") for a placeholder direct cost.
+ * Priority: explicit override (e.g. inherited from source job) > tenant default > job sales VAT.
+ */
+export function resolveDirectCostPlaceholderVat({
+  directCostVatOverride = "",
+  defaultDirectCostVat = DEFAULT_DIRECT_COST_VAT,
+  jobVat = "Yes",
+} = {}) {
+  const ov = String(directCostVatOverride ?? "").trim().toLowerCase();
+  if (ov === "yes") return "Yes";
+  if (ov === "no") return "No";
+  const policy = parseDefaultDirectCostVat(defaultDirectCostVat, DEFAULT_DIRECT_COST_VAT);
+  if (policy === "Yes") return "Yes";
+  if (policy === "No") return "No";
+  return String(jobVat ?? "").trim().toLowerCase() === "no" ? "No" : "Yes";
+}
+
 export function stripCurrency(v, thousandsSeparator = ",") {
   if (v === null || v === undefined) return "";
   const s = String(v).trim();
@@ -3212,6 +3248,200 @@ export function calculateRenewalDates(startDateStr, endDateStr) {
     renewalStartDate,
     renewalEndDate,
   };
+}
+
+/**
+ * Validates and normalizes inherited placeholder forecasting settings passed from
+ * Duplicate / Add renewal flows into job creation APIs.
+ */
+export function sanitizeInheritedPlaceholderDefaults(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = {};
+
+  const vatNorm = String(raw.directCostVat ?? "").trim().toLowerCase();
+  if (vatNorm === "yes") out.directCostVat = "Yes";
+  else if (vatNorm === "no") out.directCostVat = "No";
+
+  const parseClampedInt = (val, min, max) => {
+    if (val === null || val === undefined || val === "") return null;
+    const n = parseInt(String(val).trim(), 10);
+    if (!Number.isFinite(n) || n < min || n > max) return null;
+    return n;
+  };
+
+  const invSendDay = parseClampedInt(raw.invoiceSendDay, 1, 31);
+  if (invSendDay !== null) out.invoiceSendDay = invSendDay;
+
+  const invDays = parseClampedInt(raw.invoiceDaysToPay, 0, 365);
+  if (invDays !== null) out.invoiceDaysToPay = invDays;
+
+  const expRecDay = parseClampedInt(raw.expenseRecDay, 1, 31);
+  if (expRecDay !== null) out.expenseRecDay = expRecDay;
+
+  const expDays = parseClampedInt(raw.expenseDaysToPay, 0, 365);
+  if (expDays !== null) out.expenseDaysToPay = expDays;
+
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+/**
+ * Extracts placeholder forecasting defaults (direct cost VAT, invoice/expense day-of-month,
+ * and payment terms) from an existing Portal or PMA job so Duplicate / Add renewal
+ * preserves the source job's setup.
+ */
+export function extractCopiedJobPlaceholderDefaults(sourceJob) {
+  if (!sourceJob || typeof sourceJob !== "object") return null;
+
+  const rawInvs = [];
+  const rawExps = [];
+
+  if (Array.isArray(sourceJob.invoices)) {
+    rawInvs.push(...sourceJob.invoices);
+  }
+  if (Array.isArray(sourceJob.invoiceSlots)) {
+    rawInvs.push(...sourceJob.invoiceSlots);
+  }
+  if (Array.isArray(sourceJob.directExpenses)) {
+    rawExps.push(...sourceJob.directExpenses);
+  }
+  if (Array.isArray(sourceJob.expenseSlots)) {
+    rawExps.push(...sourceJob.expenseSlots);
+  }
+  const collectRowSlots = (rows) => {
+    for (const r of rows || []) {
+      if (Array.isArray(r?.invoiceSlots)) rawInvs.push(...r.invoiceSlots);
+      if (Array.isArray(r?.invoices)) rawInvs.push(...r.invoices);
+      if (Array.isArray(r?.expenseSlots)) rawExps.push(...r.expenseSlots);
+      if (Array.isArray(r?.directExpenses)) rawExps.push(...r.directExpenses);
+    }
+  };
+  collectRowSlots(sourceJob.rows);
+  collectRowSlots(sourceJob.varSeriesMonths);
+
+  const nonEmptyInvs = rawInvs.filter(
+    (inv) =>
+      inv &&
+      ((inv.ref && String(inv.ref).trim() !== "") ||
+        (inv.sendDate && String(inv.sendDate).trim() !== "") ||
+        (inv.sentDate && String(inv.sentDate).trim() !== "") ||
+        (inv.amount !== undefined && inv.amount !== "" && Number(String(inv.amount).replace(/[£$€,\s]/g, "")) > 0))
+  );
+  // Prefer placeholder invoices (most representative of recurring forecast template), fallback to any
+  const orderedInvs = [
+    ...nonEmptyInvs.filter((inv) => isPlaceholderInvoice(inv.ref, inv.status)),
+    ...nonEmptyInvs.filter((inv) => !isPlaceholderInvoice(inv.ref, inv.status)),
+  ];
+
+  let invoiceSendDay = null;
+  let invoiceDaysToPay = null;
+  for (const inv of orderedInvs) {
+    if (invoiceSendDay === null) {
+      const sd = parseSheetDate(inv.sendDate || inv.sentDate);
+      if (sd instanceof Date && !Number.isNaN(sd.getTime())) {
+        invoiceSendDay = sd.getDate();
+      }
+    }
+    if (invoiceDaysToPay === null) {
+      const rawDays = inv.days ?? inv.daysToPay;
+      if (rawDays !== undefined && rawDays !== null && String(rawDays).trim() !== "") {
+        const parsed = parseInt(String(rawDays).replace(/[^\d-]/g, ""), 10);
+        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 365) {
+          invoiceDaysToPay = parsed;
+        }
+      }
+    }
+    if (invoiceSendDay !== null && invoiceDaysToPay !== null) break;
+  }
+
+  const nonEmptyExps = rawExps.filter(
+    (exp) =>
+      exp &&
+      ((exp.appId && String(exp.appId).trim() !== "") ||
+        (exp.transactionId && String(exp.transactionId).trim() !== "") ||
+        (exp.desc && String(exp.desc).trim() !== "") ||
+        (exp.description && String(exp.description).trim() !== "") ||
+        (exp.recDate && String(exp.recDate).trim() !== "") ||
+        (exp.date && String(exp.date).trim() !== "") ||
+        (exp.vat && String(exp.vat).trim() !== "") ||
+        (exp.vat_applicable && String(exp.vat_applicable).trim() !== "") ||
+        (exp.amount !== undefined && exp.amount !== "" && Number(String(exp.amount).replace(/[£$€,\s]/g, "")) > 0))
+  );
+  const orderedExps = [
+    ...nonEmptyExps.filter((exp) =>
+      isPlaceholderExpense(exp.appId || exp.transactionId, exp.desc || exp.description, exp.status)
+    ),
+    ...nonEmptyExps.filter(
+      (exp) => !isPlaceholderExpense(exp.appId || exp.transactionId, exp.desc || exp.description, exp.status)
+    ),
+  ];
+
+  let directCostVat = "";
+  let expenseRecDay = null;
+  let expenseDaysToPay = null;
+  for (const exp of orderedExps) {
+    if (!directCostVat) {
+      const v = String(exp.vat ?? exp.vat_applicable ?? "").trim().toLowerCase();
+      if (v === "yes") directCostVat = "Yes";
+      else if (v === "no") directCostVat = "No";
+    }
+    if (expenseRecDay === null) {
+      const rd = parseSheetDate(exp.recDate || exp.date || exp.received_date);
+      if (rd instanceof Date && !Number.isNaN(rd.getTime())) {
+        expenseRecDay = rd.getDate();
+      }
+    }
+    if (expenseDaysToPay === null) {
+      const rawDays = exp.days ?? exp.daysToPay;
+      if (rawDays !== undefined && rawDays !== null && String(rawDays).trim() !== "") {
+        const parsed = parseInt(String(rawDays).replace(/[^\d-]/g, ""), 10);
+        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 365) {
+          expenseDaysToPay = parsed;
+        }
+      }
+    }
+    if (directCostVat && expenseRecDay !== null && expenseDaysToPay !== null) break;
+  }
+
+  return sanitizeInheritedPlaceholderDefaults({
+    directCostVat,
+    invoiceSendDay,
+    invoiceDaysToPay,
+    expenseRecDay,
+    expenseDaysToPay,
+  });
+}
+
+/**
+ * Formats a human-readable recurrence summary for a Pipeline fixed retainer.
+ * E.g. "Repeats monthly from Jun 27 to Sep 27 (4 months) · weighted by 75% likelihood".
+ */
+export function buildPipelineRetainerRecurrenceLabel({ startDate, endDate, noEndDate, likelihood } = {}) {
+  const dStart = parseSheetDate(startDate);
+  if (!(dStart instanceof Date) || Number.isNaN(dStart.getTime())) {
+    return "Repeats monthly across the contract dates";
+  }
+  const monthsShort = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const fmtMmmYy = (d) => `${monthsShort[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}`;
+
+  const startLabel = fmtMmmYy(dStart);
+  const isOngoing = Boolean(noEndDate || !endDate || isNoEndDateSentinel(endDate));
+  const dEnd = !isOngoing ? parseSheetDate(endDate) : null;
+
+  let baseText;
+  if (isOngoing || !(dEnd instanceof Date) || Number.isNaN(dEnd.getTime())) {
+    baseText = `Repeats monthly from ${startLabel} (ongoing)`;
+  } else {
+    const endLabel = fmtMmmYy(dEnd);
+    const monthsCount = Math.max(1, computeInclusiveRetainerMonths(dStart, dEnd));
+    baseText = `Repeats monthly from ${startLabel} to ${endLabel} (${monthsCount} ${monthsCount === 1 ? "month" : "months"})`;
+  }
+
+  const likStr = formatLikelihood(likelihood);
+  const likNum = parseFloat(String(likStr || "").replace(/[%\s]/g, ""));
+  if (likStr && Number.isFinite(likNum) && likNum >= 0 && likNum < 100) {
+    return `${baseText} · weighted by ${likStr} likelihood`;
+  }
+  return baseText;
 }
 
 /**

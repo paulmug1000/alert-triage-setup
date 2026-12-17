@@ -534,6 +534,12 @@ export const MASTER_SHEET_SETTING_NOTES = {
       text: "Number of days forward from today (default 10; set 0 to disable) to push stale unreceived confirmed direct costs, automatic placeholders, and overdue received payment dates. Also controls the delay (in days) after an unreceived expense date is first pushed before raising a stale unreceived expense alert in PMA."
     }
   ],
+  "automation.exp.defaultDirectCostVat": [
+    {
+      source: "Automation setting",
+      text: "Default VAT treatment applied when automatic direct-cost placeholders are created for new jobs or gap-filled by automation ('Match job VAT', 'Yes', or 'No'). Copied and renewed jobs always inherit the source job's direct cost VAT first."
+    }
+  ],
   "automation.exp.amountAndVatMismatch": [
     {
       source: "DirComp!FM5",

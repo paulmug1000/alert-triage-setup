@@ -1,6 +1,11 @@
 import { withRetry } from "./sheetsClient.js";
 import { memoryCache } from "./cacheService.js";
-import { canonicalizeInvoiceStatus, canonicalizeExpenseStatus } from "../utils/helpers.js";
+import {
+  canonicalizeInvoiceStatus,
+  canonicalizeExpenseStatus,
+  DEFAULT_DIRECT_COST_VAT,
+  parseDefaultDirectCostVat,
+} from "../utils/helpers.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { recomputeCrmComparisonInSupabase } from "./masterSyncEngine.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
@@ -35,6 +40,7 @@ export async function getToleranceValues(sheets, masterSheetId, { clientName = "
     expenseLogicMode: "100 at start",
     retainerExpenseDay: 28,
     retainerDurationMode: "Raw date rounding",
+    defaultDirectCostVat: DEFAULT_DIRECT_COST_VAT,
   };
   try {
     const sbCtx = (cleanId || clientName || clientId)
@@ -66,6 +72,7 @@ export async function getToleranceValues(sheets, masterSheetId, { clientName = "
             expenseLogicMode: String(exp.defaultDirectCostDetails || "100 at start").trim(),
             retainerExpenseDay: !isNaN(b106Val) && b106Val > 0 ? b106Val : 28,
             retainerDurationMode: String(adj.retainerDur || "Raw date rounding").trim() || "Raw date rounding",
+            defaultDirectCostVat: parseDefaultDirectCostVat(exp.defaultDirectCostVat, DEFAULT_DIRECT_COST_VAT),
           };
           if (cacheKey) {
             memoryCache.set(cacheKey, relResult, 300);

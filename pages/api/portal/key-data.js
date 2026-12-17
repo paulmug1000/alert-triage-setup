@@ -4,7 +4,15 @@ import { resolveAuthorizedApiTenant } from "../../../services/userPermissions.js
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { parseMoney, formatMoney, normalizeMakingUpCosText, normalizeContractorCashTransaction } from "../../../services/deepDiveHelper.js";
-import { isPlaceholderExpense, isJobCostingStyle, hasActiveCrmIntegration, assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import {
+  isPlaceholderExpense,
+  isJobCostingStyle,
+  hasActiveCrmIntegration,
+  assertTrustedOrigin,
+  sanitizeSpreadsheetTerms,
+  DEFAULT_DIRECT_COST_VAT,
+  parseDefaultDirectCostVat,
+} from "../../../utils/helpers.js";
 import {
   deriveLegacyContractorCategories,
   isContractorCategoryHeader,
@@ -2027,6 +2035,21 @@ export async function buildPortalKeyDataPayload({
     isJobCosting,
   });
   const crmOverridesByCode = serializeCrmOverridesForClient(crmOverridesMap, { isPortal: true });
+  const autoCfg = portalSalTki?.automation_config || {};
+  const placeholderDefaults = {
+    invoiceLogicMode: String(autoCfg.invoices?.defaultProjectInvoiceDetails || "50-50").trim(),
+    retainerInvoiceDay: parseInt(autoCfg.invoices?.defaultRetainerInvoiceDate, 10) || 28,
+    defaultDaysToPay: (() => {
+      const v = parseInt(autoCfg.invoices?.defaultDaysToPay, 10);
+      return !Number.isNaN(v) && v >= 0 && v <= 365 ? v : 30;
+    })(),
+    expenseLogicMode: String(autoCfg.expenses?.defaultDirectCostDetails || "100 at start").trim(),
+    retainerExpenseDay: parseInt(autoCfg.expenses?.defaultRetainerExpenseDate, 10) || 28,
+    defaultDirectCostVat: parseDefaultDirectCostVat(
+      autoCfg.expenses?.defaultDirectCostVat,
+      DEFAULT_DIRECT_COST_VAT
+    ),
+  };
 
   const keyDataPayload = {
     _horizonV: 3,
@@ -2141,6 +2164,7 @@ export async function buildPortalKeyDataPayload({
       standardChargeOutRate,
       contractorDayRate,
       commissionsEnabled,
+      placeholderDefaults,
     },
     splitEnabled,
     splitMethod,
@@ -2164,6 +2188,7 @@ export async function buildPortalKeyDataPayload({
       standardChargeOutRate,
       contractorDayRate,
       commissionsEnabled,
+      placeholderDefaults,
     },
   };
 

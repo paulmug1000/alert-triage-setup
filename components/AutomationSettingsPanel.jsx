@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
 import HelpTooltip from "./HelpTooltip";
 import {
+  DEFAULT_DIRECT_COST_VAT,
+  DEFAULT_DIRECT_COST_VAT_OPTIONS,
+} from "../utils/helpers";
+import {
   EXPENSE_SYNC_RULE_CATALOG,
   INVOICE_SYNC_RULE_CATALOG,
   applyUnifiedCrmStageRuleEdit,
@@ -36,6 +40,7 @@ const ALWAYS_VISIBLE_AUTOMATION_IDS = new Set([
   "setting-automation-inv-defaultDaysToPay",
   "setting-automation-exp-presets",
   "setting-automation-exp-defaultDirectCostDetails",
+  "setting-automation-exp-defaultDirectCostVat",
   "setting-automation-crm-presets",
 ]);
 
@@ -720,6 +725,7 @@ export default function AutomationSettingsPanel({
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "10px" }}>
           {renderSelectField("Default direct cost receiving", automation?.expenses?.defaultDirectCostDetails || DEFAULT_INVOICING_DETAILS_OPTIONS[2], DEFAULT_INVOICING_DETAILS_OPTIONS, (v) => updateSectionField("expenses", "defaultDirectCostDetails", v), { cell: "DataChgAlert!B105", noteKey: "automation.exp.defaultDirectCostDetails", settingId: "setting-automation-exp-defaultDirectCostDetails" })}
+          {renderSelectField("Default direct cost VAT", automation?.expenses?.defaultDirectCostVat || DEFAULT_DIRECT_COST_VAT, DEFAULT_DIRECT_COST_VAT_OPTIONS, (v) => updateSectionField("expenses", "defaultDirectCostVat", v), { noteKey: "automation.exp.defaultDirectCostVat", settingId: "setting-automation-exp-defaultDirectCostVat" })}
         </div>
 
         {renderDrawerToggle({

@@ -21,6 +21,7 @@ import {
   toSheetDateFormat,
   isPlaceholderInvoice,
   isPlaceholderExpense,
+  resolveDirectCostPlaceholderVat,
 } from "../../utils/helpers.js";
 
 if (typeof window !== "undefined") {
@@ -988,6 +989,10 @@ export function rebalanceJobExpensePlaceholders({
         invDateSource = new Date(now.getFullYear(), now.getMonth(), 5);
       }
       const periodVat = normalizeStr_(p?.metadata?.childCols?.["34"] ?? p?.vat_applicable) || parentVat;
+      const defaultExpVat = resolveDirectCostPlaceholderVat({
+        defaultDirectCostVat: tolerances?.defaultDirectCostVat,
+        jobVat: periodVat === "Yes" || periodVat === "No" ? periodVat : parentVat,
+      });
 
       outExps.push(...rowNonAutos);
 
@@ -1007,7 +1012,7 @@ export function rebalanceJobExpensePlaceholders({
             slot_index: rowNonAutos.length,
             description: "Placeholder Entry - Retainer Direct Cost",
             amount: rowGap,
-            vat_applicable: periodVat === "Yes" || periodVat === "No" ? periodVat : parentVat,
+            vat_applicable: defaultExpVat,
             received_date: targetDt,
             days_to_pay: defDays,
             status: "",
@@ -1096,7 +1101,12 @@ export function rebalanceJobExpensePlaceholders({
     const parsedDays = parseInt(String(existingAuto?.days_to_pay ?? "").replace(/[^\d-]/g, ""), 10);
     const targetDp = !Number.isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365 ? parsedDays : defDays;
     const targetVat =
-      existingAuto?.vat_applicable === "Yes" || existingAuto?.vat_applicable === "No" ? existingAuto.vat_applicable : parentVat;
+      existingAuto?.vat_applicable === "Yes" || existingAuto?.vat_applicable === "No"
+        ? existingAuto.vat_applicable
+        : resolveDirectCostPlaceholderVat({
+            defaultDirectCostVat: tolerances?.defaultDirectCostVat,
+            jobVat: parentVat,
+          });
     const targetId = existingAuto?.external_app_id ? normalizeStr_(existingAuto.external_app_id) : generateAutoPlaceholderRef("PLACE-EXP");
 
     const nextExp = existingAuto
@@ -1231,7 +1241,12 @@ export function rebalanceJobExpensePlaceholders({
     const effectiveDays =
       !Number.isNaN(parsedExistingDays) && parsedExistingDays > 0 && parsedExistingDays <= 365 ? parsedExistingDays : daysToPayVal;
     const effectiveVat =
-      existingAuto?.vat_applicable === "Yes" || existingAuto?.vat_applicable === "No" ? existingAuto.vat_applicable : parentVat;
+      existingAuto?.vat_applicable === "Yes" || existingAuto?.vat_applicable === "No"
+        ? existingAuto.vat_applicable
+        : resolveDirectCostPlaceholderVat({
+            defaultDirectCostVat: tolerances?.defaultDirectCostVat,
+            jobVat: parentVat,
+          });
 
     const nextExp = existingAuto
       ? {

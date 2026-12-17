@@ -79,6 +79,7 @@ import {
   DEFAULT_STALE_PUSH_DAYS,
   isJobCostingStyle,
   parseStalePushDays,
+  resolveDirectCostPlaceholderVat,
 } from "../../utils/helpers.js";
 import {
   sumRealReceivedJobExpenses,
@@ -1319,8 +1320,13 @@ function isCellEmptyStr_(v) {
 function createNewPlaceholderExpenseObj_(
   repo,
   job,
-  { amount, receivedDate, desc, rowOffset = null, slotIndex = null, slotOrder = 0, retainerPeriodId = null }
+  { amount, receivedDate, desc, rowOffset = null, slotIndex = null, slotOrder = 0, retainerPeriodId = null, vatApplicable = null }
 ) {
+  const resolvedVat = resolveDirectCostPlaceholderVat({
+    directCostVatOverride: vatApplicable,
+    defaultDirectCostVat: (repo?.tenantKeyInfo || repo?.tki)?.automation_config?.expenses?.defaultDirectCostVat,
+    jobVat: job?.vat_applicable,
+  });
   return {
     id: repo.newUuid(),
     client_id: repo.clientId,
@@ -1333,7 +1339,7 @@ function createNewPlaceholderExpenseObj_(
     slot_order: slotOrder,
     description: desc || "Placeholder - Direct Cost",
     amount: round2_(amount),
-    vat_applicable: "No",
+    vat_applicable: resolvedVat,
     received_date: receivedDate || "",
     days_to_pay: 30,
     status: "",

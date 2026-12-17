@@ -3,9 +3,7 @@ import HelpTooltip from "../HelpTooltip";
 
 /**
  * Top navigation tabs for PMA > Alerts:
- *   Alerts | Overdue invoices | Stale pipeline | Ignored (Admin only)
- * Operational tabs ("Overdue invoices", "Stale pipeline") use neutral pills and
- * never contribute to the red PMA nav Alerts badge.
+ *   Alerts | Snoozed | Actioned | Ignored (Admin only)
  */
 export default function AlertsTopTabBar({
   activeTab = "alerts",
@@ -13,8 +11,6 @@ export default function AlertsTopTabBar({
   alertsCount = null,
   snoozedCount = null,
   actionedCount = null,
-  overdueCount = null,
-  staleCount = null,
   ignoredCount = null,
   isAdmin = false,
 }) {
@@ -22,8 +18,6 @@ export default function AlertsTopTabBar({
     { key: "alerts", label: "Alerts", count: alertsCount, tone: "alerts" },
     { key: "snoozed", label: "Snoozed", count: snoozedCount, tone: "snoozed" },
     { key: "actioned", label: "Actioned", count: actionedCount, tone: "neutral" },
-    { key: "overdue", label: "Overdue invoices", count: overdueCount, tone: "neutral" },
-    { key: "stale", label: "Stale pipeline", count: staleCount, tone: "neutral" },
     ...(isAdmin ? [{ key: "ignored", label: "Ignored", count: ignoredCount, tone: "neutral" }] : []),
   ];
 

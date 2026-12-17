@@ -23,6 +23,8 @@ import {
   parseStalePushDays,
   DEFAULT_AUTO_MATCH_DRAFTS,
   parseAutoMatchDrafts,
+  DEFAULT_DIRECT_COST_VAT,
+  parseDefaultDirectCostVat,
 } from "../utils/helpers.js";
 import { assertExternalCrmSpreadsheet } from "./googleSheetService.js";
 import { clearAllClientsMemoryCache } from "./workspaces.js";
@@ -508,6 +510,10 @@ function fmtAutoMatchDrafts_(raw) {
   return parseAutoMatchDrafts(raw, DEFAULT_AUTO_MATCH_DRAFTS);
 }
 
+function fmtDefaultDirectCostVat_(raw) {
+  return parseDefaultDirectCostVat(raw, DEFAULT_DIRECT_COST_VAT);
+}
+
 function buildSettingsObjectFromRelational_({
   clientName,
   masterSheetId,
@@ -872,6 +878,7 @@ function buildSettingsObjectFromRelational_({
         handlingMethod: String(auto.expenses?.handlingMethod || "Look for slot").trim(),
         monthTolerance: String(auto.expenses?.monthTolerance || "0").trim(),
         stalePushDays: fmtPushDaysSetting_(auto.expenses?.stalePushDays),
+        defaultDirectCostVat: fmtDefaultDirectCostVat_(auto.expenses?.defaultDirectCostVat),
         discrepancies: {
           missingCost: String(auto.expenses?.discrepancies?.missingCost || "Include").trim(),
           duplicateAppId: String(auto.expenses?.discrepancies?.duplicateAppId || "Ignore").trim(),
@@ -1620,6 +1627,7 @@ export async function getClientSettings({
         handlingMethod: String(dcaExp[11]?.[7] || "Look for slot").trim(),   // H111
         monthTolerance: String(dcaExp[11]?.[9] || "0").trim(),      // J111
         stalePushDays: fmtPushDaysSetting_(legacyAuto.expenses?.stalePushDays),
+        defaultDirectCostVat: fmtDefaultDirectCostVat_(legacyAuto.expenses?.defaultDirectCostVat),
         discrepancies: {
           missingCost: String(dcaExp[11]?.[1] || "Include").trim(),     // B111
           duplicateAppId: String(dcaExp[12]?.[1] || "Ignore").trim(),   // B112
@@ -2502,6 +2510,7 @@ async function saveClientSettingsRelational_({
         ...(exp.handlingMethod !== undefined ? { handlingMethod: sTrim(exp.handlingMethod) } : {}),
         ...(exp.monthTolerance !== undefined ? { monthTolerance: sTrim(exp.monthTolerance) } : {}),
         ...(exp.stalePushDays !== undefined ? { stalePushDays: fmtPushDaysSetting_(exp.stalePushDays) } : {}),
+        ...(exp.defaultDirectCostVat !== undefined ? { defaultDirectCostVat: fmtDefaultDirectCostVat_(exp.defaultDirectCostVat) } : {}),
         ...(exp.discrepancies ? {
           discrepancies: {
             ...prevD,
@@ -3693,7 +3702,8 @@ export async function saveClientSettings({
   const hasStalePushUpdates =
     settings.automation?.invoices?.stalePushDays !== undefined ||
     settings.automation?.invoices?.autoMatchDrafts !== undefined ||
-    settings.automation?.expenses?.stalePushDays !== undefined;
+    settings.automation?.expenses?.stalePushDays !== undefined ||
+    settings.automation?.expenses?.defaultDirectCostVat !== undefined;
   const hasPulseFlagUpdates = Boolean(updatedPulseFlags && Object.keys(updatedPulseFlags).length > 0);
   const hasCommMapUpdate = Boolean(
     settings.crm?.commissionFieldMappings && typeof settings.crm.commissionFieldMappings === "object"
@@ -3745,10 +3755,18 @@ export async function saveClientSettings({
                   : {}),
               };
             }
-            if (settings.automation?.expenses?.stalePushDays !== undefined) {
+            if (
+              settings.automation?.expenses?.stalePushDays !== undefined ||
+              settings.automation?.expenses?.defaultDirectCostVat !== undefined
+            ) {
               nextAuto.expenses = {
                 ...(existingAuto.expenses || {}),
-                stalePushDays: fmtPushDaysSetting_(settings.automation.expenses.stalePushDays),
+                ...(settings.automation?.expenses?.stalePushDays !== undefined
+                  ? { stalePushDays: fmtPushDaysSetting_(settings.automation.expenses.stalePushDays) }
+                  : {}),
+                ...(settings.automation?.expenses?.defaultDirectCostVat !== undefined
+                  ? { defaultDirectCostVat: fmtDefaultDirectCostVat_(settings.automation.expenses.defaultDirectCostVat) }
+                  : {}),
               };
             }
             tkiPatch.automation_config = nextAuto;

@@ -10,6 +10,11 @@ import {
   computeClientVisibleAlertCount,
 } from "../utils/helpers";
 import { getCrmToolType } from "../utils/integrationsBadge";
+import { formatMoney as formatDeepMoney } from "../services/deepDiveHelper";
+
+function formatHomeMoney(amount, symbol = "£", thousandsSep = ",") {
+  return formatDeepMoney(Number(amount) || 0, 2, symbol || "£", thousandsSep || ",");
+}
 
 function resolveCrmStatus(crmTool, statusObj = {}) {
   const crmToolKey = getCrmToolType(crmTool, statusObj.integrations);
@@ -98,7 +103,16 @@ export default function HomeView({
   executionControls = null,
   savingExecutionControl = null,
   executionControlsError = "",
-  onToggleExecutionControl
+  onToggleExecutionControl,
+  overdueInvoicesSummary = null,
+  overdueInvoicesLoading = false,
+  overdueInvoicesError = "",
+  stalePipelineSummary = null,
+  stalePipelineLoading = false,
+  stalePipelineError = "",
+  onRefreshOperationalSummaries = null,
+  onGoToClientOverdueInvoices = null,
+  onGoToClientStalePipeline = null,
 }) {
   const [searchTerm, setSearchTerm] = useState("");
   const [localIntegrationsData, setLocalIntegrationsData] = useState([]);
@@ -248,6 +262,76 @@ export default function HomeView({
   const isTestOnlyBanner = useMemo(() => {
     return adminSystemIssues.length > 0 && adminSystemIssues.every((iss) => Boolean(iss?.isTestClient));
   }, [adminSystemIssues]);
+
+  const overdueClientRows = useMemo(() => {
+    let list = (Array.isArray(overdueInvoicesSummary?.byClient) ? overdueInvoicesSummary.byClient : []).filter(
+      (r) => r?.clientName && isUserAuthorizedForClient(user, r.clientName)
+    );
+    if (managedClient?.clientName) {
+      const targetLower = managedClient.clientName.toLowerCase();
+      list = list.filter((r) => String(r.clientName || "").toLowerCase() === targetLower);
+    } else {
+      list = list.filter((r) => String(r.clientName || "").trim().toUpperCase() !== "APPTEST");
+    }
+    return list;
+  }, [overdueInvoicesSummary, user, managedClient]);
+
+  const stalePipelineClientRows = useMemo(() => {
+    let list = (Array.isArray(stalePipelineSummary?.byClient) ? stalePipelineSummary.byClient : []).filter(
+      (r) => r?.clientName && isUserAuthorizedForClient(user, r.clientName)
+    );
+    if (managedClient?.clientName) {
+      const targetLower = managedClient.clientName.toLowerCase();
+      list = list.filter((r) => String(r.clientName || "").toLowerCase() === targetLower);
+    } else {
+      list = list.filter((r) => String(r.clientName || "").trim().toUpperCase() !== "APPTEST");
+    }
+    return list;
+  }, [stalePipelineSummary, user, managedClient]);
+
+  const overdueTotals = useMemo(() => {
+    let count = 0;
+    let net = 0;
+    let gross = 0;
+    const currencies = new Set();
+    let sampleMeta = { symbol: "£", sep: "," };
+    for (const r of overdueClientRows) {
+      count += Number(r.count) || 0;
+      net += Number(r.netAmountDue) || 0;
+      gross += Number(r.grossAmountDue) || 0;
+      currencies.add(r.currencyCode || "GBP");
+      sampleMeta = { symbol: r.currencySymbol || "£", sep: r.thousandsSeparator || "," };
+    }
+    return {
+      count,
+      net: Math.round(net * 100) / 100,
+      gross: Math.round(gross * 100) / 100,
+      singleCurrency: currencies.size === 1,
+      ...sampleMeta,
+    };
+  }, [overdueClientRows]);
+
+  const staleTotals = useMemo(() => {
+    let count = 0;
+    let weighted = 0;
+    let unweighted = 0;
+    const currencies = new Set();
+    let sampleMeta = { symbol: "£", sep: "," };
+    for (const r of stalePipelineClientRows) {
+      count += Number(r.count) || 0;
+      weighted += Number(r.totalWeightedRevenue) || 0;
+      unweighted += Number(r.totalRevenue) || 0;
+      currencies.add(r.currencyCode || "GBP");
+      sampleMeta = { symbol: r.currencySymbol || "£", sep: r.thousandsSeparator || "," };
+    }
+    return {
+      count,
+      weighted: Math.round(weighted * 100) / 100,
+      unweighted: Math.round(unweighted * 100) / 100,
+      singleCurrency: currencies.size === 1,
+      ...sampleMeta,
+    };
+  }, [stalePipelineClientRows]);
 
   if (effectiveClients.length === 0 && !managedClient) {
     return <PmaHomeSkeleton />;
@@ -833,6 +917,367 @@ export default function HomeView({
             <span>Go to client notes</span>
             <span style={{ fontSize: "14px" }}>→</span>
           </a>
+        </div>
+      </div>
+
+      {/* 2. Per-client operational watchlists (Overdue invoices & Stale pipeline) */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 380px), 1fr))", gap: "18px", marginBottom: "28px" }}>
+        {/* 2A. Overdue invoices summary */}
+        <div
+          style={{
+            background: "#FFFFFF",
+            borderRadius: "12px",
+            border: "1px solid #E2E8F0",
+            padding: "20px 22px",
+            boxShadow: "0 1px 3px rgba(0,0,0,0.04)",
+            display: "flex",
+            flexDirection: "column",
+            gap: "12px",
+            minWidth: 0,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px", flexWrap: "wrap" }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <h2 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#0F172A" }}>
+                  Overdue invoices
+                </h2>
+                {overdueTotals.count > 0 && (
+                  <span style={{ background: "#FEE2E2", color: "#B91C1C", border: "1px solid #FECACA", padding: "1px 8px", borderRadius: "12px", fontSize: "11px", fontWeight: "700" }}>
+                    {overdueTotals.count} overdue
+                  </span>
+                )}
+              </div>
+              <p style={{ margin: "4px 0 0 0", fontSize: "12.5px", color: "#64748B" }}>
+                Unpaid invoices past their due date.
+              </p>
+            </div>
+            {typeof onRefreshOperationalSummaries === "function" && (
+              <button
+                type="button"
+                className="triage-btn"
+                onClick={() => onRefreshOperationalSummaries("overdue")}
+                disabled={overdueInvoicesLoading}
+                style={{
+                  background: "#F8FAFC",
+                  color: "#475569",
+                  border: "1px solid #CBD5E1",
+                  borderRadius: "6px",
+                  padding: "5px 10px",
+                  fontSize: "12px",
+                  fontWeight: "600",
+                  cursor: overdueInvoicesLoading ? "wait" : "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {overdueInvoicesLoading ? "Refreshing..." : "Refresh"}
+              </button>
+            )}
+          </div>
+
+          {overdueInvoicesError ? (
+            <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", borderRadius: "8px", padding: "12px 14px", color: "#991B1B", fontSize: "13px" }}>
+              {overdueInvoicesError}
+            </div>
+          ) : overdueInvoicesLoading && !overdueInvoicesSummary ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px", padding: "6px 0" }}>
+              {[1, 2, 3].map((idx) => (
+                <Skeleton key={idx} width="100%" height="28px" borderRadius="6px" />
+              ))}
+            </div>
+          ) : overdueClientRows.length === 0 ? (
+            <div style={{ background: "#F0FDF4", border: "1px solid #BBF7D0", borderRadius: "8px", padding: "12px 14px", color: "#166534", fontSize: "13px", display: "flex", alignItems: "center", gap: "8px" }}>
+              <span style={{ fontWeight: "700" }}>✓</span>
+              <span>
+                {managedClient?.clientName
+                  ? `No overdue invoices for ${managedClient.clientName}.`
+                  : "No overdue invoices across your active clients."}
+              </span>
+            </div>
+          ) : (
+            <div style={{ overflowX: "auto", overflowY: "auto", maxHeight: "340px", border: "1px solid #E2E8F0", borderRadius: "8px", WebkitOverflowScrolling: "touch" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px", textAlign: "left" }}>
+                <thead>
+                  <tr style={{ background: "#F8FAFC", borderBottom: "1px solid #E2E8F0", color: "#475569", fontSize: "11px", position: "sticky", top: 0, zIndex: 1 }}>
+                    {!managedClient && <th style={{ padding: "8px 10px", fontWeight: "700", whiteSpace: "nowrap" }}>Client</th>}
+                    <th style={{ padding: "8px 10px", fontWeight: "700", textAlign: "right", whiteSpace: "nowrap" }}>Overdue</th>
+                    <th style={{ padding: "8px 10px", fontWeight: "700", textAlign: "right", whiteSpace: "nowrap" }}>Oldest</th>
+                    <th style={{ padding: "8px 10px", fontWeight: "700", textAlign: "right", whiteSpace: "nowrap" }}>Net</th>
+                    <th style={{ padding: "8px 10px", fontWeight: "700", textAlign: "right", whiteSpace: "nowrap" }}>Gross</th>
+                    <th style={{ padding: "8px 10px", fontWeight: "700", textAlign: "right", whiteSpace: "nowrap" }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {overdueClientRows.map((row, idx) => {
+                    const severe = (Number(row.maxDaysOverdue) || 0) > 60;
+                    const invoicesHref = `/pma?nav=invoices&subtab=byInvoiceNo&filter=overdue&client=${encodeURIComponent(row.clientName)}`;
+                    return (
+                      <tr key={row.clientId || row.clientName || idx} style={{ borderBottom: "1px solid #F1F5F9", background: idx % 2 === 0 ? "#FFFFFF" : "#FAFAFA" }}>
+                        {!managedClient && (
+                          <td style={{ padding: "8px 10px", fontWeight: "600", color: "#0F172A", whiteSpace: "nowrap" }}>
+                            {row.clientName}
+                          </td>
+                        )}
+                        <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#1E293B", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                          {row.count}
+                        </td>
+                        <td style={{ padding: "8px 10px", textAlign: "right", whiteSpace: "nowrap" }}>
+                          <span
+                            style={{
+                              display: "inline-block",
+                              padding: "1px 7px",
+                              borderRadius: "10px",
+                              fontSize: "11px",
+                              fontWeight: "700",
+                              background: severe ? "#FEF2F2" : "#FFFBEB",
+                              color: severe ? "#B91C1C" : "#B45309",
+                              border: `1px solid ${severe ? "#FECACA" : "#FDE68A"}`,
+                            }}
+                          >
+                            {row.maxDaysOverdue}d
+                          </span>
+                        </td>
+                        <td style={{ padding: "8px 10px", textAlign: "right", color: "#334155", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                          {formatHomeMoney(row.netAmountDue, row.currencySymbol, row.thousandsSeparator)}
+                        </td>
+                        <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#0F172A", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                          {formatHomeMoney(row.grossAmountDue, row.currencySymbol, row.thousandsSeparator)}
+                        </td>
+                        <td style={{ padding: "8px 10px", textAlign: "right", whiteSpace: "nowrap" }}>
+                          <a
+                            href={invoicesHref}
+                            className="triage-btn"
+                            onClick={(e) => {
+                              if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                                e.preventDefault();
+                                onGoToClientOverdueInvoices?.(row.clientName);
+                              }
+                            }}
+                            style={{
+                              background: "#F1F5F9",
+                              color: "#0047AB",
+                              border: "1px solid #CBD5E1",
+                              borderRadius: "4px",
+                              padding: "3px 8px",
+                              fontSize: "11px",
+                              fontWeight: "600",
+                              textDecoration: "none",
+                              display: "inline-block",
+                            }}
+                          >
+                            View →
+                          </a>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                {overdueClientRows.length > 1 && (
+                  <tfoot>
+                    <tr style={{ background: "#F8FAFC", borderTop: "1px solid #CBD5E1", fontWeight: "700", color: "#0F172A" }}>
+                      {!managedClient && <td style={{ padding: "8px 10px", whiteSpace: "nowrap" }}>Total ({overdueClientRows.length} clients)</td>}
+                      <td style={{ padding: "8px 10px", textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{overdueTotals.count}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", color: "#94A3B8" }}>—</td>
+                      {overdueTotals.singleCurrency ? (
+                        <>
+                          <td style={{ padding: "8px 10px", textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                            {formatHomeMoney(overdueTotals.net, overdueTotals.symbol, overdueTotals.sep)}
+                          </td>
+                          <td style={{ padding: "8px 10px", textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                            {formatHomeMoney(overdueTotals.gross, overdueTotals.symbol, overdueTotals.sep)}
+                          </td>
+                        </>
+                      ) : (
+                        <td colSpan={2} style={{ padding: "8px 10px", textAlign: "right", color: "#64748B", fontWeight: "500", fontSize: "11.5px" }}>
+                          Mixed currencies
+                        </td>
+                      )}
+                      <td style={{ padding: "8px 10px" }} />
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          )}
+        </div>
+
+        {/* 2B. Stale pipeline summary */}
+        <div
+          style={{
+            background: "#FFFFFF",
+            borderRadius: "12px",
+            border: "1px solid #E2E8F0",
+            padding: "20px 22px",
+            boxShadow: "0 1px 3px rgba(0,0,0,0.04)",
+            display: "flex",
+            flexDirection: "column",
+            gap: "12px",
+            minWidth: 0,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px", flexWrap: "wrap" }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <h2 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#0F172A" }}>
+                  Stale pipeline
+                </h2>
+                {staleTotals.count > 0 && (
+                  <span style={{ background: "#FEF3C7", color: "#B45309", border: "1px solid #FCD34D", padding: "1px 8px", borderRadius: "12px", fontSize: "11px", fontWeight: "700" }}>
+                    {staleTotals.count} {staleTotals.count === 1 ? "job" : "jobs"}
+                  </span>
+                )}
+              </div>
+              <p style={{ margin: "4px 0 0 0", fontSize: "12.5px", color: "#64748B" }}>
+                Active pipeline jobs whose start date has passed.
+              </p>
+            </div>
+            {typeof onRefreshOperationalSummaries === "function" && (
+              <button
+                type="button"
+                className="triage-btn"
+                onClick={() => onRefreshOperationalSummaries("stale")}
+                disabled={stalePipelineLoading}
+                style={{
+                  background: "#F8FAFC",
+                  color: "#475569",
+                  border: "1px solid #CBD5E1",
+                  borderRadius: "6px",
+                  padding: "5px 10px",
+                  fontSize: "12px",
+                  fontWeight: "600",
+                  cursor: stalePipelineLoading ? "wait" : "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {stalePipelineLoading ? "Refreshing..." : "Refresh"}
+              </button>
+            )}
+          </div>
+
+          {stalePipelineError ? (
+            <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", borderRadius: "8px", padding: "12px 14px", color: "#991B1B", fontSize: "13px" }}>
+              {stalePipelineError}
+            </div>
+          ) : stalePipelineLoading && !stalePipelineSummary ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px", padding: "6px 0" }}>
+              {[1, 2, 3].map((idx) => (
+                <Skeleton key={idx} width="100%" height="28px" borderRadius="6px" />
+              ))}
+            </div>
+          ) : stalePipelineClientRows.length === 0 ? (
+            <div style={{ background: "#F0FDF4", border: "1px solid #BBF7D0", borderRadius: "8px", padding: "12px 14px", color: "#166534", fontSize: "13px", display: "flex", alignItems: "center", gap: "8px" }}>
+              <span style={{ fontWeight: "700" }}>✓</span>
+              <span>
+                {managedClient?.clientName
+                  ? `No stale pipeline jobs for ${managedClient.clientName}.`
+                  : "No stale pipeline jobs across your active clients."}
+              </span>
+            </div>
+          ) : (
+            <div style={{ overflowX: "auto", overflowY: "auto", maxHeight: "340px", border: "1px solid #E2E8F0", borderRadius: "8px", WebkitOverflowScrolling: "touch" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px", textAlign: "left" }}>
+                <thead>
+                  <tr style={{ background: "#F8FAFC", borderBottom: "1px solid #E2E8F0", color: "#475569", fontSize: "11px", position: "sticky", top: 0, zIndex: 1 }}>
+                    {!managedClient && <th style={{ padding: "8px 10px", fontWeight: "700", whiteSpace: "nowrap" }}>Client</th>}
+                    <th style={{ padding: "8px 10px", fontWeight: "700", textAlign: "right", whiteSpace: "nowrap" }}>Stale jobs</th>
+                    <th style={{ padding: "8px 10px", fontWeight: "700", textAlign: "right", whiteSpace: "nowrap" }}>Oldest</th>
+                    <th style={{ padding: "8px 10px", fontWeight: "700", textAlign: "right", whiteSpace: "nowrap" }}>Weighted</th>
+                    <th style={{ padding: "8px 10px", fontWeight: "700", textAlign: "right", whiteSpace: "nowrap" }}>Unweighted</th>
+                    <th style={{ padding: "8px 10px", fontWeight: "700", textAlign: "right", whiteSpace: "nowrap" }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {stalePipelineClientRows.map((row, idx) => {
+                    const severe = (Number(row.maxDaysPastStart) || 0) > 30;
+                    const jobsHref = `/pma?nav=jobs&filter=stale_pipeline&client=${encodeURIComponent(row.clientName)}`;
+                    return (
+                      <tr key={row.clientId || row.clientName || idx} style={{ borderBottom: "1px solid #F1F5F9", background: idx % 2 === 0 ? "#FFFFFF" : "#FAFAFA" }}>
+                        {!managedClient && (
+                          <td style={{ padding: "8px 10px", fontWeight: "600", color: "#0F172A", whiteSpace: "nowrap" }}>
+                            {row.clientName}
+                          </td>
+                        )}
+                        <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#1E293B", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                          {row.count}
+                        </td>
+                        <td style={{ padding: "8px 10px", textAlign: "right", whiteSpace: "nowrap" }}>
+                          <span
+                            style={{
+                              display: "inline-block",
+                              padding: "1px 7px",
+                              borderRadius: "10px",
+                              fontSize: "11px",
+                              fontWeight: "700",
+                              background: severe ? "#FEF2F2" : "#FFFBEB",
+                              color: severe ? "#B91C1C" : "#B45309",
+                              border: `1px solid ${severe ? "#FECACA" : "#FDE68A"}`,
+                            }}
+                          >
+                            {row.maxDaysPastStart}d
+                          </span>
+                        </td>
+                        <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#0F172A", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                          {formatHomeMoney(row.totalWeightedRevenue, row.currencySymbol, row.thousandsSeparator)}
+                        </td>
+                        <td style={{ padding: "8px 10px", textAlign: "right", color: "#64748B", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                          {formatHomeMoney(row.totalRevenue, row.currencySymbol, row.thousandsSeparator)}
+                        </td>
+                        <td style={{ padding: "8px 10px", textAlign: "right", whiteSpace: "nowrap" }}>
+                          <a
+                            href={jobsHref}
+                            className="triage-btn"
+                            onClick={(e) => {
+                              if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                                e.preventDefault();
+                                onGoToClientStalePipeline?.(row.clientName);
+                              }
+                            }}
+                            style={{
+                              background: "#F1F5F9",
+                              color: "#0047AB",
+                              border: "1px solid #CBD5E1",
+                              borderRadius: "4px",
+                              padding: "3px 8px",
+                              fontSize: "11px",
+                              fontWeight: "600",
+                              textDecoration: "none",
+                              display: "inline-block",
+                            }}
+                          >
+                            View →
+                          </a>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                {stalePipelineClientRows.length > 1 && (
+                  <tfoot>
+                    <tr style={{ background: "#F8FAFC", borderTop: "1px solid #CBD5E1", fontWeight: "700", color: "#0F172A" }}>
+                      {!managedClient && <td style={{ padding: "8px 10px", whiteSpace: "nowrap" }}>Total ({stalePipelineClientRows.length} clients)</td>}
+                      <td style={{ padding: "8px 10px", textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{staleTotals.count}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", color: "#94A3B8" }}>—</td>
+                      {staleTotals.singleCurrency ? (
+                        <>
+                          <td style={{ padding: "8px 10px", textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                            {formatHomeMoney(staleTotals.weighted, staleTotals.symbol, staleTotals.sep)}
+                          </td>
+                          <td style={{ padding: "8px 10px", textAlign: "right", whiteSpace: "nowrap", color: "#475569", fontVariantNumeric: "tabular-nums" }}>
+                            {formatHomeMoney(staleTotals.unweighted, staleTotals.symbol, staleTotals.sep)}
+                          </td>
+                        </>
+                      ) : (
+                        <td colSpan={2} style={{ padding: "8px 10px", textAlign: "right", color: "#64748B", fontWeight: "500", fontSize: "11.5px" }}>
+                          Mixed currencies
+                        </td>
+                      )}
+                      <td style={{ padding: "8px 10px" }} />
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          )}
         </div>
       </div>
 

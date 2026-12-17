@@ -32,6 +32,7 @@ import {
   sanitizeSpreadsheetTerms,
   isFixedScheduleRetainer,
   escapeIlikeExact,
+  resolveDirectCostPlaceholderVat,
 } from "../utils/helpers.js";
 import {
   isUserAuthorizedForClient,
@@ -4068,7 +4069,13 @@ export async function adjustJobExpensePlaceholders_(sheets, sheetIdClean, target
             const target = rowEmptySlots[0];
             const cols = slotCols[target.slotNum];
             const rowVat = String(rowArr[34] || "").trim() || parentVat;
-            const targetVat = (target.vatVal === "Yes" || target.vatVal === "No") ? target.vatVal : rowVat;
+            const targetVat =
+              target.vatVal === "Yes" || target.vatVal === "No"
+                ? target.vatVal
+                : resolveDirectCostPlaceholderVat({
+                    defaultDirectCostVat: confirmedRetTols?.defaultDirectCostVat,
+                    jobVat: rowVat,
+                  });
             const targetDt = toSheetDateFormat(invDateSource);
             const parsedExistingDp = parseInt(String(target.dpVal || "").replace(/[^\d-]/g, ""), 10);
             const targetDp = !isNaN(parsedExistingDp) && parsedExistingDp > 0 && parsedExistingDp <= 365 ? parsedExistingDp : defDays;
@@ -4271,7 +4278,13 @@ export async function adjustJobExpensePlaceholders_(sheets, sheetIdClean, target
 
       const targetDesc = "Placeholder Entry - Retainer Direct Cost";
       const targetAmt = gapNeeded;
-      const targetVat = (target.vatVal === "Yes" || target.vatVal === "No") ? target.vatVal : parentVat;
+      const targetVat =
+        target.vatVal === "Yes" || target.vatVal === "No"
+          ? target.vatVal
+          : resolveDirectCostPlaceholderVat({
+              defaultDirectCostVat: tols?.defaultDirectCostVat,
+              jobVat: parentVat,
+            });
       const targetDt = toSheetDateFormat(invDateSource);
       const parsedExistingDp = parseInt(String(target.dpVal || "").replace(/[^\d-]/g, ""), 10);
       const targetDp = !isNaN(parsedExistingDp) && parsedExistingDp > 0 && parsedExistingDp <= 365 ? parsedExistingDp : defDays;
@@ -4487,7 +4500,13 @@ export async function adjustJobExpensePlaceholders_(sheets, sheetIdClean, target
           const dt = toSheetDateFormat(allocations[k].date);
           const parsedExistingDays = parseInt(String(target.currentDays || "").replace(/[^\d-]/g, ""), 10);
           const effectiveDays = (!isNaN(parsedExistingDays) && parsedExistingDays > 0 && parsedExistingDays <= 365) ? parsedExistingDays : daysToPayVal;
-          const effectiveVat = (target.currentVat === "Yes" || target.currentVat === "No") ? target.currentVat : parentVat;
+          const effectiveVat =
+            target.currentVat === "Yes" || target.currentVat === "No"
+              ? target.currentVat
+              : resolveDirectCostPlaceholderVat({
+                  defaultDirectCostVat: tols?.defaultDirectCostVat,
+                  jobVat: parentVat,
+                });
           const rowVals = ["Placeholder Entry - Project Direct Cost", amountToWrite, effectiveVat, dt, effectiveDays, "", autoId];
 
           if (!allRows[target.rowNum - 1]) allRows[target.rowNum - 1] = [];

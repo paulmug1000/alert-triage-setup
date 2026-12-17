@@ -24,6 +24,8 @@ import {
   parseStalePushDays,
   DEFAULT_AUTO_MATCH_DRAFTS,
   parseAutoMatchDrafts,
+  DEFAULT_DIRECT_COST_VAT,
+  parseDefaultDirectCostVat,
 } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
@@ -980,6 +982,7 @@ export function extractTypedKeyInfoFromGrids({
         handlingMethod: dca(111, "H") || "Look for slot",
         monthTolerance: dca(111, "J") || "0",
         stalePushDays: String(parseStalePushDays(automationConfig.expenses?.stalePushDays, DEFAULT_STALE_PUSH_DAYS)),
+        defaultDirectCostVat: parseDefaultDirectCostVat(automationConfig.expenses?.defaultDirectCostVat, DEFAULT_DIRECT_COST_VAT),
         discrepancies: {
           missingCost: dca(111, "B") || "Include",
           duplicateAppId: dca(112, "B") || "Ignore",

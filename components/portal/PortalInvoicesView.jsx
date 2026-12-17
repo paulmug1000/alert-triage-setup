@@ -116,13 +116,54 @@ export default function PortalInvoicesView({
   useViewportTop = false,
   viewInJobsLabel = "View in jobs →",
   showKpis = true,
+  initialFilter = "",
+  initialFilterSeq = 0,
+  onFilterChange = null,
 }) {
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
   const [urlHydratedKey, setUrlHydratedKey] = useState("");
   const { openNotes, openAllNotes, getEntitySummary } = usePulseNotes();
 
-  const [filterType, setFilterType] = useState("all");
+  const [filterType, setFilterType] = useState(() => {
+    if (!syncUrl && initialFilter) {
+      return matchCaseInsensitiveOption(initialFilter, ALLOWED_FILTERS) || "all";
+    }
+    return "all";
+  });
+  const lastExternalSeqRef = useRef(initialFilterSeq);
+  const onFilterChangeRef = useRef(onFilterChange);
+  onFilterChangeRef.current = onFilterChange;
+  const updateFilterType = useCallback(
+    (nextOrUpdater) => {
+      const next = typeof nextOrUpdater === "function" ? nextOrUpdater(filterType) : nextOrUpdater;
+      setFilterType(next);
+      if (!syncUrl && typeof onFilterChangeRef.current === "function") {
+        onFilterChangeRef.current(next);
+      }
+    },
+    [filterType, syncUrl]
+  );
+
+  useEffect(() => {
+    if (syncUrl) return;
+    if (!(initialFilterSeq > 0) || lastExternalSeqRef.current === initialFilterSeq) return;
+    lastExternalSeqRef.current = initialFilterSeq;
+    if (!initialFilter) {
+      setFilterType("all");
+      setCurrentPage(1);
+      return;
+    }
+    const matched = matchCaseInsensitiveOption(initialFilter, ALLOWED_FILTERS);
+    if (matched) {
+      if (matched === "paid") setShowPaidInvoices(true);
+      setFilterType(matched);
+      setCurrentPage(1);
+    } else {
+      setFilterType("all");
+      setCurrentPage(1);
+    }
+  }, [syncUrl, initialFilter, initialFilterSeq]);
   const [periodPreset, setPeriodPreset] = useState("all");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
@@ -803,7 +844,7 @@ export default function PortalInvoicesView({
           type="button"
           className="portal-kpi-card"
           onClick={() => {
-            setFilterType((prev) => (prev === "awaiting" ? "all" : "awaiting"));
+            updateFilterType((prev) => (prev === "awaiting" ? "all" : "awaiting"));
             setCurrentPage(1);
           }}
           style={{
@@ -847,7 +888,7 @@ export default function PortalInvoicesView({
           type="button"
           className="portal-kpi-card"
           onClick={() => {
-            setFilterType((prev) => (prev === "overdue" ? "all" : "overdue"));
+            updateFilterType((prev) => (prev === "overdue" ? "all" : "overdue"));
             setCurrentPage(1);
           }}
           style={{
@@ -927,7 +968,7 @@ export default function PortalInvoicesView({
             <button
               type="button"
               onClick={() => {
-                setFilterType((prev) => (prev === "overdueToSend" ? "all" : "overdueToSend"));
+                updateFilterType((prev) => (prev === "overdueToSend" ? "all" : "overdueToSend"));
                 setCurrentPage(1);
               }}
               style={{
@@ -1186,9 +1227,9 @@ export default function PortalInvoicesView({
                       captureTopVisibleInvoiceAnchor();
                     }
                     setShowPaidInvoices(true);
-                    setFilterType("paid");
+                    updateFilterType("paid");
                   } else {
-                    setFilterType(tab.id);
+                    updateFilterType(tab.id);
                   }
                   setCurrentPage(1);
                 }}
@@ -1213,7 +1254,7 @@ export default function PortalInvoicesView({
           <button
             type="button"
             onClick={() => {
-              setFilterType((prev) => (prev === "overdue" ? "all" : "overdue"));
+              updateFilterType((prev) => (prev === "overdue" ? "all" : "overdue"));
               setCurrentPage(1);
             }}
             style={{
@@ -1233,7 +1274,7 @@ export default function PortalInvoicesView({
           <button
             type="button"
             onClick={() => {
-              setFilterType((prev) => (prev === "overdueToSend" ? "all" : "overdueToSend"));
+              updateFilterType((prev) => (prev === "overdueToSend" ? "all" : "overdueToSend"));
               setCurrentPage(1);
             }}
             style={{
@@ -1254,7 +1295,7 @@ export default function PortalInvoicesView({
             <button
               type="button"
               onClick={() => {
-                setFilterType((prev) => (prev === "unassigned" ? "all" : "unassigned"));
+                updateFilterType((prev) => (prev === "unassigned" ? "all" : "unassigned"));
                 setCurrentPage(1);
               }}
               style={{
@@ -1391,7 +1432,7 @@ export default function PortalInvoicesView({
                   } else {
                     pendingPreserveAnchorRef.current = null;
                     setShowPaidInvoices(false);
-                    if (filterType === "paid") setFilterType("all");
+                    if (filterType === "paid") updateFilterType("all");
                   }
                   setCurrentPage(1);
                 }}
@@ -1535,7 +1576,7 @@ export default function PortalInvoicesView({
                                 pendingPreserveAnchorRef.current = { key: null };
                               }
                               setPeriodPreset("all");
-                              setFilterType("all");
+                              updateFilterType("all");
                               setSearchTerm("");
                               setCurrentPage(1);
                             }}
@@ -2046,7 +2087,7 @@ export default function PortalInvoicesView({
                             pendingPreserveAnchorRef.current = { key: null };
                           }
                           setPeriodPreset("all");
-                          setFilterType("all");
+                          updateFilterType("all");
                           setSearchTerm("");
                           setCurrentPage(1);
                         }}

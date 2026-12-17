@@ -37,8 +37,6 @@ const ViewsScreen = dynamic(() => import("../components/ViewsScreen"), { ssr: fa
 const AppLogView = dynamic(() => import("../components/AppLogView"), { loading: () => <PmaActivitySkeleton /> });
 const ActivityView = dynamic(() => import("../components/ActivityView"), { loading: () => <PmaActivitySkeleton /> });
 const IgnoredAlertsView = dynamic(() => import("../components/IgnoredAlertsView"), { loading: () => <PmaAlertsSkeleton /> });
-const OverdueInvoicesTabView = dynamic(() => import("../components/alerts/OverdueInvoicesTabView"), { ssr: false, loading: () => <PmaAlertsSkeleton /> });
-const StalePipelineTabView = dynamic(() => import("../components/alerts/StalePipelineTabView"), { ssr: false, loading: () => <PmaAlertsSkeleton /> });
 import AlertsTopTabBar from "../components/alerts/AlertsTopTabBar";
 const SnoozedAlertsTabView = dynamic(() => import("../components/alerts/SnoozedAlertsTabView"), { ssr: false, loading: () => <PmaAlertsSkeleton /> });
 const ActionedAlertsTabView = dynamic(() => import("../components/alerts/ActionedAlertsTabView"), { ssr: false, loading: () => <PmaAlertsSkeleton /> });
@@ -177,9 +175,18 @@ function TriageSystemContent({
   const [screen, setScreen] = useState("initial");
   const [activeNav, setActiveNav] = useState(() => {
     const normalizeNav = (n) => (n === "vat" ? "taxes" : n === "tasks" ? "alerts" : n === "client-tasks" ? "clientTasks" : n);
-    if (initialNav) return normalizeNav(initialNav);
+    if (initialNav) {
+      if (initialNav === "alerts" && typeof window !== "undefined") {
+        const t = new URLSearchParams(window.location.search).get("tab") || "";
+        if (t === "overdue" || t === "stale") return "home";
+      }
+      return normalizeNav(initialNav);
+    }
     if (initialQuery && typeof initialQuery === "object") {
       if (initialQuery.integration) return "integrations";
+      if (initialQuery.nav === "alerts" && (initialQuery.tab === "overdue" || initialQuery.tab === "stale")) {
+        return "home";
+      }
       if (initialQuery.nav) return normalizeNav(initialQuery.nav);
       return "home";
     }
@@ -187,8 +194,12 @@ function TriageSystemContent({
       const p = new URLSearchParams(window.location.search);
       if (p.get("integration")) return "integrations";
       const navParam = p.get("nav");
-      if (navParam) return normalizeNav(navParam);
+      const tabParam = p.get("tab") || "";
       const path = window.location.pathname.toLowerCase();
+      if ((navParam === "alerts" || path.includes("/alerts")) && (tabParam === "overdue" || tabParam === "stale")) {
+        return "home";
+      }
+      if (navParam) return normalizeNav(navParam);
       if (path.includes("/alerts")) return "alerts";
     }
     return "home";
@@ -215,9 +226,9 @@ function TriageSystemContent({
     }
     return false;
   });
-  const VALID_ALERTS_TABS = useMemo(() => new Set(["alerts", "snoozed", "actioned", "overdue", "stale", "ignored"]), []);
+  const VALID_ALERTS_TABS = useMemo(() => new Set(["alerts", "snoozed", "actioned", "ignored"]), []);
   const [alertsTab, setAlertsTab] = useState(() => {
-    const allowedTabs = ["alerts", "snoozed", "actioned", "overdue", "stale", "ignored"];
+    const allowedTabs = ["alerts", "snoozed", "actioned", "ignored"];
     if (initialQuery && typeof initialQuery === "object") {
       if (initialQuery.nav === "tasks") {
         return initialQuery.filter === "resolved" ? "actioned" : "snoozed";
@@ -349,10 +360,25 @@ function TriageSystemContent({
       if (query.nav === "tasks") {
         setActiveNav("alerts");
         setAlertsTab(query.filter === "resolved" ? "actioned" : "snoozed");
+      } else if (query.nav === "alerts" && (query.tab === "overdue" || query.tab === "stale")) {
+        setActiveNav("home");
+        setAlertsTab("alerts");
       } else {
         setActiveNav(query.nav === "vat" ? "taxes" : query.nav === "client-tasks" ? "clientTasks" : query.nav);
         if ((query.nav === "alerts" || asPath.toLowerCase().includes("/alerts")) && typeof query.tab === "string" && VALID_ALERTS_TABS.has(query.tab)) {
           setAlertsTab(query.tab);
+        }
+        if (query.nav === "invoices") {
+          setInvoicesDeepLink({
+            subtab: query.subtab === "byInvoiceNo" || query.subtab === "byJob" ? query.subtab : "",
+            filter: typeof query.filter === "string" ? query.filter : "",
+            seq: Date.now(),
+          });
+        } else if (query.nav === "jobs") {
+          setJobsDeepLink({
+            filter: typeof query.filter === "string" ? query.filter : "",
+            seq: Date.now(),
+          });
         }
       }
     }
@@ -411,6 +437,46 @@ function TriageSystemContent({
   const [outgoingsInitialClient, setOutgoingsInitialClient] = useState(null);
   const [editStickyClient, setEditStickyClient] = useState(null);
   const [viewsStickyClient, setViewsStickyClient] = useState(null);
+  const [invoicesDeepLink, setInvoicesDeepLink] = useState(() => {
+    if (initialQuery && typeof initialQuery === "object" && initialQuery.nav === "invoices") {
+      const sub = initialQuery.subtab;
+      return {
+        subtab: sub === "byInvoiceNo" || sub === "byJob" ? sub : "",
+        filter: typeof initialQuery.filter === "string" ? initialQuery.filter : "",
+        seq: 0,
+      };
+    }
+    if (typeof window !== "undefined") {
+      const p = new URLSearchParams(window.location.search);
+      if (p.get("nav") === "invoices") {
+        const sub = p.get("subtab") || "";
+        return {
+          subtab: sub === "byInvoiceNo" || sub === "byJob" ? sub : "",
+          filter: p.get("filter") || "",
+          seq: 0,
+        };
+      }
+    }
+    return { subtab: "", filter: "", seq: 0 };
+  });
+  const [jobsDeepLink, setJobsDeepLink] = useState(() => {
+    if (initialQuery && typeof initialQuery === "object" && initialQuery.nav === "jobs") {
+      return {
+        filter: typeof initialQuery.filter === "string" ? initialQuery.filter : "",
+        seq: 0,
+      };
+    }
+    if (typeof window !== "undefined") {
+      const p = new URLSearchParams(window.location.search);
+      if (p.get("nav") === "jobs") {
+        return {
+          filter: p.get("filter") || "",
+          seq: 0,
+        };
+      }
+    }
+    return { filter: "", seq: 0 };
+  });
   const [activeViewTab, setActiveViewTab] = useState(() => {
     if (initialQuery && typeof initialQuery === "object") {
       return initialQuery.tab || "fyPerformance";
@@ -434,6 +500,12 @@ function TriageSystemContent({
       setEditStickyClient(null);
       setInvoicesInitialClient(null);
       setOutgoingsInitialClient(null);
+    }
+    if (activeNav !== "invoices") {
+      setInvoicesDeepLink({ subtab: "", filter: "", seq: 0 });
+    }
+    if (activeNav !== "jobs") {
+      setJobsDeepLink({ filter: "", seq: 0 });
     }
     if (activeNav !== "views") {
       setViewsStickyClient(null);
@@ -936,9 +1008,13 @@ function TriageSystemContent({
   };
 
   const { ignoredAlerts, isLoadingIgnored, isUnignoring, loadIgnoredAlerts, unignoreAlert } = useIgnoredAlerts(setAcceptError);
-  const [overdueInvoicesCount, setOverdueInvoicesCount] = useState(null);
-  const [stalePipelineCount, setStalePipelineCount] = useState(null);
-  const opCountsLoadedKeyRef = useRef("");
+  const [homeOverdueSummary, setHomeOverdueSummary] = useState(null);
+  const [homeOverdueLoading, setHomeOverdueLoading] = useState(false);
+  const [homeOverdueError, setHomeOverdueError] = useState("");
+  const [homeStaleSummary, setHomeStaleSummary] = useState(null);
+  const [homeStaleLoading, setHomeStaleLoading] = useState(false);
+  const [homeStaleError, setHomeStaleError] = useState("");
+  const homeOpScopeKeyRef = useRef("");
 
   useEffect(() => {
     if (!authChecking && isAuthenticated && !isAdmin && alertsTab === "ignored") {
@@ -952,33 +1028,70 @@ function TriageSystemContent({
     }
   }, [screen, isAdmin, alertsTab]);
 
-  useEffect(() => {
-    if (activeNav !== "alerts" || !isAuthenticated || authChecking || isPulseOnly || user?.isReadOnly) return;
-    const scopeKey = managedClient?.clientName || "*all*";
-    if (opCountsLoadedKeyRef.current === scopeKey) return;
-    opCountsLoadedKeyRef.current = scopeKey;
+  const fetchHomeOperationalSummaries = useCallback(async ({ which = "all", silent = false } = {}) => {
+    if (!isAuthenticated || authChecking || isPulseOnly || user?.isReadOnly) return;
     const clientPayload = managedClient?.clientName ? { clientName: managedClient.clientName } : {};
+    const runOverdue = which === "all" || which === "overdue";
+    const runStale = which === "all" || which === "stale";
 
-    Promise.all([
-      fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_overdue_invoices", countOnly: true, ...clientPayload }),
-      }).then(r => r.json()).catch(() => null),
-      fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_stale_pipeline_jobs", countOnly: true, ...clientPayload }),
-      }).then(r => r.json()).catch(() => null),
-    ]).then(([overRes, staleRes]) => {
-      if (overRes?.success && typeof overRes?.summary?.totalCount === "number") {
-        setOverdueInvoicesCount(overRes.summary.totalCount);
-      }
-      if (staleRes?.success && typeof staleRes?.summary?.totalCount === "number") {
-        setStalePipelineCount(staleRes.summary.totalCount);
-      }
-    }).catch(() => {});
-  }, [activeNav, isAuthenticated, authChecking, isPulseOnly, user?.isReadOnly, managedClient?.clientName]);
+    if (runOverdue) {
+      if (!silent) setHomeOverdueLoading(true);
+      setHomeOverdueError("");
+    }
+    if (runStale) {
+      if (!silent) setHomeStaleLoading(true);
+      setHomeStaleError("");
+    }
+
+    await Promise.all([
+      runOverdue
+        ? fetch("/api/triage", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "get_overdue_invoices", ...clientPayload }),
+          })
+            .then((r) => r.json())
+            .then((res) => {
+              if (res?.success) {
+                setHomeOverdueSummary({ summary: res.summary || null, byClient: Array.isArray(res.byClient) ? res.byClient : [] });
+              } else {
+                setHomeOverdueError(res?.error || "Failed to load overdue invoices.");
+              }
+            })
+            .catch(() => {
+              setHomeOverdueError("Failed to load overdue invoices.");
+            })
+            .finally(() => setHomeOverdueLoading(false))
+        : Promise.resolve(),
+      runStale
+        ? fetch("/api/triage", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "get_stale_pipeline_jobs", summaryOnly: true, ...clientPayload }),
+          })
+            .then((r) => r.json())
+            .then((res) => {
+              if (res?.success) {
+                setHomeStaleSummary({ summary: res.summary || null, byClient: Array.isArray(res.byClient) ? res.byClient : [] });
+              } else {
+                setHomeStaleError(res?.error || "Failed to load stale pipeline jobs.");
+              }
+            })
+            .catch(() => {
+              setHomeStaleError("Failed to load stale pipeline jobs.");
+            })
+            .finally(() => setHomeStaleLoading(false))
+        : Promise.resolve(),
+    ]);
+  }, [isAuthenticated, authChecking, isPulseOnly, user?.isReadOnly, managedClient?.clientName]);
+
+  useEffect(() => {
+    if (activeNav !== "home" || !isAuthenticated || authChecking || isPulseOnly || user?.isReadOnly) return;
+    const scopeKey = managedClient?.clientName || "*all*";
+    const sameScope = homeOpScopeKeyRef.current === scopeKey;
+    homeOpScopeKeyRef.current = scopeKey;
+    fetchHomeOperationalSummaries({ which: "all", silent: sameScope });
+  }, [activeNav, isAuthenticated, authChecking, isPulseOnly, user?.isReadOnly, managedClient?.clientName, fetchHomeOperationalSummaries]);
 
   const handleSelectAlertsTab = useCallback((nextTab) => {
     if (!VALID_ALERTS_TABS.has(nextTab)) return;
@@ -1305,8 +1418,37 @@ function TriageSystemContent({
   const handleNavTools = () => navigateWithGuard(() => { setEomSubView("overview"); setActiveNav("tools"); loadClients(); });
   const handleNavOutgoings = () => navigateWithGuard(() => { setActiveNav("outgoings"); loadClients(true); });
   const handleNavPassThrough = () => navigateWithGuard(() => { setActiveNav("passthrough"); loadClients(true); });
-  const handleNavInvoices = () => navigateWithGuard(() => { setActiveNav("invoices"); loadClients(); });
-  const handleNavJobs = () => navigateWithGuard(() => { setActiveNav("jobs"); loadClients(); });
+  const handleNavInvoices = () => navigateWithGuard(() => {
+    setInvoicesDeepLink({ subtab: "", filter: "", seq: Date.now() });
+    setActiveNav("invoices");
+    loadClients();
+  });
+  const handleNavJobs = () => navigateWithGuard(() => {
+    setJobsDeepLink({ filter: "", seq: Date.now() });
+    setActiveNav("jobs");
+    loadClients();
+  });
+  const handleGoToClientOverdueInvoices = (clientName) => navigateWithGuard(() => {
+    fireOutgoingsPullIfPending();
+    loadClients();
+    const resolved = clientName ? resolveFullClient({ clientName }) : null;
+    if (resolved) {
+      setEditStickyClient(resolved);
+      setInvoicesInitialClient(resolved);
+    }
+    setInvoicesDeepLink({ subtab: "byInvoiceNo", filter: "overdue", seq: Date.now() });
+    setActiveNav("invoices");
+  });
+  const handleGoToClientStalePipeline = (clientName) => navigateWithGuard(() => {
+    fireOutgoingsPullIfPending();
+    loadClients();
+    const resolved = clientName ? resolveFullClient({ clientName }) : null;
+    if (resolved) {
+      setEditStickyClient(resolved);
+    }
+    setJobsDeepLink({ filter: "stale_pipeline", seq: Date.now() });
+    setActiveNav("jobs");
+  });
   const handleNavRetainers = () => navigateWithGuard(() => { setActiveNav("retainers"); loadClients(); });
   const handleNavSalaries = () => navigateWithGuard(() => { setActiveNav("salaries"); loadClients(); });
   const handleNavCommissions = () => navigateWithGuard(() => { setActiveNav("commissions"); loadClients(); });
@@ -1428,7 +1570,13 @@ function TriageSystemContent({
         urlClient = managedName;
         if (eomSubView && eomSubView !== "overview") params.set("subview", eomSubView);
       } else if (EDIT_NAV_KEYS.has(normalizedNav)) {
-        urlClient = managedName || stickyEditName;
+        urlClient = managedName || stickyEditName || deepLinkClientRef.current;
+        if (normalizedNav === "invoices") {
+          if (invoicesDeepLink.subtab === "byInvoiceNo") params.set("subtab", "byInvoiceNo");
+          if (invoicesDeepLink.filter && invoicesDeepLink.filter !== "all") params.set("filter", invoicesDeepLink.filter);
+        } else if (normalizedNav === "jobs") {
+          if (jobsDeepLink.filter && jobsDeepLink.filter !== "all") params.set("filter", jobsDeepLink.filter);
+        }
       } else {
         urlClient = managedName;
       }
@@ -1450,7 +1598,7 @@ function TriageSystemContent({
         window.history.replaceState(historyState, "", target);
       }
     }
-  }, [activeNav, activeViewTab, eomSubView, setupEditingProcess, isAdmin, setupClientName, settingsClientName, settingsSection, settingsSubsection, helpArticleId, helpCategory, dbClientName, crossCheckClientName, crossCheckMonth, clientTasksClientName, editStickyClient, viewsStickyClient, managedClient, EDIT_NAV_KEYS, authChecking, isAuthenticated, isPulseOnly, user?.isReadOnly, triageEngine.selectedClient?.clientName, screen, alertsTab]);
+  }, [activeNav, activeViewTab, eomSubView, setupEditingProcess, isAdmin, setupClientName, settingsClientName, settingsSection, settingsSubsection, helpArticleId, helpCategory, dbClientName, crossCheckClientName, crossCheckMonth, clientTasksClientName, editStickyClient, viewsStickyClient, managedClient, EDIT_NAV_KEYS, authChecking, isAuthenticated, isPulseOnly, user?.isReadOnly, triageEngine.selectedClient?.clientName, screen, alertsTab, invoicesDeepLink.subtab, invoicesDeepLink.filter, jobsDeepLink.filter]);
 
   useEffect(() => {
     const onPopState = (e) => {
@@ -1488,9 +1636,26 @@ function TriageSystemContent({
         setCrossCheckMonth(p.get("month") || "");
         const tabParam = e.state?.tab || p.get("tab");
         if (navFromState === "alerts" || (!navFromState && path.includes("/alerts"))) {
-          setAlertsTab(tabParam && VALID_ALERTS_TABS.has(tabParam) ? tabParam : "alerts");
+          if (tabParam === "overdue" || tabParam === "stale") {
+            setActiveNav("home");
+            setAlertsTab("alerts");
+          } else {
+            setAlertsTab(tabParam && VALID_ALERTS_TABS.has(tabParam) ? tabParam : "alerts");
+          }
         } else if (tabParam) {
           setActiveViewTab(tabParam);
+        }
+        if (navFromState === "invoices") {
+          setInvoicesDeepLink({
+            subtab: p.get("subtab") || "",
+            filter: p.get("filter") || "",
+            seq: Date.now(),
+          });
+        } else if (navFromState === "jobs") {
+          setJobsDeepLink({
+            filter: p.get("filter") || "",
+            seq: Date.now(),
+          });
         }
         const subParam = e.state?.subview || p.get("subview") || "overview";
         setEomSubView(VALID_PMA_EOM_SUBVIEWS.has(subParam) ? subParam : "overview");
@@ -1558,16 +1723,26 @@ function TriageSystemContent({
       const path = window.location.pathname.toLowerCase();
       if (initialNav) {
         const normalizedInitial = initialNav === "vat" ? "taxes" : initialNav === "tasks" ? "alerts" : initialNav === "client-tasks" ? "clientTasks" : initialNav;
-        setActiveNav(normalizedInitial);
-        if (initialNav === "tasks") {
-          setAlertsTab(p.get("filter") === "resolved" ? "actioned" : "snoozed");
-        } else if (normalizedInitial === "alerts" && tabParam && VALID_ALERTS_TABS.has(tabParam)) {
-          setAlertsTab(tabParam);
+        if (normalizedInitial === "alerts" && (tabParam === "overdue" || tabParam === "stale")) {
+          setActiveNav("home");
+          setAlertsTab("alerts");
+        } else {
+          setActiveNav(normalizedInitial);
+          if (initialNav === "tasks") {
+            setAlertsTab(p.get("filter") === "resolved" ? "actioned" : "snoozed");
+          } else if (normalizedInitial === "alerts" && tabParam && VALID_ALERTS_TABS.has(tabParam)) {
+            setAlertsTab(tabParam);
+          }
         }
       } else if (path.includes("/alerts") || navParam === "alerts") {
-        setActiveNav("alerts");
-        if (tabParam && VALID_ALERTS_TABS.has(tabParam)) {
-          setAlertsTab(tabParam);
+        if (tabParam === "overdue" || tabParam === "stale") {
+          setActiveNav("home");
+          setAlertsTab("alerts");
+        } else {
+          setActiveNav("alerts");
+          if (tabParam && VALID_ALERTS_TABS.has(tabParam)) {
+            setAlertsTab(tabParam);
+          }
         }
       } else if (navParam === "integrations" || p.get("integration") === "xero") {
         setActiveNav("integrations");
@@ -1784,6 +1959,15 @@ function TriageSystemContent({
           savingExecutionControl={isAdmin ? savingExecutionControl : null}
           executionControlsError={isAdmin ? executionControlsError : ""}
           onToggleExecutionControl={isAdmin ? handleToggleExecutionControl : undefined}
+          overdueInvoicesSummary={homeOverdueSummary}
+          overdueInvoicesLoading={homeOverdueLoading}
+          overdueInvoicesError={homeOverdueError}
+          stalePipelineSummary={homeStaleSummary}
+          stalePipelineLoading={homeStaleLoading}
+          stalePipelineError={homeStaleError}
+          onRefreshOperationalSummaries={(which) => fetchHomeOperationalSummaries({ which: which || "all", silent: false })}
+          onGoToClientOverdueInvoices={handleGoToClientOverdueInvoices}
+          onGoToClientStalePipeline={handleGoToClientStalePipeline}
         />
       );
     }
@@ -1797,8 +1981,6 @@ function TriageSystemContent({
           onSelectTab={handleSelectAlertsTab}
           alertsCount={triageEngine.triageComplete ? (managedClient ? (managedClientAlertCount ?? 0) : currentLiveAlertCount) : null}
           snoozedCount={snoozedTaskCount > 0 ? snoozedTaskCount : null}
-          overdueCount={overdueInvoicesCount}
-          staleCount={stalePipelineCount}
           ignoredCount={Array.isArray(ignoredAlerts) && ignoredAlerts.length > 0 ? ignoredAlerts.length : null}
           isAdmin={isAdmin}
         />
@@ -1860,38 +2042,6 @@ function TriageSystemContent({
             allClients={allOutgoingsClients}
             managedClient={managedClient}
             isAdmin={isAdmin}
-          />
-        );
-      }
-
-      // Operational Tab: Overdue invoices (excluded from red nav Alerts badge)
-      if (effectiveTab === "overdue") {
-        return (
-          <OverdueInvoicesTabView
-            styles={styles}
-            topTabsBar={topAlertsTabBar}
-            allClients={allOutgoingsClients}
-            managedClient={managedClient}
-            isAdmin={isAdmin}
-            user={user}
-            openCreateTaskModal={openSnoozeModal}
-            onCountsLoaded={(cnt) => setOverdueInvoicesCount(cnt)}
-          />
-        );
-      }
-
-      // Operational Tab: Stale pipeline (excluded from red nav Alerts badge)
-      if (effectiveTab === "stale") {
-        return (
-          <StalePipelineTabView
-            styles={styles}
-            topTabsBar={topAlertsTabBar}
-            allClients={allOutgoingsClients}
-            managedClient={managedClient}
-            isAdmin={isAdmin}
-            user={user}
-            openCreateTaskModal={openSnoozeModal}
-            onCountsLoaded={(cnt) => setStalePipelineCount(cnt)}
           />
         );
       }
@@ -2046,6 +2196,15 @@ function TriageSystemContent({
             setEditStickyClient(c);
             if (!c) setInvoicesInitialClient(null);
           }}
+          initialSubTab={invoicesDeepLink.subtab}
+          initialFilter={invoicesDeepLink.filter}
+          initialNavSeq={invoicesDeepLink.seq}
+          onSubTabChange={(nextSub) =>
+            setInvoicesDeepLink((prev) => ({ ...prev, subtab: nextSub || "" }))
+          }
+          onFilterChange={(nextFilter) =>
+            setInvoicesDeepLink((prev) => ({ ...prev, filter: nextFilter && nextFilter !== "all" ? nextFilter : "" }))
+          }
         />
       );
     }
@@ -2208,6 +2367,11 @@ function TriageSystemContent({
           initialClient={editStickyClient}
           onSelectClient={setEditStickyClient}
           isAdmin={isAdmin}
+          initialFilter={jobsDeepLink.filter}
+          initialFilterSeq={jobsDeepLink.seq}
+          onFilterChange={(nextFilter) =>
+            setJobsDeepLink((prev) => ({ ...prev, filter: nextFilter && nextFilter !== "all" ? nextFilter : "" }))
+          }
         />
       );
     }

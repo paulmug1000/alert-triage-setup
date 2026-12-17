@@ -418,18 +418,6 @@ test("Cat85: all PMA Alerts screens, sub-tabs, and HomeView render without TDZ o
         allClients: mockClients,
         isAdmin: true,
       }],
-      ["OverdueInvoicesTabView", "components/alerts/OverdueInvoicesTabView.jsx", {
-        topTabsBar,
-        allClients: mockClients,
-        isAdmin: true,
-        user: adminUser,
-      }],
-      ["StalePipelineTabView", "components/alerts/StalePipelineTabView.jsx", {
-        topTabsBar,
-        allClients: mockClients,
-        isAdmin: true,
-        user: adminUser,
-      }],
       ["IgnoredAlertsView", "components/IgnoredAlertsView.jsx", {
         topTabsBar,
         getFlagName,
@@ -447,6 +435,14 @@ test("Cat85: all PMA Alerts screens, sub-tabs, and HomeView render without TDZ o
         user: adminUser,
         isAdmin: true,
         triageComplete: true,
+        overdueInvoicesSummary: {
+          summary: { totalCount: 1, clientCount: 1, totalNetAmountDue: 1000, totalGrossAmountDue: 1200 },
+          byClient: [{ clientId: "c1", clientName: "Acme Agency", count: 1, maxDaysOverdue: 15, netAmountDue: 1000, grossAmountDue: 1200, currencyCode: "GBP", currencySymbol: "£", thousandsSeparator: "," }],
+        },
+        stalePipelineSummary: {
+          summary: { totalCount: 1, clientCount: 1, pastStartDateCount: 1, totalRevenue: 5000, totalWeightedRevenue: 2500 },
+          byClient: [{ clientId: "c1", clientName: "Acme Agency", count: 1, maxDaysPastStart: 12, totalRevenue: 5000, totalWeightedRevenue: 2500, currencyCode: "GBP", currencySymbol: "£", thousandsSeparator: "," }],
+        },
       }],
     ];
 

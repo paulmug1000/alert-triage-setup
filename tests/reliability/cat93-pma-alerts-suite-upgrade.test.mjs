@@ -470,7 +470,7 @@ test("Cat93.7: overdue invoices aging evaluation & Rule 13 stripping", () => {
   assert.equal(adminRes.items[0].sheetRow, 14);
 });
 
-test("Cat93.8: stale pipeline evaluation, likelihood normalization & Rule 13 stripping", () => {
+test("Cat93.8: stale pipeline evaluation (start date passed only), likelihood normalization & Rule 13 stripping", () => {
   const clientMap = new Map([["c1", { id: "c1", client_name: "Studio One" }]]);
   const pipelineJobs = [
     {
@@ -485,7 +485,19 @@ test("Cat93.8: stale pipeline evaluation, likelihood normalization & Rule 13 str
       likelihood_pct: 0.75, // decimal stored 0..1 -> 75%
       start_date: "2026-11-01", // past today (2026-12-12)
       copied_to_confirmed: "",
-      updated_at: "2026-10-01T10:00:00Z", // >30d untouched too
+      updated_at: "2026-10-01T10:00:00Z",
+    },
+    {
+      id: "pj-future-untouched",
+      client_id: "c1",
+      tab_type: "pipeline",
+      customer_name: "Future Client",
+      job_name: "Q1 Retainer",
+      revenue: 8000,
+      likelihood_pct: 60,
+      start_date: "2027-02-01", // future start date -> NOT stale even if untouched >30d
+      copied_to_confirmed: "",
+      updated_at: "2026-09-01T10:00:00Z",
     },
     {
       id: "pj-0pct",
@@ -522,8 +534,12 @@ test("Cat93.8: stale pipeline evaluation, likelihood normalization & Rule 13 str
   assert.equal(nonAdminRes.summary.totalCount, 1);
   assert.equal(nonAdminRes.items[0].likelihoodPct, 75);
   assert.equal(nonAdminRes.items[0].weightedRevenue, 7500);
-  assert.equal(nonAdminRes.items[0].staleReason, "both");
+  assert.equal(nonAdminRes.items[0].staleReason, "past_start_date");
   assert.equal("sheetRow" in nonAdminRes.items[0], false);
+  assert.equal(nonAdminRes.byClient.length, 1);
+  assert.equal(nonAdminRes.byClient[0].clientName, "Studio One");
+  assert.equal(nonAdminRes.byClient[0].totalWeightedRevenue, 7500);
+  assert.equal(nonAdminRes.byClient[0].totalRevenue, 10000);
 
   const adminRes = evaluateStalePipelineJobsRows_({
     pipelineJobs,

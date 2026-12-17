@@ -55,7 +55,12 @@ export default function InvoicesView({
   onClearManagedClient,
   initialClient,
   onSelectClient,
-  isModalOverlay = false
+  isModalOverlay = false,
+  initialSubTab = "",
+  initialFilter = "",
+  initialNavSeq = 0,
+  onSubTabChange = null,
+  onFilterChange = null,
 }) {
   const auth = useAuth();
   const isAdmin = propIsAdmin !== undefined ? propIsAdmin : (!auth.user?.isReadOnly && !!(auth.user?.isAdmin || auth.user?.role === "Admin"));
@@ -198,6 +203,7 @@ export default function InvoicesView({
 
   const viewMode = "modern";
   const [invoicesSubTab, setInvoicesSubTab] = useState(() => {
+    if (initialSubTab === "byInvoiceNo" || initialSubTab === "byJob") return initialSubTab;
     if (typeof window !== "undefined") {
       const p = new URLSearchParams(window.location.search);
       const sub = p.get("subtab");
@@ -205,6 +211,23 @@ export default function InvoicesView({
     }
     return "byJob";
   }); // "byJob" | "byInvoiceNo"
+  const [activePortalFilter, setActivePortalFilter] = useState(() => {
+    if (initialFilter) return initialFilter;
+    if (typeof window !== "undefined") {
+      return new URLSearchParams(window.location.search).get("filter") || "";
+    }
+    return "";
+  });
+  const lastExternalSeqRef = React.useRef(initialNavSeq);
+  useEffect(() => {
+    if (!(initialNavSeq > 0) || lastExternalSeqRef.current === initialNavSeq) return;
+    lastExternalSeqRef.current = initialNavSeq;
+    if (initialSubTab === "byInvoiceNo" || initialSubTab === "byJob") {
+      setInvoicesSubTab(initialSubTab);
+      setSelectedInvoiceNos(new Set());
+    }
+    setActivePortalFilter(initialFilter || "");
+  }, [initialSubTab, initialFilter, initialNavSeq]);
   const [jobsSearchTerm, setJobsSearchTerm] = useState("");
   const [expandedRetainerKeys, setExpandedRetainerKeys] = useState(() => new Set());
   const [expandedAllFutureSeriesKeys, setExpandedAllFutureSeriesKeys] = useState(() => new Set());
@@ -1489,6 +1512,9 @@ export default function InvoicesView({
                     if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button === 0) {
                       e.preventDefault();
                       setInvoicesSubTab("byJob");
+                      setActivePortalFilter("");
+                      onSubTabChange?.("byJob");
+                      onFilterChange?.("");
                     }
                   }}
                   style={{
@@ -1514,6 +1540,7 @@ export default function InvoicesView({
                       e.preventDefault();
                       setInvoicesSubTab("byInvoiceNo");
                       clearInvoiceSelection();
+                      onSubTabChange?.("byInvoiceNo");
                     }
                   }}
                   style={{
@@ -3272,6 +3299,13 @@ export default function InvoicesView({
                     syncUrl={false}
                     showKpis={false}
                     useViewportTop={Boolean(isModalOverlay)}
+                    initialFilter={activePortalFilter}
+                    initialFilterSeq={initialNavSeq}
+                    onFilterChange={(nextFilter) => {
+                      const clean = nextFilter && nextFilter !== "all" ? nextFilter : "";
+                      setActivePortalFilter(clean);
+                      onFilterChange?.(clean);
+                    }}
                   />
                 </PulseNotesProvider>
               ) : (

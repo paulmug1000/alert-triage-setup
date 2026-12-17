@@ -18,7 +18,9 @@ import {
   normalizeLikelihoodInput,
   validateDateRange,
   isValidDateInputValue,
-  sanitizeSpreadsheetTerms
+  sanitizeSpreadsheetTerms,
+  DEFAULT_DIRECT_COST_VAT,
+  resolveDirectCostPlaceholderVat,
 } from "../utils/helpers";
 
 export default function JobsNewJobModal({
@@ -92,6 +94,8 @@ export default function JobsNewJobModal({
   const [leadSource, setLeadSource] = useState(initialJobData?.leadSource || "");
 
   const [clientDefaultDays, setClientDefaultDays] = useState(30);
+  const [clientDefaultDirectCostVat, setClientDefaultDirectCostVat] = useState(DEFAULT_DIRECT_COST_VAT);
+  const inheritedPlaceholderDefaults = initialJobData?.inheritedPlaceholderDefaults || null;
 
   // Invoices (arbitrary count, dynamic list)
   const [showInvoicesSection, setShowInvoicesSection] = useState(
@@ -132,8 +136,13 @@ export default function JobsNewJobModal({
         transactionId: exp.transactionId || ""
       }));
     }
+    const defaultExpVat = resolveDirectCostPlaceholderVat({
+      directCostVatOverride: inheritedPlaceholderDefaults?.directCostVat || "",
+      defaultDirectCostVat: clientDefaultDirectCostVat,
+      jobVat: vat,
+    });
     return [
-      { id: `exp_${Date.now()}_0`, description: "", amount: "", vat: "No", date: "", daysToPay: 30, status: "Received", transactionId: "" }
+      { id: `exp_${Date.now()}_0`, description: "", amount: "", vat: defaultExpVat, date: "", daysToPay: inheritedPlaceholderDefaults?.expenseDaysToPay ?? 30, status: "Received", transactionId: "" }
     ];
   });
 
@@ -172,6 +181,9 @@ export default function JobsNewJobModal({
       lockedMonths: lockedVal || {},
     });
 
+  const initialDefaultsContextRef = useRef({ inheritedPlaceholderDefaults, vat });
+  initialDefaultsContextRef.current = { inheritedPlaceholderDefaults, vat };
+
   // Fetch client's default days to pay from DataChgAlert!B52 (Master Sheet)
   useEffect(() => {
     let isMounted = true;
@@ -189,11 +201,25 @@ export default function JobsNewJobModal({
         });
         const data = await res.json();
         if (isMounted && data?.success && typeof data.defaultDaysToPay === "number") {
+          const { inheritedPlaceholderDefaults: curInherited, vat: curJobVat } = initialDefaultsContextRef.current;
           const defDays = data.defaultDaysToPay;
+          const defDcVat = data.defaultDirectCostVat || DEFAULT_DIRECT_COST_VAT;
+          const resolvedBlankExpVat = resolveDirectCostPlaceholderVat({
+            directCostVatOverride: curInherited?.directCostVat || "",
+            defaultDirectCostVat: defDcVat,
+            jobVat: curJobVat,
+          });
           defaultDaysAppliedRef.current = true;
           setClientDefaultDays(defDays);
-          setInvoices(prev => prev.map(inv => (inv.daysToPay === 30 || inv.daysToPay === "" || inv.daysToPay === undefined) ? { ...inv, daysToPay: defDays } : inv));
-          setExpenses(prev => prev.map(exp => (exp.daysToPay === 30 || exp.daysToPay === "" || exp.daysToPay === undefined) ? { ...exp, daysToPay: defDays } : exp));
+          setClientDefaultDirectCostVat(defDcVat);
+          setInvoices(prev => prev.map(inv => (inv.daysToPay === 30 || inv.daysToPay === "" || inv.daysToPay === undefined) ? { ...inv, daysToPay: curInherited?.invoiceDaysToPay ?? defDays } : inv));
+          setExpenses(prev => prev.map(exp => ({
+            ...exp,
+            daysToPay: (exp.daysToPay === 30 || exp.daysToPay === "" || exp.daysToPay === undefined)
+              ? (curInherited?.expenseDaysToPay ?? defDays)
+              : exp.daysToPay,
+            vat: (!exp.description && !exp.amount && !exp.date && !exp.transactionId) ? resolvedBlankExpVat : exp.vat,
+          })));
         }
       } catch (e) {
         console.warn("Could not fetch client default days to pay for JobsNewJobModal:", e.message);
@@ -279,15 +305,20 @@ export default function JobsNewJobModal({
   };
 
   const handleAddNewExpense = () => {
+    const defaultExpVat = resolveDirectCostPlaceholderVat({
+      directCostVatOverride: inheritedPlaceholderDefaults?.directCostVat || "",
+      defaultDirectCostVat: clientDefaultDirectCostVat,
+      jobVat: vat,
+    });
     setExpenses(prev => [
       ...prev,
       {
         id: `exp_${Date.now()}_${prev.length}`,
         description: "",
         amount: "",
-        vat: "No",
+        vat: defaultExpVat,
         date: "",
-        daysToPay: clientDefaultDays || 30,
+        daysToPay: inheritedPlaceholderDefaults?.expenseDaysToPay ?? (clientDefaultDays || 30),
         status: "Received",
         transactionId: ""
       }
@@ -653,6 +684,7 @@ export default function JobsNewJobModal({
             expenses: activeExpenses,
             unevenSplit: splitStrResult,
             creationOrigin: initialJobData?.creationOrigin || "manual",
+            ...(inheritedPlaceholderDefaults ? { inheritedPlaceholderDefaults } : {}),
           }
         })
       });
@@ -1418,7 +1450,9 @@ export default function JobsNewJobModal({
                     <span style={{ fontSize: "11px", color: "#4ade80", marginLeft: "8px" }}>
                       {invoiceActiveCount > 0
                         ? `${invoiceActiveCount} configured`
-                        : "Add initial invoice details"}
+                        : inheritedPlaceholderDefaults?.invoiceSendDay
+                          ? `Auto-scheduled from source job (day ${inheritedPlaceholderDefaults.invoiceSendDay})`
+                          : "Add initial invoice details"}
                     </span>
                   </div>
                 </div>
@@ -1699,7 +1733,9 @@ export default function JobsNewJobModal({
                     <span style={{ fontSize: "11px", color: "#ca8a04", marginLeft: "8px" }}>
                       {expenseActiveCount > 0
                         ? `${expenseActiveCount} configured (£${totalExpenseSum})`
-                        : "Add itemised subcontractor or supplier costs"}
+                        : inheritedPlaceholderDefaults?.directCostVat
+                          ? `Auto-scheduled from source job (VAT: ${inheritedPlaceholderDefaults.directCostVat})`
+                          : "Add itemised subcontractor or supplier costs"}
                     </span>
                   </div>
                 </div>

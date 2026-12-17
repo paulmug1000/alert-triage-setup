@@ -82,6 +82,8 @@ import {
   normalizeClientJobCreationOrigin,
   parseAccountingFloat,
   normalizeJobMoneyFieldsForSave,
+  sanitizeInheritedPlaceholderDefaults,
+  resolveDirectCostPlaceholderVat,
 } from "../utils/helpers.js";
 
 const isDangerousFormulaStr_ = (val) =>
@@ -1389,6 +1391,8 @@ export async function savePortalJobDirect({
         defaultDaysToPay: 30,
       };
 
+  const inherited = sanitizeInheritedPlaceholderDefaults(workingJob?.inheritedPlaceholderDefaults);
+
   if (!isRetainer) {
     const nonAutoInvoices = validInvoices.filter((inv) => !isAutoInvItem(inv));
     const existingAutoInvoices = validInvoices.filter((inv) => isAutoInvItem(inv));
@@ -1443,7 +1447,9 @@ export async function savePortalJobDirect({
         const prevAuto = existingAutoInvoices[k] || null;
         const autoRef = prevAuto?.ref ? String(prevAuto.ref).trim() : wsMod.generateAutoPlaceholderRef_("PLACE-INV");
         const parsedDays = parseInt(String(prevAuto?.days || "").replace(/[^\d-]/g, ""), 10);
-        const effectiveDays = !isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365 ? parsedDays : (tols?.defaultDaysToPay || 30);
+        const effectiveDays = !isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365
+          ? parsedDays
+          : (inherited?.invoiceDaysToPay ?? (tols?.defaultDaysToPay || 30));
         const isFinal = k === allocations.length - 1;
         const rechVal = isTargetConfirmed && isFinal && remainingRechgdToAllocate > 0 ? String(remainingRechgdToAllocate) : "";
         const cmVal = isTargetConfirmed && isFinal && remainingRechgdToAllocate > 0 && prevAuto?.costMonth ? String(prevAuto.costMonth) : "";
@@ -1496,8 +1502,15 @@ export async function savePortalJobDirect({
         const prevAutoId = String(prevAuto?.appId || prevAuto?.transactionId || "").trim();
         const autoId = prevAutoId && wsMod.isAutoExpensePlaceholderId_(prevAutoId) ? prevAutoId : wsMod.generateAutoPlaceholderRef_("PLACE-EXP");
         const parsedDays = parseInt(String(prevAuto?.days || "").replace(/[^\d-]/g, ""), 10);
-        const effectiveDays = !isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365 ? parsedDays : (tols?.defaultDaysToPay || 30);
-        const effectiveVat = prevAuto?.vat === "Yes" || prevAuto?.vat === "No" ? prevAuto.vat : (workingJob.vat || "Yes");
+        const effectiveDays = !isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365
+          ? parsedDays
+          : (inherited?.expenseDaysToPay ?? (tols?.defaultDaysToPay || 30));
+        const prevVat = prevAuto?.vat === "Yes" || prevAuto?.vat === "No" ? prevAuto.vat : "";
+        const effectiveVat = resolveDirectCostPlaceholderVat({
+          directCostVatOverride: prevVat || inherited?.directCostVat || "",
+          defaultDirectCostVat: tols?.defaultDirectCostVat,
+          jobVat: workingJob.vat,
+        });
         return {
           desc: prevAuto?.desc || "Placeholder Entry - Project Direct Cost",
           amount: String(alloc.amt),
@@ -1519,13 +1532,37 @@ export async function savePortalJobDirect({
     const remainingToInvoice = Math.max(0, Math.round((Math.max(0, parseMoneyVal_(workingJob.revenue ?? workingJob.jobRevenue)) - nonAutoInvoicesTotal) * 100) / 100);
     if (nonAutoInvoices.length === 0 && remainingToInvoice > 0.01) {
       const startDate = (workingJob.startDate && parseSheetDate(workingJob.startDate)) || new Date();
+      const startMonthStart = new Date(startDate.getFullYear(), startDate.getMonth(), 1);
       const now = new Date();
       const currentMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-      const propDate = startDate < currentMonthStart ? new Date(now.getFullYear(), now.getMonth(), 5) : startDate;
       const prevAuto = existingAutoInvoices[0] || null;
+      const prevInvDate = prevAuto?.sendDate ? parseSheetDate(prevAuto.sendDate) : null;
+      let propDate;
+      if (inherited?.invoiceSendDay) {
+        const maxDays = new Date(startDate.getFullYear(), startDate.getMonth() + 1, 0).getDate();
+        propDate = new Date(startDate.getFullYear(), startDate.getMonth(), Math.min(inherited.invoiceSendDay, maxDays));
+      } else if (
+        prevInvDate instanceof Date &&
+        !isNaN(prevInvDate.getTime()) &&
+        prevInvDate >= startMonthStart &&
+        prevInvDate >= currentMonthStart
+      ) {
+        propDate = prevInvDate;
+      } else if (isEffectiveNewTarget) {
+        const defaultInvDay = parseInt(tols?.retainerInvoiceDay, 10) > 0 ? parseInt(tols.retainerInvoiceDay, 10) : 28;
+        const maxDays = new Date(startDate.getFullYear(), startDate.getMonth() + 1, 0).getDate();
+        propDate = new Date(startDate.getFullYear(), startDate.getMonth(), Math.min(defaultInvDay, maxDays));
+      } else {
+        propDate = new Date(startDate.getTime());
+      }
+      if (propDate < currentMonthStart) {
+        propDate = new Date(now.getFullYear(), now.getMonth(), 5);
+      }
       const autoRef = prevAuto?.ref ? String(prevAuto.ref).trim() : wsMod.generateAutoPlaceholderRef_("PLACE-INV");
       const parsedDays = parseInt(String(prevAuto?.days || "").replace(/[^\d-]/g, ""), 10);
-      const effectiveDays = !isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365 ? parsedDays : (tols?.defaultDaysToPay || 30);
+      const effectiveDays = !isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365
+        ? parsedDays
+        : (inherited?.invoiceDaysToPay ?? (tols?.defaultDaysToPay || 30));
       validInvoices.splice(0, validInvoices.length, {
         amount: String(remainingToInvoice),
         ref: autoRef,
@@ -1535,6 +1572,63 @@ export async function savePortalJobDirect({
       });
     } else if (remainingToInvoice <= 0.01 && existingAutoInvoices.length > 0) {
       validInvoices.splice(0, validInvoices.length, ...nonAutoInvoices);
+    }
+
+    // Pipeline Fixed Retainer direct costs: keep single recurring monthly placeholder when no non-auto expenses exist
+    const nonAutoExpenses = validExpenses.filter((exp) => !isAutoExpItem(exp));
+    const existingAutoExpenses = validExpenses.filter((exp) => isAutoExpItem(exp));
+    const nonAutoExpensesTotal = nonAutoExpenses.reduce((sum, exp) => sum + Math.max(0, parseMoneyVal_(exp.amount)), 0);
+    const effectiveBudget = Math.max(0, parseMoneyVal_(workingJob.directCosts));
+    const remainingDC = Math.max(0, Math.round((effectiveBudget - nonAutoExpensesTotal) * 100) / 100);
+    if (nonAutoExpenses.length === 0 && remainingDC > 0.01) {
+      const startDate = (workingJob.startDate && parseSheetDate(workingJob.startDate)) || new Date();
+      const startMonthStart = new Date(startDate.getFullYear(), startDate.getMonth(), 1);
+      const now = new Date();
+      const currentMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+      const prevAuto = existingAutoExpenses[0] || null;
+      const prevExpDate = prevAuto?.recDate ? parseSheetDate(prevAuto.recDate) : null;
+      let expDate;
+      if (inherited?.expenseRecDay) {
+        const maxDays = new Date(startDate.getFullYear(), startDate.getMonth() + 1, 0).getDate();
+        expDate = new Date(startDate.getFullYear(), startDate.getMonth(), Math.min(inherited.expenseRecDay, maxDays));
+      } else if (
+        prevExpDate instanceof Date &&
+        !isNaN(prevExpDate.getTime()) &&
+        prevExpDate >= startMonthStart &&
+        prevExpDate >= currentMonthStart
+      ) {
+        expDate = prevExpDate;
+      } else {
+        const defaultExpDay = parseInt(tols?.retainerExpenseDay, 10) > 0 ? parseInt(tols.retainerExpenseDay, 10) : 28;
+        const maxDays = new Date(startDate.getFullYear(), startDate.getMonth() + 1, 0).getDate();
+        expDate = new Date(startDate.getFullYear(), startDate.getMonth(), Math.min(defaultExpDay, maxDays));
+      }
+      if (expDate < currentMonthStart) {
+        expDate = new Date(now.getFullYear(), now.getMonth(), 5);
+      }
+      const prevAutoId = String(prevAuto?.appId || prevAuto?.transactionId || "").trim();
+      const autoId = prevAutoId && wsMod.isAutoExpensePlaceholderId_(prevAutoId) ? prevAutoId : wsMod.generateAutoPlaceholderRef_("PLACE-EXP");
+      const parsedDays = parseInt(String(prevAuto?.days || "").replace(/[^\d-]/g, ""), 10);
+      const effectiveDays = !isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365
+        ? parsedDays
+        : (inherited?.expenseDaysToPay ?? (tols?.defaultDaysToPay || 30));
+      const prevVat = prevAuto?.vat === "Yes" || prevAuto?.vat === "No" ? prevAuto.vat : "";
+      const effectiveVat = resolveDirectCostPlaceholderVat({
+        directCostVatOverride: (isEffectiveNewTarget ? inherited?.directCostVat : "") || prevVat || inherited?.directCostVat || "",
+        defaultDirectCostVat: tols?.defaultDirectCostVat,
+        jobVat: workingJob.vat,
+      });
+      validExpenses.splice(0, validExpenses.length, {
+        desc: prevAuto?.desc || "Placeholder Entry - Retainer Direct Cost",
+        amount: String(remainingDC),
+        vat: effectiveVat,
+        recDate: toSheetDateFormat(expDate),
+        days: String(effectiveDays),
+        status: "",
+        appId: autoId,
+      });
+    } else if (remainingDC <= 0.01 && existingAutoExpenses.length > 0) {
+      validExpenses.splice(0, validExpenses.length, ...nonAutoExpenses);
     }
   }
 
@@ -1971,6 +2065,8 @@ export async function savePortalJobDirect({
       vat: workingJob.vat || "Yes",
       startDate: toSheetDateFormat(workingJob.startDate),
       endDate: resolvedProvEnd,
+      ...(inherited?.invoiceSendDay ? { invoiceSendDay: inherited.invoiceSendDay } : {}),
+      ...(inherited?.invoiceDaysToPay !== undefined ? { defaultDaysToPay: inherited.invoiceDaysToPay } : {}),
       initialInvoices: validInvoices,
       initialExpenses: validExpenses,
       skipCommit: true,

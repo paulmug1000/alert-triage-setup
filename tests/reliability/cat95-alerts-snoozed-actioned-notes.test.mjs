@@ -65,15 +65,17 @@ test("Cat95.3: getPmaPageTitle resolves titles for every Alerts sub-tab includin
   assert.equal(getPmaPageTitle({ activeNav: "alerts", alertsTab: "alerts" }), "PMA - Alerts");
   assert.equal(getPmaPageTitle({ activeNav: "alerts", alertsTab: "snoozed" }), "PMA - Snoozed alerts");
   assert.equal(getPmaPageTitle({ activeNav: "alerts", alertsTab: "actioned" }), "PMA - Actioned alerts");
-  assert.equal(getPmaPageTitle({ activeNav: "alerts", alertsTab: "overdue" }), "PMA - Overdue invoices");
-  assert.equal(getPmaPageTitle({ activeNav: "alerts", alertsTab: "stale" }), "PMA - Stale pipeline");
+  assert.equal(getPmaPageTitle({ activeNav: "alerts", alertsTab: "overdue" }), "PMA - Alerts");
+  assert.equal(getPmaPageTitle({ activeNav: "alerts", alertsTab: "stale" }), "PMA - Alerts");
   assert.equal(getPmaPageTitle({ activeNav: "alerts", alertsTab: "ignored", isAdmin: true }), "PMA - Ignored alerts");
   assert.equal(getPmaPageTitle({ activeNav: "alerts", alertsTab: "ignored", isAdmin: false }), "PMA - Alerts");
 });
 
-test("Cat95.4: TasksView & CreateTaskModal retired; NavShell & HomeView consolidated into Alerts", () => {
+test("Cat95.4: TasksView & CreateTaskModal retired; AlertsTopTabBar excludes Overdue & Stale", () => {
   assert.equal(fs.existsSync(path.join(REPO_ROOT, "components/TasksView.jsx")), false);
   assert.equal(fs.existsSync(path.join(REPO_ROOT, "components/CreateTaskModal.jsx")), false);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, "components/alerts/OverdueInvoicesTabView.jsx")), false);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, "components/alerts/StalePipelineTabView.jsx")), false);
 
   const navShell = readRel("components/NavShell.jsx");
   assert.doesNotMatch(navShell, /key:\s*"tasks"/);
@@ -86,9 +88,11 @@ test("Cat95.4: TasksView & CreateTaskModal retired; NavShell & HomeView consolid
   assert.match(homeView, /onGoToSnoozedAlerts/);
 
   const tabBar = readRel("components/alerts/AlertsTopTabBar.jsx");
-  for (const key of ["alerts", "snoozed", "actioned", "overdue", "stale", "ignored"]) {
+  for (const key of ["alerts", "snoozed", "actioned", "ignored"]) {
     assert.ok(tabBar.includes(`key: "${key}"`), `AlertsTopTabBar must include "${key}" tab`);
   }
+  assert.equal(tabBar.includes('key: "overdue"'), false);
+  assert.equal(tabBar.includes('key: "stale"'), false);
 });
 
 test("Cat95.5: Backend triage & tasksController contracts enforce shared client access, admin/salary gating, auto-wake, and read-only safety", () => {

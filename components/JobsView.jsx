@@ -32,6 +32,7 @@ import {
   formatCompactDateDdMmmYy,
   resolveJobAddedBadgeInfo,
   getTodayLocalIsoDate,
+  extractCopiedJobPlaceholderDefaults,
 } from "../utils/helpers";
 import {
   computeCurrentFyBounds,
@@ -210,6 +211,19 @@ const toJcModalMoney = (v) => {
   return Number.isNaN(n) ? "" : n.toFixed(2);
 };
 
+const VALID_JOBS_FILTERS = new Set(["all", "confirmed", "pipeline", "stale_pipeline"]);
+
+function resolveInitialJobsFilter_(propFilter) {
+  if (typeof propFilter === "string" && VALID_JOBS_FILTERS.has(propFilter)) {
+    return propFilter;
+  }
+  if (typeof window !== "undefined") {
+    const f = new URLSearchParams(window.location.search).get("filter");
+    if (f && VALID_JOBS_FILTERS.has(f)) return f;
+  }
+  return "";
+}
+
 export default function JobsView({
   allOutgoingsClients,
   styles = {},
@@ -217,7 +231,10 @@ export default function JobsView({
   onClearManagedClient,
   initialClient,
   onSelectClient,
-  isAdmin: propIsAdmin
+  isAdmin: propIsAdmin,
+  initialFilter = "",
+  initialFilterSeq = 0,
+  onFilterChange = null,
 }) {
   const auth = useAuth();
   const isAdmin = propIsAdmin !== undefined ? propIsAdmin : (!auth?.user?.isReadOnly && !!(auth?.user?.isAdmin || auth?.user?.role === "Admin"));
@@ -409,7 +426,17 @@ export default function JobsView({
   const effectiveViewMode = "modern";
 
   // Modern view filter: Status ('all' | 'confirmed' | 'pipeline' | 'stale_pipeline') + Type ('all' | 'project' | 'retainer')
-  const [filterType, setFilterType] = useState("all");
+  const pendingInitialFilterRef = useRef(resolveInitialJobsFilter_(initialFilter));
+  const lastExternalSeqRef = useRef(initialFilterSeq);
+  const onFilterChangeRef = useRef(onFilterChange);
+  onFilterChangeRef.current = onFilterChange;
+  const [filterType, setFilterType] = useState(() => pendingInitialFilterRef.current || "all");
+  const updateFilterType = useCallback((next) => {
+    setFilterType(next);
+    if (typeof onFilterChangeRef.current === "function") {
+      onFilterChangeRef.current(next);
+    }
+  }, []);
   const [jobTypeFilter, setJobTypeFilter] = useState("all");
   const [timeScope, setTimeScope] = useState("all");
   const [customFrom, setCustomFrom] = useState("");
@@ -456,18 +483,48 @@ export default function JobsView({
   const jobsClientKey = jobsClient?.clientId || jobsClient?.clientName || "";
 
   useEffect(() => {
+    if (!(initialFilterSeq > 0) || lastExternalSeqRef.current === initialFilterSeq) return;
+    lastExternalSeqRef.current = initialFilterSeq;
+    const resolved = VALID_JOBS_FILTERS.has(initialFilter) ? initialFilter : "all";
+    pendingInitialFilterRef.current = resolved === "all" ? null : resolved;
+    setFilterType(resolved);
+    if (resolved === "stale_pipeline") {
+      setTimeScope("all");
+      setOnlyLeftToInvoice(false);
+    }
+  }, [initialFilter, initialFilterSeq]);
+
+  useEffect(() => {
     setUnlockedCrmJobKeys(new Set());
     setCrmUnlockPrompt(null);
     setSearchQuery("");
     setSortByRelevance(true);
-    setFilterType("all");
+    if (jobsClientKey) {
+      const pendingFilter = pendingInitialFilterRef.current;
+      pendingInitialFilterRef.current = null;
+      if (pendingFilter && VALID_JOBS_FILTERS.has(pendingFilter)) {
+        setFilterType(pendingFilter);
+        setTimeScope("all");
+        setOnlyLeftToInvoice(false);
+      } else {
+        setFilterType("all");
+        if (typeof onFilterChangeRef.current === "function") {
+          onFilterChangeRef.current("all");
+        }
+      }
+    } else {
+      setTimeScope("all");
+      setOnlyLeftToInvoice(false);
+    }
     setJobTypeFilter("all");
-    setTimeScope("all");
+    if (!pendingInitialFilterRef.current) {
+      setTimeScope("all");
+      setOnlyLeftToInvoice(false);
+    }
     setCustomFrom("");
     setCustomTo("");
     setShowZeroPercentJobs(false);
     setShowCompletedJobs(false);
-    setOnlyLeftToInvoice(false);
     setFocusedRevJobKey(null);
     setJobsSortBy("startDateAsc");
     setExpandedJobIds(new Set());
@@ -1749,6 +1806,8 @@ export default function JobsView({
       ? computeJobsViewJobCostingInfo(parentRow, draft, revVal, standardChargeOutRate, contractorDayRate)
       : null;
 
+    const inheritedPlaceholderDefaults = extractCopiedJobPlaceholderDefaults(job);
+
     setNewJobModalInitialData({
       client: clientVal,
       jobName: newJobName,
@@ -1771,6 +1830,7 @@ export default function JobsView({
         contractorCosts: toJcModalMoney(jcDupInfo.contractorCostsVal),
         externalCosts: toJcModalMoney(jcDupInfo.externalCostsVal),
       } : {}),
+      ...(inheritedPlaceholderDefaults ? { inheritedPlaceholderDefaults } : {}),
       creationOrigin: "duplicate",
       modalTitle: "Add new job (duplicated)"
     });
@@ -1805,6 +1865,8 @@ export default function JobsView({
       ? computeJobsViewJobCostingInfo(parentRow, draft, revVal, standardChargeOutRate, contractorDayRate)
       : null;
 
+    const inheritedPlaceholderDefaults = extractCopiedJobPlaceholderDefaults(job);
+
     setNewJobModalInitialData({
       client: clientVal,
       jobName: renewalName,
@@ -1827,6 +1889,7 @@ export default function JobsView({
         contractorCosts: toJcModalMoney(jcRenInfo.contractorCostsVal),
         externalCosts: toJcModalMoney(jcRenInfo.externalCostsVal),
       } : {}),
+      ...(inheritedPlaceholderDefaults ? { inheritedPlaceholderDefaults } : {}),
       creationOrigin: "renewal",
       modalTitle: "Add renewal in pipeline"
     });
@@ -2221,14 +2284,7 @@ export default function JobsView({
     const todayMid = new Date();
     todayMid.setHours(0, 0, 0, 0);
     const startTs = parseSheetDateToTs(job.rows?.[0]?.startDate || job.startDate);
-    if (startTs !== null && startTs < todayMid.getTime()) return true;
-    const updatedRaw = job.updatedAt || job.createdAt || job.rows?.[0]?.updatedAt || "";
-    const updMs = updatedRaw ? Date.parse(updatedRaw) : NaN;
-    if (Number.isFinite(updMs)) {
-      const daysOld = Math.floor((todayMid.getTime() - updMs) / (24 * 60 * 60 * 1000));
-      if (daysOld > 30) return true;
-    }
-    return false;
+    return startTs !== null && startTs < todayMid.getTime();
   }, [isPipelineJob, isJobCopiedToConfirmed, isJobZeroPercent]);
 
   const todayYmd = useMemo(() => getTodayLocalIsoDate(), []);
@@ -2936,7 +2992,7 @@ export default function JobsView({
 
   return (
     <>
-      <JobsViewTopModals ctx={{ applyDuplicateJob, applyRenewalJob, cellNoteModalConfig, clientIsJobCosting, contractorDayRate, crmDrives, crmTool, crmUnlockPrompt, crmWarningPrompt, deleteJobMoveSearch, deletingJob, deletingJobKeys, deletingJobRealInvoices, directCostsEditSlot, effectiveClientCommissionsEnabled, existingClients, filterType, getJobKey, handleConfirmUnlockCrmJob, handleDeleteJobDirect, handleMoveInvoicesThenDelete, handleSaveCellNote, hasAccountingIntegration, invalidateClientJobCaches, invoicesEditSlot, isAdmin, isJobZeroPercent, jobsClient, jobsData, jobsEditSplit, jobsTab, leadSources, loadJobsData, movingInvoiceThenDeleteLoading, movingInvoicesForDelete, newJobModalInitialData, outgoingsPullPendingRef, productLines, recentlyDeletedJobKeysRef, recentlyDeletedJobRowsRef, setCellNoteModalConfig, setCrmUnlockPrompt, setCrmWarningPrompt, setDeleteJobMoveSearch, setDeletingJob, setDirectCostsEditSlot, setDraftEdits, setExpandedJobIds, setFilterType, setInvoicesEditSlot, setJobsData, setJobsEditSplit, setMovingInvoicesForDelete, setNewJobModalInitialData, setRecentlySavedKeys, setSearchQuery, setShowAddJobModal, setShowZeroPercentJobs, setTargetJobForMoveDelete, showAddJobModal, splitEnabled, standardChargeOutRate, targetJobForMoveDelete }} />
+      <JobsViewTopModals ctx={{ applyDuplicateJob, applyRenewalJob, cellNoteModalConfig, clientIsJobCosting, contractorDayRate, crmDrives, crmTool, crmUnlockPrompt, crmWarningPrompt, deleteJobMoveSearch, deletingJob, deletingJobKeys, deletingJobRealInvoices, directCostsEditSlot, effectiveClientCommissionsEnabled, existingClients, filterType, getJobKey, handleConfirmUnlockCrmJob, handleDeleteJobDirect, handleMoveInvoicesThenDelete, handleSaveCellNote, hasAccountingIntegration, invalidateClientJobCaches, invoicesEditSlot, isAdmin, isJobZeroPercent, jobsClient, jobsData, jobsEditSplit, jobsTab, leadSources, loadJobsData, movingInvoiceThenDeleteLoading, movingInvoicesForDelete, newJobModalInitialData, outgoingsPullPendingRef, productLines, recentlyDeletedJobKeysRef, recentlyDeletedJobRowsRef, setCellNoteModalConfig, setCrmUnlockPrompt, setCrmWarningPrompt, setDeleteJobMoveSearch, setDeletingJob, setDirectCostsEditSlot, setDraftEdits, setExpandedJobIds, setFilterType: updateFilterType, setInvoicesEditSlot, setJobsData, setJobsEditSplit, setMovingInvoicesForDelete, setNewJobModalInitialData, setRecentlySavedKeys, setSearchQuery, setShowAddJobModal, setShowZeroPercentJobs, setTargetJobForMoveDelete, showAddJobModal, splitEnabled, standardChargeOutRate, targetJobForMoveDelete }} />
       <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box" }}>
         {/* Top Header Card */}
         <div
@@ -3282,7 +3338,7 @@ export default function JobsView({
                                 if (tab.key === "stale_pipeline" && timeScope !== "all") {
                                   setTimeScope("all");
                                 }
-                                setFilterType(tab.key);
+                                updateFilterType(tab.key);
                               }}
                               style={{
                                 padding: "6px 14px",
@@ -3577,7 +3633,7 @@ export default function JobsView({
                           onChange={(e) => {
                             const checked = e.target.checked;
                             if (checked && (filterType === "pipeline" || filterType === "stale_pipeline")) {
-                              setFilterType("all");
+                              updateFilterType("all");
                             }
                             setOnlyLeftToInvoice(checked);
                           }}
@@ -3808,7 +3864,7 @@ export default function JobsView({
                             <button
                               type="button"
                               onClick={() => {
-                                setFilterType("all");
+                                updateFilterType("all");
                                 setJobTypeFilter("all");
                               }}
                               style={{
@@ -3869,7 +3925,7 @@ export default function JobsView({
                             <button
                               type="button"
                               onClick={() => {
-                                setFilterType("all");
+                                updateFilterType("all");
                                 setJobTypeFilter("all");
                               }}
                               style={{

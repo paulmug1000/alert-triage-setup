@@ -984,7 +984,7 @@ test("E1. DirComp col 55 fallback, FALSE string tick, Fixed Retainer distinct sl
   const harness = makeHarness(fixture, { seedsOverride: seeds });
   const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
 
-  // 1. Fixed Retainer expense gap audit creates PLACE-EXP with vat_applicable="No" and distinct row_offset + slot_index=0
+  // 1. Fixed Retainer expense gap audit creates PLACE-EXP matching job VAT under default 'Match job VAT' and distinct row_offset + slot_index=0
   const gapRes = await runPureAuditAllOutgoingsGapsDirect(ctx, {
     dryRun: false,
     nowDate: new Date("2026-12-09T09:00:00.000Z"),
@@ -992,7 +992,7 @@ test("E1. DirComp col 55 fallback, FALSE string tick, Fixed Retainer distinct sl
   assert.ok(gapRes.count >= 2);
   const retExps = harness.supabase.__getRows("pulse_job_expenses").filter((e) => e.job_id === retJobId);
   assert.equal(retExps.length, 2);
-  assert.ok(retExps.every((e) => e.vat_applicable === "No"), "Placeholder expenses default vat_applicable to 'No'");
+  assert.ok(retExps.every((e) => e.vat_applicable === "Yes"), "Placeholder expenses default to matching the VAT-applicable job under 'Match job VAT'");
   assert.deepEqual(retExps.map((e) => `${e.row_offset}:${e.slot_index}`).sort(), ["1:0", "2:0"]);
 
   // 2. Manual Push via DirComp col 55 pushes BILL-TRUE-1 ONLY (not BILL-FALSE-2) and clears tick

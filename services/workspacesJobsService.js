@@ -32,6 +32,10 @@ import {
   resolveEditableJobSheetMeta,
   normalizeClientJobCreationOrigin,
   sanitizeSpreadsheetTerms,
+  DEFAULT_DIRECT_COST_VAT,
+  parseDefaultDirectCostVat,
+  sanitizeInheritedPlaceholderDefaults,
+  resolveDirectCostPlaceholderVat,
 } from "../utils/helpers.js";
 import {
   sanitizeFormulaInput,
@@ -3799,7 +3803,7 @@ export async function handleAddNewJob(req, res, sheets) {
           ? toSheetDateFormat(jobData.endDate)
           : NO_END_DATE_SHEET_VALUE,
         noEndDate: Boolean(!jobData.endDate || jobData.noEndDate || isNoEndDateSentinel(jobData.endDate)),
-        invoiceSendDay: jobData.invoiceSendDay ?? null,
+        invoiceSendDay: jobData.invoiceSendDay ?? sanitizeInheritedPlaceholderDefaults(jobData?.inheritedPlaceholderDefaults)?.invoiceSendDay ?? null,
         initialInvoices: Array.isArray(jobData.invoices) ? jobData.invoices : [],
         initialExpenses: Array.isArray(jobData.expenses)
           ? jobData.expenses
@@ -4112,6 +4116,7 @@ export async function handleAddNewJob(req, res, sheets) {
       !isConfTarget &&
       isRetainerJob &&
       !parseVariableRetainerTag(jobData.unevenSplit || jobData.splitStr);
+    const inherited = sanitizeInheritedPlaceholderDefaults(jobData?.inheritedPlaceholderDefaults);
 
     const billableRev = Math.round(((parseFloat(jobData.revenue ?? jobData.jobRevenue) || 0) + parsedRechgd) * 100) / 100;
     if (!isConfirmedRetainer && writtenInvoicesCount === 0 && billableRev > 0) {
@@ -4120,7 +4125,8 @@ export async function handleAddNewJob(req, res, sheets) {
       const endDate = jobData.endDate ? parseSheetDate(jobData.endDate) : startDate;
       let allocations;
       if (isPipelineFixedRetainer) {
-        const retInvDay = parseInt(tols?.retainerInvoiceDay, 10) > 0 ? parseInt(tols.retainerInvoiceDay, 10) : 28;
+        const defaultInvDay = parseInt(tols?.retainerInvoiceDay, 10) > 0 ? parseInt(tols.retainerInvoiceDay, 10) : 28;
+        const retInvDay = inherited?.invoiceSendDay || defaultInvDay;
         const baseD = startDate instanceof Date && !isNaN(startDate.getTime()) ? startDate : new Date();
         const maxD = new Date(baseD.getFullYear(), baseD.getMonth() + 1, 0).getDate();
         let invDate = new Date(baseD.getFullYear(), baseD.getMonth(), Math.min(retInvDay, maxD));
@@ -4137,6 +4143,7 @@ export async function handleAddNewJob(req, res, sheets) {
         allocations[allocations.length - 1].amt = Math.round(((allocations[allocations.length - 1].amt || 0) + parsedRechgd) * 100) / 100;
       }
 
+      const invDaysDefault = inherited?.invoiceDaysToPay ?? clientDefaultDays;
       allocations.forEach((alloc, idx) => {
         writtenInvoicesCount++;
         const autoRef = generateAutoPlaceholderRef_("PLACE-INV");
@@ -4150,7 +4157,7 @@ export async function handleAddNewJob(req, res, sheets) {
           amt: alloc.amt,
           ref: autoRef,
           sent,
-          days: clientDefaultDays,
+          days: invDaysDefault,
           st: "",
           ofWhichRechgd: (isConfTarget && isLast && parsedRechgd > 0) ? parsedRechgd : 0,
           costMonth: "",
@@ -4198,7 +4205,8 @@ export async function handleAddNewJob(req, res, sheets) {
       let allocations;
       let placeholderDesc = "Placeholder - Direct cost";
       if (isPipelineFixedRetainer) {
-        const retExpDay = parseInt(tols?.retainerExpenseDay, 10) > 0 ? parseInt(tols.retainerExpenseDay, 10) : 28;
+        const defaultExpDay = parseInt(tols?.retainerExpenseDay, 10) > 0 ? parseInt(tols.retainerExpenseDay, 10) : 28;
+        const retExpDay = inherited?.expenseRecDay || defaultExpDay;
         const baseD = startDate instanceof Date && !isNaN(startDate.getTime()) ? startDate : new Date();
         const maxD = new Date(baseD.getFullYear(), baseD.getMonth() + 1, 0).getDate();
         let expDate = new Date(baseD.getFullYear(), baseD.getMonth(), Math.min(retExpDay, maxD));
@@ -4211,13 +4219,19 @@ export async function handleAddNewJob(req, res, sheets) {
         allocations = calculateRevenueSplit(dc, tols?.expenseLogicMode || "100 at start", startDate, endDate, tols?.retainerExpenseDay || 28, 0);
       }
 
+      const expVatResolved = resolveDirectCostPlaceholderVat({
+        directCostVatOverride: inherited?.directCostVat || "",
+        defaultDirectCostVat: tols?.defaultDirectCostVat,
+        jobVat: jobData.vat || "Yes",
+      });
+      const expDaysDefault = inherited?.expenseDaysToPay ?? clientDefaultDays;
       allocations.forEach((alloc, idx) => {
         writtenExpensesCount++;
         const autoId = generateAutoPlaceholderRef_("PLACE-EXP");
         const dt = toSheetDateFormat(alloc.date);
         const rowOffset = Math.floor(idx / 3);
         const slotNum = (idx % 3) + 1;
-        finalExpensesList.push({ rowOffset, slotNum, desc: placeholderDesc, amt: alloc.amt, vatVal: sanitizeFormulaInput(jobData.vat || "Yes"), dt, dp: clientDefaultDays, st: "", txId: autoId });
+        finalExpensesList.push({ rowOffset, slotNum, desc: placeholderDesc, amt: alloc.amt, vatVal: sanitizeFormulaInput(expVatResolved), dt, dp: expDaysDefault, st: "", txId: autoId });
       });
     }
 
@@ -5198,9 +5212,24 @@ export async function handleGetDefaultDaysToPay(req, res, sheets) {
     const tols = await getToleranceValues(sheets, masterIdClean || sheetIdClean);
     const b52Val = parseInt(tols?.defaultDaysToPay, 10);
     const defaultDays = !isNaN(b52Val) && b52Val >= 0 && b52Val <= 365 ? b52Val : 30;
-    return res.status(200).json({ success: true, defaultDaysToPay: defaultDays });
+    const defaultDirectCostVat = parseDefaultDirectCostVat(tols?.defaultDirectCostVat, DEFAULT_DIRECT_COST_VAT);
+    const retainerInvoiceDay = parseInt(tols?.retainerInvoiceDay, 10) > 0 ? parseInt(tols.retainerInvoiceDay, 10) : 28;
+    const retainerExpenseDay = parseInt(tols?.retainerExpenseDay, 10) > 0 ? parseInt(tols.retainerExpenseDay, 10) : 28;
+    return res.status(200).json({
+      success: true,
+      defaultDaysToPay: defaultDays,
+      defaultDirectCostVat,
+      retainerInvoiceDay,
+      retainerExpenseDay,
+    });
   } catch (err) {
-    return res.status(200).json({ success: true, defaultDaysToPay: 30 });
+    return res.status(200).json({
+      success: true,
+      defaultDaysToPay: 30,
+      defaultDirectCostVat: DEFAULT_DIRECT_COST_VAT,
+      retainerInvoiceDay: 28,
+      retainerExpenseDay: 28,
+    });
   }
 }
 

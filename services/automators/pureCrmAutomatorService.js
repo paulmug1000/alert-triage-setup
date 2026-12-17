@@ -75,7 +75,14 @@ import { formatGasDate } from "../utils/sheetValueUtils.js";
 import { reconcileClientCrmCommissions } from "../commissionsService.js";
 import { recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
 import { scheduleOutboundSheetBridgeSync } from "../clientSheetBridgeService.js";
-import { DEFAULT_STALE_PUSH_DAYS, isPipelineJobSuppressed, isPlaceholderExpense, parseStalePushDays, toSheetDateFormat } from "../../utils/helpers.js";
+import {
+  DEFAULT_STALE_PUSH_DAYS,
+  isPipelineJobSuppressed,
+  isPlaceholderExpense,
+  parseStalePushDays,
+  resolveDirectCostPlaceholderVat,
+  toSheetDateFormat,
+} from "../../utils/helpers.js";
 import {
   CRM_EXTRA_FIELD_SPECS,
   getDefaultExtraCrmRulesForBucket,
@@ -1123,7 +1130,10 @@ function copyPipelineJobToConfirmedPure_({
             slot_order: 0,
             description: "Placeholder - Direct cost",
             amount: rawBaseDC,
-            vat_applicable: String(vatVal || "Yes"),
+            vat_applicable: resolveDirectCostPlaceholderVat({
+              defaultDirectCostVat: (repo?.tenantKeyInfo || repo?.tki)?.automation_config?.expenses?.defaultDirectCostVat,
+              jobVat: vatVal,
+            }),
             received_date: formatShortDateLocal_(expDate),
             days_to_pay: daysVal,
             status: "",

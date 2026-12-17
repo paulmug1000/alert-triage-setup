@@ -20,6 +20,17 @@ export default function PMAAlertsPage({
 }
 
 export async function getServerSideProps(context) {
+  const rawTab = Array.isArray(context.query?.tab) ? context.query.tab[0] : context.query?.tab;
+  if (rawTab === "overdue" || rawTab === "stale") {
+    const rawClient = Array.isArray(context.query?.client) ? context.query.client[0] : context.query?.client;
+    const cleanClient = typeof rawClient === "string" ? rawClient.trim() : "";
+    return {
+      redirect: {
+        destination: cleanClient ? `/pma?manage=${encodeURIComponent(cleanClient)}` : "/pma",
+        permanent: false,
+      },
+    };
+  }
   const sessionUser = await getSsrLiveSessionUser(context.req, context.res);
   if (sessionUser && !canSsrUserAccessPma(sessionUser)) {
     return {

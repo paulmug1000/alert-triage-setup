@@ -36,7 +36,7 @@ export const PMA_EOM_SUBVIEW_LABELS = new Map([
   ["reporting", "Reporting"],
 ]);
 
-const QUERY_KEYS = ["nav", "tab", "subview", "action", "mode", "integration", "article", "category"];
+const QUERY_KEYS = ["nav", "tab", "subtab", "filter", "subview", "action", "mode", "integration", "article", "category"];
 
 /**
  * Safely extract scalar string query params from Next.js getServerSideProps `context.query`.
@@ -90,8 +90,6 @@ export function getPmaPageTitle({
       }
       if (alertsTab === "snoozed") return "PMA - Snoozed alerts";
       if (alertsTab === "actioned") return "PMA - Actioned alerts";
-      if (alertsTab === "overdue") return "PMA - Overdue invoices";
-      if (alertsTab === "stale") return "PMA - Stale pipeline";
       return "PMA - Alerts";
     case "tasks":
       return "PMA - Tasks";

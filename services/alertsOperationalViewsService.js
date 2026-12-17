@@ -1,7 +1,21 @@
 import { getSupabaseAdmin, fetchAllPagedRows, isSupabaseConfigured } from "./supabaseClient.js";
 import { isUserAuthorizedForClient } from "./userPermissions.js";
-import { matchesClientName, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
-import { convertAccountingInvoiceAmountToBase, matchInvoiceRowByNumberAndRule } from "./sharedHelpers.js";
+import {
+  canonicalizeInvoiceStatus,
+  getTodayLocalIsoDate,
+  matchesClientName,
+  parseVariableRetainerTag,
+  sanitizeSpreadsheetTerms,
+} from "../utils/helpers.js";
+import {
+  convertAccountingInvoiceAmountToBase,
+  matchInvoiceRowByNumberAndRule,
+  normalizeAccountingInvoiceDbRow,
+} from "./sharedHelpers.js";
+import {
+  assembleUnifiedPortalInvoices,
+  parseInvoiceDateToYmd,
+} from "../utils/portalInvoicesHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/alertsOperationalViewsService.js must never run in browser code.");
@@ -13,6 +27,33 @@ const MONTH_MAP = {
   jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
 };
 const EXCLUDED_INVOICE_STATUSES = new Set(["PAID", "VOIDED", "DELETED", "DRAFT", "SUBMITTED"]);
+
+function round2_(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function resolveCurrencyMeta_(tki) {
+  const rawCurr = String(tki?.primary_currency || "").trim().toUpperCase();
+  const rawSym = String(tki?.currency_symbol || "").trim();
+
+  let currencySymbol = rawSym || "£";
+  if (currencySymbol.toUpperCase() === "EUR" || currencySymbol === "€") currencySymbol = "€";
+  else if (currencySymbol.toUpperCase() === "USD" || currencySymbol === "$") currencySymbol = "$";
+  else if (currencySymbol.toUpperCase() === "GBP" || currencySymbol === "£") currencySymbol = "£";
+  else if (rawCurr === "EUR") currencySymbol = "€";
+  else if (rawCurr === "USD") currencySymbol = "$";
+  else if (rawCurr === "GBP") currencySymbol = "£";
+
+  const currencyCode =
+    rawCurr ||
+    (currencySymbol === "€" ? "EUR" : currencySymbol === "$" ? "USD" : "GBP");
+
+  const thousandsSeparator =
+    String(tki?.thousands_separator || "").trim() ||
+    (currencySymbol === "€" ? "." : ",");
+
+  return { currencySymbol, currencyCode, thousandsSeparator };
+}
 
 function parseFlexibleDate_(raw) {
   if (!raw) return null;
@@ -279,6 +320,271 @@ export function evaluateOverdueInvoicesRows_({
   };
 }
 
+/**
+ * Per-client Overdue Invoices evaluator with 100% parity to Data -> Invoices -> By invoice no.
+ * Uses `assembleUnifiedPortalInvoices` (pre-Pulse excluded by default, supports both accounting-linked
+ * and manual clients, and computes both Net and Gross open balances).
+ * Enforces Rule 13: emits zero `sheetRow` or internal spreadsheet identifiers.
+ */
+export function evaluateOverdueInvoicesByClient_({
+  clients = [],
+  jobs = [],
+  jobInvoices = [],
+  accountingInvoices = [],
+  tenantKeyInfoById = new Map(),
+  todayDate = new Date(),
+} = {}) {
+  const today = todayDate instanceof Date && !isNaN(todayDate.getTime())
+    ? new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate())
+    : new Date();
+  today.setHours(0, 0, 0, 0);
+  const todayYmd = formatIsoDate_(today) || getTodayLocalIsoDate();
+
+  const tkiLookup = tenantKeyInfoById instanceof Map
+    ? tenantKeyInfoById
+    : new Map(Object.entries(tenantKeyInfoById || {}));
+
+  const jobsByClientId = new Map();
+  for (const job of jobs || []) {
+    if (!job || !job.client_id) continue;
+    if (!jobsByClientId.has(job.client_id)) jobsByClientId.set(job.client_id, []);
+    jobsByClientId.get(job.client_id).push(job);
+  }
+
+  const jobInvoicesByJobId = new Map();
+  for (const pji of jobInvoices || []) {
+    if (!pji || !pji.job_id) continue;
+    if (!jobInvoicesByJobId.has(pji.job_id)) jobInvoicesByJobId.set(pji.job_id, []);
+    jobInvoicesByJobId.get(pji.job_id).push(pji);
+  }
+  for (const list of jobInvoicesByJobId.values()) {
+    list.sort(
+      (a, b) =>
+        (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0) ||
+        (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0) ||
+        (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0)
+    );
+  }
+
+  const acctByClientId = new Map();
+  for (const rec of accountingInvoices || []) {
+    if (!rec || !rec.client_id) continue;
+    if (rec.record_kind && rec.record_kind !== "invoice") continue;
+    if (!acctByClientId.has(rec.client_id)) acctByClientId.set(rec.client_id, []);
+    acctByClientId.get(rec.client_id).push(rec);
+  }
+
+  const buckets = {
+    "1_30": { count: 0, netAmount: 0, grossAmount: 0, amount: 0 },
+    "31_60": { count: 0, netAmount: 0, grossAmount: 0, amount: 0 },
+    "61_90": { count: 0, netAmount: 0, grossAmount: 0, amount: 0 },
+    "90_plus": { count: 0, netAmount: 0, grossAmount: 0, amount: 0 },
+  };
+
+  const byClient = [];
+  let totalCount = 0;
+  let totalNetAmountDue = 0;
+  let totalGrossAmountDue = 0;
+
+  for (const client of clients || []) {
+    const clientId = client?.id || "";
+    const clientName = String(client?.client_name || client?.clientName || "").trim();
+    if (!clientId || !clientName) continue;
+
+    const tki = tkiLookup.get(clientId) || null;
+    const { currencySymbol, currencyCode, thousandsSeparator } = resolveCurrencyMeta_(tki);
+    const accountingTool = String(tki?.accounting_tool || "None").trim() || "None";
+    const connectorState = tki?.connector_state && typeof tki.connector_state === "object" ? tki.connector_state : {};
+    const invFormatRule = String(
+      tki?.automation_config?.invoiceNumberFormatting ||
+      connectorState?.inv_app_list_meta?.headerRows?.[0]?.[5] ||
+      ""
+    ).trim();
+    const rawCa1Excl =
+      connectorState?.inv_comp_controls?.ca1Excl ??
+      connectorState?.inv_app_list_meta?.headerRows?.[0]?.[78] ??
+      "Yes";
+    const excludeDeleted = String(rawCa1Excl).trim().toLowerCase() !== "no";
+    const tenantVatRate =
+      tki?.vat_rate !== null && tki?.vat_rate !== undefined && Number.isFinite(Number(tki.vat_rate))
+        ? Number(tki.vat_rate)
+        : 0.2;
+    const pulseStartYmd = parseInvoiceDateToYmd(tki?.fy_start_date || tki?.sheet_fy_start_date || "");
+
+    const rawAcctRows = acctByClientId.get(clientId) || [];
+    const clientAcctRows = rawAcctRows.map((rec) => {
+      const detail = normalizeAccountingInvoiceDbRow(rec, { accountingTool, baseCurrency: currencyCode });
+      return {
+        id: rec.id,
+        invoiceId: detail?.invoiceId || rec.external_id || "",
+        invoiceNumber: detail?.invoiceNumber || rec.invoice_number || "",
+        contactName: detail?.contactName || rec.contact_name || "",
+        reference: detail?.reference || rec.reference || "",
+        job: String(rec.tracking_category || "").trim(),
+        lineSummary: "",
+        lineCount: Array.isArray(detail?.lineItems) ? detail.lineItems.length : 0,
+        invoiceType: detail?.type || rec.invoice_type || "ACCREC",
+        isCreditNote: Boolean(detail?.isCreditNote),
+        issueDate: detail?.issueDate || rec.issue_date || "",
+        dueDate: detail?.dueDate || rec.due_date || "",
+        fullyPaidDate: detail?.fullyPaidDate || rec.fully_paid_date || "",
+        status: detail?.status || rec.status || "",
+        currencyCode: detail?.currencyCode || rec.currency_code || "GBP",
+        currencyRate: detail?.currencyRate || Number(rec.currency_rate || 1) || 1,
+        subTotal: detail?.subTotal ?? Number(rec.sub_total || 0),
+        taxTotal: detail?.taxTotal ?? Number(rec.tax_total || 0),
+        total: detail?.total ?? Number(rec.total || 0),
+        amountPaid: detail?.amountPaid ?? Number(rec.amount_paid || 0),
+        amountDue: detail?.amountDue ?? Number(rec.amount_due || 0),
+        subTotalGbp: detail?.subTotalGbp ?? Number(rec.sub_total || 0),
+        taxTotalGbp: detail?.taxTotalGbp ?? Number(rec.tax_total || 0),
+        totalGbp: detail?.totalGbp ?? Number(rec.total || 0),
+        amountPaidGbp: detail?.amountPaidGbp ?? Number(rec.amount_paid || 0),
+        amountDueGbp: detail?.amountDueGbp ?? Number(rec.amount_due || 0),
+        rechargedAmountGbp: detail?.rechargedAmountGbp ?? Number(rec.recharged_amount || 0),
+      };
+    });
+
+    const confirmedJobs = [];
+    const pipelineJobs = [];
+    for (const job of jobsByClientId.get(clientId) || []) {
+      const customerName = String(job.customer_name || "").trim();
+      const jobName = String(job.job_name || "").trim();
+      if (!customerName && !jobName) continue;
+
+      const tabLower = String(job.tab_type || "confirmed").trim().toLowerCase();
+      const isConfirmed = tabLower === "confirmed";
+      if (!isConfirmed && /^(yes|true|y|1)$/i.test(String(job.copied_to_confirmed || "").trim())) {
+        continue;
+      }
+
+      const revNum = Number(job.revenue) || 0;
+      const dcNum = Number(job.direct_costs) || 0;
+      const rechNum = isConfirmed ? (Number(job.recharged_expenses) || 0) : 0;
+      const isParent = Math.abs(revNum) > 0.001 || Math.abs(dcNum) > 0.001 || Math.abs(rechNum) > 0.001;
+      if (!isParent) continue;
+
+      const projectRetainer = job.job_type || "Project";
+      const isRetainer = projectRetainer.toLowerCase().includes("retainer");
+      const varRetainerMeta = isRetainer ? parseVariableRetainerTag(job.uneven_split || "") : null;
+      const isVariableRetainer = Boolean(isRetainer && varRetainerMeta);
+
+      const jobInvs = (jobInvoicesByJobId.get(job.id) || []).map((pji) => ({
+        ref: String(pji.invoice_ref || "").trim(),
+        amount: pji.amount,
+        sendDate: pji.send_date || "",
+        days: pji.days_to_pay ?? 30,
+        status: canonicalizeInvoiceStatus(pji.status || ""),
+        ofWhichRechgd: isConfirmed ? (pji.of_which_recharged ?? 0) : 0,
+        costMonth: isConfirmed ? (pji.cost_month || "") : "",
+        isChild: Number(pji.row_offset || 0) > 0,
+        invoiceUuid: pji.id,
+        accountingInvoiceId: pji.accounting_invoice_id || null,
+        description: pji.description || "",
+      }));
+
+      const jobObj = {
+        id: job.id,
+        jobUuid: job.id,
+        retainerSeriesId: job.retainer_series_id || null,
+        rowNumber: job.sheet_row_num ?? null,
+        type: isConfirmed ? "Confirmed" : "Pipeline",
+        client: customerName,
+        jobName,
+        projectRetainer,
+        isVariableRetainer,
+        varRetainerMeta,
+        projectCode: job.project_code || "",
+        startDate: job.start_date || "",
+        endDate: job.end_date || "",
+        noEndDate: Boolean(job.no_end_date),
+        vat: job.vat_applicable || "Yes",
+        revNum,
+        dcNum,
+        rechargedExpenses: rechNum,
+        invoices: jobInvs,
+      };
+      if (isConfirmed) confirmedJobs.push(jobObj);
+      else pipelineJobs.push(jobObj);
+    }
+
+    const unified = assembleUnifiedPortalInvoices({
+      confirmedJobs,
+      pipelineJobs,
+      accountingInvoices: clientAcctRows,
+      invFormatRule,
+      excludeDeleted,
+      tenantVatRate,
+      tenantCurrencyCode: currencyCode,
+      thousandsSeparator,
+      todayYmd,
+      pulseStartYmd,
+    });
+
+    let count = 0;
+    let netAmountDue = 0;
+    let grossAmountDue = 0;
+    let maxDaysOverdue = 0;
+    let severeCount = 0;
+
+    for (const inv of unified) {
+      if (!inv || inv.isPrePulse || !inv.isOverdue) continue;
+      const net = round2_(inv.balanceNetAmount ?? inv.netAmount);
+      const gross = round2_(inv.balanceGrossAmount ?? inv.grossAmount);
+      const days = Number(inv.overdueDays) || 0;
+      const bucketKey = classifyAgingBucket_(days);
+
+      count += 1;
+      netAmountDue = round2_(netAmountDue + net);
+      grossAmountDue = round2_(grossAmountDue + gross);
+      if (days > maxDaysOverdue) maxDaysOverdue = days;
+      if (days > 60) severeCount += 1;
+
+      buckets[bucketKey].count += 1;
+      buckets[bucketKey].netAmount = round2_(buckets[bucketKey].netAmount + net);
+      buckets[bucketKey].grossAmount = round2_(buckets[bucketKey].grossAmount + gross);
+      buckets[bucketKey].amount = buckets[bucketKey].grossAmount;
+    }
+
+    if (count > 0) {
+      totalCount += count;
+      totalNetAmountDue = round2_(totalNetAmountDue + netAmountDue);
+      totalGrossAmountDue = round2_(totalGrossAmountDue + grossAmountDue);
+      byClient.push({
+        clientId,
+        clientName,
+        count,
+        netAmountDue,
+        grossAmountDue,
+        maxDaysOverdue,
+        severeCount,
+        currencyCode,
+        currencySymbol,
+        thousandsSeparator,
+      });
+    }
+  }
+
+  byClient.sort(
+    (a, b) =>
+      (b.maxDaysOverdue - a.maxDaysOverdue) ||
+      (b.grossAmountDue - a.grossAmountDue) ||
+      a.clientName.localeCompare(b.clientName)
+  );
+
+  return {
+    byClient,
+    summary: {
+      totalCount,
+      clientCount: byClient.length,
+      totalNetAmountDue,
+      totalGrossAmountDue,
+      totalAmountDue: totalGrossAmountDue,
+      buckets,
+    },
+  };
+}
+
 function normalizeLikelihoodPct_(raw) {
   if (raw === null || raw === undefined || String(raw).trim() === "") return 0;
   const s = String(raw).replace("%", "").trim();
@@ -288,12 +594,13 @@ function normalizeLikelihoodPct_(raw) {
 }
 
 /**
- * Pure evaluator for Stale Pipeline tab (Phase 4.4).
- * Enforces Rule 13: omits `sheetRow` unless `isAdmin === true`.
+ * Pure evaluator for Stale Pipeline jobs (active pipeline jobs whose start date has passed).
+ * Enforces Rule 13: omits `sheetRow` from `items` unless `isAdmin === true`, and never emits coordinates in `byClient`.
  */
 export function evaluateStalePipelineJobsRows_({
   pipelineJobs = [],
   clientMapById = new Map(),
+  tenantKeyInfoById = new Map(),
   todayDate = new Date(),
   isAdmin = false,
 } = {}) {
@@ -305,16 +612,20 @@ export function evaluateStalePipelineJobsRows_({
   const clientLookup = clientMapById instanceof Map
     ? clientMapById
     : new Map(Object.entries(clientMapById || {}));
+  const tkiLookup = tenantKeyInfoById instanceof Map
+    ? tenantKeyInfoById
+    : new Map(Object.entries(tenantKeyInfoById || {}));
 
   const items = [];
+  const clientAggMap = new Map();
   let pastStartDateCount = 0;
-  let untouched30dCount = 0;
   let totalRevenue = 0;
   let totalWeightedRevenue = 0;
 
   for (const job of pipelineJobs || []) {
     if (!job || typeof job !== "object") continue;
     if (String(job.tab_type || "").toLowerCase() !== "pipeline") continue;
+    if (!String(job.customer_name || "").trim() && !String(job.job_name || "").trim()) continue;
     if (/^(yes|true|y|1)$/i.test(String(job.copied_to_confirmed || "").trim())) continue;
 
     const likelihoodPct = normalizeLikelihoodPct_(job.likelihood_pct);
@@ -322,36 +633,44 @@ export function evaluateStalePipelineJobsRows_({
 
     const startParsed = parseFlexibleDate_(job.start_date);
     const daysPastStart = startParsed ? Math.floor((today.getTime() - startParsed.getTime()) / DAY_MS) : 0;
-    const isPastStart = daysPastStart >= 1;
+    if (!(daysPastStart >= 1)) continue;
 
-    const updatedRef = job.updated_at || job.created_at || "";
-    const updatedParsed = updatedRef ? new Date(updatedRef) : null;
-    const updatedMidnight = updatedParsed && !isNaN(updatedParsed.getTime())
-      ? new Date(updatedParsed.getFullYear(), updatedParsed.getMonth(), updatedParsed.getDate())
-      : null;
-    const daysUntouched = updatedMidnight ? Math.floor((today.getTime() - updatedMidnight.getTime()) / DAY_MS) : 0;
-    const isUntouched30d = daysUntouched > 30;
+    pastStartDateCount++;
 
-    if (!isPastStart && !isUntouched30d) continue;
+    const revenue = round2_(job.revenue);
+    const rechargedExpenses = round2_(job.recharged_expenses);
+    const totalBillable = round2_(revenue + rechargedExpenses);
+    const weightedRevenue = round2_(totalBillable * (likelihoodPct / 100));
 
-    const staleReason = isPastStart && isUntouched30d
-      ? "both"
-      : (isPastStart ? "past_start_date" : "untouched_30d");
-    const daysStale = Math.max(isPastStart ? daysPastStart : 0, isUntouched30d ? daysUntouched : 0);
-
-    if (isPastStart) pastStartDateCount++;
-    if (isUntouched30d) untouched30dCount++;
-
-    const revenue = Math.round((Number(job.revenue) || 0) * 100) / 100;
-    const rechargedExpenses = Math.round((Number(job.recharged_expenses) || 0) * 100) / 100;
-    const totalBillable = Math.round((revenue + rechargedExpenses) * 100) / 100;
-    const weightedRevenue = Math.round(totalBillable * (likelihoodPct / 100) * 100) / 100;
-
-    totalRevenue = Math.round((totalRevenue + totalBillable) * 100) / 100;
-    totalWeightedRevenue = Math.round((totalWeightedRevenue + weightedRevenue) * 100) / 100;
+    totalRevenue = round2_(totalRevenue + totalBillable);
+    totalWeightedRevenue = round2_(totalWeightedRevenue + weightedRevenue);
 
     const clientMeta = clientLookup.get(job.client_id) || null;
     const clientName = clientMeta?.client_name || job.client_name || "";
+    const tki = tkiLookup.get(job.client_id) || null;
+    const { currencySymbol, currencyCode, thousandsSeparator } = resolveCurrencyMeta_(tki);
+
+    if (job.client_id && clientName) {
+      let agg = clientAggMap.get(job.client_id);
+      if (!agg) {
+        agg = {
+          clientId: job.client_id,
+          clientName,
+          count: 0,
+          totalRevenue: 0,
+          totalWeightedRevenue: 0,
+          maxDaysPastStart: 0,
+          currencyCode,
+          currencySymbol,
+          thousandsSeparator,
+        };
+        clientAggMap.set(job.client_id, agg);
+      }
+      agg.count += 1;
+      agg.totalRevenue = round2_(agg.totalRevenue + totalBillable);
+      agg.totalWeightedRevenue = round2_(agg.totalWeightedRevenue + weightedRevenue);
+      if (daysPastStart > agg.maxDaysPastStart) agg.maxDaysPastStart = daysPastStart;
+    }
 
     items.push({
       id: job.id,
@@ -362,37 +681,37 @@ export function evaluateStalePipelineJobsRows_({
       projectCode: String(job.project_code || "").trim(),
       leadOwner: String(job.lead_owner || "").trim(),
       jobType: String(job.job_type || "").trim(),
-      startDate: startParsed ? formatIsoDate_(startParsed) : String(job.start_date || ""),
+      startDate: formatIsoDate_(startParsed),
       endDate: String(job.end_date || ""),
       noEndDate: Boolean(job.no_end_date),
-      likelihoodPct: Math.round(likelihoodPct * 100) / 100,
+      likelihoodPct: round2_(likelihoodPct),
       revenue: totalBillable,
       feeRevenue: revenue,
       rechargedExpenses,
-      directCosts: Math.round((Number(job.direct_costs) || 0) * 100) / 100,
+      directCosts: round2_(job.direct_costs),
       weightedRevenue,
-      staleReason,
-      daysPastStart: isPastStart ? daysPastStart : 0,
-      daysUntouched: isUntouched30d ? daysUntouched : 0,
-      daysStale,
-      lastUpdatedAt: updatedRef ? String(updatedRef) : "",
+      staleReason: "past_start_date",
+      daysPastStart,
+      daysStale: daysPastStart,
       ...(isAdmin && job.sheet_row_num ? { sheetRow: job.sheet_row_num, tabName: "Pipeline" } : {}),
     });
   }
 
-  const severityRank = { both: 0, past_start_date: 1, untouched_30d: 2 };
-  items.sort((a, b) => {
-    const rDiff = (severityRank[a.staleReason] ?? 9) - (severityRank[b.staleReason] ?? 9);
-    if (rDiff !== 0) return rDiff;
-    return (b.daysStale - a.daysStale) || (b.weightedRevenue - a.weightedRevenue);
-  });
+  items.sort((a, b) => (b.daysPastStart - a.daysPastStart) || (b.weightedRevenue - a.weightedRevenue));
+  const byClient = Array.from(clientAggMap.values()).sort(
+    (a, b) =>
+      (b.maxDaysPastStart - a.maxDaysPastStart) ||
+      (b.totalWeightedRevenue - a.totalWeightedRevenue) ||
+      a.clientName.localeCompare(b.clientName)
+  );
 
   return {
     items,
+    byClient,
     summary: {
       totalCount: items.length,
+      clientCount: byClient.length,
       pastStartDateCount,
-      untouched30dCount,
       totalRevenue,
       totalWeightedRevenue,
     },
@@ -435,102 +754,90 @@ export async function handleGetOverdueInvoices(req, res, sessionUser) {
   try {
     const params = req.method === "GET" ? (req.query || {}) : (req.body || {});
     const requestedClient = String(params.clientName || "").trim();
-    const countOnly = params.countOnly === true || params.countOnly === "true";
 
-    const { sb, isAdmin, targetClients } = await resolveAuthorizedLiveClients_(sessionUser, requestedClient);
+    const { sb, targetClients } = await resolveAuthorizedLiveClients_(sessionUser, requestedClient);
     if (targetClients.length === 0) {
       return res.status(200).json({
         success: true,
-        items: [],
+        byClient: [],
         summary: {
           totalCount: 0,
+          clientCount: 0,
+          totalNetAmountDue: 0,
+          totalGrossAmountDue: 0,
           totalAmountDue: 0,
           buckets: {
-            "1_30": { count: 0, amount: 0 },
-            "31_60": { count: 0, amount: 0 },
-            "61_90": { count: 0, amount: 0 },
-            "90_plus": { count: 0, amount: 0 },
+            "1_30": { count: 0, netAmount: 0, grossAmount: 0, amount: 0 },
+            "31_60": { count: 0, netAmount: 0, grossAmount: 0, amount: 0 },
+            "61_90": { count: 0, netAmount: 0, grossAmount: 0, amount: 0 },
+            "90_plus": { count: 0, netAmount: 0, grossAmount: 0, amount: 0 },
           },
         },
       });
     }
 
-    const clientMapById = new Map(targetClients.map(c => [c.id, c]));
     const targetClientIds = targetClients.map(c => c.id);
 
-    const [invRes, tkiRes] = await Promise.all([
+    const [tkiRes, invRes, jobsRes, jiRes] = await Promise.all([
+      fetchAllPagedRows(
+        () =>
+          sb
+            .from("tenant_key_info")
+            .select("client_id, accounting_tool, primary_currency, currency_symbol, thousands_separator, vat_rate, fy_start_date, sheet_fy_start_date, automation_config, connector_state")
+            .in("client_id", targetClientIds),
+        1000
+      ),
       fetchAllPagedRows(
         () =>
           sb
             .from("accounting_invoices")
-            .select("id, client_id, client_name, external_id, invoice_number, contact_name, description, reference, issue_date, due_date, status, invoice_type, record_kind, total, amount_paid, amount_due, currency_code, currency_rate, raw_row")
+            .select("id, client_id, client_name, external_id, invoice_number, contact_name, description, reference, tracking_category, issue_date, due_date, fully_paid_date, status, invoice_type, record_kind, sub_total, tax_total, total, amount_paid, amount_due, recharged_amount, currency_code, currency_rate, line_items, raw_row")
             .in("client_id", targetClientIds)
             .eq("record_kind", "invoice")
-            .gt("amount_due", 0.01)
             .order("id", { ascending: true }),
         1000
       ),
       fetchAllPagedRows(
         () =>
           sb
-            .from("tenant_key_info")
-            .select("client_id, accounting_tool, primary_currency, automation_config")
-            .in("client_id", targetClientIds),
+            .from("pulse_jobs")
+            .select("id, client_id, client_name, tab_type, retainer_series_id, sheet_row_num, customer_name, job_name, project_code, revenue, direct_costs, recharged_expenses, vat_applicable, job_type, start_date, end_date, no_end_date, uneven_split, copied_to_confirmed")
+            .in("client_id", targetClientIds)
+            .order("id", { ascending: true }),
+        1000
+      ),
+      fetchAllPagedRows(
+        () =>
+          sb
+            .from("pulse_job_invoices")
+            .select("id, client_id, job_id, accounting_invoice_id, slot_order, row_offset, slot_index, amount, invoice_ref, send_date, days_to_pay, status, of_which_recharged, cost_month, description, is_placeholder")
+            .in("client_id", targetClientIds)
+            .order("id", { ascending: true }),
         1000
       ),
     ]);
     if (invRes.error) throw new Error(invRes.error.message || "Failed to load invoices.");
+    if (jobsRes.error) throw new Error(jobsRes.error.message || "Failed to load jobs.");
+    if (jiRes.error) throw new Error(jiRes.error.message || "Failed to load job invoices.");
 
     const tenantKeyInfoById = new Map();
     for (const row of tkiRes?.data || []) {
       if (row?.client_id) tenantKeyInfoById.set(row.client_id, row);
     }
 
-    let jobInvoices = [];
-    const jobsById = new Map();
-    if (!countOnly) {
-      const [jiRes, jRes] = await Promise.all([
-        fetchAllPagedRows(
-          () =>
-            sb
-              .from("pulse_job_invoices")
-              .select("id, client_id, job_id, accounting_invoice_id, amount, invoice_ref, send_date, days_to_pay, status, is_placeholder")
-              .in("client_id", targetClientIds)
-              .order("id", { ascending: true }),
-          1000
-        ),
-        fetchAllPagedRows(
-          () =>
-            sb
-              .from("pulse_jobs")
-              .select("id, client_id, client_name, tab_type, sheet_row_num, customer_name, job_name, project_code")
-              .in("client_id", targetClientIds)
-              .order("id", { ascending: true }),
-          1000
-        ),
-      ]);
-      if (!jiRes.error && Array.isArray(jiRes.data)) jobInvoices = jiRes.data;
-      if (!jRes.error && Array.isArray(jRes.data)) {
-        for (const j of jRes.data) {
-          if (j?.id) jobsById.set(j.id, j);
-        }
-      }
-    }
-
-    const evaluated = evaluateOverdueInvoicesRows_({
+    const evaluated = evaluateOverdueInvoicesByClient_({
+      clients: targetClients,
+      jobs: jobsRes.data || [],
+      jobInvoices: jiRes.data || [],
       accountingInvoices: invRes.data || [],
-      jobInvoices,
-      jobsById,
-      clientMapById,
       tenantKeyInfoById,
       todayDate: new Date(),
-      isAdmin,
     });
 
     return res.status(200).json({
       success: true,
       summary: evaluated.summary,
-      ...(countOnly ? {} : { items: evaluated.items }),
+      byClient: evaluated.byClient,
     });
   } catch (err) {
     const code = err?.statusCode || 500;
@@ -546,16 +853,18 @@ export async function handleGetStalePipelineJobs(req, res, sessionUser) {
     const params = req.method === "GET" ? (req.query || {}) : (req.body || {});
     const requestedClient = String(params.clientName || "").trim();
     const countOnly = params.countOnly === true || params.countOnly === "true";
+    const summaryOnly = params.summaryOnly === true || params.summaryOnly === "true";
 
     const { sb, isAdmin, targetClients } = await resolveAuthorizedLiveClients_(sessionUser, requestedClient);
     if (targetClients.length === 0) {
       return res.status(200).json({
         success: true,
-        items: [],
+        ...(countOnly || summaryOnly ? {} : { items: [] }),
+        byClient: [],
         summary: {
           totalCount: 0,
+          clientCount: 0,
           pastStartDateCount: 0,
-          untouched30dCount: 0,
           totalRevenue: 0,
           totalWeightedRevenue: 0,
         },
@@ -565,21 +874,37 @@ export async function handleGetStalePipelineJobs(req, res, sessionUser) {
     const clientMapById = new Map(targetClients.map(c => [c.id, c]));
     const targetClientIds = targetClients.map(c => c.id);
 
-    const jobsRes = await fetchAllPagedRows(
-      () =>
-        sb
-          .from("pulse_jobs")
-          .select("id, client_id, client_name, tab_type, sheet_row_num, customer_name, job_name, project_code, lead_owner, revenue, direct_costs, recharged_expenses, job_type, start_date, end_date, no_end_date, likelihood_pct, copied_to_confirmed, created_at, updated_at")
-          .in("client_id", targetClientIds)
-          .eq("tab_type", "pipeline")
-          .order("id", { ascending: true }),
-      1000
-    );
+    const [jobsRes, tkiRes] = await Promise.all([
+      fetchAllPagedRows(
+        () =>
+          sb
+            .from("pulse_jobs")
+            .select("id, client_id, client_name, tab_type, sheet_row_num, customer_name, job_name, project_code, lead_owner, revenue, direct_costs, recharged_expenses, job_type, start_date, end_date, no_end_date, likelihood_pct, copied_to_confirmed")
+            .in("client_id", targetClientIds)
+            .eq("tab_type", "pipeline")
+            .order("id", { ascending: true }),
+        1000
+      ),
+      fetchAllPagedRows(
+        () =>
+          sb
+            .from("tenant_key_info")
+            .select("client_id, primary_currency, currency_symbol, thousands_separator")
+            .in("client_id", targetClientIds),
+        1000
+      ),
+    ]);
     if (jobsRes.error) throw new Error(jobsRes.error.message || "Failed to load pipeline jobs.");
+
+    const tenantKeyInfoById = new Map();
+    for (const row of tkiRes?.data || []) {
+      if (row?.client_id) tenantKeyInfoById.set(row.client_id, row);
+    }
 
     const evaluated = evaluateStalePipelineJobsRows_({
       pipelineJobs: jobsRes.data || [],
       clientMapById,
+      tenantKeyInfoById,
       todayDate: new Date(),
       isAdmin,
     });
@@ -587,7 +912,8 @@ export async function handleGetStalePipelineJobs(req, res, sessionUser) {
     return res.status(200).json({
       success: true,
       summary: evaluated.summary,
-      ...(countOnly ? {} : { items: evaluated.items }),
+      byClient: evaluated.byClient,
+      ...(countOnly || summaryOnly ? {} : { items: evaluated.items }),
     });
   } catch (err) {
     const code = err?.statusCode || 500;

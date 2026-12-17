@@ -19,7 +19,7 @@ export const PMA_HELP_CATEGORIES = [
   {
     id: "alerts-triage",
     label: "Alerts & triage",
-    description: "Reviewing discrepancies, overdue invoices, stale pipeline, snoozing, and action logs.",
+    description: "Reviewing discrepancies, proactive checks, snoozing, and action logs.",
     adminOnly: false,
   },
   {
@@ -1282,6 +1282,17 @@ export const PMA_SETTING_HELP = {
     adminOnly: true,
     legacyNoteKey: "automation.exp.stalePushDays",
   },
+  "automation.exp.defaultDirectCostVat": {
+    title: "Expenses: default direct cost VAT",
+    summary: "Default VAT setting ('Match job VAT', 'Yes', or 'No') for automatic direct-cost placeholders on new jobs and gap-fill automation. Copied and renewed jobs inherit the source job's direct cost VAT first.",
+    settingId: "setting-automation-exp-defaultDirectCostVat",
+    section: "automation",
+    sectionLabel: "Automations",
+    group: "Expenses",
+    articleId: "pma-settings-automations",
+    adminOnly: true,
+    legacyNoteKey: "automation.exp.defaultDirectCostVat",
+  },
   "automation.exp.discrepancies": {
     title: "Expense sync rules",
     summary: "Controls how the automated direct-cost sync handles unmatched supplier bills, duplicate references, and field differences.",
@@ -1725,10 +1736,9 @@ export const PMA_SETTING_HELP = {
   // ── 9. INLINE SCREEN HELP (NON-SETTINGS) ────────────────────────────────────
   "pma.alerts.tabs": {
     title: "Alerts views",
-    summary: "Switch between active Triage alerts, Overdue invoices, Stale pipeline, Snoozed follow-ups, and Actioned audit history.",
+    summary: "Switch between active Triage alerts, Snoozed follow-ups, Actioned audit history, and Ignored alerts.",
     options: [
       { label: "Alerts", description: "Live discrepancies and proactive checks waiting for a decision." },
-      { label: "Overdue invoices / Stale pipeline", description: "Focused lists of ageing unpaid invoices or CRM opportunities with past dates." },
       { label: "Snoozed / Actioned", description: "Alerts deferred until a reminder date or previously resolved/dismissed." },
     ],
     articleId: "pma-alerts-workflow",
@@ -1830,23 +1840,23 @@ export const PMA_HELP_ARTICLES = [
   },
   {
     id: "pma-overdue-and-stale",
-    category: "alerts-triage",
+    category: "getting-started",
     title: "Overdue invoices & Stale pipeline",
-    summary: "Managing ageing unpaid invoices and overdue CRM pipeline opportunities directly from Alerts.",
-    screens: ["alerts:overdue", "alerts:stale"],
-    keywords: ["overdue", "invoices", "stale", "pipeline", "follow up"],
+    summary: "Reviewing per-client overdue invoice balances and stale pipeline opportunities from Home and drilling straight into Data.",
+    screens: ["home", "invoices", "jobs"],
+    keywords: ["overdue", "invoices", "stale", "pipeline", "follow up", "home", "net", "gross"],
     adminOnly: false,
     sections: [
       {
         heading: "Overdue invoices",
-        body: "Lists sent invoices whose expected payment date has passed without being marked paid in the accounting tool. Updating expected payment dates or chasing payment keeps the Cashflow forecast accurate.",
+        body: "The Home screen summarises each client's unpaid invoices whose due date has passed, showing the invoice count, oldest overdue age, and both Net and Gross totals in the client's currency. Select View to open that client's Data -> Invoices list filtered to overdue items.",
       },
       {
         heading: "Stale pipeline",
-        body: "Surfaces pipeline opportunities whose start or end dates are now in the past. Update job dates, adjust win likelihoods, or archive dead deals so forward revenue projections stay realistic.",
+        body: "The Home screen also lists each client's active pipeline jobs whose start date has passed, along with weighted and unweighted values. Select View to jump straight into that client's Data -> Jobs screen filtered to Stale pipeline so you can update dates, adjust win likelihoods, or archive dead deals.",
       },
     ],
-    relatedArticles: ["pma-alerts-workflow", "pma-data-jobs-retainers"],
+    relatedArticles: ["pma-overview", "pma-data-jobs-retainers", "pma-data-invoices-costs"],
   },
 
   // ── DATA & CLIENT VIEWS ─────────────────────────────────────────────────────
@@ -2533,8 +2543,6 @@ export function getPmaContextLabel({
 } = {}) {
   const nav = activeNav === "vat" ? "taxes" : String(activeNav || "home");
   if (nav === "alerts") {
-    if (alertsTab === "overdue") return "Alerts · Overdue invoices";
-    if (alertsTab === "stale") return "Alerts · Stale pipeline";
     if (alertsTab === "snoozed") return "Alerts · Snoozed";
     if (alertsTab === "actioned") return "Alerts · Actioned";
     if (alertsTab === "ignored") return "Alerts · Ignored";

@@ -4394,7 +4394,7 @@ export default function AlertSelectionView({
                                       return (
                                         <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", marginBottom: "4px", background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd", width: "fit-content" }}>
-                                            {md.conflictType === "intra_run_oscillation" ? "Within-run oscillation" : "Multi-run flip-flop"}
+                                            {(md.conflictType === "intra_run" || md.conflictType === "intra_run_oscillation") ? "Within-run oscillation" : "Multi-run flip-flop"}
                                           </div>
                                           {md.invoiceNo && (() => {
                                             const isCnLoop = isCreditNoteAlert({ invoiceNo: md.invoiceNo, ...md, heading: alert.heading, detail: alert.detail });

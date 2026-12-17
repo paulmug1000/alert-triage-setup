@@ -49,7 +49,10 @@ import {
   recalculateClientPureRelational,
   runPureRelationalCalculation,
 } from "../calcEngine/pureRelationalCalcEngine.js";
-import { evaluateJobSemanticFormulasInMemory } from "../sheetBridge/sheetBridgeFormulaCompiler.js";
+import {
+  buildJobSemanticPeerData,
+  evaluateJobSemanticFormulasInMemory,
+} from "../sheetBridge/sheetBridgeFormulaCompiler.js";
 import {
   buildCompatRawCellsForExpense,
   buildCompatRawCellsForInvoice,
@@ -686,6 +689,12 @@ export async function loadPureAutomatorRepo(
 
   // Evaluate job semantic formulas in memory if present
   const evalJobList = [...rawConfirmedJobs, ...rawPipelineJobs];
+  const semanticPeerData = buildJobSemanticPeerData({
+    jobs: evalJobList,
+    invoicesByJobId,
+    expensesByJobId,
+    retainerPeriodsByJobId,
+  });
   for (const j of evalJobList) {
     if (j?.semantic_formulas && Object.keys(j.semantic_formulas).length > 0) {
       const evalRes = evaluateJobSemanticFormulasInMemory({
@@ -694,9 +703,11 @@ export async function loadPureAutomatorRepo(
         expenses: expensesByJobId.get(j.id) || [],
         retainerPeriods: retainerPeriodsByJobId.get(j.id) || [],
         tenantKeyInfo,
+        peerData: semanticPeerData,
       });
       if (evalRes?.job) {
         Object.assign(j, evalRes.job);
+        if (j.id) semanticPeerData.jobsById.set(j.id, j);
       }
     }
   }
@@ -1153,6 +1164,15 @@ export async function loadPureAutomatorRepo(
         }
       }
       return byJobId;
+    },
+
+    buildSemanticPeerData() {
+      return buildJobSemanticPeerData({
+        jobs: [...confirmedJobs, ...pipelineJobs],
+        invoicesByJobId,
+        expensesByJobId,
+        retainerPeriodsByJobId,
+      });
     },
 
     getA112Value() {

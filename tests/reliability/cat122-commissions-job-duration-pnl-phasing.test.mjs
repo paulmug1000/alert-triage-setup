@@ -1506,3 +1506,128 @@ test("Cat122.7: Automatic P&L breakdown sync preserves Commission phasing rows w
   assert.equal(netMonthCost("2026-11"), 916.67);
   assert.equal(netMonthCost("2026-12"), 916.66);
 });
+
+test("Cat122.8: Repeated syncClientCommissionsBeforeRecalc is 100% idempotent on Commission phasing rows (zero redundant outgoings updates)", async () => {
+  const { syncClientCommissionsBeforeRecalc } = await import("../../services/commissionsService.js");
+  const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+  invalidateTenantKeyInfoCache();
+
+  const clientId = "66666666-6666-4666-8666-666666666001";
+  const expRowId = "66666666-6666-4666-8666-666666666101";
+  const jobId = "66666666-6666-4666-8666-666666666201";
+  const agrId = "66666666-6666-4666-8666-666666666301";
+
+  const baseStub = createCommissionsPhasingStub({
+    clients: [{ id: clientId, client_name: "Idempotent Phasing Co", status: "active" }],
+    tenant_key_info: [{
+      client_id: clientId,
+      fy_start_date: "2026-04-01",
+      commissions_settings: { enabled: true, pnlRecognitionMode: "job_duration" },
+    }],
+    pulse_outgoing_items: [{
+      id: expRowId,
+      client_id: clientId,
+      client_name: "Idempotent Phasing Co",
+      section: "expense",
+      row_type: "item",
+      sheet_row_num: 151,
+      sort_order: 151,
+      name: "Referral fees",
+      vat_applicable: "Yes",
+      invoice_timing: "Curr",
+      payment_timing: "Curr",
+      delivery_pct: 1,
+      monthly_ym_amounts: {},
+      monthly_amounts: {},
+      raw_scalars: { 0: "Referral fees", 1: "Yes", 2: "Curr", 3: "Curr", 4: 1, _commissionExclusiveRow: true },
+      field_notes: {},
+      cell_notes: {},
+    }],
+    pulse_jobs: [{
+      id: jobId,
+      client_id: clientId,
+      tab_type: "confirmed",
+      customer_name: "Client A",
+      job_name: "3-Month Delivery",
+      revenue: 12000,
+      start_date: "2026-10-01",
+      end_date: "2026-12-31",
+    }],
+    pulse_job_commissions: [{
+      id: agrId,
+      client_id: clientId,
+      client_name: "Idempotent Phasing Co",
+      job_id: jobId,
+      tab_type: "confirmed",
+      payee_type: "contractor",
+      outgoing_item_id: expRowId,
+      payee_display_name: "Partner Co",
+      calc_basis: "fixed_amount",
+      fixed_amount: 1200,
+      payment_trigger: "on_client_payment",
+      source: "manual",
+    }],
+    pulse_job_commission_instalments: [{
+      id: "66666666-6666-4666-8666-666666666401",
+      client_id: clientId,
+      commission_id: agrId,
+      job_id: jobId,
+      instalment_index: 0,
+      status: "payable",
+      trigger_date: "2026-12-15",
+      scheduled_ym: "2026-12",
+      payment_date: "2026-12-15",
+      unweighted_amount: 1200,
+      likelihood_pct: 1,
+      effective_amount: 1200,
+    }],
+  });
+
+  let outgoingUpdates = 0;
+  const trackedStub = {
+    tables: baseStub.tables,
+    from(tableName) {
+      const q = baseStub.from(tableName);
+      if (tableName === "pulse_outgoing_items") {
+        const origUpdate = q.update.bind(q);
+        q.update = (patch) => {
+          outgoingUpdates += 1;
+          return origUpdate(patch);
+        };
+      }
+      return q;
+    },
+  };
+
+  // Pass 1: creates Commission phasing row (normalized raw_scalars["4"] = 1) and projects Referral fees
+  const res1 = await syncClientCommissionsBeforeRecalc(trackedStub, clientId, { clientName: "Idempotent Phasing Co" });
+  assert.equal(res1.dirtyDomains.includes("outgoings"), true);
+
+  const phasingRow = trackedStub.tables.pulse_outgoing_items.find((o) => o.name === "Commission phasing");
+  assert.ok(phasingRow, "Commission phasing row must exist after Pass 1");
+  assert.equal(phasingRow.raw_scalars["4"], 1);
+  assert.equal(phasingRow.delivery_pct, 1);
+
+  // Pass 2: identical state -> zero pulse_outgoing_items UPDATEs and empty dirtyDomains
+  outgoingUpdates = 0;
+  const res2 = await syncClientCommissionsBeforeRecalc(trackedStub, clientId, { clientName: "Idempotent Phasing Co" });
+  assert.equal(outgoingUpdates, 0, "Pass 2 must perform 0 pulse_outgoing_items UPDATEs");
+  assert.equal(res2.dirtyDomains.includes("outgoings"), false, "Pass 2 must not mark outgoings dirty");
+  assert.deepEqual(res2.dirtyDomains, [], "Pass 2 dirtyDomains must be empty");
+
+  // Legacy drift self-heal: string raw_scalars["4"] = "100%" or drifted delivery_pct normalizes once, then clean again
+  phasingRow.raw_scalars["4"] = "100%";
+  phasingRow.delivery_pct = 0.8;
+  outgoingUpdates = 0;
+  const resHeal = await syncClientCommissionsBeforeRecalc(trackedStub, clientId, { clientName: "Idempotent Phasing Co" });
+  assert.equal(outgoingUpdates, 1, "Legacy drifted phasing row should self-heal in 1 UPDATE");
+  assert.equal(resHeal.dirtyDomains.includes("outgoings"), true);
+  const healedPhasingRow = trackedStub.tables.pulse_outgoing_items.find((o) => o.name === "Commission phasing");
+  assert.equal(healedPhasingRow.raw_scalars["4"], 1);
+  assert.equal(healedPhasingRow.delivery_pct, 1);
+
+  outgoingUpdates = 0;
+  const resPostHeal = await syncClientCommissionsBeforeRecalc(trackedStub, clientId, { clientName: "Idempotent Phasing Co" });
+  assert.equal(outgoingUpdates, 0, "Post-heal pass must perform 0 pulse_outgoing_items UPDATEs");
+  assert.deepEqual(resPostHeal.dirtyDomains, []);
+});

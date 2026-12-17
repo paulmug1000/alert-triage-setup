@@ -748,6 +748,120 @@ export function renderJobSemanticFormulaToSheetA1(semanticFormula, placementCtx 
   return failed ? null : rendered;
 }
 
+function hasExplicitSemanticOrder_(v) {
+  return v !== null && v !== undefined && v !== "" && Number.isInteger(Number(v));
+}
+
+function compareSemanticItems_(a, b) {
+  const hasOrdA = hasExplicitSemanticOrder_(a?.slot_order);
+  const hasOrdB = hasExplicitSemanticOrder_(b?.slot_order);
+  if (hasOrdA && hasOrdB && Number(a.slot_order) !== Number(b.slot_order)) {
+    return Number(a.slot_order) - Number(b.slot_order);
+  }
+  const roDiff = (Number(a?.row_offset) || 0) - (Number(b?.row_offset) || 0);
+  if (roDiff !== 0) return roDiff;
+  const siDiff = (Number(a?.slot_index) || 0) - (Number(b?.slot_index) || 0);
+  if (siDiff !== 0) return siDiff;
+  if (hasOrdA !== hasOrdB) return hasOrdA ? -1 : 1;
+  return 0;
+}
+
+function indexSemanticItemsByOrder_(items = []) {
+  const sorted = [...(Array.isArray(items) ? items : [])].sort(compareSemanticItems_);
+  const byOrder = new Map();
+  let nextFreeOrd = 0;
+  for (const item of sorted) {
+    let ord =
+      hasExplicitSemanticOrder_(item?.slot_order) && Number(item.slot_order) >= 0
+        ? Number(item.slot_order)
+        : null;
+    if (ord === null || byOrder.has(ord)) {
+      while (byOrder.has(nextFreeOrd)) nextFreeOrd++;
+      ord = nextFreeOrd++;
+    }
+    byOrder.set(ord, item);
+  }
+  return byOrder;
+}
+
+function normalizeItemsByJobId_(source) {
+  if (source instanceof Map) return source;
+  const byJobId = new Map();
+  if (Array.isArray(source)) {
+    for (const item of source) {
+      const jid = item?.job_id;
+      if (!jid) continue;
+      if (!byJobId.has(jid)) byJobId.set(jid, []);
+      byJobId.get(jid).push(item);
+    }
+  }
+  return byJobId;
+}
+
+/**
+ * Builds the cross-entity lookup structure required by
+ * `evaluateJobSemanticFormulasInMemory` to resolve `job_ref`, `period_ref`,
+ * `inv_ref`, and `exp_ref` references across jobs.
+ */
+export function buildJobSemanticPeerData({
+  jobs = [],
+  invoicesByJobId = null,
+  expensesByJobId = null,
+  retainerPeriodsByJobId = null,
+} = {}) {
+  const jobsById = new Map();
+  const invsById = new Map();
+  const expsById = new Map();
+  const periodsById = new Map();
+  const invByOrderByJobId = new Map();
+  const expByOrderByJobId = new Map();
+
+  const invMap = normalizeItemsByJobId_(invoicesByJobId);
+  const expMap = normalizeItemsByJobId_(expensesByJobId);
+  const periodMap = normalizeItemsByJobId_(retainerPeriodsByJobId);
+
+  for (const job of Array.isArray(jobs) ? jobs : []) {
+    if (!job?.id) continue;
+    jobsById.set(job.id, job);
+
+    const invs = invMap.get(job.id) || [];
+    invByOrderByJobId.set(job.id, indexSemanticItemsByOrder_(invs));
+    for (const inv of invs) {
+      if (inv?.id) invsById.set(inv.id, inv);
+    }
+
+    const exps = expMap.get(job.id) || [];
+    expByOrderByJobId.set(job.id, indexSemanticItemsByOrder_(exps));
+    for (const exp of exps) {
+      if (exp?.id) expsById.set(exp.id, exp);
+    }
+
+    for (const period of periodMap.get(job.id) || []) {
+      if (period?.id) periodsById.set(period.id, period);
+    }
+  }
+
+  for (const [jid, invs] of invMap.entries()) {
+    if (!invByOrderByJobId.has(jid)) invByOrderByJobId.set(jid, indexSemanticItemsByOrder_(invs));
+    for (const inv of invs || []) {
+      if (inv?.id && !invsById.has(inv.id)) invsById.set(inv.id, inv);
+    }
+  }
+  for (const [jid, exps] of expMap.entries()) {
+    if (!expByOrderByJobId.has(jid)) expByOrderByJobId.set(jid, indexSemanticItemsByOrder_(exps));
+    for (const exp of exps || []) {
+      if (exp?.id && !expsById.has(exp.id)) expsById.set(exp.id, exp);
+    }
+  }
+  for (const periods of periodMap.values()) {
+    for (const period of periods || []) {
+      if (period?.id && !periodsById.has(period.id)) periodsById.set(period.id, period);
+    }
+  }
+
+  return { jobsById, invsById, expsById, periodsById, invByOrderByJobId, expByOrderByJobId };
+}
+
 /**
  * Evaluates compiled `semantic_formulas` across a job, its invoices, and its
  * direct expenses directly in memory with zero 2D grid or A1 dependency.
@@ -769,44 +883,11 @@ export function evaluateJobSemanticFormulasInMemory({
   const nextInvoices = (Array.isArray(invoices) ? invoices : []).map((inv) => ({ ...inv }));
   const nextExpenses = (Array.isArray(expenses) ? expenses : []).map((exp) => ({ ...exp }));
   const nextPeriods = (Array.isArray(retainerPeriods) ? retainerPeriods : []).map((rp) => ({ ...rp }));
-  const hasExplicitOrder_ = (v) =>
-    v !== null && v !== undefined && v !== "" && Number.isInteger(Number(v));
-  const compareSemanticItems_ = (a, b) => {
-    const hasOrdA = hasExplicitOrder_(a.slot_order);
-    const hasOrdB = hasExplicitOrder_(b.slot_order);
-    if (hasOrdA && hasOrdB && Number(a.slot_order) !== Number(b.slot_order)) {
-      return Number(a.slot_order) - Number(b.slot_order);
-    }
-    const roDiff = (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0);
-    if (roDiff !== 0) return roDiff;
-    const siDiff = (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0);
-    if (siDiff !== 0) return siDiff;
-    if (hasOrdA !== hasOrdB) return hasOrdA ? -1 : 1;
-    return 0;
-  };
   nextInvoices.sort(compareSemanticItems_);
   nextExpenses.sort(compareSemanticItems_);
 
-  const invByOrder = new Map();
-  let nextInvFreeOrd = 0;
-  nextInvoices.forEach((inv) => {
-    let ord = hasExplicitOrder_(inv.slot_order) && Number(inv.slot_order) >= 0 ? Number(inv.slot_order) : null;
-    if (ord === null || invByOrder.has(ord)) {
-      while (invByOrder.has(nextInvFreeOrd)) nextInvFreeOrd++;
-      ord = nextInvFreeOrd++;
-    }
-    invByOrder.set(ord, inv);
-  });
-  const expByOrder = new Map();
-  let nextExpFreeOrd = 0;
-  nextExpenses.forEach((exp) => {
-    let ord = hasExplicitOrder_(exp.slot_order) && Number(exp.slot_order) >= 0 ? Number(exp.slot_order) : null;
-    if (ord === null || expByOrder.has(ord)) {
-      while (expByOrder.has(nextExpFreeOrd)) nextExpFreeOrd++;
-      ord = nextExpFreeOrd++;
-    }
-    expByOrder.set(ord, exp);
-  });
+  const invByOrder = indexSemanticItemsByOrder_(nextInvoices);
+  const expByOrder = indexSemanticItemsByOrder_(nextExpenses);
 
   const isJobCosting = Boolean(nextJob.is_job_costing);
   const primaryScope = { job: nextJob, invByOrder, expByOrder, isJobCosting };
@@ -828,7 +909,14 @@ export function evaluateJobSemanticFormulasInMemory({
   const errors = [];
   let changedCount = 0;
 
-  const evalEntityField = (entityKind, targetObj, fieldName, visiting = new Set(), scope = primaryScope) => {
+  const evalEntityField = (
+    entityKind,
+    targetObj,
+    fieldName,
+    visiting = new Set(),
+    scope = primaryScope,
+    topLevelState = null
+  ) => {
     if (!targetObj || PROTOTYPE_KEYS.has(fieldName) || String(fieldName).startsWith("_")) return "";
     const semForm = targetObj?.semantic_formulas?.[fieldName];
     if (typeof semForm === "string" && semForm.trim().startsWith("=")) {
@@ -844,6 +932,7 @@ export function evaluateJobSemanticFormulasInMemory({
           { visiting }
         );
         if (!res.ok) {
+          if (topLevelState) topLevelState.failed = true;
           errors.push({ entityKind, entityId: targetObj.id || null, fieldName, error: res.error });
           const rawExisting = readEntityFieldValue_(targetObj, entityKind, fieldName, Boolean(scope?.isJobCosting));
           return coerceMetricScalar_(rawExisting, fieldName);
@@ -885,19 +974,31 @@ export function evaluateJobSemanticFormulasInMemory({
       const canonicalField = parts[2] === "date" ? "received_date" : parts[2];
       return evalEntityField("job_expense", expObj, canonicalField, visiting, scope);
     }
-    if (parts[0] === "job_ref" && parts.length === 3 && peerData?.jobsById instanceof Map) {
+    if (parts[0] === "job_ref" && parts.length === 3) {
+      if (!(peerData?.jobsById instanceof Map)) {
+        throw Object.assign(new Error("MISSING_PEER_DATA"), { code: "MISSING_PEER_DATA" });
+      }
       const pJob = peerData.jobsById.get(parts[1]);
       return pJob ? evalEntityField("job", pJob, parts[2], visiting, getScopeForJobId_(pJob.id || parts[1])) : "";
     }
-    if (parts[0] === "period_ref" && parts.length === 3 && peerData?.periodsById instanceof Map) {
+    if (parts[0] === "period_ref" && parts.length === 3) {
+      if (!(peerData?.periodsById instanceof Map)) {
+        throw Object.assign(new Error("MISSING_PEER_DATA"), { code: "MISSING_PEER_DATA" });
+      }
       const pPer = peerData.periodsById.get(parts[1]);
       return pPer ? evalEntityField("retainer_period", pPer, parts[2], visiting, getScopeForJobId_(pPer.job_id)) : "";
     }
-    if (parts[0] === "inv_ref" && parts.length === 3 && peerData?.invsById instanceof Map) {
+    if (parts[0] === "inv_ref" && parts.length === 3) {
+      if (!(peerData?.invsById instanceof Map)) {
+        throw Object.assign(new Error("MISSING_PEER_DATA"), { code: "MISSING_PEER_DATA" });
+      }
       const pInv = peerData.invsById.get(parts[1]);
       return pInv ? evalEntityField("job_invoice", pInv, parts[2], visiting, getScopeForJobId_(pInv.job_id)) : "";
     }
-    if (parts[0] === "exp_ref" && parts.length === 3 && peerData?.expsById instanceof Map) {
+    if (parts[0] === "exp_ref" && parts.length === 3) {
+      if (!(peerData?.expsById instanceof Map)) {
+        throw Object.assign(new Error("MISSING_PEER_DATA"), { code: "MISSING_PEER_DATA" });
+      }
       const pExp = peerData.expsById.get(parts[1]);
       if (!pExp) return "";
       const canonicalField = parts[2] === "date" ? "received_date" : parts[2];
@@ -1062,8 +1163,11 @@ export function evaluateJobSemanticFormulasInMemory({
           continue;
         }
         try {
-          const val = evalEntityField(entityKind, item, fieldName, new Set());
-          applyEvaluatedField(entityKind, item, fieldName, val);
+          const evalState = { failed: false };
+          const val = evalEntityField(entityKind, item, fieldName, new Set(), primaryScope, evalState);
+          if (!evalState.failed) {
+            applyEvaluatedField(entityKind, item, fieldName, val);
+          }
         } catch (err) {
           errors.push({ entityKind, entityId: item.id || null, fieldName, error: err?.code || err?.message });
         }

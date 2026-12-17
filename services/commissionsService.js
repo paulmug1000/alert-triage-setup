@@ -2687,10 +2687,23 @@ async function syncExternalCommissionPhasingRows_({
 
     let rowChanged = false;
     const r0Ph = Number.isInteger(Number(phasingRow.sheet_row_num)) ? Number(phasingRow.sheet_row_num) - 1 : 125;
+    const rawDelScalar = rawScalars["4"];
+    const delScalarNeedsWrite =
+      typeof rawDelScalar !== "number" ||
+      !Number.isFinite(rawDelScalar) ||
+      Math.abs(rawDelScalar - delPctVal) > 1e-6;
+    const delColNeedsWrite = Math.abs(toNum(phasingRow.delivery_pct, -1) - delPctVal) > 1e-6;
     if (
       String(phasingRow.name || "").trim() !== rowName ||
       rawScalars["0"] !== sanitizeFormulaInput(rowName) ||
-      rawScalars["4"] !== pctStr
+      rawScalars["1"] !== "No" ||
+      rawScalars["2"] !== "Curr" ||
+      rawScalars["3"] !== "Curr" ||
+      delScalarNeedsWrite ||
+      delColNeedsWrite ||
+      !phasingRow.raw_scalars?._isCommissionPhasingRow ||
+      phasingRow.raw_scalars?._commissionPhasingBucket !== bucketKey ||
+      !phasingRow.raw_scalars?._commissionExclusiveRow
     ) {
       applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", r0Ph, 0, sanitizeFormulaInput(rowName));
       applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Outgoings", r0Ph, 1, "No");

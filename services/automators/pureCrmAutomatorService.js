@@ -454,6 +454,7 @@ function applyEvaluatedJobSemanticFormulas_(repo, job) {
     expenses: repo.getExpensesForJob(job.id),
     retainerPeriods: repo.getPeriodsForJob(job.id),
     tenantKeyInfo: repo.tenantKeyInfo,
+    peerData: typeof repo?.buildSemanticPeerData === "function" ? repo.buildSemanticPeerData() : null,
   });
   if (evalRes?.job) {
     Object.assign(job, evalRes.job);

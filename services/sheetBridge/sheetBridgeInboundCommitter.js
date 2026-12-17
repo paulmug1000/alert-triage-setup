@@ -36,6 +36,7 @@ import { loadTenantFinancialTabMeta, patchTenantFinancialTabMeta } from "../stag
 import { isCanonicalCashBlueprintFormula } from "../calcEngine/statementsCalc.js";
 import { isOverridableJobCostingDefaultFormula_ } from "../formulaOverrideHelper.js";
 import {
+  buildJobSemanticPeerData,
   compileJobEntityA1FormulaToSemantic,
   evaluateJobSemanticFormulasInMemory,
   getCompilerJobColToFieldMap,
@@ -116,6 +117,12 @@ async function compileAndPersistJobSemanticFormulas_(supabase, ctx, jobTabs, ten
   for (const tabName of jobTabs) {
     const jobs = tabName === "Pipeline" ? bundle.jobsByTab?.Pipeline || [] : bundle.jobsByTab?.Confirmed || [];
     const layoutByKey = bundle.bridgeLayoutByTab?.[tabName] || new Map();
+    const peerData = buildJobSemanticPeerData({
+      jobs,
+      invoicesByJobId: bundle.invoicesByJobId,
+      expensesByJobId: bundle.expensesByJobId,
+      retainerPeriodsByJobId: bundle.retainerPeriodsByJobId,
+    });
 
     for (const job of jobs) {
       const jobPin = layoutByKey.get(`job:${job.id}`) || null;
@@ -285,8 +292,14 @@ async function compileAndPersistJobSemanticFormulas_(supabase, ctx, jobTabs, ten
         job: nextJobCopy,
         invoices: nextInvsCopy,
         expenses: nextExpsCopy,
+        retainerPeriods: bundle.retainerPeriodsByJobId?.get(job.id) || [],
         tenantKeyInfo: tenantKeyInfo || {},
+        peerData,
       });
+
+      if (job.id) {
+        peerData.jobsById.set(job.id, evalRes.job || nextJobCopy);
+      }
 
       const updatedJobSem = evalRes.job?.semantic_formulas || nextJobSem;
       if (JSON.stringify(job.semantic_formulas || {}) !== JSON.stringify(updatedJobSem)) {

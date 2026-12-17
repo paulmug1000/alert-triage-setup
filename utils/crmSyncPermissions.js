@@ -104,6 +104,432 @@ export function isCrmExtraFieldMapped(
   return true;
 }
 
+const VALID_CRM_RULE_ACTIONS = new Set(["Include", "Exclude", "Ignore"]);
+
+function normalizeCrmRuleAction_(val, fallback = "Include") {
+  const raw = String(val || "").trim().toLowerCase();
+  if (raw === "include") return "Include";
+  if (raw === "exclude") return "Exclude";
+  if (raw === "ignore") return "Ignore";
+  return VALID_CRM_RULE_ACTIONS.has(fallback) ? fallback : "Include";
+}
+
+export function encodeCrmRulePair(gasAction = "Include", pmaAction = "Include") {
+  return `${normalizeCrmRuleAction_(gasAction, "Include")}|${normalizeCrmRuleAction_(pmaAction, "Include")}`;
+}
+
+export function decodeCrmRulePair(pairStr = "Include|Include") {
+  const [rawGas, rawPma] = String(pairStr || "").split("|");
+  return {
+    gasAction: normalizeCrmRuleAction_(rawGas, "Include"),
+    pmaAction: normalizeCrmRuleAction_(rawPma, "Include"),
+  };
+}
+
+export function getCrmRuleModeOptions({
+  kind = "field",
+  currentPair = "Include|Include",
+  isAlertOnlyConfirmed = false,
+} = {}) {
+  let options;
+  if (kind === "missingInPulse") {
+    options = [
+      { value: "Include|Include", label: "Auto-create in Pulse" },
+      { value: "Exclude|Include", label: "Do not auto-create (alert in PMA)" },
+      { value: "Ignore|Ignore", label: "Ignore (do not create or alert)" },
+    ];
+  } else if (kind === "missingInCrm") {
+    options = [
+      { value: "Exclude|Include", label: "Keep in Pulse & alert" },
+      { value: "Include|Include", label: "Auto-remove from Pulse" },
+      { value: "Ignore|Ignore", label: "Keep in Pulse (no alert)" },
+    ];
+  } else {
+    options = [
+      ...(!isAlertOnlyConfirmed ? [{ value: "Include|Include", label: "Auto-sync from CRM" }] : []),
+      { value: "Exclude|Include", label: "Hold job & alert" },
+      { value: "Ignore|Include", label: "Keep Pulse value & alert" },
+      { value: "Ignore|Ignore", label: "Managed in Pulse (no alert)" },
+    ];
+  }
+
+  const normCurrent = currentPair ? encodeCrmRulePair(...Object.values(decodeCrmRulePair(currentPair))) : "";
+  if (normCurrent && !options.some((o) => o.value === normCurrent)) {
+    const legacyLabels = {
+      "Include|Include": kind === "field" && isAlertOnlyConfirmed ? "Auto-sync from CRM (clamped to hold on confirmed)" : "Auto-sync from CRM",
+      "Include|Ignore": kind === "missingInPulse"
+        ? "Auto-create in Pulse (no alert)"
+        : kind === "missingInCrm"
+          ? "Auto-remove from Pulse (no alert)"
+          : "Auto-sync from CRM (no alert)",
+      "Exclude|Ignore": kind === "missingInPulse"
+        ? "Do not auto-create (no alert)"
+        : kind === "missingInCrm"
+          ? "Keep in Pulse (hold, no alert)"
+          : "Hold job (no alert)",
+      "Ignore|Include": kind === "missingInPulse"
+        ? "Do not auto-create (ignore auto, alert in PMA)"
+        : kind === "missingInCrm"
+          ? "Keep in Pulse (ignore auto, alert in PMA)"
+          : "Keep Pulse value & alert",
+    };
+    options.push({
+      value: normCurrent,
+      label: legacyLabels[normCurrent] || normCurrent.replace("|", " / "),
+    });
+  }
+  return options;
+}
+
+export function getActiveCrmRuleStages(crmDrives = "") {
+  const norm = String(crmDrives || "").trim().toLowerCase();
+  if (norm === "pipeline" || norm === "na" || norm === "none") return ["Pipeline"];
+  if (norm === "confirmed") return ["Confirmed"];
+  if (norm === "pipeandconf") return ["Pipeline", "Confirmed"];
+  return ["Pipeline", "Confirmed"];
+}
+
+export const CRM_STAGE_RULE_CATALOG = Object.freeze([
+  {
+    fieldKey: "client",
+    storedLabel: "Client mismatch?",
+    displayLabel: "Client",
+    regex: /client/i,
+    defaultIdx: 1,
+    pipeOnly: false,
+    confOnly: false,
+    confAlertOnly: false,
+    noteKey: "",
+    mappingKey: "",
+  },
+  {
+    fieldKey: "jobName",
+    storedLabel: "Job name mismatch?",
+    displayLabel: "Job name",
+    regex: /job\s*name/i,
+    defaultIdx: 2,
+    pipeOnly: false,
+    confOnly: false,
+    confAlertOnly: false,
+    noteKey: "",
+    mappingKey: "",
+  },
+  {
+    fieldKey: "revenue",
+    storedLabel: "Revenue mismatch?",
+    displayLabel: "Revenue",
+    regex: /revenue/i,
+    defaultIdx: 3,
+    pipeOnly: false,
+    confOnly: false,
+    confAlertOnly: false,
+    noteKey: "",
+    mappingKey: "",
+  },
+  {
+    fieldKey: "directCosts",
+    storedLabel: "Direct costs mismatch?",
+    displayLabel: "Direct costs",
+    regex: /direct\s*cost/i,
+    defaultIdx: 4,
+    pipeOnly: false,
+    confOnly: false,
+    confAlertOnly: false,
+    noteKey: "",
+    mappingKey: "directCosts",
+  },
+  {
+    fieldKey: "startDate",
+    storedLabel: "Start date mismatch?",
+    displayLabel: "Start date",
+    regex: /start\s*date/i,
+    defaultIdx: 5,
+    pipeOnly: false,
+    confOnly: false,
+    confAlertOnly: false,
+    noteKey: "",
+    mappingKey: "",
+  },
+  {
+    fieldKey: "endDate",
+    storedLabel: "End date mismatch?",
+    displayLabel: "End date",
+    regex: /end\s*date/i,
+    defaultIdx: 6,
+    pipeOnly: false,
+    confOnly: false,
+    confAlertOnly: false,
+    noteKey: "",
+    mappingKey: "",
+  },
+  {
+    fieldKey: "likelihood",
+    storedLabel: "% likel. mismatch",
+    displayLabel: "% likelihood",
+    confirmedDisplayLabel: "Stage transition (deal no longer won in CRM)",
+    regex: /likel/i,
+    defaultIdx: 7,
+    pipeOnly: false,
+    confOnly: false,
+    confAlertOnly: false,
+    noteKey: "automation.crm.row.likelihoodMismatch",
+    mappingKey: "",
+  },
+  {
+    fieldKey: "prodLine",
+    storedLabel: "Product line mismatch?",
+    displayLabel: "Product line",
+    regex: /product\s*line/i,
+    defaultIdx: -1,
+    pipeOnly: false,
+    confOnly: false,
+    confAlertOnly: false,
+    noteKey: "",
+    mappingKey: "productLine",
+  },
+  {
+    fieldKey: "leadSrc",
+    storedLabel: "Lead source mismatch?",
+    displayLabel: "Lead source",
+    regex: /lead\s*source/i,
+    defaultIdx: -1,
+    pipeOnly: false,
+    confOnly: false,
+    confAlertOnly: false,
+    noteKey: "",
+    mappingKey: "leadSource",
+  },
+  {
+    fieldKey: "projectRetainer",
+    storedLabel: "Project / retainer mismatch?",
+    displayLabel: "Project / retainer",
+    regex: /project\s*\/?\s*retainer/i,
+    defaultIdx: -1,
+    pipeOnly: false,
+    confOnly: false,
+    confAlertOnly: true,
+    noteKey: "",
+    mappingKey: "projectRetainer",
+  },
+  {
+    fieldKey: "dateConf",
+    storedLabel: "Date added mismatch?",
+    displayLabel: "Date added",
+    regex: /date\s*added/i,
+    defaultIdx: -1,
+    pipeOnly: true,
+    confOnly: false,
+    confAlertOnly: false,
+    noteKey: "",
+    mappingKey: "dateAddedToPipeline",
+  },
+]);
+
+function buildCanonicalBaseRulesForBucket_(bucketKey) {
+  const isPipe = bucketKey === "dashPipe" || bucketKey === "crmPipe";
+  const isLeft = bucketKey === "dashPipe" || bucketKey === "dashConf";
+  return [
+    { label: "Missing job?", gasAction: isLeft ? "Include" : "Exclude", pmaAction: "Include" },
+    { label: "Client mismatch?", gasAction: "Include", pmaAction: "Include" },
+    { label: "Job name mismatch?", gasAction: "Include", pmaAction: "Include" },
+    { label: "Revenue mismatch?", gasAction: "Include", pmaAction: "Include" },
+    { label: "Direct costs mismatch?", gasAction: "Include", pmaAction: "Include" },
+    { label: "Start date mismatch?", gasAction: "Include", pmaAction: "Include" },
+    { label: "End date mismatch?", gasAction: "Include", pmaAction: "Include" },
+    { label: "% likel. mismatch", gasAction: "Include", pmaAction: "Include" },
+  ].filter((r) => isPipe || r.label !== "__none__");
+}
+
+function hydrateFullRuleListForBucket_(bucketKey, storedList, crmDrives = "") {
+  const raw = Array.isArray(storedList) && storedList.length > 0
+    ? storedList.filter((r) => r && typeof r === "object").map((r) => ({ ...r }))
+    : buildCanonicalBaseRulesForBucket_(bucketKey);
+  return resolveEffectiveCrmRuleList(bucketKey, raw, { crmDrives });
+}
+
+function findStageRuleEntry_(ruleList, regex, fallbackIdx = -1, defaultGas = "Include", defaultPma = "Include") {
+  const list = Array.isArray(ruleList) ? ruleList : [];
+  let matched = list.find((r) => r && regex.test(String(r.label || "")));
+  if (!matched && fallbackIdx >= 0 && fallbackIdx < list.length) {
+    const hasAnyLabel = list.some((r) => r && String(r.label || "").trim() !== "");
+    if (!hasAnyLabel) matched = list[fallbackIdx];
+  }
+  return {
+    gasAction: normalizeCrmRuleAction_(matched?.gasAction, defaultGas),
+    pmaAction: normalizeCrmRuleAction_(matched?.pmaAction, defaultPma),
+  };
+}
+
+export function buildUnifiedCrmStageRuleViewModel(
+  stageName,
+  crmRules = {},
+  {
+    crmDrives = "",
+    crmFieldMappings = null,
+    productLineMappings = null,
+    leadSourceMappings = null,
+    availableCrmHeaders = null,
+    isJobCosting = false,
+  } = {}
+) {
+  const isConfirmed = String(stageName || "Pipeline").trim().toLowerCase() === "confirmed";
+  const dashBucket = isConfirmed ? "dashConf" : "dashPipe";
+  const crmBucket = isConfirmed ? "crmConf" : "crmPipe";
+
+  const dashList = hydrateFullRuleListForBucket_(dashBucket, crmRules?.[dashBucket], crmDrives);
+  const crmList = hydrateFullRuleListForBucket_(crmBucket, crmRules?.[crmBucket], crmDrives);
+
+  const missingInPulseRule = findStageRuleEntry_(dashList, /missing\s*job/i, 0, "Include", "Include");
+  const missingInCrmRule = findStageRuleEntry_(crmList, /missing\s*job/i, 0, "Exclude", "Include");
+
+  const hasMappingsConfigured = hasExplicitCrmFieldMappings_(crmFieldMappings);
+
+  const fieldRows = [];
+  let hasAnyDirectionalOverride = false;
+
+  for (const spec of CRM_STAGE_RULE_CATALOG) {
+    if (isConfirmed && spec.pipeOnly) continue;
+    const isAlertOnlyConfirmed = Boolean(isConfirmed && spec.confAlertOnly);
+
+    const dashRule = findStageRuleEntry_(dashList, spec.regex, spec.defaultIdx, "Include", "Include");
+    const crmRule = findStageRuleEntry_(crmList, spec.regex, spec.defaultIdx, "Include", "Include");
+
+    const effDashGas = isAlertOnlyConfirmed && dashRule.gasAction === "Include" ? "Exclude" : dashRule.gasAction;
+    const effCrmGas = isAlertOnlyConfirmed && crmRule.gasAction === "Include" ? "Exclude" : crmRule.gasAction;
+
+    const dashPair = encodeCrmRulePair(effDashGas, dashRule.pmaAction);
+    const crmPair = encodeCrmRulePair(effCrmGas, crmRule.pmaAction);
+    const isSymmetric = dashPair === crmPair;
+    if (!isSymmetric) hasAnyDirectionalOverride = true;
+
+    const isUnmappedInCrm = Boolean(
+      spec.mappingKey &&
+      hasMappingsConfigured &&
+      !isCrmExtraFieldMapped(crmFieldMappings, spec.mappingKey, {
+        productLineMappings,
+        leadSourceMappings,
+        crmRawHeaders: availableCrmHeaders,
+      })
+    );
+
+    fieldRows.push({
+      fieldKey: spec.fieldKey,
+      storedLabel: spec.storedLabel,
+      displayLabel: isConfirmed && spec.confirmedDisplayLabel ? spec.confirmedDisplayLabel : spec.displayLabel,
+      noteKey: spec.noteKey,
+      dashPair,
+      crmPair,
+      unifiedPair: dashPair,
+      isSymmetric,
+      isAlertOnlyConfirmed,
+      isUnmappedInCrm,
+      isManagedByJobCosting: Boolean(isJobCosting && spec.fieldKey === "directCosts"),
+    });
+  }
+
+  return {
+    stageName: isConfirmed ? "Confirmed" : "Pipeline",
+    dashBucket,
+    crmBucket,
+    missingInPulseRow: {
+      target: "missingInPulse",
+      storedLabel: "Missing job?",
+      displayLabel: "New deal in CRM (missing in Pulse)",
+      pair: encodeCrmRulePair(missingInPulseRule.gasAction, missingInPulseRule.pmaAction),
+      noteKey: "",
+    },
+    missingInCrmRow: {
+      target: "missingInCrm",
+      storedLabel: "Missing job?",
+      displayLabel: "Job in Pulse missing from CRM",
+      pair: encodeCrmRulePair(missingInCrmRule.gasAction, missingInCrmRule.pmaAction),
+      noteKey: "automation.crm.row.crmMissingJob",
+    },
+    fieldRows,
+    hasAnyDirectionalOverride,
+  };
+}
+
+export function applyUnifiedCrmStageRuleEdit(
+  prevRules = {},
+  {
+    stageName = "Pipeline",
+    crmDrives = "",
+    target = "field",
+    fieldKey = "",
+    storedLabel = "",
+    nextPair = "Include|Include",
+    side = "both",
+  } = {}
+) {
+  const isConfirmed = String(stageName || "Pipeline").trim().toLowerCase() === "confirmed";
+  const dashBucket = isConfirmed ? "dashConf" : "dashPipe";
+  const crmBucket = isConfirmed ? "crmConf" : "crmPipe";
+
+  const nextRules = {
+    dashPipe: Array.isArray(prevRules?.dashPipe) ? prevRules.dashPipe.map((r) => ({ ...r })) : hydrateFullRuleListForBucket_("dashPipe", [], crmDrives),
+    dashConf: Array.isArray(prevRules?.dashConf) ? prevRules.dashConf.map((r) => ({ ...r })) : hydrateFullRuleListForBucket_("dashConf", [], crmDrives),
+    crmPipe: Array.isArray(prevRules?.crmPipe) ? prevRules.crmPipe.map((r) => ({ ...r })) : hydrateFullRuleListForBucket_("crmPipe", [], crmDrives),
+    crmConf: Array.isArray(prevRules?.crmConf) ? prevRules.crmConf.map((r) => ({ ...r })) : hydrateFullRuleListForBucket_("crmConf", [], crmDrives),
+  };
+
+  nextRules[dashBucket] = hydrateFullRuleListForBucket_(dashBucket, nextRules[dashBucket], crmDrives);
+  nextRules[crmBucket] = hydrateFullRuleListForBucket_(crmBucket, nextRules[crmBucket], crmDrives);
+
+  const decoded = decodeCrmRulePair(nextPair);
+
+  const patchBucket = (bucketKey, regex, fallbackLabel, fallbackIdx, isAlertOnlyConfirmed) => {
+    const arr = nextRules[bucketKey];
+    const effGas = isAlertOnlyConfirmed && decoded.gasAction === "Include" ? "Exclude" : decoded.gasAction;
+    const effPma = decoded.pmaAction;
+    const hasAnyLabel = arr.some((r) => r && String(r.label || "").trim() !== "");
+    let idx = arr.findIndex((r) => r && regex.test(String(r.label || "")));
+    if (idx === -1 && !hasAnyLabel && fallbackIdx >= 0 && fallbackIdx < arr.length) {
+      idx = fallbackIdx;
+    }
+    if (idx >= 0) {
+      arr[idx] = {
+        ...arr[idx],
+        label: arr[idx].label || fallbackLabel,
+        gasAction: effGas,
+        pmaAction: effPma,
+      };
+    } else {
+      arr.push({
+        label: fallbackLabel,
+        gasAction: effGas,
+        pmaAction: effPma,
+      });
+    }
+  };
+
+  if (target === "missingInPulse") {
+    patchBucket(dashBucket, /missing\s*job/i, "Missing job?", 0, false);
+    return nextRules;
+  }
+
+  if (target === "missingInCrm") {
+    patchBucket(crmBucket, /missing\s*job/i, "Missing job?", 0, false);
+    return nextRules;
+  }
+
+  const spec =
+    CRM_STAGE_RULE_CATALOG.find((s) => s.fieldKey === fieldKey) ||
+    CRM_STAGE_RULE_CATALOG.find((s) => storedLabel && s.regex.test(String(storedLabel))) ||
+    null;
+  if (!spec) return nextRules;
+
+  const isAlertOnlyConfirmed = Boolean(isConfirmed && spec.confAlertOnly);
+  if (side === "both" || side === "left") {
+    patchBucket(dashBucket, spec.regex, spec.storedLabel, spec.defaultIdx, isAlertOnlyConfirmed);
+  }
+  if (side === "both" || side === "right") {
+    patchBucket(crmBucket, spec.regex, spec.storedLabel, spec.defaultIdx, isAlertOnlyConfirmed);
+  }
+
+  return nextRules;
+}
+
 export function getDefaultExtraCrmRulesForBucket(bucketKey, crmDrives = "") {
   const isPipe = bucketKey === "dashPipe" || bucketKey === "crmPipe";
   const drivesNorm = String(crmDrives || "").trim().toLowerCase();

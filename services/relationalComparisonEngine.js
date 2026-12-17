@@ -3110,6 +3110,13 @@ export function evaluateRelationalCrmDomain({
         dateAddedToPipeline: false,
       };
 
+  const af2DirectCostHeader = String(getCell(crmListSeed, 1, 31) ?? "").trim();
+  const isDirectCostsMapped = hasExplicitFieldMappings
+    ? isCrmExtraFieldMapped(tkiEntity.crm_field_mappings, "directCosts", {
+        crmRawHeaders: rawCrmHeaders,
+      })
+    : (af2DirectCostHeader !== "" && (rawCrmHeaders.length === 0 || abColMap[4] >= 0));
+
   const tkiCrmRules = tkiEntity?.automation_config?.crm?.rules || null;
   const isAlertIgnore = (r0, c0, fieldRegex = null, sideHint = null) => {
     const isRight = sideHint === "right" || (r0 !== null && r0 >= 71);
@@ -3196,7 +3203,7 @@ export function evaluateRelationalCrmDomain({
     let AZ = hasAO && !gsValEq(AP, X) ? 1 : "";
     let BA = String(AO ?? "").trim() !== "" && !gsEq(String(AQ ?? "").trim(), String(Y ?? "").trim()) ? 1 : "";
     let BB = hasAO && !(isConfMode ? gsValEq(AR, AA) : pipelineNumEq(AR, AA)) ? 1 : "";
-    let BC = !isJobCosting && hasAO && !gsValEq(AS, AB) ? 1 : "";
+    let BC = !isJobCosting && isDirectCostsMapped && hasAO && !gsValEq(AS, AB) ? 1 : "";
     let BD = hasAO && !crmDateEq(AT, AC) ? 1 : "";
     let BE = hasAO && !crmDateEq(AU, AD) ? 1 : "";
     let BF = isConfMode ? "" : hasAO && !pipelineNumEq(AV, AE) ? 1 : "";
@@ -3241,7 +3248,7 @@ export function evaluateRelationalCrmDomain({
       const BN = (alertIgnoreField(null, /lead\s*source/i) || Boolean(ovFields.leadSrc)) ? "<IGNORE>" : AH;
 
       const CP = (alertIgnoreField(61, /revenue/i) || colIgnore4(93) || Boolean(ovFields.revenue)) ? "<IGNORE>" : AA;
-      const CQ = (alertIgnoreField(62, /direct\s*cost/i) || colIgnore4(94) || Boolean(ovFields.directCosts)) ? "<IGNORE>" : AB;
+      const CQ = (!isDirectCostsMapped || alertIgnoreField(62, /direct\s*cost/i) || colIgnore4(94) || Boolean(ovFields.directCosts)) ? "<IGNORE>" : AB;
       const CR = isBlankCell(CP) ? "" : isBlankCell(AX) ? "Yes" : colIgnore4(95) ? "<IGNORE>" : AX;
       const CS = (isBlankCell(CP) && !fProjRet) ? "" : (alertIgnoreField(null, /project\s*\/?\s*retainer/i) || colIgnore4(96) || Boolean(ovFields.projectRetainer)) ? "<IGNORE>" : AG;
       const CT = (isBlankCell(CQ) && !fProdLine) ? "" : (alertIgnoreField(null, /product\s*line/i) || colIgnore4(97) || Boolean(ovFields.prodLine)) ? "<IGNORE>" : AJ;
@@ -3410,7 +3417,7 @@ export function evaluateRelationalCrmDomain({
     let FF = FE === 1 ? "" : !gsValEq(EF, EV) ? 1 : "";
     let FG = FE === 1 ? "" : !gsEq(String(EG ?? "").trim(), String(EW ?? "").trim()) ? 1 : "";
     let FH = FE === 1 ? "" : !(isConfMode ? gsValEq(EI, EX) : pipelineNumEq(EI, EX)) ? 1 : "";
-    let FI = (FE === 1 || isJobCosting) ? "" : !gsValEq(EJ, EY) ? 1 : "";
+    let FI = (FE === 1 || isJobCosting || !isDirectCostsMapped) ? "" : !gsValEq(EJ, EY) ? 1 : "";
     let FJ = FE === 1 ? "" : !crmDateEq(EK, EZ) ? 1 : "";
     let FK = FE === 1 ? "" : !crmDateEq(EL, FA) ? 1 : "";
     let fProdLineR = FE === 1 ? "" : (extraMapped.productLine && !ovRightFields.prodLine && !bothBlank(pulseProdLineRight, crmProdLineRight) && !crmTextEq(pulseProdLineRight, crmProdLineRight) ? 1 : "");
@@ -3481,7 +3488,7 @@ export function evaluateRelationalCrmDomain({
       const FS = (isAlertIgnore(null, alertCol0, /lead\s*source/i, "right") || Boolean(ovRightFields.leadSrc)) ? "<IGNORE>" : (!isBlankCell(crmLeadSrcRight) ? crmLeadSrcRight : pulseLeadSrcRight);
 
       const GU = (isAlertIgnore(74, alertCol0, /revenue/i, "right") || colIgnore4(202) || Boolean(ovRightFields.revenue)) ? "<IGNORE>" : EX;
-      const GV = (isAlertIgnore(75, alertCol0, /direct\s*cost/i, "right") || colIgnore4(203) || Boolean(ovRightFields.directCosts)) ? "<IGNORE>" : EY;
+      const GV = (!isDirectCostsMapped || isAlertIgnore(75, alertCol0, /direct\s*cost/i, "right") || colIgnore4(203) || Boolean(ovRightFields.directCosts)) ? "<IGNORE>" : EY;
       const GW = isBlankCell(GU) ? "" : isBlankCell(ER) ? "Yes" : colIgnore4(204) ? "<IGNORE>" : ER;
       const GX = (isBlankCell(GU) && !fProjRetR) ? "" : (isAlertIgnore(null, alertCol0, /project\s*\/?\s*retainer/i, "right") || colIgnore4(205) || Boolean(ovRightFields.projectRetainer)) ? "<IGNORE>" : (!isBlankCell(FD) ? FD : pulseProjRetRight);
       const GY = (isBlankCell(GU) && !fProdLineR) ? "" : (isAlertIgnore(null, alertCol0, /product\s*line/i, "right") || colIgnore4(206) || Boolean(ovRightFields.prodLine)) ? "<IGNORE>" : (!isBlankCell(crmProdLineRight) ? crmProdLineRight : pulseProdLineRight);

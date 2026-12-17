@@ -1,6 +1,11 @@
-import React from "react";
+import React, { useState } from "react";
 import HelpTooltip from "./HelpTooltip";
-import { CRM_EXTRA_FIELD_SPECS, isCrmExtraFieldMapped } from "../utils/crmSyncPermissions";
+import {
+  applyUnifiedCrmStageRuleEdit,
+  buildUnifiedCrmStageRuleViewModel,
+  getActiveCrmRuleStages,
+  getCrmRuleModeOptions,
+} from "../utils/crmSyncPermissions";
 
 const MONTHS_COMPARE_OPTIONS = ["1", "3", "6", "7", "12", "13"];
 const INVOICE_HANDLING_METHOD_OPTIONS = ["None", "Look for slot", "Create new job", "Look then create"];
@@ -18,7 +23,6 @@ const DEFAULT_INVOICING_DETAILS_OPTIONS = [
 const YES_NO_OPTIONS = ["Yes", "No"];
 const AUTO_MATCH_DRAFTS_OPTIONS = ["Yes", "Exact match only", "No"];
 const DISCREPANCY_GAS_OPTIONS = ["Include", "Exclude", "Ignore"];
-const DISCREPANCY_PMA_OPTIONS = ["Include", "Ignore"];
 
 const INVOICE_DISCREPANCY_RULES = [
   { key: "missingInvoice", label: "Missing invoice?", cell: "DataChgAlert!B39" },
@@ -41,13 +45,6 @@ const EXPENSE_DISCREPANCY_RULES = [
   { key: "statusMismatch", label: "Status mismatch?", cell: "DataChgAlert!B118" },
 ];
 
-const CRM_RULE_TABLES = [
-  { key: "dashPipe", title: "Pipeline: dashboard compare", cell: "DataChgAlert!A59:C66" },
-  { key: "dashConf", title: "Confirmed: dashboard compare", cell: "DataChgAlert!D59:F66" },
-  { key: "crmPipe", title: "Pipeline: CRM app compare", cell: "DataChgAlert!A72:C79" },
-  { key: "crmConf", title: "Confirmed: CRM app compare", cell: "DataChgAlert!D72:F79" },
-];
-
 const inputStyle = {
   width: "100%",
   padding: "6px 10px",
@@ -58,6 +55,40 @@ const inputStyle = {
   background: "#FFFFFF",
 };
 
+const ruleBadgeStyle = (variant = "neutral") => {
+  if (variant === "warning") {
+    return {
+      fontSize: "10px",
+      fontWeight: "600",
+      padding: "1px 6px",
+      borderRadius: "999px",
+      background: "#FEF3C7",
+      color: "#92400E",
+      border: "1px solid #FDE68A",
+    };
+  }
+  if (variant === "accent") {
+    return {
+      fontSize: "10px",
+      fontWeight: "600",
+      padding: "1px 6px",
+      borderRadius: "999px",
+      background: "#EFF6FF",
+      color: "#1D4ED8",
+      border: "1px solid #BFDBFE",
+    };
+  }
+  return {
+    fontSize: "10px",
+    fontWeight: "600",
+    padding: "1px 6px",
+    borderRadius: "999px",
+    background: "#F1F5F9",
+    color: "#64748B",
+    border: "1px solid #E2E8F0",
+  };
+};
+
 export default function AutomationSettingsPanel({
   automation = {},
   onUpdateAutomation,
@@ -66,11 +97,15 @@ export default function AutomationSettingsPanel({
   showHeader = true,
   highlightedSettingId = "",
   settingNotes = null,
+  crmDrives = "",
+  crmTool = "",
+  isJobCosting = false,
   crmFieldMappings = null,
   productLineMappings = null,
   leadSourceMappings = null,
   availableCrmHeaders = null,
 }) {
+  const [expandedDirectionalStages, setExpandedDirectionalStages] = useState({});
   const highlightStyle = (settingId) =>
     highlightedSettingId && settingId && highlightedSettingId === settingId
       ? {
@@ -239,148 +274,338 @@ export default function AutomationSettingsPanel({
           {renderSelectField("Pipeline mode - add jobs to confirmed?", automation?.crm?.pipelineAddJobsToConf || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("crm", "pipelineAddJobsToConf", v), { cell: "DataChgAlert!B82", noteKey: "automation.crm.pipelineAddJobsToConf", settingId: "setting-automation-crm-pipelineAddJobsToConf" })}
         </div>
 
-        {CRM_RULE_TABLES.map((table) => {
-          const rules = automation?.crm?.rules?.[table.key] || [];
+        {(() => {
+          const activeStages = getActiveCrmRuleStages(crmDrives);
+          const hasCrmTool = Boolean(crmTool && String(crmTool).trim().toLowerCase() !== "none");
+          const drivesNorm = String(crmDrives || "").trim().toLowerCase();
+          const showPipelineOnlyHint = activeStages.length === 1 && activeStages[0] === "Pipeline" && drivesNorm === "pipeline";
+
+          const handleStageRuleChange = (stageName, editParams) => {
+            onUpdateAutomation?.((prev) => ({
+              ...prev,
+              crm: {
+                ...(prev?.crm || {}),
+                rules: applyUnifiedCrmStageRuleEdit(prev?.crm?.rules || {}, {
+                  stageName,
+                  crmDrives,
+                  ...editParams,
+                }),
+              },
+            }));
+          };
+
           return (
-            <div key={table.key} style={{ background: "#F8FAFC", borderRadius: "8px", padding: "14px", border: "1px solid #E2E8F0", marginBottom: "14px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
-                <div style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
-                  <span>{table.title}</span>
-                  {table.key === "crmConf" && renderAdminNote("automation.crm.table.crmConf")}
+            <>
+              {showPipelineOnlyHint && (
+                <div
+                  style={{
+                    fontSize: "12px",
+                    color: "#475569",
+                    background: "#F8FAFC",
+                    border: "1px solid #E2E8F0",
+                    borderRadius: "6px",
+                    padding: "8px 12px",
+                    marginBottom: "14px",
+                  }}
+                >
+                  Confirmed jobs are managed directly in Pulse while {hasCrmTool ? crmTool : "your CRM"} drives Pipeline only.
                 </div>
-                {renderCellRef(table.cell)}
-              </div>
-              <div style={{ border: "1px solid #E2E8F0", borderRadius: "6px", overflowX: "auto", WebkitOverflowScrolling: "touch", background: "#FFFFFF" }}>
-                <table style={{ width: "100%", minWidth: "420px", borderCollapse: "collapse", fontSize: "12px" }}>
-                  <thead>
-                    <tr style={{ background: "#F1F5F9", borderBottom: "1px solid #E2E8F0", textAlign: "left" }}>
-                      <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Discrepancy rule</th>
-                      <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569", width: "140px" }}>
-                        <div style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
-                          <span>{isAdmin ? "GAS automation" : "Scheduled automation"}</span>
-                          {renderAdminNote("automation.crm.col.gasAutomation")}
-                        </div>
-                      </th>
-                      <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569", width: "140px" }}>
-                        <div style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
-                          <span>PMA alerts</span>
-                          {renderAdminNote("automation.crm.col.pmaAlerts")}
-                        </div>
-                      </th>
+              )}
+
+              {activeStages.map((stageName) => {
+                const vm = buildUnifiedCrmStageRuleViewModel(stageName, automation?.crm?.rules || {}, {
+                  crmDrives,
+                  crmFieldMappings,
+                  productLineMappings,
+                  leadSourceMappings,
+                  availableCrmHeaders,
+                  isJobCosting,
+                });
+                const isConfirmed = stageName === "Confirmed";
+                const stageTitle = isConfirmed ? "Confirmed jobs CRM sync rules" : "Pipeline CRM sync rules";
+                const cellHint = isConfirmed ? "DataChgAlert!D59:F79" : "DataChgAlert!A59:C79";
+                const isAdvOpen = expandedDirectionalStages[stageName] ?? vm.hasAnyDirectionalOverride;
+                const toggleAdv = () =>
+                  setExpandedDirectionalStages((prev) => ({ ...prev, [stageName]: !isAdvOpen }));
+
+                const renderLifecycleSelect = (row, kind) => {
+                  const opts = getCrmRuleModeOptions({ kind, currentPair: row.pair });
+                  return (
+                    <tr key={row.target} style={{ borderBottom: "1px solid #F1F5F9" }}>
+                      <td style={{ padding: "7px 10px", color: "#0F172A", fontWeight: "600" }}>
+                        <span style={{ display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
+                          <span>{row.displayLabel}</span>
+                          {row.noteKey && renderAdminNote(row.noteKey)}
+                        </span>
+                      </td>
+                      <td style={{ padding: "7px 10px" }}>
+                        <select
+                          value={row.pair}
+                          onChange={(e) =>
+                            handleStageRuleChange(stageName, {
+                              target: row.target,
+                              nextPair: e.target.value,
+                            })
+                          }
+                          style={{
+                            width: "100%",
+                            padding: "4px 8px",
+                            borderRadius: "4px",
+                            border: "1px solid #CBD5E1",
+                            fontSize: "11.5px",
+                            fontWeight: "600",
+                            background: "#FFFFFF",
+                            color: "#0F172A",
+                          }}
+                        >
+                          {opts.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {rules.map((r, rIdx) => {
-                      const lowerLabel = String(r.label || "").toLowerCase();
-                      const isMissingJobRule =
-                        (table.key === "crmPipe" || table.key === "crmConf") &&
-                        lowerLabel.includes("missing job");
-                      const isLikelihoodRule = lowerLabel.includes("likel");
-                      const extraSpec = CRM_EXTRA_FIELD_SPECS.find((s) => s.regex.test(String(r.label || ""))) || null;
-                      const isConfirmedTable = table.key === "dashConf" || table.key === "crmConf";
-                      const isAlertOnlyConfirmed = Boolean(extraSpec?.confAlertOnly && isConfirmedTable);
-                      const isUnmappedInCrm = Boolean(
-                        extraSpec &&
-                        crmFieldMappings &&
-                        !isCrmExtraFieldMapped(crmFieldMappings, extraSpec.mappingKey, {
-                          productLineMappings,
-                          leadSourceMappings,
-                          crmRawHeaders: availableCrmHeaders,
-                        })
-                      );
-                      const gasOptions = isAlertOnlyConfirmed
-                        ? DISCREPANCY_GAS_OPTIONS.filter((opt) => opt !== "Include")
-                        : DISCREPANCY_GAS_OPTIONS;
-                      const effectiveGasValue =
-                        isAlertOnlyConfirmed && String(r.gasAction || "").trim().toLowerCase() === "include"
-                          ? "Exclude"
-                          : (r.gasAction || "Include");
-                      const updateRuleCol = (colField, nextVal) => {
-                        onUpdateAutomation?.((prev) => {
-                          const nextRules = [...(prev?.crm?.rules?.[table.key] || [])];
-                          nextRules[rIdx] = { ...nextRules[rIdx], [colField]: nextVal };
-                          return {
-                            ...prev,
-                            crm: {
-                              ...(prev?.crm || {}),
-                              rules: {
-                                ...(prev?.crm?.rules || {}),
-                                [table.key]: nextRules,
-                              },
-                            },
-                          };
-                        });
-                      };
-                      return (
-                        <tr key={rIdx} style={{ borderBottom: "1px solid #F1F5F9" }}>
-                          <td style={{ padding: "6px 10px", color: "#334155", fontWeight: "500" }}>
-                            <span style={{ display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: "5px" }}>
-                              <span>{r.label}</span>
-                              {isMissingJobRule && renderAdminNote("automation.crm.row.crmMissingJob")}
-                              {isLikelihoodRule && renderAdminNote("automation.crm.row.likelihoodMismatch")}
-                              {isUnmappedInCrm && (
-                                <span
-                                  style={{
-                                    fontSize: "10px",
-                                    fontWeight: "600",
-                                    padding: "1px 6px",
-                                    borderRadius: "999px",
-                                    background: "#F1F5F9",
-                                    color: "#64748B",
-                                    border: "1px solid #E2E8F0",
-                                  }}
-                                >
-                                  Not mapped in CRM
-                                </span>
-                              )}
-                              {isAlertOnlyConfirmed && (
-                                <span
-                                  style={{
-                                    fontSize: "10px",
-                                    fontWeight: "600",
-                                    padding: "1px 6px",
-                                    borderRadius: "999px",
-                                    background: "#FEF3C7",
-                                    color: "#92400E",
-                                    border: "1px solid #FDE68A",
-                                  }}
-                                >
-                                  Alert only on confirmed
-                                </span>
-                              )}
-                            </span>
-                          </td>
-                          <td style={{ padding: "6px 10px" }}>
-                            <select
-                              value={effectiveGasValue}
-                              onChange={(e) => updateRuleCol("gasAction", e.target.value)}
-                              style={{ padding: "3px 6px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "11px", fontWeight: "600" }}
-                            >
-                              {gasOptions.map((opt) => (
-                                <option key={opt} value={opt}>{opt}</option>
-                              ))}
-                            </select>
-                          </td>
-                          <td style={{ padding: "6px 10px" }}>
-                            <select
-                              value={r.pmaAction || "Include"}
-                              onChange={(e) => updateRuleCol("pmaAction", e.target.value)}
-                              style={{ padding: "3px 6px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "11px", fontWeight: "600" }}
-                            >
-                              {DISCREPANCY_PMA_OPTIONS.map((opt) => (
-                                <option key={opt} value={opt}>{opt}</option>
-                              ))}
-                            </select>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                  );
+                };
+
+                return (
+                  <div
+                    key={stageName}
+                    style={{
+                      background: "#F8FAFC",
+                      borderRadius: "8px",
+                      padding: "14px",
+                      border: "1px solid #E2E8F0",
+                      marginBottom: "14px",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
+                      <div style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
+                        <span>{stageTitle}</span>
+                        {isConfirmed && renderAdminNote("automation.crm.table.crmConf")}
+                        {vm.hasAnyDirectionalOverride && (
+                          <span style={ruleBadgeStyle("accent")}>Directional override active</span>
+                        )}
+                      </div>
+                      {renderCellRef(cellHint)}
+                    </div>
+
+                    <div style={{ border: "1px solid #E2E8F0", borderRadius: "6px", overflowX: "auto", WebkitOverflowScrolling: "touch", background: "#FFFFFF" }}>
+                      <table style={{ width: "100%", minWidth: "420px", borderCollapse: "collapse", fontSize: "12px" }}>
+                        <thead>
+                          <tr style={{ background: "#F1F5F9", borderBottom: "1px solid #E2E8F0", textAlign: "left" }}>
+                            <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Sync rule</th>
+                            <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569", width: "260px" }}>
+                              <div style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                                <span>Sync behaviour</span>
+                                {renderAdminNote("automation.crm.col.gasAutomation")}
+                              </div>
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {renderLifecycleSelect(vm.missingInPulseRow, "missingInPulse")}
+                          {renderLifecycleSelect(vm.missingInCrmRow, "missingInCrm")}
+                          {vm.fieldRows.map((row) => {
+                            const fieldOpts = getCrmRuleModeOptions({
+                              kind: "field",
+                              currentPair: row.unifiedPair,
+                              isAlertOnlyConfirmed: row.isAlertOnlyConfirmed,
+                            });
+                            return (
+                              <tr key={row.fieldKey} style={{ borderBottom: "1px solid #F1F5F9" }}>
+                                <td style={{ padding: "6px 10px", color: "#334155", fontWeight: "500" }}>
+                                  <span style={{ display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: "5px" }}>
+                                    <span>{row.displayLabel}</span>
+                                    {row.noteKey && renderAdminNote(row.noteKey)}
+                                    {row.isManagedByJobCosting && (
+                                      <span style={ruleBadgeStyle("neutral")}>Managed by job costing</span>
+                                    )}
+                                    {!row.isManagedByJobCosting && row.isUnmappedInCrm && (
+                                      <span style={ruleBadgeStyle("neutral")}>Not mapped in CRM</span>
+                                    )}
+                                    {row.isAlertOnlyConfirmed && (
+                                      <span style={ruleBadgeStyle("warning")}>Alert only on confirmed</span>
+                                    )}
+                                    {!row.isSymmetric && (
+                                      <span style={ruleBadgeStyle("accent")}>Directional override active</span>
+                                    )}
+                                  </span>
+                                </td>
+                                <td style={{ padding: "6px 10px" }}>
+                                  <select
+                                    value={row.isSymmetric ? row.unifiedPair : "__mixed__"}
+                                    onChange={(e) => {
+                                      if (e.target.value === "__mixed__") return;
+                                      handleStageRuleChange(stageName, {
+                                        target: "field",
+                                        fieldKey: row.fieldKey,
+                                        storedLabel: row.storedLabel,
+                                        nextPair: e.target.value,
+                                        side: "both",
+                                      });
+                                    }}
+                                    style={{
+                                      width: "100%",
+                                      padding: "4px 8px",
+                                      borderRadius: "4px",
+                                      border: row.isSymmetric ? "1px solid #CBD5E1" : "1px solid #93C5FD",
+                                      fontSize: "11.5px",
+                                      fontWeight: "600",
+                                      background: row.isSymmetric ? "#FFFFFF" : "#EFF6FF",
+                                      color: row.isSymmetric ? "#0F172A" : "#1D4ED8",
+                                    }}
+                                  >
+                                    {!row.isSymmetric && (
+                                      <option value="__mixed__">Mixed (see directional overrides below)</option>
+                                    )}
+                                    {fieldOpts.map((opt) => (
+                                      <option key={opt.value} value={opt.value}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div style={{ marginTop: "10px" }}>
+                      <button
+                        type="button"
+                        onClick={toggleAdv}
+                        style={{
+                          background: "transparent",
+                          border: "none",
+                          padding: "2px 0",
+                          fontSize: "11.5px",
+                          fontWeight: "600",
+                          color: "#2563EB",
+                          cursor: "pointer",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "5px",
+                        }}
+                      >
+                        <span>{isAdvOpen ? "▾" : "▸"} Advanced: directional overrides</span>
+                      </button>
+
+                      {isAdvOpen && (
+                        <div style={{ marginTop: "8px", border: "1px solid #CBD5E1", borderRadius: "6px", background: "#FFFFFF", overflowX: "auto" }}>
+                          <div style={{ padding: "8px 10px", borderBottom: "1px solid #E2E8F0", fontSize: "11px", color: "#64748B", background: "#F8FAFC" }}>
+                            Override forward (CRM to Pulse lookback) and reverse (Pulse to CRM lookback) rules independently when needed.
+                          </div>
+                          <table style={{ width: "100%", minWidth: "540px", borderCollapse: "collapse", fontSize: "11.5px" }}>
+                            <thead>
+                              <tr style={{ background: "#F1F5F9", borderBottom: "1px solid #E2E8F0", textAlign: "left" }}>
+                                <th style={{ padding: "5px 10px", fontWeight: "600", color: "#475569" }}>Field</th>
+                                <th style={{ padding: "5px 10px", fontWeight: "600", color: "#475569", width: "180px" }}>CRM to Pulse (forward)</th>
+                                <th style={{ padding: "5px 10px", fontWeight: "600", color: "#475569", width: "180px" }}>Pulse to CRM (reverse)</th>
+                                <th style={{ padding: "5px 10px", fontWeight: "600", color: "#475569", width: "130px" }} />
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {vm.fieldRows.map((row) => {
+                                const dashOpts = getCrmRuleModeOptions({
+                                  kind: "field",
+                                  currentPair: row.dashPair,
+                                  isAlertOnlyConfirmed: row.isAlertOnlyConfirmed,
+                                });
+                                const crmOpts = getCrmRuleModeOptions({
+                                  kind: "field",
+                                  currentPair: row.crmPair,
+                                  isAlertOnlyConfirmed: row.isAlertOnlyConfirmed,
+                                });
+                                return (
+                                  <tr key={`${stageName}-adv-${row.fieldKey}`} style={{ borderBottom: "1px solid #F1F5F9" }}>
+                                    <td style={{ padding: "5px 10px", color: "#334155", fontWeight: "500" }}>
+                                      {row.displayLabel}
+                                    </td>
+                                    <td style={{ padding: "5px 10px" }}>
+                                      <select
+                                        value={row.dashPair}
+                                        onChange={(e) =>
+                                          handleStageRuleChange(stageName, {
+                                            target: "field",
+                                            fieldKey: row.fieldKey,
+                                            storedLabel: row.storedLabel,
+                                            nextPair: e.target.value,
+                                            side: "left",
+                                          })
+                                        }
+                                        style={{ width: "100%", padding: "3px 6px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "11px" }}
+                                      >
+                                        {dashOpts.map((opt) => (
+                                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                        ))}
+                                      </select>
+                                    </td>
+                                    <td style={{ padding: "5px 10px" }}>
+                                      <select
+                                        value={row.crmPair}
+                                        onChange={(e) =>
+                                          handleStageRuleChange(stageName, {
+                                            target: "field",
+                                            fieldKey: row.fieldKey,
+                                            storedLabel: row.storedLabel,
+                                            nextPair: e.target.value,
+                                            side: "right",
+                                          })
+                                        }
+                                        style={{ width: "100%", padding: "3px 6px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "11px" }}
+                                      >
+                                        {crmOpts.map((opt) => (
+                                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                        ))}
+                                      </select>
+                                    </td>
+                                    <td style={{ padding: "5px 10px", textAlign: "right" }}>
+                                      {!row.isSymmetric && (
+                                        <button
+                                          type="button"
+                                          title="Apply the forward setting to both directions"
+                                          onClick={() =>
+                                            handleStageRuleChange(stageName, {
+                                              target: "field",
+                                              fieldKey: row.fieldKey,
+                                              storedLabel: row.storedLabel,
+                                              nextPair: row.dashPair,
+                                              side: "both",
+                                            })
+                                          }
+                                          style={{
+                                            padding: "3px 8px",
+                                            borderRadius: "4px",
+                                            border: "1px solid #CBD5E1",
+                                            background: "#F8FAFC",
+                                            color: "#334155",
+                                            fontSize: "10.5px",
+                                            fontWeight: "600",
+                                            cursor: "pointer",
+                                          }}
+                                        >
+                                          Match both directions
+                                        </button>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </>
           );
-        })}
+        })()}
       </div>
     </div>
   );

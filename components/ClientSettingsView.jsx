@@ -6845,6 +6845,9 @@ export default function ClientSettingsView({
                   showHeader
                   highlightedSettingId={highlightedSettingId}
                   settingNotes={adminSettingNotes}
+                  crmDrives={settings.crm?.crmDrives || "Pipeline"}
+                  crmTool={settings.crm?.toolInUse || "None"}
+                  isJobCosting={settings.jobs?.jobCostingStyle === "JobCosting"}
                   crmFieldMappings={settings.crm?.fieldMappings || []}
                   productLineMappings={settings.jobs?.productLineMappings || null}
                   leadSourceMappings={settings.jobs?.leadSourceMappings || null}

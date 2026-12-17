@@ -1585,9 +1585,9 @@ function updateCheckedRowsOnRepo_({
         claimed: false,
         client,
         job,
-        revenue: readJobColForComparison_(pj.job, isJobCosting ? 8 : 32),
-        startDate: readJobColForComparison_(pj.job, isJobCosting ? 5 : 37),
-        endDate: readJobColForComparison_(pj.job, isJobCosting ? 6 : 38),
+        revenue: readJobColForComparison_(pj.job, 32),
+        startDate: readJobColForComparison_(pj.job, 37),
+        endDate: readJobColForComparison_(pj.job, 38),
         likelihood: readJobColForComparison_(pj.job, 39),
       });
     }
@@ -1647,6 +1647,7 @@ function updateCheckedRowsOnRepo_({
         ),
       });
   const isTargetJobCosting = isJobCostingSheet_(confirmedHeaders, kiAcc);
+  const loggedMultiRowSplitCodes = new Set();
 
   for (let i = 0; i < discrepancyRows.length; i++) {
     const row = discrepancyRows[i];
@@ -1721,6 +1722,18 @@ function updateCheckedRowsOnRepo_({
     }
 
     if (!isDeletion) {
+      const sameCodePlacedList = placedListByCode.get(uniqueIdToFind) || [];
+      if (sameCodePlacedList.length > 1) {
+        if (!loggedMultiRowSplitCodes.has(uniqueIdToFind)) {
+          loggedMultiRowSplitCodes.add(uniqueIdToFind);
+          result.logs.push(
+            `[CRM Multi-Row Split Guard] Skipped auto-updating ${sourceSheetName} jobs for code ${uniqueIdToFind} (${sameCodePlacedList.length} Pulse ${sourceSheetName} rows share this project code); review in Triage.`
+          );
+        }
+        crmCompAcc.setCell(i + 6, checkboxCol, false);
+        continue;
+      }
+
       let targetPlaced = placedByCode.get(uniqueIdToFind) || null;
       let autoLinkedNote = "";
       let wasNewlyCreatedInThisRow = false;
@@ -2094,9 +2107,9 @@ function updateCheckedRowsOnRepo_({
             client: rawClient !== "_SKIP_THIS_CELL_" ? rawClient : (pipeJobFallback?.customer_name || "_SKIP_THIS_CELL_"),
             jobName: rawJobName !== "_SKIP_THIS_CELL_" ? rawJobName : (pipeJobFallback?.job_name || "_SKIP_THIS_CELL_"),
             projCode: uniqueIdToFind,
-            revenue: rawRev !== "_SKIP_THIS_CELL_" ? rawRev : (pipeJobFallback ? readJobColForComparison_(pipeJobFallback, isTargetJobCosting ? 8 : 32) : "_SKIP_THIS_CELL_"),
-            startDate: rawStart !== "_SKIP_THIS_CELL_" ? rawStart : (pipeJobFallback ? readJobColForComparison_(pipeJobFallback, isTargetJobCosting ? 5 : 37) : "_SKIP_THIS_CELL_"),
-            endDate: rawEnd !== "_SKIP_THIS_CELL_" ? rawEnd : (pipeJobFallback ? readJobColForComparison_(pipeJobFallback, isTargetJobCosting ? 6 : 38) : "_SKIP_THIS_CELL_"),
+            revenue: rawRev !== "_SKIP_THIS_CELL_" ? rawRev : (pipeJobFallback ? readJobColForComparison_(pipeJobFallback, 32) : "_SKIP_THIS_CELL_"),
+            startDate: rawStart !== "_SKIP_THIS_CELL_" ? rawStart : (pipeJobFallback ? readJobColForComparison_(pipeJobFallback, 37) : "_SKIP_THIS_CELL_"),
+            endDate: rawEnd !== "_SKIP_THIS_CELL_" ? rawEnd : (pipeJobFallback ? readJobColForComparison_(pipeJobFallback, 38) : "_SKIP_THIS_CELL_"),
             jobType: rawJobType !== "_SKIP_THIS_CELL_" ? rawJobType : (pipeJobFallback?.job_type || "Project"),
             dateConf: new Date(nowDate),
             dynamicPayload: dynamicData,
@@ -2222,6 +2235,7 @@ function processInstantConfirmedJobsPure_({
   const pipeHeadersRow = buildCanonicalJobTabHeaderRow("Pipeline", { isJobCosting: isPipeJobCosting });
   const confirmedHeaders = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: isConfJobCosting });
   const isTargetJobCosting = isJobCostingSheet_(confirmedHeaders, kiAcc);
+  const loggedMultiRowSplitCodes = new Set();
   const { norm: normalizeHdr } = buildSourceHeaderIndexMap_(pipeHeadersRow);
   const pipeHeadersNorm = pipeHeadersRow.map(normalizeHdr);
 
@@ -2245,9 +2259,9 @@ function processInstantConfirmedJobsPure_({
       claimed: false,
       client,
       job,
-      revenue: readJobColForComparison_(pj.job, isPipeJobCosting ? 8 : 32),
-      startDate: readJobColForComparison_(pj.job, isPipeJobCosting ? 5 : 37),
-      endDate: readJobColForComparison_(pj.job, isPipeJobCosting ? 6 : 38),
+      revenue: readJobColForComparison_(pj.job, 32),
+      startDate: readJobColForComparison_(pj.job, 37),
+      endDate: readJobColForComparison_(pj.job, 38),
       likelihood: readJobColForComparison_(pj.job, 39),
     });
   }
@@ -2482,9 +2496,9 @@ function processInstantConfirmedJobsPure_({
           client: existingPipeJob.customer_name || client,
           jobName: existingPipeJob.job_name || job,
           projCode: codeStr,
-          revenue: readJobColForComparison_(existingPipeJob, isPipeJobCosting ? 8 : 32) || revenue,
-          startDate: readJobColForComparison_(existingPipeJob, isPipeJobCosting ? 5 : 37) || startDate,
-          endDate: readJobColForComparison_(existingPipeJob, isPipeJobCosting ? 6 : 38) || endDate,
+          revenue: readJobColForComparison_(existingPipeJob, 32) || revenue,
+          startDate: readJobColForComparison_(existingPipeJob, 37) || startDate,
+          endDate: readJobColForComparison_(existingPipeJob, 38) || endDate,
           jobType: existingPipeJob.job_type || jobType || "Project",
           dateConf: new Date(nowDate),
           revUnevenSplit: built.revUnevenSplit,

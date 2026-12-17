@@ -56,6 +56,12 @@ const {
   resolveEffectiveCrmRuleList,
   resolveCrmFieldLocksForClient,
   isCrmExtraFieldMapped,
+  encodeCrmRulePair,
+  decodeCrmRulePair,
+  getCrmRuleModeOptions,
+  getActiveCrmRuleStages,
+  buildUnifiedCrmStageRuleViewModel,
+  applyUnifiedCrmStageRuleEdit,
 } = await import("../../utils/crmSyncPermissions.js");
 
 const ADMIN_USER = {
@@ -1415,5 +1421,449 @@ test("Cat117.12 Numeric serial date helpers truncate fractional times in whole-d
   assert.equal(
     formatDateDdMmYyOrPass_(46190.98, new Date(Date.UTC(2026, 5, 17)), "Europe/London"),
     "17/06/26"
+  );
+});
+
+test("Cat117.13 (Phase 2): Unmapped Direct costs suppresses directCostsMismatch & protects direct_costs without blocking Product line", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const basePipe = fixture.tables.pulse_jobs.find((j) => j.tab_type === "pipeline");
+  assert.ok(basePipe);
+
+  // Scenario A: Direct costs unmapped in CRM (`directCosts: { crmField: "" }`, `crmList[1][31] = ""`)
+  fixture.tables.pulse_jobs = [
+    {
+      ...basePipe,
+      id: makeSyntheticUuid(9701),
+      sheet_row_num: 6,
+      project_code: "DC-UNMAP-EXIST",
+      customer_name: "Alpha Co",
+      job_name: "Strategy retainer",
+      revenue: 10000,
+      direct_costs: 4500,
+      start_date: "2026-11-01",
+      end_date: "2026-12-31",
+      likelihood_pct: 0.5,
+      product_line: "PL1 - Advisory",
+      raw_scalars: { 3: "2026-10-01" },
+    },
+  ];
+  fixture.tables.crm_deals_raw = [
+    {
+      id: makeSyntheticUuid(9702),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "DC-UNMAP-EXIST",
+      company_name: "Alpha Co",
+      deal_name: "Strategy retainer",
+      revenue: 10000,
+      direct_costs: "",
+      start_date: "2026-11-01",
+      end_date: "2026-12-31",
+      likelihood: 0.5,
+      status: "Qualified",
+      deal_type: "Project",
+      lead_source: "",
+      date_added: "2026-10-01",
+      product_line: "PL1 - Advisory",
+      sheet_row_num: 2,
+      sort_order: 2,
+      raw_row: ["Alpha Co", "Strategy retainer", "DC-UNMAP-EXIST", 10000, "", "2026-11-01", "2026-12-31", 0.5, "Qualified", "Project", "", "2026-10-01", "PL1 - Advisory", "Yes", ""],
+    },
+    {
+      id: makeSyntheticUuid(9703),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "DC-UNMAP-NEW",
+      company_name: "Beta Co",
+      deal_name: "New Diagnostic",
+      revenue: 12000,
+      direct_costs: "",
+      start_date: "2026-11-01",
+      end_date: "2026-12-31",
+      likelihood: 0.6,
+      status: "Qualified",
+      deal_type: "Project",
+      lead_source: "",
+      date_added: "2026-10-05",
+      product_line: "PL1 - Advisory",
+      sheet_row_num: 3,
+      sort_order: 3,
+      raw_row: ["Beta Co", "New Diagnostic", "DC-UNMAP-NEW", 12000, "", "2026-11-01", "2026-12-31", 0.6, "Qualified", "Project", "", "2026-10-05", "PL1 - Advisory", "Yes", ""],
+    },
+  ];
+
+  const { harness: unmapHarness } = makeStrictHarness(fixture, {
+    crmDrives: "Pipeline",
+    fieldMappings: {
+      client: { crmField: "Client", formatRule: "Other" },
+      job: { crmField: "Job name", formatRule: "" },
+      projectCode: { crmField: "Project code", formatRule: "" },
+      revenue: { crmField: "Revenue", formatRule: "Actual" },
+      directCosts: { crmField: "", formatRule: "" },
+      startDate: { crmField: "Start date", formatRule: "Actual" },
+      endDate: { crmField: "End date", formatRule: "Actual" },
+      likelihood: { crmField: "% likel.", formatRule: "Actual" },
+      status: { crmField: "Status", formatRule: "" },
+      projectRetainer: { crmField: "Project / retainer", formatRule: "From CRM" },
+      productLine: { crmField: "Prod. line", formatRule: "Actual" },
+    },
+    mutateCrmListGrid: (crmList) => {
+      crmList[1][31] = "";
+    },
+  });
+
+  const ctxA = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  const repoA = await loadPureAutomatorRepo(ctxA, {
+    includeConfirmed: true,
+    includePipeline: true,
+    includeOutgoings: false,
+    includeMasterTables: ["crmDeals"],
+  });
+  const seedsA = buildMasterComparisonSeedGridsFromBundle(repoA.masterBundle);
+  const evalA = evaluateRelationalCrmDomain({
+    clientId: ctxA.clientId,
+    clientName: ctxA.clientName,
+    masterBundle: repoA.masterBundle,
+    confCalcsGrid: [],
+    pipeCalcsGrid: [],
+    dataChgAlertGrid: seedsA.DataChgAlert,
+    keyInfoGrid: seedsA.KeyInfo,
+    crmListSeed: seedsA.CRMList,
+    crmCompSeed: seedsA.CRMComp,
+    crmMode: "Pipeline",
+    entityInputs: repoA.buildComparisonEntityInputs(),
+  });
+
+  const existFlags = evalA.flaggedRows.filter((r) => r.entity_key === "DC-UNMAP-EXIST");
+  assert.equal(existFlags.length, 0, "Unmapped Direct costs must suppress directCostsMismatch on both Left & Right");
+
+  const newLeftFlag = evalA.flaggedRows.find((r) => r.side === "app_vs_pulse" && r.entity_key === "DC-UNMAP-NEW");
+  assert.ok(newLeftFlag, "Missing job must still be flagged for creation");
+  assert.equal(newLeftFlag.action_payload.CQ, "<IGNORE>", "Unmapped directCosts must emit <IGNORE>");
+  assert.equal(newLeftFlag.action_payload.CT, "PL1 - Advisory", "Product line must still populate when directCosts is <IGNORE>");
+
+  const crmRunA = await runPureCrmSequenceDirect(ctxA, {
+    dryRun: false,
+    skipPull: true,
+    nowDate: new Date("2026-11-15T12:00:00.000Z"),
+  });
+  assert.equal(crmRunA.success, true);
+  const existJobAfterA = unmapHarness.supabase.__getRows("pulse_jobs").find((j) => j.project_code === "DC-UNMAP-EXIST");
+  assert.equal(Number(existJobAfterA.direct_costs), 4500, "Existing direct_costs must NEVER be overwritten to 0");
+  const createdJobAfterA = unmapHarness.supabase.__getRows("pulse_jobs").find((j) => j.project_code === "DC-UNMAP-NEW");
+  assert.ok(createdJobAfterA);
+  assert.equal(createdJobAfterA.product_line, "PL1 - Advisory", "Newly created job must receive Product line");
+
+  // Scenario B: Mapped Direct costs continues flagging & syncing directCostsMismatch
+  fixture.tables.crm_deals_raw = [fixture.tables.crm_deals_raw[0]];
+  const { harness: mapHarness } = makeStrictHarness(fixture, {
+    crmDrives: "Pipeline",
+    fieldMappings: {
+      client: { crmField: "Client", formatRule: "Other" },
+      job: { crmField: "Job name", formatRule: "" },
+      projectCode: { crmField: "Project code", formatRule: "" },
+      revenue: { crmField: "Revenue", formatRule: "Actual" },
+      directCosts: { crmField: "Direct costs", formatRule: "" },
+      startDate: { crmField: "Start date", formatRule: "Actual" },
+      endDate: { crmField: "End date", formatRule: "Actual" },
+      likelihood: { crmField: "% likel.", formatRule: "Actual" },
+      status: { crmField: "Status", formatRule: "" },
+      productLine: { crmField: "Prod. line", formatRule: "Actual" },
+    },
+  });
+  const ctxB = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  const crmRunB = await runPureCrmSequenceDirect(ctxB, {
+    dryRun: false,
+    skipPull: true,
+    nowDate: new Date("2026-11-15T12:00:00.000Z"),
+  });
+  assert.equal(crmRunB.success, true);
+  const existJobAfterB = mapHarness.supabase.__getRows("pulse_jobs").find((j) => j.project_code === "DC-UNMAP-EXIST");
+  assert.equal(Number(existJobAfterB.direct_costs), 0, "Mapped Direct costs must still sync CRM direct cost (0) when changed");
+});
+
+test("Cat117.14 (Phase 2): 1-to-many shared project_code guard protects split rows while single-row jobs still sync", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const baseConf = fixture.tables.pulse_jobs.find((j) => j.tab_type === "confirmed");
+  assert.ok(baseConf);
+
+  fixture.tables.pulse_jobs = [
+    {
+      ...baseConf,
+      id: makeSyntheticUuid(9711),
+      sheet_row_num: 3,
+      project_code: "SPLIT-296",
+      customer_name: "Gong cha Ltd",
+      job_name: "Support & maintenance (Nov)",
+      revenue: 2500,
+      direct_costs: 0,
+      start_date: "2026-11-01",
+      end_date: "2026-11-30",
+    },
+    {
+      ...baseConf,
+      id: makeSyntheticUuid(9712),
+      sheet_row_num: 4,
+      project_code: "SPLIT-296",
+      customer_name: "Gong cha Ltd",
+      job_name: "Support & maintenance (Dec)",
+      revenue: 2500,
+      direct_costs: 0,
+      start_date: "2026-12-01",
+      end_date: "2026-12-31",
+    },
+    {
+      ...baseConf,
+      id: makeSyntheticUuid(9713),
+      sheet_row_num: 5,
+      project_code: "SOLO-100",
+      customer_name: "Solo Client",
+      job_name: "Old Name",
+      revenue: 5000,
+      direct_costs: 0,
+      start_date: "2026-11-01",
+      end_date: "2026-11-30",
+    },
+  ];
+  fixture.tables.crm_deals_raw = [
+    {
+      id: makeSyntheticUuid(9714),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "SPLIT-296",
+      company_name: "Gong cha Ltd",
+      deal_name: "Annual Support 2026",
+      revenue: 28500,
+      direct_costs: 0,
+      start_date: "2026-10-01",
+      end_date: "2026-12-31",
+      likelihood: 1,
+      status: "Won",
+      deal_type: "Project",
+      lead_source: "",
+      date_added: "2026-10-01",
+      product_line: "",
+      sheet_row_num: 2,
+      sort_order: 2,
+      raw_row: ["Gong cha Ltd", "Annual Support 2026", "SPLIT-296", 28500, 0, "2026-10-01", "2026-12-31", 1, "Won", "Project", "", "2026-10-01", "", "Yes", ""],
+    },
+    {
+      id: makeSyntheticUuid(9715),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "SOLO-100",
+      company_name: "Solo Client",
+      deal_name: "Updated Name",
+      revenue: 7500,
+      direct_costs: 0,
+      start_date: "2026-11-01",
+      end_date: "2026-12-15",
+      likelihood: 1,
+      status: "Won",
+      deal_type: "Project",
+      lead_source: "",
+      date_added: "2026-10-01",
+      product_line: "",
+      sheet_row_num: 3,
+      sort_order: 3,
+      raw_row: ["Solo Client", "Updated Name", "SOLO-100", 7500, 0, "2026-11-01", "2026-12-15", 1, "Won", "Project", "", "2026-10-01", "", "Yes", ""],
+    },
+  ];
+
+  const { harness } = makeStrictHarness(fixture, { crmDrives: "PipeAndConf" });
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  const crmRes = await runPureCrmSequenceDirect(ctx, {
+    dryRun: false,
+    skipPull: true,
+    nowDate: new Date("2026-11-15T12:00:00.000Z"),
+  });
+  assert.equal(crmRes.success, true);
+  assert.ok(
+    (crmRes.logs || []).some((l) => l.includes("[CRM Multi-Row Split Guard]") && l.includes("SPLIT-296")),
+    `Expected [CRM Multi-Row Split Guard] log, got: ${JSON.stringify(crmRes.logs)}`
+  );
+
+  const novSplit = harness.supabase.__getRows("pulse_jobs").find((j) => j.id === makeSyntheticUuid(9711));
+  const decSplit = harness.supabase.__getRows("pulse_jobs").find((j) => j.id === makeSyntheticUuid(9712));
+  assert.equal(novSplit.job_name, "Support & maintenance (Nov)");
+  assert.equal(Number(novSplit.revenue), 2500);
+  assert.equal(decSplit.job_name, "Support & maintenance (Dec)");
+  assert.equal(Number(decSplit.revenue), 2500);
+
+  const soloAfter = harness.supabase.__getRows("pulse_jobs").find((j) => j.id === makeSyntheticUuid(9713));
+  assert.equal(soloAfter.job_name, "Updated Name", "Single-row job must still sync normally");
+  assert.equal(Number(soloAfter.revenue), 7500);
+});
+
+test("Cat117.15 (Phase 2): Unified JobCosting Pipeline blank-code auto-link & Won copy reads canonical columns 32/37/38", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const basePipe = fixture.tables.pulse_jobs.find((j) => j.tab_type === "pipeline");
+  assert.ok(basePipe);
+
+  // Unified JobCosting pipeline row: blank code, canonical columns ONLY (`jc_*` inputs cleared)
+  fixture.tables.pulse_jobs = [
+    {
+      ...basePipe,
+      id: makeSyntheticUuid(9721),
+      sheet_row_num: 6,
+      project_code: "",
+      customer_name: "Blueprint Client",
+      job_name: "Advisory Phase 1",
+      revenue: 18000,
+      direct_costs: 0,
+      start_date: "2026-11-01",
+      end_date: "2026-12-31",
+      likelihood_pct: 1,
+      is_job_costing: true,
+      jc_start_date: "",
+      jc_end_date: "",
+      jc_job_revenue: null,
+      jc_likelihood_input: null,
+      raw_scalars: { 3: "2026-10-01" },
+    },
+  ];
+  fixture.tables.crm_deals_raw = [
+    {
+      id: makeSyntheticUuid(9722),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "BTB-WON-18K",
+      company_name: "Blueprint Client",
+      deal_name: "Advisory Phase 1",
+      revenue: 18000,
+      direct_costs: 0,
+      start_date: "2026-11-01",
+      end_date: "2026-12-31",
+      likelihood: 1,
+      status: "Won",
+      deal_type: "Project",
+      lead_source: "",
+      date_added: "2026-10-01",
+      product_line: "",
+      sheet_row_num: 2,
+      sort_order: 2,
+      raw_row: ["Blueprint Client", "Advisory Phase 1", "BTB-WON-18K", 18000, 0, "2026-11-01", "2026-12-31", 1, "Won", "Project", "", "2026-10-01", "", "Yes", ""],
+    },
+  ];
+
+  const { harness } = makeStrictHarness(fixture, {
+    crmDrives: "PipeAndConf",
+    mutateKeyInfoGrid: (ki) => {
+      ki[10][3] = "JobCosting";
+    },
+  });
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  const crmRes = await runPureCrmSequenceDirect(ctx, {
+    dryRun: false,
+    skipPull: true,
+    nowDate: new Date("2026-11-15T12:00:00.000Z"),
+  });
+  assert.equal(crmRes.success, true);
+
+  const confJobs = harness.supabase.__getRows("pulse_jobs").filter((j) => j.tab_type === "confirmed");
+  const copiedConf = confJobs.find((j) => j.project_code === "BTB-WON-18K");
+  assert.ok(copiedConf, "Won Pipeline JobCosting deal must link & copy to Confirmed");
+  assert.equal(Number(copiedConf.revenue), 18000);
+  assert.equal(copiedConf.jc_job_revenue, null, "Unified Confirmed JC job must keep jc_job_revenue null");
+});
+
+test("Cat117.16 (Phase 2): Unified CRM stage rule view-model helpers preserve all 6 (gasAction, pmaAction) pairs losslessly", () => {
+  assert.deepEqual(getActiveCrmRuleStages("Pipeline"), ["Pipeline"]);
+  assert.deepEqual(getActiveCrmRuleStages("Confirmed"), ["Confirmed"]);
+  assert.deepEqual(getActiveCrmRuleStages("PipeAndConf"), ["Pipeline", "Confirmed"]);
+  assert.deepEqual(getActiveCrmRuleStages(""), ["Pipeline", "Confirmed"]);
+
+  assert.equal(encodeCrmRulePair("exclude", "include"), "Exclude|Include");
+  assert.deepEqual(decodeCrmRulePair("Ignore|Include"), { gasAction: "Ignore", pmaAction: "Include" });
+
+  // Verify Eleven asymmetric Pipeline pattern + symmetric edit + directional match
+  const elevenRules = {
+    dashPipe: [
+      { label: "Missing job?", gasAction: "Include", pmaAction: "Include" },
+      { label: "Client mismatch?", gasAction: "Include", pmaAction: "Include" },
+      { label: "Job name mismatch?", gasAction: "Include", pmaAction: "Include" },
+      { label: "Revenue mismatch?", gasAction: "Include", pmaAction: "Include" },
+      { label: "Direct costs mismatch?", gasAction: "Include", pmaAction: "Include" },
+      { label: "Start date mismatch?", gasAction: "Include", pmaAction: "Include" },
+      { label: "End date mismatch?", gasAction: "Include", pmaAction: "Include" },
+      { label: "% likel. mismatch", gasAction: "Include", pmaAction: "Include" },
+    ],
+    crmPipe: [
+      { label: "Missing job?", gasAction: "Exclude", pmaAction: "Include" },
+      { label: "Client mismatch?", gasAction: "Exclude", pmaAction: "Include" },
+      { label: "Job name mismatch?", gasAction: "Exclude", pmaAction: "Include" },
+      { label: "Revenue mismatch?", gasAction: "Include", pmaAction: "Include" },
+      { label: "Direct costs mismatch?", gasAction: "Include", pmaAction: "Include" },
+      { label: "Start date mismatch?", gasAction: "Include", pmaAction: "Include" },
+      { label: "End date mismatch?", gasAction: "Include", pmaAction: "Include" },
+      { label: "% likel. mismatch", gasAction: "Include", pmaAction: "Include" },
+    ],
+    dashConf: [],
+    crmConf: [],
+  };
+
+  const vmEleven = buildUnifiedCrmStageRuleViewModel("Pipeline", elevenRules, {
+    crmDrives: "Pipeline",
+    crmFieldMappings: {
+      directCosts: { crmField: "", formatRule: "" },
+      productLine: { crmField: "Prod line", formatRule: "Actual" },
+    },
+    isJobCosting: false,
+  });
+  assert.equal(vmEleven.hasAnyDirectionalOverride, true);
+  assert.equal(vmEleven.missingInPulseRow.pair, "Include|Include");
+  assert.equal(vmEleven.missingInCrmRow.pair, "Exclude|Include");
+  const clientRow = vmEleven.fieldRows.find((r) => r.fieldKey === "client");
+  assert.equal(clientRow.isSymmetric, false);
+  assert.equal(clientRow.dashPair, "Include|Include");
+  assert.equal(clientRow.crmPair, "Exclude|Include");
+  const dcRow = vmEleven.fieldRows.find((r) => r.fieldKey === "directCosts");
+  assert.equal(dcRow.isUnmappedInCrm, true, "Unmapped Direct costs must carry isUnmappedInCrm=true badge flag");
+
+  // Matching client on both directions makes it symmetric while leaving Job name untouched
+  const afterMatch = applyUnifiedCrmStageRuleEdit(elevenRules, {
+    stageName: "Pipeline",
+    crmDrives: "Pipeline",
+    target: "field",
+    fieldKey: "client",
+    nextPair: clientRow.dashPair,
+    side: "both",
+  });
+  const vmAfterMatch = buildUnifiedCrmStageRuleViewModel("Pipeline", afterMatch, { crmDrives: "Pipeline" });
+  assert.equal(vmAfterMatch.fieldRows.find((r) => r.fieldKey === "client").isSymmetric, true);
+  assert.equal(vmAfterMatch.fieldRows.find((r) => r.fieldKey === "jobName").isSymmetric, false);
+
+  // Confirm Project / retainer Confirmed clamping + all 6 (gasAction, pmaAction) pairs round-trip
+  const sixPairs = [
+    ["Include", "Include"],
+    ["Exclude", "Include"],
+    ["Ignore", "Include"],
+    ["Ignore", "Ignore"],
+    ["Include", "Ignore"],
+    ["Exclude", "Ignore"],
+  ];
+  for (const [gasAction, pmaAction] of sixPairs) {
+    const pairStr = encodeCrmRulePair(gasAction, pmaAction);
+    const opts = getCrmRuleModeOptions({ kind: "field", currentPair: pairStr, isAlertOnlyConfirmed: false });
+    assert.ok(opts.some((o) => o.value === pairStr), `Option list must include ${pairStr}`);
+  }
+  const confAfterClamp = applyUnifiedCrmStageRuleEdit(elevenRules, {
+    stageName: "Confirmed",
+    crmDrives: "PipeAndConf",
+    target: "field",
+    fieldKey: "projectRetainer",
+    nextPair: "Include|Include",
+    side: "both",
+  });
+  const prConfLeft = confAfterClamp.dashConf.find((r) => /project\s*\/?\s*retainer/i.test(r.label));
+  assert.equal(prConfLeft.gasAction, "Exclude", "Project / retainer Confirmed must clamp Include -> Exclude");
+  const vmConf = buildUnifiedCrmStageRuleViewModel("Confirmed", confAfterClamp, {
+    crmDrives: "PipeAndConf",
+    isJobCosting: true,
+  });
+  assert.equal(vmConf.fieldRows.find((r) => r.fieldKey === "directCosts").isManagedByJobCosting, true);
+  assert.equal(
+    vmConf.fieldRows.find((r) => r.fieldKey === "likelihood").displayLabel,
+    "Stage transition (deal no longer won in CRM)"
   );
 });

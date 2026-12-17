@@ -12,6 +12,7 @@ export default function SetupAutomationFlagsPanel({
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
   const [automation, setAutomation] = useState(null);
+  const [crmContext, setCrmContext] = useState({});
 
   useEffect(() => {
     if (!isAdmin || (!clientName && !clientId)) return;
@@ -31,6 +32,15 @@ export default function SetupAutomationFlagsPanel({
         if (!active) return;
         if (data.success && data.settings?.automation) {
           setAutomation(data.settings.automation);
+          setCrmContext({
+            crmDrives: data.settings.crm?.crmDrives || "",
+            crmTool: data.settings.crm?.toolInUse || "",
+            isJobCosting: data.settings.jobs?.jobCostingStyle === "JobCosting",
+            crmFieldMappings: data.settings.crm?.fieldMappings || null,
+            productLineMappings: data.settings.jobs?.productLineMappings || null,
+            leadSourceMappings: data.settings.jobs?.leadSourceMappings || null,
+            availableCrmHeaders: data.settings.crm?.availableCrmHeaders || null,
+          });
         } else {
           throw new Error(data.error || "Failed to load automation settings.");
         }
@@ -122,6 +132,13 @@ export default function SetupAutomationFlagsPanel({
             isAdmin={isAdmin}
             showCellRefs={isAdmin}
             showHeader
+            crmDrives={crmContext.crmDrives || ""}
+            crmTool={crmContext.crmTool || ""}
+            isJobCosting={Boolean(crmContext.isJobCosting)}
+            crmFieldMappings={crmContext.crmFieldMappings || null}
+            productLineMappings={crmContext.productLineMappings || null}
+            leadSourceMappings={crmContext.leadSourceMappings || null}
+            availableCrmHeaders={crmContext.availableCrmHeaders || null}
           />
           <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "14px", paddingTop: "12px", borderTop: "1px solid #E2E8F0" }}>
             <button

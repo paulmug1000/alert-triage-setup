@@ -1847,8 +1847,8 @@ test("Cat127.10 Dynamic Profit Share salary ratio (d) & rolling UK tax-year EA d
       "pipeline-50": {
         portalJobId: "pipeline-50",
         precompiledEmployeeDelta: {
-          confirmed: { pnlDelStaff: { "2026-04": 1180 }, pnlNonDelStaff: { "2026-04": 1180 }, cashStaff: {} },
-          disabled: { pnlDelStaff: { "2026-04": -1180 }, pnlNonDelStaff: { "2026-04": -1180 }, cashStaff: {} },
+          confirmed: { pnlDelStaff: { "2026-04": 575 }, pnlNonDelStaff: { "2026-04": 575 }, cashStaff: {} },
+          disabled: { pnlDelStaff: { "2026-04": -575 }, pnlNonDelStaff: { "2026-04": -575 }, cashStaff: {} },
         },
       },
     },
@@ -1906,9 +1906,11 @@ test("Cat127.10 Dynamic Profit Share salary ratio (d) & rolling UK tax-year EA d
   const scenSol = solveMB(50000, effSalDel, effSalNonDel, effRatio);
 
   const baseY2 = buildScenarioYear({
+    directCostsMode: "Pass-through",
     confRev: [30000, ...Array(11).fill(0)],
     pipeRev: [10000, ...Array(11).fill(0)],
     delStaff: [salDelBase + baseSol.M + baseSol.B_del, ...Array(11).fill(0)],
+    passThrough: Array(12).fill(0),
     delExp: [1000, ...Array(11).fill(0)],
     nonDelStaff: [salNonDelBase + baseSol.B_nonDel, ...Array(11).fill(0)],
     nonDelExp: [1000, ...Array(11).fill(0)],

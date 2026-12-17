@@ -166,6 +166,14 @@ export function useJobs(initialClient = null) {
     }
     return false;
   });
+  const [fyStartDate, setFyStartDate] = useState(() => {
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
+      if (cached?.data?.fyStartDate) return String(cached.data.fyStartDate);
+    }
+    return String(initialClient?.fyStartDate || "");
+  });
 
   useEffect(() => {
     if (jobsClient?.crmTool) setCrmTool(jobsClient.crmTool);
@@ -205,6 +213,7 @@ export function useJobs(initialClient = null) {
       setStandardChargeOutRate(Number(cached.data.standardChargeOutRate) || 0);
       setContractorDayRate(Number(cached.data.contractorDayRate) || 0);
       setCommissionsEnabled(Boolean(cached.data.commissionsEnabled));
+      setFyStartDate(String(cached.data.fyStartDate || client?.fyStartDate || ""));
       if (cached.data.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(cached.data.hasAccountingIntegration));
       else if (client.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(client.hasAccountingIntegration));
       if (cached.data.splitEnabled !== undefined) setSplitEnabled(Boolean(cached.data.splitEnabled));
@@ -242,6 +251,7 @@ export function useJobs(initialClient = null) {
             setStandardChargeOutRate(Number(fresh.data.standardChargeOutRate) || 0);
             setContractorDayRate(Number(fresh.data.contractorDayRate) || 0);
             setCommissionsEnabled(Boolean(fresh.data.commissionsEnabled));
+            setFyStartDate(String(fresh.data.fyStartDate || client?.fyStartDate || ""));
             if (fresh.data.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(fresh.data.hasAccountingIntegration));
             else if (client.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(client.hasAccountingIntegration));
             if (fresh.data.splitEnabled !== undefined) setSplitEnabled(Boolean(fresh.data.splitEnabled));
@@ -306,6 +316,7 @@ export function useJobs(initialClient = null) {
         setStandardChargeOutRate(Number(data.standardChargeOutRate) || 0);
         setContractorDayRate(Number(data.contractorDayRate) || 0);
         setCommissionsEnabled(Boolean(data.commissionsEnabled));
+        setFyStartDate(String(data.fyStartDate || client?.fyStartDate || ""));
         if (data.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(data.hasAccountingIntegration));
         else if (client.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(client.hasAccountingIntegration));
         if (data.splitEnabled !== undefined) setSplitEnabled(Boolean(data.splitEnabled));
@@ -350,6 +361,7 @@ export function useJobs(initialClient = null) {
     standardChargeOutRate,
     contractorDayRate,
     commissionsEnabled,
+    fyStartDate,
     loadJobsData
   };
 }

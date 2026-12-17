@@ -26,9 +26,16 @@ import {
   buildPortalViewSwitchUrl,
   ALL_VIEW_STATE_PARAM_KEYS,
 } from "../../utils/portalUrlState";
+import {
+  broadcastClientDataChanged,
+  subscribeClientDataChanged,
+  doesSyncEventMatchClient,
+} from "../../utils/clientDataSync";
 
 const PORTAL_FETCH_TIMEOUT_MS = process.env.NODE_ENV === "development" ? 60000 : 15000;
 const PORTAL_KEYDATA_TIMEOUT_MS = process.env.NODE_ENV === "development" ? 60000 : 20000;
+const PORTAL_VIEW_STALE_AFTER_MS = 45000;
+const SWR_FOLLOWUP_DELAY_MS = 1500;
 
 const PerformanceFYView = dynamic(() => import("../../components/portal/PerformanceFYView"), {
   loading: () => <PerformanceSkeleton isYtd={false} />,
@@ -378,8 +385,11 @@ export default function PortalPage({
   const [leadSourceError, setLeadSourceError] = useState(null);
 
   const inFlightPayloadRef = useRef(false);
+  const payloadReqSeqRef = useRef(0);
   const inFlightPerfClientIdRef = useRef(null);
+  const perfReqSeqRef = useRef(0);
   const inFlightCashClientIdRef = useRef(null);
+  const cashflowReqSeqRef = useRef(0);
   const inFlightKeyDataClientIdRef = useRef(null);
   const keyDataLoadingVisibleRef = useRef(false);
   const keyDataReqSeqRef = useRef(0);
@@ -390,11 +400,75 @@ export default function PortalPage({
   const directCostsLoadingVisibleRef = useRef(false);
   const directCostsReqSeqRef = useRef(0);
   const inFlightBudgetClientIdRef = useRef(null);
+  const budgetReqSeqRef = useRef(0);
   const inFlightLeadSourceClientIdRef = useRef(null);
+  const leadSourceReqSeqRef = useRef(0);
+  const datasetFetchedAtRef = useRef({
+    payload: 0,
+    performance: 0,
+    cashflow: 0,
+    keyData: 0,
+    invoices: 0,
+    directCosts: 0,
+    budget: 0,
+    leadSource: 0,
+  });
+  const pendingCrossTabSyncRef = useRef(false);
+  const swrFollowUpTimersRef = useRef({});
 
-  const fetchPayload = useCallback(async (client, bypassCache = false, isSilent = false) => {
+  const clearSwrFollowUpTimers = useCallback(() => {
+    const timers = swrFollowUpTimersRef.current || {};
+    for (const key of Object.keys(timers)) {
+      if (timers[key]) clearTimeout(timers[key]);
+      delete timers[key];
+    }
+  }, []);
+
+  const resetDatasetFetchedAt = useCallback(() => {
+    datasetFetchedAtRef.current = {
+      payload: 0,
+      performance: 0,
+      cashflow: 0,
+      keyData: 0,
+      invoices: 0,
+      directCosts: 0,
+      budget: 0,
+      leadSource: 0,
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearSwrFollowUpTimers();
+    };
+  }, [clearSwrFollowUpTimers]);
+
+  const scheduleSwrFollowUp = useCallback((datasetKey, client, fetcherFn) => {
+    if (!datasetKey || !client?.clientId || typeof fetcherFn !== "function") return;
+    if (swrFollowUpTimersRef.current[datasetKey]) {
+      clearTimeout(swrFollowUpTimersRef.current[datasetKey]);
+    }
+    const targetClientId = client.clientId;
+    swrFollowUpTimersRef.current[datasetKey] = setTimeout(() => {
+      delete swrFollowUpTimersRef.current[datasetKey];
+      if (activeClientIdRef.current !== targetClientId) return;
+      fetcherFn(client, false, true, { isSwrFollowUp: true });
+    }, SWR_FOLLOWUP_DELAY_MS);
+  }, []);
+
+  const markDatasetFresh = useCallback((datasetKey) => {
+    if (!datasetKey) return;
+    if (swrFollowUpTimersRef.current[datasetKey]) {
+      clearTimeout(swrFollowUpTimersRef.current[datasetKey]);
+      delete swrFollowUpTimersRef.current[datasetKey];
+    }
+    datasetFetchedAtRef.current[datasetKey] = Date.now();
+  }, []);
+
+  const fetchPayload = useCallback(async (client, bypassCache = false, isSilent = false, options = {}) => {
     if (!client || !client.clientId) return;
     if (client.clientId !== activeClientIdRef.current) return;
+    const reqSeq = ++payloadReqSeqRef.current;
     inFlightPayloadRef.current = true;
     if (!isSilent) {
       setLoadingPayload(true);
@@ -403,7 +477,7 @@ export default function PortalPage({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), PORTAL_FETCH_TIMEOUT_MS);
     try {
-      const url = `/api/portal/payload?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/payload?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${options.allowCoalesce ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
       let data = null;
       try {
@@ -413,31 +487,41 @@ export default function PortalPage({
         throw jsonErr;
       }
       if (client.clientId !== activeClientIdRef.current) return;
+      if (reqSeq !== payloadReqSeqRef.current) return;
       if (data.success && data.payload) {
         setPayload(data.payload);
         if (data.performanceData) {
           setPerfError(null);
           setPerformanceData({ ...data.performanceData, clientId: client.clientId });
         }
+        if (data.staleRevalidating && !bypassCache && !options.isSwrFollowUp) {
+          datasetFetchedAtRef.current.payload = 0;
+          if (data.performanceData) datasetFetchedAtRef.current.performance = 0;
+          scheduleSwrFollowUp("payload", client, fetchPayload);
+        } else {
+          markDatasetFresh("payload");
+          if (data.performanceData) markDatasetFresh("performance");
+        }
       } else if (!isSilent) {
         throw new Error(data.error || "Failed to load client data");
       }
     } catch (err) {
       if (client.clientId !== activeClientIdRef.current) return;
+      if (reqSeq !== payloadReqSeqRef.current) return;
       console.error("Payload fetch error:", err);
       if (!isSilent) {
         setPayloadError(err.name === "AbortError" ? "Request timed out" : (err.message || "Failed to load dashboard data"));
       }
     } finally {
       clearTimeout(timeoutId);
-      if (client.clientId === activeClientIdRef.current) {
+      if (reqSeq === payloadReqSeqRef.current && client.clientId === activeClientIdRef.current) {
         inFlightPayloadRef.current = false;
         if (!isSilent) {
           setLoadingPayload(false);
         }
       }
     }
-  }, []);
+  }, [markDatasetFresh, scheduleSwrFollowUp]);
 
   // Keep latest data & loading refs for background preloading without restarting timers on state updates
   const dataStateRef = useRef({});
@@ -450,8 +534,11 @@ export default function PortalPage({
     loadingKeyData,
     cashflowData,
     loadingCashflow,
+    invoicesData,
+    directCostsData,
     budgetData,
     loadingBudget,
+    leadSourceData,
   };
 
   const lastFetchedPayloadClientIdRef = useRef(
@@ -482,10 +569,15 @@ export default function PortalPage({
       inFlightCashClientIdRef.current = null;
       inFlightKeyDataClientIdRef.current = null;
       inFlightInvoicesClientIdRef.current = null;
+      inFlightDirectCostsClientIdRef.current = null;
       inFlightBudgetClientIdRef.current = null;
       inFlightLeadSourceClientIdRef.current = null;
       keyDataLoadingVisibleRef.current = false;
       invoicesLoadingVisibleRef.current = false;
+      directCostsLoadingVisibleRef.current = false;
+      pendingCrossTabSyncRef.current = false;
+      clearSwrFollowUpTimers();
+      resetDatasetFetchedAt();
       setPayload(null);
       setPayloadError(null);
       setPerformanceData(null);
@@ -497,6 +589,9 @@ export default function PortalPage({
       setInvoicesData(null);
       setLoadingInvoices(false);
       setInvoicesError(null);
+      setDirectCostsData(null);
+      setLoadingDirectCosts(false);
+      setDirectCostsError(null);
       setBudgetData(null);
       setBudgetError(null);
       setLeadSourceData(null);
@@ -506,16 +601,19 @@ export default function PortalPage({
     } else if (!ssrSilentRevalidatedRef.current && initialPayload) {
       ssrSilentRevalidatedRef.current = true;
       const cachedAtMs = initialPayload._cachedAt ? new Date(initialPayload._cachedAt).getTime() : 0;
+      if (cachedAtMs) datasetFetchedAtRef.current.payload = cachedAtMs;
+      if (performanceData && cachedAtMs) datasetFetchedAtRef.current.performance = cachedAtMs;
       if (!cachedAtMs || Date.now() - cachedAtMs > 60000 || !performanceData) {
         fetchPayload(selectedClient, false, true);
       }
     }
-  }, [selectedClient, fetchPayload, user, setupStatus?.setupMode, setupStatus?.pulseLive, initialPayload, performanceData]);
+  }, [selectedClient, fetchPayload, user, setupStatus?.setupMode, setupStatus?.pulseLive, initialPayload, performanceData, clearSwrFollowUpTimers, resetDatasetFetchedAt]);
 
-  const fetchPerformance = useCallback(async (client, bypassCache = false, isSilent = false) => {
+  const fetchPerformance = useCallback(async (client, bypassCache = false, isSilent = false, options = {}) => {
     if (!client || !client.clientId) return;
     if (client.clientId !== activeClientIdRef.current) return;
     if (!bypassCache && inFlightPerfClientIdRef.current === client.clientId) return;
+    const reqSeq = ++perfReqSeqRef.current;
     inFlightPerfClientIdRef.current = client.clientId;
     if (!isSilent) {
       setLoadingPerformance(true);
@@ -524,7 +622,7 @@ export default function PortalPage({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), PORTAL_FETCH_TIMEOUT_MS);
     try {
-      const url = `/api/portal/performance?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/performance?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${options.allowCoalesce ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
       let data = null;
       try {
@@ -534,27 +632,37 @@ export default function PortalPage({
         throw jsonErr;
       }
       if (client.clientId !== activeClientIdRef.current) return;
+      if (reqSeq !== perfReqSeqRef.current) return;
       if (data.success && data.data) {
         setPerformanceData({ ...data.data, clientId: client.clientId });
+        if (data.staleRevalidating && !bypassCache && !options.isSwrFollowUp) {
+          datasetFetchedAtRef.current.performance = 0;
+          scheduleSwrFollowUp("performance", client, fetchPerformance);
+        } else {
+          markDatasetFresh("performance");
+        }
       } else if (!isSilent) {
         throw new Error(data.error || "Failed to load performance data");
       }
     } catch (err) {
       if (client.clientId !== activeClientIdRef.current) return;
+      if (reqSeq !== perfReqSeqRef.current) return;
       console.error("Performance fetch error:", err);
       if (!isSilent) {
         setPerfError(err.name === "AbortError" ? "Request timed out" : (err.message || "Failed to load performance data"));
       }
     } finally {
       clearTimeout(timeoutId);
-      if (inFlightPerfClientIdRef.current === client.clientId) {
-        inFlightPerfClientIdRef.current = null;
-      }
-      if (!isSilent && client.clientId === activeClientIdRef.current) {
-        setLoadingPerformance(false);
+      if (reqSeq === perfReqSeqRef.current) {
+        if (inFlightPerfClientIdRef.current === client.clientId) {
+          inFlightPerfClientIdRef.current = null;
+        }
+        if (!isSilent && client.clientId === activeClientIdRef.current) {
+          setLoadingPerformance(false);
+        }
       }
     }
-  }, []);
+  }, [markDatasetFresh, scheduleSwrFollowUp]);
 
   // Fetch performance data when switching to a performance view or budget view (for actuals), or home view (if payload didn't bundle it).
   // Wait for any in-flight payload request first because /api/portal/payload bundles performanceData in 1 round-trip.
@@ -575,10 +683,11 @@ export default function PortalPage({
     }
   }, [activeView, selectedClient, payload, loadingPayload, performanceData, loadingPerformance, perfError, fetchPerformance]);
 
-  const fetchCashflow = useCallback(async (client, bypassCache = false, isSilent = false) => {
+  const fetchCashflow = useCallback(async (client, bypassCache = false, isSilent = false, options = {}) => {
     if (!client || !client.clientId) return;
     if (client.clientId !== activeClientIdRef.current) return;
     if (!bypassCache && inFlightCashClientIdRef.current === client.clientId) return;
+    const reqSeq = ++cashflowReqSeqRef.current;
     inFlightCashClientIdRef.current = client.clientId;
     if (!isSilent) {
       setLoadingCashflow(true);
@@ -587,7 +696,7 @@ export default function PortalPage({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), PORTAL_FETCH_TIMEOUT_MS);
     try {
-      const url = `/api/portal/cash?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/cash?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${options.allowCoalesce ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
       let data = null;
       try {
@@ -597,27 +706,37 @@ export default function PortalPage({
         throw jsonErr;
       }
       if (client.clientId !== activeClientIdRef.current) return;
+      if (reqSeq !== cashflowReqSeqRef.current) return;
       if (data.success && data.data) {
         setCashflowData(data.data);
+        if (data.staleRevalidating && !bypassCache && !options.isSwrFollowUp) {
+          datasetFetchedAtRef.current.cashflow = 0;
+          scheduleSwrFollowUp("cashflow", client, fetchCashflow);
+        } else {
+          markDatasetFresh("cashflow");
+        }
       } else if (!isSilent) {
         throw new Error(data.error || "Failed to load cashflow data");
       }
     } catch (err) {
       if (client.clientId !== activeClientIdRef.current) return;
+      if (reqSeq !== cashflowReqSeqRef.current) return;
       console.error("Cashflow fetch error:", err);
       if (!isSilent) {
         setCashError(err.name === "AbortError" ? "Request timed out" : (err.message || "Failed to load cashflow data"));
       }
     } finally {
       clearTimeout(timeoutId);
-      if (inFlightCashClientIdRef.current === client.clientId) {
-        inFlightCashClientIdRef.current = null;
-      }
-      if (!isSilent && client.clientId === activeClientIdRef.current) {
-        setLoadingCashflow(false);
+      if (reqSeq === cashflowReqSeqRef.current) {
+        if (inFlightCashClientIdRef.current === client.clientId) {
+          inFlightCashClientIdRef.current = null;
+        }
+        if (!isSilent && client.clientId === activeClientIdRef.current) {
+          setLoadingCashflow(false);
+        }
       }
     }
-  }, []);
+  }, [markDatasetFresh, scheduleSwrFollowUp]);
 
   // Fetch cashflow data when switching to a cash or scenarios view
   useEffect(() => {
@@ -628,7 +747,7 @@ export default function PortalPage({
     }
   }, [activeView, selectedClient, cashflowData, loadingCashflow, cashError, fetchCashflow]);
 
-  const fetchKeyData = useCallback(async (client, bypassCache = false, isSilent = false) => {
+  const fetchKeyData = useCallback(async (client, bypassCache = false, isSilent = false, options = {}) => {
     if (!client || !client.clientId) return;
     if (client.clientId !== activeClientIdRef.current) return;
     if (!bypassCache && inFlightKeyDataClientIdRef.current === client.clientId) {
@@ -649,7 +768,7 @@ export default function PortalPage({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), PORTAL_KEYDATA_TIMEOUT_MS);
     try {
-      const url = `/api/portal/key-data?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/key-data?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${options.allowCoalesce ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
       let data = null;
       try {
@@ -662,6 +781,12 @@ export default function PortalPage({
       if (reqSeq !== keyDataReqSeqRef.current) return;
       if (data.success && data.data) {
         setKeyData(data.data);
+        if (data.staleRevalidating && !bypassCache && !options.isSwrFollowUp) {
+          datasetFetchedAtRef.current.keyData = 0;
+          scheduleSwrFollowUp("keyData", client, fetchKeyData);
+        } else {
+          markDatasetFresh("keyData");
+        }
       } else if (!isSilent || keyDataLoadingVisibleRef.current) {
         throw new Error(data.error || "Failed to load key data");
       }
@@ -685,7 +810,7 @@ export default function PortalPage({
         }
       }
     }
-  }, []);
+  }, [markDatasetFresh, scheduleSwrFollowUp]);
 
   // Fetch key data when switching to a dedicated key data view, or defer silently until primary view tables have painted
   useEffect(() => {
@@ -723,6 +848,16 @@ export default function PortalPage({
     fetchKeyData,
   ]);
 
+  const emitPortalClientSync = useCallback((client, scopes = ["all"]) => {
+    if (!client) return;
+    broadcastClientDataChanged({
+      clientId: client.clientId || "",
+      clientName: client.clientName || "",
+      scopes,
+      source: "portal",
+    });
+  }, []);
+
   const handleRefreshPayload = () => {
     if (selectedClient) {
       fetchPayload(selectedClient, true);
@@ -749,7 +884,7 @@ export default function PortalPage({
     }
   };
 
-  const fetchInvoices = useCallback(async (client, bypassCache = false, isSilent = false) => {
+  const fetchInvoices = useCallback(async (client, bypassCache = false, isSilent = false, options = {}) => {
     if (!client || !client.clientId) return;
     if (client.clientId !== activeClientIdRef.current) return;
     if (!bypassCache && inFlightInvoicesClientIdRef.current === client.clientId) {
@@ -770,7 +905,7 @@ export default function PortalPage({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), PORTAL_KEYDATA_TIMEOUT_MS);
     try {
-      const url = `/api/portal/invoices?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/invoices?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${options.allowCoalesce ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
       let data = null;
       try {
@@ -783,6 +918,12 @@ export default function PortalPage({
       if (reqSeq !== invoicesReqSeqRef.current) return;
       if (data.success && data.data) {
         setInvoicesData(data.data);
+        if (data.staleRevalidating && !bypassCache && !options.isSwrFollowUp) {
+          datasetFetchedAtRef.current.invoices = 0;
+          scheduleSwrFollowUp("invoices", client, fetchInvoices);
+        } else {
+          markDatasetFresh("invoices");
+        }
       } else if (!isSilent || invoicesLoadingVisibleRef.current) {
         throw new Error(data.error || "Failed to load invoices");
       }
@@ -806,7 +947,7 @@ export default function PortalPage({
         }
       }
     }
-  }, []);
+  }, [markDatasetFresh, scheduleSwrFollowUp]);
 
   useEffect(() => {
     if (activeView === "invoices" && selectedClient?.clientId) {
@@ -817,20 +958,31 @@ export default function PortalPage({
   }, [activeView, selectedClient, invoicesData, loadingInvoices, invoicesError, fetchInvoices]);
 
   const handleRefreshInvoices = () => {
-    if (selectedClient) {
-      fetchInvoices(selectedClient, true);
-      if (directCostsData) fetchDirectCosts(selectedClient, true, true);
-      else setDirectCostsData(null);
-      if (keyData) fetchKeyData(selectedClient, true, true);
-      fetchPayload(selectedClient, true, true);
-      if (performanceData) fetchPerformance(selectedClient, true, true);
-      if (cashflowData) fetchCashflow(selectedClient, true, true);
-      if (budgetData) fetchBudget(selectedClient, true, true);
-      if (leadSourceData) fetchLeadSourceAnalysis(selectedClient, true, true);
+    const activeClient = selectedClientRef.current || selectedClient;
+    if (activeClient) {
+      const s = dataStateRef.current;
+      fetchInvoices(activeClient, true);
+      if (s.directCostsData) fetchDirectCosts(activeClient, true, true);
+      else {
+        setDirectCostsData(null);
+        datasetFetchedAtRef.current.directCosts = 0;
+      }
+      if (s.keyData) fetchKeyData(activeClient, true, true);
+      else datasetFetchedAtRef.current.keyData = 0;
+      fetchPayload(activeClient, true, true);
+      if (s.performanceData) fetchPerformance(activeClient, true, true);
+      else datasetFetchedAtRef.current.performance = 0;
+      if (s.cashflowData) fetchCashflow(activeClient, true, true);
+      else datasetFetchedAtRef.current.cashflow = 0;
+      if (s.budgetData) fetchBudget(activeClient, true, true);
+      else datasetFetchedAtRef.current.budget = 0;
+      if (s.leadSourceData) fetchLeadSourceAnalysis(activeClient, true, true);
+      else datasetFetchedAtRef.current.leadSource = 0;
+      emitPortalClientSync(activeClient, ["all"]);
     }
   };
 
-  const fetchDirectCosts = useCallback(async (client, bypassCache = false, isSilent = false) => {
+  const fetchDirectCosts = useCallback(async (client, bypassCache = false, isSilent = false, options = {}) => {
     if (!client || !client.clientId) return;
     if (client.clientId !== activeClientIdRef.current) return;
     if (!bypassCache && inFlightDirectCostsClientIdRef.current === client.clientId) {
@@ -851,7 +1003,7 @@ export default function PortalPage({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), PORTAL_KEYDATA_TIMEOUT_MS);
     try {
-      const url = `/api/portal/direct-costs?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/direct-costs?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${options.allowCoalesce ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
       let data = null;
       try {
@@ -864,6 +1016,12 @@ export default function PortalPage({
       if (reqSeq !== directCostsReqSeqRef.current) return;
       if (data.success && data.data) {
         setDirectCostsData(data.data);
+        if (data.staleRevalidating && !bypassCache && !options.isSwrFollowUp) {
+          datasetFetchedAtRef.current.directCosts = 0;
+          scheduleSwrFollowUp("directCosts", client, fetchDirectCosts);
+        } else {
+          markDatasetFresh("directCosts");
+        }
       } else if (!isSilent || directCostsLoadingVisibleRef.current) {
         throw new Error(data.error || "Failed to load direct costs");
       }
@@ -887,7 +1045,7 @@ export default function PortalPage({
         }
       }
     }
-  }, []);
+  }, [markDatasetFresh, scheduleSwrFollowUp]);
 
   useEffect(() => {
     const needDirectCosts = activeView === "passthrough" || activeView === "contractors";
@@ -899,50 +1057,85 @@ export default function PortalPage({
   }, [activeView, selectedClient, directCostsData, loadingDirectCosts, directCostsError, fetchDirectCosts]);
 
   const handleRefreshDirectCosts = () => {
-    if (selectedClient) {
-      fetchDirectCosts(selectedClient, true);
-      if (keyData) fetchKeyData(selectedClient, true, true);
-      fetchPayload(selectedClient, true, true);
-      if (performanceData) fetchPerformance(selectedClient, true, true);
-      if (cashflowData) fetchCashflow(selectedClient, true, true);
-      if (budgetData) fetchBudget(selectedClient, true, true);
-      if (leadSourceData) fetchLeadSourceAnalysis(selectedClient, true, true);
+    const activeClient = selectedClientRef.current || selectedClient;
+    if (activeClient) {
+      const s = dataStateRef.current;
+      fetchDirectCosts(activeClient, true);
+      if (s.keyData) fetchKeyData(activeClient, true, true);
+      else datasetFetchedAtRef.current.keyData = 0;
+      fetchPayload(activeClient, true, true);
+      if (s.performanceData) fetchPerformance(activeClient, true, true);
+      else datasetFetchedAtRef.current.performance = 0;
+      if (s.cashflowData) fetchCashflow(activeClient, true, true);
+      else datasetFetchedAtRef.current.cashflow = 0;
+      if (s.budgetData) fetchBudget(activeClient, true, true);
+      else datasetFetchedAtRef.current.budget = 0;
+      if (s.leadSourceData) fetchLeadSourceAnalysis(activeClient, true, true);
+      else datasetFetchedAtRef.current.leadSource = 0;
+      emitPortalClientSync(activeClient, ["all"]);
     }
   };
 
   const handleRefreshKeyData = () => {
-    if (selectedClient) {
-      fetchKeyData(selectedClient, true);
-      if (invoicesData) fetchInvoices(selectedClient, true, true);
-      else setInvoicesData(null);
-      if (directCostsData) fetchDirectCosts(selectedClient, true, true);
-      else setDirectCostsData(null);
-      fetchPayload(selectedClient, true, true);
-      if (performanceData) fetchPerformance(selectedClient, true, true);
-      if (cashflowData) fetchCashflow(selectedClient, true, true);
-      if (budgetData) fetchBudget(selectedClient, true, true);
-      if (leadSourceData) fetchLeadSourceAnalysis(selectedClient, true, true);
+    const activeClient = selectedClientRef.current || selectedClient;
+    if (activeClient) {
+      const s = dataStateRef.current;
+      fetchKeyData(activeClient, true);
+      if (s.invoicesData) fetchInvoices(activeClient, true, true);
+      else {
+        setInvoicesData(null);
+        datasetFetchedAtRef.current.invoices = 0;
+      }
+      if (s.directCostsData) fetchDirectCosts(activeClient, true, true);
+      else {
+        setDirectCostsData(null);
+        datasetFetchedAtRef.current.directCosts = 0;
+      }
+      fetchPayload(activeClient, true, true);
+      if (s.performanceData) fetchPerformance(activeClient, true, true);
+      else datasetFetchedAtRef.current.performance = 0;
+      if (s.cashflowData) fetchCashflow(activeClient, true, true);
+      else datasetFetchedAtRef.current.cashflow = 0;
+      if (s.budgetData) fetchBudget(activeClient, true, true);
+      else datasetFetchedAtRef.current.budget = 0;
+      if (s.leadSourceData) fetchLeadSourceAnalysis(activeClient, true, true);
+      else datasetFetchedAtRef.current.leadSource = 0;
+      emitPortalClientSync(activeClient, ["all"]);
     }
   };
 
   const handleAfterCrmSync = () => {
-    if (!selectedClient) return;
-    fetchKeyData(selectedClient, true, true);
-    if (invoicesData) fetchInvoices(selectedClient, true, true);
-    else setInvoicesData(null);
-    if (directCostsData) fetchDirectCosts(selectedClient, true, true);
-    else setDirectCostsData(null);
-    fetchPayload(selectedClient, true, true);
-    if (performanceData) fetchPerformance(selectedClient, true, true);
-    if (cashflowData) fetchCashflow(selectedClient, true, true);
-    if (budgetData) fetchBudget(selectedClient, true, true);
-    if (leadSourceData) fetchLeadSourceAnalysis(selectedClient, true, true);
+    const activeClient = selectedClientRef.current || selectedClient;
+    if (!activeClient) return;
+    const s = dataStateRef.current;
+    fetchKeyData(activeClient, true, true);
+    if (s.invoicesData) fetchInvoices(activeClient, true, true);
+    else {
+      setInvoicesData(null);
+      datasetFetchedAtRef.current.invoices = 0;
+    }
+    if (s.directCostsData) fetchDirectCosts(activeClient, true, true);
+    else {
+      setDirectCostsData(null);
+      datasetFetchedAtRef.current.directCosts = 0;
+    }
+    fetchPayload(activeClient, true, true);
+    if (s.performanceData) fetchPerformance(activeClient, true, true);
+    else datasetFetchedAtRef.current.performance = 0;
+    if (s.cashflowData) fetchCashflow(activeClient, true, true);
+    else datasetFetchedAtRef.current.cashflow = 0;
+    if (s.budgetData) fetchBudget(activeClient, true, true);
+    else datasetFetchedAtRef.current.budget = 0;
+    if (s.leadSourceData) fetchLeadSourceAnalysis(activeClient, true, true);
+    else datasetFetchedAtRef.current.leadSource = 0;
+    emitPortalClientSync(activeClient, ["all"]);
   };
 
-  const fetchBudget = useCallback(async (client, bypassCache = false, isSilent = false) => {
+  const fetchBudget = useCallback(async (client, bypassCache = false, isSilent = false, options = {}) => {
     if (!client || !client.clientId) return;
     if (client.clientId !== activeClientIdRef.current) return;
     if (!bypassCache && inFlightBudgetClientIdRef.current === client.clientId) return;
+    const reqSeq = ++budgetReqSeqRef.current;
     inFlightBudgetClientIdRef.current = client.clientId;
     if (!isSilent) {
       setLoadingBudget(true);
@@ -951,7 +1144,7 @@ export default function PortalPage({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), PORTAL_FETCH_TIMEOUT_MS);
     try {
-      const url = `/api/portal/budget?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/budget?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${options.allowCoalesce ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
       let data = null;
       try {
@@ -961,29 +1154,40 @@ export default function PortalPage({
         throw jsonErr;
       }
       if (client.clientId !== activeClientIdRef.current) return;
+      if (reqSeq !== budgetReqSeqRef.current) return;
       if (data.success && data.data) {
         setBudgetData(data.data);
+        if (data.staleRevalidating && !bypassCache && !options.isSwrFollowUp) {
+          datasetFetchedAtRef.current.budget = 0;
+          scheduleSwrFollowUp("budget", client, fetchBudget);
+        } else {
+          markDatasetFresh("budget");
+        }
       } else if (data.success && data.hasBudget === false) {
         setBudgetData({ hasBudget: false, rawVals: [], years: [] });
+        markDatasetFresh("budget");
       } else if (!isSilent) {
         throw new Error(data.error || "Failed to load budget data");
       }
     } catch (err) {
       if (client.clientId !== activeClientIdRef.current) return;
+      if (reqSeq !== budgetReqSeqRef.current) return;
       console.error("Budget fetch error:", err);
       if (!isSilent) {
         setBudgetError(err.name === "AbortError" ? "Request timed out" : (err.message || "Failed to load budget data"));
       }
     } finally {
       clearTimeout(timeoutId);
-      if (inFlightBudgetClientIdRef.current === client.clientId) {
-        inFlightBudgetClientIdRef.current = null;
-      }
-      if (!isSilent && client.clientId === activeClientIdRef.current) {
-        setLoadingBudget(false);
+      if (reqSeq === budgetReqSeqRef.current) {
+        if (inFlightBudgetClientIdRef.current === client.clientId) {
+          inFlightBudgetClientIdRef.current = null;
+        }
+        if (!isSilent && client.clientId === activeClientIdRef.current) {
+          setLoadingBudget(false);
+        }
       }
     }
-  }, []);
+  }, [markDatasetFresh, scheduleSwrFollowUp]);
 
   // Fetch budget when switching to viewBudget or budgetVariance
   useEffect(() => {
@@ -1004,10 +1208,11 @@ export default function PortalPage({
     }
   }, [activeView, selectedClient, loadingPayload, performanceData, loadingPerformance, perfError, keyData, loadingKeyData, keyDataError, fetchPerformance, fetchKeyData]);
 
-  const fetchLeadSourceAnalysis = useCallback(async (client, bypassCache = false, isSilent = false) => {
+  const fetchLeadSourceAnalysis = useCallback(async (client, bypassCache = false, isSilent = false, options = {}) => {
     if (!client || !client.clientId) return;
     if (client.clientId !== activeClientIdRef.current) return;
     if (!bypassCache && inFlightLeadSourceClientIdRef.current === client.clientId) return;
+    const reqSeq = ++leadSourceReqSeqRef.current;
     inFlightLeadSourceClientIdRef.current = client.clientId;
     if (!isSilent) {
       setLoadingLeadSource(true);
@@ -1016,7 +1221,7 @@ export default function PortalPage({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), PORTAL_FETCH_TIMEOUT_MS);
     try {
-      const url = `/api/portal/lead-source-analysis?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/lead-source-analysis?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${options.allowCoalesce ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
       let data = null;
       try {
@@ -1026,27 +1231,37 @@ export default function PortalPage({
         throw jsonErr;
       }
       if (client.clientId !== activeClientIdRef.current) return;
+      if (reqSeq !== leadSourceReqSeqRef.current) return;
       if (data.success && data.data) {
         setLeadSourceData(data.data);
+        if (data.staleRevalidating && !bypassCache && !options.isSwrFollowUp) {
+          datasetFetchedAtRef.current.leadSource = 0;
+          scheduleSwrFollowUp("leadSource", client, fetchLeadSourceAnalysis);
+        } else {
+          markDatasetFresh("leadSource");
+        }
       } else if (!isSilent) {
         throw new Error(data.error || "Failed to load bookings & pipeline analysis");
       }
     } catch (err) {
       if (client.clientId !== activeClientIdRef.current) return;
+      if (reqSeq !== leadSourceReqSeqRef.current) return;
       console.error("Lead source analysis fetch error:", err);
       if (!isSilent) {
         setLeadSourceError(err.name === "AbortError" ? "Request timed out" : (err.message || "Failed to load bookings & pipeline analysis"));
       }
     } finally {
       clearTimeout(timeoutId);
-      if (inFlightLeadSourceClientIdRef.current === client.clientId) {
-        inFlightLeadSourceClientIdRef.current = null;
-      }
-      if (!isSilent && client.clientId === activeClientIdRef.current) {
-        setLoadingLeadSource(false);
+      if (reqSeq === leadSourceReqSeqRef.current) {
+        if (inFlightLeadSourceClientIdRef.current === client.clientId) {
+          inFlightLeadSourceClientIdRef.current = null;
+        }
+        if (!isSilent && client.clientId === activeClientIdRef.current) {
+          setLoadingLeadSource(false);
+        }
       }
     }
-  }, []);
+  }, [markDatasetFresh, scheduleSwrFollowUp]);
 
   useEffect(() => {
     const canShowLeadSource = payload ? Boolean(payload.clientInfo?.hasLeadSourceAnalysis ?? payload.hasLeadSourceAnalysis) : false;
@@ -1105,8 +1320,50 @@ export default function PortalPage({
     }
   };
 
+  // Shared silent refresh helper for the active view (used by 60s poll, focus/visibilitychange, and cross-tab sync)
+  const triggerSilentRefreshForCurrentView = useCallback((clientOverride = null) => {
+    const client = clientOverride || selectedClientRef.current;
+    if (!client?.clientId) return;
+    // Avoid interrupting active inline edits or open modal workflows during background polls
+    if (typeof document !== "undefined") {
+      const activeTag = document.activeElement?.tagName;
+      const isEditingInput = activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT";
+      const hasOpenDialog = Boolean(document.querySelector('[role="dialog"]'));
+      if (isEditingInput || hasOpenDialog) {
+        return;
+      }
+    }
+    pendingCrossTabSyncRef.current = false;
+    lastAutoRefreshAtRef.current = Date.now();
+    const currentView = activeViewRef.current;
+    fetchPayload(client, false, true);
+
+    if (["dashboard", "ytd", "perfBreakdown", "scenarios"].includes(currentView)) {
+      fetchPerformance(client, false, true);
+    }
+    if (["cash", "cashBreakdown", "scenarios"].includes(currentView)) {
+      fetchCashflow(client, false, true);
+    }
+    if (["month", "dashboard", "ytd", "cash", "jobs", "commissions", "contractors", "expenses", "salaries", "dividends", "nbtofind", "cashBreakdown", "scenarios", "perfBreakdown"].includes(currentView)) {
+      fetchKeyData(client, false, true);
+    }
+    if (currentView === "invoices") {
+      fetchInvoices(client, false, true);
+    }
+    if (currentView === "passthrough" || currentView === "contractors") {
+      fetchDirectCosts(client, false, true);
+    }
+    if (["viewBudget", "budgetVariance"].includes(currentView)) {
+      fetchBudget(client, false, true);
+    }
+    if (currentView === "leadSourceAnalysis") {
+      fetchLeadSourceAnalysis(client, false, true);
+    }
+  }, [fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchInvoices, fetchDirectCosts, fetchBudget, fetchLeadSourceAnalysis]);
+
   // 60-Second Background Auto-Refresh (matching original GAS WebApp REFRESH_INTERVAL = 60000)
-  // Pauses background polling when browser tab is hidden/minimized and refreshes immediately on refocus
+  // Pauses background polling when browser tab is hidden/minimized and refreshes immediately on refocus.
+  // Intentionally omits `activeView` from deps so switching views does NOT reset the 60s timer.
   const lastAutoRefreshAtRef = useRef(Date.now());
   useEffect(() => {
     if (!selectedClient?.clientId) return;
@@ -1120,70 +1377,133 @@ export default function PortalPage({
     if (isClientOnly && blockedBySetupGate) return;
     lastAutoRefreshAtRef.current = Date.now();
 
-    const triggerSilentRefresh = () => {
-      // Avoid interrupting active inline edits or open modal workflows during background polls
-      if (typeof document !== "undefined") {
-        const activeTag = document.activeElement?.tagName;
-        const isEditingInput = activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT";
-        const hasOpenDialog = Boolean(document.querySelector('[role="dialog"]'));
-        if (isEditingInput || hasOpenDialog) {
-          return;
-        }
-      }
-      lastAutoRefreshAtRef.current = Date.now();
-      fetchPayload(selectedClient, false, true);
-
-      if (["dashboard", "ytd", "perfBreakdown", "scenarios"].includes(activeView)) {
-        fetchPerformance(selectedClient, false, true);
-      }
-      if (["cash", "cashBreakdown"].includes(activeView)) {
-        fetchCashflow(selectedClient, false, true);
-      }
-      if (["month", "dashboard", "ytd", "cash", "jobs", "commissions", "contractors", "expenses", "salaries", "dividends", "nbtofind", "cashBreakdown", "scenarios", "perfBreakdown"].includes(activeView)) {
-        fetchKeyData(selectedClient, false, true);
-      }
-      if (activeView === "invoices") {
-        fetchInvoices(selectedClient, false, true);
-      }
-      if (activeView === "passthrough" || activeView === "contractors") {
-        fetchDirectCosts(selectedClient, false, true);
-      }
-      if (["viewBudget", "budgetVariance"].includes(activeView)) {
-        fetchBudget(selectedClient, false, true);
-      }
-      if (activeView === "leadSourceAnalysis") {
-        fetchLeadSourceAnalysis(selectedClient, false, true);
-      }
-    };
-
     const intervalId = setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") {
         return;
       }
-      triggerSilentRefresh();
+      triggerSilentRefreshForCurrentView(selectedClient);
     }, 60000);
 
-    const handleVisibilityChange = () => {
-      if (
-        typeof document !== "undefined" &&
-        document.visibilityState === "visible" &&
-        Date.now() - lastAutoRefreshAtRef.current >= 60000
-      ) {
-        triggerSilentRefresh();
+    const handleFocusOrVisible = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+        return;
+      }
+      if (pendingCrossTabSyncRef.current || Date.now() - lastAutoRefreshAtRef.current >= 60000) {
+        triggerSilentRefreshForCurrentView(selectedClient);
       }
     };
 
     if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", handleVisibilityChange);
+      document.addEventListener("visibilitychange", handleFocusOrVisible);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", handleFocusOrVisible);
     }
 
     return () => {
       clearInterval(intervalId);
       if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", handleVisibilityChange);
+        document.removeEventListener("visibilitychange", handleFocusOrVisible);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", handleFocusOrVisible);
       }
     };
-  }, [selectedClient, activeView, user, setupStatus?.setupMode, setupStatus?.pulseLive, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchInvoices, fetchDirectCosts, fetchBudget, fetchLeadSourceAnalysis]);
+  }, [selectedClient, user, setupStatus?.setupMode, setupStatus?.pulseLive, triggerSilentRefreshForCurrentView]);
+
+  // Cross-tab client mutation listener: marks cached datasets stale and refreshes active view immediately or on tab focus
+  useEffect(() => {
+    let debounceTimer = null;
+    const unsubscribe = subscribeClientDataChanged((event) => {
+      const activeClient = selectedClientRef.current;
+      if (!doesSyncEventMatchClient(event, activeClient)) return;
+      resetDatasetFetchedAt();
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          debounceTimer = null;
+          triggerSilentRefreshForCurrentView();
+        }, 250);
+      } else {
+        pendingCrossTabSyncRef.current = true;
+      }
+    });
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      unsubscribe();
+    };
+  }, [resetDatasetFetchedAt, triggerSilentRefreshForCurrentView]);
+
+  // Stale-on-view-switch revalidation: silently refreshes already-loaded datasets when switching to a view whose data is stale
+  useEffect(() => {
+    const client = selectedClientRef.current;
+    if (!client?.clientId) return;
+    const isClientOnly = Boolean(
+      user && !(!user.isReadOnly && (user.isAdmin || user.role === "Admin" || user.role === "ClientManager"))
+    );
+    const blockedBySetupGate =
+      setupStatus?.setupMode !== undefined
+        ? Boolean(setupStatus?.setupMode === true && !setupStatus?.pulseLive)
+        : Boolean(client?.setupMode === true && !client?.pulseLive);
+    if (isClientOnly && blockedBySetupGate) return;
+
+    const s = dataStateRef.current;
+    const isStale = (key) => Date.now() - (datasetFetchedAtRef.current[key] || 0) >= PORTAL_VIEW_STALE_AFTER_MS;
+
+    if (activeView === "cash" || activeView === "cashBreakdown") {
+      const cashStale = Boolean(s.cashflowData && isStale("cashflow"));
+      const keyDataOlderThanCash = Boolean(
+        s.keyData &&
+        ((datasetFetchedAtRef.current.keyData || 0) < (datasetFetchedAtRef.current.cashflow || 0) || isStale("keyData"))
+      );
+      if (cashStale) {
+        fetchCashflow(client, false, true);
+      }
+      if (s.keyData && (cashStale || isStale("keyData") || keyDataOlderThanCash)) {
+        fetchKeyData(client, false, true);
+      }
+    } else if (["dashboard", "ytd", "perfBreakdown"].includes(activeView)) {
+      if (s.performanceData && isStale("performance")) fetchPerformance(client, false, true);
+      if (s.keyData && isStale("keyData")) fetchKeyData(client, false, true);
+    } else if (activeView === "month") {
+      if (s.payload && isStale("payload")) fetchPayload(client, false, true);
+      if (s.performanceData && isStale("performance")) fetchPerformance(client, false, true);
+      if (s.keyData && isStale("keyData")) fetchKeyData(client, false, true);
+    } else if (["jobs", "contractors", "expenses", "salaries", "dividends", "nbtofind", "commissions"].includes(activeView)) {
+      if (s.keyData && isStale("keyData")) fetchKeyData(client, false, true);
+      if (activeView === "contractors" && s.directCostsData && isStale("directCosts")) {
+        fetchDirectCosts(client, false, true);
+      }
+    } else if (activeView === "invoices") {
+      if (s.invoicesData && isStale("invoices")) fetchInvoices(client, false, true);
+    } else if (activeView === "passthrough") {
+      if (s.directCostsData && isStale("directCosts")) fetchDirectCosts(client, false, true);
+    } else if (activeView === "viewBudget" || activeView === "budgetVariance") {
+      if (s.budgetData && isStale("budget")) fetchBudget(client, false, true);
+      if (s.performanceData && isStale("performance")) fetchPerformance(client, false, true);
+      if (s.keyData && isStale("keyData")) fetchKeyData(client, false, true);
+    } else if (activeView === "scenarios") {
+      if (s.performanceData && isStale("performance")) fetchPerformance(client, false, true);
+      if (s.cashflowData && isStale("cashflow")) fetchCashflow(client, false, true);
+      if (s.keyData && isStale("keyData")) fetchKeyData(client, false, true);
+    } else if (activeView === "leadSourceAnalysis") {
+      if (s.leadSourceData && isStale("leadSource")) fetchLeadSourceAnalysis(client, false, true);
+    }
+  }, [
+    activeView,
+    selectedClient?.clientId,
+    user,
+    setupStatus?.setupMode,
+    setupStatus?.pulseLive,
+    fetchPayload,
+    fetchPerformance,
+    fetchCashflow,
+    fetchKeyData,
+    fetchInvoices,
+    fetchDirectCosts,
+    fetchBudget,
+    fetchLeadSourceAnalysis,
+  ]);
 
   // Clear one-shot PMA -> Pulse handoff once mounted, and clear skeleton epoch once payload renders
   useEffect(() => {
@@ -1454,6 +1774,9 @@ export default function PortalPage({
     setSelectedClient(client);
 
     // Synchronously clear previous client's data to eliminate any stale charts/sparklines flashing
+    clearSwrFollowUpTimers();
+    resetDatasetFetchedAt();
+    pendingCrossTabSyncRef.current = false;
     setPayload(null);
     setLoadingPayload(false);
     setPayloadError(null);
@@ -1538,7 +1861,7 @@ export default function PortalPage({
         window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
       }
     }
-  }, [selectedClient, logWorkspaceAccess, user?.email]);
+  }, [selectedClient, logWorkspaceAccess, user?.email, clearSwrFollowUpTimers, resetDatasetFetchedAt]);
 
   const lastConsumedQueryClientRef = useRef("");
 
@@ -1583,6 +1906,9 @@ export default function PortalPage({
     lastLoggedClientRef.current = null;
     setClientsLoaded(false);
     setSelectedClient(null);
+    clearSwrFollowUpTimers();
+    resetDatasetFetchedAt();
+    pendingCrossTabSyncRef.current = false;
     setPayload(null);
     setLoadingPayload(false);
     setPayloadError(null);
@@ -2330,6 +2656,7 @@ export default function PortalPage({
                     setCommissionsActivatedLocal(true);
                     handleRefreshKeyData();
                     if (selectedClient) fetchPayload(selectedClient, true);
+                    emitPortalClientSync(selectedClient, ["all"]);
                   }}
                 />
               )}
@@ -2369,6 +2696,7 @@ export default function PortalPage({
                     setCommissionsActivatedLocal(true);
                     handleRefreshKeyData();
                     if (selectedClient) fetchPayload(selectedClient, true);
+                    emitPortalClientSync(selectedClient, ["all"]);
                   }}
                 />
               )}
@@ -2513,6 +2841,7 @@ export default function PortalPage({
                     setCommissionsActivatedLocal(true);
                     handleRefreshKeyData();
                     if (selectedClient) fetchPayload(selectedClient, true);
+                    emitPortalClientSync(selectedClient, ["all"]);
                   }}
                 />
               )}
@@ -2535,6 +2864,7 @@ export default function PortalPage({
                     setCommissionsActivatedLocal(true);
                     handleRefreshKeyData();
                     if (selectedClient) fetchPayload(selectedClient, true);
+                    emitPortalClientSync(selectedClient, ["all"]);
                   }}
                 />
               )}
@@ -2738,6 +3068,7 @@ export default function PortalPage({
               setCommissionsReloadTick((t) => t + 1);
               handleRefreshKeyData();
               if (selectedClient) fetchPayload(selectedClient, true);
+              emitPortalClientSync(selectedClient, ["all"]);
             }}
           />
         )}

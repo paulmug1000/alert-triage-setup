@@ -515,8 +515,13 @@ test("Cat94.4: PortalShell placement, API security guards, and Rule 11/13 struct
   assert.ok(viewSrc.includes("Time period:"), "PortalInvoicesView dropdown label must be 'Time period:'");
   assert.ok(!viewSrc.includes("From 1st of month"), "PortalInvoicesView must remove 'From 1st of month' option");
   assert.ok(viewSrc.includes("All time"), "PortalInvoicesView must include 'All time' option");
-  assert.ok(viewSrc.includes('|| "thisMonth"'), "PortalInvoicesView must default period to thisMonth");
-  assert.ok(viewSrc.includes("data-month-start-anchor"), "PortalInvoicesView must wire month-start scroll anchor for All time");
+  assert.ok(viewSrc.includes('|| "all"'), "PortalInvoicesView must default period to all");
+  assert.ok(viewSrc.includes("Blank status"), "PortalInvoicesView must label none filter pill as Blank status");
+  assert.ok(viewSrc.includes("Show paid invoices"), "PortalInvoicesView must expose Show paid invoices toggle");
+  assert.ok(viewSrc.includes("nextMonth"), "PortalInvoicesView must include Next month option");
+  assert.ok(/showUnassignedPill\s*=\s*Boolean\(\s*embedded\s*&&/.test(viewSrc), "PortalInvoicesView must gate Unassigned pill to embedded PMA view");
+  assert.ok(!/Needs attention[\s\S]{0,1600}Unassigned \(/.test(viewSrc), "PortalInvoicesView KPI Card 4 must not render Unassigned button");
+  assert.ok(viewSrc.includes("data-month-start-anchor"), "PortalInvoicesView must wire month-start scroll anchor");
   assert.ok(viewSrc.includes("findAllTimeMonthStartAnchorIndex"), "PortalInvoicesView must use findAllTimeMonthStartAnchorIndex");
   const periodCtrlIdx = viewSrc.indexOf('id="portal-invoices-period"');
   const filterContainerIdx = viewSrc.indexOf('className="portal-filter-container"');
@@ -930,26 +935,35 @@ test("Cat94.8: Jobs helpers evaluate completion, active-period overlap, KPIs, an
 
 test("Cat94.9: PortalJobsView and PortalInvoicesView share unified controls, URL keys, and synchronous positioning", () => {
   assert.ok(VIEW_ALLOWED_PARAM_KEYS.jobs.includes("period"));
-  assert.ok(VIEW_ALLOWED_PARAM_KEYS.jobs.includes("hideCompleted"));
+  assert.ok(VIEW_ALLOWED_PARAM_KEYS.jobs.includes("type"));
+  assert.ok(VIEW_ALLOWED_PARAM_KEYS.jobs.includes("completed"));
+  assert.ok(VIEW_ALLOWED_PARAM_KEYS.jobs.includes("from"));
+  assert.ok(VIEW_ALLOWED_PARAM_KEYS.jobs.includes("to"));
+  assert.ok(VIEW_ALLOWED_PARAM_KEYS.jobs.includes("leftToInv"));
   assert.ok(VIEW_ALLOWED_PARAM_KEYS.invoices.includes("prePulse"));
+  assert.ok(VIEW_ALLOWED_PARAM_KEYS.invoices.includes("paid"));
 
   const invSrc = readRel("components/portal/PortalInvoicesView.jsx");
   assert.ok(invSrc.includes("Show pre-Pulse invoices"), "PortalInvoicesView must expose Option A pre-Pulse checkbox");
+  assert.ok(invSrc.includes("Show paid invoices"), "PortalInvoicesView must expose Show paid invoices checkbox");
   assert.ok(invSrc.includes('"Pre-Pulse"'), "PortalInvoicesView must label pre-Pulse unlinked rows with Pre-Pulse pill");
-  assert.ok(invSrc.includes("useIsomorphicLayoutEffect"), "PortalInvoicesView must position All time synchronously via layout effect");
+  assert.ok(invSrc.includes("useIsomorphicLayoutEffect"), "PortalInvoicesView must position scroll synchronously via layout effect");
   assert.ok(!invSrc.includes('behavior: "smooth"'), "PortalInvoicesView must position instantaneously without smooth scroll animation");
 
   const jobsSrc = readRel("components/portal/PortalJobsView.jsx");
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(jobsSrc), "PortalJobsView must not contain decorative emojis");
-  assert.ok(!jobsSrc.includes("portal-jobs-period"), "PortalJobsView must not render the redundant Time period dropdown bar");
-  assert.ok(jobsSrc.includes("Hide completed jobs"), "PortalJobsView must include Hide completed jobs checkbox");
+  assert.ok(jobsSrc.includes("portal-jobs-period"), "PortalJobsView must render Time period dropdown");
+  assert.ok(jobsSrc.includes("Show completed jobs"), "PortalJobsView must include Show completed jobs checkbox");
   assert.ok(
-    jobsSrc.includes("const [hideCompletedJobs, setHideCompletedJobs] = useState(false)"),
-    "PortalJobsView must default hideCompletedJobs to false"
+    jobsSrc.includes("const [showCompletedJobs, setShowCompletedJobs] = useState(false)"),
+    "PortalJobsView must default showCompletedJobs to false"
   );
   assert.ok(jobsSrc.includes('"startDateAsc"'), "PortalJobsView must default sort to startDateAsc");
-  assert.ok(jobsSrc.includes('"activeUpcoming"'), "PortalJobsView must default periodPreset to activeUpcoming");
-  assert.ok(jobsSrc.includes("Active & upcoming") && jobsSrc.includes("All time"), "PortalJobsView must expose Active & upcoming and All time buttons");
+  assert.ok(jobsSrc.includes('useState("all")'), "PortalJobsView must default periodPreset to all");
+  assert.ok(jobsSrc.includes("Status:") && jobsSrc.includes("Type:"), "PortalJobsView must render additive Status and Type pill groups");
+  assert.ok(jobsSrc.includes("data-search-outside-divider"), "PortalJobsView must render global search outside-filter divider");
+  assert.ok(jobsSrc.includes("usePortalTableViewportMaxHeight"), "PortalJobsView must use shared viewport maxHeight hook");
+  assert.ok(!jobsSrc.includes('behavior: "smooth"'), "PortalJobsView must position instantaneously without smooth scroll animation");
   assert.ok(jobsSrc.includes("View in invoices →"), "PortalJobsView modal must offer View in invoices cross-navigation");
 });
 
@@ -1003,11 +1017,18 @@ test("Cat94.10: Invoice numbers omit '#', Jobs/Invoices share matching tall tabl
 
   const invSrc = readRel("components/portal/PortalInvoicesView.jsx");
   const jobsSrc = readRel("components/portal/PortalJobsView.jsx");
-  assert.ok(invSrc.includes("usePortalTableViewportMaxHeight"), "PortalInvoicesView must use Option A viewport-fitted maxHeight hook");
-  assert.ok(!jobsSrc.includes("usePortalTableViewportMaxHeight"), "PortalJobsView must use single-page scroll without nested viewport maxHeight");
-  assert.ok(invSrc.includes('overflowY: "auto"'), "PortalInvoicesView must enable scrollable container across all periods");
-  assert.ok(!/overflowY:\s*"auto"[\s\S]{0,250}portal-desktop-table/.test(jobsSrc), "PortalJobsView must avoid nested vertical scroller on main jobs table");
+  assert.ok(invSrc.includes("usePortalTableViewportMaxHeight"), "PortalInvoicesView must use shared viewport maxHeight hook");
+  assert.ok(jobsSrc.includes("usePortalTableViewportMaxHeight"), "PortalJobsView must use shared viewport maxHeight hook");
+  assert.ok(
+    invSrc.includes('overflowY: isTableScrollEnabled ? "auto" : undefined'),
+    "PortalInvoicesView must enable scrollable container conditionally when paid invoices are shown"
+  );
+  assert.ok(
+    jobsSrc.includes('overflowY: isTableScrollEnabled ? "auto" : undefined'),
+    "PortalJobsView must enable scrollable container conditionally when completed jobs are shown"
+  );
   assert.ok(invSrc.includes("measureAndApplyMaxHeight()"), "PortalInvoicesView must measure viewport maxHeight before synchronous anchor positioning");
+  assert.ok(jobsSrc.includes("measureAndApplyMaxHeight()"), "PortalJobsView must measure viewport maxHeight before synchronous anchor positioning");
 
   const modalSrc = readRel("components/portal/PortalInvoiceDetailModal.jsx");
   assert.ok(!modalSrc.includes("Edit days to pay"), "Edit days to pay must no longer appear in Attached job header");

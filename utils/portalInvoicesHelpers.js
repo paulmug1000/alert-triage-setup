@@ -182,10 +182,19 @@ export function getDefaultMonthBounds(todayYmd = getTodayLocalIsoDate()) {
   const threeMoDt = new Date(Date.UTC(yr, mo - 3, 1));
   const last3MonthsStartYmd = `${threeMoDt.getUTCFullYear()}-${String(threeMoDt.getUTCMonth() + 1).padStart(2, "0")}-01`;
 
+  const nextDt = new Date(Date.UTC(yr, mo, 1));
+  const nextYr = nextDt.getUTCFullYear();
+  const nextMo = nextDt.getUTCMonth() + 1;
+  const nextLastDay = new Date(Date.UTC(nextYr, nextMo, 0)).getUTCDate();
+  const nextMonthStartYmd = `${nextYr}-${String(nextMo).padStart(2, "0")}-01`;
+  const nextMonthEndYmd = `${nextYr}-${String(nextMo).padStart(2, "0")}-${String(nextLastDay).padStart(2, "0")}`;
+
   return {
     todayYmd: cleanToday,
     monthStartYmd,
     monthEndYmd,
+    nextMonthStartYmd,
+    nextMonthEndYmd,
     lastMonthStartYmd,
     lastMonthEndYmd,
     last3MonthsStartYmd,
@@ -1126,6 +1135,8 @@ export function resolveDateWindowBounds({
 } = {}) {
   const b = getDefaultMonthBounds(todayYmd);
   switch (period) {
+    case "nextMonth":
+      return { fromYmd: b.nextMonthStartYmd, toYmd: b.nextMonthEndYmd, label: "Next month", isBounded: true };
     case "lastMonth":
       return { fromYmd: b.lastMonthStartYmd, toYmd: b.lastMonthEndYmd, label: "Last month", isBounded: true };
     case "last3Months":
@@ -1396,6 +1407,7 @@ export function filterAndSortPortalInvoices(
     fyEndYmd = "",
     todayYmd = getTodayLocalIsoDate(),
     includePrePulse = false,
+    includePaid = true,
   } = {}
 ) {
   const widenAllDates = isAllDatesActionFilter(filter);
@@ -1406,6 +1418,7 @@ export function filterAndSortPortalInvoices(
 
   const filtered = (invoices || []).filter((inv) => {
     if (!includePrePulse && inv?.isPrePulse) return false;
+    if (!includePaid && filter !== "paid" && inv?.status === "Paid") return false;
     if (!matchesPortalInvoiceFilter(inv, filter)) return false;
     if (!widenAllDates && !matchesDateRange(inv.sendDate, windowBounds.fromYmd, windowBounds.toYmd)) {
       return false;
@@ -2490,4 +2503,30 @@ export function formatJobsRevealFullMonthLabel(jobOrDate) {
   const [yStr, mStr] = ymd.split("-");
   const mName = FULL_MONTHS[parseInt(mStr, 10) - 1] || "";
   return mName ? `${mName} ${yStr}` : "";
+}
+
+/**
+ * Collects up to 3 distinct concise reason labels (preserving encounter order) explaining why
+ * global search results fell outside active filters.
+ */
+export function summarizeOutsideFilterReasons(itemsWithReasons = [], { fallback = "" } = {}) {
+  const seen = new Set();
+  const ordered = [];
+  for (const item of itemsWithReasons || []) {
+    const rawList = Array.isArray(item)
+      ? item
+      : (Array.isArray(item?.reasons) ? item.reasons : (typeof item === "string" ? [item] : []));
+    for (const r of rawList) {
+      const clean = String(r || "").trim();
+      if (!clean) continue;
+      const lower = clean.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      ordered.push(clean);
+      if (ordered.length >= 3) break;
+    }
+    if (ordered.length >= 3) break;
+  }
+  if (ordered.length === 0) return String(fallback || "").trim();
+  return ordered.join(", ");
 }

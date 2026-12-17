@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from "react";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../../hooks/useModalEscape";
+import { usePortalTableViewportMaxHeight } from "../../hooks/usePortalTableViewportMaxHeight";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
@@ -88,22 +89,30 @@ import {
   normalizeDateFingerprint,
 } from "../../utils/pulseNotesKeys";
 import {
+  computeCurrentFyBounds,
   computePortalJobsKpis,
   evaluatePortalJobCompletion,
-  formatJobsRevealFullMonthLabel,
-  formatJobsRevealMonthKey,
+  findAllTimeJobsTodayAnchorIndex,
   getPortalJobNestedMatchSummary,
   getPortalJobSearchScore,
   matchesJobActiveInPeriod,
   matchesPortalJobSearch,
+  resolveDateWindowBounds,
+  summarizeOutsideFilterReasons,
 } from "../../utils/portalInvoicesHelpers";
 import { computeMatchInvoicedRevenueTarget } from "../../utils/jobItemsHelpers";
-import { useIsDesktopViewport, useJobsTopReveal } from "../../hooks/useJobsTopReveal";
 import { HighlightText } from "../jobsViewHelpers";
 
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
 const JOBS_PERIOD_OPTIONS = [
-  { id: "activeUpcoming", label: "Active & upcoming" },
   { id: "all", label: "All time" },
+  { id: "thisMonth", label: "This month" },
+  { id: "nextMonth", label: "Next month" },
+  { id: "lastMonth", label: "Last month" },
+  { id: "last3Months", label: "Last 3 months" },
+  { id: "fy", label: "Current financial year" },
+  { id: "custom", label: "Custom range" },
 ];
 
 const ALLOWED_JOBS_PERIODS = JOBS_PERIOD_OPTIONS.map((o) => o.id);
@@ -196,11 +205,16 @@ export default function PortalJobsView({
   onViewInJobs = null,
   getViewInJobsHref = null,
 }) {
-  const [filterType, setFilterType] = useState("all"); // 'all' | 'confirmed' | 'pipeline' | 'project' | 'retainer'
-  const [periodPreset, setPeriodPreset] = useState("activeUpcoming");
+  const [filterType, setFilterType] = useState("all"); // 'all' | 'confirmed' | 'pipeline'
+  const [jobTypeFilter, setJobTypeFilter] = useState("all"); // 'all' | 'project' | 'retainer'
+  const [periodPreset, setPeriodPreset] = useState("all");
+  const [customFrom, setCustomFrom] = useState("");
+  const [customTo, setCustomTo] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [sortByRelevance, setSortByRelevance] = useState(true);
   const [sortBy, setSortBy] = useState("startDateAsc");
+  const tableScrollRef = useRef(null);
+  const pendingPreserveAnchorRef = useRef(null);
   const togglePortalSort = (colBase, defaultDir = "asc") => {
     const ascKey = `${colBase}Asc`;
     const descKey = `${colBase}Desc`;
@@ -855,7 +869,7 @@ export default function PortalJobsView({
 
   const jobsData = data?.jobs;
   const [showZeroPercentJobs, setShowZeroPercentJobs] = useState(false);
-  const [hideCompletedJobs, setHideCompletedJobs] = useState(false);
+  const [showCompletedJobs, setShowCompletedJobs] = useState(false);
   const [onlyLeftToInvoice, setOnlyLeftToInvoice] = useState(false);
 
   const rawSymbol =
@@ -881,7 +895,7 @@ export default function PortalJobsView({
     return Math.abs(lik) < 0.001;
   };
 
-  const baseVisibleJobs = useMemo(() => {
+  const allGroupedJobs = useMemo(() => {
     if (!jobsData?.all) return null;
     const hasOptimistic = Object.keys(optimisticJobs).length > 0;
     let baseList = jobsData.all;
@@ -909,12 +923,11 @@ export default function PortalJobsView({
         }
       }
     }
-    const afterZeroFilter = showZeroPercentJobs ? baseList : baseList.filter((j) => !isZeroPercentPipelineJob(j));
 
     const grouped = [];
     const varSeriesOrder = [];
     const varSeriesMap = Object.create(null);
-    for (const j of afterZeroFilter) {
+    for (const j of baseList) {
       if (j.type === "Confirmed" && j.isVariableRetainer) {
         const meta = j.varRetainerMeta || {};
         const clientStr = String(j.client || "").trim();
@@ -981,29 +994,57 @@ export default function PortalJobsView({
     }
 
     return grouped;
-  }, [jobsData, optimisticJobs, showZeroPercentJobs, currencySymbol, thousandsSeparator]);
+  }, [jobsData, optimisticJobs, currencySymbol, thousandsSeparator]);
+
+  const baseVisibleJobs = useMemo(() => {
+    if (!allGroupedJobs) return null;
+    return showZeroPercentJobs ? allGroupedJobs : allGroupedJobs.filter((j) => !isZeroPercentPipelineJob(j));
+  }, [allGroupedJobs, showZeroPercentJobs]);
 
   const todayYmd = useMemo(() => data?.todayYmd || getTodayLocalIsoDate(), [data?.todayYmd]);
-  const isDesktopViewport = useIsDesktopViewport(769);
-  const effectivePeriod = isDesktopViewport ? "all" : periodPreset;
+  const { fyStartYmd, fyEndYmd } = useMemo(() => {
+    if (data?.fyStartYmd && data?.fyEndYmd) {
+      return { fyStartYmd: data.fyStartYmd, fyEndYmd: data.fyEndYmd };
+    }
+    const curYear = data?.outgoings?.currentYear || 1;
+    const rawFyStart = data?.fyStartDate || data?.outgoings?.fyStartYms?.[curYear] || data?.outgoings?.fyStartYms?.[1] || "";
+    return computeCurrentFyBounds(rawFyStart, todayYmd);
+  }, [data?.fyStartYmd, data?.fyEndYmd, data?.fyStartDate, data?.outgoings, todayYmd]);
+
+  const windowBounds = useMemo(
+    () =>
+      resolveDateWindowBounds({
+        period: periodPreset,
+        from: customFrom,
+        to: customTo,
+        fyStartYmd,
+        fyEndYmd,
+        todayYmd,
+      }),
+    [periodPreset, customFrom, customTo, fyStartYmd, fyEndYmd, todayYmd]
+  );
 
   const completionByJob = useMemo(() => {
     const map = new Map();
-    for (const j of baseVisibleJobs || []) {
+    for (const j of allGroupedJobs || []) {
       if (!j) continue;
       map.set(j, evaluatePortalJobCompletion(j, { todayYmd, thousandsSeparator }));
     }
     return map;
-  }, [baseVisibleJobs, todayYmd, thousandsSeparator]);
+  }, [allGroupedJobs, todayYmd, thousandsSeparator]);
 
   const hiddenCompletedCount = useMemo(() => {
-    if (!baseVisibleJobs || !hideCompletedJobs) return 0;
+    if (!baseVisibleJobs || showCompletedJobs) return 0;
     let count = 0;
     for (const j of baseVisibleJobs) {
       if (!j || !completionByJob.get(j)?.isCompleted) continue;
       if (
         matchesJobActiveInPeriod(j, {
-          period: effectivePeriod,
+          period: periodPreset,
+          from: customFrom,
+          to: customTo,
+          fyStartYmd,
+          fyEndYmd,
           todayYmd,
           hasLeftToInvoice: false,
         })
@@ -1012,110 +1053,169 @@ export default function PortalJobsView({
       }
     }
     return count;
-  }, [baseVisibleJobs, hideCompletedJobs, completionByJob, effectivePeriod, todayYmd]);
+  }, [baseVisibleJobs, showCompletedJobs, completionByJob, periodPreset, customFrom, customTo, fyStartYmd, fyEndYmd, todayYmd]);
 
   const jobsKpis = useMemo(
     () =>
       computePortalJobsKpis(baseVisibleJobs || [], {
-        period: effectivePeriod,
+        period: periodPreset,
+        from: customFrom,
+        to: customTo,
+        fyStartYmd,
+        fyEndYmd,
         todayYmd,
         thousandsSeparator,
       }),
-    [baseVisibleJobs, effectivePeriod, todayYmd, thousandsSeparator]
+    [baseVisibleJobs, periodPreset, customFrom, customTo, fyStartYmd, fyEndYmd, todayYmd, thousandsSeparator]
   );
 
-  const scopeCounts = useMemo(() => {
-    if (!baseVisibleJobs) return { activeUpcoming: 0, all: 0 };
-    const q = searchTerm.trim();
-    let activeUpcoming = 0;
-    let all = 0;
-    for (const j of baseVisibleJobs) {
-      if (!j) continue;
-      if (hideCompletedJobs && completionByJob.get(j)?.isCompleted) continue;
-      if (q && !matchesPortalJobSearch(j, q, { extraNoteText: getJobExtraNoteText(j) })) continue;
-      all++;
-      const hasLeftToInvoice = j.type === "Confirmed" && (completionByJob.get(j)?.leftToInvoice || 0) > 0.01;
-      if (
-        matchesJobActiveInPeriod(j, {
-          period: "activeUpcoming",
-          todayYmd,
-          hasLeftToInvoice,
-        })
-      ) {
-        activeUpcoming++;
+  const evaluateJobFilterStatus = useCallback(
+    (j) => {
+      if (!j) {
+        return {
+          passesAll: false,
+          reasons: [],
+          isZeroPct: false,
+          isCompleted: false,
+          isRet: false,
+          hasLeftToInvoice: false,
+          matchesStatus: false,
+          matchesType: false,
+          matchesLeft: false,
+          matchesPeriod: false,
+        };
       }
-    }
-    return { activeUpcoming, all };
-  }, [baseVisibleJobs, hideCompletedJobs, completionByJob, todayYmd, searchTerm, getJobExtraNoteText]);
+      const isZeroPct = isZeroPercentPipelineJob(j);
+      const comp = completionByJob.get(j);
+      const isCompleted = Boolean(comp?.isCompleted);
+      const isRet =
+        String(j.projectRetainer || "").toLowerCase().includes("retainer") ||
+        Boolean(j.isVariableRetainerSeries || j.isVariableRetainer);
+      const hasLeftToInvoice = Boolean(j.type === "Confirmed" && (comp?.leftToInvoice || 0) > 0.01);
+      const matchesStatus =
+        filterType === "all" ||
+        (filterType === "confirmed" && j.type === "Confirmed") ||
+        (filterType === "pipeline" && j.type === "Pipeline");
+      const matchesType =
+        jobTypeFilter === "all" ||
+        (jobTypeFilter === "project" && !isRet) ||
+        (jobTypeFilter === "retainer" && isRet);
+      const matchesLeft = !onlyLeftToInvoice || hasLeftToInvoice;
+      const matchesPeriod = matchesJobActiveInPeriod(j, {
+        period: periodPreset,
+        from: customFrom,
+        to: customTo,
+        fyStartYmd,
+        fyEndYmd,
+        todayYmd,
+        hasLeftToInvoice,
+      });
 
-  const periodAndSearchJobs = useMemo(() => {
-    if (!baseVisibleJobs) return [];
-    const q = searchTerm.trim();
-    return baseVisibleJobs.filter((j) => {
-      if (!j) return false;
-      if (hideCompletedJobs && completionByJob.get(j)?.isCompleted) return false;
-      const hasLeftToInvoice = j.type === "Confirmed" && (completionByJob.get(j)?.leftToInvoice || 0) > 0.01;
-      if (
-        !matchesJobActiveInPeriod(j, {
-          period: effectivePeriod,
-          todayYmd,
-          hasLeftToInvoice,
-        })
-      ) {
-        return false;
-      }
-      if (q && !matchesPortalJobSearch(j, q, { extraNoteText: getJobExtraNoteText(j) })) return false;
-      return true;
-    });
-  }, [
-    baseVisibleJobs,
-    hideCompletedJobs,
-    completionByJob,
-    effectivePeriod,
-    todayYmd,
-    searchTerm,
-    getJobExtraNoteText,
-  ]);
+      const reasons = [];
+      if (!showCompletedJobs && isCompleted) reasons.push("completed jobs");
+      if (!showZeroPercentJobs && isZeroPct) reasons.push("0% likelihood");
+      if (!matchesStatus) reasons.push(filterType === "confirmed" ? "pipeline jobs" : "confirmed jobs");
+      if (!matchesType) reasons.push(jobTypeFilter === "project" ? "retainers" : "projects");
+      if (!matchesLeft) reasons.push(j.type === "Pipeline" ? "pipeline jobs" : "fully invoiced");
+      if (!matchesPeriod) reasons.push(`outside ${windowBounds.label.toLowerCase()}`);
+
+      return {
+        passesAll: reasons.length === 0,
+        reasons,
+        isZeroPct,
+        isCompleted,
+        isRet,
+        hasLeftToInvoice,
+        matchesStatus,
+        matchesType,
+        matchesLeft,
+        matchesPeriod,
+      };
+    },
+    [
+      completionByJob,
+      filterType,
+      jobTypeFilter,
+      onlyLeftToInvoice,
+      periodPreset,
+      customFrom,
+      customTo,
+      fyStartYmd,
+      fyEndYmd,
+      todayYmd,
+      showCompletedJobs,
+      showZeroPercentJobs,
+      windowBounds.label,
+    ]
+  );
 
   const visibleJobCounts = useMemo(() => {
-    if (!baseVisibleJobs) {
+    if (!allGroupedJobs) {
       return {
-        all: 0,
+        statusAll: 0,
         confirmed: jobsData?.confirmedCount || 0,
         pipeline: jobsData?.pipelineCount || 0,
+        typeAll: 0,
         project: 0,
         retainer: 0,
         leftToInvoice: 0,
       };
     }
+    const q = searchTerm.trim();
+    let statusAll = 0;
     let confirmed = 0;
     let pipeline = 0;
+    let typeAll = 0;
     let project = 0;
     let retainer = 0;
     let leftToInvoice = 0;
-    for (let i = 0; i < periodAndSearchJobs.length; i++) {
-      const j = periodAndSearchJobs[i];
-      if (j.type === "Confirmed") {
-        confirmed++;
-        if ((completionByJob.get(j)?.leftToInvoice || 0) > 0.01) {
-          leftToInvoice++;
-        }
-      } else if (j.type === "Pipeline") {
-        pipeline++;
+
+    for (let i = 0; i < allGroupedJobs.length; i++) {
+      const j = allGroupedJobs[i];
+      if (!j) continue;
+      if (q && !matchesPortalJobSearch(j, q, { extraNoteText: getJobExtraNoteText(j) })) continue;
+      const st = evaluateJobFilterStatus(j);
+      if (!showCompletedJobs && st.isCompleted) continue;
+      if (!showZeroPercentJobs && st.isZeroPct) continue;
+      if (!st.matchesPeriod) continue;
+
+      if (st.hasLeftToInvoice && st.matchesType && (filterType === "all" || filterType === "confirmed")) {
+        leftToInvoice++;
       }
-      const kind = String(j.projectRetainer || "").toLowerCase();
-      if (kind.includes("retainer")) retainer++;
-      else project++;
+      if (!st.matchesLeft) continue;
+
+      if (st.matchesType) {
+        statusAll++;
+        if (j.type === "Confirmed") confirmed++;
+        else if (j.type === "Pipeline") pipeline++;
+      }
+      if (st.matchesStatus) {
+        typeAll++;
+        if (st.isRet) retainer++;
+        else project++;
+      }
     }
+
     return {
-      all: periodAndSearchJobs.length,
+      statusAll,
       confirmed,
       pipeline,
+      typeAll,
       project,
       retainer,
       leftToInvoice,
     };
-  }, [baseVisibleJobs, periodAndSearchJobs, completionByJob, jobsData?.confirmedCount, jobsData?.pipelineCount]);
+  }, [
+    allGroupedJobs,
+    jobsData?.confirmedCount,
+    jobsData?.pipelineCount,
+    searchTerm,
+    getJobExtraNoteText,
+    evaluateJobFilterStatus,
+    showCompletedJobs,
+    showZeroPercentJobs,
+    filterType,
+  ]);
 
   const productLineOptions = useMemo(() => {
     const fromApi = data?.formOptions?.productLines || [];
@@ -1133,163 +1233,165 @@ export default function PortalJobsView({
     return Array.from(set);
   }, [data?.formOptions?.leadSources, jobsData?.all]);
 
-  const filteredJobs = useMemo(() => {
-    if (!baseVisibleJobs) return [];
-    let list = periodAndSearchJobs;
+  const sortPortalJobList = useCallback(
+    (inputList) => {
+      const list = [...inputList];
+      const getSortDateTs = (val, isEndDate = false) => {
+        if (isEndDate && isNoEndDateSentinel(val)) return Number.MAX_SAFE_INTEGER;
+        return parsePortalDateToTs(val);
+      };
+      const compareDatesWithBlankLast = (tsA, tsB, asc) => {
+        if (tsA === null && tsB === null) return 0;
+        if (tsA === null) return 1;
+        if (tsB === null) return -1;
+        return asc ? tsA - tsB : tsB - tsA;
+      };
+      const getLikelihoodVal = (j) => (
+        typeof j.likelihoodNum === "number" && !isNaN(j.likelihoodNum)
+          ? j.likelihoodNum
+          : (parseFloat(String(j.likelihood || "").replace("%", "")) || 0)
+      );
+      const getRevVal = (j) => (
+        typeof j.revNum === "number" && !isNaN(j.revNum)
+          ? j.revNum
+          : (parseMoney(j.revenue) || 0)
+      );
+      const getCostsVal = (j) => (
+        typeof j.costsNum === "number" && !isNaN(j.costsNum)
+          ? j.costsNum
+          : (parseMoney(j.directCosts) || 0)
+      );
+      const getPortalAddedOrderTs = (j) => {
+        const rawTs = j?.addedAt || j?.createdAt;
+        if (!rawTs) return null;
+        const ms = Date.parse(rawTs);
+        return Number.isFinite(ms) ? ms : null;
+      };
 
-    // Filter by type
-    if (filterType === "confirmed") {
-      list = list.filter((j) => j.type === "Confirmed");
-    } else if (filterType === "pipeline") {
-      list = list.filter((j) => j.type === "Pipeline");
-    } else if (filterType === "project") {
-      list = list.filter((j) => String(j.projectRetainer || "").toLowerCase().includes("project"));
-    } else if (filterType === "retainer") {
-      list = list.filter((j) => String(j.projectRetainer || "").toLowerCase().includes("retainer"));
-    } else {
-      list = [...list];
-    }
-
-    if (onlyLeftToInvoice) {
-      list = list.filter((j) => j.type === "Confirmed" && (completionByJob.get(j)?.leftToInvoice || 0) > 0.01);
-    }
-
-    // Sort
-    const getSortDateTs = (val, isEndDate = false) => {
-      if (isEndDate && isNoEndDateSentinel(val)) return Number.MAX_SAFE_INTEGER;
-      return parsePortalDateToTs(val);
-    };
-    const compareDatesWithBlankLast = (tsA, tsB, asc) => {
-      if (tsA === null && tsB === null) return 0;
-      if (tsA === null) return 1;
-      if (tsB === null) return -1;
-      return asc ? tsA - tsB : tsB - tsA;
-    };
-    const getLikelihoodVal = (j) => (
-      typeof j.likelihoodNum === "number" && !isNaN(j.likelihoodNum)
-        ? j.likelihoodNum
-        : (parseFloat(String(j.likelihood || "").replace("%", "")) || 0)
-    );
-    const getRevVal = (j) => (
-      typeof j.revNum === "number" && !isNaN(j.revNum)
-        ? j.revNum
-        : (parseMoney(j.revenue) || 0)
-    );
-    const getCostsVal = (j) => (
-      typeof j.costsNum === "number" && !isNaN(j.costsNum)
-        ? j.costsNum
-        : (parseMoney(j.directCosts) || 0)
-    );
-    const getPortalAddedOrderTs = (j) => {
-      const rawTs = j?.addedAt || j?.createdAt;
-      if (!rawTs) return null;
-      const ms = Date.parse(rawTs);
-      return Number.isFinite(ms) ? ms : null;
-    };
-
-    const trimmedSearch = searchTerm.trim();
-    const useRelevance = Boolean(trimmedSearch && sortByRelevance);
-    const relevanceScores = useRelevance ? new Map() : null;
-    if (useRelevance) {
-      for (let i = 0; i < list.length; i++) {
-        relevanceScores.set(
-          list[i],
-          getPortalJobSearchScore(list[i], trimmedSearch, { extraNoteText: getJobExtraNoteText(list[i]) })
-        );
-      }
-    }
-
-    list.sort((a, b) => {
+      const trimmedSearch = searchTerm.trim();
+      const useRelevance = Boolean(trimmedSearch && sortByRelevance);
+      const relevanceScores = useRelevance ? new Map() : null;
       if (useRelevance) {
-        const sDiff = (relevanceScores.get(b) || 0) - (relevanceScores.get(a) || 0);
-        if (sDiff !== 0) return sDiff;
+        for (let i = 0; i < list.length; i++) {
+          relevanceScores.set(
+            list[i],
+            getPortalJobSearchScore(list[i], trimmedSearch, { extraNoteText: getJobExtraNoteText(list[i]) })
+          );
+        }
       }
-      if (sortBy === "dateConfDesc" || sortBy === "dateConfAsc") {
-        const isAsc = sortBy === "dateConfAsc";
-        const cmp = compareDatesWithBlankLast(getSortDateTs(a.dateConfirmed), getSortDateTs(b.dateConfirmed), isAsc);
-        if (cmp !== 0) return cmp;
-        const cmpAdded = compareDatesWithBlankLast(getPortalAddedOrderTs(a), getPortalAddedOrderTs(b), isAsc);
-        if (cmpAdded !== 0) return cmpAdded;
-        return isAsc ? ((a.rowNumber || 0) - (b.rowNumber || 0)) : ((b.rowNumber || 0) - (a.rowNumber || 0));
-      }
-      if (sortBy === "statusAsc" || sortBy === "statusDesc") {
-        const sA = String(a.type || "").trim();
-        const sB = String(b.type || "").trim();
-        const cmp = sortBy === "statusAsc" ? sA.localeCompare(sB) : sB.localeCompare(sA);
-        if (cmp !== 0) return cmp;
-        return (a.client || "").localeCompare(b.client || "");
-      }
-      if (sortBy === "startDateDesc" || sortBy === "startDateAsc") {
-        const cmp = compareDatesWithBlankLast(getSortDateTs(a.startDate), getSortDateTs(b.startDate), sortBy === "startDateAsc");
-        if (cmp !== 0) return cmp;
-        return (a.client || "").localeCompare(b.client || "");
-      }
-      if (sortBy === "endDateDesc" || sortBy === "endDateAsc") {
-        const cmp = compareDatesWithBlankLast(getSortDateTs(a.endDate, true), getSortDateTs(b.endDate, true), sortBy === "endDateAsc");
-        if (cmp !== 0) return cmp;
-        return (a.client || "").localeCompare(b.client || "");
-      }
-      if (sortBy === "clientAsc" || sortBy === "clientDesc") {
-        const cmp = sortBy === "clientAsc"
-          ? (a.client || "").localeCompare(b.client || "")
-          : (b.client || "").localeCompare(a.client || "");
-        if (cmp !== 0) return cmp;
-        return (a.jobName || "").localeCompare(b.jobName || "");
-      }
-      if (sortBy === "jobNameAsc" || sortBy === "jobNameDesc") {
-        const cmp = sortBy === "jobNameAsc"
-          ? (a.jobName || "").localeCompare(b.jobName || "")
-          : (b.jobName || "").localeCompare(a.jobName || "");
-        if (cmp !== 0) return cmp;
-        return (a.client || "").localeCompare(b.client || "");
-      }
-      if (sortBy === "typeAsc" || sortBy === "typeDesc") {
-        const tA = String(a.projectRetainer || "Project");
-        const tB = String(b.projectRetainer || "Project");
-        const cmp = sortBy === "typeAsc" ? tA.localeCompare(tB) : tB.localeCompare(tA);
-        if (cmp !== 0) return cmp;
-        return (a.client || "").localeCompare(b.client || "");
-      }
-      if (sortBy === "likelihoodDesc" || sortBy === "likelihoodAsc") {
-        const likA = getLikelihoodVal(a);
-        const likB = getLikelihoodVal(b);
-        if (likB !== likA) return sortBy === "likelihoodDesc" ? likB - likA : likA - likB;
-        return getRevVal(b) - getRevVal(a);
-      }
-      if (sortBy === "revDesc" || sortBy === "revAsc") {
-        const revA = getRevVal(a);
-        const revB = getRevVal(b);
-        if (revB !== revA) return sortBy === "revDesc" ? revB - revA : revA - revB;
-        return compareDatesWithBlankLast(getSortDateTs(a.startDate), getSortDateTs(b.startDate), false);
-      }
-      if (sortBy === "costsDesc" || sortBy === "costsAsc") {
-        const cA = getCostsVal(a);
-        const cB = getCostsVal(b);
-        if (cB !== cA) return sortBy === "costsDesc" ? cB - cA : cA - cB;
-        return compareDatesWithBlankLast(getSortDateTs(a.startDate), getSortDateTs(b.startDate), false);
-      }
-      // Default: Start date (ascending)
-      return compareDatesWithBlankLast(getSortDateTs(a.startDate), getSortDateTs(b.startDate), true);
-    });
 
-    return list;
-  }, [baseVisibleJobs, periodAndSearchJobs, filterType, onlyLeftToInvoice, completionByJob, sortBy, searchTerm, sortByRelevance, getJobExtraNoteText]);
+      list.sort((a, b) => {
+        if (useRelevance) {
+          const sDiff = (relevanceScores.get(b) || 0) - (relevanceScores.get(a) || 0);
+          if (sDiff !== 0) return sDiff;
+        }
+        if (sortBy === "dateConfDesc" || sortBy === "dateConfAsc") {
+          const isAsc = sortBy === "dateConfAsc";
+          const cmp = compareDatesWithBlankLast(getSortDateTs(a.dateConfirmed), getSortDateTs(b.dateConfirmed), isAsc);
+          if (cmp !== 0) return cmp;
+          const cmpAdded = compareDatesWithBlankLast(getPortalAddedOrderTs(a), getPortalAddedOrderTs(b), isAsc);
+          if (cmpAdded !== 0) return cmpAdded;
+          return isAsc ? ((a.rowNumber || 0) - (b.rowNumber || 0)) : ((b.rowNumber || 0) - (a.rowNumber || 0));
+        }
+        if (sortBy === "statusAsc" || sortBy === "statusDesc") {
+          const sA = String(a.type || "").trim();
+          const sB = String(b.type || "").trim();
+          const cmp = sortBy === "statusAsc" ? sA.localeCompare(sB) : sB.localeCompare(sA);
+          if (cmp !== 0) return cmp;
+          return (a.client || "").localeCompare(b.client || "");
+        }
+        if (sortBy === "startDateDesc" || sortBy === "startDateAsc") {
+          const cmp = compareDatesWithBlankLast(getSortDateTs(a.startDate), getSortDateTs(b.startDate), sortBy === "startDateAsc");
+          if (cmp !== 0) return cmp;
+          return (a.client || "").localeCompare(b.client || "");
+        }
+        if (sortBy === "endDateDesc" || sortBy === "endDateAsc") {
+          const cmp = compareDatesWithBlankLast(getSortDateTs(a.endDate, true), getSortDateTs(b.endDate, true), sortBy === "endDateAsc");
+          if (cmp !== 0) return cmp;
+          return (a.client || "").localeCompare(b.client || "");
+        }
+        if (sortBy === "clientAsc" || sortBy === "clientDesc") {
+          const cmp = sortBy === "clientAsc"
+            ? (a.client || "").localeCompare(b.client || "")
+            : (b.client || "").localeCompare(a.client || "");
+          if (cmp !== 0) return cmp;
+          return (a.jobName || "").localeCompare(b.jobName || "");
+        }
+        if (sortBy === "jobNameAsc" || sortBy === "jobNameDesc") {
+          const cmp = sortBy === "jobNameAsc"
+            ? (a.jobName || "").localeCompare(b.jobName || "")
+            : (b.jobName || "").localeCompare(a.jobName || "");
+          if (cmp !== 0) return cmp;
+          return (a.client || "").localeCompare(b.client || "");
+        }
+        if (sortBy === "typeAsc" || sortBy === "typeDesc") {
+          const tA = String(a.projectRetainer || "Project");
+          const tB = String(b.projectRetainer || "Project");
+          const cmp = sortBy === "typeAsc" ? tA.localeCompare(tB) : tB.localeCompare(tA);
+          if (cmp !== 0) return cmp;
+          return (a.client || "").localeCompare(b.client || "");
+        }
+        if (sortBy === "likelihoodDesc" || sortBy === "likelihoodAsc") {
+          const likA = getLikelihoodVal(a);
+          const likB = getLikelihoodVal(b);
+          if (likB !== likA) return sortBy === "likelihoodDesc" ? likB - likA : likA - likB;
+          return getRevVal(b) - getRevVal(a);
+        }
+        if (sortBy === "revDesc" || sortBy === "revAsc") {
+          const revA = getRevVal(a);
+          const revB = getRevVal(b);
+          if (revB !== revA) return sortBy === "revDesc" ? revB - revA : revA - revB;
+          return compareDatesWithBlankLast(getSortDateTs(a.startDate), getSortDateTs(b.startDate), false);
+        }
+        if (sortBy === "costsDesc" || sortBy === "costsAsc") {
+          const cA = getCostsVal(a);
+          const cB = getCostsVal(b);
+          if (cB !== cA) return sortBy === "costsDesc" ? cB - cA : cA - cB;
+          return compareDatesWithBlankLast(getSortDateTs(a.startDate), getSortDateTs(b.startDate), false);
+        }
+        // Default: Start date (ascending)
+        return compareDatesWithBlankLast(getSortDateTs(a.startDate), getSortDateTs(b.startDate), true);
+      });
 
-  const filteredJobsSummary = useMemo(() => {
-    let totalRevenue = 0;
-    let totalDirectCosts = 0;
-    for (const j of filteredJobs) {
-      const rev = typeof j.revNum === "number" && !Number.isNaN(j.revNum) ? j.revNum : (parseMoney(j.revenue, thousandsSeparator) || 0);
-      const dc = typeof j.costsNum === "number" && !Number.isNaN(j.costsNum) ? j.costsNum : (parseMoney(j.directCosts, thousandsSeparator) || 0);
-      totalRevenue += rev;
-      totalDirectCosts += dc;
+      return list;
+    },
+    [sortBy, searchTerm, sortByRelevance, getJobExtraNoteText]
+  );
+
+  const { filteredJobs, outsideFilterJobs, outsideFilterSummaryText } = useMemo(() => {
+    if (!allGroupedJobs) {
+      return { filteredJobs: [], outsideFilterJobs: [], outsideFilterSummaryText: "" };
     }
+    const q = searchTerm.trim();
+    const inMatches = [];
+    const outsideMatches = [];
+
+    for (let i = 0; i < allGroupedJobs.length; i++) {
+      const j = allGroupedJobs[i];
+      if (!j) continue;
+      if (q && !matchesPortalJobSearch(j, q, { extraNoteText: getJobExtraNoteText(j) })) continue;
+      const status = evaluateJobFilterStatus(j);
+      if (status.passesAll) {
+        inMatches.push(j);
+      } else if (q) {
+        outsideMatches.push({ job: j, reasons: status.reasons });
+      }
+    }
+
+    const sortedIn = sortPortalJobList(inMatches);
+    let sortedOutside = [];
+    if (outsideMatches.length > 0) {
+      const reasonsByJob = new Map(outsideMatches.map((entry) => [entry.job, entry.reasons]));
+      const sortedJobs = sortPortalJobList(outsideMatches.map((entry) => entry.job));
+      sortedOutside = sortedJobs.map((job) => ({ job, reasons: reasonsByJob.get(job) || [] }));
+    }
+
     return {
-      count: filteredJobs.length,
-      totalRevenue: Math.round(totalRevenue * 100) / 100,
-      totalDirectCosts: Math.round(totalDirectCosts * 100) / 100,
+      filteredJobs: sortedIn,
+      outsideFilterJobs: sortedOutside,
+      outsideFilterSummaryText: summarizeOutsideFilterReasons(sortedOutside),
     };
-  }, [filteredJobs, thousandsSeparator]);
+  }, [allGroupedJobs, searchTerm, getJobExtraNoteText, evaluateJobFilterStatus, sortPortalJobList]);
 
   const totalPages = 1;
   const paginatedJobs = filteredJobs;
@@ -1298,37 +1400,118 @@ export default function PortalJobsView({
     (j, idx) => String(j?.id ?? j?.jobUuid ?? j?.rowNumber ?? idx),
     []
   );
-  const isDesktopTopRevealEnabled = Boolean(
-    isDesktopViewport &&
-      !modalOnly &&
-      sortBy === "startDateAsc" &&
-      !searchTerm.trim() &&
-      !onlyLeftToInvoice
-  );
-  const isAnyPortalModalOpen = Boolean(
-    editingJob ||
-      deleteJobPrompt ||
-      deletePromptInvoice ||
-      movingPromptInvoice ||
-      crmWarningPrompt ||
-      commissionsModalDeal ||
-      assignModalType ||
-      viewingInvoiceDetails ||
-      viewingExpenseDetails
-  );
-  const portalRevealResetKey = `${clientId || clientName || ""}|${filterType}|${hideCompletedJobs ? 1 : 0}|${showZeroPercentJobs ? 1 : 0}|${onlyLeftToInvoice ? 1 : 0}|${sortBy}|${searchTerm.trim() ? 1 : 0}`;
-  const topReveal = useJobsTopReveal({
-    jobs: filteredJobs,
-    getRowKey: getPortalRowKey,
-    todayYmd,
-    enabled: isDesktopTopRevealEnabled,
-    isPaused: isAnyPortalModalOpen,
-    resetKey: portalRevealResetKey,
-  });
-  const desktopRenderedJobs = useMemo(
-    () => (isDesktopTopRevealEnabled ? filteredJobs.slice(topReveal.visibleStartIdx) : filteredJobs),
-    [isDesktopTopRevealEnabled, filteredJobs, topReveal.visibleStartIdx]
-  );
+
+  const isTableScrollEnabled = Boolean(showCompletedJobs);
+  const monthStartAnchorIdx = useMemo(() => {
+    if (!isTableScrollEnabled || filteredJobs.length === 0) return -1;
+    return findAllTimeJobsTodayAnchorIndex(filteredJobs, { sort: sortBy, todayYmd });
+  }, [isTableScrollEnabled, filteredJobs, sortBy, todayYmd]);
+
+  const captureTopVisibleJobAnchor = useCallback(() => {
+    const containerEl = tableScrollRef.current;
+    if (!containerEl) {
+      pendingPreserveAnchorRef.current = { key: null };
+      return;
+    }
+    const theadEl = containerEl.querySelector("thead");
+    const theadBottom =
+      theadEl && theadEl.offsetParent !== null
+        ? theadEl.getBoundingClientRect().bottom
+        : containerEl.getBoundingClientRect().top;
+    const rows = containerEl.querySelectorAll("tbody tr[data-scroll-anchor-key]");
+    let pickedKey = null;
+    for (const tr of rows) {
+      if (tr.offsetParent === null) continue;
+      const rect = tr.getBoundingClientRect();
+      if (rect.bottom > theadBottom + 4 && rect.bottom > 4) {
+        pickedKey = tr.getAttribute("data-scroll-anchor-key");
+        break;
+      }
+    }
+    if (!pickedKey) {
+      for (const tr of rows) {
+        if (tr.offsetParent !== null) {
+          pickedKey = tr.getAttribute("data-scroll-anchor-key");
+          break;
+        }
+      }
+    }
+    pendingPreserveAnchorRef.current = { key: pickedKey };
+  }, []);
+
+  const jobsViewportLayoutKey = `${Boolean(data)}|${periodPreset}|${filterType}|${jobTypeFilter}|${showCompletedJobs ? 1 : 0}`;
+  const { maxHeightStyle: tableMaxHeightStyle, measureAndApplyMaxHeight } =
+    usePortalTableViewportMaxHeight(tableScrollRef, jobsViewportLayoutKey);
+
+  useIsomorphicLayoutEffect(() => {
+    measureAndApplyMaxHeight();
+    const containerEl = tableScrollRef.current;
+    if (!containerEl) return;
+    if (!isTableScrollEnabled) {
+      pendingPreserveAnchorRef.current = null;
+      containerEl.scrollTop = 0;
+      return;
+    }
+    const pending = pendingPreserveAnchorRef.current;
+    if (!pending) return;
+    if (filteredJobs.length === 0 && outsideFilterJobs.length === 0) return;
+    pendingPreserveAnchorRef.current = null;
+
+    const allAnchors = Array.from(containerEl.querySelectorAll("tbody tr[data-scroll-anchor-key]"));
+    let targetEl = null;
+    if (pending.key) {
+      targetEl =
+        allAnchors.find(
+          (el) => el.getAttribute("data-scroll-anchor-key") === pending.key && el.offsetParent !== null
+        ) ||
+        allAnchors.find((el) => el.getAttribute("data-scroll-anchor-key") === pending.key) ||
+        null;
+    }
+    if (!targetEl) {
+      targetEl =
+        Array.from(containerEl.querySelectorAll('[data-month-start-anchor="true"]')).find(
+          (el) => el.offsetParent !== null
+        ) || containerEl.querySelector('[data-month-start-anchor="true"]');
+    }
+    if (!targetEl) {
+      containerEl.scrollTop = 0;
+      return;
+    }
+    const theadEl = containerEl.querySelector("thead");
+    const theadHeight =
+      theadEl && theadEl.offsetParent !== null ? theadEl.getBoundingClientRect().height : 0;
+    const containerRect = containerEl.getBoundingClientRect();
+    const rowRect = targetEl.getBoundingClientRect();
+    containerEl.scrollTop = Math.max(
+      0,
+      Math.round(containerEl.scrollTop + (rowRect.top - containerRect.top) - theadHeight)
+    );
+  }, [measureAndApplyMaxHeight, isTableScrollEnabled, filteredJobs, outsideFilterJobs, monthStartAnchorIdx]);
+
+  const combinedRenderItems = useMemo(() => {
+    const items = filteredJobs.map((job, idx) => ({
+      kind: "job",
+      job,
+      isOutsideFilter: false,
+      outsideReasons: [],
+      zebraIdx: idx,
+      globalIdx: idx,
+    }));
+    if (outsideFilterJobs.length > 0) {
+      items.push({ kind: "divider", outsideCount: outsideFilterJobs.length });
+      outsideFilterJobs.forEach((entry, idx) => {
+        items.push({
+          kind: "job",
+          job: entry.job,
+          isOutsideFilter: true,
+          outsideReasons: entry.reasons,
+          zebraIdx: idx,
+          globalIdx: filteredJobs.length + idx,
+        });
+      });
+    }
+    return items;
+  }, [filteredJobs, outsideFilterJobs]);
 
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
@@ -1342,17 +1525,31 @@ export default function PortalJobsView({
     }
     if (urlHydratedKey === hydrateKey) return;
     const sp = readPortalSearchParams();
-    const matchedFilter = matchCaseInsensitiveOption(sp.get("filter"), [
+    const rawFilter = sp.get("filter");
+    const matchedFilter = matchCaseInsensitiveOption(rawFilter, [
       "all",
       "confirmed",
       "pipeline",
       "project",
       "retainer",
     ]);
-    setFilterType(matchedFilter || "all");
+    const matchedType = matchCaseInsensitiveOption(sp.get("type"), [
+      "all",
+      "project",
+      "retainer",
+    ]);
+    if (matchedFilter === "project" || matchedFilter === "retainer") {
+      setFilterType("all");
+      setJobTypeFilter(matchedType || matchedFilter);
+    } else {
+      setFilterType(matchedFilter || "all");
+      setJobTypeFilter(matchedType || "all");
+    }
 
-    const nextPeriod = matchCaseInsensitiveOption(sp.get("period"), ALLOWED_JOBS_PERIODS) || "activeUpcoming";
+    const nextPeriod = matchCaseInsensitiveOption(sp.get("period"), ALLOWED_JOBS_PERIODS) || "all";
     setPeriodPreset(nextPeriod);
+    setCustomFrom(sp.get("from") || "");
+    setCustomTo(sp.get("to") || "");
 
     const rawQ = sp.get("q");
     setSearchTerm(rawQ ? String(rawQ).slice(0, 120) : "");
@@ -1382,7 +1579,9 @@ export default function PortalJobsView({
     setSortBy(matchedSort || "startDateAsc");
 
     setShowZeroPercentJobs(parseBoolParam(sp.get("zeroPct")));
-    setHideCompletedJobs(parseBoolParam(sp.get("hideCompleted")));
+    const nextCompleted = parseBoolParam(sp.get("completed"));
+    if (nextCompleted) pendingPreserveAnchorRef.current = { key: null };
+    setShowCompletedJobs(nextCompleted);
     setOnlyLeftToInvoice(parseBoolParam(sp.get("leftToInv")));
 
     const parsedPage = parseInt(sp.get("page") || "", 10);
@@ -1404,11 +1603,14 @@ export default function PortalJobsView({
     const cleanQ = searchTerm.trim().slice(0, 120);
     syncPortalViewParams("jobs", {
       filter: filterType === "all" ? null : filterType,
-      period: isDesktopViewport ? null : (periodPreset === "activeUpcoming" ? null : periodPreset),
+      type: jobTypeFilter === "all" ? null : jobTypeFilter,
+      period: periodPreset === "all" ? null : periodPreset,
+      from: periodPreset === "custom" ? (customFrom || null) : null,
+      to: periodPreset === "custom" ? (customTo || null) : null,
       q: cleanQ || null,
       sort: sortBy === "startDateAsc" ? null : sortBy,
       zeroPct: showZeroPercentJobs ? "1" : null,
-      hideCompleted: hideCompletedJobs ? "1" : null,
+      completed: showCompletedJobs ? "1" : null,
       leftToInv: onlyLeftToInvoice ? "1" : null,
       page: currentPage > 1 ? String(currentPage) : null,
     });
@@ -1416,13 +1618,15 @@ export default function PortalJobsView({
     modalOnly,
     urlHydratedKey,
     hydrateKey,
-    isDesktopViewport,
     filterType,
+    jobTypeFilter,
     periodPreset,
+    customFrom,
+    customTo,
     searchTerm,
     sortBy,
     showZeroPercentJobs,
-    hideCompletedJobs,
+    showCompletedJobs,
     onlyLeftToInvoice,
     currentPage,
   ]);
@@ -3392,7 +3596,11 @@ export default function PortalJobsView({
           type="button"
           className="portal-kpi-card"
           onClick={() => {
-            setFilterType((prev) => (prev === "pipeline" ? "all" : "pipeline"));
+            setFilterType((prev) => {
+              const next = prev === "pipeline" ? "all" : "pipeline";
+              if (next === "pipeline") setOnlyLeftToInvoice(false);
+              return next;
+            });
             setCurrentPage(1);
           }}
           style={{
@@ -3487,230 +3695,184 @@ export default function PortalJobsView({
         </button>
       </div>
 
-      {/* Mobile-Only Prominent Time Scope Switcher (<= 768px) */}
-      <div
-        className="portal-jobs-mobile-scope-bar"
-        aria-hidden={isDesktopViewport ? "true" : undefined}
-        style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", flexWrap: "wrap", gap: "10px" }}
-      >
+      {/* Time period selector bar */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", flexWrap: "wrap", gap: "10px" }}>
         <div
-          className="portal-jobs-scope-bar"
-          role="group"
-          aria-label="Jobs time scope"
+          className="portal-jobs-period-bar"
           style={{
             display: "inline-flex",
             alignItems: "center",
-            gap: "4px",
-            background: "#f1f5f9",
-            padding: "4px",
-            borderRadius: "9px",
+            gap: "10px",
+            flexWrap: "wrap",
+            background: "#ffffff",
             border: "1.5px solid #cbd5e1",
-            boxShadow: "0 1px 2px rgba(15, 23, 42, 0.05)",
+            borderLeft: "4px solid #0047AB",
+            borderRadius: "8px",
+            padding: "8px 14px",
+            boxShadow: "0 1px 3px rgba(15, 23, 42, 0.06)",
           }}
         >
-          {JOBS_PERIOD_OPTIONS.map((qOpt) => {
-            const active = periodPreset === qOpt.id;
-            const optCount = qOpt.id === "all" ? scopeCounts.all : scopeCounts.activeUpcoming;
-            return (
-              <button
-                key={qOpt.id}
-                type="button"
-                onClick={() => {
-                  setPeriodPreset(qOpt.id);
+          <svg
+            width="17"
+            height="17"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="#0047AB"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+            <line x1="16" y1="2" x2="16" y2="6" />
+            <line x1="8" y1="2" x2="8" y2="6" />
+            <line x1="3" y1="10" x2="21" y2="10" />
+          </svg>
+          <label
+            htmlFor="portal-jobs-period"
+            style={{ fontSize: "14.5px", fontWeight: 700, color: "#0f172a" }}
+          >
+            Time period:
+          </label>
+          <select
+            id="portal-jobs-period"
+            value={periodPreset}
+            onChange={(e) => {
+              setPeriodPreset(e.target.value);
+              setCurrentPage(1);
+            }}
+            style={{
+              padding: "6px 12px",
+              borderRadius: "6px",
+              border: "1px solid #93c5fd",
+              fontSize: "14.5px",
+              fontWeight: 700,
+              background: "#f8fbff",
+              color: "#0047AB",
+              cursor: "pointer",
+            }}
+          >
+            {JOBS_PERIOD_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          {periodPreset === "custom" && (
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+              <DateInput
+                value={customFrom}
+                outputFormat="iso"
+                onChange={(e) => {
+                  setCustomFrom(e.target.value);
                   setCurrentPage(1);
                 }}
-                style={{
-                  padding: "7px 14px",
-                  borderRadius: "7px",
-                  border: "none",
-                  background: active ? "#0047AB" : "transparent",
-                  color: active ? "#ffffff" : "#475569",
-                  fontSize: "14px",
-                  fontWeight: active ? 700 : 600,
-                  cursor: "pointer",
-                  boxShadow: active ? "0 1px 3px rgba(0, 71, 171, 0.25)" : "none",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "7px",
-                  whiteSpace: "nowrap",
+                aria-label="From date"
+                style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
+              />
+              <span style={{ fontSize: "13.5px", color: "#64748b", fontWeight: 600 }}>to</span>
+              <DateInput
+                value={customTo}
+                outputFormat="iso"
+                onChange={(e) => {
+                  setCustomTo(e.target.value);
+                  setCurrentPage(1);
                 }}
-              >
-                <span>{qOpt.label}</span>
-                <span
-                  style={{
-                    fontSize: "12px",
-                    padding: "1px 7px",
-                    borderRadius: "10px",
-                    background: active ? "rgba(255, 255, 255, 0.2)" : "#e2e8f0",
-                    color: active ? "#ffffff" : "#475569",
-                    fontWeight: 700,
-                  }}
-                >
-                  {optCount}
-                </span>
-              </button>
-            );
-          })}
+                aria-label="To date"
+                style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
+              />
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Filter Bar (Confirmed / Pipeline selector pills + checkboxes) */}
+      {/* Filter Bar (Additive Status & Type pill groups) */}
       <div
         className="portal-filter-container"
         style={{
           display: "flex",
-          justifyContent: "space-between",
+          justifyContent: "flex-start",
           alignItems: "center",
           flexWrap: "wrap",
-          gap: "10px",
+          gap: "12px",
           background: "#ffffff",
           padding: "0.75rem 1rem",
           borderRadius: "8px",
           border: "1px solid #e2e8f0",
         }}
       >
-        {/* Type Filter Buttons */}
-        <div className="portal-filter-pills" style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-          {[
-            { id: "all", label: `All (${visibleJobCounts.all})` },
-            { id: "confirmed", label: `Confirmed (${visibleJobCounts.confirmed})` },
-            { id: "pipeline", label: `Pipeline (${visibleJobCounts.pipeline})` },
-            { id: "project", label: `Projects (${visibleJobCounts.project})` },
-            { id: "retainer", label: `Retainers (${visibleJobCounts.retainer})` },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => {
-                setFilterType(tab.id);
-                setCurrentPage(1);
-              }}
-              style={{
-                padding: "3px 10px",
-                borderRadius: "14px",
-                fontSize: "12px",
-                fontWeight: 600,
-                cursor: "pointer",
-                border: filterType === tab.id ? "1px solid #0047AB" : "1px solid #e2e8f0",
-                background: filterType === tab.id ? "#0047AB" : "#f8fafc",
-                color: filterType === tab.id ? "#ffffff" : "#475569",
-              }}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", width: "100%" }}>
+          {/* Status filter group */}
+          <div className="portal-filter-group" style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+            <span style={{ fontSize: "12px", fontWeight: 700, color: "#64748b", marginRight: "2px" }}>
+              Status:
+            </span>
+            {[
+              { id: "all", label: `All (${visibleJobCounts.statusAll})` },
+              { id: "confirmed", label: `Confirmed (${visibleJobCounts.confirmed})` },
+              { id: "pipeline", label: `Pipeline (${visibleJobCounts.pipeline})` },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  if (tab.id === "pipeline") {
+                    setOnlyLeftToInvoice(false);
+                  }
+                  setFilterType(tab.id);
+                  setCurrentPage(1);
+                }}
+                style={{
+                  padding: "3px 10px",
+                  borderRadius: "14px",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  border: filterType === tab.id ? "1px solid #0047AB" : "1px solid #e2e8f0",
+                  background: filterType === tab.id ? "#0047AB" : "#f8fafc",
+                  color: filterType === tab.id ? "#ffffff" : "#475569",
+                }}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
 
-        {/* Left to invoice, Completed & Zero percent toggles */}
-        <div className="portal-search-sort" style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          <label
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              fontSize: "12px",
-              fontWeight: onlyLeftToInvoice ? 600 : 500,
-              color: onlyLeftToInvoice ? "#92400e" : "#475569",
-              cursor: "pointer",
-              userSelect: "none",
-              padding: "4px 8px",
-              borderRadius: "6px",
-              background: onlyLeftToInvoice ? "#fffbeb" : "#ffffff",
-              border: `1px solid ${onlyLeftToInvoice ? "#fcd34d" : "#cbd5e1"}`,
-            }}
-            title="Show only confirmed jobs with an amount left to invoice"
-          >
-            <input
-              type="checkbox"
-              checked={onlyLeftToInvoice}
-              onChange={(e) => {
-                const checked = e.target.checked;
-                if (checked && filterType === "pipeline") {
-                  setFilterType("all");
-                }
-                setOnlyLeftToInvoice(checked);
-                setCurrentPage(1);
-              }}
-              style={{
-                cursor: "pointer",
-                accentColor: "#d97706",
-                width: "13px",
-                height: "13px",
-                margin: 0,
-              }}
-            />
-            <span>Left to invoice only ({visibleJobCounts.leftToInvoice})</span>
-          </label>
+          <span className="portal-filter-group-divider" style={{ width: "1px", height: "20px", background: "#e2e8f0" }} />
 
-          <label
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              fontSize: "12px",
-              fontWeight: 500,
-              color: hideCompletedJobs ? "#0047AB" : "#475569",
-              cursor: "pointer",
-              userSelect: "none",
-              padding: "4px 8px",
-              borderRadius: "6px",
-              background: hideCompletedJobs ? "#eff6ff" : "#ffffff",
-              border: `1px solid ${hideCompletedJobs ? "#93c5fd" : "#cbd5e1"}`,
-            }}
-            title="Hide confirmed jobs that are past their end date, fully invoiced, and fully paid"
-          >
-            <input
-              type="checkbox"
-              checked={hideCompletedJobs}
-              onChange={(e) => {
-                setHideCompletedJobs(e.target.checked);
-                setCurrentPage(1);
-              }}
-              style={{
-                cursor: "pointer",
-                accentColor: "#0047AB",
-                width: "13px",
-                height: "13px",
-                margin: 0,
-              }}
-            />
-            <span>Hide completed jobs</span>
-          </label>
-
-          <label
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              fontSize: "12px",
-              fontWeight: 500,
-              color: showZeroPercentJobs ? "#0047AB" : "#475569",
-              cursor: "pointer",
-              userSelect: "none",
-              padding: "4px 8px",
-              borderRadius: "6px",
-              background: showZeroPercentJobs ? "#eff6ff" : "#ffffff",
-              border: `1px solid ${showZeroPercentJobs ? "#93c5fd" : "#cbd5e1"}`,
-            }}
-            title="Include pipeline jobs with 0% likelihood in the list"
-          >
-            <input
-              type="checkbox"
-              checked={showZeroPercentJobs}
-              onChange={(e) => {
-                setShowZeroPercentJobs(e.target.checked);
-                setCurrentPage(1);
-              }}
-              style={{
-                cursor: "pointer",
-                accentColor: "#0047AB",
-                width: "13px",
-                height: "13px",
-                margin: 0,
-              }}
-            />
-            <span>Show 0% jobs</span>
-          </label>
+          {/* Job type filter group */}
+          <div className="portal-filter-group" style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+            <span style={{ fontSize: "12px", fontWeight: 700, color: "#64748b", marginRight: "2px" }}>
+              Type:
+            </span>
+            {[
+              { id: "all", label: `All (${visibleJobCounts.typeAll})` },
+              { id: "project", label: `Projects (${visibleJobCounts.project})` },
+              { id: "retainer", label: `Retainers (${visibleJobCounts.retainer})` },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setJobTypeFilter(tab.id);
+                  setCurrentPage(1);
+                }}
+                style={{
+                  padding: "3px 10px",
+                  borderRadius: "14px",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  border: jobTypeFilter === tab.id ? "1px solid #0047AB" : "1px solid #e2e8f0",
+                  background: jobTypeFilter === tab.id ? "#0047AB" : "#f8fafc",
+                  color: jobTypeFilter === tab.id ? "#ffffff" : "#475569",
+                }}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -3725,7 +3887,7 @@ export default function PortalJobsView({
           width: "100%",
         }}
       >
-        {/* Search bar + filtered totals strip directly above table */}
+        {/* Search bar + visibility toggles directly above table */}
         <div
           className="portal-jobs-search-bar"
           style={{
@@ -3782,47 +3944,6 @@ export default function PortalJobsView({
                 {sortByRelevance ? "Sorted by relevance" : "Sort by relevance"}
               </button>
             )}
-            {!isDesktopViewport && searchTerm.trim() && periodPreset === "activeUpcoming" && scopeCounts.all > scopeCounts.activeUpcoming && (
-              <button
-                type="button"
-                onClick={() => {
-                  setPeriodPreset("all");
-                  setCurrentPage(1);
-                }}
-                style={{
-                  padding: "5px 10px",
-                  borderRadius: "6px",
-                  border: "1px solid #cbd5e1",
-                  background: "#f8fafc",
-                  color: "#0047AB",
-                  fontSize: "12px",
-                  fontWeight: 600,
-                  cursor: "pointer",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                Show all time ({scopeCounts.all})
-              </button>
-            )}
-            {topReveal.hasRevealedEarlier && (
-              <button
-                type="button"
-                onClick={topReveal.resetToCurrentMonth}
-                style={{
-                  padding: "5px 10px",
-                  borderRadius: "6px",
-                  border: "1px solid #93c5fd",
-                  background: "#eff6ff",
-                  color: "#0047AB",
-                  fontSize: "12px",
-                  fontWeight: 600,
-                  cursor: "pointer",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {topReveal.currentMonthLabel ? `Back to ${topReveal.currentMonthLabel}` : "Back to current month"}
-              </button>
-            )}
           </div>
 
           <div className="portal-mobile-sort-row">
@@ -3867,30 +3988,130 @@ export default function PortalJobsView({
             </select>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "12.5px", color: "#475569" }}>
-            <span>
-              <strong>{filteredJobsSummary.count}</strong> {filteredJobsSummary.count === 1 ? "job" : "jobs"}
-              {" · "}
-              <strong style={{ color: "#0047AB" }}>
-                {formatGBP(filteredJobsSummary.totalRevenue)}
-              </strong>{" "}
-              revenue excl. VAT
-              {" · "}
-              <span style={{ color: "#64748b" }}>
-                {formatGBP(filteredJobsSummary.totalDirectCosts)} direct costs
-              </span>
-              {topReveal.hiddenEarlierCount > 0 && (
-                <span style={{ color: "#64748b" }}>
-                  {" · "}
-                  {topReveal.hiddenEarlierCount} earlier above
-                </span>
-              )}
-            </span>
+          <div className="portal-search-sort" style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                fontSize: "12px",
+                fontWeight: showCompletedJobs ? 600 : 500,
+                color: showCompletedJobs ? "#0047AB" : "#475569",
+                cursor: "pointer",
+                userSelect: "none",
+                padding: "4px 8px",
+                borderRadius: "6px",
+                background: showCompletedJobs ? "#eff6ff" : "#ffffff",
+                border: `1px solid ${showCompletedJobs ? "#93c5fd" : "#cbd5e1"}`,
+              }}
+              title="Include confirmed jobs that are past their end date, fully invoiced, and fully paid"
+            >
+              <input
+                type="checkbox"
+                checked={showCompletedJobs}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  if (checked) {
+                    captureTopVisibleJobAnchor();
+                  } else {
+                    pendingPreserveAnchorRef.current = null;
+                  }
+                  setShowCompletedJobs(checked);
+                  setCurrentPage(1);
+                }}
+                style={{
+                  cursor: "pointer",
+                  accentColor: "#0047AB",
+                  width: "13px",
+                  height: "13px",
+                  margin: 0,
+                }}
+              />
+              <span>Show completed jobs</span>
+            </label>
+
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                fontSize: "12px",
+                fontWeight: onlyLeftToInvoice ? 600 : 500,
+                color: onlyLeftToInvoice ? "#92400e" : "#475569",
+                cursor: "pointer",
+                userSelect: "none",
+                padding: "4px 8px",
+                borderRadius: "6px",
+                background: onlyLeftToInvoice ? "#fffbeb" : "#ffffff",
+                border: `1px solid ${onlyLeftToInvoice ? "#fcd34d" : "#cbd5e1"}`,
+              }}
+              title="Show only confirmed jobs with an amount left to invoice"
+            >
+              <input
+                type="checkbox"
+                checked={onlyLeftToInvoice}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  if (checked && filterType === "pipeline") {
+                    setFilterType("all");
+                  }
+                  setOnlyLeftToInvoice(checked);
+                  setCurrentPage(1);
+                }}
+                style={{
+                  cursor: "pointer",
+                  accentColor: "#d97706",
+                  width: "13px",
+                  height: "13px",
+                  margin: 0,
+                }}
+              />
+              <span>Show left to invoice only ({visibleJobCounts.leftToInvoice})</span>
+            </label>
+
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                fontSize: "12px",
+                fontWeight: showZeroPercentJobs ? 600 : 500,
+                color: showZeroPercentJobs ? "#0047AB" : "#475569",
+                cursor: "pointer",
+                userSelect: "none",
+                padding: "4px 8px",
+                borderRadius: "6px",
+                background: showZeroPercentJobs ? "#eff6ff" : "#ffffff",
+                border: `1px solid ${showZeroPercentJobs ? "#93c5fd" : "#cbd5e1"}`,
+              }}
+              title="Include pipeline jobs with 0% likelihood in the list"
+            >
+              <input
+                type="checkbox"
+                checked={showZeroPercentJobs}
+                onChange={(e) => {
+                  setShowZeroPercentJobs(e.target.checked);
+                  setCurrentPage(1);
+                }}
+                style={{
+                  cursor: "pointer",
+                  accentColor: "#0047AB",
+                  width: "13px",
+                  height: "13px",
+                  margin: 0,
+                }}
+              />
+              <span>Show 0% jobs</span>
+            </label>
           </div>
         </div>
         <div
+          ref={tableScrollRef}
+          className="portal-jobs-table-scroll"
           style={{
             overflowX: "auto",
+            overflowY: isTableScrollEnabled ? "auto" : undefined,
+            maxHeight: isTableScrollEnabled ? tableMaxHeightStyle : undefined,
             width: "100%",
             WebkitOverflowScrolling: "touch",
           }}
@@ -3972,127 +4193,19 @@ export default function PortalJobsView({
               </tr>
             </thead>
 
-            <tbody ref={topReveal.tbodyRef} style={{ overflowAnchor: "none" }}>
-              {desktopRenderedJobs.length > 0 && (topReveal.hiddenEarlierCount > 0 || topReveal.hasRevealedEarlier) && (
-                <tr
-                  data-top-reveal-banner="true"
-                  style={{
-                    background: topReveal.lastRevealNoticeText ? "#eff6ff" : "#f8fafc",
-                    borderBottom: topReveal.lastRevealNoticeText ? "1px solid #bfdbfe" : "1px solid #e2e8f0",
-                    transition: "background-color 0.25s ease",
-                  }}
-                >
-                  <td colSpan={10} style={{ padding: "7px 14px" }}>
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: "12px",
-                        flexWrap: "wrap",
-                        fontSize: "12px",
-                        color: "#475569",
-                      }}
-                    >
-                      <span style={{ fontWeight: 500, display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                        {topReveal.hiddenEarlierCount > 0 ? (
-                          <span>
-                            {"\u2191"} Scroll up at top to load earlier jobs ({topReveal.hiddenEarlierCount} earlier
-                            {topReveal.latestHiddenMonthLabel ? ` · up to ${topReveal.latestHiddenMonthLabel}` : ""})
-                          </span>
-                        ) : (
-                          <span>
-                            Showing all earlier jobs
-                            {topReveal.earliestVisibleMonthLabel ? ` (from ${topReveal.earliestVisibleMonthLabel})` : ""}
-                          </span>
-                        )}
-                        {topReveal.lastRevealNoticeText && (
-                          <span
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              padding: "2px 8px",
-                              borderRadius: "999px",
-                              background: "#dbeafe",
-                              color: "#1e40af",
-                              fontSize: "11px",
-                              fontWeight: 600,
-                            }}
-                          >
-                            {topReveal.lastRevealNoticeText}
-                          </span>
-                        )}
-                      </span>
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                        {topReveal.hiddenEarlierCount > 0 && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => topReveal.revealEarlier()}
-                              style={{
-                                padding: "3px 9px",
-                                borderRadius: "6px",
-                                border: "1px solid #cbd5e1",
-                                background: "#ffffff",
-                                color: "#0047AB",
-                                fontSize: "11.5px",
-                                fontWeight: 600,
-                                cursor: "pointer",
-                              }}
-                            >
-                              Load earlier
-                            </button>
-                            <button
-                              type="button"
-                              onClick={topReveal.revealAll}
-                              style={{
-                                padding: "3px 9px",
-                                borderRadius: "6px",
-                                border: "1px solid #cbd5e1",
-                                background: "#ffffff",
-                                color: "#475569",
-                                fontSize: "11.5px",
-                                fontWeight: 600,
-                                cursor: "pointer",
-                              }}
-                            >
-                              Show all
-                            </button>
-                          </>
-                        )}
-                        {topReveal.hasRevealedEarlier && (
-                          <button
-                            type="button"
-                            onClick={topReveal.resetToCurrentMonth}
-                            style={{
-                              padding: "3px 9px",
-                              borderRadius: "6px",
-                              border: "1px solid #93c5fd",
-                              background: "#eff6ff",
-                              color: "#0047AB",
-                              fontSize: "11.5px",
-                              fontWeight: 600,
-                              cursor: "pointer",
-                            }}
-                          >
-                            {topReveal.currentMonthLabel ? `Back to ${topReveal.currentMonthLabel}` : "Back to current month"}
-                          </button>
-                        )}
-                      </span>
-                    </div>
-                  </td>
-                </tr>
-              )}
-              {desktopRenderedJobs.length === 0 ? (
+            <tbody>
+              {combinedRenderItems.length === 0 ? (
                 <tr>
                   <td colSpan={10} style={{ padding: "3rem", textAlign: "center", color: "#64748b", fontSize: "14px" }}>
                     <div>No jobs match your search or filter criteria.</div>
-                    {((hideCompletedJobs && hiddenCompletedCount > 0) || effectivePeriod !== "all" || onlyLeftToInvoice) && (
+                    {((!showCompletedJobs && hiddenCompletedCount > 0) || periodPreset !== "all" || onlyLeftToInvoice || filterType !== "all" || jobTypeFilter !== "all") && (
                       <div style={{ marginTop: "10px", display: "inline-flex", gap: "8px", flexWrap: "wrap", justifyContent: "center" }}>
-                        {onlyLeftToInvoice && (
+                        {(onlyLeftToInvoice || filterType !== "all" || jobTypeFilter !== "all") && (
                           <button
                             type="button"
                             onClick={() => {
+                              setFilterType("all");
+                              setJobTypeFilter("all");
                               setOnlyLeftToInvoice(false);
                               setCurrentPage(1);
                             }}
@@ -4110,11 +4223,11 @@ export default function PortalJobsView({
                             Show all jobs
                           </button>
                         )}
-                        {hideCompletedJobs && hiddenCompletedCount > 0 && (
+                        {!showCompletedJobs && hiddenCompletedCount > 0 && (
                           <button
                             type="button"
                             onClick={() => {
-                              setHideCompletedJobs(false);
+                              setShowCompletedJobs(true);
                               setCurrentPage(1);
                             }}
                             style={{
@@ -4128,15 +4241,16 @@ export default function PortalJobsView({
                               cursor: "pointer",
                             }}
                           >
-                            Include completed jobs ({hiddenCompletedCount})
+                            Show completed jobs ({hiddenCompletedCount})
                           </button>
                         )}
-                        {effectivePeriod !== "all" && (
+                        {periodPreset !== "all" && (
                           <button
                             type="button"
                             onClick={() => {
                               setPeriodPreset("all");
                               setFilterType("all");
+                              setJobTypeFilter("all");
                               setSearchTerm("");
                               setCurrentPage(1);
                             }}
@@ -4159,7 +4273,39 @@ export default function PortalJobsView({
                   </td>
                 </tr>
               ) : (
-                desktopRenderedJobs.map((job, idx) => {
+                combinedRenderItems.map((item, renderIdx) => {
+                  if (item.kind === "divider") {
+                    const dividerText =
+                      filteredJobs.length > 0
+                        ? `Outside current filters (${item.outsideCount})${outsideFilterSummaryText ? ` · ${outsideFilterSummaryText}` : ""}`
+                        : `No matches in current filters — showing ${item.outsideCount} ${item.outsideCount === 1 ? "match" : "matches"} outside current filters${outsideFilterSummaryText ? ` (${outsideFilterSummaryText})` : ""}`;
+                    return (
+                      <tr
+                        key="search-outside-divider"
+                        data-search-outside-divider="true"
+                        style={{
+                          background: "#f1f5f9",
+                          borderTop: filteredJobs.length > 0 ? "2px solid #cbd5e1" : "none",
+                          borderBottom: "1px solid #cbd5e1",
+                        }}
+                      >
+                        <td
+                          colSpan={10}
+                          style={{
+                            padding: "6px 14px",
+                            fontSize: "11.5px",
+                            fontWeight: 600,
+                            color: "#475569",
+                          }}
+                        >
+                          {dividerText}
+                        </td>
+                      </tr>
+                    );
+                  }
+
+                  const { job, isOutsideFilter, outsideReasons, zebraIdx, globalIdx } = item;
+                  const idx = zebraIdx;
                   const isConfirmed = job.type === "Confirmed";
                   const isJobFromCrm = isCrmDeal(job, crmTool, crmDrives);
                   const addedBadgeInfo = resolveJobAddedBadgeInfo(job, {
@@ -4180,94 +4326,32 @@ export default function PortalJobsView({
                         extraNoteText: rowExtraNoteText,
                       })
                     : null;
-                  const globalIdx = topReveal.visibleStartIdx + idx;
-                  const topRevealRowKey = getPortalRowKey(job, globalIdx);
-                  const isNewlyRevealed = topReveal.isRecentlyRevealedIndex(globalIdx);
-                  const baseRowBg = globalIdx % 2 === 0 ? "#ffffff" : "#fbfcfe";
-                  const rowMonthKey = topReveal.hasRevealedEarlier ? formatJobsRevealMonthKey(job) : "";
-                  const prevRowMonthKey =
-                    topReveal.hasRevealedEarlier && idx > 0
-                      ? formatJobsRevealMonthKey(desktopRenderedJobs[idx - 1])
-                      : null;
-                  const showAnchorDivider = Boolean(
-                    topReveal.hasRevealedEarlier && globalIdx === topReveal.anchorIdx
-                  );
-                  const showMonthDivider = Boolean(
-                    topReveal.hasRevealedEarlier &&
-                      globalIdx < topReveal.anchorIdx &&
-                      (idx === 0 || rowMonthKey !== prevRowMonthKey)
-                  );
-                  const anchorDividerLabel = showAnchorDivider
-                    ? (formatJobsRevealFullMonthLabel(job) || topReveal.currentMonthLabel || "Current view")
-                    : "";
-                  const anchorBadgeText = showAnchorDivider
-                    ? (rowMonthKey === topReveal.currentMonthKey
-                        ? "Current month"
-                        : (rowMonthKey && topReveal.currentMonthKey && rowMonthKey > topReveal.currentMonthKey
-                            ? "From current month onward"
-                            : "Starting view"))
-                    : "";
-                  const monthDividerLabel = showMonthDivider
-                    ? (formatJobsRevealFullMonthLabel(job) || "Earlier jobs")
-                    : "";
+                  const scrollAnchorKey = getPortalRowKey(job, globalIdx);
+                  const baseRowBg = isOutsideFilter ? "#f8fafc" : (zebraIdx % 2 === 0 ? "#ffffff" : "#fbfcfe");
+                  const extraOutsideTags = isOutsideFilter
+                    ? outsideReasons.filter((r) => !(r === "completed jobs" && jobComp?.isCompleted)).slice(0, 2)
+                    : [];
 
                   return (
-                    <React.Fragment key={job.id || topRevealRowKey || idx}>
-                      {(showMonthDivider || showAnchorDivider) && (
-                        <tr
-                          data-top-reveal-divider={showAnchorDivider ? "anchor" : "month"}
-                          style={{
-                            background: showAnchorDivider ? "#eff6ff" : "#f8fafc",
-                            borderTop: showAnchorDivider ? "2px solid #93c5fd" : "1px solid #e2e8f0",
-                            borderBottom: "1px solid #e2e8f0",
-                          }}
-                        >
-                          <td
-                            colSpan={10}
-                            style={{
-                              padding: "5px 12px",
-                              fontSize: "11px",
-                              fontWeight: 700,
-                              letterSpacing: "0.02em",
-                              color: showAnchorDivider ? "#1d4ed8" : "#475569",
-                            }}
-                          >
-                            <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
-                              <span>{showAnchorDivider ? anchorDividerLabel : monthDividerLabel}</span>
-                              {showAnchorDivider && anchorBadgeText && (
-                                <span
-                                  style={{
-                                    padding: "1px 7px",
-                                    borderRadius: "999px",
-                                    background: "#dbeafe",
-                                    color: "#1e40af",
-                                    fontSize: "10.5px",
-                                    fontWeight: 600,
-                                  }}
-                                >
-                                  {anchorBadgeText}
-                                </span>
-                              )}
-                            </span>
-                          </td>
-                        </tr>
-                      )}
-                      <tr
-                        data-top-reveal-key={topRevealRowKey}
-                        className={isNewlyRevealed ? "pulse-note-row jobs-top-reveal-fresh" : "pulse-note-row"}
-                        onClick={(e) => handleOpenEditJob(job, e)}
-                        style={{
-                          borderBottom: "1px solid #f1f5f9",
-                          cursor: "pointer",
-                          background: baseRowBg,
-                        }}
-                        onMouseEnter={(e) => {
-                          e.currentTarget.style.backgroundColor = "rgba(0, 71, 171, 0.04)";
-                        }}
-                        onMouseLeave={(e) => {
-                          e.currentTarget.style.backgroundColor = baseRowBg;
-                        }}
-                      >
+                    <tr
+                      key={job.id || scrollAnchorKey || renderIdx}
+                      data-scroll-anchor-key={scrollAnchorKey}
+                      data-month-start-anchor={!isOutsideFilter && zebraIdx === monthStartAnchorIdx ? "true" : undefined}
+                      className={isOutsideFilter ? "pulse-note-row search-outside-filter-row" : "pulse-note-row"}
+                      title={isOutsideFilter && outsideReasons.length > 0 ? `Outside current filters: ${outsideReasons.join(", ")}` : undefined}
+                      onClick={(e) => handleOpenEditJob(job, e)}
+                      style={{
+                        borderBottom: "1px solid #f1f5f9",
+                        cursor: "pointer",
+                        background: baseRowBg,
+                      }}
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.backgroundColor = "rgba(0, 71, 171, 0.04)";
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.backgroundColor = baseRowBg;
+                      }}
+                    >
                       {/* Status */}
                       <td style={{ padding: "10px 8px", overflow: "hidden", verticalAlign: "middle" }}>
                         <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "3px" }}>
@@ -4418,6 +4502,25 @@ export default function PortalJobsView({
                               Awaiting payment
                             </span>
                           )}
+                          {extraOutsideTags.map((tag, tagIdx) => (
+                            <span
+                              key={tagIdx}
+                              style={{
+                                display: "inline-block",
+                                padding: "1px 6px",
+                                borderRadius: "8px",
+                                fontSize: "10px",
+                                fontWeight: 600,
+                                background: "#f1f5f9",
+                                color: "#64748b",
+                                border: "1px solid #cbd5e1",
+                                lineHeight: "1.2",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {tag}
+                            </span>
+                          ))}
                         </div>
                       </td>
 
@@ -4758,8 +4861,7 @@ export default function PortalJobsView({
                           {formatDateDMmmYy(job.dateConfirmed)}
                         </span>
                       </td>
-                      </tr>
-                    </React.Fragment>
+                    </tr>
                   );
                 })
               )}
@@ -4768,15 +4870,17 @@ export default function PortalJobsView({
 
           {/* Dedicated Mobile Card View (<= 768px) */}
           <div className="portal-mobile-card-list">
-            {paginatedJobs.length === 0 ? (
+            {combinedRenderItems.length === 0 ? (
               <div style={{ padding: "2.25rem 1rem", textAlign: "center", color: "#64748b", fontSize: "13.5px" }}>
                 <div>No jobs match your search or filter criteria.</div>
-                {((hideCompletedJobs && hiddenCompletedCount > 0) || periodPreset !== "all" || onlyLeftToInvoice) && (
+                {((!showCompletedJobs && hiddenCompletedCount > 0) || periodPreset !== "all" || onlyLeftToInvoice || filterType !== "all" || jobTypeFilter !== "all") && (
                   <div style={{ marginTop: "10px", display: "inline-flex", gap: "8px", flexWrap: "wrap", justifyContent: "center" }}>
-                    {onlyLeftToInvoice && (
+                    {(onlyLeftToInvoice || filterType !== "all" || jobTypeFilter !== "all") && (
                       <button
                         type="button"
                         onClick={() => {
+                          setFilterType("all");
+                          setJobTypeFilter("all");
                           setOnlyLeftToInvoice(false);
                           setCurrentPage(1);
                         }}
@@ -4794,11 +4898,11 @@ export default function PortalJobsView({
                         Show all jobs
                       </button>
                     )}
-                    {hideCompletedJobs && hiddenCompletedCount > 0 && (
+                    {!showCompletedJobs && hiddenCompletedCount > 0 && (
                       <button
                         type="button"
                         onClick={() => {
-                          setHideCompletedJobs(false);
+                          setShowCompletedJobs(true);
                           setCurrentPage(1);
                         }}
                         style={{
@@ -4812,7 +4916,7 @@ export default function PortalJobsView({
                           cursor: "pointer",
                         }}
                       >
-                        Include completed jobs ({hiddenCompletedCount})
+                        Show completed jobs ({hiddenCompletedCount})
                       </button>
                     )}
                     {periodPreset !== "all" && (
@@ -4821,6 +4925,7 @@ export default function PortalJobsView({
                         onClick={() => {
                           setPeriodPreset("all");
                           setFilterType("all");
+                          setJobTypeFilter("all");
                           setSearchTerm("");
                           setCurrentPage(1);
                         }}
@@ -4842,7 +4947,33 @@ export default function PortalJobsView({
                 )}
               </div>
             ) : (
-              paginatedJobs.map((job, idx) => {
+              combinedRenderItems.map((item, renderIdx) => {
+                if (item.kind === "divider") {
+                  const dividerText =
+                    filteredJobs.length > 0
+                      ? `Outside current filters (${item.outsideCount})${outsideFilterSummaryText ? ` · ${outsideFilterSummaryText}` : ""}`
+                      : `No matches in current filters — showing ${item.outsideCount} ${item.outsideCount === 1 ? "match" : "matches"} outside current filters${outsideFilterSummaryText ? ` (${outsideFilterSummaryText})` : ""}`;
+                  return (
+                    <div
+                      key="m-search-outside-divider"
+                      data-search-outside-divider="true"
+                      style={{
+                        padding: "8px 14px",
+                        background: "#f1f5f9",
+                        borderTop: filteredJobs.length > 0 ? "2px solid #cbd5e1" : "none",
+                        borderBottom: "1px solid #cbd5e1",
+                        fontSize: "11.5px",
+                        fontWeight: 600,
+                        color: "#475569",
+                      }}
+                    >
+                      {dividerText}
+                    </div>
+                  );
+                }
+
+                const { job, isOutsideFilter, outsideReasons, zebraIdx } = item;
+                const idx = zebraIdx;
                 const isConfirmed = job.type === "Confirmed";
                 const isJobFromCrm = isCrmDeal(job, crmTool, crmDrives);
                 const addedBadgeInfo = resolveJobAddedBadgeInfo(job, {
@@ -4873,15 +5004,19 @@ export default function PortalJobsView({
                       extraNoteText: mExtraNoteText,
                     })
                   : null;
+                const mExtraOutsideTags = isOutsideFilter
+                  ? outsideReasons.filter((r) => !(r === "completed jobs" && jobComp?.isCompleted)).slice(0, 2)
+                  : [];
 
                 return (
                   <div
-                    key={`m-${job.id || idx}`}
+                    key={`m-${job.id || renderIdx}`}
+                    className={isOutsideFilter ? "search-outside-filter-row" : undefined}
                     onClick={(e) => handleOpenEditJob(job, e)}
                     style={{
                       padding: "12px 14px",
-                      borderBottom: idx === paginatedJobs.length - 1 ? "none" : "1px solid #e2e8f0",
-                      background: idx % 2 === 0 ? "#ffffff" : "#fbfcfe",
+                      borderBottom: renderIdx === combinedRenderItems.length - 1 ? "none" : "1px solid #e2e8f0",
+                      background: isOutsideFilter ? "#f8fafc" : (idx % 2 === 0 ? "#ffffff" : "#fbfcfe"),
                       display: "flex",
                       flexDirection: "column",
                       gap: "6px",
@@ -5007,6 +5142,22 @@ export default function PortalJobsView({
                             Awaiting payment
                           </span>
                         )}
+                        {mExtraOutsideTags.map((tag, tagIdx) => (
+                          <span
+                            key={tagIdx}
+                            style={{
+                              padding: "1px 6px",
+                              borderRadius: "8px",
+                              fontSize: "10px",
+                              fontWeight: 600,
+                              background: "#f1f5f9",
+                              color: "#64748b",
+                              border: "1px solid #cbd5e1",
+                            }}
+                          >
+                            {tag}
+                          </span>
+                        ))}
                       </div>
 
                       {(() => {
@@ -9832,41 +9983,11 @@ export default function PortalJobsView({
           min-width: 0;
           box-sizing: border-box;
         }
-        @media (min-width: 769px) {
-          .portal-jobs-mobile-scope-bar {
-            display: none !important;
-          }
-        }
-        @keyframes jobsTopRevealRowFlash {
-          0% {
-            background-color: #dbeafe;
-          }
-          100% {
-            background-color: transparent;
-          }
-        }
-        @keyframes jobsTopRevealRowSlide {
-          0% {
-            opacity: 0;
-            transform: translateY(-6px);
-          }
-          100% {
-            opacity: 1;
-            transform: translateY(0);
-          }
-        }
-        tr.jobs-top-reveal-fresh > td {
-          animation: jobsTopRevealRowFlash 1.5s ease-out forwards, jobsTopRevealRowSlide 0.22s ease-out;
-        }
-        tr.jobs-top-reveal-fresh > td:first-child {
-          box-shadow: inset 3px 0 0 #2563eb;
-        }
-        @media (prefers-reduced-motion: reduce) {
-          tr.jobs-top-reveal-fresh > td {
-            animation: jobsTopRevealRowFlash 1.5s ease-out forwards;
-          }
-        }
         @media (max-width: 768px) {
+          .portal-jobs-table-scroll {
+            overflow-y: visible !important;
+            max-height: none !important;
+          }
           .portal-desktop-table {
             display: none !important;
           }
@@ -9891,6 +10012,15 @@ export default function PortalJobsView({
           .portal-kpi-value {
             font-size: 1.18rem !important;
           }
+        }
+        tr.search-outside-filter-row > td,
+        div.search-outside-filter-row {
+          opacity: 0.78;
+          transition: opacity 0.15s ease, background-color 0.15s ease;
+        }
+        tr.search-outside-filter-row:hover > td,
+        div.search-outside-filter-row:hover {
+          opacity: 1;
         }
         @media (max-width: 640px) {
           .portal-job-modal-overlay {
@@ -9956,41 +10086,10 @@ export default function PortalJobsView({
             grid-template-columns: 1fr !important;
           }
         }
-        @media (min-width: 769px) {
-          .portal-jobs-mobile-scope-bar {
+        @media (max-width: 768px) {
+          .portal-filter-group-divider {
             display: none !important;
           }
-        }
-        @keyframes jobsTopRevealRowFlash {
-          0% {
-            background-color: #dbeafe;
-          }
-          100% {
-            background-color: transparent;
-          }
-        }
-        @keyframes jobsTopRevealRowSlide {
-          0% {
-            opacity: 0;
-            transform: translateY(-6px);
-          }
-          100% {
-            opacity: 1;
-            transform: translateY(0);
-          }
-        }
-        tr.jobs-top-reveal-fresh > td {
-          animation: jobsTopRevealRowFlash 1.5s ease-out forwards, jobsTopRevealRowSlide 0.22s ease-out;
-        }
-        tr.jobs-top-reveal-fresh > td:first-child {
-          box-shadow: inset 3px 0 0 #2563eb;
-        }
-        @media (prefers-reduced-motion: reduce) {
-          tr.jobs-top-reveal-fresh > td {
-            animation: jobsTopRevealRowFlash 1.5s ease-out forwards;
-          }
-        }
-        @media (max-width: 768px) {
           .modal-form-row-1,
           .modal-form-row-2,
           .modal-form-row-3,

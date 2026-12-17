@@ -1649,6 +1649,7 @@ export function buildAllClientJobsDirectFromBundle(
     contractorDayRate,
     splitEnabled,
     splitMethod,
+    fyStartDate: String(effTki?.fy_start_date || effTki?.sheet_fy_start_date || "").trim(),
     commissionsEnabled: Boolean(effTki?.key_info_extra?.commissions?.enabled),
     externalSheetLinkingEnabled: Boolean(shared?.externalSheetLinkingEnabled),
   };

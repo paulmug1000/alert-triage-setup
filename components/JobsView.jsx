@@ -1,6 +1,8 @@
-import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import React, { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import Spinner from "./Spinner";
+import DateInput from "./DateInput";
 import DeferredSearchInput from "./DeferredSearchInput";
+import { usePortalTableViewportMaxHeight } from "../hooks/usePortalTableViewportMaxHeight";
 import { PmaJobsTableSkeleton } from "./Skeleton";
 import EditClientSelector from "./EditClientSelector";
 import NoteIndicatorButton from "./NoteIndicatorButton";
@@ -32,13 +34,14 @@ import {
   getTodayLocalIsoDate,
 } from "../utils/helpers";
 import {
+  computeCurrentFyBounds,
   evaluatePmaJobCompletion,
-  formatJobsRevealFullMonthLabel,
-  formatJobsRevealMonthKey,
+  findAllTimeJobsTodayAnchorIndex,
   isJobRetainerRecord,
   matchesJobActiveInPeriod,
+  resolveDateWindowBounds,
+  summarizeOutsideFilterReasons,
 } from "../utils/portalInvoicesHelpers";
-import { useIsDesktopViewport, useJobsTopReveal } from "../hooks/useJobsTopReveal";
 import {
   canUserOverrideCrm,
   isCrmJobFieldLocked,
@@ -95,6 +98,18 @@ import JobsViewExpandedRow from "./JobsViewExpandedRow";
 import JobCommissionsModal from "./JobCommissionsModal";
 import { useClientCommissions, COMMISSION_DOWNSTREAM_CACHE_TYPES } from "../hooks/useClientCommissions";
 import { handleAlwaysRenderedGridKeyDown } from "../utils/spreadsheetNav";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+const PMA_JOBS_PERIOD_OPTIONS = [
+  { id: "all", label: "All time" },
+  { id: "thisMonth", label: "This month" },
+  { id: "nextMonth", label: "Next month" },
+  { id: "lastMonth", label: "Last month" },
+  { id: "last3Months", label: "Last 3 months" },
+  { id: "fy", label: "Current financial year" },
+  { id: "custom", label: "Custom range" },
+];
 
 const JOB_FIELD_COL_MAP = {
   client: 0,
@@ -236,6 +251,7 @@ export default function JobsView({
     standardChargeOutRate,
     contractorDayRate,
     commissionsEnabled: clientCommissionsEnabled,
+    fyStartDate,
     loadJobsData
   } = useJobs(managedClient || initialClient);
 
@@ -308,6 +324,7 @@ export default function JobsView({
           userSelect: "none",
           whiteSpace: "nowrap",
           color: isActive ? "#1d4ed8" : isRelevanceOverride ? "#64748b" : style.color,
+          ...(isTableScrollEnabled ? { position: "sticky", top: 0, zIndex: 4, background: "#f8fafc" } : {}),
           ...style,
         }}
       >
@@ -387,16 +404,21 @@ export default function JobsView({
   // Legacy 3-slot spreadsheet table retired in Phase 8B; always render modern view
   const effectiveViewMode = "modern";
 
-  // Modern view filter: 'all' | 'confirmed' | 'pipeline' | 'project' | 'retainer' | 'stale_pipeline'
+  // Modern view filter: Status ('all' | 'confirmed' | 'pipeline' | 'stale_pipeline') + Type ('all' | 'project' | 'retainer')
   const [filterType, setFilterType] = useState("all");
-  const [timeScope, setTimeScope] = useState("activeUpcoming");
+  const [jobTypeFilter, setJobTypeFilter] = useState("all");
+  const [timeScope, setTimeScope] = useState("all");
+  const [customFrom, setCustomFrom] = useState("");
+  const [customTo, setCustomTo] = useState("");
   const [showZeroPercentJobs, setShowZeroPercentJobs] = useState(false);
-  const [hideCompletedJobs, setHideCompletedJobs] = useState(false);
+  const [showCompletedJobs, setShowCompletedJobs] = useState(false);
   const [onlyLeftToInvoice, setOnlyLeftToInvoice] = useState(false);
   const [focusedRevJobKey, setFocusedRevJobKey] = useState(null);
   const [focusedCostJobKey, setFocusedCostJobKey] = useState(null);
   const [visibleJobsCount, setVisibleJobsCount] = useState(80);
   const loadMoreJobsSentinelRef = useRef(null);
+  const tableScrollRef = useRef(null);
+  const pendingPreserveAnchorRef = useRef(null);
 
   // Set of expanded job IDs in modern view
   const [expandedJobIds, setExpandedJobIds] = useState(() => new Set());
@@ -435,14 +457,18 @@ export default function JobsView({
     setSearchQuery("");
     setSortByRelevance(true);
     setFilterType("all");
-    setTimeScope("activeUpcoming");
+    setJobTypeFilter("all");
+    setTimeScope("all");
+    setCustomFrom("");
+    setCustomTo("");
     setShowZeroPercentJobs(false);
-    setHideCompletedJobs(false);
+    setShowCompletedJobs(false);
     setOnlyLeftToInvoice(false);
     setFocusedRevJobKey(null);
     setJobsSortBy("startDateAsc");
     setExpandedJobIds(new Set());
     setDeleteJobMoveSearch("");
+    pendingPreserveAnchorRef.current = null;
   }, [jobsClientKey, setJobsSortBy]);
 
   // Silently revalidate jobs when user returns to the tab/window after >30s
@@ -2202,8 +2228,22 @@ export default function JobsView({
   }, [isPipelineJob, isJobCopiedToConfirmed, isJobZeroPercent]);
 
   const todayYmd = useMemo(() => getTodayLocalIsoDate(), []);
-  const isDesktopViewport = useIsDesktopViewport(769);
-  const effectiveTimeScope = isDesktopViewport ? "all" : timeScope;
+  const { fyStartYmd, fyEndYmd } = useMemo(
+    () => computeCurrentFyBounds(fyStartDate, todayYmd),
+    [fyStartDate, todayYmd]
+  );
+  const windowBounds = useMemo(
+    () =>
+      resolveDateWindowBounds({
+        period: timeScope,
+        from: customFrom,
+        to: customTo,
+        fyStartYmd,
+        fyEndYmd,
+        todayYmd,
+      }),
+    [timeScope, customFrom, customTo, fyStartYmd, fyEndYmd, todayYmd]
+  );
 
   const isJobLeftToInvoice = useCallback((job) => {
     if (!job || isPipelineJob(job)) return false;
@@ -2219,10 +2259,14 @@ export default function JobsView({
     if (scope === "all") return true;
     return matchesJobActiveInPeriod(job, {
       period: scope,
+      from: customFrom,
+      to: customTo,
+      fyStartYmd,
+      fyEndYmd,
       todayYmd,
       hasLeftToInvoice: isJobLeftToInvoice(job),
     });
-  }, [timeScope, todayYmd, isJobLeftToInvoice]);
+  }, [timeScope, customFrom, customTo, fyStartYmd, fyEndYmd, todayYmd, isJobLeftToInvoice]);
 
   const isJobCompleted = useCallback((job) => {
     if (!job || isPipelineJob(job)) return false;
@@ -2240,22 +2284,9 @@ export default function JobsView({
     }).isCompleted;
   }, [isPipelineJob, todayYmd, noEndDateRetainerMonths]);
 
-  // Base matched jobs and filter pill counts computed in a single pass
-  const { baseMatchedJobs, counts, scopeCounts, hiddenCompletedCount } = useMemo(() => {
-    if (!jobsData || !Array.isArray(jobsData)) {
-      return {
-        baseMatchedJobs: [],
-        counts: { all: 0, confirmed: 0, pipeline: 0, project: 0, retainer: 0, stalePipeline: 0, leftToInvoice: 0 },
-        scopeCounts: { activeUpcoming: 0, all: 0 },
-        hiddenCompletedCount: 0,
-      };
-    }
-    const hasSearch = Boolean(searchQuery.trim());
+  const allGroupedJobs = useMemo(() => {
+    if (!jobsData || !Array.isArray(jobsData)) return [];
     const matched = [];
-    let conf = 0;
-    let pipe = 0;
-    let stalePipe = 0;
-
     for (let i = 0; i < jobsData.length; i++) {
       const j = jobsData[i];
       const jTab = (j.tabName || j.rows?.[0]?.tabName || "").toLowerCase();
@@ -2265,52 +2296,14 @@ export default function JobsView({
       const sig = `${jRowNum}:${jClient}:${jName}`;
       if (recentlyDeletedJobKeysRef.current.has(sig)) continue;
       if (jTab && jRowNum && recentlyDeletedJobRowsRef.current.get(jTab)?.has(sig)) continue;
-
-      // Exclude pipeline jobs copied to confirmed tab (Column DD == "Yes")
       if (isJobCopiedToConfirmed(j)) continue;
-
-      const isPipe = isPipelineJob(j);
-
-      // Exclude 0% likelihood pipeline jobs unless showZeroPercentJobs is true
-      if (isPipe && !showZeroPercentJobs && isJobZeroPercent(j)) continue;
-
-      // Filter by search query across all job fields (using cached structured search index)
-      if (hasSearch && !isJobMatchSearch(j, searchQuery, draftEdits, "all")) continue;
-
       matched.push(j);
-      if (isPipe) {
-        pipe++;
-        if (isJobStalePipeline(j)) stalePipe++;
-      } else conf++;
     }
 
     if (effectiveViewMode !== "modern") {
-      let legacyProject = 0;
-      let legacyRetainer = 0;
-      for (const j of matched) {
-        if (isJobRetainerRecord(j)) legacyRetainer++;
-        else legacyProject++;
-      }
-      return {
-        baseMatchedJobs: matched,
-        counts: {
-          all: conf + pipe,
-          confirmed: conf,
-          pipeline: pipe,
-          project: legacyProject,
-          retainer: legacyRetainer,
-          stalePipeline: stalePipe,
-          leftToInvoice: matched.filter(isJobLeftToInvoice).length,
-        },
-        scopeCounts: {
-          activeUpcoming: matched.length,
-          all: matched.length,
-        },
-        hiddenCompletedCount: 0,
-      };
+      return matched;
     }
 
-    // Group Confirmed [VarRetainer] monthly rows into a single series row in modern view
     const finalMatched = [];
     const varSeriesOrder = [];
     const varSeriesMap = Object.create(null);
@@ -2332,7 +2325,6 @@ export default function JobsView({
       }
     }
 
-    let groupedConf = finalMatched.filter((x) => !isPipelineJob(x)).length;
     for (const k of varSeriesOrder) {
       const mList = varSeriesMap[k];
       mList.sort((a, b) => (parseSheetDateToTs(a.rows?.[0]?.startDate) || 0) - (parseSheetDateToTs(b.rows?.[0]?.startDate) || 0));
@@ -2416,349 +2408,497 @@ export default function JobsView({
         varSeriesMonths: monthRows,
         rows: [summaryParentRow, ...monthRows.slice(1)],
       });
-      groupedConf++;
     }
 
-    let hiddenCompletedCountVal = 0;
-    const visibleByCompletion = hideCompletedJobs
-      ? finalMatched.filter((j) => {
-          if (isJobCompleted(j)) {
-            if (effectiveTimeScope === "all" || isJobInTimeScope(j, "activeUpcoming")) {
-              hiddenCompletedCountVal++;
-            }
-            return false;
-          }
-          return true;
-        })
-      : finalMatched;
+    return finalMatched;
+  }, [jobsData, effectiveViewMode, isJobCopiedToConfirmed, isPipelineJob]);
 
-    const activeUpcomingList = visibleByCompletion.filter((j) => isJobInTimeScope(j, "activeUpcoming"));
-    const scopedList = effectiveTimeScope === "all" ? visibleByCompletion : activeUpcomingList;
-    let scopedConf = 0;
-    let scopedPipe = 0;
-    let scopedProject = 0;
-    let scopedRetainer = 0;
-    let leftToInvoiceCountFinal = 0;
-    for (let i = 0; i < scopedList.length; i++) {
-      const x = scopedList[i];
-      if (isPipelineJob(x)) scopedPipe++;
-      else scopedConf++;
-      if (isJobRetainerRecord(x)) scopedRetainer++;
-      else scopedProject++;
-      if (isJobLeftToInvoice(x)) leftToInvoiceCountFinal++;
+  const completedJobSet = useMemo(() => {
+    const set = new Set();
+    for (const j of allGroupedJobs) {
+      if (isJobCompleted(j)) set.add(j);
     }
-    const stalePipeCountFinal = visibleByCompletion.filter(isJobStalePipeline).length;
+    return set;
+  }, [allGroupedJobs, isJobCompleted]);
+
+  const evaluatePmaJobFilterStatus = useCallback(
+    (j) => {
+      const isPipe = isPipelineJob(j);
+      const isZeroPct = isPipe && isJobZeroPercent(j);
+      const isCompleted = completedJobSet.has(j);
+      const isStalePipe = isPipe && isJobStalePipeline(j);
+      const isRet = isJobRetainerRecord(j);
+      const leftToInv = isJobLeftToInvoice(j);
+      const inPeriod =
+        effectiveViewMode !== "modern" ||
+        filterType === "stale_pipeline" ||
+        isJobInTimeScope(j, timeScope);
+
+      const matchesStatus =
+        filterType === "all" ||
+        (filterType === "confirmed" && !isPipe) ||
+        (filterType === "pipeline" && isPipe) ||
+        (filterType === "stale_pipeline" && isStalePipe);
+      const matchesType =
+        jobTypeFilter === "all" ||
+        (jobTypeFilter === "project" && !isRet) ||
+        (jobTypeFilter === "retainer" && isRet);
+      const matchesLeft = !onlyLeftToInvoice || leftToInv;
+
+      const reasons = [];
+      if (!showCompletedJobs && isCompleted) reasons.push("completed jobs");
+      if (!showZeroPercentJobs && isZeroPct) reasons.push("0% likelihood");
+      if (!matchesStatus) {
+        if (filterType === "confirmed") reasons.push("pipeline jobs");
+        else if (filterType === "pipeline") reasons.push("confirmed jobs");
+        else if (filterType === "stale_pipeline") reasons.push("non-stale jobs");
+      }
+      if (!matchesType) reasons.push(jobTypeFilter === "project" ? "retainers" : "projects");
+      if (!matchesLeft) reasons.push(isPipe ? "pipeline jobs" : "fully invoiced");
+      if (!inPeriod) reasons.push(`outside ${windowBounds.label.toLowerCase()}`);
+
+      return {
+        passesAll: reasons.length === 0,
+        reasons,
+        isPipe,
+        isZeroPct,
+        isCompleted,
+        isStalePipe,
+        isRet,
+        leftToInv,
+        inPeriod,
+        matchesStatus,
+        matchesType,
+        matchesLeft,
+      };
+    },
+    [
+      isPipelineJob,
+      isJobZeroPercent,
+      completedJobSet,
+      isJobStalePipeline,
+      isJobLeftToInvoice,
+      effectiveViewMode,
+      filterType,
+      jobTypeFilter,
+      onlyLeftToInvoice,
+      isJobInTimeScope,
+      timeScope,
+      showCompletedJobs,
+      showZeroPercentJobs,
+      windowBounds.label,
+    ]
+  );
+
+  // Filter pill counts & hidden completed counts computed in a single pass
+  const { counts, hiddenCompletedCount } = useMemo(() => {
+    const hasSearch = Boolean(searchQuery.trim());
+    let statusAll = 0;
+    let conf = 0;
+    let pipe = 0;
+    let stalePipe = 0;
+    let typeAll = 0;
+    let project = 0;
+    let retainer = 0;
+    let leftToInvoice = 0;
+    let hiddenCompleted = 0;
+
+    for (let i = 0; i < allGroupedJobs.length; i++) {
+      const j = allGroupedJobs[i];
+      if (hasSearch && !isJobMatchSearch(j, searchQuery, draftEdits, "all")) continue;
+      const st = evaluatePmaJobFilterStatus(j);
+      if (!showZeroPercentJobs && st.isZeroPct) continue;
+      if (!showCompletedJobs && st.isCompleted) {
+        if (st.inPeriod) hiddenCompleted++;
+        continue;
+      }
+
+      if (st.isStalePipe && st.matchesType && st.matchesLeft) {
+        stalePipe++;
+      }
+
+      if (!st.inPeriod) continue;
+      if (st.leftToInv && st.matchesType && (filterType === "all" || filterType === "confirmed")) {
+        leftToInvoice++;
+      }
+      if (!st.matchesLeft) continue;
+
+      if (st.matchesType) {
+        statusAll++;
+        if (st.isPipe) pipe++;
+        else conf++;
+      }
+      if (st.matchesStatus) {
+        typeAll++;
+        if (st.isRet) retainer++;
+        else project++;
+      }
+    }
+
     return {
-      baseMatchedJobs: visibleByCompletion,
       counts: {
-        all: scopedList.length,
-        confirmed: scopedConf,
-        pipeline: scopedPipe,
-        project: scopedProject,
-        retainer: scopedRetainer,
-        stalePipeline: stalePipeCountFinal,
-        leftToInvoice: leftToInvoiceCountFinal,
+        all: statusAll,
+        confirmed: conf,
+        pipeline: pipe,
+        stalePipeline: stalePipe,
+        typeAll,
+        project,
+        retainer,
+        leftToInvoice,
       },
-      scopeCounts: {
-        activeUpcoming: activeUpcomingList.length,
-        all: visibleByCompletion.length,
-      },
-      hiddenCompletedCount: hiddenCompletedCountVal,
+      hiddenCompletedCount: hiddenCompleted,
     };
-  }, [jobsData, showZeroPercentJobs, hideCompletedJobs, draftEdits, searchQuery, isJobCopiedToConfirmed, isJobZeroPercent, isPipelineJob, isJobStalePipeline, isJobLeftToInvoice, isJobInTimeScope, isJobCompleted, effectiveTimeScope, effectiveViewMode]);
+  }, [allGroupedJobs, searchQuery, draftEdits, evaluatePmaJobFilterStatus, showZeroPercentJobs, showCompletedJobs, filterType]);
 
-  // Filtered and sorted jobs list
-  const processedJobs = useMemo(() => {
-    if (!baseMatchedJobs.length) return [];
-    let list = baseMatchedJobs;
+  const sortPmaJobList = useCallback(
+    (inputList) => {
+      const list = [...inputList];
+      const compareDateTsBlankLast = (tsA, tsB, asc) => {
+        if (tsA === null && tsB === null) return 0;
+        if (tsA === null) return 1;
+        if (tsB === null) return -1;
+        return asc ? tsA - tsB : tsB - tsA;
+      };
+      const parseMoneyVal = (v) => parseFloat(String(v || "0").replace(/[£$€,\s]/g, "")) || 0;
+      const getJobAddedOrderTs = (job) => {
+        const rawTs = job?.addedAt || job?.createdAt;
+        if (!rawTs) return null;
+        const ms = Date.parse(rawTs);
+        return Number.isFinite(ms) ? ms : null;
+      };
 
-    if (effectiveViewMode === "modern" && filterType !== "stale_pipeline" && effectiveTimeScope !== "all") {
-      list = list.filter((j) => isJobInTimeScope(j, effectiveTimeScope));
-    }
-
-    // 1. Filter by Confirmed / Pipeline / Projects / Retainers / Stale pipeline in modern view
-    if (effectiveViewMode === "modern") {
-      if (filterType === "confirmed") {
-        list = list.filter((j) => {
-          const tab = String(j.tabName || j.status || j.rows?.[0]?.tabName || "").toLowerCase();
-          return tab === "confirmed" || (!tab.includes("pipeline") && j.rows?.[0]?.likelihood === "100%");
-        });
-      } else if (filterType === "pipeline") {
-        list = list.filter((j) => {
-          const tab = String(j.tabName || j.status || j.rows?.[0]?.tabName || "").toLowerCase();
-          return tab === "pipeline" || tab.includes("pipe");
-        });
-      } else if (filterType === "project") {
-        list = list.filter((j) => !isJobRetainerRecord(j));
-      } else if (filterType === "retainer") {
-        list = list.filter(isJobRetainerRecord);
-      } else if (filterType === "stale_pipeline") {
-        list = list.filter(isJobStalePipeline);
-      } else {
-        list = [...list];
-      }
-    }
-
-    if (onlyLeftToInvoice) {
-      list = list.filter(isJobLeftToInvoice);
-    } else {
-      // In legacy view, filter by jobsTab ("Confirmed" or "Pipeline" or "All")
-      if (jobsTab && jobsTab.toLowerCase() !== "all") {
-        const targetTabLower = jobsTab.toLowerCase();
-        list = list.filter((j) => {
-          const tab = String(j.tabName || j.status || j.rows?.[0]?.tabName || "Confirmed").toLowerCase();
-          return tab === targetTabLower;
-        });
-      } else {
-        list = [...list];
-      }
-    }
-
-    if (onlyLeftToInvoice) {
-      list = list.filter(isJobLeftToInvoice);
-    }
-
-    // 2. Sort jobs (always using persisted row values, never unsaved draftEdits; blank dates always sort last)
-    const compareDateTsBlankLast = (tsA, tsB, asc) => {
-      if (tsA === null && tsB === null) return 0;
-      if (tsA === null) return 1;
-      if (tsB === null) return -1;
-      return asc ? tsA - tsB : tsB - tsA;
-    };
-    const parseMoneyVal = (v) => parseFloat(String(v || "0").replace(/[£$€,\s]/g, "")) || 0;
-    const getJobAddedOrderTs = (job) => {
-      const rawTs = job?.addedAt || job?.createdAt;
-      if (!rawTs) return null;
-      const ms = Date.parse(rawTs);
-      return Number.isFinite(ms) ? ms : null;
-    };
-
-    const useRelevanceSort = Boolean(searchQuery.trim() && sortByRelevance);
-    const relevanceScores = useRelevanceSort ? new Map() : null;
-    if (relevanceScores) {
-      for (let i = 0; i < list.length; i++) {
-        relevanceScores.set(list[i], getJobSearchScore(list[i], searchQuery, "all"));
-      }
-    }
-
-    return list.sort((a, b) => {
+      const useRelevanceSort = Boolean(searchQuery.trim() && sortByRelevance);
+      const relevanceScores = useRelevanceSort ? new Map() : null;
       if (relevanceScores) {
-        const scoreDiff = (relevanceScores.get(b) || 0) - (relevanceScores.get(a) || 0);
-        if (scoreDiff !== 0) return scoreDiff;
-      }
-
-      const rowA = a.rows?.[0] || {};
-      const rowB = b.rows?.[0] || {};
-      const tieRow = () => (rowA.rowNum || 0) - (rowB.rowNum || 0);
-
-      switch (jobsSortBy) {
-        case "statusAsc":
-        case "statusDesc": {
-          const sA = String(a.tabName || rowA.tabName || "Confirmed").trim();
-          const sB = String(b.tabName || rowB.tabName || "Confirmed").trim();
-          const cmp = jobsSortBy === "statusAsc" ? sA.localeCompare(sB) : sB.localeCompare(sA);
-          return cmp !== 0 ? cmp : compareDateTsBlankLast(parseSheetDateToTs(rowA.startDate), parseSheetDateToTs(rowB.startDate), true);
-        }
-        case "endDateDesc": {
-          const cmp = compareDateTsBlankLast(parseSheetDateToTs(rowA.endDate), parseSheetDateToTs(rowB.endDate), false);
-          return cmp !== 0 ? cmp : tieRow();
-        }
-        case "endDateAsc": {
-          const cmp = compareDateTsBlankLast(parseSheetDateToTs(rowA.endDate), parseSheetDateToTs(rowB.endDate), true);
-          return cmp !== 0 ? cmp : tieRow();
-        }
-        case "dateConfDesc": {
-          const cmp = compareDateTsBlankLast(getJobDateConfTs(a), getJobDateConfTs(b), false);
-          if (cmp !== 0) return cmp;
-          const cmpAdded = compareDateTsBlankLast(getJobAddedOrderTs(a), getJobAddedOrderTs(b), false);
-          if (cmpAdded !== 0) return cmpAdded;
-          return (rowB.rowNum || 0) - (rowA.rowNum || 0);
-        }
-        case "dateConfAsc": {
-          const cmp = compareDateTsBlankLast(getJobDateConfTs(a), getJobDateConfTs(b), true);
-          if (cmp !== 0) return cmp;
-          const cmpAdded = compareDateTsBlankLast(getJobAddedOrderTs(a), getJobAddedOrderTs(b), true);
-          if (cmpAdded !== 0) return cmpAdded;
-          return tieRow();
-        }
-        case "revDesc": {
-          const diff = parseMoneyVal(rowB.revenue) - parseMoneyVal(rowA.revenue);
-          return diff !== 0 ? diff : tieRow();
-        }
-        case "revAsc": {
-          const diff = parseMoneyVal(rowA.revenue) - parseMoneyVal(rowB.revenue);
-          return diff !== 0 ? diff : tieRow();
-        }
-        case "costsDesc": {
-          const diff = parseMoneyVal(rowB.directCosts) - parseMoneyVal(rowA.directCosts);
-          return diff !== 0 ? diff : tieRow();
-        }
-        case "costsAsc": {
-          const diff = parseMoneyVal(rowA.directCosts) - parseMoneyVal(rowB.directCosts);
-          return diff !== 0 ? diff : tieRow();
-        }
-        case "clientName":
-        case "clientAsc":
-        case "clientDesc": {
-          const nameA = String(a.client || rowA.client || "").trim();
-          const nameB = String(b.client || rowB.client || "").trim();
-          const cmp = jobsSortBy === "clientDesc"
-            ? nameB.localeCompare(nameA, undefined, { sensitivity: "base", numeric: true })
-            : nameA.localeCompare(nameB, undefined, { sensitivity: "base", numeric: true });
-          if (cmp !== 0) return cmp;
-          const jobA = String(a.jobName || rowA.jobName || "").trim();
-          const jobB = String(b.jobName || rowB.jobName || "").trim();
-          return jobA.localeCompare(jobB, undefined, { sensitivity: "base", numeric: true });
-        }
-        case "jobNameAsc":
-        case "jobNameDesc": {
-          const jA = String(a.jobName || rowA.jobName || "").trim();
-          const jB = String(b.jobName || rowB.jobName || "").trim();
-          const cmp = jobsSortBy === "jobNameDesc"
-            ? jB.localeCompare(jA, undefined, { sensitivity: "base", numeric: true })
-            : jA.localeCompare(jB, undefined, { sensitivity: "base", numeric: true });
-          if (cmp !== 0) return cmp;
-          return String(a.client || rowA.client || "").localeCompare(String(b.client || rowB.client || ""));
-        }
-        case "typeAsc":
-        case "typeDesc": {
-          const tA = String(rowA.projectRetainer || "Project").trim();
-          const tB = String(rowB.projectRetainer || "Project").trim();
-          const cmp = jobsSortBy === "typeDesc" ? tB.localeCompare(tA) : tA.localeCompare(tB);
-          return cmp !== 0 ? cmp : tieRow();
-        }
-        case "codeAsc":
-        case "codeDesc": {
-          const cA = String(rowA.projectCode || "").trim();
-          const cB = String(rowB.projectCode || "").trim();
-          const cmp = jobsSortBy === "codeDesc"
-            ? cB.localeCompare(cA, undefined, { sensitivity: "base", numeric: true })
-            : cA.localeCompare(cB, undefined, { sensitivity: "base", numeric: true });
-          return cmp !== 0 ? cmp : tieRow();
-        }
-        case "leadSrcAsc":
-        case "leadSrcDesc": {
-          const lA = String(rowA.leadSrc || "").trim();
-          const lB = String(rowB.leadSrc || "").trim();
-          const cmp = jobsSortBy === "leadSrcDesc" ? lB.localeCompare(lA) : lA.localeCompare(lB);
-          return cmp !== 0 ? cmp : tieRow();
-        }
-        case "prodLineAsc":
-        case "prodLineDesc": {
-          const pA = String(rowA.prodLine || "").trim();
-          const pB = String(rowB.prodLine || "").trim();
-          const cmp = jobsSortBy === "prodLineDesc" ? pB.localeCompare(pA) : pA.localeCompare(pB);
-          return cmp !== 0 ? cmp : tieRow();
-        }
-        case "likelihoodDesc":
-        case "likelihoodAsc": {
-          const lA = parseFloat(String(rowA.likelihood || "0").replace(/[^0-9.-]/g, "")) || 0;
-          const lB = parseFloat(String(rowB.likelihood || "0").replace(/[^0-9.-]/g, "")) || 0;
-          const diff = jobsSortBy === "likelihoodAsc" ? lA - lB : lB - lA;
-          return diff !== 0 ? diff : tieRow();
-        }
-        case "rowNumber": {
-          return (rowA.rowNum || 0) - (rowB.rowNum || 0);
-        }
-        case "rowNumberDesc": {
-          return (rowB.rowNum || 0) - (rowA.rowNum || 0);
-        }
-        case "startDateDesc": {
-          const cmp = compareDateTsBlankLast(parseSheetDateToTs(rowA.startDate), parseSheetDateToTs(rowB.startDate), false);
-          return cmp !== 0 ? cmp : tieRow();
-        }
-        case "startDateAsc":
-        default: {
-          const cmp = compareDateTsBlankLast(parseSheetDateToTs(rowA.startDate), parseSheetDateToTs(rowB.startDate), true);
-          return cmp !== 0 ? cmp : tieRow();
+        for (let i = 0; i < list.length; i++) {
+          relevanceScores.set(list[i], getJobSearchScore(list[i], searchQuery, "all"));
         }
       }
-    });
-  }, [baseMatchedJobs, effectiveViewMode, filterType, effectiveTimeScope, isJobInTimeScope, onlyLeftToInvoice, isJobLeftToInvoice, jobsTab, jobsSortBy, getJobDateConfTs, searchQuery, sortByRelevance, isJobStalePipeline]);
 
-  const isDesktopTopRevealEnabled = Boolean(
-    isDesktopViewport &&
-      effectiveViewMode === "modern" &&
-      jobsSortBy === "startDateAsc" &&
-      !searchQuery.trim() &&
-      !onlyLeftToInvoice &&
-      filterType !== "stale_pipeline"
+      return list.sort((a, b) => {
+        if (relevanceScores) {
+          const scoreDiff = (relevanceScores.get(b) || 0) - (relevanceScores.get(a) || 0);
+          if (scoreDiff !== 0) return scoreDiff;
+        }
+
+        const rowA = a.rows?.[0] || {};
+        const rowB = b.rows?.[0] || {};
+        const tieRow = () => (rowA.rowNum || 0) - (rowB.rowNum || 0);
+
+        switch (jobsSortBy) {
+          case "statusAsc":
+          case "statusDesc": {
+            const sA = String(a.tabName || rowA.tabName || "Confirmed").trim();
+            const sB = String(b.tabName || rowB.tabName || "Confirmed").trim();
+            const cmp = jobsSortBy === "statusAsc" ? sA.localeCompare(sB) : sB.localeCompare(sA);
+            return cmp !== 0 ? cmp : compareDateTsBlankLast(parseSheetDateToTs(rowA.startDate), parseSheetDateToTs(rowB.startDate), true);
+          }
+          case "endDateDesc": {
+            const cmp = compareDateTsBlankLast(parseSheetDateToTs(rowA.endDate), parseSheetDateToTs(rowB.endDate), false);
+            return cmp !== 0 ? cmp : tieRow();
+          }
+          case "endDateAsc": {
+            const cmp = compareDateTsBlankLast(parseSheetDateToTs(rowA.endDate), parseSheetDateToTs(rowB.endDate), true);
+            return cmp !== 0 ? cmp : tieRow();
+          }
+          case "dateConfDesc": {
+            const cmp = compareDateTsBlankLast(getJobDateConfTs(a), getJobDateConfTs(b), false);
+            if (cmp !== 0) return cmp;
+            const cmpAdded = compareDateTsBlankLast(getJobAddedOrderTs(a), getJobAddedOrderTs(b), false);
+            if (cmpAdded !== 0) return cmpAdded;
+            return (rowB.rowNum || 0) - (rowA.rowNum || 0);
+          }
+          case "dateConfAsc": {
+            const cmp = compareDateTsBlankLast(getJobDateConfTs(a), getJobDateConfTs(b), true);
+            if (cmp !== 0) return cmp;
+            const cmpAdded = compareDateTsBlankLast(getJobAddedOrderTs(a), getJobAddedOrderTs(b), true);
+            if (cmpAdded !== 0) return cmpAdded;
+            return tieRow();
+          }
+          case "revDesc": {
+            const diff = parseMoneyVal(rowB.revenue) - parseMoneyVal(rowA.revenue);
+            return diff !== 0 ? diff : tieRow();
+          }
+          case "revAsc": {
+            const diff = parseMoneyVal(rowA.revenue) - parseMoneyVal(rowB.revenue);
+            return diff !== 0 ? diff : tieRow();
+          }
+          case "costsDesc": {
+            const diff = parseMoneyVal(rowB.directCosts) - parseMoneyVal(rowA.directCosts);
+            return diff !== 0 ? diff : tieRow();
+          }
+          case "costsAsc": {
+            const diff = parseMoneyVal(rowA.directCosts) - parseMoneyVal(rowB.directCosts);
+            return diff !== 0 ? diff : tieRow();
+          }
+          case "clientName":
+          case "clientAsc":
+          case "clientDesc": {
+            const nameA = String(a.client || rowA.client || "").trim();
+            const nameB = String(b.client || rowB.client || "").trim();
+            const cmp = jobsSortBy === "clientDesc"
+              ? nameB.localeCompare(nameA, undefined, { sensitivity: "base", numeric: true })
+              : nameA.localeCompare(nameB, undefined, { sensitivity: "base", numeric: true });
+            if (cmp !== 0) return cmp;
+            const jobA = String(a.jobName || rowA.jobName || "").trim();
+            const jobB = String(b.jobName || rowB.jobName || "").trim();
+            return jobA.localeCompare(jobB, undefined, { sensitivity: "base", numeric: true });
+          }
+          case "jobNameAsc":
+          case "jobNameDesc": {
+            const jA = String(a.jobName || rowA.jobName || "").trim();
+            const jB = String(b.jobName || rowB.jobName || "").trim();
+            const cmp = jobsSortBy === "jobNameDesc"
+              ? jB.localeCompare(jA, undefined, { sensitivity: "base", numeric: true })
+              : jA.localeCompare(jB, undefined, { sensitivity: "base", numeric: true });
+            if (cmp !== 0) return cmp;
+            return String(a.client || rowA.client || "").localeCompare(String(b.client || rowB.client || ""));
+          }
+          case "typeAsc":
+          case "typeDesc": {
+            const tA = String(rowA.projectRetainer || "Project").trim();
+            const tB = String(rowB.projectRetainer || "Project").trim();
+            const cmp = jobsSortBy === "typeDesc" ? tB.localeCompare(tA) : tA.localeCompare(tB);
+            return cmp !== 0 ? cmp : tieRow();
+          }
+          case "codeAsc":
+          case "codeDesc": {
+            const cA = String(rowA.projectCode || "").trim();
+            const cB = String(rowB.projectCode || "").trim();
+            const cmp = jobsSortBy === "codeDesc"
+              ? cB.localeCompare(cA, undefined, { sensitivity: "base", numeric: true })
+              : cA.localeCompare(cB, undefined, { sensitivity: "base", numeric: true });
+            return cmp !== 0 ? cmp : tieRow();
+          }
+          case "leadSrcAsc":
+          case "leadSrcDesc": {
+            const lA = String(rowA.leadSrc || "").trim();
+            const lB = String(rowB.leadSrc || "").trim();
+            const cmp = jobsSortBy === "leadSrcDesc" ? lB.localeCompare(lA) : lA.localeCompare(lB);
+            return cmp !== 0 ? cmp : tieRow();
+          }
+          case "prodLineAsc":
+          case "prodLineDesc": {
+            const pA = String(rowA.prodLine || "").trim();
+            const pB = String(rowB.prodLine || "").trim();
+            const cmp = jobsSortBy === "prodLineDesc" ? pB.localeCompare(pA) : pA.localeCompare(pB);
+            return cmp !== 0 ? cmp : tieRow();
+          }
+          case "likelihoodDesc":
+          case "likelihoodAsc": {
+            const lA = parseFloat(String(rowA.likelihood || "0").replace(/[^0-9.-]/g, "")) || 0;
+            const lB = parseFloat(String(rowB.likelihood || "0").replace(/[^0-9.-]/g, "")) || 0;
+            const diff = jobsSortBy === "likelihoodAsc" ? lA - lB : lB - lA;
+            return diff !== 0 ? diff : tieRow();
+          }
+          case "rowNumber": {
+            return (rowA.rowNum || 0) - (rowB.rowNum || 0);
+          }
+          case "rowNumberDesc": {
+            return (rowB.rowNum || 0) - (rowA.rowNum || 0);
+          }
+          case "startDateDesc": {
+            const cmp = compareDateTsBlankLast(parseSheetDateToTs(rowA.startDate), parseSheetDateToTs(rowB.startDate), false);
+            return cmp !== 0 ? cmp : tieRow();
+          }
+          case "startDateAsc":
+          default: {
+            const cmp = compareDateTsBlankLast(parseSheetDateToTs(rowA.startDate), parseSheetDateToTs(rowB.startDate), true);
+            return cmp !== 0 ? cmp : tieRow();
+          }
+        }
+      });
+    },
+    [searchQuery, sortByRelevance, jobsSortBy, getJobDateConfTs]
   );
-  const isAnyPmaModalOpen = Boolean(
-    selectedJobForDetail ||
-      showAddJobModal ||
-      deletingJob ||
-      invoicesEditSlot ||
-      directCostsEditSlot ||
-      retainersEditJob ||
-      jobsEditSplit ||
-      assignModalConfig ||
-      commissionsModalDeal ||
-      showPullFromSheetConfirm ||
-      convertVarRetainerTarget ||
-      extLinkModalTarget ||
-      crmUnlockPrompt ||
-      crmWarningPrompt ||
-      cellNoteModalConfig ||
-      formulaOverridePrompt
-  );
-  const pmaRevealResetKey = `${jobsClientKey}|${filterType}|${hideCompletedJobs ? 1 : 0}|${showZeroPercentJobs ? 1 : 0}|${onlyLeftToInvoice ? 1 : 0}|${jobsSortBy}|${searchQuery.trim() ? 1 : 0}`;
-  const topReveal = useJobsTopReveal({
-    jobs: processedJobs,
-    getRowKey: getJobKey,
-    todayYmd,
-    enabled: isDesktopTopRevealEnabled,
-    isPaused: isAnyPmaModalOpen,
-    resetKey: pmaRevealResetKey,
-  });
+
+  // Filtered and outside-filter jobs for Option A + Scope 2 global search
+  const { processedJobs, outsideFilterJobs, outsideFilterSummaryText } = useMemo(() => {
+    if (!allGroupedJobs.length) {
+      return { processedJobs: [], outsideFilterJobs: [], outsideFilterSummaryText: "" };
+    }
+    const hasSearch = Boolean(searchQuery.trim());
+    const inMatches = [];
+    const outsideMatches = [];
+
+    for (let i = 0; i < allGroupedJobs.length; i++) {
+      const j = allGroupedJobs[i];
+      if (hasSearch && !isJobMatchSearch(j, searchQuery, draftEdits, "all")) continue;
+      const st = evaluatePmaJobFilterStatus(j);
+      if (st.passesAll) {
+        inMatches.push(j);
+      } else if (hasSearch) {
+        outsideMatches.push({ job: j, reasons: st.reasons });
+      }
+    }
+
+    const sortedIn = sortPmaJobList(inMatches);
+    let sortedOutside = [];
+    if (outsideMatches.length > 0) {
+      const reasonsByJob = new Map(outsideMatches.map((entry) => [entry.job, entry.reasons]));
+      const sortedJobs = sortPmaJobList(outsideMatches.map((entry) => entry.job));
+      sortedOutside = sortedJobs.map((job) => ({ job, reasons: reasonsByJob.get(job) || [] }));
+    }
+
+    return {
+      processedJobs: sortedIn,
+      outsideFilterJobs: sortedOutside,
+      outsideFilterSummaryText: summarizeOutsideFilterReasons(sortedOutside),
+    };
+  }, [allGroupedJobs, searchQuery, draftEdits, evaluatePmaJobFilterStatus, sortPmaJobList]);
+
+  const combinedRenderItems = useMemo(() => {
+    const items = processedJobs.map((job, idx) => ({
+      kind: "job",
+      job,
+      isOutsideFilter: false,
+      outsideReasons: [],
+      inFilterIdx: idx,
+    }));
+    if (outsideFilterJobs.length > 0) {
+      items.push({ kind: "divider", outsideCount: outsideFilterJobs.length });
+      outsideFilterJobs.forEach((entry, idx) => {
+        items.push({
+          kind: "job",
+          job: entry.job,
+          isOutsideFilter: true,
+          outsideReasons: entry.reasons,
+          inFilterIdx: -1,
+          outsideIdx: idx,
+        });
+      });
+    }
+    return items;
+  }, [processedJobs, outsideFilterJobs]);
+
+  const isTableScrollEnabled = Boolean(showCompletedJobs);
+  const monthStartAnchorIdx = useMemo(() => {
+    if (!isTableScrollEnabled || processedJobs.length === 0) return -1;
+    return findAllTimeJobsTodayAnchorIndex(processedJobs, { sort: jobsSortBy, todayYmd });
+  }, [isTableScrollEnabled, processedJobs, jobsSortBy, todayYmd]);
+
+  const captureTopVisibleJobAnchor = useCallback(() => {
+    const containerEl = tableScrollRef.current;
+    if (!containerEl) {
+      pendingPreserveAnchorRef.current = { key: null };
+      return;
+    }
+    const theadEl = containerEl.querySelector("thead");
+    const theadBottom =
+      theadEl && theadEl.offsetParent !== null
+        ? theadEl.getBoundingClientRect().bottom
+        : containerEl.getBoundingClientRect().top;
+    const rows = containerEl.querySelectorAll("tbody tr[data-scroll-anchor-key]");
+    let pickedKey = null;
+    for (const tr of rows) {
+      if (tr.offsetParent === null) continue;
+      const rect = tr.getBoundingClientRect();
+      if (rect.bottom > theadBottom + 4 && rect.bottom > 4) {
+        pickedKey = tr.getAttribute("data-scroll-anchor-key");
+        break;
+      }
+    }
+    if (!pickedKey) {
+      for (const tr of rows) {
+        if (tr.offsetParent !== null) {
+          pickedKey = tr.getAttribute("data-scroll-anchor-key");
+          break;
+        }
+      }
+    }
+    pendingPreserveAnchorRef.current = { key: pickedKey };
+  }, []);
+
+  const pmaJobsViewportLayoutKey = `${jobsClientKey}|${timeScope}|${filterType}|${jobTypeFilter}|${showCompletedJobs ? 1 : 0}`;
+  const { maxHeightStyle: tableMaxHeightStyle, measureAndApplyMaxHeight } =
+    usePortalTableViewportMaxHeight(tableScrollRef, pmaJobsViewportLayoutKey);
 
   // Reset progressive render window when filter, tab, client, or search changes
   useEffect(() => {
     setVisibleJobsCount(80);
-  }, [searchQuery, sortByRelevance, filterType, effectiveTimeScope, hideCompletedJobs, onlyLeftToInvoice, jobsTab, effectiveViewMode, jobsClientId]);
+  }, [searchQuery, sortByRelevance, filterType, jobTypeFilter, timeScope, onlyLeftToInvoice, jobsTab, effectiveViewMode, jobsClientId]);
 
-  const visibleJobs = useMemo(() => {
-    if (isDesktopTopRevealEnabled) {
-      const startIdx = topReveal.visibleStartIdx;
-      let endIdx = Math.min(processedJobs.length, topReveal.anchorIdx + visibleJobsCount);
-      if (expandedJobIds.size > 0 || recentlySavedKeys.size > 0) {
-        for (let i = endIdx; i < processedJobs.length; i++) {
-          const k = getJobKey(processedJobs[i]);
-          if (expandedJobIds.has(k) || recentlySavedKeys.has(k)) {
-            endIdx = i + 1;
-          }
-        }
-      }
-      return processedJobs.slice(startIdx, endIdx);
-    }
-    if (processedJobs.length <= visibleJobsCount) return processedJobs;
+  const visibleItems = useMemo(() => {
+    if (combinedRenderItems.length <= visibleJobsCount) return combinedRenderItems;
     let limit = visibleJobsCount;
-    if (expandedJobIds.size > 0 || recentlySavedKeys.size > 0) {
-      for (let i = limit; i < processedJobs.length; i++) {
-        const k = getJobKey(processedJobs[i]);
+    const anchorKey = isTableScrollEnabled ? pendingPreserveAnchorRef.current?.key : null;
+    if (isTableScrollEnabled && pendingPreserveAnchorRef.current && !anchorKey && monthStartAnchorIdx >= 0) {
+      limit = Math.max(limit, Math.min(combinedRenderItems.length, monthStartAnchorIdx + 80));
+    }
+    if (expandedJobIds.size > 0 || recentlySavedKeys.size > 0 || anchorKey) {
+      for (let i = limit; i < combinedRenderItems.length; i++) {
+        const item = combinedRenderItems[i];
+        if (item.kind !== "job") continue;
+        const k = getJobKey(item.job);
         if (expandedJobIds.has(k) || recentlySavedKeys.has(k)) {
           limit = i + 1;
         }
+        if (anchorKey && k === anchorKey) {
+          limit = Math.min(combinedRenderItems.length, i + 80);
+        }
       }
     }
-    return processedJobs.slice(0, limit);
+    return combinedRenderItems.slice(0, limit);
   }, [
-    isDesktopTopRevealEnabled,
-    topReveal.visibleStartIdx,
-    topReveal.anchorIdx,
-    processedJobs,
+    combinedRenderItems,
     visibleJobsCount,
+    isTableScrollEnabled,
+    monthStartAnchorIdx,
     expandedJobIds,
     recentlySavedKeys,
     getJobKey,
   ]);
 
-  const hasMoreVisibleJobs = isDesktopTopRevealEnabled
-    ? Math.min(processedJobs.length, topReveal.anchorIdx + visibleJobsCount) < processedJobs.length
-    : visibleJobs.length < processedJobs.length;
-  const remainingAfterVisibleCount = isDesktopTopRevealEnabled
-    ? Math.max(0, processedJobs.length - (topReveal.visibleStartIdx + visibleJobs.length))
-    : Math.max(0, processedJobs.length - visibleJobs.length);
+  const hasMoreVisibleJobs = visibleItems.length < combinedRenderItems.length;
+  const remainingAfterVisibleCount = Math.max(0, combinedRenderItems.length - visibleItems.length);
+
+  useIsomorphicLayoutEffect(() => {
+    measureAndApplyMaxHeight();
+    const containerEl = tableScrollRef.current;
+    if (!containerEl) return;
+    if (!isTableScrollEnabled) {
+      pendingPreserveAnchorRef.current = null;
+      containerEl.scrollTop = 0;
+      return;
+    }
+    const pending = pendingPreserveAnchorRef.current;
+    if (!pending) return;
+    if (visibleItems.length === 0) return;
+    pendingPreserveAnchorRef.current = null;
+    if (visibleItems.length > visibleJobsCount) {
+      setVisibleJobsCount((prev) => Math.max(prev, visibleItems.length));
+    }
+
+    const allAnchors = Array.from(containerEl.querySelectorAll("tbody tr[data-scroll-anchor-key]"));
+    let targetEl = null;
+    if (pending.key) {
+      targetEl =
+        allAnchors.find(
+          (el) => el.getAttribute("data-scroll-anchor-key") === pending.key && el.offsetParent !== null
+        ) ||
+        allAnchors.find((el) => el.getAttribute("data-scroll-anchor-key") === pending.key) ||
+        null;
+    }
+    if (!targetEl) {
+      targetEl =
+        Array.from(containerEl.querySelectorAll('[data-month-start-anchor="true"]')).find(
+          (el) => el.offsetParent !== null
+        ) || containerEl.querySelector('[data-month-start-anchor="true"]');
+    }
+    if (!targetEl) {
+      containerEl.scrollTop = 0;
+      return;
+    }
+    const theadEl = containerEl.querySelector("thead");
+    const theadHeight =
+      theadEl && theadEl.offsetParent !== null ? theadEl.getBoundingClientRect().height : 0;
+    const containerRect = containerEl.getBoundingClientRect();
+    const rowRect = targetEl.getBoundingClientRect();
+    containerEl.scrollTop = Math.max(
+      0,
+      Math.round(containerEl.scrollTop + (rowRect.top - containerRect.top) - theadHeight)
+    );
+  }, [measureAndApplyMaxHeight, isTableScrollEnabled, visibleItems, visibleJobsCount, monthStartAnchorIdx]);
 
   useEffect(() => {
     if (!hasMoreVisibleJobs) return undefined;
@@ -2770,24 +2910,25 @@ export default function JobsView({
           setVisibleJobsCount((prev) => prev + 80);
         }
       },
-      { rootMargin: "300px" }
+      { root: isTableScrollEnabled ? tableScrollRef.current : null, rootMargin: "300px" }
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [hasMoreVisibleJobs, visibleJobs.length]);
+  }, [hasMoreVisibleJobs, visibleItems.length, isTableScrollEnabled]);
 
   // Number of unsaved dirty jobs
   const dirtyCount = Object.keys(draftEdits).length;
   const emptyFilterLabel =
-    filterType === "all"
+    filterType === "all" && jobTypeFilter === "all"
       ? "jobs"
-      : filterType === "project"
-        ? "projects"
-        : filterType === "retainer"
-          ? "retainers"
-          : filterType === "stale_pipeline"
-            ? "stale pipeline jobs"
-            : `${filterType} jobs`;
+      : filterType === "stale_pipeline"
+        ? "stale pipeline jobs"
+        : [
+            filterType !== "all" ? filterType : "",
+            jobTypeFilter === "project" ? "projects" : jobTypeFilter === "retainer" ? "retainers" : "jobs",
+          ]
+            .filter(Boolean)
+            .join(" ");
 
   return (
     <>
@@ -3021,144 +3162,391 @@ export default function JobsView({
                     boxShadow: "0 1px 2px rgba(0,0,0,0.03)"
                   }}
                 >
-                  {/* Mobile-Only Top row: Prominent Active & upcoming / All time time-scope selector */}
-                  <div
-                    className="pma-jobs-mobile-scope-bar"
-                    aria-hidden={isDesktopViewport ? "true" : undefined}
-                    style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", flexWrap: "wrap", gap: "10px" }}
-                  >
+                  {/* Top row: Prominent Time period dropdown */}
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", flexWrap: "wrap", gap: "10px" }}>
                     <div
-                      className="pma-jobs-pill-scroll"
-                      role="group"
-                      aria-label="Jobs time scope"
+                      className="pma-jobs-period-bar"
                       style={{
                         display: "inline-flex",
                         alignItems: "center",
-                        gap: "4px",
-                        background: "#f1f5f9",
-                        padding: "4px",
-                        borderRadius: "9px",
+                        gap: "10px",
+                        flexWrap: "wrap",
+                        background: "#ffffff",
                         border: "1.5px solid #cbd5e1",
-                        boxShadow: "0 1px 2px rgba(15, 23, 42, 0.05)",
-                        maxWidth: "100%",
-                        overflowX: "auto",
+                        borderLeft: "4px solid #0047AB",
+                        borderRadius: "8px",
+                        padding: "7px 14px",
+                        boxShadow: "0 1px 3px rgba(15, 23, 42, 0.05)",
                       }}
                     >
-                      {[
-                        { key: "activeUpcoming", label: "Active & upcoming", count: scopeCounts.activeUpcoming },
-                        { key: "all", label: "All time", count: scopeCounts.all },
-                      ].map((sc) => {
-                        const isActive = timeScope === sc.key;
-                        return (
-                          <button
-                            key={sc.key}
-                            type="button"
-                            onClick={() => setTimeScope(sc.key)}
-                            style={{
-                              padding: "7px 14px",
-                              border: "none",
-                              borderRadius: "7px",
-                              background: isActive ? "#0047AB" : "transparent",
-                              color: isActive ? "#ffffff" : "#475569",
-                              fontWeight: isActive ? "700" : "600",
-                              fontSize: "14px",
-                              cursor: "pointer",
-                              boxShadow: isActive ? "0 1px 3px rgba(0, 71, 171, 0.25)" : "none",
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "7px",
-                              whiteSpace: "nowrap",
-                              transition: "all 0.15s ease",
-                            }}
-                          >
-                            <span>{sc.label}</span>
-                            <span
-                              style={{
-                                fontSize: "12px",
-                                padding: "1px 7px",
-                                borderRadius: "10px",
-                                background: isActive ? "rgba(255, 255, 255, 0.2)" : "#e2e8f0",
-                                color: isActive ? "#ffffff" : "#475569",
-                                fontWeight: "700",
-                              }}
-                            >
-                              {sc.count}
-                            </span>
-                          </button>
-                        );
-                      })}
+                      <svg
+                        width="17"
+                        height="17"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="#0047AB"
+                        strokeWidth="2.1"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+                        <line x1="16" y1="2" x2="16" y2="6" />
+                        <line x1="8" y1="2" x2="8" y2="6" />
+                        <line x1="3" y1="10" x2="21" y2="10" />
+                      </svg>
+                      <label
+                        htmlFor="pma-jobs-period"
+                        style={{ fontSize: "14px", fontWeight: "700", color: "#0f172a" }}
+                      >
+                        Time period:
+                      </label>
+                      <select
+                        id="pma-jobs-period"
+                        value={timeScope}
+                        onChange={(e) => setTimeScope(e.target.value)}
+                        style={{
+                          padding: "5px 10px",
+                          borderRadius: "6px",
+                          border: "1px solid #93c5fd",
+                          fontSize: "14px",
+                          fontWeight: "700",
+                          background: "#f8fbff",
+                          color: "#0047AB",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {PMA_JOBS_PERIOD_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      {timeScope === "custom" && (
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                          <DateInput
+                            value={customFrom}
+                            outputFormat="iso"
+                            onChange={(e) => setCustomFrom(e.target.value)}
+                            aria-label="From date"
+                            style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                          />
+                          <span style={{ fontSize: "13px", color: "#64748b", fontWeight: "600" }}>to</span>
+                          <DateInput
+                            value={customTo}
+                            outputFormat="iso"
+                            onChange={(e) => setCustomTo(e.target.value)}
+                            aria-label="To date"
+                            style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                          />
+                        </div>
+                      )}
                     </div>
                   </div>
 
-                  {/* Filter Pills row: Type pills on left, secondary checkboxes on right */}
+                  {/* Filter Pills row: Additive Status & Type segmented groups */}
                   <div
                     style={{
                       display: "flex",
                       alignItems: "center",
-                      justifyContent: "space-between",
+                      justifyContent: "flex-start",
                       flexWrap: "wrap",
                       gap: "12px"
                     }}
                   >
-                    {/* Filter Pills (All / Confirmed / Pipeline / Projects / Retainers / Stale pipeline) */}
-                    <div className="pma-jobs-pill-scroll" style={{ display: "inline-flex", background: "#f1f5f9", padding: "3px", borderRadius: "8px", maxWidth: "100%", overflowX: "auto" }}>
-                      {[
-                        { key: "all", label: "All jobs", count: counts.all },
-                        { key: "confirmed", label: "Confirmed", count: counts.confirmed },
-                        { key: "pipeline", label: "Pipeline", count: counts.pipeline },
-                        { key: "project", label: "Projects", count: counts.project },
-                        { key: "retainer", label: "Retainers", count: counts.retainer },
-                        { key: "stale_pipeline", label: "Stale pipeline", count: counts.stalePipeline || 0 }
-                      ].map((tab) => {
-                        const isActive = filterType === tab.key;
-                        return (
-                          <button
-                            key={tab.key}
-                            type="button"
-                            onClick={() => {
-                              if (tab.key === "stale_pipeline" && timeScope !== "all") {
-                                setTimeScope("all");
-                              }
-                              setFilterType(tab.key);
-                            }}
-                            style={{
-                              padding: "6px 14px",
-                              border: "none",
-                              borderRadius: "6px",
-                              background: isActive ? "#ffffff" : "transparent",
-                              color: isActive ? "#0f172a" : "#64748b",
-                              fontWeight: isActive ? "700" : "500",
-                              fontSize: "13px",
-                              cursor: "pointer",
-                              boxShadow: isActive ? "0 1px 3px rgba(0,0,0,0.08)" : "none",
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "6px",
-                              whiteSpace: "nowrap",
-                              flexShrink: 0,
-                              transition: "all 0.15s ease"
-                            }}
-                          >
-                            <span>{tab.label}</span>
-                            <span
+                    {/* Status Filter Pills */}
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap", maxWidth: "100%" }}>
+                      <span style={{ fontSize: "12px", fontWeight: "700", color: "#64748b" }}>
+                        Status:
+                      </span>
+                      <div className="pma-jobs-pill-scroll" style={{ display: "inline-flex", background: "#f1f5f9", padding: "3px", borderRadius: "8px", maxWidth: "100%", overflowX: "auto" }}>
+                        {[
+                          { key: "all", label: "All", count: counts.all },
+                          { key: "confirmed", label: "Confirmed", count: counts.confirmed },
+                          { key: "pipeline", label: "Pipeline", count: counts.pipeline },
+                          { key: "stale_pipeline", label: "Stale pipeline", count: counts.stalePipeline || 0 }
+                        ].map((tab) => {
+                          const isActive = filterType === tab.key;
+                          return (
+                            <button
+                              key={tab.key}
+                              type="button"
+                              onClick={() => {
+                                if ((tab.key === "pipeline" || tab.key === "stale_pipeline") && onlyLeftToInvoice) {
+                                  setOnlyLeftToInvoice(false);
+                                }
+                                if (tab.key === "stale_pipeline" && timeScope !== "all") {
+                                  setTimeScope("all");
+                                }
+                                setFilterType(tab.key);
+                              }}
                               style={{
-                                fontSize: "11px",
-                                padding: "1px 6px",
-                                borderRadius: "10px",
-                                background: isActive ? "#eff6ff" : "#e2e8f0",
-                                color: isActive ? "#1d4ed8" : "#64748b",
-                                fontWeight: "600"
+                                padding: "6px 14px",
+                                border: "none",
+                                borderRadius: "6px",
+                                background: isActive ? "#ffffff" : "transparent",
+                                color: isActive ? "#0f172a" : "#64748b",
+                                fontWeight: isActive ? "700" : "500",
+                                fontSize: "13px",
+                                cursor: "pointer",
+                                boxShadow: isActive ? "0 1px 3px rgba(0,0,0,0.08)" : "none",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "6px",
+                                whiteSpace: "nowrap",
+                                flexShrink: 0,
+                                transition: "all 0.15s ease"
                               }}
                             >
-                              {tab.count}
-                            </span>
-                          </button>
-                        );
-                      })}
+                              <span>{tab.label}</span>
+                              <span
+                                style={{
+                                  fontSize: "11px",
+                                  padding: "1px 6px",
+                                  borderRadius: "10px",
+                                  background: isActive ? "#eff6ff" : "#e2e8f0",
+                                  color: isActive ? "#1d4ed8" : "#64748b",
+                                  fontWeight: "600"
+                                }}
+                              >
+                                {tab.count}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
 
-                    {/* Secondary controls: Left to invoice only, Hide completed & Show 0% jobs */}
-                    <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                    <span className="pma-filter-group-divider" style={{ width: "1px", height: "24px", background: "#e2e8f0" }} />
+
+                    {/* Type Filter Pills */}
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap", maxWidth: "100%" }}>
+                      <span style={{ fontSize: "12px", fontWeight: "700", color: "#64748b" }}>
+                        Type:
+                      </span>
+                      <div className="pma-jobs-pill-scroll" style={{ display: "inline-flex", background: "#f1f5f9", padding: "3px", borderRadius: "8px", maxWidth: "100%", overflowX: "auto" }}>
+                        {[
+                          { key: "all", label: "All", count: counts.typeAll },
+                          { key: "project", label: "Projects", count: counts.project },
+                          { key: "retainer", label: "Retainers", count: counts.retainer },
+                        ].map((tab) => {
+                          const isActive = jobTypeFilter === tab.key;
+                          return (
+                            <button
+                              key={tab.key}
+                              type="button"
+                              onClick={() => setJobTypeFilter(tab.key)}
+                              style={{
+                                padding: "6px 14px",
+                                border: "none",
+                                borderRadius: "6px",
+                                background: isActive ? "#ffffff" : "transparent",
+                                color: isActive ? "#0f172a" : "#64748b",
+                                fontWeight: isActive ? "700" : "500",
+                                fontSize: "13px",
+                                cursor: "pointer",
+                                boxShadow: isActive ? "0 1px 3px rgba(0,0,0,0.08)" : "none",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "6px",
+                                whiteSpace: "nowrap",
+                                flexShrink: 0,
+                                transition: "all 0.15s ease"
+                              }}
+                            >
+                              <span>{tab.label}</span>
+                              <span
+                                style={{
+                                  fontSize: "11px",
+                                  padding: "1px 6px",
+                                  borderRadius: "10px",
+                                  background: isActive ? "#eff6ff" : "#e2e8f0",
+                                  color: isActive ? "#1d4ed8" : "#64748b",
+                                  fontWeight: "600"
+                                }}
+                              >
+                                {tab.count}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Search bar on left, Show completed / Left to invoice / Show 0% checkboxes on right */}
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap", width: "100%" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", flex: "1 1 320px", minWidth: "240px" }}>
+                      <div style={{ flex: "1 1 280px", minWidth: "220px", position: "relative" }}>
+                        <span
+                          style={{
+                            position: "absolute",
+                            left: "12px",
+                            top: "50%",
+                            transform: "translateY(-50%)",
+                            color: "#94a3b8",
+                            display: "flex",
+                            alignItems: "center",
+                            pointerEvents: "none"
+                          }}
+                        >
+                          <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <circle cx="8.5" cy="8.5" r="5.5" />
+                            <line x1="13" y1="13" x2="18" y2="18" />
+                          </svg>
+                        </span>
+                        <DeferredSearchInput
+                          bare
+                          resetKey={jobsClientKey}
+                          className="pma-jobs-search-input"
+                          type="text"
+                          placeholder="Search jobs by client, job name, project code, invoice, or direct cost..."
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          style={{
+                            width: "100%",
+                            boxSizing: "border-box",
+                            padding: "8px 120px 8px 36px",
+                            borderRadius: "7px",
+                            border: "1px solid #cbd5e1",
+                            fontSize: "13px",
+                            outline: "none",
+                            color: "#1e293b",
+                            background: "#f8fafc",
+                            transition: "all 0.15s ease"
+                          }}
+                          onFocus={(e) => {
+                            e.target.style.background = "#ffffff";
+                            e.target.style.borderColor = "#3b82f6";
+                            e.target.style.boxShadow = "0 0 0 3px rgba(59, 130, 246, 0.12)";
+                          }}
+                          onBlur={(e) => {
+                            e.target.style.background = "#f8fafc";
+                            e.target.style.borderColor = "#cbd5e1";
+                            e.target.style.boxShadow = "none";
+                          }}
+                          renderRight={({ localValue, isFiltering, clear }) => {
+                            if (!localValue && !isFiltering) return null;
+                            const totalMatches = processedJobs.length + outsideFilterJobs.length;
+                            return (
+                              <div
+                                style={{
+                                  position: "absolute",
+                                  right: "10px",
+                                  top: "50%",
+                                  transform: "translateY(-50%)",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: "8px"
+                                }}
+                              >
+                                {isFiltering && (
+                                  <Spinner size={13} color="#3b82f6" style={{ marginRight: 0 }} />
+                                )}
+                                {searchQuery ? (
+                                  <span
+                                    style={{
+                                      fontSize: "11px",
+                                      color: "#64748b",
+                                      background: "#e2e8f0",
+                                      padding: "1px 7px",
+                                      borderRadius: "10px",
+                                      fontWeight: "500"
+                                    }}
+                                  >
+                                    {totalMatches} {totalMatches === 1 ? "match" : "matches"}
+                                  </span>
+                                ) : null}
+                                {localValue ? (
+                                  <button
+                                    type="button"
+                                    onClick={clear}
+                                    style={{
+                                      background: "none",
+                                      border: "none",
+                                      color: "#94a3b8",
+                                      cursor: "pointer",
+                                      fontSize: "14px",
+                                      lineHeight: 1,
+                                      padding: 0
+                                    }}
+                                    title="Clear search"
+                                  >
+                                    ✕
+                                  </button>
+                                ) : null}
+                              </div>
+                            );
+                          }}
+                        />
+                      </div>
+
+                      {searchQuery.trim() ? (
+                        <button
+                          type="button"
+                          onClick={() => setSortByRelevance((prev) => !prev)}
+                          title={sortByRelevance ? "Sorted by best search match first; click to use column sort" : "Click to sort best search matches first"}
+                          style={{
+                            padding: "6px 10px",
+                            borderRadius: "7px",
+                            border: `1px solid ${sortByRelevance ? "#93c5fd" : "#cbd5e1"}`,
+                            background: sortByRelevance ? "#eff6ff" : "#ffffff",
+                            color: sortByRelevance ? "#1d4ed8" : "#475569",
+                            fontSize: "12px",
+                            fontWeight: "600",
+                            cursor: "pointer",
+                            whiteSpace: "nowrap",
+                            transition: "all 0.15s ease"
+                          }}
+                        >
+                          {sortByRelevance ? "Sorted by relevance" : "Sort by relevance"}
+                        </button>
+                      ) : null}
+                    </div>
+
+                    {/* Right-of-search visibility checkboxes: Show completed, Left to invoice, Show 0% */}
+                    <div className="pma-jobs-scope-wrap" style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      <label
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "6px",
+                          fontSize: "13px",
+                          fontWeight: showCompletedJobs ? "600" : "500",
+                          color: showCompletedJobs ? "#1d4ed8" : "#475569",
+                          cursor: "pointer",
+                          userSelect: "none",
+                          padding: "5px 10px",
+                          borderRadius: "6px",
+                          background: showCompletedJobs ? "#eff6ff" : "#ffffff",
+                          border: `1px solid ${showCompletedJobs ? "#93c5fd" : "#cbd5e1"}`,
+                          boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
+                          transition: "all 0.15s ease"
+                        }}
+                        title="Include confirmed jobs that are past their end date, fully invoiced, and fully paid"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={showCompletedJobs}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            if (checked) {
+                              captureTopVisibleJobAnchor();
+                            } else {
+                              pendingPreserveAnchorRef.current = null;
+                            }
+                            setShowCompletedJobs(checked);
+                          }}
+                          style={{
+                            cursor: "pointer",
+                            accentColor: "#2563eb",
+                            width: "14px",
+                            height: "14px",
+                            margin: 0
+                          }}
+                        />
+                        <span>Show completed jobs</span>
+                      </label>
 
                       <label
                         style={{
@@ -3197,7 +3585,7 @@ export default function JobsView({
                             margin: 0
                           }}
                         />
-                        <span>Left to invoice only</span>
+                        <span>Show left to invoice only</span>
                         <span
                           style={{
                             fontSize: "11px",
@@ -3212,49 +3600,13 @@ export default function JobsView({
                         </span>
                       </label>
 
-                      {/* Hide completed jobs toggle checkbox */}
                       <label
                         style={{
                           display: "inline-flex",
                           alignItems: "center",
                           gap: "6px",
                           fontSize: "13px",
-                          fontWeight: "500",
-                          color: hideCompletedJobs ? "#1d4ed8" : "#475569",
-                          cursor: "pointer",
-                          userSelect: "none",
-                          padding: "5px 10px",
-                          borderRadius: "6px",
-                          background: hideCompletedJobs ? "#eff6ff" : "#ffffff",
-                          border: `1px solid ${hideCompletedJobs ? "#93c5fd" : "#cbd5e1"}`,
-                          boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
-                          transition: "all 0.15s ease"
-                        }}
-                        title="Hide confirmed jobs that are past their end date, fully invoiced, and fully paid"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={hideCompletedJobs}
-                          onChange={(e) => setHideCompletedJobs(e.target.checked)}
-                          style={{
-                            cursor: "pointer",
-                            accentColor: "#2563eb",
-                            width: "14px",
-                            height: "14px",
-                            margin: 0
-                          }}
-                        />
-                        <span>Hide completed jobs</span>
-                      </label>
-
-                      {/* Show 0% jobs toggle checkbox */}
-                      <label
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "6px",
-                          fontSize: "13px",
-                          fontWeight: "500",
+                          fontWeight: showZeroPercentJobs ? "600" : "500",
                           color: showZeroPercentJobs ? "#1d4ed8" : "#475569",
                           cursor: "pointer",
                           userSelect: "none",
@@ -3282,176 +3634,6 @@ export default function JobsView({
                         <span>Show 0% jobs</span>
                       </label>
                     </div>
-                  </div>
-
-                  {/* Search bar and relevance toggle */}
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", width: "100%" }}>
-                    <div style={{ flex: "1 1 320px", minWidth: "240px", position: "relative" }}>
-                      <span
-                        style={{
-                          position: "absolute",
-                          left: "12px",
-                          top: "50%",
-                          transform: "translateY(-50%)",
-                          color: "#94a3b8",
-                          display: "flex",
-                          alignItems: "center",
-                          pointerEvents: "none"
-                        }}
-                      >
-                        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <circle cx="8.5" cy="8.5" r="5.5" />
-                          <line x1="13" y1="13" x2="18" y2="18" />
-                        </svg>
-                      </span>
-                      <DeferredSearchInput
-                        bare
-                        resetKey={jobsClientKey}
-                        className="pma-jobs-search-input"
-                        type="text"
-                        placeholder="Search jobs by client, job name, project code, invoice, or direct cost..."
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        style={{
-                          width: "100%",
-                          boxSizing: "border-box",
-                          padding: "8px 120px 8px 36px",
-                          borderRadius: "7px",
-                          border: "1px solid #cbd5e1",
-                          fontSize: "13px",
-                          outline: "none",
-                          color: "#1e293b",
-                          background: "#f8fafc",
-                          transition: "all 0.15s ease"
-                        }}
-                        onFocus={(e) => {
-                          e.target.style.background = "#ffffff";
-                          e.target.style.borderColor = "#3b82f6";
-                          e.target.style.boxShadow = "0 0 0 3px rgba(59, 130, 246, 0.12)";
-                        }}
-                        onBlur={(e) => {
-                          e.target.style.background = "#f8fafc";
-                          e.target.style.borderColor = "#cbd5e1";
-                          e.target.style.boxShadow = "none";
-                        }}
-                        renderRight={({ localValue, isFiltering, clear }) => {
-                          if (!localValue && !isFiltering) return null;
-                          return (
-                            <div
-                              style={{
-                                position: "absolute",
-                                right: "10px",
-                                top: "50%",
-                                transform: "translateY(-50%)",
-                                display: "flex",
-                                alignItems: "center",
-                                gap: "8px"
-                              }}
-                            >
-                              {isFiltering && (
-                                <Spinner size={13} color="#3b82f6" style={{ marginRight: 0 }} />
-                              )}
-                              {searchQuery ? (
-                                <span
-                                  style={{
-                                    fontSize: "11px",
-                                    color: "#64748b",
-                                    background: "#e2e8f0",
-                                    padding: "1px 7px",
-                                    borderRadius: "10px",
-                                    fontWeight: "500"
-                                  }}
-                                >
-                                  {processedJobs.length} {processedJobs.length === 1 ? "match" : "matches"}
-                                </span>
-                              ) : null}
-                              {localValue ? (
-                                <button
-                                  type="button"
-                                  onClick={clear}
-                                  style={{
-                                    background: "none",
-                                    border: "none",
-                                    color: "#94a3b8",
-                                    cursor: "pointer",
-                                    fontSize: "14px",
-                                    lineHeight: 1,
-                                    padding: 0
-                                  }}
-                                  title="Clear search"
-                                >
-                                  ✕
-                                </button>
-                              ) : null}
-                            </div>
-                          );
-                        }}
-                      />
-                    </div>
-
-                    {(searchQuery.trim() || (!isDesktopViewport && timeScope === "activeUpcoming" && scopeCounts.all > scopeCounts.activeUpcoming) || topReveal.hasRevealedEarlier) && (
-                      <div className="pma-jobs-scope-wrap" style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap", flexShrink: 0, maxWidth: "100%" }}>
-                        {searchQuery.trim() ? (
-                          <button
-                            type="button"
-                            onClick={() => setSortByRelevance((prev) => !prev)}
-                            title={sortByRelevance ? "Sorted by best search match first; click to use column sort" : "Click to sort best search matches first"}
-                            style={{
-                              padding: "6px 10px",
-                              borderRadius: "7px",
-                              border: `1px solid ${sortByRelevance ? "#93c5fd" : "#cbd5e1"}`,
-                              background: sortByRelevance ? "#eff6ff" : "#ffffff",
-                              color: sortByRelevance ? "#1d4ed8" : "#475569",
-                              fontSize: "12px",
-                              fontWeight: "600",
-                              cursor: "pointer",
-                              whiteSpace: "nowrap",
-                              transition: "all 0.15s ease"
-                            }}
-                          >
-                            {sortByRelevance ? "Sorted by relevance" : "Sort by relevance"}
-                          </button>
-                        ) : null}
-                        {!isDesktopViewport && searchQuery.trim() && timeScope === "activeUpcoming" && scopeCounts.all > scopeCounts.activeUpcoming ? (
-                          <button
-                            type="button"
-                            onClick={() => setTimeScope("all")}
-                            style={{
-                              padding: "6px 10px",
-                              borderRadius: "7px",
-                              border: "1px solid #cbd5e1",
-                              background: "#f8fafc",
-                              color: "#1d4ed8",
-                              fontSize: "12px",
-                              fontWeight: "600",
-                              cursor: "pointer",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            Show all time ({scopeCounts.all})
-                          </button>
-                        ) : null}
-                        {topReveal.hasRevealedEarlier ? (
-                          <button
-                            type="button"
-                            onClick={topReveal.resetToCurrentMonth}
-                            style={{
-                              padding: "6px 10px",
-                              borderRadius: "7px",
-                              border: "1px solid #93c5fd",
-                              background: "#eff6ff",
-                              color: "#1d4ed8",
-                              fontSize: "12px",
-                              fontWeight: "600",
-                              cursor: "pointer",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {topReveal.currentMonthLabel ? `Back to ${topReveal.currentMonthLabel}` : "Back to current month"}
-                          </button>
-                        ) : null}
-                      </div>
-                    )}
                   </div>
                 </div>
 
@@ -3549,14 +3731,14 @@ export default function JobsView({
                       </button>
                     </div>
                   )
-                ) : processedJobs.length === 0 ? (
+                ) : combinedRenderItems.length === 0 ? (
                   <div style={{ textAlign: "center", padding: "48px 0", background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", color: "#64748b" }}>
                     <div style={{ fontSize: "18px", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>No jobs found</div>
                     <div style={{ fontSize: "13px", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", flexWrap: "wrap" }}>
                       {searchQuery ? (
                         <>
                           <span>No jobs matched query &ldquo;{searchQuery}&rdquo;.</span>
-                          {!isDesktopViewport && timeScope !== "all" && scopeCounts.all > scopeCounts.activeUpcoming && (
+                          {timeScope !== "all" && (
                             <button
                               type="button"
                               onClick={() => setTimeScope("all")}
@@ -3571,13 +3753,13 @@ export default function JobsView({
                                 cursor: "pointer"
                               }}
                             >
-                              Show all time ({scopeCounts.all})
+                              Show all time
                             </button>
                           )}
-                          {hideCompletedJobs && hiddenCompletedCount > 0 && (
+                          {!showCompletedJobs && hiddenCompletedCount > 0 && (
                             <button
                               type="button"
-                              onClick={() => setHideCompletedJobs(false)}
+                              onClick={() => { pendingPreserveAnchorRef.current = { key: null }; setShowCompletedJobs(true); }}
                               style={{
                                 padding: "4px 10px",
                                 borderRadius: "6px",
@@ -3589,7 +3771,7 @@ export default function JobsView({
                                 cursor: "pointer"
                               }}
                             >
-                              Include completed jobs ({hiddenCompletedCount})
+                              Show completed jobs ({hiddenCompletedCount})
                             </button>
                           )}
                         </>
@@ -3613,15 +3795,18 @@ export default function JobsView({
                             Show all jobs
                           </button>
                         </>
-                      ) : (effectiveTimeScope !== "all" && scopeCounts.all > 0) || (hideCompletedJobs && hiddenCompletedCount > 0) ? (
+                      ) : (timeScope !== "all" || (!showCompletedJobs && hiddenCompletedCount > 0)) ? (
                         <>
                           <span>
-                            No {emptyFilterLabel} in {effectiveTimeScope === "all" ? "this view" : "active & upcoming"}.
+                            No {emptyFilterLabel} in {windowBounds.label.toLowerCase()}.
                           </span>
-                          {filterType !== "all" && counts.all > 0 && (
+                          {(filterType !== "all" || jobTypeFilter !== "all") && (
                             <button
                               type="button"
-                              onClick={() => setFilterType("all")}
+                              onClick={() => {
+                                setFilterType("all");
+                                setJobTypeFilter("all");
+                              }}
                               style={{
                                 padding: "4px 10px",
                                 borderRadius: "6px",
@@ -3636,10 +3821,10 @@ export default function JobsView({
                               Show all jobs
                             </button>
                           )}
-                          {hideCompletedJobs && hiddenCompletedCount > 0 && (
+                          {!showCompletedJobs && hiddenCompletedCount > 0 && (
                             <button
                               type="button"
-                              onClick={() => setHideCompletedJobs(false)}
+                              onClick={() => { pendingPreserveAnchorRef.current = { key: null }; setShowCompletedJobs(true); }}
                               style={{
                                 padding: "4px 10px",
                                 borderRadius: "6px",
@@ -3651,10 +3836,10 @@ export default function JobsView({
                                 cursor: "pointer"
                               }}
                             >
-                              Include completed jobs ({hiddenCompletedCount})
+                              Show completed jobs ({hiddenCompletedCount})
                             </button>
                           )}
-                          {effectiveTimeScope !== "all" && scopeCounts.all > 0 && (
+                          {timeScope !== "all" && (
                             <button
                               type="button"
                               onClick={() => setTimeScope("all")}
@@ -3669,17 +3854,20 @@ export default function JobsView({
                                 cursor: "pointer"
                               }}
                             >
-                              Show all time ({scopeCounts.all})
+                              Show all time
                             </button>
                           )}
                         </>
                       ) : (
                         <>
                           <span>No {emptyFilterLabel} found for this client.</span>
-                          {filterType !== "all" && counts.all > 0 && (
+                          {(filterType !== "all" || jobTypeFilter !== "all") && (
                             <button
                               type="button"
-                              onClick={() => setFilterType("all")}
+                              onClick={() => {
+                                setFilterType("all");
+                                setJobTypeFilter("all");
+                              }}
                               style={{
                                 padding: "4px 10px",
                                 borderRadius: "6px",
@@ -3701,13 +3889,25 @@ export default function JobsView({
                 ) : (
                   <>
                   {/* Modern Table Container (desktop) */}
-                  <div className="pma-jobs-desktop-table" style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", overflowX: "auto", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
-                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", textAlign: "left", minWidth: "1040px" }}>
+                  <div
+                    ref={tableScrollRef}
+                    className="pma-jobs-desktop-table"
+                    style={{
+                      background: "#ffffff",
+                      borderRadius: "10px",
+                      border: "1px solid #e2e8f0",
+                      overflowX: "auto",
+                      overflowY: isTableScrollEnabled ? "auto" : undefined,
+                      maxHeight: isTableScrollEnabled ? tableMaxHeightStyle : undefined,
+                      boxShadow: "0 1px 3px rgba(0,0,0,0.04)"
+                    }}
+                  >
+                    <table style={{ width: "100%", borderCollapse: isTableScrollEnabled ? "separate" : "collapse", borderSpacing: 0, fontSize: "13px", textAlign: "left", minWidth: "1040px" }}>
                       <thead>
                         <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", fontWeight: "600", fontSize: "12px", letterSpacing: "0.02em" }}>
-                          <th style={{ padding: "10px 10px", width: "36px", textAlign: "center" }}></th>
+                          <th style={{ padding: "10px 10px", width: "36px", textAlign: "center", ...(isTableScrollEnabled ? { position: "sticky", top: 0, zIndex: 4, background: "#f8fafc" } : {}) }}></th>
                           {renderSortableTh({ label: "Status", colBase: "status", defaultDir: "asc", style: { padding: "10px 10px", width: "110px" } })}
-                          <th style={{ padding: "10px 4px", width: "36px", textAlign: "center" }} title="Job notes"></th>
+                          <th style={{ padding: "10px 4px", width: "36px", textAlign: "center", ...(isTableScrollEnabled ? { position: "sticky", top: 0, zIndex: 4, background: "#f8fafc" } : {}) }} title="Job notes"></th>
                           {renderSortableTh({ label: "Client", colBase: "clientName", defaultDir: "asc", style: { padding: "10px 10px", width: "180px", minWidth: "160px" } })}
                           {renderSortableTh({ label: "Job name", colBase: "jobName", defaultDir: "asc", style: { padding: "10px 10px", width: "240px", minWidth: "200px" } })}
                           {renderSortableTh({ label: "Type", colBase: "type", defaultDir: "asc", style: { padding: "10px 10px", width: "115px" } })}
@@ -3725,124 +3925,49 @@ export default function JobsView({
                           })}
                         </tr>
                       </thead>
-                      <tbody ref={topReveal.tbodyRef} style={{ overflowAnchor: "none" }}>
-                        {visibleJobs.length > 0 && (topReveal.hiddenEarlierCount > 0 || topReveal.hasRevealedEarlier) && (
-                          <tr
-                            data-top-reveal-banner="true"
-                            style={{
-                              background: topReveal.lastRevealNoticeText ? "#eff6ff" : "#f8fafc",
-                              borderBottom: topReveal.lastRevealNoticeText ? "1px solid #bfdbfe" : "1px solid #e2e8f0",
-                              transition: "background-color 0.25s ease",
-                            }}
-                          >
-                            <td colSpan={12} style={{ padding: "7px 14px" }}>
-                              <div
+                      <tbody>
+                        {visibleItems.map((item, jobRowIdx) => {
+                          if (item.kind === "divider") {
+                            const dividerText =
+                              processedJobs.length > 0
+                                ? `Outside current filters (${item.outsideCount})${outsideFilterSummaryText ? ` · ${outsideFilterSummaryText}` : ""}`
+                                : `No matches in current filters — showing ${item.outsideCount} ${item.outsideCount === 1 ? "match" : "matches"} outside current filters${outsideFilterSummaryText ? ` (${outsideFilterSummaryText})` : ""}`;
+                            return (
+                              <tr
+                                key="pma-search-outside-divider"
+                                data-search-outside-divider="true"
                                 style={{
-                                  display: "flex",
-                                  alignItems: "center",
-                                  justifyContent: "space-between",
-                                  gap: "12px",
-                                  flexWrap: "wrap",
-                                  fontSize: "12px",
-                                  color: "#475569",
+                                  background: "#f1f5f9",
+                                  borderTop: processedJobs.length > 0 ? "2px solid #cbd5e1" : "none",
+                                  borderBottom: "1px solid #cbd5e1",
                                 }}
                               >
-                                <span style={{ fontWeight: 500, display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                                  {topReveal.hiddenEarlierCount > 0 ? (
-                                    <span>
-                                      {"\u2191"} Scroll up at top to load earlier jobs ({topReveal.hiddenEarlierCount} earlier
-                                      {topReveal.latestHiddenMonthLabel ? ` · up to ${topReveal.latestHiddenMonthLabel}` : ""})
-                                    </span>
-                                  ) : (
-                                    <span>
-                                      Showing all earlier jobs
-                                      {topReveal.earliestVisibleMonthLabel ? ` (from ${topReveal.earliestVisibleMonthLabel})` : ""}
-                                    </span>
-                                  )}
-                                  {topReveal.lastRevealNoticeText && (
-                                    <span
-                                      style={{
-                                        display: "inline-flex",
-                                        alignItems: "center",
-                                        padding: "2px 8px",
-                                        borderRadius: "999px",
-                                        background: "#dbeafe",
-                                        color: "#1e40af",
-                                        fontSize: "11px",
-                                        fontWeight: "600",
-                                      }}
-                                    >
-                                      {topReveal.lastRevealNoticeText}
-                                    </span>
-                                  )}
-                                </span>
-                                <span style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                                  {topReveal.hiddenEarlierCount > 0 && (
-                                    <>
-                                      <button
-                                        type="button"
-                                        onClick={() => topReveal.revealEarlier()}
-                                        style={{
-                                          padding: "3px 9px",
-                                          borderRadius: "6px",
-                                          border: "1px solid #cbd5e1",
-                                          background: "#ffffff",
-                                          color: "#1d4ed8",
-                                          fontSize: "11.5px",
-                                          fontWeight: "600",
-                                          cursor: "pointer",
-                                        }}
-                                      >
-                                        Load earlier
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={topReveal.revealAll}
-                                        style={{
-                                          padding: "3px 9px",
-                                          borderRadius: "6px",
-                                          border: "1px solid #cbd5e1",
-                                          background: "#ffffff",
-                                          color: "#475569",
-                                          fontSize: "11.5px",
-                                          fontWeight: "600",
-                                          cursor: "pointer",
-                                        }}
-                                      >
-                                        Show all
-                                      </button>
-                                    </>
-                                  )}
-                                  {topReveal.hasRevealedEarlier && (
-                                    <button
-                                      type="button"
-                                      onClick={topReveal.resetToCurrentMonth}
-                                      style={{
-                                        padding: "3px 9px",
-                                        borderRadius: "6px",
-                                        border: "1px solid #93c5fd",
-                                        background: "#eff6ff",
-                                        color: "#1d4ed8",
-                                        fontSize: "11.5px",
-                                        fontWeight: "600",
-                                        cursor: "pointer",
-                                      }}
-                                    >
-                                      {topReveal.currentMonthLabel ? `Back to ${topReveal.currentMonthLabel}` : "Back to current month"}
-                                    </button>
-                                  )}
-                                </span>
-                              </div>
-                            </td>
-                          </tr>
-                        )}
-                        {visibleJobs.map((job, jobRowIdx) => {
+                                <td
+                                  colSpan={12}
+                                  style={{
+                                    padding: "6px 14px",
+                                    fontSize: "11.5px",
+                                    fontWeight: "600",
+                                    color: "#475569",
+                                  }}
+                                >
+                                  {dividerText}
+                                </td>
+                              </tr>
+                            );
+                          }
+
+                          const { job, isOutsideFilter, outsideReasons, inFilterIdx } = item;
                           const jobKey = getJobKey(job);
                           const isExpanded = expandedJobIds.has(jobKey);
                           const isDirty = isJobDirty(jobKey);
                           const isSaving = savingJobKeys.has(jobKey);
                           const isConfirming = confirmingJobKeys.has(jobKey);
                           const recentlySaved = recentlySavedKeys.has(jobKey);
+                          const isCompletedRow = completedJobSet.has(job);
+                          const extraOutsideTags = isOutsideFilter
+                            ? outsideReasons.filter((r) => !(r === "completed jobs" && isCompletedRow)).slice(0, 2)
+                            : [];
 
                           const parentRow = job.rows?.[0] || {};
                           const tabName = job.tabName || parentRow.tabName || "Confirmed";
@@ -3972,83 +4097,18 @@ export default function JobsView({
                               jobNameText: jobNameVal
                             })
                             : null;
-
-                          const globalIdx = topReveal.visibleStartIdx + jobRowIdx;
-                          const isNewlyRevealed = topReveal.isRecentlyRevealedIndex(globalIdx);
-                          const rowMonthKey = topReveal.hasRevealedEarlier ? formatJobsRevealMonthKey(job) : "";
-                          const prevRowMonthKey =
-                            topReveal.hasRevealedEarlier && jobRowIdx > 0
-                              ? formatJobsRevealMonthKey(visibleJobs[jobRowIdx - 1])
-                              : null;
-                          const showAnchorDivider = Boolean(
-                            topReveal.hasRevealedEarlier && globalIdx === topReveal.anchorIdx
-                          );
-                          const showMonthDivider = Boolean(
-                            topReveal.hasRevealedEarlier &&
-                              globalIdx < topReveal.anchorIdx &&
-                              (jobRowIdx === 0 || rowMonthKey !== prevRowMonthKey)
-                          );
-                          const anchorDividerLabel = showAnchorDivider
-                            ? (formatJobsRevealFullMonthLabel(job) || topReveal.currentMonthLabel || "Current view")
-                            : "";
-                          const anchorBadgeText = showAnchorDivider
-                            ? (rowMonthKey === topReveal.currentMonthKey
-                                ? "Current month"
-                                : (rowMonthKey && topReveal.currentMonthKey && rowMonthKey > topReveal.currentMonthKey
-                                    ? "From current month onward"
-                                    : "Starting view"))
-                            : "";
-                          const monthDividerLabel = showMonthDivider
-                            ? (formatJobsRevealFullMonthLabel(job) || "Earlier jobs")
-                            : "";
+                          const baseRowBg = isDirty ? "#fffbeb" : isExpanded ? "#f8fafc" : (isOutsideFilter ? "#f8fafc" : "#ffffff");
 
                           return (
                             <React.Fragment key={jobKey}>
-                              {(showMonthDivider || showAnchorDivider) && (
-                                <tr
-                                  data-top-reveal-divider={showAnchorDivider ? "anchor" : "month"}
-                                  style={{
-                                    background: showAnchorDivider ? "#eff6ff" : "#f8fafc",
-                                    borderTop: showAnchorDivider ? "2px solid #93c5fd" : "1px solid #e2e8f0",
-                                    borderBottom: "1px solid #e2e8f0",
-                                  }}
-                                >
-                                  <td
-                                    colSpan={12}
-                                    style={{
-                                      padding: "5px 12px",
-                                      fontSize: "11px",
-                                      fontWeight: "700",
-                                      letterSpacing: "0.02em",
-                                      color: showAnchorDivider ? "#1d4ed8" : "#475569",
-                                    }}
-                                  >
-                                    <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
-                                      <span>{showAnchorDivider ? anchorDividerLabel : monthDividerLabel}</span>
-                                      {showAnchorDivider && anchorBadgeText && (
-                                        <span
-                                          style={{
-                                            padding: "1px 7px",
-                                            borderRadius: "999px",
-                                            background: "#dbeafe",
-                                            color: "#1e40af",
-                                            fontSize: "10.5px",
-                                            fontWeight: "600",
-                                          }}
-                                        >
-                                          {anchorBadgeText}
-                                        </span>
-                                      )}
-                                    </span>
-                                  </td>
-                                </tr>
-                              )}
                               {/* Main Job Row */}
                               <tr
                                 id={`pma-job-row-${jobKey}`}
                                 data-job-key={jobKey}
-                                data-top-reveal-key={jobKey}
-                                className={isNewlyRevealed ? "jobs-top-reveal-fresh" : undefined}
+                                data-scroll-anchor-key={jobKey}
+                                data-month-start-anchor={!isOutsideFilter && inFilterIdx === monthStartAnchorIdx ? "true" : undefined}
+                                className={isOutsideFilter ? "search-outside-filter-row" : undefined}
+                                title={isOutsideFilter && outsideReasons.length > 0 ? `Outside current filters: ${outsideReasons.join(", ")}` : undefined}
                                 onClick={(e) => {
                                   // Don't toggle if user clicked directly inside an input, select, textarea, or button
                                   const tag = e.target.tagName.toLowerCase();
@@ -4059,16 +4119,16 @@ export default function JobsView({
                                 }}
                                 style={{
                                   borderBottom: isExpanded ? "none" : "1px solid #f1f5f9",
-                                  backgroundColor: isDirty ? "#fffbeb" : isExpanded ? "#f8fafc" : "#ffffff",
+                                  backgroundColor: baseRowBg,
                                   borderLeft: isDirty ? "4px solid #f59e0b" : "4px solid transparent",
                                   transition: "background-color 0.1s ease",
                                   cursor: "pointer"
                                 }}
                                 onMouseEnter={(e) => {
-                                  if (!isDirty && !isExpanded) e.currentTarget.style.backgroundColor = "#f8fafc";
+                                  if (!isDirty && !isExpanded) e.currentTarget.style.backgroundColor = isOutsideFilter ? "#f1f5f9" : "#f8fafc";
                                 }}
                                 onMouseLeave={(e) => {
-                                  if (!isDirty && !isExpanded) e.currentTarget.style.backgroundColor = "#ffffff";
+                                  if (!isDirty && !isExpanded) e.currentTarget.style.backgroundColor = baseRowBg;
                                 }}
                               >
                                 {/* Chevron expand toggle */}
@@ -4205,6 +4265,48 @@ export default function JobsView({
                                             {addedBadgeInfo.sourceLabel}
                                           </span>
                                         )}
+                                      </div>
+                                    )}
+                                    {(isCompletedRow || extraOutsideTags.length > 0) && (
+                                      <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
+                                        {isCompletedRow && (
+                                          <span
+                                            title="End date passed, fully invoiced, and fully paid"
+                                            style={{
+                                              display: "inline-block",
+                                              padding: "1px 6px",
+                                              borderRadius: "8px",
+                                              fontSize: "10px",
+                                              fontWeight: "600",
+                                              background: "#f1f5f9",
+                                              color: "#475569",
+                                              border: "1px solid #cbd5e1",
+                                              lineHeight: "1.2",
+                                              whiteSpace: "nowrap"
+                                            }}
+                                          >
+                                            Completed
+                                          </span>
+                                        )}
+                                        {extraOutsideTags.map((tag, tagIdx) => (
+                                          <span
+                                            key={tagIdx}
+                                            style={{
+                                              display: "inline-block",
+                                              padding: "1px 6px",
+                                              borderRadius: "8px",
+                                              fontSize: "10px",
+                                              fontWeight: "600",
+                                              background: "#f1f5f9",
+                                              color: "#64748b",
+                                              border: "1px solid #cbd5e1",
+                                              lineHeight: "1.2",
+                                              whiteSpace: "nowrap"
+                                            }}
+                                          >
+                                            {tag}
+                                          </span>
+                                        ))}
                                       </div>
                                     )}
                                     {isDirty ? (
@@ -5294,7 +5396,7 @@ export default function JobsView({
                             <td colSpan={12} style={{ padding: "14px 16px", textAlign: "center", background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
                               <div style={{ display: "inline-flex", alignItems: "center", gap: "10px", flexWrap: "wrap", justifyContent: "center" }}>
                                 <span style={{ fontSize: "12.5px", color: "#64748b" }}>
-                                  Showing {visibleJobs.length} of {isDesktopTopRevealEnabled ? (processedJobs.length - topReveal.visibleStartIdx) : processedJobs.length} jobs
+                                  Showing {visibleItems.length} of {combinedRenderItems.length} items
                                 </span>
                                 <button
                                   type="button"
@@ -5314,7 +5416,7 @@ export default function JobsView({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setVisibleJobsCount(processedJobs.length)}
+                                  onClick={() => setVisibleJobsCount(combinedRenderItems.length)}
                                   style={{
                                     padding: "5px 12px",
                                     borderRadius: "6px",
@@ -5326,7 +5428,7 @@ export default function JobsView({
                                     cursor: "pointer"
                                   }}
                                 >
-                                  Show all {processedJobs.length}
+                                  Show all {combinedRenderItems.length}
                                 </button>
                               </div>
                             </td>
@@ -5338,13 +5440,42 @@ export default function JobsView({
 
                   {/* Mobile Card List (<= 768px) */}
                   <div className="pma-jobs-mobile-cards">
-                    {visibleJobs.map((job) => {
+                    {visibleItems.map((item) => {
+                      if (item.kind === "divider") {
+                        const dividerText =
+                          processedJobs.length > 0
+                            ? `Outside current filters (${item.outsideCount})${outsideFilterSummaryText ? ` · ${outsideFilterSummaryText}` : ""}`
+                            : `No matches in current filters — showing ${item.outsideCount} ${item.outsideCount === 1 ? "match" : "matches"} outside current filters${outsideFilterSummaryText ? ` (${outsideFilterSummaryText})` : ""}`;
+                        return (
+                          <div
+                            key="pma-m-search-outside-divider"
+                            data-search-outside-divider="true"
+                            style={{
+                              padding: "8px 12px",
+                              borderRadius: "8px",
+                              background: "#f1f5f9",
+                              border: "1px solid #cbd5e1",
+                              fontSize: "11.5px",
+                              fontWeight: "600",
+                              color: "#475569",
+                            }}
+                          >
+                            {dividerText}
+                          </div>
+                        );
+                      }
+
+                      const { job, isOutsideFilter, outsideReasons } = item;
                       const jobKey = getJobKey(job);
                       const isExpanded = expandedJobIds.has(jobKey);
                       const isDirty = isJobDirty(jobKey);
                       const isSaving = savingJobKeys.has(jobKey);
                       const isConfirming = confirmingJobKeys.has(jobKey);
                       const recentlySaved = recentlySavedKeys.has(jobKey);
+                      const isCompletedRow = completedJobSet.has(job);
+                      const mExtraOutsideTags = isOutsideFilter
+                        ? outsideReasons.filter((r) => !(r === "completed jobs" && isCompletedRow)).slice(0, 2)
+                        : [];
 
                       const parentRow = job.rows?.[0] || {};
                       const tabName = job.tabName || parentRow.tabName || "Confirmed";
@@ -5460,8 +5591,10 @@ export default function JobsView({
                       return (
                         <div
                           key={`mobile-${jobKey}`}
+                          className={isOutsideFilter ? "search-outside-filter-row" : undefined}
+                          title={isOutsideFilter && outsideReasons.length > 0 ? `Outside current filters: ${outsideReasons.join(", ")}` : undefined}
                           style={{
-                            background: isDirty ? "#fffbeb" : "#ffffff",
+                            background: isDirty ? "#fffbeb" : (isOutsideFilter ? "#f8fafc" : "#ffffff"),
                             borderRadius: "10px",
                             border: isDirty ? "1px solid #f59e0b" : "1px solid #e2e8f0",
                             borderLeft: isDirty ? "4px solid #f59e0b" : "1px solid #e2e8f0",
@@ -5643,6 +5776,40 @@ export default function JobsView({
                                     )}
                                   </div>
                                 )}
+                                {isCompletedRow && (
+                                  <span
+                                    title="End date passed, fully invoiced, and fully paid"
+                                    style={{
+                                      display: "inline-block",
+                                      padding: "1px 6px",
+                                      borderRadius: "8px",
+                                      fontSize: "10px",
+                                      fontWeight: "600",
+                                      background: "#f1f5f9",
+                                      color: "#475569",
+                                      border: "1px solid #cbd5e1"
+                                    }}
+                                  >
+                                    Completed
+                                  </span>
+                                )}
+                                {mExtraOutsideTags.map((tag, tagIdx) => (
+                                  <span
+                                    key={tagIdx}
+                                    style={{
+                                      display: "inline-block",
+                                      padding: "1px 6px",
+                                      borderRadius: "8px",
+                                      fontSize: "10px",
+                                      fontWeight: "600",
+                                      background: "#f1f5f9",
+                                      color: "#64748b",
+                                      border: "1px solid #cbd5e1"
+                                    }}
+                                  >
+                                    {tag}
+                                  </span>
+                                ))}
                               </div>
                               <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
                                 <NoteIndicatorButton
@@ -6041,7 +6208,7 @@ export default function JobsView({
                       <div style={{ padding: "14px 16px", textAlign: "center", background: "#f8fafc", borderRadius: "10px", border: "1px solid #e2e8f0" }}>
                         <div style={{ display: "inline-flex", alignItems: "center", gap: "10px", flexWrap: "wrap", justifyContent: "center" }}>
                           <span style={{ fontSize: "12.5px", color: "#64748b" }}>
-                            Showing {visibleJobs.length} of {processedJobs.length} jobs
+                            Showing {visibleItems.length} of {combinedRenderItems.length} items
                           </span>
                           <button
                             type="button"
@@ -6057,11 +6224,11 @@ export default function JobsView({
                               cursor: "pointer"
                             }}
                           >
-                            Show {Math.min(80, processedJobs.length - visibleJobs.length)} more
+                            Show {Math.min(80, remainingAfterVisibleCount)} more
                           </button>
                           <button
                             type="button"
-                            onClick={() => setVisibleJobsCount(processedJobs.length)}
+                            onClick={() => setVisibleJobsCount(combinedRenderItems.length)}
                             style={{
                               padding: "6px 12px",
                               borderRadius: "6px",
@@ -6073,7 +6240,7 @@ export default function JobsView({
                               cursor: "pointer"
                             }}
                           >
-                            Show all {processedJobs.length}
+                            Show all {combinedRenderItems.length}
                           </button>
                         </div>
                       </div>
@@ -6122,39 +6289,14 @@ export default function JobsView({
         .jobs-expanded-addl-grid > * {
           min-width: 0;
         }
-        @media (min-width: 769px) {
-          .pma-jobs-mobile-scope-bar {
-            display: none !important;
-          }
+        tr.search-outside-filter-row > td,
+        div.search-outside-filter-row {
+          opacity: 0.78;
+          transition: opacity 0.15s ease, background-color 0.15s ease;
         }
-        @keyframes jobsTopRevealRowFlash {
-          0% {
-            background-color: #dbeafe;
-          }
-          100% {
-            background-color: transparent;
-          }
-        }
-        @keyframes jobsTopRevealRowSlide {
-          0% {
-            opacity: 0;
-            transform: translateY(-6px);
-          }
-          100% {
-            opacity: 1;
-            transform: translateY(0);
-          }
-        }
-        tr.jobs-top-reveal-fresh > td {
-          animation: jobsTopRevealRowFlash 1.5s ease-out forwards, jobsTopRevealRowSlide 0.22s ease-out;
-        }
-        tr.jobs-top-reveal-fresh > td:first-child {
-          box-shadow: inset 3px 0 0 #2563eb;
-        }
-        @media (prefers-reduced-motion: reduce) {
-          tr.jobs-top-reveal-fresh > td {
-            animation: jobsTopRevealRowFlash 1.5s ease-out forwards;
-          }
+        tr.search-outside-filter-row:hover > td,
+        div.search-outside-filter-row:hover {
+          opacity: 1;
         }
         @media (max-width: 1100px) {
           .jobs-expanded-subgrid {
@@ -6175,6 +6317,9 @@ export default function JobsView({
           }
           .pma-jobs-filter-bar {
             padding: 12px !important;
+          }
+          .pma-filter-group-divider {
+            display: none !important;
           }
           .pma-jobs-pill-scroll {
             max-width: 100%;

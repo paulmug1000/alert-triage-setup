@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from "react";
 import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
 import { PortalTableSkeleton } from "../Skeleton";
@@ -8,6 +8,7 @@ import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { formatMoney as formatDeepMoney } from "../../services/deepDiveHelper";
 import { downloadCsv, getStatusPill, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import {
+  comparePortalInvoices,
   computePortalInvoicesKpis,
   filterAndSortPortalInvoices,
   findAllTimeMonthStartAnchorIndex,
@@ -17,6 +18,7 @@ import {
   matchesPortalInvoiceFilter,
   normalizeInvRefKey,
   resolveDateWindowBounds,
+  summarizeOutsideFilterReasons,
 } from "../../utils/portalInvoicesHelpers";
 import {
   buildInvoiceNoteKey,
@@ -51,11 +53,12 @@ const ALLOWED_FILTERS = [
 ];
 
 const ALLOWED_PERIODS = [
+  "all",
   "thisMonth",
+  "nextMonth",
   "lastMonth",
   "last3Months",
   "fy",
-  "all",
   "custom",
 ];
 
@@ -72,11 +75,12 @@ const ALLOWED_SORTS = [
 ];
 
 const PERIOD_OPTIONS = [
+  { id: "all", label: "All time" },
   { id: "thisMonth", label: "This month" },
+  { id: "nextMonth", label: "Next month" },
   { id: "lastMonth", label: "Last month" },
   { id: "last3Months", label: "Last 3 months" },
   { id: "fy", label: "Current financial year" },
-  { id: "all", label: "All time" },
   { id: "custom", label: "Custom range" },
 ];
 
@@ -119,63 +123,71 @@ export default function PortalInvoicesView({
   const { openNotes, openAllNotes, getEntitySummary } = usePulseNotes();
 
   const [filterType, setFilterType] = useState("all");
-  const [periodPreset, setPeriodPreset] = useState("thisMonth");
+  const [periodPreset, setPeriodPreset] = useState("all");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [sortBy, setSortBy] = useState("sendDateAsc");
   const [showPrePulse, setShowPrePulse] = useState(false);
+  const [showPaidInvoices, setShowPaidInvoices] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
 
   const [selectedModalRef, setSelectedModalRef] = useState(null); // { id, invoiceNo }
   const tableScrollRef = useRef(null);
-  const pendingAllTimeScrollRef = useRef(false);
+  const pendingPreserveAnchorRef = useRef(null);
   const prevClientIdRef = useRef(clientId);
 
   useEffect(() => {
     if (prevClientIdRef.current !== clientId) {
       prevClientIdRef.current = clientId;
-      if (periodPreset === "all") {
-        pendingAllTimeScrollRef.current = true;
+      if (showPaidInvoices || filterType === "paid") {
+        pendingPreserveAnchorRef.current = { key: null };
       }
     }
-  }, [clientId, periodPreset]);
+  }, [clientId, showPaidInvoices, filterType]);
 
   // Hydrate state from URL query on mount and browser Back/Forward without SSR divergence
   useEffect(() => {
     if (!syncUrl) return;
     if (urlHydratedKey === hydrateKey) return;
     const p = readPortalSearchParams();
-    const nextPeriod = matchCaseInsensitiveOption(p.get("period"), ALLOWED_PERIODS) || "thisMonth";
-    setFilterType(matchCaseInsensitiveOption(p.get("filter"), ALLOWED_FILTERS) || "all");
-    if (nextPeriod === "all") {
-      pendingAllTimeScrollRef.current = true;
+    const nextPeriod = matchCaseInsensitiveOption(p.get("period"), ALLOWED_PERIODS) || "all";
+    let nextFilter = matchCaseInsensitiveOption(p.get("filter"), ALLOWED_FILTERS) || "all";
+    if (!embedded && nextFilter === "unassigned") {
+      nextFilter = "all";
     }
+    const nextShowPaid = parseBoolParam(p.get("paid")) || nextFilter === "paid";
+    if (nextShowPaid) {
+      pendingPreserveAnchorRef.current = { key: null };
+    }
+    setFilterType(nextFilter);
     setPeriodPreset(nextPeriod);
     setCustomFrom(p.get("from") || "");
     setCustomTo(p.get("to") || "");
     setSearchTerm(p.get("q") || "");
     setSortBy(matchCaseInsensitiveOption(p.get("sort"), ALLOWED_SORTS) || "sendDateAsc");
     setShowPrePulse(parseBoolParam(p.get("prePulse")));
+    setShowPaidInvoices(nextShowPaid);
     const n = parseInt(p.get("page") || "1", 10);
     setCurrentPage(Number.isFinite(n) && n >= 1 ? n : 1);
     setUrlHydratedKey(hydrateKey);
-  }, [syncUrl, urlHydratedKey, hydrateKey]);
+  }, [syncUrl, urlHydratedKey, hydrateKey, embedded]);
 
   // Keep URL parameters synced cleanly after initial hydration
   useEffect(() => {
     if (!syncUrl || urlHydratedKey !== hydrateKey) return;
     syncPortalViewParams("invoices", {
       filter: filterType === "all" ? "" : filterType,
-      period: periodPreset === "thisMonth" ? "" : periodPreset,
+      period: periodPreset === "all" ? "" : periodPreset,
       from: periodPreset === "custom" ? customFrom : "",
       to: periodPreset === "custom" ? customTo : "",
       q: searchTerm,
       sort: sortBy === "sendDateAsc" ? "" : sortBy,
       prePulse: showPrePulse ? "1" : "",
+      paid: showPaidInvoices ? "1" : "",
       page: currentPage > 1 ? String(currentPage) : "",
     });
-  }, [syncUrl, urlHydratedKey, hydrateKey, filterType, periodPreset, customFrom, customTo, searchTerm, sortBy, showPrePulse, currentPage]);
+  }, [syncUrl, urlHydratedKey, hydrateKey, filterType, periodPreset, customFrom, customTo, searchTerm, sortBy, showPrePulse, showPaidInvoices, currentPage]);
 
   const currencySymbol = data?.currencySymbol || propCurrencySymbol || "£";
   const thousandsSeparator = data?.thousandsSeparator || propThousandsSeparator || ",";
@@ -248,7 +260,7 @@ export default function PortalInvoicesView({
       return true;
     });
 
-    const inPeriod = filterAndSortPortalInvoices(searchFiltered, {
+    const inPeriodAll = filterAndSortPortalInvoices(searchFiltered, {
       filter: "all",
       period: periodPreset,
       from: customFrom,
@@ -259,10 +271,11 @@ export default function PortalInvoicesView({
       fyEndYmd,
       todayYmd,
       includePrePulse: showPrePulse,
+      includePaid: true,
     });
 
     const counts = {
-      all: inPeriod.length,
+      all: showPaidInvoices ? inPeriodAll.length : inPeriodAll.filter((inv) => inv.status !== "Paid").length,
       none: 0,
       draft: 0,
       sent: 0,
@@ -273,7 +286,7 @@ export default function PortalInvoicesView({
       unassigned: 0,
     };
 
-    for (const inv of inPeriod) {
+    for (const inv of inPeriodAll) {
       if (inv.status === "None") counts.none++;
       else if (inv.status === "Draft") counts.draft++;
       else if (inv.status === "Sent") counts.sent++;
@@ -288,60 +301,190 @@ export default function PortalInvoicesView({
     }
 
     return counts;
-  }, [allInvoices, searchTerm, periodPreset, customFrom, customTo, fyStartYmd, fyEndYmd, todayYmd, showPrePulse]);
+  }, [allInvoices, searchTerm, periodPreset, customFrom, customTo, fyStartYmd, fyEndYmd, todayYmd, showPrePulse, showPaidInvoices]);
 
-  const filteredInvoices = useMemo(
-    () =>
-      filterAndSortPortalInvoices(allInvoices, {
-        filter: filterType,
-        period: periodPreset,
-        from: customFrom,
-        to: customTo,
-        q: searchTerm,
-        sort: sortBy,
-        fyStartYmd,
-        fyEndYmd,
-        todayYmd,
-        includePrePulse: showPrePulse,
-      }),
-    [allInvoices, filterType, periodPreset, customFrom, customTo, searchTerm, sortBy, fyStartYmd, fyEndYmd, todayYmd, showPrePulse]
-  );
+  const { filteredInvoices, outsideFilterInvoices, outsideFilterSummaryText } = useMemo(() => {
+    const qLower = searchTerm.trim().toLowerCase();
+    if (!qLower) {
+      return {
+        filteredInvoices: filterAndSortPortalInvoices(allInvoices, {
+          filter: filterType,
+          period: periodPreset,
+          from: customFrom,
+          to: customTo,
+          q: "",
+          sort: sortBy,
+          fyStartYmd,
+          fyEndYmd,
+          todayYmd,
+          includePrePulse: showPrePulse,
+          includePaid: showPaidInvoices,
+        }),
+        outsideFilterInvoices: [],
+        outsideFilterSummaryText: "",
+      };
+    }
 
-  // Inline summary for the currently filtered table rows
-  const filteredSummary = useMemo(() => {
-    let totalNet = 0;
-    let totalGross = 0;
-    let paidDaysSum = 0;
-    let paidDaysCount = 0;
-    for (const inv of filteredInvoices) {
-      totalNet += Number(inv.netAmount) || 0;
-      totalGross += Number(inv.grossAmount) || 0;
-      if (inv.status === "Paid" && inv.sendDate && Number.isFinite(Number(inv.daysToPay))) {
-        paidDaysSum += Number(inv.daysToPay);
-        paidDaysCount++;
+    const allDates = isAllDatesActionFilter(filterType);
+    const bounds = allDates
+      ? { fromYmd: "", toYmd: "", label: "All time", isBounded: false }
+      : resolveDateWindowBounds({
+          period: periodPreset,
+          from: customFrom,
+          to: customTo,
+          fyStartYmd,
+          fyEndYmd,
+          todayYmd,
+        });
+
+    const getStatusMismatchReason = (inv) => {
+      switch (filterType) {
+        case "paid":
+          return "unpaid invoices";
+        case "overdue":
+          return "not overdue";
+        case "overdueToSend":
+          return "not overdue to send";
+        case "unassigned":
+          return "assigned invoices";
+        case "awaiting":
+          return "not awaiting payment";
+        default:
+          return inv.status === "None"
+            ? "blank status"
+            : `${String(inv.status || "").toLowerCase()} status`;
+      }
+    };
+
+    const inMatches = [];
+    const outsideMatches = [];
+
+    for (const inv of allInvoices) {
+      if (!inv) continue;
+      if (!(inv._searchText || "").includes(qLower)) continue;
+      const reasons = [];
+      if (!showPrePulse && inv.isPrePulse) reasons.push("pre-Pulse invoices");
+      if (!showPaidInvoices && filterType !== "paid" && inv.status === "Paid") {
+        reasons.push("paid invoices");
+      }
+      if (filterType !== "all" && !matchesPortalInvoiceFilter(inv, filterType)) {
+        reasons.push(getStatusMismatchReason(inv));
+      }
+      if (!allDates && bounds.isBounded) {
+        const d = inv.sendDate || "";
+        const inWin = Boolean(
+          d &&
+            (!bounds.fromYmd || d >= bounds.fromYmd) &&
+            (!bounds.toYmd || d <= bounds.toYmd)
+        );
+        if (!inWin) reasons.push(`outside ${bounds.label.toLowerCase()}`);
+      }
+      if (reasons.length === 0) {
+        inMatches.push(inv);
+      } else {
+        outsideMatches.push({ inv, reasons });
       }
     }
-    return {
-      count: filteredInvoices.length,
-      totalNet: Math.round(totalNet * 100) / 100,
-      totalGross: Math.round(totalGross * 100) / 100,
-      avgDaysToPay: paidDaysCount > 0 ? Math.round(paidDaysSum / paidDaysCount) : null,
-    };
-  }, [filteredInvoices]);
 
-  const isContinuousAllTime = !isAllDatesActionFilter(filterType) && periodPreset === "all";
+    inMatches.sort((a, b) => comparePortalInvoices(a, b, sortBy));
+    outsideMatches.sort((a, b) => comparePortalInvoices(a.inv, b.inv, sortBy));
+
+    return {
+      filteredInvoices: inMatches,
+      outsideFilterInvoices: outsideMatches,
+      outsideFilterSummaryText: summarizeOutsideFilterReasons(outsideMatches),
+    };
+  }, [
+    allInvoices,
+    filterType,
+    periodPreset,
+    customFrom,
+    customTo,
+    searchTerm,
+    sortBy,
+    fyStartYmd,
+    fyEndYmd,
+    todayYmd,
+    showPrePulse,
+    showPaidInvoices,
+  ]);
+
+  const combinedRenderItems = useMemo(() => {
+    const items = filteredInvoices.map((inv, idx) => ({
+      kind: "invoice",
+      inv,
+      isOutsideFilter: false,
+      outsideReasons: [],
+      inFilterIdx: idx,
+      zebraIdx: idx,
+    }));
+    if (outsideFilterInvoices.length > 0) {
+      items.push({ kind: "divider", outsideCount: outsideFilterInvoices.length });
+      outsideFilterInvoices.forEach((entry, idx) => {
+        items.push({
+          kind: "invoice",
+          inv: entry.inv,
+          isOutsideFilter: true,
+          outsideReasons: entry.reasons,
+          inFilterIdx: -1,
+          zebraIdx: idx,
+        });
+      });
+    }
+    return items;
+  }, [filteredInvoices, outsideFilterInvoices]);
+
   const totalPages = 1;
   const safePage = 1;
-  const paginatedInvoices = filteredInvoices;
+  const exportInvoices = useMemo(
+    () =>
+      outsideFilterInvoices.length > 0
+        ? [...filteredInvoices, ...outsideFilterInvoices.map((e) => e.inv)]
+        : filteredInvoices,
+    [filteredInvoices, outsideFilterInvoices]
+  );
 
+  const isTableScrollEnabled = Boolean(showPaidInvoices || filterType === "paid");
   const monthStartAnchorIdx = useMemo(() => {
-    if (!isContinuousAllTime || filteredInvoices.length === 0) return -1;
+    if (!isTableScrollEnabled || filteredInvoices.length === 0) return -1;
     return findAllTimeMonthStartAnchorIndex(filteredInvoices, { sort: sortBy, todayYmd });
-  }, [isContinuousAllTime, filteredInvoices, sortBy, todayYmd]);
+  }, [isTableScrollEnabled, filteredInvoices, sortBy, todayYmd]);
 
-  const invoicesViewportLayoutKey = `${Boolean(data)}|${periodPreset}|${filterType}|${Boolean(
-    hasAccountingIntegration
-  )}`;
+  const captureTopVisibleInvoiceAnchor = useCallback(() => {
+    const containerEl = tableScrollRef.current;
+    if (!containerEl) {
+      pendingPreserveAnchorRef.current = { key: null };
+      return;
+    }
+    const theadEl = containerEl.querySelector("thead");
+    const theadBottom =
+      theadEl && theadEl.offsetParent !== null
+        ? theadEl.getBoundingClientRect().bottom
+        : containerEl.getBoundingClientRect().top;
+    const rows = containerEl.querySelectorAll("tbody tr[data-scroll-anchor-key]");
+    let pickedKey = null;
+    for (const tr of rows) {
+      if (tr.offsetParent === null) continue;
+      const rect = tr.getBoundingClientRect();
+      if (rect.bottom > theadBottom + 4 && rect.bottom > 4) {
+        pickedKey = tr.getAttribute("data-scroll-anchor-key");
+        break;
+      }
+    }
+    if (!pickedKey) {
+      for (const tr of rows) {
+        if (tr.offsetParent !== null) {
+          pickedKey = tr.getAttribute("data-scroll-anchor-key");
+          break;
+        }
+      }
+    }
+    pendingPreserveAnchorRef.current = { key: pickedKey };
+  }, []);
+
+  const invoicesViewportLayoutKey = `${Boolean(data)}|${periodPreset}|${filterType}|${
+    showPaidInvoices ? 1 : 0
+  }|${Boolean(hasAccountingIntegration)}`;
   const { maxHeightStyle: tableMaxHeightStyle, measureAndApplyMaxHeight } =
     usePortalTableViewportMaxHeight(tableScrollRef, invoicesViewportLayoutKey, { useViewportTop });
 
@@ -349,20 +492,33 @@ export default function PortalInvoicesView({
     measureAndApplyMaxHeight();
     const containerEl = tableScrollRef.current;
     if (!containerEl) return;
-    if (!isContinuousAllTime) {
-      pendingAllTimeScrollRef.current = false;
+    if (!isTableScrollEnabled) {
+      pendingPreserveAnchorRef.current = null;
       containerEl.scrollTop = 0;
       return;
     }
-    if (!pendingAllTimeScrollRef.current || paginatedInvoices.length === 0) {
-      return;
+    const pending = pendingPreserveAnchorRef.current;
+    if (!pending) return;
+    if (filteredInvoices.length === 0 && outsideFilterInvoices.length === 0) return;
+    pendingPreserveAnchorRef.current = null;
+
+    const allAnchors = Array.from(containerEl.querySelectorAll("tbody tr[data-scroll-anchor-key]"));
+    let targetEl = null;
+    if (pending.key) {
+      targetEl =
+        allAnchors.find(
+          (el) => el.getAttribute("data-scroll-anchor-key") === pending.key && el.offsetParent !== null
+        ) ||
+        allAnchors.find((el) => el.getAttribute("data-scroll-anchor-key") === pending.key) ||
+        null;
     }
-    const rowEl =
-      Array.from(containerEl.querySelectorAll('[data-month-start-anchor="true"]')).find(
-        (el) => el.offsetParent !== null
-      ) || containerEl.querySelector('[data-month-start-anchor="true"]');
-    pendingAllTimeScrollRef.current = false;
-    if (!rowEl) {
+    if (!targetEl) {
+      targetEl =
+        Array.from(containerEl.querySelectorAll('[data-month-start-anchor="true"]')).find(
+          (el) => el.offsetParent !== null
+        ) || containerEl.querySelector('[data-month-start-anchor="true"]');
+    }
+    if (!targetEl) {
       containerEl.scrollTop = 0;
       return;
     }
@@ -370,23 +526,21 @@ export default function PortalInvoicesView({
     const theadHeight =
       theadEl && theadEl.offsetParent !== null ? theadEl.getBoundingClientRect().height : 0;
     const containerRect = containerEl.getBoundingClientRect();
-    const rowRect = rowEl.getBoundingClientRect();
-    const targetScrollTop = Math.max(
+    const rowRect = targetEl.getBoundingClientRect();
+    containerEl.scrollTop = Math.max(
       0,
-      containerEl.scrollTop + (rowRect.top - containerRect.top) - theadHeight
+      Math.round(containerEl.scrollTop + (rowRect.top - containerRect.top) - theadHeight)
     );
-    containerEl.scrollTop = targetScrollTop;
   }, [
     measureAndApplyMaxHeight,
-    isContinuousAllTime,
-    paginatedInvoices,
+    isTableScrollEnabled,
+    filteredInvoices,
+    outsideFilterInvoices,
     monthStartAnchorIdx,
-    filterType,
-    periodPreset,
   ]);
 
   const handleDownloadCsv = () => {
-    if (filteredInvoices.length === 0) return;
+    if (exportInvoices.length === 0) return;
     const dateStr = new Date().toISOString().split("T")[0];
     const header = [
       "Invoice no.",
@@ -404,7 +558,7 @@ export default function PortalInvoicesView({
       "Payment date",
       "Payment date type",
     ];
-    const rows = filteredInvoices.map((inv) => {
+    const rows = exportInvoices.map((inv) => {
       const jobCol = inv.isUnassigned
         ? (inv.isPrePulse ? "Pre-Pulse" : "Unassigned")
         : inv.attachedJobs
@@ -485,7 +639,9 @@ export default function PortalInvoicesView({
     todayYmd,
   });
 
-  const showUnassignedPill = hasAccountingIntegration || filterCounts.unassigned > 0 || filterType === "unassigned";
+  const showUnassignedPill = Boolean(
+    embedded && (hasAccountingIntegration || filterCounts.unassigned > 0 || filterType === "unassigned")
+  );
   const showPrePulseToggle =
     hasPrePulseInvoices &&
     (periodPreset === "all" ||
@@ -748,7 +904,7 @@ export default function PortalInvoicesView({
           className="portal-kpi-card"
           style={{
             background: "#ffffff",
-            border: kpis.needsAttention.totalCount > 0 ? "1px solid #fde68a" : "1px solid #e2e8f0",
+            border: kpis.needsAttention.overdueToSendCount > 0 ? "1px solid #fde68a" : "1px solid #e2e8f0",
             borderRadius: "10px",
             padding: "10px 14px",
             minHeight: "96px",
@@ -795,34 +951,6 @@ export default function PortalInvoicesView({
             >
               <span>Overdue to send ({kpis.needsAttention.overdueToSendCount})</span>
               <span>{fmtMoney(kpis.needsAttention.overdueToSendNet, currencySymbol, thousandsSeparator, 0)}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setFilterType((prev) => (prev === "unassigned" ? "all" : "unassigned"));
-                setCurrentPage(1);
-              }}
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                padding: "4px 8px",
-                borderRadius: "6px",
-                border: filterType === "unassigned" ? "1px solid #ea580c" : "1px solid #e2e8f0",
-                background: filterType === "unassigned"
-                  ? "#ffedd5"
-                  : kpis.needsAttention.unassignedCount > 0
-                    ? "#fff7ed"
-                    : "#f8fafc",
-                color: kpis.needsAttention.unassignedCount > 0 ? "#9a3412" : "#64748b",
-                fontSize: "12px",
-                fontWeight: 600,
-                cursor: "pointer",
-                fontFamily: "inherit",
-              }}
-            >
-              <span>Unassigned ({kpis.needsAttention.unassignedCount})</span>
-              <span>{fmtMoney(kpis.needsAttention.unassignedNet, currencySymbol, thousandsSeparator, 0)}</span>
             </button>
           </div>
         </div>
@@ -875,8 +1003,8 @@ export default function PortalInvoicesView({
               disabled={allDatesActive}
               onChange={(e) => {
                 const nextVal = e.target.value;
-                if (nextVal === "all") {
-                  pendingAllTimeScrollRef.current = true;
+                if (nextVal === "all" && isTableScrollEnabled) {
+                  pendingPreserveAnchorRef.current = { key: null };
                 }
                 setPeriodPreset(nextVal);
                 setCurrentPage(1);
@@ -989,7 +1117,7 @@ export default function PortalInvoicesView({
             <button
               type="button"
               onClick={handleDownloadCsv}
-              disabled={filteredInvoices.length === 0}
+              disabled={exportInvoices.length === 0}
               title="Download CSV"
               style={{
                 display: "inline-flex",
@@ -999,10 +1127,10 @@ export default function PortalInvoicesView({
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
-                color: filteredInvoices.length === 0 ? "#94a3b8" : "#0047AB",
+                color: exportInvoices.length === 0 ? "#94a3b8" : "#0047AB",
                 fontSize: "12.5px",
                 fontWeight: 600,
-                cursor: filteredInvoices.length === 0 ? "not-allowed" : "pointer",
+                cursor: exportInvoices.length === 0 ? "not-allowed" : "pointer",
               }}
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -1041,7 +1169,7 @@ export default function PortalInvoicesView({
         <div className="portal-filter-pills" style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
           {[
             { id: "all", label: `All (${filterCounts.all})` },
-            { id: "none", label: `None (${filterCounts.none})` },
+            { id: "none", label: `Blank status (${filterCounts.none})` },
             { id: "draft", label: `Draft (${filterCounts.draft})` },
             { id: "sent", label: `Sent (${filterCounts.sent})` },
             { id: "partPaid", label: `Part-paid (${filterCounts.partPaid})` },
@@ -1053,7 +1181,15 @@ export default function PortalInvoicesView({
                 key={tab.id}
                 type="button"
                 onClick={() => {
-                  setFilterType(tab.id);
+                  if (tab.id === "paid") {
+                    if (!isTableScrollEnabled) {
+                      captureTopVisibleInvoiceAnchor();
+                    }
+                    setShowPaidInvoices(true);
+                    setFilterType("paid");
+                  } else {
+                    setFilterType(tab.id);
+                  }
                   setCurrentPage(1);
                 }}
                 style={{
@@ -1225,44 +1361,60 @@ export default function PortalInvoicesView({
             </select>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "12.5px", color: "#475569" }}>
-            <span>
-              <strong>{filteredSummary.count}</strong> {filteredSummary.count === 1 ? "invoice" : "invoices"}
-              {" · "}
-              <strong style={{ color: "#0047AB" }}>
-                {fmtMoney(filteredSummary.totalNet, currencySymbol, thousandsSeparator)}
-              </strong>{" "}
-              excl. VAT
-              {" "}
-              <span style={{ color: "#64748b" }}>
-                ({fmtMoney(filteredSummary.totalGross, currencySymbol, thousandsSeparator)} incl. VAT)
-              </span>
-            </span>
-            {filteredSummary.avgDaysToPay !== null && (
-              <span
-                style={{
-                  padding: "2px 8px",
-                  borderRadius: "10px",
-                  fontSize: "11.5px",
-                  fontWeight: 600,
-                  background: "#f0fdf4",
-                  color: "#166534",
-                  border: "1px solid #bbf7d0",
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                fontSize: "12px",
+                fontWeight: showPaidInvoices ? 600 : 500,
+                color: showPaidInvoices ? "#0047AB" : "#475569",
+                cursor: "pointer",
+                userSelect: "none",
+                padding: "4px 8px",
+                borderRadius: "6px",
+                background: showPaidInvoices ? "#eff6ff" : "#ffffff",
+                border: `1px solid ${showPaidInvoices ? "#93c5fd" : "#cbd5e1"}`,
+              }}
+              title="Include paid invoices in the list and enable scrolling into earlier paid invoices"
+            >
+              <input
+                type="checkbox"
+                checked={showPaidInvoices}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  if (checked) {
+                    captureTopVisibleInvoiceAnchor();
+                    setShowPaidInvoices(true);
+                  } else {
+                    pendingPreserveAnchorRef.current = null;
+                    setShowPaidInvoices(false);
+                    if (filterType === "paid") setFilterType("all");
+                  }
+                  setCurrentPage(1);
                 }}
-              >
-                Avg {filteredSummary.avgDaysToPay} days to pay
-              </span>
-            )}
+                style={{
+                  cursor: "pointer",
+                  accentColor: "#0047AB",
+                  width: "13px",
+                  height: "13px",
+                  margin: 0,
+                }}
+              />
+              <span>Show paid invoices</span>
+            </label>
           </div>
         </div>
 
         {/* Table */}
         <div
           ref={tableScrollRef}
+          className="portal-invoices-table-scroll"
           style={{
             overflowX: "auto",
-            overflowY: "auto",
-            maxHeight: tableMaxHeightStyle,
+            overflowY: isTableScrollEnabled ? "auto" : undefined,
+            maxHeight: isTableScrollEnabled ? tableMaxHeightStyle : undefined,
             width: "100%",
             WebkitOverflowScrolling: "touch",
           }}
@@ -1308,9 +1460,9 @@ export default function PortalInvoicesView({
                         width: col.width,
                         fontSize: "12.8px",
                         background: "#0047AB",
-                        position: "sticky",
-                        top: 0,
-                        zIndex: 4,
+                        position: isTableScrollEnabled ? "sticky" : undefined,
+                        top: isTableScrollEnabled ? 0 : undefined,
+                        zIndex: isTableScrollEnabled ? 4 : undefined,
                         whiteSpace: col.wrapHeader ? "normal" : "nowrap",
                         lineHeight: col.wrapHeader ? "1.15" : undefined,
                         cursor: "pointer",
@@ -1335,40 +1487,97 @@ export default function PortalInvoicesView({
             </thead>
 
             <tbody>
-              {paginatedInvoices.length === 0 ? (
+              {filteredInvoices.length === 0 && outsideFilterInvoices.length === 0 ? (
                 <tr>
                   <td colSpan={9} style={{ padding: "3rem", textAlign: "center", color: "#64748b", fontSize: "14px" }}>
                     <div>No invoices match your search or filter criteria.</div>
-                    {!allDatesActive && periodPreset !== "all" && (
-                      <div style={{ marginTop: "8px" }}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            pendingAllTimeScrollRef.current = true;
-                            setPeriodPreset("all");
-                            setFilterType("all");
-                            setSearchTerm("");
-                            setCurrentPage(1);
-                          }}
-                          style={{
-                            padding: "5px 12px",
-                            borderRadius: "6px",
-                            border: "1px solid #cbd5e1",
-                            background: "#f8fafc",
-                            color: "#0047AB",
-                            fontSize: "12.5px",
-                            fontWeight: 600,
-                            cursor: "pointer",
-                          }}
-                        >
-                          Show all time ({windowBounds.label} active)
-                        </button>
+                    {((!showPaidInvoices && filterCounts.paid > 0) || (!allDatesActive && periodPreset !== "all")) && (
+                      <div style={{ marginTop: "8px", display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap", justifyContent: "center" }}>
+                        {!showPaidInvoices && filterCounts.paid > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              pendingPreserveAnchorRef.current = { key: null };
+                              setShowPaidInvoices(true);
+                              setCurrentPage(1);
+                            }}
+                            style={{
+                              padding: "5px 12px",
+                              borderRadius: "6px",
+                              border: "1px solid #cbd5e1",
+                              background: "#f8fafc",
+                              color: "#0047AB",
+                              fontSize: "12.5px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                            }}
+                          >
+                            Show paid invoices ({filterCounts.paid})
+                          </button>
+                        )}
+                        {!allDatesActive && periodPreset !== "all" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isTableScrollEnabled) {
+                                pendingPreserveAnchorRef.current = { key: null };
+                              }
+                              setPeriodPreset("all");
+                              setFilterType("all");
+                              setSearchTerm("");
+                              setCurrentPage(1);
+                            }}
+                            style={{
+                              padding: "5px 12px",
+                              borderRadius: "6px",
+                              border: "1px solid #cbd5e1",
+                              background: "#f8fafc",
+                              color: "#0047AB",
+                              fontSize: "12.5px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                            }}
+                          >
+                            Show all time ({windowBounds.label} active)
+                          </button>
+                        )}
                       </div>
                     )}
                   </td>
                 </tr>
               ) : (
-                paginatedInvoices.map((inv, idx) => {
+                combinedRenderItems.map((item) => {
+                  if (item.kind === "divider") {
+                    const dividerText =
+                      filteredInvoices.length > 0
+                        ? `Outside current filters (${item.outsideCount})${outsideFilterSummaryText ? ` · ${outsideFilterSummaryText}` : ""}`
+                        : `No matches in current filters — showing ${item.outsideCount} ${item.outsideCount === 1 ? "match" : "matches"} outside current filters${outsideFilterSummaryText ? ` (${outsideFilterSummaryText})` : ""}`;
+                    return (
+                      <tr
+                        key="search-outside-divider"
+                        data-search-outside-divider="true"
+                        style={{
+                          background: "#f1f5f9",
+                          borderTop: filteredInvoices.length > 0 ? "2px solid #cbd5e1" : "none",
+                          borderBottom: "1px solid #cbd5e1",
+                        }}
+                      >
+                        <td
+                          colSpan={9}
+                          style={{
+                            padding: "6px 12px",
+                            fontSize: "11.5px",
+                            fontWeight: 600,
+                            color: "#475569",
+                          }}
+                        >
+                          {dividerText}
+                        </td>
+                      </tr>
+                    );
+                  }
+
+                  const { inv, isOutsideFilter, outsideReasons, inFilterIdx, zebraIdx: idx } = item;
                   const statusPill = getStatusPill(inv.status === "None" ? "" : inv.status);
                   const nativeSym = getCurrencySymbolFromCode(inv.currencyCode, currencySymbol);
                   const primaryAttJob = inv.attachedJobs?.[0] || null;
@@ -1382,23 +1591,34 @@ export default function PortalInvoicesView({
                     (noteSum?.openNotifyCount || 0) > 0 ||
                     (noteSum?.unreadReplyCount || 0) > 0
                   );
+                  const extraReasons = isOutsideFilter
+                    ? outsideReasons.filter(
+                        (r) =>
+                          r !== "paid invoices" &&
+                          r !== "pre-Pulse invoices" &&
+                          r !== "blank status" &&
+                          !r.endsWith(" status")
+                      )
+                    : [];
+                  const baseRowBg = isOutsideFilter ? "#f8fafc" : idx % 2 === 0 ? "#ffffff" : "#fbfcfe";
 
                   return (
                     <tr
                       key={inv.id}
-                      data-month-start-anchor={isContinuousAllTime && idx === monthStartAnchorIdx ? "true" : undefined}
-                      className="pulse-note-row"
+                      data-scroll-anchor-key={inv.id}
+                      data-month-start-anchor={!isOutsideFilter && isTableScrollEnabled && inFilterIdx === monthStartAnchorIdx ? "true" : undefined}
+                      className={isOutsideFilter ? "pulse-note-row search-outside-filter-row" : "pulse-note-row"}
                       onClick={() => setSelectedModalRef({ id: inv.id, invoiceNo: inv.invoiceNo })}
                       style={{
                         borderBottom: "1px solid #f1f5f9",
                         cursor: "pointer",
-                        background: idx % 2 === 0 ? "#ffffff" : "#fbfcfe",
+                        background: baseRowBg,
                       }}
                       onMouseEnter={(e) => {
                         e.currentTarget.style.backgroundColor = "rgba(0, 71, 171, 0.04)";
                       }}
                       onMouseLeave={(e) => {
-                        e.currentTarget.style.backgroundColor = idx % 2 === 0 ? "#ffffff" : "#fbfcfe";
+                        e.currentTarget.style.backgroundColor = baseRowBg;
                       }}
                     >
                       {/* 1. Invoice no. */}
@@ -1704,6 +1924,23 @@ export default function PortalInvoicesView({
                               {inv.overdueToSendDays}d to send
                             </span>
                           )}
+                          {extraReasons.map((reason) => (
+                            <span
+                              key={reason}
+                              style={{
+                                padding: "1px 6px",
+                                borderRadius: "8px",
+                                fontSize: "10px",
+                                fontWeight: 600,
+                                background: "#f1f5f9",
+                                color: "#475569",
+                                border: "1px solid #cbd5e1",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {reason}
+                            </span>
+                          ))}
                         </div>
                       </td>
 
@@ -1743,38 +1980,89 @@ export default function PortalInvoicesView({
 
           {/* Dedicated Mobile Card View (<= 768px) */}
           <div className="portal-mobile-card-list">
-            {paginatedInvoices.length === 0 ? (
+            {filteredInvoices.length === 0 && outsideFilterInvoices.length === 0 ? (
               <div style={{ padding: "2.25rem 1rem", textAlign: "center", color: "#64748b", fontSize: "13.5px" }}>
                 <div>No invoices match your search or filter criteria.</div>
-                {!allDatesActive && periodPreset !== "all" && (
-                  <div style={{ marginTop: "8px" }}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        pendingAllTimeScrollRef.current = true;
-                        setPeriodPreset("all");
-                        setFilterType("all");
-                        setSearchTerm("");
-                        setCurrentPage(1);
-                      }}
-                      style={{
-                        padding: "6px 12px",
-                        borderRadius: "6px",
-                        border: "1px solid #cbd5e1",
-                        background: "#f8fafc",
-                        color: "#0047AB",
-                        fontSize: "12.5px",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      Show all time ({windowBounds.label} active)
-                    </button>
+                {((!showPaidInvoices && filterCounts.paid > 0) || (!allDatesActive && periodPreset !== "all")) && (
+                  <div style={{ marginTop: "8px", display: "flex", flexWrap: "wrap", gap: "8px", justifyContent: "center" }}>
+                    {!showPaidInvoices && filterCounts.paid > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          pendingPreserveAnchorRef.current = { key: null };
+                          setShowPaidInvoices(true);
+                          setCurrentPage(1);
+                        }}
+                        style={{
+                          padding: "6px 12px",
+                          borderRadius: "6px",
+                          border: "1px solid #cbd5e1",
+                          background: "#f8fafc",
+                          color: "#0047AB",
+                          fontSize: "12.5px",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Show paid invoices ({filterCounts.paid})
+                      </button>
+                    )}
+                    {!allDatesActive && periodPreset !== "all" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isTableScrollEnabled) {
+                            pendingPreserveAnchorRef.current = { key: null };
+                          }
+                          setPeriodPreset("all");
+                          setFilterType("all");
+                          setSearchTerm("");
+                          setCurrentPage(1);
+                        }}
+                        style={{
+                          padding: "6px 12px",
+                          borderRadius: "6px",
+                          border: "1px solid #cbd5e1",
+                          background: "#f8fafc",
+                          color: "#0047AB",
+                          fontSize: "12.5px",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Show all time ({windowBounds.label} active)
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
             ) : (
-              paginatedInvoices.map((inv, idx) => {
+              combinedRenderItems.map((item, renderIdx) => {
+                if (item.kind === "divider") {
+                  const dividerText =
+                    filteredInvoices.length > 0
+                      ? `Outside current filters (${item.outsideCount})${outsideFilterSummaryText ? ` · ${outsideFilterSummaryText}` : ""}`
+                      : `No matches in current filters — showing ${item.outsideCount} ${item.outsideCount === 1 ? "match" : "matches"} outside current filters${outsideFilterSummaryText ? ` (${outsideFilterSummaryText})` : ""}`;
+                  return (
+                    <div
+                      key="m-search-outside-divider"
+                      data-search-outside-divider="true"
+                      style={{
+                        padding: "8px 14px",
+                        background: "#f1f5f9",
+                        borderTop: filteredInvoices.length > 0 ? "2px solid #cbd5e1" : "none",
+                        borderBottom: "1px solid #cbd5e1",
+                        fontSize: "11.5px",
+                        fontWeight: 600,
+                        color: "#475569",
+                      }}
+                    >
+                      {dividerText}
+                    </div>
+                  );
+                }
+
+                const { inv, isOutsideFilter, outsideReasons, inFilterIdx, zebraIdx: idx } = item;
                 const statusPill = getStatusPill(inv.status === "None" ? "" : inv.status);
                 const nativeSym = getCurrencySymbolFromCode(inv.currencyCode, currencySymbol);
                 const primaryAttJob = inv.attachedJobs?.[0] || null;
@@ -1783,16 +2071,26 @@ export default function PortalInvoicesView({
                   ? buildInvoiceNoteKey(primaryRawJob, { ref: inv.invoiceNo || primaryAttJob.slots?.[0]?.ref || "" }, (primaryAttJob.slots?.[0]?.slotIndex ?? 0) + 1)
                   : `invoice:ref:${normalizeInvRefKey(inv.invoiceNo || inv.id)}`;
                 const noteSum = getEntitySummary(noteKey);
+                const extraReasons = isOutsideFilter
+                  ? outsideReasons.filter(
+                      (r) =>
+                        r !== "paid invoices" &&
+                        r !== "pre-Pulse invoices" &&
+                        r !== "blank status" &&
+                        !r.endsWith(" status")
+                    )
+                  : [];
 
                 return (
                   <div
                     key={`m-${inv.id}`}
-                    data-month-start-anchor={isContinuousAllTime && idx === monthStartAnchorIdx ? "true" : undefined}
+                    data-month-start-anchor={!isOutsideFilter && isTableScrollEnabled && inFilterIdx === monthStartAnchorIdx ? "true" : undefined}
+                    className={isOutsideFilter ? "search-outside-filter-row" : undefined}
                     onClick={() => setSelectedModalRef({ id: inv.id, invoiceNo: inv.invoiceNo })}
                     style={{
                       padding: "12px 14px",
-                      borderBottom: idx === paginatedInvoices.length - 1 ? "none" : "1px solid #e2e8f0",
-                      background: idx % 2 === 0 ? "#ffffff" : "#fbfcfe",
+                      borderBottom: renderIdx === combinedRenderItems.length - 1 ? "none" : "1px solid #e2e8f0",
+                      background: isOutsideFilter ? "#f8fafc" : idx % 2 === 0 ? "#ffffff" : "#fbfcfe",
                       display: "flex",
                       flexDirection: "column",
                       gap: "6px",
@@ -1931,6 +2229,23 @@ export default function PortalInvoicesView({
                             {inv.overdueToSendDays}d to send
                           </span>
                         )}
+                        {extraReasons.map((reason) => (
+                          <span
+                            key={reason}
+                            style={{
+                              padding: "1px 6px",
+                              borderRadius: "8px",
+                              fontSize: "10px",
+                              fontWeight: 600,
+                              background: "#f1f5f9",
+                              color: "#475569",
+                              border: "1px solid #cbd5e1",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {reason}
+                          </span>
+                        ))}
                       </div>
                     </div>
 
@@ -2157,9 +2472,20 @@ export default function PortalInvoicesView({
         .portal-mobile-card-list {
           display: none;
         }
+        .search-outside-filter-row {
+          opacity: 0.78;
+          transition: opacity 0.15s ease;
+        }
+        .search-outside-filter-row:hover {
+          opacity: 1;
+        }
         @media (max-width: 768px) {
           .portal-desktop-table {
             display: none !important;
+          }
+          .portal-invoices-table-scroll {
+            overflow-y: visible !important;
+            max-height: none !important;
           }
           .portal-mobile-card-list {
             display: flex !important;

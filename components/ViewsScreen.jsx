@@ -10,6 +10,10 @@ import PortalOutgoingsView from "./portal/PortalOutgoingsView";
 import PortalSalariesView from "./portal/PortalSalariesView";
 import PortalNBToFindView from "./portal/PortalNBToFindView";
 import BudgetView from "./portal/BudgetView";
+import { subscribeClientDataChanged, doesSyncEventMatchClient } from "../utils/clientDataSync";
+
+const VIEWS_STALE_AFTER_MS = 45000;
+const SWR_FOLLOWUP_DELAY_MS = 1500;
 
 const TABS = [
   { id: "fyPerformance", label: "FY performance" },
@@ -71,6 +75,47 @@ export default function ViewsScreen({
     budget: {},
     directCosts: {},
   });
+  const cacheMetaRef = useRef({
+    payload: {},
+    perf: {},
+    cash: {},
+    keyData: {},
+    budget: {},
+    directCosts: {},
+  });
+  const pendingCrossTabSyncRef = useRef(false);
+  const swrFollowUpTimersRef = useRef({});
+  const selectedClientRef = useRef(selectedClient);
+  selectedClientRef.current = selectedClient;
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+
+  const clearAllSwrTimers = useCallback(() => {
+    const timers = swrFollowUpTimersRef.current || {};
+    for (const k of Object.keys(timers)) {
+      if (timers[k]) clearTimeout(timers[k]);
+      delete timers[k];
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearAllSwrTimers();
+    };
+  }, [clearAllSwrTimers]);
+
+  const scheduleViewsSwrFollowUp = useCallback((bucket, cid, client, fetcherFn) => {
+    if (!bucket || !cid || !client || typeof fetcherFn !== "function") return;
+    const tKey = `${bucket}:${cid}`;
+    if (swrFollowUpTimersRef.current[tKey]) {
+      clearTimeout(swrFollowUpTimersRef.current[tKey]);
+    }
+    swrFollowUpTimersRef.current[tKey] = setTimeout(() => {
+      delete swrFollowUpTimersRef.current[tKey];
+      if (getClientId(selectedClientRef.current) !== cid) return;
+      fetcherFn(client, false, true, { forceNetwork: true, isSwrFollowUp: true });
+    }, SWR_FOLLOWUP_DELAY_MS);
+  }, [getClientId]);
 
   // Loading States
   const [loadingPayload, setLoadingPayload] = useState(false);
@@ -119,34 +164,53 @@ export default function ViewsScreen({
   };
 
   // --- API DATA FETCHERS ---
-  const fetchPayload = useCallback(async (client, bypassCache = false, silent = false) => {
+  const fetchPayload = useCallback(async (client, bypassCache = false, silent = false, options = {}) => {
     const cid = getClientId(client);
     if (!cid) return;
 
-    const cached = !bypassCache ? (cacheRef.current.payload[cid] || getCachedClientData(cid, "portal_payload")?.data) : null;
-    if (cached) {
-      cacheRef.current.payload[cid] = cached;
-      setPayloadCache((prev) => (prev[cid] === cached ? prev : { ...prev, [cid]: cached }));
+    const forceNetwork = Boolean(options?.forceNetwork);
+    const localCached = !bypassCache ? cacheRef.current.payload[cid] : null;
+    const localTs = cacheMetaRef.current.payload[cid] || 0;
+    const localFresh = Boolean(localCached && localTs > 0 && Date.now() - localTs < VIEWS_STALE_AFTER_MS);
+    if (!forceNetwork && localFresh) {
+      setPayloadCache((prev) => (prev[cid] === localCached ? prev : { ...prev, [cid]: localCached }));
       if (!silent) setLoadingPayload(false);
-      return cached;
+      return localCached;
     }
 
-    if (!silent) {
+    const globalEntry = !bypassCache ? getCachedClientData(cid, "portal_payload", VIEWS_STALE_AFTER_MS) : null;
+    if (!forceNetwork && globalEntry && !globalEntry.isStale) {
+      cacheRef.current.payload[cid] = globalEntry.data;
+      cacheMetaRef.current.payload[cid] = globalEntry.timestamp || Date.now();
+      setPayloadCache((prev) => (prev[cid] === globalEntry.data ? prev : { ...prev, [cid]: globalEntry.data }));
+      if (!silent) setLoadingPayload(false);
+      return globalEntry.data;
+    }
+
+    const staleSeed = localCached || globalEntry?.data || null;
+    if (staleSeed) {
+      cacheRef.current.payload[cid] = staleSeed;
+      setPayloadCache((prev) => (prev[cid] === staleSeed ? prev : { ...prev, [cid]: staleSeed }));
+    }
+    const effectiveSilent = Boolean(silent || staleSeed);
+
+    if (!effectiveSilent) {
       setLoadingPayload(true);
       setPayloadError(null);
     }
 
-    if (!bypassCache && typeof getInFlightPrefetch === "function") {
+    if (!bypassCache && !forceNetwork && typeof getInFlightPrefetch === "function") {
       const inFlight = getInFlightPrefetch(`portal_payload_${cid}`);
       if (inFlight) {
         try {
           await inFlight;
-          const fresh = getCachedClientData(cid, "portal_payload")?.data;
-          if (fresh) {
-            cacheRef.current.payload[cid] = fresh;
-            setPayloadCache((prev) => (prev[cid] === fresh ? prev : { ...prev, [cid]: fresh }));
-            if (!silent) setLoadingPayload(false);
-            return fresh;
+          const fresh = getCachedClientData(cid, "portal_payload", VIEWS_STALE_AFTER_MS);
+          if (fresh && !fresh.isStale) {
+            cacheRef.current.payload[cid] = fresh.data;
+            cacheMetaRef.current.payload[cid] = fresh.timestamp || Date.now();
+            setPayloadCache((prev) => (prev[cid] === fresh.data ? prev : { ...prev, [cid]: fresh.data }));
+            if (!effectiveSilent) setLoadingPayload(false);
+            return fresh.data;
           }
         } catch { }
       }
@@ -160,44 +224,69 @@ export default function ViewsScreen({
         cacheRef.current.payload[cid] = data.payload;
         setCachedClientData(cid, "portal_payload", data.payload);
         setPayloadCache((prev) => ({ ...prev, [cid]: data.payload }));
+        if (data.staleRevalidating && !bypassCache && !options?.isSwrFollowUp) {
+          cacheMetaRef.current.payload[cid] = 0;
+          scheduleViewsSwrFollowUp("payload", cid, client, fetchPayload);
+        } else {
+          cacheMetaRef.current.payload[cid] = Date.now();
+        }
         return data.payload;
       }
     } catch (err) {
       console.error("Payload fetch error:", err);
-      if (!silent) setPayloadError(err.message || "Failed to load client payload");
+      if (!effectiveSilent) setPayloadError(err.message || "Failed to load client payload");
     } finally {
-      if (!silent) setLoadingPayload(false);
+      if (!effectiveSilent) setLoadingPayload(false);
     }
-  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
 
-  const fetchPerformance = useCallback(async (client, bypassCache = false, silent = false) => {
+  const fetchPerformance = useCallback(async (client, bypassCache = false, silent = false, options = {}) => {
     const cid = getClientId(client);
     if (!cid) return;
 
-    const cached = !bypassCache ? (cacheRef.current.perf[cid] || getCachedClientData(cid, "portal_perf")?.data) : null;
-    if (cached) {
-      cacheRef.current.perf[cid] = cached;
-      setPerfCache((prev) => (prev[cid] === cached ? prev : { ...prev, [cid]: cached }));
+    const forceNetwork = Boolean(options?.forceNetwork);
+    const localCached = !bypassCache ? cacheRef.current.perf[cid] : null;
+    const localTs = cacheMetaRef.current.perf[cid] || 0;
+    const localFresh = Boolean(localCached && localTs > 0 && Date.now() - localTs < VIEWS_STALE_AFTER_MS);
+    if (!forceNetwork && localFresh) {
+      setPerfCache((prev) => (prev[cid] === localCached ? prev : { ...prev, [cid]: localCached }));
       if (!silent) setLoadingPerf(false);
-      return cached;
+      return localCached;
     }
 
-    if (!silent) {
+    const globalEntry = !bypassCache ? getCachedClientData(cid, "portal_perf", VIEWS_STALE_AFTER_MS) : null;
+    if (!forceNetwork && globalEntry && !globalEntry.isStale) {
+      cacheRef.current.perf[cid] = globalEntry.data;
+      cacheMetaRef.current.perf[cid] = globalEntry.timestamp || Date.now();
+      setPerfCache((prev) => (prev[cid] === globalEntry.data ? prev : { ...prev, [cid]: globalEntry.data }));
+      if (!silent) setLoadingPerf(false);
+      return globalEntry.data;
+    }
+
+    const staleSeed = localCached || globalEntry?.data || null;
+    if (staleSeed) {
+      cacheRef.current.perf[cid] = staleSeed;
+      setPerfCache((prev) => (prev[cid] === staleSeed ? prev : { ...prev, [cid]: staleSeed }));
+    }
+    const effectiveSilent = Boolean(silent || staleSeed);
+
+    if (!effectiveSilent) {
       setLoadingPerf(true);
       setPerfError(null);
     }
 
-    if (!bypassCache && typeof getInFlightPrefetch === "function") {
+    if (!bypassCache && !forceNetwork && typeof getInFlightPrefetch === "function") {
       const inFlight = getInFlightPrefetch(`portal_perf_${cid}`);
       if (inFlight) {
         try {
           await inFlight;
-          const fresh = getCachedClientData(cid, "portal_perf")?.data;
-          if (fresh) {
-            cacheRef.current.perf[cid] = fresh;
-            setPerfCache((prev) => (prev[cid] === fresh ? prev : { ...prev, [cid]: fresh }));
-            if (!silent) setLoadingPerf(false);
-            return fresh;
+          const fresh = getCachedClientData(cid, "portal_perf", VIEWS_STALE_AFTER_MS);
+          if (fresh && !fresh.isStale) {
+            cacheRef.current.perf[cid] = fresh.data;
+            cacheMetaRef.current.perf[cid] = fresh.timestamp || Date.now();
+            setPerfCache((prev) => (prev[cid] === fresh.data ? prev : { ...prev, [cid]: fresh.data }));
+            if (!effectiveSilent) setLoadingPerf(false);
+            return fresh.data;
           }
         } catch { }
       }
@@ -211,46 +300,71 @@ export default function ViewsScreen({
         cacheRef.current.perf[cid] = data.data;
         setCachedClientData(cid, "portal_perf", data.data);
         setPerfCache((prev) => ({ ...prev, [cid]: data.data }));
+        if (data.staleRevalidating && !bypassCache && !options?.isSwrFollowUp) {
+          cacheMetaRef.current.perf[cid] = 0;
+          scheduleViewsSwrFollowUp("perf", cid, client, fetchPerformance);
+        } else {
+          cacheMetaRef.current.perf[cid] = Date.now();
+        }
         return data.data;
-      } else if (!silent) {
+      } else if (!effectiveSilent) {
         throw new Error(data.error || "Failed to load performance data");
       }
     } catch (err) {
       console.error("Performance fetch error:", err);
-      if (!silent) setPerfError(err.message || "Failed to load performance data");
+      if (!effectiveSilent) setPerfError(err.message || "Failed to load performance data");
     } finally {
-      if (!silent) setLoadingPerf(false);
+      if (!effectiveSilent) setLoadingPerf(false);
     }
-  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
 
-  const fetchCashflow = useCallback(async (client, bypassCache = false, silent = false) => {
+  const fetchCashflow = useCallback(async (client, bypassCache = false, silent = false, options = {}) => {
     const cid = getClientId(client);
     if (!cid) return;
 
-    const cached = !bypassCache ? (cacheRef.current.cash[cid] || getCachedClientData(cid, "portal_cash")?.data) : null;
-    if (cached) {
-      cacheRef.current.cash[cid] = cached;
-      setCashCache((prev) => (prev[cid] === cached ? prev : { ...prev, [cid]: cached }));
+    const forceNetwork = Boolean(options?.forceNetwork);
+    const localCached = !bypassCache ? cacheRef.current.cash[cid] : null;
+    const localTs = cacheMetaRef.current.cash[cid] || 0;
+    const localFresh = Boolean(localCached && localTs > 0 && Date.now() - localTs < VIEWS_STALE_AFTER_MS);
+    if (!forceNetwork && localFresh) {
+      setCashCache((prev) => (prev[cid] === localCached ? prev : { ...prev, [cid]: localCached }));
       if (!silent) setLoadingCash(false);
-      return cached;
+      return localCached;
     }
 
-    if (!silent) {
+    const globalEntry = !bypassCache ? getCachedClientData(cid, "portal_cash", VIEWS_STALE_AFTER_MS) : null;
+    if (!forceNetwork && globalEntry && !globalEntry.isStale) {
+      cacheRef.current.cash[cid] = globalEntry.data;
+      cacheMetaRef.current.cash[cid] = globalEntry.timestamp || Date.now();
+      setCashCache((prev) => (prev[cid] === globalEntry.data ? prev : { ...prev, [cid]: globalEntry.data }));
+      if (!silent) setLoadingCash(false);
+      return globalEntry.data;
+    }
+
+    const staleSeed = localCached || globalEntry?.data || null;
+    if (staleSeed) {
+      cacheRef.current.cash[cid] = staleSeed;
+      setCashCache((prev) => (prev[cid] === staleSeed ? prev : { ...prev, [cid]: staleSeed }));
+    }
+    const effectiveSilent = Boolean(silent || staleSeed);
+
+    if (!effectiveSilent) {
       setLoadingCash(true);
       setCashError(null);
     }
 
-    if (!bypassCache && typeof getInFlightPrefetch === "function") {
+    if (!bypassCache && !forceNetwork && typeof getInFlightPrefetch === "function") {
       const inFlight = getInFlightPrefetch(`portal_cash_${cid}`);
       if (inFlight) {
         try {
           await inFlight;
-          const fresh = getCachedClientData(cid, "portal_cash")?.data;
-          if (fresh) {
-            cacheRef.current.cash[cid] = fresh;
-            setCashCache((prev) => (prev[cid] === fresh ? prev : { ...prev, [cid]: fresh }));
-            if (!silent) setLoadingCash(false);
-            return fresh;
+          const fresh = getCachedClientData(cid, "portal_cash", VIEWS_STALE_AFTER_MS);
+          if (fresh && !fresh.isStale) {
+            cacheRef.current.cash[cid] = fresh.data;
+            cacheMetaRef.current.cash[cid] = fresh.timestamp || Date.now();
+            setCashCache((prev) => (prev[cid] === fresh.data ? prev : { ...prev, [cid]: fresh.data }));
+            if (!effectiveSilent) setLoadingCash(false);
+            return fresh.data;
           }
         } catch { }
       }
@@ -264,46 +378,71 @@ export default function ViewsScreen({
         cacheRef.current.cash[cid] = data.data;
         setCachedClientData(cid, "portal_cash", data.data);
         setCashCache((prev) => ({ ...prev, [cid]: data.data }));
+        if (data.staleRevalidating && !bypassCache && !options?.isSwrFollowUp) {
+          cacheMetaRef.current.cash[cid] = 0;
+          scheduleViewsSwrFollowUp("cash", cid, client, fetchCashflow);
+        } else {
+          cacheMetaRef.current.cash[cid] = Date.now();
+        }
         return data.data;
-      } else if (!silent) {
+      } else if (!effectiveSilent) {
         throw new Error(data.error || "Failed to load cashflow data");
       }
     } catch (err) {
       console.error("Cashflow fetch error:", err);
-      if (!silent) setCashError(err.message || "Failed to load cashflow data");
+      if (!effectiveSilent) setCashError(err.message || "Failed to load cashflow data");
     } finally {
-      if (!silent) setLoadingCash(false);
+      if (!effectiveSilent) setLoadingCash(false);
     }
-  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
 
-  const fetchKeyData = useCallback(async (client, bypassCache = false, silent = false) => {
+  const fetchKeyData = useCallback(async (client, bypassCache = false, silent = false, options = {}) => {
     const cid = getClientId(client);
     if (!cid) return;
 
-    const cached = !bypassCache ? (cacheRef.current.keyData[cid] || getCachedClientData(cid, "portal_key_data")?.data) : null;
-    if (cached) {
-      cacheRef.current.keyData[cid] = cached;
-      setKeyDataCache((prev) => (prev[cid] === cached ? prev : { ...prev, [cid]: cached }));
+    const forceNetwork = Boolean(options?.forceNetwork);
+    const localCached = !bypassCache ? cacheRef.current.keyData[cid] : null;
+    const localTs = cacheMetaRef.current.keyData[cid] || 0;
+    const localFresh = Boolean(localCached && localTs > 0 && Date.now() - localTs < VIEWS_STALE_AFTER_MS);
+    if (!forceNetwork && localFresh) {
+      setKeyDataCache((prev) => (prev[cid] === localCached ? prev : { ...prev, [cid]: localCached }));
       if (!silent) setLoadingKeyData(false);
-      return cached;
+      return localCached;
     }
 
-    if (!silent) {
+    const globalEntry = !bypassCache ? getCachedClientData(cid, "portal_key_data", VIEWS_STALE_AFTER_MS) : null;
+    if (!forceNetwork && globalEntry && !globalEntry.isStale) {
+      cacheRef.current.keyData[cid] = globalEntry.data;
+      cacheMetaRef.current.keyData[cid] = globalEntry.timestamp || Date.now();
+      setKeyDataCache((prev) => (prev[cid] === globalEntry.data ? prev : { ...prev, [cid]: globalEntry.data }));
+      if (!silent) setLoadingKeyData(false);
+      return globalEntry.data;
+    }
+
+    const staleSeed = localCached || globalEntry?.data || null;
+    if (staleSeed) {
+      cacheRef.current.keyData[cid] = staleSeed;
+      setKeyDataCache((prev) => (prev[cid] === staleSeed ? prev : { ...prev, [cid]: staleSeed }));
+    }
+    const effectiveSilent = Boolean(silent || staleSeed);
+
+    if (!effectiveSilent) {
       setLoadingKeyData(true);
       setKeyDataError(null);
     }
 
-    if (!bypassCache && typeof getInFlightPrefetch === "function") {
+    if (!bypassCache && !forceNetwork && typeof getInFlightPrefetch === "function") {
       const inFlight = getInFlightPrefetch(`portal_key_${cid}`);
       if (inFlight) {
         try {
           await inFlight;
-          const fresh = getCachedClientData(cid, "portal_key_data")?.data;
-          if (fresh) {
-            cacheRef.current.keyData[cid] = fresh;
-            setKeyDataCache((prev) => (prev[cid] === fresh ? prev : { ...prev, [cid]: fresh }));
-            if (!silent) setLoadingKeyData(false);
-            return fresh;
+          const fresh = getCachedClientData(cid, "portal_key_data", VIEWS_STALE_AFTER_MS);
+          if (fresh && !fresh.isStale) {
+            cacheRef.current.keyData[cid] = fresh.data;
+            cacheMetaRef.current.keyData[cid] = fresh.timestamp || Date.now();
+            setKeyDataCache((prev) => (prev[cid] === fresh.data ? prev : { ...prev, [cid]: fresh.data }));
+            if (!effectiveSilent) setLoadingKeyData(false);
+            return fresh.data;
           }
         } catch { }
       }
@@ -317,46 +456,71 @@ export default function ViewsScreen({
         cacheRef.current.keyData[cid] = data.data;
         setCachedClientData(cid, "portal_key_data", data.data);
         setKeyDataCache((prev) => ({ ...prev, [cid]: data.data }));
+        if (data.staleRevalidating && !bypassCache && !options?.isSwrFollowUp) {
+          cacheMetaRef.current.keyData[cid] = 0;
+          scheduleViewsSwrFollowUp("keyData", cid, client, fetchKeyData);
+        } else {
+          cacheMetaRef.current.keyData[cid] = Date.now();
+        }
         return data.data;
-      } else if (!silent) {
+      } else if (!effectiveSilent) {
         throw new Error(data.error || "Failed to load key data");
       }
     } catch (err) {
       console.error("Key data fetch error:", err);
-      if (!silent) setKeyDataError(err.message || "Failed to load key data");
+      if (!effectiveSilent) setKeyDataError(err.message || "Failed to load key data");
     } finally {
-      if (!silent) setLoadingKeyData(false);
+      if (!effectiveSilent) setLoadingKeyData(false);
     }
-  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
 
-  const fetchBudget = useCallback(async (client, bypassCache = false, silent = false) => {
+  const fetchBudget = useCallback(async (client, bypassCache = false, silent = false, options = {}) => {
     const cid = getClientId(client);
     if (!cid) return;
 
-    const cached = !bypassCache ? (cacheRef.current.budget[cid] || getCachedClientData(cid, "portal_budget")?.data) : null;
-    if (cached) {
-      cacheRef.current.budget[cid] = cached;
-      setBudgetCache((prev) => (prev[cid] === cached ? prev : { ...prev, [cid]: cached }));
+    const forceNetwork = Boolean(options?.forceNetwork);
+    const localCached = !bypassCache ? cacheRef.current.budget[cid] : null;
+    const localTs = cacheMetaRef.current.budget[cid] || 0;
+    const localFresh = Boolean(localCached && localTs > 0 && Date.now() - localTs < VIEWS_STALE_AFTER_MS);
+    if (!forceNetwork && localFresh) {
+      setBudgetCache((prev) => (prev[cid] === localCached ? prev : { ...prev, [cid]: localCached }));
       if (!silent) setLoadingBudget(false);
-      return cached;
+      return localCached;
     }
 
-    if (!silent) {
+    const globalEntry = !bypassCache ? getCachedClientData(cid, "portal_budget", VIEWS_STALE_AFTER_MS) : null;
+    if (!forceNetwork && globalEntry && !globalEntry.isStale) {
+      cacheRef.current.budget[cid] = globalEntry.data;
+      cacheMetaRef.current.budget[cid] = globalEntry.timestamp || Date.now();
+      setBudgetCache((prev) => (prev[cid] === globalEntry.data ? prev : { ...prev, [cid]: globalEntry.data }));
+      if (!silent) setLoadingBudget(false);
+      return globalEntry.data;
+    }
+
+    const staleSeed = localCached || globalEntry?.data || null;
+    if (staleSeed) {
+      cacheRef.current.budget[cid] = staleSeed;
+      setBudgetCache((prev) => (prev[cid] === staleSeed ? prev : { ...prev, [cid]: staleSeed }));
+    }
+    const effectiveSilent = Boolean(silent || staleSeed);
+
+    if (!effectiveSilent) {
       setLoadingBudget(true);
       setBudgetError(null);
     }
 
-    if (!bypassCache && typeof getInFlightPrefetch === "function") {
+    if (!bypassCache && !forceNetwork && typeof getInFlightPrefetch === "function") {
       const inFlight = getInFlightPrefetch(`portal_budget_${cid}`);
       if (inFlight) {
         try {
           await inFlight;
-          const fresh = getCachedClientData(cid, "portal_budget")?.data;
-          if (fresh) {
-            cacheRef.current.budget[cid] = fresh;
-            setBudgetCache((prev) => (prev[cid] === fresh ? prev : { ...prev, [cid]: fresh }));
-            if (!silent) setLoadingBudget(false);
-            return fresh;
+          const fresh = getCachedClientData(cid, "portal_budget", VIEWS_STALE_AFTER_MS);
+          if (fresh && !fresh.isStale) {
+            cacheRef.current.budget[cid] = fresh.data;
+            cacheMetaRef.current.budget[cid] = fresh.timestamp || Date.now();
+            setBudgetCache((prev) => (prev[cid] === fresh.data ? prev : { ...prev, [cid]: fresh.data }));
+            if (!effectiveSilent) setLoadingBudget(false);
+            return fresh.data;
           }
         } catch { }
       }
@@ -369,30 +533,44 @@ export default function ViewsScreen({
         cacheRef.current.budget[cid] = data.data;
         setCachedClientData(cid, "portal_budget", data.data);
         setBudgetCache((prev) => ({ ...prev, [cid]: data.data }));
+        if (data.staleRevalidating && !bypassCache && !options?.isSwrFollowUp) {
+          cacheMetaRef.current.budget[cid] = 0;
+          scheduleViewsSwrFollowUp("budget", cid, client, fetchBudget);
+        } else {
+          cacheMetaRef.current.budget[cid] = Date.now();
+        }
         return data.data;
-      } else if (!silent) {
+      } else if (!effectiveSilent) {
         throw new Error(data.error || "Failed to load budget data");
       }
     } catch (err) {
       console.error("Budget fetch error:", err);
-      if (!silent) setBudgetError(err.message || "Failed to load budget data");
+      if (!effectiveSilent) setBudgetError(err.message || "Failed to load budget data");
     } finally {
-      if (!silent) setLoadingBudget(false);
+      if (!effectiveSilent) setLoadingBudget(false);
     }
-  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
 
-  const fetchDirectCosts = useCallback(async (client, bypassCache = false, silent = false) => {
+  const fetchDirectCosts = useCallback(async (client, bypassCache = false, silent = false, options = {}) => {
     const cid = getClientId(client);
     if (!cid) return;
 
-    const cached = !bypassCache ? cacheRef.current.directCosts[cid] : null;
-    if (cached) {
-      setDirectCostsCache((prev) => (prev[cid] === cached ? prev : { ...prev, [cid]: cached }));
+    const forceNetwork = Boolean(options?.forceNetwork);
+    const localCached = !bypassCache ? cacheRef.current.directCosts[cid] : null;
+    const localTs = cacheMetaRef.current.directCosts[cid] || 0;
+    const localFresh = Boolean(localCached && localTs > 0 && Date.now() - localTs < VIEWS_STALE_AFTER_MS);
+    if (!forceNetwork && localFresh) {
+      setDirectCostsCache((prev) => (prev[cid] === localCached ? prev : { ...prev, [cid]: localCached }));
       if (!silent) setLoadingDirectCosts(false);
-      return cached;
+      return localCached;
     }
 
-    if (!silent) {
+    if (localCached) {
+      setDirectCostsCache((prev) => (prev[cid] === localCached ? prev : { ...prev, [cid]: localCached }));
+    }
+    const effectiveSilent = Boolean(silent || localCached);
+
+    if (!effectiveSilent) {
       setLoadingDirectCosts(true);
       setDirectCostsError(null);
     }
@@ -404,17 +582,23 @@ export default function ViewsScreen({
       if (data.success && data.data) {
         cacheRef.current.directCosts[cid] = data.data;
         setDirectCostsCache((prev) => ({ ...prev, [cid]: data.data }));
+        if (data.staleRevalidating && !bypassCache && !options?.isSwrFollowUp) {
+          cacheMetaRef.current.directCosts[cid] = 0;
+          scheduleViewsSwrFollowUp("directCosts", cid, client, fetchDirectCosts);
+        } else {
+          cacheMetaRef.current.directCosts[cid] = Date.now();
+        }
         return data.data;
-      } else if (!silent) {
+      } else if (!effectiveSilent) {
         throw new Error(data.error || "Failed to load direct costs");
       }
     } catch (err) {
       console.error("Direct costs fetch error:", err);
-      if (!silent) setDirectCostsError(err.message || "Failed to load direct costs");
+      if (!effectiveSilent) setDirectCostsError(err.message || "Failed to load direct costs");
     } finally {
-      if (!silent) setLoadingDirectCosts(false);
+      if (!effectiveSilent) setLoadingDirectCosts(false);
     }
-  }, [getClientId]);
+  }, [getClientId, scheduleViewsSwrFollowUp]);
 
   // Load needed data based on active tab and selected client
   useEffect(() => {
@@ -443,40 +627,105 @@ export default function ViewsScreen({
     }
   }, [selectedClient, activeTab, getClientId, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget, fetchDirectCosts]);
 
-  const handleRefreshCurrentView = useCallback(async (tabOverride, { silent = false } = {}) => {
-    if (!selectedClient) return;
-    const tab = typeof tabOverride === "string" ? tabOverride : activeTab;
+  const handleRefreshCurrentView = useCallback(async (tabOverride, { silent = false, serverBypass = true } = {}) => {
+    const client = selectedClientRef.current;
+    if (!client) return;
+    const tab = typeof tabOverride === "string" ? tabOverride : activeTabRef.current;
     if (!silent) setIsRefreshing(true);
     const minSpin = silent ? Promise.resolve() : new Promise((r) => setTimeout(r, 600));
+    const fetchOpts = { forceNetwork: true };
     try {
-      const tasks = [minSpin, fetchPayload(selectedClient, true, silent)];
+      const tasks = [minSpin, fetchPayload(client, serverBypass, silent, fetchOpts)];
       if (tab === "fyPerformance") {
-        tasks.push(fetchPerformance(selectedClient, true, silent), fetchKeyData(selectedClient, true, silent));
+        tasks.push(
+          fetchPerformance(client, serverBypass, silent, fetchOpts),
+          fetchKeyData(client, serverBypass, silent, fetchOpts)
+        );
       } else if (tab === "cashflow") {
-        tasks.push(fetchCashflow(selectedClient, true, silent), fetchKeyData(selectedClient, true, silent));
+        tasks.push(
+          fetchCashflow(client, serverBypass, silent, fetchOpts),
+          fetchKeyData(client, serverBypass, silent, fetchOpts)
+        );
       } else if (tab === "budgetOverview") {
         tasks.push(
-          fetchBudget(selectedClient, true, silent),
-          fetchPerformance(selectedClient, true, silent),
-          fetchKeyData(selectedClient, true, silent)
+          fetchBudget(client, serverBypass, silent, fetchOpts),
+          fetchPerformance(client, serverBypass, silent, fetchOpts),
+          fetchKeyData(client, serverBypass, silent, fetchOpts)
         );
       } else if (["contractors", "expenses", "salaries", "dividends", "nbToFind"].includes(tab)) {
-        tasks.push(fetchKeyData(selectedClient, true, silent));
+        tasks.push(fetchKeyData(client, serverBypass, silent, fetchOpts));
         if (tab === "contractors") {
-          tasks.push(fetchDirectCosts(selectedClient, true, silent));
+          tasks.push(fetchDirectCosts(client, serverBypass, silent, fetchOpts));
         }
       }
       await Promise.all(tasks);
     } finally {
       if (!silent) setIsRefreshing(false);
     }
-  }, [selectedClient, activeTab, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget, fetchDirectCosts]);
+  }, [fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget, fetchDirectCosts]);
+
+  const invalidateLocalClientMeta = useCallback((cid) => {
+    if (!cid) return;
+    for (const bucket of Object.keys(cacheMetaRef.current)) {
+      if (cacheMetaRef.current[bucket]) {
+        cacheMetaRef.current[bucket][cid] = 0;
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    let debounceTimer = null;
+    const unsubscribe = subscribeClientDataChanged((event) => {
+      const activeClient = selectedClientRef.current;
+      const cid = getClientId(activeClient);
+      if (!cid || !doesSyncEventMatchClient(event, { clientId: cid, clientName: activeClient?.clientName })) {
+        return;
+      }
+      invalidateLocalClientMeta(cid);
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          debounceTimer = null;
+          handleRefreshCurrentView(activeTabRef.current, { silent: true, serverBypass: false });
+        }, 250);
+      } else {
+        pendingCrossTabSyncRef.current = true;
+      }
+    });
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      unsubscribe();
+    };
+  }, [getClientId, invalidateLocalClientMeta, handleRefreshCurrentView]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const handleCrossTabResume = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      if (!pendingCrossTabSyncRef.current) return;
+      pendingCrossTabSyncRef.current = false;
+      handleRefreshCurrentView(activeTabRef.current, { silent: true, serverBypass: false });
+    };
+    window.addEventListener("focus", handleCrossTabResume);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleCrossTabResume);
+    }
+    return () => {
+      window.removeEventListener("focus", handleCrossTabResume);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleCrossTabResume);
+      }
+    };
+  }, [handleRefreshCurrentView]);
 
   useFocusRevalidate({
     enabled: Boolean(getClientId(selectedClient)),
     resetKey: `${getClientId(selectedClient)}_${activeTab}`,
     canRevalidate: () => !isRefreshing && !loadingPayload && !loadingPerf && !loadingCash && !loadingKeyData && !loadingBudget && !loadingDirectCosts,
-    onRevalidate: () => handleRefreshCurrentView(activeTab, { silent: true }),
+    onRevalidate: () => {
+      pendingCrossTabSyncRef.current = false;
+      handleRefreshCurrentView(activeTab, { silent: true, serverBypass: false });
+    },
   });
 
   const cid = getClientId(selectedClient);

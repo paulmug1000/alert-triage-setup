@@ -62,6 +62,7 @@ export default function CashflowView({
     isSeniorVal: null,
     timelines: {},
   });
+  const latestDetailsRef = useRef({ exclDetails: [], inclDetails: [] });
 
   useEffect(() => {
     setExpandedRows({});
@@ -91,17 +92,34 @@ export default function CashflowView({
   useEffect(() => {
     if (activePopover?.isOpen && activePopover._clickParams && keyData) {
       const p = activePopover._clickParams;
+      const detailsList =
+        p.sectionKey === "incl"
+          ? latestDetailsRef.current.inclDetails
+          : latestDetailsRef.current.exclDetails;
+      const matchedDetail =
+        detailsList.find((d) => d.ddType === p.ddType && (!p.rowLabel || d.label === p.rowLabel)) ||
+        detailsList.find((d) => d.ddType === p.ddType) ||
+        null;
+      const rawFresh = matchedDetail?.rawValues?.[p.mIdx];
+      const freshVal =
+        typeof rawFresh === "number" && Number.isFinite(rawFresh) ? rawFresh : p.val;
+      const freshNote = matchedDetail?.getNote
+        ? matchedDetail.getNote(p.mIdx)
+        : (p.cellNote || "");
+      const freshFlatBreakdown = matchedDetail?.getBreakdown
+        ? matchedDetail.getBreakdown(p.mIdx)
+        : (p.flatBreakdown || null);
       const ddData = buildDeepDiveData({
         ddType: p.ddType,
         periodLabel: p.monthLabel,
         monthIndex: p.mIdx,
-        cellValue: p.val,
+        cellValue: freshVal,
         yearIndex: 1,
         targetDate: p.parsedTargetDate,
         keyData,
         isRestricted: isSenior,
-        cellNote: p.cellNote || "",
-        flatBreakdown: p.flatBreakdown || null,
+        cellNote: freshNote,
+        flatBreakdown: freshFlatBreakdown,
       });
       setActivePopover((prev) => prev ? {
         ...prev,
@@ -111,10 +129,16 @@ export default function CashflowView({
         items: ddData.items || [],
         sections: ddData.sections || null,
         isLoading: false,
+        _clickParams: {
+          ...p,
+          val: freshVal,
+          cellNote: freshNote,
+          flatBreakdown: freshFlatBreakdown,
+        },
       } : null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [keyData]);
+  }, [data, keyData]);
 
 
 
@@ -623,6 +647,8 @@ export default function CashflowView({
     ),
   ];
 
+  latestDetailsRef.current = { exclDetails, inclDetails };
+
   if (
     timelineCacheRef.current.dataRef !== data ||
     timelineCacheRef.current.keyDataRef !== keyData ||
@@ -877,7 +903,7 @@ export default function CashflowView({
       sections: ddData.sections,
       isLoading: isDataLoading,
       compareSnapshot,
-      _clickParams: { ddType, monthLabel, mIdx, val: effectiveCellVal, parsedTargetDate, rect, cellNote, flatBreakdown },
+      _clickParams: { ddType, rowLabel, sectionKey, monthLabel, mIdx, val: effectiveCellVal, parsedTargetDate, rect, cellNote, flatBreakdown },
     });
   };
 

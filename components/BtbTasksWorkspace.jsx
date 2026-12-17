@@ -1744,7 +1744,8 @@ export default function BtbTasksWorkspace({ onBack }) {
                     <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
                       <th style={{ padding: "7px 8px", textAlign: "center" }}>Apply</th>
                       <th style={{ padding: "7px 8px", textAlign: "left" }}>Month</th>
-                      <th style={{ padding: "7px 8px", textAlign: "left" }}>Client / job</th>
+                      <th style={{ padding: "7px 8px", textAlign: "left" }}>Client invoice</th>
+                      <th style={{ padding: "7px 8px", textAlign: "right" }}>Invoice amount</th>
                       <th style={{ padding: "7px 8px", textAlign: "left" }}>Partner</th>
                       <th style={{ padding: "7px 8px", textAlign: "right" }}>Fee</th>
                       <th style={{ padding: "7px 8px", textAlign: "left" }}>Current (Col R:V)</th>
@@ -1753,36 +1754,98 @@ export default function BtbTasksWorkspace({ onBack }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {trackerItems.map((it) => (
-                      <tr key={it.id} style={{ borderBottom: "1px solid #f1f5f9", background: it.changed ? "#f0f9ff" : "#ffffff" }}>
-                        <td style={{ padding: "7px 8px", textAlign: "center" }}>
-                          <input
-                            type="checkbox"
-                            checked={Boolean(trackerSelected[it.id])}
-                            onChange={(e) => setTrackerSelected((prev) => ({ ...prev, [it.id]: e.target.checked }))}
-                          />
-                        </td>
-                        <td style={{ padding: "7px 8px", whiteSpace: "nowrap" }}>{it.blockLabel}</td>
-                        <td style={{ padding: "7px 8px", maxWidth: "280px" }}>{it.description}</td>
-                        <td style={{ padding: "7px 8px", fontWeight: 600 }}>{it.partnerName} ({it.colLetter}{it.row1})</td>
-                        <td style={{ padding: "7px 8px", textAlign: "right", fontWeight: 600 }}>{fmtGBP(it.feeAmount)}</td>
-                        <td style={{ padding: "7px 8px", color: "#64748b" }}>{it.currentStatus || "Blank"}</td>
-                        <td style={{ padding: "7px 8px", fontSize: "11.5px", color: "#475569" }}>
-                          {it.matchedBill ? `${it.matchedBill.invoiceNumber} (${it.matchedBill.status})` : "No match"}
-                        </td>
-                        <td style={{ padding: "7px 8px" }}>
-                          <input
-                            type="text"
-                            value={trackerDraftText[it.id] ?? ""}
-                            onChange={(e) => {
-                              setTrackerDraftText((prev) => ({ ...prev, [it.id]: e.target.value }));
-                              setTrackerSelected((prev) => ({ ...prev, [it.id]: true }));
-                            }}
-                            style={{ ...inputStyle, width: "220px" }}
-                          />
-                        </td>
-                      </tr>
-                    ))}
+                    {trackerItems.map((it) => {
+                      const billStatusColors =
+                        it.matchedBill?.status === "PAID"
+                          ? { bg: "#ecfdf5", color: "#047857", border: "#a7f3d0" }
+                          : it.matchedBill?.status === "AUTHORISED"
+                            ? { bg: "#fffbeb", color: "#b45309", border: "#fde68a" }
+                            : { bg: "#f1f5f9", color: "#475569", border: "#cbd5e1" };
+                      const showInclVatSub =
+                        Number(it.invoiceAmountInclVat) > 0 &&
+                        Math.abs(Number(it.invoiceAmountInclVat) - Number(it.invoiceAmountExclVat || 0)) > 0.01;
+                      const showBillInclSub =
+                        it.matchedBill &&
+                        Number(it.matchedBill.total) > Number(it.matchedBill.subTotal || 0) + 0.01;
+                      const invMetaParts = [
+                        it.invoiceDate || "",
+                        it.reference ? `Ref: ${it.reference}` : "",
+                        it.splitLabel ? `Split: ${it.splitLabel}` : "",
+                      ].filter(Boolean);
+
+                      return (
+                        <tr key={it.id} style={{ borderBottom: "1px solid #f1f5f9", background: it.changed ? "#f0f9ff" : "#ffffff" }}>
+                          <td style={{ padding: "7px 8px", textAlign: "center" }}>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(trackerSelected[it.id])}
+                              onChange={(e) => setTrackerSelected((prev) => ({ ...prev, [it.id]: e.target.checked }))}
+                            />
+                          </td>
+                          <td style={{ padding: "7px 8px", whiteSpace: "nowrap" }}>{it.blockLabel}</td>
+                          <td style={{ padding: "7px 8px", maxWidth: "300px" }}>
+                            <div style={{ color: "#0f172a", fontWeight: 500 }}>{it.description}</div>
+                            {invMetaParts.length > 0 && (
+                              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                                {invMetaParts.join(" · ")}
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ padding: "7px 8px", textAlign: "right", whiteSpace: "nowrap" }}>
+                            <div style={{ fontWeight: 600, color: "#0f172a" }}>{fmtGBP(it.invoiceAmountExclVat)}</div>
+                            {showInclVatSub && (
+                              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                                Incl. VAT: {fmtGBP(it.invoiceAmountInclVat)}
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ padding: "7px 8px", fontWeight: 600, whiteSpace: "nowrap" }}>{it.partnerName} ({it.colLetter}{it.row1})</td>
+                          <td style={{ padding: "7px 8px", textAlign: "right", fontWeight: 600, whiteSpace: "nowrap" }}>{fmtGBP(it.feeAmount)}</td>
+                          <td style={{ padding: "7px 8px", color: "#64748b" }}>{it.currentStatus || "Blank"}</td>
+                          <td style={{ padding: "7px 8px", fontSize: "11.5px", color: "#475569", minWidth: "180px" }}>
+                            {it.matchedBill ? (
+                              <div>
+                                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                  <span style={{ fontWeight: 600, color: "#0f172a" }}>{it.matchedBill.invoiceNumber}</span>
+                                  <span
+                                    style={{
+                                      fontSize: "10px",
+                                      fontWeight: 700,
+                                      padding: "1px 6px",
+                                      borderRadius: "999px",
+                                      background: billStatusColors.bg,
+                                      color: billStatusColors.color,
+                                      border: `1px solid ${billStatusColors.border}`,
+                                    }}
+                                  >
+                                    {it.matchedBill.status}
+                                  </span>
+                                </div>
+                                <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                                  {fmtGBP(it.matchedBill.subTotal)}
+                                  {showBillInclSub ? ` (${fmtGBP(it.matchedBill.total)} incl.)` : ""}
+                                  {it.matchedBill.dateYmd ? ` · Dated ${it.matchedBill.dateYmd}` : ""}
+                                  {it.matchedBill.paidDateYmd ? ` · Paid ${it.matchedBill.paidDateYmd}` : ""}
+                                </div>
+                              </div>
+                            ) : (
+                              "No match"
+                            )}
+                          </td>
+                          <td style={{ padding: "7px 8px" }}>
+                            <input
+                              type="text"
+                              value={trackerDraftText[it.id] ?? ""}
+                              onChange={(e) => {
+                                setTrackerDraftText((prev) => ({ ...prev, [it.id]: e.target.value }));
+                                setTrackerSelected((prev) => ({ ...prev, [it.id]: true }));
+                              }}
+                              style={{ ...inputStyle, width: "220px" }}
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

@@ -188,7 +188,7 @@ test("Cat119.2: portalUrlState registers leftToInv on jobs and strips it cleanly
 test("Cat119.3: PMA JobsView, JobDetailModal, and Pulse PortalJobsView wire mobile card parity, Left to invoice only filter, and Match invoiced revenue shortcut", () => {
   const pmaJobsSrc = readRel("components/JobsView.jsx");
   assert.ok(pmaJobsSrc.includes("onlyLeftToInvoice"), "JobsView must implement onlyLeftToInvoice state");
-  assert.ok(pmaJobsSrc.includes("Left to invoice only"), "JobsView must render Left to invoice only toggle");
+  assert.ok(pmaJobsSrc.includes("Show left to invoice only"), "JobsView must render Show left to invoice only toggle");
   assert.ok(pmaJobsSrc.includes("computeMatchInvoicedRevenueTarget"), "JobsView must compute match-invoiced target");
   assert.ok(pmaJobsSrc.includes("Match invoiced ("), "JobsView must offer inline Match invoiced revenue button");
   assert.ok(pmaJobsSrc.includes("onMouseDown={(e) => e.preventDefault()}"), "JobsView inline Match invoiced button must prevent blur before click");
@@ -204,7 +204,7 @@ test("Cat119.3: PMA JobsView, JobDetailModal, and Pulse PortalJobsView wire mobi
   const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");
   assert.ok(portalJobsSrc.includes("onlyLeftToInvoice"), "PortalJobsView must implement onlyLeftToInvoice state");
   assert.ok(portalJobsSrc.includes("leftToInv"), "PortalJobsView must sync leftToInv URL param");
-  assert.ok(portalJobsSrc.includes("Left to invoice only ("), "PortalJobsView must render Left to invoice only toggle");
+  assert.ok(portalJobsSrc.includes("Show left to invoice only ("), "PortalJobsView must render Show left to invoice only toggle");
   assert.ok(portalJobsSrc.includes("computeMatchInvoicedRevenueTarget"), "PortalJobsView must compute match-invoiced target");
   assert.ok(portalJobsSrc.includes("Match invoiced ("), "PortalJobsView must render Match invoiced button in edit modal");
   assert.ok(portalJobsSrc.includes("To inv: {formatGBP(rowLeftToInv)}"), "PortalJobsView desktop table must display To inv badge");

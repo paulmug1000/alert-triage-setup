@@ -10,18 +10,16 @@ function readRel(relPath) {
 }
 
 const {
-  computeJobsTopRevealAnchorIndex,
-  computeNextTopRevealStartIndex,
   evaluatePmaJobCompletion,
-  formatJobsRevealFullMonthLabel,
-  formatJobsRevealMonthKey,
-  formatJobsRevealMonthLabel,
+  filterAndSortPortalInvoices,
   getPortalJobNestedMatchSummary,
   getPortalJobSearchScore,
   parseInvoiceDateToYmd,
   findAllTimeJobsTodayAnchorIndex,
   matchesJobActiveInPeriod,
   matchesPortalJobSearch,
+  resolveDateWindowBounds,
+  summarizeOutsideFilterReasons,
 } = await import("../../utils/portalInvoicesHelpers.js");
 
 test("Cat118.1: parseInvoiceDateToYmd parses Mon-YY and Mon YYYY formats used by PMA jobs", () => {
@@ -104,7 +102,7 @@ test("Cat118.2: findAllTimeJobsTodayAnchorIndex supports PMA job shape (rows[0].
   assert.equal(findAllTimeJobsTodayAnchorIndex([], { sort: "startDateAsc", todayYmd: "2026-12-15" }), -1);
 });
 
-test("Cat118.3: PMA and Pulse Jobs screens default to ascending start date and Active & upcoming with single-page scrolling", () => {
+test("Cat118.3: PMA and Pulse Jobs screens default to All time ascending with additive filter pills and conditional scroller", () => {
   const useJobsSrc = readRel("hooks/useJobs.js");
   assert.ok(
     useJobsSrc.includes('useState("startDateAsc")'),
@@ -117,8 +115,10 @@ test("Cat118.3: PMA and Pulse Jobs screens default to ascending start date and A
 
   const jobsSrc = readRel("components/JobsView.jsx");
   assert.ok(
-    jobsSrc.includes('setJobsSortBy("startDateAsc")'),
-    "JobsView must reset jobsSortBy to startDateAsc on client switch"
+    jobsSrc.includes('setJobsSortBy("startDateAsc")') &&
+      jobsSrc.includes('setTimeScope("all")') &&
+      jobsSrc.includes("setShowCompletedJobs(false)"),
+    "JobsView must reset jobsSortBy, timeScope=all, and showCompletedJobs=false on client switch"
   );
   assert.ok(
     !jobsSrc.includes('setJobsSortBy("startDateDesc")'),
@@ -129,74 +129,96 @@ test("Cat118.3: PMA and Pulse Jobs screens default to ascending start date and A
     "Start date column header must default to ascending direction"
   );
   assert.ok(
-    jobsSrc.includes('useState("activeUpcoming")'),
-    "JobsView must default timeScope to activeUpcoming"
+    jobsSrc.includes('const [timeScope, setTimeScope] = useState("all")') &&
+      jobsSrc.includes('const [showCompletedJobs, setShowCompletedJobs] = useState(false)'),
+    "JobsView must default timeScope to all and showCompletedJobs to false"
   );
   assert.ok(
-    jobsSrc.includes("Active & upcoming") && jobsSrc.includes("All time"),
-    "JobsView must expose two-button Active & upcoming and All time scope switches"
+    jobsSrc.includes('id="pma-jobs-period"') &&
+      jobsSrc.includes("Time period:") &&
+      jobsSrc.includes('"nextMonth"'),
+    "JobsView must expose Time period dropdown including Next month"
   );
   assert.ok(
-    !jobsSrc.includes('{ key: "past"'),
-    "JobsView must not expose a separate Past button"
+    jobsSrc.includes("Status:") &&
+      jobsSrc.includes("Type:") &&
+      jobsSrc.includes("Confirmed") &&
+      jobsSrc.includes("Pipeline") &&
+      jobsSrc.includes("Stale pipeline") &&
+      jobsSrc.includes("Projects") &&
+      jobsSrc.includes("Retainers"),
+    "JobsView must expose additive Status and Type pill groups"
   );
+  const pmaCompIdx = jobsSrc.indexOf("<span>Show completed jobs</span>");
+  const pmaLeftIdx = jobsSrc.indexOf("<span>Show left to invoice only</span>");
+  const pmaZeroIdx = jobsSrc.indexOf("<span>Show 0% jobs</span>");
   assert.ok(
-    jobsSrc.includes("Hide completed jobs") &&
-      jobsSrc.includes("const [hideCompletedJobs, setHideCompletedJobs] = useState(false)"),
-    "JobsView must expose Hide completed jobs checkbox defaulting to false"
+    pmaCompIdx > 0 && pmaLeftIdx > pmaCompIdx && pmaZeroIdx > pmaLeftIdx,
+    "JobsView must place Show completed jobs, Show left to invoice only, and Show 0% jobs in exact order"
   );
   assert.ok(
     !jobsSrc.includes('aria-label="Search scope"') && !jobsSrc.includes("JOB_SEARCH_SCOPES"),
     "JobsView must not render the search scope selector"
   );
   assert.ok(
-    jobsSrc.indexOf('aria-label="Jobs time scope"') < jobsSrc.indexOf('{ key: "all", label: "All jobs"'),
-    "JobsView must render prominent Active & upcoming / All time selector above filter pills"
-  );
-  assert.ok(
     jobsSrc.includes("Retainer (var)") && jobsSrc.includes("To inv:"),
     "JobsView must render single Retainer (var) pill and compact To inv: badge"
   );
   assert.ok(
-    !jobsSrc.includes("usePortalTableViewportMaxHeight"),
-    "JobsView must not use nested viewport maxHeight scroller"
+    jobsSrc.includes("usePortalTableViewportMaxHeight") &&
+      jobsSrc.includes("isTableScrollEnabled") &&
+      jobsSrc.includes("data-scroll-anchor-key"),
+    "JobsView must wire conditional viewport scroller and top-row anchor preservation"
   );
   assert.ok(
-    !jobsSrc.includes('overflowY: "auto"'),
-    "JobsView must not create a nested vertical scrollbar"
+    !jobsSrc.includes("useJobsTopReveal") && jobsSrc.includes("containerEl.scrollTop ="),
+    "JobsView must not reference useJobsTopReveal and must position scrollTop synchronously"
   );
 
   const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");
   assert.ok(
-    portalJobsSrc.includes('useState("startDateAsc")'),
-    "PortalJobsView must default sortBy to startDateAsc"
+    portalJobsSrc.includes('useState("startDateAsc")') &&
+      portalJobsSrc.includes('useState("all")') &&
+      portalJobsSrc.includes("const [showCompletedJobs, setShowCompletedJobs] = useState(false)"),
+    "PortalJobsView must default sortBy=startDateAsc, periodPreset=all, and showCompletedJobs=false"
   );
   assert.ok(
-    portalJobsSrc.includes('useState("activeUpcoming")'),
-    "PortalJobsView must default periodPreset to activeUpcoming"
+    portalJobsSrc.includes('id="portal-jobs-period"') &&
+      portalJobsSrc.includes("Time period:") &&
+      portalJobsSrc.includes('"nextMonth"'),
+    "PortalJobsView must expose Time period dropdown including Next month"
   );
   assert.ok(
-    portalJobsSrc.includes("Active & upcoming") && portalJobsSrc.includes("All time"),
-    "PortalJobsView must expose Active & upcoming and All time buttons"
+    portalJobsSrc.includes("Status:") &&
+      portalJobsSrc.includes("Type:") &&
+      portalJobsSrc.includes("Confirmed") &&
+      portalJobsSrc.includes("Pipeline") &&
+      portalJobsSrc.includes("Projects") &&
+      portalJobsSrc.includes("Retainers"),
+    "PortalJobsView must expose additive Status and Type pill groups"
   );
+  const portalCompIdx = portalJobsSrc.indexOf("<span>Show completed jobs</span>");
+  const portalLeftIdx = portalJobsSrc.indexOf("<span>Show left to invoice only");
+  const portalZeroIdx = portalJobsSrc.indexOf("<span>Show 0% jobs");
   assert.ok(
-    portalJobsSrc.indexOf('aria-label="Jobs time scope"') < portalJobsSrc.indexOf('className="portal-filter-container"'),
-    "PortalJobsView must render prominent Active & upcoming / All time selector above the filter pill container"
-  );
-  assert.ok(
-    !portalJobsSrc.includes("portal-jobs-period") && !portalJobsSrc.includes('{ id: "past"'),
-    "PortalJobsView must not render the period dropdown or a separate Past button"
-  );
-  assert.ok(
-    portalJobsSrc.includes("Hide completed jobs") &&
-      portalJobsSrc.includes("const [hideCompletedJobs, setHideCompletedJobs] = useState(false)"),
-    "PortalJobsView must expose Hide completed jobs checkbox defaulting to false"
+    portalCompIdx > 0 && portalLeftIdx > portalCompIdx && portalZeroIdx > portalLeftIdx,
+    "PortalJobsView must place Show completed jobs, Show left to invoice only, and Show 0% jobs in exact order"
   );
   assert.ok(
     portalJobsSrc.includes("Retainer (var)") &&
       portalJobsSrc.includes('minWidth: "1160px"') &&
       portalJobsSrc.includes("matchesPortalJobSearch"),
     "PortalJobsView must render single Retainer (var) pill, wider table layout, and full-detail search"
+  );
+  assert.ok(
+    portalJobsSrc.includes("usePortalTableViewportMaxHeight") &&
+      portalJobsSrc.includes("isTableScrollEnabled") &&
+      portalJobsSrc.includes("data-scroll-anchor-key"),
+    "PortalJobsView must wire conditional viewport scroller and top-row anchor preservation"
+  );
+  assert.ok(
+    !portalJobsSrc.includes("useJobsTopReveal") && !portalJobsSrc.includes('behavior: "smooth"'),
+    "PortalJobsView must not reference useJobsTopReveal or smooth scrolling"
   );
   for (const kpiViewRel of [
     "components/portal/PortalJobsView.jsx",
@@ -210,14 +232,6 @@ test("Cat118.3: PMA and Pulse Jobs screens default to ascending start date and A
       `${kpiViewRel} must use compact 96px KPI card height`
     );
   }
-  assert.ok(
-    !portalJobsSrc.includes("usePortalTableViewportMaxHeight"),
-    "PortalJobsView must not use nested viewport maxHeight scroller"
-  );
-  assert.ok(
-    !/overflowY:\s*"auto"[\s\S]{0,250}portal-desktop-table/.test(portalJobsSrc),
-    "PortalJobsView must not create a nested vertical scrollbar on main jobs table"
-  );
 });
 
 test("Cat118.4: matchesJobActiveInPeriod supports activeUpcoming and past scopes across Pulse and PMA job shapes", () => {
@@ -486,89 +500,65 @@ test("Cat118.6: Portal Jobs search helpers match all job fields, invoices, direc
   assert.equal(visibleSummary.collapseToSummary, true);
 });
 
-test("Cat118.7: Desktop scroll-up-at-top in-place reveal helpers & mobile/desktop split across Pulse and PMA Jobs", () => {
-  const todayYmd = "2026-12-17";
-  const jobs = [
-    { id: "j-1", startDate: "2026-09-10" },
-    { id: "j-2", startDate: "2026-10-05" },
-    { id: "j-3", startDate: "2026-10-20" },
-    { id: "j-4", startDate: "2026-11-02" },
-    { id: "j-5", rows: [{ startDate: "15-Nov-26" }] },
-    { id: "j-6", startDate: "2026-12-01" },
-    { id: "j-7", rows: [{ startDate: "20-Dec-26" }] },
-    { id: "j-8", startDate: "2027-01-10" },
-  ];
-
-  // Anchor index picks 1st job starting on/after 1st of current month (Dec 2026)
-  assert.equal(computeJobsTopRevealAnchorIndex(jobs, { todayYmd }), 5);
-
-  // When all jobs predate current month, falls back to recent tail slice
-  const allPastJobs = Array.from({ length: 25 }, (_, i) => ({
-    id: `old-${i}`,
-    startDate: `2025-01-${String((i % 28) + 1).padStart(2, "0")}`,
-  }));
-  assert.equal(computeJobsTopRevealAnchorIndex(allPastJobs, { todayYmd, fallbackRecentCount: 15 }), 10);
-
-  // Stepping back by whole calendar months accumulates until >= minRows
-  assert.equal(computeNextTopRevealStartIndex(jobs, 5, { minRows: 2 }), 3); // Nov (2 rows)
-  assert.equal(computeNextTopRevealStartIndex(jobs, 5, { minRows: 3 }), 1); // Nov (2) + Oct (2) = 4 rows
-  assert.equal(computeNextTopRevealStartIndex(jobs, 1, { minRows: 8 }), 0); // Clamps cleanly to 0
-
-  // Wheel pacing with maxRows caps oversized single months without slicing prior months when stopping cleanly
-  const denseNovJobs = [
-    { id: "oct-1", startDate: "2026-10-15" },
-    ...Array.from({ length: 6 }, (_, i) => ({ id: `nov-${i}`, startDate: `2026-11-${String(i + 1).padStart(2, "0")}` })),
-    { id: "dec-1", startDate: "2026-12-01" },
-  ];
-  assert.equal(computeNextTopRevealStartIndex(denseNovJobs, 7, { minRows: 1, maxRows: 4 }), 3); // 4 rows from Nov
-  assert.equal(computeNextTopRevealStartIndex(denseNovJobs, 3, { minRows: 1, maxRows: 4 }), 1); // Remaining 2 Nov rows (stops before Oct)
-  assert.equal(computeNextTopRevealStartIndex(jobs, 5, { minRows: 6, maxRows: 3 }), 3); // Keeps Nov (2 rows) rather than slicing Oct past maxRows
-  const undatedTailJobs = [
-    { id: "u-1", startDate: "" },
-    { id: "u-2", startDate: "" },
-    { id: "u-3", startDate: "" },
-    { id: "d-1", startDate: "2026-12-01" },
-  ];
-  assert.equal(computeNextTopRevealStartIndex(undatedTailJobs, 3, { minRows: 8, maxRows: 2 }), 1);
-
-  // Month key & label formatting
-  assert.equal(formatJobsRevealMonthKey(jobs[4]), "2026-11");
-  assert.equal(formatJobsRevealMonthKey({ startDate: "" }), "");
-  assert.equal(formatJobsRevealMonthLabel(jobs[4]), "Nov 2026");
-  assert.equal(formatJobsRevealMonthLabel(todayYmd), "Dec 2026");
-  assert.equal(formatJobsRevealMonthLabel({ startDate: "" }), "");
-  assert.equal(formatJobsRevealFullMonthLabel(jobs[4]), "November 2026");
-  assert.equal(formatJobsRevealFullMonthLabel(todayYmd), "December 2026");
-  assert.equal(formatJobsRevealFullMonthLabel({ startDate: "" }), "");
-
-  // Hook + component contracts (Option 1: stationary scrollY = 0 on reveal, only resets to (0, 0) on resetToCurrentMonth)
-  const hookSrc = readRel("hooks/useJobsTopReveal.js");
-  assert.ok(hookSrc.includes("export function useIsDesktopViewport"), "useJobsTopReveal must export useIsDesktopViewport");
-  assert.ok(hookSrc.includes("export function useJobsTopReveal"), "useJobsTopReveal must export useJobsTopReveal");
-  assert.ok(!hookSrc.includes('behavior: "smooth"'), "useJobsTopReveal must never use smooth scrolling");
-  const scrollToCalls = [...hookSrc.matchAll(/window\.scrollTo\(([^)]*)\)/g)].map((m) => m[1].trim());
-  assert.deepEqual(scrollToCalls, ["0, 0"], "useJobsTopReveal must only call window.scrollTo(0, 0) on resetToCurrentMonth, never jumping scrollY on reveal");
-  assert.ok(
-    hookSrc.includes("isRecentlyRevealedIndex") && hookSrc.includes("lastRevealNoticeText"),
-    "useJobsTopReveal must expose recent row highlight and reveal status notice"
+test("Cat118.7: Global search Option A + Scope 2, nextMonth period helper, Paid hiding, and removal of top-reveal hook", () => {
+  assert.equal(
+    fs.existsSync(path.join(ROOT, "hooks/useJobsTopReveal.js")),
+    false,
+    "hooks/useJobsTopReveal.js must be deleted"
   );
 
-  for (const [rel, scopeClass] of [
-    ["components/JobsView.jsx", "pma-jobs-mobile-scope-bar"],
-    ["components/portal/PortalJobsView.jsx", "portal-jobs-mobile-scope-bar"],
+  assert.deepEqual(
+    resolveDateWindowBounds({ period: "nextMonth", todayYmd: "2026-12-17" }),
+    { fromYmd: "2027-01-01", toYmd: "2027-01-31", label: "Next month", isBounded: true }
+  );
+  assert.deepEqual(
+    resolveDateWindowBounds({ period: "nextMonth", todayYmd: "2026-01-15" }),
+    { fromYmd: "2026-02-01", toYmd: "2026-02-28", label: "Next month", isBounded: true }
+  );
+
+  const sampleInvoices = [
+    { id: "i-1", status: "Paid", sendDate: "2026-12-01" },
+    { id: "i-2", status: "Sent", sendDate: "2026-12-05" },
+    { id: "i-3", status: "Draft", sendDate: "2026-12-10" },
+  ];
+  assert.deepEqual(
+    filterAndSortPortalInvoices(sampleInvoices, { period: "all", includePaid: false }).map((i) => i.id),
+    ["i-2", "i-3"]
+  );
+  assert.deepEqual(
+    filterAndSortPortalInvoices(sampleInvoices, { period: "all", filter: "paid", includePaid: false }).map((i) => i.id),
+    ["i-1"]
+  );
+
+  assert.equal(
+    summarizeOutsideFilterReasons([
+      { reasons: ["completed jobs", "outside this month"] },
+      { reasons: ["completed jobs", "pipeline jobs"] },
+      { reasons: ["0% likelihood", "retainers"] },
+    ]),
+    "completed jobs, outside this month, pipeline jobs"
+  );
+
+  for (const rel of [
+    "components/portal/PortalJobsView.jsx",
+    "components/JobsView.jsx",
+    "components/portal/PortalInvoicesView.jsx",
   ]) {
     const src = readRel(rel);
-    assert.ok(src.includes("useJobsTopReveal") && src.includes("useIsDesktopViewport"), `${rel} must wire desktop top-reveal hook`);
-    assert.ok(src.includes("jobs-top-reveal-fresh"), `${rel} must highlight newly revealed rows with jobs-top-reveal-fresh`);
-    assert.ok(src.includes("data-top-reveal-divider"), `${rel} must render month dividers after revealing earlier jobs`);
-    assert.ok(src.includes("isRecentlyRevealedIndex") && src.includes("lastRevealNoticeText"), `${rel} must display recent reveal highlight and feedback notice`);
-    assert.ok(src.includes("Showing all earlier jobs"), `${rel} must display all-earlier-shown status when everything is revealed`);
-    assert.ok(src.includes("Scroll up at top to load earlier jobs"), `${rel} must render top reveal prompt banner`);
-    assert.ok(src.includes("Load earlier") && src.includes("Show all"), `${rel} must expose Load earlier and Show all actions`);
-    assert.ok(src.includes("Back to ${topReveal.currentMonthLabel}"), `${rel} must expose Back to current month reset button`);
-    assert.ok(
-      src.includes(scopeClass) && src.includes("@media (min-width: 769px)"),
-      `${rel} must restrict Active & upcoming / All time bar to mobile <= 768px`
-    );
+    assert.ok(src.includes("data-search-outside-divider"), `${rel} must render global search divider`);
+    assert.ok(src.includes("search-outside-filter-row"), `${rel} must apply subtle outside-filter styling`);
+    assert.ok(!src.includes("useJobsTopReveal"), `${rel} must not reference deleted top-reveal hook`);
   }
+
+  const invSrc = readRel("components/portal/PortalInvoicesView.jsx");
+  assert.ok(invSrc.includes("Blank status"), "PortalInvoicesView must rename None pill to Blank status");
+  assert.ok(invSrc.includes("Show paid invoices"), "PortalInvoicesView must render Show paid invoices checkbox");
+  assert.ok(
+    /showUnassignedPill\s*=\s*Boolean\(\s*embedded\s*&&/.test(invSrc),
+    "PortalInvoicesView must only show Unassigned pill when embedded in PMA"
+  );
+  assert.ok(
+    invSrc.includes("isTableScrollEnabled") && invSrc.includes("data-scroll-anchor-key"),
+    "PortalInvoicesView must enable conditional vertical scroller with top-row preservation"
+  );
 });

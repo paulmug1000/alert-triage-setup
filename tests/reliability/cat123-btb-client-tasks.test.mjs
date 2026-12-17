@@ -186,6 +186,8 @@ test("parseBdFeesSheetGrid parses month blocks, invoice rows, partner fees, and 
   assert.equal(parsed.blocks.length, 1);
   assert.equal(parsed.blocks[0].monthYm, "2026-11");
   assert.equal(parsed.blocks[0].rows.length, 1);
+  assert.equal(parsed.blocks[0].rows[0].amountExclVat, 12493.75);
+  assert.equal(parsed.blocks[0].rows[0].amountInclVat, 14992.5);
   assert.equal(parsed.blocks[0].rows[0].feesByPartner.patrick, 416.46);
   assert.equal(parsed.blocks[0].rows[0].paidStatusByPartner.patrick, "No (bill created)");
   assert.equal(parsed.blocks[0].totals.totalWinFee, 1249.38);

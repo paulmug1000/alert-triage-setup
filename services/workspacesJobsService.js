@@ -1385,6 +1385,7 @@ export async function handleGetAllClientJobs(req, res, sheets) {
           contractorDayRate,
           splitEnabled,
           splitMethod,
+          fyStartDate: String(tkiMeta?.fy_start_date || tkiMeta?.sheet_fy_start_date || "").trim(),
           commissionsEnabled: Boolean(tkiMeta?.key_info_extra?.commissions?.enabled),
           externalSheetLinkingEnabled: Boolean(shared?.externalSheetLinkingEnabled),
         };

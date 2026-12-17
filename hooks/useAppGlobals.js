@@ -1,5 +1,10 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from "react";
 import { createPmaClientCacheStore } from "../utils/pmaClientCacheStore";
+import {
+  broadcastClientDataChanged,
+  subscribeClientDataChanged,
+  expandPmaInvalidationDataTypes,
+} from "../utils/clientDataSync";
 
 const AppGlobalsContext = createContext(null);
 
@@ -387,15 +392,16 @@ export function AppGlobalsProvider({ children }) {
     if (cleanId) clientCacheStoreRef.current.set(cleanId, dataType, data, fetchEpoch);
   }, [resolveClientCacheKey]);
 
-  const invalidateCachedClientData = useCallback((targetClientId, dataType = null) => {
+  const invalidateCachedClientData = useCallback((targetClientId, dataType = null, options = {}) => {
     if (!targetClientId) return;
     const cleanId = resolveClientCacheKey(targetClientId);
     if (!cleanId) return;
-    clientCacheStoreRef.current.invalidate(cleanId, dataType);
+    const expandedTypes = expandPmaInvalidationDataTypes(dataType);
+    clientCacheStoreRef.current.invalidate(cleanId, expandedTypes);
 
-    const targetTypes = !dataType
+    const targetTypes = !expandedTypes
       ? null
-      : new Set(Array.isArray(dataType) ? dataType : [dataType]);
+      : new Set(expandedTypes);
 
     if (queueRef.current.length > 0) {
       queueRef.current = queueRef.current.filter((task) => {
@@ -410,6 +416,31 @@ export function AppGlobalsProvider({ children }) {
         inFlightPrefetchesRef.current.delete(key);
         inFlightMetaRef.current.delete(key);
       }
+    }
+
+    if (!options?.fromBroadcast) {
+      let resolvedClientName =
+        typeof targetClientId === "object"
+          ? String(targetClientId?.clientName || targetClientId?.name || "").trim()
+          : "";
+      if (!resolvedClientName && allClientsMapRef.current) {
+        const cleanLower = cleanId.toLowerCase();
+        for (const c of Object.values(allClientsMapRef.current)) {
+          if (
+            String(c?.clientId || "").trim() === cleanId ||
+            String(c?.clientName || "").trim().toLowerCase() === cleanLower
+          ) {
+            resolvedClientName = String(c.clientName || "").trim();
+            break;
+          }
+        }
+      }
+      broadcastClientDataChanged({
+        clientId: cleanId,
+        clientName: resolvedClientName,
+        scopes: expandedTypes || ["all"],
+        source: "pma",
+      });
     }
   }, [resolveClientCacheKey]);
 
@@ -861,6 +892,18 @@ export function AppGlobalsProvider({ children }) {
       queuedTaskMapRef.current.clear();
     }
   }, [managedClient, resolveClientCacheKey, preloadClientData]);
+
+  // Cross-tab sync: invalidate PMA client cache when another tab (Pulse or PMA) mutates client data
+  useEffect(() => {
+    return subscribeClientDataChanged((event) => {
+      const cleanId =
+        resolveClientCacheKey({ clientId: event?.clientId, clientName: event?.clientName }) ||
+        String(event?.clientId || "").trim();
+      if (cleanId) {
+        invalidateCachedClientData(cleanId, null, { fromBroadcast: true });
+      }
+    });
+  }, [resolveClientCacheKey, invalidateCachedClientData]);
 
   const value = {
     user, setUser,

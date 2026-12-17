@@ -7933,6 +7933,31 @@ export async function buildPortalScenarioCommissionsModel({
   }
   if (matchedCount === 0) return null;
 
+  const hasFullEmployees_ = (arr) =>
+    Array.isArray(arr) &&
+    arr.length > 0 &&
+    Object.prototype.hasOwnProperty.call(arr[0], "fte_salary") &&
+    Object.prototype.hasOwnProperty.call(arr[0], "delivery_pct") &&
+    Object.prototype.hasOwnProperty.call(arr[0], "raw_scalars");
+  const hasFullOutgoingItems_ = (arr) =>
+    Array.isArray(arr) &&
+    arr.length > 0 &&
+    Object.prototype.hasOwnProperty.call(arr[0], "vat_applicable") &&
+    Object.prototype.hasOwnProperty.call(arr[0], "payment_timing") &&
+    Object.prototype.hasOwnProperty.call(arr[0], "invoice_timing") &&
+    Object.prototype.hasOwnProperty.call(arr[0], "delivery_pct");
+
+  const preloadedEmployees = hasFullEmployees_(relInputsBundle?.employees)
+    ? relInputsBundle.employees
+    : hasFullEmployees_(series?.inputs?.employees)
+      ? series.inputs.employees
+      : null;
+  const preloadedOutgoingItems = hasFullOutgoingItems_(relInputsBundle?.outgoingItems)
+    ? relInputsBundle.outgoingItems
+    : hasFullOutgoingItems_(series?.inputs?.outgoingItems)
+      ? series.inputs.outgoingItems
+      : null;
+
   const [
     instRes,
     loadedTki,
@@ -7957,8 +7982,8 @@ export async function buildPortalScenarioCommissionsModel({
       ? Promise.resolve(tenantKeyInfo || series?.tenantKeyInfo || relBundle?.tenantKeyInfo)
       : loadTenantKeyInfo(clientId, { supabase: sb }).catch(() => null),
     loadClientYmLookups_({ clientId, clientName }, sb).catch(() => null),
-    series?.inputs?.employees || relInputsBundle?.employees
-      ? Promise.resolve(series?.inputs?.employees || relInputsBundle?.employees)
+    preloadedEmployees
+      ? Promise.resolve(preloadedEmployees)
       : sb
           .from("pulse_employees")
           .select(
@@ -7966,11 +7991,13 @@ export async function buildPortalScenarioCommissionsModel({
           )
           .eq("client_id", clientId)
           .then((r) => r.data || []),
-    series?.inputs?.outgoingItems || relInputsBundle?.outgoingItems
-      ? Promise.resolve(series?.inputs?.outgoingItems || relInputsBundle?.outgoingItems)
+    preloadedOutgoingItems
+      ? Promise.resolve(preloadedOutgoingItems)
       : sb
           .from("pulse_outgoing_items")
-          .select("id, sheet_row_num, section, row_type, name, vat_applicable, invoice_timing, payment_timing, delivery_pct")
+          .select(
+            "id, sheet_row_num, section, row_type, name, vat_applicable, invoice_timing, payment_timing, delivery_pct, raw_scalars"
+          )
           .eq("client_id", clientId)
           .then((r) => r.data || []),
     series?.inputs?.vatPeriodActuals || relInputsBundle?.vatPeriodActuals
@@ -8022,8 +8049,14 @@ export async function buildPortalScenarioCommissionsModel({
   const firstOpenForecastYm = resolveFirstOpenForecastYm(closedActualYms);
 
   const effVatRate = Number.isFinite(Number(vatRate)) && Number(vatRate) >= 0 ? Number(vatRate) : 0.2;
-  const isAccrualVat = String(tki?.vat_scheme || "Accrual").trim().toLowerCase() !== "cash";
-  const isNotesMode = String(tki?.contractors_method || "").trim().toLowerCase().includes("notes");
+  const isAccrualVat =
+    String(tki?.vat_payment_scheme || tki?.vat_scheme || "Accrual").trim().toLowerCase() !== "cash";
+  const isNotesMode = String(
+    tki?.cashflow_contractors_method ?? tki?.contractors_method ?? "Notes metadata"
+  )
+    .trim()
+    .toLowerCase()
+    .includes("notes");
   const payeCycle = String(tki?.paye_cycle || "Monthly").trim();
 
   const outById = new Map(outgoingItems.filter((o) => o?.id).map((o) => [String(o.id), o]));
@@ -8470,15 +8503,26 @@ export async function buildPortalScenarioCommissionsModel({
     }
   }
 
+  const eaEligibleCfg =
+    tki?.employment_allowance_eligible === true ||
+    String(tki?.employment_allowance_eligible || "").trim().toLowerCase() === "yes";
   let eaHeadroomByYm = null;
   if (Array.isArray(series?.salariesResult?.monthlyRollups)) {
     eaHeadroomByYm = {};
     for (const r of series.salariesResult.monthlyRollups) {
       if (!r?.ym) continue;
       eaHeadroomByYm[r.ym] = {
+        hasRollupChain: true,
+        month1: Number(r.month1) || 0,
+        eaAnnualReset: round2(toNum(r.eaAnnualReset, 0)),
+        eaEligible: eaEligibleCfg,
         eaAvailable: round2(toNum(r.eaAvailable, 0)),
-        baseErNic: round2(toNum(r.totals?.er_nic, 0)),
+        eaClaimed: round2(toNum(r.eaClaimed, 0)),
         eaClaimedIsActual: Boolean(r.eaClaimedIsActual),
+        baseErNic: round2(toNum(r.totals?.er_nic, 0)),
+        baseGrossStaffCost: round2(toNum(r.grossStaffCost, 0)),
+        baseDeliveryGrossStaffCost: round2(toNum(r.deliveryGrossStaffCost, 0)),
+        baseNonDeliveryGrossStaffCost: round2(toNum(r.nonDeliveryGrossStaffCost, 0)),
       };
     }
   }

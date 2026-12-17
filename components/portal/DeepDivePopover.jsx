@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { formatMoney } from "../../services/deepDiveHelper";
+import { formatMoney, formatCashPopoverMeta } from "../../services/deepDiveHelper";
 import Spinner from "../Spinner";
 import { DeepDiveSkeleton } from "../Skeleton";
 import PulseNoteTrigger from "./PulseNoteTrigger";
@@ -905,7 +905,8 @@ export default function DeepDivePopover({
                     );
                   }
 
-                  const hasCashMeta = Boolean(item.payDateStr || item.desc || item.status);
+                  const hasCashMeta = Boolean(item.payDateStr || item.desc || (item.status && !item.detail));
+                  const cashMeta = hasCashMeta ? formatCashPopoverMeta(item) : null;
 
                   return (
                     <div
@@ -973,22 +974,15 @@ export default function DeepDivePopover({
                           </div>
                         )}
 
-                        {hasCashMeta ? (
+                        {hasCashMeta && (cashMeta?.descPart || cashMeta?.tailText) ? (
                           <div style={{ color: "#64748b", fontSize: "11px", marginTop: "2px", lineHeight: 1.35 }}>
-                            {item.isPipeline ? (
-                              <span>Expected: {item.payDateStr}</span>
-                            ) : (
-                              <span>
-                                {!item.isDirectCost && item.desc && item.desc !== item.name && (
-                                  <>
-                                    <em style={{ fontStyle: "normal", color: "#475569" }}>{item.desc}</em>
-                                    <span> | </span>
-                                  </>
-                                )}
-                                Expected: {item.payDateStr}
-                                {item.status ? ` | ${item.isPartPayment && item.status.toLowerCase() === "paid" ? "Paid (part)" : item.status}` : ""}
-                              </span>
-                            )}
+                            <span>
+                              {cashMeta.descPart && (
+                                <em style={{ fontStyle: "normal", color: "#475569" }}>{cashMeta.descPart}</em>
+                              )}
+                              {cashMeta.descPart && cashMeta.tailText && <span> | </span>}
+                              {cashMeta.tailText && <span>{cashMeta.tailText}</span>}
+                            </span>
                           </div>
                         ) : item.detail ? (
                           <div style={{ color: "#64748b", fontSize: "11px", marginTop: "2px", lineHeight: 1.35 }}>

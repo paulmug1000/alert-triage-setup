@@ -841,12 +841,12 @@ export default function PortalJobsView({
     return ts === null ? null : new Date(ts);
   };
 
-  const formatDateDdMmmYy = (dateVal) => {
+  const formatDateDMmmYy = (dateVal) => {
     if (isNoEndDateSentinel(dateVal)) return "No end date";
     const d = parseDate(dateVal);
     if (!d) return dateVal ? String(dateVal) : "—";
     if (isNoEndDateSentinel(d)) return "No end date";
-    const day = String(d.getDate()).padStart(2, "0");
+    const day = d.getDate();
     const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const mmm = monthNames[d.getMonth()];
     const yy = String(d.getFullYear()).slice(-2);
@@ -2931,8 +2931,8 @@ export default function PortalJobsView({
       j.revenue ? formatGBP(j.revenue) : "",
       j.directCosts ? formatGBP(j.directCosts) : "",
       formatLikelihood(j.likelihood) || "",
-      formatDateDdMmmYy(j.startDate),
-      formatDateDdMmmYy(j.endDate),
+      formatDateDMmmYy(j.startDate),
+      formatDateDMmmYy(j.endDate),
       j.productLine || "",
       j.leadSource || "",
     ]);
@@ -4162,7 +4162,11 @@ export default function PortalJobsView({
                 desktopRenderedJobs.map((job, idx) => {
                   const isConfirmed = job.type === "Confirmed";
                   const isJobFromCrm = isCrmDeal(job, crmTool, crmDrives);
-                  const addedBadgeInfo = resolveJobAddedBadgeInfo(job, { isCrmDeal: isJobFromCrm, crmDisplayName });
+                  const addedBadgeInfo = resolveJobAddedBadgeInfo(job, {
+                    isCrmDeal: isJobFromCrm,
+                    crmDisplayName,
+                    formatDate: (v) => (isNoEndDateSentinel(v) ? "—" : formatDateDMmmYy(v)),
+                  });
                   const jobComp = completionByJob.get(job);
                   const trimmedSearchQuery = searchTerm.trim();
                   const rowNoteKey = trimmedSearchQuery ? buildJobNoteKey(job) : "";
@@ -4709,12 +4713,12 @@ export default function PortalJobsView({
 
                       {/* Start Date */}
                       <td style={{ padding: "10px 6px", textAlign: "center", color: "#64748b", fontSize: "12px", whiteSpace: "nowrap", overflow: "hidden", verticalAlign: "middle" }}>
-                        {formatDateDdMmmYy(job.startDate)}
+                        {formatDateDMmmYy(job.startDate)}
                       </td>
 
                       {/* End Date */}
                       <td style={{ padding: "10px 6px", textAlign: "center", color: "#64748b", fontSize: "12px", whiteSpace: "nowrap", overflow: "hidden", verticalAlign: "middle" }}>
-                        {formatDateDdMmmYy(job.endDate)}
+                        {formatDateDMmmYy(job.endDate)}
                       </td>
 
                       {/* Likelihood */}
@@ -4751,7 +4755,7 @@ export default function PortalJobsView({
                             color: job.dateConfirmed ? "#64748b" : "#94a3b8",
                           }}
                         >
-                          {formatDateDdMmmYy(job.dateConfirmed)}
+                          {formatDateDMmmYy(job.dateConfirmed)}
                         </span>
                       </td>
                       </tr>
@@ -4841,7 +4845,11 @@ export default function PortalJobsView({
               paginatedJobs.map((job, idx) => {
                 const isConfirmed = job.type === "Confirmed";
                 const isJobFromCrm = isCrmDeal(job, crmTool, crmDrives);
-                const addedBadgeInfo = resolveJobAddedBadgeInfo(job, { isCrmDeal: isJobFromCrm, crmDisplayName });
+                const addedBadgeInfo = resolveJobAddedBadgeInfo(job, {
+                  isCrmDeal: isJobFromCrm,
+                  crmDisplayName,
+                  formatDate: (v) => (isNoEndDateSentinel(v) ? "—" : formatDateDMmmYy(v)),
+                });
                 const jobComp = completionByJob.get(job);
                 const rowCodeNorm = normalizeOverrideProjectCode(job.projectCode || "");
                 const rowOverride = isJobFromCrm && rowCodeNorm ? crmOverridesByCode?.[rowCodeNorm] : null;
@@ -5214,13 +5222,13 @@ export default function PortalJobsView({
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", paddingTop: "4px", borderTop: "1px solid #f1f5f9", fontSize: "11.5px", color: "#64748b" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                         <span>
-                          {formatDateDdMmmYy(job.startDate)} – {formatDateDdMmmYy(job.endDate)}
+                          {formatDateDMmmYy(job.startDate)} – {formatDateDMmmYy(job.endDate)}
                         </span>
                         {job.dateConfirmed && (
                           <>
                             <span>·</span>
                             <span style={{ fontStyle: "italic" }}>
-                              Added: {formatDateDdMmmYy(job.dateConfirmed)}
+                              Added: {formatDateDMmmYy(job.dateConfirmed)}
                             </span>
                           </>
                         )}

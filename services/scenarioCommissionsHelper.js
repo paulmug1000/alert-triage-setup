@@ -370,6 +370,21 @@ export function evaluateScenarioCommissionsDeltas({
     const payrollTaxTables = scenarioCommissions.payrollTaxTables || null;
     const payeCycle = String(scenarioCommissions.payeCycle || "Monthly").trim();
     const eaHeadroomByYm = scenarioCommissions.eaHeadroomByYm || null;
+    const hasRollupChain = Boolean(
+      eaHeadroomByYm &&
+        typeof eaHeadroomByYm === "object" &&
+        Object.values(eaHeadroomByYm).some((v) => v && typeof v === "object" && v.hasRollupChain)
+    );
+
+    const rawGrossDelByYm = Object.create(null);
+    const rawGrossNonDelByYm = Object.create(null);
+    const rawErNicDelByYm = Object.create(null);
+    const rawErNicNonDelByYm = Object.create(null);
+
+    const cashNetPayByYm = Object.create(null);
+    const cashPensionLagByYm = Object.create(null);
+    const cashHmrcExErNicByYm = Object.create(null);
+    const cashRawErNicByYm = Object.create(null);
 
     for (const [poolKey, pool] of Object.entries(employeePools)) {
       if (!isSafeKey(poolKey) || !pool || typeof pool !== "object") continue;
@@ -377,7 +392,7 @@ export function evaluateScenarioCommissionsDeltas({
       const hasStudentLoan = Boolean(pool.hasStudentLoan);
       const hasPension = pool.hasPension !== false;
 
-      // 2a. P&L recognition months
+      // 2a. Accumulate raw employee P&L deltas per month across all pools
       const pnlMonths = pool.pnlMonths && typeof pool.pnlMonths === "object" ? pool.pnlMonths : {};
       for (const [ym, mPool] of Object.entries(pnlMonths)) {
         if (!isSafeKey(ym) || !ISO_YM_RE.test(ym) || !mPool || typeof mPool !== "object") continue;
@@ -427,41 +442,16 @@ export function evaluateScenarioCommissionsDeltas({
         const rawDErNicNonDel = round2(scenSplit.nonDel[1] - baseSplit.nonDel[1]);
         const dErPenNonDel = round2(scenSplit.nonDel[2] - baseSplit.nonDel[2]);
 
-        const rawTotalErNicDelta = round2(rawDErNicDel + rawDErNicNonDel);
-        const netTotalErNicDelta = applyEaHeadroomToErNicDelta(
-          rawTotalErNicDelta,
-          eaHeadroomByYm?.[ym] ?? null
-        );
-        let dErNicDel = rawDErNicDel;
-        let dErNicNonDel = rawDErNicNonDel;
-        if (Math.abs(rawTotalErNicDelta) >= 0.005 && Math.abs(netTotalErNicDelta - rawTotalErNicDelta) >= 0.005) {
-          const ratio = Math.max(0, Math.min(1, netTotalErNicDelta / rawTotalErNicDelta));
-          dErNicDel = round2(rawDErNicDel * ratio);
-          dErNicNonDel = round2(netTotalErNicDelta - dErNicDel);
-        }
-
         const dGrossLoadedDel = round2(dCommDel + rawDErNicDel + dErPenDel);
         const dGrossLoadedNonDel = round2(dCommNonDel + rawDErNicNonDel + dErPenNonDel);
-        const dEaDel = round2(dErNicDel - rawDErNicDel);
-        const dEaNonDel = round2(dErNicNonDel - rawDErNicNonDel);
-        const dLoadedDel = round2(dCommDel + dErNicDel + dErPenDel);
-        const dLoadedNonDel = round2(dCommNonDel + dErNicNonDel + dErPenNonDel);
 
-        if (Math.abs(dLoadedDel) >= 0.005 || Math.abs(dGrossLoadedDel) >= 0.005 || Math.abs(dEaDel) >= 0.005) {
-          addFlatYm(out.pnlDelStaffByYm, ym, dLoadedDel);
-          addFlatYm(out.empDelStaffByYm, ym, dGrossLoadedDel);
-          addFlatYm(out.empEaDelByYm, ym, dEaDel);
-          out.hasAnyDelta = true;
-        }
-        if (Math.abs(dLoadedNonDel) >= 0.005 || Math.abs(dGrossLoadedNonDel) >= 0.005 || Math.abs(dEaNonDel) >= 0.005) {
-          addFlatYm(out.pnlNonDelStaffByYm, ym, dLoadedNonDel);
-          addFlatYm(out.empNonDelStaffByYm, ym, dGrossLoadedNonDel);
-          addFlatYm(out.empEaNonDelByYm, ym, dEaNonDel);
-          out.hasAnyDelta = true;
-        }
+        if (Math.abs(dGrossLoadedDel) >= 0.005) addFlatYm(rawGrossDelByYm, ym, dGrossLoadedDel);
+        if (Math.abs(dGrossLoadedNonDel) >= 0.005) addFlatYm(rawGrossNonDelByYm, ym, dGrossLoadedNonDel);
+        if (Math.abs(rawDErNicDel) >= 0.005) addFlatYm(rawErNicDelByYm, ym, rawDErNicDel);
+        if (Math.abs(rawDErNicNonDel) >= 0.005) addFlatYm(rawErNicNonDelByYm, ym, rawDErNicNonDel);
       }
 
-      // 2b. Cash payout months (`net pay` in `payoutYm`, `pension` in `payoutYm + 1`, `HMRC PAYE/NIC/SL` in `payoutYm + 1` or quarter)
+      // 2b. Accumulate raw cash payout deltas per payout month across all pools
       const cashMonths = pool.cashMonths && typeof pool.cashMonths === "object" ? pool.cashMonths : {};
       for (const [payoutYm, cPool] of Object.entries(cashMonths)) {
         if (!isSafeKey(payoutYm) || !ISO_YM_RE.test(payoutYm) || !cPool || typeof cPool !== "object") continue;
@@ -498,26 +488,214 @@ export function evaluateScenarioCommissionsDeltas({
         const d7 = base7.map((bv, k) => round2(scen7[k] - bv));
         const netPayDelta = round2(d7[0] - d7[1] - d7[3] - d7[4] - d7[6]);
         const pensionLagDelta = round2(d7[4] + d7[5]);
-        const netErNicDelta = applyEaHeadroomToErNicDelta(d7[2], eaHeadroomByYm?.[payoutYm] ?? null);
-        const hmrcDelta = round2(d7[1] + netErNicDelta + d7[3] + d7[6]);
+        const hmrcExErNic = round2(d7[1] + d7[3] + d7[6]);
 
-        if (Math.abs(netPayDelta) >= 0.005) {
-          addFlatYm(out.cashStaffByYm, payoutYm, netPayDelta);
+        if (Math.abs(netPayDelta) >= 0.005) addFlatYm(cashNetPayByYm, payoutYm, netPayDelta);
+        if (Math.abs(pensionLagDelta) >= 0.005) addFlatYm(cashPensionLagByYm, payoutYm, pensionLagDelta);
+        if (Math.abs(hmrcExErNic) >= 0.005) addFlatYm(cashHmrcExErNicByYm, payoutYm, hmrcExErNic);
+        if (Math.abs(d7[2]) >= 0.005) addFlatYm(cashRawErNicByYm, payoutYm, d7[2]);
+      }
+    }
+
+    // Apply aggregate P&L EA headroom (with rolling tax-year chain & R62/R63 proration when rollups exist)
+    if (hasRollupChain) {
+      const hasAnyPnlRaw =
+        Object.keys(rawGrossDelByYm).length > 0 ||
+        Object.keys(rawGrossNonDelByYm).length > 0 ||
+        Object.keys(rawErNicDelByYm).length > 0 ||
+        Object.keys(rawErNicNonDelByYm).length > 0;
+      if (hasAnyPnlRaw) {
+        const sortedPnlYms = [
+          ...new Set([
+            ...Object.keys(eaHeadroomByYm || {}),
+            ...Object.keys(rawGrossDelByYm),
+            ...Object.keys(rawGrossNonDelByYm),
+          ]),
+        ]
+          .filter((k) => isSafeKey(k) && ISO_YM_RE.test(k))
+          .sort();
+
+        let prevBaseEaRem = null;
+        let prevScenEaRem = null;
+        for (const ym of sortedPnlYms) {
+          const dGrossDel = round2(rawGrossDelByYm[ym] || 0);
+          const dGrossNonDel = round2(rawGrossNonDelByYm[ym] || 0);
+          const rawErNicDelta = round2((rawErNicDelByYm[ym] || 0) + (rawErNicNonDelByYm[ym] || 0));
+          const meta = eaHeadroomByYm?.[ym];
+
+          let dEaDel = 0;
+          let dEaNonDel = 0;
+          if (meta && typeof meta === "object" && meta.hasRollupChain) {
+            const baseEaAvail = Math.max(0, toNum(meta.eaAvailable, 0));
+            const baseEaClaimed = Math.max(0, toNum(meta.eaClaimed, 0));
+            const baseEaRem = Math.max(0, baseEaAvail - baseEaClaimed);
+            const isResetOrOverride =
+              prevBaseEaRem === null ||
+              (Number(meta.month1) === 4 && toNum(meta.eaAnnualReset, 0) > 0) ||
+              Math.abs(baseEaAvail - prevBaseEaRem) > 0.02;
+            const scenEaAvail = isResetOrOverride ? baseEaAvail : prevScenEaRem;
+            const scenErNic = Math.max(0, toNum(meta.baseErNic, 0) + rawErNicDelta);
+            const scenEaClaimed = meta.eaClaimedIsActual
+              ? baseEaClaimed
+              : meta.eaEligible
+                ? Math.min(scenErNic, scenEaAvail)
+                : 0;
+            const scenEaRem = Math.max(0, scenEaAvail - scenEaClaimed);
+            prevBaseEaRem = baseEaRem;
+            prevScenEaRem = scenEaRem;
+
+            const baseDelGross = toNum(meta.baseDeliveryGrossStaffCost, 0);
+            const baseNonDelGross = toNum(meta.baseNonDeliveryGrossStaffCost, 0);
+            const baseGross = toNum(meta.baseGrossStaffCost, baseDelGross + baseNonDelGross);
+            const scenDelGross = baseDelGross + dGrossDel;
+            const scenNonDelGross = baseNonDelGross + dGrossNonDel;
+            const scenGross = baseGross + dGrossDel + dGrossNonDel;
+
+            const baseEaAllocDel = baseGross !== 0 ? (baseEaClaimed / baseGross) * baseDelGross : 0;
+            const baseEaAllocNonDel = baseGross !== 0 ? (baseEaClaimed / baseGross) * baseNonDelGross : 0;
+            const scenEaAllocDel = scenGross !== 0 ? (scenEaClaimed / scenGross) * scenDelGross : 0;
+            const scenEaAllocNonDel = scenGross !== 0 ? (scenEaClaimed / scenGross) * scenNonDelGross : 0;
+
+            dEaDel = round2(-(scenEaAllocDel - baseEaAllocDel));
+            dEaNonDel = round2(-(scenEaAllocNonDel - baseEaAllocNonDel));
+          } else {
+            prevBaseEaRem = null;
+            prevScenEaRem = null;
+          }
+
+          const dLoadedDel = round2(dGrossDel + dEaDel);
+          const dLoadedNonDel = round2(dGrossNonDel + dEaNonDel);
+          if (Math.abs(dLoadedDel) >= 0.005 || Math.abs(dGrossDel) >= 0.005 || Math.abs(dEaDel) >= 0.005) {
+            addFlatYm(out.pnlDelStaffByYm, ym, dLoadedDel);
+            addFlatYm(out.empDelStaffByYm, ym, dGrossDel);
+            addFlatYm(out.empEaDelByYm, ym, dEaDel);
+            out.hasAnyDelta = true;
+          }
+          if (Math.abs(dLoadedNonDel) >= 0.005 || Math.abs(dGrossNonDel) >= 0.005 || Math.abs(dEaNonDel) >= 0.005) {
+            addFlatYm(out.pnlNonDelStaffByYm, ym, dLoadedNonDel);
+            addFlatYm(out.empNonDelStaffByYm, ym, dGrossNonDel);
+            addFlatYm(out.empEaNonDelByYm, ym, dEaNonDel);
+            out.hasAnyDelta = true;
+          }
+        }
+      }
+    } else {
+      const aggPnlYms = [
+        ...new Set([
+          ...Object.keys(rawGrossDelByYm),
+          ...Object.keys(rawGrossNonDelByYm),
+          ...Object.keys(rawErNicDelByYm),
+          ...Object.keys(rawErNicNonDelByYm),
+        ]),
+      ];
+      for (const ym of aggPnlYms) {
+        const dGrossDel = round2(rawGrossDelByYm[ym] || 0);
+        const dGrossNonDel = round2(rawGrossNonDelByYm[ym] || 0);
+        const rawDErNicDel = round2(rawErNicDelByYm[ym] || 0);
+        const rawDErNicNonDel = round2(rawErNicNonDelByYm[ym] || 0);
+        const rawTotalErNicDelta = round2(rawDErNicDel + rawDErNicNonDel);
+        const netTotalErNicDelta = applyEaHeadroomToErNicDelta(
+          rawTotalErNicDelta,
+          eaHeadroomByYm?.[ym] ?? null
+        );
+        let dErNicDel = rawDErNicDel;
+        let dErNicNonDel = rawDErNicNonDel;
+        if (Math.abs(rawTotalErNicDelta) >= 0.005 && Math.abs(netTotalErNicDelta - rawTotalErNicDelta) >= 0.005) {
+          const ratio = Math.max(0, Math.min(1, netTotalErNicDelta / rawTotalErNicDelta));
+          dErNicDel = round2(rawDErNicDel * ratio);
+          dErNicNonDel = round2(netTotalErNicDelta - dErNicDel);
+        }
+        const dEaDel = round2(dErNicDel - rawDErNicDel);
+        const dEaNonDel = round2(dErNicNonDel - rawDErNicNonDel);
+        const dLoadedDel = round2(dGrossDel + dEaDel);
+        const dLoadedNonDel = round2(dGrossNonDel + dEaNonDel);
+
+        if (Math.abs(dLoadedDel) >= 0.005 || Math.abs(dGrossDel) >= 0.005 || Math.abs(dEaDel) >= 0.005) {
+          addFlatYm(out.pnlDelStaffByYm, ym, dLoadedDel);
+          addFlatYm(out.empDelStaffByYm, ym, dGrossDel);
+          addFlatYm(out.empEaDelByYm, ym, dEaDel);
           out.hasAnyDelta = true;
         }
-        if (Math.abs(pensionLagDelta) >= 0.005) {
-          const pensionPayYm = addMonthsToYm(payoutYm, 1);
-          addFlatYm(out.cashStaffByYm, pensionPayYm, pensionLagDelta);
+        if (Math.abs(dLoadedNonDel) >= 0.005 || Math.abs(dGrossNonDel) >= 0.005 || Math.abs(dEaNonDel) >= 0.005) {
+          addFlatYm(out.pnlNonDelStaffByYm, ym, dLoadedNonDel);
+          addFlatYm(out.empNonDelStaffByYm, ym, dGrossNonDel);
+          addFlatYm(out.empEaNonDelByYm, ym, dEaNonDel);
           out.hasAnyDelta = true;
         }
-        if (Math.abs(hmrcDelta) >= 0.005) {
-          const hmrcPayYm =
-            payeCycle === "Quarterly"
-              ? resolveQuarterlyPayeCashYm(payoutYm)
-              : addMonthsToYm(payoutYm, 1);
-          addFlatYm(out.cashStaffByYm, hmrcPayYm, hmrcDelta);
-          out.hasAnyDelta = true;
+      }
+    }
+
+    // Apply aggregate cash payout & HMRC EA headroom (net pay in payoutYm, pension in +1m, HMRC in +1m or quarterly)
+    const cashNetErNicByYm = Object.create(null);
+    if (hasRollupChain) {
+      if (Object.keys(cashRawErNicByYm).length > 0) {
+        const sortedCashYms = [
+          ...new Set([...Object.keys(eaHeadroomByYm || {}), ...Object.keys(cashRawErNicByYm)]),
+        ]
+          .filter((k) => isSafeKey(k) && ISO_YM_RE.test(k))
+          .sort();
+        let prevBaseEaRem = null;
+        let prevScenEaRem = null;
+        for (const ym of sortedCashYms) {
+          const rawErNicDelta = round2(cashRawErNicByYm[ym] || 0);
+          const meta = eaHeadroomByYm?.[ym];
+          if (meta && typeof meta === "object" && meta.hasRollupChain) {
+            const baseEaAvail = Math.max(0, toNum(meta.eaAvailable, 0));
+            const baseEaClaimed = Math.max(0, toNum(meta.eaClaimed, 0));
+            const baseEaRem = Math.max(0, baseEaAvail - baseEaClaimed);
+            const isResetOrOverride =
+              prevBaseEaRem === null ||
+              (Number(meta.month1) === 4 && toNum(meta.eaAnnualReset, 0) > 0) ||
+              Math.abs(baseEaAvail - prevBaseEaRem) > 0.02;
+            const scenEaAvail = isResetOrOverride ? baseEaAvail : prevScenEaRem;
+            const baseErNic = Math.max(0, toNum(meta.baseErNic, 0));
+            const scenErNic = Math.max(0, baseErNic + rawErNicDelta);
+            const scenEaClaimed = meta.eaClaimedIsActual
+              ? baseEaClaimed
+              : meta.eaEligible
+                ? Math.min(scenErNic, scenEaAvail)
+                : 0;
+            const scenEaRem = Math.max(0, scenEaAvail - scenEaClaimed);
+            prevBaseEaRem = baseEaRem;
+            prevScenEaRem = scenEaRem;
+            const netErNic = round2((scenErNic - scenEaClaimed) - (baseErNic - baseEaClaimed));
+            if (Math.abs(netErNic) >= 0.005) cashNetErNicByYm[ym] = netErNic;
+          } else {
+            prevBaseEaRem = null;
+            prevScenEaRem = null;
+            if (Math.abs(rawErNicDelta) >= 0.005) cashNetErNicByYm[ym] = rawErNicDelta;
+          }
         }
+      }
+    } else {
+      for (const [payoutYm, rawErNicDelta] of Object.entries(cashRawErNicByYm)) {
+        const netErNic = applyEaHeadroomToErNicDelta(rawErNicDelta, eaHeadroomByYm?.[payoutYm] ?? null);
+        if (Math.abs(netErNic) >= 0.005) cashNetErNicByYm[payoutYm] = netErNic;
+      }
+    }
+
+    for (const [payoutYm, netPayDelta] of Object.entries(cashNetPayByYm)) {
+      const d = round2(netPayDelta);
+      if (Math.abs(d) >= 0.005) {
+        addFlatYm(out.cashStaffByYm, payoutYm, d);
+        out.hasAnyDelta = true;
+      }
+    }
+    for (const [payoutYm, pensionLagDelta] of Object.entries(cashPensionLagByYm)) {
+      const d = round2(pensionLagDelta);
+      if (Math.abs(d) >= 0.005) {
+        addFlatYm(out.cashStaffByYm, addMonthsToYm(payoutYm, 1), d);
+        out.hasAnyDelta = true;
+      }
+    }
+    for (const ym of new Set([...Object.keys(cashHmrcExErNicByYm), ...Object.keys(cashNetErNicByYm)])) {
+      if (!isSafeKey(ym) || !ISO_YM_RE.test(ym)) continue;
+      const hmrcDelta = round2((cashHmrcExErNicByYm[ym] || 0) + (cashNetErNicByYm[ym] || 0));
+      if (Math.abs(hmrcDelta) >= 0.005) {
+        const hmrcPayYm =
+          payeCycle === "Quarterly" ? resolveQuarterlyPayeCashYm(ym) : addMonthsToYm(ym, 1);
+        addFlatYm(out.cashStaffByYm, hmrcPayYm, hmrcDelta);
+        out.hasAnyDelta = true;
       }
     }
   } else {

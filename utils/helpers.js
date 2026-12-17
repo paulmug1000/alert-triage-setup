@@ -5736,12 +5736,12 @@ export function buildJobAddedMeta(source = "manual", at = new Date()) {
  */
 export function resolveJobAddedBadgeInfo(
   job,
-  { isCrmDeal = false, crmDisplayName = "CRM", now = new Date(), newWindowDays = JOB_NEW_BADGE_DAYS } = {}
+  { isCrmDeal = false, crmDisplayName = "CRM", now = new Date(), newWindowDays = JOB_NEW_BADGE_DAYS, formatDate = formatCompactDateDdMmmYy } = {}
 ) {
   const statusStr = String(job?.tabName || job?.type || job?.status || job?.rows?.[0]?.tabName || "Confirmed").toLowerCase();
   const isConfirmed = !statusStr.includes("pipe");
   const rawDate = job?.dateConfirmed || job?.dateConf || job?.rows?.[0]?.dateConf || "";
-  const formatted = formatCompactDateDdMmmYy(rawDate);
+  const formatted = typeof formatDate === "function" ? formatDate(rawDate) : formatCompactDateDdMmmYy(rawDate);
   const formattedDate = formatted === "—" ? "" : formatted;
 
   const refNow = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();

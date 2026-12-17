@@ -4648,8 +4648,22 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
       const preRatio = outIdx >= 0 ? outgoingsMeta.salaryDelRatio?.[outIdx]?.[m] : undefined;
       const hasPreRatio = typeof preRatio === "number" && Number.isFinite(preRatio);
       const totalSalaries = salaryDel + salaryNonDel;
-      const hasSalaries = hasPreRatio || totalSalaries > 0;
-      const d = hasPreRatio ? preRatio : (totalSalaries > 0 ? (salaryDel / totalSalaries) : 0);
+      const commEmpDelNet = (scenarioMeta.commEmpDelStaff[m] || 0) + (scenarioMeta.commEaDelStaff[m] || 0);
+      const commEmpNonDelNet = (scenarioMeta.commEmpNonDelStaff[m] || 0) + (scenarioMeta.commEaNonDelStaff[m] || 0);
+      const hasUnredactedSalaryArrays =
+        !isSeniorRestricted &&
+        outIdx >= 0 &&
+        Array.isArray(outgoingsMeta.salariesDel?.[outIdx]) &&
+        Array.isArray(outgoingsMeta.salariesNonDel?.[outIdx]);
+      let hasSalaries = hasPreRatio || totalSalaries > 0;
+      let d = hasPreRatio ? preRatio : (totalSalaries > 0 ? (salaryDel / totalSalaries) : 0);
+      if (hasUnredactedSalaryArrays && (Math.abs(commEmpDelNet) > 1e-6 || Math.abs(commEmpNonDelNet) > 1e-6)) {
+        const effSalDel = Math.max(0, salaryDel + commEmpDelNet);
+        const effSalNonDel = Math.max(0, salaryNonDel + commEmpNonDelNet);
+        const effSalTot = effSalDel + effSalNonDel;
+        hasSalaries = effSalTot > 0;
+        d = effSalTot > 0 ? (effSalDel / effSalTot) : 0;
+      }
 
       let hasFinancialDeltas = (
         deltaConfRev !== 0 ||
@@ -5115,4 +5129,55 @@ export function hasNBToFindInBudget(budgetData, isRevMode = null) {
   }
 
   return false;
+}
+
+/**
+ * Formats the secondary metadata line for cash items in DeepDivePopover.
+ * Order: <ref/desc> | <status> | <date or Expected date>
+ * - Paid/settled items omit "Expected" (e.g. "0825 | Paid | 10-Dec-26")
+ * - Unpaid items prefix date with "Expected " (no colon, e.g. "0852 | Sent | Expected 17-Dec-26")
+ * - Pipeline items render "Expected <date>"
+ */
+export function formatCashPopoverMeta(item) {
+  if (!item || typeof item !== "object") {
+    return { descPart: "", statusLabel: "", dateLabel: "", tailText: "", fullText: "", isPaid: false };
+  }
+
+  const rawPayDate = String(item.payDateStr || "").trim();
+  const hasPayDate = Boolean(rawPayDate && rawPayDate !== "—");
+
+  if (item.isPipeline) {
+    const dateLabel = hasPayDate ? `Expected ${rawPayDate}` : "";
+    return {
+      descPart: "",
+      statusLabel: "",
+      dateLabel,
+      tailText: dateLabel,
+      fullText: dateLabel,
+      isPaid: false,
+    };
+  }
+
+  const descPart =
+    !item.isDirectCost && item.desc && item.desc !== item.name
+      ? String(item.desc).trim()
+      : "";
+
+  const rawStatus = String(item.status || "").trim();
+  const statusLower = rawStatus.toLowerCase();
+  const statusLabel = rawStatus
+    ? (item.isPartPayment && statusLower === "paid" ? "Paid (part)" : rawStatus)
+    : "";
+
+  const isPaid =
+    statusLower === "paid" ||
+    statusLower === "complete" ||
+    ((statusLower.includes("part-paid") || statusLower.includes("part paid") || statusLower.includes("partpaid")) &&
+      !statusLower.includes("balance"));
+
+  const dateLabel = hasPayDate ? (isPaid ? rawPayDate : `Expected ${rawPayDate}`) : "";
+  const tailText = [statusLabel, dateLabel].filter(Boolean).join(" | ");
+  const fullText = [descPart, tailText].filter(Boolean).join(" | ");
+
+  return { descPart, statusLabel, dateLabel, tailText, fullText, isPaid };
 }

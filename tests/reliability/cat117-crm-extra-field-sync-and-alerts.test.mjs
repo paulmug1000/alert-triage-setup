@@ -46,7 +46,12 @@ const { evaluateRelationalCrmDomain } = await import("../../services/relationalC
 const { runPureCrmSequenceDirect } = await import("../../services/automators/pureCrmAutomatorService.js");
 const { normalizeDateToYmd_ } = await import("../../services/nativeConnectorUtils.js");
 const { valuesAreDifferent_, formatDateDdMmYyOrPass_ } = await import("../../services/nativeCrmAutomatorService.js");
-const { readCRMCompAlerts } = await import("../../services/triageSweepService.js");
+const { readCRMCompAlerts, readInvCompAlerts, readDirCompAlerts } = await import("../../services/triageSweepService.js");
+const { readRecentAutoLogEntries_, AUTOLOG_TYPE_PATTERNS } = await import("../../services/triageShared.js");
+const { parseInfoAlertDetail } = await import("../../utils/helpers.js");
+const { handleAnalyzeNoActionFlag } = await import("../../services/triageNoActionService.js");
+const { runPureInvoiceSequenceDirect } = await import("../../services/automators/pureInvoiceAutomatorService.js");
+const { runPureExpenseSequenceDirect } = await import("../../services/automators/pureExpenseAutomatorService.js");
 const { handleAnalyzeAlert } = await import("../../services/triageAnalyzerService.js");
 const { handleMapUnmappedCrmValue } = await import("../../services/triageActionsService.js");
 const { buildAlertFingerprint, buildAlertFingerprintLegacy, normaliseArrayForFingerprint } = await import("../../services/alertMemory.js");
@@ -59,6 +64,9 @@ const {
   encodeCrmRulePair,
   decodeCrmRulePair,
   getCrmRuleModeOptions,
+  getAccountingRuleModeOptions,
+  INVOICE_SYNC_RULE_CATALOG,
+  EXPENSE_SYNC_RULE_CATALOG,
   getActiveCrmRuleStages,
   buildUnifiedCrmStageRuleViewModel,
   applyUnifiedCrmStageRuleEdit,
@@ -1866,4 +1874,603 @@ test("Cat117.16 (Phase 2): Unified CRM stage rule view-model helpers preserve al
     vmConf.fieldRows.find((r) => r.fieldKey === "likelihood").displayLabel,
     "Stage transition (deal no longer won in CRM)"
   );
+});
+
+test("Cat117.17 (Phase 2 follow-up): CRM missingInCrm Auto-remove from Pulse & alert vs (no alert) and 6 safety guards", async () => {
+  const missingOpts = getCrmRuleModeOptions({ kind: "missingInCrm", currentPair: "Include|Include" });
+  assert.deepEqual(
+    missingOpts.map((o) => [o.value, o.label]),
+    [
+      ["Exclude|Include", "Keep in Pulse & alert"],
+      ["Include|Include", "Auto-remove from Pulse & alert"],
+      ["Include|Ignore", "Auto-remove from Pulse (no alert)"],
+      ["Ignore|Ignore", "Keep in Pulse (no alert)"],
+    ]
+  );
+
+  const buildMissingFixture = (missingPipeRule, { includeConfJobs = false } = {}) => {
+    const fixture = buildPureRelationalPhase9TenantFixture();
+    const basePipe = fixture.tables.pulse_jobs.find((j) => j.tab_type === "pipeline");
+    const baseConf = fixture.tables.pulse_jobs.find((j) => j.tab_type === "confirmed");
+    assert.ok(basePipe && baseConf);
+
+    fixture.tables.crm_deals_raw = [
+      {
+        id: makeSyntheticUuid(9740),
+        client_id: fixture.clientId,
+        client_name: fixture.clientName,
+        project_code: "ACTIVE-CRM",
+        company_name: "Client Active",
+        deal_name: "Stays in CRM",
+        revenue: 5000,
+        direct_costs: 0,
+        start_date: "2026-11-01",
+        end_date: "2026-11-30",
+        likelihood: 0.5,
+        status: "Open",
+        deal_type: "Project",
+        lead_source: "",
+        date_added: "2026-10-01",
+        product_line: "",
+        sheet_row_num: 2,
+        sort_order: 2,
+        raw_row: ["Client Active", "Stays in CRM", "ACTIVE-CRM", 5000, 0, "2026-11-01", "2026-11-30", 0.5, "Open", "Project", "", "2026-10-01", "", "Yes", ""],
+      },
+    ];
+
+    const pipeJobs = [
+      {
+        ...basePipe,
+        id: makeSyntheticUuid(9741),
+        sheet_row_num: 6,
+        sort_order: 0,
+        customer_name: "Client Active",
+        job_name: "Stays in CRM",
+        project_code: "ACTIVE-CRM",
+        revenue: 5000,
+        direct_costs: 0,
+        start_date: "2026-11-01",
+        end_date: "2026-11-30",
+        likelihood_pct: 0.5,
+        copied_to_confirmed: "No",
+        raw_scalars: { 0: "Client Active", 1: "Stays in CRM", 2: "ACTIVE-CRM", 32: 5000, 37: "2026-11-01", 38: "2026-11-30", 39: 0.5 },
+      },
+      {
+        ...basePipe,
+        id: makeSyntheticUuid(9742),
+        sheet_row_num: 7,
+        sort_order: 1,
+        customer_name: "Gone Corp",
+        job_name: "Remove Active Pipe",
+        project_code: "GONE-PIPE-1",
+        revenue: 8000,
+        direct_costs: 0,
+        start_date: "2026-11-01",
+        end_date: "2026-11-30",
+        likelihood_pct: 0.5,
+        copied_to_confirmed: "No",
+        raw_scalars: { 0: "Gone Corp", 1: "Remove Active Pipe", 2: "GONE-PIPE-1", 32: 8000, 37: "2026-11-01", 38: "2026-11-30", 39: 0.5 },
+      },
+      {
+        ...basePipe,
+        id: makeSyntheticUuid(9743),
+        sheet_row_num: 8,
+        sort_order: 2,
+        customer_name: "Manual Blank",
+        job_name: "Manual No Code",
+        project_code: "",
+        revenue: 2000,
+        direct_costs: 0,
+        start_date: "2026-11-01",
+        end_date: "2026-11-30",
+        likelihood_pct: 0.5,
+        copied_to_confirmed: "No",
+        raw_scalars: { 0: "Manual Blank", 1: "Manual No Code", 2: "", 32: 2000, 37: "2026-11-01", 38: "2026-11-30", 39: 0.5 },
+      },
+      {
+        ...basePipe,
+        id: makeSyntheticUuid(9744),
+        sheet_row_num: 9,
+        sort_order: 3,
+        customer_name: "Lost Deal",
+        job_name: "Historical 0pct",
+        project_code: "LOST-PIPE-0",
+        revenue: 4000,
+        direct_costs: 0,
+        start_date: "2026-11-01",
+        end_date: "2026-11-30",
+        likelihood_pct: 0,
+        copied_to_confirmed: "No",
+        raw_scalars: { 0: "Lost Deal", 1: "Historical 0pct", 2: "LOST-PIPE-0", 32: 4000, 37: "2026-11-01", 38: "2026-11-30", 39: 0 },
+      },
+      {
+        ...basePipe,
+        id: makeSyntheticUuid(9745),
+        sheet_row_num: 10,
+        sort_order: 4,
+        customer_name: "Split Corp",
+        job_name: "Split Month 1",
+        project_code: "SPLIT-PIPE",
+        revenue: 3000,
+        direct_costs: 0,
+        start_date: "2026-11-01",
+        end_date: "2026-11-30",
+        likelihood_pct: 0.5,
+        copied_to_confirmed: "No",
+        raw_scalars: { 0: "Split Corp", 1: "Split Month 1", 2: "SPLIT-PIPE", 32: 3000, 37: "2026-11-01", 38: "2026-11-30", 39: 0.5 },
+      },
+      {
+        ...basePipe,
+        id: makeSyntheticUuid(9746),
+        sheet_row_num: 11,
+        sort_order: 5,
+        customer_name: "Split Corp",
+        job_name: "Split Month 2",
+        project_code: "SPLIT-PIPE",
+        revenue: 3000,
+        direct_costs: 0,
+        start_date: "2026-12-01",
+        end_date: "2026-12-31",
+        likelihood_pct: 0.5,
+        copied_to_confirmed: "No",
+        raw_scalars: { 0: "Split Corp", 1: "Split Month 2", 2: "SPLIT-PIPE", 32: 3000, 37: "2026-12-01", 38: "2026-12-31", 39: 0.5 },
+      },
+    ];
+
+    const confProtectJobId = makeSyntheticUuid(9747);
+    const confJobs = includeConfJobs
+      ? [
+          {
+            ...baseConf,
+            id: confProtectJobId,
+            sheet_row_num: 2,
+            sort_order: 0,
+            customer_name: "Invoiced Client",
+            job_name: "Protected By Invoice",
+            project_code: "CONF-INV-PROT",
+            revenue: 10000,
+            direct_costs: 0,
+            start_date: "2026-11-01",
+            end_date: "2026-11-30",
+            raw_scalars: { 0: "Invoiced Client", 1: "Protected By Invoice", 2: "CONF-INV-PROT", 32: 10000, 37: "2026-11-01", 38: "2026-11-30" },
+          },
+          {
+            ...baseConf,
+            id: makeSyntheticUuid(9748),
+            sheet_row_num: 3,
+            sort_order: 1,
+            customer_name: "Gone Conf",
+            job_name: "Uninvoiced Conf Missing",
+            project_code: "GONE-CONF-1",
+            revenue: 4500,
+            direct_costs: 0,
+            start_date: "2026-11-01",
+            end_date: "2026-11-30",
+            raw_scalars: { 0: "Gone Conf", 1: "Uninvoiced Conf Missing", 2: "GONE-CONF-1", 32: 4500, 37: "2026-11-01", 38: "2026-11-30" },
+          },
+        ]
+      : [];
+
+    fixture.tables.pulse_jobs = [...pipeJobs, ...confJobs];
+    fixture.tables.pulse_job_invoices = includeConfJobs
+      ? [
+          {
+            id: makeSyntheticUuid(9749),
+            client_id: fixture.clientId,
+            client_name: fixture.clientName,
+            job_id: confProtectJobId,
+            row_offset: 0,
+            slot_index: 0,
+            slot_order: 0,
+            is_placeholder: false,
+            amount: 5000,
+            invoice_ref: "INV-91702",
+            send_date: "10-Nov-26",
+            days_to_pay: 30,
+            status: "Sent",
+            raw_cells: [5000, "INV-91702", "10-Nov-26", 30, "Sent", 0, ""],
+            custom_formulas: {},
+            field_formulas: {},
+            cell_notes: {},
+            field_notes: {},
+          },
+        ]
+      : [];
+    fixture.tables.pulse_job_expenses = [];
+    fixture.tables.pulse_automation_logs = [];
+
+    const crmRules = {
+      dashPipe: [{ label: "Missing job?", gasAction: "Include", pmaAction: "Include" }],
+      crmPipe: [{ label: "Missing job?", ...missingPipeRule }],
+      dashConf: [{ label: "Missing job?", gasAction: "Include", pmaAction: "Include" }],
+      crmConf: [{ label: "Missing job?", gasAction: "Include", pmaAction: "Include" }],
+    };
+
+    const { harness } = makeStrictHarness(fixture, {
+      crmDrives: "PipeAndConf",
+      crmRules,
+      mutateAlertGrid: (ag) => {
+        ag[58][1] = "Include";
+        ag[58][2] = "Include";
+        ag[71][1] = missingPipeRule.gasAction;
+        ag[71][2] = missingPipeRule.pmaAction;
+        ag[58][4] = "Include";
+        ag[58][5] = "Include";
+        ag[71][4] = "Include";
+        ag[71][5] = "Include";
+      },
+    });
+    return { harness, fixture };
+  };
+
+  // 1) Include|Include ("Auto-remove from Pulse & alert")
+  const { harness: h1, fixture: f1 } = buildMissingFixture(
+    { gasAction: "Include", pmaAction: "Include" },
+    { includeConfJobs: true }
+  );
+
+  const ctx1 = await resolveSupabaseSheetContext({ clientName: f1.clientName });
+  const res1 = await runPureCrmSequenceDirect(ctx1, {
+    dryRun: false,
+    skipPull: true,
+    nowDate: new Date("2026-11-15T12:00:00.000Z"),
+  });
+  assert.equal(res1.success, true);
+
+  const afterJobs1 = h1.supabase.__getRows("pulse_jobs");
+  assert.equal(afterJobs1.some((j) => j.project_code === "GONE-PIPE-1"), false, "Active missing Pipeline job removed");
+  assert.equal(afterJobs1.some((j) => j.project_code === "GONE-CONF-1"), false, "Uninvoiced missing Confirmed job removed");
+  assert.equal(afterJobs1.some((j) => j.job_name === "Manual No Code"), true, "Blank-code manual Pipeline job preserved");
+  assert.equal(afterJobs1.some((j) => j.project_code === "LOST-PIPE-0"), true, "0% Lost Pipeline job preserved");
+  assert.equal(afterJobs1.filter((j) => j.project_code === "SPLIT-PIPE").length, 2, "Shared split code preserved");
+  assert.equal(afterJobs1.some((j) => j.project_code === "CONF-INV-PROT"), true, "Invoiced Confirmed job protected");
+
+  const logEntries1 = await readRecentAutoLogEntries_(null, f1.masterSheetId, 20);
+  const delLines1 = logEntries1
+    .flatMap((e) => String(e.details || "").split(/\n+/))
+    .filter((l) => AUTOLOG_TYPE_PATTERNS.crmCopiedConfDelete.some((p) => l.includes(p)));
+  assert.ok(delLines1.some((l) => l.includes("[Pipeline] Deleted Job (Missing from CRM):") && l.includes("GONE-PIPE-1")));
+  assert.ok(delLines1.some((l) => l.includes("[Confirmed] Deleted Job (Missing from CRM):") && l.includes("GONE-CONF-1")));
+
+  const pipeDelLine = delLines1.find((l) => l.includes("GONE-PIPE-1"));
+  const parsedPipeDel = parseInfoAlertDetail("crmCopiedConfDelete", pipeDelLine);
+  assert.equal(parsedPipeDel.tab, "Pipeline");
+  assert.equal(parsedPipeDel.projectCode, "GONE-PIPE-1");
+  assert.match(parsedPipeDel.highlight, /Pipeline job auto-removed/i);
+
+  const { req: reqAn, res: resAn } = createMockReqRes({
+    method: "POST",
+    sessionUser: ADMIN_USER,
+    body: {
+      clientName: f1.clientName,
+      clientSheetId: f1.clientSheetId,
+      masterSheetId: f1.masterSheetId,
+      flagType: "crmCopiedConfDelete",
+      targetLine: pipeDelLine,
+    },
+  });
+  await handleAnalyzeNoActionFlag(reqAn, resAn, null);
+  assert.equal(resAn.statusCode, 200);
+  assert.equal(resAn.body.overallOk, true);
+  assert.equal(resAn.body.results[0].projectCode, "GONE-PIPE-1");
+  assert.equal(resAn.body.results[0].status, "ok");
+
+  // 2) Include|Ignore ("Auto-remove from Pulse (no alert)") deletes without matching AUTOLOG_TYPE_PATTERNS
+  const { harness: h2, fixture: f2 } = buildMissingFixture(
+    { gasAction: "Include", pmaAction: "Ignore" },
+    { includeConfJobs: false }
+  );
+  const ctx2 = await resolveSupabaseSheetContext({ clientName: f2.clientName });
+  const res2 = await runPureCrmSequenceDirect(ctx2, {
+    dryRun: false,
+    skipPull: true,
+    nowDate: new Date("2026-11-15T12:00:00.000Z"),
+  });
+  assert.equal(res2.success, true);
+  assert.equal(h2.supabase.__getRows("pulse_jobs").some((j) => j.project_code === "GONE-PIPE-1"), false);
+  const logEntries2 = await readRecentAutoLogEntries_(null, f2.masterSheetId, 20);
+  const matchedDel2 = logEntries2
+    .flatMap((e) => String(e.details || "").split(/\n+/))
+    .filter((l) => AUTOLOG_TYPE_PATTERNS.crmCopiedConfDelete.some((p) => l.includes(p)));
+  assert.equal(matchedDel2.length, 0, "Include|Ignore silent auto-remove must not trigger crmCopiedConfDelete info alert");
+});
+
+test("Cat117.18 (Phase 2 follow-up): Option A Invoice & Expense rules enforce Managed in Pulse (no alert) across sync & Triage", async () => {
+  // Option A dropdown restrictions
+  assert.deepEqual(
+    getAccountingRuleModeOptions({ kind: "accountingField", currentVal: "Include" }).map((o) => o.value),
+    ["Include", "Exclude"]
+  );
+  assert.deepEqual(
+    getAccountingRuleModeOptions({ kind: "labelField", currentVal: "Ignore" }).map((o) => o.value),
+    ["Include", "Exclude", "Ignore"]
+  );
+  assert.equal(INVOICE_SYNC_RULE_CATALOG.find((r) => r.key === "clientMismatch")?.kind, "labelField");
+  assert.equal(INVOICE_SYNC_RULE_CATALOG.find((r) => r.key === "invAmtMismatch")?.kind, "accountingField");
+  assert.equal(EXPENSE_SYNC_RULE_CATALOG.find((r) => r.key === "descrMismatch")?.kind, "labelField");
+  assert.equal(EXPENSE_SYNC_RULE_CATALOG.find((r) => r.key === "amountMismatch")?.kind, "accountingField");
+
+  invalidateSheetContextCache();
+  invalidateTenantKeyInfoCache();
+  invalidateMasterEngineCache();
+  invalidateClientRelationalFinancialsCache();
+  invalidateClientRelationalMasterCache();
+  invalidateClientNativeMasterCompCache();
+  invalidateClientYmLookupsCache();
+  memoryCache.clear();
+
+  const f = buildPureRelationalPhase9TenantFixture();
+  f.tables.clients[0] = {
+    ...f.tables.clients[0],
+    metadata: {
+      ...(f.tables.clients[0]?.metadata || {}),
+      stage1_read_mode: "pure_entity",
+      stage2_write_mode: "pure_entity",
+      stage3_automator_mode: "pure_entity",
+      sheet_bridge_mode: "off",
+    },
+  };
+  f.tables.pulse_client_tab_blueprints = [];
+  const job = f.tables.pulse_jobs.find((j) => j.tab_type === "confirmed");
+  assert.ok(job);
+  job.customer_name = "Pulse Brand Name";
+  job.revenue = 1000;
+  job.raw_scalars = { ...(job.raw_scalars || {}), "0": "Pulse Brand Name", "32": 1000 };
+  f.tables.pulse_jobs = [job];
+
+  const invHeadersOptA = [
+    "Contact", "Reference", "Total (Incl Tax)", "Total (Excl Tax)", "TotalTax",
+    "InvoiceNumber", "InvoiceDate", "DueDate", "Fully Paid On",
+    "Status", "InvoiceID", "SentToContact", "CurrencyCode", "CurrencyRate",
+    "Amount Paid", "Amount Due", "Payments",
+  ];
+  const invAppRowsOptA = Array.from({ length: 3 }, () => new Array(93).fill(""));
+  invAppRowsOptA[0][5] = "Full";
+  invAppRowsOptA[1][3] = "Xero conv";
+  invAppRowsOptA[1][4] = "Date";
+  invAppRowsOptA[1][0] = "Contact";
+  invAppRowsOptA[1][1] = "Reference";
+  invAppRowsOptA[1][5] = "InvoiceNumber";
+  invAppRowsOptA[1][6] = "InvoiceDate";
+  invAppRowsOptA[1][7] = "DueDate";
+  invAppRowsOptA[1][10] = "InvoiceID";
+  invAppRowsOptA[1][12] = "CurrencyRate";
+  invAppRowsOptA[1][14] = "Fully Paid On";
+  invAppRowsOptA[1][15] = "Status";
+  invAppRowsOptA[1][16] = "SentToContact";
+  invAppRowsOptA[1][17] = "Total (Incl Tax)";
+  invAppRowsOptA[1][18] = "Total (Excl Tax)";
+  invAppRowsOptA[1][19] = "TotalTax";
+  const invOutHOptA = [
+    "Client", "Job", "Invoice amount", "Total excl VAT", "VAT included",
+    "Invoice no", "Sent date", "Due date", "Fully paid on", "Status", "Invoice ID", "Currency",
+  ];
+  invOutHOptA.forEach((h, i) => {
+    invAppRowsOptA[2][i] = h;
+    invAppRowsOptA[2][72 + i] = h;
+  });
+  const invDashHOptA = ["Client", "Job", "Invoice amount", "Total excl VAT", "VAT included", "Invoice no", "Sent date", "Pay date", "Status", "InvSeq", "CellRef"];
+  const invDashRowOptA = new Array(90).fill("");
+  for (const off of [0, 15, 30, 76]) invDashHOptA.forEach((h, i) => { invDashRowOptA[off + i] = h; });
+  const invDashRowsOptA = [new Array(90).fill(""), invDashRowOptA];
+  const invCompOptA = Array.from({ length: 6 }, () => new Array(80).fill(""));
+  invCompOptA[1][0] = "All";
+  invCompOptA[1][4] = true;
+  invCompOptA[3][27] = "Dashboard compare";
+  ["Client", "Job", "Invoice amount", "Total excl VAT", "VAT included", "Invoice no", "Sent date", "Due date", "Fully paid on", "Status", "Currency"].forEach((h, i) => { invCompOptA[4][i] = h; });
+  invCompOptA[4][12] = "Invoice no"; invCompOptA[4][13] = "Client"; invCompOptA[4][14] = "Invoice amt"; invCompOptA[4][15] = "Sent date"; invCompOptA[4][16] = "Pay date"; invCompOptA[4][17] = "Status";
+  invCompOptA[4][18] = "Missing invoice?"; invCompOptA[4][19] = "Client mismatch"; invCompOptA[4][20] = "Inv amt mismatch?"; invCompOptA[4][21] = "Sent date mismatch?"; invCompOptA[4][22] = "Duplicate inv no ?"; invCompOptA[4][23] = "Fully paid on mismatch?"; invCompOptA[4][24] = "Status mismatch?"; invCompOptA[4][27] = "Push?";
+  invDashHOptA.forEach((h, i) => { invCompOptA[4][45 + i] = h; });
+
+  const jnlHeadersOptA = ["Date", "Description", "Amount", "Reference", "Account Name", "Status", "Transaction ID", "Date paid", "VAT", "Gross amount", "CurrencyCode", "CurrencyRate"];
+  const jnlAppRowsOptA = Array.from({ length: 3 }, () => new Array(93).fill(""));
+  jnlAppRowsOptA[1][5] = "Xero conv";
+  jnlAppRowsOptA[1][79] = "Date";
+  jnlHeadersOptA.forEach((h, i) => {
+    jnlAppRowsOptA[1][27 + i] = h;
+    jnlAppRowsOptA[2][i] = h;
+    jnlAppRowsOptA[2][78 + i] = h;
+  });
+  const dirDashHOptA = ["Client", "Job", "Dir cost. description", "Gross Amount", "Total excl VAT", "VAT included", "Rec date", "Pay date", "Status", "App ID", "Source", "Project code"];
+  const dirDashRowOptA = new Array(220).fill("");
+  for (const off of [0, 24, 48, 149, 204]) dirDashHOptA.forEach((h, i) => { dirDashRowOptA[off + i] = h; });
+  const dirDashRowsOptA = [new Array(220).fill(""), dirDashRowOptA];
+  const dirCompOptA = Array.from({ length: 6 }, () => new Array(180).fill(""));
+  dirCompOptA[1][0] = "All";
+  dirCompOptA[1][1] = "Date";
+  dirCompOptA[1][2] = "Costs";
+  dirCompOptA[1][3] = 0;
+  dirCompOptA[1][4] = true;
+  ["Date", "Description", "Amount", "Reference", "Account Name", "Status", "Transaction ID", "Date paid", "VAT", "Gross amount"].forEach((h, i) => { dirCompOptA[4][i] = h; });
+  ["App ID", "Client", "Job", "Dir cost. description", "Gross amount", "Total excl VAT", "VAT included", "Rec date", "Pay date", "Status", "Source"].forEach((h, i) => {
+    dirCompOptA[4][23 + i] = h;
+  });
+  ["Client", "Job", "Dir cost. description", "Gross amount", "Total excl VAT", "VAT included", "Rec date", "Pay date", "Status", "App ID", "Source"].forEach((h, i) => {
+    dirCompOptA[4][110 + i] = h;
+  });
+  dirCompOptA[4][40] = "Missing cost?"; dirCompOptA[4][41] = "Duplicate app ID?"; dirCompOptA[4][42] = "Descr. mismatch?"; dirCompOptA[4][43] = "Amount mismatch?"; dirCompOptA[4][44] = "VAT mismatch?"; dirCompOptA[4][45] = "Rec date mismatch?"; dirCompOptA[4][46] = "Pay date mismatch?"; dirCompOptA[4][47] = "Status mismatch?"; dirCompOptA[4][55] = "Push?";
+
+  f.tables.pulse_master_sync_configs = [
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      inv_headers: invHeadersOptA,
+      inv_app_list_meta: { headerRows: invAppRowsOptA, dashHeaderRows: invDashRowsOptA },
+      inv_comp_controls: { headerRows: invCompOptA.slice(0, 5) },
+      jnl_headers: jnlHeadersOptA,
+      jnl_app_list_meta: { headerRows: jnlAppRowsOptA, dashHeaderRows: dirDashRowsOptA },
+      dir_comp_controls: { headerRows: dirCompOptA },
+      crm_raw_headers: [],
+      crm_list_config: { headerRows: [] },
+      crm_comp_controls: { headerRows: [] },
+      script_properties: {},
+    },
+  ];
+  f.tables.sync_schedules = [
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      inv_freq: "Daily",
+      crm_freq: "Daily",
+      exp_freq: "Daily",
+      flags: {},
+    },
+  ];
+
+  f.tables.tenant_key_info[0].primary_currency = "GBP";
+  f.tables.tenant_key_info[0].automation_config = {
+    ...(f.tables.tenant_key_info[0].automation_config || {}),
+    invoices: {
+      monthsToCompare: "6",
+      monthsForOthers: "6",
+      handlingMethod: "None",
+      discrepancies: {
+        missingInvoice: "Exclude",
+        clientMismatch: "Ignore",
+        invAmtMismatch: "Include",
+        sentDateMismatch: "Include",
+        duplicateInvNo: "Ignore",
+        fullyPaidMismatch: "Include",
+        statusMismatch: "Include",
+        selectDuplicateOverride: "Yes",
+      },
+    },
+    expenses: {
+      monthsToCompare: "6",
+      monthsForOthers: "6",
+      handlingMethod: "None",
+      discrepancies: {
+        missingCost: "Exclude",
+        duplicateAppId: "Ignore",
+        descrMismatch: "Ignore",
+        amountMismatch: "Include",
+        vatMismatch: "Include",
+        recDateMismatch: "Include",
+        payDateMismatch: "Include",
+        statusMismatch: "Include",
+      },
+    },
+  };
+
+  // Matched invoice whose billing name in Xero differs AND whose status moves Sent -> Paid
+  f.tables.pulse_job_invoices = [
+    {
+      id: makeSyntheticUuid(91801),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      job_id: job.id,
+      row_offset: 0,
+      slot_index: 0,
+      slot_order: 0,
+      is_placeholder: false,
+      amount: 1000,
+      invoice_ref: "INV-OPT-A",
+      send_date: "15-Nov-26",
+      days_to_pay: 30,
+      status: "Sent",
+      of_which_recharged: 0,
+      cost_month: "",
+      raw_cells: [1000, "INV-OPT-A", "15-Nov-26", 30, "Sent", 0, ""],
+      custom_formulas: {},
+      field_formulas: {},
+      cell_notes: {},
+      field_notes: {},
+    },
+  ];
+  f.tables.accounting_invoices = [
+    {
+      id: makeSyntheticUuid(91802),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      external_id: "xinv-opt-a",
+      record_kind: "invoice",
+      invoice_number: "INV-OPT-A",
+      contact_name: "Accounting Legal Entity Ltd",
+      sub_total: 1000,
+      tax_total: 200,
+      status: "PAID",
+      sheet_row_num: 2,
+      sort_order: 1,
+      raw_row: ["Accounting Legal Entity Ltd", job.job_name, 1200, 1000, 200, "INV-OPT-A", "15-Nov-26", "15-Dec-26", "25-Nov-26", "PAID", "xinv-opt-a", true, "GBP", 1, 1200, "PAID", true, 1200, 1000, 200],
+    },
+  ];
+
+  // Matched expense whose description in Xero differs AND whose status moves Received -> Paid
+  f.tables.pulse_job_expenses = [
+    {
+      id: makeSyntheticUuid(91803),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      job_id: job.id,
+      row_offset: 0,
+      slot_index: 0,
+      slot_order: 0,
+      is_placeholder: false,
+      description: "Custom Pulse Cost Label",
+      amount: 400,
+      received_date: "10-Nov-26",
+      days_to_pay: 30,
+      status: "Received",
+      vat_applicable: "Yes",
+      external_app_id: "EXP-OPT-A",
+      raw_cells: ["Custom Pulse Cost Label", 400, "Yes", "10-Nov-26", 30, "Received", "EXP-OPT-A"],
+      custom_formulas: {},
+      field_formulas: {},
+      cell_notes: {},
+      field_notes: {},
+    },
+  ];
+  f.tables.accounting_direct_costs = [
+    {
+      id: makeSyntheticUuid(91804),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      external_id: "EXP-OPT-A",
+      record_kind: "bill",
+      contact_name: "Supplier Ltd",
+      description: "Supplier Accounting Narrative 999",
+      sub_total: 400,
+      tax_total: 80,
+      status: "PAID",
+      sheet_row_num: 2,
+      sort_order: 1,
+      raw_row: ["10-Nov-26", "Supplier Accounting Narrative 999", 400, "EXP-OPT-A", "400 - Contractors", "Paid", "EXP-OPT-A", "25-Nov-26", 80, 480],
+    },
+  ];
+
+  const h = resetOfflineHarness({
+    supabaseSeed: f.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsBooks: {},
+  });
+  const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
+  await computeAndPersistNativeMasterComparisons(ctx, { nowDate: new Date("2026-11-26T12:00:00.000Z") });
+
+  const invAlertsBefore = await readInvCompAlerts(null, f.masterSheetId, null, null, "", "");
+  assert.equal(invAlertsBefore.length, 1);
+  assert.equal(invAlertsBefore[0].data.flags[1], "", "clientMismatch=Ignore suppressed from Inv Triage alert flags");
+  assert.equal(invAlertsBefore[0].data.flags[6], "1", "statusMismatch remains active");
+
+  const dirAlertsBefore = await readDirCompAlerts(null, f.masterSheetId);
+  assert.equal(dirAlertsBefore.length, 1);
+  assert.equal(dirAlertsBefore[0].data.flags[2], "", "descrMismatch=Ignore suppressed from Dir Triage alert flags");
+  assert.equal(dirAlertsBefore[0].data.flags[7], "1", "statusMismatch remains active");
+
+  await runPureInvoiceSequenceDirect(ctx, { sheets: null, skipPull: true, nowDate: new Date("2026-11-26T12:00:00.000Z") });
+  await runPureExpenseSequenceDirect(ctx, { sheets: null, skipPull: true, nowDate: new Date("2026-11-26T12:00:00.000Z") });
+
+  const updatedJob = h.supabase.__getRows("pulse_jobs").find((j) => j.id === job.id);
+  const updatedInv = h.supabase.__getRows("pulse_job_invoices").find((i) => i.id === makeSyntheticUuid(91801));
+  const updatedExp = h.supabase.__getRows("pulse_job_expenses").find((e) => e.id === makeSyntheticUuid(91803));
+
+  assert.equal(updatedInv.status, "Paid", "Invoice Status still auto-synced");
+  assert.equal(updatedJob.customer_name, "Pulse Brand Name", "Invoice clientMismatch=Ignore preserved Pulse client name despite Status update");
+  assert.equal(updatedExp.status, "Paid", "Expense Status still auto-synced");
+  assert.equal(updatedExp.description, "Custom Pulse Cost Label", "Expense descrMismatch=Ignore preserved Pulse cost description despite Status update");
+
+  await computeAndPersistNativeMasterComparisons(ctx, { nowDate: new Date("2026-11-26T12:00:00.000Z") });
+  const invAlertsAfter = await readInvCompAlerts(null, f.masterSheetId, null, null, "", "");
+  const dirAlertsAfter = await readDirCompAlerts(null, f.masterSheetId);
+  assert.equal(invAlertsAfter.length, 0, "Only clientMismatch=Ignore diff remains -> 0 Inv alerts");
+  assert.equal(dirAlertsAfter.length, 0, "Only descrMismatch=Ignore diff remains -> 0 Dir alerts");
 });

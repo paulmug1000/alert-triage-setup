@@ -554,30 +554,26 @@ export const MASTER_SHEET_SETTING_NOTES = {
   ],
   "automation.crm.table.crmConf": [
     {
-      source: "DataChgAlert!F71",
-      text: "Change these [PMA alerts column] to \"Ignore\" if CRM is NOT managing pipeline"
+      source: "DataChgAlert!E58:F79",
+      text: "Only shown in the UI when CRM drives includes Confirmed jobs. Stores left (dashConf) and right (crmConf) Confirmed sync rules."
     }
   ],
   "automation.crm.col.gasAutomation": [
     {
-      source: "DataChgAlert!B58",
-      text: "This column determined whether a discrepancy type will be included, excluded or ignored by the triage system when choosing which columns to check during the automation sequence."
-    },
-    {
-      source: "CRMComp!CP4 & FO5",
-      text: "Setting these drop-downs to \"Ignore\" will force the CRM automation to entirely ignore the relevant columns.\n\nThese formulas (client, job name, revenue, direct costs, start date, end date, % likelihood) are built to output \"<IGNORE>\" if the relevant switch in the DataChgAlert is set to \"ignore\". When the update function finds \"<IGNORE>\" it doesn't change what's already in the Confirmed / Pipeline tab.\n\nThis means that if another type of discrepancy (that isn't ignored) is present, the updates can still be safely made without touching the ignored field."
+      source: "DataChgAlert!B58 / C58",
+      text: "Stores dual actions per field (gasAction | pmaAction): Auto-sync from CRM = Include|Include, Hold job & alert = Exclude|Include, Keep Pulse value & alert = Ignore|Include, Managed in Pulse (no alert) = Ignore|Ignore.\n\nWhen gasAction is Ignore, CRMComp outputs \"<IGNORE>\" so updates to other fields leave the Pulse value untouched after initial job creation."
     }
   ],
   "automation.crm.col.pmaAlerts": [
     {
       source: "DataChgAlert!C58",
-      text: "This column determined whether a discrepancy type will be included or ignored by the triage system when building its list of alerts."
+      text: "Controls whether differences for a field raise an alert in PMA Triage (Include) or are suppressed (Ignore)."
     }
   ],
   "automation.crm.row.crmMissingJob": [
     {
-      source: "DataChgAlert!B72",
-      text: "Best to leave this (and the Confirmed equivalent in E72) as \"Exclude\", so that jobs that exist in the dashboard but do NOT exist in the CRM are not actioned - i.e. their rows will NOT be checked during the CRM automation sequence."
+      source: "DataChgAlert!B72:C72 & E72:F72",
+      text: "Keep in Pulse & alert = Exclude|Include. Auto-remove from Pulse & alert = Include|Include (deletes CRM-coded missing jobs and emits Deleted Job (Missing from CRM) -> crmCopiedConfDelete info alert). Auto-remove (no alert) = Include|Ignore. Safety guards block deletion for blank-code manual jobs, linked actuals, split codes, active overrides, and 0%/Won Pipeline history."
     }
   ],
   "automation.crm.row.likelihoodMismatch": [

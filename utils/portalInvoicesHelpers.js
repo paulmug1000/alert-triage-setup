@@ -2362,3 +2362,75 @@ export function isJobRetainerRecord(job) {
   const rawType = job.rows?.[0]?.projectRetainer || job.projectRetainer || "";
   return String(rawType).trim().toLowerCase().includes("retainer");
 }
+
+/**
+ * Returns the initial desktop start index for scroll-up-at-top reveal:
+ * first job starting on/after the 1st of the current month, or a recent tail window
+ * if every job in the filtered view predates the current month.
+ */
+export function computeJobsTopRevealAnchorIndex(
+  jobs = [],
+  { todayYmd = getTodayLocalIsoDate(), fallbackRecentCount = 15 } = {}
+) {
+  if (!Array.isArray(jobs) || jobs.length === 0) return 0;
+  const { monthStartYmd } = getDefaultMonthBounds(todayYmd);
+  const getJobStartYmd = (j) => parseInvoiceDateToYmd(j?.startDate || j?.rows?.[0]?.startDate);
+
+  const idx = jobs.findIndex((j) => {
+    const y = getJobStartYmd(j);
+    return Boolean(y && y >= monthStartYmd);
+  });
+  if (idx >= 0) return idx;
+
+  const fallbackCount = Math.max(1, Number(fallbackRecentCount) || 15);
+  return Math.max(0, jobs.length - fallbackCount);
+}
+
+/**
+ * Walks backward by whole calendar months from `currentStartIdx` until at least `minRows`
+ * earlier rows are gathered (or index 0 is reached).
+ */
+export function computeNextTopRevealStartIndex(
+  jobs = [],
+  currentStartIdx = 0,
+  { minRows = 8 } = {}
+) {
+  if (!Array.isArray(jobs) || currentStartIdx <= 0) return 0;
+  const startCap = Math.min(currentStartIdx, jobs.length);
+  const minCount = Math.max(1, Number(minRows) || 8);
+  const getJobStartYmd = (j) => parseInvoiceDateToYmd(j?.startDate || j?.rows?.[0]?.startDate);
+
+  let idx = startCap - 1;
+  while (idx >= 0) {
+    const ymd = getJobStartYmd(jobs[idx]);
+    const ym = ymd ? ymd.slice(0, 7) : "";
+    if (!ym) {
+      return Math.max(0, startCap - minCount);
+    }
+    while (idx >= 0) {
+      const curYmd = getJobStartYmd(jobs[idx]);
+      const curYm = curYmd ? curYmd.slice(0, 7) : "";
+      if (curYm !== ym) break;
+      idx--;
+    }
+    if (startCap - (idx + 1) >= minCount) {
+      break;
+    }
+  }
+  return Math.max(0, idx + 1);
+}
+
+/**
+ * Formats a job's start date or ISO/date string as "Mmm YYYY" (e.g. "Nov 2026") for top-reveal labels.
+ */
+export function formatJobsRevealMonthLabel(jobOrDate) {
+  const raw =
+    jobOrDate && typeof jobOrDate === "object"
+      ? (jobOrDate.startDate || jobOrDate.rows?.[0]?.startDate || "")
+      : (jobOrDate || "");
+  const ymd = parseInvoiceDateToYmd(raw);
+  if (!ymd) return "";
+  const [yStr, mStr] = ymd.split("-");
+  const mName = SHORT_MONTHS[parseInt(mStr, 10) - 1] || "";
+  return mName ? `${mName} ${yStr}` : "";
+}

@@ -1509,7 +1509,12 @@ export const AUTOLOG_TYPE_PATTERNS = {
     "Converted Pipeline Variable Retainer",
   ],
   crmCopiedConfUnchecked: ["Copied Status: 'Yes' -> 'No'", "Copied Status: \"Yes\" -> \"No\""],
-  crmCopiedConfDelete: ["Deleted Confirmed Job: Row", "[Confirmed] Deleted Job: Row"],
+  crmCopiedConfDelete: [
+    "Deleted Confirmed Job: Row",
+    "[Confirmed] Deleted Job: Row",
+    "[Confirmed] Deleted Job (Missing from CRM): Row",
+    "[Pipeline] Deleted Job (Missing from CRM): Row",
+  ],
 };
 
 export async function readRecentAutoLogEntries_(sheets, masterSheetId, limit = 30, cachedData = null) {

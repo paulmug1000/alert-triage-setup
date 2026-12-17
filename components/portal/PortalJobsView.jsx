@@ -96,6 +96,7 @@ import {
   matchesPortalJobSearch,
 } from "../../utils/portalInvoicesHelpers";
 import { computeMatchInvoicedRevenueTarget } from "../../utils/jobItemsHelpers";
+import { useIsDesktopViewport, useJobsTopReveal } from "../../hooks/useJobsTopReveal";
 import { HighlightText } from "../jobsViewHelpers";
 
 const JOBS_PERIOD_OPTIONS = [
@@ -980,6 +981,8 @@ export default function PortalJobsView({
   }, [jobsData, optimisticJobs, showZeroPercentJobs, currencySymbol, thousandsSeparator]);
 
   const todayYmd = useMemo(() => data?.todayYmd || getTodayLocalIsoDate(), [data?.todayYmd]);
+  const isDesktopViewport = useIsDesktopViewport(769);
+  const effectivePeriod = isDesktopViewport ? "all" : periodPreset;
 
   const completionByJob = useMemo(() => {
     const map = new Map();
@@ -997,7 +1000,7 @@ export default function PortalJobsView({
       if (!j || !completionByJob.get(j)?.isCompleted) continue;
       if (
         matchesJobActiveInPeriod(j, {
-          period: periodPreset,
+          period: effectivePeriod,
           todayYmd,
           hasLeftToInvoice: false,
         })
@@ -1006,16 +1009,16 @@ export default function PortalJobsView({
       }
     }
     return count;
-  }, [baseVisibleJobs, hideCompletedJobs, completionByJob, periodPreset, todayYmd]);
+  }, [baseVisibleJobs, hideCompletedJobs, completionByJob, effectivePeriod, todayYmd]);
 
   const jobsKpis = useMemo(
     () =>
       computePortalJobsKpis(baseVisibleJobs || [], {
-        period: periodPreset,
+        period: effectivePeriod,
         todayYmd,
         thousandsSeparator,
       }),
-    [baseVisibleJobs, periodPreset, todayYmd, thousandsSeparator]
+    [baseVisibleJobs, effectivePeriod, todayYmd, thousandsSeparator]
   );
 
   const scopeCounts = useMemo(() => {
@@ -1051,7 +1054,7 @@ export default function PortalJobsView({
       const hasLeftToInvoice = j.type === "Confirmed" && (completionByJob.get(j)?.leftToInvoice || 0) > 0.01;
       if (
         !matchesJobActiveInPeriod(j, {
-          period: periodPreset,
+          period: effectivePeriod,
           todayYmd,
           hasLeftToInvoice,
         })
@@ -1065,7 +1068,7 @@ export default function PortalJobsView({
     baseVisibleJobs,
     hideCompletedJobs,
     completionByJob,
-    periodPreset,
+    effectivePeriod,
     todayYmd,
     searchTerm,
     getJobExtraNoteText,
@@ -1288,6 +1291,42 @@ export default function PortalJobsView({
   const totalPages = 1;
   const paginatedJobs = filteredJobs;
 
+  const getPortalRowKey = useCallback(
+    (j, idx) => String(j?.id ?? j?.jobUuid ?? j?.rowNumber ?? idx),
+    []
+  );
+  const isDesktopTopRevealEnabled = Boolean(
+    isDesktopViewport &&
+      !modalOnly &&
+      sortBy === "startDateAsc" &&
+      !searchTerm.trim() &&
+      !onlyLeftToInvoice
+  );
+  const isAnyPortalModalOpen = Boolean(
+    editingJob ||
+      deleteJobPrompt ||
+      deletePromptInvoice ||
+      movingPromptInvoice ||
+      crmWarningPrompt ||
+      commissionsModalDeal ||
+      assignModalType ||
+      viewingInvoiceDetails ||
+      viewingExpenseDetails
+  );
+  const portalRevealResetKey = `${clientId || clientName || ""}|${filterType}|${hideCompletedJobs ? 1 : 0}|${showZeroPercentJobs ? 1 : 0}|${onlyLeftToInvoice ? 1 : 0}|${sortBy}|${searchTerm.trim() ? 1 : 0}`;
+  const topReveal = useJobsTopReveal({
+    jobs: filteredJobs,
+    getRowKey: getPortalRowKey,
+    todayYmd,
+    enabled: isDesktopTopRevealEnabled,
+    isPaused: isAnyPortalModalOpen,
+    resetKey: portalRevealResetKey,
+  });
+  const desktopRenderedJobs = useMemo(
+    () => (isDesktopTopRevealEnabled ? filteredJobs.slice(topReveal.visibleStartIdx) : filteredJobs),
+    [isDesktopTopRevealEnabled, filteredJobs, topReveal.visibleStartIdx]
+  );
+
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
   const [urlHydratedKey, setUrlHydratedKey] = useState("");
@@ -1362,7 +1401,7 @@ export default function PortalJobsView({
     const cleanQ = searchTerm.trim().slice(0, 120);
     syncPortalViewParams("jobs", {
       filter: filterType === "all" ? null : filterType,
-      period: periodPreset === "activeUpcoming" ? null : periodPreset,
+      period: isDesktopViewport ? null : (periodPreset === "activeUpcoming" ? null : periodPreset),
       q: cleanQ || null,
       sort: sortBy === "startDateAsc" ? null : sortBy,
       zeroPct: showZeroPercentJobs ? "1" : null,
@@ -1374,6 +1413,7 @@ export default function PortalJobsView({
     modalOnly,
     urlHydratedKey,
     hydrateKey,
+    isDesktopViewport,
     filterType,
     periodPreset,
     searchTerm,
@@ -3444,8 +3484,12 @@ export default function PortalJobsView({
         </button>
       </div>
 
-      {/* Prominent Top-Level Time Scope Switcher */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", flexWrap: "wrap", gap: "10px" }}>
+      {/* Mobile-Only Prominent Time Scope Switcher (<= 768px) */}
+      <div
+        className="portal-jobs-mobile-scope-bar"
+        aria-hidden={isDesktopViewport ? "true" : undefined}
+        style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", flexWrap: "wrap", gap: "10px" }}
+      >
         <div
           className="portal-jobs-scope-bar"
           role="group"
@@ -3735,7 +3779,7 @@ export default function PortalJobsView({
                 {sortByRelevance ? "Sorted by relevance" : "Sort by relevance"}
               </button>
             )}
-            {searchTerm.trim() && periodPreset === "activeUpcoming" && scopeCounts.all > scopeCounts.activeUpcoming && (
+            {!isDesktopViewport && searchTerm.trim() && periodPreset === "activeUpcoming" && scopeCounts.all > scopeCounts.activeUpcoming && (
               <button
                 type="button"
                 onClick={() => {
@@ -3755,6 +3799,25 @@ export default function PortalJobsView({
                 }}
               >
                 Show all time ({scopeCounts.all})
+              </button>
+            )}
+            {topReveal.hasRevealedEarlier && (
+              <button
+                type="button"
+                onClick={topReveal.resetToCurrentMonth}
+                style={{
+                  padding: "5px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #93c5fd",
+                  background: "#eff6ff",
+                  color: "#0047AB",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {topReveal.currentMonthLabel ? `Back to ${topReveal.currentMonthLabel}` : "Back to current month"}
               </button>
             )}
           </div>
@@ -3813,6 +3876,12 @@ export default function PortalJobsView({
               <span style={{ color: "#64748b" }}>
                 {formatGBP(filteredJobsSummary.totalDirectCosts)} direct costs
               </span>
+              {topReveal.hiddenEarlierCount > 0 && (
+                <span style={{ color: "#64748b" }}>
+                  {" · "}
+                  {topReveal.hiddenEarlierCount} earlier above
+                </span>
+              )}
             </span>
           </div>
         </div>
@@ -3900,12 +3969,74 @@ export default function PortalJobsView({
               </tr>
             </thead>
 
-            <tbody>
-              {paginatedJobs.length === 0 ? (
+            <tbody ref={topReveal.tbodyRef} style={{ overflowAnchor: "none" }}>
+              {desktopRenderedJobs.length > 0 && topReveal.hiddenEarlierCount > 0 && (
+                <tr
+                  data-top-reveal-banner="true"
+                  style={{
+                    background: "#f8fafc",
+                    borderBottom: "1px solid #e2e8f0",
+                  }}
+                >
+                  <td colSpan={10} style={{ padding: "7px 14px" }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "12px",
+                        flexWrap: "wrap",
+                        fontSize: "12px",
+                        color: "#475569",
+                      }}
+                    >
+                      <span style={{ fontWeight: 500 }}>
+                        {"\u2191"} Scroll up at top to load earlier jobs ({topReveal.hiddenEarlierCount} earlier
+                        {topReveal.latestHiddenMonthLabel ? ` · up to ${topReveal.latestHiddenMonthLabel}` : ""})
+                      </span>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                        <button
+                          type="button"
+                          onClick={() => topReveal.revealEarlier({ nudgePx: 220 })}
+                          style={{
+                            padding: "3px 9px",
+                            borderRadius: "6px",
+                            border: "1px solid #cbd5e1",
+                            background: "#ffffff",
+                            color: "#0047AB",
+                            fontSize: "11.5px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          Load earlier
+                        </button>
+                        <button
+                          type="button"
+                          onClick={topReveal.revealAll}
+                          style={{
+                            padding: "3px 9px",
+                            borderRadius: "6px",
+                            border: "1px solid #cbd5e1",
+                            background: "#ffffff",
+                            color: "#475569",
+                            fontSize: "11.5px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          Show all
+                        </button>
+                      </span>
+                    </div>
+                  </td>
+                </tr>
+              )}
+              {desktopRenderedJobs.length === 0 ? (
                 <tr>
                   <td colSpan={10} style={{ padding: "3rem", textAlign: "center", color: "#64748b", fontSize: "14px" }}>
                     <div>No jobs match your search or filter criteria.</div>
-                    {((hideCompletedJobs && hiddenCompletedCount > 0) || periodPreset !== "all" || onlyLeftToInvoice) && (
+                    {((hideCompletedJobs && hiddenCompletedCount > 0) || effectivePeriod !== "all" || onlyLeftToInvoice) && (
                       <div style={{ marginTop: "10px", display: "inline-flex", gap: "8px", flexWrap: "wrap", justifyContent: "center" }}>
                         {onlyLeftToInvoice && (
                           <button
@@ -3949,7 +4080,7 @@ export default function PortalJobsView({
                             Include completed jobs ({hiddenCompletedCount})
                           </button>
                         )}
-                        {periodPreset !== "all" && (
+                        {effectivePeriod !== "all" && (
                           <button
                             type="button"
                             onClick={() => {
@@ -3977,7 +4108,7 @@ export default function PortalJobsView({
                   </td>
                 </tr>
               ) : (
-                paginatedJobs.map((job, idx) => {
+                desktopRenderedJobs.map((job, idx) => {
                   const isConfirmed = job.type === "Confirmed";
                   const isJobFromCrm = isCrmDeal(job, crmTool, crmDrives);
                   const addedBadgeInfo = resolveJobAddedBadgeInfo(job, { isCrmDeal: isJobFromCrm, crmDisplayName });
@@ -3994,10 +4125,12 @@ export default function PortalJobsView({
                         extraNoteText: rowExtraNoteText,
                       })
                     : null;
+                  const topRevealRowKey = getPortalRowKey(job, topReveal.visibleStartIdx + idx);
 
                   return (
                     <tr
                       key={job.id || idx}
+                      data-top-reveal-key={topRevealRowKey}
                       className="pulse-note-row"
                       onClick={(e) => handleOpenEditJob(job, e)}
                       style={{
@@ -9567,6 +9700,11 @@ export default function PortalJobsView({
           min-width: 0;
           box-sizing: border-box;
         }
+        @media (min-width: 769px) {
+          .portal-jobs-mobile-scope-bar {
+            display: none !important;
+          }
+        }
         @media (max-width: 768px) {
           .portal-desktop-table {
             display: none !important;
@@ -9655,6 +9793,11 @@ export default function PortalJobsView({
         @media (max-width: 479px) {
           .portal-kpi-grid {
             grid-template-columns: 1fr !important;
+          }
+        }
+        @media (min-width: 769px) {
+          .portal-jobs-mobile-scope-bar {
+            display: none !important;
           }
         }
         @media (max-width: 768px) {

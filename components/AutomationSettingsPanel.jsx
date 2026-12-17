@@ -1,8 +1,11 @@
 import React, { useState } from "react";
 import HelpTooltip from "./HelpTooltip";
 import {
+  EXPENSE_SYNC_RULE_CATALOG,
+  INVOICE_SYNC_RULE_CATALOG,
   applyUnifiedCrmStageRuleEdit,
   buildUnifiedCrmStageRuleViewModel,
+  getAccountingRuleModeOptions,
   getActiveCrmRuleStages,
   getCrmRuleModeOptions,
 } from "../utils/crmSyncPermissions";
@@ -22,28 +25,6 @@ const DEFAULT_INVOICING_DETAILS_OPTIONS = [
 ];
 const YES_NO_OPTIONS = ["Yes", "No"];
 const AUTO_MATCH_DRAFTS_OPTIONS = ["Yes", "Exact match only", "No"];
-const DISCREPANCY_GAS_OPTIONS = ["Include", "Exclude", "Ignore"];
-
-const INVOICE_DISCREPANCY_RULES = [
-  { key: "missingInvoice", label: "Missing invoice?", cell: "DataChgAlert!B39" },
-  { key: "clientMismatch", label: "Client mismatch", cell: "DataChgAlert!B40" },
-  { key: "invAmtMismatch", label: "Inv amt mismatch?", cell: "DataChgAlert!B41", noteKey: "automation.inv.invAmtMismatch" },
-  { key: "sentDateMismatch", label: "Sent date mismatch?", cell: "DataChgAlert!B42" },
-  { key: "duplicateInvNo", label: "Duplicate inv no?", cell: "DataChgAlert!B43", noteKey: "automation.inv.duplicateInvNo" },
-  { key: "fullyPaidMismatch", label: "Fully paid on mismatch?", cell: "DataChgAlert!B44" },
-  { key: "statusMismatch", label: "Status mismatch?", cell: "DataChgAlert!B45" },
-];
-
-const EXPENSE_DISCREPANCY_RULES = [
-  { key: "missingCost", label: "Missing cost?", cell: "DataChgAlert!B111" },
-  { key: "duplicateAppId", label: "Duplicate app ID?", cell: "DataChgAlert!B112" },
-  { key: "descrMismatch", label: "Descr. mismatch?", cell: "DataChgAlert!B113" },
-  { key: "amountMismatch", label: "Amount mismatch?", cell: "DataChgAlert!B114", noteKey: "automation.exp.amountAndVatMismatch" },
-  { key: "vatMismatch", label: "VAT mismatch?", cell: "DataChgAlert!B115", noteKey: "automation.exp.amountAndVatMismatch" },
-  { key: "recDateMismatch", label: "Rec date mismatch?", cell: "DataChgAlert!B116" },
-  { key: "payDateMismatch", label: "Pay date mismatch?", cell: "DataChgAlert!B117" },
-  { key: "statusMismatch", label: "Status mismatch?", cell: "DataChgAlert!B118" },
-];
 
 const inputStyle = {
   width: "100%",
@@ -141,6 +122,17 @@ export default function AutomationSettingsPanel({
     }));
   };
 
+  const updateSectionCompareMonths = (sectionKey, val) => {
+    onUpdateAutomation?.((prev) => ({
+      ...prev,
+      [sectionKey]: {
+        ...(prev?.[sectionKey] || {}),
+        monthsToCompare: val,
+        monthsForOthers: val,
+      },
+    }));
+  };
+
   const updateDiscrepancy = (sectionKey, ruleKey, val) => {
     onUpdateAutomation?.((prev) => ({
       ...prev,
@@ -182,33 +174,75 @@ export default function AutomationSettingsPanel({
     </div>
   );
 
-  const renderDiscrepancyBox = (title, sectionKey, rules, headerNoteKey = "") => (
-    <div style={{ background: "#F8FAFC", borderRadius: "8px", padding: "16px", border: "1px solid #E2E8F0" }}>
-      <div style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", marginBottom: "12px", display: "flex", alignItems: "center", gap: "6px" }}>
-        <span>{title}</span>
-        {headerNoteKey && renderAdminNote(headerNoteKey)}
+  const renderAccountingSyncRulesCard = (title, sectionKey, catalog, headerNoteKey = "", cellHint = "") => (
+    <div style={{ background: "#F8FAFC", borderRadius: "8px", padding: "14px", border: "1px solid #E2E8F0" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
+        <div style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
+          <span>{title}</span>
+          {headerNoteKey && renderAdminNote(headerNoteKey)}
+        </div>
+        {renderCellRef(cellHint)}
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: "10px" }}>
-        {rules.map((r) => (
-          <div key={r.key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", background: "#FFFFFF", padding: "6px 10px", borderRadius: "6px", border: "1px solid #E2E8F0" }}>
-            <div>
-              <span style={{ fontSize: "12px", color: "#334155", display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                <span>{r.label}</span>
-                {r.noteKey && renderAdminNote(r.noteKey)}
-              </span>
-              {renderCellRef(r.cell)}
-            </div>
-            <select
-              value={automation?.[sectionKey]?.discrepancies?.[r.key] || "Include"}
-              onChange={(e) => updateDiscrepancy(sectionKey, r.key, e.target.value)}
-              style={{ padding: "4px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "11px", fontWeight: "600" }}
-            >
-              {DISCREPANCY_GAS_OPTIONS.map((opt) => (
-                <option key={opt} value={opt}>{opt}</option>
-              ))}
-            </select>
-          </div>
-        ))}
+      <div style={{ border: "1px solid #E2E8F0", borderRadius: "6px", overflowX: "auto", WebkitOverflowScrolling: "touch", background: "#FFFFFF" }}>
+        <table style={{ width: "100%", minWidth: "420px", borderCollapse: "collapse", fontSize: "12px" }}>
+          <thead>
+            <tr style={{ background: "#F1F5F9", borderBottom: "1px solid #E2E8F0", textAlign: "left" }}>
+              <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Sync rule</th>
+              <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569", width: "260px" }}>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                  <span>Sync behaviour</span>
+                  {renderAdminNote(sectionKey === "invoices" ? "automation.inv.syncBehaviour" : "automation.exp.syncBehaviour")}
+                </div>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {catalog.map((r) => {
+              const currentVal = automation?.[sectionKey]?.discrepancies?.[r.key] || r.defaultAction || "Include";
+              const opts = getAccountingRuleModeOptions({ kind: r.kind, currentVal });
+              return (
+                <tr key={r.key} style={{ borderBottom: "1px solid #F1F5F9" }}>
+                  <td style={{ padding: "6px 10px", color: "#334155", fontWeight: r.kind === "unmatched" ? "600" : "500" }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: "5px" }}>
+                      <span>{r.displayLabel}</span>
+                      {r.noteKey && renderAdminNote(r.noteKey)}
+                      {r.badge && (
+                        <span style={ruleBadgeStyle("neutral")}>{r.badge}</span>
+                      )}
+                      {isAdmin && showCellRefs && r.cell && (
+                        <span style={{ fontSize: "10.5px", color: "#94A3B8", fontFamily: "monospace" }}>
+                          {r.cell}
+                        </span>
+                      )}
+                    </span>
+                  </td>
+                  <td style={{ padding: "6px 10px" }}>
+                    <select
+                      value={currentVal}
+                      onChange={(e) => updateDiscrepancy(sectionKey, r.key, e.target.value)}
+                      style={{
+                        width: "100%",
+                        padding: "4px 8px",
+                        borderRadius: "4px",
+                        border: "1px solid #CBD5E1",
+                        fontSize: "11.5px",
+                        fontWeight: "600",
+                        background: "#FFFFFF",
+                        color: "#0F172A",
+                      }}
+                    >
+                      {opts.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
       </div>
     </div>
   );
@@ -228,8 +262,7 @@ export default function AutomationSettingsPanel({
       <div style={{ marginBottom: "28px" }}>
         <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>Invoices</h4>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "20px" }}>
-          {renderSelectField("Months to compare", String(automation?.invoices?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("invoices", "monthsToCompare", v), { cell: "DataChgAlert!B32", noteKey: "automation.inv.monthsToCompare", suffix: " months", settingId: "setting-automation-inv-monthsToCompare" })}
-          {renderSelectField("Months for others", String(automation?.invoices?.monthsForOthers || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("invoices", "monthsForOthers", v), { cell: "DataChgAlert!B33", noteKey: "automation.inv.monthsForOthers", suffix: " months", settingId: "setting-automation-inv-monthsForOthers" })}
+          {renderSelectField("Months to compare", String(automation?.invoices?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionCompareMonths("invoices", v), { cell: "DataChgAlert!B32", noteKey: "automation.inv.monthsToCompare", suffix: " months", settingId: "setting-automation-inv-monthsToCompare" })}
           {renderSelectField("Handling method", automation?.invoices?.handlingMethod || INVOICE_HANDLING_METHOD_OPTIONS[1], INVOICE_HANDLING_METHOD_OPTIONS, (v) => updateSectionField("invoices", "handlingMethod", v), { cell: "DataChgAlert!D39", noteKey: "automation.inv.handlingMethod", settingId: "setting-automation-inv-handlingMethod" })}
           {renderTextField("Month tolerance", automation?.invoices?.monthTolerance || "0", (v) => updateSectionField("invoices", "monthTolerance", v), { cell: "DataChgAlert!F39", noteKey: "automation.inv.monthTolerance", settingId: "setting-automation-inv-monthTolerance" })}
           {renderSelectField("Include half/third amounts?", automation?.invoices?.includeHalfThird || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "includeHalfThird", v), { cell: "DataChgAlert!H39", noteKey: "automation.inv.includeHalfThird", settingId: "setting-automation-inv-includeHalfThird" })}
@@ -244,7 +277,7 @@ export default function AutomationSettingsPanel({
         </div>
 
         <div data-setting-id="setting-automation-inv-discrepancies" style={highlightStyle("setting-automation-inv-discrepancies")}>
-          {renderDiscrepancyBox("Invoice discrepancy rules (dashboard compare)", "invoices", INVOICE_DISCREPANCY_RULES, "automation.inv.discrepancies")}
+          {renderAccountingSyncRulesCard("Invoice sync rules", "invoices", INVOICE_SYNC_RULE_CATALOG, "automation.inv.discrepancies", "DataChgAlert!B39:B45")}
         </div>
       </div>
 
@@ -252,8 +285,7 @@ export default function AutomationSettingsPanel({
       <div style={{ marginBottom: "28px", paddingTop: "20px", borderTop: "1px solid #F1F5F9" }}>
         <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>Expenses</h4>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "20px" }}>
-          {renderSelectField("Months to compare", String(automation?.expenses?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("expenses", "monthsToCompare", v), { cell: "DataChgAlert!B101", noteKey: "automation.exp.monthsToCompare", suffix: " months", settingId: "setting-automation-exp-monthsToCompare" })}
-          {renderSelectField("Months for others", String(automation?.expenses?.monthsForOthers || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("expenses", "monthsForOthers", v), { cell: "DataChgAlert!B102", noteKey: "automation.exp.monthsForOthers", suffix: " months", settingId: "setting-automation-exp-monthsForOthers" })}
+          {renderSelectField("Months to compare", String(automation?.expenses?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionCompareMonths("expenses", v), { cell: "DataChgAlert!B101", noteKey: "automation.exp.monthsToCompare", suffix: " months", settingId: "setting-automation-exp-monthsToCompare" })}
           {renderSelectField("Default direct cost receiving", automation?.expenses?.defaultDirectCostDetails || DEFAULT_INVOICING_DETAILS_OPTIONS[2], DEFAULT_INVOICING_DETAILS_OPTIONS, (v) => updateSectionField("expenses", "defaultDirectCostDetails", v), { cell: "DataChgAlert!B105", noteKey: "automation.exp.defaultDirectCostDetails", settingId: "setting-automation-exp-defaultDirectCostDetails" })}
           {renderTextField("Default retainer expense date", automation?.expenses?.defaultRetainerExpenseDate || "28", (v) => updateSectionField("expenses", "defaultRetainerExpenseDate", v), { cell: "DataChgAlert!B106", noteKey: "automation.exp.defaultRetainerExpenseDate", settingId: "setting-automation-exp-defaultRetainerExpenseDate" })}
           {renderSelectField("Handling method", automation?.expenses?.handlingMethod || EXPENSE_HANDLING_METHOD_OPTIONS[1], EXPENSE_HANDLING_METHOD_OPTIONS, (v) => updateSectionField("expenses", "handlingMethod", v), { cell: "DataChgAlert!H111", noteKey: "automation.exp.handlingMethod", settingId: "setting-automation-exp-handlingMethod" })}
@@ -262,11 +294,11 @@ export default function AutomationSettingsPanel({
         </div>
 
         <div data-setting-id="setting-automation-exp-discrepancies" style={highlightStyle("setting-automation-exp-discrepancies")}>
-          {renderDiscrepancyBox("Expense discrepancy rules (dashboard compare)", "expenses", EXPENSE_DISCREPANCY_RULES, "automation.exp.discrepancies")}
+          {renderAccountingSyncRulesCard("Expense sync rules", "expenses", EXPENSE_SYNC_RULE_CATALOG, "automation.exp.discrepancies", "DataChgAlert!B111:B118")}
         </div>
       </div>
 
-      {/* Sub-section 3: CRM Discrepancy Rules */}
+      {/* Sub-section 3: CRM Sync Rules */}
       <div style={{ paddingTop: "20px", borderTop: "1px solid #F1F5F9" }}>
         <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>CRM discrepancy rules</h4>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "18px" }}>
@@ -274,6 +306,7 @@ export default function AutomationSettingsPanel({
           {renderSelectField("Pipeline mode - add jobs to confirmed?", automation?.crm?.pipelineAddJobsToConf || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("crm", "pipelineAddJobsToConf", v), { cell: "DataChgAlert!B82", noteKey: "automation.crm.pipelineAddJobsToConf", settingId: "setting-automation-crm-pipelineAddJobsToConf" })}
         </div>
 
+        <div data-setting-id="setting-automation-crm-rules" style={highlightStyle("setting-automation-crm-rules")}>
         {(() => {
           const activeStages = getActiveCrmRuleStages(crmDrives);
           const hasCrmTool = Boolean(crmTool && String(crmTool).trim().toLowerCase() !== "none");
@@ -383,7 +416,7 @@ export default function AutomationSettingsPanel({
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
                       <div style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
                         <span>{stageTitle}</span>
-                        {isConfirmed && renderAdminNote("automation.crm.table.crmConf")}
+                        {renderAdminNote(isConfirmed ? "automation.crm.table.crmConf" : "automation.crm.table.pipe")}
                         {vm.hasAnyDirectionalOverride && (
                           <span style={ruleBadgeStyle("accent")}>Directional override active</span>
                         )}
@@ -475,24 +508,27 @@ export default function AutomationSettingsPanel({
                     </div>
 
                     <div style={{ marginTop: "10px" }}>
-                      <button
-                        type="button"
-                        onClick={toggleAdv}
-                        style={{
-                          background: "transparent",
-                          border: "none",
-                          padding: "2px 0",
-                          fontSize: "11.5px",
-                          fontWeight: "600",
-                          color: "#2563EB",
-                          cursor: "pointer",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "5px",
-                        }}
-                      >
-                        <span>{isAdvOpen ? "▾" : "▸"} Advanced: directional overrides</span>
-                      </button>
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                        <button
+                          type="button"
+                          onClick={toggleAdv}
+                          style={{
+                            background: "transparent",
+                            border: "none",
+                            padding: "2px 0",
+                            fontSize: "11.5px",
+                            fontWeight: "600",
+                            color: "#2563EB",
+                            cursor: "pointer",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "5px",
+                          }}
+                        >
+                          <span>{isAdvOpen ? "▾" : "▸"} Advanced: directional overrides</span>
+                        </button>
+                        {renderAdminNote("automation.crm.directionalOverrides")}
+                      </div>
 
                       {isAdvOpen && (
                         <div style={{ marginTop: "8px", border: "1px solid #CBD5E1", borderRadius: "6px", background: "#FFFFFF", overflowX: "auto" }}>
@@ -606,6 +642,7 @@ export default function AutomationSettingsPanel({
             </>
           );
         })()}
+        </div>
       </div>
     </div>
   );

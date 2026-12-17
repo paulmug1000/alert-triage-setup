@@ -32,6 +32,7 @@ import {
   getTodayLocalIsoDate,
 } from "../utils/helpers";
 import { evaluatePmaJobCompletion, isJobRetainerRecord, matchesJobActiveInPeriod } from "../utils/portalInvoicesHelpers";
+import { useIsDesktopViewport, useJobsTopReveal } from "../hooks/useJobsTopReveal";
 import {
   canUserOverrideCrm,
   isCrmJobFieldLocked,
@@ -2194,6 +2195,8 @@ export default function JobsView({
   }, [isPipelineJob, isJobCopiedToConfirmed, isJobZeroPercent]);
 
   const todayYmd = useMemo(() => getTodayLocalIsoDate(), []);
+  const isDesktopViewport = useIsDesktopViewport(769);
+  const effectiveTimeScope = isDesktopViewport ? "all" : timeScope;
 
   const isJobLeftToInvoice = useCallback((job) => {
     if (!job || isPipelineJob(job)) return false;
@@ -2413,7 +2416,7 @@ export default function JobsView({
     const visibleByCompletion = hideCompletedJobs
       ? finalMatched.filter((j) => {
           if (isJobCompleted(j)) {
-            if (timeScope === "all" || isJobInTimeScope(j, "activeUpcoming")) {
+            if (effectiveTimeScope === "all" || isJobInTimeScope(j, "activeUpcoming")) {
               hiddenCompletedCountVal++;
             }
             return false;
@@ -2423,7 +2426,7 @@ export default function JobsView({
       : finalMatched;
 
     const activeUpcomingList = visibleByCompletion.filter((j) => isJobInTimeScope(j, "activeUpcoming"));
-    const scopedList = timeScope === "all" ? visibleByCompletion : activeUpcomingList;
+    const scopedList = effectiveTimeScope === "all" ? visibleByCompletion : activeUpcomingList;
     let scopedConf = 0;
     let scopedPipe = 0;
     let scopedProject = 0;
@@ -2455,15 +2458,15 @@ export default function JobsView({
       },
       hiddenCompletedCount: hiddenCompletedCountVal,
     };
-  }, [jobsData, showZeroPercentJobs, hideCompletedJobs, draftEdits, searchQuery, isJobCopiedToConfirmed, isJobZeroPercent, isPipelineJob, isJobStalePipeline, isJobLeftToInvoice, isJobInTimeScope, isJobCompleted, timeScope, effectiveViewMode]);
+  }, [jobsData, showZeroPercentJobs, hideCompletedJobs, draftEdits, searchQuery, isJobCopiedToConfirmed, isJobZeroPercent, isPipelineJob, isJobStalePipeline, isJobLeftToInvoice, isJobInTimeScope, isJobCompleted, effectiveTimeScope, effectiveViewMode]);
 
   // Filtered and sorted jobs list
   const processedJobs = useMemo(() => {
     if (!baseMatchedJobs.length) return [];
     let list = baseMatchedJobs;
 
-    if (effectiveViewMode === "modern" && filterType !== "stale_pipeline" && timeScope !== "all") {
-      list = list.filter((j) => isJobInTimeScope(j, timeScope));
+    if (effectiveViewMode === "modern" && filterType !== "stale_pipeline" && effectiveTimeScope !== "all") {
+      list = list.filter((j) => isJobInTimeScope(j, effectiveTimeScope));
     }
 
     // 1. Filter by Confirmed / Pipeline / Projects / Retainers / Stale pipeline in modern view
@@ -2664,14 +2667,63 @@ export default function JobsView({
         }
       }
     });
-  }, [baseMatchedJobs, effectiveViewMode, filterType, timeScope, isJobInTimeScope, onlyLeftToInvoice, isJobLeftToInvoice, jobsTab, jobsSortBy, getJobDateConfTs, searchQuery, sortByRelevance, isJobStalePipeline]);
+  }, [baseMatchedJobs, effectiveViewMode, filterType, effectiveTimeScope, isJobInTimeScope, onlyLeftToInvoice, isJobLeftToInvoice, jobsTab, jobsSortBy, getJobDateConfTs, searchQuery, sortByRelevance, isJobStalePipeline]);
+
+  const isDesktopTopRevealEnabled = Boolean(
+    isDesktopViewport &&
+      effectiveViewMode === "modern" &&
+      jobsSortBy === "startDateAsc" &&
+      !searchQuery.trim() &&
+      !onlyLeftToInvoice &&
+      filterType !== "stale_pipeline"
+  );
+  const isAnyPmaModalOpen = Boolean(
+    selectedJobForDetail ||
+      showAddJobModal ||
+      deletingJob ||
+      invoicesEditSlot ||
+      directCostsEditSlot ||
+      retainersEditJob ||
+      jobsEditSplit ||
+      assignModalConfig ||
+      commissionsModalDeal ||
+      showPullFromSheetConfirm ||
+      convertVarRetainerTarget ||
+      extLinkModalTarget ||
+      crmUnlockPrompt ||
+      crmWarningPrompt ||
+      cellNoteModalConfig ||
+      formulaOverridePrompt
+  );
+  const pmaRevealResetKey = `${jobsClientKey}|${filterType}|${hideCompletedJobs ? 1 : 0}|${showZeroPercentJobs ? 1 : 0}|${onlyLeftToInvoice ? 1 : 0}|${jobsSortBy}|${searchQuery.trim() ? 1 : 0}`;
+  const topReveal = useJobsTopReveal({
+    jobs: processedJobs,
+    getRowKey: getJobKey,
+    todayYmd,
+    enabled: isDesktopTopRevealEnabled,
+    isPaused: isAnyPmaModalOpen,
+    resetKey: pmaRevealResetKey,
+  });
 
   // Reset progressive render window when filter, tab, client, or search changes
   useEffect(() => {
     setVisibleJobsCount(80);
-  }, [searchQuery, sortByRelevance, filterType, timeScope, hideCompletedJobs, onlyLeftToInvoice, jobsTab, effectiveViewMode, jobsClientId]);
+  }, [searchQuery, sortByRelevance, filterType, effectiveTimeScope, hideCompletedJobs, onlyLeftToInvoice, jobsTab, effectiveViewMode, jobsClientId]);
 
   const visibleJobs = useMemo(() => {
+    if (isDesktopTopRevealEnabled) {
+      const startIdx = topReveal.visibleStartIdx;
+      let endIdx = Math.min(processedJobs.length, topReveal.anchorIdx + visibleJobsCount);
+      if (expandedJobIds.size > 0 || recentlySavedKeys.size > 0) {
+        for (let i = endIdx; i < processedJobs.length; i++) {
+          const k = getJobKey(processedJobs[i]);
+          if (expandedJobIds.has(k) || recentlySavedKeys.has(k)) {
+            endIdx = i + 1;
+          }
+        }
+      }
+      return processedJobs.slice(startIdx, endIdx);
+    }
     if (processedJobs.length <= visibleJobsCount) return processedJobs;
     let limit = visibleJobsCount;
     if (expandedJobIds.size > 0 || recentlySavedKeys.size > 0) {
@@ -2683,9 +2735,23 @@ export default function JobsView({
       }
     }
     return processedJobs.slice(0, limit);
-  }, [processedJobs, visibleJobsCount, expandedJobIds, recentlySavedKeys, getJobKey]);
+  }, [
+    isDesktopTopRevealEnabled,
+    topReveal.visibleStartIdx,
+    topReveal.anchorIdx,
+    processedJobs,
+    visibleJobsCount,
+    expandedJobIds,
+    recentlySavedKeys,
+    getJobKey,
+  ]);
 
-  const hasMoreVisibleJobs = visibleJobs.length < processedJobs.length;
+  const hasMoreVisibleJobs = isDesktopTopRevealEnabled
+    ? Math.min(processedJobs.length, topReveal.anchorIdx + visibleJobsCount) < processedJobs.length
+    : visibleJobs.length < processedJobs.length;
+  const remainingAfterVisibleCount = isDesktopTopRevealEnabled
+    ? Math.max(0, processedJobs.length - (topReveal.visibleStartIdx + visibleJobs.length))
+    : Math.max(0, processedJobs.length - visibleJobs.length);
 
   useEffect(() => {
     if (!hasMoreVisibleJobs) return undefined;
@@ -2948,8 +3014,12 @@ export default function JobsView({
                     boxShadow: "0 1px 2px rgba(0,0,0,0.03)"
                   }}
                 >
-                  {/* Top row: Prominent Active & upcoming / All time time-scope selector */}
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", flexWrap: "wrap", gap: "10px" }}>
+                  {/* Mobile-Only Top row: Prominent Active & upcoming / All time time-scope selector */}
+                  <div
+                    className="pma-jobs-mobile-scope-bar"
+                    aria-hidden={isDesktopViewport ? "true" : undefined}
+                    style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", flexWrap: "wrap", gap: "10px" }}
+                  >
                     <div
                       className="pma-jobs-pill-scroll"
                       role="group"
@@ -3312,7 +3382,7 @@ export default function JobsView({
                       />
                     </div>
 
-                    {(searchQuery.trim() || (timeScope === "activeUpcoming" && scopeCounts.all > scopeCounts.activeUpcoming)) && (
+                    {(searchQuery.trim() || (!isDesktopViewport && timeScope === "activeUpcoming" && scopeCounts.all > scopeCounts.activeUpcoming) || topReveal.hasRevealedEarlier) && (
                       <div className="pma-jobs-scope-wrap" style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap", flexShrink: 0, maxWidth: "100%" }}>
                         {searchQuery.trim() ? (
                           <button
@@ -3335,7 +3405,7 @@ export default function JobsView({
                             {sortByRelevance ? "Sorted by relevance" : "Sort by relevance"}
                           </button>
                         ) : null}
-                        {searchQuery.trim() && timeScope === "activeUpcoming" && scopeCounts.all > scopeCounts.activeUpcoming ? (
+                        {!isDesktopViewport && searchQuery.trim() && timeScope === "activeUpcoming" && scopeCounts.all > scopeCounts.activeUpcoming ? (
                           <button
                             type="button"
                             onClick={() => setTimeScope("all")}
@@ -3352,6 +3422,25 @@ export default function JobsView({
                             }}
                           >
                             Show all time ({scopeCounts.all})
+                          </button>
+                        ) : null}
+                        {topReveal.hasRevealedEarlier ? (
+                          <button
+                            type="button"
+                            onClick={topReveal.resetToCurrentMonth}
+                            style={{
+                              padding: "6px 10px",
+                              borderRadius: "7px",
+                              border: "1px solid #93c5fd",
+                              background: "#eff6ff",
+                              color: "#1d4ed8",
+                              fontSize: "12px",
+                              fontWeight: "600",
+                              cursor: "pointer",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {topReveal.currentMonthLabel ? `Back to ${topReveal.currentMonthLabel}` : "Back to current month"}
                           </button>
                         ) : null}
                       </div>
@@ -3460,7 +3549,7 @@ export default function JobsView({
                       {searchQuery ? (
                         <>
                           <span>No jobs matched query &ldquo;{searchQuery}&rdquo;.</span>
-                          {timeScope !== "all" && scopeCounts.all > scopeCounts.activeUpcoming && (
+                          {!isDesktopViewport && timeScope !== "all" && scopeCounts.all > scopeCounts.activeUpcoming && (
                             <button
                               type="button"
                               onClick={() => setTimeScope("all")}
@@ -3517,10 +3606,10 @@ export default function JobsView({
                             Show all jobs
                           </button>
                         </>
-                      ) : (timeScope !== "all" && scopeCounts.all > 0) || (hideCompletedJobs && hiddenCompletedCount > 0) ? (
+                      ) : (effectiveTimeScope !== "all" && scopeCounts.all > 0) || (hideCompletedJobs && hiddenCompletedCount > 0) ? (
                         <>
                           <span>
-                            No {emptyFilterLabel} in {timeScope === "all" ? "this view" : "active & upcoming"}.
+                            No {emptyFilterLabel} in {effectiveTimeScope === "all" ? "this view" : "active & upcoming"}.
                           </span>
                           {filterType !== "all" && counts.all > 0 && (
                             <button
@@ -3558,7 +3647,7 @@ export default function JobsView({
                               Include completed jobs ({hiddenCompletedCount})
                             </button>
                           )}
-                          {timeScope !== "all" && scopeCounts.all > 0 && (
+                          {effectiveTimeScope !== "all" && scopeCounts.all > 0 && (
                             <button
                               type="button"
                               onClick={() => setTimeScope("all")}
@@ -3629,7 +3718,69 @@ export default function JobsView({
                           })}
                         </tr>
                       </thead>
-                      <tbody>
+                      <tbody ref={topReveal.tbodyRef} style={{ overflowAnchor: "none" }}>
+                        {visibleJobs.length > 0 && topReveal.hiddenEarlierCount > 0 && (
+                          <tr
+                            data-top-reveal-banner="true"
+                            style={{
+                              background: "#f8fafc",
+                              borderBottom: "1px solid #e2e8f0",
+                            }}
+                          >
+                            <td colSpan={12} style={{ padding: "7px 14px" }}>
+                              <div
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "space-between",
+                                  gap: "12px",
+                                  flexWrap: "wrap",
+                                  fontSize: "12px",
+                                  color: "#475569",
+                                }}
+                              >
+                                <span style={{ fontWeight: 500 }}>
+                                  {"\u2191"} Scroll up at top to load earlier jobs ({topReveal.hiddenEarlierCount} earlier
+                                  {topReveal.latestHiddenMonthLabel ? ` · up to ${topReveal.latestHiddenMonthLabel}` : ""})
+                                </span>
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => topReveal.revealEarlier({ nudgePx: 220 })}
+                                    style={{
+                                      padding: "3px 9px",
+                                      borderRadius: "6px",
+                                      border: "1px solid #cbd5e1",
+                                      background: "#ffffff",
+                                      color: "#1d4ed8",
+                                      fontSize: "11.5px",
+                                      fontWeight: "600",
+                                      cursor: "pointer",
+                                    }}
+                                  >
+                                    Load earlier
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={topReveal.revealAll}
+                                    style={{
+                                      padding: "3px 9px",
+                                      borderRadius: "6px",
+                                      border: "1px solid #cbd5e1",
+                                      background: "#ffffff",
+                                      color: "#475569",
+                                      fontSize: "11.5px",
+                                      fontWeight: "600",
+                                      cursor: "pointer",
+                                    }}
+                                  >
+                                    Show all
+                                  </button>
+                                </span>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
                         {visibleJobs.map((job, jobRowIdx) => {
                           const jobKey = getJobKey(job);
                           const isExpanded = expandedJobIds.has(jobKey);
@@ -3773,6 +3924,7 @@ export default function JobsView({
                               <tr
                                 id={`pma-job-row-${jobKey}`}
                                 data-job-key={jobKey}
+                                data-top-reveal-key={jobKey}
                                 onClick={(e) => {
                                   // Don't toggle if user clicked directly inside an input, select, textarea, or button
                                   const tag = e.target.tagName.toLowerCase();
@@ -5018,7 +5170,7 @@ export default function JobsView({
                             <td colSpan={12} style={{ padding: "14px 16px", textAlign: "center", background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
                               <div style={{ display: "inline-flex", alignItems: "center", gap: "10px", flexWrap: "wrap", justifyContent: "center" }}>
                                 <span style={{ fontSize: "12.5px", color: "#64748b" }}>
-                                  Showing {visibleJobs.length} of {processedJobs.length} jobs
+                                  Showing {visibleJobs.length} of {isDesktopTopRevealEnabled ? (processedJobs.length - topReveal.visibleStartIdx) : processedJobs.length} jobs
                                 </span>
                                 <button
                                   type="button"
@@ -5034,7 +5186,7 @@ export default function JobsView({
                                     cursor: "pointer"
                                   }}
                                 >
-                                  Show {Math.min(80, processedJobs.length - visibleJobs.length)} more
+                                  Show {Math.min(80, remainingAfterVisibleCount)} more
                                 </button>
                                 <button
                                   type="button"
@@ -5842,6 +5994,11 @@ export default function JobsView({
         .jobs-expanded-subgrid > *,
         .jobs-expanded-addl-grid > * {
           min-width: 0;
+        }
+        @media (min-width: 769px) {
+          .pma-jobs-mobile-scope-bar {
+            display: none !important;
+          }
         }
         @media (max-width: 1100px) {
           .jobs-expanded-subgrid {

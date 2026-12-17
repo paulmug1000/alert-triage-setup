@@ -141,7 +141,8 @@ export function getCrmRuleModeOptions({
   } else if (kind === "missingInCrm") {
     options = [
       { value: "Exclude|Include", label: "Keep in Pulse & alert" },
-      { value: "Include|Include", label: "Auto-remove from Pulse" },
+      { value: "Include|Include", label: "Auto-remove from Pulse & alert" },
+      { value: "Include|Ignore", label: "Auto-remove from Pulse (no alert)" },
       { value: "Ignore|Ignore", label: "Keep in Pulse (no alert)" },
     ];
   } else {
@@ -156,7 +157,11 @@ export function getCrmRuleModeOptions({
   const normCurrent = currentPair ? encodeCrmRulePair(...Object.values(decodeCrmRulePair(currentPair))) : "";
   if (normCurrent && !options.some((o) => o.value === normCurrent)) {
     const legacyLabels = {
-      "Include|Include": kind === "field" && isAlertOnlyConfirmed ? "Auto-sync from CRM (clamped to hold on confirmed)" : "Auto-sync from CRM",
+      "Include|Include": kind === "field" && isAlertOnlyConfirmed
+        ? "Auto-sync from CRM (clamped to hold on confirmed)"
+        : kind === "missingInCrm"
+          ? "Auto-remove from Pulse & alert"
+          : "Auto-sync from CRM",
       "Include|Ignore": kind === "missingInPulse"
         ? "Auto-create in Pulse (no alert)"
         : kind === "missingInCrm"
@@ -436,7 +441,7 @@ export function buildUnifiedCrmStageRuleViewModel(
       storedLabel: "Missing job?",
       displayLabel: "New deal in CRM (missing in Pulse)",
       pair: encodeCrmRulePair(missingInPulseRule.gasAction, missingInPulseRule.pmaAction),
-      noteKey: "",
+      noteKey: "automation.crm.row.missingInPulse",
     },
     missingInCrmRow: {
       target: "missingInCrm",
@@ -845,3 +850,57 @@ export function isCrmJobFieldLocked(job, fieldKey, { crmTool, crmDrives, crmFiel
   }
   return true;
 }
+
+export function getAccountingRuleModeOptions({ kind = "accountingField", currentVal = "Include" } = {}) {
+  const norm = normalizeCrmRuleAction_(currentVal, "Include");
+  let options;
+  if (kind === "unmatched") {
+    options = [
+      { value: "Include", label: "Auto-match using handling method" },
+      { value: "Exclude", label: "Hold for Triage & alert" },
+      { value: "Ignore", label: "Ignore (do not match or alert)" },
+    ];
+  } else if (kind === "duplicate") {
+    options = [
+      { value: "Ignore", label: "Allow other updates to sync" },
+      { value: "Exclude", label: "Hold item & alert" },
+      { value: "Include", label: "Auto-sync despite duplicate" },
+    ];
+  } else if (kind === "labelField") {
+    options = [
+      { value: "Include", label: "Auto-sync from accounting" },
+      { value: "Exclude", label: "Hold item & alert" },
+      { value: "Ignore", label: "Managed in Pulse (no alert)" },
+    ];
+  } else {
+    options = [
+      { value: "Include", label: "Auto-sync from accounting" },
+      { value: "Exclude", label: "Hold item & alert" },
+    ];
+    if (norm === "Ignore") {
+      options.push({ value: "Ignore", label: "Managed in Pulse (no alert)" });
+    }
+  }
+  return options;
+}
+
+export const INVOICE_SYNC_RULE_CATALOG = Object.freeze([
+  { key: "missingInvoice", displayLabel: "Unmatched invoice in accounting", kind: "unmatched", defaultAction: "Include", cell: "DataChgAlert!B39", noteKey: "automation.inv.missingInvoice" },
+  { key: "duplicateInvNo", displayLabel: "Duplicate invoice number", kind: "duplicate", defaultAction: "Ignore", cell: "DataChgAlert!B43", noteKey: "automation.inv.duplicateInvNo" },
+  { key: "clientMismatch", displayLabel: "Client name", kind: "labelField", defaultAction: "Include", cell: "DataChgAlert!B40", noteKey: "automation.inv.clientMismatch" },
+  { key: "invAmtMismatch", displayLabel: "Invoice amount", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B41", noteKey: "automation.inv.invAmtMismatch", badge: "5p safety check" },
+  { key: "sentDateMismatch", displayLabel: "Sent date", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B42", noteKey: "" },
+  { key: "fullyPaidMismatch", displayLabel: "Fully paid date", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B44", noteKey: "" },
+  { key: "statusMismatch", displayLabel: "Payment status", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B45", noteKey: "" },
+]);
+
+export const EXPENSE_SYNC_RULE_CATALOG = Object.freeze([
+  { key: "missingCost", displayLabel: "Unmatched cost in accounting", kind: "unmatched", defaultAction: "Include", cell: "DataChgAlert!B111", noteKey: "automation.exp.missingCost" },
+  { key: "duplicateAppId", displayLabel: "Duplicate accounting ID", kind: "duplicate", defaultAction: "Ignore", cell: "DataChgAlert!B112", noteKey: "automation.exp.duplicateAppId" },
+  { key: "descrMismatch", displayLabel: "Description", kind: "labelField", defaultAction: "Include", cell: "DataChgAlert!B113", noteKey: "automation.exp.descrMismatch" },
+  { key: "amountMismatch", displayLabel: "Net amount", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B114", noteKey: "automation.exp.amountAndVatMismatch" },
+  { key: "vatMismatch", displayLabel: "VAT", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B115", noteKey: "automation.exp.amountAndVatMismatch" },
+  { key: "recDateMismatch", displayLabel: "Received date", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B116", noteKey: "" },
+  { key: "payDateMismatch", displayLabel: "Paid date", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B117", noteKey: "" },
+  { key: "statusMismatch", displayLabel: "Payment status", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B118", noteKey: "" },
+]);

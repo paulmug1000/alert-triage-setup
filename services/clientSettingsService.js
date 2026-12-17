@@ -2445,10 +2445,12 @@ async function saveClientSettingsRelational_({
       const prevInv = prevAuto.invoices || {};
       const d = inv.discrepancies || {};
       const prevD = prevInv.discrepancies || {};
+      const nextInvMtc = inv.monthsToCompare !== undefined ? sTrim(inv.monthsToCompare) : undefined;
+      const nextInvMfo = inv.monthsForOthers !== undefined ? sTrim(inv.monthsForOthers) : nextInvMtc;
       automationConfig.invoices = {
         ...prevInv,
-        ...(inv.monthsToCompare !== undefined ? { monthsToCompare: sTrim(inv.monthsToCompare) } : {}),
-        ...(inv.monthsForOthers !== undefined ? { monthsForOthers: sTrim(inv.monthsForOthers) } : {}),
+        ...(nextInvMtc !== undefined ? { monthsToCompare: nextInvMtc } : {}),
+        ...(nextInvMfo !== undefined ? { monthsForOthers: nextInvMfo } : {}),
         ...(inv.handlingMethod !== undefined ? { handlingMethod: sTrim(inv.handlingMethod) } : {}),
         ...(inv.monthTolerance !== undefined ? { monthTolerance: sTrim(inv.monthTolerance) } : {}),
         ...(inv.includeHalfThird !== undefined ? { includeHalfThird: sTrim(inv.includeHalfThird) } : {}),
@@ -2479,10 +2481,12 @@ async function saveClientSettingsRelational_({
       const prevExp = prevAuto.expenses || {};
       const d = exp.discrepancies || {};
       const prevD = prevExp.discrepancies || {};
+      const nextExpMtc = exp.monthsToCompare !== undefined ? sTrim(exp.monthsToCompare) : undefined;
+      const nextExpMfo = exp.monthsForOthers !== undefined ? sTrim(exp.monthsForOthers) : nextExpMtc;
       automationConfig.expenses = {
         ...prevExp,
-        ...(exp.monthsToCompare !== undefined ? { monthsToCompare: sTrim(exp.monthsToCompare) } : {}),
-        ...(exp.monthsForOthers !== undefined ? { monthsForOthers: sTrim(exp.monthsForOthers) } : {}),
+        ...(nextExpMtc !== undefined ? { monthsToCompare: nextExpMtc } : {}),
+        ...(nextExpMfo !== undefined ? { monthsForOthers: nextExpMfo } : {}),
         ...(exp.defaultDirectCostDetails !== undefined ? { defaultDirectCostDetails: sTrim(exp.defaultDirectCostDetails) } : {}),
         ...(exp.defaultRetainerExpenseDate !== undefined ? { defaultRetainerExpenseDate: sTrim(exp.defaultRetainerExpenseDate) } : {}),
         ...(exp.handlingMethod !== undefined ? { handlingMethod: sTrim(exp.handlingMethod) } : {}),
@@ -2861,7 +2865,7 @@ async function saveClientSettingsRelational_({
     return Number.isFinite(n) ? n : s;
   };
   if (
-    settings.automation?.invoices?.monthsForOthers !== undefined &&
+    (settings.automation?.invoices?.monthsForOthers !== undefined || settings.automation?.invoices?.monthsToCompare !== undefined) &&
     Array.isArray(syncCfg.inv_comp_controls?.headerRows?.[1])
   ) {
     syncPatch.inv_comp_controls = {
@@ -2869,7 +2873,7 @@ async function saveClientSettingsRelational_({
       headerRows: syncCfg.inv_comp_controls.headerRows.map((row, idx) => {
         if (idx === 1 && Array.isArray(row)) {
           const copy = [...row];
-          copy[0] = toControlMonthsVal_(automationConfig.invoices.monthsForOthers);
+          copy[0] = toControlMonthsVal_(automationConfig.invoices.monthsForOthers ?? automationConfig.invoices.monthsToCompare);
           return copy;
         }
         return row;
@@ -2877,7 +2881,7 @@ async function saveClientSettingsRelational_({
     };
   }
   if (
-    settings.automation?.expenses?.monthsForOthers !== undefined &&
+    (settings.automation?.expenses?.monthsForOthers !== undefined || settings.automation?.expenses?.monthsToCompare !== undefined) &&
     Array.isArray(syncCfg.dir_comp_controls?.headerRows?.[1])
   ) {
     syncPatch.dir_comp_controls = {
@@ -2885,7 +2889,7 @@ async function saveClientSettingsRelational_({
       headerRows: syncCfg.dir_comp_controls.headerRows.map((row, idx) => {
         if (idx === 1 && Array.isArray(row)) {
           const copy = [...row];
-          copy[0] = toControlMonthsVal_(automationConfig.expenses.monthsForOthers);
+          copy[0] = toControlMonthsVal_(automationConfig.expenses.monthsForOthers ?? automationConfig.expenses.monthsToCompare);
           return copy;
         }
         return row;
@@ -3543,8 +3547,9 @@ export async function saveClientSettings({
       addMasterCell("DataChgAlert!Y4", a.frequencies.expenses);
     }
     if (a.invoices) {
+      const invMonthsForOthers = a.invoices.monthsForOthers ?? a.invoices.monthsToCompare;
       addMasterCell("DataChgAlert!B32", a.invoices.monthsToCompare);
-      addMasterCell("DataChgAlert!B33", a.invoices.monthsForOthers);
+      addMasterCell("DataChgAlert!B33", invMonthsForOthers);
       addMasterCell("DataChgAlert!D39", a.invoices.handlingMethod);
       addMasterCell("DataChgAlert!F39", a.invoices.monthTolerance);
       addMasterCell("DataChgAlert!H39", a.invoices.includeHalfThird);
@@ -3566,8 +3571,9 @@ export async function saveClientSettings({
       }
     }
     if (a.expenses) {
+      const expMonthsForOthers = a.expenses.monthsForOthers ?? a.expenses.monthsToCompare;
       addMasterCell("DataChgAlert!B101", a.expenses.monthsToCompare);
-      addMasterCell("DataChgAlert!B102", a.expenses.monthsForOthers);
+      addMasterCell("DataChgAlert!B102", expMonthsForOthers);
       addMasterCell("DataChgAlert!B105", a.expenses.defaultDirectCostDetails);
       addMasterCell("DataChgAlert!B106", a.expenses.defaultRetainerExpenseDate);
       addMasterCell("DataChgAlert!H111", a.expenses.handlingMethod);

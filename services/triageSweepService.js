@@ -949,7 +949,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
           const [invDisc, cfgData, tki, dbInvRes] = await Promise.all([
             loadRelationalDiscrepancies(sbCtx, { domain: "inv", side: "app_vs_pulse", onlyFlagged: true }),
             loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
-            cachedTrackerStart === undefined ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : Promise.resolve(null),
+            loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
             !Array.isArray(cachedInvFromApp)
               ? (async () => {
                 const rows = [];
@@ -1004,10 +1004,18 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
             }
           }
 
+          const invDiscCfg = tki?.automation_config?.invoices?.discrepancies || {};
+          const isInvRuleIgnore = (k) => String(invDiscCfg[k] || "").trim().toLowerCase() === "ignore";
           const relAlerts = [];
           for (const dRow of invDisc?.rows || []) {
             const f = dRow.discrepancy_flags || {};
-            if (!f.missing && !f.clientMismatch && !f.amountMismatch && !f.sentDateMismatch && !f.payDateMismatch && !f.statusMismatch) {
+            const effMissing = Boolean(f.missing) && !isInvRuleIgnore("missingInvoice");
+            const effClient = Boolean(f.clientMismatch) && !isInvRuleIgnore("clientMismatch");
+            const effAmount = Boolean(f.amountMismatch) && !isInvRuleIgnore("invAmtMismatch");
+            const effSentDate = Boolean(f.sentDateMismatch) && !isInvRuleIgnore("sentDateMismatch");
+            const effPayDate = Boolean(f.payDateMismatch) && !isInvRuleIgnore("fullyPaidMismatch");
+            const effStatus = Boolean(f.statusMismatch) && !isInvRuleIgnore("statusMismatch");
+            if (!effMissing && !effClient && !effAmount && !effSentDate && !effPayDate && !effStatus) {
               continue;
             }
             const app = dRow.app_snapshot || {};
@@ -1024,8 +1032,8 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
             const confirmed = [p.invNo ?? "", p.client ?? "", p.gross ?? "", p.sentDate ?? "", p.paidDate ?? "", p.status ?? ""]
               .map((val, idx) => String(formatCellForDisplay("master", "InvComp", row0, 12 + idx, val) ?? ""));
             const flags = [
-              f.missing ? "1" : "", f.clientMismatch ? "1" : "", f.amountMismatch ? "1" : "",
-              f.sentDateMismatch ? "1" : "", f.duplicateInvNo ? "1" : "", f.payDateMismatch ? "1" : "", f.statusMismatch ? "1" : "",
+              effMissing ? "1" : "", effClient ? "1" : "", effAmount ? "1" : "",
+              effSentDate ? "1" : "", f.duplicateInvNo ? "1" : "", effPayDate ? "1" : "", effStatus ? "1" : "",
             ];
             const alert = {
               type: "invoice",
@@ -1352,10 +1360,19 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
             "VAT mismatch?", "Rec date mismatch?", "Pay date mismatch?", "Status mismatch?",
           ];
 
+          const expDiscCfg = tki?.automation_config?.expenses?.discrepancies || {};
+          const isExpRuleIgnore = (k) => String(expDiscCfg[k] || "").trim().toLowerCase() === "ignore";
           const relAlerts = [];
           for (const dRow of dirDisc?.rows || []) {
             const f = dRow.discrepancy_flags || {};
-            if (!f.missing && !f.descMismatch && !f.netMismatch && !f.vatMismatch && !f.recDateMismatch && !f.payDateMismatch && !f.statusMismatch) {
+            const effMissing = Boolean(f.missing) && !isExpRuleIgnore("missingCost");
+            const effDesc = Boolean(f.descMismatch) && !isExpRuleIgnore("descrMismatch");
+            const effNet = Boolean(f.netMismatch) && !isExpRuleIgnore("amountMismatch");
+            const effVat = Boolean(f.vatMismatch) && !isExpRuleIgnore("vatMismatch");
+            const effRec = Boolean(f.recDateMismatch) && !isExpRuleIgnore("recDateMismatch");
+            const effPay = Boolean(f.payDateMismatch) && !isExpRuleIgnore("payDateMismatch");
+            const effStatus = Boolean(f.statusMismatch) && !isExpRuleIgnore("statusMismatch");
+            if (!effMissing && !effDesc && !effNet && !effVat && !effRec && !effPay && !effStatus) {
               continue;
             }
             const app = dRow.app_snapshot || {};
@@ -1387,8 +1404,8 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
               p.net ?? "", p.vat ?? "", p.recDate ?? "", p.paidDate ?? "", p.status ?? "", p.source ?? "",
             ].map((val, idx) => String(formatCellForDisplay("master", "DirComp", row0, 23 + idx, val) ?? ""));
             const flags = [
-              f.missing ? "1" : "", f.duplicateAppId ? "1" : "", f.descMismatch ? "1" : "", f.netMismatch ? "1" : "",
-              f.vatMismatch ? "1" : "", f.recDateMismatch ? "1" : "", f.payDateMismatch ? "1" : "", f.statusMismatch ? "1" : "",
+              effMissing ? "1" : "", f.duplicateAppId ? "1" : "", effDesc ? "1" : "", effNet ? "1" : "",
+              effVat ? "1" : "", effRec ? "1" : "", effPay ? "1" : "", effStatus ? "1" : "",
             ];
             const sourceType = String(app.sourceType || "").trim();
             const alert = {

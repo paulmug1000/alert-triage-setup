@@ -2443,18 +2443,33 @@ export function parseInfoAlertDetail(flagType, detail = "") {
     }
   }
 
-  // 7. CRM Copied Delete
-  if (flagType === "crmCopiedConfDelete" || clean.includes("Deleted Confirmed Job") || clean.includes("Deleted Job:")) {
-    const mId = clean.match(/(?:\[Confirmed\]\s*Deleted Job:|Deleted Confirmed Job:)\s*(?:Row\s*(\d+),\s*)?(?:([^|\n]+?)\s*\|\s*)?(.+?)\s*\(ID:\s*([^)]+)\)/i);
+  // 7. CRM Copied Delete / Missing-from-CRM Auto-Remove
+  if (flagType === "crmCopiedConfDelete" || clean.includes("Deleted Confirmed Job") || clean.includes("Deleted Job")) {
+    const mPipe = clean.match(/\[Pipeline\]\s*Deleted Job(?:\s*\(Missing from CRM\))?:\s*(?:Row\s*(\d+),\s*)?(?:([^|\n]+?)\s*\|\s*)?(.+?)\s*\(ID:\s*([^)]+)\)/i);
+    if (mPipe) {
+      const hasPipe = Boolean(mPipe[2]);
+      return {
+        tab: "Pipeline",
+        pipelineRow: mPipe[1] ? parseInt(mPipe[1], 10) : null,
+        client: (hasPipe ? mPipe[2] : mPipe[3]).trim(),
+        job: hasPipe ? mPipe[3].trim() : "",
+        projectCode: mPipe[4] ? mPipe[4].trim() : "",
+        highlight: "Pipeline job auto-removed because deal is no longer in CRM."
+      };
+    }
+    const mId = clean.match(/(?:\[Confirmed\]\s*Deleted Job(?:\s*\(Missing from CRM\))?:|Deleted Confirmed Job:)\s*(?:Row\s*(\d+),\s*)?(?:([^|\n]+?)\s*\|\s*)?(.+?)\s*\(ID:\s*([^)]+)\)/i);
     if (mId) {
       const hasPipe = Boolean(mId[2]);
+      const isMissingFromCrm = /\(Missing from CRM\)/i.test(clean);
       return {
         tab: "Confirmed",
         confirmedRow: mId[1] ? parseInt(mId[1], 10) : null,
         client: (hasPipe ? mId[2] : mId[3]).trim(),
         job: hasPipe ? mId[3].trim() : "",
         projectCode: mId[4] ? mId[4].trim() : "",
-        highlight: "Confirmed job removed because CRM deal was deleted or moved."
+        highlight: isMissingFromCrm
+          ? "Confirmed job auto-removed because deal is no longer in CRM."
+          : "Confirmed job removed because CRM deal was deleted or moved."
       };
     }
     const m = clean.match(/Deleted Confirmed Job:\s*(?:Row\s*(\d+),\s*)?([^|]+)\|\s*([^[\n]+)(?:\s*\[([^\]]+)\])?/i);

@@ -2258,7 +2258,8 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
 
       // Find AutoLog entries containing deletion records
       const isConfirmedDeleteEntry = (details) =>
-        (details.includes("Deleted Job:") && details.includes("[Confirmed]")) ||
+        ((details.includes("Deleted Job:") || details.includes("Deleted Job (Missing from CRM):")) &&
+          (details.includes("[Confirmed]") || details.includes("[Pipeline]"))) ||
         details.includes("Deleted Confirmed Job:");
 
       const deleteLogEntries = autoLogRows.filter(row => isConfirmedDeleteEntry(String(row[3] || "")));
@@ -2280,8 +2281,9 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
         // Parse each deletion entry
         // Format A: "[Confirmed] Deleted Job: Row N, CLIENT | JOB (ID: CRM-XXXX)"
         // Format B: "Deleted Confirmed Job: Row N, CLIENT (ID: CRM-XXXX)" or "Row N, CLIENT | JOB (ID: CRM-XXXX)"
+        // Format C: "[Pipeline] Deleted Job (Missing from CRM): Row N, CLIENT | JOB (ID: CRM-XXXX)" (or [Confirmed])
         const deletedJobs = [];
-        const deletePattern = /(?:(?:\[Confirmed\]\s*Deleted Job:|Deleted Confirmed Job:)\s*Row\s*(\d+),\s*(?:([^|\n]+?)\s*\|\s*)?(.+?)\s*\(ID:\s*([^)]+)\))/gi;
+        const deletePattern = /(?:(\[(Confirmed|Pipeline)\]\s*Deleted Job(\s*\(Missing from CRM\))?:|Deleted Confirmed Job:)\s*Row\s*(\d+),\s*(?:([^|\n]+?)\s*\|\s*)?(.+?)\s*\(ID:\s*([^)]+)\))/gi;
 
         for (const entry of deleteEntriesToUse) {
           const details = splitAutoLogLogicalLines_(String(entry[3] || "")).join("\n");
@@ -2293,14 +2295,16 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               const normTarget = targetLine.replace(/\s+/g, " ").trim().toLowerCase();
               if (!normMatch.includes(normTarget) && !normTarget.includes(normMatch)) continue;
             }
-            const rowNum = match[1].trim();
-            const hasPipe = Boolean(match[2]);
-            const clientName = (hasPipe ? match[2] : match[3]).trim();
-            const jobName = hasPipe ? match[3].trim() : "-";
-            const projectCode = match[4].trim(); // e.g. "CRM-1576"
-            // Deduplicate by project code
-            if (!deletedJobs.find(j => j.projectCode === projectCode)) {
-              deletedJobs.push({ rowNum, clientName, jobName, projectCode, logTimestamp: timestamp });
+            const sourceTab = match[2] && match[2].toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
+            const isMissingFromCrm = Boolean(match[3]);
+            const rowNum = match[4].trim();
+            const hasPipe = Boolean(match[5]);
+            const clientName = (hasPipe ? match[5] : match[6]).trim();
+            const jobName = hasPipe ? match[6].trim() : "-";
+            const projectCode = match[7].trim(); // e.g. "CRM-1576"
+            // Deduplicate by sourceTab + project code
+            if (!deletedJobs.find(j => j.projectCode === projectCode && j.sourceTab === sourceTab)) {
+              deletedJobs.push({ rowNum, clientName, jobName, projectCode, logTimestamp: timestamp, sourceTab, isMissingFromCrm });
             }
           }
         }
@@ -2311,7 +2315,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             message: "Deletion entries found in AutoLog but could not be parsed. Check the AutoLog tab manually.",
           });
         } else {
-          console.log(`  ✓ Parsed ${deletedJobs.length} deleted job(s): ${JSON.stringify(deletedJobs.map(j => j.projectCode))}`);
+          console.log(`  ✓ Parsed ${deletedJobs.length} deleted job(s): ${JSON.stringify(deletedJobs.map(j => `${j.sourceTab}:${j.projectCode}`))}`);
 
           // Read Confirmed tab and Pipeline tab
           const [confirmedRows, pipelineRows] = await Promise.all([
@@ -2324,14 +2328,12 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             const jobClientLower = job.clientName.toLowerCase();
             const projectCodeNorm = normalizeProjectCode_(job.projectCode);
 
-            // ── Check 1: Confirmed tab ──────────────────────────────────
-            // Search by project code (col C = index 2), fallback client+job (cols A+B)
+            // Search Confirmed by project code (col C = index 2), fallback client+job (cols A+B)
             let confirmedRowIdx = -1;
             for (let ri = 1; ri < confirmedRows.length; ri++) {
               const r = confirmedRows[ri] || [];
               if (projectCodeNorm && normalizeProjectCode_(r[2]) === projectCodeNorm) { confirmedRowIdx = ri; break; }
             }
-            // Fallback: client + job name
             if (confirmedRowIdx === -1) {
               for (let ri = 1; ri < confirmedRows.length; ri++) {
                 const r = confirmedRows[ri] || [];
@@ -2340,14 +2342,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               }
             }
 
-            if (confirmedRowIdx === -1) {
-              checks.push({ ok: true, message: `✓ Not found in confirmed jobs - job successfully removed` });
-            } else {
-              checks.push({ ok: false, message: `✗ Job still exists in confirmed jobs - deletion may have failed` });
-            }
-
-            // ── Check 2: Pipeline jobs ───────────────────────────────────
-            // Search by project code (col C = index 2), fallback client+job
+            // Search Pipeline by project code (col C = index 2), fallback client+job
             let pipelineRowIdx = -1;
             for (let ri = 1; ri < pipelineRows.length; ri++) {
               const r = pipelineRows[ri] || [];
@@ -2361,24 +2356,41 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               }
             }
 
-            if (pipelineRowIdx === -1) {
-              checks.push({ ok: false, message: `⚠ Job not found in pipeline jobs - notable, as deleted confirmed jobs are usually still in pipeline` });
+            if (job.sourceTab === "Pipeline") {
+              if (pipelineRowIdx === -1) {
+                checks.push({ ok: true, message: `✓ Not found in pipeline jobs - job successfully removed` });
+              } else {
+                checks.push({ ok: false, message: `✗ Job still exists in pipeline jobs - deletion may have failed` });
+              }
+              if (confirmedRowIdx === -1) {
+                checks.push({ ok: true, message: `✓ Not present in confirmed jobs` });
+              } else {
+                checks.push({ ok: true, message: `Job exists in confirmed jobs (unaffected by pipeline auto-removal)` });
+              }
             } else {
-              const pipeRow = pipelineRows[pipelineRowIdx];
-              // AN = col 39 (0-indexed), DD = col 109 (0-indexed)
-              // DD is col 110 in 1-indexed: D=4, D=4 → 4*26+4=108? Let me recalculate:
-              // A=1...Z=26, AA=27...AZ=52, BA=53...DD=?
-              // D=4, D=4: (4-1)*26 + 4 = 82? No: col letter to number:
-              // DD: first D=4, second D=4 → (4)*26 + 4 = 108 (1-indexed) → index 107
-              // AN: A=1, N=14 → 1*26+14 = 40 (1-indexed) → index 39
-              const likelihood = String(pipeRow[39] ?? "").trim();   // AN
-              const copiedStatus = String(pipeRow[107] || "").trim(); // DD
-              checks.push({
-                ok: true,
-                message: `Job found in pipeline jobs` +
-                  ` - likelihood: ${likelihood || "(blank)"}` +
-                  `, "Copied to conf?" = ${copiedStatus || "(blank)"}`,
-              });
+              if (confirmedRowIdx === -1) {
+                checks.push({ ok: true, message: `✓ Not found in confirmed jobs - job successfully removed` });
+              } else {
+                checks.push({ ok: false, message: `✗ Job still exists in confirmed jobs - deletion may have failed` });
+              }
+
+              if (pipelineRowIdx === -1) {
+                if (job.isMissingFromCrm) {
+                  checks.push({ ok: true, message: `✓ Not present in pipeline jobs (deal removed from CRM)` });
+                } else {
+                  checks.push({ ok: false, message: `⚠ Job not found in pipeline jobs - notable, as deleted confirmed jobs are usually still in pipeline` });
+                }
+              } else {
+                const pipeRow = pipelineRows[pipelineRowIdx];
+                const likelihood = String(pipeRow[39] ?? "").trim();   // AN
+                const copiedStatus = String(pipeRow[107] || "").trim(); // DD
+                checks.push({
+                  ok: true,
+                  message: `Job found in pipeline jobs` +
+                    ` - likelihood: ${likelihood || "(blank)"}` +
+                    `, "Copied to conf?" = ${copiedStatus || "(blank)"}`,
+                });
+              }
             }
 
             results.push({
@@ -2386,10 +2398,12 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               jobName: job.jobName,
               clientName: job.clientName,
               projectCode: job.projectCode,
-              confirmedRow: parseInt(job.rowNum, 10),
+              ...(job.sourceTab === "Pipeline"
+                ? { pipelineRow: parseInt(job.rowNum, 10) }
+                : { confirmedRow: parseInt(job.rowNum, 10) }),
               logTimestamp: job.logTimestamp,
               checks,
-              message: `${job.clientName} | ${job.jobName} (${job.projectCode}) - deleted from Confirmed row ${job.rowNum}`,
+              message: `${job.clientName} | ${job.jobName} (${job.projectCode}) - deleted from ${job.sourceTab} row ${job.rowNum}`,
             });
           }
         }

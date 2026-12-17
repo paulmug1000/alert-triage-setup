@@ -75,7 +75,7 @@ import { formatGasDate } from "../utils/sheetValueUtils.js";
 import { reconcileClientCrmCommissions } from "../commissionsService.js";
 import { recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
 import { scheduleOutboundSheetBridgeSync } from "../clientSheetBridgeService.js";
-import { DEFAULT_STALE_PUSH_DAYS, isPlaceholderExpense, parseStalePushDays, toSheetDateFormat } from "../../utils/helpers.js";
+import { DEFAULT_STALE_PUSH_DAYS, isPipelineJobSuppressed, isPlaceholderExpense, parseStalePushDays, toSheetDateFormat } from "../../utils/helpers.js";
 import {
   CRM_EXTRA_FIELD_SPECS,
   getDefaultExtraCrmRulesForBucket,
@@ -1408,6 +1408,33 @@ function buildPipelineJobCopyPayloads_(repo, pipeJob) {
   };
 }
 
+function getEffectiveMissingInCrmRule_(repo, alertAcc, stageName) {
+  const isConf = stageName === "Confirmed";
+  const bucketKey = isConf ? "crmConf" : "crmPipe";
+  const crmDrives = String(repo?.tenantKeyInfo?.crm_drives ?? "").trim();
+  const storedRules = repo?.tenantKeyInfo?.automation_config?.crm?.rules?.[bucketKey];
+  if (Array.isArray(storedRules) && storedRules.length > 0) {
+    const effective = resolveEffectiveCrmRuleList(bucketKey, storedRules, { crmDrives });
+    const matched = effective.find((r) => r && /missing\s*job/i.test(String(r.label || "")));
+    if (matched) {
+      const gasAction = String(matched.gasAction || "Exclude").trim();
+      const pmaAction = String(matched.pmaAction || "Include").trim();
+      return {
+        gasAction,
+        pmaAction,
+        raiseInfoAlert: pmaAction.toLowerCase() !== "ignore",
+      };
+    }
+  }
+  const gasAction = String(alertAcc.getA1(isConf ? "E72" : "B72") || "Exclude").trim();
+  const pmaAction = String(alertAcc.getA1(isConf ? "F72" : "C72") || "Include").trim();
+  return {
+    gasAction,
+    pmaAction,
+    raiseInfoAlert: pmaAction.toLowerCase() !== "ignore",
+  };
+}
+
 function updateCheckedRowsOnRepo_({
   repo,
   side, // "left" | "right"
@@ -1418,6 +1445,7 @@ function updateCheckedRowsOnRepo_({
   nowDate = new Date(),
   allowMassDelete = false,
   pausedConfirmedCodes = null,
+  crmOverridesByCode = null,
 }) {
   const alertAcc = makeGridAdapter_(alertGrid);
   const kiAcc = makeGridAdapter_(keyInfoGrid);
@@ -1466,7 +1494,7 @@ function updateCheckedRowsOnRepo_({
         prodLineCol: { section: "Actions required 2", header: "Prod. line" },
       };
 
-  const result = { count: 0, jobsToCheck: [], revertedJobs: [], deletedJobs: [], deleteBlockedJobs: [], logs: [], needsGapAudit: false, needsInvoiceGapAudit: false };
+  const result = { count: 0, jobsToCheck: [], revertedJobs: [], deletedJobs: [], silentDeletedJobs: [], deleteBlockedJobs: [], logs: [], needsGapAudit: false, needsInvoiceGapAudit: false };
   const lastCol = crmCompAcc.getLastColumn();
   if (lastCol < 1 || crmCompAcc.getLastRow() < 5) return result;
 
@@ -1479,6 +1507,25 @@ function updateCheckedRowsOnRepo_({
     result.error = `CRMComp missing required columns: ${foundColumns.errorList.join("; ")}`;
     return result;
   }
+  const optionalCrmMissingCols = !isLeft
+    ? findColumnIndexes_(sectionHeaders, columnHeaders, {
+        missingInCrmFlagCol: { section: "CRM compare", header: ["Missing job?", "Missing job"] },
+      })
+    : {};
+  const efSlice = !isLeft && columnHeaders.length > 137
+    ? columnHeaders.slice(135, 148).map((h) => String(h || "").trim().toLowerCase())
+    : [];
+  const findEfCol1_ = (names, fallback1) => {
+    if (efSlice.length === 0) return -1;
+    const idx = efSlice.findIndex((h) => names.includes(h));
+    return idx >= 0 ? 135 + idx + 1 : fallback1;
+  };
+  const pulseClientCol = !isLeft ? findEfCol1_(["client"], 136) : -1;
+  const pulseJobCol = !isLeft ? findEfCol1_(["job name", "job"], 137) : -1;
+  const pulseIdCol = !isLeft ? findEfCol1_(["project code", "code"], 138) : -1;
+  const missingInCrmFlagCol = !isLeft
+    ? (optionalCrmMissingCols.missingInCrmFlagCol || (columnHeaders.length > 160 ? 161 : -1))
+    : -1;
   const {
     checkboxCol,
     dataStartCol,
@@ -1614,13 +1661,44 @@ function updateCheckedRowsOnRepo_({
     }
   }
 
-  if (sourceSheetName === "Confirmed") {
+  const missingInCrmRule = !isLeft
+    ? getEffectiveMissingInCrmRule_(repo, alertAcc, sourceSheetName)
+    : { gasAction: "Exclude", pmaAction: "Include", raiseInfoAlert: false };
+  const missingInCrmGasInclude =
+    !isLeft && String(missingInCrmRule.gasAction || "").trim().toLowerCase() === "include";
+
+  const isEligibleMissingInCrmDeleteRow_ = (row) => {
+    if (!missingInCrmGasInclude || missingInCrmFlagCol <= 0 || pulseIdCol <= 0) return false;
+    if (Number(row[missingInCrmFlagCol - 1]) !== 1) return false;
+    const rawCode = String(row[pulseIdCol - 1] || "").trim().toUpperCase();
+    if (!rawCode) return false;
+    const ov = crmOverridesByCode instanceof Map
+      ? crmOverridesByCode.get(normalizeOverrideProjectCode(rawCode))
+      : null;
+    if (ov?.stage_override?.forcedStage) return false;
+    const candList = placedListByCode.get(rawCode) || [];
+    if (candList.length !== 1) return false;
+    const targetJob = candList[0].job;
+    if (
+      sourceSheetName === "Pipeline" &&
+      isPipelineJobSuppressed(targetJob.likelihood_pct, targetJob.copied_to_confirmed)
+    ) {
+      return false;
+    }
+    if (jobHasRealLinkedInvoice_(repo, targetJob) || jobHasRealLinkedExpense_(repo, targetJob)) {
+      return false;
+    }
+    return true;
+  };
+
+  if (sourceSheetName === "Confirmed" || sourceSheetName === "Pipeline") {
     let checkedDeleteCount = 0;
     for (let k = 0; k < discrepancyRows.length; k++) {
-      if (
-        discrepancyRows[k][checkboxCol - 1] === true &&
-        String(discrepancyRows[k][copiedStatusColSrc - 1]) === "DELETE"
-      ) {
+      const dr = discrepancyRows[k];
+      if (dr[checkboxCol - 1] !== true) continue;
+      if (sourceSheetName === "Confirmed" && String(dr[copiedStatusColSrc - 1]) === "DELETE") {
+        checkedDeleteCount++;
+      } else if (isEligibleMissingInCrmDeleteRow_(dr)) {
         checkedDeleteCount++;
       }
     }
@@ -1632,7 +1710,7 @@ function updateCheckedRowsOnRepo_({
         ...result,
         hasError: true,
         massDeleteBlocked: true,
-        error: `CRM mass-DELETE circuit breaker tripped: ${checkedDeleteCount} DELETE rows out of ${activeSourceCount} active Confirmed jobs.`,
+        error: `CRM mass-DELETE circuit breaker tripped: ${checkedDeleteCount} DELETE rows out of ${activeSourceCount} active ${sourceSheetName} jobs.`,
       };
     }
   }
@@ -1652,6 +1730,72 @@ function updateCheckedRowsOnRepo_({
   for (let i = 0; i < discrepancyRows.length; i++) {
     const row = discrepancyRows[i];
     if (row[checkboxCol - 1] !== true) continue;
+
+    if (!isLeft && missingInCrmFlagCol > 0 && Number(row[missingInCrmFlagCol - 1]) === 1 && missingInCrmGasInclude) {
+      const rawPulseCode = pulseIdCol > 0 ? row[pulseIdCol - 1] : "";
+      if (!rawPulseCode || String(rawPulseCode).trim() === "") {
+        crmCompAcc.setCell(i + 6, checkboxCol, false);
+        continue;
+      }
+      const missingCodeU = String(rawPulseCode).trim().toUpperCase();
+      const pClient = (pulseClientCol > 0 ? row[pulseClientCol - 1] : "") || "Unknown";
+      const pJob = (pulseJobCol > 0 ? row[pulseJobCol - 1] : "") || "Unknown";
+      const ov = crmOverridesByCode instanceof Map
+        ? crmOverridesByCode.get(normalizeOverrideProjectCode(missingCodeU))
+        : null;
+      if (ov?.stage_override?.forcedStage) {
+        crmCompAcc.setCell(i + 6, checkboxCol, false);
+        continue;
+      }
+      const candList = placedListByCode.get(missingCodeU) || [];
+      if (candList.length === 0) {
+        crmCompAcc.setCell(i + 6, checkboxCol, false);
+        continue;
+      }
+      if (candList.length > 1) {
+        if (!loggedMultiRowSplitCodes.has(missingCodeU)) {
+          loggedMultiRowSplitCodes.add(missingCodeU);
+          result.logs.push(
+            `[CRM Multi-Row Split Guard] Skipped auto-removing ${sourceSheetName} jobs for code ${missingCodeU} (${candList.length} Pulse ${sourceSheetName} rows share this project code); review in Triage.`
+          );
+        }
+        crmCompAcc.setCell(i + 6, checkboxCol, false);
+        continue;
+      }
+      const targetPlaced = candList[0];
+      if (
+        sourceSheetName === "Pipeline" &&
+        isPipelineJobSuppressed(targetPlaced.job.likelihood_pct, targetPlaced.job.copied_to_confirmed)
+      ) {
+        crmCompAcc.setCell(i + 6, checkboxCol, false);
+        continue;
+      }
+      if (jobHasRealLinkedInvoice_(repo, targetPlaced.job) || jobHasRealLinkedExpense_(repo, targetPlaced.job)) {
+        result.deleteBlockedJobs.push({ job: targetPlaced.job, code: missingCodeU });
+        result.logs.push(
+          `[CRM Delete Guard] Kept ${sourceSheetName} job (${formatLogField_(pClient)} | ${formatLogField_(pJob)} [${missingCodeU}]) because it has linked accounting invoices or expenses.`
+        );
+        crmCompAcc.setCell(i + 6, checkboxCol, false);
+        continue;
+      }
+      repo.removeJob(targetPlaced.job.id);
+      placedListByCode.delete(missingCodeU);
+      placedByCode.delete(missingCodeU);
+      if (missingInCrmRule.raiseInfoAlert) {
+        result.deletedJobs.push(missingCodeU);
+        result.logs.push(
+          `[${sourceSheetName}] Deleted Job (Missing from CRM): Row ${targetPlaced.baseRow}, ${pClient} | ${pJob} (ID: ${missingCodeU})`
+        );
+      } else {
+        result.silentDeletedJobs.push(missingCodeU);
+        result.logs.push(
+          `[${sourceSheetName}] Auto-removed missing CRM job (no alert): Row ${targetPlaced.baseRow}, ${pClient} | ${pJob} (ID: ${missingCodeU})`
+        );
+      }
+      result.count++;
+      crmCompAcc.setCell(i + 6, checkboxCol, false);
+      continue;
+    }
 
     const rawUniqueId = row[idCol - 1];
     if (!rawUniqueId || String(rawUniqueId).trim() === "") {
@@ -2597,6 +2741,7 @@ async function processCrmWorkflowPure_({
   evalCrmCompFn,
   nowDate = new Date(),
   pausedConfirmedCodes = null,
+  crmOverridesByCode = null,
 }) {
   const kiAcc = makeGridAdapter_(keyInfoGrid);
   const alertAcc = makeGridAdapter_(alertGrid);
@@ -2610,6 +2755,7 @@ async function processCrmWorkflowPure_({
       jobsToCheck: [],
       revertedJobs: [],
       deletedJobs: [],
+      silentDeletedJobs: [],
       skippedRows: 0,
       logs: [],
       needsGapAudit: false,
@@ -2625,6 +2771,7 @@ async function processCrmWorkflowPure_({
       jobsToCheck: [],
       revertedJobs: [],
       deletedJobs: [],
+      silentDeletedJobs: [],
       skippedRows: 0,
       logs: [],
       needsGapAudit: false,
@@ -2678,6 +2825,7 @@ async function processCrmWorkflowPure_({
   const jobsToCheckList = [];
   const revertedJobsList = [];
   const deletedJobsList = [];
+  const silentDeletedJobsList = [];
   const deleteBlockedJobsList = [];
   const logsList = [];
   let needsGapAuditFlag = false;
@@ -2717,11 +2865,13 @@ async function processCrmWorkflowPure_({
           expectedStageName: stageName,
           nowDate,
           pausedConfirmedCodes,
+          crmOverridesByCode,
         });
         totalUpdatedThisRun += res.count || 0;
         if (res.jobsToCheck) jobsToCheckList.push(...res.jobsToCheck);
         if (res.revertedJobs) revertedJobsList.push(...res.revertedJobs);
         if (res.deletedJobs) deletedJobsList.push(...res.deletedJobs);
+        if (res.silentDeletedJobs) silentDeletedJobsList.push(...res.silentDeletedJobs);
         if (res.deleteBlockedJobs) deleteBlockedJobsList.push(...res.deleteBlockedJobs);
         if (res.logs?.length) logsList.push(...res.logs);
         if (res.needsGapAudit) needsGapAuditFlag = true;
@@ -2788,12 +2938,14 @@ async function processCrmWorkflowPure_({
           expectedStageName: stageName,
           nowDate,
           pausedConfirmedCodes,
+          crmOverridesByCode,
         });
         updatedRight = res.count || 0;
         totalUpdatedThisRun += updatedRight;
         if (res.jobsToCheck) jobsToCheckList.push(...res.jobsToCheck);
         if (res.revertedJobs) revertedJobsList.push(...res.revertedJobs);
         if (res.deletedJobs) deletedJobsList.push(...res.deletedJobs);
+        if (res.silentDeletedJobs) silentDeletedJobsList.push(...res.silentDeletedJobs);
         if (res.deleteBlockedJobs) deleteBlockedJobsList.push(...res.deleteBlockedJobs);
         if (res.logs?.length) logsList.push(...res.logs);
         if (res.needsGapAudit) needsGapAuditFlag = true;
@@ -2870,6 +3022,7 @@ async function processCrmWorkflowPure_({
     jobsToCheck: [...new Set(jobsToCheckList)],
     revertedJobs: [...new Set(revertedJobsList)],
     deletedJobs: [...new Set(deletedJobsList)],
+    silentDeletedJobs: [...new Set(silentDeletedJobsList)],
     deleteBlockedJobs: deleteBlockedJobsList,
     skippedRows: skippedCount,
     logs: logsList,
@@ -3239,6 +3392,7 @@ export async function runPureCrmSequenceDirect(
         jobsToCheck: [],
         revertedJobs: [],
         deletedJobs: [],
+        silentDeletedJobs: [],
         skippedRows: 0,
         logs: [],
         needsGapAudit: false,
@@ -3254,6 +3408,7 @@ export async function runPureCrmSequenceDirect(
           evalCrmCompFn,
           nowDate,
           pausedConfirmedCodes: crmSanitizerContext.pausedConfirmedCodes,
+          crmOverridesByCode: activeCrmOverridesByCode,
         });
         if (pipeStats.hasError || pipeStats.error) {
           hasCrmErrors = true;
@@ -3268,6 +3423,7 @@ export async function runPureCrmSequenceDirect(
         jobsToCheck: [],
         revertedJobs: [],
         deletedJobs: [],
+        silentDeletedJobs: [],
         skippedRows: 0,
         logs: [],
         needsGapAudit: false,
@@ -3283,6 +3439,7 @@ export async function runPureCrmSequenceDirect(
           evalCrmCompFn,
           nowDate,
           pausedConfirmedCodes: crmSanitizerContext.pausedConfirmedCodes,
+          crmOverridesByCode: activeCrmOverridesByCode,
         });
         if (confStats.hasError || confStats.error) {
           hasCrmErrors = true;
@@ -3482,13 +3639,15 @@ export async function runPureCrmSequenceDirect(
 
         const allJobsToCheck = [...(pipeStats.jobsToCheck || []), ...(confStats.jobsToCheck || [])];
         const allReverted = [...(pipeStats.revertedJobs || []), ...(confStats.revertedJobs || [])];
-        const allDeleted = [...(pipeStats.deletedJobs || []), ...(confStats.deletedJobs || [])];
+        const allAlertedDeleted = [...(pipeStats.deletedJobs || []), ...(confStats.deletedJobs || [])];
         alertAcc.setCell(2, 40, allJobsToCheck.length > 0 ? "Yes" : "No"); // AN2
         alertAcc.setCell(2, 41, allReverted.length > 0 ? "Yes" : "No");    // AO2
-        alertAcc.setCell(2, 42, allDeleted.length > 0 ? "Yes" : "No");     // AP2
+        alertAcc.setCell(2, 42, allAlertedDeleted.length > 0 ? "Yes" : "No");     // AP2
       }
       const allReverted = [...(pipeStats.revertedJobs || []), ...(confStats.revertedJobs || [])];
-      const allDeleted = [...(pipeStats.deletedJobs || []), ...(confStats.deletedJobs || [])];
+      const allAlertedDeleted = [...(pipeStats.deletedJobs || []), ...(confStats.deletedJobs || [])];
+      const allSilentDeleted = [...(pipeStats.silentDeletedJobs || []), ...(confStats.silentDeletedJobs || [])];
+      const allDeleted = [...allAlertedDeleted, ...allSilentDeleted];
 
       let crmLogs = [];
       if (pullRes?.overrideUsed && pullRes?.overrideInfo) {
@@ -3543,9 +3702,12 @@ export async function runPureCrmSequenceDirect(
       if (allReverted.length > 0) crmLogs.push(`[CRM] Pipeline 'Yes' reverted to 'No' for Job IDs: ${[...new Set(allReverted)].join(", ")}`);
       if (allDeleted.length > 0) crmLogs.push(`[CRM] Permanent Deletions performed for Job IDs: ${[...new Set(allDeleted)].join(", ")}`);
 
-      const totalDeleted = (pipeStats.deletedJobs?.length || 0) + (confStats.deletedJobs?.length || 0);
+      const confDeletedCount = (confStats.deletedJobs?.length || 0) + (confStats.silentDeletedJobs?.length || 0);
+      const pipeDeletedCount = (pipeStats.deletedJobs?.length || 0) + (pipeStats.silentDeletedJobs?.length || 0);
+      const totalDeleted = confDeletedCount + pipeDeletedCount;
       const totalSkipped = (pipeStats.skippedRows || 0) + (confStats.skippedRows || 0);
-      if (totalDeleted > 0) crmLogs.push(`[CRM] Deleted ${totalDeleted} job(s) from Confirmed.`);
+      if (confDeletedCount > 0) crmLogs.push(`[CRM] Deleted ${confDeletedCount} job(s) from Confirmed.`);
+      if (pipeDeletedCount > 0) crmLogs.push(`[CRM] Deleted ${pipeDeletedCount} job(s) from Pipeline.`);
       if (totalSkipped > 0) crmLogs.push(`[CRM] Skipped ${totalSkipped} rows due to matching logic or missing IDs.`);
 
       const hasOtherCrmChanges =

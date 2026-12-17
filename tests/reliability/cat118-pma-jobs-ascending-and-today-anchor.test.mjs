@@ -10,7 +10,10 @@ function readRel(relPath) {
 }
 
 const {
+  computeJobsTopRevealAnchorIndex,
+  computeNextTopRevealStartIndex,
   evaluatePmaJobCompletion,
+  formatJobsRevealMonthLabel,
   getPortalJobNestedMatchSummary,
   getPortalJobSearchScore,
   parseInvoiceDateToYmd,
@@ -479,4 +482,60 @@ test("Cat118.6: Portal Jobs search helpers match all job fields, invoices, direc
   // Visible client match collapses redundant nested items
   const visibleSummary = getPortalJobNestedMatchSummary(projectJob, "Acme", { maxItems: 2 });
   assert.equal(visibleSummary.collapseToSummary, true);
+});
+
+test("Cat118.7: Desktop scroll-up-at-top reveal helpers & mobile/desktop split across Pulse and PMA Jobs", () => {
+  const todayYmd = "2026-12-17";
+  const jobs = [
+    { id: "j-1", startDate: "2026-09-10" },
+    { id: "j-2", startDate: "2026-10-05" },
+    { id: "j-3", startDate: "2026-10-20" },
+    { id: "j-4", startDate: "2026-11-02" },
+    { id: "j-5", rows: [{ startDate: "15-Nov-26" }] },
+    { id: "j-6", startDate: "2026-12-01" },
+    { id: "j-7", rows: [{ startDate: "20-Dec-26" }] },
+    { id: "j-8", startDate: "2027-01-10" },
+  ];
+
+  // Anchor index picks 1st job starting on/after 1st of current month (Dec 2026)
+  assert.equal(computeJobsTopRevealAnchorIndex(jobs, { todayYmd }), 5);
+
+  // When all jobs predate current month, falls back to recent tail slice
+  const allPastJobs = Array.from({ length: 25 }, (_, i) => ({
+    id: `old-${i}`,
+    startDate: `2025-01-${String((i % 28) + 1).padStart(2, "0")}`,
+  }));
+  assert.equal(computeJobsTopRevealAnchorIndex(allPastJobs, { todayYmd, fallbackRecentCount: 15 }), 10);
+
+  // Stepping back by whole calendar months accumulates until >= minRows
+  assert.equal(computeNextTopRevealStartIndex(jobs, 5, { minRows: 2 }), 3); // Nov (2 rows)
+  assert.equal(computeNextTopRevealStartIndex(jobs, 5, { minRows: 3 }), 1); // Nov (2) + Oct (2) = 4 rows
+  assert.equal(computeNextTopRevealStartIndex(jobs, 1, { minRows: 8 }), 0); // Clamps cleanly to 0
+
+  // Month label formatting
+  assert.equal(formatJobsRevealMonthLabel(jobs[4]), "Nov 2026");
+  assert.equal(formatJobsRevealMonthLabel(todayYmd), "Dec 2026");
+  assert.equal(formatJobsRevealMonthLabel({ startDate: "" }), "");
+
+  // Hook + component contracts
+  const hookSrc = readRel("hooks/useJobsTopReveal.js");
+  assert.ok(hookSrc.includes("export function useIsDesktopViewport"), "useJobsTopReveal must export useIsDesktopViewport");
+  assert.ok(hookSrc.includes("export function useJobsTopReveal"), "useJobsTopReveal must export useJobsTopReveal");
+  assert.ok(!hookSrc.includes('behavior: "smooth"'), "useJobsTopReveal must compensate scroll synchronously without smooth scrolling");
+
+  for (const [rel, scopeClass] of [
+    ["components/JobsView.jsx", "pma-jobs-mobile-scope-bar"],
+    ["components/portal/PortalJobsView.jsx", "portal-jobs-mobile-scope-bar"],
+  ]) {
+    const src = readRel(rel);
+    assert.ok(src.includes("useJobsTopReveal") && src.includes("useIsDesktopViewport"), `${rel} must wire desktop scroll-up-at-top reveal hook`);
+    assert.ok(src.includes("data-top-reveal-key"), `${rel} must tag desktop rows with data-top-reveal-key for scroll anchoring`);
+    assert.ok(src.includes("Scroll up at top to load earlier jobs"), `${rel} must render top reveal prompt banner`);
+    assert.ok(src.includes("Load earlier") && src.includes("Show all"), `${rel} must expose Load earlier and Show all actions`);
+    assert.ok(src.includes("Back to ${topReveal.currentMonthLabel}"), `${rel} must expose Back to current month reset button`);
+    assert.ok(
+      src.includes(scopeClass) && src.includes("@media (min-width: 769px)"),
+      `${rel} must restrict Active & upcoming / All time bar to mobile <= 768px`
+    );
+  }
 });

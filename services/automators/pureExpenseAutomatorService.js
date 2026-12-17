@@ -2163,7 +2163,7 @@ function evaluateDirCompAndAutoTick_(repo, { alertGrid, keyInfoGrid, lookbackVal
     });
   }
 
-  return { domainRes, dirCompSeed, colPush, rows, dashCount, appCount: 0 };
+  return { domainRes, dirCompSeed, colPush, rows, dashCount, appCount: 0, settings };
 }
 
 export function updateOutgoingsNoteCellForExpense_(repo, item, colIdx, headerDate, appData, { updateValue = true, skipAmtDesc = false, forceDescUpdate = false, nowDate = new Date(), absorbedCommMatches = null } = {}) {
@@ -2742,28 +2742,35 @@ function applyLockedContractorCostsOnRepoJob_(repo, job) {
   return true;
 }
 
-function updateConfirmedExpenseOnRepo_(repo, job, exp, appData, { skipAmountUpdate = false, allowSplitDaysUpdate = false } = {}) {
-  exp.description = appData.desc;
-  if (!skipAmountUpdate) {
+function updateConfirmedExpenseOnRepo_(repo, job, exp, appData, { skipAmountUpdate = false, allowSplitDaysUpdate = false, ignoredFlags = null } = {}) {
+  const hasIgnore = (hdr) => Boolean(ignoredFlags && ignoredFlags.has(String(hdr || "").trim().toLowerCase()));
+  if (!hasIgnore("Descr. mismatch?") || !String(exp.description || "").trim()) {
+    exp.description = appData.desc;
+  }
+  if (!skipAmountUpdate && !hasIgnore("Amount mismatch?")) {
     exp.amount = round2_(appData.amt);
     clearExpenseAmountFormulas_(exp);
   }
-  exp.vat_applicable = Number(appData.vat) !== 0 ? "Yes" : "No";
+  if (!hasIgnore("Vat mismatch?") && !hasIgnore("VAT mismatch?")) {
+    exp.vat_applicable = Number(appData.vat) !== 0 ? "Yes" : "No";
+  }
 
   const parsedRecDate = parseDateAnyLocal_(appData.date);
-  if (parsedRecDate) exp.received_date = formatShortDateLocal_(parsedRecDate);
+  if (parsedRecDate && !hasIgnore("Rec date mismatch?")) {
+    exp.received_date = formatShortDateLocal_(parsedRecDate);
+  }
 
   const curStatus = String(exp.status || "");
   const isCurPartPaid = curStatus.toLowerCase().includes("part-paid");
   const isGenericAccounting = String(appData.status || "").toLowerCase() === "received" || String(appData.status || "").toLowerCase() === "authorised";
-  if (curStatus !== appData.status && !(isCurPartPaid && isGenericAccounting)) {
+  if (!hasIgnore("Status mismatch?") && curStatus !== appData.status && !(isCurPartPaid && isGenericAccounting)) {
     exp.status = appData.status;
   }
 
   exp.external_app_id = String(appData.id);
   exp.is_placeholder = isPlaceholderExpenseId_(appData.id);
 
-  if (String(appData.status || "").toUpperCase() === "PAID" && appData.datePaid) {
+  if (!hasIgnore("Pay date mismatch?") && String(appData.status || "").toUpperCase() === "PAID" && appData.datePaid) {
     const existingDays = parseInt(exp.days_to_pay, 10);
     const hasExistingDays = !Number.isNaN(existingDays) && existingDays > 0;
     const isPrimaryPP = curStatus.toLowerCase().includes("part-paid") && !curStatus.toLowerCase().includes("balance");
@@ -2802,6 +2809,8 @@ function pushMatchedDirectCostsOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate =
     autoTick,
     useExistingManualTicks,
   });
+  const expIgnoredSet = new Set((dirEval.settings?.ignore || []).map((h) => String(h || "").trim().toLowerCase()));
+  const activeExpIgnored = autoTick && expIgnoredSet.size > 0 ? expIgnoredSet : null;
 
   const queue = dirEval.rows
     .filter((r) => r.pushTicked)
@@ -2946,6 +2955,7 @@ function pushMatchedDirectCostsOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate =
         updateConfirmedExpenseOnRepo_(repo, m.job, m.exp, appData, {
           skipAmountUpdate: isSplit,
           allowSplitDaysUpdate: allowSplitDaysSet.has(m.exp.id),
+          ignoredFlags: activeExpIgnored,
         });
         didUpdate = true;
         logs.push(`[Confirmed] Updated ${m.job.customer_name} | ${m.job.job_name}: ${appData.desc} (${isSplit ? "Amount Ignored (Split)" : `£${appData.amt}`})`);
@@ -2962,8 +2972,8 @@ function pushMatchedDirectCostsOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate =
           const localApp = { ...appData };
           if ((isTotalCorrect || outMatches.length > 1) && exAmt !== 0) localApp.amt = exAmt;
           const res = updateOutgoingsNoteCellForExpense_(repo, om.item, om.colIdx, om.headerDate, localApp, {
-            updateValue: true,
-            forceDescUpdate: item.isDescMismatch,
+            updateValue: !(activeExpIgnored && activeExpIgnored.has("amount mismatch?")),
+            forceDescUpdate: item.isDescMismatch && !(activeExpIgnored && activeExpIgnored.has("descr. mismatch?")),
             nowDate,
             absorbedCommMatches,
           });

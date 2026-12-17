@@ -2746,6 +2746,9 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
     }
 
     // Existing invoice(s) update
+    const invIgnoredSet = new Set((invEval.settings?.ignore || []).map((h) => String(h || "").trim().toLowerCase()));
+    const isInvIgnored = (hdr) => Boolean(autoTick && invIgnoredSet.has(String(hdr || "").trim().toLowerCase()));
+
     const isSplitOrPartPaid =
       existingLocs.length > 1 ||
       existingLocs.some((l) => String(l.inv.status || "").toLowerCase().includes("part-paid"));
@@ -2753,7 +2756,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
     let anyChanged = false;
     const changeDetails = [];
 
-    if (item.flags["Client mismatch"]) {
+    if (item.flags["Client mismatch"] && !isInvIgnored("Client mismatch")) {
       if (maybeRenameJobClientOnRepo_(repo, primaryLoc.job, srcClient, invClientByRef, changeDetails)) {
         anyChanged = true;
       }
@@ -2766,7 +2769,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
       const isPartPaidSlot = String(inv.status || "").toLowerCase().includes("part-paid");
 
       // Amount update (skipped on multi-slot / split / part-paid and duplicate invoices unless overridden)
-      if (!isSplitOrPartPaid && !isPartPaidSlot && !item.isDuplicate && item.flags["Inv amt mismatch?"]) {
+      if (!isSplitOrPartPaid && !isPartPaidSlot && !item.isDuplicate && item.flags["Inv amt mismatch?"] && !isInvIgnored("Inv amt mismatch?")) {
         const curAmt = parseMoneyLocal_(inv.amount);
         const targetAmt = round2_(srcNet);
         if (Math.abs(curAmt - targetAmt) > 0.01) {
@@ -2777,7 +2780,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
         }
       }
 
-      if (item.flags["Sent date mismatch?"] && srcSentDate) {
+      if (item.flags["Sent date mismatch?"] && !isInvIgnored("Sent date mismatch?") && srcSentDate) {
         const nextSent = formatShortDateLocal_(srcSentDate);
         if (inv.send_date !== nextSent) {
           const oldSent = inv.send_date;
@@ -2788,7 +2791,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
         }
       }
 
-      if (item.flags["Status mismatch?"] && srcStatus) {
+      if (item.flags["Status mismatch?"] && !isInvIgnored("Status mismatch?") && srcStatus) {
         const curStat = String(inv.status || "").trim();
         const isPartPaidKeepingSent = isPartPaidSlot && srcStatus.toLowerCase() === "sent";
         if (!isPartPaidKeepingSent && curStat !== srcStatus) {
@@ -2798,7 +2801,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
         }
       }
 
-      if ((item.flags["Fully paid on mismatch?"] || srcStatus.toLowerCase() === "paid") && srcPaidDate) {
+      if (!isInvIgnored("Fully paid on mismatch?") && (item.flags["Fully paid on mismatch?"] || srcStatus.toLowerCase() === "paid") && srcPaidDate) {
         const curStat = String(inv.status || "").toLowerCase();
         if (curStat === "paid" || srcStatus.toLowerCase() === "paid") {
           const effSend = parseDateAny_(inv.send_date) || srcSentDate;

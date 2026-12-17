@@ -44,6 +44,12 @@ import {
   getTodayLocalIsoDate,
   resolveJobAddedBadgeInfo
 } from "../../utils/helpers";
+import {
+  sumRealReceivedJobExpenses,
+  computeJobCostingContractorFromBills,
+  computeMatchBilledDirectCostsTarget,
+  computeMatchBilledContractorCostsTarget,
+} from "../../utils/jobItemsHelpers";
 import { parseSplitString, formatSplitString, extractSplitMonths } from "../../services/splitHelper";
 import InvoicesNewJobModal from "../InvoicesNewJobModal";
 import AssignAccountingItemsModal from "../AssignAccountingItemsModal";
@@ -1418,7 +1424,7 @@ export default function PortalJobsView({
     if (!raw || raw === "—" || raw === "-") return "";
     const kNum = parseMoney(raw, thousandsSeparator);
     const iNum = parseMoney(job?.jobRevenue || job?.revenue, thousandsSeparator);
-    if (iNum > 0 && standardChargeOutRate > 0) {
+    if (!job?.matchContractorToBills && iNum > 0 && standardChargeOutRate > 0) {
       const autoVal = (iNum / standardChargeOutRate) * contractorDayRate;
       if (Math.abs(kNum - autoVal) <= 0.05) {
         return "";
@@ -1530,6 +1536,65 @@ export default function PortalJobsView({
     };
   }, [editingJob, isConvertingExistingToVar, isPersistedEditingJob, isClientJobCosting, todayYmd, thousandsSeparator]);
 
+  const editingJobCostMatchInfo = useMemo(() => {
+    if (!editingJob) return null;
+    const isConfirmed = editingJob.type === "Confirmed";
+    const isRet = String(editingJob.projectRetainer || "").toLowerCase().includes("retainer");
+    const isVar = Boolean(
+      editingJob.isVariableRetainerSeries ||
+      editingJob.isVariableRetainer ||
+      isConvertingExistingToVar ||
+      (isPersistedEditingJob && editingJob.originalIsVariableRetainer)
+    );
+    const isJc = Boolean(editingJob.isJobCosting || isClientJobCosting);
+    const realAttachedBills = sumRealReceivedJobExpenses(editingJob.directExpenses || []);
+    const jobRevNum = parseMoney(editingJob?.jobRevenue ?? editingJob?.revenue, thousandsSeparator) || 0;
+    const rawContractorStr = String(editingJob?.contractorCosts ?? "").trim();
+    const hasContractorOverride = rawContractorStr !== "";
+    const manualContractorNum = hasContractorOverride ? (parseMoney(rawContractorStr, thousandsSeparator) || 0) : 0;
+    const equivDays = hasContractorOverride
+      ? (contractorDayRate > 0 ? manualContractorNum / contractorDayRate : 0)
+      : (standardChargeOutRate > 0 ? jobRevNum / standardChargeOutRate : 0);
+    const equivContractorCosts = equivDays * contractorDayRate;
+    const extCostsNum = parseMoney(editingJob?.externalCosts, thousandsSeparator) || 0;
+    const succPctRaw = parseFloat(String(editingJob?.propSuccFeePct ?? "").replace(/[%,\s]/g, ""));
+    const succPct = !isNaN(succPctRaw) ? (succPctRaw > 1 ? succPctRaw / 100 : succPctRaw) : 0;
+    const propSuccFeeAmt = Math.max(0, jobRevNum - extCostsNum) * succPct;
+    const currentContractorNum = hasContractorOverride ? manualContractorNum : equivContractorCosts;
+    const contractorMatchTarget = computeMatchBilledContractorCostsTarget({
+      isConfirmed,
+      isRetainer: isRet,
+      isVariableRetainer: isVar,
+      isJobCostingStyle: isJc,
+      contractorCosts: currentContractorNum,
+      externalCosts: extCostsNum,
+      legacyPropSuccFeeAmt: propSuccFeeAmt,
+      realAttachedBills,
+      isContractorCostsBlank: !hasContractorOverride,
+      isDisabled: false,
+    });
+    const activeDcNum = parseMoney(editingJob.directCosts, thousandsSeparator) || 0;
+    const directCostsMatchTarget = computeMatchBilledDirectCostsTarget({
+      isConfirmed,
+      isRetainer: isRet,
+      isVariableRetainer: isVar,
+      isJobCostingStyle: isJc,
+      directCosts: activeDcNum,
+      realAttachedBills,
+      isDirectCostsBlank: String(editingJob.directCosts ?? "").trim() === "",
+      isDisabled: false,
+    });
+    return {
+      isConfirmed,
+      isRetainer: isRet,
+      isVariableRetainer: isVar,
+      isJobCosting: isJc,
+      realAttachedBills,
+      contractorMatchTarget,
+      directCostsMatchTarget,
+    };
+  }, [editingJob, isConvertingExistingToVar, isPersistedEditingJob, isClientJobCosting, thousandsSeparator, contractorDayRate, standardChargeOutRate]);
+
   const applyRechargedSmartAllocation = (prevJob, rawRechValue = prevJob?.rechargedExpenses) => {
     if (!prevJob || prevJob.type === "Pipeline") return prevJob;
     const targetRech = Math.max(0, Math.round((parseMoney(rawRechValue, thousandsSeparator) || 0) * 100) / 100);
@@ -1631,6 +1696,24 @@ export default function PortalJobsView({
     setEditingJob((prev) => {
       if (!prev) return prev;
       const next = { ...prev, ...patch };
+      if (patch.contractorCosts !== undefined && patch.matchContractorToBills === undefined) {
+        next.matchContractorToBills = false;
+      }
+      const isConfProj = next.type === "Confirmed" && !String(next.projectRetainer || "").toLowerCase().includes("retainer");
+      if (next.matchContractorToBills && isConfProj && (patch.contractorCosts === undefined || patch.matchContractorToBills === true)) {
+        const realAttachedBills = sumRealReceivedJobExpenses(next.directExpenses || []);
+        const extCostsNum = Math.max(0, parseMoney(next.externalCosts, thousandsSeparator) || 0);
+        const rawPct = parseFloat(String(next.propSuccFeePct ?? "").replace(/[%,\s]/g, ""));
+        const succPct = !isNaN(rawPct) ? (rawPct > 1 ? rawPct / 100 : rawPct) : 0;
+        const jobRevNum = parseMoney(next.jobRevenue !== undefined ? next.jobRevenue : (prev.revenue ?? ""), thousandsSeparator) || 0;
+        const legacyFee = Math.max(0, jobRevNum - extCostsNum) * succPct;
+        const lockedContractor = computeJobCostingContractorFromBills({
+          realAttachedBills,
+          externalCosts: extCostsNum,
+          legacyPropSuccFeeAmt: legacyFee,
+        });
+        next.contractorCosts = formatMoney(lockedContractor, 2, currencySymbol, thousandsSeparator);
+      }
       const totals = computeJobCostingTotals(next);
       const rawPureFee = next.jobRevenue !== undefined ? next.jobRevenue : (prev.revenue ?? "");
       const parsedPureFee = parseMoney(rawPureFee, thousandsSeparator);
@@ -1834,6 +1917,7 @@ export default function PortalJobsView({
       rechargedExpenses: normalizeAmount(job?.rechargedExpenses),
       fixedVariable: job?.fixedVariable || "Fixed",
       contractorCosts: resolveInitialContractorCostsOverride(job),
+      matchContractorToBills: Boolean(job?.matchContractorToBills),
       externalCosts: normalizeAmount(job?.externalCosts),
       propSuccFeePct: job?.propSuccFeePct || "",
       propSuccFeeRec: job?.propSuccFeeRec || "",
@@ -2011,6 +2095,7 @@ export default function PortalJobsView({
       rechargedExpenses: normalizeAmount(job.rechargedExpenses),
       fixedVariable: job.fixedVariable || "Fixed",
       contractorCosts: resolveInitialContractorCostsOverride(job),
+      matchContractorToBills: false,
       externalCosts: normalizeAmount(job.externalCosts),
       propSuccFeePct: job.propSuccFeePct || "",
       propSuccFeeRec: job.propSuccFeeRec || "",
@@ -2064,6 +2149,7 @@ export default function PortalJobsView({
       rechargedExpenses: normalizeAmount(job.rechargedExpenses),
       fixedVariable: job.fixedVariable || "Fixed",
       contractorCosts: resolveInitialContractorCostsOverride(job),
+      matchContractorToBills: false,
       externalCosts: normalizeAmount(job.externalCosts),
       propSuccFeePct: job.propSuccFeePct || "",
       propSuccFeeRec: job.propSuccFeeRec || "",
@@ -2698,6 +2784,12 @@ export default function PortalJobsView({
       ...(editingJob.jobRevenue !== undefined ? { jobRevenue: serializeAmountForSave(editingJob.jobRevenue) } : {}),
       ...(editingJob.contractorCosts !== undefined ? { contractorCosts: serializeAmountForSave(editingJob.contractorCosts) } : {}),
       ...(editingJob.externalCosts !== undefined ? { externalCosts: serializeAmountForSave(editingJob.externalCosts) } : {}),
+      matchContractorToBills: Boolean(
+        isTargetConfirmedJob &&
+        !isRetainerSaving &&
+        (editingJob.isJobCosting || isClientJobCosting) &&
+        editingJob.matchContractorToBills
+      ),
       rechargedExpenses: rechActiveOnSave ? serializeAmountForSave(editingJob.rechargedExpenses) : "",
       invoices: sanitizedInvoicesForSave,
       directExpenses: sanitizedExpensesForSave,
@@ -5810,8 +5902,74 @@ export default function PortalJobsView({
                               style={formInputStyle}
                             />
                             <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
-                              Leave blank to calculate from day rates ({jcTotals.equivContractorFormatted})
+                              {editingJob.matchContractorToBills
+                                ? `Auto-matching ${formatGBP(editingJobCostMatchInfo?.realAttachedBills || 0)} attached bills`
+                                : `Leave blank to calculate from day rates (${jcTotals.equivContractorFormatted})`}
                             </div>
+                            {editingJobCostMatchInfo?.isConfirmed && !editingJobCostMatchInfo.isRetainer && !editingJobCostMatchInfo.isVariableRetainer && (
+                              <div style={{ marginTop: "5px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11.5px", fontWeight: 600, color: isReadOnly ? "#94a3b8" : "#334155", cursor: isReadOnly ? "not-allowed" : "pointer" }}>
+                                  <input
+                                    type="checkbox"
+                                    disabled={isReadOnly}
+                                    checked={Boolean(editingJob.matchContractorToBills)}
+                                    onChange={(e) => updateJobCostingField({ matchContractorToBills: e.target.checked })}
+                                  />
+                                  Auto-match attached bills
+                                </label>
+                                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                  {!editingJob.matchContractorToBills && editingJobCostMatchInfo.contractorMatchTarget && !isReadOnly && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateJobCostingField({
+                                          contractorCosts: formatMoney(
+                                            editingJobCostMatchInfo.contractorMatchTarget.targetContractorCosts,
+                                            2,
+                                            currencySymbol,
+                                            thousandsSeparator
+                                          ),
+                                          matchContractorToBills: false,
+                                        })
+                                      }
+                                      title={`Set contractor costs to ${formatGBP(editingJobCostMatchInfo.contractorMatchTarget.targetContractorCosts)} so total direct costs match ${formatGBP(editingJobCostMatchInfo.contractorMatchTarget.realAttachedBills)} in attached bills`}
+                                      style={{
+                                        padding: "2px 8px",
+                                        borderRadius: "6px",
+                                        border: "1px solid #93c5fd",
+                                        background: "#eff6ff",
+                                        color: "#1d4ed8",
+                                        fontSize: "11px",
+                                        fontWeight: 600,
+                                        cursor: "pointer",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      Match billed ({formatGBP(editingJobCostMatchInfo.contractorMatchTarget.targetContractorCosts)})
+                                    </button>
+                                  )}
+                                  {!isReadOnly && (String(editingJob.contractorCosts || "").trim() !== "" || editingJob.matchContractorToBills) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => updateJobCostingField({ contractorCosts: "", matchContractorToBills: false })}
+                                      style={{
+                                        padding: "2px 8px",
+                                        borderRadius: "6px",
+                                        border: "1px solid #cbd5e1",
+                                        background: "#ffffff",
+                                        color: "#475569",
+                                        fontSize: "11px",
+                                        fontWeight: 600,
+                                        cursor: "pointer",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      Reset to day-rate
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            )}
                           </div>
                           <div>
                             <label style={formLabelStyle}>External costs</label>
@@ -6026,6 +6184,42 @@ export default function PortalJobsView({
                           <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "#0369a1", fontWeight: 600, marginTop: "4px" }}>
                             <CrmSyncIcon size={11} color="#0369a1" strokeWidth={2.2} />
                             <span>Synced with Google Sheet</span>
+                          </div>
+                        )}
+                        {editingJobCostMatchInfo?.isConfirmed && !editingJobCostMatchInfo.isRetainer && !editingJobCostMatchInfo.isVariableRetainer && editingJobCostMatchInfo.directCostsMatchTarget && !stdDcDisabled && (
+                          <div style={{ marginTop: "5px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingJob((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        directCosts: formatMoney(
+                                          editingJobCostMatchInfo.directCostsMatchTarget.targetDirectCosts,
+                                          2,
+                                          currencySymbol,
+                                          thousandsSeparator
+                                        ),
+                                      }
+                                    : prev
+                                )
+                              }
+                              title={`Set direct costs to match ${formatGBP(editingJobCostMatchInfo.directCostsMatchTarget.realAttachedBills)} in attached bills`}
+                              style={{
+                                padding: "2px 8px",
+                                borderRadius: "6px",
+                                border: "1px solid #93c5fd",
+                                background: "#eff6ff",
+                                color: "#1d4ed8",
+                                fontSize: "11px",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              Match billed ({formatGBP(editingJobCostMatchInfo.directCostsMatchTarget.targetDirectCosts)})
+                            </button>
                           </div>
                         )}
                       </div>
@@ -9375,6 +9569,26 @@ export default function PortalJobsView({
                       mappedUpdated.length > 0
                         ? mappedUpdated.map((exp, i) => ({ ...exp, num: i + 1 }))
                         : [{ num: 1, desc: "", amount: "", vat: "Yes", recDate: "", days: "30", status: "" }];
+                    if (
+                      prev.matchContractorToBills &&
+                      prev.type === "Confirmed" &&
+                      !String(prev.projectRetainer || "").toLowerCase().includes("retainer") &&
+                      (prev.isJobCosting || isClientJobCosting)
+                    ) {
+                      const realAttachedBills = sumRealReceivedJobExpenses(next.directExpenses);
+                      const extCostsNum = Math.max(0, parseMoney(next.externalCosts, thousandsSeparator) || 0);
+                      const rawPct = parseFloat(String(next.propSuccFeePct ?? "").replace(/[%,\s]/g, ""));
+                      const succPct = !isNaN(rawPct) ? (rawPct > 1 ? rawPct / 100 : rawPct) : 0;
+                      const jobRevNum = parseMoney(next.jobRevenue !== undefined ? next.jobRevenue : next.revenue, thousandsSeparator) || 0;
+                      const legacyFee = Math.max(0, jobRevNum - extCostsNum) * succPct;
+                      const lockedContractor = computeJobCostingContractorFromBills({
+                        realAttachedBills,
+                        externalCosts: extCostsNum,
+                        legacyPropSuccFeeAmt: legacyFee,
+                      });
+                      next.contractorCosts = formatMoney(lockedContractor, 2, currencySymbol, thousandsSeparator);
+                      next.directCosts = computeJobCostingTotals(next).totalDcFormatted;
+                    }
                   }
                 }
                 if (prev.isVariableRetainerSeries && assignTargetMonth) {

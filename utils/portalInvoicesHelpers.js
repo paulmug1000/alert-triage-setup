@@ -2350,3 +2350,15 @@ export function getPortalJobNestedMatchSummary(
     collapseToSummary: visibleMatchedAll,
   };
 }
+
+/**
+ * Returns true if a PMA or Portal job record represents a retainer (fixed or variable).
+ * Reads persisted job fields only (never unsaved draft edits), treating blank or
+ * unspecified projectRetainer as "Project" to match JobsView display semantics.
+ */
+export function isJobRetainerRecord(job) {
+  if (!job || typeof job !== "object") return false;
+  if (job.isVariableRetainerSeries || job.isVariableRetainer) return true;
+  const rawType = job.rows?.[0]?.projectRetainer || job.projectRetainer || "";
+  return String(rawType).trim().toLowerCase().includes("retainer");
+}

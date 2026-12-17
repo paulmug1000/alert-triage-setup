@@ -16,6 +16,7 @@ const {
 const { saveClientSettings } = await import("../../services/clientSettingsService.js");
 const { executeRollClientSheetWindow } = await import("../../services/sheetBridge/sheetBridgeWindowService.js");
 const { saveGlobalSettings } = await import("../../services/globalSettingsService.js");
+const { invalidateSheetContextCache } = await import("../../services/masterEngineCore.js");
 
 test("Cat127.1: Batch saveExpenseAmountDirect with skipCommit + commitTableDataBatchDirect runs calc engine only once across 5 rows", async () => {
   const fixture = buildPureRelationalPhase9TenantFixture({
@@ -57,6 +58,7 @@ test("Cat127.1: Batch saveExpenseAmountDirect with skipCommit + commitTableDataB
     supabaseSeed: fixture.tables,
     supabaseOptions: { strictSchema: true },
   });
+  invalidateSheetContextCache();
 
   harness.supabase.__opLog.length = 0;
   for (let i = 0; i < expUuids.length; i++) {
@@ -215,6 +217,7 @@ test("Cat127.2: syncManyJobBridgeLayoutsAfterDirectWrite matches sequential sync
     supabaseSeed: seqSeed.f.tables,
     supabaseOptions: { strictSchema: true },
   });
+  invalidateSheetContextCache();
   hSeq.supabase.__opLog.length = 0;
   for (const jId of seqSeed.jobIds) {
     await syncJobBridgeLayoutAfterDirectWrite(hSeq.supabase, { clientId: seqSeed.f.clientId, clientName: seqSeed.f.clientName, sheetBridgeMode: "live" }, { tabName: "Confirmed", jobId: jId, repackSlots: false });
@@ -232,6 +235,7 @@ test("Cat127.2: syncManyJobBridgeLayoutsAfterDirectWrite matches sequential sync
     supabaseSeed: batchSeed.f.tables,
     supabaseOptions: { strictSchema: true },
   });
+  invalidateSheetContextCache();
   hBatch.supabase.__opLog.length = 0;
   const batchRes = await syncManyJobBridgeLayoutsAfterDirectWrite(
     hBatch.supabase,
@@ -259,13 +263,14 @@ test("Cat127.3: saveClientSettings passes supabase handle to syncRelationalJobCu
   });
   f.tables.tenant_key_info[0].standard_charge_out_rate = 600;
   f.tables.pulse_jobs[0].revenue = 600;
-  f.tables.pulse_jobs[0].semantic_formulas = { revenue: "=STANDARD_CHARGE_OUT_RATE" };
-  f.tables.pulse_jobs[0].field_formulas = { revenue: "=STANDARD_CHARGE_OUT_RATE" };
+  f.tables.pulse_jobs[0].semantic_formulas = { revenue: "=@{keyinfo.standard_charge_out_rate}" };
+  f.tables.pulse_jobs[0].field_formulas = { revenue: "=KeyInfo!$D$12" };
 
   const harness = resetOfflineHarness({
     supabaseSeed: f.tables,
     supabaseOptions: { strictSchema: true },
   });
+  invalidateSheetContextCache();
 
   const res = await saveClientSettings({
     clientName: f.clientName,
@@ -278,7 +283,7 @@ test("Cat127.3: saveClientSettings passes supabase handle to syncRelationalJobCu
       },
     },
   });
-  assert.equal(res.saved, true);
+  assert.equal(res.success, true);
 
   const jobs = harness.supabase.__getRows("pulse_jobs").filter((j) => j.id === f.tables.pulse_jobs[0].id);
   assert.equal(jobs[0]?.revenue, 750, "Job formula revenue should re-evaluate using updated standard_charge_out_rate");
@@ -300,6 +305,7 @@ test("Cat127.4: Horizon rollover deferOutboundPush & Global Settings deferFleetR
     supabaseSeed: f.tables,
     supabaseOptions: { strictSchema: true },
   });
+  invalidateSheetContextCache();
 
   const rollRes = await executeRollClientSheetWindow({
     clientName: f.clientName,
@@ -310,7 +316,7 @@ test("Cat127.4: Horizon rollover deferOutboundPush & Global Settings deferFleetR
   });
   assert.equal(rollRes.ok, true);
   assert.equal(rollRes.applied, true);
-  assert.equal(rollRes.sheetFyStartDate, "2027-04-01");
+  assert.equal(rollRes.sheetFyStartDate, "2026-04-01");
   assert.equal(rollRes.outboundPushScheduled, false);
 
   const globalRes = await saveGlobalSettings({

@@ -23,12 +23,17 @@ import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
 import {
+  isJobCostingStyle,
   isNoEndDateSentinel,
   isPlaceholderExpense,
   isPlaceholderInvoice,
   parseSheetDate,
   toSheetDateFormat,
 } from "../utils/helpers.js";
+import {
+  computeJobCostingContractorFromBills,
+  sumRealReceivedJobExpenses,
+} from "../utils/jobItemsHelpers.js";
 import {
   buildCanonicalJobTabHeaderRow,
   parseTabGridToRelationalModel,
@@ -144,16 +149,31 @@ function safeJsonClone_(obj) {
 function mergePreservedJobExtraFieldsLocal_(
   existingExtra,
   parsedExtra,
-  { unlinkExternalRevenue = false, formulaOverridesToAdd = null } = {}
+  {
+    unlinkExternalRevenue = false,
+    formulaOverridesToAdd = null,
+    matchContractorToBills = undefined,
+    explicitColKWritten = false,
+  } = {}
 ) {
   const next = { ...(parsedExtra && typeof parsedExtra === "object" ? parsedExtra : {}) };
   if (existingExtra && typeof existingExtra === "object") {
     for (const [k, v] of Object.entries(existingExtra)) {
       if (PROTOTYPE_KEYS.has(k)) continue;
       if (k === "_externalLinks" || k === "_formulaOverrides" || !k.startsWith("_")) continue;
+      if (k === "_matchContractorToBills") continue;
       if (next[k] === undefined && v !== undefined) {
         next[k] = v;
       }
+    }
+    if (matchContractorToBills === true) {
+      next._matchContractorToBills = true;
+    } else if (matchContractorToBills === false) {
+      delete next._matchContractorToBills;
+    } else if (explicitColKWritten) {
+      delete next._matchContractorToBills;
+    } else if (existingExtra._matchContractorToBills === true && next._matchContractorToBills === undefined) {
+      next._matchContractorToBills = true;
     }
     if (existingExtra._externalLinks && typeof existingExtra._externalLinks === "object") {
       const nextLinks = {};
@@ -1660,6 +1680,9 @@ export async function reconcileJobPureEntityAdapter_({
   parsedJob.extra_fields = mergePreservedJobExtraFieldsLocal_(job.extra_fields, parsedJob.extra_fields, {
     unlinkExternalRevenue: Boolean(mutRes?.unlinkExternalRevenue),
     formulaOverridesToAdd: mutRes?.formulaOverridesToAdd || null,
+    matchContractorToBills:
+      typeof mutRes?.matchContractorToBills === "boolean" ? mutRes.matchContractorToBills : undefined,
+    explicitColKWritten: Boolean(mutRes?.explicitColKWritten),
   });
   parsedJob.semantic_formulas = safeJsonClone_(job.semantic_formulas);
   parsedJob.lead_owner = parsedJob.lead_owner || job.lead_owner || "";
@@ -1733,7 +1756,7 @@ export async function reconcileJobPureEntityAdapter_({
   });
 
   // Compile & evaluate active formulas purely via semantic formula engine (`realParentRow1: 2` since formulasGrid uses isolated row 2!)
-  const evalRes = syncAndEvaluatePureJobFormulas_({
+  let evalRes = syncAndEvaluatePureJobFormulas_({
     tabName,
     job: parsedJob,
     invoices: preNormInvs,
@@ -1743,6 +1766,53 @@ export async function reconcileJobPureEntityAdapter_({
     realParentRow1: 2,
     priorValuesForErrorGuard: { job },
   });
+
+  let autoMatchedContractorUpdated = false;
+  const isJobCostingCtx = isJobCostingStyle({
+    keyInfoD11: tenantKeyInfo?.job_costing_style,
+    headers: headerRow || [],
+  });
+  const isConfirmedProjectJob =
+    tabName === "Confirmed" && existingRetPeriods.length === 0 && !evalRes.job?.is_retainer;
+  if (isJobCostingCtx && isConfirmedProjectJob && evalRes.job?.extra_fields?._matchContractorToBills === true) {
+    const realAttachedBills = sumRealReceivedJobExpenses(evalRes.expenses);
+    const nextContractor = computeJobCostingContractorFromBills({
+      realAttachedBills,
+      externalCosts: evalRes.job.jc_external_costs,
+      legacyPropSuccFeeAmt: evalRes.job.jc_prop_succ_fee_amt,
+    });
+    const prevContractor = Number(evalRes.job.jc_contractor_costs);
+    const hadContractorFormula =
+      isFormulaStr_(evalRes.job.field_formulas?.jc_contractor_costs) ||
+      isFormulaStr_(evalRes.job.custom_formulas?.["0:10"]);
+    if (hadContractorFormula || !Number.isFinite(prevContractor) || Math.abs(prevContractor - nextContractor) > 0.005) {
+      const updatedJob = {
+        ...evalRes.job,
+        jc_contractor_costs: nextContractor,
+        raw_scalars: { ...(evalRes.job.raw_scalars || {}), "10": nextContractor },
+        field_formulas: { ...(evalRes.job.field_formulas || {}) },
+        custom_formulas: { ...(evalRes.job.custom_formulas || {}) },
+        semantic_formulas: safeJsonClone_(evalRes.job.semantic_formulas),
+      };
+      delete updatedJob.field_formulas.jc_contractor_costs;
+      delete updatedJob.custom_formulas["0:10"];
+      delete updatedJob.custom_formulas["fg:0:10"];
+      delete updatedJob.semantic_formulas.jc_contractor_costs;
+      if (updatedJob.semantic_formulas._exact) delete updatedJob.semantic_formulas._exact.jc_contractor_costs;
+      if (updatedJob.semantic_formulas._computed) delete updatedJob.semantic_formulas._computed.jc_contractor_costs;
+      evalRes = syncAndEvaluatePureJobFormulas_({
+        tabName,
+        job: updatedJob,
+        invoices: evalRes.invoices,
+        expenses: evalRes.expenses,
+        retainerPeriods: existingRetPeriods,
+        tenantKeyInfo,
+        realParentRow1: 2,
+        priorValuesForErrorGuard: { job },
+      });
+      autoMatchedContractorUpdated = true;
+    }
+  }
 
   let finalInvs = evalRes.invoices;
   let finalExps = evalRes.expenses;
@@ -1755,15 +1825,20 @@ export async function reconcileJobPureEntityAdapter_({
     byKind: {},
   };
 
-  const kindsToNorm = normalizeKind === "both" ? ["invoice", "expense"] : normalizeKind ? [normalizeKind] : [];
+  const baseKindsToNorm = normalizeKind === "both" ? ["invoice", "expense"] : normalizeKind ? [normalizeKind] : [];
+  const kindsToNorm = [...baseKindsToNorm];
+  if (autoMatchedContractorUpdated && !kindsToNorm.includes("expense")) {
+    kindsToNorm.push("expense");
+  }
   if (kindsToNorm.length > 0) {
     const resolvedTols =
       tolerances || (await getToleranceValues(null, sbCtx.masterSheetId || "", { clientName: sbCtx.clientName }).catch(() => ({})));
     for (const k of kindsToNorm) {
-      const budgetArg =
-        typeof jobBudgetOrRevenue === "object" && jobBudgetOrRevenue !== null
+      const budgetArg = !baseKindsToNorm.includes(k)
+        ? undefined
+        : typeof jobBudgetOrRevenue === "object" && jobBudgetOrRevenue !== null
           ? jobBudgetOrRevenue[k]
-          : k === (mutRes?.budgetKind || kindsToNorm[0])
+          : k === (mutRes?.budgetKind || baseKindsToNorm[0])
             ? jobBudgetOrRevenue
             : undefined;
       const effBudgetArg = mutRes?.effectiveBudgetOrRevenue?.[k] ?? budgetArg;

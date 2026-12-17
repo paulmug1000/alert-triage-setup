@@ -61,7 +61,12 @@ import {
   evaluateVariableRetainerConversionEligibility,
   extractJobRawSlotsForEligibility
 } from "../utils/helpers";
-import { computeMatchInvoicedRevenueTarget } from "../utils/jobItemsHelpers";
+import {
+  computeMatchInvoicedRevenueTarget,
+  computeJobCostingContractorFromBills,
+  computeMatchBilledDirectCostsTarget,
+  computeMatchBilledContractorCostsTarget,
+} from "../utils/jobItemsHelpers";
 import CrmSyncBadge, { CrmSyncIcon } from "./CrmSyncBadge";
 import ExternalSheetLinkModal, { ExternalSheetSyncIcon } from "./ExternalSheetLinkModal";
 import { useAppGlobals } from "../hooks/useAppGlobals";
@@ -770,7 +775,36 @@ export default function JobDetailModal({
 
   const handleDraftFieldChange = (fieldKey, val) => {
     if (isFieldLocked(fieldKey)) return;
-    setDraftEdits((prev) => ({ ...prev, [fieldKey]: val }));
+    setDraftEdits((prev) => {
+      const next = { ...prev, [fieldKey]: val };
+      if (fieldKey === "contractorCosts") {
+        next.matchContractorToBills = false;
+      } else if (fieldKey === "externalCosts") {
+        const curMatched =
+          prev.matchContractorToBills !== undefined
+            ? Boolean(prev.matchContractorToBills)
+            : Boolean(job?.matchContractorToBills || parentRow?.matchContractorToBills);
+        const curJc = Boolean(job?.isJobCosting || clientJobCostingMeta?.isJobCosting);
+        const curRet = String(
+          prev.projectRetainer !== undefined ? prev.projectRetainer : (parentRow?.projectRetainer || "")
+        ).toLowerCase().includes("retainer");
+        if (curMatched && curJc && isConfirmed && !curRet) {
+          const curExtNum = Math.max(0, parseFloat(String(stripCurrency(val) ?? "").replace(/[£$€,\s]/g, "")) || 0);
+          const curRevNum = parseFloat(String(stripCurrency(prev.revenue !== undefined ? prev.revenue : parentRow?.revenue) ?? "").replace(/[£$€,\s]/g, "")) || 0;
+          const rawPct = parseFloat(String((prev.propSuccFeePct !== undefined ? prev.propSuccFeePct : parentRow?.propSuccFeePct) ?? "").replace(/[%,\s]/g, ""));
+          const succPct = !isNaN(rawPct) ? (rawPct > 1 ? rawPct / 100 : rawPct) : 0;
+          const legacyFee = Math.max(0, curRevNum - curExtNum) * succPct;
+          const curRealBills = getJobFinancialMetrics(job, false, true)?.realCostsReceived || 0;
+          const lockedVal = computeJobCostingContractorFromBills({
+            realAttachedBills: curRealBills,
+            externalCosts: curExtNum,
+            legacyPropSuccFeeAmt: legacyFee,
+          });
+          next.contractorCosts = formatCurrency(lockedVal);
+        }
+      }
+      return next;
+    });
   };
 
   const handleDiscardChanges = () => {
@@ -886,12 +920,17 @@ export default function JobDetailModal({
   const jcChargeOutRate = Number(clientJobCostingMeta.standardChargeOutRate) || 2750;
   const jcDayRate = Number(clientJobCostingMeta.contractorDayRate) || 2000;
 
+  const persistedMatchContractorToBills = Boolean(job?.matchContractorToBills || parentRow?.matchContractorToBills);
+  const effectiveMatchContractorToBills = draftEdits.matchContractorToBills !== undefined
+    ? Boolean(draftEdits.matchContractorToBills)
+    : persistedMatchContractorToBills;
+
   const initialContractorOverride = (() => {
     const raw = String(parentRow?.contractorCosts ?? "").trim();
     if (!raw || raw === "—" || raw === "-") return "";
     const kNum = parseFloat(String(stripCurrency(raw) ?? "").replace(/[£$€,\s]/g, ""));
     const iNum = parseFloat(String(stripCurrency(parentRow?.jobRevenue || parentRow?.revenue) ?? "").replace(/[£$€,\s]/g, ""));
-    if (!Number.isNaN(kNum) && !Number.isNaN(iNum) && iNum > 0 && jcChargeOutRate > 0) {
+    if (!persistedMatchContractorToBills && !Number.isNaN(kNum) && !Number.isNaN(iNum) && iNum > 0 && jcChargeOutRate > 0) {
       const autoVal = (iNum / jcChargeOutRate) * jcDayRate;
       if (Math.abs(kNum - autoVal) <= 0.05) return "";
     }
@@ -1588,7 +1627,8 @@ export default function JobDetailModal({
     }
 
     const shouldSyncInvoices = Boolean(invoicesModified || (isConfirmed && !isRetainer && draftEdits.rechargedExpenses !== undefined));
-    if (updates.length === 0 && !shouldSyncInvoices) return;
+    const hasMatchFlag = draftEdits.matchContractorToBills !== undefined;
+    if (updates.length === 0 && !shouldSyncInvoices && !hasMatchFlag) return;
 
     const savedInvoicesModified = shouldSyncInvoices;
     setSaving(true);
@@ -1608,6 +1648,7 @@ export default function JobDetailModal({
           isRetainer: isFixedRetainer,
           updates,
           invoices: savedInvoicesModified ? activeDraftInvoices : undefined,
+          ...(hasMatchFlag ? { matchContractorToBills: Boolean(draftEdits.matchContractorToBills) } : {}),
           ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
           ...(isCrmUnlocked ? { crmOverride: true, ...(crmOverrideNote ? { crmOverrideNote } : {}) } : {}),
         })
@@ -1661,6 +1702,9 @@ export default function JobDetailModal({
           });
           if (rIdx === 0 && effectiveIsJobCosting) {
             nextRow.directCosts = jcTotals.totalDcFormatted;
+          }
+          if (rIdx === 0 && hasMatchFlag) {
+            nextRow.matchContractorToBills = Boolean(draftEdits.matchContractorToBills);
           }
           if (invUpdatesMap.size > 0 && Array.isArray(nextRow.invoiceSlots)) {
             nextRow.invoiceSlots = nextRow.invoiceSlots.map((sl) => {
@@ -1718,12 +1762,13 @@ export default function JobDetailModal({
           projectCode: draftEdits.projectCode !== undefined ? draftEdits.projectCode : prev.projectCode,
           revenue: nextHeaderRevenue,
           rechargedExpenses: nextHeaderRecharged,
+          ...(hasMatchFlag ? { matchContractorToBills: Boolean(draftEdits.matchContractorToBills) } : {}),
           rows: finalRows
         };
       });
 
       hasSavedChangesRef.current = true;
-      if (effectiveIsJobCosting && ["revenue", "contractorCosts", "externalCosts", "propSuccFeePct", "fixedVariable", "propSuccFeeRec"].some((k) => draftEdits[k] !== undefined)) {
+      if (effectiveIsJobCosting && ["revenue", "contractorCosts", "externalCosts", "propSuccFeePct", "fixedVariable", "propSuccFeeRec", "matchContractorToBills"].some((k) => draftEdits[k] !== undefined)) {
         setReloadTrigger((t) => t + 1);
       }
       const jobSavedPayload = {
@@ -2888,7 +2933,18 @@ export default function JobDetailModal({
                         const dcTitle = dcExtLinked
                           ? "Synced with Google Sheet — click the sync icon to edit or remove the link"
                           : getFieldLockTooltip(dcFieldLocked);
+                        const matchBilledDirectTarget = computeMatchBilledDirectCostsTarget({
+                          isConfirmed,
+                          isRetainer,
+                          isVariableRetainer: isVarRetainer,
+                          isJobCostingStyle: effectiveIsJobCosting,
+                          directCosts: parseFloat(stripCurrency(directCostsVal)) || 0,
+                          realAttachedBills: metrics.realCostsReceived,
+                          isDirectCostsBlank: String(directCostsVal ?? "").trim() === "",
+                          isDisabled: dcDisabled,
+                        });
                         return (
+                          <>
                           <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
                             <input
                               type="text"
@@ -2936,6 +2992,29 @@ export default function JobDetailModal({
                               </button>
                             )}
                           </div>
+                          {isConfirmed && !isRetainer && !isVarRetainer && matchBilledDirectTarget && (
+                            <div style={{ marginTop: "4px" }}>
+                              <button
+                                type="button"
+                                onClick={() => handleDraftFieldChange("directCosts", formatCurrency(matchBilledDirectTarget.targetDirectCosts))}
+                                title={`Set direct costs to match ${formatCurrency(matchBilledDirectTarget.realAttachedBills)} in attached bills`}
+                                style={{
+                                  padding: "1px 7px",
+                                  borderRadius: "6px",
+                                  border: "1px solid #93c5fd",
+                                  background: "#eff6ff",
+                                  color: "#1d4ed8",
+                                  fontSize: "10px",
+                                  fontWeight: "600",
+                                  cursor: "pointer",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                Match billed ({formatCurrency(matchBilledDirectTarget.targetDirectCosts)})
+                              </button>
+                            </div>
+                          )}
+                          </>
                         );
                       })()}
                       {isConfirmed && metrics.directCosts > 0 && (
@@ -3083,8 +3162,107 @@ export default function JobDetailModal({
                                 }}
                               />
                               <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "3px" }}>
-                                Leave blank for day-rate auto ({jcTotals.equivContractorFormatted})
+                                {effectiveMatchContractorToBills
+                                  ? `Auto-matching ${formatCurrency(metrics.realCostsReceived)} attached bills`
+                                  : `Leave blank for day-rate auto (${jcTotals.equivContractorFormatted})`}
                               </div>
+                              {isConfirmed && !isRetainer && !isVarRetainer && (() => {
+                                const ccLocked = jcFieldLocked("contractorCosts");
+                                const currentContractorNum = String(contractorCostsVal ?? "").trim() !== ""
+                                  ? (parseFloat(String(stripCurrency(contractorCostsVal) ?? "").replace(/[£$€,\s]/g, "")) || 0)
+                                  : jcTotals.equivContractorCosts;
+                                const matchBilledContractorTarget = computeMatchBilledContractorCostsTarget({
+                                  isConfirmed,
+                                  isRetainer,
+                                  isVariableRetainer: isVarRetainer,
+                                  isJobCostingStyle: effectiveIsJobCosting,
+                                  contractorCosts: currentContractorNum,
+                                  externalCosts: jcTotals.extCostsNum,
+                                  legacyPropSuccFeeAmt: jcTotals.propSuccFeeAmt,
+                                  realAttachedBills: metrics.realCostsReceived,
+                                  isContractorCostsBlank: String(contractorCostsVal ?? "").trim() === "",
+                                  isDisabled: ccLocked,
+                                });
+                                const lockedVal = computeJobCostingContractorFromBills({
+                                  realAttachedBills: metrics.realCostsReceived,
+                                  externalCosts: jcTotals.extCostsNum,
+                                  legacyPropSuccFeeAmt: jcTotals.propSuccFeeAmt,
+                                });
+                                return (
+                                  <div style={{ marginTop: "5px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", fontWeight: "600", color: ccLocked ? "#94a3b8" : "#334155", cursor: ccLocked ? "not-allowed" : "pointer" }}>
+                                      <input
+                                        type="checkbox"
+                                        checked={effectiveMatchContractorToBills}
+                                        disabled={ccLocked}
+                                        onChange={(e) => {
+                                          if (ccLocked) return;
+                                          const checked = e.target.checked;
+                                          setDraftEdits((prev) => ({
+                                            ...prev,
+                                            matchContractorToBills: checked,
+                                            ...(checked ? { contractorCosts: formatCurrency(lockedVal) } : {}),
+                                          }));
+                                        }}
+                                      />
+                                      Auto-match attached bills
+                                    </label>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+                                      {!effectiveMatchContractorToBills && matchBilledContractorTarget && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setDraftEdits((prev) => ({
+                                              ...prev,
+                                              contractorCosts: formatCurrency(matchBilledContractorTarget.targetContractorCosts),
+                                              matchContractorToBills: false,
+                                            }))
+                                          }
+                                          title={`Set contractor costs to ${formatCurrency(matchBilledContractorTarget.targetContractorCosts)} so total direct costs match ${formatCurrency(matchBilledContractorTarget.realAttachedBills)} in attached bills`}
+                                          style={{
+                                            padding: "1px 7px",
+                                            borderRadius: "6px",
+                                            border: "1px solid #93c5fd",
+                                            background: "#eff6ff",
+                                            color: "#1d4ed8",
+                                            fontSize: "10px",
+                                            fontWeight: "600",
+                                            cursor: "pointer",
+                                            whiteSpace: "nowrap",
+                                          }}
+                                        >
+                                          Match billed ({formatCurrency(matchBilledContractorTarget.targetContractorCosts)})
+                                        </button>
+                                      )}
+                                      {!ccLocked && (String(contractorCostsVal || "").trim() !== "" || effectiveMatchContractorToBills) && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setDraftEdits((prev) => ({
+                                              ...prev,
+                                              contractorCosts: "",
+                                              matchContractorToBills: false,
+                                            }))
+                                          }
+                                          style={{
+                                            padding: "1px 7px",
+                                            borderRadius: "6px",
+                                            border: "1px solid #cbd5e1",
+                                            background: "#ffffff",
+                                            color: "#475569",
+                                            fontSize: "10px",
+                                            fontWeight: "600",
+                                            cursor: "pointer",
+                                            whiteSpace: "nowrap",
+                                          }}
+                                        >
+                                          Reset to day-rate
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </div>
                             <div>
                               <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>External costs</label>

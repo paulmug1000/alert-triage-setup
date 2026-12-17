@@ -34,6 +34,7 @@ import {
 } from "../nativeMasterComparisonService.js";
 import { loadTenantFinancialTabMeta, patchTenantFinancialTabMeta } from "../stage6SchemaStatus.js";
 import { isCanonicalCashBlueprintFormula } from "../calcEngine/statementsCalc.js";
+import { isOverridableJobCostingDefaultFormula_ } from "../formulaOverrideHelper.js";
 import {
   compileJobEntityA1FormulaToSemantic,
   evaluateJobSemanticFormulasInMemory,
@@ -547,11 +548,20 @@ export async function verifyInboundBridgePersistenceDirect({
       const matchesFormula =
         mergedIsFormula &&
         String(actualForm || "").trim() === mergedForm.trim();
-      const isClearedRowTemplateDefault =
-        String(expectedVal ?? "").trim() === "" &&
+      const isClearedJcColKTemplateDefault =
+        (item.tabName === "Confirmed" || item.tabName === "Pipeline") &&
+        chg.col0 === 10 &&
         String(freshSupaRec?.values_grid?.[chg.row0]?.[0] ?? "").trim() === "" &&
-        ((item.tabName === "Outgoings" && chg.col0 === 4 && (actualVal === 1 || actualVal === 0)) ||
-          (item.tabName === "Budget" && (chg.col0 === 1 || chg.col0 === 4) && (actualVal === 1 || actualVal === 0)));
+        String(freshSupaRec?.values_grid?.[chg.row0]?.[1] ?? "").trim() === "" &&
+        String(actualVal ?? "").trim() === "" &&
+        (expectedVal === 0 || expectedVal === "0") &&
+        isOverridableJobCostingDefaultFormula_(item.tabName, chg.col0, mergedForm, true);
+      const isClearedRowTemplateDefault =
+        isClearedJcColKTemplateDefault ||
+        (String(expectedVal ?? "").trim() === "" &&
+          String(freshSupaRec?.values_grid?.[chg.row0]?.[0] ?? "").trim() === "" &&
+          ((item.tabName === "Outgoings" && chg.col0 === 4 && (actualVal === 1 || actualVal === 0)) ||
+            (item.tabName === "Budget" && (chg.col0 === 1 || chg.col0 === 4) && (actualVal === 1 || actualVal === 0))));
 
       if (!matchesValue && !matchesFormula && !isClearedRowTemplateDefault) {
         throw new Error(
@@ -688,6 +698,37 @@ export async function commitInboundBridgeMergesDirect({
       preloadedGrids,
       fromInboundSheetBridge: true,
     });
+    if (jobTabs.includes("Confirmed")) {
+      try {
+        const confMerge = mergeResults.find((mr) => mr.tabName === "Confirmed");
+        const colKChangedRows1 = new Set(
+          (confMerge?.merge?.inboundChanges || [])
+            .filter((ch) => ch && Number.isInteger(ch.col0) && ch.col0 === 10 && Number.isInteger(ch.row0) && ch.row0 >= 1)
+            .map((ch) => ch.row0 + 1)
+        );
+        if (colKChangedRows1.size > 0) {
+          const { data: lockedJobs } = await supabase
+            .from("pulse_jobs")
+            .select("id, sheet_row_num, extra_fields")
+            .eq("client_id", ctx.clientId)
+            .eq("tab_type", "confirmed")
+            .in("sheet_row_num", [...colKChangedRows1]);
+          for (const lj of lockedJobs || []) {
+            if (lj?.extra_fields?._matchContractorToBills === true) {
+              const nextExtra = { ...lj.extra_fields };
+              delete nextExtra._matchContractorToBills;
+              await supabase
+                .from("pulse_jobs")
+                .update({ extra_fields: nextExtra })
+                .eq("id", lj.id)
+                .eq("client_id", ctx.clientId);
+            }
+          }
+        }
+      } catch (err) {
+        console.warn(`[sheetBridgeInboundCommitter] Confirmed Col K lock clear warning (${ctx.clientName}):`, err?.message);
+      }
+    }
     await compileAndPersistJobSemanticFormulas_(supabase, ctx, jobTabs, tenantKeyInfo).catch((err) => {
       console.warn(`[sheetBridgeInboundCommitter] Semantic formula compile warning (${ctx.clientName}):`, err?.message);
     });

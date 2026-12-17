@@ -1177,6 +1177,9 @@ export async function handleGetAllClientJobs(req, res, sheets) {
             propSuccFeeRec: colVal(row, 21),
             invNo: colVal(row, 27),
           } : {}),
+          ...(relLookup?.jobsByTabAndRow?.get(`${currentTab.toLowerCase()}:${rowNum}`)?.extra_fields?._matchContractorToBills
+            ? { matchContractorToBills: true }
+            : {}),
           likelihood: currentTab === "Pipeline" ? formatLikelihood(colVal(row, 39)) : (formatLikelihood(colVal(row, 39)) || "100%"),
           copiedToConf: currentTab === "Pipeline" ? colVal(row, pipelineCopiedColIdx) : null,
           leftToInvoice: colVal(row, 74),
@@ -1290,6 +1293,7 @@ export async function handleGetAllClientJobs(req, res, sheets) {
               tabName: currentTab,
               status: currentTab,
               isJobCosting,
+              ...(relJob?.extra_fields?._matchContractorToBills ? { matchContractorToBills: true } : {}),
               client,
               jobName,
               projectCode: row[2] || "",
@@ -1942,7 +1946,7 @@ export async function handleUpdateJobField(req, res, sheets) {
         if (invAdj?.slotUpdates) invoiceSlotUpdates = invAdj.slotUpdates;
         if (invAdj?.batchData?.length) combinedBatchData.push(...invAdj.batchData);
       } else if (targetCol === "AH" || targetCol === "K") {
-        const costNum = parseFloat(String(safeValue || "").replace(/[£$€,\s]/g, "")) || 0;
+        const costNum = targetCol === "K" ? undefined : (parseFloat(String(safeValue || "").replace(/[£$€,\s]/g, "")) || 0);
         const expAdj = await adjustJobExpensePlaceholders_(sheets, sheetIdClean, tabName, [targetRow], costNum, masterIdForTols, null, adjustOpts).catch(e => {
           console.warn("Job expense placeholder adjust failed:", e.message);
           return null;
@@ -2119,13 +2123,14 @@ export async function handleUpdateJobField(req, res, sheets) {
 }
 
 export async function handleUpdateJobFields(req, res, sheets) {
-  const { clientSheetId, tabName, rowNum, updates = [], endClientName, jobName, invoices, jobUuid } = req.body;
+  const { clientSheetId, tabName, rowNum, updates = [], endClientName, jobName, invoices, jobUuid, matchContractorToBills } = req.body;
   const hasInvoices = Array.isArray(invoices);
   if (hasInvoices && invoices.length > 100) {
     return res.status(400).json({ success: false, error: "Too many invoices in request (max 100)." });
   }
+  const hasMatchFlag = typeof matchContractorToBills === "boolean";
   const safeUpdates = Array.isArray(updates) ? updates : [];
-  if (!clientSheetId || !tabName || (!hasInvoices && safeUpdates.length === 0)) {
+  if (!clientSheetId || !tabName || (!hasInvoices && !hasMatchFlag && safeUpdates.length === 0)) {
     return res.status(400).json({ success: false, error: "Missing required fields or empty updates" });
   }
   if (tabName !== "Confirmed" && tabName !== "Pipeline") {
@@ -2239,6 +2244,7 @@ export async function handleUpdateJobFields(req, res, sheets) {
       crmOverrideNote,
       userEmail,
       userRole,
+      ...(hasMatchFlag ? { matchContractorToBills } : {}),
     });
     if (directFieldsRes?.handled) {
       if (directFieldsRes.noOp) {
@@ -2275,7 +2281,10 @@ export async function handleUpdateJobFields(req, res, sheets) {
       const resolvedEndClient = directFieldsRes.effectiveClient || endClientName || "";
       const resolvedJobName = directFieldsRes.effectiveJobName || jobName || "";
       const jobIdentifier = resolvedEndClient && resolvedJobName ? `"${resolvedEndClient} - ${resolvedJobName}"` : `Row ${rowNum}`;
-      const fieldSummary = updates.map(u => u.fieldName || u.colLetter).join(", ");
+      const fieldSummary = [
+        ...updates.map(u => u.fieldName || u.colLetter),
+        ...(hasMatchFlag ? [matchContractorToBills ? "Auto-match attached bills" : "Unlock attached bills"] : []),
+      ].join(", ") || "Job";
       if (!directFieldsRes.didInvalidateCache) {
         await invalidatePmaClientCache(sheetIdClean, req.body.masterSheetId, ["jobs", "invoices", "outgoings", "retainers", "cash"]).catch(() => { });
       }
@@ -2976,7 +2985,7 @@ export async function handleUpdateJobFields(req, res, sheets) {
         }
 
         if (costUpdate) {
-          const costNum = parseFloat(String(costUpdate.value || "").replace(/[£$€,\s]/g, "")) || 0;
+          const costNum = costUpdate?._coord?.colLetters === "K" ? undefined : (parseFloat(String(costUpdate.value || "").replace(/[£$€,\s]/g, "")) || 0);
           const expAdj = await adjustJobExpensePlaceholders_(sheets, sheetIdClean, tabName, [targetRowNum], costNum, resolvedMasterSheetId, null, adjustOpts).catch(e => {
             console.warn("Job fields expense placeholder adjust failed:", e.message);
             return null;

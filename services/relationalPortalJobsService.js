@@ -53,6 +53,10 @@ import { extractCrmFieldMappingsFromTki, resolveCrmTabFieldLocks } from "../util
 import { relinkNotesForJobChange } from "./pulseNotesService.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../utils/pulseNotesKeys.js";
 import {
+  sumRealReceivedJobExpenses,
+  computeJobCostingContractorFromBills,
+} from "../utils/jobItemsHelpers.js";
+import {
   canonicalizeInvoiceStatus,
   canonicalizeExpenseStatus,
   stripSheetTextEscape,
@@ -1209,6 +1213,26 @@ export async function savePortalJobDirect({
     ...(defaultDateConfirmedToday ? { dateConfirmed: defaultDateConfirmedToday } : {}),
   };
 
+  const isMatchEligible = isJobCosting && isTargetConfirmed && !isRetainer;
+  const effectiveMatchToBills = !isMatchEligible
+    ? false
+    : typeof job.matchContractorToBills === "boolean"
+      ? job.matchContractorToBills
+      : Boolean(!isSheetChange && sourceJob?.extra_fields?._matchContractorToBills);
+
+  if (isMatchEligible && effectiveMatchToBills) {
+    const realAttachedBills = sumRealReceivedJobExpenses(validExpenses);
+    const extCostsNum = Math.max(0, parseMoneyVal_(workingJob.externalCosts));
+    const legacyPropSuccFee = Math.max(0, parseMoneyVal_(workingJob.propSuccFeeAmt));
+    const lockedContractor = computeJobCostingContractorFromBills({
+      realAttachedBills,
+      externalCosts: extCostsNum,
+      legacyPropSuccFeeAmt: legacyPropSuccFee,
+    });
+    workingJob.contractorCosts = String(lockedContractor);
+    workingJob.directCosts = String(Math.round((lockedContractor + extCostsNum + legacyPropSuccFee) * 100) / 100);
+  }
+
   // BRANCH A: Creating new Confirmed Variable Retainer (or promoting Pipeline -> Confirmed)
   if (isTargetConfirmed && isVarRetainer && isEffectiveNewTarget) {
     let promoElig = null;
@@ -1930,6 +1954,15 @@ export async function savePortalJobDirect({
     mixedRows.push(baseChild);
   }
 
+  const preservedExtraForSave = {
+    ...(sourceJob?.extra_fields && typeof sourceJob.extra_fields === "object" ? sourceJob.extra_fields : {}),
+  };
+  if (isMatchEligible && effectiveMatchToBills) {
+    preservedExtraForSave._matchContractorToBills = true;
+  } else {
+    delete preservedExtraForSave._matchContractorToBills;
+  }
+
   const persistRes = await persistSingleIsolatedJobGridDirect_({
     supabase,
     sbCtx,
@@ -1940,7 +1973,7 @@ export async function savePortalJobDirect({
     mixedRows,
     retainerSeriesId: !isSheetChange && sourceJob ? sourceJob.retainer_series_id : null,
     preservedNotesGrid: existingSourceNotesGrid,
-    preservedExtraFields: sourceJob?.extra_fields || null,
+    preservedExtraFields: preservedExtraForSave,
     addedMetaOverride,
   });
 
@@ -3152,7 +3185,11 @@ export async function unconfirmPortalJobDirect({
       ...(confProj?.notesGrid && typeof confProj.notesGrid === "object" ? confProj.notesGrid : {}),
       ...(isExistingJob ? existingPipeNotesGrid : {}),
     },
-    preservedExtraFields: mergePreservedJobExtraFields_(existingPipeJob?.extra_fields || {}, confJob.extra_fields || {}),
+    preservedExtraFields: (() => {
+      const nextPipeExtra = mergePreservedJobExtraFields_(existingPipeJob?.extra_fields || {}, confJob.extra_fields || {});
+      delete nextPipeExtra._matchContractorToBills;
+      return nextPipeExtra;
+    })(),
     addedMetaOverride: buildJobAddedMeta("unconfirmed"),
   });
 

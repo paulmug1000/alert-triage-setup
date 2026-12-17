@@ -1,6 +1,7 @@
 import {
   isPlaceholderInvoice,
   isPlaceholderExpense,
+  isDraftExpense,
   getRetainerRowMonthLabel,
   parseSheetDate,
   parseVariableRetainerTag,
@@ -386,5 +387,111 @@ export function computeMatchInvoicedRevenueTarget({
     rechargedExpenses: rechNum,
     leftToInvoice: liveLeft > 0.005 ? liveLeft : effectiveLeft,
     reducedBy: round2(revNum - targetRevenue),
+  };
+}
+
+/**
+ * Sums non-placeholder, non-draft expense amounts attached to a job.
+ */
+export function sumRealReceivedJobExpenses(expenses = []) {
+  if (!Array.isArray(expenses) || expenses.length === 0) return 0;
+  let total = 0;
+  for (const exp of expenses) {
+    if (!exp || typeof exp !== "object") continue;
+    if (exp.is_placeholder === true) continue;
+    const appId = exp.external_app_id ?? exp.transactionId ?? exp.appId ?? "";
+    const desc = exp.description ?? exp.desc ?? "";
+    const status = exp.status ?? "";
+    if (isPlaceholderExpense(appId, desc, status) || isDraftExpense(exp, status)) continue;
+    const rawAmt = exp.amount;
+    const num =
+      typeof rawAmt === "number"
+        ? rawAmt
+        : parseFloat(String(rawAmt ?? 0).replace(/[£$€,\s]/g, ""));
+    if (Number.isFinite(num)) total += num;
+  }
+  return Math.max(0, Math.round(total * 100) / 100);
+}
+
+/**
+ * Computes Job Costing contractor costs (Col K) from attached bills less external costs (Col Q) and legacy Col U fee.
+ */
+export function computeJobCostingContractorFromBills({
+  realAttachedBills = 0,
+  externalCosts = 0,
+  legacyPropSuccFeeAmt = 0,
+} = {}) {
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const billsNum = round2(realAttachedBills);
+  const extNum = Math.max(0, round2(externalCosts));
+  const legacyNum = Math.max(0, round2(legacyPropSuccFeeAmt));
+  return Math.max(0, round2(billsNum - extNum - legacyNum));
+}
+
+/**
+ * Computes the one-click Standard-mode direct costs target matching currently attached real bills.
+ */
+export function computeMatchBilledDirectCostsTarget({
+  isConfirmed = false,
+  isRetainer = false,
+  isVariableRetainer = false,
+  isJobCostingStyle = false,
+  directCosts = 0,
+  realAttachedBills = 0,
+  isDirectCostsBlank = false,
+  isDisabled = false,
+} = {}) {
+  if (!isConfirmed || isRetainer || isVariableRetainer || isJobCostingStyle || isDisabled) return null;
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const realBilled = round2(realAttachedBills);
+  if (realBilled <= 0.005) return null;
+
+  const currentCost = round2(directCosts);
+  const targetDirectCosts = Math.max(0, realBilled);
+  if (!isDirectCostsBlank && Math.abs(targetDirectCosts - currentCost) <= 0.005) return null;
+
+  return {
+    targetDirectCosts,
+    realAttachedBills: realBilled,
+    delta: round2(targetDirectCosts - currentCost),
+  };
+}
+
+/**
+ * Computes the Job Costing contractor costs target matching currently attached real bills minus external costs.
+ */
+export function computeMatchBilledContractorCostsTarget({
+  isConfirmed = false,
+  isRetainer = false,
+  isVariableRetainer = false,
+  isJobCostingStyle = false,
+  contractorCosts = 0,
+  externalCosts = 0,
+  legacyPropSuccFeeAmt = 0,
+  realAttachedBills = 0,
+  isContractorCostsBlank = false,
+  isDisabled = false,
+} = {}) {
+  if (!isConfirmed || isRetainer || isVariableRetainer || !isJobCostingStyle || isDisabled) return null;
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const realBilled = round2(realAttachedBills);
+  if (realBilled <= 0.005) return null;
+
+  const currentContractor = round2(contractorCosts);
+  const extNum = Math.max(0, round2(externalCosts));
+  const legacyNum = Math.max(0, round2(legacyPropSuccFeeAmt));
+  const targetContractorCosts = computeJobCostingContractorFromBills({
+    realAttachedBills: realBilled,
+    externalCosts: extNum,
+    legacyPropSuccFeeAmt: legacyNum,
+  });
+  if (!isContractorCostsBlank && Math.abs(targetContractorCosts - currentContractor) <= 0.005) return null;
+
+  return {
+    targetContractorCosts,
+    realAttachedBills: realBilled,
+    externalCosts: extNum,
+    legacyPropSuccFeeAmt: legacyNum,
+    delta: round2(targetContractorCosts - currentContractor),
   };
 }

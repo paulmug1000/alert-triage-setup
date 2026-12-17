@@ -26,6 +26,7 @@ import {
   textMatchesQuery,
   toSheetDateFormat,
 } from "./jobsViewHelpers";
+import { computeMatchBilledContractorCostsTarget } from "../utils/jobItemsHelpers";
 
 export default function JobsViewExpandedRow({ ctx, row }) {
   const {
@@ -1330,6 +1331,88 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                           boxSizing: "border-box"
                                                         }}
                                                       />
+                                                      {isConfirmed && !isRetainer && !Boolean(job.isVariableRetainerSeries || job.isVariableRetainer) && (() => {
+                                                        const persistedMatch = Boolean(job?.matchContractorToBills || parentRow?.matchContractorToBills);
+                                                        const effMatch = draftEdits[jobKey]?.matchContractorToBills !== undefined
+                                                          ? Boolean(draftEdits[jobKey].matchContractorToBills)
+                                                          : persistedMatch;
+                                                        const ccDisabled = jcLocked("contractorCosts");
+                                                        const curContractorNum = String(contractorCostsVal ?? "").trim() !== ""
+                                                          ? (parseFloat(String(stripCurrency(contractorCostsVal) ?? "").replace(/[£$€,\s]/g, "")) || 0)
+                                                          : jcTotals.equivContractorCosts;
+                                                        const matchTarget = computeMatchBilledContractorCostsTarget({
+                                                          isConfirmed,
+                                                          isRetainer,
+                                                          isVariableRetainer: Boolean(job.isVariableRetainerSeries || job.isVariableRetainer),
+                                                          isJobCostingStyle: true,
+                                                          contractorCosts: curContractorNum,
+                                                          externalCosts: jcTotals.extCostsNum,
+                                                          legacyPropSuccFeeAmt: jcTotals.propSuccFeeAmt,
+                                                          realAttachedBills: metrics.realCostsReceived,
+                                                          isContractorCostsBlank: String(contractorCostsVal ?? "").trim() === "",
+                                                          isDisabled: ccDisabled,
+                                                        });
+                                                        return (
+                                                          <div style={{ marginTop: "4px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                                                            <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", fontWeight: "600", color: ccDisabled ? "#94a3b8" : "#334155", cursor: ccDisabled ? "not-allowed" : "pointer" }}>
+                                                              <input
+                                                                type="checkbox"
+                                                                checked={effMatch}
+                                                                disabled={ccDisabled}
+                                                                onChange={(e) => {
+                                                                  if (ccDisabled) return;
+                                                                  handleDraftFieldChange(job, "matchContractorToBills", e.target.checked);
+                                                                }}
+                                                              />
+                                                              Auto-match attached bills
+                                                            </label>
+                                                            <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+                                                              {!effMatch && matchTarget && !ccDisabled && (
+                                                                <button
+                                                                  type="button"
+                                                                  onClick={() => handleDraftFieldChange(job, "contractorCosts", formatCurrency(matchTarget.targetContractorCosts))}
+                                                                  title={`Set contractor costs to ${formatCurrency(matchTarget.targetContractorCosts)} so total direct costs match ${formatCurrency(matchTarget.realAttachedBills)} in attached bills`}
+                                                                  style={{
+                                                                    padding: "1px 6px",
+                                                                    borderRadius: "5px",
+                                                                    border: "1px solid #93c5fd",
+                                                                    background: "#eff6ff",
+                                                                    color: "#1d4ed8",
+                                                                    fontSize: "10px",
+                                                                    fontWeight: "600",
+                                                                    cursor: "pointer",
+                                                                    whiteSpace: "nowrap",
+                                                                  }}
+                                                                >
+                                                                  Match billed ({formatCurrency(matchTarget.targetContractorCosts)})
+                                                                </button>
+                                                              )}
+                                                              {!ccDisabled && (String(contractorCostsVal || "").trim() !== "" || effMatch) && (
+                                                                <button
+                                                                  type="button"
+                                                                  onClick={() => {
+                                                                    handleDraftFieldChange(job, "contractorCosts", "");
+                                                                    if (effMatch) handleDraftFieldChange(job, "matchContractorToBills", false);
+                                                                  }}
+                                                                  style={{
+                                                                    padding: "1px 6px",
+                                                                    borderRadius: "5px",
+                                                                    border: "1px solid #cbd5e1",
+                                                                    background: "#ffffff",
+                                                                    color: "#475569",
+                                                                    fontSize: "10px",
+                                                                    fontWeight: "600",
+                                                                    cursor: "pointer",
+                                                                    whiteSpace: "nowrap",
+                                                                  }}
+                                                                >
+                                                                  Reset to day-rate
+                                                                </button>
+                                                              )}
+                                                            </div>
+                                                          </div>
+                                                        );
+                                                      })()}
                                                     </div>
                                                     <div style={!showLegacyPropSuccFee ? { gridColumn: "span 2" } : undefined}>
                                                       <label style={{ display: "block", fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>External costs</label>

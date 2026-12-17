@@ -31,14 +31,19 @@ import {
   resolveJobAddedBadgeInfo,
   getTodayLocalIsoDate,
 } from "../utils/helpers";
-import { evaluatePmaJobCompletion, matchesJobActiveInPeriod } from "../utils/portalInvoicesHelpers";
+import { evaluatePmaJobCompletion, isJobRetainerRecord, matchesJobActiveInPeriod } from "../utils/portalInvoicesHelpers";
 import {
   canUserOverrideCrm,
   isCrmJobFieldLocked,
   normalizeOverrideProjectCode,
 } from "../utils/crmSyncPermissions";
 import { buildJobDetailModalTarget } from "../utils/jobItemsHelpers";
-import { computeMatchInvoicedRevenueTarget } from "../utils/jobItemsHelpers";
+import {
+  computeMatchInvoicedRevenueTarget,
+  computeJobCostingContractorFromBills,
+  computeMatchBilledDirectCostsTarget,
+  computeMatchBilledContractorCostsTarget,
+} from "../utils/jobItemsHelpers";
 import {
   AutoResizeTextarea,
   HighlightText,
@@ -129,7 +134,7 @@ const resolveContractorOverrideDisplay = (parentRow, revVal, chargeOutRate, dayR
   const revNum = parseFloat(String(stripCurrency(revRaw) ?? "").replace(/[£$€,\s]/g, ""));
   const cRate = Number(chargeOutRate) || 2750;
   const dRate = Number(dayRate) || 2000;
-  if (!Number.isNaN(kNum) && !Number.isNaN(revNum) && revNum > 0 && cRate > 0) {
+  if (!parentRow?.matchContractorToBills && !Number.isNaN(kNum) && !Number.isNaN(revNum) && revNum > 0 && cRate > 0) {
     const autoVal = (revNum / cRate) * dRate;
     if (Math.abs(kNum - autoVal) <= 0.02) return "";
   }
@@ -391,13 +396,14 @@ export default function JobsView({
   // Legacy 3-slot spreadsheet table retired in Phase 8B; always render modern view
   const effectiveViewMode = "modern";
 
-  // Modern view filter: 'all' | 'confirmed' | 'pipeline'
+  // Modern view filter: 'all' | 'confirmed' | 'pipeline' | 'project' | 'retainer' | 'stale_pipeline'
   const [filterType, setFilterType] = useState("all");
   const [timeScope, setTimeScope] = useState("activeUpcoming");
   const [showZeroPercentJobs, setShowZeroPercentJobs] = useState(false);
   const [hideCompletedJobs, setHideCompletedJobs] = useState(false);
   const [onlyLeftToInvoice, setOnlyLeftToInvoice] = useState(false);
   const [focusedRevJobKey, setFocusedRevJobKey] = useState(null);
+  const [focusedCostJobKey, setFocusedCostJobKey] = useState(null);
   const [visibleJobsCount, setVisibleJobsCount] = useState(80);
   const loadMoreJobsSentinelRef = useRef(null);
 
@@ -957,17 +963,45 @@ export default function JobsView({
   const handleDraftFieldChange = (job, fieldKey, newValue) => {
     if (!job) return;
     const isUnlocked = isJobCrmUnlocked(job);
-    if (isFieldLockedForJob(job, fieldKey, isUnlocked)) {
+    const lockKey = fieldKey === "matchContractorToBills" ? "contractorCosts" : fieldKey;
+    if (isFieldLockedForJob(job, lockKey, isUnlocked)) {
       return;
     }
     const jobKey = getJobKey(job);
-    setDraftEdits((prev) => ({
-      ...prev,
-      [jobKey]: {
-        ...(prev[jobKey] || {}),
-        [fieldKey]: newValue
+    setDraftEdits((prev) => {
+      const prevJobDraft = prev[jobKey] || {};
+      const nextJobDraft = { ...prevJobDraft, [fieldKey]: newValue };
+      const parentRow = job.rows?.[0] || {};
+      const effIsJc = Boolean(job?.isJobCosting || parentRow?.isJobCosting || clientIsJobCosting);
+      const tabLower = String(job.tabName || parentRow.tabName || "").toLowerCase();
+      const isConf = tabLower === "confirmed";
+      const typeStr = String(
+        nextJobDraft.projectRetainer !== undefined ? nextJobDraft.projectRetainer : (parentRow.projectRetainer || job.projectRetainer || "")
+      ).toLowerCase();
+      const isRet = typeStr.includes("retainer");
+      if (fieldKey === "contractorCosts" && prevJobDraft.matchContractorToBills !== false) {
+        if (job.matchContractorToBills || parentRow.matchContractorToBills || prevJobDraft.matchContractorToBills) {
+          nextJobDraft.matchContractorToBills = false;
+        }
       }
-    }));
+      if (effIsJc && isConf && !isRet && (fieldKey === "matchContractorToBills" ? Boolean(newValue) : (nextJobDraft.matchContractorToBills !== undefined ? Boolean(nextJobDraft.matchContractorToBills) : Boolean(job.matchContractorToBills || parentRow.matchContractorToBills)))) {
+        if (fieldKey === "matchContractorToBills" || fieldKey === "externalCosts" || fieldKey === "propSuccFeePct" || fieldKey === "revenue") {
+          const revSrc = nextJobDraft.revenue !== undefined ? nextJobDraft.revenue : parentRow.revenue;
+          const jcComputed = computeJobsViewJobCostingInfo(parentRow, nextJobDraft, revSrc, standardChargeOutRate, contractorDayRate);
+          const m = getJobFinancialMetrics(job, false, true, revSrc, jcComputed.jcTotals.totalDcFormatted, noEndDateRetainerMonths, parentRow.endDate, parentRow.rechargedExpenses);
+          const lockedVal = computeJobCostingContractorFromBills({
+            realAttachedBills: m.realCostsReceived,
+            externalCosts: jcComputed.jcTotals.extCostsNum,
+            legacyPropSuccFeeAmt: jcComputed.jcTotals.propSuccFeeAmt,
+          });
+          nextJobDraft.contractorCosts = formatCurrency(lockedVal);
+        }
+      }
+      return {
+        ...prev,
+        [jobKey]: nextJobDraft,
+      };
+    });
   };
 
   // Discard draft edits for a job
@@ -1100,7 +1134,8 @@ export default function JobsView({
       }
     });
 
-    if (updates.length > 0) {
+    const hasBulkMatchFlag = currentDraft.matchContractorToBills !== undefined;
+    if (updates.length > 0 || hasBulkMatchFlag) {
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1114,6 +1149,7 @@ export default function JobsView({
           endClientName: currentDraft.client || parentRow.client || job.client,
           jobName: currentDraft.jobName || parentRow.jobName || job.jobName,
           updates,
+          ...(hasBulkMatchFlag ? { matchContractorToBills: Boolean(currentDraft.matchContractorToBills) } : {}),
           ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
           ...(isJobCrmUnlocked(job) ? { crmOverride: true, ...(crmOverrideNotesByKey[jobKey] ? { crmOverrideNote: crmOverrideNotesByKey[jobKey] } : {}) } : {}),
         })
@@ -1913,7 +1949,8 @@ export default function JobsView({
       }
     });
 
-    if (updates.length === 0) {
+    const hasMatchFlag = currentDraft.matchContractorToBills !== undefined;
+    if (updates.length === 0 && !hasMatchFlag) {
       setDraftEdits((prev) => {
         if (!prev[jobKey]) return prev;
         const next = { ...prev };
@@ -1952,10 +1989,13 @@ export default function JobsView({
             nextRow[f] = nextVal;
           }
         });
-        if (rIdx === 0 && isJobCostingRow && ["revenue", "contractorCosts", "externalCosts", "propSuccFeePct", "fixedVariable", "propSuccFeeRec"].some((k) => currentDraft[k] !== undefined)) {
+        if (rIdx === 0 && isJobCostingRow && ["revenue", "contractorCosts", "externalCosts", "propSuccFeePct", "fixedVariable", "propSuccFeeRec", "matchContractorToBills"].some((k) => currentDraft[k] !== undefined)) {
           const effRevForDc = currentDraft.revenue !== undefined ? currentDraft.revenue : nextRow.revenue;
           const jcComputed = computeJobsViewJobCostingInfo(nextRow, currentDraft, effRevForDc, standardChargeOutRate, contractorDayRate);
           nextRow.directCosts = jcComputed.jcTotals.totalDcFormatted;
+        }
+        if (rIdx === 0 && hasMatchFlag) {
+          nextRow.matchContractorToBills = Boolean(currentDraft.matchContractorToBills);
         }
         if (invUpdatesMap && invUpdatesMap.size > 0 && Array.isArray(nextRow.invoiceSlots)) {
           nextRow.invoiceSlots = nextRow.invoiceSlots.map((sl) => {
@@ -1976,6 +2016,7 @@ export default function JobsView({
         client: currentDraft.client || baseJob.client,
         jobName: currentDraft.jobName || baseJob.jobName,
         projectCode: currentDraft.projectCode !== undefined ? currentDraft.projectCode : baseJob.projectCode,
+        ...(hasMatchFlag ? { matchContractorToBills: Boolean(currentDraft.matchContractorToBills) } : {}),
         rows: updatedRows
       };
     };
@@ -2017,6 +2058,7 @@ export default function JobsView({
           endClientName: currentDraft.client || parentRow.client || job.client,
           jobName: currentDraft.jobName || parentRow.jobName || job.jobName,
           updates,
+          ...(hasMatchFlag ? { matchContractorToBills: Boolean(currentDraft.matchContractorToBills) } : {}),
           ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
           ...(isJobCrmUnlocked(job) ? { crmOverride: true, ...(crmOverrideNotesByKey[jobKey] ? { crmOverrideNote: crmOverrideNotesByKey[jobKey] } : {}) } : {}),
         })
@@ -2216,7 +2258,7 @@ export default function JobsView({
     if (!jobsData || !Array.isArray(jobsData)) {
       return {
         baseMatchedJobs: [],
-        counts: { all: 0, confirmed: 0, pipeline: 0, stalePipeline: 0, leftToInvoice: 0 },
+        counts: { all: 0, confirmed: 0, pipeline: 0, project: 0, retainer: 0, stalePipeline: 0, leftToInvoice: 0 },
         scopeCounts: { activeUpcoming: 0, all: 0 },
         hiddenCompletedCount: 0,
       };
@@ -2256,12 +2298,20 @@ export default function JobsView({
     }
 
     if (effectiveViewMode !== "modern") {
+      let legacyProject = 0;
+      let legacyRetainer = 0;
+      for (const j of matched) {
+        if (isJobRetainerRecord(j)) legacyRetainer++;
+        else legacyProject++;
+      }
       return {
         baseMatchedJobs: matched,
         counts: {
           all: conf + pipe,
           confirmed: conf,
           pipeline: pipe,
+          project: legacyProject,
+          retainer: legacyRetainer,
           stalePipeline: stalePipe,
           leftToInvoice: matched.filter(isJobLeftToInvoice).length,
         },
@@ -2397,16 +2447,28 @@ export default function JobsView({
 
     const activeUpcomingList = visibleByCompletion.filter((j) => isJobInTimeScope(j, "activeUpcoming"));
     const scopedList = timeScope === "all" ? visibleByCompletion : activeUpcomingList;
-    const scopedConf = scopedList.filter((x) => !isPipelineJob(x)).length;
-    const scopedPipe = scopedList.length - scopedConf;
+    let scopedConf = 0;
+    let scopedPipe = 0;
+    let scopedProject = 0;
+    let scopedRetainer = 0;
+    let leftToInvoiceCountFinal = 0;
+    for (let i = 0; i < scopedList.length; i++) {
+      const x = scopedList[i];
+      if (isPipelineJob(x)) scopedPipe++;
+      else scopedConf++;
+      if (isJobRetainerRecord(x)) scopedRetainer++;
+      else scopedProject++;
+      if (isJobLeftToInvoice(x)) leftToInvoiceCountFinal++;
+    }
     const stalePipeCountFinal = visibleByCompletion.filter(isJobStalePipeline).length;
-    const leftToInvoiceCountFinal = scopedList.filter(isJobLeftToInvoice).length;
     return {
       baseMatchedJobs: visibleByCompletion,
       counts: {
         all: scopedList.length,
         confirmed: scopedConf,
         pipeline: scopedPipe,
+        project: scopedProject,
+        retainer: scopedRetainer,
         stalePipeline: stalePipeCountFinal,
         leftToInvoice: leftToInvoiceCountFinal,
       },
@@ -2427,7 +2489,7 @@ export default function JobsView({
       list = list.filter((j) => isJobInTimeScope(j, timeScope));
     }
 
-    // 1. Filter by Confirmed / Pipeline / Stale pipeline in modern view
+    // 1. Filter by Confirmed / Pipeline / Projects / Retainers / Stale pipeline in modern view
     if (effectiveViewMode === "modern") {
       if (filterType === "confirmed") {
         list = list.filter((j) => {
@@ -2439,6 +2501,10 @@ export default function JobsView({
           const tab = String(j.tabName || j.status || j.rows?.[0]?.tabName || "").toLowerCase();
           return tab === "pipeline" || tab.includes("pipe");
         });
+      } else if (filterType === "project") {
+        list = list.filter((j) => !isJobRetainerRecord(j));
+      } else if (filterType === "retainer") {
+        list = list.filter(isJobRetainerRecord);
       } else if (filterType === "stale_pipeline") {
         list = list.filter(isJobStalePipeline);
       } else {
@@ -2662,6 +2728,16 @@ export default function JobsView({
 
   // Number of unsaved dirty jobs
   const dirtyCount = Object.keys(draftEdits).length;
+  const emptyFilterLabel =
+    filterType === "all"
+      ? "jobs"
+      : filterType === "project"
+        ? "projects"
+        : filterType === "retainer"
+          ? "retainers"
+          : filterType === "stale_pipeline"
+            ? "stale pipeline jobs"
+            : `${filterType} jobs`;
 
   return (
     <>
@@ -2970,12 +3046,14 @@ export default function JobsView({
                       gap: "12px"
                     }}
                   >
-                    {/* Filter Pills (All / Confirmed / Pipeline) */}
+                    {/* Filter Pills (All / Confirmed / Pipeline / Projects / Retainers / Stale pipeline) */}
                     <div className="pma-jobs-pill-scroll" style={{ display: "inline-flex", background: "#f1f5f9", padding: "3px", borderRadius: "8px", maxWidth: "100%", overflowX: "auto" }}>
                       {[
                         { key: "all", label: "All jobs", count: counts.all },
                         { key: "confirmed", label: "Confirmed", count: counts.confirmed },
                         { key: "pipeline", label: "Pipeline", count: counts.pipeline },
+                        { key: "project", label: "Projects", count: counts.project },
+                        { key: "retainer", label: "Retainers", count: counts.retainer },
                         { key: "stale_pipeline", label: "Stale pipeline", count: counts.stalePipeline || 0 }
                       ].map((tab) => {
                         const isActive = filterType === tab.key;
@@ -3002,6 +3080,8 @@ export default function JobsView({
                               display: "inline-flex",
                               alignItems: "center",
                               gap: "6px",
+                              whiteSpace: "nowrap",
+                              flexShrink: 0,
                               transition: "all 0.15s ease"
                             }}
                           >
@@ -3463,8 +3543,26 @@ export default function JobsView({
                       ) : (timeScope !== "all" && scopeCounts.all > 0) || (hideCompletedJobs && hiddenCompletedCount > 0) ? (
                         <>
                           <span>
-                            No {filterType === "all" ? "" : `${filterType} `}jobs in {timeScope === "all" ? "this view" : "active & upcoming"}.
+                            No {emptyFilterLabel} in {timeScope === "all" ? "this view" : "active & upcoming"}.
                           </span>
+                          {filterType !== "all" && counts.all > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setFilterType("all")}
+                              style={{
+                                padding: "4px 10px",
+                                borderRadius: "6px",
+                                border: "1px solid #93c5fd",
+                                background: "#eff6ff",
+                                color: "#1d4ed8",
+                                fontSize: "12px",
+                                fontWeight: "600",
+                                cursor: "pointer"
+                              }}
+                            >
+                              Show all jobs
+                            </button>
+                          )}
                           {hideCompletedJobs && hiddenCompletedCount > 0 && (
                             <button
                               type="button"
@@ -3503,7 +3601,27 @@ export default function JobsView({
                           )}
                         </>
                       ) : (
-                        `No ${filterType === "all" ? "" : filterType} jobs found for this client.`
+                        <>
+                          <span>No {emptyFilterLabel} found for this client.</span>
+                          {filterType !== "all" && counts.all > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setFilterType("all")}
+                              style={{
+                                padding: "4px 10px",
+                                borderRadius: "6px",
+                                border: "1px solid #93c5fd",
+                                background: "#eff6ff",
+                                color: "#1d4ed8",
+                                fontSize: "12px",
+                                fontWeight: "600",
+                                cursor: "pointer"
+                              }}
+                            >
+                              Show all jobs
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -3612,7 +3730,8 @@ export default function JobsView({
                               jobDraft.contractorCosts !== undefined ||
                               jobDraft.externalCosts !== undefined ||
                               jobDraft.propSuccFeePct !== undefined ||
-                              jobDraft.propSuccFeeRec !== undefined)
+                              jobDraft.propSuccFeeRec !== undefined ||
+                              jobDraft.matchContractorToBills !== undefined)
                           );
 
                           const shouldProjectRetainerPreview = Boolean(
@@ -4471,7 +4590,40 @@ export default function JobsView({
                                     const dcTitle = dcExtLinked
                                       ? "Synced with Google Sheet — click the sync icon to edit or remove"
                                       : getFieldLockTitle(isDcFieldLocked);
+                                    const effectiveMatchToBills = jobDraft?.matchContractorToBills !== undefined
+                                      ? Boolean(jobDraft.matchContractorToBills)
+                                      : Boolean(job.matchContractorToBills || parentRow.matchContractorToBills);
+                                    const isVarRet = Boolean(job.isVariableRetainerSeries || job.isVariableRetainer);
+                                    const matchBilledContractorTarget = effectiveIsJobCosting
+                                      ? computeMatchBilledContractorCostsTarget({
+                                          isConfirmed,
+                                          isRetainer,
+                                          isVariableRetainer: isVarRet,
+                                          isJobCostingStyle: true,
+                                          contractorCosts: String(jcInfo?.contractorCostsVal ?? "").trim() !== ""
+                                            ? (parseFloat(String(stripCurrency(jcInfo.contractorCostsVal) ?? "").replace(/[£$€,\s]/g, "")) || 0)
+                                            : (jcInfo?.jcTotals?.equivContractorCosts || 0),
+                                          externalCosts: jcInfo?.jcTotals?.extCostsNum || 0,
+                                          legacyPropSuccFeeAmt: jcInfo?.jcTotals?.propSuccFeeAmt || 0,
+                                          realAttachedBills: metrics.realCostsReceived,
+                                          isContractorCostsBlank: String(jcInfo?.contractorCostsVal ?? "").trim() === "",
+                                          isDisabled: isFieldLockedForJob(job, "contractorCosts", isCrmUnlocked),
+                                        })
+                                      : null;
+                                    const matchBilledDirectTarget = !effectiveIsJobCosting
+                                      ? computeMatchBilledDirectCostsTarget({
+                                          isConfirmed,
+                                          isRetainer,
+                                          isVariableRetainer: isVarRet,
+                                          isJobCostingStyle: false,
+                                          directCosts: parseFloat(String(stripCurrency(directCostsVal) ?? "").replace(/[£$€,\s]/g, "")) || 0,
+                                          realAttachedBills: metrics.realCostsReceived,
+                                          isDirectCostsBlank: String(directCostsVal ?? "").trim() === "",
+                                          isDisabled: dcDisabled,
+                                        })
+                                      : null;
                                     return effectiveIsJobCosting ? (
+                                      <>
                                       <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
                                         <span
                                           title="Calculated from contractor costs, external costs, and any proposal success fee"
@@ -4487,7 +4639,59 @@ export default function JobsView({
                                           {jcInfo ? jcInfo.jcTotals.totalDcFormatted : (formatCurrency(effectiveDirectCostsForDisplay) || "£0.00")}
                                         </span>
                                       </div>
+                                      {isConfirmed && !isRetainer && !isVarRet && (
+                                        effectiveMatchToBills ? (
+                                          <div style={{ marginTop: "3px" }}>
+                                            <span
+                                              title={`Contractor costs automatically match attached bills (${formatCurrency(metrics.realCostsReceived)})`}
+                                              style={{
+                                                fontSize: "10px",
+                                                padding: "1px 6px",
+                                                borderRadius: "6px",
+                                                fontWeight: "600",
+                                                background: "#eff6ff",
+                                                color: "#1d4ed8",
+                                                border: "1px solid #bfdbfe",
+                                                display: "inline-block",
+                                                whiteSpace: "nowrap",
+                                              }}
+                                            >
+                                              Auto-matched
+                                            </span>
+                                          </div>
+                                        ) : matchBilledContractorTarget ? (
+                                          <div style={{ marginTop: "3px" }}>
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                handleDraftFieldChange(
+                                                  job,
+                                                  "contractorCosts",
+                                                  formatCurrency(matchBilledContractorTarget.targetContractorCosts)
+                                                );
+                                              }}
+                                              title={`Set contractor costs to ${formatCurrency(matchBilledContractorTarget.targetContractorCosts)} so total direct costs match ${formatCurrency(matchBilledContractorTarget.realAttachedBills)} in attached bills`}
+                                              style={{
+                                                padding: "2px 6px",
+                                                borderRadius: "5px",
+                                                border: "1px solid #93c5fd",
+                                                background: "#eff6ff",
+                                                color: "#1d4ed8",
+                                                fontSize: "10px",
+                                                fontWeight: "600",
+                                                cursor: "pointer",
+                                                whiteSpace: "nowrap",
+                                              }}
+                                            >
+                                              Match billed ({formatCurrency(matchBilledContractorTarget.targetContractorCosts)})
+                                            </button>
+                                          </div>
+                                        ) : null
+                                      )}
+                                      </>
                                     ) : (
+                                      <>
                                       <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
                                         <input
                                           type="text"
@@ -4521,11 +4725,13 @@ export default function JobsView({
                                           }}
                                           onFocus={(e) => {
                                             if (dcDisabled) return;
+                                            setFocusedCostJobKey(jobKey);
                                             e.target.style.background = "#ffffff";
                                             e.target.style.borderColor = "#3b82f6";
                                           }}
                                           onBlur={(e) => {
                                             if (dcDisabled) return;
+                                            setFocusedCostJobKey((prev) => (prev === jobKey ? null : prev));
                                             e.target.style.background = "transparent";
                                             e.target.style.borderColor = isDirty && draftEdits[jobKey]?.directCosts !== undefined ? "#f59e0b" : "transparent";
                                             if (draftEdits[jobKey]?.directCosts !== undefined) {
@@ -4567,6 +4773,33 @@ export default function JobsView({
                                           </button>
                                         )}
                                       </div>
+                                      {focusedCostJobKey === jobKey && matchBilledDirectTarget && (
+                                        <div style={{ marginTop: "3px" }}>
+                                          <button
+                                            type="button"
+                                            onMouseDown={(e) => e.preventDefault()}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              handleDraftFieldChange(job, "directCosts", formatCurrency(matchBilledDirectTarget.targetDirectCosts));
+                                            }}
+                                            title={`Set direct costs to match ${formatCurrency(matchBilledDirectTarget.realAttachedBills)} in attached bills`}
+                                            style={{
+                                              padding: "2px 6px",
+                                              borderRadius: "5px",
+                                              border: "1px solid #93c5fd",
+                                              background: "#eff6ff",
+                                              color: "#1d4ed8",
+                                              fontSize: "10px",
+                                              fontWeight: "600",
+                                              cursor: "pointer",
+                                              whiteSpace: "nowrap",
+                                            }}
+                                          >
+                                            Match billed ({formatCurrency(matchBilledDirectTarget.targetDirectCosts)})
+                                          </button>
+                                        </div>
+                                      )}
+                                      </>
                                     );
                                   })()}
                                   {isConfirmed && metrics.directCosts > 0 && (
@@ -4917,7 +5150,8 @@ export default function JobsView({
                           jobDraft.contractorCosts !== undefined ||
                           jobDraft.externalCosts !== undefined ||
                           jobDraft.propSuccFeePct !== undefined ||
-                          jobDraft.propSuccFeeRec !== undefined)
+                          jobDraft.propSuccFeeRec !== undefined ||
+                          jobDraft.matchContractorToBills !== undefined)
                       );
                       const shouldProjectRetainerPreview = Boolean(
                         isRetainer &&

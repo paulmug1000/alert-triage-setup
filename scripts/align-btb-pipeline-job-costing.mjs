@@ -31,8 +31,8 @@ import { recalculateClientPureRelational } from "../services/calcEngine/pureRela
 import { invalidatePmaClientCache } from "../services/cacheService.js";
 import { clearPortalFeatureFlagsMemoryCache } from "../services/portalDataService.js";
 import {
-  checkAndSyncClientSheetBridge,
   pushSupabaseClientToSheet,
+  verifyBridgedClientsParity,
   withClientSheetBridgeLock,
 } from "../services/clientSheetBridgeService.js";
 import { getJobCostingRowFormulasMap } from "../utils/helpers.js";
@@ -682,9 +682,9 @@ async function run() {
   await pushSupabaseClientToSheet(BTB_CLIENT_NAME, { tabNames: ["Pipeline"], waitForLockMs: 30000 });
   console.log(`  - Scoped Pipeline outbound push & baseline re-anchor complete.`);
 
-  // Step E: Post-apply verification (dryRun bridge sweep + ErrorCheck + PipeCalcs header)
-  const [postBridgeRes, postCheckResp] = await Promise.all([
-    checkAndSyncClientSheetBridge(null, BTB_CLIENT_NAME, { dryRun: true, bypassThrottle: true }),
+  // Step E: Post-apply read-only parity verification (Sheet Bridge + ErrorCheck + PipeCalcs header)
+  const [postParityRes, postCheckResp] = await Promise.all([
+    verifyBridgedClientsParity({ clientName: BTB_CLIENT_NAME }),
     withRetry(() =>
       rawSheets.spreadsheets.values.batchGet({
         spreadsheetId: sheetId,
@@ -695,7 +695,7 @@ async function run() {
   ]);
 
   console.log(`\n==================== POST-APPLY VERIFICATION ====================`);
-  console.log(`  - Bridge dry-run summary:`, postBridgeRes?.summary || postBridgeRes);
+  console.log(`  - Bridge parity check:`, JSON.stringify(postParityRes?.results?.[0] || postParityRes, null, 2));
   console.log(`  - ErrorCheck!A1:B4:`, JSON.stringify(postCheckResp.data?.valueRanges?.[0]?.values || []));
   console.log(`  - PipeCalcs!F1:AB1:`, JSON.stringify(postCheckResp.data?.valueRanges?.[1]?.values?.[0] || []));
   console.log(`\nBTB PIPELINE ALIGNMENT COMPLETE.\n`);

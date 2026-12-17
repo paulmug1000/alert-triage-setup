@@ -75,7 +75,16 @@ import {
   repairCrossMonthPlaceholderNote_,
   sanitizeOutgoingsNoteField_,
 } from "../nativeExpenseAutomatorService.js";
-import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../../utils/helpers.js";
+import {
+  DEFAULT_STALE_PUSH_DAYS,
+  isJobCostingStyle,
+  parseStalePushDays,
+} from "../../utils/helpers.js";
+import {
+  sumRealReceivedJobExpenses,
+  computeJobCostingContractorFromBills,
+} from "../../utils/jobItemsHelpers.js";
+import { evaluateJobSemanticFormulasInMemory } from "../sheetBridge/sheetBridgeFormulaCompiler.js";
 import {
   isContractorCategoryHeader,
   isContractorHeaderByLegacySignals,
@@ -878,6 +887,13 @@ export function auditAllOutgoingsGapsOnRepo(
             );
             exps.push(...gExps);
           }
+        }
+
+        if (isConfTab && !isFixedRet && !isVarRet && applyLockedContractorCostsOnRepoJob_(repo, job)) {
+          totalFixesCount++;
+          logDetails.push(
+            `[${tabName}] Auto-matched Contractor Costs to attached bills: ${job.customer_name} | ${job.job_name} (£${parseMoneyLocal_(job.jc_contractor_costs).toFixed(2)})`
+          );
         }
 
         let parentDirectCost = parseMoneyLocal_(job.direct_costs);
@@ -2649,6 +2665,84 @@ function findOutgoingsMatchOnRepo_(repo, appData, toleranceMonths, modeStr) {
   return null;
 }
 
+function applyLockedContractorCostsOnRepoJob_(repo, job) {
+  if (!repo || !job || job.tab_type === "pipeline" || job.extra_fields?._matchContractorToBills !== true) {
+    return false;
+  }
+  if (isFixedRetainerJob_(repo, job) || Boolean(getVarRetainerTagFromJob_(job).meta)) return false;
+  const isJc = Boolean(
+    job.is_job_costing ||
+      isJobCostingStyle({ keyInfoD11: repo.tenantKeyInfo?.job_costing_style })
+  );
+  if (!isJc) return false;
+
+  const exps = repo.getExpensesForJob(job.id) || [];
+  const realAttachedBills = sumRealReceivedJobExpenses(exps);
+  const extNum = Math.max(0, parseMoneyLocal_(job.jc_external_costs));
+  const legacyU = Math.max(0, parseMoneyLocal_(job.jc_prop_succ_fee_amt ?? job.raw_scalars?.["20"]));
+  const nextContractor = computeJobCostingContractorFromBills({
+    realAttachedBills,
+    externalCosts: extNum,
+    legacyPropSuccFeeAmt: legacyU,
+  });
+  const nextDirectCosts = round2_(nextContractor + extNum + legacyU);
+
+  const hasContractorFormula =
+    Boolean(job.field_formulas?.jc_contractor_costs && String(job.field_formulas.jc_contractor_costs).trim().startsWith("=")) ||
+    Boolean(job.custom_formulas?.["0:10"] && String(job.custom_formulas["0:10"]).trim().startsWith("=")) ||
+    Boolean(job.semantic_formulas?.jc_contractor_costs);
+
+  const curContractor = parseMoneyLocal_(job.jc_contractor_costs);
+  const curDirectCosts = parseMoneyLocal_(job.direct_costs);
+
+  if (
+    !hasContractorFormula &&
+    Math.abs(curContractor - nextContractor) <= 0.005 &&
+    Math.abs(curDirectCosts - nextDirectCosts) <= 0.005
+  ) {
+    return false;
+  }
+
+  if (job.field_formulas && typeof job.field_formulas === "object") {
+    delete job.field_formulas.jc_contractor_costs;
+  }
+  if (job.custom_formulas && typeof job.custom_formulas === "object") {
+    delete job.custom_formulas["0:10"];
+    delete job.custom_formulas["fg:0:10"];
+  }
+  if (job.semantic_formulas && typeof job.semantic_formulas === "object") {
+    delete job.semantic_formulas.jc_contractor_costs;
+    if (job.semantic_formulas._exact) delete job.semantic_formulas._exact.jc_contractor_costs;
+    if (job.semantic_formulas._computed) delete job.semantic_formulas._computed.jc_contractor_costs;
+  }
+
+  repo.syncJobRawScalars(job, {
+    jc_contractor_costs: nextContractor,
+    direct_costs: nextDirectCosts,
+  });
+
+  if (job.semantic_formulas && Object.keys(job.semantic_formulas).length > 0) {
+    const evalRes = evaluateJobSemanticFormulasInMemory({
+      job,
+      invoices: repo.getInvoicesForJob(job.id),
+      expenses: exps,
+      retainerPeriods: repo.getPeriodsForJob(job.id),
+      tenantKeyInfo: repo.tenantKeyInfo,
+    });
+    if (evalRes?.job) {
+      Object.assign(job, evalRes.job);
+      repo.syncJobRawScalars(job, {
+        jc_contractor_costs: nextContractor,
+        direct_costs: round2_(parseMoneyLocal_(job.direct_costs ?? nextDirectCosts)),
+      });
+    }
+  }
+
+  repo.upsertJob("Confirmed", job);
+  repo.markJobTabDirty("Confirmed");
+  return true;
+}
+
 function updateConfirmedExpenseOnRepo_(repo, job, exp, appData, { skipAmountUpdate = false, allowSplitDaysUpdate = false } = {}) {
   exp.description = appData.desc;
   if (!skipAmountUpdate) {
@@ -2686,6 +2780,7 @@ function updateConfirmedExpenseOnRepo_(repo, job, exp, appData, { skipAmountUpda
 
   repo.syncExpenseRawCells(exp);
   repo.upsertExpense(exp);
+  applyLockedContractorCostsOnRepoJob_(repo, job);
   repo.markJobTabDirty("Confirmed");
 }
 

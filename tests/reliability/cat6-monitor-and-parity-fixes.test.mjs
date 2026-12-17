@@ -2714,3 +2714,102 @@ test("selectDateRolledMasterComparisonClients flags stale or missing systemVersi
   });
   assert.deepEqual(compatSelected, []);
 });
+
+test("computeThreeWayTabMerge preserves cleared JobCosting Col K default formula without queuing inbound verification diff", () => {
+  const mkHdr = () => {
+    const h = new Array(45).fill("");
+    h[0] = "Client";
+    h[1] = "Job name";
+    h[2] = "Project code";
+    h[8] = "Job revenue";
+    h[10] = "Contractor costs";
+    h[12] = "Equiv no of days in project";
+    h[13] = "Equiv contr costs";
+    h[14] = "Cont. costs check";
+    h[32] = "Revenue (Proj total / Ongoing pm) - excl VAT";
+    h[33] = "Direct costs (Proj total / Ongoing pm) - excl VAT";
+    return h;
+  };
+  const mkFormulaRow = (r1) => {
+    const f = new Array(45).fill("");
+    f[10] = `=M${r1}*KeyInfo!$D$13`;
+    f[12] = `=I${r1}/KeyInfo!$D$12`;
+    f[13] = `=M${r1}*KeyInfo!$D$13`;
+    f[14] = `=N${r1}-K${r1}`;
+    f[32] = `=if(I${r1}=0,"",I${r1})`;
+    f[33] = `=if(K${r1}+Q${r1}+U${r1}=0,"",K${r1}+Q${r1}+U${r1})`;
+    return f;
+  };
+  const mkJobValRow = (rev = 55000, cost = 40000) => {
+    const v = new Array(45).fill("");
+    v[0] = "Channel 4";
+    v[1] = "IT Transformation";
+    v[2] = "job-uuid-1";
+    v[8] = rev;
+    v[10] = cost;
+    v[12] = 20;
+    v[13] = cost;
+    v[14] = 0;
+    v[32] = rev;
+    v[33] = cost;
+    return v;
+  };
+  const mkClearedSheetValRow = () => {
+    const v = new Array(45).fill("");
+    v[10] = 0;
+    v[12] = 0;
+    v[13] = 0;
+    v[14] = 0;
+    return v;
+  };
+  const hdr = mkHdr();
+
+  // Case A: Baseline had old job on Row 2, Sheet cleared leaving K2=0 with =M2*KeyInfo!$D$13, Supabase already empty
+  const resA = computeThreeWayTabMerge({
+    tabName: "Pipeline",
+    baselineValues: [hdr, mkJobValRow()],
+    sheetValues: [hdr, mkClearedSheetValRow()],
+    sheetFormulas: [hdr, mkFormulaRow(2)],
+    supaValues: [hdr, new Array(45).fill("")],
+    supaFormulas: [hdr, new Array(45).fill("")],
+    allowInbound: true,
+    directRelationalProjection: true,
+  });
+  assert.equal(resA.inboundCellChanges.some((c) => c.cellA1 === "K2"), false, "Must NOT queue K2 inbound edit on cleared JobCosting row");
+  assert.equal(resA.outboundCellChanges.some((c) => c.cellA1 === "K2"), false, "Must NOT queue K2 outbound wipe");
+  assert.equal(resA.mergedValues[1][10], "");
+  assert.equal(resA.mergedFormulas[1][10], "=M2*KeyInfo!$D$13");
+  assert.equal(resA.nextBaselineValues[1][10], 0);
+
+  // Case B: First-run human clear (Baseline and Supabase still hold old job, Sheet cleared leaving K2=0 with default formula)
+  const oldJob = mkJobValRow();
+  const resB = computeThreeWayTabMerge({
+    tabName: "Pipeline",
+    baselineValues: [hdr, oldJob],
+    sheetValues: [hdr, mkClearedSheetValRow()],
+    sheetFormulas: [hdr, mkFormulaRow(2)],
+    supaValues: [hdr, [...oldJob]],
+    supaFormulas: [hdr, new Array(45).fill("")],
+    allowInbound: true,
+    directRelationalProjection: true,
+  });
+  const inCellsB = new Set(resB.inboundCellChanges.map((c) => c.cellA1));
+  assert.equal(inCellsB.has("A2") && inCellsB.has("B2") && inCellsB.has("I2"), true, "Cleared A2/B2/I2 still pull inbound");
+  assert.equal(inCellsB.has("K2"), false, "Cleared row Col K template formula must NOT enter inboundCellChanges");
+  assert.equal(resB.outboundCellChanges.some((c) => c.cellA1 === "K2"), false);
+  assert.equal(resB.mergedFormulas[1][10], "=M2*KeyInfo!$D$13");
+
+  // Case C: New Pulse job created on previously blank Row 2 while Sheet has K2=0 template formula -> pushes out normally
+  const resC = computeThreeWayTabMerge({
+    tabName: "Pipeline",
+    baselineValues: [hdr, mkClearedSheetValRow()],
+    sheetValues: [hdr, mkClearedSheetValRow()],
+    sheetFormulas: [hdr, mkFormulaRow(2)],
+    supaValues: [hdr, mkJobValRow()],
+    supaFormulas: [hdr, new Array(45).fill("")],
+    allowInbound: true,
+    directRelationalProjection: true,
+  });
+  const outCellsC = new Set(resC.outboundCellChanges.map((c) => c.cellA1));
+  assert.equal(outCellsC.has("A2") && outCellsC.has("B2") && outCellsC.has("I2"), true, "New Pulse job pushes out normally");
+});

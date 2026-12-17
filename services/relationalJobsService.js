@@ -87,7 +87,7 @@ export function extractJobAddedMeta(relJob) {
 export function mergePreservedGridExtraFields(matchedExtra, nextExtra) {
   const base = nextExtra && typeof nextExtra === "object" ? { ...nextExtra } : {};
   if (!matchedExtra || typeof matchedExtra !== "object") return base;
-  for (const key of ["_externalLinks", "_addedMeta", "_formulaOverrides", "_commissionCrmSkip"]) {
+  for (const key of ["_externalLinks", "_addedMeta", "_formulaOverrides", "_commissionCrmSkip", "_matchContractorToBills"]) {
     if (PROTOTYPE_KEYS.has(key)) continue;
     if (base[key] === undefined && matchedExtra[key] !== undefined && matchedExtra[key] !== null) {
       base[key] = matchedExtra[key];

@@ -1038,6 +1038,7 @@ export function buildPortalJobsDirectFromBundle(
             invNo: cells[27] !== undefined ? String(cells[27]).trim() : "",
           }
         : {}),
+      ...(relJob?.extra_fields?._matchContractorToBills ? { matchContractorToBills: true } : {}),
       leftToInvoice: cells[74] !== undefined ? String(cells[74]).trim() : "",
       grossProfit: getByH(cells, ["gross profit"]),
       grossMargin: getByH(cells, ["margin", "gross profit margin"]),
@@ -1448,6 +1449,9 @@ export function buildAllClientJobsDirectFromBundle(
             invNo: getCellRawStr_(cells, 27),
           }
         : {}),
+      ...(rowsByNum?.get(rowNum)?.relJob?.extra_fields?._matchContractorToBills || relLookup?.jobsByTabAndRow?.get(`${currentTab.toLowerCase()}:${rowNum}`)?.extra_fields?._matchContractorToBills
+        ? { matchContractorToBills: true }
+        : {}),
       likelihood:
         currentTab === "Pipeline"
           ? formatLikelihood(getCellRawStr_(cells, 39))
@@ -1569,6 +1573,7 @@ export function buildAllClientJobsDirectFromBundle(
         tabName: currentTab,
         status: currentTab,
         isJobCosting,
+        ...(relJob?.extra_fields?._matchContractorToBills ? { matchContractorToBills: true } : {}),
         client,
         jobName,
         projectCode: cells[2] || "",

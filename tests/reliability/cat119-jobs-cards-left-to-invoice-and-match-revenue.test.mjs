@@ -9,7 +9,16 @@ function readRel(relPath) {
   return fs.readFileSync(path.join(ROOT, relPath), "utf8");
 }
 
-const { computeMatchInvoicedRevenueTarget } = await import("../../utils/jobItemsHelpers.js");
+const {
+  computeMatchInvoicedRevenueTarget,
+  sumRealReceivedJobExpenses,
+  computeJobCostingContractorFromBills,
+  computeMatchBilledDirectCostsTarget,
+  computeMatchBilledContractorCostsTarget,
+} = await import("../../utils/jobItemsHelpers.js");
+const { mergePreservedGridExtraFields } = await import("../../services/relationalJobsService.js");
+const { mergePreservedJobExtraFields_ } = await import("../../services/relationalWorkspaceJobsCoreService.js");
+const { syncAndEvaluatePureJobFormulas_ } = await import("../../services/relationalJobWriteEngine.js");
 const {
   ALL_VIEW_STATE_PARAM_KEYS,
   VIEW_ALLOWED_PARAM_KEYS,
@@ -201,4 +210,185 @@ test("Cat119.3: PMA JobsView, JobDetailModal, and Pulse PortalJobsView wire mobi
   assert.ok(portalJobsSrc.includes("To inv: {formatGBP(rowLeftToInv)}"), "PortalJobsView desktop table must display To inv badge");
   assert.ok(portalJobsSrc.includes("To inv: {formatGBP(mLeftToInv)}"), "PortalJobsView mobile cards must display To inv badge");
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(portalJobsSrc), "PortalJobsView must not contain decorative emojis");
+});
+
+test("Cat119.4: bill-matching helpers sum real attached bills accurately and compute Job Costing and Standard targets", () => {
+  const realTotal = sumRealReceivedJobExpenses([
+    { id: "11111111-1111-4111-8111-111111111111", amount: 1200, description: "Contractor A", status: "Paid", external_app_id: "BILL-1", is_placeholder: false },
+    { id: "22222222-2222-4222-8222-222222222222", amount: "£350.50", description: "Print supplier", status: "Received", external_app_id: "BILL-2", is_placeholder: false },
+    { id: "33333333-3333-4333-8333-333333333333", amount: 500, description: "Draft bill", status: "Draft", external_app_id: "BILL-DRAFT", is_placeholder: false },
+    { id: "44444444-4444-4444-8444-444444444444", amount: 900, description: "Placeholder Entry", status: "", external_app_id: "PLACE-EXP-123", is_placeholder: true },
+    { transactionId: "PLACE-EXP-999", amount: 800, description: "Auto slot", status: "" },
+    { transactionId: "BILL-SLOT-2", amount: 100, description: "Extra slot", status: "AUTHORISED" },
+  ]);
+  assert.equal(realTotal, 1650.5);
+
+  // Job Costing contractor cost deducts external costs and legacy prop success fee, clamped at 0
+  assert.equal(
+    computeJobCostingContractorFromBills({ realAttachedBills: 1650.5, externalCosts: 350.5, legacyPropSuccFeeAmt: 100 }),
+    1200
+  );
+  assert.equal(
+    computeJobCostingContractorFromBills({ realAttachedBills: 300, externalCosts: 500, legacyPropSuccFeeAmt: 0 }),
+    0
+  );
+
+  // Standard mode confirmed project target
+  assert.deepEqual(
+    computeMatchBilledDirectCostsTarget({
+      isConfirmed: true,
+      isRetainer: false,
+      isVariableRetainer: false,
+      isJobCostingStyle: false,
+      directCosts: 2500,
+      realAttachedBills: 1650.5,
+    }),
+    { targetDirectCosts: 1650.5, realAttachedBills: 1650.5, delta: -849.5 }
+  );
+  assert.equal(
+    computeMatchBilledDirectCostsTarget({
+      isConfirmed: true,
+      isJobCostingStyle: true,
+      directCosts: 2500,
+      realAttachedBills: 1650.5,
+    }),
+    null
+  );
+  assert.equal(
+    computeMatchBilledDirectCostsTarget({
+      isConfirmed: false,
+      isJobCostingStyle: false,
+      directCosts: 2500,
+      realAttachedBills: 1650.5,
+    }),
+    null
+  );
+  assert.equal(
+    computeMatchBilledDirectCostsTarget({
+      isConfirmed: true,
+      isRetainer: true,
+      isJobCostingStyle: false,
+      directCosts: 2500,
+      realAttachedBills: 1650.5,
+    }),
+    null
+  );
+  assert.equal(
+    computeMatchBilledDirectCostsTarget({
+      isConfirmed: true,
+      isJobCostingStyle: false,
+      directCosts: 1650.5,
+      realAttachedBills: 1650.5,
+    }),
+    null
+  );
+
+  // Job Costing confirmed project target
+  assert.deepEqual(
+    computeMatchBilledContractorCostsTarget({
+      isConfirmed: true,
+      isRetainer: false,
+      isVariableRetainer: false,
+      isJobCostingStyle: true,
+      contractorCosts: 2000,
+      externalCosts: 350.5,
+      legacyPropSuccFeeAmt: 0,
+      realAttachedBills: 1650.5,
+      isContractorCostsBlank: true,
+    }),
+    {
+      targetContractorCosts: 1300,
+      realAttachedBills: 1650.5,
+      externalCosts: 350.5,
+      legacyPropSuccFeeAmt: 0,
+      delta: -700,
+    }
+  );
+  assert.equal(
+    computeMatchBilledContractorCostsTarget({
+      isConfirmed: true,
+      isJobCostingStyle: true,
+      contractorCosts: 1300,
+      externalCosts: 350.5,
+      legacyPropSuccFeeAmt: 0,
+      realAttachedBills: 1650.5,
+      isContractorCostsBlank: false,
+    }),
+    null
+  );
+});
+
+test("Cat119.5: extra_fields persistence preserves _matchContractorToBills across bridge syncs and evaluates Job Costing direct_costs", () => {
+  const bridged = mergePreservedGridExtraFields({ _matchContractorToBills: true, _externalLinks: { x: 1 } }, {});
+  assert.equal(bridged._matchContractorToBills, true);
+
+  const kept = mergePreservedJobExtraFields_({ _matchContractorToBills: true }, {});
+  assert.equal(kept._matchContractorToBills, true);
+
+  const turnedOff = mergePreservedJobExtraFields_({ _matchContractorToBills: true }, {}, { matchContractorToBills: false });
+  assert.equal(turnedOff._matchContractorToBills, undefined);
+
+  const clearedByColK = mergePreservedJobExtraFields_({ _matchContractorToBills: true }, {}, { explicitColKWritten: true });
+  assert.equal(clearedByColK._matchContractorToBills, undefined);
+
+  const reEnabled = mergePreservedJobExtraFields_({}, {}, { matchContractorToBills: true });
+  assert.equal(reEnabled._matchContractorToBills, true);
+
+  // Semantic formula evaluation for Job Costing direct_costs (=K2+Q2+U2) when K is locked to bills minus external costs
+  const evalOut = syncAndEvaluatePureJobFormulas_({
+    tabName: "Confirmed",
+    job: {
+      id: "job-jc-1",
+      tab_type: "confirmed",
+      is_job_costing: true,
+      jc_contractor_costs: 1300,
+      jc_external_costs: 350.5,
+      jc_prop_succ_fee_pct: 0,
+      jc_job_revenue: 4000,
+      direct_costs: 0,
+      raw_scalars: { "10": 1300, "16": 350.5 },
+      field_formulas: {
+        direct_costs: "=K2+Q2+U2",
+      },
+      custom_formulas: {},
+      semantic_formulas: {},
+    },
+    invoices: [],
+    expenses: [],
+    retainerPeriods: [],
+    tenantKeyInfo: { job_costing_style: "JobCosting", standard_charge_out_rate: 2750, contractor_day_rate: 2000 },
+    realParentRow1: 2,
+  });
+  assert.equal(evalOut.job.jc_contractor_costs, 1300);
+  assert.equal(evalOut.job.direct_costs, 1650.5);
+});
+
+test("Cat119.6: UI and backend services wire Auto-match attached bills and Match billed across Portal, PMA, Bridge, and Expense Automator", () => {
+  for (const relPath of [
+    "components/portal/PortalJobsView.jsx",
+    "components/JobDetailModal.jsx",
+    "components/JobsViewExpandedRow.jsx",
+  ]) {
+    const src = readRel(relPath);
+    assert.ok(src.includes("Auto-match attached bills"), `${relPath} must render Auto-match attached bills toggle`);
+    assert.ok(src.includes("Match billed ("), `${relPath} must render Match billed button`);
+    assert.ok(src.includes("Reset to day-rate"), `${relPath} must render Reset to day-rate control`);
+  }
+
+  const pmaJobsSrc = readRel("components/JobsView.jsx");
+  assert.ok(pmaJobsSrc.includes("computeMatchBilledDirectCostsTarget"), "JobsView must compute Standard match-billed target");
+  assert.ok(pmaJobsSrc.includes("computeMatchBilledContractorCostsTarget"), "JobsView must compute Job Costing match-billed target");
+  assert.ok(pmaJobsSrc.includes("Auto-matched"), "JobsView must show Auto-matched status badge for Job Costing jobs");
+
+  const writeEngSrc = readRel("services/relationalJobWriteEngine.js");
+  assert.ok(writeEngSrc.includes("_matchContractorToBills"), "relationalJobWriteEngine must recompute locked contractor costs");
+
+  const portalSvcSrc = readRel("services/relationalPortalJobsService.js");
+  assert.ok(portalSvcSrc.includes("_matchContractorToBills"), "relationalPortalJobsService must persist/clear _matchContractorToBills");
+
+  const expAutoSrc = readRel("services/automators/pureExpenseAutomatorService.js");
+  assert.ok(expAutoSrc.includes("applyLockedContractorCostsOnRepoJob_"), "pureExpenseAutomatorService must auto-update matched contractor costs");
+
+  const inboundSrc = readRel("services/sheetBridge/sheetBridgeInboundCommitter.js");
+  assert.ok(inboundSrc.includes("col0 === 10"), "sheetBridgeInboundCommitter must clear _matchContractorToBills when Col K changes inbound");
 });

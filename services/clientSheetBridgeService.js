@@ -1441,13 +1441,25 @@ export function computeThreeWayTabMerge({
     if (!mergedValues[r]) mergedValues[r] = [];
     if (!mergedFormulas[r]) mergedFormulas[r] = [];
     const nextBaseRow = new Array(maxCols).fill("");
+    const isBaseRowOccupied =
+      directRelationalProjection && isJobsTab && r >= 1
+        ? isJobTabRowOccupied(tabName, r, bRow, [], baseNotesByRow?.get(r), { isJobCosting })
+        : false;
+    const isSheetRowOccupied =
+      directRelationalProjection && isJobsTab && r >= 1
+        ? isJobTabRowOccupied(tabName, r, sRow, sfRow, sheetNotesByRow?.get(r), { isJobCosting })
+        : false;
+    const isSupaRowOccupied =
+      directRelationalProjection && isJobsTab && r >= 1
+        ? isJobTabRowOccupied(tabName, r, uRow, ufRow, supaNotesByRow?.get(r), { isJobCosting })
+        : false;
     const isDirectUnoccupiedSpacerRow =
       directRelationalProjection &&
       isJobsTab &&
       r >= 1 &&
-      !isJobTabRowOccupied(tabName, r, bRow, [], baseNotesByRow?.get(r), { isJobCosting }) &&
-      !isJobTabRowOccupied(tabName, r, sRow, sfRow, sheetNotesByRow?.get(r), { isJobCosting }) &&
-      !isJobTabRowOccupied(tabName, r, uRow, ufRow, supaNotesByRow?.get(r), { isJobCosting });
+      !isBaseRowOccupied &&
+      !isSheetRowOccupied &&
+      !isSupaRowOccupied;
     const isUnoccupiedTailTemplateRow =
       (tabName === "Confirmed" || tabName === "Pipeline") &&
       r >= 298 &&
@@ -1659,6 +1671,28 @@ export function computeThreeWayTabMerge({
         mergedValues[r][c] = "";
         mergedFormulas[r][c] = sheetForm;
         nextBaseRow[c] = "";
+        continue;
+      }
+      const isPreservedClearedJobCostingColKTemplateFormula =
+        directRelationalProjection &&
+        isJobsTab &&
+        isJobCosting &&
+        r >= 1 &&
+        c === 10 &&
+        isSheetFormula &&
+        !isSupaFormula &&
+        !isAuthorizedFormulaOverride &&
+        isOverridableJobCostingDefaultFormula_(tabName, c, sheetForm, true) &&
+        (sheetVal === 0 || sheetVal === "0" || String(sheetVal ?? "").trim() === "") &&
+        !isSheetRowOccupied &&
+        (!isSupaRowOccupied ||
+          (isBaseRowOccupied &&
+            areBridgeCellsEquivalent(uRow[0], bRow[0], { strictText: true }) &&
+            areBridgeCellsEquivalent(uRow[1], bRow[1], { strictText: true })));
+      if (isPreservedClearedJobCostingColKTemplateFormula) {
+        mergedValues[r][c] = "";
+        mergedFormulas[r][c] = sheetForm;
+        nextBaseRow[c] = sheetVal;
         continue;
       }
       const isAuthorizedReorderEditableFormulaCell = Boolean(

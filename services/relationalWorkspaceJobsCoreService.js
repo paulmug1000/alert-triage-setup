@@ -819,6 +819,7 @@ export async function updateJobFieldDirect({
       }
       return {
         ...(hasFormulaOverridesToAdd ? { formulaOverridesToAdd: overridesToRecord } : {}),
+        ...(writeCol === "K" && rowOffset === 0 ? { explicitColKWritten: true } : {}),
       };
     },
   });
@@ -898,8 +899,9 @@ export async function updateJobFieldsDirect({
   userEmail = "",
   userRole = "",
   skipRecordFieldOverride = false,
+  matchContractorToBills = undefined,
 }) {
-  if (!hasInvoices && (!Array.isArray(normalizedUpdates) || normalizedUpdates.length === 0)) {
+  if (!hasInvoices && typeof matchContractorToBills !== "boolean" && (!Array.isArray(normalizedUpdates) || normalizedUpdates.length === 0)) {
     return { handled: false };
   }
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -1177,6 +1179,7 @@ export async function updateJobFieldsDirect({
   const isPureSimpleScalars =
     !hasInvoices &&
     !isRetainerStructuralOp &&
+    typeof matchContractorToBills !== "boolean" &&
     workingUpdates.every((u) => {
       const colL = u?._coord?.colLetters;
       const v = u?.value;
@@ -1318,7 +1321,7 @@ export async function updateJobFieldsDirect({
         (vv === undefined || vv === null || String(vv).trim() === "")
       );
     });
-    const touchedAnyParentMeta = { a: false, b: false, ai: false };
+    const touchedAnyParentMeta = { a: false, b: false, ai: false, k: false };
     const writtenColsParent = new Set();
     const childCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
     let hadExistingExplicitContractor =
@@ -1373,6 +1376,7 @@ export async function updateJobFieldsDirect({
         if (writeCol === "A") touchedAnyParentMeta.a = true;
         if (writeCol === "B") touchedAnyParentMeta.b = true;
         if (writeCol === "AI") touchedAnyParentMeta.ai = true;
+        if (writeCol === "K") touchedAnyParentMeta.k = true;
         if ((writeCol === "A" || writeCol === "B" || writeCol === "AI") && childCount > 0) {
           for (let off = 1; off <= childCount; off++) {
             writeCell(1 + off, writeColIdx0, safeVal);
@@ -1399,9 +1403,11 @@ export async function updateJobFieldsDirect({
           preEditValuesRow[10] = "";
         }
       }
-      const hasExplicitContractorCosts = writtenColsParent.has("K")
-        ? (String(costUpdate?.value ?? "").trim() !== "" && !(typeof costUpdate?.value === "string" && costUpdate.value.trim().startsWith("=")))
-        : hadExistingExplicitContractor;
+      const hasExplicitContractorCosts = matchContractorToBills === true
+        ? true
+        : writtenColsParent.has("K")
+          ? (String(costUpdate?.value ?? "").trim() !== "" && !(typeof costUpdate?.value === "string" && costUpdate.value.trim().startsWith("=")))
+          : hadExistingExplicitContractor;
       const jcFormulas = getJobCostingRowFormulasLetterMap(tabName, 2, {
         hasExplicitContractorCosts,
         commissionsEnabled: commissionsEnabledBatch,
@@ -1608,8 +1614,12 @@ export async function updateJobFieldsDirect({
 
   // Full batch: revenue/cost/dates/JobCosting/hasInvoices
   const jcSubCostUpdate = findUpdateByCol_(["Q", "T"]);
+  const togglingMatchContractor =
+    isJobCostingCtx && tabName === "Confirmed" && !isExistingRetainer && typeof matchContractorToBills === "boolean";
   const needInvNorm = !hasInvoices && Boolean(revUpdate || rechUpdate || (!isExistingRetainer && dateUpdate));
-  const needExpNorm = Boolean(costUpdate || jcSubCostUpdate || (isJobCostingCtx && revUpdate) || (!isExistingRetainer && dateUpdate));
+  const needExpNorm = Boolean(
+    costUpdate || jcSubCostUpdate || (isJobCostingCtx && revUpdate) || (!isExistingRetainer && dateUpdate) || togglingMatchContractor
+  );
   const normalizeKind = needInvNorm && needExpNorm ? "both" : needInvNorm ? "invoice" : needExpNorm ? "expense" : null;
 
   const parseMoneyField_ = (v) => parseFloat(String(v ?? "").replace(/[£$€,\s]/g, "")) || 0;
@@ -1752,6 +1762,8 @@ export async function updateJobFieldsDirect({
         removedInvoiceNos,
         pruneEmptyChildRows: Boolean(hasInvoices && !isExistingRetainer),
         ...(hasFormulaOverridesToAdd ? { formulaOverridesToAdd: overridesToRecord } : {}),
+        ...(typeof matchContractorToBills === "boolean" ? { matchContractorToBills } : {}),
+        ...(touched?.k && matchContractorToBills !== true ? { explicitColKWritten: true } : {}),
       };
     },
   });
@@ -2185,16 +2197,31 @@ export function remapNormResForResponse_(normRes, realParentRowNum, virtualParen
 export function mergePreservedJobExtraFields_(
   existingExtra,
   parsedExtra,
-  { unlinkExternalRevenue = false, formulaOverridesToAdd = null } = {}
+  {
+    unlinkExternalRevenue = false,
+    formulaOverridesToAdd = null,
+    matchContractorToBills = undefined,
+    explicitColKWritten = false,
+  } = {}
 ) {
   const next = { ...(parsedExtra && typeof parsedExtra === "object" ? parsedExtra : {}) };
   if (existingExtra && typeof existingExtra === "object") {
     for (const [k, v] of Object.entries(existingExtra)) {
       if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
       if (k === "_externalLinks" || k === "_formulaOverrides" || !k.startsWith("_")) continue;
+      if (k === "_matchContractorToBills") continue;
       if (next[k] === undefined && v !== undefined) {
         next[k] = v;
       }
+    }
+    if (matchContractorToBills === true) {
+      next._matchContractorToBills = true;
+    } else if (matchContractorToBills === false) {
+      delete next._matchContractorToBills;
+    } else if (explicitColKWritten) {
+      delete next._matchContractorToBills;
+    } else if (existingExtra._matchContractorToBills === true && next._matchContractorToBills === undefined) {
+      next._matchContractorToBills = true;
     }
     if (existingExtra._externalLinks && typeof existingExtra._externalLinks === "object") {
       const nextLinks = {};
@@ -2671,6 +2698,9 @@ export async function reconcileAndPersistJobSlotsDirect_({
     extra_fields: mergePreservedJobExtraFields_(job.extra_fields, parsedJob.extra_fields, {
       unlinkExternalRevenue: Boolean(mutRes?.unlinkExternalRevenue),
       formulaOverridesToAdd: mutRes?.formulaOverridesToAdd || null,
+      matchContractorToBills:
+        typeof mutRes?.matchContractorToBills === "boolean" ? mutRes.matchContractorToBills : undefined,
+      explicitColKWritten: Boolean(mutRes?.explicitColKWritten),
     }),
     cell_notes: parsedJob.cell_notes || {},
     field_notes: jobSplit.fieldNotes,

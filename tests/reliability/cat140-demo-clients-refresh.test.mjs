@@ -334,6 +334,9 @@ test("Cat140.5: API, Cron, Navigation, Security, Stage 7C, Test Tagging, and Ver
   assert.match(refreshSvcSrc, /snapshotsRes\?\.snapshots/);
   assert.match(refreshSvcSrc, /profileOverride:\s*profile/);
   assert.match(refreshSvcSrc, /clearParityMonitorBaselineForClient/);
+  assert.match(refreshSvcSrc, /pulse_sheet_bridge_layout_map[\s\S]*\.in\("tab_name",\s*\["Confirmed",\s*"Pipeline"\]\)/);
+  assert.match(refreshSvcSrc, /insertInChunks\(sb,\s*"pulse_retainer_periods",\s*dataset\.retainerPeriods\s*\|\|\s*\[\]\)/);
+  assert.match(refreshSvcSrc, /restoreClientSnapshot\(\{[\s\S]*snapshotId:\s*preBackup\.id/);
 
   assert.match(viewSrc, /Failed:/);
 
@@ -344,7 +347,16 @@ test("Cat140.5: API, Cron, Navigation, Security, Stage 7C, Test Tagging, and Ver
   assert.match(bridgeSvcSrc, /CASH_IMPACTING_RECALC_TABS[\s\S]*"NBtoFind"/);
   assert.match(bridgeSvcSrc, /touchedNbToFind/);
 
-  assert.ok(Number.parseFloat(SYSTEM_VERSION) >= 2.898, `Expected bumped SYSTEM_VERSION >= 2.898, got ${SYSTEM_VERSION}`);
+  const crmSvcSrc = fs.readFileSync(
+    path.join(rootDir, "services/demoClients/demoClientCrmSheetService.js"),
+    "utf8"
+  );
+  assert.match(crmSvcSrc, /tokenInfo\?\.status\s*===\s*200/);
+  assert.match(crmSvcSrc, /tokenInfo\?\.body\?\.accessToken/);
+  assert.match(crmSvcSrc, /raw_payload[\s\S]*System ID \(Do Not Edit\)/);
+  assert.match(crmSvcSrc, /pullResult\?\.rowsCount/);
+
+  assert.ok(Number.parseFloat(SYSTEM_VERSION) >= 2.902, `Expected bumped SYSTEM_VERSION >= 2.902, got ${SYSTEM_VERSION}`);
 });
 
 test("Cat140.6: NBtoFind raw_cells, Outgoings row 111, bridge fallback, tx reconciliation, and per-client cooldown", () => {
@@ -494,4 +506,142 @@ test("Cat140.6: NBtoFind raw_cells, Outgoings row 111, bridge fallback, tx recon
   });
   assert.equal(forcedSameDay.rollforwardDue, true);
   assert.deepEqual(forcedSameDay.dueRollforwardClients, ["APPTEST", "Ayefour Design"]);
+
+  // 6. Generated datasets strip created_at/updated_at even when preserved historical/system rows include timestamps
+  const tsJobId = "00000000-0000-4000-8000-000000000777";
+  const matchedRpId = "00000000-0000-4000-8000-000000000710";
+  const orphanedRpId = "00000000-0000-4000-8000-000000000711";
+  const dsWithTsInputs = generateDemoClientDataset({
+    clientId: "8d727f9d-7158-478e-a71e-d32a393fb456",
+    clientName: "APPTEST",
+    tenantKeyInfo: { ...baseKeyInfo, revenue_or_income_mode: "Revenue", direct_costs_mode: "Contractors" },
+    existingEmployees: [
+      {
+        id: "00000000-0000-4000-8000-000000000701",
+        client_id: "8d727f9d-7158-478e-a71e-d32a393fb456",
+        client_name: "APPTEST",
+        sheet_row_num: 8,
+        employee_name: "Martin Baker",
+        role_title: "Designer",
+        fte_salary: 45000,
+        fte: 1,
+        start_date: "1-Dec-24",
+        end_date: "31-Jul-25",
+        delivery_pct: 1,
+        student_loan_plan: "No",
+        pension_pct: "Yes",
+        created_at: "2025-01-01T00:00:00Z",
+        updated_at: "2025-01-01T00:00:00Z",
+      },
+    ],
+    existingOutgoingItems: [
+      {
+        id: "00000000-0000-4000-8000-000000000702",
+        client_id: "8d727f9d-7158-478e-a71e-d32a393fb456",
+        client_name: "APPTEST",
+        section: "system",
+        sheet_row_num: 225,
+        name: "Recharged expenses (forecast)",
+        created_at: "2025-01-01T00:00:00Z",
+        updated_at: "2025-01-01T00:00:00Z",
+      },
+    ],
+    existingJobs: [
+      {
+        id: tsJobId,
+        client_id: "8d727f9d-7158-478e-a71e-d32a393fb456",
+        client_name: "APPTEST",
+        tab_type: "confirmed",
+        customer_name: "Legacy Co",
+        job_name: "FY26 Project",
+        start_date: "1-Jun-25",
+        end_date: "30-Jun-25",
+        revenue: 5000,
+        created_at: "2025-01-01T00:00:00Z",
+        updated_at: "2025-01-01T00:00:00Z",
+      },
+    ],
+    existingRetainerPeriods: [
+      {
+        id: matchedRpId,
+        client_id: "8d727f9d-7158-478e-a71e-d32a393fb456",
+        job_id: tsJobId,
+        period_index: 0,
+        period_ym: "2025-06",
+        created_at: "2025-01-01T00:00:00Z",
+        updated_at: "2025-01-01T00:00:00Z",
+      },
+      {
+        id: orphanedRpId,
+        client_id: "8d727f9d-7158-478e-a71e-d32a393fb456",
+        job_id: "00000000-0000-4000-8000-000000000999",
+        period_index: 0,
+        period_ym: "2026-10",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ],
+    existingInvoices: [
+      {
+        id: "00000000-0000-4000-8000-000000000703",
+        job_id: tsJobId,
+        amount: 2500,
+        retainer_period_id: matchedRpId,
+        created_at: "2025-01-01T00:00:00Z",
+        updated_at: "2025-01-01T00:00:00Z",
+      },
+      {
+        id: "00000000-0000-4000-8000-000000000705",
+        job_id: tsJobId,
+        amount: 2500,
+        retainer_period_id: orphanedRpId,
+        created_at: "2025-01-01T00:00:00Z",
+        updated_at: "2025-01-01T00:00:00Z",
+      },
+    ],
+    existingExpenses: [
+      {
+        id: "00000000-0000-4000-8000-000000000704",
+        job_id: tsJobId,
+        amount: 500,
+        retainer_period_id: orphanedRpId,
+        created_at: "2025-01-01T00:00:00Z",
+        updated_at: "2025-01-01T00:00:00Z",
+      },
+    ],
+    nowDate: new Date("2026-12-18T12:00:00Z"),
+    mode: "full_rebuild",
+  });
+  assert.equal(dsWithTsInputs.retainerPeriods.length, 1);
+  assert.equal(dsWithTsInputs.retainerPeriods[0].id, matchedRpId);
+  assert.equal(
+    dsWithTsInputs.invoices.find((i) => i.id === "00000000-0000-4000-8000-000000000703")?.retainer_period_id,
+    matchedRpId
+  );
+  assert.equal(
+    dsWithTsInputs.invoices.find((i) => i.id === "00000000-0000-4000-8000-000000000705")?.retainer_period_id,
+    null
+  );
+  assert.equal(
+    dsWithTsInputs.jobExpenses.find((e) => e.id === "00000000-0000-4000-8000-000000000704")?.retainer_period_id,
+    null
+  );
+  for (const field of [
+    "employees",
+    "outgoingItems",
+    "contractorEntries",
+    "periodTransactions",
+    "vatActuals",
+    "budgetItems",
+    "cashAdjustments",
+    "jobs",
+    "retainerPeriods",
+    "invoices",
+    "jobExpenses",
+  ]) {
+    for (const row of dsWithTsInputs[field] || []) {
+      assert.equal("created_at" in row, false, `${field} must omit created_at`);
+      assert.equal("updated_at" in row, false, `${field} must omit updated_at`);
+    }
+  }
 });

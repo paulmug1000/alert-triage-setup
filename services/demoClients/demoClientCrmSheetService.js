@@ -141,9 +141,15 @@ export async function syncApptestDemoCrmSheet({
   }
 
   const tokenInfo = await resolveBrokerTokenInProcess(ctx, "googlesheet");
-  const accessToken = String(tokenInfo?.accessToken || tokenInfo?.access_token || "").trim();
+  const accessToken =
+    tokenInfo?.status === 200
+      ? String(tokenInfo?.body?.accessToken || tokenInfo?.body?.access_token || "").trim()
+      : "";
   if (!accessToken) {
-    throw new Error("APPTEST Google Sheets OAuth access token is unavailable. Reconnect Google Sheets in Integrations.");
+    throw new Error(
+      tokenInfo?.body?.error ||
+        "APPTEST Google Sheets OAuth access token is unavailable. Reconnect Google Sheets in Integrations."
+    );
   }
 
   const clearRangeEncoded = encodeA1SheetRange(APPTEST_CRM_TAB, `A${APPTEST_CRM_FIRST_DATA_ROW}:L500`);
@@ -202,16 +208,25 @@ export async function syncApptestDemoCrmSheet({
     if (supabase && ctx?.clientId) {
       const { data: pulledDeals, error: dealsErr } = await supabase
         .from("crm_deals_raw")
-        .select("id, external_id, project_code, company_name, deal_name")
+        .select("id, external_id, project_code, company_name, deal_name, raw_payload, raw_row")
         .eq("client_id", ctx.clientId);
       if (dealsErr) {
         throw new Error(`Failed reading pulled crm_deals_raw for project_code alignment: ${dealsErr.message}`);
       }
       const dealByKey = new Map();
       for (const d of pulledDeals || []) {
-        const key = `${String(d.company_name || "").trim().toLowerCase()}|${String(d.deal_name || "").trim().toLowerCase()}`;
-        const extId = String(d.project_code || d.external_id || "").trim();
-        if (extId && !dealByKey.has(key)) {
+        const rp = d.raw_payload && typeof d.raw_payload === "object" ? d.raw_payload : {};
+        const company = String(rp.Client || rp.client || d.company_name || "").trim().toLowerCase();
+        const deal = String(rp.Job || rp.job || d.deal_name || "").trim().toLowerCase();
+        const key = `${company}|${deal}`;
+        const extId = String(
+          rp["System ID (Do Not Edit)"] ||
+            (Array.isArray(d.raw_row) && d.raw_row.length >= 13 ? d.raw_row[12] : "") ||
+            d.project_code ||
+            d.external_id ||
+            ""
+        ).trim();
+        if (company && deal && extId && !dealByKey.has(key)) {
           dealByKey.set(key, extId);
         }
       }
@@ -244,7 +259,7 @@ export async function syncApptestDemoCrmSheet({
     tabName: APPTEST_CRM_TAB,
     writtenRows,
     pullSuccess: Boolean(pullResult?.success),
-    pullIncomingCount: pullResult?.incomingCount || 0,
+    pullIncomingCount: Number(pullResult?.rowsCount ?? pullResult?.incomingCount ?? 0) || 0,
     pullError: pullResult?.lastError || "",
     alignedJobsCount,
     comparisonUpdated: Boolean(comparisonResult),

@@ -401,24 +401,42 @@ async function deleteClientScopedRows(supabase, tableName, clientId) {
   if (error) throw new Error(`Failed clearing ${tableName}: ${error.message}`);
 }
 
+function groupCleanRowsByKeySignature(rows) {
+  const groups = new Map();
+  for (const row of rows || []) {
+    if (!row || typeof row !== "object") continue;
+    const clean = { ...row };
+    delete clean.created_at;
+    delete clean.updated_at;
+    const sig = Object.keys(clean).sort().join("\0");
+    if (!groups.has(sig)) groups.set(sig, []);
+    groups.get(sig).push(clean);
+  }
+  return [...groups.values()];
+}
+
 async function insertInChunks(supabase, tableName, rows, chunkSize = 250) {
   if (!Array.isArray(rows) || rows.length === 0) return;
-  for (let i = 0; i < rows.length; i += chunkSize) {
-    const batch = rows.slice(i, i + chunkSize);
-    const { error } = await supabase.from(tableName).insert(batch);
-    if (error) {
-      throw new Error(`Failed inserting batch into ${tableName}: ${error.message}`);
+  for (const group of groupCleanRowsByKeySignature(rows)) {
+    for (let i = 0; i < group.length; i += chunkSize) {
+      const batch = group.slice(i, i + chunkSize);
+      const { error } = await supabase.from(tableName).insert(batch);
+      if (error) {
+        throw new Error(`Failed inserting batch into ${tableName}: ${error.message}`);
+      }
     }
   }
 }
 
 async function upsertInChunks(supabase, tableName, rows, onConflict, chunkSize = 250) {
   if (!Array.isArray(rows) || rows.length === 0) return;
-  for (let i = 0; i < rows.length; i += chunkSize) {
-    const batch = rows.slice(i, i + chunkSize);
-    const { error } = await supabase.from(tableName).upsert(batch, { onConflict });
-    if (error) {
-      throw new Error(`Failed upserting batch into ${tableName}: ${error.message}`);
+  for (const group of groupCleanRowsByKeySignature(rows)) {
+    for (let i = 0; i < group.length; i += chunkSize) {
+      const batch = group.slice(i, i + chunkSize);
+      const { error } = await supabase.from(tableName).upsert(batch, { onConflict });
+      if (error) {
+        throw new Error(`Failed upserting batch into ${tableName}: ${error.message}`);
+      }
     }
   }
 }
@@ -1166,6 +1184,7 @@ export async function runDemoClientRefresh({
     existingJobs: inputs.jobs || [],
     existingInvoices: inputs.invoices || [],
     existingExpenses: inputs.expenses || [],
+    existingRetainerPeriods: inputs.retainerPeriods || [],
     existingEmployees: inputs.employees || [],
     existingOutgoingItems: inputs.outgoingItems || [],
     existingTransactions: inputs.outgoingPeriodTransactions || [],
@@ -1230,34 +1249,60 @@ export async function runDemoClientRefresh({
   });
 
   // 2. Replace normalized entity tables cleanly in FK-safe child->parent then parent->child order
-  await deleteClientScopedRows(sb, "pulse_pipeline_snapshot_items", ctx.clientId);
-  await deleteClientScopedRows(sb, "pulse_pipeline_snapshots", ctx.clientId);
-  await deleteClientScopedRows(sb, "pulse_job_invoices", ctx.clientId);
-  await deleteClientScopedRows(sb, "pulse_job_expenses", ctx.clientId);
-  await deleteClientScopedRows(sb, "pulse_retainer_periods", ctx.clientId);
-  await deleteClientScopedRows(sb, "pulse_jobs", ctx.clientId);
-  await deleteClientScopedRows(sb, "pulse_employees", ctx.clientId);
-  await deleteClientScopedRows(sb, "pulse_contractor_entries", ctx.clientId);
-  await deleteClientScopedRows(sb, "pulse_outgoing_items", ctx.clientId);
-  await deleteClientScopedRows(sb, "pulse_outgoing_period_transactions", ctx.clientId);
-  await deleteClientScopedRows(sb, "pulse_vat_period_actuals", ctx.clientId);
-  await deleteClientScopedRows(sb, "pulse_budget_items", ctx.clientId);
-  await deleteClientScopedRows(sb, "pulse_nb_to_find", ctx.clientId);
-  await deleteClientScopedRows(sb, "pulse_cash_adjustments", ctx.clientId);
+  //    Roll back to preBackup automatically if any mid-write delete/insert fails so a demo tenant is never left empty.
+  try {
+    await deleteClientScopedRows(sb, "pulse_pipeline_snapshot_items", ctx.clientId);
+    await deleteClientScopedRows(sb, "pulse_pipeline_snapshots", ctx.clientId);
+    await deleteClientScopedRows(sb, "pulse_job_invoices", ctx.clientId);
+    await deleteClientScopedRows(sb, "pulse_job_expenses", ctx.clientId);
+    await deleteClientScopedRows(sb, "pulse_retainer_periods", ctx.clientId);
+    await deleteClientScopedRows(sb, "pulse_jobs", ctx.clientId);
+    // Clear stale Confirmed/Pipeline layout pins because pulse_jobs are reinserted with fresh sequential sheet_row_num values.
+    // Preserve Budget/Outgoings/Salaries/NBtoFind layout rows (which store formula metadata such as Budget sheet_cell_formulas).
+    const { error: layoutDelErr } = await sb
+      .from("pulse_sheet_bridge_layout_map")
+      .delete()
+      .eq("client_id", ctx.clientId)
+      .in("tab_name", ["Confirmed", "Pipeline"]);
+    if (layoutDelErr) throw new Error(`Failed clearing pulse_sheet_bridge_layout_map: ${layoutDelErr.message}`);
+    await deleteClientScopedRows(sb, "pulse_employees", ctx.clientId);
+    await deleteClientScopedRows(sb, "pulse_contractor_entries", ctx.clientId);
+    await deleteClientScopedRows(sb, "pulse_outgoing_items", ctx.clientId);
+    await deleteClientScopedRows(sb, "pulse_outgoing_period_transactions", ctx.clientId);
+    await deleteClientScopedRows(sb, "pulse_vat_period_actuals", ctx.clientId);
+    await deleteClientScopedRows(sb, "pulse_budget_items", ctx.clientId);
+    await deleteClientScopedRows(sb, "pulse_nb_to_find", ctx.clientId);
+    await deleteClientScopedRows(sb, "pulse_cash_adjustments", ctx.clientId);
 
-  await insertInChunks(sb, "pulse_employees", dataset.employees);
-  await insertInChunks(sb, "pulse_outgoing_items", dataset.outgoingItems);
-  await insertInChunks(sb, "pulse_contractor_entries", dataset.contractorEntries);
-  await insertInChunks(sb, "pulse_outgoing_period_transactions", dataset.periodTransactions);
-  await upsertInChunks(sb, "pulse_vat_period_actuals", dataset.vatActuals, "client_id,period_ym");
-  await insertInChunks(sb, "pulse_budget_items", dataset.budgetItems);
-  await insertInChunks(sb, "pulse_nb_to_find", [dataset.nbToFindRecord]);
-  await insertInChunks(sb, "pulse_cash_adjustments", dataset.cashAdjustments);
-  await insertInChunks(sb, "pulse_jobs", dataset.jobs);
-  await insertInChunks(sb, "pulse_job_invoices", dataset.invoices);
-  await insertInChunks(sb, "pulse_job_expenses", dataset.jobExpenses);
-  await insertInChunks(sb, "pulse_pipeline_snapshots", dataset.pipelineSnapshots);
-  await insertInChunks(sb, "pulse_pipeline_snapshot_items", dataset.pipelineSnapshotItems);
+    await insertInChunks(sb, "pulse_employees", dataset.employees);
+    await insertInChunks(sb, "pulse_outgoing_items", dataset.outgoingItems);
+    await insertInChunks(sb, "pulse_contractor_entries", dataset.contractorEntries);
+    await insertInChunks(sb, "pulse_outgoing_period_transactions", dataset.periodTransactions);
+    await upsertInChunks(sb, "pulse_vat_period_actuals", dataset.vatActuals, "client_id,period_ym");
+    await insertInChunks(sb, "pulse_budget_items", dataset.budgetItems);
+    await insertInChunks(sb, "pulse_nb_to_find", [dataset.nbToFindRecord]);
+    await insertInChunks(sb, "pulse_cash_adjustments", dataset.cashAdjustments);
+    await insertInChunks(sb, "pulse_jobs", dataset.jobs);
+    await insertInChunks(sb, "pulse_retainer_periods", dataset.retainerPeriods || []);
+    await insertInChunks(sb, "pulse_job_invoices", dataset.invoices);
+    await insertInChunks(sb, "pulse_job_expenses", dataset.jobExpenses);
+    await insertInChunks(sb, "pulse_pipeline_snapshots", dataset.pipelineSnapshots);
+    await insertInChunks(sb, "pulse_pipeline_snapshot_items", dataset.pipelineSnapshotItems);
+  } catch (writeErr) {
+    if (preBackup?.id) {
+      await restoreClientSnapshot({
+        snapshotId: preBackup.id,
+        clientNameOverride: canonicalName,
+        scope: "all",
+        createPreRestoreBackup: false,
+        restoredBy: actor,
+        skipSheetBridgeSync: true,
+      }).catch((rbErr) => {
+        console.warn(`[demoClientRefresh] Rollback from ${preBackup.id} failed (${canonicalName}): ${rbErr?.message || rbErr}`);
+      });
+    }
+    throw writeErr;
+  }
 
   // 3. Persist Performance Row 2 Actual/Forecast flags & reset stale DAG vector cache
   await syncPerformanceRow2AndDagActualFlags(sb, {

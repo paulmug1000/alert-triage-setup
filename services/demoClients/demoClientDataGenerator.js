@@ -277,6 +277,14 @@ export function createSeededPrng(seedInput) {
   };
 }
 
+function omitAuditTimestamps_(row) {
+  if (!row || typeof row !== "object") return row;
+  const out = { ...row };
+  delete out.created_at;
+  delete out.updated_at;
+  return out;
+}
+
 export function getLondonParts(nowDate = new Date()) {
   const dt = nowDate instanceof Date && !Number.isNaN(nowDate.getTime()) ? nowDate : new Date();
   const parts = new Intl.DateTimeFormat("en-GB", {
@@ -498,7 +506,7 @@ export function buildDemoEmployeesWithActuals({
       const endYm = parseYmFromDateStr(ex.end_date);
       return Boolean(endYm && endYm < months[currentFy0 * 12]?.ym);
     })
-    .map((ex, idx) => ({ ...ex, sort_order: idx, sheet_row_num: ex.sheet_row_num || 4 + idx }));
+    .map((ex, idx) => omitAuditTimestamps_({ ...ex, sort_order: idx, sheet_row_num: ex.sheet_row_num || 4 + idx }));
 
   const baseRowStart = 4 + preservedHistorical.length;
   const built = [...preservedHistorical];
@@ -1117,8 +1125,8 @@ export function buildDemoOutgoingsAndTransactions({
       Math.abs(targetMonthExpSum) >= 0.01 &&
       Math.abs(exTxSum - targetMonthExpSum) <= 0.05
     ) {
-      periodTransactions.push(...exTx);
-      vatActuals.push(exVat);
+      periodTransactions.push(...exTx.map(omitAuditTimestamps_));
+      vatActuals.push(omitAuditTimestamps_(exVat));
       continue;
     }
 
@@ -1160,8 +1168,12 @@ export function buildDemoOutgoingsAndTransactions({
   }
 
   // Keep system rows (225, 226, 238) cleanly
+  const existingSys = (rn) => {
+    const r = existingSystemRows.find((x) => Number(x.sheet_row_num) === rn);
+    return r ? omitAuditTimestamps_(r) : null;
+  };
   const systemRows = [
-    existingSystemRows.find((r) => Number(r.sheet_row_num) === 225) || {
+    existingSys(225) || {
       id: deterministicUuid(`${clientId}:outg:row225`),
       client_id: clientId,
       client_name: clientName,
@@ -1187,7 +1199,7 @@ export function buildDemoOutgoingsAndTransactions({
       category_name: "",
       fy_visibility: {},
     },
-    existingSystemRows.find((r) => Number(r.sheet_row_num) === 226) || {
+    existingSys(226) || {
       id: deterministicUuid(`${clientId}:outg:row226`),
       client_id: clientId,
       client_name: clientName,
@@ -1213,7 +1225,7 @@ export function buildDemoOutgoingsAndTransactions({
       category_name: "",
       fy_visibility: {},
     },
-    existingSystemRows.find((r) => Number(r.sheet_row_num) === 238) || {
+    existingSys(238) || {
       id: deterministicUuid(`${clientId}:outg:row238`),
       client_id: clientId,
       client_name: clientName,
@@ -1268,6 +1280,7 @@ export function buildDemoJobsAndInvoices({
   existingJobs = [],
   existingInvoices = [],
   existingExpenses = [],
+  existingRetainerPeriods = [],
   tenantKeyInfo = {},
   fyCalendar,
   currentYm,
@@ -1324,19 +1337,32 @@ export function buildDemoJobsAndInvoices({
     if (String(j?.tab_type || "").toLowerCase() !== "confirmed") continue;
     const endYm = parseYmFromDateStr(j.end_date) || parseYmFromDateStr(j.start_date);
     if (endYm && endYm < currentFyStartYm) {
-      priorFyConfirmedJobs.push({
-        ...j,
-        date_confirmed: j.date_confirmed || formatDMonYy(addMonthsYm(parseYmFromDateStr(j.start_date) || currentFyStartYm, -1), 14),
-        lead_source: j.lead_source || pickWeighted(rand, DEFAULT_LEAD_SOURCE_WEIGHTS).source,
-        product_line: j.product_line || productLines[priorFyConfirmedJobs.length % productLines.length],
-      });
+      priorFyConfirmedJobs.push(
+        omitAuditTimestamps_({
+          ...j,
+          date_confirmed: j.date_confirmed || formatDMonYy(addMonthsYm(parseYmFromDateStr(j.start_date) || currentFyStartYm, -1), 14),
+          lead_source: j.lead_source || pickWeighted(rand, DEFAULT_LEAD_SOURCE_WEIGHTS).source,
+          product_line: j.product_line || productLines[priorFyConfirmedJobs.length % productLines.length],
+        })
+      );
       priorFyJobIds.add(j.id);
     }
   }
 
   const jobs = [...priorFyConfirmedJobs];
-  const invoices = (existingInvoices || []).filter((inv) => priorFyJobIds.has(inv.job_id));
-  const jobExpenses = (existingExpenses || []).filter((exp) => priorFyJobIds.has(exp.job_id));
+  const retainerPeriods = (existingRetainerPeriods || [])
+    .filter((rp) => priorFyJobIds.has(rp.job_id))
+    .map(omitAuditTimestamps_);
+  const preservedRetainerPeriodIds = new Set(retainerPeriods.map((rp) => rp.id).filter(Boolean));
+  const sanitizeChildFk = (row) => {
+    const clean = omitAuditTimestamps_(row);
+    if (clean.retainer_period_id && !preservedRetainerPeriodIds.has(clean.retainer_period_id)) {
+      clean.retainer_period_id = null;
+    }
+    return clean;
+  };
+  const invoices = (existingInvoices || []).filter((inv) => priorFyJobIds.has(inv.job_id)).map(sanitizeChildFk);
+  const jobExpenses = (existingExpenses || []).filter((exp) => priorFyJobIds.has(exp.job_id)).map(sanitizeChildFk);
 
   let invSeq = 4100;
   let expSeq = 7100;
@@ -1967,6 +1993,7 @@ export function buildDemoJobsAndInvoices({
   void nextFy0;
   return {
     jobs,
+    retainerPeriods,
     invoices,
     jobExpenses,
     targetMonthlyTotalByM,
@@ -2905,6 +2932,7 @@ export function generateDemoClientDataset({
   existingJobs = [],
   existingInvoices = [],
   existingExpenses = [],
+  existingRetainerPeriods = [],
   existingCashAdjustments = [],
   profileOverride = null,
   mode = "monthly_rollforward",
@@ -2937,6 +2965,7 @@ export function generateDemoClientDataset({
     existingJobs,
     existingInvoices,
     existingExpenses,
+    existingRetainerPeriods,
     tenantKeyInfo,
     fyCalendar,
     currentYm,
@@ -2989,6 +3018,7 @@ export function generateDemoClientDataset({
     : new Date().toISOString().slice(0, 10);
   const prelimConfirmedVectors = computeJobVectors({
     jobs: jobsBundle.jobs,
+    retainerPeriods: jobsBundle.retainerPeriods,
     invoices: jobsBundle.invoices,
     expenses: jobsBundle.jobExpenses,
     retainerPeriods: [],
@@ -2997,6 +3027,7 @@ export function generateDemoClientDataset({
   });
   const prelimPipelineVectors = computeJobVectors({
     jobs: jobsBundle.jobs,
+    retainerPeriods: jobsBundle.retainerPeriods,
     invoices: jobsBundle.invoices,
     expenses: jobsBundle.jobExpenses,
     retainerPeriods: [],
@@ -3032,6 +3063,7 @@ export function generateDemoClientDataset({
   const baseSim = simulateDemoDatasetInMemory({
     tenantKeyInfo,
     jobs: jobsBundle.jobs,
+    retainerPeriods: jobsBundle.retainerPeriods,
     invoices: jobsBundle.invoices,
     jobExpenses: jobsBundle.jobExpenses,
     employees,
@@ -3087,6 +3119,7 @@ export function generateDemoClientDataset({
   const withOpenSim = simulateDemoDatasetInMemory({
     tenantKeyInfo,
     jobs: jobsBundle.jobs,
+    retainerPeriods: jobsBundle.retainerPeriods,
     invoices: jobsBundle.invoices,
     jobExpenses: jobsBundle.jobExpenses,
     employees,
@@ -3137,6 +3170,7 @@ export function generateDemoClientDataset({
   const simResult = simulateDemoDatasetInMemory({
     tenantKeyInfo,
     jobs: jobsBundle.jobs,
+    retainerPeriods: jobsBundle.retainerPeriods,
     invoices: jobsBundle.invoices,
     jobExpenses: jobsBundle.jobExpenses,
     employees,
@@ -3206,6 +3240,7 @@ export function generateDemoClientDataset({
     periodTransactions: outgBundle.periodTransactions,
     vatActuals: outgBundle.vatActuals,
     jobs: jobsBundle.jobs,
+    retainerPeriods: jobsBundle.retainerPeriods,
     invoices: jobsBundle.invoices,
     jobExpenses: jobsBundle.jobExpenses,
     budgetItems: budgetBundle.budgetItems,

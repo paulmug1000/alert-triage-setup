@@ -252,7 +252,7 @@ export async function runLiveGoogleSheetsParityCheck({
     if (i > 0 && delayBetweenClientsMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, delayBetweenClientsMs));
     }
-    const isTestClient = /^apptest$/i.test(String(c.client_name || "").trim());
+    const isTestClient = /^(?:apptest|ayefour\s+design)$/i.test(String(c.client_name || "").trim());
     const bridgeState = c?.metadata?.sheet_bridge_state || {};
     const lastOutboundAtMs = bridgeState?.lastOutboundAt ? Date.parse(bridgeState.lastOutboundAt) : 0;
     const lastOutboundCheckedMs = bridgeState?.lastOutboundCheckedAt ? Date.parse(bridgeState.lastOutboundCheckedAt) : 0;

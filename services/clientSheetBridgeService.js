@@ -51,6 +51,11 @@ import {
   NON_JOB_FORMULA_OVERRIDE_TABS,
 } from "./formulaOverrideHelper.js";
 import { isCanonicalCashBlueprintFormula } from "./calcEngine/statementsCalc.js";
+import { colIdxForMonth36 } from "./calcEngine/outgoingsCalc.js";
+import {
+  isEmployeeCommissionExpenseLabel,
+  isEmployeeCommissionOutgoingRow,
+} from "../utils/outgoingFyVisibilityHelpers.js";
 import { isBudgetSalaryTemplateFormula } from "../utils/budgetCalcHelper.js";
 import { markMasterComparisonsFresh } from "./masterSyncEngine.js";
 import {
@@ -2595,6 +2600,62 @@ export function buildOutgNotesMirrorUpdates(outboundOutgoingsNoteChanges = [], c
   return coalesceRowChangesToBatchRanges("OutgNotes", cellChanges);
 }
 
+/**
+ * Builds idempotent Google Sheet formula updates for `Outgoings!R6:R7`
+ * (`Total salary cost - delivery` / `non-delivery`) so bridged Client Sheets
+ * subtract any net employer cost carried on `Employee commissions*` rows inside
+ * `Outgoings` `R125:R226` (already included in `Other expenses` `R227`/`R228`).
+ *
+ * Returns only the 12-month contiguous FY bands (`G6:R7`, `V6:AG7`, `AK6:AV7`)
+ * where at least one of the 24 cells differs from `currentOutgoingsFormulas`.
+ */
+export function buildOutboundEmployeeCommissionSalaryRowFormulaRanges(currentOutgoingsFormulas = []) {
+  const bands = [
+    { startM: 0, range: "'Outgoings'!G6:R7" },
+    { startM: 12, range: "'Outgoings'!V6:AG7" },
+    { startM: 24, range: "'Outgoings'!AK6:AV7" },
+  ];
+  const curR6 = Array.isArray(currentOutgoingsFormulas?.[5]) ? currentOutgoingsFormulas[5] : [];
+  const curR7 = Array.isArray(currentOutgoingsFormulas?.[6]) ? currentOutgoingsFormulas[6] : [];
+  const updates = [];
+
+  for (const band of bands) {
+    const nextR6 = [];
+    const nextR7 = [];
+    let bandDiffers = false;
+
+    for (let offset = 0; offset < 12; offset++) {
+      const m = band.startM + offset;
+      const outColIdx = colIdxForMonth36(m);
+      const outCol = colIdx0ToLetter(outColIdx);
+      const salCol = colIdx0ToLetter(11 + m * 7);
+      const empMatchExpr = `IF(REGEXMATCH(""&$A$125:$A$226,"(?i)^Employee commissions(\\s*\\((non-delivery|delivery)\\))?$"),1,0)`;
+      const f6 =
+        `=IF(KeyInfo!$B$16="No",` +
+        `Salaries!$${salCol}$60-N(${outCol}238)-SUMPRODUCT((${outCol}$125:${outCol}$226)*${empMatchExpr}),` +
+        `Salaries!$${salCol}$62-N(${outCol}238)*IFERROR(Salaries!$${salCol}$62/(Salaries!$${salCol}$62+Salaries!$${salCol}$63),1)-SUMPRODUCT((${outCol}$125:${outCol}$226)*($E$125:$E$226)*${empMatchExpr}))`;
+      const f7 =
+        `=IF(KeyInfo!$B$16="No","",` +
+        `Salaries!$${salCol}$63-N(${outCol}238)*(1-IFERROR(Salaries!$${salCol}$62/(Salaries!$${salCol}$62+Salaries!$${salCol}$63),1))-SUMPRODUCT((${outCol}$125:${outCol}$226)*(1-$E$125:$E$226)*${empMatchExpr}))`;
+
+      nextR6.push(f6);
+      nextR7.push(f7);
+      if (String(curR6[outColIdx] || "").trim() !== f6 || String(curR7[outColIdx] || "").trim() !== f7) {
+        bandDiffers = true;
+      }
+    }
+
+    if (bandDiffers) {
+      updates.push({
+        range: band.range,
+        values: [nextR6, nextR7],
+      });
+    }
+  }
+
+  return updates;
+}
+
 function buildUpdateCellsNoteRequests_(gid, noteChanges = []) {
   if (gid === null || gid === undefined || !Array.isArray(noteChanges) || noteChanges.length === 0) {
     return [];
@@ -5111,6 +5172,23 @@ export async function checkAndSyncClientSheetBridge(
             sheetBundle.resultByTab.OutgNotes.values || []
           );
           outboundValueRanges.push(...outgNotesRanges);
+        }
+      }
+      if (wantsOutbound && sheetBundle?.resultByTab?.Outgoings) {
+        const outgMr = mergeResults.find((mr) => mr.tabName === "Outgoings");
+        const hasEmpCommExpense =
+          Boolean(preloadedDirectBatch?.inputsBundle?.outgoingItems?.some((it) => isEmployeeCommissionOutgoingRow(it))) ||
+          Boolean(
+            outgMr &&
+              (outgMr.supaRec?.values_grid || [])
+                .slice(125, 224)
+                .some((r) => isEmployeeCommissionExpenseLabel(r?.[0]))
+          );
+        if (hasEmpCommExpense) {
+          const salaryFormulaRanges = buildOutboundEmployeeCommissionSalaryRowFormulaRanges(
+            sheetBundle.resultByTab.Outgoings.formulas || []
+          );
+          outboundValueRanges.push(...salaryFormulaRanges);
         }
       }
 

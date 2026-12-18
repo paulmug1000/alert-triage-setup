@@ -54,8 +54,8 @@ import {
   extractOutgoingFyVisibility,
   isOutgoingPinnedInFy,
   normalizeOutgoingMatchName,
-  isCommissionPhasingExpenseLabel,
-  isCommissionPhasingOutgoingRow,
+  isSystemManagedCommissionExpenseLabel,
+  isSystemManagedCommissionOutgoingRow,
 } from "../utils/outgoingFyVisibilityHelpers.js";
 import {
   planOutgoingsContractorCategoryLayout_,
@@ -3169,7 +3169,7 @@ export async function saveExpenseMetadataDirect({
   }
 
   const cleanCategory = sanitizeFormulaInput(category || "");
-  if (isCommissionPhasingExpenseLabel(cleanCategory)) {
+  if (isSystemManagedCommissionExpenseLabel(cleanCategory)) {
     throw new Error("Invalid or system-managed expense entry.");
   }
   const cleanVat = vat === "Yes" || vat === true ? "Yes" : "No";
@@ -3196,7 +3196,7 @@ export async function saveExpenseMetadataDirect({
     if (fetchErr) throw new Error(`Failed loading expense row ${rowNum}: ${fetchErr.message}`);
     existing = data;
   }
-  if ((!existing && rowNum === null && !_allowNullSheetRow) || (existing && (existing.is_system_row === true || isCommissionPhasingOutgoingRow(existing)))) {
+  if ((!existing && rowNum === null && !_allowNullSheetRow) || (existing && (existing.is_system_row === true || isSystemManagedCommissionOutgoingRow(existing)))) {
     throw new Error("Invalid or system-managed expense entry.");
   }
   const effectiveSheetRow = existing ? (existing.sheet_row_num != null ? Number(existing.sheet_row_num) : null) : rowNum;
@@ -3387,7 +3387,7 @@ export async function createOutgoingExpenseCategoryDirect({
 
   const cleanCategory = sanitizeFormulaInput(String(category || "").trim());
   if (!cleanCategory) throw new Error("Expense category name is required.");
-  if (isCommissionPhasingExpenseLabel(cleanCategory)) {
+  if (isSystemManagedCommissionExpenseLabel(cleanCategory)) {
     throw new Error("Cannot create a system-managed expense category.");
   }
 
@@ -3613,7 +3613,7 @@ export async function toggleExpenseDeliveryDirect({
   if (!existing?.id) return { handled: false };
   if (
     existing.is_system_row === true ||
-    isCommissionPhasingOutgoingRow(existing) ||
+    isSystemManagedCommissionOutgoingRow(existing) ||
     (existing.sheet_row_num !== null &&
       (Number(existing.sheet_row_num) < 126 || Number(existing.sheet_row_num) > 224))
   ) {
@@ -3757,7 +3757,7 @@ export async function saveExpenseAmountDirect({
   if (!existing?.id) return { handled: false };
   if (
     existing.is_system_row === true ||
-    isCommissionPhasingOutgoingRow(existing) ||
+    isSystemManagedCommissionOutgoingRow(existing) ||
     (existing.sheet_row_num !== null &&
       (Number(existing.sheet_row_num) < 126 || Number(existing.sheet_row_num) > 224))
   ) {
@@ -3968,7 +3968,7 @@ export async function saveExpenseBatchDirect({
       }
       const hasRow = rec.sheet_row_num !== null && rec.sheet_row_num !== undefined && rec.sheet_row_num !== "";
       const anchoredRow = hasRow ? Number(rec.sheet_row_num) : null;
-      if (rec.is_system_row === true || isCommissionPhasingOutgoingRow(rec) || (anchoredRow !== null && (!Number.isInteger(anchoredRow) || anchoredRow < 126 || anchoredRow > 224))) {
+      if (rec.is_system_row === true || isSystemManagedCommissionOutgoingRow(rec) || (anchoredRow !== null && (!Number.isInteger(anchoredRow) || anchoredRow < 126 || anchoredRow > 224))) {
         const err = new Error("Invalid or system-managed expense entry.");
         err.statusCode = 400;
         throw err;

@@ -3,7 +3,12 @@
  * Universal Math Engine & Deep Dive Aggregation matching client-GAS-scripts/WebApp.html
  */
 import { isNoEndDateSentinel, NO_END_DATE_DISPLAY_LABEL } from "../utils/helpers.js";
-import { isCommissionPhasingExpenseLabel } from "../utils/outgoingFyVisibilityHelpers.js";
+import {
+  isCommissionPhasingExpenseLabel,
+  isEmployeeCommissionExpenseLabel,
+  isEmployeeCommissionOutgoingRow,
+  isSystemManagedCommissionExpenseLabel,
+} from "../utils/outgoingFyVisibilityHelpers.js";
 import { evaluateScenarioCommissionsDeltas, normalizeHeaderMonthToYm } from "./scenarioCommissionsHelper.js";
 
 /**
@@ -986,9 +991,10 @@ export const DeepDiveEngine = {
     return results;
   },
 
-  getSalariesForMonth(salariesData, targetDate, isDelivery) {
+  getSalariesForMonth(salariesData, targetDate, isDelivery, opts = {}) {
     let list = [];
     if (!salariesData) return list;
+    const excludeEmpComm = Boolean(opts?.excludeEmployeeCommissions);
 
     const targetYear = targetDate.getFullYear();
     const targetMonth = targetDate.getMonth();
@@ -1018,6 +1024,13 @@ export const DeepDiveEngine = {
           const staffObj = staffByRow[i];
           const name = (staffObj && staffObj.name) || (row[0] && String(row[0]).trim()) || "";
           if (!name || !name.trim()) continue;
+          if (
+            excludeEmpComm &&
+            (Boolean(staffObj?.isSystemCommissionRow) ||
+              /^employee commissions\s*\((?:delivery|non-delivery)\)$/i.test(String(name).trim()))
+          ) {
+            continue;
+          }
 
           const role = (staffObj && staffObj.role) || (row[1] && String(row[1]).trim()) || "";
 
@@ -1053,6 +1066,13 @@ export const DeepDiveEngine = {
     // Fallback if deepDive not available
     if (list.length === 0 && salariesData.staff && salariesData.staff.length > 0) {
       salariesData.staff.forEach((s) => {
+        if (
+          excludeEmpComm &&
+          (Boolean(s?.isSystemCommissionRow) ||
+            /^employee commissions\s*\((?:delivery|non-delivery)\)$/i.test(String(s?.name || "").trim()))
+        ) {
+          return;
+        }
         let delPct = 0;
         if (s.deliveryPct !== undefined && String(s.deliveryPct).trim() !== "") {
           delPct = parseMoney(s.deliveryPct);
@@ -2673,15 +2693,19 @@ export function buildDeepDiveData({
     const monthCount = count > 1 ? count : 1;
 
     // A. Salaries
+    const excludeEmployeeCommissions = Boolean(
+      keyData?.outgoings?.expenses?.some((e) => isEmployeeCommissionOutgoingRow(e))
+    );
+    const salOpts = excludeEmployeeCommissions ? { excludeEmployeeCommissions: true } : undefined;
     let salaries = [];
     if (includeBothStaff) {
       const mergedSalMap = new Map();
       const collectSalSide = (delFlag) => {
         const list = count > 1
           ? DeepDiveEngine.aggregatePeriods(effectiveDate, count, (d) =>
-              DeepDiveEngine.getSalariesForMonth(keyData.salaries, d, delFlag)
+              DeepDiveEngine.getSalariesForMonth(keyData.salaries, d, delFlag, salOpts)
             )
-          : DeepDiveEngine.getSalariesForMonth(keyData.salaries, effectiveDate, delFlag);
+          : DeepDiveEngine.getSalariesForMonth(keyData.salaries, effectiveDate, delFlag, salOpts);
         for (const emp of list) {
           const k = `${emp.name || ""}|${emp.role || ""}`;
           const prev = mergedSalMap.get(k);
@@ -2698,10 +2722,10 @@ export function buildDeepDiveData({
       salaries = Array.from(mergedSalMap.values());
     } else if (count > 1) {
       salaries = DeepDiveEngine.aggregatePeriods(effectiveDate, count, (d) =>
-        DeepDiveEngine.getSalariesForMonth(keyData.salaries, d, isDel)
+        DeepDiveEngine.getSalariesForMonth(keyData.salaries, d, isDel, salOpts)
       );
     } else {
-      salaries = DeepDiveEngine.getSalariesForMonth(keyData.salaries, effectiveDate, isDel);
+      salaries = DeepDiveEngine.getSalariesForMonth(keyData.salaries, effectiveDate, isDel, salOpts);
     }
 
     let calcSalTotal = salaries.reduce((s, item) => s + item.amount, 0);
@@ -3391,7 +3415,8 @@ export function buildDeepDiveData({
         const isRechForecast = eNorm === "recharged expenses (forecast)";
         const isRechRecovery = eNorm === "recharged expenses recovery";
         const isCommPhasing = isCommissionPhasingExpenseLabel(eNorm);
-        if (!matchedInMonth && Math.abs(monthAllocAmt) >= 0.01 && ((eNorm.includes("depreciation") && isMonthReconciled) || isRechForecast || isRechRecovery || isCommPhasing)) {
+        const isEmpCommExp = isEmployeeCommissionExpenseLabel(eNorm);
+        if (!matchedInMonth && Math.abs(monthAllocAmt) >= 0.01 && ((eNorm.includes("depreciation") && isMonthReconciled) || isRechForecast || isRechRecovery || isCommPhasing || isEmpCommExp)) {
           const lastDayOfMonth = new Date(currDate.getFullYear(), currDate.getMonth() + 1, 0);
           const synthSupplier = isRechForecast
             ? "Recharged expenses forecast (from Confirmed jobs)"
@@ -3399,11 +3424,13 @@ export function buildDeepDiveData({
               ? "Recharged expenses offset (contra recovery)"
               : isCommPhasing
                 ? "Commission phasing (from Commissions)"
-                : "Depreciation (from P&L)";
+                : isEmpCommExp
+                  ? "Employee commissions (from Commissions)"
+                  : "Depreciation (from P&L)";
           categoryTxns.push({
             date: DeepDiveEngine.formatShortDate(lastDayOfMonth),
             supplier: synthSupplier,
-            ref: (isRechForecast || isRechRecovery || isCommPhasing) ? "System" : "P&L",
+            ref: (isRechForecast || isRechRecovery || isCommPhasing || isEmpCommExp) ? "System" : "P&L",
             net: monthAllocAmt,
             vat: 0,
             gross: monthAllocAmt,
@@ -3556,7 +3583,7 @@ export function buildDeepDiveData({
             name: catName,
             detail: "",
             amount: roundedDelta,
-            transactions: isCommissionPhasingExpenseLabel(nKey) ? [synthTxn] : [],
+            transactions: isSystemManagedCommissionExpenseLabel(nKey) ? [synthTxn] : [],
           });
         }
       });
@@ -4102,7 +4129,8 @@ export function buildExpenseCategoryDeepDiveData({
   const isRechForecast = targetNorm === "recharged expenses (forecast)";
   const isRechRecovery = targetNorm === "recharged expenses recovery";
   const isCommPhasing = isCommissionPhasingExpenseLabel(targetNorm);
-  if (items.length === 0 && (targetNorm.includes("depreciation") || isRechForecast || isRechRecovery || isCommPhasing) && Math.abs(parsedCellVal) >= 0.01) {
+  const isEmpCommExp = isEmployeeCommissionExpenseLabel(targetNorm);
+  if (items.length === 0 && (targetNorm.includes("depreciation") || isRechForecast || isRechRecovery || isCommPhasing || isEmpCommExp) && Math.abs(parsedCellVal) >= 0.01) {
     const hdrLabel = periodLabel || outgoingsData.headers?.[yearIndex]?.[monthIndex] || "";
     const hd = DeepDiveEngine.parseHeaderDate(hdrLabel);
     const monthEndStr = hd
@@ -4117,8 +4145,10 @@ export function buildExpenseCategoryDeepDiveData({
           ? "Recharged expenses offset (contra recovery)"
           : isCommPhasing
             ? "Commission phasing (from Commissions)"
-            : "Depreciation (from P&L)",
-      ref: (isRechForecast || isRechRecovery || isCommPhasing) ? "System" : "P&L",
+            : isEmpCommExp
+              ? "Employee commissions (from Commissions)"
+              : "Depreciation (from P&L)",
+      ref: (isRechForecast || isRechRecovery || isCommPhasing || isEmpCommExp) ? "System" : "P&L",
       net: parsedCellVal,
       vat: 0,
       gross: parsedCellVal,

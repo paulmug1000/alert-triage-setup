@@ -88,8 +88,10 @@ export async function getPhase7eAutomatorOverviewStats() {
   };
 }
 
-function isCommissionPhasingCategoryName_(raw) {
-  return String(raw || "").trim().toLowerCase().startsWith("commission phasing");
+function isSystemCommissionExpenseCategoryName_(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return false;
+  return s.startsWith("commission phasing") || /^employee commissions(?:\s*\((?:non-delivery|delivery)\))?$/i.test(s);
 }
 
 // ============================================================================
@@ -100,7 +102,7 @@ export function isValidExpenseCategory_(name) {
   if (!name) return false;
   const str = String(name).trim();
   if (!str) return false;
-  if (isCommissionPhasingCategoryName_(str)) return false;
+  if (isSystemCommissionExpenseCategoryName_(str)) return false;
   const lower = str.toLowerCase();
   if (
     str.startsWith("#") ||
@@ -872,7 +874,7 @@ export function computeQuarantineUnmappedPLCategories_({
         !cl.startsWith("---") &&
         cl !== "recharged expenses (forecast)" &&
         cl !== "recharged expenses recovery" &&
-        !isCommissionPhasingCategoryName_(cl)
+        !isSystemCommissionExpenseCategoryName_(cl)
       ) {
         addKnown(c);
       }
@@ -1654,7 +1656,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
         lowerCat.startsWith("---") ||
         lowerCat.startsWith("===");
       if (!isInvalid) {
-        if (isCommissionPhasingCategoryName_(lowerCat)) {
+        if (isSystemCommissionExpenseCategoryName_(lowerCat)) {
           continue;
         }
         const isDep = lowerCat.includes("depreciation") || r === depreciationTargetRow;

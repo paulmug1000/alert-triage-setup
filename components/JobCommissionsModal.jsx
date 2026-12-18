@@ -1383,7 +1383,7 @@ export default function JobCommissionsModal({
                       ))}
                     </select>
                     <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
-                      Projects into a dedicated Employee commissions line in Salaries (taxable, NIC-able &amp; pensionable, leaving base salaries clean).
+                      Calculates PAYE, NIC &amp; pension via payroll and routes employer P&amp;L cost into Other expenses (leaving base salaries clean).
                     </div>
                   </div>
                 ) : (

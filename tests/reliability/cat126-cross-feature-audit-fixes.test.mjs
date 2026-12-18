@@ -407,8 +407,12 @@ test("Cat126.4 (Issues 5 & 11): Commission phasing labels blocked across expense
 
   assert.equal(isInvalidPlExpenseLabel("Commission phasing"), true);
   assert.equal(isInvalidPlExpenseLabel("Commission phasing (Non-delivery)"), true);
+  assert.equal(isInvalidPlExpenseLabel("Employee commissions"), true);
+  assert.equal(isInvalidPlExpenseLabel("Employee commissions (non-delivery)"), true);
   assert.equal(isValidExpenseCategory_("Commission phasing"), false);
   assert.equal(isValidExpenseCategory_("Commission phasing (Non-delivery)"), false);
+  assert.equal(isValidExpenseCategory_("Employee commissions"), false);
+  assert.equal(isValidExpenseCategory_("Employee commissions (non-delivery)"), false);
   assert.equal(isValidExpenseCategory_("Software Subscriptions"), true);
 
   // Import parser skips Commission phasing rows, and template builder excludes them
@@ -439,10 +443,13 @@ test("Cat126.4 (Issues 5 & 11): Commission phasing labels blocked across expense
   assert.ok(!csvText.includes("Commission phasing"));
   assert.ok(csvText.includes("Software"));
 
-  // Key-data filters human headcount via !s.isSystemCommissionRow
+  // Key-data filters human headcount via !s.isSystemCommissionRow and marks system commission expense rows
   const keyDataSrc = readRel("pages/api/portal/key-data.js");
   assert.ok(keyDataSrc.includes("salariesList.filter((s) => !s.isSystemCommissionRow)"));
-  assert.ok(keyDataSrc.includes("isCommissionPhasingExpenseLabel(name)"));
+  assert.ok(
+    keyDataSrc.includes("isSystemManagedCommissionExpenseLabel(name)") ||
+      keyDataSrc.includes("isCommissionPhasingExpenseLabel(name)")
+  );
 });
 
 test("Cat126.5 (Issue 6): Cross-FY temporary budget adjustments apply across FY boundaries and do not double-count copied rows", async () => {

@@ -131,7 +131,7 @@ export default function HomeView({
     } catch { }
   }, []);
 
-  const isTestClientRecord = (c) => String(c?.clientName || "").trim().toUpperCase() === "APPTEST";
+  const isTestClientRecord = (c) => /^(?:apptest|ayefour\s+design)$/i.test(String(c?.clientName || "").trim());
 
   // Filter clients to those the current user has access to
   const effectiveClients = (clients && clients.length > 0) ? clients : integrationsData;
@@ -263,6 +263,17 @@ export default function HomeView({
     return adminSystemIssues.length > 0 && adminSystemIssues.every((iss) => Boolean(iss?.isTestClient));
   }, [adminSystemIssues]);
 
+  const testBannerClientLabel = useMemo(() => {
+    const names = [];
+    for (const iss of adminSystemIssues) {
+      for (const n of Array.isArray(iss?.testClientNames) ? iss.testClientNames : []) {
+        const clean = String(n || "").trim();
+        if (clean && !names.includes(clean)) names.push(clean);
+      }
+    }
+    return names.length > 0 ? names.join(", ") : "APPTEST";
+  }, [adminSystemIssues]);
+
   const overdueClientRows = useMemo(() => {
     let list = (Array.isArray(overdueInvoicesSummary?.byClient) ? overdueInvoicesSummary.byClient : []).filter(
       (r) => r?.clientName && isUserAuthorizedForClient(user, r.clientName)
@@ -271,7 +282,7 @@ export default function HomeView({
       const targetLower = managedClient.clientName.toLowerCase();
       list = list.filter((r) => String(r.clientName || "").toLowerCase() === targetLower);
     } else {
-      list = list.filter((r) => String(r.clientName || "").trim().toUpperCase() !== "APPTEST");
+      list = list.filter((r) => !isTestClientRecord(r));
     }
     return list;
   }, [overdueInvoicesSummary, user, managedClient]);
@@ -284,7 +295,7 @@ export default function HomeView({
       const targetLower = managedClient.clientName.toLowerCase();
       list = list.filter((r) => String(r.clientName || "").toLowerCase() === targetLower);
     } else {
-      list = list.filter((r) => String(r.clientName || "").trim().toUpperCase() !== "APPTEST");
+      list = list.filter((r) => !isTestClientRecord(r));
     }
     return list;
   }, [stalePipelineSummary, user, managedClient]);
@@ -378,8 +389,10 @@ export default function HomeView({
                 <h2 style={{ margin: 0, fontSize: "15.5px", fontWeight: "700", color: isTestOnlyBanner ? "#312E81" : "#991B1B" }}>
                   {isTestOnlyBanner
                     ? (adminSystemIssues.length === 1
-                        ? "Test client health warning (APPTEST)"
-                        : `${adminSystemIssues.length} test client health warnings (APPTEST)`)
+                        ? (testBannerClientLabel === "APPTEST"
+                            ? "Test client health warning (APPTEST)"
+                            : `Test client health warning (${testBannerClientLabel})`)
+                        : `${adminSystemIssues.length} test client health warnings (${testBannerClientLabel})`)
                     : (adminSystemIssues.length === 1
                         ? "System health issue needs attention"
                         : `${adminSystemIssues.length} system health issues need attention`)}

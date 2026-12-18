@@ -76,6 +76,10 @@ import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { buildMonthMetaFromYm, ukTaxYearCodeForYm } from "../utils/payrollCalcCore.js";
 import { evaluateScenarioCommissionsDeltas } from "./scenarioCommissionsHelper.js";
 import {
+  isEmployeeCommissionExpenseLabel,
+  isSystemManagedCommissionExpenseLabel,
+} from "../utils/outgoingFyVisibilityHelpers.js";
+import {
   VALID_CALC_BASES,
   VALID_PAYEE_TYPES,
   VALID_PAYMENT_TRIGGERS,
@@ -121,6 +125,8 @@ const SYSTEM_COMM_ROW_DELIVERY_NAME = "Employee commissions (delivery)";
 const SYSTEM_COMM_ROW_NONDELIVERY_NAME = "Employee commissions (non-delivery)";
 const SYSTEM_COMM_PHASING_DELIVERY_NAME = "Commission phasing";
 const SYSTEM_COMM_PHASING_NONDELIVERY_NAME = "Commission phasing (non-delivery)";
+const SYSTEM_EMP_COMM_EXPENSE_DELIVERY_NAME = "Employee commissions";
+const SYSTEM_EMP_COMM_EXPENSE_NONDELIVERY_NAME = "Employee commissions (non-delivery)";
 const AUTO_COMM_CASH_NOTE_RE = /\[Auto Commission Cash:\s*([+-]?\d+(?:\.\d+)?)\]/i;
 const AUTO_COMM_CASH_NOTE_STRIP_RE = /(?:^|\n)\[Auto Commission Cash:\s*[+-]?\d+(?:\.\d+)?\]/gi;
 const COMMISSION_EXPENSE_NAME_RE = /^(?:referral\s*fees?|commissions?|introducer\s*fees?|finder'?s?\s*fees?)(?:\s*\((?:non[-\s]*delivery|delivery)\))?$/i;
@@ -130,6 +136,16 @@ export function isSystemCommissionPhasingExpenseRow(item) {
   if (item?.raw_scalars?._isCommissionPhasingRow) return true;
   const nm = String(item?.name || "").trim().toLowerCase();
   return nm === "commission phasing" || nm === "commission phasing (non-delivery)";
+}
+
+export function isSystemEmployeeCommissionExpenseRow(item) {
+  if (!item || typeof item !== "object") return false;
+  if (item?.raw_scalars?._isEmployeeCommissionExpenseRow) return true;
+  return isEmployeeCommissionExpenseLabel(item?.name);
+}
+
+function isAnySystemCommissionExpenseRow_(item) {
+  return isSystemCommissionPhasingExpenseRow(item) || isSystemEmployeeCommissionExpenseRow(item);
 }
 
 function isSystemCommissionEmployeeRow(emp) {
@@ -262,6 +278,7 @@ async function allocateFreeRowNumForSupabase_({
   minRow,
   maxRow,
   existingRows = null,
+  preferBottom = false,
 }) {
   let rows = Array.isArray(existingRows) ? existingRows : null;
   if (!rows) {
@@ -276,7 +293,7 @@ async function allocateFreeRowNumForSupabase_({
       .map((r) => Number(r?.sheet_row_num))
       .filter((n) => Number.isInteger(n) && n >= minRow && n <= maxRow)
   );
-  if (isSupabaseConfigured()) {
+  if (!preferBottom && isSupabaseConfigured()) {
     try {
       const liveSb = getSupabaseAdmin();
       if (liveSb === supabase) {
@@ -287,6 +304,12 @@ async function allocateFreeRowNumForSupabase_({
       }
     } catch { }
   }
+  if (preferBottom) {
+    for (let r = maxRow; r >= minRow; r--) {
+      if (!used.has(r)) return r;
+    }
+    return null;
+  }
   for (let r = minRow; r <= maxRow; r++) {
     if (!used.has(r)) return r;
   }
@@ -296,7 +319,7 @@ async function allocateFreeRowNumForSupabase_({
 function findClaimableBlankExpenseRow_(items = []) {
   const candidates = [];
   for (const it of items || []) {
-    if (!it?.id || it.is_system_row || isSystemCommissionPhasingExpenseRow(it)) continue;
+    if (!it?.id || it.is_system_row || isAnySystemCommissionExpenseRow_(it)) continue;
     const rowNum = Number(it.sheet_row_num);
     if (!Number.isInteger(rowNum) || rowNum < 126 || rowNum > 223) continue;
     if (it.section && it.section !== "expense") continue;
@@ -368,7 +391,7 @@ async function ensureCommissionExpenseRow_({
     (it) =>
       it &&
       it.row_type !== "header" &&
-      !isSystemCommissionPhasingExpenseRow(it) &&
+      !isAnySystemCommissionExpenseRow_(it) &&
       (it.section === "expense" || (Number(it.sheet_row_num) >= 126 && Number(it.sheet_row_num) <= 223))
   );
 
@@ -1949,7 +1972,7 @@ async function projectExternalCommissionsToExpenses_({
   const candidateItems = (outgoingItems || []).filter(
     (it) =>
       it &&
-      !isSystemCommissionPhasingExpenseRow(it) &&
+      !isAnySystemCommissionExpenseRow_(it) &&
       (it.section === "expense" ||
         it.section === "contractor" ||
         (Number(it.sheet_row_num) >= 13 && Number(it.sheet_row_num) <= 223))
@@ -2488,7 +2511,7 @@ async function syncExternalCommissionPhasingRows_({
     for (const agr of agreements || []) {
       if (!agr || agr.payee_type !== "contractor" || !agr.outgoing_item_id) continue;
       const item = outById.get(String(agr.outgoing_item_id)) || null;
-      if (!item || isSystemCommissionPhasingExpenseRow(item)) continue;
+      if (!item || isAnySystemCommissionExpenseRow_(item)) continue;
       const agrInsts = (instByCommId.get(agr.id) || []).filter((i) => Math.abs(round2(toNum(i.effective_amount, 0))) >= 0.005);
       if (agrInsts.length === 0) continue;
 
@@ -2545,7 +2568,7 @@ async function syncExternalCommissionPhasingRows_({
     // Add open-month projected amounts written by `projectExternalCommissionsToExpenses_`
     for (const [itemKey, ymMap] of openProjectedByItemId.entries()) {
       const item = outById.get(itemKey) || null;
-      if (!item || isSystemCommissionPhasingExpenseRow(item)) continue;
+      if (!item || isAnySystemCommissionExpenseRow_(item)) continue;
       const delFrac = Math.max(0, Math.min(1, toNum(item.delivery_pct, 1)));
       for (const [ym, openAmt] of ymMap.entries()) {
         splitByItemDelFrac(baselineByBucketYm, delFrac, ym, openAmt);
@@ -2605,6 +2628,7 @@ async function syncExternalCommissionPhasingRows_({
         minRow: 126,
         maxRow: 223,
         existingRows: outgoingItems,
+        preferBottom: true,
       });
       const claimedBlank = newRow === null ? findClaimableBlankExpenseRow_(outgoingItems) : null;
       if (claimedBlank) {
@@ -2841,6 +2865,428 @@ async function syncExternalCommissionPhasingRows_({
   }
 
   return { phasingChanged, externalPhasingByBucketYm };
+}
+
+/**
+ * Reclassifies the net employer P&L cost of Employee commissions
+ * (`commission + ErNIC + ErPension − pro-rata EA`) out of `Staff costs` and
+ * into cash-neutral, VAT-exempt system row(s) under `Outgoings -> Expenses`
+ * (`Employee commissions` / `Employee commissions (non-delivery)`), allocated
+ * bottom-up (`223 -> 126`).
+ *
+ * Strictly idempotent: performs zero DB updates when already synchronized.
+ * Aggregate-only notes: never writes employee names into `pulse_outgoing_items`.
+ */
+async function syncEmployeeCommissionExpenseRows_({
+  supabase,
+  clientId,
+  clientName = "",
+  tenantKeyInfo = {},
+  ymLookups = null,
+  employees = [],
+  outgoingItems = [],
+  nbToFindMeta = null,
+  liveEmployeeAdjustments = [],
+}) {
+  const existingByBucket = { delivery: null, non_delivery: null };
+  for (const it of outgoingItems || []) {
+    if (!it?.id || !isSystemEmployeeCommissionExpenseRow(it)) continue;
+    const explicitBucket = it?.raw_scalars?._employeeCommissionBucket;
+    const isNonDel =
+      explicitBucket === "non_delivery" ||
+      toNum(it.delivery_pct, 1) < 0.5 ||
+      /non[-\s]*delivery/i.test(String(it.name || ""));
+    const bKey = isNonDel ? "non_delivery" : "delivery";
+    if (!existingByBucket[bKey]) existingByBucket[bKey] = it;
+  }
+
+  const sysEmpRows = (employees || []).filter((e) => isSystemCommissionEmployeeRow(e));
+  let minOverrideYm = "";
+  let maxOverrideYm = "";
+  let hasAnyNonZeroSysEmp = false;
+  for (const e of sysEmpRows) {
+    const ymOv = e?.monthly_ym_overrides && typeof e.monthly_ym_overrides === "object" ? e.monthly_ym_overrides : {};
+    for (const [k, v] of Object.entries(ymOv)) {
+      const m = /^(\d{4}-\d{2}):(salary|er_nic|er_pension)$/.exec(k);
+      if (!m) continue;
+      if (Math.abs(toNum(v, 0)) >= 0.005) {
+        hasAnyNonZeroSysEmp = true;
+        if (!minOverrideYm || m[1] < minOverrideYm) minOverrideYm = m[1];
+        if (!maxOverrideYm || m[1] > maxOverrideYm) maxOverrideYm = m[1];
+      }
+    }
+  }
+
+  const desiredByBucketYm = {
+    delivery: new Map(),
+    non_delivery: new Map(),
+  };
+
+  if (hasAnyNonZeroSysEmp) {
+    const baseFyCount = Math.max(3, Number(tenantKeyInfo?.fy_count) || 3);
+    const baseStartDate = tenantKeyInfo?.fy_start_date
+      ? String(tenantKeyInfo.fy_start_date).trim()
+      : minOverrideYm
+        ? `${minOverrideYm}-01`
+        : "";
+    if (baseStartDate) {
+      let resolvedFyCount = baseFyCount;
+      for (let guard = 0; guard < 8; guard++) {
+        const probeCal = tenantKeyInfo?.fy_start_date
+          ? computeDualFyCalendars({ ...tenantKeyInfo, fy_count: resolvedFyCount })?.pulseFyCalendar ||
+            computeFyCalendar(baseStartDate, { fyCount: resolvedFyCount })
+          : computeFyCalendar(baseStartDate, { fyCount: resolvedFyCount });
+        const lastCalYm = probeCal?.months?.[probeCal.months.length - 1]?.ym || "";
+        if (!maxOverrideYm || !lastCalYm || maxOverrideYm <= lastCalYm || resolvedFyCount >= 10) {
+          break;
+        }
+        resolvedFyCount += 1;
+      }
+
+      const fyCalendar = tenantKeyInfo?.fy_start_date
+        ? computeDualFyCalendars({ ...tenantKeyInfo, fy_count: resolvedFyCount })?.pulseFyCalendar ||
+          computeFyCalendar(baseStartDate, { fyCount: resolvedFyCount })
+        : computeFyCalendar(baseStartDate, { fyCount: resolvedFyCount });
+
+      if (fyCalendar?.months?.length > 0) {
+        const salMeta = nbToFindMeta && typeof nbToFindMeta === "object" ? nbToFindMeta : {};
+        const eaActualsByYm =
+          salMeta?.eaActualsByYm && typeof salMeta.eaActualsByYm === "object" ? salMeta.eaActualsByYm : {};
+        const eaOpeningBalance =
+          salMeta?.eaOpeningBalance !== undefined && salMeta.eaOpeningBalance !== null
+            ? salMeta.eaOpeningBalance
+            : null;
+        const salaryIncreaseRules = Array.isArray(salMeta?.salaryIncreaseRules) ? salMeta.salaryIncreaseRules : [];
+        const statutoryRecoveryActualsByYm =
+          salMeta?.statutoryRecoveryActualsByYm && typeof salMeta.statutoryRecoveryActualsByYm === "object"
+            ? salMeta.statutoryRecoveryActualsByYm
+            : {};
+
+        const salRes = computeSalariesRollups({
+          employees: sysEmpRows.length === (employees || []).length ? employees : employees,
+          tenantKeyInfo: tenantKeyInfo || {},
+          fyCalendar,
+          eaActualsByYm,
+          eaOpeningBalance,
+          salaryIncreaseRules,
+          employeeAdjustments: liveEmployeeAdjustments,
+          statutoryRecoveryActualsByYm,
+        });
+
+        const useGpNo = String(tenantKeyInfo?.use_gross_profit_method || "").trim().toLowerCase() === "no";
+        for (const mr of salRes?.monthlyRollups || []) {
+          const ym = String(mr?.ym || "").trim();
+          if (!ISO_YM_RE.test(ym)) continue;
+          const delNet = round2(
+            useGpNo ? toNum(mr.empCommDeliveryGrossStaffCost, 0) : toNum(mr.empCommNetDeliveryStaffCost, 0)
+          );
+          const nonDelNet = round2(
+            useGpNo ? toNum(mr.empCommNonDeliveryGrossStaffCost, 0) : toNum(mr.empCommNetNonDeliveryStaffCost, 0)
+          );
+          const delGross = round2(toNum(mr.empCommDeliveryGrossStaffCost, 0));
+          const nonDelGross = round2(toNum(mr.empCommNonDeliveryGrossStaffCost, 0));
+
+          if (Math.abs(delNet) >= 0.005) {
+            desiredByBucketYm.delivery.set(ym, {
+              amount: delNet,
+              grossAmount: delGross,
+              eaShare: round2(delGross - delNet),
+            });
+          }
+          if (Math.abs(nonDelNet) >= 0.005) {
+            desiredByBucketYm.non_delivery.set(ym, {
+              amount: nonDelNet,
+              grossAmount: nonDelGross,
+              eaShare: round2(nonDelGross - nonDelNet),
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const outLookup = ymLookups?.Outgoings || { ymToCol: new Map(), colToYm: new Map() };
+  const ymToCol = outLookup?.ymToCol instanceof Map ? outLookup.ymToCol : new Map();
+  let empExpenseChanged = false;
+
+  for (const bucketKey of ["delivery", "non_delivery"]) {
+    const desiredMap = desiredByBucketYm[bucketKey];
+    let expRow = existingByBucket[bucketKey];
+
+    if (desiredMap.size === 0) {
+      if (expRow?.id) {
+        const { error: delErr } = await supabase
+          .from("pulse_outgoing_items")
+          .delete()
+          .eq("client_id", clientId)
+          .eq("id", expRow.id);
+        if (delErr) throw new Error(`Failed deleting unused employee commissions expense row: ${delErr.message}`);
+        if (Array.isArray(outgoingItems)) {
+          const idx = outgoingItems.findIndex((o) => o?.id === expRow.id);
+          if (idx !== -1) outgoingItems.splice(idx, 1);
+        }
+        empExpenseChanged = true;
+      }
+      continue;
+    }
+
+    const rowName =
+      bucketKey === "delivery" ? SYSTEM_EMP_COMM_EXPENSE_DELIVERY_NAME : SYSTEM_EMP_COMM_EXPENSE_NONDELIVERY_NAME;
+    const delPctVal = bucketKey === "delivery" ? 1 : 0;
+    const pctStr = bucketKey === "delivery" ? "100%" : "0%";
+
+    if (!expRow) {
+      const sbCtx = { clientId, clientName };
+      const newRow = await allocateFreeRowNumForSupabase_({
+        supabase,
+        sbCtx,
+        clientId,
+        tabType: "outgoings",
+        tableName: "pulse_outgoing_items",
+        minRow: 126,
+        maxRow: 223,
+        existingRows: outgoingItems,
+        preferBottom: true,
+      });
+      const claimedBlank = newRow === null ? findClaimableBlankExpenseRow_(outgoingItems) : null;
+      if (claimedBlank) {
+        expRow = claimedBlank;
+      } else {
+        const rawScalars = {
+          _isEmployeeCommissionExpenseRow: true,
+          _employeeCommissionBucket: bucketKey,
+          _commissionExclusiveRow: true,
+        };
+        const customFormulas = {};
+        const r0 = newRow !== null ? newRow - 1 : 125;
+        applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", r0, 0, sanitizeFormulaInput(rowName));
+        applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Outgoings", r0, 1, "No");
+        applyNormalizedCellWrite_(rawScalars, customFormulas, "2", "Outgoings", r0, 2, "");
+        applyNormalizedCellWrite_(rawScalars, customFormulas, "3", "Outgoings", r0, 3, "");
+        applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Outgoings", r0, 4, pctStr);
+
+        const maxSort = (outgoingItems || [])
+          .filter((r) => r?.section === "expense" || (Number(r?.sheet_row_num) >= 126 && Number(r?.sheet_row_num) <= 223))
+          .reduce((m, r) => Math.max(m, Number(r?.sort_order) || 125), 125);
+        const { data: insertedRow, error: insErr } = await supabase
+          .from("pulse_outgoing_items")
+          .insert({
+            client_id: clientId,
+            client_name: clientName || tenantKeyInfo?.client_name || "",
+            section: "expense",
+            row_type: "item",
+            sort_order: newRow !== null ? newRow : maxSort + 1,
+            sheet_row_num: newRow,
+            name: rowName,
+            vat_applicable: "No",
+            invoice_timing: "",
+            payment_timing: "",
+            delivery_pct: delPctVal,
+            is_hidden: false,
+            is_system_row: false,
+            monthly_amounts: {},
+            monthly_ym_amounts: {},
+            fy_totals: {},
+            raw_scalars: rawScalars,
+            custom_formulas: customFormulas,
+            cell_notes: {},
+            field_formulas: {},
+            field_notes: {},
+          })
+          .select("*")
+          .single();
+        if (insErr) throw new Error(`Failed creating employee commissions expense row: ${insErr.message}`);
+        expRow = insertedRow;
+        if (Array.isArray(outgoingItems)) outgoingItems.push(expRow);
+        empExpenseChanged = true;
+      }
+    }
+
+    const rawScalars =
+      expRow.raw_scalars && typeof expRow.raw_scalars === "object" ? { ...expRow.raw_scalars } : {};
+    rawScalars._isEmployeeCommissionExpenseRow = true;
+    rawScalars._employeeCommissionBucket = bucketKey;
+    rawScalars._commissionExclusiveRow = true;
+    const prevProjectedMap = readCommissionProjectedByYmMap(rawScalars);
+    const monthlyYmAmounts =
+      expRow.monthly_ym_amounts && typeof expRow.monthly_ym_amounts === "object"
+        ? { ...expRow.monthly_ym_amounts }
+        : {};
+    const colMap = convertYmMapToColMap(monthlyYmAmounts, ymToCol);
+    const monthlyAmounts = {
+      ...(expRow.monthly_amounts && typeof expRow.monthly_amounts === "object" ? expRow.monthly_amounts : {}),
+      ...colMap,
+    };
+    const fieldNotes = expRow.field_notes && typeof expRow.field_notes === "object" ? { ...expRow.field_notes } : {};
+    const cellNotes = expRow.cell_notes && typeof expRow.cell_notes === "object" ? { ...expRow.cell_notes } : {};
+    const customFormulas =
+      expRow.custom_formulas && typeof expRow.custom_formulas === "object" && !Array.isArray(expRow.custom_formulas)
+        ? { ...expRow.custom_formulas }
+        : {};
+    const fieldFormulas =
+      expRow.field_formulas && typeof expRow.field_formulas === "object" && !Array.isArray(expRow.field_formulas)
+        ? { ...expRow.field_formulas }
+        : {};
+
+    let rowChanged = false;
+    const r0Exp = Number.isInteger(Number(expRow.sheet_row_num)) ? Number(expRow.sheet_row_num) - 1 : 125;
+    const rawDelScalar = rawScalars["4"];
+    const delScalarNeedsWrite =
+      typeof rawDelScalar !== "number" ||
+      !Number.isFinite(rawDelScalar) ||
+      Math.abs(rawDelScalar - delPctVal) > 1e-6;
+    const delColNeedsWrite = Math.abs(toNum(expRow.delivery_pct, -1) - delPctVal) > 1e-6;
+    if (
+      String(expRow.name || "").trim() !== rowName ||
+      rawScalars["0"] !== sanitizeFormulaInput(rowName) ||
+      rawScalars["1"] !== "No" ||
+      String(rawScalars["2"] ?? "") !== "" ||
+      String(rawScalars["3"] ?? "") !== "" ||
+      delScalarNeedsWrite ||
+      delColNeedsWrite ||
+      !expRow.raw_scalars?._isEmployeeCommissionExpenseRow ||
+      expRow.raw_scalars?._employeeCommissionBucket !== bucketKey ||
+      !expRow.raw_scalars?._commissionExclusiveRow
+    ) {
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", r0Exp, 0, sanitizeFormulaInput(rowName));
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Outgoings", r0Exp, 1, "No");
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "2", "Outgoings", r0Exp, 2, "");
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "3", "Outgoings", r0Exp, 3, "");
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Outgoings", r0Exp, 4, pctStr);
+      rowChanged = true;
+    }
+
+    const touchedYms = new Set([
+      ...desiredMap.keys(),
+      ...Object.keys(prevProjectedMap),
+      ...Object.keys(monthlyYmAmounts).filter((k) => ISO_YM_RE.test(k)),
+    ]);
+
+    for (const ym of [...touchedYms].sort()) {
+      const colIdx = ymToCol.get(ym);
+      const target = desiredMap.get(ym) || null;
+      const nextAmt = target ? round2(target.amount) : 0;
+      const curRaw = Object.prototype.hasOwnProperty.call(monthlyYmAmounts, ym)
+        ? monthlyYmAmounts[ym]
+        : Number.isInteger(colIdx)
+          ? monthlyAmounts[String(colIdx)]
+          : undefined;
+      const curVal = curRaw !== undefined && curRaw !== null && curRaw !== "" ? round2(toNum(curRaw, 0)) : null;
+
+      let nextNote = "";
+      if (target && Math.abs(nextAmt) >= 0.005) {
+        nextNote = `[Auto Employee Commissions] Net employer cost £${nextAmt.toFixed(2)} (commissions + employer NIC & pension, net of Employment Allowance)`;
+      }
+      const prevNote = String(
+        fieldNotes[`ym:${ym}`] || (Number.isInteger(colIdx) ? cellNotes[String(colIdx)] : "") || ""
+      ).trim();
+
+      if (Number.isInteger(colIdx) && Object.prototype.hasOwnProperty.call(customFormulas, String(colIdx))) {
+        delete customFormulas[String(colIdx)];
+        rowChanged = true;
+      }
+      if (Object.prototype.hasOwnProperty.call(fieldFormulas, `ym:${ym}`)) {
+        delete fieldFormulas[`ym:${ym}`];
+        rowChanged = true;
+      }
+      if (Object.prototype.hasOwnProperty.call(fieldFormulas, ym)) {
+        delete fieldFormulas[ym];
+        rowChanged = true;
+      }
+
+      const expectedVal = Math.abs(nextAmt) >= 0.005 ? nextAmt : null;
+      const amtSame =
+        expectedVal === null
+          ? curVal === null
+          : curVal !== null && round2(curVal) === round2(expectedVal);
+      const prevMapVal = Object.prototype.hasOwnProperty.call(prevProjectedMap, ym) ? round2(prevProjectedMap[ym]) : null;
+      const mapSame =
+        expectedVal === null
+          ? prevMapVal === null
+          : prevMapVal !== null && round2(prevMapVal) === round2(expectedVal);
+
+      if (amtSame && mapSame && prevNote === nextNote.trim()) continue;
+
+      if (expectedVal !== null) {
+        monthlyYmAmounts[ym] = expectedVal;
+        if (Number.isInteger(colIdx)) monthlyAmounts[String(colIdx)] = expectedVal;
+        prevProjectedMap[ym] = expectedVal;
+      } else {
+        delete monthlyYmAmounts[ym];
+        if (Number.isInteger(colIdx)) delete monthlyAmounts[String(colIdx)];
+        delete prevProjectedMap[ym];
+      }
+
+      if (nextNote) {
+        fieldNotes[`ym:${ym}`] = nextNote;
+        if (Number.isInteger(colIdx)) cellNotes[String(colIdx)] = nextNote;
+      } else {
+        delete fieldNotes[`ym:${ym}`];
+        if (Number.isInteger(colIdx)) delete cellNotes[String(colIdx)];
+      }
+      rowChanged = true;
+    }
+
+    if (
+      String(expRow.vat_applicable || "").trim() !== "No" ||
+      String(expRow.invoice_timing || "").trim() !== "" ||
+      String(expRow.payment_timing || "").trim() !== ""
+    ) {
+      rowChanged = true;
+    }
+
+    if (!rowChanged) continue;
+
+    if (Object.keys(prevProjectedMap).length > 0) rawScalars._commissionProjectedByYm = prevProjectedMap;
+    else delete rawScalars._commissionProjectedByYm;
+
+    const mergedYmAmounts = { ...convertColMapToYmMap(monthlyAmounts, outLookup?.colToYm), ...monthlyYmAmounts };
+    for (const ym of touchedYms) {
+      if (!Object.prototype.hasOwnProperty.call(monthlyYmAmounts, ym)) {
+        delete mergedYmAmounts[ym];
+      }
+    }
+    const nextMonthlyAmounts = {
+      ...monthlyAmounts,
+      ...convertYmMapToColMap(mergedYmAmounts, ymToCol),
+    };
+    for (const ym of touchedYms) {
+      const c = ymToCol.get(ym);
+      if (Number.isInteger(c) && !Object.prototype.hasOwnProperty.call(mergedYmAmounts, ym)) {
+        delete nextMonthlyAmounts[String(c)];
+      }
+    }
+    const nextFyTotals = computeOutgoingFyTotals_(nextMonthlyAmounts, expRow.fy_totals, expRow.sheet_row_num);
+
+    const updPatch = {
+      section: "expense",
+      row_type: "item",
+      is_hidden: false,
+      name: rowName,
+      vat_applicable: "No",
+      invoice_timing: "",
+      payment_timing: "",
+      delivery_pct: delPctVal,
+      monthly_ym_amounts: mergedYmAmounts,
+      monthly_amounts: nextMonthlyAmounts,
+      fy_totals: nextFyTotals,
+      raw_scalars: rawScalars,
+      field_notes: fieldNotes,
+      cell_notes: cellNotes,
+      custom_formulas: customFormulas,
+      field_formulas: fieldFormulas,
+    };
+    const { error: updErr } = await supabase
+      .from("pulse_outgoing_items")
+      .update(updPatch)
+      .eq("client_id", clientId)
+      .eq("id", expRow.id);
+    if (updErr) throw new Error(`Failed updating employee commissions expense row: ${updErr.message}`);
+    Object.assign(expRow, updPatch);
+    empExpenseChanged = true;
+  }
+
+  return { empExpenseChanged };
 }
 
 function parseAutoCommissionCashNote_(noteStr) {
@@ -3327,7 +3773,7 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
   );
   const hasPrevOutProj = (outFastRes.data || []).some(
     (o) =>
-      isSystemCommissionPhasingExpenseRow(o) ||
+      isAnySystemCommissionExpenseRow_(o) ||
       (o?.raw_scalars?._commissionProjectedByYm && Object.keys(o.raw_scalars._commissionProjectedByYm).length > 0)
   );
 
@@ -3692,6 +4138,31 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
     todayYmd,
   });
 
+  const adjStatus = await checkEmployeeAdjustmentsSchemaStatus(supabase).catch(() => ({ schemaReady: false }));
+  const liveEmployeeAdjustments = adjStatus.schemaReady
+    ? await Promise.resolve(
+        supabase
+          .from("pulse_employee_adjustments")
+          .select("id, client_id, scope, employee_id, sheet_row_num, adjustment_type, label, start_date, end_date, enabled, config")
+          .eq("client_id", clientId)
+          .eq("scope", "live")
+          .eq("enabled", true)
+          .limit(500)
+      ).then((r) => (Array.isArray(r?.data) ? r.data : []), () => [])
+    : [];
+
+  const { empExpenseChanged } = await syncEmployeeCommissionExpenseRows_({
+    supabase,
+    clientId,
+    clientName: resolvedClientName,
+    tenantKeyInfo,
+    ymLookups,
+    employees,
+    outgoingItems,
+    nbToFindMeta: nbToFindRes?.data?.salaries_rollups || null,
+    liveEmployeeAdjustments,
+  });
+
   const { cashChanged } = await syncCommissionCashAdjustments_({
     supabase,
     clientId,
@@ -3707,7 +4178,7 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
 
   const dirtyDomains = [];
   if (salProjRes.employeesChanged) dirtyDomains.push("salaries");
-  if (extProjRes.contractorsChanged || phasingChanged) dirtyDomains.push("outgoings");
+  if (extProjRes.contractorsChanged || phasingChanged || empExpenseChanged) dirtyDomains.push("outgoings");
   if (cashChanged) dirtyDomains.push("cash");
 
   return {
@@ -3716,6 +4187,7 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
     employeesChanged: salProjRes.employeesChanged,
     contractorsChanged: extProjRes.contractorsChanged,
     phasingChanged,
+    empExpenseChanged,
     cashChanged,
     dirtyDomains,
   };
@@ -3904,7 +4376,7 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
   const allOutgoingClean = (outgRes.data || []).filter(
     (c) =>
       c?.row_type !== "header" &&
-      !isSystemCommissionPhasingExpenseRow(c) &&
+      !isAnySystemCommissionExpenseRow_(c) &&
       String(c?.name || "").trim() &&
       normText(c.name) !== "hide"
   );
@@ -7067,7 +7539,7 @@ export async function reconcileClientCrmCommissions({
   const aliases = aliasRes.data || [];
   const empRows = (empRes.data || []).filter((e) => !isSystemCommissionEmployeeRow(e));
   const allOutItems = (outgRes.data || []).filter(
-    (c) => c?.row_type !== "header" && !isSystemCommissionPhasingExpenseRow(c) && String(c?.name || "").trim()
+    (c) => c?.row_type !== "header" && !isAnySystemCommissionExpenseRow_(c) && String(c?.name || "").trim()
   );
   const crmDeals = crmDealsRes.data || [];
   const lockedCommissionIds = new Set(
@@ -8176,7 +8648,7 @@ export async function buildPortalScenarioCommissionsModel({
 
       if (agr.payee_type === "contractor" && agr.outgoing_item_id && outById.has(String(agr.outgoing_item_id))) {
         const item = outById.get(String(agr.outgoing_item_id));
-        if (isSystemCommissionPhasingExpenseRow(item)) continue;
+        if (isAnySystemCommissionExpenseRow_(item)) continue;
         hasExternal = true;
 
         const isExpenseRow =
@@ -8536,6 +9008,8 @@ export async function buildPortalScenarioCommissionsModel({
         baseGrossStaffCost: round2(toNum(r.grossStaffCost, 0)),
         baseDeliveryGrossStaffCost: round2(toNum(r.deliveryGrossStaffCost, 0)),
         baseNonDeliveryGrossStaffCost: round2(toNum(r.nonDeliveryGrossStaffCost, 0)),
+        baseEmpCommDelGross: round2(toNum(r.empCommDeliveryGrossStaffCost, 0)),
+        baseEmpCommNonDelGross: round2(toNum(r.empCommNonDeliveryGrossStaffCost, 0)),
       };
     }
   }
@@ -8556,27 +9030,43 @@ export async function buildPortalScenarioCommissionsModel({
     const targetJob = activePortalPipeJobs.find((j) => String(j.id) === pjKey);
     if (!targetJob) continue;
 
+    const empOnlyScenarioModel = {
+      ...scenarioModel,
+      byJob: { [pjKey]: { portalJobId: pjKey } },
+    };
     const confEval = evaluateScenarioCommissionsDeltas({
       jobs: [targetJob],
       confirmedJobs: new Set([pjKey]),
       disabledJobs: new Set(),
-      scenarioCommissions: scenarioModel,
+      scenarioCommissions: empOnlyScenarioModel,
     });
     const disEval = evaluateScenarioCommissionsDeltas({
       jobs: [targetJob],
       confirmedJobs: new Set(),
       disabledJobs: new Set([pjKey]),
-      scenarioCommissions: scenarioModel,
+      scenarioCommissions: empOnlyScenarioModel,
     });
     entry.precompiledEmployeeDelta = {
       confirmed: {
+        pnlDelExp: { ...confEval.pnlDelExpByYm },
+        pnlNonDelExp: { ...confEval.pnlNonDelExpByYm },
+        expByCategoryDel: { ...confEval.expByCategoryDelByYm },
+        expByCategoryNonDel: { ...confEval.expByCategoryNonDelByYm },
         pnlDelStaff: { ...confEval.pnlDelStaffByYm },
         pnlNonDelStaff: { ...confEval.pnlNonDelStaffByYm },
+        empEaDel: { ...confEval.empEaDelByYm },
+        empEaNonDel: { ...confEval.empEaNonDelByYm },
         cashStaff: { ...confEval.cashStaffByYm },
       },
       disabled: {
+        pnlDelExp: { ...disEval.pnlDelExpByYm },
+        pnlNonDelExp: { ...disEval.pnlNonDelExpByYm },
+        expByCategoryDel: { ...disEval.expByCategoryDelByYm },
+        expByCategoryNonDel: { ...disEval.expByCategoryNonDelByYm },
         pnlDelStaff: { ...disEval.pnlDelStaffByYm },
         pnlNonDelStaff: { ...disEval.pnlNonDelStaffByYm },
+        empEaDel: { ...disEval.empEaDelByYm },
+        empEaNonDel: { ...disEval.empEaNonDelByYm },
         cashStaff: { ...disEval.cashStaffByYm },
       },
     };

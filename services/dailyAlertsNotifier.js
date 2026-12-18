@@ -2472,7 +2472,7 @@ async function runFullActiveClientsParityCheck_({
 }
 
 export function isTestParityClient(clientName) {
-  return /^apptest$/i.test(String(clientName || "").trim());
+  return /^(?:apptest|ayefour\s+design)$/i.test(String(clientName || "").trim());
 }
 
 function buildParityFingerprint_(row) {

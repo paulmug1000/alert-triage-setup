@@ -233,7 +233,7 @@ export function isTransientBridgeNetworkError_(errMsg) {
 }
 
 function isTestWatchdogClient_(clientName) {
-  return /^apptest$/i.test(String(clientName || "").trim());
+  return /^(?:apptest|ayefour\s+design)$/i.test(String(clientName || "").trim());
 }
 
 function getLatestCleanBridgeMs_(bridgeState) {
@@ -2314,6 +2314,7 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
       id: "test_client_parity_mismatch",
       severity: "warning",
       isTestClient: true,
+      testClientNames: testNames,
       immediateEmail: true,
       needsEmail: true,
       title: `Test client parity drift detected (${testNames.join(", ")})`,
@@ -2405,6 +2406,7 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
   const liveBridgeErrors = [];
   const testBridgeErrors = [];
   let hasNonTransientBridgeError = false;
+  const testBridgeClientNames = [];
   for (const c of clientsRes?.data || []) {
     const key = String(c?.client_name || "").trim().toLowerCase();
     if (!key || !liveClientNames.has(key)) continue;
@@ -2414,6 +2416,9 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
     if (isTestClient) {
       if (lastErr) {
         testBridgeErrors.push(`${c.client_name}: ${lastErr.slice(0, 120)}`);
+        if (!testBridgeClientNames.includes(c.client_name)) {
+          testBridgeClientNames.push(c.client_name);
+        }
       }
       continue;
     }
@@ -2447,6 +2452,9 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
     if (!sr?.clientName) continue;
     if (isTestWatchdogClient_(sr.clientName)) {
       testBridgeErrors.push(`${sr.clientName}: bridge repack pending for ${sr.hrsPending ?? "?"}h (needs_repack=true)`);
+      if (!testBridgeClientNames.includes(sr.clientName)) {
+        testBridgeClientNames.push(sr.clientName);
+      }
       continue;
     }
     liveBridgeErrors.push(`${sr.clientName}: bridge repack pending for ${sr.hrsPending ?? "?"}h (needs_repack=true)`);
@@ -2482,13 +2490,15 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
     });
   }
   if (testBridgeErrors.length > 0) {
+    const bridgeLabelNames = testBridgeClientNames.length > 0 ? testBridgeClientNames : ["APPTEST"];
     issues.push({
       id: "test_client_bridge_drift",
       severity: "warning",
       isTestClient: true,
+      testClientNames: bridgeLabelNames,
       immediateEmail: false,
       needsEmail: true,
-      title: "Test client bridge sync error detected (APPTEST)",
+      title: `Test client bridge sync error detected (${bridgeLabelNames.join(", ")})`,
       detail: `${testBridgeErrors.slice(0, 3).join("; ")}. Live production clients are unaffected.`,
     });
   }

@@ -8,7 +8,7 @@
  * ============================================================================
  */
 
-import { isCommissionPhasingExpenseLabel } from "../../utils/outgoingFyVisibilityHelpers.js";
+import { isSystemManagedCommissionExpenseLabel } from "../../utils/outgoingFyVisibilityHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -126,7 +126,7 @@ export function isInvalidPlExpenseLabel(rawName) {
     lower.startsWith("---") ||
     lower.startsWith("===") ||
     lower.startsWith("recharged expenses") ||
-    isCommissionPhasingExpenseLabel(lower) ||
+    isSystemManagedCommissionExpenseLabel(lower) ||
     lower.startsWith("other expenses -") ||
     lower.includes("depreciation") ||
     STRUCTURAL_PL_HEADERS.has(lower)

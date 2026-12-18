@@ -11,6 +11,7 @@ import {
   getSortedYearNums_,
   resolveJobDirectCostBreakdownForMonth_,
 } from "./deepDiveHelper.js";
+import { isEmployeeCommissionOutgoingRow } from "../utils/outgoingFyVisibilityHelpers.js";
 
 export const REVENUE_GROUP_DIMENSIONS = Object.freeze([
   { id: "jobType", label: "Job type" },
@@ -1062,12 +1063,16 @@ function buildStaffNodes({
   const salEmpMap = new Map();
   const salMonthly = new Array(monthCount).fill(0);
   const allowanceMonthly = new Array(monthCount).fill(0);
+  const excludeEmployeeCommissions = Boolean(
+    keyData?.outgoings?.expenses?.some((e) => isEmployeeCommissionOutgoingRow(e))
+  );
+  const salOpts = excludeEmployeeCommissions ? { excludeEmployeeCommissions: true } : undefined;
 
   for (let m = 0; m < monthCount; m++) {
     const currDate = monthDates[m];
     let calcMonthSum = 0;
     for (const delFlag of modes) {
-      const emps = DeepDiveEngine.getSalariesForMonth(keyData?.salaries, currDate, delFlag);
+      const emps = DeepDiveEngine.getSalariesForMonth(keyData?.salaries, currDate, delFlag, salOpts);
       for (const emp of emps) {
         const key = `${emp.name}|${emp.role || ""}`;
         let rec = salEmpMap.get(key);

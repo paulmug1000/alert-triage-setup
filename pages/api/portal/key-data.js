@@ -18,7 +18,7 @@ import {
   isContractorCategoryHeader,
   resolveContractorCategoryName,
 } from "../../../utils/contractorCategoriesHelpers.js";
-import { extractOutgoingFyVisibility, isCommissionPhasingExpenseLabel, isCommissionPhasingOutgoingRow } from "../../../utils/outgoingFyVisibilityHelpers.js";
+import { extractOutgoingFyVisibility, isSystemManagedCommissionExpenseLabel, isSystemManagedCommissionOutgoingRow } from "../../../utils/outgoingFyVisibilityHelpers.js";
 import { extractCrmFieldMappingsFromTki, resolveCrmFieldLocksForClient } from "../../../utils/crmSyncPermissions.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import { extractPayrollTaxTable } from "../../../utils/budgetCalcHelper.js";
@@ -1096,7 +1096,7 @@ export async function buildPortalKeyDataPayload({
         paymentTiming,
         deliveryPct,
         isDelivery: deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0,
-        isSystemRow: r === 224 || r === 225 || isCommissionPhasingExpenseLabel(name),
+        isSystemRow: r === 224 || r === 225 || isSystemManagedCommissionExpenseLabel(name),
         fyVisibility: extractOutgoingFyVisibility(relOut),
         ...(relOut?.row_type !== undefined
           ? {
@@ -1183,7 +1183,7 @@ export async function buildPortalKeyDataPayload({
         paymentTiming: String(oe.payment_timing || "").trim(),
         deliveryPct,
         isDelivery: deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0,
-        isSystemRow: Boolean(oe.is_system_row) || isCommissionPhasingOutgoingRow(oe),
+        isSystemRow: Boolean(oe.is_system_row) || isSystemManagedCommissionOutgoingRow(oe),
         fyVisibility: extractOutgoingFyVisibility(oe),
         ...(oe.row_type !== undefined
           ? {

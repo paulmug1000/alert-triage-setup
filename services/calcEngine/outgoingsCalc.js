@@ -24,6 +24,10 @@ import { parseDateToExcelSerial, computeContractorCashScheduleFromEntries } from
 import { evaluateSemanticFormula } from "../semanticFormulaService.js";
 import { parseAccountingFloat } from "../../utils/helpers.js";
 import {
+  isEmployeeCommissionOutgoingRow,
+  isSystemManagedCommissionOutgoingRow,
+} from "../../utils/outgoingFyVisibilityHelpers.js";
+import {
   DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
   buildMonthMetaFromSerial,
   buildMonthMetaFromYm,
@@ -1586,7 +1590,7 @@ export function computeOutgoingsRollups({
           if (fyIdx < fyCount) fyHasExplicit[fyIdx] = true;
         }
       }
-      if (allowRunRateContinuation && fyCount > 3) {
+      if (allowRunRateContinuation && fyCount > 3 && !isSystemManagedCommissionOutgoingRow(it)) {
         let lastPopFy = -1;
         for (let fy = 0; fy < fyCount; fy++) {
           if (fyHasExplicit[fy]) lastPopFy = fy;
@@ -1614,6 +1618,7 @@ export function computeOutgoingsRollups({
         invTiming: String(it.invoice_timing || "Curr").trim(),
         payTiming: String(it.payment_timing || "Curr").trim(),
         delPct: toNumOrZero(it.delivery_pct),
+        isEmployeeCommissionExpense: isEmployeeCommissionOutgoingRow(it),
         colF,
         vals,
       };
@@ -1750,6 +1755,23 @@ export function computeOutgoingsRollups({
         r6 = rawR6 - relDel;
         r7 = rawR7 - relNonDel;
       }
+    }
+    let empCommReclassSum = 0;
+    let empCommReclassDel = 0;
+    let empCommReclassNonDel = 0;
+    for (const re of resolvedExp125_224) {
+      if (!re.isEmployeeCommissionExpense) continue;
+      const v = toNumOrZero(re.vals[m]);
+      empCommReclassSum += v;
+      empCommReclassDel += v * re.delPct;
+      empCommReclassNonDel += v * (1 - re.delPct);
+    }
+    if (useGpNo) {
+      r6 = r6 - empCommReclassSum;
+      r7 = "";
+    } else {
+      r6 = r6 - empCommReclassDel;
+      r7 = toNumOrZero(r7) - empCommReclassNonDel;
     }
     const r7Num = toNumOrZero(r7);
     R6[m] = r6;
@@ -2054,6 +2076,8 @@ export function computeOutgoingsRollups({
     for (const re of exp125_226ForCash) {
       // Exact Google Sheets case-sensitive `REGEXMATCH($A, "Depreciation")`
       if (re.name.includes("Depreciation")) continue;
+      // Cash-neutral reclassified employee commissions (cash stays on Salaries / Cash!R8)
+      if (re.isEmployeeCommissionExpense) continue;
       const vm = re.vatYes ? 1 + vatRate : 1;
       if (re.payTiming === "Curr") {
         r250 += re.vals[m] * vm;

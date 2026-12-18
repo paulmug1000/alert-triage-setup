@@ -652,9 +652,14 @@ test("Cat127.3 Employee commission: multi-job £4,189/mo pension cap non-lineari
   const rawErNicDelta = Math.round((bothT.er_nic - wT.er_nic) * 100) / 100;
   const expectedNetErNicDelta = Math.max(0, Math.round((rawErNicDelta - 40) * 100) / 100);
   const expectedTotalLoaded = Math.round((500 + expectedNetErNicDelta) * 100) / 100;
-  const actualTotalLoaded = Math.round(((evalBoth.pnlDelStaffByYm[ym] || 0) + (evalBoth.pnlNonDelStaffByYm[ym] || 0)) * 100) / 100;
+  const actualTotalLoaded = Math.round(((evalBoth.pnlDelExpByYm[ym] || 0) + (evalBoth.pnlNonDelExpByYm[ym] || 0)) * 100) / 100;
   assert.equal(actualTotalLoaded, expectedTotalLoaded);
-  assert.ok(Math.abs((evalBoth.empEaDelByYm[ym] || 0) + (evalBoth.empEaNonDelByYm[ym] || 0) + 40) <= 0.02, "EA headroom reduction separated cleanly for popover");
+  const empCommCatTotal = Math.round(
+    ((evalBoth.expByCategoryDelByYm[ym]?.["Employee commissions"] || 0) +
+      (evalBoth.expByCategoryNonDelByYm[ym]?.["Employee commissions (non-delivery)"] || 0)) * 100
+  ) / 100;
+  assert.equal(empCommCatTotal, expectedTotalLoaded, "Employee commissions route cleanly to Other expenses categories");
+  assert.equal(evalBoth.pnlDelStaffByYm[ym] || 0, 0);
 
   // Quarterly PAYE cash lag for Jul 2026 (`2026-07`):
   // - Net take-home pay in `2026-07`
@@ -835,7 +840,7 @@ test("Cat127.4 Scenario Deep-Dive Popovers & Inline Row Expansions reconcile to 
     scenarioMeta: mutY2.scenarioMeta,
   };
 
-  // 1. expDel popover Apr 26 (m=0)
+  // 1) expDel popover Apr 26 (m=0): now includes BOTH Commission phasing AND reclassified Employee commissions
   const aprDelExpDd = buildDeepDiveData({
     ddType: "expDel",
     periodLabel: "Apr 26",
@@ -850,8 +855,10 @@ test("Cat127.4 Scenario Deep-Dive Popovers & Inline Row Expansions reconcile to 
   assert.equal(aprDelExpDd.items.some((it) => it.name === "Rounding adjustment"), false);
   const cpDel = aprDelExpDd.items.find((it) => it.name === "Commission phasing");
   assert.equal(cpDel.amount, 800);
+  const empCommExpItem = aprDelExpDd.items.find((it) => it.name === "Employee commissions");
+  assert.ok(empCommExpItem && empCommExpItem.amount > 200);
 
-  // 2. staffDel popover Apr 26 (m=0)
+  // 2. staffDel popover Apr 26 (m=0): pure salaries + Contractors (Employee commissions live under Other expenses)
   const aprDelStaffDd = buildDeepDiveData({
     ddType: "staffDel",
     periodLabel: "Apr 26",
@@ -867,9 +874,7 @@ test("Cat127.4 Scenario Deep-Dive Popovers & Inline Row Expansions reconcile to 
   const conSec = aprDelStaffDd.sections.find((s) => s.key === "contractors");
   assert.equal(conSec.items.find((i) => i.name === "Alex Contractor").amount, 500);
   const salSec = aprDelStaffDd.sections.find((s) => s.key === "salaries");
-  const empCommItem = salSec.items.find((i) => i.name === "Employee commissions (delivery)");
-  assert.ok(empCommItem && empCommItem.amount > 200);
-  assert.ok(salSec.items.some((i) => i.name === "Employment allowance" && i.amount < 0), "EA headroom absorption shows cleanly");
+  assert.equal(salSec.items.some((i) => String(i.name || "").startsWith("Employee commissions")), false);
 
   // 3. Inline Row Expansions for expDel & staffDel
   const expNodes = buildPerformanceExpansionNodes({
@@ -885,6 +890,7 @@ test("Cat127.4 Scenario Deep-Dive Popovers & Inline Row Expansions reconcile to 
   assert.equal(expNodes.some((n) => n.label === "Rounding adjustment"), false);
   assert.equal(expNodes.find((n) => n.label === "Commission phasing").monthlyValues[0], 800);
   assert.equal(expNodes.find((n) => n.label === "Referral fees").monthlyValues[1], 800);
+  assert.ok(expNodes.find((n) => n.label === "Employee commissions")?.monthlyValues[0] > 200);
 
   const staffNodes = buildPerformanceExpansionNodes({
     expType: "staffDel",
@@ -901,8 +907,9 @@ test("Cat127.4 Scenario Deep-Dive Popovers & Inline Row Expansions reconcile to 
     staffNodes.find((n) => n.key.includes("contractors")).children.find((c) => c.label === "Alex Contractor").monthlyValues[0],
     500
   );
-  assert.ok(
-    staffNodes.find((n) => n.key.includes("salaries")).children.some((c) => c.label.startsWith("Employee commissions (delivery)"))
+  assert.equal(
+    staffNodes.find((n) => n.key.includes("salaries")).children.some((c) => c.label.startsWith("Employee commissions")),
+    false
   );
 });
 
@@ -1321,15 +1328,17 @@ test("Cat127.6 SQL-DAG partial series.inputs.outgoingItems + canonical tki.vat_p
     disabledJobs: new Set(),
     scenarioCommissions: cashVatModel,
   });
-  // `delivery_pct: 0` on Consulting must route +£500 strictly to pnlNonDelExp ("2026-06")!
+  // `delivery_pct: 0` on Consulting must route +£500 strictly to pnlNonDelExp ("2026-06"), while Sam Lead delivery employee commission routes to `Employee commissions` in `pnlDelExp`!
   assert.equal(evalCash.pnlNonDelExpByYm["2026-06"], 500);
-  assert.equal(evalCash.pnlDelExpByYm["2026-06"] || 0, 0);
+  assert.equal(evalCash.expByCategoryDelByYm["2026-06"]?.["Consulting"], undefined);
+  assert.ok((evalCash.expByCategoryDelByYm["2026-06"]?.["Employee commissions"] || 0) > 250);
+  assert.ok((evalCash.pnlDelExpByYm["2026-06"] || 0) > 250);
   // `payment_timing: "Next"` moves Consulting cash + VAT + Cash-scheme inputVat to 2026-07!
   assert.equal(evalCash.cashExpNetByYm["2026-07"], 500);
   assert.equal(evalCash.cashExpVatByYm["2026-07"], 100);
   assert.equal(evalCash.inputVatByYm["2026-07"], 100);
-  // `Notes metadata` uses instalment `payment_date` (`2026-09-20`) for Alex Freelancer contractor cash + Cash VAT!
-  assert.equal(evalCash.pnlDelStaffByYm["2026-06"] >= 300, true);
+  // `Notes metadata` uses instalment `payment_date` (`2026-09-20`) for Alex Freelancer contractor cash + Cash VAT (P&L £300 on pnlDelStaffByYm)!
+  assert.equal(evalCash.pnlDelStaffByYm["2026-06"], 300);
   assert.equal(evalCash.cashExpNetByYm["2026-09"], 300);
   assert.equal(evalCash.cashExpVatByYm["2026-09"], 60);
   assert.equal(evalCash.inputVatByYm["2026-09"], 60);
@@ -1820,8 +1829,8 @@ test("Cat127.9 Composite Row Popovers, Compare Snapshots & Saved Scenario Config
   assert.ok(rehydrated.entities.some((e) => e.name === "Referral fees" && e.amount === 800));
 });
 
-test("Cat127.10 Dynamic Profit Share salary ratio (d) & rolling UK tax-year EA depletion/proration", async () => {
-  // Part A: Profit Share delivery/non-delivery ratio d updates dynamically when employee commissions change R6 & R7
+test("Cat127.10 Profit Share preserves pure salary ratio (d) when employee commissions route to Other expenses & rolling UK tax-year EA depletion/proration", async () => {
+  // Part A: Employee commissions route to Other expenses (pnlDelExp / pnlNonDelExp), keeping pure salaries & Profit Share delivery ratio d = 0.8 clean
   const pipeJob = {
     id: "pipeline-50",
     parentId: 50,
@@ -1847,8 +1856,20 @@ test("Cat127.10 Dynamic Profit Share salary ratio (d) & rolling UK tax-year EA d
       "pipeline-50": {
         portalJobId: "pipeline-50",
         precompiledEmployeeDelta: {
-          confirmed: { pnlDelStaff: { "2026-04": 575 }, pnlNonDelStaff: { "2026-04": 575 }, cashStaff: {} },
-          disabled: { pnlDelStaff: { "2026-04": -575 }, pnlNonDelStaff: { "2026-04": -575 }, cashStaff: {} },
+          confirmed: {
+            pnlDelExp: { "2026-04": 575 },
+            pnlNonDelExp: { "2026-04": 575 },
+            expByCategoryDel: { "2026-04": { "Employee commissions": 575 } },
+            expByCategoryNonDel: { "2026-04": { "Employee commissions (non-delivery)": 575 } },
+            cashStaff: {},
+          },
+          disabled: {
+            pnlDelExp: { "2026-04": -575 },
+            pnlNonDelExp: { "2026-04": -575 },
+            expByCategoryDel: { "2026-04": { "Employee commissions": -575 } },
+            expByCategoryNonDel: { "2026-04": { "Employee commissions (non-delivery)": -575 } },
+            cashStaff: {},
+          },
         },
       },
     },
@@ -1878,19 +1899,22 @@ test("Cat127.10 Dynamic Profit Share salary ratio (d) & rolling UK tax-year EA d
     disabledJobs: new Set(),
     scenarioCommissions: dynModel,
   });
-  const dSalDel = (evalDyn.empDelStaffByYm["2026-04"] || 0) + (evalDyn.empEaDelByYm["2026-04"] || 0);
-  const dSalNonDel = (evalDyn.empNonDelStaffByYm["2026-04"] || 0) + (evalDyn.empEaNonDelByYm["2026-04"] || 0);
+  const dExpDel = evalDyn.pnlDelExpByYm["2026-04"] || 0;
+  const dExpNonDel = evalDyn.pnlNonDelExpByYm["2026-04"] || 0;
+  assert.equal(dExpDel, 575);
+  assert.equal(dExpNonDel, 575);
+  assert.equal(evalDyn.pnlDelStaffByYm["2026-04"] || 0, 0);
   const salDelBase = 16000;
   const salNonDelBase = 4000;
   const baseRatio = salDelBase / (salDelBase + salNonDelBase);
 
-  // Solve baseline M and B at rev=40000, d=0.8
-  const solveMB = (rev, sDel, sNonDel, dRatio) => {
+  // Solve M and B with Other expenses updated by dExpDel / dExpNonDel and pure salary ratio preserved at d=0.8
+  const solveMB = (rev, expDel, expNonDel, sDel, sNonDel, dRatio) => {
     const p = 0.1;
     const M_tgt = 0.5;
-    const pBase = rev - 1000 - 1000 - sDel - sNonDel;
+    const pBase = rev - expDel - expNonDel - sDel - sNonDel;
     const targetCoS = rev * M_tgt;
-    const trueBaseCoS = 1000 + sDel;
+    const trueBaseCoS = expDel + sDel;
     const denom = 1 - p * dRatio;
     const B_temp = (p * (pBase - targetCoS + trueBaseCoS)) / denom;
     const M_temp = targetCoS - trueBaseCoS - B_temp * dRatio;
@@ -1899,11 +1923,8 @@ test("Cat127.10 Dynamic Profit Share salary ratio (d) & rolling UK tax-year EA d
     return { M, B, B_del: B * dRatio, B_nonDel: B * (1 - dRatio) };
   };
 
-  const baseSol = solveMB(40000, salDelBase, salNonDelBase, baseRatio);
-  const effSalDel = salDelBase + dSalDel;
-  const effSalNonDel = salNonDelBase + dSalNonDel;
-  const effRatio = effSalDel / (effSalDel + effSalNonDel);
-  const scenSol = solveMB(50000, effSalDel, effSalNonDel, effRatio);
+  const baseSol = solveMB(40000, 1000, 1000, salDelBase, salNonDelBase, baseRatio);
+  const scenSol = solveMB(50000, 1000 + dExpDel, 1000 + dExpNonDel, salDelBase, salNonDelBase, baseRatio);
 
   const baseY2 = buildScenarioYear({
     directCostsMode: "Pass-through",
@@ -1943,12 +1964,11 @@ test("Cat127.10 Dynamic Profit Share salary ratio (d) & rolling UK tax-year EA d
   assert.equal(mutFull.scenarioMeta.psNonDel[0], Math.round(scenSol.B_nonDel));
   assert.equal(mutFull.scenarioMeta.psDel[0], Math.round(scenSol.B_del));
   assert.equal(mutFull.scenarioMeta.mCos[0], Math.round(scenSol.M));
-  assert.ok(Math.abs(mutFull.scenarioMeta.outgoingsSolveBase[0].d - effRatio) < 1e-6);
-  assert.equal(mutFull.rows[22].monthlyMath[0], Math.round(effSalNonDel + scenSol.B_nonDel));
+  assert.ok(Math.abs(mutFull.scenarioMeta.outgoingsSolveBase[0].d - baseRatio) < 1e-6);
+  assert.equal(mutFull.rows[22].monthlyMath[0], Math.round(salNonDelBase + scenSol.B_nonDel));
 
-  // Senior (Restricted): salariesDel redacted -> preserves preRatio cleanly without crashing
+  // Senior (Restricted): uses precompiledEmployeeDelta into Other expenses & matches non-restricted Profit Share 100%
   const redactedMeta = { ...outgoingsMeta, salariesDel: [], salariesNonDel: [] };
-  const seniorSol = solveMB(50000, effSalDel, effSalNonDel, baseRatio);
   const mutSenior = mutateFYDataForScenarios(baseY2, {
     confirmedJobs: new Set(["pipeline-50"]),
     disabledJobs: new Set(),
@@ -1960,7 +1980,7 @@ test("Cat127.10 Dynamic Profit Share salary ratio (d) & rolling UK tax-year EA d
     isSenior: true,
   });
   assert.ok(Math.abs(mutSenior.scenarioMeta.outgoingsSolveBase[0].d - baseRatio) < 1e-6);
-  assert.equal(mutSenior.scenarioMeta.psNonDel[0], Math.round(seniorSol.B_nonDel));
+  assert.equal(mutSenior.scenarioMeta.psNonDel[0], Math.round(scenSol.B_nonDel));
 
   // Part B: Rolling UK tax-year EA depletion & company-wide (eaClaimed / grossStaffCost) proration across two employees
   const eaRollModel = {
@@ -2080,14 +2100,19 @@ test("Cat127.10 Dynamic Profit Share salary ratio (d) & rolling UK tax-year EA d
   });
 
   // 2027-04 adds 15% ErNIC on £3,000 combined commission = £450 ErNIC -> total ErNIC £1,050 <= £1,200 April cap -> absorbed by EA in Apr!
-  // Then 2027-05 only has £150 EA remaining (vs £600 base), so £450 extra ErNIC hits P&L R62/R63 (60/40 split) & HMRC cash in May -> Jun!
-  const aprNetLoaded = (eaEval.pnlDelStaffByYm["2027-04"] || 0) + (eaEval.pnlNonDelStaffByYm["2027-04"] || 0);
-  const aprRawGross = (eaEval.empDelStaffByYm["2027-04"] || 0) + (eaEval.empNonDelStaffByYm["2027-04"] || 0);
-  const aprEaDelta = (eaEval.empEaDelByYm["2027-04"] || 0) + (eaEval.empEaNonDelByYm["2027-04"] || 0);
-  assert.equal(aprEaDelta, -450, "April £450 combined marginal ErNIC completely absorbed by EA headroom");
-  assert.equal(aprNetLoaded, Math.round((aprRawGross - 450) * 100) / 100);
+  // Employee commissions route into Other expenses (net of EA) and secondary base-staff EA shifts show on Staff costs in May!
+  const aprNetLoaded = Math.round(
+    ((eaEval.pnlDelExpByYm["2027-04"] || 0) +
+      (eaEval.pnlNonDelExpByYm["2027-04"] || 0) +
+      (eaEval.pnlDelStaffByYm["2027-04"] || 0) +
+      (eaEval.pnlNonDelStaffByYm["2027-04"] || 0)) * 100
+  ) / 100;
+  assert.equal(aprNetLoaded, 3000, "April net P&L impact reflects £3,450 gross commission cost minus £450 EA headroom absorbed");
+  assert.ok((eaEval.pnlDelExpByYm["2027-04"] || 0) > 0);
+  assert.ok((eaEval.pnlNonDelExpByYm["2027-04"] || 0) > 0);
 
   // Even though 2027-05 had zero commissions of its own, rolling EA depletion shifts £450 ErNIC cost into May (60% del = £270, 40% nonDel = £180)!
+  assert.equal(eaEval.pnlDelExpByYm["2027-05"], undefined);
   assert.equal(eaEval.empEaDelByYm["2027-05"], 270, "May delivery staff picks up 60% of shifted £450 EA depletion");
   assert.equal(eaEval.empEaNonDelByYm["2027-05"], 180, "May non-delivery staff picks up 40% of shifted £450 EA depletion");
   assert.equal(eaEval.pnlDelStaffByYm["2027-05"], 270);

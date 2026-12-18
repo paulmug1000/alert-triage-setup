@@ -448,6 +448,8 @@ export function computeSalariesRollups({
     let statutoryRecoveryModelled = 0;
     let deliveryStatutoryRecoveryModelled = 0;
     let nonDeliveryStatutoryRecoveryModelled = 0;
+    let empCommGrossStaffCost = 0;
+    let empCommDeliveryGrossStaffCost = 0;
 
     for (let eIdx = 0; eIdx < empContexts.length; eIdx++) {
       const ctx = empContexts[eIdx];
@@ -481,6 +483,14 @@ export function computeSalariesRollups({
 
       const hasManualBaseSalaryOverride =
         ctx.emp?.raw_scalars?._forecastOverrideMonths?.[mInfo.ym]?.manualBaseSalary !== undefined;
+      if (ctx.isSystemCommissionRow) {
+        const empGross =
+          (Number(eff.salary) || 0) +
+          (Number(eff.er_nic) || 0) +
+          (Number(eff.er_pension) || 0);
+        empCommGrossStaffCost += empGross;
+        empCommDeliveryGrossStaffCost += empGross * ctx.deliveryPct;
+      }
       if (fc.statutoryRecoveryAmount > 0 && !hasManualBaseSalaryOverride) {
         statutoryRecoveryModelled += fc.statutoryRecoveryAmount;
         deliveryStatutoryRecoveryModelled += fc.statutoryRecoveryAmount * ctx.deliveryPct;
@@ -588,6 +598,15 @@ export function computeSalariesRollups({
           : 1;
     const deliveryStatutoryRecovery = statutoryRecoveryClaimed * statRecovDelRatio;
     const nonDeliveryStatutoryRecovery = statutoryRecoveryClaimed - deliveryStatutoryRecovery;
+    const empCommNonDeliveryGrossStaffCost = empCommGrossStaffCost - empCommDeliveryGrossStaffCost;
+    const empCommNetDeliveryStaffCost =
+      grossStaffCost !== 0
+        ? empCommDeliveryGrossStaffCost - (eaClaimed / grossStaffCost) * empCommDeliveryGrossStaffCost
+        : 0;
+    const empCommNetNonDeliveryStaffCost =
+      grossStaffCost !== 0
+        ? empCommNonDeliveryGrossStaffCost - (eaClaimed / grossStaffCost) * empCommNonDeliveryGrossStaffCost
+        : 0;
 
     // Net Staff Cost split (`R62`, `R63`), adjusted for EA and HMRC statutory pay recovery
     const netDeliveryStaffCost =
@@ -668,6 +687,11 @@ export function computeSalariesRollups({
       statutoryRecoveryActualSource,
       deliveryStatutoryRecovery,
       nonDeliveryStatutoryRecovery,
+      empCommGrossStaffCost,
+      empCommDeliveryGrossStaffCost,
+      empCommNonDeliveryGrossStaffCost,
+      empCommNetDeliveryStaffCost,
+      empCommNetNonDeliveryStaffCost,
       hmrcPayableBeforeRecovery,
       hmrcPayable, // R71
       netPayCash, // R73

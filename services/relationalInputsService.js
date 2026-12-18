@@ -3447,7 +3447,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
             : null) ||
           null;
         if (matchedOut?.raw_scalars) {
-          for (const ik of ["_commissionProjectedByYm", "_commissionExclusiveRow", "_isCommissionPhasingRow", "_commissionPhasingBucket", "_fyVisibility"]) {
+          for (const ik of ["_commissionProjectedByYm", "_commissionExclusiveRow", "_isCommissionPhasingRow", "_commissionPhasingBucket", "_isEmployeeCommissionExpenseRow", "_employeeCommissionBucket", "_fyVisibility"]) {
             if (Object.prototype.hasOwnProperty.call(matchedOut.raw_scalars, ik)) {
               item.raw_scalars = { ...(item.raw_scalars || {}), [ik]: structuredClone(matchedOut.raw_scalars[ik]) };
             }

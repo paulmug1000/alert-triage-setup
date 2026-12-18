@@ -425,3 +425,42 @@ export function isCommissionPhasingOutgoingRow(row) {
   }
   return isCommissionPhasingExpenseLabel(row.category ?? row.name ?? "");
 }
+
+/**
+ * Matches auto-managed Employee commissions outgoing expense categories
+ * (`Employee commissions` and `Employee commissions (non-delivery)`).
+ * Client- and server-safe so both UI grids and backend engines stay aligned.
+ */
+export function isEmployeeCommissionExpenseLabel(name) {
+  const s = String(name || "").trim();
+  if (!s) return false;
+  return /^employee commissions(?:\s*\((?:non-delivery|delivery)\))?$/i.test(s);
+}
+
+/**
+ * Returns true if an outgoing/expense row is an auto-managed Employee commissions system row.
+ */
+export function isEmployeeCommissionOutgoingRow(row) {
+  if (!row || typeof row !== "object") return false;
+  const rs = row.raw_scalars && typeof row.raw_scalars === "object" ? row.raw_scalars : {};
+  if (row._isEmployeeCommissionExpenseRow || rs._isEmployeeCommissionExpenseRow || rs._employeeCommissionBucket) {
+    return true;
+  }
+  return isEmployeeCommissionExpenseLabel(row.category ?? row.name ?? "");
+}
+
+/**
+ * Matches any auto-managed commission outgoing expense category
+ * (`Commission phasing*` or `Employee commissions*`).
+ */
+export function isSystemManagedCommissionExpenseLabel(name) {
+  return isCommissionPhasingExpenseLabel(name) || isEmployeeCommissionExpenseLabel(name);
+}
+
+/**
+ * Returns true if an outgoing/expense row is any auto-managed commission system row
+ * (`Commission phasing*` or `Employee commissions*`).
+ */
+export function isSystemManagedCommissionOutgoingRow(row) {
+  return isCommissionPhasingOutgoingRow(row) || isEmployeeCommissionOutgoingRow(row);
+}

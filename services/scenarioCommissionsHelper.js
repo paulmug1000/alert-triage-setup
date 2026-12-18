@@ -525,6 +525,8 @@ export function evaluateScenarioCommissionsDeltas({
 
           let dEaDel = 0;
           let dEaNonDel = 0;
+          let dEmpCommExpDel = 0;
+          let dEmpCommExpNonDel = 0;
           if (meta && typeof meta === "object" && meta.hasRollupChain) {
             const baseEaAvail = Math.max(0, toNum(meta.eaAvailable, 0));
             const baseEaClaimed = Math.max(0, toNum(meta.eaClaimed, 0));
@@ -558,23 +560,43 @@ export function evaluateScenarioCommissionsDeltas({
 
             dEaDel = round2(-(scenEaAllocDel - baseEaAllocDel));
             dEaNonDel = round2(-(scenEaAllocNonDel - baseEaAllocNonDel));
+
+            const baseEmpDelGross = toNum(meta.baseEmpCommDelGross, 0);
+            const baseEmpNonDelGross = toNum(meta.baseEmpCommNonDelGross, 0);
+            const baseFactor = baseGross !== 0 ? 1 - baseEaClaimed / baseGross : 1;
+            const scenFactor = scenGross !== 0 ? 1 - scenEaClaimed / scenGross : 1;
+            dEmpCommExpDel = round2((baseEmpDelGross + dGrossDel) * scenFactor - baseEmpDelGross * baseFactor);
+            dEmpCommExpNonDel = round2((baseEmpNonDelGross + dGrossNonDel) * scenFactor - baseEmpNonDelGross * baseFactor);
           } else {
             prevBaseEaRem = null;
             prevScenEaRem = null;
+            dEmpCommExpDel = dGrossDel;
+            dEmpCommExpNonDel = dGrossNonDel;
           }
 
           const dLoadedDel = round2(dGrossDel + dEaDel);
           const dLoadedNonDel = round2(dGrossNonDel + dEaNonDel);
-          if (Math.abs(dLoadedDel) >= 0.005 || Math.abs(dGrossDel) >= 0.005 || Math.abs(dEaDel) >= 0.005) {
-            addFlatYm(out.pnlDelStaffByYm, ym, dLoadedDel);
-            addFlatYm(out.empDelStaffByYm, ym, dGrossDel);
-            addFlatYm(out.empEaDelByYm, ym, dEaDel);
+          const dStaffEaDel = round2(dLoadedDel - dEmpCommExpDel);
+          const dStaffEaNonDel = round2(dLoadedNonDel - dEmpCommExpNonDel);
+
+          if (Math.abs(dEmpCommExpDel) >= 0.005) {
+            addFlatYm(out.pnlDelExpByYm, ym, dEmpCommExpDel);
+            addNestedYm(out.expByCategoryDelByYm, ym, "Employee commissions", dEmpCommExpDel);
             out.hasAnyDelta = true;
           }
-          if (Math.abs(dLoadedNonDel) >= 0.005 || Math.abs(dGrossNonDel) >= 0.005 || Math.abs(dEaNonDel) >= 0.005) {
-            addFlatYm(out.pnlNonDelStaffByYm, ym, dLoadedNonDel);
-            addFlatYm(out.empNonDelStaffByYm, ym, dGrossNonDel);
-            addFlatYm(out.empEaNonDelByYm, ym, dEaNonDel);
+          if (Math.abs(dEmpCommExpNonDel) >= 0.005) {
+            addFlatYm(out.pnlNonDelExpByYm, ym, dEmpCommExpNonDel);
+            addNestedYm(out.expByCategoryNonDelByYm, ym, "Employee commissions (non-delivery)", dEmpCommExpNonDel);
+            out.hasAnyDelta = true;
+          }
+          if (Math.abs(dStaffEaDel) >= 0.005) {
+            addFlatYm(out.pnlDelStaffByYm, ym, dStaffEaDel);
+            addFlatYm(out.empEaDelByYm, ym, dStaffEaDel);
+            out.hasAnyDelta = true;
+          }
+          if (Math.abs(dStaffEaNonDel) >= 0.005) {
+            addFlatYm(out.pnlNonDelStaffByYm, ym, dStaffEaNonDel);
+            addFlatYm(out.empEaNonDelByYm, ym, dStaffEaNonDel);
             out.hasAnyDelta = true;
           }
         }
@@ -610,16 +632,14 @@ export function evaluateScenarioCommissionsDeltas({
         const dLoadedDel = round2(dGrossDel + dEaDel);
         const dLoadedNonDel = round2(dGrossNonDel + dEaNonDel);
 
-        if (Math.abs(dLoadedDel) >= 0.005 || Math.abs(dGrossDel) >= 0.005 || Math.abs(dEaDel) >= 0.005) {
-          addFlatYm(out.pnlDelStaffByYm, ym, dLoadedDel);
-          addFlatYm(out.empDelStaffByYm, ym, dGrossDel);
-          addFlatYm(out.empEaDelByYm, ym, dEaDel);
+        if (Math.abs(dLoadedDel) >= 0.005) {
+          addFlatYm(out.pnlDelExpByYm, ym, dLoadedDel);
+          addNestedYm(out.expByCategoryDelByYm, ym, "Employee commissions", dLoadedDel);
           out.hasAnyDelta = true;
         }
-        if (Math.abs(dLoadedNonDel) >= 0.005 || Math.abs(dGrossNonDel) >= 0.005 || Math.abs(dEaNonDel) >= 0.005) {
-          addFlatYm(out.pnlNonDelStaffByYm, ym, dLoadedNonDel);
-          addFlatYm(out.empNonDelStaffByYm, ym, dGrossNonDel);
-          addFlatYm(out.empEaNonDelByYm, ym, dEaNonDel);
+        if (Math.abs(dLoadedNonDel) >= 0.005) {
+          addFlatYm(out.pnlNonDelExpByYm, ym, dLoadedNonDel);
+          addNestedYm(out.expByCategoryNonDelByYm, ym, "Employee commissions (non-delivery)", dLoadedNonDel);
           out.hasAnyDelta = true;
         }
       }
@@ -704,12 +724,49 @@ export function evaluateScenarioCommissionsDeltas({
       const pre = commEntry.precompiledEmployeeDelta?.[state];
       if (!pre || typeof pre !== "object") continue;
 
+      for (const [ym, amt] of Object.entries(pre.pnlDelExp || {})) {
+        if (!isSafeKey(ym)) continue;
+        const d = round2(toNum(amt, 0));
+        if (Math.abs(d) >= 0.005) {
+          addFlatYm(out.pnlDelExpByYm, ym, d);
+          out.hasAnyDelta = true;
+        }
+      }
+      for (const [ym, amt] of Object.entries(pre.pnlNonDelExp || {})) {
+        if (!isSafeKey(ym)) continue;
+        const d = round2(toNum(amt, 0));
+        if (Math.abs(d) >= 0.005) {
+          addFlatYm(out.pnlNonDelExpByYm, ym, d);
+          out.hasAnyDelta = true;
+        }
+      }
+      for (const [ym, sub] of Object.entries(pre.expByCategoryDel || {})) {
+        if (!isSafeKey(ym) || !sub || typeof sub !== "object") continue;
+        for (const [nm, val] of Object.entries(sub)) {
+          if (!isSafeKey(nm)) continue;
+          const d = round2(toNum(val, 0));
+          if (Math.abs(d) >= 0.005) {
+            addNestedYm(out.expByCategoryDelByYm, ym, nm, d);
+            out.hasAnyDelta = true;
+          }
+        }
+      }
+      for (const [ym, sub] of Object.entries(pre.expByCategoryNonDel || {})) {
+        if (!isSafeKey(ym) || !sub || typeof sub !== "object") continue;
+        for (const [nm, val] of Object.entries(sub)) {
+          if (!isSafeKey(nm)) continue;
+          const d = round2(toNum(val, 0));
+          if (Math.abs(d) >= 0.005) {
+            addNestedYm(out.expByCategoryNonDelByYm, ym, nm, d);
+            out.hasAnyDelta = true;
+          }
+        }
+      }
       for (const [ym, amt] of Object.entries(pre.pnlDelStaff || {})) {
         if (!isSafeKey(ym)) continue;
         const d = round2(toNum(amt, 0));
         if (Math.abs(d) >= 0.005) {
           addFlatYm(out.pnlDelStaffByYm, ym, d);
-          addFlatYm(out.empDelStaffByYm, ym, d);
           out.hasAnyDelta = true;
         }
       }
@@ -718,7 +775,22 @@ export function evaluateScenarioCommissionsDeltas({
         const d = round2(toNum(amt, 0));
         if (Math.abs(d) >= 0.005) {
           addFlatYm(out.pnlNonDelStaffByYm, ym, d);
-          addFlatYm(out.empNonDelStaffByYm, ym, d);
+          out.hasAnyDelta = true;
+        }
+      }
+      for (const [ym, amt] of Object.entries(pre.empEaDel || {})) {
+        if (!isSafeKey(ym)) continue;
+        const d = round2(toNum(amt, 0));
+        if (Math.abs(d) >= 0.005) {
+          addFlatYm(out.empEaDelByYm, ym, d);
+          out.hasAnyDelta = true;
+        }
+      }
+      for (const [ym, amt] of Object.entries(pre.empEaNonDel || {})) {
+        if (!isSafeKey(ym)) continue;
+        const d = round2(toNum(amt, 0));
+        if (Math.abs(d) >= 0.005) {
+          addFlatYm(out.empEaNonDelByYm, ym, d);
           out.hasAnyDelta = true;
         }
       }

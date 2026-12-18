@@ -1991,11 +1991,19 @@ export async function evaluateClientAccountingCrossCheck(
   const outgNonOpExpenseByYm = createSafeMap_();
   const outgExpByYmCat = createSafeMap_();
   const outgCommPhasingOhByYm = createSafeMap_();
+  const outgEmpCommCosByYm = createSafeMap_();
+  const outgEmpCommOhByYm = createSafeMap_();
   const isCommissionPhasingItem_ = (item) => {
     if (!item || typeof item !== "object") return false;
     if (item?.raw_scalars?._isCommissionPhasingRow) return true;
     const nm = String(item?.name || "").trim().toLowerCase();
     return nm === "commission phasing" || nm === "commission phasing (non-delivery)";
+  };
+  const isEmployeeCommissionExpenseItem_ = (item) => {
+    if (!item || typeof item !== "object") return false;
+    if (item?.raw_scalars?._isEmployeeCommissionExpenseRow) return true;
+    const nm = String(item?.name || "").trim();
+    return /^employee commissions(?:\s*\((?:non-delivery|delivery)\))?$/i.test(nm);
   };
   const outgExpDelPctByNormCat = createSafeMap_();
 
@@ -2020,7 +2028,7 @@ export async function evaluateClientAccountingCrossCheck(
       !isNonOpExpenseRow
     ) continue;
 
-    if (isExpenseRow && !isDepreciationLabel_(item.name) && !isCommissionPhasingItem_(item)) {
+    if (isExpenseRow && !isDepreciationLabel_(item.name) && !isCommissionPhasingItem_(item) && !isEmployeeCommissionExpenseItem_(item)) {
       const expNk = normalizePlCategoryKey(item.name) || String(item.name || "").toLowerCase();
       if (expNk && !PROTOTYPE_KEYS.has(expNk)) {
         outgExpDelPctByNormCat[expNk] = useGpNo ? 0 : Math.max(0, Math.min(1, toNum_(item.delivery_pct)));
@@ -2060,6 +2068,15 @@ export async function evaluateClientAccountingCrossCheck(
           const ohPart = round2_(amt * (1 - delPct));
           if (Math.abs(ohPart) >= 0.005) {
             outgCommPhasingOhByYm[ym] = round2_((outgCommPhasingOhByYm[ym] || 0) + ohPart);
+          }
+        } else if (isEmployeeCommissionExpenseItem_(item)) {
+          const cosPart = round2_(amt * delPct);
+          const ohPart = round2_(amt - cosPart);
+          if (Math.abs(cosPart) >= 0.005) {
+            outgEmpCommCosByYm[ym] = round2_((outgEmpCommCosByYm[ym] || 0) + cosPart);
+          }
+          if (Math.abs(ohPart) >= 0.005) {
+            outgEmpCommOhByYm[ym] = round2_((outgEmpCommOhByYm[ym] || 0) + ohPart);
           }
         } else if (isDepreciationLabel_(item.name)) {
           const depCosPart = round2_(amt * delPct);
@@ -2274,8 +2291,13 @@ export async function evaluateClientAccountingCrossCheck(
     const outgContractors = round2_(outgContractorsByYm[ym] || 0);
     const pulseContractorsTotal = round2_(outgContractors + pulseJobDirectInStaff);
     const pulseTotalStaffRaw = round2_(pulseCosStaff + pulseOhStaff);
+    const outgEmpCommCos = !isYear0 ? round2_(outgEmpCommCosByYm[ym] || 0) : 0;
+    const outgEmpCommOh = !isYear0 ? round2_(outgEmpCommOhByYm[ym] || 0) : 0;
+    const outgEmpCommTotal = round2_(outgEmpCommCos + outgEmpCommOh);
     const pulsePayrollStaff = round2_(pulseTotalStaffRaw - pulseDivsInPl - pulseContractorsTotal - pulseMakingUpCos);
+    const pulsePayrollStaffForAcct = round2_(pulsePayrollStaff + outgEmpCommTotal);
     const pulseOhExpExclDep = round2_(pulseOhExp - pulseDepOh);
+    const pulseOhExpForAcct = round2_(pulseOhExpExclDep - outgEmpCommOh);
 
     // 2. Pulse Invoiced Revenue in month (FX-converted to home currency)
     const monthPulseInvs = pulseInvsByYm[ym] || [];
@@ -2322,7 +2344,7 @@ export async function evaluateClientAccountingCrossCheck(
     // 3. Phasing & Structural Bridges
     const pulseRevComparisonBase = isSummaryRevenueMode ? pulseRecognisedRev : pulseInvoicedNet;
     const revPhasingShift = isSummaryRevenueMode ? 0 : round2_(pulseRecognisedRev - pulseInvoicedNet);
-    const pulseRecognisedDirect = useGpNo ? 0 : round2_(pulseCosDirect - pulseDepCos);
+    const pulseRecognisedDirect = useGpNo ? 0 : round2_(pulseCosDirect - pulseDepCos - outgEmpCommCos);
     const cosPhasingShift = useGpNo
       ? 0
       : round2_(acctDirectCostsWithAdj - pulseRecognisedDirect);
@@ -2470,12 +2492,12 @@ export async function evaluateClientAccountingCrossCheck(
         : { status: "missing", pulseAmount: pulseRevComparisonBase, accountingAmount: null, variance: null },
       staff_costs: hasPl
         ? classifyCrossCheckCell({
-            pulseAmount: pulsePayrollStaff,
+            pulseAmount: pulsePayrollStaffForAcct,
             accountingAmount: acctPayrollStaff,
             isTimingExpected: Math.abs(empCommPhasingDelta) > CROSS_CHECK_TOLERANCE,
             signoff: getSignoff(ym, "pnl_line", "staff_costs"),
           })
-        : { status: "missing", pulseAmount: pulsePayrollStaff, accountingAmount: null, variance: null },
+        : { status: "missing", pulseAmount: pulsePayrollStaffForAcct, accountingAmount: null, variance: null },
       subcontractors_phasing: hasPl
         ? classifyCrossCheckCell({
             pulseAmount: pulseContractorsTotal,
@@ -2500,12 +2522,12 @@ export async function evaluateClientAccountingCrossCheck(
         : { status: "missing", pulseAmount: pulseRecognisedDirect, accountingAmount: null, variance: null },
       overheads_expenses: hasPl
         ? classifyCrossCheckCell({
-            pulseAmount: pulseOhExpExclDep,
+            pulseAmount: pulseOhExpForAcct,
             accountingAmount: useGpNo ? round2_(acctOverheadsWithAdj + acctDirectCostsWithAdj) : acctOverheadsWithAdj,
             isTimingExpected: Math.abs(outgCommPhasingOh) > CROSS_CHECK_TOLERANCE,
             signoff: getSignoff(ym, "pnl_line", "overheads_expenses"),
           })
-        : { status: "missing", pulseAmount: pulseOhExpExclDep, accountingAmount: null, variance: null },
+        : { status: "missing", pulseAmount: pulseOhExpForAcct, accountingAmount: null, variance: null },
       unmapped_accounts: {
         status: (pl?.unmappedAccounts?.length || 0) > 0 ? "unexplained_variance" : "aligned",
         count: pl?.unmappedAccounts?.length || 0,

@@ -30,7 +30,7 @@ import {
 import { logPmaActivity } from "./pmaLogger.js";
 import { sanitizeFormulaInput, stripSheetTextEscape } from "./userPermissions.js";
 import { toSheetDateFormat } from "../utils/helpers.js";
-import { isCommissionPhasingExpenseLabel } from "../utils/outgoingFyVisibilityHelpers.js";
+import { isSystemManagedCommissionExpenseLabel } from "../utils/outgoingFyVisibilityHelpers.js";
 import {
   computeBudgetEmployeeCostPm,
   parseStarterPlDate,
@@ -425,7 +425,7 @@ export async function pullBudgetSetupData({ clientName, masterSheetId }) {
     const row = outgGrid[r] || [];
     const name = String(row[0] || "").trim();
     if (!name) continue;
-    if (/^recharged expenses|^total\b|^non-operating|^profit share/i.test(name) || isCommissionPhasingExpenseLabel(name)) continue;
+    if (/^recharged expenses|^total\b|^non-operating|^profit share/i.test(name) || isSystemManagedCommissionExpenseLabel(name)) continue;
     const delRaw = parseYear0Number(row[4]);
     const deliveryPct = round2(delRaw <= 1 && delRaw > 0 ? delRaw * 100 : delRaw);
     const monthlyValues = {};

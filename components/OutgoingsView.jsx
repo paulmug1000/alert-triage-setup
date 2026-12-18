@@ -16,7 +16,7 @@ import {
   applyOptimisticCategoryReorder,
   applyOptimisticContractorReorder,
 } from "../utils/contractorCategoriesHelpers";
-import JobDetailModal from "./JobDetailModal";
+import PmaJobModalHost from "./jobs/PmaJobModalHost";
 import CellNoteIndicator from "./CellNoteIndicator";
 import EditClientSelector from "./EditClientSelector";
 import PlaceholderChoiceModal from "./PlaceholderChoiceModal";
@@ -3460,7 +3460,7 @@ export default function OutgoingsView({
         />
       )}
       {selectedJobForDetail && (
-        <JobDetailModal
+        <PmaJobModalHost
           isOpen={!!selectedJobForDetail}
           target={selectedJobForDetail}
           isAdmin={isAdmin}

@@ -150,7 +150,7 @@ function withMockedFrontendLoader(fn) {
     if (request === "next/dynamic") {
       return () => () => null;
     }
-    if (request === "./JobDetailModal" || request.endsWith("/JobDetailModal")) {
+    if (request === "./jobs/PmaJobModalHost" || request.endsWith("/PmaJobModalHost")) {
       return () => null;
     }
     if (request.endsWith("/hooks/useClientCommissions")) {
@@ -823,7 +823,7 @@ test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", asyn
     "CommissionsView must default to Agreements by deal"
   );
   assert.ok(pmaCommSrc.includes(".pma-comm-defaults-grid"), "CommissionsView must define responsive Defaults & aliases grid styles");
-  assert.ok(pmaCommSrc.includes("<JobDetailModal"), "CommissionsView must support opening JobDetailModal directly");
+  assert.ok(pmaCommSrc.includes("<PmaJobModalHost"), "CommissionsView must support opening PmaJobModalHost directly");
   assert.ok(portalJobsSrc.includes("modalOnly = false"), "PortalJobsView must support modalOnly direct job modal rendering");
 
   // Verify deleting final commission auto-closes JobCommissionsModal & avoids redundant reloads

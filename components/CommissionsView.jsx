@@ -3,7 +3,7 @@ import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import EditClientSelector from "./EditClientSelector";
 import JobCommissionsModal from "./JobCommissionsModal";
-import JobDetailModal from "./JobDetailModal";
+import PmaJobModalHost from "./jobs/PmaJobModalHost";
 import { useClientCommissions, COMMISSION_DOWNSTREAM_CACHE_TYPES } from "../hooks/useClientCommissions";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
@@ -2204,7 +2204,7 @@ export default function CommissionsView({
       )}
 
       {viewingJobTarget && (
-        <JobDetailModal
+        <PmaJobModalHost
           isOpen={Boolean(viewingJobTarget)}
           target={viewingJobTarget}
           isAdmin={isSysAdmin}

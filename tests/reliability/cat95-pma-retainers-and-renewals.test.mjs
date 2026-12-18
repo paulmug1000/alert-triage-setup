@@ -239,7 +239,7 @@ test("Cat95.3: Retainers UI components, modals, and backend endpoints enforce Ru
   assert.ok(!viewSrc.includes("kpi") && !viewSrc.includes("KPI"), "RetainersView must NOT include KPI boxes");
   assert.ok(viewSrc.includes("RetainerChangeSendDatesModal"), "RetainersView must wire RetainerChangeSendDatesModal");
   assert.ok(viewSrc.includes("AssignAccountingItemsModal"), "RetainersView must wire AssignAccountingItemsModal");
-  assert.ok(viewSrc.includes("JobDetailModal"), "RetainersView must wire JobDetailModal");
+  assert.ok(viewSrc.includes("PmaJobModalHost"), "RetainersView must wire PmaJobModalHost");
   assert.ok(viewSrc.includes("PulseNotesProvider"), "RetainersView must integrate PulseNotesProvider");
   assert.ok(viewSrc.includes("Add renewal to pipeline"), "RetainersView must provide one-click 'Add renewal to pipeline' action");
   assert.ok(viewSrc.includes('action: "add_new_job"') && viewSrc.includes('tabName: "Pipeline"'), "One-click renewal must call add_new_job on Pipeline");

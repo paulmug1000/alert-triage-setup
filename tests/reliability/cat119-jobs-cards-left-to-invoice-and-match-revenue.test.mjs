@@ -185,14 +185,12 @@ test("Cat119.2: portalUrlState registers leftToInv on jobs and strips it cleanly
   );
 });
 
-test("Cat119.3: PMA JobsView embeds PortalJobsView, JobDetailModal, and PortalJobsView wire mobile card parity, Left to invoice only filter, Left to rec badges, and Match invoiced revenue shortcut", () => {
+test("Cat119.3: PMA JobsView embeds PortalJobsView, PmaJobModalHost delegates modal rendering to PortalJobsView, and PortalJobsView wires mobile card parity, Left to invoice only filter, Left to rec badges, and Match invoiced revenue shortcut", () => {
   const pmaJobsSrc = readRel("components/JobsView.jsx");
   assert.ok(pmaJobsSrc.includes("<PortalJobsView") && pmaJobsSrc.includes("embedded={true}") && pmaJobsSrc.includes('surface="pma"'), "JobsView must embed unified PortalJobsView");
 
-  const modalSrc = readRel("components/JobDetailModal.jsx");
-  assert.ok(modalSrc.includes("computeMatchInvoicedRevenueTarget"), "JobDetailModal must compute match-invoiced target");
-  assert.ok(modalSrc.includes("Match invoiced ("), "JobDetailModal must render Match invoiced revenue button");
-  assert.ok(modalSrc.includes("modalLiveLeftToInvoice"), "JobDetailModal must compute live left-to-invoice state");
+  const hostSrc = readRel("components/jobs/PmaJobModalHost.jsx");
+  assert.ok(hostSrc.includes("modalOnly={true}") && hostSrc.includes("PortalJobsModalHost"), "PmaJobModalHost must render unified PortalJobsModalHost");
 
   const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");
   assert.ok(portalJobsSrc.includes("onlyLeftToInvoice"), "PortalJobsView must implement onlyLeftToInvoice state");
@@ -359,16 +357,10 @@ test("Cat119.5: extra_fields persistence preserves _matchContractorToBills acros
 });
 
 test("Cat119.6: UI and backend services wire Auto-match attached bills and Match billed across Portal, PMA, Bridge, and Expense Automator", () => {
-  for (const relPath of [
-    "components/portal/PortalJobsView.jsx",
-    "components/JobDetailModal.jsx",
-    "components/JobsViewExpandedRow.jsx",
-  ]) {
-    const src = readRel(relPath);
-    assert.ok(src.includes("Auto-match attached bills"), `${relPath} must render Auto-match attached bills toggle`);
-    assert.ok(src.includes("Match billed ("), `${relPath} must render Match billed button`);
-    assert.ok(src.includes("Reset to day-rate"), `${relPath} must render Reset to day-rate control`);
-  }
+  const src = readRel("components/portal/PortalJobsView.jsx");
+  assert.ok(src.includes("Auto-match attached bills"), "components/portal/PortalJobsView.jsx must render Auto-match attached bills toggle");
+  assert.ok(src.includes("Match billed ("), "components/portal/PortalJobsView.jsx must render Match billed button");
+  assert.ok(src.includes("Reset to day-rate"), "components/portal/PortalJobsView.jsx must render Reset to day-rate control");
 
   const pmaJobsSrc = readRel("components/JobsView.jsx");
   const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");

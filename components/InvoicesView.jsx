@@ -5,7 +5,7 @@ import { PmaInvoicesTableSkeleton, PortalTableSkeleton } from "./Skeleton";
 import InvoicesEditModal from "./InvoicesEditModal";
 import InvoicesNewJobModal from "./InvoicesNewJobModal";
 import EditClientSelector from "./EditClientSelector";
-import JobDetailModal from "./JobDetailModal";
+import PmaJobModalHost from "./jobs/PmaJobModalHost";
 import PlaceholderChoiceModal from "./PlaceholderChoiceModal";
 import PlaceholderPill, { isAutoPlaceholder } from "./PlaceholderPill";
 import PlaceInvoiceModal from "./PlaceInvoiceModal";
@@ -1076,7 +1076,7 @@ export default function InvoicesView({
         />
       )}
       {selectedJobForDetail && (
-        <JobDetailModal
+        <PmaJobModalHost
           isOpen={!!selectedJobForDetail}
           target={selectedJobForDetail}
           isAdmin={isAdmin}

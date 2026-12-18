@@ -214,6 +214,7 @@ export default function PortalJobsView({
   isSeniorRestricted = false,
   commissionsEnabled = true,
   onCommissionsChanged = null,
+  onJobDeleted = null,
   modalOnly = false,
   externalOpenJobTarget = null,
   onCloseExternalJobModal = null,
@@ -801,11 +802,13 @@ export default function PortalJobsView({
   const candidateTargetJobs = useMemo(() => {
     const currentKey = editingJob?.id !== undefined ? editingJob.id : editingJob?.rowNumber;
     const currentName = String(editingJob?.jobName || "").trim().toLowerCase();
+    const sourceTab = editingJob?.type || "Confirmed";
     const search = moveJobSearch.trim().toLowerCase();
     const allJobsList = Array.isArray(data?.jobs?.all)
       ? data.jobs.all
       : (Array.isArray(data?.jobs) ? data.jobs : []);
     return allJobsList.filter((j) => {
+      if ((j?.type || "Confirmed") !== sourceTab) return false;
       const jKey = j.id !== undefined ? j.id : j.rowNumber;
       if (jKey && currentKey && jKey === currentKey) return false;
       if (String(j.jobName || "").trim().toLowerCase() === currentName) return false;
@@ -2773,67 +2776,136 @@ export default function PortalJobsView({
       openedExternalKeyRef.current = null;
       return;
     }
-    if (!baseVisibleJobs) return;
+    if (!allGroupedJobs || !jobsData) return;
+
+    const targetSeriesId = String(externalOpenJobTarget.retainerSeriesId || "").trim();
+    const targetJobId = String(externalOpenJobTarget.jobId || externalOpenJobTarget.jobUuid || "").trim();
+    const rawCode = String(externalOpenJobTarget.projectCode || "").trim().toLowerCase();
+    const targetCode = ["-", "n/a", "none"].includes(rawCode) ? "" : rawCode;
+    const targetCustomer = String(
+      externalOpenJobTarget.customerName ||
+      externalOpenJobTarget.endClientName ||
+      (typeof externalOpenJobTarget.client === "string" ? externalOpenJobTarget.client : "") ||
+      ""
+    ).trim().toLowerCase();
+    const rawJobStr = String(externalOpenJobTarget.jobName || "").trim();
+    const strippedVarTag = rawJobStr.replace(/\s*\[VAR-RET:[^\]]*\]/i, "").trim();
+    const strippedMonthSuffix = strippedVarTag.replace(/\s+-\s+[A-Za-z]{3,9}\s+\d{2,4}$/, "").trim();
+    const rawStage = String(
+      externalOpenJobTarget.stage || externalOpenJobTarget.tabName || externalOpenJobTarget.type || ""
+    ).trim().toLowerCase();
+    const targetStage = rawStage === "pipeline" ? "pipeline" : rawStage === "confirmed" ? "confirmed" : "";
+    const targetRowNum =
+      Number(
+        externalOpenJobTarget.rowNum ??
+        externalOpenJobTarget.rowNumber ??
+        externalOpenJobTarget.confirmedRow ??
+        0
+      ) || null;
+
     const reqKey = String(
       externalOpenJobTarget.requestKey ||
-        externalOpenJobTarget.retainerSeriesId ||
-        externalOpenJobTarget.jobId ||
-        externalOpenJobTarget.jobName ||
+        targetSeriesId ||
+        targetJobId ||
+        (targetRowNum ? `${targetStage}:${targetRowNum}` : "") ||
+        rawJobStr ||
         ""
     );
     if (!reqKey || openedExternalKeyRef.current === reqKey) return;
 
-    const candidates = [...baseVisibleJobs, ...(Array.isArray(jobsData?.all) ? jobsData.all : [])];
-    const targetSeriesId = String(externalOpenJobTarget.retainerSeriesId || "").trim();
-    const targetJobId = String(externalOpenJobTarget.jobId || "").trim();
-    const targetCode = String(externalOpenJobTarget.projectCode || "").trim().toLowerCase();
-    const targetCustomer = String(externalOpenJobTarget.customerName || "").trim().toLowerCase();
-    const targetJobName = String(externalOpenJobTarget.jobName || "").trim().toLowerCase();
-    const targetRawJobName = String(externalOpenJobTarget.rawJobName || "").trim().toLowerCase();
-    const targetStage = String(externalOpenJobTarget.stage || "").trim().toLowerCase();
+    const candidates = [...allGroupedJobs, ...(Array.isArray(jobsData?.all) ? jobsData.all : [])];
+    const rowMatchesNum = (j) => {
+      if (!targetRowNum) return false;
+      if (Number(j?.rowNumber) === targetRowNum) return true;
+      if (Array.isArray(j?.varSeriesMonths) && j.varSeriesMonths.some((m) => Number(m?.rowNumber) === targetRowNum)) {
+        return true;
+      }
+      if (Array.isArray(j?.childRows) && j.childRows.some((r) => Number(r?.rowNumber) === targetRowNum)) {
+        return true;
+      }
+      return false;
+    };
+    const stageMatches = (j) => !targetStage || String(j?.type || "").trim().toLowerCase() === targetStage;
+    const pickBestMatch = (list) => {
+      if (!Array.isArray(list) || list.length === 0) return null;
+      const stageList = targetStage ? list.filter(stageMatches) : list;
+      const pool = stageList.length > 0 ? stageList : list;
+      if (targetRowNum) {
+        const byRow = pool.find(rowMatchesNum);
+        if (byRow) return byRow;
+      }
+      if (targetCustomer && rawJobStr) {
+        const targetLower = rawJobStr.toLowerCase();
+        const byCustName = pool.find(
+          (j) =>
+            String(j?.client || "").trim().toLowerCase() === targetCustomer &&
+            (String(j?.jobName || "").trim().toLowerCase() === targetLower ||
+              String(j?.seriesName || "").trim().toLowerCase() === targetLower)
+        );
+        if (byCustName) return byCustName;
+      }
+      return pool[0] || null;
+    };
 
     let matched = null;
     if (targetSeriesId) {
-      matched = candidates.find(
+      const seriesMatches = candidates.filter(
         (j) =>
           j?.retainerSeriesId === targetSeriesId ||
           (Array.isArray(j?.varSeriesMonths) && j.varSeriesMonths.some((m) => m?.retainerSeriesId === targetSeriesId))
       );
+      matched = pickBestMatch(seriesMatches);
     }
     if (!matched && targetJobId) {
-      matched = candidates.find(
+      const uuidMatches = candidates.filter(
         (j) =>
           j?.jobUuid === targetJobId ||
-          (Array.isArray(j?.varSeriesMonths) && j.varSeriesMonths.some((m) => m?.jobUuid === targetJobId))
+          (Array.isArray(j?.varSeriesMonths) && j.varSeriesMonths.some((m) => m?.jobUuid === targetJobId)) ||
+          (Array.isArray(j?.childRows) && j.childRows.some((r) => r?.jobUuid === targetJobId))
       );
+      matched = pickBestMatch(uuidMatches);
     }
     if (!matched && targetCode) {
       const codeMatches = candidates.filter(
         (j) => String(j?.projectCode || "").trim().toLowerCase() === targetCode
       );
-      matched =
-        codeMatches.find((j) => !targetStage || String(j?.type || "").trim().toLowerCase() === targetStage) ||
-        codeMatches[0] ||
-        null;
+      matched = pickBestMatch(codeMatches);
     }
-    if (!matched && (targetJobName || targetRawJobName)) {
-      const nameCandidates = [targetJobName, targetRawJobName].filter(Boolean);
-      const nameMatches = candidates.filter((j) => {
+    const nameCandidates = Array.from(
+      new Set(
+        [
+          rawJobStr.toLowerCase(),
+          String(externalOpenJobTarget.rawJobName || "").trim().toLowerCase(),
+          strippedVarTag.toLowerCase(),
+          strippedMonthSuffix.toLowerCase(),
+        ].filter(Boolean)
+      )
+    );
+    const matchesJobNames = (j) => {
+      const jNames = [
+        String(j?.seriesName || "").trim().toLowerCase(),
+        String(j?.jobName || "").trim().toLowerCase(),
+        ...(Array.isArray(j?.varSeriesMonths)
+          ? j.varSeriesMonths.map((m) => String(m?.jobName || "").trim().toLowerCase())
+          : []),
+      ].filter(Boolean);
+      return nameCandidates.some((targetN) => jNames.includes(targetN));
+    };
+    if (!matched && nameCandidates.length > 0) {
+      const customerNameMatches = candidates.filter((j) => {
         const jCust = String(j?.client || "").trim().toLowerCase();
         if (targetCustomer && jCust !== targetCustomer) return false;
-        const jNames = [
-          String(j?.seriesName || "").trim().toLowerCase(),
-          String(j?.jobName || "").trim().toLowerCase(),
-          ...(Array.isArray(j?.varSeriesMonths)
-            ? j.varSeriesMonths.map((m) => String(m?.jobName || "").trim().toLowerCase())
-            : []),
-        ].filter(Boolean);
-        return nameCandidates.some((targetN) => jNames.includes(targetN));
+        return matchesJobNames(j);
       });
-      matched =
-        nameMatches.find((j) => !targetStage || String(j?.type || "").trim().toLowerCase() === targetStage) ||
-        nameMatches[0] ||
-        null;
+      matched = pickBestMatch(customerNameMatches);
+    }
+    if (!matched && targetRowNum) {
+      const rowMatches = candidates.filter(rowMatchesNum);
+      matched = pickBestMatch(rowMatches);
+    }
+    if (!matched && nameCandidates.length > 0 && targetCustomer) {
+      const nameOnlyMatches = candidates.filter(matchesJobNames);
+      matched = pickBestMatch(nameOnlyMatches);
     }
 
     openedExternalKeyRef.current = reqKey;
@@ -2842,7 +2914,7 @@ export default function PortalJobsView({
     } else if (!isLoading) {
       onCloseExternalJobModalRef.current?.();
     }
-  }, [modalOnly, externalOpenJobTarget, baseVisibleJobs, jobsData?.all, isLoading]);
+  }, [modalOnly, externalOpenJobTarget, allGroupedJobs, jobsData, isLoading]);
 
   useEffect(() => {
     if (!modalOnly) {
@@ -3369,6 +3441,7 @@ export default function PortalJobsView({
       setCrmUnlockNote("");
       setCustomModalHeading(null);
       if (onRefresh) onRefresh();
+      onJobDeleted?.();
     } catch (err) {
       console.error("Delete job error:", err);
       setDeleteJobPrompt(null);
@@ -11507,8 +11580,9 @@ export default function PortalJobsView({
         const isPromptCrm = isCrmDeal(deleteJobPrompt, crmTool, crmDrives);
         const allJobsListForDelete = Array.isArray(data?.jobs?.all) ? data.jobs.all : [];
         const bulkSearch = bulkMoveSearch.trim().toLowerCase();
+        const sourceTab = deleteJobPrompt.type || "Confirmed";
         const bulkMoveCandidateJobs = allJobsListForDelete.filter((j) => {
-          if (!j || j.type !== "Confirmed") return false;
+          if (!j || (j.type || "Confirmed") !== sourceTab) return false;
           if (j.jobUuid && deleteJobPrompt.jobUuid && j.jobUuid === deleteJobPrompt.jobUuid) return false;
           if (j.rowNumber && deleteJobPrompt.rowNumber && j.rowNumber === deleteJobPrompt.rowNumber) return false;
           if (!bulkSearch) return true;
@@ -12107,8 +12181,11 @@ export default function PortalJobsView({
             } else {
               reloadCommissions({ silent: true });
             }
-            onRefresh?.();
-            onCommissionsChanged?.();
+            if (onCommissionsChanged) {
+              onCommissionsChanged(savedPayload);
+            } else {
+              onRefresh?.();
+            }
           }}
         />
       )}

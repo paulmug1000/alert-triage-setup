@@ -177,8 +177,8 @@ test("FE-W-M1..M6 & FE-W-L1..L3: Wave 4 PMA Core Views & Hooks contracts hold", 
   assert.match(portalJobs, /setExtLinkModalTarget\(\{[\s\S]*?rowNum/);
   assert.match(portalJobs, /const isReadOnly = Boolean\(isReadOnlyProp \|\| user\?\.isReadOnly\);/);
 
-  const expRow = readRel("components/JobsViewExpandedRow.jsx");
-  assert.match(expRow, /\{!auth\?\.user\?\.isReadOnly && \(/);
+  const pmaJobHost = readRel("components/jobs/PmaJobModalHost.jsx");
+  assert.match(pmaJobHost, /isReadOnly=\{isReadOnly\}/);
 
   assert.match(readRel("components/BudgetView.jsx"), /invalidateCachedClientData\(targetKey,\s*"budget"\)/);
   assert.match(readRel("components/OutgoingsView.jsx"), /invalidateCachedClientData\(.*?"outgoings"\)/);
@@ -209,9 +209,9 @@ test("FE-M-M1..M8 & FE-M-L1..L5: Wave 5 PMA Modals & Triage contracts hold", () 
   assert.match(revCheck, /setNotesEdits\(\{\}\)/);
   assert.match(revCheck, /setError\(err\.message \|\| "Failed to save note"\)/);
 
-  const jobDetail = readRel("components/JobDetailModal.jsx");
-  assert.match(jobDetail, /if \(isReadOnly\) return;/);
-  assert.match(jobDetail, /sanitizeSpreadsheetTerms/);
+  const pmaJobHostDetail = readRel("components/jobs/PmaJobModalHost.jsx");
+  assert.match(pmaJobHostDetail, /if \(isReadOnly\) return;/);
+  assert.match(pmaJobHostDetail, /sanitizeSpreadsheetTerms/);
 
   const retEdit = readRel("components/RetainersEditModal.jsx");
   assert.match(retEdit, /currentJobNameRef/);
@@ -242,7 +242,7 @@ test("FE-M-M1..M8 & FE-M-L1..L5: Wave 5 PMA Modals & Triage contracts hold", () 
     "components/RetainerAlertResolutionModal.jsx",
     "components/RetainerChangeSendDatesModal.jsx",
     "components/OutgoingsNewVendorModal.jsx",
-    "components/JobsNewJobModal.jsx",
+    "components/jobs/PmaJobModalHost.jsx",
   ]) {
     const src = readRel(rel);
     assert.match(src, /sanitizeSpreadsheetTerms/, `${rel} must sanitize non-admin errors`);

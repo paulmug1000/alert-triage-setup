@@ -7,7 +7,7 @@ import RetainerAlertResolutionModal from "./RetainerAlertResolutionModal";
 import RetainerSplitInvoiceModal from "./RetainerSplitInvoiceModal";
 import RetainerChangeSendDatesModal from "./RetainerChangeSendDatesModal";
 import NonAdminAlertListView from "./NonAdminAlertListView";
-import JobDetailModal from "./JobDetailModal";
+import PmaJobModalHost from "./jobs/PmaJobModalHost";
 import OutgoingsDetailModal from "./OutgoingsDetailModal";
 import InvoiceDetailsModal from "./InvoiceDetailsModal";
 import ExpenseDetailsModal from "./ExpenseDetailsModal";
@@ -5334,7 +5334,7 @@ export default function AlertSelectionView({
       )}
 
       {viewingJobTarget && (
-        <JobDetailModal
+        <PmaJobModalHost
           isOpen={Boolean(viewingJobTarget)}
           target={viewingJobTarget}
           isAdmin={isAdmin}

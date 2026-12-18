@@ -129,29 +129,26 @@ test("Cat117.4: JobsView embeds unified PortalJobsView handling mobile cards & v
   );
 });
 
-test("Cat117.5: JobsViewModals defensively enriches JobDetailModal target and JobDetailModal gates spreadsheet errors behind isSysAdmin", () => {
-  const modalsSrc = readRel("components/JobsViewModals.jsx");
+test("Cat117.5: PmaJobModalHost defensively enriches target via buildJobDetailModalTarget and gates spreadsheet errors behind isSysAdmin", () => {
+  const hostSrc = readRel("components/jobs/PmaJobModalHost.jsx");
   assert.ok(
-    modalsSrc.includes("const resolvedJobDetailTarget = useMemo("),
-    "JobsViewModals must memoize resolvedJobDetailTarget unconditionally"
+    hostSrc.includes("const resolvedJobDetailTarget = useMemo("),
+    "PmaJobModalHost must memoize resolvedJobDetailTarget unconditionally"
   );
   assert.ok(
-    modalsSrc.includes("buildJobDetailModalTarget(selectedJobForDetail, jobsClient)"),
-    "JobsViewModals must fall back to buildJobDetailModalTarget(selectedJobForDetail, jobsClient)"
+    hostSrc.includes("buildJobDetailModalTarget(target, matchedTenantClient)"),
+    "PmaJobModalHost must call buildJobDetailModalTarget(target, matchedTenantClient)"
   );
   assert.ok(
-    modalsSrc.includes("isOpen={Boolean(resolvedJobDetailTarget)}") &&
-      modalsSrc.includes("target={resolvedJobDetailTarget}"),
-    "JobsViewModals must pass resolvedJobDetailTarget to JobDetailModal"
-  );
-
-  const modalSrc = readRel("components/JobDetailModal.jsx");
-  assert.ok(
-    /isSysAdmin\s*\?\s*`Client spreadsheet not found for "\$\{name\}"/.test(modalSrc),
-    "JobDetailModal must gate the 'Client spreadsheet not found' message behind isSysAdmin (Rule 13)"
+    hostSrc.includes("externalOpenJobTarget={externalTarget}"),
+    "PmaJobModalHost must pass resolved externalTarget to PortalJobsModalHost"
   );
   assert.ok(
-    !/isAdmin\s*\?\s*`Client spreadsheet not found for/.test(modalSrc),
-    "JobDetailModal must not expose spreadsheet-not-found copy via broadened isAdmin"
+    /isSysAdmin\s*\?\s*`Client spreadsheet not found for "\$\{missingClientName\}"/.test(hostSrc),
+    "PmaJobModalHost must gate the 'Client spreadsheet not found' message behind isSysAdmin (Rule 13)"
+  );
+  assert.ok(
+    !/isAdmin\s*\?\s*`Client spreadsheet not found for/.test(hostSrc),
+    "PmaJobModalHost must not expose spreadsheet-not-found copy via broadened isAdmin"
   );
 });

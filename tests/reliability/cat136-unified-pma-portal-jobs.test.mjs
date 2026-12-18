@@ -324,3 +324,41 @@ test("Cat136.6: Mobile search-bar full-width input rule excludes checkboxes so c
     );
   }
 });
+
+test("Cat136.7: All 6 non-Jobs PMA screens use PmaJobModalHost and retired legacy job modal files are removed", () => {
+  for (const retiredRel of [
+    "components/JobDetailModal.jsx",
+    "components/JobsViewExpandedRow.jsx",
+    "components/JobsViewModals.jsx",
+    "components/JobsNewJobModal.jsx",
+  ]) {
+    assert.equal(
+      fs.existsSync(path.join(ROOT, retiredRel)),
+      false,
+      `Retired legacy file ${retiredRel} must be removed from disk`
+    );
+  }
+
+  for (const pmaScreen of [
+    "components/AlertSelectionView.jsx",
+    "components/TriageAnalysisView.jsx",
+    "components/InvoicesView.jsx",
+    "components/OutgoingsView.jsx",
+    "components/RetainersView.jsx",
+    "components/CommissionsView.jsx",
+  ]) {
+    const src = readRel(pmaScreen);
+    assert.ok(src.includes("PmaJobModalHost"), `${pmaScreen} must import and render PmaJobModalHost`);
+    assert.ok(!/\bJobDetailModal\b/.test(src), `${pmaScreen} must not reference retired JobDetailModal`);
+  }
+
+  const hostSrc = readRel("components/jobs/PmaJobModalHost.jsx");
+  assert.ok(
+    hostSrc.includes("<PulseNotesProvider") &&
+      hostSrc.includes("<PortalJobsModalHost") &&
+      hostSrc.includes("modalOnly={true}") &&
+      hostSrc.includes('surface="pma"') &&
+      !/[\u{1F300}-\u{1FAFF}]/u.test(hostSrc),
+    "PmaJobModalHost must wrap unified PortalJobsView (modalOnly, surface='pma') in PulseNotesProvider with zero emojis"
+  );
+});

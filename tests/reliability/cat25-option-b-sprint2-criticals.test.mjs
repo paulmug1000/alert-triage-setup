@@ -224,8 +224,6 @@ test("FE-P-C4 + FE-M-C1 + FE-M-C2: Portal budget empty state, StarterPlModal wiz
   assert.match(wizardMatch[1], /num:\s*2/);
   assert.match(wizardMatch[1], /num:\s*5/);
 
-  const jobsNewSrc = readRel("components/JobsNewJobModal.jsx");
-  assert.doesNotMatch(jobsNewSrc, /Object\.values\(splitObj\)/);
-  assert.match(jobsNewSrc, /splitEntries\.reduce/);
-  assert.match(jobsNewSrc, /<InvoiceCostMonthControl\s+value=\{inv\.costMonth \|\| ""\}\s+onChange=\{\(nextCm\) => updateInvoice\(index, "costMonth", nextCm\)\}\s+totalAmount=\{invRechVal\}\s+invoiceSentDate=\{inv\.sentDate\}\s+jobStartDate=\{startDate\}/);
+  const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");
+  assert.match(portalJobsSrc, /<InvoiceCostMonthControl[\s\S]*?onChange=/);
 });

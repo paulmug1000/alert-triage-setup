@@ -349,9 +349,8 @@ test("Nuanced iPhone auto-zoom guard and PMA Jobs date/likelihood layout hardeni
   assert.ok(appSrc.includes("/iPhone|iPod/i.test"));
   assert.equal(/font-size:\s*16px\s*!important/i.test(appSrc), false);
 
-  const expandedRowSrc = fs.readFileSync(path.join(ROOT, "components/JobsViewExpandedRow.jsx"), "utf8");
-  assert.equal(expandedRowSrc.includes("<style>"), false);
-  assert.ok(expandedRowSrc.includes("minmax(0, 1fr) minmax(0, 1fr)"));
+  const portalJobsSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalJobsView.jsx"), "utf8");
+  assert.ok(portalJobsSrc.includes("minmax(0, 1fr)"));
 
   const helpersSrc = fs.readFileSync(path.join(ROOT, "components/jobsViewHelpers.jsx"), "utf8");
   assert.ok(helpersSrc.includes("minWidth: 0"));

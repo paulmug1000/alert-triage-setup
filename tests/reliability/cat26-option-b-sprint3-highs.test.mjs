@@ -222,8 +222,11 @@ test("FE-W-H1..H5: JobsView move check, retry-loop guards, recon error card, Out
   assert.ok(portalJobsView.includes("!moveRes.ok || !moveData?.success"), "handleMoveInvoicesThenDelete / remove invoice aborts on failed move");
   assert.ok(jobsView.includes('typeof initialClient === "string"'));
 
-  const jobsModals = readRel("components/JobsViewModals.jsx");
-  assert.ok(jobsModals.includes('(j.tabName || "Confirmed") === sourceTab'), "Move target candidates restricted to sourceTab");
+  assert.ok(
+    portalJobsView.includes('(j?.type || "Confirmed") !== sourceTab') &&
+      portalJobsView.includes('(j.type || "Confirmed") !== sourceTab'),
+    "Move and bulk-delete target candidates restricted to sourceTab"
+  );
 
   const year0 = readRel("components/Year0EditView.jsx");
   assert.ok(year0.includes("dividendDetectAttemptedKeyRef"), "Year0EditView prevents infinite detect_dividends retry loop");

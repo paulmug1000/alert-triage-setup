@@ -11,7 +11,7 @@ import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms, formatSeen
 import JobMatchCard, { buildJobsFromRows } from "./JobMatchCard";
 import ExploreJobsModal from "./ExploreJobsModal";
 import OutgoingsContractorPickerModal from "./OutgoingsContractorPickerModal";
-import JobDetailModal from "./JobDetailModal";
+import PmaJobModalHost from "./jobs/PmaJobModalHost";
 import OutgoingsDetailModal from "./OutgoingsDetailModal";
 import InvoicesNewJobModal from "./InvoicesNewJobModal";
 import PlaceInvoiceModal from "./PlaceInvoiceModal";
@@ -3830,7 +3830,7 @@ export default function TriageAnalysisView({
 
         {/* Job Detail Modal for "View Job" */}
         {viewingJobTarget && (
-          <JobDetailModal
+          <PmaJobModalHost
             isOpen={!!viewingJobTarget}
             target={viewingJobTarget}
             onClose={(saved) => {

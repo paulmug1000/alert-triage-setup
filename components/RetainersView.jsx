@@ -8,7 +8,7 @@ import RetainerChangeSendDatesModal from "./RetainerChangeSendDatesModal";
 import InvoicesEditModal from "./InvoicesEditModal";
 import DirectCostsEditModal from "./DirectCostsEditModal";
 import AssignAccountingItemsModal from "./AssignAccountingItemsModal";
-import JobDetailModal from "./JobDetailModal";
+import PmaJobModalHost from "./jobs/PmaJobModalHost";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import EditClientSelector from "./EditClientSelector";
 import RetainerExpandedPanel from "./RetainerExpandedPanel";
@@ -394,6 +394,7 @@ function RetainersViewContent({
         jobName: jobObj.jobName,
         projectCode: cleanCode,
         jobUuid: jobObj.jobUuid || null,
+        retainerSeriesId: jobObj.retainerSeriesId || null,
         rowNum: jobObj.rowNum || jobObj.parentRowNum || null,
         tabName,
         clientId: retainersClient.clientId,
@@ -951,7 +952,7 @@ function RetainersViewContent({
         />
       )}
       {selectedJobForDetail && (
-        <JobDetailModal
+        <PmaJobModalHost
           isOpen={Boolean(selectedJobForDetail)}
           target={selectedJobForDetail}
           isAdmin={isSysAdmin}

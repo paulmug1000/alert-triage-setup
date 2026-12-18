@@ -1134,15 +1134,16 @@ test("Cat105.9: commission_payable_on_payment View job target & client-scoped Op
   );
   assert.equal(emptyTarget, null);
 
-  // 4. Source/wiring contracts for JobDetailModal, triage.jsx, AlertSelectionView, NonAdminAlertListView, CommissionsView
-  const jobDetailSrc = fs.readFileSync(path.join(ROOT, "components/JobDetailModal.jsx"), "utf8");
+  // 4. Source/wiring contracts for PmaJobModalHost, PortalJobsView, triage.jsx, AlertSelectionView, NonAdminAlertListView, CommissionsView
+  const pmaHostSrc = fs.readFileSync(path.join(ROOT, "components/jobs/PmaJobModalHost.jsx"), "utf8");
+  const portalJobsSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalJobsView.jsx"), "utf8");
   assert.ok(
-    jobDetailSrc.includes("targetRetainerSeriesId") && jobDetailSrc.includes("j.retainerSeriesId === targetRetainerSeriesId"),
-    "JobDetailModal must match retainerSeriesId in matchTargetJob"
+    portalJobsSrc.includes("targetSeriesId") && portalJobsSrc.includes("j?.retainerSeriesId === targetSeriesId"),
+    "PortalJobsView must match retainerSeriesId for externalOpenJobTarget"
   );
   assert.ok(
-    jobDetailSrc.includes('retainerSeriesId: target?.retainerSeriesId || ""'),
-    "JobDetailModal must include retainerSeriesId in targetKey"
+    pmaHostSrc.includes('retainerSeriesId: resolvedJobDetailTarget?.retainerSeriesId || ""'),
+    "PmaJobModalHost must include retainerSeriesId in targetKey"
   );
 
   const triageSrc = fs.readFileSync(path.join(ROOT, "pages/triage.jsx"), "utf8");

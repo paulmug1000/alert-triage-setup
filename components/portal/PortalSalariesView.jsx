@@ -239,12 +239,6 @@ export default function PortalSalariesView({
     });
   }, [defaultYear]);
 
-  const maxOutgoingsYear = useMemo(() => {
-    const k1 = Object.keys(outgoingsData?.headers || {}).length;
-    const k2 = Object.keys(fyLabels || {}).length;
-    return Math.max(3, k1, k2);
-  }, [outgoingsData?.headers, fyLabels]);
-
   const rawSymbol =
     (propCurrencySymbol && propCurrencySymbol !== "£" ? propCurrencySymbol : null) ||
     data?.currencySymbol ||
@@ -731,8 +725,8 @@ export default function PortalSalariesView({
       dividends: outgoingsData?.dividends || [],
       monthYms: outgoingsData?.monthYms || {},
       headers: outgoingsData?.headers || {},
-      selectedYear,
-      fyLabel: fyLabels?.[selectedYear] || `FY${selectedYear}`,
+      selectedYear: defaultYear,
+      fyLabel: fyLabels?.[defaultYear] || `FY${defaultYear}`,
       salaryIncreaseRuleCount: activeSalaryIncreaseRuleCount,
       tempAdjustmentCount: activeTempAdjustmentCount,
       thousandsSeparator,
@@ -746,7 +740,7 @@ export default function PortalSalariesView({
     outgoingsData?.dividends,
     outgoingsData?.monthYms,
     outgoingsData?.headers,
-    selectedYear,
+    defaultYear,
     fyLabels,
     activeSalaryIncreaseRuleCount,
     activeTempAdjustmentCount,
@@ -2194,46 +2188,6 @@ export default function PortalSalariesView({
             </button>
           </div>
         </div>
-
-        {/* Row 2: Financial Year Selector */}
-        {fyReady && (
-          <div
-            className="portal-subbar-row"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              flexWrap: "wrap",
-              gap: "8px 10px",
-              width: "100%",
-            }}
-          >
-            <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
-              <button
-                type="button"
-                onClick={() => setSelectedYear((prev) => Math.max(1, prev - 1))}
-                disabled={selectedYear <= 1}
-                aria-label="Previous year"
-                title="Previous year"
-                style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear > 1 ? "#0047AB" : "#94a3b8", cursor: selectedYear > 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
-              </button>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
-                {fyLabels[selectedYear]}
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedYear((prev) => Math.min(maxOutgoingsYear, prev + 1))}
-                disabled={selectedYear >= maxOutgoingsYear}
-                aria-label="Next year"
-                title="Next year"
-                style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < maxOutgoingsYear ? "#0047AB" : "#94a3b8", cursor: selectedYear < maxOutgoingsYear ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
-              </button>
-            </div>
-          </div>
-        )}
       </div>
 
       {/* 4 Summary KPI Cards */}
@@ -2368,7 +2322,7 @@ export default function PortalSalariesView({
             )}
           </div>
 
-          {/* Card 3: Selected FY people cost */}
+          {/* Card 3: Current FY people cost */}
           <div
             className="portal-kpi-card"
             style={{
@@ -2386,7 +2340,7 @@ export default function PortalSalariesView({
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
               <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
-                Selected FY people cost
+                Current FY people cost
               </span>
               <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600 }}>
                 {salariesKpis.selectedFy.fyLabel}
@@ -3541,7 +3495,7 @@ export default function PortalSalariesView({
                   }}
                 >
                   {hasDividends && salariesKpis
-                    ? `${formatMoney0(salariesKpis.selectedFy.dividendsTotal)} in ${fyLabels[selectedYear] || `FY${selectedYear}`}`
+                    ? `${formatMoney0(salariesKpis.selectedFy.dividendsTotal)} in ${fyLabels[defaultYear] || `FY${defaultYear}`}`
                     : "No dividends recorded"}
                 </span>
               </div>

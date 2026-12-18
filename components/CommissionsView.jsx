@@ -783,16 +783,6 @@ export default function CommissionsView({
           <div>
             <h1 style={{ margin: 0, fontSize: "20px", fontWeight: 700, color: "#1e293b", display: "flex", alignItems: "center", gap: "8px" }}>
               <span>Commissions</span>
-              {selectedClient && (
-                <span style={{ fontSize: "12px", fontWeight: 600, padding: "2px 8px", borderRadius: "999px", background: "#eef2ff", color: "#3730a3" }}>
-                  {agreements.length} active
-                </span>
-              )}
-              {selectedClient && data?.settings?.pnlRecognitionMode === "job_duration" && (
-                <span style={{ fontSize: "12px", fontWeight: 600, padding: "2px 8px", borderRadius: "999px", background: "#ecfdf5", color: "#065f46" }}>
-                  P&amp;L recognition: Spread across job duration
-                </span>
-              )}
             </h1>
             {selectedClient && (
               <div style={{ margin: "3px 0 0", fontSize: "14px", fontWeight: 600, color: "#0047AB" }}>

@@ -25,7 +25,6 @@ import { getSupabaseAdmin, fetchAllPagedRows } from "../services/supabaseClient.
 import { invalidateTenantKeyInfoCache, loadTenantKeyInfo, computeDualFyCalendars, computeFyCalendar } from "../services/tenantKeyInfoService.js";
 import { computeSalariesRollups } from "../services/calcEngine/salariesCalc.js";
 import { recalculateClientPureRelational } from "../services/calcEngine/pureRelationalCalcEngine.js";
-import { resolveDirectWriteContext_ } from "../services/relationalWorkspaceCore.js";
 import { checkAndSyncClientSheetBridge, waitForPendingOutboundSheetBridge } from "../services/clientSheetBridgeService.js";
 import { invalidatePmaClientCache } from "../services/cacheService.js";
 import { clearPortalFeatureFlagsMemoryCache } from "../services/portalDataService.js";
@@ -163,12 +162,26 @@ async function main() {
       });
       await invalidatePmaClientCache(c.client_sheet_id, c.master_sheet_id).catch(() => {});
       if (bridgeMode === "live" && c.client_sheet_id) {
-        const sbCtx = await resolveDirectWriteContext_({ clientName: c.client_name, spreadsheetId: c.client_sheet_id });
-        await checkAndSyncClientSheetBridge(sbCtx, {
+        const bridgeRes = await checkAndSyncClientSheetBridge(c.client_name, {
+          direction: "both",
           force: true,
           dirtyTabs: ["Outgoings", "OutgNotes", "Cash", "Performance", "Dashboard", "GPbyPL", "VAT"],
         });
-        await waitForPendingOutboundSheetBridge(sbCtx);
+        await waitForPendingOutboundSheetBridge(c.client_name);
+        if (bridgeRes?.inboundChanged) {
+          await recalculateClientPureRelational({
+            clientId: c.id,
+            clientName: c.client_name,
+            persist: true,
+            dirtyDomains: ["salaries", "outgoings", "cash"],
+          });
+          await checkAndSyncClientSheetBridge(c.client_name, {
+            direction: "outbound",
+            force: true,
+            dirtyTabs: ["Outgoings", "OutgNotes", "Cash", "Performance", "Dashboard", "GPbyPL", "VAT"],
+          });
+          await waitForPendingOutboundSheetBridge(c.client_name);
+        }
       }
       console.log(`  -> Applied recalculation${bridgeMode === "live" ? " & Google Sheet Bridge sync" : ""}.`);
     }

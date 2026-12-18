@@ -32,7 +32,11 @@ import {
   formatCleanFyLabel,
   isBudgetPerFyEnabled,
   mapBudgetColToCanonicalScalar,
+  normalizeAssumedDirectCostsByFy,
+  normalizeBudgetCommissionsByFy,
+  normalizeBudgetPlannedBonuses,
 } from "../utils/budgetCalcHelper.js";
+import { DEFAULT_MATERNITY_POLICY, normalizeMaternityPolicy } from "../utils/salaryAdjustmentCore.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { buildClientTargetsViewPayload } from "./budgetPmaService.js";
 import {
@@ -278,11 +282,14 @@ export function sanitizeViewDataForUser(result, sessionUser) {
       payrollTaxTable: _pt,
       payrollTaxTables: _pts,
       employmentAllowanceConfig: _eac,
+      statutoryRecoveryConfig: _src,
       ...restResult
     } = result;
     return {
       ...restResult,
       salaryIncreaseRules: [],
+      temporaryAdjustments: [],
+      plannedBonuses: [],
       budgetItemMetaByRow: safeMeta,
       ...(safeMetaByFy ? { budgetItemMetaByFyAndRow: safeMetaByFy } : {}),
       matrix: result.matrix.map((row, idx) => {
@@ -595,7 +602,18 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
       let salaryParityByFy = null;
       let profitSharePct = 0;
       let profitShareNone = true;
+      let profitShareAccrual = "None";
       let useGpMethod = true;
+      let showStaffCostsRatio = true;
+      let commissionsEnabled = true;
+      let temporaryAdjustments = [];
+      let statutoryRecoveryConfig = {
+        smallEmployersReliefEligible: false,
+        defaultMaternityPolicy: normalizeMaternityPolicy(DEFAULT_MATERNITY_POLICY),
+      };
+      let assumedDirectCostsByFy = {};
+      let commissionsAssumptionsByFy = {};
+      let plannedBonuses = [];
       let budgetItemMetaByRow = {};
       let budgetItemMetaByFyAndRow = null;
       let budgetYmLookups = null;
@@ -650,9 +668,32 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
               null,
           };
           profitSharePct = Number(tki.profit_share_pct) || 0;
-          profitShareNone = String(tki.profit_share_accrual || "None").trim().toLowerCase() === "none";
+          profitShareAccrual = String(tki.profit_share_accrual || "None").trim() || "None";
+          profitShareNone = profitShareAccrual.toLowerCase() === "none";
           useGpMethod = String(tki.use_gross_profit_method || "Yes").trim().toLowerCase() !== "no";
+          showStaffCostsRatio = String(tki?.portal_feature_flags?.showStaffCostsRatio ?? "Yes").trim().toLowerCase() !== "no";
+          commissionsEnabled = String(tki?.portal_feature_flags?.commissionsEnabled ?? "Yes").trim().toLowerCase() !== "no";
+          const tkiExtra = tki?.key_info_extra && typeof tki.key_info_extra === "object" ? tki.key_info_extra : {};
+          const serRaw = String(tkiExtra.smallEmployersReliefEligible ?? tki?.small_employers_relief_eligible ?? "No")
+            .trim()
+            .toLowerCase();
+          statutoryRecoveryConfig = {
+            smallEmployersReliefEligible: serRaw === "yes" || serRaw === "true" || serRaw === "1",
+            defaultMaternityPolicy: normalizeMaternityPolicy(tkiExtra.defaultMaternityPolicy || DEFAULT_MATERNITY_POLICY),
+          };
         }
+        temporaryAdjustments = Array.isArray(relBundle?.employeeAdjustments)
+          ? relBundle.employeeAdjustments.filter((a) => String(a?.scope || "").toLowerCase() === "budget")
+          : [];
+        assumedDirectCostsByFy = normalizeAssumedDirectCostsByFy(
+          relBundle?.rollups?._budgetRollups?.assumedDirectCostsByFy
+        );
+        commissionsAssumptionsByFy = normalizeBudgetCommissionsByFy(
+          relBundle?.rollups?._budgetRollups?.commissionsAssumptionsByFy
+        );
+        plannedBonuses = normalizeBudgetPlannedBonuses(
+          relBundle?.rollups?._budgetRollups?.plannedBonuses
+        );
         if (kiCtx && !kiCtx.data && (kiCtx.revenueFocus || kiCtx.directCostsMode)) {
           keyInfoRes = {
             data: {
@@ -828,7 +869,15 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         salaryParityByFy,
         profitSharePct,
         profitShareNone,
+        profitShareAccrual,
         useGpMethod,
+        showStaffCostsRatio,
+        commissionsEnabled,
+        temporaryAdjustments,
+        statutoryRecoveryConfig,
+        assumedDirectCostsByFy,
+        commissionsAssumptionsByFy,
+        plannedBonuses,
         budgetItemMetaByRow,
         budgetItemMetaByFyAndRow,
         clientTargets,

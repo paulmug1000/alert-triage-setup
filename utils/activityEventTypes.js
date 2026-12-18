@@ -105,3 +105,169 @@ export function matchesActivityEventType(ev, eventType) {
   if (!key || key === "all") return true;
   return classifyActivityEventType(ev) === key;
 }
+
+const GENERIC_ADMIN_ACTORS = new Set(["pma admin", "admin"]);
+const SYSTEM_OR_ANONYMOUS_ACTORS = new Set([
+  "",
+  "system",
+  "pulse system",
+  "system (scheduled sync)",
+  "system@cron",
+  "unknown",
+  "unknown user",
+  "user",
+  "anonymous",
+  "pma user",
+  "portal user",
+  "pma",
+]);
+const SELF_ACTOR_AUTH_ACTIONS = new Set([
+  "LOGIN_SUCCESS",
+  "USER_LOGIN",
+  "LOGIN_BLOCKED",
+  "LOGIN_FAILED",
+  "AUTH_CODE_REQUESTED",
+  "AUTH_LOCKED",
+  "PORTAL_ENTERED",
+  "SESSION_RETURN",
+  "LOGOUT",
+]);
+
+/**
+ * Build a fast, collision-safe lookup structure of Admin vs non-Admin identities
+ * from a directory user list.
+ */
+export function buildAdminActivityMatcher(users = []) {
+  const adminEmails = new Set();
+  const nonAdminEmails = new Set();
+  const rawAdminNames = new Set();
+  const nonAdminNames = new Set();
+
+  if (Array.isArray(users)) {
+    for (const u of users) {
+      if (!u || typeof u !== "object") continue;
+      const email = String(u.email || "").trim().toLowerCase();
+      const name = String(u.name || u.full_name || "").trim().toLowerCase();
+      const isUserAdmin = Boolean(
+        u.isAdmin || String(u.role || "").trim().toLowerCase() === "admin"
+      );
+
+      if (isUserAdmin) {
+        if (email && !SYSTEM_OR_ANONYMOUS_ACTORS.has(email)) {
+          adminEmails.add(email);
+        }
+        if (
+          name &&
+          !SYSTEM_OR_ANONYMOUS_ACTORS.has(name) &&
+          !GENERIC_ADMIN_ACTORS.has(name)
+        ) {
+          rawAdminNames.add(name);
+        }
+      } else {
+        if (email) nonAdminEmails.add(email);
+        if (name) nonAdminNames.add(name);
+      }
+    }
+  }
+
+  const uniqueAdminNames = new Set();
+  for (const name of rawAdminNames) {
+    if (!nonAdminNames.has(name)) {
+      uniqueAdminNames.add(name);
+    }
+  }
+
+  return { adminEmails, uniqueAdminNames, nonAdminEmails };
+}
+
+/**
+ * Determine whether an activity event was performed by an Admin user
+ * (or an unattributed "PMA Admin" / "Admin" PMA log), preserving automated syncs
+ * and non-admin user activity.
+ */
+export function isAdminActivityEvent(ev, matcher) {
+  if (!ev || typeof ev !== "object") return false;
+  if (String(ev.source || "").trim().toLowerCase() === "auto") return false;
+
+  const adminEmails = matcher?.adminEmails instanceof Set ? matcher.adminEmails : new Set();
+  const uniqueAdminNames = matcher?.uniqueAdminNames instanceof Set ? matcher.uniqueAdminNames : new Set();
+  const nonAdminEmails = matcher?.nonAdminEmails instanceof Set ? matcher.nonAdminEmails : new Set();
+
+  const details =
+    ev.structuredDetails && typeof ev.structuredDetails === "object"
+      ? ev.structuredDetails
+      : {};
+  const primaryActor = String(
+    ev.userEmail || ev.author || details.pmaUser || details.pulseUser || ""
+  )
+    .trim()
+    .toLowerCase();
+  const detailsUserEmail = String(details.userEmail || "").trim().toLowerCase();
+  const actionUpper = String(
+    ev.action || details.pmaAction || details.pulseAction || ""
+  )
+    .trim()
+    .toUpperCase();
+  const catUpper = String(ev.category || "").trim().toUpperCase();
+  const isSelfAuthOrPortalEvent =
+    SELF_ACTOR_AUTH_ACTIONS.has(actionUpper) ||
+    ((catUpper === "AUTH" || catUpper === "PORTAL" || catUpper === "SESSION") &&
+      !/^USER_(CREATED|UPDATED|DELETED|INVITED)$/.test(actionUpper));
+
+  // 1. Primary actor is an explicit email address
+  if (primaryActor.includes("@")) {
+    if (SYSTEM_OR_ANONYMOUS_ACTORS.has(primaryActor)) return false;
+    return adminEmails.has(primaryActor);
+  }
+
+  // 2. Generic admin fallback ("PMA Admin" / "Admin")
+  if (GENERIC_ADMIN_ACTORS.has(primaryActor)) {
+    if (detailsUserEmail.includes("@")) {
+      return adminEmails.has(detailsUserEmail);
+    }
+    return true;
+  }
+
+  // 3. Empty / system / anonymous actor
+  if (SYSTEM_OR_ANONYMOUS_ACTORS.has(primaryActor)) {
+    if (detailsUserEmail.includes("@")) {
+      return adminEmails.has(detailsUserEmail);
+    }
+    return false;
+  }
+
+  // 4. Primary actor is a non-empty display name
+  if (detailsUserEmail.includes("@")) {
+    return adminEmails.has(detailsUserEmail);
+  }
+
+  if (isSelfAuthOrPortalEvent) {
+    const detailsEmail = String(details.email || "").trim().toLowerCase();
+    if (detailsEmail.includes("@")) {
+      if (adminEmails.has(detailsEmail)) return true;
+      if (nonAdminEmails.has(detailsEmail)) return false;
+    }
+
+    const summaryStr = String(ev.summary || "");
+    const summaryEmailMatch = summaryStr.match(/\(([^()\s@]+@[^()\s@]+\.[^()\s@]+)\)/);
+    if (summaryEmailMatch) {
+      const se = summaryEmailMatch[1].trim().toLowerCase();
+      if (adminEmails.has(se)) return true;
+      if (nonAdminEmails.has(se)) return false;
+    }
+
+    const detailsRole = String(details.role || "").trim().toLowerCase();
+    if (detailsRole === "admin") return true;
+    if (detailsRole) return false;
+
+    if (typeof details.raw === "string") {
+      const rawRoleMatch = details.raw.match(/\bRole:\s*([^,\n]+)/i);
+      if (rawRoleMatch) {
+        return rawRoleMatch[1].trim().toLowerCase() === "admin";
+      }
+    }
+  }
+
+  if (uniqueAdminNames.has(primaryActor)) return true;
+  return false;
+}

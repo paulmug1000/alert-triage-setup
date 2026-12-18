@@ -1,0 +1,334 @@
+import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
+import { registerHooks } from "node:module";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import test from "node:test";
+import assert from "node:assert/strict";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      (specifier.startsWith("./") || specifier.startsWith("../")) &&
+      !path.extname(specifier) &&
+      context.parentURL?.startsWith("file:") &&
+      !context.parentURL.includes("/node_modules/")
+    ) {
+      const parentDir = path.dirname(fileURLToPath(context.parentURL));
+      const jsCandidate = path.resolve(parentDir, `${specifier}.js`);
+      if (fs.existsSync(jsCandidate)) {
+        return nextResolve(pathToFileURL(jsCandidate).href, context);
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+const { SYSTEM_VERSION } = await import("../../config/version.js");
+const {
+  DEMO_CLIENT_ALLOWLIST,
+  isAllowedDemoClientName,
+  generateDemoClientDataset,
+} = await import("../../services/demoClients/demoClientDataGenerator.js");
+const {
+  APPTEST_CRM_SHEET_ID,
+  buildApptestCrmSheetRows,
+  syncApptestDemoCrmSheet,
+} = await import("../../services/demoClients/demoClientCrmSheetService.js");
+const {
+  DEFAULT_DEMO_CLIENTS_CONFIG,
+  evaluateDemoRefreshDue,
+  evaluateFyRolloverWarning,
+} = await import("../../services/demoClients/demoClientRefreshService.js");
+
+test("Cat140.1: evaluateDemoRefreshDue enforces 1st closing balance & 4th roll-forward UK schedules with catch-up", () => {
+  resetOfflineHarness();
+
+  // Day 1 before 02:30 UK -> not due
+  const d1Early = evaluateDemoRefreshDue({
+    config: DEFAULT_DEMO_CLIENTS_CONFIG,
+    state: {},
+    londonParts: { year: 2027, month: 1, day: 1, hour: 1, minute: 45 },
+  });
+  assert.equal(d1Early.closingBalanceDue, false);
+  assert.equal(d1Early.rollforwardDue, false);
+
+  // Day 1 at 02:30 UK -> closingBalanceDue true, rollforwardDue false
+  const d1Due = evaluateDemoRefreshDue({
+    config: DEFAULT_DEMO_CLIENTS_CONFIG,
+    state: {},
+    londonParts: { year: 2027, month: 1, day: 1, hour: 2, minute: 30 },
+  });
+  assert.equal(d1Due.closingBalanceDue, true);
+  assert.equal(d1Due.rollforwardDue, false);
+  assert.equal(d1Due.currentYm, "2027-01");
+
+  // Day 2 catch-up if 1st did not run yet -> closingBalanceDue true
+  const d2CatchUp = evaluateDemoRefreshDue({
+    config: DEFAULT_DEMO_CLIENTS_CONFIG,
+    state: { lastClosingBalanceYm: "2026-12", lastRollforwardYm: "2026-12" },
+    londonParts: { year: 2027, month: 1, day: 2, hour: 10, minute: 0 },
+  });
+  assert.equal(d2CatchUp.closingBalanceDue, true);
+  assert.equal(d2CatchUp.rollforwardDue, false);
+
+  // Day 4 before 02:30 UK when closing balance already ran -> neither due yet
+  const d4Early = evaluateDemoRefreshDue({
+    config: DEFAULT_DEMO_CLIENTS_CONFIG,
+    state: { lastClosingBalanceYm: "2027-01", lastRollforwardYm: "2026-12" },
+    londonParts: { year: 2027, month: 1, day: 4, hour: 2, minute: 15 },
+  });
+  assert.equal(d4Early.closingBalanceDue, false);
+  assert.equal(d4Early.rollforwardDue, false);
+
+  // Day 4 at 02:35 UK -> rollforwardDue true
+  const d4Due = evaluateDemoRefreshDue({
+    config: DEFAULT_DEMO_CLIENTS_CONFIG,
+    state: { lastClosingBalanceYm: "2027-01", lastRollforwardYm: "2026-12" },
+    londonParts: { year: 2027, month: 1, day: 4, hour: 2, minute: 35 },
+  });
+  assert.equal(d4Due.rollforwardDue, true);
+  assert.equal(d4Due.reason, "scheduled_4th_uk");
+
+  // Day 6 catch-up if 4th missed
+  const d6CatchUp = evaluateDemoRefreshDue({
+    config: DEFAULT_DEMO_CLIENTS_CONFIG,
+    state: { lastClosingBalanceYm: "2027-01", lastRollforwardYm: "2026-12" },
+    londonParts: { year: 2027, month: 1, day: 6, hour: 9, minute: 0 },
+  });
+  assert.equal(d6CatchUp.rollforwardDue, true);
+  assert.equal(d6CatchUp.reason, "catchup_rollforward");
+
+  // Already ran for current month -> nothing due
+  const done = evaluateDemoRefreshDue({
+    config: DEFAULT_DEMO_CLIENTS_CONFIG,
+    state: { lastClosingBalanceYm: "2027-01", lastRollforwardYm: "2027-01" },
+    londonParts: { year: 2027, month: 1, day: 6, hour: 9, minute: 0 },
+  });
+  assert.equal(done.anyDue, false);
+
+  // Disabled config (unless forced)
+  const disabled = evaluateDemoRefreshDue({
+    config: { ...DEFAULT_DEMO_CLIENTS_CONFIG, enabled: false },
+    state: {},
+    londonParts: { year: 2027, month: 1, day: 6, hour: 9, minute: 0 },
+  });
+  assert.equal(disabled.anyDue, false);
+  const forced = evaluateDemoRefreshDue({
+    config: { ...DEFAULT_DEMO_CLIENTS_CONFIG, enabled: false },
+    state: {},
+    londonParts: { year: 2027, month: 1, day: 6, hour: 9, minute: 0 },
+    force: true,
+  });
+  assert.equal(forced.closingBalanceDue, true);
+  assert.equal(forced.rollforwardDue, true);
+});
+
+test("Cat140.2: evaluateFyRolloverWarning highlights manual FY rollover without mutating tenantKeyInfo", () => {
+  const keyInfo = { fy_start_date: "1-Apr-2025", fy_count: 3 };
+  const before = JSON.stringify(keyInfo);
+
+  // Dec 2026 inside Apr 2025..Mar 2028 (FY27 & FY28 both covered) -> ok
+  const midRes = evaluateFyRolloverWarning({ tenantKeyInfo: keyInfo, nowDate: new Date("2026-12-18T12:00:00Z") });
+  assert.equal(midRes.status, "ok");
+  assert.equal(midRes.requiresManualRollover, false);
+  assert.equal(midRes.currentFyLabel, "FY27");
+  assert.equal(midRes.nextFyLabel, "FY28");
+
+  // Jan 2028 in final FY (Apr 2027..Mar 2028) -> Next FY outside 3-FY window -> action_required
+  const edgeRes = evaluateFyRolloverWarning({ tenantKeyInfo: keyInfo, nowDate: new Date("2028-01-15T12:00:00Z") });
+  assert.equal(edgeRes.status, "action_required");
+  assert.equal(edgeRes.requiresManualRollover, true);
+  assert.match(edgeRes.message, /Manual financial year rollover required/i);
+
+  // Input never mutated
+  assert.equal(JSON.stringify(keyInfo), before);
+});
+
+test("Cat140.3: Full simulation passes all 12 checks for both APPTEST and Ayefour Design", () => {
+  assert.deepEqual([...DEMO_CLIENT_ALLOWLIST], ["APPTEST", "Ayefour Design"]);
+  assert.equal(isAllowedDemoClientName("apptest"), true);
+  assert.equal(isAllowedDemoClientName("Ayefour Design"), true);
+  assert.equal(isAllowedDemoClientName("Production Client Ltd"), false);
+
+  const sharedLeadSources = ["Referral", "Website / Inbound", "LinkedIn", "Existing Client Expansion", "Partner Network"];
+  const sharedProductLines = ["PL1 - Strategy", "PL2 - Execution", "PL3 - AI Delivery"];
+
+  const apptest = generateDemoClientDataset({
+    clientId: "8d727f9d-7158-478e-a71e-d32a393fb456",
+    clientName: "APPTEST",
+    tenantKeyInfo: {
+      fy_start_date: "1-Apr-2025",
+      fy_count: 3,
+      revenue_or_income_mode: "Revenue",
+      direct_costs_mode: "Contractors",
+      cashflow_contractors_method: "Notes metadata",
+      making_up_cos_pct: 0.5,
+      profit_share_pct: 0,
+      vat_rate: 0.2,
+      vat_quarters: "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec",
+      vat_payment_scheme: "Accrual",
+      tax_payment_method: "Standard",
+      corporation_tax_rate: 0.25,
+      lead_sources: sharedLeadSources,
+      product_lines: sharedProductLines,
+    },
+    nowDate: new Date("2026-12-18T12:00:00Z"),
+    mode: "full_rebuild",
+  });
+
+  assert.equal(apptest.validation.allPassed, true, `APPTEST failed: ${JSON.stringify(apptest.validation.checks)}`);
+  assert.equal(apptest.pipelineSnapshots.length, 20);
+  // Check FY26 backfill transactions exist alongside current FY past months
+  const hasFy26Tx = apptest.periodTransactions.some((t) => String(t.period_ym).startsWith("2025-") || String(t.period_ym) <= "2026-03");
+  assert.equal(hasFy26Tx, true, "APPTEST should backfill FY26 expense transactions");
+  // Check Making up CoS is ZERO on APPTEST
+  const apptestR112 = apptest.outgoingItems.find((o) => Number(o.sheet_row_num) === 112);
+  assert.equal(apptestR112?.monthly_ym_amounts?.["2027-06"], "ZERO");
+  // Late-stage pipeline in current month exists & past pipeline zero
+  const apptestCurMonthPipe = apptest.jobs.filter((j) => j.tab_type === "pipeline" && String(j.start_date).includes("Dec-26"));
+  assert.ok(apptestCurMonthPipe.length >= 1, "APPTEST should include small late-stage pipeline in current month");
+
+  const ayefour = generateDemoClientDataset({
+    clientId: "28f2da61-4040-467c-a380-90538078f8ef",
+    clientName: "Ayefour Design",
+    tenantKeyInfo: {
+      fy_start_date: "1-Apr-2025",
+      fy_count: 3,
+      revenue_or_income_mode: "Income",
+      direct_costs_mode: "Pass-through",
+      cashflow_contractors_method: "Cell values",
+      making_up_cos_pct: 0.5,
+      profit_share_pct: 0.1,
+      vat_rate: 0.2,
+      vat_quarters: "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec",
+      vat_payment_scheme: "Accrual",
+      tax_payment_method: "Standard",
+      corporation_tax_rate: 0.25,
+      lead_sources: sharedLeadSources,
+      product_lines: sharedProductLines,
+    },
+    nowDate: new Date("2026-12-18T12:00:00Z"),
+    mode: "full_rebuild",
+  });
+
+  assert.equal(ayefour.validation.allPassed, true, `Ayefour failed: ${JSON.stringify(ayefour.validation.checks)}`);
+  assert.ok(ayefour.validation.metrics.makingUpCosFutureMonthsActive > 0, "Ayefour Design must activate Making up CoS in future months");
+  const ayefourR112 = ayefour.outgoingItems.find((o) => Number(o.sheet_row_num) === 112);
+  assert.equal(ayefourR112?.monthly_ym_amounts?.["2026-11"], "ZERO", "Ayefour past Actual months must disable Making up CoS with ZERO");
+  assert.equal(ayefourR112?.monthly_ym_amounts?.["2027-06"], undefined, "Ayefour future forecast months should leave R112 blank so Making up CoS computes");
+  assert.equal(ayefour.pipelineSnapshots.length, 20);
+  const ayefourHasFy26Tx = ayefour.periodTransactions.some((t) => String(t.period_ym) <= "2026-03");
+  assert.equal(ayefourHasFy26Tx, true, "Ayefour Design should backfill FY26 expense transactions");
+});
+
+test("Cat140.4: External Google Sheet CRM builder sanitizes formula inputs and restricts to APPTEST", async () => {
+  const rows = buildApptestCrmSheetRows([
+    {
+      tab_type: "pipeline",
+      copied_to_confirmed: "",
+      customer_name: "=CMD|'/C calc'!A0",
+      job_name: "+1+1",
+      job_type: "Project",
+      revenue: 18500,
+      direct_costs: 0,
+      start_date: "01-Feb-27",
+      end_date: "28-Feb-27",
+      likelihood_pct: 0.75,
+      lead_source: "@SUM(1,2)",
+      date_confirmed: "-12-Dec-26",
+      product_line: "PL1 - Strategy",
+    },
+    {
+      tab_type: "confirmed",
+      customer_name: "Should Ignore",
+      job_name: "Confirmed Job",
+      revenue: 5000,
+    },
+  ]);
+
+  assert.equal(rows.length, 1);
+  assert.ok(String(rows[0][0]).startsWith("'="));
+  assert.ok(String(rows[0][1]).startsWith("'+"));
+  assert.ok(String(rows[0][9]).startsWith("'@"));
+  assert.ok(String(rows[0][10]).startsWith("'-"));
+  assert.equal(rows[0][7], "75%");
+  assert.equal(rows[0][8], "Negotiation");
+
+  const dryRes = await syncApptestDemoCrmSheet({
+    ctx: { clientName: "APPTEST" },
+    pipelineJobs: [
+      {
+        tab_type: "pipeline",
+        customer_name: "Northbridge Health",
+        job_name: "Advisory Sprint",
+        revenue: 12000,
+        likelihood_pct: 0.5,
+      },
+    ],
+    dryRun: true,
+  });
+  assert.equal(dryRes.ok, true);
+  assert.equal(dryRes.dryRun, true);
+  assert.equal(dryRes.spreadsheetId, APPTEST_CRM_SHEET_ID);
+  assert.equal(dryRes.rowCount, 1);
+
+  await assert.rejects(
+    () => syncApptestDemoCrmSheet({ ctx: { clientName: "Ayefour Design" }, pipelineJobs: [], dryRun: true }),
+    /restricted to APPTEST/i
+  );
+});
+
+test("Cat140.5: API, Cron, Navigation, Security, Stage 7C, Test Tagging, and Version contracts", () => {
+  const apiSrc = fs.readFileSync(path.join(rootDir, "pages/api/pma/demo-clients.js"), "utf8");
+  assert.match(apiSrc, /resolveLiveSessionUser/);
+  assert.match(apiSrc, /canAccessPma/);
+  assert.match(apiSrc, /isReadOnlySession/);
+  assert.match(apiSrc, /installSheetIdBoundary/);
+  assert.match(apiSrc, /checkRateLimit/);
+  assert.match(apiSrc, /assertTrustedOrigin/);
+  assert.match(apiSrc, /isAllowedDemoClientName/);
+
+  const cronSrc = fs.readFileSync(path.join(rootDir, "pages/api/cron.js"), "utf8");
+  assert.match(cronSrc, /onlyDemoRefresh/);
+  assert.match(cronSrc, /runScheduledDemoClientsCronSweep/);
+  assert.match(cronSrc, /DEMO_REFRESH_INFLIGHT_KEY/);
+
+  const viewSrc = fs.readFileSync(path.join(rootDir, "components/DemoClientsView.jsx"), "utf8");
+  for (const forbidden of ["clientSheetId", "masterSheetId", "reconSheetId", "automationCommanderSheetId", "cleanSheetId", "ws_"]) {
+    assert.equal(viewSrc.includes(forbidden), false, `DemoClientsView.jsx must satisfy Stage 7C (no ${forbidden})`);
+  }
+
+  const navSrc = fs.readFileSync(path.join(rootDir, "components/NavShell.jsx"), "utf8");
+  assert.match(navSrc, /key:\s*"demoClients"/);
+  assert.match(navSrc, /label:\s*"Demo clients"/);
+  assert.match(navSrc, /onDemoClients/);
+
+  const triageSrc = fs.readFileSync(path.join(rootDir, "pages/triage.jsx"), "utf8");
+  assert.match(triageSrc, /DemoClientsView/);
+  assert.match(triageSrc, /activeNav === "demoClients" && isAdmin/);
+  assert.match(triageSrc, /handleNavDemoClients/);
+
+  const titleSrc = fs.readFileSync(path.join(rootDir, "utils/pmaPageTitle.js"), "utf8");
+  assert.match(titleSrc, /case "demoClients":\s*return isAdmin \? "PMA - Demo clients" : "PMA - Home"/);
+
+  const notifierSrc = fs.readFileSync(path.join(rootDir, "services/dailyAlertsNotifier.js"), "utf8");
+  const watchdogSrc = fs.readFileSync(path.join(rootDir, "services/systemHealthWatchdog.js"), "utf8");
+  const burnInSrc = fs.readFileSync(path.join(rootDir, "services/phase9BurnInWatchdogService.js"), "utf8");
+  const homeSrc = fs.readFileSync(path.join(rootDir, "components/HomeView.jsx"), "utf8");
+  assert.match(notifierSrc, /ayefour/);
+  assert.match(watchdogSrc, /ayefour/);
+  assert.match(burnInSrc, /ayefour/);
+  assert.match(homeSrc, /ayefour/i);
+  assert.match(homeSrc, /Test client health warning \(APPTEST\)/);
+
+  const refreshSvcSrc = fs.readFileSync(
+    path.join(rootDir, "services/demoClients/demoClientRefreshService.js"),
+    "utf8"
+  );
+  assert.match(refreshSvcSrc, /snapshotsRes\?\.snapshots/);
+
+  assert.ok(Number.parseFloat(SYSTEM_VERSION) >= 2.881, `Expected bumped SYSTEM_VERSION >= 2.881, got ${SYSTEM_VERSION}`);
+});

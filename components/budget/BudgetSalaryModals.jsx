@@ -2581,6 +2581,24 @@ export function CopyBudgetSectionModal({
             </div>
           )}
 
+          {section === "expense" &&
+            preview?.targetFyHasBudgetCommissions &&
+            (preview?.sourceItems || []).some((it) => it.isCommissionLikeCategory) && (
+              <div
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: "6px",
+                  background: "#fffbeb",
+                  border: "1px solid #fde68a",
+                  color: "#92400e",
+                  fontSize: "12px",
+                  lineHeight: 1.45,
+                }}
+              >
+                <strong>Duplicate commission guard:</strong> Assumed commissions are enabled in {resolvedTargetLabel}. The source list contains commission-related categories (such as Commissions, Referral fees, Introducer fees, or Finder&apos;s fees) — review after copying so they are not double-counted.
+              </div>
+            )}
+
           {/* Live Copy Preview */}
           <div style={{ borderTop: "1px solid #e2e8f0", paddingTop: "12px", display: "flex", flexDirection: "column", gap: "12px" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>

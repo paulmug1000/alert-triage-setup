@@ -45,7 +45,15 @@ import {
   monthStartSerial,
 } from "./jobVectors.js";
 import { computeSalariesRollups } from "./salariesCalc.js";
-import { isBudgetPerFyEnabled, isPerFyBudgetSection } from "../../utils/budgetCalcHelper.js";
+import {
+  SYSTEM_BUDGET_COMM_DELIVERY_NAME,
+  SYSTEM_BUDGET_COMM_NONDELIVERY_NAME,
+  isBudgetPerFyEnabled,
+  isPerFyBudgetSection,
+  isSystemBudgetCommissionExpenseItem,
+  normalizeAssumedDirectCostsByFy,
+  normalizeBudgetCommissionsByFy,
+} from "../../utils/budgetCalcHelper.js";
 import {
   buildCanonicalStatementSkeletonRows,
   buildCanonicalVatSkeletonRows,
@@ -1867,6 +1875,11 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       perFyListsEnabled: Boolean(nbToFindRow?.budget_rollups?.perFyListsEnabled),
       salaryParityMinFyStartYm: nbToFindRow?.budget_rollups?.salaryParityMinFyStartYm || undefined,
       salaryParityByFy: nbToFindRow?.budget_rollups?.salaryParityByFy || null,
+      assumedDirectCostsByFy: nbToFindRow?.budget_rollups?.assumedDirectCostsByFy || null,
+      commissionsAssumptionsByFy: nbToFindRow?.budget_rollups?.commissionsAssumptionsByFy || null,
+      plannedBonuses: Array.isArray(nbToFindRow?.budget_rollups?.plannedBonuses)
+        ? nbToFindRow.budget_rollups.plannedBonuses
+        : [],
     });
   } else {
     budgetResult = {
@@ -4251,8 +4264,11 @@ async function executeRecalculateClientPureRelational_({
     }
   }
 
-  // Keep `pulse_budget_items.fy_totals` in sync (Bridge 3-FY window, including unpinned sheet_row_num = null items)
+  // Keep `pulse_budget_items.fy_totals` & Phase 2 system mirror rows in sync
   const budgetItemUpdates = [];
+  const budgetItemMonthlyPatches = [];
+  const budgetSystemInserts = [];
+  const budgetSystemDeleteIds = [];
   if (needBudRollup) {
     const perFyBudItems = isBudgetPerFyEnabled(inputs.budgetItems, budgetRollupPatch);
     const bridgeFyStartYms = [
@@ -4260,8 +4276,268 @@ async function executeRecalculateClientPureRelational_({
       String(bridgeMonths[12]?.ym || "").trim(),
       String(bridgeMonths[24]?.ym || "").trim(),
     ];
+
+    // Sync Assumed Direct Costs % (`R13..R15`) onto `pulse_budget_items` for enabled FYs
+    const normAssumedDcMap = normalizeAssumedDirectCostsByFy(budgetRollupPatch?.assumedDirectCostsByFy);
+    const enabledDcFyIdxSet = new Set();
+    for (let f = 0; f < 3; f++) {
+      const fYm = bridgeFyStartYms[f];
+      if (fYm && normAssumedDcMap[fYm]?.enabled) enabledDcFyIdxSet.add(f);
+    }
+    if (enabledDcFyIdxSet.size > 0) {
+      const existingByRow = new Map();
+      for (const bi of inputs.budgetItems || []) {
+        const rn = Number(bi?.sheet_row_num);
+        if (Number.isInteger(rn) && (rn === 13 || rn === 14 || rn === 15) && !existingByRow.has(rn)) {
+          existingByRow.set(rn, bi);
+        }
+      }
+      const dcLabels = {
+        13: "Confirmed direct costs",
+        14: "Pipeline direct costs",
+        15: "NB to find direct costs",
+      };
+      for (const rn of [13, 14, 15]) {
+        const arrN = result.budgetResult?.rows?.[`R${rn}`];
+        if (!Array.isArray(arrN)) continue;
+        const arr36 = arrN.slice(wStart, wStart + 36);
+        const existingItem = existingByRow.get(rn) || null;
+        const prevYm = existingItem?.monthly_ym_values && typeof existingItem.monthly_ym_values === "object"
+          ? { ...existingItem.monthly_ym_values }
+          : {};
+        const prevCols = existingItem?.monthly_values && typeof existingItem.monthly_values === "object"
+          ? { ...existingItem.monthly_values }
+          : {};
+        let dirty = false;
+        for (const f of enabledDcFyIdxSet) {
+          for (let m = 0; m < 12; m++) {
+            const bm = f * 12 + m;
+            const ym = bridgeMonths[bm]?.ym;
+            const colStr = String(colIdxForMonth36(bm));
+            const val = Math.round((Number(arr36[bm]) || 0) * 100) / 100;
+            if (ym && Math.abs(toNumOrZero(prevYm[ym]) - val) > 0.004) {
+              prevYm[ym] = val;
+              dirty = true;
+            }
+            if (Math.abs(toNumOrZero(prevCols[colStr]) - val) > 0.004) {
+              prevCols[colStr] = val;
+              dirty = true;
+            }
+          }
+        }
+        if (existingItem?.id && dirty) {
+          budgetItemMonthlyPatches.push({
+            id: existingItem.id,
+            monthly_ym_values: prevYm,
+            monthly_values: prevCols,
+          });
+          existingItem.monthly_ym_values = prevYm;
+          existingItem.monthly_values = prevCols;
+        } else if (!existingItem && arr36.some((v, idx) => enabledDcFyIdxSet.has(Math.floor(idx / 12)) && Math.abs(Number(v) || 0) > 0.004)) {
+          const newTotals = {};
+          for (const b of fyTotalBands) {
+            const tVal = sumArr36Slice_(arr36, b.s, b.e);
+            if (tVal !== "" && Number.isFinite(Number(tVal))) {
+              newTotals[String(b.fyNum)] = Math.round(Number(tVal) * 100) / 100;
+            }
+          }
+          budgetSystemInserts.push({
+            client_id: clientId,
+            client_name: resolvedName,
+            section: "direct_cost",
+            sort_order: rn,
+            sheet_row_num: rn,
+            fy_start_ym: null,
+            name: dcLabels[rn],
+            equiv_salary: 0,
+            start_date: "",
+            end_date: "",
+            delivery_pct: 1,
+            making_up_cos_pct: 0,
+            monthly_ym_values: prevYm,
+            monthly_values: prevCols,
+            fy_totals: newTotals,
+            raw_scalars: { "0": dcLabels[rn] },
+            custom_formulas: {},
+            cell_notes: {},
+          });
+        }
+      }
+    }
+
+    // Sync system mirror rows for Budget Commissions (`_isSystemBudgetCommissionRow`, bottom-up 251 -> 149)
+    const normCommMap = normalizeBudgetCommissionsByFy(budgetRollupPatch?.commissionsAssumptionsByFy);
+    const hasAnyCommEnabled = Object.values(normCommMap).some((cfg) => cfg?.enabled);
+    const existingCommMirrorRows = (inputs.budgetItems || []).filter((it) => isSystemBudgetCommissionExpenseItem(it));
+    if (hasAnyCommEnabled || existingCommMirrorRows.length > 0) {
+      const commDel36 = (result.budgetResult?.budgetCommDelMonths || []).slice(wStart, wStart + 36);
+      const commNonDel36 = (result.budgetResult?.budgetCommNonDelMonths || []).slice(wStart, wStart + 36);
+
+      const upsertCommMirrorSpec = (specs) => {
+        const usedByScope = new Map();
+        for (const it of inputs.budgetItems || []) {
+          if (isSystemBudgetCommissionExpenseItem(it)) continue;
+          const rn = Number(it?.sheet_row_num);
+          if (!Number.isInteger(rn) || rn < 149 || rn > 251) continue;
+          const scopeKey = perFyBudItems ? String(it?.fy_start_ym || "").trim() : "__shared__";
+          if (!usedByScope.has(scopeKey)) usedByScope.set(scopeKey, new Set());
+          usedByScope.get(scopeKey).add(rn);
+        }
+        const claimBottomUpSlot = (scopeKey, preferredRn = null) => {
+          if (!usedByScope.has(scopeKey)) usedByScope.set(scopeKey, new Set());
+          const used = usedByScope.get(scopeKey);
+          if (Number.isInteger(preferredRn) && preferredRn >= 149 && preferredRn <= 251 && !used.has(preferredRn)) {
+            used.add(preferredRn);
+            return preferredRn;
+          }
+          for (let rn = 251; rn >= 149; rn--) {
+            if (!used.has(rn)) {
+              used.add(rn);
+              return rn;
+            }
+          }
+          return null;
+        };
+
+        const matchedIds = new Set();
+        for (const spec of specs) {
+          const existing = existingCommMirrorRows.find(
+            (it) =>
+              it?.raw_scalars?._sysBudCommKind === spec.kind &&
+              (perFyBudItems ? String(it?.fy_start_ym || "").trim() === spec.fyStartYm : true)
+          );
+          if (!spec.hasNonZero) continue;
+          if (existing?.id) {
+            matchedIds.add(existing.id);
+            const targetRow = claimBottomUpSlot(
+              perFyBudItems ? spec.fyStartYm : "__shared__",
+              Number(existing.sheet_row_num)
+            );
+            const prevYm = existing.monthly_ym_values || {};
+            const prevCols = existing.monthly_values || {};
+            const ymChanged = Object.keys({ ...prevYm, ...spec.ymMap }).some(
+              (k) => Math.abs(toNumOrZero(prevYm[k]) - toNumOrZero(spec.ymMap[k])) > 0.004
+            );
+            const rowChanged = targetRow !== null && Number(existing.sheet_row_num) !== targetRow;
+            if (ymChanged || rowChanged || Math.abs(toNumOrZero(existing.delivery_pct) - spec.delFrac) > 0.001) {
+              budgetItemMonthlyPatches.push({
+                id: existing.id,
+                ...(rowChanged ? { sheet_row_num: targetRow, sort_order: targetRow } : {}),
+                delivery_pct: spec.delFrac,
+                name: spec.name,
+                monthly_ym_values: spec.ymMap,
+                monthly_values: spec.colMap,
+                fy_totals: spec.fyTotals,
+                raw_scalars: {
+                  ...(existing.raw_scalars || {}),
+                  "0": spec.name,
+                  "4": spec.delFrac,
+                  _isSystemBudgetCommissionRow: true,
+                  _sysBudCommKind: spec.kind,
+                },
+              });
+            }
+          } else {
+            const slot = claimBottomUpSlot(perFyBudItems ? spec.fyStartYm : "__shared__", null);
+            if (slot !== null) {
+              budgetSystemInserts.push({
+                client_id: clientId,
+                client_name: resolvedName,
+                section: "expense",
+                sort_order: slot,
+                sheet_row_num: slot,
+                fy_start_ym: perFyBudItems ? spec.fyStartYm : null,
+                name: spec.name,
+                equiv_salary: 0,
+                start_date: "",
+                end_date: "",
+                delivery_pct: spec.delFrac,
+                making_up_cos_pct: 0,
+                monthly_ym_values: spec.ymMap,
+                monthly_values: spec.colMap,
+                fy_totals: spec.fyTotals,
+                raw_scalars: {
+                  "0": spec.name,
+                  "4": spec.delFrac,
+                  _isSystemBudgetCommissionRow: true,
+                  _sysBudCommKind: spec.kind,
+                },
+                custom_formulas: {},
+                cell_notes: {},
+              });
+            }
+          }
+        }
+        for (const existing of existingCommMirrorRows) {
+          if (existing?.id && !matchedIds.has(existing.id)) {
+            budgetSystemDeleteIds.push(existing.id);
+          }
+        }
+      };
+
+      const specs = [];
+      const kinds = [
+        { kind: "delivery", name: SYSTEM_BUDGET_COMM_DELIVERY_NAME, delFrac: 1, vec36: commDel36 },
+        { kind: "non_delivery", name: SYSTEM_BUDGET_COMM_NONDELIVERY_NAME, delFrac: 0, vec36: commNonDel36 },
+      ];
+      if (perFyBudItems) {
+        for (let f = 0; f < 3; f++) {
+          const fyYm = bridgeFyStartYms[f];
+          if (!fyYm) continue;
+          for (const kd of kinds) {
+            const ymMap = {};
+            const colMap = {};
+            let total = 0;
+            let hasNonZero = false;
+            for (let m = 0; m < 12; m++) {
+              const bm = f * 12 + m;
+              const val = Math.round((Number(kd.vec36[bm]) || 0) * 100) / 100;
+              if (Math.abs(val) > 0.004) hasNonZero = true;
+              const ym = bridgeMonths[bm]?.ym;
+              const colStr = String(colIdxForMonth36(bm));
+              if (ym && val !== 0) ymMap[ym] = val;
+              if (val !== 0) colMap[colStr] = val;
+              total += val;
+            }
+            specs.push({
+              ...kd,
+              fyStartYm: fyYm,
+              ymMap,
+              colMap,
+              fyTotals: hasNonZero ? { [String(f + 1)]: Math.round(total * 100) / 100 } : {},
+              hasNonZero,
+            });
+          }
+        }
+      } else {
+        for (const kd of kinds) {
+          const ymMap = {};
+          const colMap = {};
+          const fyTotals = {};
+          let hasNonZero = false;
+          for (let f = 0; f < 3; f++) {
+            let fTot = 0;
+            for (let m = 0; m < 12; m++) {
+              const bm = f * 12 + m;
+              const val = Math.round((Number(kd.vec36[bm]) || 0) * 100) / 100;
+              if (Math.abs(val) > 0.004) hasNonZero = true;
+              const ym = bridgeMonths[bm]?.ym;
+              const colStr = String(colIdxForMonth36(bm));
+              if (ym && val !== 0) ymMap[ym] = val;
+              if (val !== 0) colMap[colStr] = val;
+              fTot += val;
+            }
+            if (Math.abs(fTot) > 0.004) fyTotals[String(f + 1)] = Math.round(fTot * 100) / 100;
+          }
+          specs.push({ ...kd, fyStartYm: null, ymMap, colMap, fyTotals, hasNonZero });
+        }
+      }
+      upsertCommMirrorSpec(specs);
+    }
+
     for (const bItem of inputs.budgetItems || []) {
       if (!bItem?.id) continue;
+      if (isSystemBudgetCommissionExpenseItem(bItem)) continue;
       const rn = Number(bItem?.sheet_row_num);
       const hasValidRow = Number.isInteger(rn) && rn > 0;
       const itemFyYm = String(bItem?.fy_start_ym || "").trim();
@@ -4507,6 +4783,40 @@ async function executeRecalculateClientPureRelational_({
       const err = resList.find((r) => r.error)?.error;
       if (err) throw new Error(`pulse_budget_items fy_totals update failed: ${err.message}`);
     }
+  }
+
+  if (budgetItemMonthlyPatches.length > 0) {
+    for (let i = 0; i < budgetItemMonthlyPatches.length; i += 25) {
+      const slice = budgetItemMonthlyPatches.slice(i, i + 25);
+      const resList = await Promise.all(
+        slice.map((u) => {
+          const { id: bId, ...fields } = u;
+          return supabase
+            .from("pulse_budget_items")
+            .update({ ...fields, updated_at: nowIso })
+            .eq("id", bId)
+            .eq("client_id", clientId);
+        })
+      );
+      const err = resList.find((r) => r.error)?.error;
+      if (err) throw new Error(`pulse_budget_items system patch failed: ${err.message}`);
+    }
+  }
+
+  if (budgetSystemDeleteIds.length > 0) {
+    const { error: delSysErr } = await supabase
+      .from("pulse_budget_items")
+      .delete()
+      .eq("client_id", clientId)
+      .in("id", budgetSystemDeleteIds);
+    if (delSysErr) throw new Error(`pulse_budget_items system delete failed: ${delSysErr.message}`);
+  }
+
+  if (budgetSystemInserts.length > 0) {
+    const { error: insSysErr } = await supabase
+      .from("pulse_budget_items")
+      .insert(budgetSystemInserts.map((r) => ({ ...r, created_at: nowIso, updated_at: nowIso })));
+    if (insSysErr) throw new Error(`pulse_budget_items system insert failed: ${insSysErr.message}`);
   }
 
   if (nbPatchPayload) {

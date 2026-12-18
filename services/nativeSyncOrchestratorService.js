@@ -323,7 +323,7 @@ export async function loadClientAutomationLogGrid(ctx, { limit = 5000 } = {}) {
   return grid;
 }
 
-export async function loadBatchClientAutomationLogGrids(canonicalClientNames = [], { limitPerClient = 250 } = {}) {
+export async function loadBatchClientAutomationLogGrids(canonicalClientNames = [], { limitPerClient = 250, sinceIso = null } = {}) {
   const names = [...new Set((canonicalClientNames || []).map((n) => String(n || "").trim()).filter(Boolean))];
   const byLowerClientName = new Map();
   if (names.length === 0 || !isSupabaseConfigured()) {
@@ -335,18 +335,22 @@ export async function loadBatchClientAutomationLogGrids(canonicalClientNames = [
   try {
     const grouped = new Map();
     const perClientCap = Math.max(1, Math.min(Number(limitPerClient) || 250, 1000));
-    for (let i = 0; i < names.length; i += 4) {
-      const batch = names.slice(i, i + 4);
+    for (let i = 0; i < names.length; i += 10) {
+      const batch = names.slice(i, i + 10);
       const batchRes = await Promise.all(
-        batch.map((cName) =>
-          supabase
+        batch.map((cName) => {
+          let q = supabase
             .from("pulse_automation_logs")
             .select("client_name, sort_seq, raw_timestamp_cell, timestamp_display, category, summary, details")
-            .eq("client_name", cName)
+            .eq("client_name", cName);
+          if (sinceIso) {
+            q = q.gte("logged_at", sinceIso);
+          }
+          return q
             .order("sort_seq", { ascending: false })
             .order("id", { ascending: false })
-            .limit(perClientCap)
-        )
+            .limit(perClientCap);
+        })
       );
       for (const { data: rows, error } of batchRes) {
         if (error) {

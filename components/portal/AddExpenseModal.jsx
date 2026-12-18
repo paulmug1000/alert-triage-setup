@@ -16,15 +16,15 @@ export default function AddExpenseModal({
   onSuccess,
 }) {
   const [name, setName] = useState("");
-  const [expenseType, setExpenseType] = useState("delivery"); // 'delivery' | 'non-delivery'
   const [vat, setVat] = useState("Yes");
+  const [deliveryPct, setDeliveryPct] = useState("0");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState(null);
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
 
   const hasUnsavedChanges =
-    name !== "" || expenseType !== "delivery" || vat !== "Yes";
+    name !== "" || deliveryPct !== "0" || vat !== "Yes";
 
   useModalEscape(true, onClose, {
     isSaving: isSubmitting,
@@ -37,6 +37,14 @@ export default function AddExpenseModal({
       setError("Please enter the expense category name");
       return;
     }
+
+    const rawPct = String(deliveryPct ?? "").replace(/%/g, "").trim();
+    const pctNum = rawPct === "" ? 0 : Number(rawPct);
+    if (!Number.isFinite(pctNum) || pctNum < 0 || pctNum > 100) {
+      setError("Delivery % must be between 0 and 100.");
+      return;
+    }
+    const roundedPct = Math.round(pctNum * 100) / 100;
 
     setIsSubmitting(true);
     setError(null);
@@ -51,10 +59,11 @@ export default function AddExpenseModal({
           section: "expense",
           name: name.trim(),
           vat,
-          invoiceTiming: "Curr", // As instructed: assume "Curr" for columns C and D
+          // Assume Curr / Curr for invoice and payment timing
+          invoiceTiming: "Curr",
           paymentTiming: "Curr",
-          deliveryPct: expenseType === "delivery" ? "100%" : "0%",
-          isDelivery: expenseType === "delivery",
+          deliveryPct: `${roundedPct}%`,
+          isDelivery: roundedPct > 0,
           ...(fyStartYm ? { fyStartYm } : {}),
         }),
       });
@@ -79,7 +88,7 @@ export default function AddExpenseModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Add expense"
+      aria-label="Add new expense category"
       style={{
         position: "fixed",
         top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
@@ -157,7 +166,7 @@ export default function AddExpenseModal({
               +
             </div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
-              Add new expense
+              Add new expense category
             </h3>
           </div>
           <button
@@ -214,7 +223,7 @@ export default function AddExpenseModal({
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Software Subscriptions or Freelance Production"
+                placeholder="e.g. Software subscriptions or freelance production"
                 autoFocus
                 style={inputStyle}
               />
@@ -236,7 +245,13 @@ export default function AddExpenseModal({
                         type="button"
                         onClick={() => {
                           setName(it.name || "");
-                          setExpenseType(it.isDelivery === false || String(it.deliveryPct || "") === "0%" ? "non-delivery" : "delivery");
+                          const parsedPct = parseFloat(String(it.deliveryPct ?? "").replace(/%/g, "").trim());
+                          if (Number.isFinite(parsedPct)) {
+                            const clampedPct = Math.max(0, Math.min(100, Math.round(parsedPct * 100) / 100));
+                            setDeliveryPct(String(clampedPct));
+                          } else {
+                            setDeliveryPct(it.isDelivery ? "100" : "0");
+                          }
                           if (it.vat === "Yes" || it.vat === "No") setVat(it.vat);
                         }}
                         style={{
@@ -259,73 +274,87 @@ export default function AddExpenseModal({
               })()}
             </div>
 
-            {/* Delivery vs Non-delivery */}
+            {/* Default VAT setting */}
             <div>
-              <label style={labelStyle}>Expense type</label>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-                <label
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "8px",
-                    padding: "9px 12px",
-                    borderRadius: "6px",
-                    border: `1.5px solid ${expenseType === "delivery" ? "#0047AB" : "#cbd5e1"}`,
-                    background: expenseType === "delivery" ? "rgba(0, 71, 171, 0.05)" : "#ffffff",
-                    cursor: "pointer",
-                    fontSize: "13px",
-                    fontWeight: 600,
-                    color: expenseType === "delivery" ? "#0047AB" : "#334155",
-                    transition: "all 0.15s ease",
-                  }}
-                >
-                  <input
-                    type="radio"
-                    name="expenseType"
-                    value="delivery"
-                    checked={expenseType === "delivery"}
-                    onChange={() => setExpenseType("delivery")}
-                    style={{ accentColor: "#0047AB" }}
-                  />
-                  <span>Delivery expense</span>
-                </label>
-
-                <label
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "8px",
-                    padding: "9px 12px",
-                    borderRadius: "6px",
-                    border: `1.5px solid ${expenseType === "non-delivery" ? "#0047AB" : "#cbd5e1"}`,
-                    background: expenseType === "non-delivery" ? "rgba(0, 71, 171, 0.05)" : "#ffffff",
-                    cursor: "pointer",
-                    fontSize: "13px",
-                    fontWeight: 600,
-                    color: expenseType === "non-delivery" ? "#0047AB" : "#334155",
-                    transition: "all 0.15s ease",
-                  }}
-                >
-                  <input
-                    type="radio"
-                    name="expenseType"
-                    value="non-delivery"
-                    checked={expenseType === "non-delivery"}
-                    onChange={() => setExpenseType("non-delivery")}
-                    style={{ accentColor: "#0047AB" }}
-                  />
-                  <span>Non-delivery expense</span>
-                </label>
-              </div>
+              <label htmlFor="portal-add-expense-vat" style={labelStyle}>
+                Default VAT setting
+              </label>
+              <select
+                id="portal-add-expense-vat"
+                value={vat}
+                onChange={(e) => setVat(e.target.value)}
+                style={selectStyle}
+              >
+                <option value="Yes">Yes — incurs VAT by default</option>
+                <option value="No">No — exempt or zero-rated (no VAT)</option>
+              </select>
             </div>
 
-            {/* VAT Incurred */}
+            {/* Delivery % */}
             <div>
-              <label style={labelStyle}>Will transactions incur VAT?</label>
-              <select value={vat} onChange={(e) => setVat(e.target.value)} style={selectStyle}>
-                <option value="Yes">Yes — transactions will incur VAT</option>
-                <option value="No">No — exempt or zero-rated (No VAT)</option>
-              </select>
+              <label htmlFor="portal-add-expense-delivery-pct" style={labelStyle}>
+                Delivery %
+              </label>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <div style={{ position: "relative", width: "120px", flexShrink: 0 }}>
+                  <input
+                    id="portal-add-expense-delivery-pct"
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={deliveryPct}
+                    onChange={(e) => setDeliveryPct(e.target.value)}
+                    style={{ ...inputStyle, paddingRight: "26px" }}
+                  />
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      position: "absolute",
+                      right: "10px",
+                      top: "50%",
+                      transform: "translateY(-50%)",
+                      fontSize: "12.5px",
+                      fontWeight: 600,
+                      color: "#64748b",
+                      pointerEvents: "none",
+                    }}
+                  >
+                    %
+                  </span>
+                </div>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                  {[
+                    { pct: "0", label: "0% (Non-delivery)" },
+                    { pct: "100", label: "100% (Delivery)" },
+                  ].map((preset) => {
+                    const isPresetActive = String(deliveryPct).trim() === preset.pct;
+                    return (
+                      <button
+                        key={preset.pct}
+                        type="button"
+                        onClick={() => setDeliveryPct(preset.pct)}
+                        style={{
+                          padding: "6px 10px",
+                          borderRadius: "6px",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          border: `1px solid ${isPresetActive ? "#0047AB" : "#cbd5e1"}`,
+                          background: isPresetActive ? "rgba(0, 71, 171, 0.08)" : "#f8fafc",
+                          color: isPresetActive ? "#0047AB" : "#475569",
+                          cursor: "pointer",
+                          fontFamily: "inherit",
+                        }}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "5px" }}>
+                0% for non-delivery (overhead), 100% for delivery, or any split between 0 and 100.
+              </div>
             </div>
           </div>
 
@@ -377,7 +406,7 @@ export default function AddExpenseModal({
               }}
             >
               {isSubmitting ? <Spinner size={14} color="#ffffff" /> : null}
-              <span>{isSubmitting ? "Saving..." : "Save expense"}</span>
+              <span>{isSubmitting ? "Saving..." : "Save expense category"}</span>
             </button>
           </div>
         </form>

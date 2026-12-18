@@ -18,19 +18,22 @@ import { redisClient } from "./redisClient.js";
 import { fetchPmaActivity, DEFAULT_AC_SHEET_ID } from "./pmaLogger.js";
 import { fetchPulseActivity } from "./pulseLogger.js";
 import { getSessionUser } from "./authService.js";
-import { isUserAuthorizedForClient, filterClientsForUser, matchesClientName, getCanonicalAcSheetId, canViewSalariesAndDividends } from "./userPermissions.js";
+import { isUserAuthorizedForClient, filterClientsForUser, matchesClientName, getCanonicalAcSheetId, canViewSalariesAndDividends, getAllUsers } from "./userPermissions.js";
 import { getAllClients } from "./workspaces.js";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { formatGridForDisplay } from "./utils/sheetValueUtils.js";
 import {
+  buildAdminActivityMatcher,
   getSparseSupabaseCategoriesForEventType,
+  isAdminActivityEvent,
   matchesActivityEventType,
 } from "../utils/activityEventTypes.js";
 
 const REDIS_ACTIVITY_PREFIX = "pulse:activity:v2:";
-const CACHE_TTL_SECONDS = 7 * 24 * 3600; // 7 days permanent cache
+const CACHE_TTL_SECONDS = 5 * 60; // 5 minutes for aggregated timelines (invalidated immediately on sync)
+const AUTOLOG_CACHE_TTL_SECONDS = 15 * 60; // 15 minutes for per-client AutoLog slices (invalidated immediately on sync)
 
 /**
  * Robust date parser for both AutoLog (dd-MMM-yy HH:mm) and AppLog (YYYY-MM-DD HH:MM:SS / ISO)
@@ -1158,7 +1161,8 @@ async function fetchSupabaseAutoLogGridsBatch_(canonicalClientNames = []) {
   }
   try {
     const { loadBatchClientAutomationLogGrids } = await import("./nativeSyncOrchestratorService.js");
-    const relRes = await loadBatchClientAutomationLogGrids(names, { limitPerClient: 250 });
+    const sinceIso = new Date(Date.now() - 31 * 86400000).toISOString();
+    const relRes = await loadBatchClientAutomationLogGrids(names, { limitPerClient: 250, sinceIso });
     if (relRes && !relRes.failed && relRes.byLowerClientName) {
       for (const [k, row] of relRes.byLowerClientName.entries()) {
         byLowerClientName.set(k, row);
@@ -1210,6 +1214,20 @@ export async function fetchClientActivity(sheets, client, includeRoutine = false
 
   const events = [];
   let autoLogFetchFailed = false;
+
+  // Kick off Supabase PULSE & PMA activity reads concurrently with AutoLog
+  const pulsePromise = !skipPulse
+    ? fetchPulseActivity(sheets, automationCommanderSheetId, clientName).catch((err) => {
+      console.warn(`⚠️ Could not read PulseActivityLog for ${clientName}:`, err.message);
+      return [];
+    })
+    : Promise.resolve([]);
+  const pmaPromise = !skipPma
+    ? fetchPmaActivity(sheets, automationCommanderSheetId, clientName).catch((err) => {
+      console.warn(`⚠️ Could not read PMA activity for ${clientName}:`, err.message);
+      return [];
+    })
+    : Promise.resolve([]);
 
   // 1. Read Master Sheet AutoLog (Expanded bounded range A2:D250 to capture full 30 days)
   if (masterSheetId || clientId || clientName) {
@@ -1279,7 +1297,7 @@ export async function fetchClientActivity(sheets, client, includeRoutine = false
 
       if (!autoLogFetchFailed && Array.isArray(autoLogEvents)) {
         try {
-          await redisClient.set(autologCacheKey, JSON.stringify(autoLogEvents), { EX: CACHE_TTL_SECONDS });
+          await redisClient.set(autologCacheKey, JSON.stringify(autoLogEvents), { EX: AUTOLOG_CACHE_TTL_SECONDS });
         } catch (e) { }
       }
     }
@@ -1289,18 +1307,15 @@ export async function fetchClientActivity(sheets, client, includeRoutine = false
     }
   }
 
-  // 2. Read Pulse Activity from central Automation Commander PulseActivityLog
+  const [pulseEvents, pmaEvents] = await Promise.all([pulsePromise, pmaPromise]);
+
+  // 2. Append Pulse Activity from central activity_logs
   if (!skipPulse) {
-    try {
-      const pulseEvents = await fetchPulseActivity(sheets, automationCommanderSheetId, clientName);
-      pulseEvents.forEach(ev => {
-        if (includeRoutine || !ev.isRoutine) {
-          events.push(ev);
-        }
-      });
-    } catch (err) {
-      console.warn(`⚠️ Could not read PulseActivityLog for ${clientName}:`, err.message);
-    }
+    pulseEvents.forEach(ev => {
+      if (includeRoutine || !ev.isRoutine) {
+        events.push(ev);
+      }
+    });
   }
 
   // Fallback: Read Client Sheet AppLog only when Pulse activity was requested (not skipped by bulk fetch),
@@ -1329,14 +1344,9 @@ export async function fetchClientActivity(sheets, client, includeRoutine = false
     }
   }
 
-  // 3. Read PMA Activity from Automation Commander PmaActivityLog (if not skipped by bulk fetch)
+  // 3. Append PMA Activity from central activity_logs (if not skipped by bulk fetch)
   if (!skipPma) {
-    try {
-      const pmaEvents = await fetchPmaActivity(sheets, automationCommanderSheetId, clientName);
-      events.push(...pmaEvents);
-    } catch (err) {
-      console.warn(`⚠️ Could not read PMA activity for ${clientName}:`, err.message);
-    }
+    events.push(...pmaEvents);
   }
 
   // Sort newest first
@@ -1391,6 +1401,18 @@ export async function fetchAllClientsActivity(sheets, clientsList, forceRefresh 
   }
 
   console.log(`🔄 Fetching fresh activity for ${clientsList.length} clients...`);
+
+  // Start central Pulse & PMA activity queries immediately in parallel with AutoLog batch reads
+  const centralActivityPromise = Promise.all([
+    fetchPulseActivity(sheets, automationCommanderSheetId, null).catch((err) => {
+      console.warn("⚠️ Could not fetch all Pulse activity in fetchAllClientsActivity:", err.message);
+      return [];
+    }),
+    fetchPmaActivity(sheets, automationCommanderSheetId, null).catch((err) => {
+      console.warn("⚠️ Could not fetch all PMA activity in fetchAllClientsActivity:", err.message);
+      return [];
+    }),
+  ]);
 
   const clientsData = {};
   const clientKeyByLower = new Map();
@@ -1475,7 +1497,7 @@ export async function fetchAllClientsActivity(sheets, clientsList, forceRefresh 
           if (redisClient?.isOpen) {
             const autologCacheKey = `${REDIS_ACTIVITY_PREFIX}autolog:${item.client.clientName}:${modeKey}`;
             redisWrites.push(
-              redisClient.set(autologCacheKey, JSON.stringify(autoEvents), { EX: CACHE_TTL_SECONDS }).catch(() => { })
+              redisClient.set(autologCacheKey, JSON.stringify(autoEvents), { EX: AUTOLOG_CACHE_TTL_SECONDS }).catch(() => { })
             );
           }
         }
@@ -1511,17 +1533,8 @@ export async function fetchAllClientsActivity(sheets, clientsList, forceRefresh 
     }
   }
 
-  // 2 & 3. Fetch Pulse Activity & PMA Activity across all clients in parallel
-  const [pulseEvents, pmaEvents] = await Promise.all([
-    fetchPulseActivity(sheets, automationCommanderSheetId, null).catch((err) => {
-      console.warn("⚠️ Could not fetch all Pulse activity in fetchAllClientsActivity:", err.message);
-      return [];
-    }),
-    fetchPmaActivity(sheets, automationCommanderSheetId, null).catch((err) => {
-      console.warn("⚠️ Could not fetch all PMA activity in fetchAllClientsActivity:", err.message);
-      return [];
-    }),
-  ]);
+  // 2 & 3. Await Pulse Activity & PMA Activity started in parallel above
+  const [pulseEvents, pmaEvents] = await centralActivityPromise;
 
   const isGlobalSystemClientName = (rawName, evObj) => {
     const lower = String(rawName || "").trim().toLowerCase();
@@ -1667,7 +1680,7 @@ function sanitizeActivityEventsForUser(events, sessionUser) {
  * API Route Handler for Activity feed
  */
 export async function handleGetActivity(req, res, sheets) {
-  const { clientName, forceRefresh, includeRoutine, clients, eventType } = req.body;
+  const { clientName, forceRefresh, includeRoutine, clients, eventType, excludeAdmin } = req.body;
   const cleanEventType = String(eventType || "all").trim().toLowerCase() || "all";
   const sparseCategories = getSparseSupabaseCategoriesForEventType(cleanEventType);
   const acId = getCanonicalAcSheetId();
@@ -1679,7 +1692,51 @@ export async function handleGetActivity(req, res, sheets) {
       return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
     }
 
-    const allRes = await getAllClients(sheets, sessionUser, false, acId);
+    const isEffectiveAdmin = Boolean(sessionUser?.isAdmin && !sessionUser?.isReadOnly);
+    const shouldExcludeAdmin = Boolean(isEffectiveAdmin && excludeAdmin);
+    const [allUsers, allRes] = await Promise.all([
+      isEffectiveAdmin ? getAllUsers(sheets, acId).catch(() => []) : Promise.resolve([]),
+      getAllClients(sheets, sessionUser, false, acId),
+    ]);
+
+    let adminMatcher = null;
+    if (isEffectiveAdmin) {
+      const usersForMatcher = Array.isArray(allUsers) ? [...allUsers] : [];
+      const selfEmail = String(sessionUser.email || "").trim().toLowerCase();
+      if (
+        selfEmail &&
+        selfEmail !== "system@cron" &&
+        !usersForMatcher.some((u) => String(u?.email || "").trim().toLowerCase() === selfEmail)
+      ) {
+        usersForMatcher.push({
+          email: selfEmail,
+          name: sessionUser.name || "",
+          role: "Admin",
+          isAdmin: true,
+        });
+      }
+      adminMatcher = buildAdminActivityMatcher(usersForMatcher);
+    }
+
+    const withFreshRelativeTime = (ev) => {
+      if (!ev || typeof ev !== "object") return ev;
+      const ts = ev.timestampMs || ev.timestamp;
+      if (!ts) return ev;
+      return { ...ev, relativeTime: formatRelativeTime(ts) };
+    };
+
+    const applyAdminTagAndFilter = (eventsArr) => {
+      const list = Array.isArray(eventsArr) ? eventsArr : [];
+      if (!isEffectiveAdmin || !adminMatcher) {
+        return list.map(withFreshRelativeTime);
+      }
+      const tagged = list.map((ev) => ({
+        ...withFreshRelativeTime(ev),
+        isAdminActivity: isAdminActivityEvent(ev, adminMatcher),
+      }));
+      return shouldExcludeAdmin ? tagged.filter((ev) => !ev.isAdminActivity) : tagged;
+    };
+
     const canonicalClients = (allRes?.clientsArray || []).map(c => ({
       clientId: c.clientId,
       clientName: c.clientName,
@@ -1740,10 +1797,12 @@ export async function handleGetActivity(req, res, sheets) {
         if (cleanEventType !== "all") {
           merged = merged.filter((ev) => matchesActivityEventType(ev, cleanEventType));
         }
+        merged = applyAdminTagAndFilter(merged);
         return res.status(200).json({
           success: true,
           clientName: "SYSTEM",
           eventType: cleanEventType,
+          excludeAdmin: shouldExcludeAdmin,
           data: {
             clientName: "SYSTEM",
             events: merged,
@@ -1771,13 +1830,17 @@ export async function handleGetActivity(req, res, sheets) {
         // Fallback: use clientId/clientName directly
         targetClient = { clientId: req.body?.clientId || "", clientName };
       }
-      const data = await fetchClientActivity(sheets, targetClient, !!includeRoutine, !!forceRefresh, acId);
+      const [data, sparsePulse, sparsePma] = await Promise.all([
+        fetchClientActivity(sheets, targetClient, !!includeRoutine, !!forceRefresh, acId),
+        sparseCategories
+          ? fetchPulseActivity(sheets, acId, targetClient.clientName, { categories: sparseCategories }).catch(() => [])
+          : Promise.resolve([]),
+        sparseCategories
+          ? fetchPmaActivity(sheets, acId, targetClient.clientName, { categories: sparseCategories }).catch(() => [])
+          : Promise.resolve([]),
+      ]);
       let workingEvents = Array.isArray(data?.events) ? [...data.events] : [];
       if (sparseCategories) {
-        const [sparsePulse, sparsePma] = await Promise.all([
-          fetchPulseActivity(sheets, acId, targetClient.clientName, { categories: sparseCategories }).catch(() => []),
-          fetchPmaActivity(sheets, acId, targetClient.clientName, { categories: sparseCategories }).catch(() => []),
-        ]);
         const filteredSparsePulse = sparsePulse.filter((ev) => includeRoutine || !ev.isRoutine);
         workingEvents = deduplicateEvents(
           [...workingEvents, ...filteredSparsePulse, ...sparsePma].sort((a, b) => b.timestampMs - a.timestampMs)
@@ -1785,6 +1848,11 @@ export async function handleGetActivity(req, res, sheets) {
       }
       if (cleanEventType !== "all") {
         workingEvents = workingEvents.filter((ev) => matchesActivityEventType(ev, cleanEventType));
+      }
+      if (isEffectiveAdmin) {
+        workingEvents = applyAdminTagAndFilter(workingEvents);
+      } else {
+        workingEvents = workingEvents.map(withFreshRelativeTime);
       }
       const clonedData = data
         ? { ...data, events: workingEvents, totalEvents: workingEvents.length }
@@ -1795,14 +1863,28 @@ export async function handleGetActivity(req, res, sheets) {
           events: sanitizeActivityEventsForUser(clonedData.events, sessionUser),
         }
         : clonedData;
-      return res.status(200).json({ success: true, clientName, eventType: cleanEventType, data: safeData });
+      return res.status(200).json({
+        success: true,
+        clientName,
+        eventType: cleanEventType,
+        ...(isEffectiveAdmin ? { excludeAdmin: shouldExcludeAdmin } : {}),
+        data: safeData,
+      });
     }
 
     // 2. All Clients View
     if (!sessionUser.isAdmin) {
       clientsList = filterClientsForUser(clientsList, sessionUser);
     }
-    const baseData = await fetchAllClientsActivity(sheets, clientsList, !!forceRefresh, !!includeRoutine, acId, isGlobalScope);
+    const [baseData, sparsePulse, sparsePma] = await Promise.all([
+      fetchAllClientsActivity(sheets, clientsList, !!forceRefresh, !!includeRoutine, acId, isGlobalScope),
+      sparseCategories
+        ? fetchPulseActivity(sheets, acId, null, { categories: sparseCategories }).catch(() => [])
+        : Promise.resolve([]),
+      sparseCategories
+        ? fetchPmaActivity(sheets, acId, null, { categories: sparseCategories }).catch(() => [])
+        : Promise.resolve([]),
+    ]);
 
     // Clone baseData so sparse-category merging and per-user redaction never mutate cached objects
     const workingClients = {};
@@ -1816,10 +1898,6 @@ export async function handleGetActivity(req, res, sheets) {
 
     // Supplement sparse categories (e.g. Logins & access) directly from Supabase so older events are never masked by MAX_FETCH_ROWS
     if (sparseCategories) {
-      const [sparsePulse, sparsePma] = await Promise.all([
-        fetchPulseActivity(sheets, acId, null, { categories: sparseCategories }).catch(() => []),
-        fetchPmaActivity(sheets, acId, null, { categories: sparseCategories }).catch(() => []),
-      ]);
       const clientKeyLower = new Map(
         Object.keys(workingClients)
           .filter((k) => k !== "SYSTEM")
@@ -1930,7 +2008,30 @@ export async function handleGetActivity(req, res, sheets) {
       );
     }
 
-    return res.status(200).json({ success: true, eventType: cleanEventType, data: responseData });
+    if (isEffectiveAdmin) {
+      responseData.allEvents = applyAdminTagAndFilter(responseData.allEvents);
+      responseData.clients = Object.fromEntries(
+        Object.entries(responseData.clients).map(([k, v]) => {
+          const evs = applyAdminTagAndFilter(v?.events || []);
+          return [k, { ...v, events: evs, totalEvents: evs.length }];
+        })
+      );
+    } else {
+      responseData.allEvents = responseData.allEvents.map(withFreshRelativeTime);
+      responseData.clients = Object.fromEntries(
+        Object.entries(responseData.clients).map(([k, v]) => {
+          const evs = (v?.events || []).map(withFreshRelativeTime);
+          return [k, { ...v, events: evs, totalEvents: evs.length }];
+        })
+      );
+    }
+
+    return res.status(200).json({
+      success: true,
+      eventType: cleanEventType,
+      ...(isEffectiveAdmin ? { excludeAdmin: shouldExcludeAdmin } : {}),
+      data: responseData,
+    });
   } catch (err) {
     console.error("❌ handleGetActivity error:", err);
     return res.status(500).json({ success: false, error: err.message });
@@ -1967,15 +2068,55 @@ export async function appendLiveActivityToCache(newEvent, clientName = null) {
         const existingAll = parsed.allEvents || [];
         parsed.allEvents = deduplicateEvents([newEvent, ...existingAll]);
 
-        if (cleanClient && cleanClient.toLowerCase() !== "system") {
-          if (!parsed.clients) parsed.clients = {};
-          if (!parsed.clients[cleanClient]) {
-            parsed.clients[cleanClient] = { events: [], totalEvents: 0 };
+        if (!parsed.clients) parsed.clients = {};
+        const clientKeyLower = new Map(
+          Object.keys(parsed.clients)
+            .filter((k) => k !== "SYSTEM")
+            .map((k) => [k.toLowerCase(), k])
+        );
+        const lowerClient = cleanClient.toLowerCase();
+        const catUpper = String(newEvent?.category || "").trim().toUpperCase();
+        let attachedToTenant = false;
+
+        if (cleanClient && !["system", "multi-client", "unregistered", "global"].includes(lowerClient)) {
+          const targetKey = parsed.clients[cleanClient]
+            ? cleanClient
+            : clientKeyLower.get(lowerClient) || cleanClient;
+          if (!parsed.clients[targetKey]) {
+            parsed.clients[targetKey] = { events: [], totalEvents: 0 };
           }
-          const clientEvents = parsed.clients[cleanClient].events || [];
-          parsed.clients[cleanClient].events = deduplicateEvents([newEvent, ...clientEvents]);
-          parsed.clients[cleanClient].totalEvents = parsed.clients[cleanClient].events.length;
+          const clientEvents = parsed.clients[targetKey].events || [];
+          parsed.clients[targetKey].events = deduplicateEvents([newEvent, ...clientEvents]);
+          parsed.clients[targetKey].totalEvents = parsed.clients[targetKey].events.length;
+          attachedToTenant = true;
         }
+
+        if (Array.isArray(newEvent?.structuredDetails?.assignedClients)) {
+          for (const ac of newEvent.structuredDetails.assignedClients) {
+            const acKey = clientKeyLower.get(String(ac || "").trim().toLowerCase());
+            if (acKey && parsed.clients[acKey]) {
+              const acEvents = parsed.clients[acKey].events || [];
+              parsed.clients[acKey].events = deduplicateEvents([newEvent, ...acEvents]);
+              parsed.clients[acKey].totalEvents = parsed.clients[acKey].events.length;
+              attachedToTenant = true;
+            }
+          }
+        }
+
+        const isSys =
+          !attachedToTenant ||
+          !lowerClient ||
+          ["system", "multi-client", "unregistered", "global"].includes(lowerClient) ||
+          ((catUpper === "AUTH" || catUpper === "SECURITY" || catUpper === "PORTAL") && !clientKeyLower.has(lowerClient));
+        if (isSys) {
+          if (!parsed.clients.SYSTEM) {
+            parsed.clients.SYSTEM = { events: [], totalEvents: 0 };
+          }
+          const sysEvents = parsed.clients.SYSTEM.events || [];
+          parsed.clients.SYSTEM.events = deduplicateEvents([newEvent, ...sysEvents]);
+          parsed.clients.SYSTEM.totalEvents = parsed.clients.SYSTEM.events.length;
+        }
+
         parsed.cachedAt = new Date().toISOString();
         await redisClient.set(key, JSON.stringify(parsed), { EX: CACHE_TTL_SECONDS });
       }

@@ -59,10 +59,10 @@ export function useInvoices(assignedAppIds, initialClient = null) {
   const [invoicesPlacing, setInvoicesPlacingState] = useState(null);
   const invoicesPlacingRef = useRef(null);
 
-  const setInvoicesPlacing = (val) => {
+  const setInvoicesPlacing = useCallback((val) => {
     invoicesPlacingRef.current = val;
     setInvoicesPlacingState(val);
-  };
+  }, []);
 
   const [invoicesJobs, setInvoicesJobs] = useState(() => {
     const cid = resolveClientCacheKey ? resolveClientCacheKey(initialClient) : String(initialClient?.clientId || "").trim();

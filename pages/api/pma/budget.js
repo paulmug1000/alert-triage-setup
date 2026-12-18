@@ -48,6 +48,10 @@ import {
   previewCopyBudgetSectionFromPrevFy,
   copyBudgetSectionFromPrevFy,
   saveClientTargets,
+  saveBudgetAssumedDirectCosts,
+  saveBudgetCommissionsAssumptions,
+  saveBudgetPlannedBonuses,
+  previewPullLivePlannedBonuses,
 } from "../../../services/budgetPmaService.js";
 import { ISO_YM_RE, PROTOTYPE_KEYS as TARGET_PROTOTYPE_KEYS, parseFiniteTargetNumber } from "../../../utils/clientTargetsHelper.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
@@ -77,10 +81,17 @@ function sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin) {
         safeMetaByFyAndRow[fyKey] = cleanFyMap;
       }
     }
-    const { payrollTaxTables: _pts, employmentAllowanceConfig: _eac, ...restOut } = out;
+    const {
+      payrollTaxTables: _pts,
+      employmentAllowanceConfig: _eac,
+      statutoryRecoveryConfig: _src,
+      ...restOut
+    } = out;
     out = {
       ...restOut,
       salaryIncreaseRules: [],
+      temporaryAdjustments: [],
+      plannedBonuses: [],
       budgetItemMetaByRow: safeMeta,
       ...(out.budgetItemMetaByFyAndRow ? { budgetItemMetaByFyAndRow: safeMetaByFyAndRow } : {}),
       ...(Array.isArray(out.updatedMatrix)
@@ -137,7 +148,8 @@ export default async function handler(req, res) {
     action === "preview_pull_live_salary_increase_rules" ||
     action === "preview_pull_expenses" ||
     action === "preview_pull_prev_fy_expenses" ||
-    action === "preview_copy_budget_section_from_prev_fy";
+    action === "preview_copy_budget_section_from_prev_fy" ||
+    action === "preview_pull_live_bonuses";
 
   if (!isReadPreview && isReadOnlySession(sessionUser)) {
     return res.status(403).json({ success: false, error: "Read-only session cannot modify Budget." });
@@ -180,6 +192,8 @@ export default async function handler(req, res) {
     "apply_pull_employees",
     "preview_pull_live_salary_increase_rules",
     "save_salary_increase_rules",
+    "save_planned_bonuses",
+    "preview_pull_live_bonuses",
     "add_salary_employee",
     "delete_salary_employee",
     "reorder_salary_rows",
@@ -610,6 +624,7 @@ export default async function handler(req, res) {
         sourceFyIdx: body.sourceFyIdx ?? null,
         copySalaryIncreaseRules: Boolean(body.copySalaryIncreaseRules),
         copyTemporaryAdjustments: Boolean(body.copyTemporaryAdjustments),
+        copyPlannedBonuses: Boolean(body.copyPlannedBonuses),
         includeMonthlyAmounts: body.includeMonthlyAmounts !== false,
         excludeHistoricalLeavers: body.excludeHistoricalLeavers !== false,
         replaceExisting: body.replaceExisting !== false,
@@ -663,6 +678,56 @@ export default async function handler(req, res) {
         spreadAnnualTotal,
         userEmail: sessionUser.email || "",
         isSysAdmin,
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "save_assumed_direct_costs") {
+      const result = await saveBudgetAssumedDirectCosts({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
+        config: body.config,
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "save_budget_commissions") {
+      const result = await saveBudgetCommissionsAssumptions({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
+        config: body.config,
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "save_planned_bonuses") {
+      const result = await saveBudgetPlannedBonuses({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
+        bonuses: body.bonuses,
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "preview_pull_live_bonuses") {
+      const result = await previewPullLivePlannedBonuses({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
     }

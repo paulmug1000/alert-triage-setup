@@ -28,20 +28,31 @@ import {
   DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
   buildMonthMetaFromSerial,
   buildMonthMetaFromYm,
+  computeBudgetCommissionMonth,
   computeEmploymentAllowanceSchedule,
   computeEmployerPayrollComponents,
   decomposeEmployerCostOverride,
   isBudgetSalaryParityFy,
+  isExternalCommissionExpenseCategoryName,
+  isSystemBudgetCommissionExpenseItem,
+  normalizeAssumedDirectCostsByFy,
+  normalizeBudgetCommissionsByFy,
+  normalizeBudgetPlannedBonuses,
   parsePensionOptInFlag,
+  resolveAssumedDirectCostPctForMonth,
   resolveBudgetSalaryFields,
   resolvePayrollTaxTableForMonth,
+  resolvePlannedBonusesForEmployeeMonth,
 } from "../utils/budgetCalcHelper";
+import { stepEmploymentAllowanceMonth } from "../utils/payrollCalcCore";
 import CellNoteIndicator from "./CellNoteIndicator";
 import CellNoteModal from "./CellNoteModal";
 import EditClientSelector from "./EditClientSelector";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import DeepDivePopover from "./portal/DeepDivePopover";
 import { CopyBudgetSectionModal, PullEmployeesModal, SalaryIncreasesModal } from "./budget/BudgetSalaryModals";
+import BudgetAssumptionsBar from "./budget/BudgetAssumptionsBar";
+import BudgetPlannedBonusesModal from "./budget/BudgetPlannedBonusesModal";
 import TemporaryAdjustmentsModal from "./salaries/TemporaryAdjustmentsModal";
 import ImportBudgetSpreadsheetModal from "./budget/ImportBudgetSpreadsheetModal";
 import {
@@ -350,6 +361,7 @@ export default function BudgetView({
   const [pullEmployeesOpen, setPullEmployeesOpen] = useState(false);
   const [salaryIncreasesOpen, setSalaryIncreasesOpen] = useState(false);
   const [tempAdjustmentsOpen, setTempAdjustmentsOpen] = useState(null); // null | { initialTab, initialEmployeeId }
+  const [plannedBonusesOpen, setPlannedBonusesOpen] = useState(false);
   const [pullCurrentExpensesOpen, setPullCurrentExpensesOpen] = useState(false);
   const [pullCurrentExpensesTarget, setPullCurrentExpensesTarget] = useState(null); // null (full FY) | { monthIdx, monthLabel }
   const [pullPrevFyOpen, setPullPrevFyOpen] = useState(false);
@@ -809,6 +821,8 @@ export default function BudgetView({
       !spreadModal.isOpen &&
       !pullEmployeesOpen &&
       !salaryIncreasesOpen &&
+      !tempAdjustmentsOpen &&
+      !plannedBonusesOpen &&
       !pullCurrentExpensesOpen &&
       !pullPrevFyOpen &&
       !copySectionModal.isOpen &&
@@ -972,22 +986,45 @@ export default function BudgetView({
       return budgetData?.budgetItemMetaByRow || {};
     };
 
+    const useGpMethod = budgetData?.useGpMethod !== false;
+    const useGpNo = !useGpMethod;
+    const normAssumedDcByFy = normalizeAssumedDirectCostsByFy(budgetData?.assumedDirectCostsByFy);
+    const normCommByFy = normalizeBudgetCommissionsByFy(budgetData?.commissionsAssumptionsByFy);
+    const normPlannedBonuses = normalizeBudgetPlannedBonuses(budgetData?.plannedBonuses);
+    const activeAssumedDc = (activeFyStartYm && normAssumedDcByFy[activeFyStartYm]) || null;
+    const activeCommCfg = (activeFyStartYm && normCommByFy[activeFyStartYm]) || null;
+
     // 1. Revenue / Income
     const revConf = getMonthVals(4);
     const revPipe = getMonthVals(5);
     const revNb = getMonthVals(6);
-    const dcConf = getMonthVals(12);
-    const dcPipe = getMonthVals(13);
-    const dcNb = getMonthVals(14);
+    const grossRevTotal = revConf.map((v, i) => v + revPipe[i] + revNb[i]);
+    const dcConf = activeAssumedDc?.enabled
+      ? revConf.map((v, i) => {
+          const pct = resolveAssumedDirectCostPctForMonth(activeAssumedDc, i) || 0;
+          return Math.round(Math.max(0, v) * pct * 100) / 100;
+        })
+      : getMonthVals(12);
+    const dcPipe = activeAssumedDc?.enabled
+      ? revPipe.map((v, i) => {
+          const pct = resolveAssumedDirectCostPctForMonth(activeAssumedDc, i) || 0;
+          return Math.round(Math.max(0, v) * pct * 100) / 100;
+        })
+      : getMonthVals(13);
+    const dcNb = activeAssumedDc?.enabled
+      ? revNb.map((v, i) => {
+          const pct = resolveAssumedDirectCostPctForMonth(activeAssumedDc, i) || 0;
+          return Math.round(Math.max(0, v) * pct * 100) / 100;
+        })
+      : getMonthVals(14);
     const conf = isRevMode ? revConf : revConf.map((v, i) => v - dcConf[i]);
     const pipe = isRevMode ? revPipe : revPipe.map((v, i) => v - dcPipe[i]);
     const nb = isRevMode ? revNb : revNb.map((v, i) => v - dcNb[i]);
     const totalRev = conf.map((v, i) => v + pipe[i] + nb[i]);
 
     // 2. Direct / Pass-through Costs
-    const rawDirCosts = isRevMode
-      ? dcConf.map((v, i) => v + (dcPipe[i] || 0) + (dcNb[i] || 0))
-      : new Array(12).fill(0);
+    const rawDirCosts =
+      dcConf.map((v, i) => v + (dcPipe[i] || 0) + (dcNb[i] || 0));
     const dirCosts =
       isRevMode && directCostsMode === "Pass-through"
         ? rawDirCosts
@@ -1065,6 +1102,9 @@ export default function BudgetView({
     const fyStatRecovSelected = new Array(12).fill(0);
     const salaryByRow = {};
     const breakdownSalaries = [];
+    const allMonthRev10 = [];
+    const allMonthRev26 = [];
+    const allMonthFyStartYm = [];
 
     for (let fIdx = 0; fIdx < fyCount; fIdx++) {
       const fCfg = fyConfigs[fIdx] || {};
@@ -1080,6 +1120,7 @@ export default function BudgetView({
       const fMetaCols = getBudgetFyMetaCols(fIdx, perFyListsEnabled);
       const fItemMetaByRow = resolveItemMetaForFyIdx(fIdx, fStartYm);
       const fRules = filterSalaryIncreaseRulesForFy(allSalaryIncreaseRules, fStartYm, perFyListsEnabled);
+      const fAssumedDc = (fStartYm && normAssumedDcByFy[fStartYm]) || null;
       const fMonthMetas = fCols.map((cIdx, mIdx) => {
         const hdr = row0[cIdx]?.v ?? fCfg?.months?.[mIdx]?.parsed ?? "";
         const mStart = parseBudgetDateToSerial(hdr);
@@ -1099,6 +1140,29 @@ export default function BudgetView({
           ukTaxYearCode: mMeta?.ukTaxYearCode ?? "",
         };
       });
+      for (let mIdx = 0; mIdx < 12; mIdx++) {
+        const fcIdx = fCols[mIdx];
+        const fR5 = parseNum(matrix[4]?.[fcIdx]?.v);
+        const fR6 = parseNum(matrix[5]?.[fcIdx]?.v);
+        const fR7 = parseNum(matrix[6]?.[fcIdx]?.v);
+        const fR10 = fR5 + fR6 + fR7;
+        let fR26 = fR10;
+        if (!isRevMode) {
+          let fD13 = parseNum(matrix[12]?.[fcIdx]?.v);
+          let fD14 = parseNum(matrix[13]?.[fcIdx]?.v);
+          let fD15 = parseNum(matrix[14]?.[fcIdx]?.v);
+          if (fAssumedDc?.enabled) {
+            const p = resolveAssumedDirectCostPctForMonth(fAssumedDc, mIdx) || 0;
+            fD13 = Math.round(Math.max(0, fR5) * p * 100) / 100;
+            fD14 = Math.round(Math.max(0, fR6) * p * 100) / 100;
+            fD15 = Math.round(Math.max(0, fR7) * p * 100) / 100;
+          }
+          fR26 = (fR5 - fD13) + (fR6 - fD14) + (fR7 - fD15);
+        }
+        allMonthRev10.push(fR10);
+        allMonthRev26.push(fR26);
+        allMonthFyStartYm.push(fStartYm);
+      }
 
       const fyErNic = new Array(12).fill(0);
       const fyDelGross = new Array(12).fill(0);
@@ -1177,6 +1241,15 @@ export default function BudgetView({
             budgetData?.payrollTaxTables || payrollTaxTable,
             mMeta?.ukTaxYearCode
           );
+          const { bonusGross: empBonusGross, matchedBonuses: empMatchedBonuses } =
+            resolvePlannedBonusesForEmployeeMonth({
+              bonuses: normPlannedBonuses,
+              fyStartYm: fStartYm,
+              monthYm: mMeta?.ym || "",
+              budgetItemId: meta?.id || null,
+              sheetRow,
+              employeeName: row[fMetaCols.nameCol]?.v || meta?.name || "",
+            });
           const calc = computeSalaryRowMonthValue({
             baseEquivSalary: salFields.equivSalary,
             fteSalary: salFields.fteSalary,
@@ -1190,7 +1263,7 @@ export default function BudgetView({
             ukTaxYearCode: mMeta?.ukTaxYearCode,
             monthYm: mMeta?.ym || "",
             taxTable: fParity ? mTaxTbl : payrollTaxTable,
-            payrollTaxTables: fParity ? budgetData?.payrollTaxTables : null,
+            payrollTaxTables: budgetData?.payrollTaxTables || null,
             isParityMode: fParity,
             employeeId: meta?.id || null,
             sheetRow,
@@ -1198,6 +1271,8 @@ export default function BudgetView({
             adjustments: itemAdjustments,
             smallEmployersReliefEligible: serEligible,
             defaultMaternityPolicy: defaultMatPolicy,
+            plannedBonusGross: empBonusGross,
+            matchedBonuses: empMatchedBonuses,
             staticOverrideValue: isStaticOverride ? parseNum(row[cIdx]?.v) : null,
             isStaticOverride,
           });
@@ -1253,18 +1328,50 @@ export default function BudgetView({
     }
 
     const eaConfig = budgetData?.employmentAllowanceConfig || null;
-    const eaSchedule = computeEmploymentAllowanceSchedule({
-      months: allMonthMetas,
-      totalErNicByMonth,
-      deliveryGrossByMonth,
-      nonDeliveryGrossByMonth,
-      eaEligible: Boolean(eaConfig?.eaEligible),
-      eaAmount: Number(eaConfig?.eaAmount) || 0,
-      eaOpeningBalance: eaConfig?.eaOpeningBalance ?? null,
-      applyByMonth,
-    });
+    const eaEligible = Boolean(eaConfig?.eligible ?? eaConfig?.eaEligible);
+    const eaAmount = Number(eaConfig?.amount ?? eaConfig?.eaAmount) || 0;
+    const eaOpeningBalance = eaConfig?.openingBalance ?? eaConfig?.eaOpeningBalance ?? null;
+    const eaSchedule = [];
+    const commSchedule = [];
+    let prevEaRemaining = 0;
+    for (let mGlobal = 0; mGlobal < allMonthMetas.length; mGlobal++) {
+      const mInfo = allMonthMetas[mGlobal] || {};
+      const eaStep = stepEmploymentAllowanceMonth({
+        mIndex: mGlobal,
+        month1: mInfo.month1,
+        ukTaxYearCode: mInfo.ukTaxYearCode,
+        totalErNic: totalErNicByMonth[mGlobal] || 0,
+        deliveryGross: deliveryGrossByMonth[mGlobal] || 0,
+        nonDeliveryGross: nonDeliveryGrossByMonth[mGlobal] || 0,
+        prevEaRemaining,
+        eaEligible,
+        eaAmount,
+        eaOpeningBalance,
+        applyToTotals: Boolean(applyByMonth[mGlobal]),
+      });
+      const mFyYm = allMonthFyStartYm[mGlobal] || "";
+      const commTaxTbl = resolvePayrollTaxTableForMonth(
+        budgetData?.payrollTaxTables || payrollTaxTable,
+        mInfo.ukTaxYearCode
+      );
+      const commStep = computeBudgetCommissionMonth({
+        fyConfig: (mFyYm && normCommByFy[mFyYm]) || null,
+        mIdxInFy: mGlobal % 12,
+        r10Revenue: allMonthRev10[mGlobal] || 0,
+        r26Income: allMonthRev26[mGlobal] || 0,
+        isIncomeMode: !isRevMode,
+        taxTable: commTaxTbl,
+        eaAvailableAfterStaff: eaStep.eaRemaining,
+        eaEligible,
+        applyEa: Boolean(applyByMonth[mGlobal]),
+      });
+      prevEaRemaining = commStep.eaRemainingAfterComm;
+      eaSchedule.push({ monthIndex: mGlobal, ym: mInfo.ym || "", ...eaStep });
+      commSchedule.push(commStep);
+    }
     const activeEaOffset = selectedFyIdx * 12;
     const activeEaSteps = eaSchedule.slice(activeEaOffset, activeEaOffset + 12);
+    const activeCommSteps = commSchedule.slice(activeEaOffset, activeEaOffset + 12);
     const salaryDel = salaryDelGross.map((v, mIdx) => activeEaSteps[mIdx]?.netDelivery ?? v);
     const salaryNonDel = salaryNonDelGross.map((v, mIdx) => activeEaSteps[mIdx]?.netNonDelivery ?? v);
     const eaDelArr = activeEaSteps.map((s) => Number(s?.eaDel) || 0);
@@ -1313,18 +1420,20 @@ export default function BudgetView({
     }
     const del142 = matrix[141]?.[4]?.v ? parsePct(matrix[141][4].v) : 1;
 
-    // 5. Other Expenses (Rows 149 to 251 -> matrix[148] to matrix[250])
+    // 5. Other Expenses (Rows 149 to 251 -> matrix[148] to matrix[250]) + Budget Commissions Option A
     const expDel = new Array(12).fill(0);
     const expNonDel = new Array(12).fill(0);
     const breakdownExpenses = [];
     for (let rIdx = 148; rIdx <= 250; rIdx++) {
       const row = matrix[rIdx];
       if (!row) continue;
+      const expName = String(row[activeMetaCols.nameCol]?.v || "").trim();
+      if (isSystemBudgetCommissionExpenseItem({ name: expName })) continue;
       const delPct = parsePct(row[activeMetaCols.delCol]?.v);
       const vals = getMonthVals(rIdx);
       if (vals.some((v) => Math.abs(v) >= 0.005)) {
         breakdownExpenses.push({
-          name: String(row[activeMetaCols.nameCol]?.v || "").trim() || "Unnamed expense",
+          name: expName || "Unnamed expense",
           delPct,
           months: vals.map((v) => Math.round((Number(v) || 0) * 100) / 100),
         });
@@ -1334,22 +1443,83 @@ export default function BudgetView({
         expNonDel[mIdx] += v * (1 - delPct);
       });
     }
+    const commDelMonths = activeCommSteps.map((c) => Number(c?.expDel) || 0);
+    const commNonDelMonths = activeCommSteps.map((c) => Number(c?.expNonDel) || 0);
+    const commTotalMonths = activeCommSteps.map((c) => Number(c?.totalExpense) || 0);
+    const commEmpMonths = activeCommSteps.map((c) => Number(c?.empNetCost) || 0);
+    const commExtMonths = activeCommSteps.map((c) => Number(c?.extCommission) || 0);
+    for (let mIdx = 0; mIdx < 12; mIdx++) {
+      expDel[mIdx] += commDelMonths[mIdx];
+      expNonDel[mIdx] += commNonDelMonths[mIdx];
+    }
+    if (commEmpMonths.some((v) => Math.abs(v) >= 0.005)) {
+      breakdownExpenses.push({
+        name: "Assumed commissions (employees)",
+        delPct: 1,
+        months: commEmpMonths.map((v) => Math.round(v * 100) / 100),
+        del: commEmpMonths.map((v, idx) => {
+          const tot = commDelMonths[idx] + commNonDelMonths[idx];
+          const df = tot > 0 ? commDelMonths[idx] / tot : 1;
+          return Math.round(v * df * 100) / 100;
+        }),
+        nonDel: commEmpMonths.map((v, idx) => {
+          const tot = commDelMonths[idx] + commNonDelMonths[idx];
+          const df = tot > 0 ? commDelMonths[idx] / tot : 1;
+          const dAmt = Math.round(v * df * 100) / 100;
+          return Math.round((v - dAmt) * 100) / 100;
+        }),
+      });
+    }
+    if (commExtMonths.some((v) => Math.abs(v) >= 0.005)) {
+      breakdownExpenses.push({
+        name: "Assumed commissions (external)",
+        delPct: 1,
+        months: commExtMonths.map((v) => Math.round(v * 100) / 100),
+        del: commExtMonths.map((_, idx) => {
+          const empTot = commEmpMonths[idx] || 0;
+          const tot = commDelMonths[idx] + commNonDelMonths[idx];
+          const df = tot > 0 ? commDelMonths[idx] / tot : 1;
+          const empDel = Math.round(empTot * df * 100) / 100;
+          return Math.round((commDelMonths[idx] - empDel) * 100) / 100;
+        }),
+        nonDel: commExtMonths.map((_, idx) => {
+          const empTot = commEmpMonths[idx] || 0;
+          const tot = commDelMonths[idx] + commNonDelMonths[idx];
+          const df = tot > 0 ? commDelMonths[idx] / tot : 1;
+          const empNonDel = Math.round((empTot - Math.round(empTot * df * 100) / 100) * 100) / 100;
+          return Math.round((commNonDelMonths[idx] - empNonDel) * 100) / 100;
+        }),
+      });
+    }
 
-    // 6. Making up CoS (Row 142 -> matrix[141]) & Summary Rollups
+    // 6. Making up CoS (Row 142 -> matrix[141]) & Summary Rollups (matching outgoingsCalc.js verbatim)
     const profitSharePct = Number(budgetData?.profitSharePct) || 0;
     const profitShareNone = budgetData?.profitShareNone !== false;
     const makingUpCosVals = new Array(12).fill(0);
     const staffDel = new Array(12).fill(0);
     const staffNonDel = new Array(12).fill(0);
+    const expDelEffective = new Array(12).fill(0);
+    const expNonDelEffective = new Array(12).fill(0);
+    const profitShareDel = new Array(12).fill(0);
+    const profitShareNonDel = new Array(12).fill(0);
+    const profitShareTotalArr = new Array(12).fill(0);
 
     for (let m = 0; m < 12; m++) {
+      const r252 = useGpNo ? expDel[m] + expNonDel[m] : expDel[m];
+      const r253 = useGpNo ? 0 : expNonDel[m];
+      const r30 = useGpNo ? 0 : (!isRevMode || isContrDC ? r252 : rawDirCosts[m]);
+      const r31 = useGpNo ? 0 : (!isRevMode || isContrDC ? 0 : r252);
+      const r41 = useGpNo
+        ? (!isRevMode || isContrDC ? r252 + r253 : r252 + r253 + rawDirCosts[m])
+        : r253;
+
       const solved = solveMakingUpCosMonth({
-        totalRev10: totalRev[m],
+        totalRev10: grossRevTotal[m],
         totalRev26: totalRev[m],
-        r18: dcConf[m] || 0,
-        r30: isContrDC ? rawDirCosts[m] : dirCosts[m],
-        r31: expDel[m],
-        r41: expNonDel[m],
+        r18: rawDirCosts[m] || 0,
+        r30,
+        r31,
+        r41,
         r113: salaryDel[m],
         r114: salaryNonDel[m],
         r119: divVals[m] || 0,
@@ -1368,32 +1538,57 @@ export default function BudgetView({
       });
 
       makingUpCosVals[m] = solved.r142;
-      staffDel[m] =
-        salaryDel[m] +
-        divDel[m] +
-        solved.r144 +
-        (isRevMode && isContrDC ? rawDirCosts[m] : 0);
-      staffNonDel[m] =
-        salaryNonDel[m] +
-        divNonDel[m] +
-        solved.r145;
+      profitShareDel[m] = solved.r259;
+      profitShareNonDel[m] = solved.r260;
+      profitShareTotalArr[m] = solved.r258;
+
+      if (useGpNo) {
+        staffDel[m] = 0;
+        staffNonDel[m] =
+          salaryDel[m] +
+          salaryNonDel[m] +
+          divDel[m] +
+          divNonDel[m] +
+          solved.r144 +
+          solved.r145 +
+          solved.r259 +
+          solved.r260;
+        expDelEffective[m] = 0;
+        expNonDelEffective[m] = r41;
+      } else {
+        staffDel[m] =
+          salaryDel[m] +
+          divDel[m] +
+          solved.r144 +
+          solved.r259 +
+          (isRevMode && isContrDC ? rawDirCosts[m] : 0);
+        staffNonDel[m] =
+          salaryNonDel[m] +
+          divNonDel[m] +
+          solved.r145 +
+          solved.r260;
+        expDelEffective[m] = expDel[m];
+        expNonDelEffective[m] = expNonDel[m];
+      }
     }
 
     // Total Costs of Sale
-    const totalCoS = isRevMode
-      ? staffDel.map((v, i) => v + dirCosts[i] + expDel[i])
-      : staffDel.map((v, i) => v + expDel[i]);
+    const totalCoS = useGpNo
+      ? new Array(12).fill(0)
+      : isRevMode
+        ? staffDel.map((v, i) => v + dirCosts[i] + expDelEffective[i])
+        : staffDel.map((v, i) => v + expDelEffective[i]);
 
     // Gross Profit & Margin
-    const gp = totalRev.map((v, i) => v - totalCoS[i]);
+    const gp = useGpNo ? new Array(12).fill(0) : totalRev.map((v, i) => v - totalCoS[i]);
     const gpMargin = gp.map((v, i) => (totalRev[i] ? v / totalRev[i] : 0));
 
-    // Total Overheads & Ratio
-    const totalOverheads = staffNonDel.map((v, i) => v + expNonDel[i]);
+    // Total Overheads / Total Outgoings & Ratio
+    const totalOverheads = staffNonDel.map((v, i) => v + expNonDelEffective[i]);
     const overheadsPct = totalOverheads.map((v, i) => (totalRev[i] ? v / totalRev[i] : 0));
 
     // Operating Profit & Margin
-    const opProfit = gp.map((v, i) => v - totalOverheads[i]);
+    const opProfit = useGpNo ? totalRev.map((v, i) => v - totalOverheads[i]) : gp.map((v, i) => v - totalOverheads[i]);
     const opProfitPct = opProfit.map((v, i) => (totalRev[i] ? v / totalRev[i] : 0));
 
     const staffToIncPct = totalRev.map((v, i) =>
@@ -1406,11 +1601,13 @@ export default function BudgetView({
     const confWithTot = withTotal(conf);
     const pipeWithTot = withTotal(pipe);
     const nbWithTot = withTotal(nb);
+    const revConfWithTot = withTotal(revConf);
+    const dcConfWithTot = withTotal(dcConf);
     const totalRevWithTot = withTotal(totalRev);
 
     const staffDelWithTot = withTotal(staffDel);
     const dirCostsWithTot = withTotal(dirCosts);
-    const expDelWithTot = withTotal(expDel);
+    const expDelWithTot = withTotal(expDelEffective);
     const totalCoSWithTot = withTotal(totalCoS);
 
     const totRevVal = totalRevWithTot[12];
@@ -1419,12 +1616,12 @@ export default function BudgetView({
     const gpMarginWithTot = [...gpMargin, totRevVal ? gpTot / totRevVal : 0];
 
     const staffNonDelWithTot = withTotal(staffNonDel);
-    const expNonDelWithTot = withTotal(expNonDel);
+    const expNonDelWithTot = withTotal(expNonDelEffective);
     const totalOverheadsWithTot = withTotal(totalOverheads);
     const totOverheadsVal = totalOverheadsWithTot[12];
     const overheadsPctWithTot = [...overheadsPct, totRevVal ? totOverheadsVal / totRevVal : 0];
 
-    const opProfitTot = gpTot - totOverheadsVal;
+    const opProfitTot = useGpNo ? totRevVal - totOverheadsVal : gpTot - totOverheadsVal;
     const opProfitWithTot = [...opProfit, opProfitTot];
     const opProfitPctWithTot = [...opProfitPct, totRevVal ? opProfitTot / totRevVal : 0];
     const staffToIncWithTot = [
@@ -1435,7 +1632,7 @@ export default function BudgetView({
     const round2_ = (v) => Math.round((Number(v) || 0) * 100) / 100;
     const hasAnyNonZero_ = (arr) => Array.isArray(arr) && arr.some((v) => Math.abs(Number(v) || 0) >= 0.005);
     const breakdownDirectCosts = [];
-    if (isRevMode && isContrDC) {
+    if (isRevMode && (isContrDC || useGpNo)) {
       if (hasAnyNonZero_(dcConf)) {
         breakdownDirectCosts.push({
           name: "Confirmed direct costs",
@@ -1460,7 +1657,7 @@ export default function BudgetView({
     }
 
     const breakdown = {
-      useGpMethod: true,
+      useGpMethod,
       isIncomeMode: !isRevMode,
       directCostsMode,
       salaries: breakdownSalaries,
@@ -1480,14 +1677,40 @@ export default function BudgetView({
       makingUpCos: hasAnyNonZero_(makingUpCosVals)
         ? { delPct: del142, months: makingUpCosVals.map(round2_) }
         : null,
-      profitShare: null,
+      profitShare:
+        hasAnyNonZero_(profitShareDel) || hasAnyNonZero_(profitShareNonDel)
+          ? { del: profitShareDel.map(round2_), nonDel: profitShareNonDel.map(round2_) }
+          : null,
       expenses: breakdownExpenses,
     };
 
+    const commSummary = activeCommCfg?.enabled
+      ? {
+          baseCommission: round2_(sumArr(activeCommSteps.map((c) => c?.baseCommission || 0))),
+          netEmployerOnCosts: round2_(
+            sumArr(
+              activeCommSteps.map(
+                (c) => (Number(c?.empErNic) || 0) + (Number(c?.empErPension) || 0) - (Number(c?.empEaUsed) || 0)
+              )
+            )
+          ),
+          totalExpense: round2_(sumArr(commTotalMonths)),
+        }
+      : null;
+
     return {
+      useGpMethod,
       conf: confWithTot,
       pipe: pipeWithTot,
       nb: nbWithTot,
+      revConf: revConfWithTot,
+      dcConf: dcConfWithTot,
+      assumedDcActive: Boolean(activeAssumedDc?.enabled),
+      assumedDcTotal: round2_(sumArr(rawDirCosts)),
+      commSummary,
+      commDelMonths,
+      commNonDelMonths,
+      commTotalMonths,
       totalRev: totalRevWithTot,
       staffDel: staffDelWithTot,
       dirCosts: dirCostsWithTot,
@@ -1503,6 +1726,7 @@ export default function BudgetView({
       opProfitPct: opProfitPctWithTot,
       staffToIncPct: staffToIncWithTot,
       makingUpCosVals: withTotal(makingUpCosVals),
+      profitShareTotal: round2_(sumArr(profitShareTotalArr)),
       salaryByRow,
       salaryDelTotal: sumArr(salaryDel),
       salaryNonDelTotal: sumArr(salaryNonDel),
@@ -1511,8 +1735,8 @@ export default function BudgetView({
       eaTotal: sumArr(eaClaimedArr),
       statRecovByMonth: fyStatRecovSelected,
       statRecovTotal: sumArr(fyStatRecovSelected),
-      expDelTotal: sumArr(expDel),
-      expNonDelTotal: sumArr(expNonDel),
+      expDelTotal: sumArr(expDelEffective),
+      expNonDelTotal: sumArr(expNonDelEffective),
       breakdown,
     };
   }, [
@@ -1520,6 +1744,7 @@ export default function BudgetView({
     fyCols,
     fyConfigs,
     selectedFyIdx,
+    activeFyStartYm,
     isRevMode,
     directCostsMode,
     desCosPct,
@@ -1527,6 +1752,10 @@ export default function BudgetView({
     payrollTaxTable,
     budgetData?.payrollTaxTables,
     budgetData?.employmentAllowanceConfig,
+    budgetData?.useGpMethod,
+    budgetData?.assumedDirectCostsByFy,
+    budgetData?.commissionsAssumptionsByFy,
+    budgetData?.plannedBonuses,
     budgetData?.fyStartYms,
     budgetData?.clientTargets?.fyStartYms,
     budgetData?.salaryParityMinFyStartYm,
@@ -1562,12 +1791,13 @@ export default function BudgetView({
       isBold = false,
       isEditable = false,
       sheetRow = null,
-      ddType = null
+      ddType = null,
+      isRedacted = false
     ) => {
       let accentBar = null;
       const l = String(label || "").toLowerCase();
       if (l.includes("gross profit margin") || l.includes("gross profit %")) accentBar = "#e69138";
-      else if (l.includes("overheads as %") || l.includes("overheads %")) accentBar = "#45818e";
+      else if (l.includes("overheads as %") || l.includes("overheads %") || l.includes("outgoings as %") || l.includes("outgoings %")) accentBar = "#45818e";
       else if (l.includes("operating profit %")) accentBar = "#1155cc";
       else if (l.includes("staff costs to")) accentBar = "#64748b";
 
@@ -1578,6 +1808,7 @@ export default function BudgetView({
         isCurrency,
         isBigTotal,
         isMargin,
+        isRedacted,
         accentBar,
         bg: bg || "#ffffff",
         color: color || "#0047AB",
@@ -1588,21 +1819,58 @@ export default function BudgetView({
       });
     };
 
+    const showExtraRows = budgetData?.showStaffCostsRatio !== false;
+    const isOutgoingsMode = computedModel.useGpMethod === false;
+
     addSpacer(10);
     addSectionHeader(isRevMode ? "Revenue" : "Income");
-    // Confirmed Revenue (Sheet Row 5) - EDITABLE!
-    addDataRow(
-      isRevMode ? "Confirmed revenue" : "Confirmed income",
-      computedModel.conf,
-      true,
-      false,
-      false,
-      "#ffffff",
-      "#0047AB",
-      false,
-      true,
-      5
-    );
+    // Confirmed Revenue / Income (Sheet Row 5) - EDITABLE!
+    if (!isRevMode && computedModel.assumedDcActive) {
+      addDataRow(
+        "Confirmed gross revenue",
+        computedModel.revConf,
+        true,
+        false,
+        false,
+        "#ffffff",
+        "#0047AB",
+        false,
+        true,
+        5
+      );
+      addDataRow(
+        "Less: assumed direct costs",
+        computedModel.dcConf.map((v) => -(Number(v) || 0)),
+        true,
+        false,
+        false,
+        "#ffffff",
+        "#64748b"
+      );
+      addDataRow(
+        "Confirmed income",
+        computedModel.conf,
+        true,
+        false,
+        false,
+        "#ffffff",
+        "#0047AB",
+        true
+      );
+    } else {
+      addDataRow(
+        isRevMode ? "Confirmed revenue" : "Confirmed income",
+        computedModel.conf,
+        true,
+        false,
+        false,
+        "#ffffff",
+        "#0047AB",
+        false,
+        true,
+        5
+      );
+    }
     addDataRow(
       isRevMode ? "Pipeline revenue" : "Pipeline income",
       computedModel.pipe,
@@ -1633,44 +1901,92 @@ export default function BudgetView({
     );
     addSpacer(18);
 
-    addSectionHeader("Costs of sale");
-    addDataRow("Staff costs - delivery", computedModel.staffDel, true, false, false, "#ffffff", "#0047AB", false, false, null, "staffDel");
-    if (isRevMode && directCostsMode === "Pass-through") {
-      // Pass-through Costs (Sheet Row 13) - EDITABLE!
-      addDataRow("Pass-through costs", computedModel.dirCosts, true, false, false, "#ffffff", "#0047AB", false, true, 13);
-    }
-    addDataRow("Other expenses - delivery", computedModel.expDel, true, false, false, "#ffffff", "#0047AB", false, false, null, "expDel");
-    addSpacer(4);
-    addDataRow("Total costs of sale", computedModel.totalCoS, true, false, false, "#ffffff", "#0047AB", true);
-    addSpacer(10);
-    addDataRow("Gross profit", computedModel.gp, true, true, false, "#e69138", "#ffffff");
-    addSpacer(8);
-    addDataRow("Gross profit margin %", computedModel.gpMargin, false, false, true, "#ffffff", "#0047AB");
-    addSpacer(16);
+    if (!isOutgoingsMode) {
+      addSectionHeader("Costs of sale");
+      addDataRow("Staff costs - delivery", computedModel.staffDel, true, false, false, "#ffffff", "#0047AB", false, false, null, "staffDel");
+      if (isRevMode && directCostsMode === "Pass-through") {
+        // Pass-through Costs (Sheet Row 13) - editable only when Assumed Direct Costs % is inactive
+        addDataRow(
+          computedModel.assumedDcActive ? "Pass-through costs (assumed %)" : "Pass-through costs",
+          computedModel.dirCosts,
+          true,
+          false,
+          false,
+          "#ffffff",
+          "#0047AB",
+          false,
+          !computedModel.assumedDcActive,
+          computedModel.assumedDcActive ? null : 13
+        );
+      }
+      addDataRow("Other expenses - delivery", computedModel.expDel, true, false, false, "#ffffff", "#0047AB", false, false, null, "expDel");
+      addSpacer(4);
+      addDataRow("Total costs of sale", computedModel.totalCoS, true, false, false, "#ffffff", "#0047AB", true);
+      addSpacer(10);
+      addDataRow("Gross profit", computedModel.gp, true, true, false, "#e69138", "#ffffff");
+      addSpacer(8);
+      addDataRow("Gross profit margin %", computedModel.gpMargin, false, false, true, "#ffffff", "#0047AB");
+      addSpacer(16);
 
-    addSectionHeader("Overheads");
-    addDataRow("Staff costs - non-delivery", computedModel.staffNonDel, true, false, false, "#ffffff", "#0047AB", false, false, null, "staffNonDel");
-    addDataRow("Other expenses - non-delivery", computedModel.expNonDel, true, false, false, "#ffffff", "#0047AB", false, false, null, "expNonDel");
-    addSpacer(16);
-    addDataRow("Total overheads", computedModel.totalOverheads, true, true, false, "#45818e", "#ffffff");
-    addSpacer(10);
-    addDataRow(
-      isRevMode ? "Overheads as % of revenue" : "Overheads as % of income",
-      computedModel.overheadsPct,
-      false,
-      false,
-      true,
-      "#ffffff",
-      "#0047AB"
-    );
-    addSpacer(16);
+      addSectionHeader("Overheads");
+      addDataRow("Staff costs - non-delivery", computedModel.staffNonDel, true, false, false, "#ffffff", "#0047AB", false, false, null, "staffNonDel");
+      addDataRow("Other expenses - non-delivery", computedModel.expNonDel, true, false, false, "#ffffff", "#0047AB", false, false, null, "expNonDel");
+      addSpacer(16);
+      addDataRow("Total overheads", computedModel.totalOverheads, true, true, false, "#45818e", "#ffffff");
+      addSpacer(10);
+      addDataRow(
+        isRevMode ? "Overheads as % of revenue" : "Overheads as % of income",
+        computedModel.overheadsPct,
+        false,
+        false,
+        true,
+        "#ffffff",
+        "#0047AB"
+      );
+      addSpacer(16);
+    } else {
+      addSectionHeader("Outgoings");
+      addDataRow("Staff costs", computedModel.staffNonDel, true, false, false, "#ffffff", "#0047AB", false, false, null, "staffNonDel");
+      addDataRow("Other expenses", computedModel.expNonDel, true, false, false, "#ffffff", "#0047AB", false, false, null, "expNonDel");
+      addSpacer(16);
+      addDataRow("Total outgoings", computedModel.totalOverheads, true, true, false, "#45818e", "#ffffff");
+      addSpacer(10);
+      addDataRow(
+        isRevMode ? "Outgoings as % of revenue" : "Outgoings as % of income",
+        computedModel.overheadsPct,
+        false,
+        false,
+        true,
+        "#ffffff",
+        "#0047AB"
+      );
+      addSpacer(16);
+    }
 
     addDataRow("Operating profit", computedModel.opProfit, true, true, false, "#1155cc", "#ffffff");
     addSpacer(10);
     addDataRow("Operating profit %", computedModel.opProfitPct, false, false, true, "#ffffff", "#0047AB");
 
+    if (showExtraRows) {
+      addSpacer(10);
+      addDataRow(
+        isRevMode ? "Staff costs to revenue %" : "Staff costs to income %",
+        canViewSalaries ? computedModel.staffToIncPct : new Array(13).fill(null),
+        false,
+        false,
+        true,
+        "#ffffff",
+        "#0047AB",
+        false,
+        false,
+        null,
+        null,
+        !canViewSalaries
+      );
+    }
+
     return rows;
-  }, [computedModel, isRevMode, directCostsMode]);
+  }, [computedModel, isRevMode, directCostsMode, budgetData?.showStaffCostsRatio, canViewSalaries]);
 
   const handleOverviewCellClick = useCallback(
     (e, row, val, mIdx, periodLabel) => {
@@ -1962,6 +2278,15 @@ export default function BudgetView({
               ...(data.statutoryRecoveryConfig ? { statutoryRecoveryConfig: data.statutoryRecoveryConfig } : {}),
               ...(data.salaryParityMinFyStartYm ? { salaryParityMinFyStartYm: data.salaryParityMinFyStartYm } : {}),
               ...(data.salaryParityByFy ? { salaryParityByFy: data.salaryParityByFy } : {}),
+              ...(data.assumedDirectCostsByFy ? { assumedDirectCostsByFy: data.assumedDirectCostsByFy } : {}),
+              ...(data.commissionsAssumptionsByFy ? { commissionsAssumptionsByFy: data.commissionsAssumptionsByFy } : {}),
+              ...(Array.isArray(data.plannedBonuses) ? { plannedBonuses: data.plannedBonuses } : {}),
+              ...(typeof data.useGpMethod === "boolean" ? { useGpMethod: data.useGpMethod } : {}),
+              ...(typeof data.showStaffCostsRatio === "boolean" ? { showStaffCostsRatio: data.showStaffCostsRatio } : {}),
+              ...(typeof data.commissionsEnabled === "boolean" ? { commissionsEnabled: data.commissionsEnabled } : {}),
+              ...(data.profitSharePct !== undefined ? { profitSharePct: data.profitSharePct } : {}),
+              ...(typeof data.profitShareNone === "boolean" ? { profitShareNone: data.profitShareNone } : {}),
+              ...(data.profitShareAccrual ? { profitShareAccrual: data.profitShareAccrual } : {}),
             };
             if (targetKey) {
               setCachedClientData(targetKey, "budget", merged);
@@ -2836,6 +3161,7 @@ export default function BudgetView({
       const row = matrix[r - 1];
       if (!row) continue;
       const name = String(row[activeMetaCols.nameCol]?.v || "").trim();
+      if (isSystemBudgetCommissionExpenseItem({ name })) continue;
       const hasContent = Boolean(
         name || fyCols.some((cIdx) => parseNum(row[cIdx]?.v) > 0)
       );
@@ -2843,6 +3169,26 @@ export default function BudgetView({
     }
     return list;
   }, [matrix, fyCols, activeMetaCols.nameCol]);
+
+  const overlappingCommissionCategories = useMemo(() => {
+    const hits = [];
+    for (const { name, row, hasContent } of expenseRows) {
+      if (!hasContent || !isExternalCommissionExpenseCategoryName(name)) continue;
+      const rowTot = fyCols.reduce((s, cIdx) => s + Math.abs(parseNum(row[cIdx]?.v)), 0);
+      if (rowTot > 0.005) hits.push(name);
+    }
+    return hits;
+  }, [expenseRows, fyCols]);
+
+  const activePlannedBonusCount = useMemo(() => {
+    const list = Array.isArray(budgetData?.plannedBonuses) ? budgetData.plannedBonuses : [];
+    const ymSet = new Set(activeFyMonthYms || []);
+    return list.filter((b) => {
+      if (!b || b.enabled === false) return false;
+      if (b.fyStartYm && activeFyStartYm) return b.fyStartYm === activeFyStartYm;
+      return ymSet.has(b.periodYm);
+    }).length;
+  }, [budgetData?.plannedBonuses, activeFyStartYm, activeFyMonthYms]);
 
   const filteredExpenseRows = useMemo(() => {
     return expenseRows.filter(({ hasContent, name, row }) => {
@@ -3109,6 +3455,15 @@ export default function BudgetView({
           ...(data?.statutoryRecoveryConfig ? { statutoryRecoveryConfig: data.statutoryRecoveryConfig } : {}),
           ...(data?.salaryParityMinFyStartYm ? { salaryParityMinFyStartYm: data.salaryParityMinFyStartYm } : {}),
           ...(data?.salaryParityByFy ? { salaryParityByFy: data.salaryParityByFy } : {}),
+          ...(data?.assumedDirectCostsByFy ? { assumedDirectCostsByFy: data.assumedDirectCostsByFy } : {}),
+          ...(data?.commissionsAssumptionsByFy ? { commissionsAssumptionsByFy: data.commissionsAssumptionsByFy } : {}),
+          ...(Array.isArray(data?.plannedBonuses) ? { plannedBonuses: data.plannedBonuses } : {}),
+          ...(typeof data?.useGpMethod === "boolean" ? { useGpMethod: data.useGpMethod } : {}),
+          ...(typeof data?.showStaffCostsRatio === "boolean" ? { showStaffCostsRatio: data.showStaffCostsRatio } : {}),
+          ...(typeof data?.commissionsEnabled === "boolean" ? { commissionsEnabled: data.commissionsEnabled } : {}),
+          ...(data?.profitSharePct !== undefined ? { profitSharePct: data.profitSharePct } : {}),
+          ...(typeof data?.profitShareNone === "boolean" ? { profitShareNone: data.profitShareNone } : {}),
+          ...(data?.profitShareAccrual ? { profitShareAccrual: data.profitShareAccrual } : {}),
         };
         const targetKey = getClientId(targetClient);
         if (targetKey) {
@@ -4575,13 +4930,28 @@ export default function BudgetView({
               gap: "10px",
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               <span style={{ fontSize: "13px", fontWeight: 700, color: "#1e293b" }}>
                 Full-year budget overview
               </span>
               <span style={{ fontSize: "12px", color: "#64748b" }}>
                 · Showing {activeFyLabel} (months sync with all sections below)
               </span>
+              {budgetData?.profitShareNone === false && Number(budgetData?.profitSharePct) > 0 && canViewSalaries && (
+                <span
+                  style={{
+                    background: "#faf5ff",
+                    border: "1px solid #e9d5ff",
+                    color: "#7e22ce",
+                    padding: "2px 8px",
+                    borderRadius: "12px",
+                    fontSize: "11.5px",
+                    fontWeight: 600,
+                  }}
+                >
+                  Profit share: {Math.round(Number(budgetData.profitSharePct) * 1000) / 10}% ({formatMoney(computedModel.profitShareTotal)})
+                </span>
+              )}
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "12px", color: "#475569" }}>
               <span
@@ -4597,14 +4967,13 @@ export default function BudgetView({
                   gap: "4px",
                 }}
               >
-                <span>✏️</span>{" "}
                 {isIncomeMode
-                  ? "Confirmed income is editable"
-                  : directCostsMode === "Pass-through"
+                  ? (computedModel.assumedDcActive ? "Confirmed gross revenue is editable" : "Confirmed income is editable")
+                  : directCostsMode === "Pass-through" && !computedModel.assumedDcActive
                     ? "Confirmed revenue and pass-through costs are editable"
                     : "Confirmed revenue is editable"}
               </span>
-              <span>{isSysAdmin ? "Click any highlighted cell to edit, or use ⚡ spread" : "Click any highlighted figure to edit, or use spread"}</span>
+              <span>Click any highlighted figure to edit, or use spread</span>
             </div>
           </div>
 
@@ -4854,6 +5223,23 @@ export default function BudgetView({
                         }
 
                         if (isMargin) {
+                          if (r.isRedacted) {
+                            return (
+                              <td
+                                key={mIdx}
+                                style={{
+                                  padding: "1px 4px",
+                                  background: "#ffffff",
+                                  textAlign: "right",
+                                  color: "#94a3b8",
+                                  fontSize: "11px",
+                                  height: "22px",
+                                }}
+                              >
+                                —
+                              </td>
+                            );
+                          }
                           const threshBg = getMarginColor(r.label, val);
                           return (
                             <td
@@ -5004,6 +5390,23 @@ export default function BudgetView({
                       {(() => {
                         const totalVal = r.data[12];
                         if (isMargin) {
+                          if (r.isRedacted) {
+                            return (
+                              <td
+                                style={{
+                                  padding: "1px 6px",
+                                  background: "#ffffff",
+                                  borderLeft: "1px solid #cbd5e1",
+                                  textAlign: "right",
+                                  color: "#94a3b8",
+                                  fontSize: "11px",
+                                  height: "22px",
+                                }}
+                              >
+                                —
+                              </td>
+                            );
+                          }
                           const threshBg = getMarginColor(r.label, totalVal);
                           return (
                             <td
@@ -5098,6 +5501,26 @@ export default function BudgetView({
       {/* ───────────────────────────────────────────────────────────────────── */}
       {budgetData && (
         <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
+          <BudgetAssumptionsBar
+            selectedClient={selectedClient}
+            selectedFyIdx={selectedFyIdx}
+            fyStartYm={activeFyStartYm}
+            activeFyLabel={activeFyLabel}
+            monthHeaders={monthHeaders}
+            isAdmin={isAdmin}
+            isSysAdmin={isSysAdmin}
+            isIncomeMode={isIncomeMode}
+            useGpMethod={computedModel.useGpMethod}
+            commissionsEnabled={budgetData?.commissionsEnabled !== false}
+            assumedDirectCostsConfig={budgetData?.assumedDirectCostsByFy?.[activeFyStartYm] || null}
+            commissionsConfig={budgetData?.commissionsAssumptionsByFy?.[activeFyStartYm] || null}
+            computedAssumedDcTotal={computedModel.assumedDcTotal}
+            computedCommSummary={computedModel.commSummary}
+            overlappingCommissionCategories={overlappingCommissionCategories}
+            formatMoney={formatMoney}
+            onSaved={(data, msg) => handleServerPayloadApplied(data, msg)}
+          />
+
           {/* ═════════════════════════════════════════════════════════════════ */}
           {/* 2. SALARIES SUB-SECTION (Rows 58 to 112 + Dividends Row 119)     */}
           {/* ═════════════════════════════════════════════════════════════════ */}
@@ -5276,6 +5699,39 @@ export default function BudgetView({
                           }}
                         >
                           {activeBudgetTempAdjCount}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPlannedBonusesOpen(true)}
+                      style={{
+                        padding: "5px 10px",
+                        borderRadius: "4px",
+                        border: "1px solid #0f766e",
+                        background: activePlannedBonusCount > 0 ? "#0f766e" : "#ffffff",
+                        color: activePlannedBonusCount > 0 ? "#ffffff" : "#0f766e",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                      }}
+                    >
+                      <span>Planned bonuses</span>
+                      {activePlannedBonusCount > 0 && (
+                        <span
+                          style={{
+                            background: "#ccfbf1",
+                            color: "#115e59",
+                            borderRadius: "10px",
+                            padding: "0 6px",
+                            fontSize: "11px",
+                            fontWeight: 700,
+                          }}
+                        >
+                          {activePlannedBonusCount}
                         </span>
                       )}
                     </button>
@@ -5947,12 +6403,18 @@ export default function BudgetView({
                               const numVal = mCalc ? mCalc.value : parseNum(row[cIdx]?.v);
                               const hasIncrease = Boolean(mCalc?.hasIncrease);
                               const hasTempAdj = Boolean(mCalc?.hasTemporaryAdjustment);
+                              const hasBonus = Boolean(mCalc?.hasPlannedBonus);
                               const statRecovVal = Number(mCalc?.statutoryRecovery) || 0;
-                              const cellDisplay = hasContent || Math.abs(numVal) > 0.005 || hasTempAdj ? formatMoney2(numVal) : "";
+                              const cellDisplay = hasContent || Math.abs(numVal) > 0.005 || hasTempAdj || hasBonus ? formatMoney2(numVal) : "";
                               const ruleDetails = hasIncrease
                                 ? (mCalc.appliedRules || [])
                                     .map((r) => r.label || `${r.adjustmentType === "pct" ? `${r.value}%` : formatMoney2(r.value)} from ${r.effectiveDate}`)
                                     .join("; ")
+                                : "";
+                              const bonusDetails = hasBonus
+                                ? (mCalc.matchedBonuses || [])
+                                    .map((b) => `${formatMoney2(b.amount)}${b.label ? ` (${b.label})` : ""}`)
+                                    .join(" + ")
                                 : "";
                               let tooltipTxt;
                               if (mCalc?.isStaticOverride) {
@@ -5974,6 +6436,11 @@ export default function BudgetView({
                               } else if (hasIncrease) {
                                 tooltipTxt = `Effective salary: ${formatMoney2(mCalc.effectiveSalary)} (${ruleDetails})`;
                               }
+                              if (hasBonus && bonusDetails) {
+                                tooltipTxt = tooltipTxt
+                                  ? `${tooltipTxt} · Planned bonus: ${bonusDetails}`
+                                  : `Planned bonus: ${bonusDetails} · Employer cost ${formatMoney2(numVal)}`;
+                              }
                               return (
                                 <td
                                   key={cIdx}
@@ -5984,9 +6451,9 @@ export default function BudgetView({
                                     padding: "var(--sal-cell-py, 4px) var(--sal-cell-px, 3px)",
                                     textAlign: "right",
                                     borderLeft: "1px solid #f1f5f9",
-                                    background: hasTempAdj ? "#fffbeb" : hasIncrease ? "#eef2ff" : "transparent",
-                                    color: hasTempAdj ? "#92400e" : hasIncrease ? "#312e81" : "#334155",
-                                    fontWeight: hasTempAdj || hasIncrease ? 600 : 400,
+                                    background: hasTempAdj ? "#fffbeb" : hasBonus ? "#f0fdfa" : hasIncrease ? "#eef2ff" : "transparent",
+                                    color: hasTempAdj ? "#92400e" : hasBonus ? "#0f766e" : hasIncrease ? "#312e81" : "#334155",
+                                    fontWeight: hasTempAdj || hasBonus || hasIncrease ? 600 : 400,
                                     fontSize: "var(--sal-num-font-size, 10px)",
                                     letterSpacing: "-0.015em",
                                     fontVariantNumeric: "tabular-nums",
@@ -8115,43 +8582,125 @@ export default function BudgetView({
                           </tr>
                         );
                       })}
+                      {!expensesSearch.trim() &&
+                        ((expensesFilter === "all" && (computedModel?.commTotalMonths || []).some((v) => Math.abs(v) >= 0.005)) ||
+                          (expensesFilter === "delivery" && (computedModel?.commDelMonths || []).some((v) => Math.abs(v) >= 0.005)) ||
+                          (expensesFilter === "non-delivery" && (computedModel?.commNonDelMonths || []).some((v) => Math.abs(v) >= 0.005))) &&
+                        (() => {
+                          const rowMonths =
+                            expensesFilter === "delivery"
+                              ? computedModel.commDelMonths
+                              : expensesFilter === "non-delivery"
+                                ? computedModel.commNonDelMonths
+                                : computedModel.commTotalMonths;
+                          const rowTot = rowMonths.reduce((s, n) => s + n, 0);
+                          const cfgDel = budgetData?.commissionsAssumptionsByFy?.[activeFyStartYm]?.deliveryPct ?? 100;
+                          return (
+                            <tr style={{ background: "#ecfdf5", borderTop: "1px solid #a7f3d0", color: "#065f46" }}>
+                              {isAdmin && <td style={{ padding: "5px 2px" }} />}
+                              <td style={{ padding: "6px 8px", fontWeight: 600, fontSize: "var(--exp-font-size, 11.5px)" }}>
+                                Assumed commissions{" "}
+                                <span style={{ fontSize: "10px", fontWeight: 600, background: "#d1fae5", color: "#047857", padding: "1px 5px", borderRadius: "4px" }}>
+                                  Modelled
+                                </span>
+                              </td>
+                              <td style={{ padding: "6px 3px", textAlign: "center", fontSize: "var(--exp-num-font-size, 11px)" }}>
+                                {computedModel.useGpMethod === false ? "—" : `${cfgDel}%`}
+                              </td>
+                              {rowMonths.map((mv, mIdx) => (
+                                <td
+                                  key={fyCols[mIdx]}
+                                  style={{
+                                    padding: "5px var(--exp-cell-px, 4px)",
+                                    textAlign: "right",
+                                    borderLeft: "1px solid #d1fae5",
+                                    fontSize: "var(--exp-num-font-size, 11px)",
+                                    fontVariantNumeric: "tabular-nums",
+                                    fontWeight: 600,
+                                  }}
+                                >
+                                  {formatMoney(mv)}
+                                </td>
+                              ))}
+                              <td
+                                style={{
+                                  padding: "5px var(--exp-cell-px, 4px)",
+                                  textAlign: "right",
+                                  borderLeft: "1px solid #a7f3d0",
+                                  background: "#d1fae5",
+                                  fontWeight: 700,
+                                  fontSize: "var(--exp-num-font-size, 11px)",
+                                  fontVariantNumeric: "tabular-nums",
+                                }}
+                              >
+                                {formatMoney(rowTot)}
+                              </td>
+                              {isAdmin && <td />}
+                            </tr>
+                          );
+                        })()}
                     </tbody>
                     <tfoot>
                       {(() => {
-                        const delMonths = fyCols.map((cIdx) =>
-                          filteredExpenseRows.reduce(
+                        const includeCommInFoot = !expensesSearch.trim();
+                        const delMonths = fyCols.map((cIdx, mIdx) => {
+                          const manualDel = filteredExpenseRows.reduce(
                             (s, { row }) => s + parseNum(row[cIdx]?.v) * parsePct(row[activeMetaCols.delCol]?.v),
                             0
-                          )
-                        );
-                        const nonDelMonths = fyCols.map((cIdx) =>
-                          filteredExpenseRows.reduce(
+                          );
+                          const commDel =
+                            includeCommInFoot && expensesFilter !== "non-delivery"
+                              ? Number(computedModel?.commDelMonths?.[mIdx]) || 0
+                              : 0;
+                          return manualDel + commDel;
+                        });
+                        const nonDelMonths = fyCols.map((cIdx, mIdx) => {
+                          const manualNonDel = filteredExpenseRows.reduce(
                             (s, { row }) => s + parseNum(row[cIdx]?.v) * (1 - parsePct(row[activeMetaCols.delCol]?.v)),
                             0
-                          )
-                        );
-                        const totalRows = [
-                          {
-                            testId: "budget-exp-total-delivery",
-                            label: "Total other expenses - delivery",
-                            months: delMonths,
-                            sumPrefix: "bud_exp_del_gtot:",
-                            fyPrefix: "bud_exp_del_gtot_fy:",
-                            background: "#f1f5f9",
-                            borderTop: "2px solid #334155",
-                            color: "#166534",
-                          },
-                          {
-                            testId: "budget-exp-total-nondelivery",
-                            label: "Total other expenses - non-delivery",
-                            months: nonDelMonths,
-                            sumPrefix: "bud_exp_nondel_gtot:",
-                            fyPrefix: "bud_exp_nondel_gtot_fy:",
-                            background: "#f8fafc",
-                            borderTop: "1px solid #cbd5e1",
-                            color: "#334155",
-                          },
-                        ];
+                          );
+                          const commNonDel =
+                            includeCommInFoot && expensesFilter !== "delivery"
+                              ? Number(computedModel?.commNonDelMonths?.[mIdx]) || 0
+                              : 0;
+                          return manualNonDel + commNonDel;
+                        });
+                        const totalRows =
+                          computedModel?.useGpMethod === false
+                            ? [
+                                {
+                                  testId: "budget-exp-total-all",
+                                  label: "Total other expenses",
+                                  months: delMonths.map((v, idx) => v + nonDelMonths[idx]),
+                                  sumPrefix: "bud_exp_gtot:",
+                                  fyPrefix: "bud_exp_gtot_fy:",
+                                  background: "#f1f5f9",
+                                  borderTop: "2px solid #334155",
+                                  color: "#1e293b",
+                                },
+                              ]
+                            : [
+                                {
+                                  testId: "budget-exp-total-delivery",
+                                  label: "Total other expenses - delivery",
+                                  months: delMonths,
+                                  sumPrefix: "bud_exp_del_gtot:",
+                                  fyPrefix: "bud_exp_del_gtot_fy:",
+                                  background: "#f1f5f9",
+                                  borderTop: "2px solid #334155",
+                                  color: "#166534",
+                                },
+                                {
+                                  testId: "budget-exp-total-nondelivery",
+                                  label: "Total other expenses - non-delivery",
+                                  months: nonDelMonths,
+                                  sumPrefix: "bud_exp_nondel_gtot:",
+                                  fyPrefix: "bud_exp_nondel_gtot_fy:",
+                                  background: "#f8fafc",
+                                  borderTop: "1px solid #cbd5e1",
+                                  color: "#334155",
+                                },
+                              ];
                         return totalRows.map((tot) => {
                           const fySum = tot.months.reduce((s, v) => s + v, 0);
                           return (
@@ -9516,6 +10065,23 @@ export default function BudgetView({
               }
               if (selectedClient) fetchBudgetData(selectedClient, true, true);
             }}
+          />
+
+          <BudgetPlannedBonusesModal
+            isOpen={plannedBonusesOpen}
+            onClose={() => setPlannedBonusesOpen(false)}
+            selectedClient={selectedClient}
+            fyIdx={selectedFyIdx}
+            fyStartYm={activeFyStartYm}
+            fyLabel={activeFyLabel}
+            monthYms={activeFyMonthYms}
+            monthHeaders={monthHeaders}
+            employees={activeSalaryEmployees}
+            bonuses={budgetData?.plannedBonuses || []}
+            payrollTaxTables={budgetData?.payrollTaxTables || null}
+            formatMoney2={formatMoney2}
+            isSysAdmin={isSysAdmin}
+            onSaved={(data, msg) => handleServerPayloadApplied(data, msg)}
           />
 
           {deleteEmpPrompt && (

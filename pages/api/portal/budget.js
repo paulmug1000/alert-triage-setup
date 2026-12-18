@@ -243,6 +243,11 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
           perFyListsEnabled: Boolean(relBundle?.rollups?._budgetRollups?.perFyListsEnabled),
           salaryParityMinFyStartYm: relBundle?.rollups?._budgetRollups?.salaryParityMinFyStartYm || undefined,
           salaryParityByFy: relBundle?.rollups?._budgetRollups?.salaryParityByFy || null,
+          assumedDirectCostsByFy: relBundle?.rollups?._budgetRollups?.assumedDirectCostsByFy || null,
+          commissionsAssumptionsByFy: relBundle?.rollups?._budgetRollups?.commissionsAssumptionsByFy || null,
+          plannedBonuses: Array.isArray(relBundle?.rollups?._budgetRollups?.plannedBonuses)
+            ? relBundle.rollups._budgetRollups.plannedBonuses
+            : [],
           fallbackBudgetTab: rawBudState,
           fallbackPerfTab: finRes?.tabs?.Performance || null,
         });
@@ -489,6 +494,11 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
         perFyListsEnabled: Boolean(relBundleRef?.rollups?._budgetRollups?.perFyListsEnabled),
         salaryParityMinFyStartYm: relBundleRef?.rollups?._budgetRollups?.salaryParityMinFyStartYm || undefined,
         salaryParityByFy: relBundleRef?.rollups?._budgetRollups?.salaryParityByFy || null,
+        assumedDirectCostsByFy: relBundleRef?.rollups?._budgetRollups?.assumedDirectCostsByFy || null,
+        commissionsAssumptionsByFy: relBundleRef?.rollups?._budgetRollups?.commissionsAssumptionsByFy || null,
+        plannedBonuses: Array.isArray(relBundleRef?.rollups?._budgetRollups?.plannedBonuses)
+          ? relBundleRef.rollups._budgetRollups.plannedBonuses
+          : [],
         salaryIncreaseRules,
         employeeAdjustments: Array.isArray(relBundleRef?.employeeAdjustments)
           ? relBundleRef.employeeAdjustments.filter((a) => String(a?.scope || "").toLowerCase() === "budget")

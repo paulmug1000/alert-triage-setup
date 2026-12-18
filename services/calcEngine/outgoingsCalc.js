@@ -31,6 +31,7 @@ import {
   DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
   buildMonthMetaFromSerial,
   buildMonthMetaFromYm,
+  computeBudgetCommissionMonth,
   computeEmployerMonthlyCost,
   computeEmployerPayrollComponents,
   decomposeEmployerCostOverride,
@@ -39,11 +40,17 @@ import {
   isBudgetSalaryParityFy,
   isBudgetSalaryTemplateFormula,
   isEmployeeActiveInMonthSerial,
+  isSystemBudgetCommissionExpenseItem,
+  normalizeAssumedDirectCostsByFy,
+  normalizeBudgetCommissionsByFy,
+  normalizeBudgetPlannedBonuses,
   prorateMonthlySalary,
+  resolveAssumedDirectCostPctForMonth,
   resolveBudgetSalaryFields,
   resolveEffectiveSalaryForMonth,
   resolveMakingUpCosPctForFy,
   resolvePayrollTaxTableForMonth,
+  resolvePlannedBonusesForEmployeeMonth,
   ukTaxYearCodeForYm,
 } from "../../utils/budgetCalcHelper.js";
 import { stepEmploymentAllowanceMonth } from "../../utils/payrollCalcCore.js";
@@ -379,7 +386,15 @@ export function computeBudgetModel({
   perFyListsEnabled = false,
   salaryParityMinFyStartYm = DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
   salaryParityByFy = null,
+  assumedDirectCostsByFy = null,
+  commissionsAssumptionsByFy = null,
+  plannedBonuses = [],
 } = {}) {
+  const normAssumedDcByFy = normalizeAssumedDirectCostsByFy(assumedDirectCostsByFy);
+  const normCommByFy = normalizeBudgetCommissionsByFy(commissionsAssumptionsByFy);
+  const normPlannedBonuses = normalizeBudgetPlannedBonuses(plannedBonuses);
+  const round2_ = (v) => Math.round((Number(v) || 0) * 100) / 100;
+  const hasAnyNonZero_ = (arr) => Array.isArray(arr) && arr.some((v) => Math.abs(Number(v) || 0) >= 0.005);
   const months = fyCalendar?.months || [];
   const totalMonths = months.length || 36;
   const fyCount = Math.max(3, Math.ceil(totalMonths / 12));
@@ -443,7 +458,12 @@ export function computeBudgetModel({
   const contr126to141 = (budgetItems || []).filter((r) => r && (r.section === "contractor" || r.section === "contractors" || (Number(r.sheet_row_num) >= 126 && Number(r.sheet_row_num) <= 141)));
   const makingUpItem142 = itemsByRowNum.get(142) || (budgetItems || []).find((r) => r && r.section === "making_up_cos") || null;
   const contrItem143 = itemsByRowNum.get(143) || null;
-  const expenseItems = (budgetItems || []).filter((r) => r && ((Number(r.sheet_row_num) >= 149 && Number(r.sheet_row_num) <= 251) || r.section === "expense" || r.section === "expenses"));
+  const expenseItems = (budgetItems || []).filter(
+    (r) =>
+      r &&
+      !isSystemBudgetCommissionExpenseItem(r) &&
+      ((Number(r.sheet_row_num) >= 149 && Number(r.sheet_row_num) <= 251) || r.section === "expense" || r.section === "expenses")
+  );
   const isPinnedSheetRow_ = (r) => {
     if (r?.sheet_row_num === null || r?.sheet_row_num === undefined) return false;
     if (typeof r.sheet_row_num === "string" && r.sheet_row_num.trim() === "") return false;
@@ -499,6 +519,11 @@ export function computeBudgetModel({
   const statutoryRecoveryByMonth = zerosN(totalMonths);
   const deliveryStatutoryRecoveryByMonth = zerosN(totalMonths);
   const nonDeliveryStatutoryRecoveryByMonth = zerosN(totalMonths);
+  const budgetCommissionsByMonth = new Array(totalMonths).fill(null);
+  const budgetCommEmpMonths = zerosN(totalMonths);
+  const budgetCommExtMonths = zerosN(totalMonths);
+  const budgetCommDelMonths = zerosN(totalMonths);
+  const budgetCommNonDelMonths = zerosN(totalMonths);
   let prevEaRemaining = 0;
 
   const rawSer =
@@ -634,19 +659,31 @@ export function computeBudgetModel({
     r10 += unpinnedRevSum;
     rows.R10[m] = r10;
 
-    // Direct costs R13..R17 + any unpinned direct-cost items
+    // Direct costs R13..R17 + any unpinned direct-cost items (or Assumed Direct Costs % override for the FY)
+    const mInFy = m % 12;
+    const assumedDcPct = resolveAssumedDirectCostPctForMonth(normAssumedDcByFy[curFyStartYm], mInFy);
     let r18 = 0;
-    for (const rn of dcRows) {
-      const it = itemsByRowNum.get(rn);
-      const val = it ? resolveMonthlyLineCell_(it, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }).value : 0;
-      rows[`R${rn}`][m] = val;
-      r18 += val;
-    }
     let unpinnedDcSum = 0;
-    for (const it of unpinnedDcItems) {
-      unpinnedDcSum += resolveMonthlyLineCell_(it, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }).value;
+    if (assumedDcPct !== null) {
+      rows.R13[m] = round2_(Math.max(0, rows.R5[m]) * assumedDcPct);
+      rows.R14[m] = round2_(Math.max(0, rows.R6[m]) * assumedDcPct);
+      rows.R15[m] = round2_(Math.max(0, rows.R7[m]) * assumedDcPct);
+      rows.R16[m] = round2_(Math.max(0, rows.R8[m]) * assumedDcPct);
+      rows.R17[m] = round2_(Math.max(0, rows.R9[m]) * assumedDcPct);
+      unpinnedDcSum = round2_(Math.max(0, unpinnedRevSum) * assumedDcPct);
+      r18 = rows.R13[m] + rows.R14[m] + rows.R15[m] + rows.R16[m] + rows.R17[m] + unpinnedDcSum;
+    } else {
+      for (const rn of dcRows) {
+        const it = itemsByRowNum.get(rn);
+        const val = it ? resolveMonthlyLineCell_(it, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }).value : 0;
+        rows[`R${rn}`][m] = val;
+        r18 += val;
+      }
+      for (const it of unpinnedDcItems) {
+        unpinnedDcSum += resolveMonthlyLineCell_(it, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }).value;
+      }
+      r18 += unpinnedDcSum;
     }
-    r18 += unpinnedDcSum;
     rows.R18[m] = r18;
 
     // Income block R21..R25 & Total Revenue/Income R26
@@ -748,6 +785,14 @@ export function computeBudgetModel({
           itemAdjustments.push(ca);
         }
       }
+      const { bonusGross: empBonusGross } = resolvePlannedBonusesForEmployeeMonth({
+        bonuses: normPlannedBonuses,
+        fyStartYm: curFyStartYm,
+        monthYm: ym,
+        budgetItemId: sItem?.id || null,
+        sheetRow: Number.isInteger(sRowNumAdj) ? sRowNumAdj : null,
+        employeeName: sItem?.name || "",
+      });
 
       if (isParityMonth) {
         const { fteSalary, fte, equivSalary, hasPension } = resolveBudgetSalaryFields(sItem);
@@ -787,9 +832,15 @@ export function computeBudgetModel({
           const proratedGross = adjRes?.hasAdjustment
             ? adjRes.salary
             : prorateMonthlySalary(baseMonthly, sStart, sEnd, mStart, mEnd, mDays);
+          const combinedGross = proratedGross + empBonusGross;
+          const baseErPenBase = adjRes?.hasAdjustment ? adjRes.erPensionBaseSalary : null;
+          const combinedErPenBase =
+            baseErPenBase !== null && baseErPenBase !== undefined
+              ? Number(baseErPenBase) + empBonusGross
+              : null;
           const comp = computeEmployerPayrollComponents(
-            proratedGross,
-            { hasPension, erPensionBaseSalary: adjRes?.hasAdjustment ? adjRes.erPensionBaseSalary : null },
+            combinedGross,
+            { hasPension, erPensionBaseSalary: combinedErPenBase },
             mTaxTbl
           );
           const itemStatRecov = adjRes?.hasAdjustment ? Number(adjRes.statutoryRecoveryAmount) || 0 : 0;
@@ -804,7 +855,7 @@ export function computeBudgetModel({
           if (
             Number.isInteger(Number(sItem?.sheet_row_num)) &&
             colIdx >= 0 &&
-            (eff.hasIncrease || Boolean(adjRes?.hasAdjustment) || Math.abs(salVal - legacyExpected) >= 0.005)
+            (eff.hasIncrease || empBonusGross > 0 || Boolean(adjRes?.hasAdjustment) || Math.abs(salVal - legacyExpected) >= 0.005)
           ) {
             salaryRuleAppliedCells.push({
               rowNum: Number(sItem.sheet_row_num),
@@ -862,9 +913,13 @@ export function computeBudgetModel({
               });
             }
             if (adjRes?.hasAdjustment) {
+              const combinedErPenBase =
+                adjRes.erPensionBaseSalary !== null && adjRes.erPensionBaseSalary !== undefined
+                  ? Number(adjRes.erPensionBaseSalary) + empBonusGross
+                  : null;
               const comp = computeEmployerPayrollComponents(
-                adjRes.salary,
-                { hasPension, erPensionBaseSalary: adjRes.erPensionBaseSalary },
+                adjRes.salary + empBonusGross,
+                { hasPension, erPensionBaseSalary: combinedErPenBase },
                 legacyRollTaxTbl
               );
               const itemStatRecov = Number(adjRes.statutoryRecoveryAmount) || 0;
@@ -877,12 +932,20 @@ export function computeBudgetModel({
                 monthNonDelStatRecov += itemStatRecov * (1 - delPct);
               }
             } else {
-              salVal = computeEmployerMonthlyCost(eff.effectiveSalary, taxTbl);
+              salVal = computeEmployerMonthlyCost(eff.effectiveSalary, taxTbl, { hasPension });
+              if (empBonusGross > 0) {
+                const baseM = eff.effectiveSalary / 12;
+                const bComp = computeEmployerPayrollComponents(baseM, { hasPension }, legacyRollTaxTbl);
+                const aComp = computeEmployerPayrollComponents(baseM + empBonusGross, { hasPension }, legacyRollTaxTbl);
+                salVal += aComp.totalCost - bComp.totalCost;
+                monthTotalErNic += aComp.erNic;
+              } else {
+                const decomp = decomposeEmployerCostOverride(salVal, { hasPension }, legacyRollTaxTbl);
+                monthTotalErNic += decomp.erNic;
+              }
               hasSalVal = true;
-              const decomp = decomposeEmployerCostOverride(salVal, { hasPension }, legacyRollTaxTbl);
-              monthTotalErNic += decomp.erNic;
             }
-            if ((eff.hasIncrease || Boolean(adjRes?.hasAdjustment)) && Number.isInteger(Number(sItem?.sheet_row_num)) && colIdx >= 0) {
+            if ((eff.hasIncrease || empBonusGross > 0 || Boolean(adjRes?.hasAdjustment)) && Number.isInteger(Number(sItem?.sheet_row_num)) && colIdx >= 0) {
               salaryRuleAppliedCells.push({
                 rowNum: Number(sItem.sheet_row_num),
                 colIdx,
@@ -960,6 +1023,30 @@ export function computeBudgetModel({
       expDel += v * d;
       expNonDel += v * (1 - d);
     }
+    const commTaxTbl = resolvePayrollTaxTableForMonth(tenantKeyInfo.payroll_tax_tables, mUkTaxCode);
+    const commRes = computeBudgetCommissionMonth({
+      fyConfig: normCommByFy[curFyStartYm] || null,
+      mIdxInFy: mInFy,
+      r10Revenue: r10,
+      r26Income: r26,
+      isIncomeMode: isIncome,
+      taxTable: commTaxTbl,
+      eaAvailableAfterStaff: eaStep.eaRemaining,
+      eaEligible,
+      applyEa: isParityMonth,
+    });
+    prevEaRemaining = commRes.eaRemainingAfterComm;
+    budgetCommissionsByMonth[m] = commRes;
+    budgetCommEmpMonths[m] = commRes.empNetCost;
+    budgetCommExtMonths[m] = commRes.extCommission;
+    budgetCommDelMonths[m] = commRes.expDel;
+    budgetCommNonDelMonths[m] = commRes.expNonDel;
+    if (commRes.totalExpense > 0) {
+      expSum += commRes.totalExpense;
+      expDel += commRes.expDel;
+      expNonDel += commRes.expNonDel;
+    }
+
     const r252 = useGpNo ? expSum : expDel;
     const r253 = useGpNo ? "" : expNonDel;
     rows.R252[m] = r252;
@@ -1107,9 +1194,6 @@ export function computeBudgetModel({
     });
   }
 
-  const round2_ = (v) => Math.round((Number(v) || 0) * 100) / 100;
-  const hasAnyNonZero_ = (arr) => Array.isArray(arr) && arr.some((v) => Math.abs(Number(v) || 0) >= 0.005);
-
   const directCostMeta = {
     13: { name: "Confirmed direct costs", detail: "Direct costs on confirmed revenue" },
     14: { name: "Pipeline direct costs", detail: "Direct costs on pipeline" },
@@ -1162,13 +1246,81 @@ export function computeBudgetModel({
       hasAnyNonZero_(rows.R259) || hasAnyNonZero_(rows.R260)
         ? { del: rows.R259.map(round2_), nonDel: rows.R260.map(round2_) }
         : null,
-    expenses: expenseEntries
-      .filter((e) => hasAnyNonZero_(e.months))
-      .map((e) => ({
-        name: String(e.item?.name || "").trim() || "Unnamed expense",
-        delPct: toNumOrZero(e.item?.delivery_pct),
-        months: e.months.map(round2_),
-      })),
+    statutoryRecovery:
+      hasAnyNonZero_(deliveryStatutoryRecoveryByMonth) || hasAnyNonZero_(nonDeliveryStatutoryRecoveryByMonth)
+        ? {
+            del: deliveryStatutoryRecoveryByMonth.map(round2_),
+            nonDel: nonDeliveryStatutoryRecoveryByMonth.map(round2_),
+          }
+        : null,
+    budgetCommissionsSummary: hasAnyNonZero_(budgetCommDelMonths) || hasAnyNonZero_(budgetCommNonDelMonths)
+      ? {
+          empNetCost: budgetCommEmpMonths.map(round2_),
+          extCommission: budgetCommExtMonths.map(round2_),
+          expDel: budgetCommDelMonths.map(round2_),
+          expNonDel: budgetCommNonDelMonths.map(round2_),
+        }
+      : null,
+    expenses: [
+      ...expenseEntries
+        .filter((e) => hasAnyNonZero_(e.months))
+        .map((e) => ({
+          name: String(e.item?.name || "").trim() || "Unnamed expense",
+          delPct: toNumOrZero(e.item?.delivery_pct),
+          months: e.months.map(round2_),
+        })),
+      ...(hasAnyNonZero_(budgetCommEmpMonths)
+        ? [
+            {
+              name: "Assumed commissions (employees)",
+              delPct: 1,
+              months: budgetCommEmpMonths.map(round2_),
+              del: budgetCommEmpMonths.map((empTot, idx) => {
+                const denom = empTot + budgetCommExtMonths[idx];
+                const totDel = budgetCommDelMonths[idx] || 0;
+                const totNonDel = budgetCommNonDelMonths[idx] || 0;
+                const tot = totDel + totNonDel;
+                const dFrac = tot > 0 ? totDel / tot : 1;
+                return round2_(empTot * dFrac);
+              }),
+              nonDel: budgetCommEmpMonths.map((empTot, idx) => {
+                const totDel = budgetCommDelMonths[idx] || 0;
+                const totNonDel = budgetCommNonDelMonths[idx] || 0;
+                const tot = totDel + totNonDel;
+                const dFrac = tot > 0 ? totDel / tot : 1;
+                return round2_(empTot - round2_(empTot * dFrac));
+              }),
+            },
+          ]
+        : []),
+      ...(hasAnyNonZero_(budgetCommExtMonths)
+        ? [
+            {
+              name: "Assumed commissions (external)",
+              delPct: 1,
+              months: budgetCommExtMonths.map(round2_),
+              del: budgetCommExtMonths.map((extTot, idx) => {
+                const empTot = budgetCommEmpMonths[idx] || 0;
+                const totDel = budgetCommDelMonths[idx] || 0;
+                const totNonDel = budgetCommNonDelMonths[idx] || 0;
+                const tot = totDel + totNonDel;
+                const dFrac = tot > 0 ? totDel / tot : 1;
+                const empDel = round2_(empTot * dFrac);
+                return round2_(totDel - empDel);
+              }),
+              nonDel: budgetCommExtMonths.map((extTot, idx) => {
+                const empTot = budgetCommEmpMonths[idx] || 0;
+                const totDel = budgetCommDelMonths[idx] || 0;
+                const totNonDel = budgetCommNonDelMonths[idx] || 0;
+                const tot = totDel + totNonDel;
+                const dFrac = tot > 0 ? totDel / tot : 1;
+                const empNonDel = round2_(empTot - round2_(empTot * dFrac));
+                return round2_(totNonDel - empNonDel);
+              }),
+            },
+          ]
+        : []),
+    ],
   };
 
   return {
@@ -1185,6 +1337,9 @@ export function computeBudgetModel({
     statutoryRecoveryByMonth,
     deliveryStatutoryRecoveryByMonth,
     nonDeliveryStatutoryRecoveryByMonth,
+    budgetCommissionsByMonth,
+    budgetCommDelMonths,
+    budgetCommNonDelMonths,
     salaryParityByFy: salaryParityByFyMap,
     breakdown,
   };

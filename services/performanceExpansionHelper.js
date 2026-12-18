@@ -2011,6 +2011,18 @@ export function buildBudgetExpansionNodes({
       round2(salChildren.reduce((s, c) => s + c.monthlyValues[m], 0))
     );
 
+    let eaMonthly = new Array(monthCount).fill(0);
+    if (breakdown.employmentAllowance) {
+      eaMonthly =
+        !useGpMethod && !isDel
+          ? Array.from({ length: monthCount }, (_, m) =>
+              -round2(slice12(breakdown.employmentAllowance.del)[m] + slice12(breakdown.employmentAllowance.nonDel)[m])
+            )
+          : slice12(isDel ? breakdown.employmentAllowance.del : breakdown.employmentAllowance.nonDel).map(
+              (v) => -round2(v)
+            );
+    }
+
     let divMonthly = new Array(monthCount).fill(0);
     if (breakdown.dividends) {
       const divPct = pctFor(breakdown.dividends.delPct ?? 0.5);
@@ -2071,6 +2083,9 @@ export function buildBudgetExpansionNodes({
     if (hasNonZero(salMonthly)) {
       nodes.push({ key: `${prefix}:salaries`, label: "Salaries", depth: 1, monthlyValues: salMonthly, totalValue: round2(sumArr(salMonthly)), children: salChildren });
     }
+    if (hasNonZero(eaMonthly)) {
+      nodes.push({ key: `${prefix}:employmentAllowance`, label: "Employment allowance", depth: 1, monthlyValues: eaMonthly, totalValue: round2(sumArr(eaMonthly)), children: [] });
+    }
     if (hasNonZero(divMonthly)) {
       nodes.push({ key: `${prefix}:dividends`, label: "Dividends as salary", depth: 1, monthlyValues: divMonthly, totalValue: round2(sumArr(divMonthly)), children: [] });
     }
@@ -2104,8 +2119,14 @@ export function buildBudgetExpansionNodes({
 
     const nodes = (breakdown.expenses || [])
       .map((e, idx) => {
-        const pct = pctFor(e?.delPct ?? 0);
-        const mv = slice12(e?.months).map((v) => round2(v * pct));
+        const mv =
+          Array.isArray(e?.del) && Array.isArray(e?.nonDel)
+            ? (!useGpMethod && !isDel
+                ? slice12(e?.months).map((v) => round2(v))
+                : useGpMethod
+                  ? slice12(isDel ? e.del : e.nonDel).map((v) => round2(v))
+                  : new Array(monthCount).fill(0))
+            : slice12(e?.months).map((v) => round2(v * pctFor(e?.delPct ?? 0)));
         return {
           key: `${prefix}:exp:${idx}:${e?.name || "exp"}`,
           label: String(e?.name || "").trim() || "Unnamed expense",

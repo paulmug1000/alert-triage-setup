@@ -111,3 +111,30 @@ test("Cat114.4: All PMA edit, alert, tool, setup, settings, and shell views rese
     }
   }
 });
+
+test("Cat114.5: Outgoings/Invoices placing setters are memoized and OutgoingsView reset effect only runs on client change", () => {
+  const useOutgoingsSrc = readRel("hooks/useOutgoings.js");
+  assert.match(
+    useOutgoingsSrc,
+    /const setOutgoingsPlacing = useCallback\(\(val\) => \{[\s\S]*?\}, \[\]\);/,
+    "useOutgoings.js must memoize setOutgoingsPlacing with an empty dependency array"
+  );
+
+  const useInvoicesSrc = readRel("hooks/useInvoices.js");
+  assert.match(
+    useInvoicesSrc,
+    /const setInvoicesPlacing = useCallback\(\(val\) => \{[\s\S]*?\}, \[\]\);/,
+    "useInvoices.js must memoize setInvoicesPlacing with an empty dependency array"
+  );
+
+  const outgoingsViewSrc = readRel("components/OutgoingsView.jsx");
+  assert.ok(
+    outgoingsViewSrc.includes("prevResetClientKeyRef"),
+    "OutgoingsView.jsx must track prevResetClientKeyRef for client-switch reset"
+  );
+  assert.match(
+    outgoingsViewSrc,
+    /if \(prevResetClientKeyRef\.current === nextClientKey\) return;[\s\S]*?setSelectedInboxAppIds\(new Set\(\)\);[\s\S]*?setOutgoingsPlacing\(null\);/,
+    "OutgoingsView.jsx client-switch reset effect must early-return when client has not changed before clearing inbox selection"
+  );
+});

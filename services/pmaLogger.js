@@ -32,7 +32,7 @@ export async function logPmaActivity(sheetsOrOptions, maybeOptions = {}) {
       action = "",
       summary = "",
       details = {},
-      user = "PMA Admin",
+      user = "",
       userEmail = "",
       actor = "",
     } = options || {};
@@ -43,7 +43,8 @@ export async function logPmaActivity(sheetsOrOptions, maybeOptions = {}) {
     const cleanCategory = String(category || "PMA").trim().toUpperCase();
     const cleanAction = String(action || "").trim();
     const cleanSummary = String(summary || "").trim();
-    const cleanUser = String(userEmail || actor || user || "PMA Admin").trim();
+    const detailsUserEmail = details && typeof details === "object" ? String(details.userEmail || "").trim() : "";
+    const cleanUser = String(userEmail || actor || user || detailsUserEmail || "PMA Admin").trim();
     const detailsStr = typeof details === "string" ? details : JSON.stringify(details || {});
     const detailsObj = typeof details === "object" && details !== null ? details : { raw: detailsStr };
 
@@ -126,7 +127,7 @@ export async function fetchPmaActivity(_sheets, _automationCommanderSheetId = DE
       for (let from = 0; from < MAX_FETCH_ROWS; from += PAGE_SIZE) {
         let query = sb
           .from("activity_logs")
-          .select("*")
+          .select("id, logged_at, client_name, category, action, summary, details, user_email")
           .eq("source", "PMA")
           .gte("logged_at", thirtyDaysAgo)
           .order("logged_at", { ascending: false })

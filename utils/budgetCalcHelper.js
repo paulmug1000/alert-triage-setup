@@ -19,6 +19,7 @@ import {
   decomposeEmployerCostOverride,
   isBudgetSalaryParityFy,
   isEmployeeActiveInMonthSerial,
+  normalizePayrollTaxTableEntry,
   parsePensionOptInFlag,
   prorateMonthlySalary,
   resolveBudgetSalaryFields,
@@ -37,6 +38,7 @@ export {
   decomposeEmployerCostOverride,
   isBudgetSalaryParityFy,
   isEmployeeActiveInMonthSerial,
+  normalizePayrollTaxTableEntry,
   parsePensionOptInFlag,
   prorateMonthlySalary,
   resolveBudgetSalaryFields,
@@ -478,7 +480,10 @@ export function computeSalaryRowMonthValue({
   monthYm = "",
   smallEmployersReliefEligible = false,
   defaultMaternityPolicy = null,
+  plannedBonusGross = 0,
+  matchedBonuses = [],
 }) {
+  const cleanBonusGross = Math.max(0, Math.round((Number(plannedBonusGross) || 0) * 100) / 100);
   if (isParityMode) {
     const cleanFte = Number.isFinite(Number(fte)) && Number(fte) > 0 ? Number(fte) : 1;
     const baseFteSalary =
@@ -517,6 +522,10 @@ export function computeSalaryRowMonthValue({
         erNic: decomp.erNic,
         erPension: decomp.erPension,
         isProrated: false,
+        bonusGross: 0,
+        bonusEmployerCostDelta: 0,
+        matchedBonuses: [],
+        hasPlannedBonus: false,
         source: "static",
       };
     }
@@ -543,6 +552,10 @@ export function computeSalaryRowMonthValue({
         erNic: 0,
         erPension: 0,
         isProrated: false,
+        bonusGross: 0,
+        bonusEmployerCostDelta: 0,
+        matchedBonuses: [],
+        hasPlannedBonus: false,
         source: "inactive",
       };
     }
@@ -582,15 +595,33 @@ export function computeSalaryRowMonthValue({
       ? adjRes.salary
       : prorateMonthlySalary(baseMonthly, sStart, sEnd, mStart, mEnd, mDays);
     const isProrated = adjRes?.hasAdjustment ? false : Math.abs(proratedGross - baseMonthly) > 0.005;
+    const baseErPensionBase = adjRes?.hasAdjustment ? adjRes.erPensionBaseSalary : null;
+    const baseComp =
+      cleanBonusGross > 0
+        ? computeEmployerPayrollComponents(
+            proratedGross,
+            { hasPension, erPensionBaseSalary: baseErPensionBase },
+            mTaxTbl
+          )
+        : null;
+    const combinedGross = proratedGross + cleanBonusGross;
+    const combinedErPensionBase =
+      baseErPensionBase !== null && baseErPensionBase !== undefined
+        ? Number(baseErPensionBase) + cleanBonusGross
+        : null;
     const comp = computeEmployerPayrollComponents(
-      proratedGross,
+      combinedGross,
       {
         hasPension,
-        erPensionBaseSalary: adjRes?.hasAdjustment ? adjRes.erPensionBaseSalary : null,
+        erPensionBaseSalary: combinedErPensionBase,
       },
       mTaxTbl
     );
     const itemStatRecov = adjRes?.hasAdjustment ? Number(adjRes.statutoryRecoveryAmount) || 0 : 0;
+    const bonusEmployerCostDelta =
+      cleanBonusGross > 0 && baseComp
+        ? Math.round((comp.totalCost - baseComp.totalCost) * 100) / 100
+        : 0;
 
     return {
       value: comp.totalCost - itemStatRecov,
@@ -607,7 +638,17 @@ export function computeSalaryRowMonthValue({
       hasTemporaryAdjustment: Boolean(adjRes?.hasAdjustment),
       temporaryAdjustmentSummary: adjRes?.hasAdjustment ? adjRes.phaseSummary || "" : "",
       isProrated,
-      source: adjRes?.hasAdjustment ? "adjustment" : resolved.hasIncrease ? "rule" : "formula",
+      bonusGross: cleanBonusGross,
+      bonusEmployerCostDelta,
+      matchedBonuses: cleanBonusGross > 0 && Array.isArray(matchedBonuses) ? matchedBonuses : [],
+      hasPlannedBonus: cleanBonusGross > 0,
+      source: cleanBonusGross > 0
+        ? (adjRes?.hasAdjustment ? "adjustment" : "bonus")
+        : adjRes?.hasAdjustment
+          ? "adjustment"
+          : resolved.hasIncrease
+            ? "rule"
+            : "formula",
     };
   }
 
@@ -618,6 +659,10 @@ export function computeSalaryRowMonthValue({
       hasIncrease: false,
       appliedRules: [],
       effectiveSalary: Number(baseEquivSalary) || 0,
+      bonusGross: 0,
+      bonusEmployerCostDelta: 0,
+      matchedBonuses: [],
+      hasPlannedBonus: false,
       source: "static",
     };
   }
@@ -640,6 +685,10 @@ export function computeSalaryRowMonthValue({
       hasIncrease: false,
       appliedRules: [],
       effectiveSalary: eqSal,
+      bonusGross: 0,
+      bonusEmployerCostDelta: 0,
+      matchedBonuses: [],
+      hasPlannedBonus: false,
       source: "inactive",
     };
   }
@@ -694,12 +743,28 @@ export function computeSalaryRowMonthValue({
         payrollTaxTables || (taxTable ? { default: taxTable } : null),
         ukTaxYearCode || meta?.ukTaxYearCode || ""
       );
+      const beforeAdjComp =
+        cleanBonusGross > 0
+          ? computeEmployerPayrollComponents(
+              adjRes.salary,
+              { hasPension, erPensionBaseSalary: adjRes.erPensionBaseSalary },
+              mTaxTblLegacy
+            )
+          : null;
+      const combinedAdjErPenBase =
+        adjRes.erPensionBaseSalary !== null && adjRes.erPensionBaseSalary !== undefined
+          ? Number(adjRes.erPensionBaseSalary) + cleanBonusGross
+          : null;
       const comp = computeEmployerPayrollComponents(
-        adjRes.salary,
-        { hasPension, erPensionBaseSalary: adjRes.erPensionBaseSalary },
+        adjRes.salary + cleanBonusGross,
+        { hasPension, erPensionBaseSalary: combinedAdjErPenBase },
         mTaxTblLegacy
       );
       const itemStatRecov = Number(adjRes.statutoryRecoveryAmount) || 0;
+      const bonusDelta =
+        cleanBonusGross > 0 && beforeAdjComp
+          ? Math.round((comp.totalCost - beforeAdjComp.totalCost) * 100) / 100
+          : 0;
       return {
         value: comp.totalCost - itemStatRecov,
         isActive: true,
@@ -712,11 +777,29 @@ export function computeSalaryRowMonthValue({
         statutoryRecovery: itemStatRecov,
         hasTemporaryAdjustment: true,
         temporaryAdjustmentSummary: adjRes.phaseSummary || "",
+        bonusGross: cleanBonusGross,
+        bonusEmployerCostDelta: bonusDelta,
+        matchedBonuses: cleanBonusGross > 0 && Array.isArray(matchedBonuses) ? matchedBonuses : [],
+        hasPlannedBonus: cleanBonusGross > 0,
         source: "adjustment",
       };
     }
   }
-  const monthlyCost = computeEmployerMonthlyCost(resolved.effectiveSalary, taxTable);
+  let monthlyCost = computeEmployerMonthlyCost(resolved.effectiveSalary, taxTable, { hasPension });
+  let bonusEmployerCostDelta = 0;
+  let bonusErNic = undefined;
+  if (cleanBonusGross > 0) {
+    const mTaxTblLegacy = resolvePayrollTaxTableForMonth(
+      payrollTaxTables || (taxTable ? { default: taxTable } : null),
+      ukTaxYearCode || ""
+    );
+    const baseMonthly = resolved.effectiveSalary / 12;
+    const beforeComp = computeEmployerPayrollComponents(baseMonthly, { hasPension }, mTaxTblLegacy);
+    const afterComp = computeEmployerPayrollComponents(baseMonthly + cleanBonusGross, { hasPension }, mTaxTblLegacy);
+    bonusEmployerCostDelta = Math.round((afterComp.totalCost - beforeComp.totalCost) * 100) / 100;
+    monthlyCost += afterComp.totalCost - beforeComp.totalCost;
+    bonusErNic = afterComp.erNic;
+  }
 
   return {
     value: monthlyCost,
@@ -724,7 +807,12 @@ export function computeSalaryRowMonthValue({
     hasIncrease: resolved.hasIncrease,
     appliedRules: resolved.appliedRules,
     effectiveSalary: resolved.effectiveSalary,
-    source: resolved.hasIncrease ? "rule" : "formula",
+    ...(bonusErNic !== undefined ? { erNic: bonusErNic } : {}),
+    bonusGross: cleanBonusGross,
+    bonusEmployerCostDelta,
+    matchedBonuses: cleanBonusGross > 0 && Array.isArray(matchedBonuses) ? matchedBonuses : [],
+    hasPlannedBonus: cleanBonusGross > 0,
+    source: cleanBonusGross > 0 ? "bonus" : resolved.hasIncrease ? "rule" : "formula",
   };
 }
 
@@ -1714,4 +1802,356 @@ export function findPerformanceRowForBudgetVariance(rows = [], labelMatch = "", 
       return l.includes(target);
     }) || null
   );
+}
+
+// ============================================================================
+// PHASE 2 BUDGET ASSUMPTIONS: DIRECT COSTS %, COMMISSIONS OPTION A & BONUSES
+// ============================================================================
+
+export const COMMISSION_EXPENSE_CATEGORY_RE =
+  /^(?:referral\s*fees?|commissions?|introducer\s*fees?|finder'?s?\s*fees?)(?:\s*\((?:non[-\s]*delivery|delivery)\))?$/i;
+
+export const SYSTEM_BUDGET_COMM_DELIVERY_NAME = "Assumed commissions";
+export const SYSTEM_BUDGET_COMM_NONDELIVERY_NAME = "Assumed commissions (non-delivery)";
+
+const ISO_YM_BUD_RE = /^\d{4}-\d{2}$/;
+
+function clampBudgetPct_(val, fallback = 0, min = 0, max = 100) {
+  const n = typeof val === "number" ? val : toNum(val, NaN);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n * 100) / 100));
+}
+
+function round2Budget_(val) {
+  const r = Math.round((Number(val) || 0) * 100) / 100;
+  return r === 0 ? 0 : r;
+}
+
+export function isExternalCommissionExpenseCategoryName(name) {
+  const s = String(name || "").trim();
+  if (!s) return false;
+  return COMMISSION_EXPENSE_CATEGORY_RE.test(s);
+}
+
+export function isSystemBudgetCommissionExpenseItem(item) {
+  if (!item || typeof item !== "object") return false;
+  if (item?.raw_scalars?._isSystemBudgetCommissionRow) return true;
+  const norm = normalizeBudgetCategoryName(item?.name || item?.category || "");
+  return norm === "assumed commissions" || norm === "assumed commissions (non-delivery)";
+}
+
+export function normalizeAssumedDirectCostsByFy(rawMap) {
+  const out = {};
+  if (!rawMap || typeof rawMap !== "object" || Array.isArray(rawMap)) return out;
+  for (const [fyYm, rawCfg] of Object.entries(rawMap)) {
+    const cleanFy = String(fyYm || "").trim();
+    if (!cleanFy || PROTOTYPE_KEYS.has(cleanFy) || !ISO_YM_BUD_RE.test(cleanFy)) continue;
+    if (!rawCfg || typeof rawCfg !== "object" || Array.isArray(rawCfg)) continue;
+    const overrides = {};
+    const rawOv = rawCfg.monthlyPctOverrides || rawCfg.monthlyOverrides;
+    if (rawOv && typeof rawOv === "object" && !Array.isArray(rawOv)) {
+      for (const [mKey, mVal] of Object.entries(rawOv)) {
+        if (PROTOTYPE_KEYS.has(mKey)) continue;
+        const mIdx = parseInt(mKey, 10);
+        if (!Number.isInteger(mIdx) || mIdx < 0 || mIdx > 11) continue;
+        if (mVal === null || mVal === undefined || String(mVal).trim() === "") continue;
+        overrides[String(mIdx)] = clampBudgetPct_(mVal, 0, 0, 100);
+      }
+    }
+    out[cleanFy] = {
+      enabled: Boolean(rawCfg.enabled),
+      pctOfRevenue: clampBudgetPct_(rawCfg.pctOfRevenue, 0, 0, 100),
+      monthlyPctOverrides: overrides,
+    };
+  }
+  return out;
+}
+
+export function resolveAssumedDirectCostPctForMonth(fyConfig, mIdx0to11 = 0) {
+  if (!fyConfig || typeof fyConfig !== "object" || !fyConfig.enabled) return null;
+  const mKey = String(Math.max(0, Math.min(11, Number(mIdx0to11) || 0)));
+  const ov = fyConfig.monthlyPctOverrides;
+  const rawPct =
+    ov && typeof ov === "object" && !PROTOTYPE_KEYS.has(mKey) && Object.prototype.hasOwnProperty.call(ov, mKey)
+      ? ov[mKey]
+      : fyConfig.pctOfRevenue;
+  return clampBudgetPct_(rawPct, 0, 0, 100) / 100;
+}
+
+export function normalizeBudgetCommissionsByFy(rawMap) {
+  const out = {};
+  if (!rawMap || typeof rawMap !== "object" || Array.isArray(rawMap)) return out;
+  for (const [fyYm, rawCfg] of Object.entries(rawMap)) {
+    const cleanFy = String(fyYm || "").trim();
+    if (!cleanFy || PROTOTYPE_KEYS.has(cleanFy) || !ISO_YM_BUD_RE.test(cleanFy)) continue;
+    if (!rawCfg || typeof rawCfg !== "object" || Array.isArray(rawCfg)) continue;
+    const rawBasis = String(rawCfg.revenueBasis || "auto").trim().toLowerCase();
+    const revenueBasis = rawBasis === "revenue" || rawBasis === "income" ? rawBasis : "auto";
+    const overrides = {};
+    const rawOv = rawCfg.monthlyOverrides;
+    if (rawOv && typeof rawOv === "object" && !Array.isArray(rawOv)) {
+      for (const [mKey, mObj] of Object.entries(rawOv)) {
+        if (PROTOTYPE_KEYS.has(mKey)) continue;
+        const mIdx = parseInt(mKey, 10);
+        if (!Number.isInteger(mIdx) || mIdx < 0 || mIdx > 11) continue;
+        if (!mObj || typeof mObj !== "object" || Array.isArray(mObj)) continue;
+        const entry = {};
+        if (
+          mObj.pctRevenueWithCommission !== undefined &&
+          mObj.pctRevenueWithCommission !== null &&
+          String(mObj.pctRevenueWithCommission).trim() !== ""
+        ) {
+          entry.pctRevenueWithCommission = clampBudgetPct_(mObj.pctRevenueWithCommission, 0, 0, 100);
+        }
+        if (
+          mObj.commissionRatePct !== undefined &&
+          mObj.commissionRatePct !== null &&
+          String(mObj.commissionRatePct).trim() !== ""
+        ) {
+          entry.commissionRatePct = clampBudgetPct_(mObj.commissionRatePct, 0, 0, 100);
+        }
+        if (Object.keys(entry).length > 0) {
+          overrides[String(mIdx)] = entry;
+        }
+      }
+    }
+    out[cleanFy] = {
+      enabled: Boolean(rawCfg.enabled),
+      pctRevenueWithCommission: clampBudgetPct_(rawCfg.pctRevenueWithCommission, 0, 0, 100),
+      commissionRatePct: clampBudgetPct_(rawCfg.commissionRatePct, 0, 0, 100),
+      employeeSharePct: clampBudgetPct_(
+        rawCfg.employeeSharePct !== undefined && rawCfg.employeeSharePct !== null && rawCfg.employeeSharePct !== ""
+          ? rawCfg.employeeSharePct
+          : 100,
+        100,
+        0,
+        100
+      ),
+      deliveryPct: clampBudgetPct_(
+        rawCfg.deliveryPct !== undefined && rawCfg.deliveryPct !== null && rawCfg.deliveryPct !== ""
+          ? rawCfg.deliveryPct
+          : 100,
+        100,
+        0,
+        100
+      ),
+      includeEmployerPension: rawCfg.includeEmployerPension !== false,
+      revenueBasis,
+      monthlyOverrides: overrides,
+    };
+  }
+  return out;
+}
+
+export function computeBudgetCommissionMonth({
+  fyConfig,
+  mIdxInFy = 0,
+  r10Revenue = 0,
+  r26Income = 0,
+  isIncomeMode = false,
+  taxTable = null,
+  eaAvailableAfterStaff = 0,
+  eaEligible = false,
+  applyEa = false,
+} = {}) {
+  const safeEaAvail = Math.max(0, round2Budget_(eaAvailableAfterStaff));
+  if (!fyConfig || typeof fyConfig !== "object" || !fyConfig.enabled) {
+    return {
+      active: false,
+      baseRevenue: 0,
+      baseCommission: 0,
+      empBaseCommission: 0,
+      extCommission: 0,
+      empErNic: 0,
+      empErPension: 0,
+      empGrossCost: 0,
+      empEaUsed: 0,
+      empNetCost: 0,
+      totalExpense: 0,
+      expDel: 0,
+      expNonDel: 0,
+      eaRemainingAfterComm: safeEaAvail,
+    };
+  }
+
+  const basis =
+    fyConfig.revenueBasis === "revenue"
+      ? "revenue"
+      : fyConfig.revenueBasis === "income"
+        ? "income"
+        : isIncomeMode
+          ? "income"
+          : "revenue";
+  const baseRevenue = Math.max(0, Number(basis === "revenue" ? r10Revenue : r26Income) || 0);
+  const mKey = String(Math.max(0, Math.min(11, Number(mIdxInFy) || 0)));
+  const ov =
+    fyConfig.monthlyOverrides &&
+    typeof fyConfig.monthlyOverrides === "object" &&
+    !PROTOTYPE_KEYS.has(mKey) &&
+    Object.prototype.hasOwnProperty.call(fyConfig.monthlyOverrides, mKey)
+      ? fyConfig.monthlyOverrides[mKey]
+      : null;
+
+  const pctRev = clampBudgetPct_(ov?.pctRevenueWithCommission ?? fyConfig.pctRevenueWithCommission, 0, 0, 100) / 100;
+  const ratePct = clampBudgetPct_(ov?.commissionRatePct ?? fyConfig.commissionRatePct, 0, 0, 100) / 100;
+  const baseCommission = round2Budget_(baseRevenue * pctRev * ratePct);
+
+  if (baseCommission <= 0) {
+    return {
+      active: true,
+      baseRevenue: round2Budget_(baseRevenue),
+      baseCommission: 0,
+      empBaseCommission: 0,
+      extCommission: 0,
+      empErNic: 0,
+      empErPension: 0,
+      empGrossCost: 0,
+      empEaUsed: 0,
+      empNetCost: 0,
+      totalExpense: 0,
+      expDel: 0,
+      expNonDel: 0,
+      eaRemainingAfterComm: safeEaAvail,
+    };
+  }
+
+  const empShareFrac = clampBudgetPct_(fyConfig.employeeSharePct ?? 100, 100, 0, 100) / 100;
+  const empBaseCommission = round2Budget_(baseCommission * empShareFrac);
+  const extCommission = round2Budget_(baseCommission - empBaseCommission);
+
+  const tbl = normalizePayrollTaxTableEntry(taxTable);
+  const empErNic = round2Budget_(empBaseCommission * (Number(tbl.erNicRate) || 0));
+  const empErPension =
+    fyConfig.includeEmployerPension !== false
+      ? round2Budget_(empBaseCommission * (Number(tbl.erPensionRate) || 0))
+      : 0;
+  const empGrossCost = round2Budget_(empBaseCommission + empErNic + empErPension);
+  const empEaUsed =
+    eaEligible && applyEa && empErNic > 0 && safeEaAvail > 0
+      ? round2Budget_(Math.min(empErNic, safeEaAvail))
+      : 0;
+  const eaRemainingAfterComm = Math.max(0, round2Budget_(safeEaAvail - empEaUsed));
+  const empNetCost = round2Budget_(empGrossCost - empEaUsed);
+  const totalExpense = round2Budget_(empNetCost + extCommission);
+
+  const delFrac = clampBudgetPct_(fyConfig.deliveryPct ?? 100, 100, 0, 100) / 100;
+  const expDel = round2Budget_(totalExpense * delFrac);
+  const expNonDel = round2Budget_(totalExpense - expDel);
+
+  return {
+    active: true,
+    baseRevenue: round2Budget_(baseRevenue),
+    baseCommission,
+    empBaseCommission,
+    extCommission,
+    empErNic,
+    empErPension,
+    empGrossCost,
+    empEaUsed,
+    empNetCost,
+    totalExpense,
+    expDel,
+    expNonDel,
+    eaRemainingAfterComm,
+  };
+}
+
+function cleanBonusText_(val, maxLen = 120) {
+  let s = String(val ?? "").trim();
+  if (s.startsWith("'=")) s = s.slice(1);
+  return s.slice(0, maxLen);
+}
+
+export function normalizeBudgetPlannedBonuses(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  const seenIds = new Set();
+  for (let i = 0; i < rawList.length && out.length < 500; i++) {
+    const b = rawList[i];
+    if (!b || typeof b !== "object" || Array.isArray(b)) continue;
+    const periodYm = String(b.periodYm ?? b.period_ym ?? "").trim();
+    if (!ISO_YM_BUD_RE.test(periodYm)) continue;
+    const amount = round2Budget_(b.amount);
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 10_000_000) continue;
+    const rawFy = String(b.fyStartYm ?? b.fy_start_ym ?? "").trim();
+    const fyStartYm = ISO_YM_BUD_RE.test(rawFy) ? rawFy : "";
+    const rawBudgetItemId = String(b.budgetItemId ?? b.budget_item_id ?? "").trim();
+    const budgetItemId = rawBudgetItemId && !PROTOTYPE_KEYS.has(rawBudgetItemId) ? rawBudgetItemId : null;
+    const rawRow = b.sheetRow ?? b.sheet_row_num;
+    const parsedRow = rawRow !== null && rawRow !== undefined && rawRow !== "" ? parseInt(rawRow, 10) : null;
+    const sheetRow = Number.isInteger(parsedRow) && parsedRow >= 58 && parsedRow <= 112 ? parsedRow : null;
+    const employeeName = cleanBonusText_(b.employeeName ?? b.employee_name ?? "", 120);
+    if (!budgetItemId && sheetRow === null && !employeeName) continue;
+    const idRaw = String(b.id || "").trim();
+    const id = idRaw && !PROTOTYPE_KEYS.has(idRaw) ? idRaw : `pb_${fyStartYm || "all"}_${periodYm}_${i}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    out.push({
+      id,
+      ...(fyStartYm ? { fyStartYm } : {}),
+      periodYm,
+      budgetItemId,
+      sheetRow,
+      employeeName,
+      amount,
+      label: cleanBonusText_(b.label ?? "", 120),
+      source: String(b.source || "manual").trim().slice(0, 40) || "manual",
+      enabled: b.enabled !== false,
+    });
+  }
+  return out;
+}
+
+export function resolvePlannedBonusesForEmployeeMonth({
+  bonuses = [],
+  fyStartYm = "",
+  monthYm = "",
+  budgetItemId = null,
+  sheetRow = null,
+  employeeName = "",
+} = {}) {
+  const cleanYm = String(monthYm || "").trim();
+  if (!Array.isArray(bonuses) || bonuses.length === 0 || !ISO_YM_BUD_RE.test(cleanYm)) {
+    return { bonusGross: 0, matchedBonuses: [] };
+  }
+  const cleanFy = String(fyStartYm || "").trim();
+  const cleanId = budgetItemId ? String(budgetItemId).trim() : "";
+  const cleanRow = Number.isInteger(Number(sheetRow)) ? Number(sheetRow) : null;
+  const cleanNormName = normalizeBudgetCategoryName(employeeName);
+
+  const matchedBonuses = [];
+  const seenIds = new Set();
+  let bonusGross = 0;
+
+  for (const b of bonuses) {
+    if (!b || b.enabled === false) continue;
+    if (String(b.periodYm || "").trim() !== cleanYm) continue;
+    const bFy = String(b.fyStartYm || "").trim();
+    if (bFy && cleanFy && bFy !== cleanFy) continue;
+
+    const bId = b.budgetItemId ? String(b.budgetItemId).trim() : "";
+    const bRow = Number.isInteger(Number(b.sheetRow)) ? Number(b.sheetRow) : null;
+    const bNormName = normalizeBudgetCategoryName(b.employeeName);
+
+    let isMatch = false;
+    if (cleanId && bId) {
+      isMatch = cleanId === bId;
+    } else if (cleanRow !== null && bRow !== null && (!bId || !cleanId)) {
+      isMatch = cleanRow === bRow;
+    } else if (cleanNormName && bNormName && (!bId || !cleanId)) {
+      isMatch = cleanNormName === bNormName;
+    }
+
+    if (!isMatch) continue;
+    const bKey = b.id || `${cleanYm}:${bId || bRow || bNormName}:${b.amount}:${b.label}`;
+    if (seenIds.has(bKey)) continue;
+    seenIds.add(bKey);
+    const amt = round2Budget_(b.amount);
+    if (amt > 0) {
+      bonusGross = round2Budget_(bonusGross + amt);
+      matchedBonuses.push(b);
+    }
+  }
+
+  return { bonusGross, matchedBonuses };
 }

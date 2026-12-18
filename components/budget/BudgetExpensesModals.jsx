@@ -8,6 +8,8 @@ import {
   formatCleanFyLabel,
   allocateRechargedExpenseDeduction,
   allocateMonthlyRechargedDeductions,
+  isExternalCommissionExpenseCategoryName,
+  isSystemBudgetCommissionExpenseItem,
 } from "../../utils/budgetCalcHelper";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
@@ -222,7 +224,7 @@ export function computeBudgetExpenseBulkCopyPlan({
     const row = matrix[r - 1];
     if (!row) continue;
     const name = String(row[targetMetaCols.nameCol]?.v || "").trim();
-    if (!name || name.toLowerCase() === "hide") continue;
+    if (!name || name.toLowerCase() === "hide" || isSystemBudgetCommissionExpenseItem({ name })) continue;
     const delRaw = String(row[targetMetaCols.delCol]?.v || "0%").replace(/%/g, "").trim();
     const delNum = parseFloat(delRaw);
     const isDelivery = Number.isFinite(delNum) && delNum > 0;
@@ -289,7 +291,7 @@ export function computeBudgetExpenseBulkCopyPlan({
     const row = matrix[r - 1];
     if (!row) continue;
     const name = String(row[targetMetaCols.nameCol]?.v || "").trim();
-    if (!name || name.toLowerCase() === "hide") continue;
+    if (!name || name.toLowerCase() === "hide" || isSystemBudgetCommissionExpenseItem({ name })) continue;
     targetFy.monthCols.forEach((cIdx, mIdx) => {
       const key = `${r}_${mIdx}`;
       projectedFyTotal += changedMap.has(key) ? changedMap.get(key) : parseLocalNum(row[cIdx]?.v);
@@ -372,7 +374,17 @@ export function PullCurrentExpensesModal({
         if (cancelled) return;
         if (!ok || !d?.success) throw new Error(d?.error || "Failed to load actual expenses");
         setPreview(d);
-        const defaultSet = new Set((d.items || []).map((it) => it.name));
+        const defaultSet = new Set(
+          (d.items || [])
+            .filter(
+              (it) =>
+                !(
+                  d.targetFyHasBudgetCommissions &&
+                  (it.isCommissionLikeCategory || isExternalCommissionExpenseCategoryName(it.name))
+                )
+            )
+            .map((it) => it.name)
+        );
         setSelectedNames(defaultSet);
         baselineRef.current = JSON.stringify({
           names: [...defaultSet].sort(),
@@ -724,6 +736,15 @@ export function PullCurrentExpensesModal({
                   style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", width: "200px", background: "#ffffff" }}
                 />
               </div>
+
+              {preview.targetFyHasBudgetCommissions &&
+                (preview.items || []).some(
+                  (it) => it.isCommissionLikeCategory || isExternalCommissionExpenseCategoryName(it.name)
+                ) && (
+                  <div style={{ padding: "10px 14px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12.5px", color: "#92400e", lineHeight: 1.45 }}>
+                    <strong>Duplicate commission guard:</strong> Assumed commissions are enabled for {activeFyLabel}. Commission-related categories (such as Commissions, Referral fees, Introducer fees, or Finder&apos;s fees) have been unchecked by default so they are not double-counted. Re-tick any external-only category if you intend to include it alongside assumed commissions.
+                  </div>
+                )}
 
               {rechargedInfo.hasRecovery && (
                 <RechargedRecoveryHelperBanner
@@ -1164,7 +1185,17 @@ export function PullPrevFyActualsModal({
         if (cancelled) return;
         if (!ok || !d?.success) throw new Error(d?.error || "Failed to load previous year expenses");
         setPreview(d);
-        const defaultSet = new Set((d.categories || []).map((c) => c.name));
+        const defaultSet = new Set(
+          (d.categories || [])
+            .filter(
+              (c) =>
+                !(
+                  d.targetFyHasBudgetCommissions &&
+                  (c.isCommissionLikeCategory || isExternalCommissionExpenseCategoryName(c.name))
+                )
+            )
+            .map((c) => c.name)
+        );
         setSelectedNames(defaultSet);
         baselineRef.current = JSON.stringify({
           names: [...defaultSet].sort(),
@@ -1505,6 +1536,15 @@ export function PullPrevFyActualsModal({
                   </div>
                 </div>
               </div>
+
+              {preview.targetFyHasBudgetCommissions &&
+                (preview.categories || []).some(
+                  (c) => c.isCommissionLikeCategory || isExternalCommissionExpenseCategoryName(c.name)
+                ) && (
+                  <div style={{ padding: "10px 14px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12.5px", color: "#92400e", lineHeight: 1.45 }}>
+                    <strong>Duplicate commission guard:</strong> Assumed commissions are enabled for {targetFyDisplay}. Commission-related categories have been unchecked by default to avoid double-counting. Re-tick any category below if you intend to include it manually as well.
+                  </div>
+                )}
 
               {rechargedInfo.hasRecovery && (
                 <RechargedRecoveryHelperBanner

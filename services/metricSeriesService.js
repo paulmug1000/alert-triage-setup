@@ -1646,6 +1646,9 @@ export function buildPortalBudgetPayloadFromSeries({
   perFyListsEnabled = false,
   salaryParityMinFyStartYm = undefined,
   salaryParityByFy = null,
+  assumedDirectCostsByFy = null,
+  commissionsAssumptionsByFy = null,
+  plannedBonuses = [],
   fallbackBudgetTab = null,
   fallbackPerfTab = null,
   now = new Date(),
@@ -1897,6 +1900,9 @@ export function buildPortalBudgetPayloadFromSeries({
       perFyListsEnabled: perFyListsEnabled === true || isBudgetPerFyEnabled(budgetItems),
       salaryParityMinFyStartYm,
       salaryParityByFy,
+      assumedDirectCostsByFy,
+      commissionsAssumptionsByFy,
+      plannedBonuses,
     });
     if (budModel?.breakdown) breakdown = budModel.breakdown;
   }

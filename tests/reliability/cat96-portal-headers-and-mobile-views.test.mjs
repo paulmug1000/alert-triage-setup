@@ -19,7 +19,6 @@ const TWO_ROW_HEADER_VIEWS = [
   "components/portal/PerformanceBreakdownView.jsx",
   "components/portal/CashflowBreakdownView.jsx",
   "components/portal/PortalOutgoingsView.jsx",
-  "components/portal/PortalSalariesView.jsx",
   "components/portal/PortalNBToFindView.jsx",
   "components/portal/BudgetView.jsx",
   "components/portal/BudgetVarianceView.jsx",
@@ -54,6 +53,7 @@ const MODAL_AND_DRAWER_TABLE_FILES = [
 
 const ALL_MODIFIED_PORTAL_FILES = [
   ...TWO_ROW_HEADER_VIEWS,
+  "components/portal/PortalSalariesView.jsx",
   "components/portal/PerformanceTrajectoryChartRow.jsx",
   "components/portal/PortalInvoicesView.jsx",
   "components/portal/PortalDirectCostsView.jsx",
@@ -67,7 +67,7 @@ const ALL_MODIFIED_PORTAL_FILES = [
   "components/portal/PulseCompareDrawer.jsx",
 ];
 
-test("Cat96.1: All 11 relevant Portal screens place FY and secondary controls on Row 2 below page title", () => {
+test("Cat96.1: All 10 relevant Portal screens place FY and secondary controls in .portal-subbar-row after .portal-title-row (and Salaries omits top FY selector)", () => {
   for (const rel of TWO_ROW_HEADER_VIEWS) {
     const src = readRel(rel);
     assert.ok(
@@ -90,6 +90,16 @@ test("Cat96.1: All 11 relevant Portal screens place FY and secondary controls on
       `${rel} must place .portal-title-row before .portal-subbar-row`
     );
   }
+
+  const salariesSrc = readRel("components/portal/PortalSalariesView.jsx");
+  assert.ok(salariesSrc.includes("portal-page-header"), "PortalSalariesView.jsx must render .portal-page-header wrapper");
+  assert.ok(salariesSrc.includes("portal-title-row"), "PortalSalariesView.jsx must render .portal-title-row");
+  const salariesHeaderSlice = salariesSrc.slice(
+    salariesSrc.indexOf("portal-page-header"),
+    salariesSrc.indexOf("{/* 4 Summary KPI Cards */}")
+  );
+  assert.ok(!salariesHeaderSlice.includes("portal-subbar-row"), "PortalSalariesView.jsx must not render a top .portal-subbar-row FY selector");
+  assert.ok(!salariesSrc.includes('aria-label="Previous year"'), "PortalSalariesView.jsx must not render top FY selector buttons");
 });
 
 test("Cat96.2: Invoices, Direct Costs, and Jobs views provide mobile card lists, mobile sort controls, and visible-anchor scroll guards", () => {

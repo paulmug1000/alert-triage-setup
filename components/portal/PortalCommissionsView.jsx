@@ -170,7 +170,7 @@ export default function PortalCommissionsView({
       status: statusFilter !== "all" ? statusFilter : "",
       payee: payeeFilter !== "all" ? payeeFilter : "",
       month: monthFilter !== "all" ? monthFilter : "",
-      q: searchTerm.trim(),
+      q: String(searchTerm || "").trim(),
       sort: sortBy !== "monthAsc" ? sortBy : "",
     });
   }, [syncUrl, urlHydratedKey, hydrateKey, section, statusFilter, payeeFilter, monthFilter, searchTerm, sortBy]);
@@ -238,7 +238,7 @@ export default function PortalCommissionsView({
   }, [agreements]);
 
   const filteredInstalments = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = String(searchTerm || "").trim().toLowerCase();
     const list = instalments.filter((inst) => {
       if (statusFilter !== "all" && inst.status !== statusFilter) return false;
       if (monthFilter !== "all" && inst.scheduledYm !== monthFilter) return false;
@@ -263,7 +263,7 @@ export default function PortalCommissionsView({
   }, [instalments, statusFilter, monthFilter, payeeFilter, searchTerm, sortBy, agreementsById]);
 
   const filteredAgreements = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = String(searchTerm || "").trim().toLowerCase();
     return agreements.filter((agr) => {
       if (payeeFilter !== "all" && String(agr.payeeDisplayName || "") !== payeeFilter) return false;
       if (q) {
@@ -395,16 +395,6 @@ export default function PortalCommissionsView({
             <h2 style={{ margin: 0, fontSize: "1.35rem", fontWeight: 700, color: "#0047AB" }}>
               Commissions
             </h2>
-            {data && (
-              <span style={{ fontSize: "12px", fontWeight: 600, padding: "3px 9px", borderRadius: "999px", background: "#eef2ff", color: "#3730a3" }}>
-                {agreements.length} agreements
-              </span>
-            )}
-            {data?.settings?.pnlRecognitionMode === "job_duration" && (
-              <span style={{ fontSize: "12px", fontWeight: 600, padding: "3px 9px", borderRadius: "999px", background: "#ecfdf5", color: "#065f46" }}>
-                P&amp;L recognition: Spread across job duration
-              </span>
-            )}
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
@@ -622,8 +612,10 @@ export default function PortalCommissionsView({
           <div className="portal-subbar-row" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", padding: "10px 14px" }}>
             <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", flex: "1 1 320px", minWidth: 0 }}>
               <DeferredSearchInput
+                resetKey={clientId || clientName || ""}
                 value={searchTerm}
-                onChange={setSearchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                showClearButton
                 placeholder="Search payee, job, customer..."
                 style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", flex: "1 1 200px", minWidth: 0, maxWidth: "280px", boxSizing: "border-box" }}
               />

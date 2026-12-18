@@ -420,7 +420,8 @@ test("Cat53.4: Security, cache version, and UI contracts for Pulse & PMA Budget 
   const pmaDdMatches = [...pmaBudgetSrc.matchAll(/addDataRow\([^;]+?"(staffDel|expDel|staffNonDel|expNonDel)"/g)].map(
     (m) => m[1]
   );
-  assert.deepEqual(pmaDdMatches, ["staffDel", "expDel", "staffNonDel", "expNonDel"]);
+  assert.deepEqual([...new Set(pmaDdMatches)], ["staffDel", "expDel", "staffNonDel", "expNonDel"]);
+  assert.equal(pmaDdMatches.length, 6);
   assert.match(pmaBudgetSrc, /\(!isStaffType \|\| canViewSalaries\)/);
   assert.match(pmaBudgetSrc, /!activePopover\?\.isOpen/);
 });

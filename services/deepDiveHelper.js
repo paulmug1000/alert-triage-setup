@@ -4473,8 +4473,16 @@ export function buildBudgetDeepDiveData({
 
   const items = (breakdown?.expenses || [])
     .map((e) => {
-      const pct = applicablePct(e?.delPct ?? 0);
-      const amount = round2(sumSlice(e?.months) * pct);
+      const amount =
+        Array.isArray(e?.del) && Array.isArray(e?.nonDel)
+          ? round2(
+              !useGpMethod && !isDel
+                ? sumSlice(e?.months)
+                : useGpMethod
+                  ? sumSlice(isDel ? e.del : e.nonDel)
+                  : 0
+            )
+          : round2(sumSlice(e?.months) * applicablePct(e?.delPct ?? 0));
       return {
         name: String(e?.name || "").trim() || "Unnamed expense",
         detail: "",

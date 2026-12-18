@@ -1,11 +1,13 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "./Spinner";
 import Skeleton, { PmaActivitySkeleton } from "./Skeleton";
 import { useActivity } from "../hooks/useActivity";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import {
   ACTIVITY_EVENT_TYPE_OPTIONS,
+  buildAdminActivityMatcher,
   classifyActivityEventType,
+  isAdminActivityEvent,
   matchesActivityEventType,
 } from "../utils/activityEventTypes";
 
@@ -72,7 +74,7 @@ export default function ActivityView({
   managedClient,
   onClearManagedClient
 }) {
-  const effectiveIsAdmin = !!(isAdmin || user?.isAdmin || user?.role === "Admin");
+  const effectiveIsAdmin = Boolean(!user?.isReadOnly && (isAdmin || user?.isAdmin || user?.role === "Admin"));
   const canViewSalaryActivity = Boolean(
     effectiveIsAdmin ||
     (user && user.role === "ClientManager") ||
@@ -84,6 +86,8 @@ export default function ActivityView({
     setSelectedClient,
     includeRoutine,
     setIncludeRoutine,
+    excludeAdmin,
+    setExcludeAdmin,
     selectedEventType,
     setSelectedEventType,
     isLoading,
@@ -93,6 +97,19 @@ export default function ActivityView({
     toggleExpand,
     loadActivity
   } = useActivity(allOutgoingsClients);
+
+  const fallbackAdminMatcher = useMemo(
+    () => (effectiveIsAdmin && user ? buildAdminActivityMatcher([user]) : null),
+    [effectiveIsAdmin, user]
+  );
+  const isEventAdminActivity = (ev) => {
+    if (typeof ev?.isAdminActivity === "boolean") return ev.isAdminActivity;
+    return isAdminActivityEvent(ev, fallbackAdminMatcher);
+  };
+  const matchesAdminFilter = (ev) => {
+    if (!effectiveIsAdmin || !excludeAdmin) return true;
+    return !isEventAdminActivity(ev);
+  };
 
   const visibleEventTypeOptions = canViewSalaryActivity
     ? ACTIVITY_EVENT_TYPE_OPTIONS
@@ -114,9 +131,8 @@ export default function ActivityView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [managedClient]);
 
-  // Instant load: On mount, load from Redis cache (forceRefresh: false).
-  // The frontend relies on the automated background runs.
-  // The user can click "Refresh" anytime to force a live Google Sheets scrape.
+  // Instant load: On mount, load cached activity immediately and revalidate in the background.
+  // Users can click "Refresh" anytime to force a fresh Supabase reload.
   const revalidatedRef = useRef(false);
   useEffect(() => {
     if (!revalidatedRef.current && !managedClient?.clientName) {
@@ -137,6 +153,11 @@ export default function ActivityView({
     const checked = e.target.checked;
     setIncludeRoutine(checked);
     loadActivity({ clientName: selectedClient, includeRoutine: checked, eventType: selectedEventType });
+  };
+
+  // Handle exclude-admin toggle (admin-only, instant client-side filter over server-tagged events)
+  const handleExcludeAdminToggle = (e) => {
+    setExcludeAdmin(Boolean(e.target.checked));
   };
 
   // Handle event type filter change
@@ -1216,17 +1237,24 @@ export default function ActivityView({
 
   const getFilteredEventsForClient = (cName) => {
     const raw = activityData?.clients?.[cName]?.events || [];
-    return raw.filter((ev) => matchesActivityEventType(ev, selectedEventType));
+    return raw.filter((ev) => matchesAdminFilter(ev) && matchesActivityEventType(ev, selectedEventType));
   };
 
   // Build card list for ALL view: include System & security card for admins when events exist or Logins filter active
-  const baseCardClients = [...allOutgoingsClients];
-  const systemEventsCount = (activityData?.clients?.SYSTEM?.events || []).filter((ev) =>
+  const fallbackClientsFromData = Object.keys(activityData?.clients || {})
+    .filter((k) => k !== "SYSTEM")
+    .map((clientName) => ({ clientName }));
+  const baseCardClients =
+    Array.isArray(allOutgoingsClients) && allOutgoingsClients.length > 0
+      ? [...allOutgoingsClients]
+      : fallbackClientsFromData;
+  const systemVisibleEvents = (activityData?.clients?.SYSTEM?.events || []).filter(matchesAdminFilter);
+  const systemEventsCount = systemVisibleEvents.filter((ev) =>
     matchesActivityEventType(ev, selectedEventType)
   ).length;
   if (
     effectiveIsAdmin &&
-    (systemEventsCount > 0 || selectedEventType === "logins" || (activityData?.clients?.SYSTEM?.events || []).length > 0)
+    (systemEventsCount > 0 || selectedEventType === "logins" || systemVisibleEvents.length > 0)
   ) {
     baseCardClients.unshift({ clientName: "SYSTEM", displayName: "System & security" });
   }
@@ -1252,14 +1280,18 @@ export default function ActivityView({
   const singleClientRawEvents = selectedClient !== "ALL"
     ? (activityData?.clients?.[selectedClient]?.events || [])
     : [];
-  const singleClientFilteredEvents = selectedClient !== "ALL"
-    ? singleClientRawEvents.filter((ev) => matchesActivityEventType(ev, selectedEventType))
+  const singleClientScopedEvents = selectedClient !== "ALL"
+    ? singleClientRawEvents.filter(matchesAdminFilter)
     : [];
+  const singleClientFilteredEvents = selectedClient !== "ALL"
+    ? singleClientScopedEvents.filter((ev) => matchesActivityEventType(ev, selectedEventType))
+    : [];
+  const allScopedEvents = (activityData?.allEvents || []).filter(matchesAdminFilter);
 
   // Pill counts based on currently loaded scope when unfiltered ("all")
   const scopeEventsForCounts = selectedClient !== "ALL"
-    ? singleClientRawEvents
-    : (activityData?.allEvents || []);
+    ? singleClientScopedEvents
+    : allScopedEvents;
   const eventTypeCounts = {};
   if (selectedEventType === "all") {
     eventTypeCounts.all = scopeEventsForCounts.length;
@@ -1271,8 +1303,15 @@ export default function ActivityView({
   } else {
     eventTypeCounts[selectedEventType] = selectedClient !== "ALL"
       ? singleClientFilteredEvents.length
-      : (activityData?.allEvents || []).filter((ev) => matchesActivityEventType(ev, selectedEventType)).length;
+      : allScopedEvents.filter((ev) => matchesActivityEventType(ev, selectedEventType)).length;
   }
+
+  const hasAnyLoadedEvents =
+    (activityData?.allEvents?.length > 0) ||
+    Object.values(activityData?.clients || {}).some((c) => (c?.events?.length || 0) > 0);
+  const showAllLoadingState =
+    selectedClient === "ALL" &&
+    (isLoading || (isRefreshing && (!hasAnyLoadedEvents || sortedClients.length === 0)));
 
   return (
     <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box" }}>
@@ -1309,7 +1348,7 @@ export default function ActivityView({
           <div style={{ fontSize: "12.5px", color: "#64748b", marginTop: "4px" }}>
             Timeline of all activity including accounting and CRM syncs plus user actions
             {lastRefreshStr && <span style={{ marginLeft: "6px" }}>• Last synced {lastRefreshStr}</span>}
-            {isRefreshing && (
+            {(isRefreshing || isLoading) && (
               <span style={{
                 marginLeft: "8px",
                 color: "#0284c7",
@@ -1318,7 +1357,7 @@ export default function ActivityView({
                 alignItems: "center",
                 gap: "5px"
               }}>
-                <Spinner size={11} color="#0284c7" /> {effectiveIsAdmin ? "Checking Google Sheets for updates..." : "Checking for updates..."}
+                <Spinner size={11} color="#0284c7" /> {isLoading ? "Loading activity..." : "Checking for updates..."}
               </span>
             )}
           </div>
@@ -1402,6 +1441,36 @@ export default function ActivityView({
             <span>Include zero-change checks</span>
           </label>
 
+          {/* EXCLUDE ADMIN ACTIVITY TOGGLE (ADMIN ONLY) */}
+          {effectiveIsAdmin && (
+            <label
+              htmlFor="pma-activity-exclude-admin"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                fontSize: "12px",
+                color: excludeAdmin ? "#0369a1" : "#475569",
+                fontWeight: excludeAdmin ? "600" : "400",
+                background: excludeAdmin ? "#f0f9ff" : "transparent",
+                border: excludeAdmin ? "1px solid #bae6fd" : "1px solid transparent",
+                borderRadius: "6px",
+                padding: "4px 8px",
+                cursor: "pointer",
+                userSelect: "none",
+              }}
+            >
+              <input
+                id="pma-activity-exclude-admin"
+                type="checkbox"
+                checked={excludeAdmin}
+                onChange={handleExcludeAdminToggle}
+                style={{ cursor: "pointer" }}
+              />
+              <span>Exclude all admin activity</span>
+            </label>
+          )}
+
           {/* REFRESH BUTTON */}
           <button
             onClick={() => loadActivity({ forceRefresh: true, eventType: selectedEventType })}
@@ -1422,7 +1491,7 @@ export default function ActivityView({
             }}
           >
             {isRefreshing || isLoading ? <Spinner size={13} color="#fff" /> : "↻"}
-            <span>{isRefreshing ? "Refreshing..." : "Refresh"}</span>
+            <span>{isRefreshing ? "Refreshing..." : isLoading ? "Loading..." : "Refresh"}</span>
           </button>
         </div>
       </div>
@@ -1518,8 +1587,26 @@ export default function ActivityView({
       )}
 
       {/* ── LOADING STATE ──────────────────────────────────────────────────── */}
-      {isLoading && (!activityData.allEvents || activityData.allEvents.length === 0) ? (
-        <PmaActivitySkeleton standalone={false} />
+      {showAllLoadingState ? (
+        <div>
+          <div style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "10px",
+            padding: "12px 16px",
+            marginBottom: "12px",
+            background: "#f8fafc",
+            border: "1px solid #e2e8f0",
+            borderRadius: "8px",
+            color: "#334155",
+            fontSize: "13px",
+            fontWeight: "600"
+          }}>
+            <Spinner size={16} color="#0284c7" />
+            <span>Loading activity...</span>
+          </div>
+          <PmaActivitySkeleton standalone={false} />
+        </div>
       ) : selectedClient !== "ALL" ? (
         /* ── SINGLE CLIENT DEEP FEED ───────────────────────────────────────── */
         <div style={{
@@ -1554,16 +1641,23 @@ export default function ActivityView({
               </h3>
             </div>
             <div style={{ fontSize: "12px", color: "#64748b" }}>
-              {singleClientFilteredEvents.length} {singleClientFilteredEvents.length === 1 ? "event" : "events"} found
+              {(isLoading || isRefreshing) && singleClientFilteredEvents.length === 0
+                ? "Loading..."
+                : `${singleClientFilteredEvents.length} ${singleClientFilteredEvents.length === 1 ? "event" : "events"} found`}
             </div>
           </div>
 
           <div style={{ maxHeight: "75vh", overflowY: "auto" }}>
-            {singleClientFilteredEvents.length === 0 ? (
+            {(isLoading || isRefreshing) && singleClientFilteredEvents.length === 0 ? (
+              <div style={{ padding: "48px 24px", display: "flex", alignItems: "center", justifyContent: "center", gap: "10px", color: "#475569", fontSize: "13px", fontWeight: "500" }}>
+                <Spinner size={18} color="#0284c7" />
+                <span>Loading activity...</span>
+              </div>
+            ) : singleClientFilteredEvents.length === 0 ? (
               <div style={{ padding: "40px", textAlign: "center", color: "#94a3b8" }}>
                 {selectedEventType !== "all"
-                  ? `No ${activeEventTypeOption.label.toLowerCase()} events found for ${selectedClient === "SYSTEM" ? "System & security" : selectedClient} in the last 30 days.`
-                  : `No events found for ${selectedClient === "SYSTEM" ? "System & security" : selectedClient} in the last 30 days.`}
+                  ? `No ${effectiveIsAdmin && excludeAdmin ? "non-admin " : ""}${activeEventTypeOption.label.toLowerCase()} events found for ${selectedClient === "SYSTEM" ? "System & security" : selectedClient} in the last 30 days.`
+                  : `No ${effectiveIsAdmin && excludeAdmin ? "non-admin " : ""}events found for ${selectedClient === "SYSTEM" ? "System & security" : selectedClient} in the last 30 days.`}
               </div>
             ) : (
               singleClientFilteredEvents.map(ev => renderEventItem(ev, false))
@@ -1638,11 +1732,16 @@ export default function ActivityView({
 
                 {/* IN-CARD SCROLLABLE CONTAINER WITH HOVER-INTENT ACTIVATION */}
                 <CardScrollContainer hasEvents={hasEvents}>
-                  {!hasEvents ? (
+                  {!hasEvents && (isLoading || isRefreshing) ? (
+                    <div style={{ padding: "30px 16px", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", color: "#64748b", fontSize: "12px", fontWeight: "500" }}>
+                      <Spinner size={14} color="#0284c7" />
+                      <span>Loading activity...</span>
+                    </div>
+                  ) : !hasEvents ? (
                     <div style={{ padding: "30px 16px", textAlign: "center", color: "#94a3b8", fontSize: "12px" }}>
                       {selectedEventType !== "all"
-                        ? `No ${activeEventTypeOption.label.toLowerCase()} activity recorded`
-                        : "No recent activity recorded"}
+                        ? `No ${effectiveIsAdmin && excludeAdmin ? "non-admin " : ""}${activeEventTypeOption.label.toLowerCase()} activity recorded`
+                        : `No recent ${effectiveIsAdmin && excludeAdmin ? "non-admin " : ""}activity recorded`}
                     </div>
                   ) : (
                     displayEvents.map(ev => renderEventItem(ev, true))

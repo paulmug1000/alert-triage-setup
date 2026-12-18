@@ -77,6 +77,8 @@ export default function PortalDirectCostsView({
   hideHeaderActions = false,
   hideTitleBar = false,
   preserveContractorsModeParam = false,
+  switcherSlot = null,
+  rightActionsSlot = null,
   csvExportRef = null,
   clientName,
   clientId,
@@ -348,7 +350,7 @@ export default function PortalDirectCostsView({
   }, [isContinuousAllTime, paginatedItems, sortBy, todayYmd]);
 
   const viewportLayoutKey = `${Boolean(data)}|${periodPreset}|${filterType}|${Boolean(hasAccountingIntegration)}|${isStackedBelowMonthly}`;
-  const { maxHeightStyle: dynamicViewportHeight, measureAndApplyMaxHeight } =
+  const { maxHeightStyle: dynamicViewportHeight, measureAndApplyMaxHeight, outsideScrollbarWidth } =
     usePortalTableViewportMaxHeight(tableScrollRef, viewportLayoutKey, { useViewportTop });
 
   const tableMaxHeightStyle = isStackedBelowMonthly ? "min(680px, 75vh)" : dynamicViewportHeight;
@@ -865,156 +867,164 @@ export default function PortalDirectCostsView({
       </div>
 
       {/* Time Period Selector Bar */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", flexWrap: "wrap", gap: "10px" }}>
-        <div
-          className="portal-dc-period-bar"
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "10px",
-            flexWrap: "wrap",
-            background: "#ffffff",
-            border: "1.5px solid #cbd5e1",
-            borderLeft: "4px solid #0047AB",
-            borderRadius: "8px",
-            padding: "8px 14px",
-            boxShadow: "0 1px 3px rgba(15, 23, 42, 0.06)",
-          }}
-        >
-          <svg
-            width="17"
-            height="17"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="#0047AB"
-            strokeWidth="2.1"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
-            <line x1="16" y1="2" x2="16" y2="6" />
-            <line x1="8" y1="2" x2="8" y2="6" />
-            <line x1="3" y1="10" x2="21" y2="10" />
-          </svg>
-          <label
-            htmlFor={`portal-dc-period-${viewSlug}`}
-            style={{ fontSize: "14.5px", fontWeight: 700, color: "#0f172a" }}
-          >
-            Time period:
-          </label>
-          <select
-            id={`portal-dc-period-${viewSlug}`}
-            value={periodPreset}
-            disabled={allDatesActive}
-            onChange={(e) => {
-              const nextVal = e.target.value;
-              if (nextVal === "all") {
-                pendingAllTimeScrollRef.current = true;
-              }
-              setPeriodPreset(nextVal);
-              setCurrentPage(1);
-            }}
-            style={{
-              padding: "6px 12px",
-              borderRadius: "6px",
-              border: allDatesActive ? "1px solid #cbd5e1" : "1px solid #93c5fd",
-              fontSize: "14.5px",
-              fontWeight: 700,
-              background: allDatesActive ? "#f1f5f9" : "#f8fbff",
-              color: allDatesActive ? "#64748b" : "#0047AB",
-              cursor: allDatesActive ? "not-allowed" : "pointer",
-            }}
-          >
-            {PERIOD_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-
-          {!allDatesActive && periodPreset === "custom" && (
-            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-              <DateInput
-                value={customFrom}
-                outputFormat="iso"
-                onChange={(e) => {
-                  setCustomFrom(e.target.value);
-                  setCurrentPage(1);
-                }}
-                aria-label="From date"
-                style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
-              />
-              <span style={{ fontSize: "13.5px", color: "#64748b", fontWeight: 600 }}>to</span>
-              <DateInput
-                value={customTo}
-                outputFormat="iso"
-                onChange={(e) => {
-                  setCustomTo(e.target.value);
-                  setCurrentPage(1);
-                }}
-                aria-label="To date"
-                style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
-              />
-            </div>
-          )}
-
-          {allDatesActive && (
-            <span
-              style={{
-                padding: "4px 9px",
-                borderRadius: "6px",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                background: "#eff6ff",
-                color: "#1d4ed8",
-                border: "1px solid #bfdbfe",
-              }}
-            >
-              Showing all time
-            </span>
-          )}
-        </div>
-
-        {showPrePulseToggle && (
-          <label
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+          {switcherSlot}
+          <div
+            className="portal-dc-period-bar"
             style={{
               display: "inline-flex",
               alignItems: "center",
-              gap: "6px",
-              fontSize: "12px",
-              fontWeight: 500,
-              color: showPrePulse ? "#0047AB" : "#475569",
-              cursor: "pointer",
-              userSelect: "none",
-              padding: "5px 10px",
-              borderRadius: "6px",
-              background: showPrePulse ? "#eff6ff" : "#ffffff",
-              border: `1px solid ${showPrePulse ? "#93c5fd" : "#cbd5e1"}`,
+              gap: "10px",
+              flexWrap: "wrap",
+              background: "#ffffff",
+              border: "1.5px solid #cbd5e1",
+              borderLeft: "4px solid #0047AB",
+              borderRadius: "8px",
+              padding: "8px 14px",
+              boxShadow: "0 1px 3px rgba(15, 23, 42, 0.06)",
             }}
-            title={
-              pulseStartYmd
-                ? `Include historical bills dated before ${formatInvoiceDateDdMmmYy(pulseStartYmd)}`
-                : "Include historical bills dated prior to Pulse"
-            }
           >
-            <input
-              type="checkbox"
-              checked={showPrePulse}
+            <svg
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="#0047AB"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+              <line x1="16" y1="2" x2="16" y2="6" />
+              <line x1="8" y1="2" x2="8" y2="6" />
+              <line x1="3" y1="10" x2="21" y2="10" />
+            </svg>
+            <label
+              htmlFor={`portal-dc-period-${viewSlug}`}
+              style={{ fontSize: "14.5px", fontWeight: 700, color: "#0f172a" }}
+            >
+              Time period:
+            </label>
+            <select
+              id={`portal-dc-period-${viewSlug}`}
+              value={periodPreset}
+              disabled={allDatesActive}
               onChange={(e) => {
-                setShowPrePulse(e.target.checked);
+                const nextVal = e.target.value;
+                if (nextVal === "all") {
+                  pendingAllTimeScrollRef.current = true;
+                }
+                setPeriodPreset(nextVal);
                 setCurrentPage(1);
               }}
               style={{
-                cursor: "pointer",
-                accentColor: "#0047AB",
-                width: "13px",
-                height: "13px",
-                margin: 0,
+                padding: "6px 12px",
+                borderRadius: "6px",
+                border: allDatesActive ? "1px solid #cbd5e1" : "1px solid #93c5fd",
+                fontSize: "14.5px",
+                fontWeight: 700,
+                background: allDatesActive ? "#f1f5f9" : "#f8fbff",
+                color: allDatesActive ? "#64748b" : "#0047AB",
+                cursor: allDatesActive ? "not-allowed" : "pointer",
               }}
-            />
-            <span>Show pre-Pulse costs</span>
-          </label>
+            >
+              {PERIOD_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+
+            {!allDatesActive && periodPreset === "custom" && (
+              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                <DateInput
+                  value={customFrom}
+                  outputFormat="iso"
+                  onChange={(e) => {
+                    setCustomFrom(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  aria-label="From date"
+                  style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
+                />
+                <span style={{ fontSize: "13.5px", color: "#64748b", fontWeight: 600 }}>to</span>
+                <DateInput
+                  value={customTo}
+                  outputFormat="iso"
+                  onChange={(e) => {
+                    setCustomTo(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  aria-label="To date"
+                  style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
+                />
+              </div>
+            )}
+
+            {allDatesActive && (
+              <span
+                style={{
+                  padding: "4px 9px",
+                  borderRadius: "6px",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  background: "#eff6ff",
+                  color: "#1d4ed8",
+                  border: "1px solid #bfdbfe",
+                }}
+              >
+                Showing all time
+              </span>
+            )}
+          </div>
+
+          {showPrePulseToggle && (
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                fontSize: "12px",
+                fontWeight: 500,
+                color: showPrePulse ? "#0047AB" : "#475569",
+                cursor: "pointer",
+                userSelect: "none",
+                padding: "5px 10px",
+                borderRadius: "6px",
+                background: showPrePulse ? "#eff6ff" : "#ffffff",
+                border: `1px solid ${showPrePulse ? "#93c5fd" : "#cbd5e1"}`,
+              }}
+              title={
+                pulseStartYmd
+                  ? `Include historical bills dated before ${formatInvoiceDateDdMmmYy(pulseStartYmd)}`
+                  : "Include historical bills dated prior to Pulse"
+              }
+            >
+              <input
+                type="checkbox"
+                checked={showPrePulse}
+                onChange={(e) => {
+                  setShowPrePulse(e.target.checked);
+                  setCurrentPage(1);
+                }}
+                style={{
+                  cursor: "pointer",
+                  accentColor: "#0047AB",
+                  width: "13px",
+                  height: "13px",
+                  margin: 0,
+                }}
+              />
+              <span>Show pre-Pulse costs</span>
+            </label>
+          )}
+        </div>
+        {rightActionsSlot && (
+          <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {rightActionsSlot}
+          </div>
         )}
       </div>
 
@@ -1139,7 +1149,7 @@ export default function PortalDirectCostsView({
           borderRadius: "8px",
           boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
           border: "1px solid #e2e8f0",
-          overflow: "hidden",
+          overflow: "visible",
           width: "100%",
         }}
       >
@@ -1155,6 +1165,7 @@ export default function PortalDirectCostsView({
             padding: "0.65rem 1rem",
             background: "#ffffff",
             borderBottom: "1px solid #e2e8f0",
+            borderRadius: "7px 7px 0 0",
           }}
         >
           <DeferredSearchInput
@@ -1252,11 +1263,16 @@ export default function PortalDirectCostsView({
         {/* Table */}
         <div
           ref={tableScrollRef}
+          className="portal-direct-costs-table-scroll pulse-outside-table-scroll is-scroll-enabled"
           style={{
             overflowX: "auto",
             overflowY: "auto",
             maxHeight: tableMaxHeightStyle,
-            width: "100%",
+            width: outsideScrollbarWidth > 0 ? `calc(100% + ${outsideScrollbarWidth}px)` : "100%",
+            marginRight: outsideScrollbarWidth > 0 ? `-${outsideScrollbarWidth}px` : undefined,
+            background: "transparent",
+            borderBottomLeftRadius: totalPages > 1 ? 0 : "7px",
+            borderBottomRightRadius: 0,
             WebkitOverflowScrolling: "touch",
           }}
         >
@@ -1267,6 +1283,7 @@ export default function PortalDirectCostsView({
               minWidth: "1060px",
               borderCollapse: "separate",
               borderSpacing: 0,
+              background: "#ffffff",
               fontSize: "13.5px",
               tableLayout: "fixed",
             }}
@@ -2109,6 +2126,7 @@ export default function PortalDirectCostsView({
               padding: "0.75rem 1rem",
               borderTop: "1px solid #e2e8f0",
               background: "#f8fafc",
+              borderRadius: "0 0 7px 7px",
               flexWrap: "wrap",
               gap: "8px",
             }}

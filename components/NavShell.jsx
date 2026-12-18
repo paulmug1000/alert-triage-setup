@@ -348,7 +348,7 @@ if (typeof document !== "undefined") {
 export default function NavShell({
   activeNav, activeViewTab = "fyPerformance", onSelectViewTab,
   onHome, onAlerts, onOverview, onNotes, onActivity, onAppLog,
-  onOutgoings, onPassThrough, onInvoices, onRetainers, onJobs, onSalaries, onCommissions, onExpenses, onNBToFind, onBudget, onCash, onVat, onViews, onTools, onIntegrations, onSetup, onSettings, onCrossCheck, onClientTasks, onDb,
+  onOutgoings, onPassThrough, onInvoices, onRetainers, onJobs, onSalaries, onCommissions, onExpenses, onNBToFind, onBudget, onCash, onVat, onViews, onTools, onIntegrations, onSetup, onSettings, onCrossCheck, onClientTasks, onDemoClients, onDb,
   homeAlertCount, homeWarning = false, notesCount = 0, integrationsCount, user, onLogout, clients = [],
   managedClient, activeEditClient, onSelectManagedClient, onClearManagedClient,
   isSingleClientUser: propIsSingleClientUser, singleClient: propSingleClient,
@@ -663,6 +663,7 @@ export default function NavShell({
       children: [
         { key: "crosscheck", label: "Cross-check", handler: onCrossCheck },
         { key: "clientTasks", label: "Client-specific tasks", handler: onClientTasks },
+        { key: "demoClients", label: "Demo clients", handler: onDemoClients },
       ],
     }] : []),
     ...(isAdmin ? [{ key: "db", label: "DB", handler: onDb }] : []),

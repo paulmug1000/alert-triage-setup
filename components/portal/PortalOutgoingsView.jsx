@@ -2260,6 +2260,9 @@ export default function PortalOutgoingsView({
         [newKey]: new Array(12).fill(`${currencySymbol}0`),
       }));
     }
+    if (!isEditing) {
+      onRefresh?.();
+    }
   };
 
   const handleExpenseCreated = (newItem) => {
@@ -2312,6 +2315,9 @@ export default function PortalOutgoingsView({
         ...prev,
         [newKey]: new Array(12).fill(`${currencySymbol}0`),
       }));
+    }
+    if (!isEditing) {
+      onRefresh?.();
     }
   };
 
@@ -5000,6 +5006,158 @@ export default function PortalOutgoingsView({
     );
   };
 
+  const renderContractorsSwitcher = () => (
+    <div
+      className="portal-contractors-switcher"
+      role="tablist"
+      aria-label="Contractors view"
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "4px",
+        background: "#f1f5f9",
+        border: "1px solid #cbd5e1",
+        borderRadius: "8px",
+        padding: "3px",
+      }}
+    >
+      {[
+        { id: "monthly", label: "Monthly contractors" },
+        { id: "jobs", label: "Job-based contractors" },
+      ].map((opt) => {
+        const active = effectiveContractorsSubMode === opt.id;
+        return (
+          <button
+            key={opt.id}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => {
+              if (opt.id === "jobs" && isEditing) {
+                handleCancelEdit();
+              }
+              setContractorsSubMode(opt.id);
+            }}
+            style={{
+              border: "none",
+              borderRadius: "6px",
+              padding: "5px 12px",
+              fontSize: "12.5px",
+              fontWeight: active ? 700 : 600,
+              color: active ? "#ffffff" : "#475569",
+              background: active ? "#0047AB" : "transparent",
+              cursor: "pointer",
+              boxShadow: active ? "0 1px 2px rgba(0, 71, 171, 0.18)" : "none",
+              whiteSpace: "nowrap",
+              fontFamily: "inherit",
+            }}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const renderFySelector = () => (
+    <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
+      <button
+        type="button"
+        onClick={() => {
+          setSelectedYear((prev) => Math.max(1, prev - 1));
+          setIsEditing(false);
+          setActiveCell(null);
+          setCopiedCell(null);
+          setDragRange(null);
+          inlineContractorEditRef.current = null;
+          setInlineContractorEdit(null);
+        }}
+        disabled={selectedYear <= 1}
+        aria-label="Previous year"
+        title="Previous year"
+        style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear > 1 ? "#0047AB" : "#94a3b8", cursor: selectedYear > 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+      >
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
+      </button>
+      <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+        {fyLabels[selectedYear]}
+      </span>
+      <button
+        type="button"
+        onClick={() => {
+          setSelectedYear((prev) => Math.min(maxOutgoingsYear, prev + 1));
+          setIsEditing(false);
+          setActiveCell(null);
+          setCopiedCell(null);
+          setDragRange(null);
+          inlineContractorEditRef.current = null;
+          setInlineContractorEdit(null);
+        }}
+        disabled={selectedYear >= maxOutgoingsYear}
+        aria-label="Next year"
+        title="Next year"
+        style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < maxOutgoingsYear ? "#0047AB" : "#94a3b8", cursor: selectedYear < maxOutgoingsYear ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+      >
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+      </button>
+    </div>
+  );
+
+  const renderShowUnusedPill = () => {
+    if (!((category === "contractors" || category === "expenses") && unusedMasterItems.length > 0)) {
+      return null;
+    }
+    return (
+      <button
+        type="button"
+        onClick={() => setShowUnusedItems((prev) => !prev)}
+        style={{
+          background: showUnusedItems ? "#eff6ff" : "#ffffff",
+          border: `1px solid ${showUnusedItems ? "#93c5fd" : "#cbd5e1"}`,
+          color: showUnusedItems ? "#1d4ed8" : "#475569",
+          borderRadius: "999px",
+          padding: "4px 11px",
+          fontSize: "12px",
+          fontWeight: 600,
+          cursor: "pointer",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {showUnusedItems
+          ? `Hide unused (${unusedMasterItems.length})`
+          : `Show unused (${unusedMasterItems.length})`}
+      </button>
+    );
+  };
+
+  const renderAddContractorButton = () => (
+    <button
+      type="button"
+      onClick={() => {
+        setAddContractorDefaultCategory("");
+        setShowAddContractorModal(true);
+      }}
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: "6px",
+        background: "#ffffff",
+        border: "1px solid #0047AB",
+        color: "#0047AB",
+        padding: "5px 12px",
+        borderRadius: "6px",
+        fontSize: "12.5px",
+        fontWeight: 600,
+        cursor: "pointer",
+        boxShadow: "0 1px 2px rgba(0, 71, 171, 0.08)",
+        whiteSpace: "nowrap",
+      }}
+    >
+      <span style={{ fontSize: "15px", lineHeight: "1", fontWeight: 700 }}>+</span>
+      <span>Add new contractor</span>
+    </button>
+  );
+
   return (
     <div ref={quickSumScopeRef} style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
       {/* Deep Dive Popover for Expenses (only when not in edit mode) */}
@@ -5175,104 +5333,8 @@ export default function PortalOutgoingsView({
                 </button>
               </div>
             )}
-            {category === "contractors" && !isReadOnly && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAddContractorDefaultCategory("");
-                    setShowAddContractorModal(true);
-                  }}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    background: "#ffffff",
-                    border: "1px solid #0047AB",
-                    color: "#0047AB",
-                    padding: "5px 12px",
-                    borderRadius: "6px",
-                    fontSize: "12.5px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    boxShadow: "0 1px 2px rgba(0, 71, 171, 0.08)",
-                  }}
-                >
-                  <span style={{ fontSize: "15px", lineHeight: "1", fontWeight: 700 }}>+</span>
-                  <span>Add new contractor</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowCategoriesModal(true)}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    background: "#ffffff",
-                    border: "1px solid #cbd5e1",
-                    color: "#334155",
-                    padding: "5px 12px",
-                    borderRadius: "6px",
-                    fontSize: "12.5px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    boxShadow: "0 1px 2px rgba(15, 23, 42, 0.05)",
-                  }}
-                >
-                  <span>Manage categories</span>
-                </button>
-              </>
-            )}
-
-            {category === "contractors" && contractorGrouping?.hasCategories && (
-              <button
-                type="button"
-                onClick={toggleAllCategories}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  background: "#f8fafc",
-                  border: "1px solid #cbd5e1",
-                  color: "#475569",
-                  padding: "5px 10px",
-                  borderRadius: "6px",
-                  fontSize: "12px",
-                  fontWeight: 600,
-                  cursor: "pointer",
-                }}
-              >
-                <span>{allCategoriesCollapsed ? "Expand all" : "Collapse all"}</span>
-              </button>
-            )}
-
             {isEditing && (
               <>
-                {category === "expenses" && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAddExpenseModal(true)}
-                    disabled={isSaving}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "6px",
-                      background: "#ffffff",
-                      border: "1px solid #0047AB",
-                      color: "#0047AB",
-                      padding: "5px 12px",
-                      borderRadius: "6px",
-                      fontSize: "12.5px",
-                      fontWeight: 600,
-                      cursor: "pointer",
-                      boxShadow: "0 1px 2px rgba(0, 71, 171, 0.08)",
-                    }}
-                  >
-                    <span style={{ fontSize: "15px", lineHeight: "1", fontWeight: 700 }}>+</span>
-                    <span>Add new expense</span>
-                  </button>
-                )}
-
                 <button
                   type="button"
                   onClick={handleCancelEdit}
@@ -5463,140 +5525,6 @@ export default function PortalOutgoingsView({
             )}
           </div>
         </div>
-
-        {/* Row 2: Contractors Mode Switcher & Financial Year Selector */}
-        {!embedded && (showContractorsSwitcher || showMonthlyContractorsSection) && (
-          <div
-            className="portal-subbar-row"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              flexWrap: "wrap",
-              gap: "8px 10px",
-              width: "100%",
-            }}
-          >
-            {showContractorsSwitcher && (
-              <div
-                className="portal-contractors-switcher"
-                role="tablist"
-                aria-label="Contractors view"
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "4px",
-                  background: "#f1f5f9",
-                  border: "1px solid #cbd5e1",
-                  borderRadius: "8px",
-                  padding: "3px",
-                }}
-              >
-                {[
-                  { id: "monthly", label: "Monthly contractors" },
-                  { id: "jobs", label: "Job-based contractors" },
-                ].map((opt) => {
-                  const active = effectiveContractorsSubMode === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => {
-                        if (opt.id === "jobs" && isEditing) {
-                          handleCancelEdit();
-                        }
-                        setContractorsSubMode(opt.id);
-                      }}
-                      style={{
-                        border: "none",
-                        borderRadius: "6px",
-                        padding: "5px 12px",
-                        fontSize: "12.5px",
-                        fontWeight: active ? 700 : 600,
-                        color: active ? "#ffffff" : "#475569",
-                        background: active ? "#0047AB" : "transparent",
-                        cursor: "pointer",
-                        boxShadow: active ? "0 1px 2px rgba(0, 71, 171, 0.18)" : "none",
-                        whiteSpace: "nowrap",
-                        fontFamily: "inherit",
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-            {showMonthlyContractorsSection && (
-              <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedYear((prev) => Math.max(1, prev - 1));
-                      setIsEditing(false);
-                      setActiveCell(null);
-                      setCopiedCell(null);
-                      setDragRange(null);
-                      inlineContractorEditRef.current = null;
-                      setInlineContractorEdit(null);
-                    }}
-                    disabled={selectedYear <= 1}
-                    aria-label="Previous year"
-                    title="Previous year"
-                    style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear > 1 ? "#0047AB" : "#94a3b8", cursor: selectedYear > 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-                  >
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
-                  </button>
-                  <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
-                    {fyLabels[selectedYear]}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedYear((prev) => Math.min(maxOutgoingsYear, prev + 1));
-                      setIsEditing(false);
-                      setActiveCell(null);
-                      setCopiedCell(null);
-                      setDragRange(null);
-                      inlineContractorEditRef.current = null;
-                      setInlineContractorEdit(null);
-                    }}
-                    disabled={selectedYear >= maxOutgoingsYear}
-                    aria-label="Next year"
-                    title="Next year"
-                    style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < maxOutgoingsYear ? "#0047AB" : "#94a3b8", cursor: selectedYear < maxOutgoingsYear ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-                  >
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
-                  </button>
-                </div>
-
-                {(category === "contractors" || category === "expenses") && unusedMasterItems.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowUnusedItems((prev) => !prev)}
-                    style={{
-                      background: showUnusedItems ? "#eff6ff" : "#ffffff",
-                      border: `1px solid ${showUnusedItems ? "#93c5fd" : "#cbd5e1"}`,
-                      color: showUnusedItems ? "#1d4ed8" : "#475569",
-                      borderRadius: "999px",
-                      padding: "4px 11px",
-                      fontSize: "12px",
-                      fontWeight: 600,
-                      cursor: "pointer",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {showUnusedItems
-                      ? `Hide unused (${unusedMasterItems.length})`
-                      : `Show unused (${unusedMasterItems.length})`}
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
       </div>
 
       {saveError && (
@@ -5875,86 +5803,136 @@ export default function PortalOutgoingsView({
                   </div>
                 </div>
               )}
-              {visibleItemsList.length === 0 && unusedMasterItems.length > 0 && !showUnusedItems && (
+              <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", width: "100%" }}>
+                {/* Row directly above expenses table: FY selector + Show unused (left) & Add new expense category (right) */}
                 <div
+                  className="portal-subbar-row"
                   style={{
-                    background: "#eff6ff",
-                    border: "1px solid #bfdbfe",
-                    borderRadius: "10px",
-                    padding: "12px 16px",
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
                     flexWrap: "wrap",
-                    gap: "10px",
+                    gap: "8px 10px",
+                    width: "100%",
                   }}
                 >
-                  <div style={{ fontSize: "13px", fontWeight: 600, color: "#1e3a8a" }}>
-                    No active expenses in {fyLabels[selectedYear] || "this financial year"} yet.
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    {renderFySelector()}
+                    {renderShowUnusedPill()}
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                    {!isReadOnly && prevYearActiveCandidates.length > 0 && (
-                      <button
-                        type="button"
-                        disabled={Boolean(togglingVisKey)}
-                        onClick={() => handleSetPortalFyVisibility(prevYearActiveCandidates, "pinned")}
-                        style={{
-                          padding: "6px 12px",
-                          background: "#0047AB",
-                          color: "#ffffff",
-                          border: "none",
-                          borderRadius: "6px",
-                          fontSize: "12px",
-                          fontWeight: 600,
-                          cursor: togglingVisKey ? "wait" : "pointer",
-                        }}
-                      >
-                        Bring over active expenses from {fyLabels[selectedYear - 1]} ({prevYearActiveCandidates.length})
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setShowUnusedItems(true)}
-                      style={{
-                        padding: "6px 12px",
-                        background: "#ffffff",
-                        color: "#334155",
-                        border: "1px solid #cbd5e1",
-                        borderRadius: "6px",
-                        fontSize: "12px",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      Show unused ({unusedMasterItems.length})
-                    </button>
-                    {!isReadOnly && (
+
+                  {!isReadOnly && (
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                       <button
                         type="button"
                         onClick={() => setShowAddExpenseModal(true)}
+                        disabled={isSaving}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "6px",
+                          background: "#ffffff",
+                          border: "1px solid #0047AB",
+                          color: "#0047AB",
+                          padding: "5px 12px",
+                          borderRadius: "6px",
+                          fontSize: "12.5px",
+                          fontWeight: 600,
+                          cursor: isSaving ? "not-allowed" : "pointer",
+                          boxShadow: "0 1px 2px rgba(0, 71, 171, 0.08)",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        <span style={{ fontSize: "15px", lineHeight: "1", fontWeight: 700 }}>+</span>
+                        <span>Add new expense category</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {visibleItemsList.length === 0 && unusedMasterItems.length > 0 && !showUnusedItems && (
+                  <div
+                    style={{
+                      background: "#eff6ff",
+                      border: "1px solid #bfdbfe",
+                      borderRadius: "10px",
+                      padding: "12px 16px",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: "10px",
+                    }}
+                  >
+                    <div style={{ fontSize: "13px", fontWeight: 600, color: "#1e3a8a" }}>
+                      No active expenses in {fyLabels[selectedYear] || "this financial year"} yet.
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      {!isReadOnly && prevYearActiveCandidates.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={Boolean(togglingVisKey)}
+                          onClick={() => handleSetPortalFyVisibility(prevYearActiveCandidates, "pinned")}
+                          style={{
+                            padding: "6px 12px",
+                            background: "#0047AB",
+                            color: "#ffffff",
+                            border: "none",
+                            borderRadius: "6px",
+                            fontSize: "12px",
+                            fontWeight: 600,
+                            cursor: togglingVisKey ? "wait" : "pointer",
+                          }}
+                        >
+                          Bring over active expenses from {fyLabels[selectedYear - 1]} ({prevYearActiveCandidates.length})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowUnusedItems(true)}
                         style={{
                           padding: "6px 12px",
                           background: "#ffffff",
-                          color: "#0047AB",
-                          border: "1px solid #93c5fd",
+                          color: "#334155",
+                          border: "1px solid #cbd5e1",
                           borderRadius: "6px",
                           fontSize: "12px",
                           fontWeight: 600,
                           cursor: "pointer",
                         }}
                       >
-                        + Add new expense
+                        Show unused ({unusedMasterItems.length})
                       </button>
-                    )}
+                      {!isReadOnly && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAddExpenseModal(true)}
+                          style={{
+                            padding: "6px 12px",
+                            background: "#ffffff",
+                            color: "#0047AB",
+                            border: "1px solid #93c5fd",
+                            borderRadius: "6px",
+                            fontSize: "12px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          + Add new expense category
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
-              <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
-              {/* Delivery expenses table */}
-              {renderTableSection(deliveryExpenses, "Delivery expenses", true, false)}
+                )}
+                <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
+                <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem", width: "100%" }}>
+                  {/* Delivery expenses table */}
+                  {renderTableSection(deliveryExpenses, "Delivery expenses", true, false)}
 
-              {/* Non-delivery expenses table */}
-              {renderTableSection(nonDeliveryExpenses, "Non-delivery expenses", true, false)}
+                  {/* Non-delivery expenses table */}
+                  {renderTableSection(nonDeliveryExpenses, "Non-delivery expenses", true, false)}
+                </div>
+              </div>
             </>
           ) : category === "contractors" ? (
             effectiveContractorsSubMode === "jobs" ? (
@@ -5967,6 +5945,8 @@ export default function PortalOutgoingsView({
                   hideHeaderActions={true}
                   hideTitleBar={true}
                   preserveContractorsModeParam={showContractorsSwitcher}
+                  switcherSlot={showContractorsSwitcher ? renderContractorsSwitcher() : null}
+                  rightActionsSlot={!isReadOnly ? renderAddContractorButton() : null}
                   csvExportRef={jobCsvExportRef}
                   clientName={clientName}
                   clientId={clientId}
@@ -6188,85 +6168,157 @@ export default function PortalOutgoingsView({
                     </div>
                   </div>
                 )}
-                {visibleItemsList.length === 0 && unusedMasterItems.length > 0 && !showUnusedItems && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", width: "100%" }}>
+                  {/* Row directly above contractors table: switcher + FY + Show unused (left) & actions (right) */}
                   <div
+                    className="portal-subbar-row"
                     style={{
-                      background: "#eff6ff",
-                      border: "1px solid #bfdbfe",
-                      borderRadius: "10px",
-                      padding: "12px 16px",
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",
                       flexWrap: "wrap",
-                      gap: "10px",
+                      gap: "8px 10px",
+                      width: "100%",
                     }}
                   >
-                    <div style={{ fontSize: "13px", fontWeight: 600, color: "#1e3a8a" }}>
-                      No active contractors in {fyLabels[selectedYear] || "this financial year"} yet.
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      {showContractorsSwitcher && renderContractorsSwitcher()}
+                      {renderFySelector()}
+                      {renderShowUnusedPill()}
                     </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                      {!isReadOnly && prevYearActiveCandidates.length > 0 && (
+
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      {!isReadOnly && (
+                        <>
+                          {renderAddContractorButton()}
+                          <button
+                            type="button"
+                            onClick={() => setShowCategoriesModal(true)}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "6px",
+                              background: "#ffffff",
+                              border: "1px solid #cbd5e1",
+                              color: "#334155",
+                              padding: "5px 12px",
+                              borderRadius: "6px",
+                              fontSize: "12.5px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                              boxShadow: "0 1px 2px rgba(15, 23, 42, 0.05)",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            <span>Manage categories</span>
+                          </button>
+                        </>
+                      )}
+                      {contractorGrouping?.hasCategories && (
                         <button
                           type="button"
-                          disabled={Boolean(togglingVisKey)}
-                          onClick={() => handleSetPortalFyVisibility(prevYearActiveCandidates, "pinned")}
+                          onClick={toggleAllCategories}
                           style={{
-                            padding: "6px 12px",
-                            background: "#0047AB",
-                            color: "#ffffff",
-                            border: "none",
+                            display: "flex",
+                            alignItems: "center",
+                            gap: "6px",
+                            background: "#f8fafc",
+                            border: "1px solid #cbd5e1",
+                            color: "#475569",
+                            padding: "5px 10px",
                             borderRadius: "6px",
                             fontSize: "12px",
                             fontWeight: 600,
-                            cursor: togglingVisKey ? "wait" : "pointer",
+                            cursor: "pointer",
+                            whiteSpace: "nowrap",
                           }}
                         >
-                          Bring over active contractors from {fyLabels[selectedYear - 1]} ({prevYearActiveCandidates.length})
+                          <span>{allCategoriesCollapsed ? "Expand all" : "Collapse all"}</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => setShowUnusedItems(true)}
-                        style={{
-                          padding: "6px 12px",
-                          background: "#ffffff",
-                          color: "#334155",
-                          border: "1px solid #cbd5e1",
-                          borderRadius: "6px",
-                          fontSize: "12px",
-                          fontWeight: 600,
-                          cursor: "pointer",
-                        }}
-                      >
-                        Show unused ({unusedMasterItems.length})
-                      </button>
-                      {!isReadOnly && (
+                    </div>
+                  </div>
+
+                  {visibleItemsList.length === 0 && unusedMasterItems.length > 0 && !showUnusedItems && (
+                    <div
+                      style={{
+                        background: "#eff6ff",
+                        border: "1px solid #bfdbfe",
+                        borderRadius: "10px",
+                        padding: "12px 16px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        flexWrap: "wrap",
+                        gap: "10px",
+                      }}
+                    >
+                      <div style={{ fontSize: "13px", fontWeight: 600, color: "#1e3a8a" }}>
+                        No active contractors in {fyLabels[selectedYear] || "this financial year"} yet.
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                        {!isReadOnly && prevYearActiveCandidates.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={Boolean(togglingVisKey)}
+                            onClick={() => handleSetPortalFyVisibility(prevYearActiveCandidates, "pinned")}
+                            style={{
+                              padding: "6px 12px",
+                              background: "#0047AB",
+                              color: "#ffffff",
+                              border: "none",
+                              borderRadius: "6px",
+                              fontSize: "12px",
+                              fontWeight: 600,
+                              cursor: togglingVisKey ? "wait" : "pointer",
+                            }}
+                          >
+                            Bring over active contractors from {fyLabels[selectedYear - 1]} ({prevYearActiveCandidates.length})
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => {
-                            setAddContractorDefaultCategory("");
-                            setShowAddContractorModal(true);
-                          }}
+                          onClick={() => setShowUnusedItems(true)}
                           style={{
                             padding: "6px 12px",
                             background: "#ffffff",
-                            color: "#0047AB",
-                            border: "1px solid #93c5fd",
+                            color: "#334155",
+                            border: "1px solid #cbd5e1",
                             borderRadius: "6px",
                             fontSize: "12px",
                             fontWeight: 600,
                             cursor: "pointer",
                           }}
                         >
-                          + Add new contractor
+                          Show unused ({unusedMasterItems.length})
                         </button>
-                      )}
+                        {!isReadOnly && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAddContractorDefaultCategory("");
+                              setShowAddContractorModal(true);
+                            }}
+                            style={{
+                              padding: "6px 12px",
+                              background: "#ffffff",
+                              color: "#0047AB",
+                              border: "1px solid #93c5fd",
+                              borderRadius: "6px",
+                              fontSize: "12px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                            }}
+                          >
+                            + Add new contractor
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                )}
-                <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
-                {renderTableSection(visibleItemsList, "Contractors", true, false)}
+                  )}
+                  <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
+                  {renderTableSection(visibleItemsList, "Contractors", true, false)}
+                </div>
               </div>
             ) : isWaitingForInitialDirectCostsCheck ? (
               <PortalTableSkeleton title="Contractors" columns={7} />
@@ -6317,10 +6369,24 @@ export default function PortalOutgoingsView({
             )
           ) : (
             // Dividends
-            <>
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", width: "100%" }}>
+              {!embedded && (
+                <div
+                  className="portal-subbar-row"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: "8px 10px",
+                    width: "100%",
+                  }}
+                >
+                  {renderFySelector()}
+                </div>
+              )}
               <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
               {renderTableSection(itemsList, "Dividends", false, true)}
-            </>
+            </div>
           )}
         </div>
       </div>

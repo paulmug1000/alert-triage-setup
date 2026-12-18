@@ -2327,7 +2327,11 @@ export default function OutgoingsView({
   }, [hasActiveSelection]);
 
   // Reset contractor grid interaction and search/filter state on client switch
+  const prevResetClientKeyRef = useRef(`${outgoingsClient?.clientId || ""}::${outgoingsClient?.clientName || ""}`);
   useEffect(() => {
+    const nextClientKey = `${outgoingsClient?.clientId || ""}::${outgoingsClient?.clientName || ""}`;
+    if (prevResetClientKeyRef.current === nextClientKey) return;
+    prevResetClientKeyRef.current = nextClientKey;
     setActiveContractorCell(null);
     setCopiedContractorCell(null);
     setContractorDragRange(null);

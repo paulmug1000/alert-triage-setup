@@ -123,10 +123,10 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
   const latestOutgoingsInboxReqIdRef = useRef(0);
   const latestDirectCostsJobsReqIdRef = useRef(0);
 
-  const setOutgoingsPlacing = (val) => {
+  const setOutgoingsPlacing = useCallback((val) => {
     outgoingsPlacingRef.current = val;
     setOutgoingsPlacingState(val);
-  };
+  }, []);
 
   const [outgoingsEstimate, setOutgoingsEstimate] = useState(null);
   const [outgoingsNewVendor, setOutgoingsNewVendor] = useState(null);

@@ -2,6 +2,17 @@ import { useState, useCallback, useEffect, useRef } from "react";
 
 const STORAGE_KEY_PREFIX = "pulse_activity_swr_v1:";
 
+function hasRenderableEvents(data, clientScope = "ALL") {
+  if (!data || typeof data !== "object") return false;
+  if (clientScope && clientScope !== "ALL") {
+    return Array.isArray(data.clients?.[clientScope]?.events) && data.clients[clientScope].events.length > 0;
+  }
+  if (Array.isArray(data.allEvents) && data.allEvents.length > 0) return true;
+  return Object.values(data.clients || {}).some(
+    (c) => Array.isArray(c?.events) && c.events.length > 0
+  );
+}
+
 function prepareCompactActivitySnapshot(data, targetClient) {
   if (!data) return null;
   // If targetClient is not ALL, store in unified schema matching localStorage reader
@@ -20,6 +31,7 @@ function prepareCompactActivitySnapshot(data, targetClient) {
       isRoutine: e.isRoutine,
       userEmail: e.userEmail,
       author: e.author,
+      ...(typeof e.isAdminActivity === "boolean" ? { isAdminActivity: e.isAdminActivity } : {}),
       structuredDetails: e.structuredDetails ? {
         type: e.structuredDetails.type,
         pmaAction: e.structuredDetails.pmaAction,
@@ -56,6 +68,7 @@ function prepareCompactActivitySnapshot(data, targetClient) {
         isRoutine: e.isRoutine,
         userEmail: e.userEmail,
         author: e.author,
+        ...(typeof e.isAdminActivity === "boolean" ? { isAdminActivity: e.isAdminActivity } : {}),
         structuredDetails: e.structuredDetails ? {
           type: e.structuredDetails.type,
           pmaAction: e.structuredDetails.pmaAction,
@@ -77,7 +90,10 @@ function prepareCompactActivitySnapshot(data, targetClient) {
       source: e.source,
       action: e.action,
       summary: e.summary,
-      isRoutine: e.isRoutine
+      isRoutine: e.isRoutine,
+      userEmail: e.userEmail,
+      author: e.author,
+      ...(typeof e.isAdminActivity === "boolean" ? { isAdminActivity: e.isAdminActivity } : {})
     })),
     cachedAt: data.cachedAt
   };
@@ -103,8 +119,9 @@ export function useActivity(allOutgoingsClients) {
 
   const [selectedClient, setSelectedClient] = useState("ALL");
   const [includeRoutine, setIncludeRoutine] = useState(false);
+  const [excludeAdmin, setExcludeAdmin] = useState(false);
   const [selectedEventType, setSelectedEventType] = useState("all");
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(() => !hasRenderableEvents(activityData, "ALL"));
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [expandedEvents, setExpandedEvents] = useState(new Set());
@@ -167,11 +184,12 @@ export function useActivity(allOutgoingsClients) {
       const isForce = !!options.forceRefresh;
 
       try {
-        const hasExisting = (currentData?.allEvents?.length > 0) || (Object.keys(currentData?.clients || {}).length > 0);
-        if (isForce || (hasExisting && targetEventType !== "all")) {
-          setIsRefreshing(true);
-        } else if (!hasExisting) {
+        const hasExistingForTarget = hasRenderableEvents(currentData, targetClient);
+        if (!hasExistingForTarget) {
           setIsLoading(true);
+          setIsRefreshing(false);
+        } else {
+          setIsRefreshing(true);
         }
 
         setError("");
@@ -258,6 +276,8 @@ export function useActivity(allOutgoingsClients) {
     setSelectedClient,
     includeRoutine,
     setIncludeRoutine,
+    excludeAdmin,
+    setExcludeAdmin,
     selectedEventType,
     setSelectedEventType,
     isLoading,

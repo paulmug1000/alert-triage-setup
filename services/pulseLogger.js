@@ -105,7 +105,7 @@ export async function fetchPulseActivity(_sheets, _automationCommanderSheetId = 
       for (let from = 0; from < MAX_FETCH_ROWS; from += PAGE_SIZE) {
         let query = sb
           .from("activity_logs")
-          .select("*")
+          .select("id, logged_at, client_name, category, action, summary, details, user_email")
           .eq("source", "PULSE")
           .gte("logged_at", thirtyDaysAgo)
           .order("logged_at", { ascending: false })

@@ -306,44 +306,6 @@ export default function PortalNBToFindView({
             </button>
           </div>
         </div>
-
-        {/* Row 2: Financial Year Selector */}
-        <div
-          className="portal-subbar-row"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "8px 10px",
-            width: "100%",
-          }}
-        >
-          <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
-            <button
-              type="button"
-              onClick={() => setSelectedYear((prev) => Math.max(1, prev - 1))}
-              disabled={selectedYear <= 1}
-              aria-label="Previous year"
-              title="Previous year"
-              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear > 1 ? "#0047AB" : "#94a3b8", cursor: selectedYear > 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
-            </button>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
-              {fyLabels[selectedYear]}
-            </span>
-            <button
-              type="button"
-              onClick={() => setSelectedYear((prev) => Math.min(maxNbYear, prev + 1))}
-              disabled={selectedYear >= maxNbYear}
-              aria-label="Next year"
-              title="Next year"
-              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < maxNbYear ? "#0047AB" : "#94a3b8", cursor: selectedYear < maxNbYear ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
-            </button>
-          </div>
-        </div>
       </div>
 
       {/* 4 Summary KPI Cards */}
@@ -525,11 +487,50 @@ export default function PortalNBToFindView({
         </div>
       )}
 
-      {/* Mobile horizontal scroll hint */}
-      <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
+      <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", width: "100%" }}>
+        {/* Financial Year Selector (directly above table) */}
+        <div
+          className="portal-subbar-row"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px 10px",
+            width: "100%",
+          }}
+        >
+          <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
+            <button
+              type="button"
+              onClick={() => setSelectedYear((prev) => Math.max(1, prev - 1))}
+              disabled={selectedYear <= 1}
+              aria-label="Previous year"
+              title="Previous year"
+              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear > 1 ? "#0047AB" : "#94a3b8", cursor: selectedYear > 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
+            </button>
+            <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+              {fyLabels[selectedYear]}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedYear((prev) => Math.min(maxNbYear, prev + 1))}
+              disabled={selectedYear >= maxNbYear}
+              aria-label="Next year"
+              title="Next year"
+              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < maxNbYear ? "#0047AB" : "#94a3b8", cursor: selectedYear < maxNbYear ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+            </button>
+          </div>
+        </div>
 
-      {/* Target Breakdown Table */}
-      <div style={{ position: "relative", width: "100%", display: "flex", alignItems: "center" }}>
+        {/* Mobile horizontal scroll hint */}
+        <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
+
+        {/* Target Breakdown Table */}
+        <div style={{ position: "relative", width: "100%", display: "flex", alignItems: "center" }}>
 
         <div
           className="fy-table-scroll-wrapper"
@@ -699,6 +700,7 @@ export default function PortalNBToFindView({
             </table>
           </div>
         </div>
+      </div>
       </div>
 
       <style jsx>{`

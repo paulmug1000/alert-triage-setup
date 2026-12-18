@@ -30,6 +30,12 @@ import {
   getLondonDateTimeParts,
   runWeeklyPipelineSnapshotSweep,
 } from "../../services/pipelineSnapshotsService";
+import {
+  DEMO_CLIENTS_CONFIG_KEY,
+  DEMO_CLIENTS_STATE_KEY,
+  evaluateDemoRefreshDue,
+  runScheduledDemoClientsCronSweep,
+} from "../../services/demoClients/demoClientRefreshService";
 
 export const config = {
   maxDuration: 300,
@@ -50,6 +56,7 @@ const EXTERNAL_SHEET_LINKS_CRON_LAST_KEY = "pulse:cron:external_sheet_links_last
 const EXTERNAL_SHEET_LINKS_INFLIGHT_KEY = "pulse:cron:external_sheet_links_inflight";
 const PIPELINE_SNAPSHOTS_INFLIGHT_KEY = "pulse:cron:pipeline_snapshots_inflight";
 const PIPELINE_SNAPSHOTS_STATE_KEY = "weekly_pipeline_snapshot_state";
+const DEMO_REFRESH_INFLIGHT_KEY = "pulse:cron:demo_refresh_inflight";
 
 export default async function handler(req, res) {
   installApi500TelemetryHook(req, res);
@@ -153,6 +160,9 @@ export default async function handler(req, res) {
   );
   const onlyPipelineSnapshots = Boolean(
     req.body?.onlyPipelineSnapshots === true || req.query?.onlyPipelineSnapshots === "true"
+  );
+  const onlyDemoRefresh = Boolean(
+    req.body?.onlyDemoRefresh === true || req.query?.onlyDemoRefresh === "true"
   );
 
   if (onlyParityMonitor) {
@@ -351,6 +361,37 @@ export default async function handler(req, res) {
       }
     })();
     waitUntil(isolatedSnapTask);
+    return;
+  }
+
+  if (onlyDemoRefresh) {
+    const isolatedDemoTask = (async () => {
+      try {
+        const execControls = await getGlobalExecutionControls({ bypassCache: true });
+        if (!execControls.automationsEnabled) {
+          console.log("CRON (isolated): Skipping demo client refresh (global Automations toggle is off).");
+          return;
+        }
+        const sbDemo = getSupabaseAdmin();
+        const londonParts = getLondonDateTimeParts();
+        const demoRes = await runScheduledDemoClientsCronSweep({
+          supabase: sbDemo,
+          londonParts,
+          force: forceAll,
+        });
+        console.log(
+          `CRON (isolated): Demo client refresh sweep reason=${demoRes?.reason || ""} ym=${demoRes?.currentYm || ""} results=${(demoRes?.results || []).length} errors=${(demoRes?.errors || []).length}.`
+        );
+      } catch (demoErr) {
+        console.warn("⚠️ CRON (isolated demo client refresh) warning:", demoErr?.message || demoErr);
+      } finally {
+        await ensureRedisConnected().catch(() => { });
+        if (redisClient?.isOpen) {
+          await redisClient.del(DEMO_REFRESH_INFLIGHT_KEY).catch(() => { });
+        }
+      }
+    })();
+    waitUntil(isolatedDemoTask);
     return;
   }
 
@@ -968,6 +1009,79 @@ export default async function handler(req, res) {
         }
       } catch (snapDispErr) {
         console.warn("⚠️ CRON: Non-fatal error in weekly pipeline snapshot check:", snapDispErr.message);
+      }
+
+      // Automated Demo Clients maintenance (1st of month closing balance, 4th of month roll-forward + catch-up)
+      try {
+        const demoControls = await getGlobalExecutionControls({ bypassCache: true });
+        if (!demoControls.automationsEnabled) {
+          console.log("CRON: Skipping demo clients scheduled refresh (global Automations toggle is off).");
+        } else {
+          const sbDemo = getSupabaseAdmin();
+          if (sbDemo) {
+            const londonParts = getLondonDateTimeParts();
+            const [{ data: cfgRow }, { data: stateRow }] = await Promise.all([
+              sbDemo.from("system_config").select("value").eq("key", DEMO_CLIENTS_CONFIG_KEY).maybeSingle(),
+              sbDemo.from("system_config").select("value").eq("key", DEMO_CLIENTS_STATE_KEY).maybeSingle(),
+            ]);
+            const demoDue = evaluateDemoRefreshDue({
+              config: cfgRow?.value,
+              state: stateRow?.value,
+              londonParts,
+              force: forceAll,
+            });
+            if (demoDue.anyDue) {
+              await ensureRedisConnected().catch(() => { });
+              let demoLockAcquired = true;
+              if (redisClient?.isOpen && !forceAll) {
+                const locked = await redisClient
+                  .set(DEMO_REFRESH_INFLIGHT_KEY, triggerSource, { NX: true, EX: 900 })
+                  .catch(() => null);
+                demoLockAcquired = locked === "OK";
+              }
+              if (demoLockAcquired) {
+                let dispatchedDemo = false;
+                try {
+                  const demoRes = await fetch(`${baseUrl}/api/cron?onlyDemoRefresh=true`, {
+                    method: "POST",
+                    headers: cronHeaders,
+                    redirect: "manual",
+                    body: JSON.stringify({
+                      onlyDemoRefresh: true,
+                      forceAll,
+                      secret: cronSecret,
+                    }),
+                  });
+                  if (demoRes && demoRes.ok) {
+                    dispatchedDemo = true;
+                    console.log(
+                      `CRON: Dispatched isolated demo client refresh (ym=${demoDue.currentYm}, reason=${demoDue.reason}).`
+                    );
+                  } else {
+                    console.warn(`⚠️ CRON: Isolated demo client refresh dispatch returned HTTP ${demoRes?.status}; falling back inline.`);
+                  }
+                } catch (dispDemoErr) {
+                  console.warn(`⚠️ CRON: Isolated demo client refresh dispatch failed (${dispDemoErr.message}); falling back inline.`);
+                }
+                if (!dispatchedDemo) {
+                  try {
+                    await runScheduledDemoClientsCronSweep({
+                      supabase: sbDemo,
+                      londonParts,
+                      force: forceAll,
+                    });
+                  } finally {
+                    if (redisClient?.isOpen) {
+                      await redisClient.del(DEMO_REFRESH_INFLIGHT_KEY).catch(() => { });
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch (demoDispErr) {
+        console.warn("⚠️ CRON: Non-fatal error in demo clients scheduled refresh check:", demoDispErr.message);
       }
 
       // Run automated daily retention sweep once per UK calendar day (after 03:00 UK):

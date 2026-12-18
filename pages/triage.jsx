@@ -47,6 +47,7 @@ const ToolsView = dynamic(() => import("../components/ToolsView"), { loading: ()
 const SettingsView = dynamic(() => import("../components/SettingsView"), { loading: () => <PmaSetupOverviewSkeleton standalone /> });
 const CrossCheckView = dynamic(() => import("../components/CrossCheckView"), { ssr: false, loading: () => <PmaSetupOverviewSkeleton standalone /> });
 const ClientTasksView = dynamic(() => import("../components/ClientTasksView"), { ssr: false, loading: () => <PmaSetupOverviewSkeleton standalone /> });
+const DemoClientsView = dynamic(() => import("../components/DemoClientsView"), { ssr: false, loading: () => <PmaSetupOverviewSkeleton standalone /> });
 const DbView = dynamic(() => import("../components/DbView"), { loading: () => <PmaSetupOverviewSkeleton standalone /> });
 const IntegrationsView = dynamic(() => import("../components/IntegrationsView"), { loading: () => <PmaIntegrationsSkeleton /> });
 const SetupView = dynamic(() => import("../components/SetupView"), { loading: () => <PmaSetupOverviewSkeleton standalone /> });
@@ -174,7 +175,7 @@ function TriageSystemContent({
 
   const [screen, setScreen] = useState("initial");
   const [activeNav, setActiveNav] = useState(() => {
-    const normalizeNav = (n) => (n === "vat" ? "taxes" : n === "tasks" ? "alerts" : n === "client-tasks" ? "clientTasks" : n);
+    const normalizeNav = (n) => (n === "vat" ? "taxes" : n === "tasks" ? "alerts" : n === "client-tasks" ? "clientTasks" : n === "demo-clients" ? "demoClients" : n);
     if (initialNav) {
       if (initialNav === "alerts" && typeof window !== "undefined") {
         const t = new URLSearchParams(window.location.search).get("tab") || "";
@@ -250,7 +251,7 @@ function TriageSystemContent({
     return "alerts";
   });
   useEffect(() => {
-    if (!authChecking && isAuthenticated && !isAdmin && (activeNav === "db" || activeNav === "crosscheck" || activeNav === "clientTasks")) {
+    if (!authChecking && isAuthenticated && !isAdmin && (activeNav === "db" || activeNav === "crosscheck" || activeNav === "clientTasks" || activeNav === "demoClients")) {
       setActiveNav("home");
     }
   }, [authChecking, isAuthenticated, isAdmin, activeNav]);
@@ -364,7 +365,7 @@ function TriageSystemContent({
         setActiveNav("home");
         setAlertsTab("alerts");
       } else {
-        setActiveNav(query.nav === "vat" ? "taxes" : query.nav === "client-tasks" ? "clientTasks" : query.nav);
+        setActiveNav(query.nav === "vat" ? "taxes" : query.nav === "client-tasks" ? "clientTasks" : query.nav === "demo-clients" ? "demoClients" : query.nav);
         if ((query.nav === "alerts" || asPath.toLowerCase().includes("/alerts")) && typeof query.tab === "string" && VALID_ALERTS_TABS.has(query.tab)) {
           setAlertsTab(query.tab);
         }
@@ -1400,6 +1401,12 @@ function TriageSystemContent({
     setActiveNav("clientTasks");
     loadClients();
   });
+  const handleNavDemoClients = () => navigateWithGuard(() => {
+    if (!isAdmin) return;
+    fireOutgoingsPullIfPending();
+    setActiveNav("demoClients");
+    loadClients();
+  });
   const handleNavIntegrations = () => navigateWithGuard(() => { fireOutgoingsPullIfPending(); setSettingsSubsection(""); setActiveNav("integrations"); loadClients(true); });
   const handleNavSetup = (clientName = "") => navigateWithGuard(() => {
     fireOutgoingsPullIfPending();
@@ -1611,7 +1618,7 @@ function TriageSystemContent({
           setActiveNav("alerts");
           setAlertsTab(p.get("filter") === "resolved" ? "actioned" : "snoozed");
         } else if (navFromState) {
-          setActiveNav(navFromState === "vat" ? "taxes" : navFromState === "client-tasks" ? "clientTasks" : navFromState);
+          setActiveNav(navFromState === "vat" ? "taxes" : navFromState === "client-tasks" ? "clientTasks" : navFromState === "demo-clients" ? "demoClients" : navFromState);
         } else if (path.includes("/alerts")) {
           setActiveNav("alerts");
         } else {
@@ -1722,7 +1729,7 @@ function TriageSystemContent({
       if (categoryParam) setHelpCategory(categoryParam);
       const path = window.location.pathname.toLowerCase();
       if (initialNav) {
-        const normalizedInitial = initialNav === "vat" ? "taxes" : initialNav === "tasks" ? "alerts" : initialNav === "client-tasks" ? "clientTasks" : initialNav;
+        const normalizedInitial = initialNav === "vat" ? "taxes" : initialNav === "tasks" ? "alerts" : initialNav === "client-tasks" ? "clientTasks" : initialNav === "demo-clients" ? "demoClients" : initialNav;
         if (normalizedInitial === "alerts" && (tabParam === "overdue" || tabParam === "stale")) {
           setActiveNav("home");
           setAlertsTab("alerts");
@@ -1753,7 +1760,7 @@ function TriageSystemContent({
         setActiveNav("alerts");
         setAlertsTab(filterParam === "resolved" ? "actioned" : "snoozed");
       } else if (navParam) {
-        setActiveNav(navParam === "vat" ? "taxes" : navParam === "client-tasks" ? "clientTasks" : navParam);
+        setActiveNav(navParam === "vat" ? "taxes" : navParam === "client-tasks" ? "clientTasks" : navParam === "demo-clients" ? "demoClients" : navParam);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2479,6 +2486,11 @@ function TriageSystemContent({
       );
     }
 
+    // ── DEMO CLIENTS MANAGER SCREEN (ADMIN ONLY) ───────────────────────────────
+    if (activeNav === "demoClients" && isAdmin) {
+      return <DemoClientsView isAdmin={isAdmin} user={user} />;
+    }
+
     // ── DB SCREEN (ADMIN ONLY) ─────────────────────────────────────────────────
     if (activeNav === "db" && isAdmin) {
       return (
@@ -2622,6 +2634,7 @@ function TriageSystemContent({
         onSettings={handleNavSettings}
         onCrossCheck={handleNavCrossCheck}
         onClientTasks={handleNavClientTasks}
+        onDemoClients={handleNavDemoClients}
         onDb={handleNavDb}
         homeAlertCount={triageEngine.triageComplete ? (managedClient ? (managedClientAlertCount ?? 0) : currentLiveAlertCount) : undefined}
         homeWarning={Boolean(isAdmin && triageEngine.systemHealth && !triageEngine.systemHealth.healthy && triageEngine.systemHealth.issues?.length > 0)}

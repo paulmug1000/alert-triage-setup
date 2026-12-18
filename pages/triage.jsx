@@ -1959,7 +1959,6 @@ function TriageSystemContent({
           onRecheckSystemHealth={() => triageEngine.refreshSystemHealth(true)}
           rerunningHealthChecks={triageEngine.rerunningHealthChecks}
           onRerunHealthChecks={isAdmin ? triageEngine.rerunHealthChecks : undefined}
-          healthCheckNotice={isAdmin ? triageEngine.healthCheckNotice : ""}
           clearingApi500Errors={triageEngine.clearingApi500Errors}
           onClearApi500Errors={isAdmin ? triageEngine.clearApi500Errors : undefined}
           executionControls={isAdmin ? executionControls : null}
@@ -2378,6 +2377,23 @@ function TriageSystemContent({
           initialFilterSeq={jobsDeepLink.seq}
           onFilterChange={(nextFilter) =>
             setJobsDeepLink((prev) => ({ ...prev, filter: nextFilter && nextFilter !== "all" ? nextFilter : "" }))
+          }
+          onNavigateToInvoice={() =>
+            navigateWithGuard(() => {
+              const target = managedClient || editStickyClient;
+              if (target) setInvoicesInitialClient(target);
+              setInvoicesDeepLink({ subtab: "byInvoiceNo", filter: "", seq: Date.now() });
+              setActiveNav("invoices");
+              loadClients();
+            })
+          }
+          onNavigateToDirectCost={() =>
+            navigateWithGuard(() => {
+              const target = managedClient || editStickyClient;
+              if (target) setOutgoingsInitialClient(target);
+              setActiveNav(isPassThroughFallbackToContractors ? "outgoings" : "passthrough");
+              loadClients(true);
+            })
           }
         />
       );

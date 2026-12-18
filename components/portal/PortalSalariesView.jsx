@@ -32,6 +32,7 @@ import {
   isPrintableQuickEntryKey,
   scrollGridCellIntoView,
 } from "../../utils/spreadsheetNav";
+import { toast, dismissToast } from "../../utils/toastManager";
 import {
   parseClipboardTsvGrid,
   computeDragFillRange,
@@ -206,6 +207,7 @@ export default function PortalSalariesView({
   isSeniorRestricted = false,
   initialExpandDividends = false,
   initialExpandDividendsNonce = 0,
+  showKpis = true,
 }) {
   const salariesData = data?.salaries;
   const outgoingsData = data?.outgoings;
@@ -356,7 +358,13 @@ export default function PortalSalariesView({
   const [editValues, setEditValues] = useState({}); // { [empKey]: string[] (9 cols) }
   const [optimisticRows, setOptimisticRows] = useState({}); // { [empKey]: string[] }
   const [isSaving, setIsSaving] = useState(false);
-  const [saveError, setSaveError] = useState(null);
+  const setSaveError = useCallback((msg) => {
+    if (msg) {
+      toast.error(msg, { id: "portal-salaries-save-error" });
+    } else {
+      dismissToast("portal-salaries-save-error");
+    }
+  }, []);
   const [activeCell, setActiveCell] = useState(null); // { empKey, colIdx }
   const [inlineEdit, setInlineEdit] = useState(null); // { empKey, colIdx, emp, quickEntry, selectAllOnOpen, caretAtEnd }
   const [inlineEditValue, setInlineEditValue] = useState("");
@@ -368,7 +376,6 @@ export default function PortalSalariesView({
   const [focusedEditCell, setFocusedEditCell] = useState(null); // { rowIdx, colIdx, empKey }
   const [editUndoStack, setEditUndoStack] = useState([]);
   const [editRedoStack, setEditRedoStack] = useState([]);
-  const [gridNotice, setGridNotice] = useState("");
   const quickSumScopeRef = useRef(null);
   const tableScrollRef = useRef(null);
   const inlineEditRef = useRef(null);
@@ -381,7 +388,6 @@ export default function PortalSalariesView({
   const pendingDirectSavesRef = useRef(0);
   const [pendingDirectSavesCount, setPendingDirectSavesCount] = useState(0);
   const refreshDebounceTimerRef = useRef(null);
-  const gridNoticeTimerRef = useRef(null);
   const applyDirectSalaryChangesRef = useRef(null);
   const commitInlineSalaryEditRef = useRef(null);
   const { openNotes, openAllNotes, getEntitySummary } = usePulseNotes();
@@ -410,7 +416,6 @@ export default function PortalSalariesView({
   useEffect(() => {
     return () => {
       if (refreshDebounceTimerRef.current) clearTimeout(refreshDebounceTimerRef.current);
-      if (gridNoticeTimerRef.current) clearTimeout(gridNoticeTimerRef.current);
     };
   }, []);
 
@@ -432,7 +437,7 @@ export default function PortalSalariesView({
     setRedoStack([]);
     setEditUndoStack([]);
     setEditRedoStack([]);
-    setGridNotice("");
+    dismissToast("portal-salaries-grid-notice");
     setSortConfig({ colIdx: 0, dir: "asc" });
     setAddEmployeeOpen(false);
     setDeleteEmployeeTarget(null);
@@ -761,12 +766,7 @@ export default function PortalSalariesView({
   }, [displayedEmployees]);
 
   const showGridNotice = useCallback((msg) => {
-    setGridNotice(msg);
-    if (gridNoticeTimerRef.current) clearTimeout(gridNoticeTimerRef.current);
-    gridNoticeTimerRef.current = window.setTimeout(() => {
-      setGridNotice("");
-      gridNoticeTimerRef.current = null;
-    }, 2800);
+    toast.warning(msg, { id: "portal-salaries-grid-notice", duration: 3200 });
   }, []);
 
   const scheduleDebouncedRefresh = useCallback(() => {
@@ -992,6 +992,7 @@ export default function PortalSalariesView({
     clientId,
     clientName,
     scheduleDebouncedRefresh,
+    setSaveError,
   ]);
 
   useEffect(() => {
@@ -1071,7 +1072,7 @@ export default function PortalSalariesView({
     setInlineEdit(nextEdit);
     setInlineEditValue(seedVal);
     setSaveError(null);
-  }, [isReadOnly, isEditing, headers.length, formatSalaryCellDisplay, isAdmin, thousandsSeparator]);
+  }, [isReadOnly, isEditing, headers.length, formatSalaryCellDisplay, isAdmin, thousandsSeparator, setSaveError]);
 
   const commitInlineSalaryEdit = useCallback((navDir = null, { wrapHorizontal = false } = {}) => {
     const active = inlineEditRef.current;
@@ -1137,6 +1138,7 @@ export default function PortalSalariesView({
     empOrderMap,
     headers.length,
     displayedEmployees,
+    setSaveError,
   ]);
 
   useEffect(() => {
@@ -2191,7 +2193,7 @@ export default function PortalSalariesView({
       </div>
 
       {/* 4 Summary KPI Cards */}
-      {salariesKpis && (
+      {showKpis && salariesKpis && (
         <div
           className="portal-kpi-grid"
           style={{
@@ -2415,39 +2417,6 @@ export default function PortalSalariesView({
               {salariesKpis.deliverySplit.nonDeliveryFte} non-delivery FTE
             </div>
           </div>
-        </div>
-      )}
-
-      {saveError && (
-        <div
-          style={{
-            background: "#fef2f2",
-            border: "1px solid #fecaca",
-            borderRadius: "6px",
-            padding: "0.6rem 0.85rem",
-            color: "#991b1b",
-            fontSize: "12px",
-          }}
-        >
-          {saveError}
-        </div>
-      )}
-
-      {gridNotice && (
-        <div
-          role="status"
-          aria-live="polite"
-          style={{
-            background: "#fffbeb",
-            border: "1px solid #fde68a",
-            borderRadius: "6px",
-            padding: "0.5rem 0.85rem",
-            color: "#92400e",
-            fontSize: "12px",
-            fontWeight: 600,
-          }}
-        >
-          {gridNotice}
         </div>
       )}
 
@@ -3550,6 +3519,7 @@ export default function PortalSalariesView({
               onRefresh={onRefresh}
               isReadOnly={isReadOnly}
               isAdmin={isAdmin}
+              showKpis={showKpis}
             />
           )}
         </div>

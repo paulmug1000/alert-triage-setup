@@ -46,6 +46,7 @@ export default function PerformanceFYView({
   onRefresh,
   isSenior = false,
   showExpansionBreakdowns = true,
+  showKpis = true,
 }) {
   const expansionsEnabled = Boolean(
     showExpansionBreakdowns &&
@@ -217,7 +218,7 @@ export default function PerformanceFYView({
 
   if (!activeYear) {
     if (isLoading || !data) {
-      return <PerformanceSkeleton />;
+      return <PerformanceSkeleton showKpis={showKpis} />;
     }
     return (
       <div style={{ background: "#ffffff", borderRadius: "8px", padding: "4rem", textAlign: "center" }}>

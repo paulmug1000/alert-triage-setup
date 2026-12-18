@@ -948,6 +948,7 @@ export default function ViewsScreen({
                 onRefresh={() => handleRefreshCurrentView("fyPerformance")}
                 isSenior={false}
                 showExpansionBreakdowns={showExpansionBreakdowns}
+                showKpis={false}
               />
             )}
 
@@ -964,6 +965,7 @@ export default function ViewsScreen({
                 onRefresh={() => handleRefreshCurrentView("cashflow")}
                 isSenior={false}
                 showExpansionBreakdowns={showExpansionBreakdowns}
+                showKpis={false}
               />
             )}
 
@@ -986,6 +988,7 @@ export default function ViewsScreen({
                 isPassThroughMode={isPassThroughMode}
                 isReadOnly={Boolean(user?.isReadOnly)}
                 isAdmin={Boolean(isAdmin)}
+                showKpis={false}
               />
             )}
 
@@ -1003,6 +1006,7 @@ export default function ViewsScreen({
                 onRefresh={() => handleRefreshCurrentView("expenses")}
                 isReadOnly={Boolean(user?.isReadOnly)}
                 isAdmin={Boolean(isAdmin)}
+                showKpis={false}
               />
             )}
 
@@ -1019,6 +1023,7 @@ export default function ViewsScreen({
                 error={budgetError || perfError}
                 onRefresh={() => handleRefreshCurrentView("budgetOverview")}
                 showExpansionBreakdowns={showExpansionBreakdowns}
+                showKpis={false}
               />
             )}
 
@@ -1034,6 +1039,7 @@ export default function ViewsScreen({
                 error={keyDataError}
                 onRefresh={() => handleRefreshCurrentView("salaries")}
                 isReadOnly={Boolean(user?.isReadOnly)}
+                showKpis={false}
               />
             )}
 
@@ -1051,6 +1057,7 @@ export default function ViewsScreen({
                 onRefresh={() => handleRefreshCurrentView("dividends")}
                 isReadOnly={Boolean(user?.isReadOnly)}
                 isAdmin={Boolean(isAdmin)}
+                showKpis={false}
               />
             )}
 
@@ -1067,6 +1074,7 @@ export default function ViewsScreen({
                 error={keyDataError || perfError}
                 onRefresh={() => handleRefreshCurrentView("nbToFind")}
                 isReadOnly={Boolean(user?.isReadOnly)}
+                showKpis={false}
               />
             )}
           </div>

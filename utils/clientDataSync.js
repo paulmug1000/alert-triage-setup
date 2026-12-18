@@ -73,6 +73,7 @@ export function expandPmaInvalidationDataTypes(dataType) {
     for (const k of ALL_PORTAL_CACHE_KEYS) {
       expanded.add(k);
     }
+    expanded.add("jobs_All");
   } else if (expandCashPortal) {
     expanded.add("portal_cash");
     expanded.add("portal_payload");

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import Spinner from "./Spinner";
 import HelpTooltip from "./HelpTooltip";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
+import { toast, dismissToast } from "../utils/toastManager";
 
 const GLOBAL_SECTIONS = [
   { id: "payroll", label: "Payroll / UK tax tables" },
@@ -177,7 +178,6 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
-  const [saveSuccessMsg, setSaveSuccessMsg] = useState("");
   const [meta, setMeta] = useState(null);
   const [fleetStats, setFleetStats] = useState({ totalActiveClients: 0, kpiMatchingDefaultCount: 0, kpiCustomOverrideCount: 0 });
 
@@ -280,7 +280,8 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
     if (!formState || isReadOnly) return false;
     setSaving(true);
     setErrorMsg("");
-    setSaveSuccessMsg("");
+    dismissToast("global-settings-error");
+    dismissToast("global-settings-warning");
     try {
       const res = await fetch("/api/pma/global-settings", {
         method: "POST",
@@ -312,15 +313,17 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
       const summary = propagateToClients
         ? `Saved global settings. Updated ${p.updatedClients || 0}/${p.totalClients || 0} active clients (${p.kpiUpdatedClients || 0} KPI defaults synced, ${p.recalculatedClients || 0} recalculated).`
         : "Saved global settings (client propagation skipped).";
-      setSaveSuccessMsg(summary);
+      toast.success(summary, { id: "global-settings-save", duration: 7000 });
       if (Array.isArray(p.failedClients) && p.failedClients.length > 0) {
-        setErrorMsg(`Partial propagation warnings for: ${p.failedClients.map((f) => f.clientName).join(", ")}`);
+        toast.warning(`Partial propagation warnings for: ${p.failedClients.map((f) => f.clientName).join(", ")}`, {
+          id: "global-settings-warning",
+          duration: 0,
+        });
       }
       onClientsChanged?.();
-      setTimeout(() => setSaveSuccessMsg(""), 7000);
       return true;
     } catch (err) {
-      setErrorMsg(err.message || "Failed to save global settings.");
+      toast.error(err.message || "Failed to save global settings.", { id: "global-settings-error" });
       return false;
     } finally {
       setSaving(false);
@@ -341,6 +344,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
       setFormState(JSON.parse(initialSnapshot));
       setEditingTaxDrafts({});
       setErrorMsg("");
+      dismissToast("global-settings-error");
     } catch { }
   };
 
@@ -421,7 +425,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
     if (!clean || !formState) return;
     const exists = formState.standardLeadSources.some((s) => s.toLowerCase() === clean.toLowerCase());
     if (exists) {
-      setErrorMsg(`Lead source "${clean}" is already in the list.`);
+      toast.error(`Lead source "${clean}" is already in the list.`, { id: "global-settings-error" });
       return;
     }
     setFormState((prev) => ({
@@ -429,7 +433,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
       standardLeadSources: [...(prev.standardLeadSources || []), clean],
     }));
     setNewLeadSourceText("");
-    setErrorMsg("");
+    dismissToast("global-settings-error");
   };
 
   if (!effectiveIsAdmin) {
@@ -541,11 +545,6 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
       {errorMsg && (
         <div style={{ background: "#FEE2E2", border: "1px solid #FECACA", color: "#991B1B", padding: "10px 14px", borderRadius: "8px", fontSize: "13px", marginBottom: "16px" }}>
           {errorMsg}
-        </div>
-      )}
-      {saveSuccessMsg && (
-        <div style={{ background: "#DCFCE7", border: "1px solid #BBF7D0", color: "#166534", padding: "10px 14px", borderRadius: "8px", fontSize: "13px", fontWeight: "600", marginBottom: "16px" }}>
-          ✓ {saveSuccessMsg}
         </div>
       )}
 

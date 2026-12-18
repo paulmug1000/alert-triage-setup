@@ -1,5 +1,6 @@
 import {
   isPlaceholderInvoice,
+  isPlaceholderExpense,
   canonicalizeInvoiceStatus,
   formatInvoiceNumber,
   getRetainerRowMonthLabel,
@@ -1506,6 +1507,10 @@ export function evaluatePortalJobCompletion(
       billableTotal: 0,
       invoicedTotal: 0,
       leftToInvoice: 0,
+      directCostsTotal: 0,
+      directCostsReceivedTotal: 0,
+      leftToReceive: 0,
+      isCostsFullyReceived: false,
       incompleteReason: "",
     };
   }
@@ -1534,6 +1539,8 @@ export function evaluatePortalJobCompletion(
   let realInvoiceCount = 0;
   let allRealPaid = true;
   let hasOpenPlaceholderOrDraft = false;
+  let directCostsTotal = 0;
+  let directCostsReceivedTotal = 0;
 
   for (const m of rowsForBilling) {
     if (!m) continue;
@@ -1542,6 +1549,13 @@ export function evaluatePortalJobCompletion(
       : (parseMoney(m.revenue, thousandsSeparator) || 0);
     const mRech = parseMoney(m.rechargedExpenses, thousandsSeparator) || 0;
     billableTotal = round2(billableTotal + mRev + mRech);
+
+    const mDc = Number.isFinite(Number(m.costsNum))
+      ? Number(m.costsNum)
+      : Number.isFinite(Number(m.dcNum))
+        ? Number(m.dcNum)
+        : (parseMoney(m.directCosts, thousandsSeparator) || 0);
+    directCostsTotal = round2(directCostsTotal + Math.max(0, mDc));
 
     for (const inv of m.invoices || []) {
       if (!inv) continue;
@@ -1570,10 +1584,29 @@ export function evaluatePortalJobCompletion(
         }
       }
     }
+
+    for (const exp of m.expenses || []) {
+      if (!exp) continue;
+      const eAmt = parseMoney(exp.amount, thousandsSeparator) || 0;
+      const eStatusStr = String(exp.status || "").trim();
+      const eSt = canonicalizeInvoiceStatus(eStatusStr);
+      const isExpPh = isPlaceholderExpense(
+        exp.appId || exp.ref || "",
+        exp.description || exp.supplier || "",
+        eStatusStr
+      );
+      if (!isExpPh && eSt !== "Draft" && eSt !== "None" && Math.abs(eAmt) >= 0.005) {
+        directCostsReceivedTotal = round2(directCostsReceivedTotal + eAmt);
+      }
+    }
   }
 
   billableTotal = round2(billableTotal);
   const leftToInvoice = round2(Math.max(0, billableTotal - invoicedTotal));
+  directCostsTotal = round2(Math.max(0, directCostsTotal));
+  directCostsReceivedTotal = round2(directCostsReceivedTotal);
+  const leftToReceive = round2(Math.max(0, directCostsTotal - directCostsReceivedTotal));
+  const isCostsFullyReceived = Boolean(directCostsTotal > 0.005 && leftToReceive <= 0.01);
   const isFullyInvoiced =
     billableTotal <= 0.01
       ? !hasOpenPlaceholderOrDraft
@@ -1593,6 +1626,10 @@ export function evaluatePortalJobCompletion(
     billableTotal,
     invoicedTotal,
     leftToInvoice,
+    directCostsTotal,
+    directCostsReceivedTotal,
+    leftToReceive,
+    isCostsFullyReceived,
     incompleteReason,
   };
 }
@@ -1626,6 +1663,10 @@ export function evaluatePmaJobCompletion(
       billableTotal: 0,
       invoicedTotal: 0,
       leftToInvoice: 0,
+      directCostsTotal: 0,
+      directCostsReceivedTotal: 0,
+      leftToReceive: 0,
+      isCostsFullyReceived: false,
       incompleteReason: "",
     };
   }

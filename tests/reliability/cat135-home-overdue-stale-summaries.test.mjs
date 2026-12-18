@@ -503,11 +503,16 @@ test("Cat135.2: evaluateStalePipelineJobsRows_ flags start_date < today only and
 
 test("Cat135.3: HomeView, JobsView, InvoicesView, PortalInvoicesView & PMA legacy redirects satisfy contracts", () => {
   const jobsSrc = readRel("components/JobsView.jsx");
-  const isStaleMatch = jobsSrc.match(/const isJobStalePipeline = useCallback\([\s\S]*?\}, \[isPipelineJob, isJobCopiedToConfirmed, isJobZeroPercent\]\);/);
-  assert.ok(isStaleMatch, "JobsView must define isJobStalePipeline");
+  assert.equal(jobsSrc.includes("initialFilter={initialFilter}"), true, "JobsView must forward initialFilter to PortalJobsView");
+  assert.equal(jobsSrc.includes("initialFilterSeq={initialFilterSeq}"), true, "JobsView must forward initialFilterSeq to PortalJobsView");
+  assert.equal(jobsSrc.includes("onFilterChange={onFilterChange}"), true, "JobsView must forward onFilterChange to PortalJobsView");
+
+  const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");
+  const isStaleMatch = portalJobsSrc.match(/const isJobStalePipeline = useCallback\([\s\S]*?\},[\s\n]*\[todayYmd\][\s\n]*\);/);
+  assert.ok(isStaleMatch, "PortalJobsView must define isJobStalePipeline");
   assert.equal(isStaleMatch[0].includes("daysOld > 30"), false, "isJobStalePipeline must not check untouched > 30d");
-  assert.equal(jobsSrc.includes("pendingInitialFilterRef"), true, "JobsView must preserve initialFilter across client reset");
-  assert.equal(jobsSrc.includes("initialFilterSeq"), true, "JobsView must support initialFilterSeq");
+  assert.equal(portalJobsSrc.includes("initialFilter"), true, "PortalJobsView must support initialFilter");
+  assert.equal(portalJobsSrc.includes("initialFilterSeq"), true, "PortalJobsView must support initialFilterSeq");
 
   const invoicesSrc = readRel("components/InvoicesView.jsx");
   assert.equal(invoicesSrc.includes("initialSubTab"), true);

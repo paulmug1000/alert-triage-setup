@@ -29,6 +29,8 @@ import { useTriage } from "../contexts/TriageContext";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useAuth } from "../hooks/useAuth";
 import { useModalEscape } from "../hooks/useModalEscape";
+import { ToastBottomOffsetReserve } from "./ToastHost";
+import { toast } from "../utils/toastManager";
 import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, ALERT_PRIORITY_TIERS, ALERT_PRIORITY_META, getAlertPriorityTier, computeSnoozePresetIso, formatSnoozePresetShortDate, formatAlertNoteDate, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, getExpenseSourceTypeInfo, formatSignedGbp } from "../utils/helpers";
 
 const RICH_NOACTION_FLAG_GROUP = {
@@ -104,7 +106,6 @@ export default function AlertSelectionView({
   const [expandedAutoLogAlerts, setExpandedAutoLogAlerts] = useState({});
   const [autoLogModalAlert, setAutoLogModalAlert] = useState(null);
   const [copiedAutoLog, setCopiedAutoLog] = useState(false);
-  const [revalidatedNotice, setRevalidatedNotice] = useState("");
   const [alertSearchQuery, setAlertSearchQuery] = useState("");
   const [alertPriorityFilter, setAlertPriorityFilter] = useState("all");
   const [alertTypeFilter, setAlertTypeFilter] = useState("all");
@@ -2676,12 +2677,6 @@ export default function AlertSelectionView({
             )}
           </div>
         </div>
-        {revalidatedNotice && (
-          <div style={{ marginBottom: "14px", padding: "10px 14px", background: "#ecfdf5", border: "1px solid #6ee7b7", borderRadius: "8px", color: "#065f46", fontSize: "13px", fontWeight: "600", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-            <span>✓ {revalidatedNotice}</span>
-            <button type="button" onClick={() => setRevalidatedNotice("")} style={{ background: "none", border: "none", color: "#065f46", cursor: "pointer", fontWeight: "700", fontSize: "13px" }}>✕</button>
-          </div>
-        )}
 
         {acceptError && <div style={styles.errorBanner}>{acceptError}</div>}
 
@@ -2976,6 +2971,7 @@ export default function AlertSelectionView({
                     padding: "12px", display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap",
                     boxShadow: "0 -2px 8px rgba(0,0,0,0.08)", zIndex: 10, marginTop: "12px"
                   }}>
+                    <ToastBottomOffsetReserve offsetKey="alert-bulk-actionable" heightPx={66} />
                     <span style={{ fontSize: "13px", color: "#5b21b6", fontWeight: "600", flex: 1 }}>
                       {bulkSelected.size} alert{bulkSelected.size !== 1 ? "s" : ""} selected
                     </span>
@@ -3286,6 +3282,7 @@ export default function AlertSelectionView({
                     padding: "12px", display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap",
                     boxShadow: "0 -2px 8px rgba(0,0,0,0.08)", zIndex: 10, marginTop: "12px"
                   }}>
+                    <ToastBottomOffsetReserve offsetKey="alert-bulk-info" heightPx={66} />
                     <span style={{ fontSize: "13px", color: "#5b21b6", fontWeight: "600", flex: 1 }}>
                       {infoBulkSelected.size} alert{infoBulkSelected.size !== 1 ? "s" : ""} selected
                     </span>
@@ -5029,6 +5026,7 @@ export default function AlertSelectionView({
                     padding: "12px", display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap",
                     boxShadow: "0 -2px 8px rgba(0,0,0,0.08)", zIndex: 10, marginTop: "12px"
                   }}>
+                    <ToastBottomOffsetReserve offsetKey="alert-bulk-proactive" heightPx={66} />
                     <span style={{ fontSize: "13px", color: "#5b21b6", fontWeight: "600", flex: 1 }}>
                       {proactiveBulkSelected.size} alert{proactiveBulkSelected.size !== 1 ? "s" : ""} selected
                     </span>
@@ -5372,7 +5370,9 @@ export default function AlertSelectionView({
                     if (!data?.success) return;
                     if (data.resolved) {
                       removeResolvedProactiveAlert(srcAlert.alertKey, srcAlert.rowIndex);
-                      setRevalidatedNotice(data.message || "Alert automatically cleared after saving job changes.");
+                      toast.success(data.message || "Alert automatically cleared after saving job changes.", {
+                        id: "alert-revalidated",
+                      });
                     } else if (data.updatedAlert) {
                       setProactiveAlerts((prev) =>
                         prev.map((a) =>

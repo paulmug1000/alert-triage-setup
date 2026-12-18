@@ -110,21 +110,22 @@ test("Cat117.3: buildJobDetailModalTarget preserves already-enriched targets and
   assert.equal(out.projectCode, "RV-101");
 });
 
-test("Cat117.4: JobsView mobile Open & edit button uses buildJobDetailModalTarget and handles variable retainer series", () => {
+test("Cat117.4: JobsView embeds unified PortalJobsView handling mobile cards & variable retainer series cleanly", () => {
   const jobsViewSrc = readRel("components/JobsView.jsx");
+  const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");
   assert.ok(
-    jobsViewSrc.includes('import { buildJobDetailModalTarget } from "../utils/jobItemsHelpers"'),
-    "JobsView must import buildJobDetailModalTarget"
+    jobsViewSrc.includes("<PortalJobsView") && jobsViewSrc.includes("embedded={true}") && jobsViewSrc.includes('surface="pma"'),
+    "JobsView must embed unified PortalJobsView for PMA"
   );
   assert.ok(
     !/onClick=\{\(\)\s*=>\s*setSelectedJobForDetail\(job\)\}/.test(jobsViewSrc),
     "JobsView must never pass a raw job object directly to setSelectedJobForDetail"
   );
   assert.ok(
-    /if\s*\(job\.isVariableRetainerSeries\)\s*\{\s*setRetainersEditJob\(\{[\s\S]*?\}\);\s*return;\s*\}\s*setSelectedJobForDetail\(\s*buildJobDetailModalTarget\(job,\s*jobsClient/.test(
-      jobsViewSrc
-    ),
-    "Mobile Open & edit handler must route variable retainer series to setRetainersEditJob and normal jobs through buildJobDetailModalTarget(job, jobsClient, ...)"
+    portalJobsSrc.includes("portal-mobile-card-list") &&
+      portalJobsSrc.includes("if (job?.isVariableRetainerSeries)") &&
+      portalJobsSrc.includes("handleOpenEditJob(job, e)"),
+    "Unified PortalJobsView must render mobile card list and route both variable retainer series and standard jobs through handleOpenEditJob"
   );
 });
 

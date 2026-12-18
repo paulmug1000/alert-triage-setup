@@ -28,6 +28,7 @@ import {
   getTodayLocalIsoDate,
   sanitizeSpreadsheetTerms,
 } from "../utils/helpers";
+import { toast, dismissToast } from "../utils/toastManager";
 import { buildJobNoteKey, buildJobNoteLabel } from "../utils/pulseNotesKeys";
 import {
   getRetainerKey,
@@ -113,7 +114,6 @@ function RetainersViewContent({
   const [sortBy, setSortBy] = useState("client_asc");
 
   const [addingRenewalKey, setAddingRenewalKey] = useState(null);
-  const [bannerState, setBannerState] = useState(null); // { type: "success"|"error", message, newPipelineJob? }
   const [commissionsModalDeal, setCommissionsModalDeal] = useState(null);
 
   const {
@@ -504,7 +504,7 @@ function RetainersViewContent({
       const revVal = parseFloat(revenue);
       const dcVal = parseFloat(directCosts);
       if (!resetToBase && (isNaN(revVal) || revVal < 0 || isNaN(dcVal) || dcVal < 0)) {
-        setBannerState({ type: "error", message: "Monthly revenue and direct costs must be zero or greater." });
+        toast.error("Monthly revenue and direct costs must be zero or greater.", { id: "retainers-banner" });
         return;
       }
 
@@ -541,12 +541,12 @@ function RetainersViewContent({
           return;
         }
         if (!res.ok || !data?.success) {
-          setBannerState({ type: "error", message: fmtErr(data?.error || "Failed to update month.") });
+          toast.error(fmtErr(data?.error || "Failed to update month."), { id: "retainers-banner" });
           return;
         }
         refreshAfterMutation();
       } catch (e) {
-        setBannerState({ type: "error", message: fmtErr(e.message) });
+        toast.error(fmtErr(e.message), { id: "retainers-banner" });
       } finally {
         setSavingVarMonthRow(null);
       }
@@ -563,9 +563,8 @@ function RetainersViewContent({
       const rawEnd = job.endDate || job.rows?.[0]?.endDate || "";
       const dates = calculateRenewalDates(rawStart, rawEnd);
       if (!dates) {
-        setBannerState({
-          type: "error",
-          message: "Cannot calculate renewal dates for a retainer without a valid end date.",
+        toast.error("Cannot calculate renewal dates for a retainer without a valid end date.", {
+          id: "retainers-banner",
         });
         return;
       }
@@ -576,7 +575,7 @@ function RetainersViewContent({
       const todayISO = getTodayLocalIsoDate();
 
       setAddingRenewalKey(key);
-      setBannerState(null);
+      dismissToast("retainers-banner");
       try {
         const res = await fetch("/api/triage", {
           method: "POST",
@@ -638,23 +637,28 @@ function RetainersViewContent({
           pipelineJobs: [...(prev?.pipelineJobs || []), newPipeEntry],
         }));
 
-        setBannerState({
-          type: "success",
-          message: `Added renewal "${renewalName}" to pipeline starting ${renewalInfo?.expectedStartDate || dates.startDateSheet}.`,
-          newPipelineJob: newPipeEntry,
-        });
+        toast.success(
+          `Added renewal "${renewalName}" to pipeline starting ${renewalInfo?.expectedStartDate || dates.startDateSheet}.`,
+          {
+            id: "retainers-banner",
+            duration: 9000,
+            action: {
+              label: "Edit in pipeline",
+              onClick: () => openJobDetailModalFor(newPipeEntry, "Pipeline"),
+            },
+          }
+        );
         invalidateCachedClientData?.(retainersClient.clientId);
         loadRetainersJobs(retainersClient, true, true);
       } catch (err) {
-        setBannerState({
-          type: "error",
-          message: fmtErr(err?.message || "Failed to add renewal to pipeline."),
+        toast.error(fmtErr(err?.message || "Failed to add renewal to pipeline."), {
+          id: "retainers-banner",
         });
       } finally {
         setAddingRenewalKey(null);
       }
     },
-    [retainersClient, isReadOnly, addingRenewalKey, defaultVat, fmtErr, setRetainersMeta, invalidateCachedClientData, loadRetainersJobs]
+    [retainersClient, isReadOnly, addingRenewalKey, defaultVat, fmtErr, setRetainersMeta, invalidateCachedClientData, loadRetainersJobs, openJobDetailModalFor]
   );
 
   const handleDownloadCsv = () => {
@@ -1220,65 +1224,6 @@ function RetainersViewContent({
           </div>
         )}
       </div>
-
-      {/* Inline banner for renewal creation / action feedback */}
-      {bannerState && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: "10px",
-            marginBottom: "14px",
-            padding: "10px 14px",
-            borderRadius: "8px",
-            background: bannerState.type === "error" ? "#fef2f2" : "#f0fdf4",
-            border: `1px solid ${bannerState.type === "error" ? "#fecaca" : "#bbf7d0"}`,
-            color: bannerState.type === "error" ? "#991b1b" : "#166534",
-            fontSize: "13px",
-            fontWeight: "500",
-          }}
-        >
-          <span>{bannerState.message}</span>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            {bannerState.newPipelineJob && (
-              <button
-                type="button"
-                onClick={() => openJobDetailModalFor(bannerState.newPipelineJob, "Pipeline")}
-                style={{
-                  padding: "4px 10px",
-                  borderRadius: "6px",
-                  border: "1px solid #16a34a",
-                  background: "#ffffff",
-                  color: "#15803d",
-                  fontSize: "12px",
-                  fontWeight: "600",
-                  cursor: "pointer",
-                }}
-              >
-                Edit in pipeline
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setBannerState(null)}
-              style={{
-                background: "none",
-                border: "none",
-                cursor: "pointer",
-                fontSize: "16px",
-                lineHeight: 1,
-                color: "inherit",
-                padding: "2px 4px",
-              }}
-              aria-label="Dismiss message"
-            >
-              ×
-            </button>
-          </div>
-        </div>
-      )}
 
       {noRetClient && (
         <EditClientSelector

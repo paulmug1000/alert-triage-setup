@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { toast, dismissToast } from "../utils/toastManager";
 
 function formatGbp(val) {
   if (val === null || val === undefined || val === "") return "—";
@@ -173,7 +174,13 @@ const btnDangerOutline = {
 export default function DemoClientsView({ isAdmin = false }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const setNotice = useCallback((msg) => {
+    if (!msg) {
+      dismissToast("demo-clients");
+      return;
+    }
+    toast.success(msg, { id: "demo-clients" });
+  }, []);
   const [overview, setOverview] = useState(null);
   const [busyAction, setBusyAction] = useState("");
   const [showScheduleEditor, setShowScheduleEditor] = useState(false);
@@ -358,11 +365,6 @@ export default function DemoClientsView({ isAdmin = false }) {
       {error && (
         <div style={{ marginBottom: "14px", padding: "12px 14px", borderRadius: "10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b", fontSize: "13px" }}>
           {error}
-        </div>
-      )}
-      {notice && (
-        <div style={{ marginBottom: "14px", padding: "12px 14px", borderRadius: "10px", background: "#ecfdf5", border: "1px solid #a7f3d0", color: "#065f46", fontSize: "13px" }}>
-          {notice}
         </div>
       )}
 
@@ -758,14 +760,18 @@ export default function DemoClientsView({ isAdmin = false }) {
                     <td style={{ padding: "8px 10px", color: "#334155" }}>{h.action}</td>
                     <td style={{ padding: "8px 10px", color: "#334155" }}>{h.periodYm || "—"}</td>
                     <td style={{ padding: "8px 10px", color: "#334155" }}>{h.actor || "—"}</td>
-                    <td style={{ padding: "8px 10px", color: "#475569" }}>
-                      {h.closingBalanceValue !== undefined
-                        ? `Closing balance: ${formatGbp(h.closingBalanceValue)}`
-                        : h.crmRowsWritten
-                          ? `CRM rows synced: ${h.crmRowsWritten}`
-                          : h.baselineSnapshotId
-                            ? `Baseline: ${h.baselineSnapshotId}`
-                            : "Completed"}
+                    <td style={{ padding: "8px 10px", color: h.ok === false ? "#b91c1c" : "#475569" }}>
+                      {h.ok === false
+                        ? `Failed: ${h.error || "Unknown error"}`
+                        : `${
+                            h.closingBalanceValue !== undefined
+                              ? `Closing balance: ${formatGbp(h.closingBalanceValue)}`
+                              : h.crmRowsWritten
+                                ? `CRM rows synced: ${h.crmRowsWritten}`
+                                : h.baselineSnapshotId
+                                  ? `Baseline: ${h.baselineSnapshotId}`
+                                  : "Completed"
+                          }${h.bridgeSynced === false && h.bridgeError ? " · sheet sync skipped" : ""}`}
                     </td>
                   </tr>
                 ))}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import EditClientSelector from "./EditClientSelector";
@@ -8,6 +8,7 @@ import { useClientCommissions, COMMISSION_DOWNSTREAM_CACHE_TYPES } from "../hook
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { downloadCsv, sanitizeSpreadsheetTerms, toSheetDateFormat, isNoEndDateSentinel } from "../utils/helpers";
+import { toast, dismissToast } from "../utils/toastManager";
 
 const TRIGGER_LABELS = {
   on_client_payment: "When client pays invoice",
@@ -251,7 +252,14 @@ export default function CommissionsView({
   const [busyInstId, setBusyInstId] = useState(null);
   const [confirmDeleteAgrId, setConfirmDeleteAgrId] = useState(null);
   const [deletingAgrId, setDeletingAgrId] = useState(null);
-  const [banner, setBanner] = useState(null);
+  const setBanner = useCallback((next) => {
+    if (!next || !next.message) {
+      dismissToast("pma-commissions");
+      return;
+    }
+    const t = next.type === "error" ? "error" : next.type === "warning" ? "warning" : "success";
+    toast[t](next.message, { id: "pma-commissions" });
+  }, []);
 
   const [settingsForm, setSettingsForm] = useState(() => buildSettingsFormState(data?.settings));
   const [savingSettings, setSavingSettings] = useState(false);
@@ -836,35 +844,6 @@ export default function CommissionsView({
           </div>
         )}
       </div>
-
-      {banner && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: "10px",
-            marginBottom: "14px",
-            padding: "10px 14px",
-            borderRadius: "8px",
-            background: banner.type === "error" ? "#fef2f2" : "#f0fdf4",
-            border: `1px solid ${banner.type === "error" ? "#fecaca" : "#bbf7d0"}`,
-            color: banner.type === "error" ? "#991b1b" : "#166534",
-            fontSize: "13px",
-            fontWeight: 500,
-          }}
-        >
-          <span>{banner.message}</span>
-          <button
-            type="button"
-            onClick={() => setBanner(null)}
-            style={{ background: "none", border: "none", cursor: "pointer", fontSize: "16px", color: "inherit" }}
-            aria-label="Dismiss message"
-          >
-            ×
-          </button>
-        </div>
-      )}
 
       {!selectedClient && (
         <EditClientSelector

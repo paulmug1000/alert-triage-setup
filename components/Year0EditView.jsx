@@ -8,6 +8,7 @@ import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
 import { downloadCsv, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { toast, dismissToast } from "../utils/toastManager";
 import { handleAlwaysRenderedGridKeyDown } from "../utils/spreadsheetNav";
 import {
   roundYear0,
@@ -81,7 +82,6 @@ export default function Year0EditView({
   const [pulling, setPulling] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
-  const [saveSuccessMsg, setSaveSuccessMsg] = useState("");
 
   // Editable Year 0 state (matching Setup Year 0 stage)
   const [deliveryPct, setDeliveryPct] = useState("0");
@@ -187,6 +187,7 @@ export default function Year0EditView({
             setDetectDividendsError("");
             setApplyAllDividendsVal("");
             setError(null);
+            queueMicrotask(() => dismissToast("year0-action-error"));
             setLoading(true);
           }
           return match;
@@ -403,7 +404,7 @@ export default function Year0EditView({
     if (!selectedClient?.clientName || isReadOnly) return;
     setPulling(true);
     setError(null);
-    setSaveSuccessMsg("");
+    dismissToast("year0-action-error");
     try {
       const res = await fetch("/api/setup/year0", {
         method: "POST",
@@ -421,10 +422,14 @@ export default function Year0EditView({
       hydrateFromPayload(json);
       const cacheId = getCacheId(selectedClient);
       if (cacheId) setCachedClientData(cacheId, "year0", json);
-      setSaveSuccessMsg("Year 0 profit & loss pulled successfully.");
-      setTimeout(() => setSaveSuccessMsg(""), 4000);
+      toast.success("Year 0 profit & loss pulled successfully.", { id: "year0-save", duration: 4000 });
     } catch (err) {
-      setError(formatApiError(err.message, "Failed to pull Year 0 profit & loss."));
+      const msg = formatApiError(err.message, "Failed to pull Year 0 profit & loss.");
+      if (year0Data) {
+        toast.error(msg, { id: "year0-action-error" });
+      } else {
+        setError(msg);
+      }
     } finally {
       setPulling(false);
     }
@@ -434,7 +439,7 @@ export default function Year0EditView({
     if (!selectedClient?.clientName || isReadOnly) return false;
     setSaving(true);
     setError(null);
-    setSaveSuccessMsg("");
+    dismissToast("year0-action-error");
     try {
       const pctNum = Math.max(0, Math.min(100, parseFloat(String(deliveryPct || "0")) || 0));
       const monthlyDividends = parseYear0InputsToNumbers(dividendInputs);
@@ -463,12 +468,15 @@ export default function Year0EditView({
       hydrateFromPayload(json);
       const cacheId = getCacheId(selectedClient);
       if (cacheId) setCachedClientData(cacheId, "year0", json);
-      setSaveSuccessMsg("Year 0 changes saved.");
-      setTimeout(() => setSaveSuccessMsg(""), 3500);
+      toast.success("Year 0 changes saved.", { id: "year0-save", duration: 3500 });
       return true;
     } catch (err) {
       const msg = formatApiError(err.message, "Failed to save Year 0 changes.");
-      setError(msg);
+      if (year0Data) {
+        toast.error(msg, { id: "year0-action-error" });
+      } else {
+        setError(msg);
+      }
       setModalSaveError(msg);
       return false;
     } finally {
@@ -1360,6 +1368,7 @@ export default function Year0EditView({
             setDetectDividendsError("");
             setApplyAllDividendsVal("");
             setError(null);
+            queueMicrotask(() => dismissToast("year0-action-error"));
             setLoading(true);
             setSelectedClient(c);
             onSelectClient?.(c);
@@ -1393,22 +1402,6 @@ export default function Year0EditView({
           >
             ✕
           </button>
-        </div>
-      )}
-
-      {selectedClient && saveSuccessMsg && (
-        <div
-          style={{
-            background: "#f0fdf4",
-            border: "1px solid #bbf7d0",
-            color: "#15803d",
-            padding: "10px 14px",
-            borderRadius: "6px",
-            fontSize: "13px",
-            marginBottom: "16px",
-          }}
-        >
-          ✓ {saveSuccessMsg}
         </div>
       )}
 

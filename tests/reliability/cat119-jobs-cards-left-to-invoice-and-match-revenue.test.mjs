@@ -185,16 +185,9 @@ test("Cat119.2: portalUrlState registers leftToInv on jobs and strips it cleanly
   );
 });
 
-test("Cat119.3: PMA JobsView, JobDetailModal, and Pulse PortalJobsView wire mobile card parity, Left to invoice only filter, and Match invoiced revenue shortcut", () => {
+test("Cat119.3: PMA JobsView embeds PortalJobsView, JobDetailModal, and PortalJobsView wire mobile card parity, Left to invoice only filter, Left to rec badges, and Match invoiced revenue shortcut", () => {
   const pmaJobsSrc = readRel("components/JobsView.jsx");
-  assert.ok(pmaJobsSrc.includes("onlyLeftToInvoice"), "JobsView must implement onlyLeftToInvoice state");
-  assert.ok(pmaJobsSrc.includes("Show left to invoice only"), "JobsView must render Show left to invoice only toggle");
-  assert.ok(pmaJobsSrc.includes("computeMatchInvoicedRevenueTarget"), "JobsView must compute match-invoiced target");
-  assert.ok(pmaJobsSrc.includes("Match invoiced ("), "JobsView must offer inline Match invoiced revenue button");
-  assert.ok(pmaJobsSrc.includes("onMouseDown={(e) => e.preventDefault()}"), "JobsView inline Match invoiced button must prevent blur before click");
-  assert.ok(pmaJobsSrc.includes("To inv: {formatCurrency(metrics.leftToInvoice)}"), "JobsView mobile and desktop must display To inv badge");
-  assert.ok(pmaJobsSrc.includes("Left to rec: {formatCurrency(metrics.costsLeftToReceive)}"), "JobsView mobile and desktop must display Left to rec badge");
-  assert.ok(pmaJobsSrc.includes("isRetainer ? (formatCurrency(revVal)"), "JobsView mobile cards must display monthly fee for retainers");
+  assert.ok(pmaJobsSrc.includes("<PortalJobsView") && pmaJobsSrc.includes("embedded={true}") && pmaJobsSrc.includes('surface="pma"'), "JobsView must embed unified PortalJobsView");
 
   const modalSrc = readRel("components/JobDetailModal.jsx");
   assert.ok(modalSrc.includes("computeMatchInvoicedRevenueTarget"), "JobDetailModal must compute match-invoiced target");
@@ -209,6 +202,8 @@ test("Cat119.3: PMA JobsView, JobDetailModal, and Pulse PortalJobsView wire mobi
   assert.ok(portalJobsSrc.includes("Match invoiced ("), "PortalJobsView must render Match invoiced button in edit modal");
   assert.ok(portalJobsSrc.includes("To inv: {formatGBP(rowLeftToInv)}"), "PortalJobsView desktop table must display To inv badge");
   assert.ok(portalJobsSrc.includes("To inv: {formatGBP(mLeftToInv)}"), "PortalJobsView mobile cards must display To inv badge");
+  assert.ok(portalJobsSrc.includes("Left to rec: {formatGBP(rowLeftToRec)}"), "PortalJobsView desktop table must display Left to rec badge");
+  assert.ok(portalJobsSrc.includes("Left to rec: {formatGBP(mLeftToRec)}"), "PortalJobsView mobile cards must display Left to rec badge");
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(portalJobsSrc), "PortalJobsView must not contain decorative emojis");
 });
 
@@ -376,9 +371,11 @@ test("Cat119.6: UI and backend services wire Auto-match attached bills and Match
   }
 
   const pmaJobsSrc = readRel("components/JobsView.jsx");
-  assert.ok(pmaJobsSrc.includes("computeMatchBilledDirectCostsTarget"), "JobsView must compute Standard match-billed target");
-  assert.ok(pmaJobsSrc.includes("computeMatchBilledContractorCostsTarget"), "JobsView must compute Job Costing match-billed target");
-  assert.ok(pmaJobsSrc.includes("Auto-matched"), "JobsView must show Auto-matched status badge for Job Costing jobs");
+  const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");
+  assert.ok(pmaJobsSrc.includes("<PortalJobsView") && pmaJobsSrc.includes('surface="pma"'), "JobsView must embed unified PortalJobsView");
+  assert.ok(portalJobsSrc.includes("computeMatchBilledDirectCostsTarget"), "PortalJobsView must compute Standard match-billed target");
+  assert.ok(portalJobsSrc.includes("computeMatchBilledContractorCostsTarget"), "PortalJobsView must compute Job Costing match-billed target");
+  assert.ok(portalJobsSrc.includes("Auto-matching"), "PortalJobsView must show Auto-matching status copy for Job Costing jobs");
 
   const writeEngSrc = readRel("services/relationalJobWriteEngine.js");
   assert.ok(writeEngSrc.includes("_matchContractorToBills"), "relationalJobWriteEngine must recompute locked contractor costs");

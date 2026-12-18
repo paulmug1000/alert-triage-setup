@@ -15,6 +15,7 @@ import CashOpeningModal from "./setup/CashOpeningModal";
 import InitialTaxPaymentsModal from "./setup/InitialTaxPaymentsModal";
 import SetupAutomationFlagsPanel from "./setup/SetupAutomationFlagsPanel";
 import { buildConnectionEmailContent } from "../utils/helpers";
+import { toast, dismissToast } from "../utils/toastManager";
 
 const FINAL_DATA_CAPTURE_ITEMS = [
   {
@@ -78,7 +79,14 @@ export default function OnboardingChecklistView({
 
   const [loading, setLoading] = useState(true);
   const [checklist, setChecklist] = useState(null);
-  const [feedback, setFeedback] = useState(null);
+  const setFeedback = useCallback((next) => {
+    if (!next || !next.message) {
+      dismissToast("pma-onboarding-checklist");
+      return;
+    }
+    const t = next.type === "error" ? "error" : next.type === "warning" ? "warning" : next.type === "info" ? "info" : "success";
+    toast[t](next.message, { id: "pma-onboarding-checklist" });
+  }, []);
   const [openPhaseId, setOpenPhaseId] = useState("");
   const [expandedTaskIds, setExpandedTaskIds] = useState({});
   const [automationRefreshKey, setAutomationRefreshKey] = useState(0);
@@ -293,7 +301,7 @@ export default function OnboardingChecklistView({
     } finally {
       setLoading(false);
     }
-  }, [clientId, clientName, isUserAdmin]);
+  }, [clientId, clientName, isUserAdmin, setFeedback]);
 
   useEffect(() => {
     loadChecklist();
@@ -1588,28 +1596,6 @@ export default function OnboardingChecklistView({
 
   return (
     <div>
-      {/* Feedback Banner */}
-      {feedback && (
-        <div
-          style={{
-            padding: "12px 16px",
-            borderRadius: "8px",
-            marginBottom: "16px",
-            fontSize: "13px",
-            fontWeight: "500",
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            background: feedback.type === "success" ? "#ECFDF5" : "#FEF2F2",
-            border: `1px solid ${feedback.type === "success" ? "#A7F3D0" : "#FECACA"}`,
-            color: feedback.type === "success" ? "#065F46" : "#991B1B"
-          }}
-        >
-          <span>{feedback.type === "success" ? "✓" : "⚠️"}</span>
-          <span>{feedback.message}</span>
-        </div>
-      )}
-
       {/* Progress Card */}
       <div
         style={{

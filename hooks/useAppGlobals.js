@@ -656,11 +656,9 @@ export function AppGlobalsProvider({ children }) {
     const jobsKey = `jobs_${cid}`;
     const jobsFetcher = async () => {
       const fetchEpoch = getCacheEpoch();
-      const res = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_all_client_jobs", clientId: cid, clientName, tabName: "All" })
-      });
+      const res = await fetch(
+        `/api/portal/key-data?clientId=${encodeURIComponent(cid)}${clientName ? `&clientName=${encodeURIComponent(clientName)}` : ""}&type=jobs`
+      );
       const rawText = await res.text();
       let d;
       try {
@@ -671,8 +669,12 @@ export function AppGlobalsProvider({ children }) {
       if (!res.ok || d?.success === false) {
         throw new Error(d?.error || `Failed to load jobs (HTTP ${res.status}).`);
       }
-      if (d.success) setCachedClientData(cid, "jobs_All", d, fetchEpoch);
-      return d;
+      const payload = d?.data && typeof d.data === "object" ? d.data : d;
+      if (!payload?.jobs) {
+        throw new Error("Invalid jobs payload returned by server.");
+      }
+      if (d?.success) setCachedClientData(cid, "jobs_All", payload, fetchEpoch);
+      return payload;
     };
     enqueue(jobsKey, 1, "jobs_All", jobsFetcher);
 

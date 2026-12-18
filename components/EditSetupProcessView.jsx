@@ -2,11 +2,19 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
+import { toast, dismissToast } from "../utils/toastManager";
 
 export default function EditSetupProcessView({ onBack, user, isAdmin }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [feedback, setFeedback] = useState(null);
+  const setFeedback = useCallback((next) => {
+    if (!next || !next.message) {
+      dismissToast("pma-edit-setup-process");
+      return;
+    }
+    const t = next.type === "error" ? "error" : next.type === "warning" ? "warning" : next.type === "info" ? "info" : "success";
+    toast[t](next.message, { id: "pma-edit-setup-process" });
+  }, []);
 
   const [phases, setPhases] = useState([]);
   const [tasks, setTasks] = useState([]);
@@ -91,7 +99,7 @@ export default function EditSetupProcessView({ onBack, user, isAdmin }) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [setFeedback]);
 
   useEffect(() => {
     loadTemplate();
@@ -434,37 +442,6 @@ export default function EditSetupProcessView({ onBack, user, isAdmin }) {
           Customise onboarding phases, add or edit steps, and configure step order across all clients in setup mode.
         </p>
       </div>
-
-      {/* Feedback Banner */}
-      {feedback && (
-        <div
-          style={{
-            padding: "12px 16px",
-            borderRadius: "8px",
-            marginBottom: "20px",
-            fontSize: "13px",
-            fontWeight: "500",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            background: feedback.type === "success" ? "#ECFDF5" : "#FEF2F2",
-            border: `1px solid ${feedback.type === "success" ? "#A7F3D0" : "#FECACA"}`,
-            color: feedback.type === "success" ? "#065F46" : "#991B1B"
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <span>{feedback.type === "success" ? "✓" : "⚠️"}</span>
-            <span>{feedback.message}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            style={{ background: "transparent", border: "none", cursor: "pointer", color: "inherit", fontSize: "14px" }}
-          >
-            ✕
-          </button>
-        </div>
-      )}
 
       {/* Stats Row */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "14px", marginBottom: "20px" }}>

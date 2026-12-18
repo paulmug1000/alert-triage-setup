@@ -571,7 +571,17 @@ export function reconstructBridgeInputsTabFromBundle(
       }
 
       if (!String(valuesGrid[7]?.[0] ?? "").trim()) setGridCellDirect_(valuesGrid, 7, 0, "Use targets?");
+      if (!String(valuesGrid[8]?.[0] ?? "").trim() && String(rec.use_targets ?? "").trim()) {
+        setGridCellDirect_(valuesGrid, 8, 0, String(rec.use_targets).trim());
+      }
       if (!String(valuesGrid[10]?.[0] ?? "").trim()) setGridCellDirect_(valuesGrid, 10, 0, "Use budget for revenue targets?");
+      if (!String(valuesGrid[11]?.[0] ?? "").trim() && String(rec.use_budget_for_targets ?? "").trim()) {
+        setGridCellDirect_(valuesGrid, 11, 0, String(rec.use_budget_for_targets).trim());
+      }
+      if (!String(valuesGrid[20]?.[0] ?? "").trim() && String(rec.direct_costs_pct ?? "").trim() !== "") {
+        const dcNum = Number(rec.direct_costs_pct);
+        setGridCellDirect_(valuesGrid, 20, 0, Number.isFinite(dcNum) ? dcNum : String(rec.direct_costs_pct).trim());
+      }
     }
 
     for (let r = 0; r < valuesGrid.length; r++) valuesGrid[r] = trimTrailingEmptyGridCells_(valuesGrid[r]);

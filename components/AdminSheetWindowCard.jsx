@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { toSheetDateFormat } from "../utils/helpers";
+import { toast, dismissToast } from "../utils/toastManager";
 
 /**
  * Admin-only card for inspecting the continuous Pulse FY horizon alongside the
@@ -28,7 +29,13 @@ export default function AdminSheetWindowCard({
   const [targetSheetMonth, setTargetSheetMonth] = useState("");
   const [reanchorPreview, setReanchorPreview] = useState(null);
   const [actionBusy, setActionBusy] = useState(false);
-  const [statusMessage, setStatusMessage] = useState("");
+  const setStatusMessage = useCallback((msg) => {
+    if (!msg) {
+      dismissToast("admin-sheet-window");
+      return;
+    }
+    toast.success(msg, { id: "admin-sheet-window" });
+  }, []);
 
   const fetchSummary = useCallback(async () => {
     if (!isSysAdmin || !clientName) return;
@@ -64,7 +71,7 @@ export default function AdminSheetWindowCard({
     setReanchorPreview(null);
     setStatusMessage("");
     fetchSummary();
-  }, [fetchSummary]);
+  }, [fetchSummary, setStatusMessage]);
 
   useEffect(() => {
     if (openReanchorSignal > 0) {
@@ -325,22 +332,6 @@ export default function AdminSheetWindowCard({
           }}
         >
           {error}
-        </div>
-      )}
-
-      {statusMessage && (
-        <div
-          style={{
-            marginTop: "10px",
-            padding: "8px 12px",
-            borderRadius: "6px",
-            background: "#ecfdf5",
-            border: "1px solid #a7f3d0",
-            color: "#047857",
-            fontSize: "12px",
-          }}
-        >
-          {statusMessage}
         </div>
       )}
 

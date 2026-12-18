@@ -24,6 +24,7 @@ export default function BudgetPlannedBonusesModal({
   payrollTaxTables = null,
   formatMoney2,
   isSysAdmin = false,
+  readOnly = false,
   onSaved,
 }) {
   const [draftBonuses, setDraftBonuses] = useState([]);
@@ -32,6 +33,7 @@ export default function BudgetPlannedBonusesModal({
   const [amountInput, setAmountInput] = useState("");
   const [labelInput, setLabelInput] = useState("");
   const [pullingLive, setPullingLive] = useState(false);
+  const [alsoApplyToLive, setAlsoApplyToLive] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const baselineRef = useRef("[]");
@@ -203,7 +205,7 @@ export default function BudgetPlannedBonusesModal({
   };
 
   const handleSave = async () => {
-    if (!selectedClient || saving) return;
+    if (!selectedClient || saving || readOnly) return;
     setSaving(true);
     setError("");
     try {
@@ -217,13 +219,19 @@ export default function BudgetPlannedBonusesModal({
           fyIdx,
           fyStartYm,
           bonuses: draftBonuses,
+          alsoApplyToLive,
         }),
       });
       const data = await res.json();
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || "Failed to save planned bonuses");
       }
-      onSaved?.(data, `Saved ${draftBonuses.length} planned bonus${draftBonuses.length === 1 ? "" : "es"} for ${fyLabel || fyStartYm}`);
+      const liveCount = Number(data?.liveAppliedCount) || 0;
+      const baseMsg = `Saved ${draftBonuses.length} planned bonus${draftBonuses.length === 1 ? "" : "es"} for ${fyLabel || fyStartYm}`;
+      onSaved?.(
+        data,
+        liveCount > 0 ? `${baseMsg} and applied ${liveCount} to live salaries` : baseMsg
+      );
       onClose?.();
     } catch (err) {
       const msg = err.message || "Failed to save planned bonuses";
@@ -488,7 +496,17 @@ export default function BudgetPlannedBonusesModal({
           )}
         </div>
 
-        <div style={{ padding: "12px 18px", borderTop: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+        <div style={{ padding: "12px 18px", borderTop: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12.5px", color: readOnly ? "#94a3b8" : "#334155", cursor: readOnly ? "not-allowed" : "pointer" }}>
+            <input
+              type="checkbox"
+              checked={alsoApplyToLive}
+              disabled={saving || readOnly}
+              onChange={(e) => setAlsoApplyToLive(e.target.checked)}
+            />
+            <span>Also apply to live salaries</span>
+          </label>
+          <div style={{ display: "flex", gap: "10px" }}>
           <button
             type="button"
             disabled={saving}
@@ -508,17 +526,17 @@ export default function BudgetPlannedBonusesModal({
           </button>
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || readOnly}
             onClick={handleSave}
             style={{
               padding: "6px 16px",
               borderRadius: "6px",
               border: "none",
-              background: "#0f766e",
+              background: readOnly ? "#94a3b8" : "#0f766e",
               color: "#ffffff",
               fontSize: "12.5px",
               fontWeight: 600,
-              cursor: saving ? "wait" : "pointer",
+              cursor: saving ? "wait" : readOnly ? "not-allowed" : "pointer",
               display: "inline-flex",
               alignItems: "center",
               gap: "6px",
@@ -527,6 +545,7 @@ export default function BudgetPlannedBonusesModal({
             {saving && <Spinner size={13} color="#ffffff" />}
             <span>Save planned bonuses</span>
           </button>
+          </div>
         </div>
       </div>
     </div>

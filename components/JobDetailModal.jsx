@@ -35,7 +35,7 @@ import {
   formatCurrency,
   parseLikelihoodValue,
   getJobFinancialMetrics
-} from "./JobsView";
+} from "./jobsViewHelpers";
 import {
   isPlaceholderInvoice,
   isDraftInvoice,

@@ -690,7 +690,7 @@ export function buildCompatRowArrayFromTypedRecords(typed) {
 export function buildPortalJobsDirectFromBundle(
   bundle,
   tabName = "Confirmed",
-  { isJobCosting = false, extLinksMap = null } = {}
+  { isJobCosting = false, extLinksMap = null, deletedSigsSet = null } = {}
 ) {
   const typed = buildTypedJobReadRecordsFromBundle(bundle, tabName, {
     useCalcsTab: true,
@@ -749,17 +749,8 @@ export function buildPortalJobsDirectFromBundle(
       continue;
     }
 
-    if (tabName === "Pipeline") {
-      const copied =
-        getByH(cells, ["copied to confirmed tab?", "copied to confirmed?", "copied to confirmed"]) ||
-        (cells[107] !== undefined ? String(cells[107]).trim() : "");
-      if (["yes", "y", "true"].includes(String(copied).toLowerCase().trim())) {
-        curRowNum++;
-        continue;
-      }
-    }
-
-    if (!isParent) {
+    const rowSig = `${rowNum}:${String(client || "").trim().toLowerCase()}:${String(jobName || "").trim().toLowerCase()}`;
+    if (deletedSigsSet && deletedSigsSet.has(rowSig)) {
       curRowNum++;
       continue;
     }
@@ -787,17 +778,40 @@ export function buildPortalJobsDirectFromBundle(
           ? getByH(nc, ["recharged expenses (excl vat)", "recharged expenses", "rechgd exp"]) ||
             (nc[17] !== undefined ? String(nc[17]).trim() : "")
           : "";
-      if (
-        nextClient === client &&
-        nextJobName === jobName &&
-        (!nextRev || String(nextRev).trim() === "" || Math.abs(parseMoneyLocal_(nextRev)) < 0.001) &&
-        (!nextDC || String(nextDC).trim() === "" || Math.abs(parseMoneyLocal_(nextDC)) < 0.001) &&
-        (!nextRech || String(nextRech).trim() === "" || Math.abs(parseMoneyLocal_(nextRech)) < 0.001)
-      ) {
+      const nextStart = getMappedCellStr_(nc, colMap, "start date", 37);
+      const nextEnd = getMappedCellStr_(nc, colMap, "end date", 38);
+      const nextSplitAe = getByH(nc, ["revunevensplit"]) || (nc[30] !== undefined ? String(nc[30]) : "");
+      const hasParentIndicators =
+        nextStart !== "" ||
+        nextEnd !== "" ||
+        Boolean(parseVariableRetainerTag(nextSplitAe)) ||
+        (nextRev !== "" && Math.abs(parseMoneyLocal_(nextRev)) >= 0.001) ||
+        (nextDC !== "" && Math.abs(parseMoneyLocal_(nextDC)) >= 0.001) ||
+        (nextRech !== "" && Math.abs(parseMoneyLocal_(nextRech)) >= 0.001);
+      if (hasParentIndicators) break;
+
+      const clientMatches = !nextClient || nextClient.toLowerCase() === String(client || "").toLowerCase();
+      const jobMatches =
+        (nextJobName && nextJobName.toLowerCase() === String(jobName || "").toLowerCase()) ||
+        (!nextJobName && Boolean(
+          nc[41] || nc[42] || (tabName === "Confirmed" && (nc[46] || nc[47])) || nc[75] || nc[76]
+        ));
+
+      if (clientMatches && jobMatches) {
         childRows.push({ cells: nc, rowNum: nextRowNum });
         nextRowNum++;
       } else {
         break;
+      }
+    }
+
+    if (tabName === "Pipeline") {
+      const copied =
+        getByH(cells, ["copied to confirmed tab?", "copied to confirmed?", "copied to confirmed"]) ||
+        (cells[107] !== undefined ? String(cells[107]).trim() : "");
+      if (["yes", "y", "true"].includes(String(copied).toLowerCase().trim())) {
+        curRowNum = nextRowNum;
+        continue;
       }
     }
 

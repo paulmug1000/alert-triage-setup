@@ -909,6 +909,7 @@ export function buildDemoOutgoingsAndTransactions({
     }
   }
   const cosPct = useMakingUpFuture ? 0.5 : 0;
+  const row111Label = useMakingUpFuture ? "Making up CoS to 50%" : "";
   const row111Item = {
     id: existingRow111?.id || deterministicUuid(`${clientId}:outg:row111`),
     client_id: clientId,
@@ -916,17 +917,19 @@ export function buildDemoOutgoingsAndTransactions({
     section: "making_up_cos",
     sort_order: 100,
     sheet_row_num: 111,
-    name: useMakingUpFuture ? "Making up CoS to 50%" : "Making up CoS to 0%",
-    vat_applicable: "No",
+    name: row111Label,
+    vat_applicable: useMakingUpFuture ? "Yes" : "No",
     invoice_timing: "Curr",
-    payment_timing: "Curr",
-    delivery_pct: 1,
+    payment_timing: useMakingUpFuture ? "Next" : "Curr",
+    delivery_pct: useMakingUpFuture ? 1 : 0,
     is_hidden: false,
     is_system_row: false,
     monthly_amounts: {},
     monthly_ym_amounts: {},
     fy_totals: {},
-    raw_scalars: { 0: useMakingUpFuture ? "Making up CoS to 50%" : "Making up CoS to 0%", 1: "No", 2: "Curr", 3: "Curr", 4: 1 },
+    raw_scalars: useMakingUpFuture
+      ? { 0: row111Label, 1: "Yes", 2: "Curr", 3: "Next", 4: 1 }
+      : { 0: "", 1: "", 2: "", 3: "", 4: "" },
     custom_formulas: {},
     cell_notes: {},
     field_formulas: {},
@@ -1092,10 +1095,28 @@ export function buildDemoOutgoingsAndTransactions({
     const bm = m - windowOffsetMonths;
     const colIdx = bm >= 0 && bm < 36 ? bandCols[bm] : -1;
 
-    // Check if existing reconciled transactions already match expense items for this month (in monthly_rollforward, keep intact if complete)
+    const prevYmBoundary = addMonthsYm(currentYm, -1);
+    // In monthly_rollforward, keep existing transactions only for already-closed months (< prevYm) whose totals reconcile to expenseItems
     const exTx = existingTxByYm.get(ym) || [];
     const exVat = existingVatByYm.get(ym);
-    if (mode === "monthly_rollforward" && exTx.length >= 12 && exVat && exVat.accrual_vat_actual !== null) {
+    const targetMonthExpSum = round2(
+      expenseItems.reduce(
+        (acc, it) =>
+          acc +
+          (Number(it.monthly_ym_amounts?.[ym] ?? (colIdx >= 0 ? it.monthly_amounts?.[String(colIdx)] : 0)) || 0),
+        0
+      )
+    );
+    const exTxSum = round2(exTx.reduce((acc, t) => acc + (Number(t?.net_amount) || 0), 0));
+    if (
+      mode === "monthly_rollforward" &&
+      ym < prevYmBoundary &&
+      exTx.length >= 12 &&
+      exVat &&
+      exVat.accrual_vat_actual !== null &&
+      Math.abs(targetMonthExpSum) >= 0.01 &&
+      Math.abs(exTxSum - targetMonthExpSum) <= 0.05
+    ) {
       periodTransactions.push(...exTx);
       vatActuals.push(exVat);
       continue;
@@ -2379,7 +2400,11 @@ export function buildDemoBudgetAndNbToFind({
     budget_rollups: {
       targetsConfig,
     },
-    raw_cells: {},
+    raw_cells: {
+      "8:0": "Yes",
+      "11:0": "Yes",
+      "20:0": isAyefour ? 0.04 : 0,
+    },
     custom_formulas: {},
     cell_notes: {},
     field_formulas: {},

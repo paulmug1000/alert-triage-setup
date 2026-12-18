@@ -6,6 +6,7 @@ import EditableSheetEditor from "./EditableSheetEditor";
 import OnboardClientModal from "./OnboardClientModal";
 import OnboardingChecklistView from "./OnboardingChecklistView";
 import EditSetupProcessView from "./EditSetupProcessView";
+import { toast, dismissToast } from "../utils/toastManager";
 
 export default function SetupView({
   allOutgoingsClients = [],
@@ -102,7 +103,14 @@ export default function SetupView({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savingLifecycle, setSavingLifecycle] = useState(false);
-  const [feedback, setFeedback] = useState(null);
+  const setFeedback = useCallback((next) => {
+    if (!next || !next.message) {
+      dismissToast("pma-setup");
+      return;
+    }
+    const t = next.type === "error" ? "error" : next.type === "warning" ? "warning" : next.type === "info" ? "info" : "success";
+    toast[t](next.message, { id: "pma-setup" });
+  }, []);
   const [config, setConfig] = useState(null);
 
   const [setupMode, setSetupMode] = useState(false);
@@ -173,7 +181,7 @@ export default function SetupView({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [setFeedback]);
 
   const loadedClientKeyRef = useRef("");
 
@@ -854,27 +862,6 @@ export default function SetupView({
           )}
         </div>
       </div>
-
-      {feedback && (
-        <div
-          style={{
-            padding: "12px 16px",
-            borderRadius: "8px",
-            marginBottom: "20px",
-            fontSize: "14px",
-            fontWeight: "500",
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            background: feedback.type === "success" ? "#ECFDF5" : "#FEF2F2",
-            border: `1px solid ${feedback.type === "success" ? "#A7F3D0" : "#FECACA"}`,
-            color: feedback.type === "success" ? "#065F46" : "#991B1B"
-          }}
-        >
-          <span>{feedback.type === "success" ? "✓" : "⚠️"}</span>
-          <span>{feedback.message}</span>
-        </div>
-      )}
 
         {
           isConfigLoading?(

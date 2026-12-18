@@ -3,6 +3,7 @@ import Spinner from "../Spinner";
 import { getEntityTypeDisplayLabel, getPortalViewForNote } from "../../utils/pulseNotesKeys";
 import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { toast } from "../../utils/toastManager";
 
 function formatShortUkDate(iso) {
   if (!iso) return "";
@@ -206,7 +207,6 @@ export default function PulseNotesDrawer({
   const [draftBody, setDraftBody] = useState("");
   const [includeScenarioSnapshot, setIncludeScenarioSnapshot] = useState(true);
   const [savingMode, setSavingMode] = useState(""); // "" | "note" | "notify"
-  const [toastMsg, setToastMsg] = useState("");
 
   // Per-note reply & edit state
   const [replyOpenMap, setReplyOpenMap] = useState({});
@@ -241,7 +241,6 @@ export default function PulseNotesDrawer({
       setErrorState({ key: "", message: "" });
       setMutationError("");
       setIsFetching(false);
-      setToastMsg("");
       setSearchTerm("");
       setDraftBody("");
       setShowNewNoteComposer(false);
@@ -257,7 +256,6 @@ export default function PulseNotesDrawer({
   useEffect(() => {
     if (openSessionKey) {
       setMutationError("");
-      setToastMsg("");
       setSearchTerm("");
       setDraftBody("");
       setShowNewNoteComposer(false);
@@ -394,10 +392,7 @@ export default function PulseNotesDrawer({
   });
 
   const showToast = (msg) => {
-    setToastMsg(msg);
-    setTimeout(() => {
-      setToastMsg((prev) => (prev === msg ? "" : prev));
-    }, 4500);
+    toast.success(msg, { duration: 4500 });
   };
 
   const generalNoteTarget = useMemo(
@@ -1226,22 +1221,6 @@ export default function PulseNotesDrawer({
               }}
             >
               {error}
-            </div>
-          )}
-
-          {toastMsg && (
-            <div
-              style={{
-                padding: "9px 12px",
-                background: "#f0fdf4",
-                border: "1px solid #bbf7d0",
-                borderRadius: "7px",
-                color: "#166534",
-                fontSize: "12.5px",
-                fontWeight: 600,
-              }}
-            >
-              {toastMsg}
             </div>
           )}
 

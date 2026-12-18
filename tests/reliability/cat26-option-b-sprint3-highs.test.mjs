@@ -217,7 +217,9 @@ test("FE-P-H2, FE-P-H4, FE-P-H5: ContractorExpenseModal locks, PortalJobsView ro
 
 test("FE-W-H1..H5: JobsView move check, retry-loop guards, recon error card, OutgoingsView rollback, sticky client resolution", () => {
   const jobsView = readRel("components/JobsView.jsx");
-  assert.ok(jobsView.includes("!moveRes.ok || !moveData?.success"), "handleMoveInvoicesThenDelete aborts on failed move");
+  const portalJobsView = readRel("components/portal/PortalJobsView.jsx");
+  assert.ok(jobsView.includes("<PortalJobsView"), "JobsView embeds unified PortalJobsView");
+  assert.ok(portalJobsView.includes("!moveRes.ok || !moveData?.success"), "handleMoveInvoicesThenDelete / remove invoice aborts on failed move");
   assert.ok(jobsView.includes('typeof initialClient === "string"'));
 
   const jobsModals = readRel("components/JobsViewModals.jsx");

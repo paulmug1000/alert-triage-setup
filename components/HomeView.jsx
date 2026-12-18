@@ -97,7 +97,6 @@ export default function HomeView({
   onRecheckSystemHealth,
   rerunningHealthChecks = false,
   onRerunHealthChecks,
-  healthCheckNotice = "",
   clearingApi500Errors = false,
   onClearApi500Errors,
   executionControls = null,
@@ -460,12 +459,6 @@ export default function HomeView({
               )}
             </div>
           </div>
-
-          {healthCheckNotice && (
-            <div style={{ fontSize: "12px", color: isTestOnlyBanner ? "#3730A3" : "#7F1D1D", marginBottom: "10px" }}>
-              {healthCheckNotice}
-            </div>
-          )}
 
           <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
             {adminSystemIssues.map((iss) => {

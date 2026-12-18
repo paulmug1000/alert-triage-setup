@@ -10,6 +10,7 @@ import ExcelLinkModal from "../integrations/ExcelLinkModal";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { usePortalHelp } from "../../contexts/PortalHelpContext";
 import { PORTAL_NAV_SECTION_VIEWS, getPortalNavSectionForView } from "../../utils/portalUrlState";
+import { toast } from "../../utils/toastManager";
 
 export default function PortalShell({
   clientName,
@@ -54,7 +55,6 @@ export default function PortalShell({
   const [googleSheetAutoOpenPicker, setGoogleSheetAutoOpenPicker] = useState(false);
   const [googleSheetConnectedAccount, setGoogleSheetConnectedAccount] = useState("");
   const [excelModalOpen, setExcelModalOpen] = useState(false);
-  const [portalBanner, setPortalBanner] = useState(null);
   const handledOauthRef = useRef("");
 
   const getToolDisplayName = (tool) => {
@@ -106,24 +106,24 @@ export default function PortalShell({
       setGoogleSheetAutoOpenPicker(true);
       setGoogleSheetModalOpen(true);
     } else if (oauthEvent.status === "success") {
-      setPortalBanner({
-        type: "success",
-        message: `Connected ${displayName} successfully.`
+      toast.success(`Connected ${displayName} successfully.`, {
+        id: "portal-integration-banner",
+        duration: 6000,
       });
       onRefreshSetupStatus?.();
     } else if (oauthEvent.status === "denied") {
-      setPortalBanner({
-        type: "warning",
-        message: `Authorisation for ${displayName} was cancelled. No changes were made to your account.`
-      });
+      toast.warning(
+        `Authorisation for ${displayName} was cancelled. No changes were made to your account.`,
+        { id: "portal-integration-banner", duration: 6000 }
+      );
     } else if (oauthEvent.status === "error") {
       if (cleanTool === "excel" && oauthEvent.url) {
         setExcelModalOpen(true);
       }
-      setPortalBanner({
-        type: "error",
-        message: `Could not complete the connection to ${displayName}${oauthEvent.message ? `: ${oauthEvent.message}` : ""}.`
-      });
+      toast.error(
+        `Could not complete the connection to ${displayName}${oauthEvent.message ? `: ${oauthEvent.message}` : ""}.`,
+        { id: "portal-integration-banner" }
+      );
     }
 
     if (typeof window !== "undefined") {
@@ -1531,42 +1531,6 @@ export default function PortalShell({
       {/* Main Content Area */}
       <main style={{ flex: 1, width: "100%", padding: 0 }}>
         <div className="portal-main-content-wrapper" style={{ width: "100%", maxWidth: "1440px", margin: "0 auto", padding: "1.5rem 2rem", boxSizing: "border-box" }}>
-          {portalBanner && (
-            <div
-              style={{
-                marginBottom: "16px",
-                padding: "12px 16px",
-                borderRadius: "8px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: "12px",
-                fontSize: "13.5px",
-                fontWeight: 500,
-                background: portalBanner.type === "error" ? "#fef2f2" : portalBanner.type === "warning" ? "#fffbeb" : "#ecfdf5",
-                color: portalBanner.type === "error" ? "#991b1b" : portalBanner.type === "warning" ? "#92400e" : "#065f46",
-                border: `1px solid ${portalBanner.type === "error" ? "#fecaca" : portalBanner.type === "warning" ? "#fde68a" : "#a7f3d0"}`
-              }}
-            >
-              <span>{portalBanner.message}</span>
-              <button
-                type="button"
-                onClick={() => setPortalBanner(null)}
-                style={{
-                  background: "none",
-                  border: "none",
-                  color: "inherit",
-                  cursor: "pointer",
-                  fontSize: "15px",
-                  fontWeight: 700,
-                  padding: "0 4px"
-                }}
-                aria-label="Dismiss notification"
-              >
-                ✕
-              </button>
-            </div>
-          )}
           {children}
         </div>
       </main>
@@ -1587,9 +1551,9 @@ export default function PortalShell({
           onSuccess={async () => {
             setGoogleSheetAutoOpenPicker(false);
             await onRefreshSetupStatus?.();
-            setPortalBanner({
-              type: "success",
-              message: "Connected Google Sheet successfully."
+            toast.success("Connected Google Sheet successfully.", {
+              id: "portal-integration-banner",
+              duration: 6000,
             });
           }}
         />
@@ -1607,9 +1571,9 @@ export default function PortalShell({
           initialUrl={oauthEvent?.tool === "excel" ? oauthEvent.url : ""}
           onSuccess={async () => {
             await onRefreshSetupStatus?.();
-            setPortalBanner({
-              type: "success",
-              message: "Connected Microsoft Excel successfully."
+            toast.success("Connected Microsoft Excel successfully.", {
+              id: "portal-integration-banner",
+              duration: 6000,
             });
           }}
         />

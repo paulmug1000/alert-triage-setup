@@ -7,6 +7,7 @@ import {
   VIEW_ALLOWED_PARAM_KEYS,
   getPortalNavSectionForView,
 } from "../../utils/portalUrlState.js";
+import { computePortalCashflowKpis } from "../../utils/portalKeyDataKpis.js";
 
 const appRoot = fs.existsSync(path.join(process.cwd(), "utils"))
   ? process.cwd()
@@ -305,4 +306,252 @@ test("Cat96.8: getPortalNavSectionForView maps every Portal view to its mobile s
       `VIEW_ALLOWED_PARAM_KEYS view "${viewKey}" must be covered by PORTAL_NAV_SECTION_VIEWS`
     );
   }
+});
+
+test("Cat96.9: Top Pulse KPI grids (.portal-kpi-grid and .cashflow-kpi-strip) are hidden on mobile portrait and mobile landscape only", () => {
+  const appSrc = readRel("pages/_app.jsx");
+  assert.match(
+    appSrc,
+    /@media\s*\(\s*max-width:\s*768px\s*\)\s*,\s*\(\s*orientation:\s*landscape\s*\)\s*and\s*\(\s*max-height:\s*520px\s*\)\s*and\s*\(\s*max-width:\s*1024px\s*\)\s*\{[\s\S]*?\.portal-kpi-grid\s*,\s*\.cashflow-kpi-strip\s*\{[\s\S]*?display:\s*none\s*!important\s*;/,
+    "pages/_app.jsx must globally hide .portal-kpi-grid and .cashflow-kpi-strip on <= 768px and mobile landscape (<= 520px height and <= 1024px width)"
+  );
+
+  const expectedCounts = [
+    ["components/portal/PortalJobsView.jsx", 1],
+    ["components/portal/PortalInvoicesView.jsx", 1],
+    ["components/portal/PortalDirectCostsView.jsx", 1],
+    ["components/portal/PortalOutgoingsView.jsx", 2],
+    ["components/portal/PortalSalariesView.jsx", 1],
+    ["components/portal/PortalCommissionsView.jsx", 1],
+    ["components/portal/PortalNBToFindView.jsx", 1],
+    ["components/portal/LeadSourceAnalysisView.jsx", 1],
+    ["components/portal/PipelineTrendsSection.jsx", 1],
+  ];
+
+  for (const [rel, expectedCount] of expectedCounts) {
+    const src = readRel(rel);
+    const matches = src.match(/className="portal-kpi-grid"/g) || [];
+    assert.equal(
+      matches.length,
+      expectedCount,
+      `${rel} must render exactly ${expectedCount} .portal-kpi-grid container(s)`
+    );
+
+    const kpiCssBlocks = src.match(/\.portal-kpi-grid\s*\{[^}]*\}/g) || [];
+    for (const block of kpiCssBlocks) {
+      assert.ok(
+        !/\bdisplay\s*:\s*(?!none\b)[a-z-]+/i.test(block),
+        `${rel} must not override .portal-kpi-grid with a non-none display rule`
+      );
+    }
+  }
+
+  const cashflowSrc = readRel("components/portal/CashflowView.jsx");
+  const cashflowKpiMatches = cashflowSrc.match(/className="cashflow-kpi-strip"/g) || [];
+  assert.equal(
+    cashflowKpiMatches.length,
+    1,
+    "components/portal/CashflowView.jsx must render exactly 1 .cashflow-kpi-strip container"
+  );
+  const cashflowCssBlocks = cashflowSrc.match(/\.cashflow-kpi-strip\s*\{[^}]*\}/g) || [];
+  for (const block of cashflowCssBlocks) {
+    assert.ok(
+      !/\bdisplay\s*:\s*(?!none\b)[a-z-]+/i.test(block),
+      "components/portal/CashflowView.jsx must not override .cashflow-kpi-strip with a non-none display rule"
+    );
+  }
+
+  const skeletonSrc = readRel("components/Skeleton.jsx");
+  const perfSkelStart = skeletonSrc.indexOf("export function PerformanceSkeleton");
+  const breakdownSkelStart = skeletonSrc.indexOf("export function BreakdownViewSkeleton", perfSkelStart);
+  assert.ok(perfSkelStart !== -1 && breakdownSkelStart > perfSkelStart, "PerformanceSkeleton must exist in components/Skeleton.jsx");
+  const perfSkelSlice = skeletonSrc.slice(perfSkelStart, breakdownSkelStart);
+  assert.ok(
+    perfSkelSlice.includes('className="portal-kpi-grid"'),
+    "PerformanceSkeleton must tag its 4-card placeholder row with className=\"portal-kpi-grid\""
+  );
+
+  const cashSkelStart = skeletonSrc.indexOf("export function CashflowSkeleton");
+  const budgetSkelStart = skeletonSrc.indexOf("export function BudgetSkeleton", cashSkelStart);
+  assert.ok(cashSkelStart !== -1 && budgetSkelStart > cashSkelStart, "CashflowSkeleton must exist in components/Skeleton.jsx");
+  const cashSkelSlice = skeletonSrc.slice(cashSkelStart, budgetSkelStart);
+  assert.ok(
+    cashSkelSlice.includes('className="cashflow-kpi-strip"'),
+    "CashflowSkeleton must tag its 4-card placeholder row with className=\"cashflow-kpi-strip\""
+  );
+  assert.ok(
+    cashSkelSlice.includes("[1, 2, 3, 4]"),
+    "CashflowSkeleton must render 4 KPI placeholder cards"
+  );
+
+  // Confirm no unexpected component or page uses portal-kpi-grid or cashflow-kpi-strip
+  const allowedPortalGridSet = new Set([
+    ...expectedCounts.map(([rel]) => rel),
+    "components/Skeleton.jsx",
+    "pages/_app.jsx",
+  ]);
+  const allowedCashflowStripSet = new Set([
+    "components/portal/CashflowView.jsx",
+    "components/Skeleton.jsx",
+    "pages/_app.jsx",
+  ]);
+  const walkJsFiles = (dirRel) => {
+    const out = [];
+    const absDir = path.join(appRoot, dirRel);
+    for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+      const childRel = `${dirRel}/${entry.name}`;
+      if (entry.isDirectory()) {
+        out.push(...walkJsFiles(childRel));
+      } else if (/\.(js|jsx)$/.test(entry.name)) {
+        out.push(childRel);
+      }
+    }
+    return out;
+  };
+  for (const rel of [...walkJsFiles("components"), ...walkJsFiles("pages")]) {
+    const src = readRel(rel);
+    if (!allowedPortalGridSet.has(rel)) {
+      assert.ok(
+        !src.includes("portal-kpi-grid"),
+        `Non-portal file ${rel} must not reference .portal-kpi-grid`
+      );
+    }
+    if (!allowedCashflowStripSet.has(rel)) {
+      assert.ok(
+        !src.includes("cashflow-kpi-strip"),
+        `Unexpected file ${rel} must not reference .cashflow-kpi-strip`
+      );
+    }
+  }
+});
+
+test("Cat96.10: CashflowView 4-card KPI strip includes This month's net movement second and Lowest projected balance skips prior months", () => {
+  // 1. Normal 7-month rolling window where Nov 26 (idx 0) has lowest balance overall, Feb 27 (idx 3) is lowest from Dec 26 onward
+  const rollingMonths = ["Nov 26", "Dec 26", "Jan 27", "Feb 27", "Mar 27", "Apr 27", "May 27"];
+  const rollingMonthKeys = ["2026-11", "2026-12", "2027-01", "2027-02", "2027-03", "2027-04", "2027-05"];
+  const exclClosingNums = [10000, 42000, 38000, 25000, 31000, 65000, 50000];
+  const exclRawNet = [-5000, 32000, -4000, -13000, 6000, 34000, -15000];
+  const exclDetailRawSeries = [
+    [12000, 50000, 18000, 10000, 25000, 54000, 12000],
+    [-10000, -12000, -14000, -15000, -12000, -13000, -18000],
+    [-7000, -6000, -8000, -8000, -7000, -7000, -9000],
+  ];
+
+  const normalKpis = computePortalCashflowKpis({
+    rollingMonths,
+    rollingMonthKeys,
+    currentMonth: "Dec 26",
+    currentMonthIdx: 1,
+    exclClosingNums,
+    inclClosingNums: exclClosingNums.map((v) => v + 5000),
+    exclRawNet,
+    inclRawNet: exclRawNet,
+    exclDetailRawSeries,
+    todayYmd: "2026-12-18",
+  });
+  assert.equal(normalKpis.basisLabel, "excl. pipeline");
+  assert.equal(normalKpis.currentIdx, 1);
+  assert.deepEqual(normalKpis.latestClosing, { amount: 10000, monthLabel: "Nov 26", index: 0 });
+  assert.deepEqual(normalKpis.thisMonthNet, {
+    amount: 32000,
+    inflows: 50000,
+    outflows: 18000,
+    hasInflowOutflow: true,
+    monthLabel: "Dec 26",
+    index: 1,
+  });
+  assert.deepEqual(normalKpis.lowestProjected, { amount: 25000, monthLabel: "Feb 27", index: 3 });
+  assert.deepEqual(normalKpis.peakProjected, { amount: 65000, monthLabel: "Apr 27", index: 5 });
+
+  // Peak projected balance continues scanning full rolling window (including prior month idx 0 if highest)
+  const priorPeakKpis = computePortalCashflowKpis({
+    rollingMonths,
+    rollingMonthKeys,
+    currentMonth: "Dec 26",
+    currentMonthIdx: 1,
+    exclClosingNums: [90000, 42000, 38000, 25000, 31000, 65000, 50000],
+    exclRawNet,
+    exclDetailRawSeries,
+    todayYmd: "2026-12-18",
+  });
+  assert.deepEqual(priorPeakKpis.peakProjected, { amount: 90000, monthLabel: "Nov 26", index: 0 });
+  assert.deepEqual(priorPeakKpis.lowestProjected, { amount: 25000, monthLabel: "Feb 27", index: 3 });
+
+  // 2. Brand-new client whose rolling window starts in the current month (Dec 26 at idx 0)
+  const newClientKpis = computePortalCashflowKpis({
+    rollingMonths: ["Dec 26", "Jan 27", "Feb 27"],
+    rollingMonthKeys: ["2026-12", "2027-01", "2027-02"],
+    currentMonth: "Dec 26",
+    currentMonthIdx: 0,
+    exclClosingNums: [12000, 20000, 18000],
+    exclRawNet: [-2000, 8000, -2000],
+    exclDetailRawSeries: [[10000, 18000, 8000], [-12000, -10000, -10000]],
+    todayYmd: "2026-12-18",
+  });
+  assert.equal(newClientKpis.currentIdx, 0);
+  assert.deepEqual(newClientKpis.lowestProjected, { amount: 12000, monthLabel: "Dec 26", index: 0 });
+  assert.equal(newClientKpis.thisMonthNet.monthLabel, "Dec 26");
+
+  // 3. Stale SWR cache window crossing a month boundary (Oct 26, Nov 26, Dec 26, Jan 27)
+  const staleKpis = computePortalCashflowKpis({
+    rollingMonths: ["Oct 26", "Nov 26", "Dec 26", "Jan 27"],
+    rollingMonthKeys: ["2026-10", "2026-11", "2026-12", "2027-01"],
+    currentMonth: "Nov 26",
+    currentMonthIdx: 1,
+    exclClosingNums: [5000, 3000, 19000, 14000],
+    exclRawNet: [-1000, -2000, 16000, -5000],
+    todayYmd: "2026-12-18",
+  });
+  assert.equal(staleKpis.currentIdx, 2);
+  assert.deepEqual(staleKpis.lowestProjected, { amount: 14000, monthLabel: "Jan 27", index: 3 });
+
+  // 4. Mismatched detail series (> £1 drift) omits inflow/outflow breakdown while preserving authoritative net movement
+  const mismatchKpis = computePortalCashflowKpis({
+    rollingMonths: ["Nov 26", "Dec 26"],
+    rollingMonthKeys: ["2026-11", "2026-12"],
+    exclClosingNums: [10000, 15000],
+    exclRawNet: [0, 5000],
+    exclDetailRawSeries: [[1000, 8000], [-1000, -2000]],
+    todayYmd: "2026-12-18",
+  });
+  assert.equal(mismatchKpis.thisMonthNet.amount, 5000);
+  assert.equal(mismatchKpis.thisMonthNet.hasInflowOutflow, false);
+
+  // 5. Fallback to inclClosingNums when exclClosingNums is empty; null when both empty
+  const inclFallback = computePortalCashflowKpis({
+    rollingMonths: ["Nov 26", "Dec 26"],
+    rollingMonthKeys: ["2026-11", "2026-12"],
+    exclClosingNums: [],
+    inclClosingNums: [1000, 4000],
+    inclRawNet: [0, 3000],
+    todayYmd: "2026-12-18",
+  });
+  assert.equal(inclFallback.basisLabel, "incl. pipeline");
+  assert.equal(inclFallback.thisMonthNet.amount, 3000);
+  assert.equal(
+    computePortalCashflowKpis({ rollingMonths: [], exclClosingNums: [], inclClosingNums: [] }),
+    null
+  );
+
+  // 6. Source-contract check on CashflowView.jsx
+  const cashflowSrc = readRel("components/portal/CashflowView.jsx");
+  assert.ok(cashflowSrc.includes("computePortalCashflowKpis"), "CashflowView.jsx must call computePortalCashflowKpis");
+  assert.ok(
+    cashflowSrc.includes('hasActualClosingForLatest ? "Latest closing" : "Latest closing (forecast)"'),
+    "CashflowView.jsx must preserve Latest closing / Latest closing (forecast) card heading"
+  );
+  assert.ok(!cashflowSrc.includes("Current closing"), "CashflowView.jsx must not use Current closing");
+
+  const stripStart = cashflowSrc.indexOf('className="cashflow-kpi-strip"');
+  const stripEnd = cashflowSrc.indexOf("cashflow-scroll-hint", stripStart);
+  assert.ok(stripStart !== -1 && stripEnd > stripStart, "CashflowView.jsx must render .cashflow-kpi-strip before scroll hint");
+  const stripSlice = cashflowSrc.slice(stripStart, stripEnd);
+  const idxLatest = stripSlice.indexOf("Latest closing");
+  const idxThisMonth = stripSlice.indexOf("This month's net movement");
+  const idxLowest = stripSlice.indexOf("Lowest projected balance");
+  const idxPeak = stripSlice.indexOf("Peak projected balance");
+  assert.ok(
+    idxLatest !== -1 && idxThisMonth > idxLatest && idxLowest > idxThisMonth && idxPeak > idxLowest,
+    "CashflowView.jsx must render KPI cards in order: Latest closing -> This month's net movement -> Lowest projected balance -> Peak projected balance"
+  );
 });

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useToastBottomOffset } from "../hooks/useToast";
 import {
   computeTableCellGrid,
   getCellsInTableRect,
@@ -46,6 +47,7 @@ export default function PmaQuickSumBar({ scopeRef, resetKey }) {
   const elementUidRef = useRef(new WeakMap());
   const nextUidRef = useRef(1);
   const anchorRef = useRef(null); // { element, table, parsed }
+  const barRef = useRef(null);
   const dragStateRef = useRef(null);
   const suppressNextClickRef = useRef(false);
   const suppressTimerRef = useRef(null);
@@ -522,12 +524,18 @@ export default function PmaQuickSumBar({ scopeRef, resetKey }) {
     }
   };
 
+  useToastBottomOffset("pma-quick-sum", entries.length > 0, barRef, {
+    fallbackPx: 48,
+    gapPx: 10,
+  });
+
   if (entries.length === 0) {
     return null;
   }
 
   return (
     <div
+      ref={barRef}
       data-pma-sum-bar="true"
       className="pma-quick-sum-bar"
       role="status"

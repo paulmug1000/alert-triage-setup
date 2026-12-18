@@ -2880,6 +2880,7 @@ export default function PortalPage({
               {activeView === "jobs" && (
                 <PortalJobsView
                   key={selectedClient?.clientId || "jobs"}
+                  user={user}
                   clientName={selectedClient?.clientName || "Client"}
                   clientId={selectedClient?.clientId}
                   data={keyData}
@@ -3274,6 +3275,7 @@ export default function PortalPage({
         {jobModalTarget && selectedClient && (
           <PortalJobsModalHost
             key={`jobModal:${selectedClient.clientId}`}
+            user={user}
             modalOnly={true}
             externalOpenJobTarget={jobModalTarget}
             onCloseExternalJobModal={() => setJobModalTarget(null)}

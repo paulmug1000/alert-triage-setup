@@ -15,6 +15,7 @@ import {
   round2,
   shiftMonthYm,
 } from "../utils/btbTasksHelpers";
+import { toast, dismissToast } from "../utils/toastManager";
 
 function fmtGBP(val) {
   const n = Number(val);
@@ -98,7 +99,14 @@ export default function BtbTasksWorkspace({ onBack }) {
   const [wsLoading, setWsLoading] = useState(false);
   const [busyAction, setBusyAction] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
-  const [banner, setBanner] = useState(null);
+  const setBanner = useCallback((next) => {
+    if (!next || !next.text) {
+      dismissToast("btb-tasks");
+      return;
+    }
+    const t = next.type === "warning" ? "warning" : next.type === "error" ? "error" : "success";
+    toast[t](next.text, { id: "btb-tasks" });
+  }, []);
 
   // Conversations utility card state
   const [editingConvCell, setEditingConvCell] = useState(false);
@@ -369,6 +377,7 @@ export default function BtbTasksWorkspace({ onBack }) {
   const postAction = async (action, payload) => {
     setBusyAction(action);
     setErrorMsg("");
+    dismissToast("btb-tasks-error");
     setBanner(null);
     try {
       const res = await fetch("/api/pma/btb-tasks", {
@@ -382,7 +391,7 @@ export default function BtbTasksWorkspace({ onBack }) {
       }
       return json;
     } catch (err) {
-      setErrorMsg(err?.message || "Action failed.");
+      toast.error(err?.message || "Action failed.", { id: "btb-tasks-error" });
       return null;
     } finally {
       setBusyAction("");
@@ -395,7 +404,7 @@ export default function BtbTasksWorkspace({ onBack }) {
       setCopiedKey(key);
       setTimeout(() => setCopiedKey(""), 2200);
     } catch {
-      setErrorMsg("Could not access clipboard. Select the text and copy manually.");
+      toast.error("Could not access clipboard. Select the text and copy manually.", { id: "btb-tasks-error" });
     }
   };
 
@@ -716,22 +725,6 @@ export default function BtbTasksWorkspace({ onBack }) {
       {errorMsg && (
         <div style={{ background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", padding: "10px 14px", borderRadius: "8px", marginBottom: "14px", fontSize: "13px" }}>
           {errorMsg}
-        </div>
-      )}
-      {banner && (
-        <div
-          style={{
-            background: banner.type === "warning" ? "#fffbeb" : "#ecfdf5",
-            border: `1px solid ${banner.type === "warning" ? "#fde68a" : "#a7f3d0"}`,
-            color: banner.type === "warning" ? "#92400e" : "#047857",
-            padding: "10px 14px",
-            borderRadius: "8px",
-            marginBottom: "14px",
-            fontSize: "13px",
-            fontWeight: 500,
-          }}
-        >
-          {banner.text}
         </div>
       )}
 

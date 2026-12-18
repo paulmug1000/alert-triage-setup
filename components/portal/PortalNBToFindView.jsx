@@ -27,6 +27,7 @@ export default function PortalNBToFindView({
   error,
   onRefresh,
   isReadOnly = true,
+  showKpis = true,
 }) {
   const { openNotes, getEntitySummary } = usePulseNotes();
   const nbData = data?.nbtofind;
@@ -146,6 +147,7 @@ export default function PortalNBToFindView({
   }, [numDirectCosts]);
 
   const nbKpis = useMemo(() => {
+    if (!showKpis) return null;
     if (!nbData) return null;
     return computeNbToFindKpis({
       nbData,
@@ -154,7 +156,7 @@ export default function PortalNBToFindView({
       fyLabel: fyLabels?.[selectedYear] || `FY${selectedYear}`,
       thousandsSeparator,
     });
-  }, [nbData, performanceData, selectedYear, fyLabels, thousandsSeparator]);
+  }, [showKpis, nbData, performanceData, selectedYear, fyLabels, thousandsSeparator]);
 
   const formatGBP = (val) => {
     return formatMoney(val, 0, currencySymbol, thousandsSeparator);

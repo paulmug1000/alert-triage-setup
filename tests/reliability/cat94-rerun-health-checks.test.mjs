@@ -111,11 +111,14 @@ test("Cat94.3: HomeView, useTriageEngine, and pages/triage wire Re-run health ch
   assert.match(hookSrc, /action:\s*"rerun_health_checks"/);
   assert.match(hookSrc, /rerunHealthChecks/);
   assert.match(hookSrc, /rerunningHealthChecks/);
-  assert.match(hookSrc, /healthCheckNotice/);
+  assert.match(hookSrc, /if\s*\(!isAdminUser\s*\|\|\s*rerunningHealthChecksRef\.current\)\s*return\s*null;/);
+  assert.match(hookSrc, /toast\.success\(data\.message,\s*\{\s*id:\s*"system-health-recheck"\s*\}\)/);
+  assert.match(hookSrc, /toast\.error\([\s\S]*id:\s*"system-health-recheck"/);
+  assert.doesNotMatch(hookSrc, /\bhealthCheckNotice\b/);
 
   assert.match(pageSrc, /onRerunHealthChecks=\{isAdmin \? triageEngine\.rerunHealthChecks : undefined\}/);
   assert.match(pageSrc, /rerunningHealthChecks=\{triageEngine\.rerunningHealthChecks\}/);
-  assert.match(pageSrc, /healthCheckNotice=\{isAdmin \? triageEngine\.healthCheckNotice : ""\}/);
+  assert.doesNotMatch(pageSrc, /\bhealthCheckNotice\b/);
 
   assert.match(homeSrc, /Re-run health checks/);
   assert.match(homeSrc, /Re-running checks\.\.\./);

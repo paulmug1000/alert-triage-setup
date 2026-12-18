@@ -2519,3 +2519,83 @@ export function computeBudgetCommissionSuggestionsByFy({
 
   return out;
 }
+
+/**
+ * Normalizes per-FY Live Salaries synchronization toggles stored on
+ * `pulse_nb_to_find.budget_rollups.salarySyncByFy`.
+ */
+export function normalizeBudgetSalarySyncByFy(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const cleanKey = String(k || "").trim();
+    if (!cleanKey || PROTOTYPE_KEYS.has(cleanKey) || !ISO_YM_BUD_RE.test(cleanKey)) continue;
+    if (!v || typeof v !== "object" || Array.isArray(v)) continue;
+    out[cleanKey] = {
+      enabled: Boolean(v.enabled),
+      lastSyncedAt: v.lastSyncedAt ? String(v.lastSyncedAt).slice(0, 64) : null,
+      lastSyncedBy: String(v.lastSyncedBy || "").trim().slice(0, 160),
+    };
+  }
+  return out;
+}
+
+/**
+ * Normalizes per-FY approved budget locks (`frozenConfig` + `approvedSnapshot`)
+ * stored on `pulse_nb_to_find.budget_rollups.budgetLocksByFy`.
+ */
+export function normalizeBudgetLocksByFy(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const cleanKey = String(k || "").trim();
+    if (!cleanKey || PROTOTYPE_KEYS.has(cleanKey) || !ISO_YM_BUD_RE.test(cleanKey)) continue;
+    if (!v || typeof v !== "object" || Array.isArray(v)) continue;
+    const frozenCfg =
+      v.frozenConfig && typeof v.frozenConfig === "object" && !Array.isArray(v.frozenConfig)
+        ? v.frozenConfig
+        : null;
+    const appSnap =
+      v.approvedSnapshot && typeof v.approvedSnapshot === "object" && !Array.isArray(v.approvedSnapshot)
+        ? v.approvedSnapshot
+        : null;
+    out[cleanKey] = {
+      locked: Boolean(v.locked),
+      lockedAt: v.lockedAt ? String(v.lockedAt).slice(0, 64) : null,
+      lockedBy: String(v.lockedBy || "").trim().slice(0, 160),
+      note: String(v.note || "").trim().slice(0, 300),
+      lastLockedAt: v.lastLockedAt
+        ? String(v.lastLockedAt).slice(0, 64)
+        : (v.lockedAt ? String(v.lockedAt).slice(0, 64) : null),
+      lastLockedBy: String(v.lastLockedBy || v.lockedBy || "").trim().slice(0, 160),
+      frozenConfig: frozenCfg,
+      approvedSnapshot: appSnap,
+    };
+  }
+  return out;
+}
+
+/**
+ * Produces client-safe lock metadata by stripping heavy `approvedSnapshot` blobs
+ * (and optionally `frozenConfig` / admin emails for Portal or Restricted sessions).
+ */
+export function buildPublicBudgetLocksByFy(
+  rawLocks,
+  { includeFrozenConfig = true, includeStaffIdentity = true } = {}
+) {
+  const norm = normalizeBudgetLocksByFy(rawLocks);
+  const out = {};
+  for (const [fyYm, entry] of Object.entries(norm)) {
+    if (PROTOTYPE_KEYS.has(fyYm)) continue;
+    out[fyYm] = {
+      locked: Boolean(entry.locked),
+      lockedAt: entry.lockedAt || null,
+      ...(includeStaffIdentity ? { lockedBy: entry.lockedBy || "", lastLockedBy: entry.lastLockedBy || "" } : {}),
+      note: entry.note || "",
+      lastLockedAt: entry.lastLockedAt || null,
+      hasRevertSnapshot: Boolean(!entry.locked && entry.approvedSnapshot),
+      ...(includeFrozenConfig && entry.locked && entry.frozenConfig ? { frozenConfig: entry.frozenConfig } : {}),
+    };
+  }
+  return out;
+}

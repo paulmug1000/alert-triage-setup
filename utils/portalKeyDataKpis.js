@@ -3,6 +3,7 @@
  * - Expenses (Non-delivery overheads + largest overhead category)
  * - Salaries (Employer cost + folded-in Dividends)
  * - New business to find (Total, Remaining, Share of FY plan, Peak month gap)
+ * - Cashflow forecast (Latest closing, This month's net movement, Lowest & Peak projected balances)
  *
  * Strictly zero server-only imports.
  */
@@ -858,5 +859,153 @@ export function computeNbToFindKpis({
     remaining,
     shareOfPlan,
     peakMonth,
+  };
+}
+
+/**
+ * Computes the 4 KPI summary cards for CashflowView:
+ * 1. Latest closing (first column in the rolling window)
+ * 2. This month's net movement (resolved current calendar month, with inflows/outflows when reconciled)
+ * 3. Lowest projected balance (current or future months only, excluding prior months)
+ * 4. Peak projected balance (across the rolling window)
+ */
+export function computePortalCashflowKpis({
+  rollingMonths = [],
+  rollingMonthKeys = [],
+  currentMonth = "",
+  currentMonthIdx = null,
+  exclClosingNums = [],
+  inclClosingNums = [],
+  exclRawNet = [],
+  inclRawNet = [],
+  exclDetailRawSeries = [],
+  inclDetailRawSeries = [],
+  todayYmd = "",
+} = {}) {
+  const hasExcl = Array.isArray(exclClosingNums) && exclClosingNums.length > 0;
+  const series = hasExcl
+    ? exclClosingNums
+    : Array.isArray(inclClosingNums)
+      ? inclClosingNums
+      : [];
+  const count = series.length;
+  if (count === 0) return null;
+
+  const basisLabel = hasExcl ? "excl. pipeline" : "incl. pipeline";
+  const resolvedYms = Array.from({ length: count }, (_, i) => {
+    const keyYm = String(rollingMonthKeys?.[i] || "").trim();
+    if (/^\d{4}-\d{2}$/.test(keyYm)) return keyYm;
+    return parseMonthLabelToYm(rollingMonths?.[i]) || "";
+  });
+
+  const rawToday = String(todayYmd || "").trim();
+  const todayYm = /^\d{4}-\d{2}/.test(rawToday)
+    ? rawToday.slice(0, 7)
+    : getTodayLocalIsoDate().slice(0, 7);
+
+  let currentIdx = resolvedYms.indexOf(todayYm);
+  if (currentIdx === -1) {
+    currentIdx = resolvedYms.findIndex((ym) => ym && ym > todayYm);
+  }
+  if (currentIdx === -1) {
+    const cmLabel = String(currentMonth || "").trim();
+    if (cmLabel) {
+      const cmYm = parseMonthLabelToYm(cmLabel);
+      if (cmYm) {
+        currentIdx = resolvedYms.indexOf(cmYm);
+      }
+      if (currentIdx === -1) {
+        const cmLower = cmLabel.toLowerCase();
+        currentIdx = Array.from({ length: count }, (_, i) =>
+          String(rollingMonths?.[i] || "").trim().toLowerCase()
+        ).indexOf(cmLower);
+      }
+    }
+  }
+  if (currentIdx === -1) {
+    if (Number.isInteger(currentMonthIdx) && currentMonthIdx >= 0) {
+      currentIdx = Math.min(count - 1, currentMonthIdx > 0 ? 1 : 0);
+    } else {
+      currentIdx = count > 1 ? 1 : 0;
+    }
+  }
+
+  const netSeries = hasExcl
+    ? Array.isArray(exclRawNet)
+      ? exclRawNet
+      : []
+    : Array.isArray(inclRawNet)
+      ? inclRawNet
+      : [];
+  const netAmount = round2(Number(netSeries[currentIdx]) || 0);
+
+  const detailRawSeries = hasExcl
+    ? Array.isArray(exclDetailRawSeries)
+      ? exclDetailRawSeries
+      : []
+    : Array.isArray(inclDetailRawSeries)
+      ? inclDetailRawSeries
+      : [];
+
+  let inflowsRaw = 0;
+  let outflowsRaw = 0;
+  for (const rowVals of detailRawSeries) {
+    if (!Array.isArray(rowVals)) continue;
+    const v = Number(rowVals[currentIdx]);
+    if (!Number.isFinite(v)) continue;
+    if (v > 0) inflowsRaw += v;
+    else if (v < 0) outflowsRaw += Math.abs(v);
+  }
+  const inflows = round2(inflowsRaw);
+  const outflows = round2(outflowsRaw);
+  const hasInflowOutflow =
+    detailRawSeries.length > 0 && Math.abs(inflows - outflows - netAmount) <= 1;
+
+  let minBalance = Number(series[currentIdx]) || 0;
+  let minIdx = currentIdx;
+  for (let i = currentIdx + 1; i < count; i++) {
+    const v = Number(series[i]) || 0;
+    if (v < minBalance) {
+      minBalance = v;
+      minIdx = i;
+    }
+  }
+
+  let maxBalance = Number(series[0]) || 0;
+  let maxIdx = 0;
+  for (let i = 1; i < count; i++) {
+    const v = Number(series[i]) || 0;
+    if (v > maxBalance) {
+      maxBalance = v;
+      maxIdx = i;
+    }
+  }
+
+  return {
+    basisLabel,
+    currentIdx,
+    latestClosing: {
+      amount: round2(Number(series[0]) || 0),
+      monthLabel: rollingMonths[0] || "",
+      index: 0,
+    },
+    thisMonthNet: {
+      amount: netAmount,
+      inflows,
+      outflows,
+      hasInflowOutflow,
+      monthLabel: rollingMonths[currentIdx] || "",
+      index: currentIdx,
+    },
+    lowestProjected: {
+      amount: round2(minBalance),
+      monthLabel: rollingMonths[minIdx] || "",
+      index: minIdx,
+    },
+    peakProjected: {
+      amount: round2(maxBalance),
+      monthLabel: rollingMonths[maxIdx] || "",
+      index: maxIdx,
+    },
   };
 }

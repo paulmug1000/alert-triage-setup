@@ -7136,6 +7136,9 @@ export async function saveVariableRetainerSeriesDirect({
 
     const curRev = Math.round(safeMoneyCell_(retMod, m.row, 32, 8, isJobCosting) * 100) / 100;
     const curDC = Math.round(safeMoneyCell_(retMod, m.row, 33, 10, isJobCosting) * 100) / 100;
+    const curRech = Math.round(retMod.retParseMoney(m.row[17]) * 100) / 100;
+    const curJcContractor = isJobCosting ? Math.round(retMod.retParseMoney(m.row[10]) * 100) / 100 : curDC;
+    const curJcExternal = isJobCosting ? Math.round(retMod.retParseMoney(m.row[16]) * 100) / 100 : 0;
     const vf =
       forecastEditByJobId.get(m.job.id) ||
       forecastEditByYm.get(m.mMonthVal) ||
@@ -7144,12 +7147,21 @@ export async function saveVariableRetainerSeriesDirect({
 
     let targetRev = curRev;
     let targetDC = curDC;
+    let targetRech = curRech;
+    let targetJcContractor = curJcContractor;
+    let targetJcExternal = curJcExternal;
+    const hasJcSplitEdit = Boolean(
+      isJobCosting && vf && (vf.contractorCosts !== undefined || vf.externalCosts !== undefined)
+    );
     let nextOverrideRev = Boolean(m.vrMeta?.overrideRev);
     let nextOverrideDc = Boolean(m.vrMeta?.overrideDc);
 
     if (vf?.resetToBase) {
       targetRev = newBaseRev;
       targetDC = newBaseDC;
+      targetRech = 0;
+      targetJcContractor = newBaseDC;
+      targetJcExternal = 0;
       nextOverrideRev = false;
       nextOverrideDc = false;
     } else {
@@ -7165,11 +7177,27 @@ export async function saveVariableRetainerSeriesDirect({
         targetRev = newBaseRev;
       }
 
-      if (vf && Math.abs(uiDc - uiOrigDc) > 0.01) {
+      if (hasJcSplitEdit) {
+        targetJcContractor = vf.contractorCosts !== undefined
+          ? Math.max(0, Math.round(retMod.retParseMoney(vf.contractorCosts) * 100) / 100)
+          : curJcContractor;
+        targetJcExternal = vf.externalCosts !== undefined
+          ? Math.max(0, Math.round(retMod.retParseMoney(vf.externalCosts) * 100) / 100)
+          : curJcExternal;
+        const splitTotalDc = Math.round((targetJcContractor + targetJcExternal) * 100) / 100;
+        if (Math.abs(splitTotalDc - uiOrigDc) > 0.01 || Math.abs(targetJcContractor - curJcContractor) > 0.01 || Math.abs(targetJcExternal - curJcExternal) > 0.01) {
+          targetDC = splitTotalDc;
+          nextOverrideDc = Math.abs(targetDC - newBaseDC) > 0.005;
+        }
+      } else if (vf && Math.abs(uiDc - uiOrigDc) > 0.01) {
         targetDC = uiDc;
         nextOverrideDc = Math.abs(uiDc - newBaseDC) > 0.005;
       } else if (isEffectiveBase && !nextOverrideDc && realBillsTotal <= newBaseDC + 0.01) {
         targetDC = newBaseDC;
+      }
+
+      if (vf && vf.rechargedExpenses !== undefined) {
+        targetRech = Math.max(0, Math.round(retMod.retParseMoney(vf.rechargedExpenses) * 100) / 100);
       }
     }
 
@@ -7178,10 +7206,14 @@ export async function saveVariableRetainerSeriesDirect({
     }
     if (realBillsTotal > targetDC + 0.01) {
       targetDC = realBillsTotal;
+      if (isJobCosting) {
+        targetJcContractor = Math.max(0, Math.round((targetDC - targetJcExternal) * 100) / 100);
+      }
     }
 
     const revFormula = String(fRow[32] ?? "").trim();
     const dcFormula = String(fRow[isJobCosting ? 10 : 33] ?? "").trim();
+    const rechFormula = String(fRow[17] ?? "").trim();
     const apFormula = String(fRow[41] ?? "").trim();
 
     if (rowExtLinks?.revenue) {
@@ -7190,7 +7222,12 @@ export async function saveVariableRetainerSeriesDirect({
     }
     if (rowExtLinks?.directCosts) {
       targetDC = curDC;
+      targetJcContractor = curJcContractor;
+      targetJcExternal = curJcExternal;
       nextOverrideDc = Boolean(m.vrMeta?.overrideDc);
+    }
+    if (rowExtLinks?.rechargedExpenses || rechFormula.startsWith("=")) {
+      targetRech = curRech;
     }
 
     const monthBaseRevTag = isEffectiveBase ? newBaseRev : m.vrMeta?.baseRev ?? newBaseRev;
@@ -7245,12 +7282,25 @@ export async function saveVariableRetainerSeriesDirect({
       nextJobPatch.revenue = targetRev;
       nextScalars["32"] = String(targetRev);
     }
-    if (!rowExtLinks?.directCosts && !dcFormula.startsWith("=") && Math.abs(targetDC - curDC) > 0.01) {
+    if (!rowExtLinks?.rechargedExpenses && !rechFormula.startsWith("=") && Math.abs(targetRech - curRech) > 0.01) {
+      nextJobPatch.recharged_expenses = targetRech;
+      if (targetRech > 0) nextScalars["17"] = String(targetRech);
+      else delete nextScalars["17"];
+    }
+    const jcSplitChanged =
+      isJobCosting &&
+      (Math.abs(targetJcContractor - curJcContractor) > 0.01 || Math.abs(targetJcExternal - curJcExternal) > 0.01);
+    if (!rowExtLinks?.directCosts && !dcFormula.startsWith("=") && (Math.abs(targetDC - curDC) > 0.01 || jcSplitChanged)) {
       nextJobPatch.direct_costs = targetDC;
       if (isJobCosting) {
-        nextJobPatch.jc_contractor_costs = targetDC > 0 ? targetDC : null;
-        if (targetDC > 0) nextScalars["10"] = String(targetDC);
+        const effK = hasJcSplitEdit || vf?.resetToBase || targetJcExternal > 0 ? targetJcContractor : targetDC;
+        nextJobPatch.jc_contractor_costs = effK > 0 ? effK : null;
+        if (effK > 0) nextScalars["10"] = String(effK);
         else delete nextScalars["10"];
+        nextJobPatch.jc_external_costs = targetJcExternal > 0 ? targetJcExternal : null;
+        if (targetJcExternal > 0) nextScalars["16"] = String(targetJcExternal);
+        else delete nextScalars["16"];
+        nextScalars["33"] = String(targetDC);
       } else {
         nextScalars["33"] = String(targetDC);
       }
@@ -7391,16 +7441,19 @@ export async function saveVariableRetainerSeriesDirect({
       const s1Ref = String(m.row[42] ?? "").trim();
       const s1Status = String(m.row[45] ?? "").trim().toLowerCase();
       if ((!s1Ref || isPlaceholderInvoice(s1Ref, s1Status)) && !s1Status.includes("sent") && !s1Status.includes("paid")) {
+        const totalBillableMonth = Math.round((targetRev + targetRech) * 100) / 100;
         const maxDim = new Date(m.mStart.getFullYear(), m.mStart.getMonth() + 1, 0).getDate();
         const sendDateStr = retMod.retFmtDate(new Date(m.mStart.getFullYear(), m.mStart.getMonth(), Math.min(newSendDay, maxDim)));
         const slot1 = existingInvs.find((i) => Number(i.row_offset) === 0 && Number(i.slot_index) === 0);
+        const rechCell = targetRech > 0 ? targetRech : "";
         if (slot1?.id) {
           const { error: uSlot1Err } = await supabase
             .from("pulse_job_invoices")
             .update({
-              amount: targetRev,
+              amount: totalBillableMonth,
+              of_which_recharged: targetRech > 0 ? targetRech : 0,
               send_date: sendDateStr,
-              raw_cells: [targetRev, slot1.invoice_ref || "", sendDateStr, slot1.days_to_pay ?? defaultDaysToPay, slot1.status || "", slot1.of_which_recharged || "", slot1.cost_month || ""],
+              raw_cells: [totalBillableMonth, slot1.invoice_ref || "", sendDateStr, slot1.days_to_pay ?? defaultDaysToPay, slot1.status || "", rechCell, slot1.cost_month || ""],
             })
             .eq("id", slot1.id)
             .eq("client_id", sbCtx.clientId);
@@ -7413,8 +7466,8 @@ export async function saveVariableRetainerSeriesDirect({
             row_offset: 0,
             slot_index: 0,
             slot_order: 0,
-            amount: targetRev,
-            of_which_recharged: 0,
+            amount: totalBillableMonth,
+            of_which_recharged: targetRech > 0 ? targetRech : 0,
             invoice_ref: "",
             send_date: sendDateStr,
             days_to_pay: defaultDaysToPay,
@@ -7422,7 +7475,7 @@ export async function saveVariableRetainerSeriesDirect({
             cost_month: "",
             description: "",
             is_placeholder: true,
-            raw_cells: [targetRev, "", sendDateStr, defaultDaysToPay, "", "", ""],
+            raw_cells: [totalBillableMonth, "", sendDateStr, defaultDaysToPay, "", rechCell, ""],
             custom_formulas: {},
             field_formulas: {},
             cell_notes: {},

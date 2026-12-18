@@ -12,6 +12,7 @@ import {
   computeSnoozePresetIso,
   ALERT_PRIORITY_META,
 } from "../../utils/helpers";
+import { toast, dismissToast } from "../../utils/toastManager";
 
 export default function SnoozedAlertsTabView({
   styles,
@@ -37,7 +38,24 @@ export default function SnoozedAlertsTabView({
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState(null); // { message, clientName }
+  const setNotice = useCallback((next) => {
+    if (!next || !next.message) {
+      dismissToast("snoozed-alerts-notice");
+      return;
+    }
+    toast.success(next.message, {
+      id: "snoozed-alerts-notice",
+      duration: 7500,
+      ...(typeof onSwitchToActiveAlerts === "function"
+        ? {
+            action: {
+              label: "View in alerts",
+              onClick: () => onSwitchToActiveAlerts(next.clientName),
+            },
+          }
+        : {}),
+    });
+  }, [onSwitchToActiveAlerts]);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [clientFilter, setClientFilter] = useState("all");
@@ -394,55 +412,6 @@ export default function SnoozedAlertsTabView({
 
       <div style={styles.card}>
         {error && <div style={styles.errorBanner}>{error}</div>}
-
-        {notice && (
-          <div
-            style={{
-              ...styles.successBanner,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "12px",
-              flexWrap: "wrap",
-            }}
-          >
-            <span>✓ {notice.message}</span>
-            <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
-              {typeof onSwitchToActiveAlerts === "function" && (
-                <button
-                  type="button"
-                  onClick={() => onSwitchToActiveAlerts(notice.clientName)}
-                  style={{
-                    background: "#ffffff",
-                    color: "#065f46",
-                    border: "1px solid #6ee7b7",
-                    borderRadius: "6px",
-                    padding: "4px 10px",
-                    fontSize: "12px",
-                    fontWeight: "600",
-                    cursor: "pointer",
-                  }}
-                >
-                  View in alerts →
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setNotice(null)}
-                style={{
-                  background: "none",
-                  border: "none",
-                  color: "#065f46",
-                  fontWeight: "700",
-                  cursor: "pointer",
-                  fontSize: "13px",
-                }}
-              >
-                ✕
-              </button>
-            </div>
-          </div>
-        )}
 
         {/* Filter toolbar */}
         <div

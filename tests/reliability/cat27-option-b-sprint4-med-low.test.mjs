@@ -172,8 +172,10 @@ test("FE-W-M1..M6 & FE-W-L1..L3: Wave 4 PMA Core Views & Hooks contracts hold", 
   assert.ok(roGuards >= 9, `Expected >=9 isReadOnly guards in CashflowWorkbenchView, got ${roGuards}`);
 
   const jobs = readRel("components/JobsView.jsx");
-  assert.match(jobs, /setExtLinkModalTarget\(\{[^}]*jobKey/);
-  assert.match(jobs, /isReadOnlyUser/);
+  const portalJobs = readRel("components/portal/PortalJobsView.jsx");
+  assert.match(jobs, /isReadOnly=\{Boolean\(auth\?\.user\?\.isReadOnly\)\}/);
+  assert.match(portalJobs, /setExtLinkModalTarget\(\{[\s\S]*?rowNum/);
+  assert.match(portalJobs, /const isReadOnly = Boolean\(isReadOnlyProp \|\| user\?\.isReadOnly\);/);
 
   const expRow = readRel("components/JobsViewExpandedRow.jsx");
   assert.match(expRow, /\{!auth\?\.user\?\.isReadOnly && \(/);

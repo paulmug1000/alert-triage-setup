@@ -43,6 +43,7 @@ import {
   isSystemBudgetCommissionExpenseItem,
   normalizeAssumedDirectCostsByFy,
   normalizeBudgetCommissionsByFy,
+  normalizeBudgetLocksByFy,
   normalizeBudgetPlannedBonuses,
   prorateMonthlySalary,
   resolveAssumedDirectCostPctForMonth,
@@ -396,12 +397,25 @@ export function computeBudgetModel({
   plannedBonuses = [],
   nonOperatingByFy = null,
   corpTaxConfig = null,
+  budgetLocksByFy = null,
 } = {}) {
   const normAssumedDcByFy = normalizeAssumedDirectCostsByFy(assumedDirectCostsByFy);
   const normCommByFy = normalizeBudgetCommissionsByFy(commissionsAssumptionsByFy);
   const normPlannedBonuses = normalizeBudgetPlannedBonuses(plannedBonuses);
   const normNonOpByFy = normalizeBudgetNonOperatingByFy(nonOperatingByFy);
-  const effectiveCorpTaxCfg = normalizeCorpTaxConfig(corpTaxConfig ?? tenantKeyInfo?.key_info_extra?.corpTaxConfig);
+  const normLocksByFy = normalizeBudgetLocksByFy(budgetLocksByFy);
+  const baseCorpTaxCfg = normalizeCorpTaxConfig(corpTaxConfig ?? tenantKeyInfo?.key_info_extra?.corpTaxConfig);
+  const effectiveCorpTaxCfg = {
+    ...baseCorpTaxCfg,
+    byFy: { ...(baseCorpTaxCfg?.byFy || {}) },
+  };
+  for (const [lockFyYm, lockEntry] of Object.entries(normLocksByFy)) {
+    if (lockEntry?.locked && lockEntry?.frozenConfig?.corpTaxFyConfig && !PROTOTYPE_KEYS.has(lockFyYm)) {
+      effectiveCorpTaxCfg.byFy[lockFyYm] = {
+        ...lockEntry.frozenConfig.corpTaxFyConfig,
+      };
+    }
+  }
   const round2_ = (v) => Math.round((Number(v) || 0) * 100) / 100;
   const hasAnyNonZero_ = (arr) => Array.isArray(arr) && arr.some((v) => Math.abs(Number(v) || 0) >= 0.005);
   const months = fyCalendar?.months || [];
@@ -644,14 +658,47 @@ export function computeBudgetModel({
     const mUkTaxCode = mInfo.ukTaxYearCode || metaFallback?.ukTaxYearCode || ukTaxYearCodeForYm(ym);
     const curFyIdx = Math.floor(m / 12);
     const curFyStartYm = fyStartYmByFyIdx[curFyIdx] || "";
+    const fyFrozen =
+      curFyStartYm && !PROTOTYPE_KEYS.has(curFyStartYm) && normLocksByFy[curFyStartYm]?.locked
+        ? normLocksByFy[curFyStartYm]?.frozenConfig || null
+        : null;
+    const fyTaxTables = fyFrozen?.payrollTaxTables || tenantKeyInfo.payroll_tax_tables;
+    const fyLegacyTaxTbl = getLatestPayrollTaxTable_(fyTaxTables);
+    const fyEaEligible =
+      typeof fyFrozen?.eaEligible === "boolean" ? fyFrozen.eaEligible : eaEligible;
+    const fyEaAmount = Number.isFinite(Number(fyFrozen?.eaAmount))
+      ? Number(fyFrozen.eaAmount)
+      : eaAmount;
+    const fyEaOpeningCandidate =
+      fyFrozen && Object.prototype.hasOwnProperty.call(fyFrozen, "eaOpeningBalance")
+        ? fyFrozen.eaOpeningBalance
+        : rawEaOpeningCandidate;
+    const fySerEligible =
+      typeof fyFrozen?.smallEmployersReliefEligible === "boolean"
+        ? fyFrozen.smallEmployersReliefEligible
+        : smallEmployersReliefEligible;
+    const fyDefaultMatPolicy = fyFrozen?.defaultMaternityPolicy || defaultMaternityPolicy;
+    const fyProfitSharePct = Number.isFinite(Number(fyFrozen?.profitSharePct))
+      ? Number(fyFrozen.profitSharePct)
+      : profitSharePct;
+    const fyProfitShareNone =
+      typeof fyFrozen?.profitShareNone === "boolean"
+        ? fyFrozen.profitShareNone
+        : profitShareNone;
+    const fyDel119 = Number.isFinite(Number(fyFrozen?.dividendDeliveryPct))
+      ? Math.max(0, Math.min(1, Number(fyFrozen.dividendDeliveryPct)))
+      : del119;
+    const fyDel142 = Number.isFinite(Number(fyFrozen?.makingUpCosDeliveryPct))
+      ? Math.max(0, Math.min(1, Number(fyFrozen.makingUpCosDeliveryPct)))
+      : del142;
     const fyRules = filterSalaryIncreaseRulesForFy(salaryIncreaseRules, curFyStartYm, perFy);
     const isParityMonth = isBudgetSalaryParityFy(curFyStartYm, {
       minFyStartYm: salaryParityMinFyStartYm,
       parityByFy: salaryParityByFy,
     });
     const mTaxTbl = isParityMonth
-      ? resolvePayrollTaxTableForMonth(tenantKeyInfo.payroll_tax_tables, mUkTaxCode)
-      : taxTbl;
+      ? resolvePayrollTaxTableForMonth(fyTaxTables, mUkTaxCode)
+      : fyLegacyTaxTbl;
 
     // Revenue R5..R9 + any unpinned revenue items
     let r10 = 0;
@@ -832,9 +879,9 @@ export function computeBudgetModel({
               empEndSerial: sEnd,
               monthMeta: mMetaForAdj,
               adjustments: itemAdjustments,
-              payrollTaxTables: tenantKeyInfo.payroll_tax_tables || mTaxTbl,
-              smallEmployersReliefEligible,
-              defaultMaternityPolicy,
+              payrollTaxTables: fyTaxTables || mTaxTbl,
+              smallEmployersReliefEligible: fySerEligible,
+              defaultMaternityPolicy: fyDefaultMatPolicy,
             });
           }
           const baseMonthly = (eff.effectiveSalary * fte) / 12;
@@ -890,7 +937,7 @@ export function computeBudgetModel({
       } else {
         const eqSal = toNumOrZero(sItem.equiv_salary);
         const { fteSalary, fte, hasPension } = resolveBudgetSalaryFields(sItem);
-        const legacyRollTaxTbl = resolvePayrollTaxTableForMonth(tenantKeyInfo.payroll_tax_tables, mUkTaxCode);
+        const legacyRollTaxTbl = resolvePayrollTaxTableForMonth(fyTaxTables, mUkTaxCode);
         if (!explicit.isBlank) {
           salVal = explicit.value;
           hasSalVal = true;
@@ -916,9 +963,9 @@ export function computeBudgetModel({
                 empEndSerial: sEnd,
                 monthMeta: mMetaForAdj,
                 adjustments: itemAdjustments,
-                payrollTaxTables: tenantKeyInfo.payroll_tax_tables || legacyRollTaxTbl,
-                smallEmployersReliefEligible,
-                defaultMaternityPolicy,
+                payrollTaxTables: fyTaxTables || legacyRollTaxTbl,
+                smallEmployersReliefEligible: fySerEligible,
+                defaultMaternityPolicy: fyDefaultMatPolicy,
               });
             }
             if (adjRes?.hasAdjustment) {
@@ -941,7 +988,7 @@ export function computeBudgetModel({
                 monthNonDelStatRecov += itemStatRecov * (1 - delPct);
               }
             } else {
-              salVal = computeEmployerMonthlyCost(eff.effectiveSalary, taxTbl, { hasPension });
+              salVal = computeEmployerMonthlyCost(eff.effectiveSalary, fyLegacyTaxTbl, { hasPension });
               if (empBonusGross > 0) {
                 const baseM = eff.effectiveSalary / 12;
                 const bComp = computeEmployerPayrollComponents(baseM, { hasPension }, legacyRollTaxTbl);
@@ -990,9 +1037,9 @@ export function computeBudgetModel({
       deliveryGross: r113Gross,
       nonDeliveryGross: r114Gross,
       prevEaRemaining,
-      eaEligible,
-      eaAmount,
-      eaOpeningBalance: rawEaOpeningCandidate,
+      eaEligible: fyEaEligible,
+      eaAmount: fyEaAmount,
+      eaOpeningBalance: fyEaOpeningCandidate,
       applyToTotals: isParityMonth,
     });
     prevEaRemaining = eaStep.eaRemaining;
@@ -1013,8 +1060,8 @@ export function computeBudgetModel({
     // Dividends R119
     const r119 = divItem ? resolveMonthlyLineCell_(divItem, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }).value : 0;
     rows.R119[m] = r119;
-    const r121 = r119 * del119;
-    const r122Val = r119 * (1 - del119);
+    const r121 = r119 * fyDel119;
+    const r122Val = r119 * (1 - fyDel119);
     rows.R121[m] = r121;
     rows.R122[m] = useGpNo ? "" : r122Val;
 
@@ -1032,7 +1079,7 @@ export function computeBudgetModel({
       expDel += v * d;
       expNonDel += v * (1 - d);
     }
-    const commTaxTbl = resolvePayrollTaxTableForMonth(tenantKeyInfo.payroll_tax_tables, mUkTaxCode);
+    const commTaxTbl = resolvePayrollTaxTableForMonth(fyTaxTables, mUkTaxCode);
     const commRes = computeBudgetCommissionMonth({
       fyConfig: normCommByFy[curFyStartYm] || null,
       mIdxInFy: mInFy,
@@ -1041,7 +1088,7 @@ export function computeBudgetModel({
       isIncomeMode: isIncome,
       taxTable: commTaxTbl,
       eaAvailableAfterStaff: eaStep.eaRemaining,
-      eaEligible,
+      eaEligible: fyEaEligible,
       applyEa: isParityMonth,
     });
     prevEaRemaining = commRes.eaRemainingAfterComm;
@@ -1086,7 +1133,9 @@ export function computeBudgetModel({
     if (contr143Entry) contr143Entry.months[m] = r143Val;
 
     let r142 = 0;
-    const b142 = resolveMakingUpCosPctForFy(makingUpItem142, curFyStartYm, perFy);
+    const b142 = Number.isFinite(Number(fyFrozen?.makingUpCosPct))
+      ? Number(fyFrozen.makingUpCosPct)
+      : resolveMakingUpCosPctForFy(makingUpItem142, curFyStartYm, perFy);
     let r259 = 0;
     let r257 = 0;
     let r258 = 0;
@@ -1095,10 +1144,10 @@ export function computeBudgetModel({
     let r145Val = 0;
 
     for (let iter = 0; iter < 50; iter++) {
-      r144 = c126Del + r142 * del142 + r143Val * del143;
-      r145Val = c126NonDel + r142 * (1 - del142) + r143Val * (1 - del143);
+      r144 = c126Del + r142 * fyDel142 + r143Val * del143;
+      r145Val = c126NonDel + r142 * (1 - fyDel142) + r143Val * (1 - del143);
       r257 = r26 - toNumOrZero(r30) - toNumOrZero(r31) - r41 - r113 - r114 - (c126Sum + r142 + r143Val) - r119;
-      r258 = profitShareNone ? 0 : r257 * profitSharePct;
+      r258 = fyProfitShareNone ? 0 : r257 * fyProfitSharePct;
       const salTot = r113 + r114;
       const nextR259 = salTot === 0 ? 0 : r258 * (r113 / salTot);
       r260 = salTot === 0 ? 0 : r258 * (r114 / salTot);
@@ -1114,10 +1163,10 @@ export function computeBudgetModel({
       if (Math.abs(nextR142 - r142) < 1e-11 && Math.abs(nextR259 - r259) < 1e-11) {
         r142 = nextR142;
         r259 = nextR259;
-        r144 = c126Del + r142 * del142 + r143Val * del143;
-        r145Val = c126NonDel + r142 * (1 - del142) + r143Val * (1 - del143);
+        r144 = c126Del + r142 * fyDel142 + r143Val * del143;
+        r145Val = c126NonDel + r142 * (1 - fyDel142) + r143Val * (1 - del143);
         r257 = r26 - toNumOrZero(r30) - toNumOrZero(r31) - r41 - r113 - r114 - (c126Sum + r142 + r143Val) - r119;
-        r258 = profitShareNone ? 0 : r257 * profitSharePct;
+        r258 = fyProfitShareNone ? 0 : r257 * fyProfitSharePct;
         r260 = salTot === 0 ? 0 : r258 * (r114 / salTot);
         break;
       }
@@ -1129,7 +1178,7 @@ export function computeBudgetModel({
     rows.R144[m] = r144;
     rows.R145[m] = useGpNo ? "" : r145Val;
     rows.R257[m] = r257;
-    rows.R258[m] = profitShareNone ? "" : r258;
+    rows.R258[m] = fyProfitShareNone ? "" : r258;
     rows.R259[m] = r259;
     rows.R260[m] = r260;
 

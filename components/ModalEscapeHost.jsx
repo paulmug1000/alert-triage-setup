@@ -2,11 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { registerModalEscapeHost } from "../utils/modalEscapeManager";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 import { useMobileVisualViewport } from "../hooks/useMobileVisualViewport";
+import { toast } from "../utils/toastManager";
 
 export default function ModalEscapeHost() {
-  const [busyNotice, setBusyNotice] = useState("");
   const [confirmState, setConfirmState] = useState(null);
-  const busyTimerRef = useRef(null);
   const keepBtnRef = useRef(null);
   const mobileViewport = useMobileVisualViewport(Boolean(confirmState));
 
@@ -21,32 +20,16 @@ export default function ModalEscapeHost() {
   useEffect(() => {
     return registerModalEscapeHost({
       onShowBusyNotice: (msg) => {
-        if (busyTimerRef.current) {
-          clearTimeout(busyTimerRef.current);
-          busyTimerRef.current = null;
-        }
-        setBusyNotice(
+        toast.warning(
           msg ||
-            "A save is currently in progress. Please wait for it to finish before closing."
+            "A save is currently in progress. Please wait for it to finish before closing.",
+          { id: "modal-escape-busy", duration: 3200 }
         );
-        busyTimerRef.current = setTimeout(() => {
-          setBusyNotice("");
-          busyTimerRef.current = null;
-        }, 3200);
       },
       onRequestUnsavedConfirm: (payload) => {
         setConfirmState((prev) => prev || payload);
       },
     });
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (busyTimerRef.current) {
-        clearTimeout(busyTimerRef.current);
-        busyTimerRef.current = null;
-      }
-    };
   }, []);
 
   useEffect(() => {
@@ -67,67 +50,6 @@ export default function ModalEscapeHost() {
 
   return (
     <>
-      {busyNotice && (
-        <div
-          role="status"
-          aria-live="polite"
-          style={{
-            position: "fixed",
-            top: "16px",
-            left: "50%",
-            transform: "translateX(-50%)",
-            zIndex: 20010,
-            maxWidth: "min(92vw, 480px)",
-            background: "#0f172a",
-            color: "#ffffff",
-            borderRadius: "10px",
-            padding: "10px 14px",
-            boxShadow: "0 12px 32px rgba(15, 23, 42, 0.35)",
-            border: "1px solid rgba(255, 255, 255, 0.14)",
-            display: "flex",
-            alignItems: "center",
-            gap: "10px",
-            fontSize: "13px",
-            fontWeight: 500,
-            lineHeight: 1.4,
-          }}
-        >
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="#fbbf24"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-            style={{ flexShrink: 0 }}
-          >
-            <circle cx="12" cy="12" r="10" />
-            <polyline points="12 6 12 12 16 14" />
-          </svg>
-          <span style={{ flex: 1 }}>{busyNotice}</span>
-          <button
-            type="button"
-            onClick={() => setBusyNotice("")}
-            aria-label="Dismiss notification"
-            style={{
-              background: "transparent",
-              border: "none",
-              color: "#cbd5e1",
-              cursor: "pointer",
-              padding: "2px 4px",
-              fontSize: "14px",
-              lineHeight: 1,
-              flexShrink: 0,
-            }}
-          >
-            ✕
-          </button>
-        </div>
-      )}
-
       {confirmState && (
         <div
           style={{

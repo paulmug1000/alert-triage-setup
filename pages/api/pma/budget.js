@@ -53,6 +53,9 @@ import {
   saveBudgetPlannedBonuses,
   previewPullLivePlannedBonuses,
   saveBudgetNonOperatingItems,
+  setBudgetFyLockState,
+  revertBudgetFyToApprovedSnapshot,
+  setBudgetFySalaryLiveSync,
 } from "../../../services/budgetPmaService.js";
 import { redactBelowOperatingProfitForRestrictedUser } from "../../../utils/corpTaxCalcHelper.js";
 import { ISO_YM_RE, PROTOTYPE_KEYS as TARGET_PROTOTYPE_KEYS, parseFiniteTargetNumber } from "../../../utils/clientTargetsHelper.js";
@@ -89,11 +92,23 @@ function sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin) {
       statutoryRecoveryConfig: _src,
       ...restOut
     } = out;
+    const redactedLocksByFy =
+      restOut.budgetLocksByFy && typeof restOut.budgetLocksByFy === "object"
+        ? Object.fromEntries(
+            Object.entries(restOut.budgetLocksByFy).map(([k, v]) => {
+              if (!v || typeof v !== "object") return [k, v];
+              const { frozenConfig: _fc, ...safeLock } = v;
+              return [k, safeLock];
+            })
+          )
+        : undefined;
     out = {
       ...restOut,
       salaryIncreaseRules: [],
       temporaryAdjustments: [],
       plannedBonuses: [],
+      ...(redactedLocksByFy ? { budgetLocksByFy: redactedLocksByFy } : {}),
+      ...(Object.prototype.hasOwnProperty.call(restOut, "salarySyncByFy") ? { salarySyncByFy: {} } : {}),
       ...(Array.isArray(out.belowOperatingProfitByFy)
         ? { belowOperatingProfitByFy: out.belowOperatingProfitByFy.map((b) => redactBelowOperatingProfitForRestrictedUser(b)) }
         : {}),
@@ -202,6 +217,8 @@ export default async function handler(req, res) {
     "add_salary_employee",
     "delete_salary_employee",
     "reorder_salary_rows",
+    "set_budget_salary_live_sync",
+    "revert_budget_fy_snapshot",
   ]);
   if (salaryActions.has(action) && !canViewSalariesAndDividends(sessionUser)) {
     return res.status(403).json({ success: false, error: "Forbidden: Salary access restricted." });
@@ -488,6 +505,7 @@ export default async function handler(req, res) {
         fyIdx: body.fyIdx ?? 0,
         fyStartYm: body.fyStartYm || "",
         rules,
+        alsoApplyToLive: Boolean(body.alsoApplyToLive),
         userEmail: sessionUser.email || "",
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
@@ -722,6 +740,7 @@ export default async function handler(req, res) {
         fyIdx: body.fyIdx ?? 0,
         fyStartYm: body.fyStartYm || "",
         bonuses: body.bonuses,
+        alsoApplyToLive: Boolean(body.alsoApplyToLive),
         userEmail: sessionUser.email || "",
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
@@ -746,6 +765,51 @@ export default async function handler(req, res) {
         fyIdx: body.fyIdx ?? 0,
         fyStartYm: body.fyStartYm || "",
         config: body.config,
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "set_budget_fy_lock") {
+      const targetLocked = Boolean(body.locked);
+      const absorbLive = !targetLocked && Boolean(body.absorbLiveSalariesOnUnlock);
+      if (absorbLive && !canViewSalariesAndDividends(sessionUser)) {
+        return res.status(403).json({ success: false, error: "Forbidden: Salary access restricted." });
+      }
+      const result = await setBudgetFyLockState({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
+        locked: targetLocked,
+        note: body.note || "",
+        absorbLiveSalariesOnUnlock: absorbLive,
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "revert_budget_fy_snapshot") {
+      const result = await revertBudgetFyToApprovedSnapshot({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "set_budget_salary_live_sync") {
+      const result = await setBudgetFySalaryLiveSync({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
+        enabled: Boolean(body.enabled),
         userEmail: sessionUser.email || "",
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));

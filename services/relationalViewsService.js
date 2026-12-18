@@ -922,6 +922,20 @@ export async function updateViewCellDirect({
       });
     }
     if (!existing?.id) return { handled: false };
+    const budRn = Number(existing.sheet_row_num);
+    const touchesSalaryOrDiv =
+      existing.section === "salary" ||
+      existing.section === "dividend" ||
+      existing.section === "dividends" ||
+      (Number.isInteger(budRn) && budRn >= 58 && budRn <= 120);
+    const { assertBudgetFyEditableForClient } = await import("./budgetSalarySyncService.js");
+    await assertBudgetFyEditableForClient(supabase, sbCtx, {
+      fyStartYm: String(existing.fy_start_ym || "").trim(),
+      colIdx: responseColIdx,
+      periodYm: cleanPeriodYm,
+      touchesSalariesOrDividends: touchesSalaryOrDiv,
+      ymLookups,
+    });
 
     const effRowNum =
       existing.sheet_row_num !== null && existing.sheet_row_num !== undefined && existing.sheet_row_num !== "" && Number.isInteger(Number(existing.sheet_row_num))
@@ -1244,6 +1258,19 @@ export async function spreadViewRowDirect({
     existing.sheet_row_num !== null && existing.sheet_row_num !== undefined && existing.sheet_row_num !== "" && Number.isInteger(Number(existing.sheet_row_num))
       ? Number(existing.sheet_row_num)
       : (Number.isInteger(Number(rowNum)) ? Number(rowNum) : null);
+  const touchesSalaryOrDivSpread =
+    existing.section === "salary" ||
+    existing.section === "dividend" ||
+    existing.section === "dividends" ||
+    (Number.isInteger(effRowNum) && effRowNum >= 58 && effRowNum <= 120);
+  const { assertBudgetFyEditableForClient } = await import("./budgetSalarySyncService.js");
+  await assertBudgetFyEditableForClient(supabase, sbCtx, {
+    fyStartYm: String(existing.fy_start_ym || "").trim(),
+    colIdx: startColIdx,
+    periodYm: Array.isArray(periodYms) && periodYms[0] ? String(periodYms[0]).trim() : "",
+    touchesSalariesOrDividends: touchesSalaryOrDivSpread,
+    ymLookups,
+  });
   const r0 = Number.isInteger(effRowNum) ? effRowNum - 1 : 12;
 
   const monthlyValues = resolveSemanticMonthlyColMap_(existing, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
@@ -1541,6 +1568,19 @@ export async function updateCellNoteDirect({
     if (!isInWindowCol && !isOutOfWindowMonth) return { handled: false };
 
     if (existing?.id) {
+      const budNoteRn = Number(existing.sheet_row_num);
+      const { assertBudgetFyEditableForClient } = await import("./budgetSalarySyncService.js");
+      await assertBudgetFyEditableForClient(supabase, sbCtx, {
+        fyStartYm: String(existing.fy_start_ym || "").trim(),
+        colIdx: rawColIdx,
+        periodYm: effMonthKey,
+        touchesSalariesOrDividends:
+          existing.section === "salary" ||
+          existing.section === "dividend" ||
+          existing.section === "dividends" ||
+          (Number.isInteger(budNoteRn) && budNoteRn >= 58 && budNoteRn <= 120),
+        ymLookups,
+      });
       const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing, {
         entityType: "budget_item",
         ymLookup: ymLookups.Budget,

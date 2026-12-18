@@ -59,47 +59,53 @@ test("Cat128.1: isJobRetainerRecord classifies PMA and Portal job records consis
   assert.equal(isJobRetainerRecord("Retainer"), false);
 });
 
-test("Cat128.2: PMA JobsView wires Projects and Retainers filter pills, counts, filtering, and empty states", () => {
+test("Cat128.2: PMA JobsView embeds PortalJobsView wiring Projects and Retainers filter pills, counts, filtering, and clean empty states", () => {
   const jobsSrc = readRel("components/JobsView.jsx");
-
   assert.ok(
-    jobsSrc.includes("isJobRetainerRecord") &&
-      jobsSrc.includes('from "../utils/portalInvoicesHelpers"'),
-    "JobsView must import isJobRetainerRecord from ../utils/portalInvoicesHelpers"
+    jobsSrc.includes("<PortalJobsView") &&
+      jobsSrc.includes("embedded={true}") &&
+      jobsSrc.includes("syncUrl={false}") &&
+      jobsSrc.includes('surface="pma"'),
+    "JobsView must embed unified PortalJobsView for PMA"
+  );
+
+  const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");
+  assert.ok(
+    portalJobsSrc.includes("isJobRetainerRecord") &&
+      portalJobsSrc.includes('from "../../utils/portalInvoicesHelpers"'),
+    "PortalJobsView must import isJobRetainerRecord from ../../utils/portalInvoicesHelpers"
   );
 
   assert.ok(
-    jobsSrc.includes("const isRet = isJobRetainerRecord(j);") &&
-      jobsSrc.includes('const [jobTypeFilter, setJobTypeFilter] = useState("all");') &&
-      jobsSrc.includes('(jobTypeFilter === "project" && !isRet)') &&
-      jobsSrc.includes('(jobTypeFilter === "retainer" && isRet)'),
-    "JobsView must evaluate additive jobTypeFilter for project and retainer using isJobRetainerRecord"
+    portalJobsSrc.includes("const isRet = isJobRetainerRecord(j);") &&
+      portalJobsSrc.includes('const [jobTypeFilter, setJobTypeFilter] = useState("all");') &&
+      portalJobsSrc.includes('(jobTypeFilter === "project" && !isRet)') &&
+      portalJobsSrc.includes('(jobTypeFilter === "retainer" && isRet)'),
+    "PortalJobsView must evaluate additive jobTypeFilter for project and retainer using isJobRetainerRecord"
   );
 
   assert.ok(
-    jobsSrc.includes("typeAll,") &&
-      jobsSrc.includes("project,") &&
-      jobsSrc.includes("retainer,"),
-    "JobsView must compute cross-filtered typeAll, project, and retainer counts"
+    portalJobsSrc.includes("typeAll,") &&
+      portalJobsSrc.includes("project,") &&
+      portalJobsSrc.includes("retainer,"),
+    "PortalJobsView must compute cross-filtered typeAll, project, and retainer counts"
   );
 
   assert.ok(
-    jobsSrc.includes('{ key: "all", label: "All", count: counts.typeAll }') &&
-      jobsSrc.includes('{ key: "project", label: "Projects", count: counts.project }') &&
-      jobsSrc.includes('{ key: "retainer", label: "Retainers", count: counts.retainer }') &&
-      jobsSrc.includes('whiteSpace: "nowrap"'),
-    "JobsView must render All, Projects, and Retainers Type filter pill buttons with nowrap styling"
+    portalJobsSrc.includes("`All (${visibleJobCounts.typeAll})`") &&
+      portalJobsSrc.includes("`Projects (${visibleJobCounts.project})`") &&
+      portalJobsSrc.includes("`Retainers (${visibleJobCounts.retainer})`"),
+    "PortalJobsView must render All, Projects, and Retainers Type filter pill buttons"
   );
 
   assert.ok(
-    jobsSrc.includes('if (checked && (filterType === "pipeline" || filterType === "stale_pipeline"))'),
-    "JobsView must keep onlyLeftToInvoice resetting filterType only for pipeline / stale_pipeline"
+    portalJobsSrc.includes('if (checked && (filterType === "pipeline" || filterType === "stale_pipeline"))'),
+    "PortalJobsView must keep onlyLeftToInvoice resetting filterType only for pipeline / stale_pipeline"
   );
 
   assert.ok(
-    !jobsSrc.includes('No ${filterType === "all" ? "" : `${filterType} `}jobs') &&
-      !jobsSrc.includes('No ${filterType === "all" ? "" : filterType} jobs') &&
-      jobsSrc.includes("emptyFilterLabel"),
-    "JobsView must use emptyFilterLabel instead of raw filterType enum text in empty-state messages"
+    portalJobsSrc.includes("No jobs match your search or filter criteria.") &&
+      !portalJobsSrc.includes('No ${filterType === "all" ? "" : `${filterType} `}jobs'),
+    "PortalJobsView must use clean empty-state copy without raw filterType enum text"
   );
 });

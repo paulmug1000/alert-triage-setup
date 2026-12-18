@@ -35,6 +35,8 @@ import {
   normalizeAssumedDirectCostsByFy,
   normalizeBudgetCommissionsByFy,
   normalizeBudgetPlannedBonuses,
+  normalizeBudgetSalarySyncByFy,
+  buildPublicBudgetLocksByFy,
 } from "../utils/budgetCalcHelper.js";
 import {
   normalizeBudgetNonOperatingByFy,
@@ -292,11 +294,23 @@ export function sanitizeViewDataForUser(result, sessionUser) {
       statutoryRecoveryConfig: _src,
       ...restResult
     } = result;
+    const redactedLocksByFy =
+      restResult.budgetLocksByFy && typeof restResult.budgetLocksByFy === "object"
+        ? Object.fromEntries(
+            Object.entries(restResult.budgetLocksByFy).map(([k, v]) => {
+              if (!v || typeof v !== "object") return [k, v];
+              const { frozenConfig: _fc, ...safeLock } = v;
+              return [k, safeLock];
+            })
+          )
+        : undefined;
     return {
       ...restResult,
       salaryIncreaseRules: [],
       temporaryAdjustments: [],
       plannedBonuses: [],
+      ...(redactedLocksByFy ? { budgetLocksByFy: redactedLocksByFy } : {}),
+      ...(Object.prototype.hasOwnProperty.call(restResult, "salarySyncByFy") ? { salarySyncByFy: {} } : {}),
       budgetItemMetaByRow: safeMeta,
       ...(safeMetaByFy ? { budgetItemMetaByFyAndRow: safeMetaByFy } : {}),
       matrix: result.matrix.map((row, idx) => {
@@ -622,6 +636,8 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
       let commissionsAssumptionsByFy = {};
       let plannedBonuses = [];
       let nonOperatingByFy = {};
+      let budgetLocksByFy = {};
+      let salarySyncByFy = {};
       let corpTaxConfig = normalizeCorpTaxConfig(null);
       let budgetItemMetaByRow = {};
       let budgetItemMetaByFyAndRow = null;
@@ -706,6 +722,13 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         );
         nonOperatingByFy = normalizeBudgetNonOperatingByFy(
           relBundle?.rollups?._budgetRollups?.nonOperatingByFy
+        );
+        budgetLocksByFy = buildPublicBudgetLocksByFy(
+          relBundle?.rollups?._budgetRollups?.budgetLocksByFy,
+          { includeFrozenConfig: true, includeStaffIdentity: true }
+        );
+        salarySyncByFy = normalizeBudgetSalarySyncByFy(
+          relBundle?.rollups?._budgetRollups?.salarySyncByFy
         );
         if (kiCtx && !kiCtx.data && (kiCtx.revenueFocus || kiCtx.directCostsMode)) {
           keyInfoRes = {
@@ -906,6 +929,8 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         commissionSuggestionsByFy,
         plannedBonuses,
         nonOperatingByFy,
+        budgetLocksByFy,
+        salarySyncByFy,
         corpTaxConfig,
         budgetItemMetaByRow,
         budgetItemMetaByFyAndRow,

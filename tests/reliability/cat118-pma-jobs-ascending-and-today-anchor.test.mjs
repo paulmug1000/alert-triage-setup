@@ -115,64 +115,16 @@ test("Cat118.3: PMA and Pulse Jobs screens default to All time ascending with ad
 
   const jobsSrc = readRel("components/JobsView.jsx");
   assert.ok(
-    jobsSrc.includes('setJobsSortBy("startDateAsc")') &&
-      jobsSrc.includes('setTimeScope("all")') &&
-      jobsSrc.includes("setShowCompletedJobs(false)"),
-    "JobsView must reset jobsSortBy, timeScope=all, and showCompletedJobs=false on client switch"
+    jobsSrc.includes("key={jobsClient.clientId}") &&
+      jobsSrc.includes("<PortalJobsView") &&
+      jobsSrc.includes("embedded={true}") &&
+      jobsSrc.includes("syncUrl={false}") &&
+      jobsSrc.includes('surface="pma"'),
+    "JobsView must mount keyed unified PortalJobsView (embedded, syncUrl=false, surface=pma)"
   );
   assert.ok(
-    !jobsSrc.includes('setJobsSortBy("startDateDesc")'),
-    "JobsView must not reset jobsSortBy to startDateDesc"
-  );
-  assert.ok(
-    /label:\s*"Start date",\s*colBase:\s*"startDate",\s*defaultDir:\s*"asc"/.test(jobsSrc),
-    "Start date column header must default to ascending direction"
-  );
-  assert.ok(
-    jobsSrc.includes('const [timeScope, setTimeScope] = useState("all")') &&
-      jobsSrc.includes('const [showCompletedJobs, setShowCompletedJobs] = useState(false)'),
-    "JobsView must default timeScope to all and showCompletedJobs to false"
-  );
-  assert.ok(
-    jobsSrc.includes('id="pma-jobs-period"') &&
-      jobsSrc.includes("Time period:") &&
-      jobsSrc.includes('"nextMonth"'),
-    "JobsView must expose Time period dropdown including Next month"
-  );
-  assert.ok(
-    jobsSrc.includes("Status:") &&
-      jobsSrc.includes("Type:") &&
-      jobsSrc.includes("Confirmed") &&
-      jobsSrc.includes("Pipeline") &&
-      jobsSrc.includes("Stale pipeline") &&
-      jobsSrc.includes("Projects") &&
-      jobsSrc.includes("Retainers"),
-    "JobsView must expose additive Status and Type pill groups"
-  );
-  const pmaCompIdx = jobsSrc.indexOf("<span>Show completed jobs</span>");
-  const pmaLeftIdx = jobsSrc.indexOf("<span>Show left to invoice only</span>");
-  const pmaZeroIdx = jobsSrc.indexOf("<span>Show 0% jobs</span>");
-  assert.ok(
-    pmaCompIdx > 0 && pmaLeftIdx > pmaCompIdx && pmaZeroIdx > pmaLeftIdx,
-    "JobsView must place Show completed jobs, Show left to invoice only, and Show 0% jobs in exact order"
-  );
-  assert.ok(
-    !jobsSrc.includes('aria-label="Search scope"') && !jobsSrc.includes("JOB_SEARCH_SCOPES"),
-    "JobsView must not render the search scope selector"
-  );
-  assert.ok(
-    jobsSrc.includes("Retainer (var)") && jobsSrc.includes("To inv:"),
-    "JobsView must render single Retainer (var) pill and compact To inv: badge"
-  );
-  assert.ok(
-    jobsSrc.includes("usePortalTableViewportMaxHeight") &&
-      jobsSrc.includes("isTableScrollEnabled") &&
-      jobsSrc.includes("data-scroll-anchor-key"),
-    "JobsView must wire conditional viewport scroller and top-row anchor preservation"
-  );
-  assert.ok(
-    !jobsSrc.includes("useJobsTopReveal") && jobsSrc.includes("containerEl.scrollTop ="),
-    "JobsView must not reference useJobsTopReveal and must position scrollTop synchronously"
+    !jobsSrc.includes('setJobsSortBy("startDateDesc")') && !jobsSrc.includes("useJobsTopReveal"),
+    "JobsView must not reset jobsSortBy to startDateDesc or reference useJobsTopReveal"
   );
 
   const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");
@@ -181,6 +133,10 @@ test("Cat118.3: PMA and Pulse Jobs screens default to All time ascending with ad
       portalJobsSrc.includes('useState("all")') &&
       portalJobsSrc.includes("const [showCompletedJobs, setShowCompletedJobs] = useState(false)"),
     "PortalJobsView must default sortBy=startDateAsc, periodPreset=all, and showCompletedJobs=false"
+  );
+  assert.ok(
+    /base:\s*"startDate",\s*label:\s*"Start date",\s*width:[^}]*defaultDir:\s*"asc"/.test(portalJobsSrc),
+    "Start date column header must default to ascending direction"
   );
   assert.ok(
     portalJobsSrc.includes('id="portal-jobs-period"') &&
@@ -193,9 +149,10 @@ test("Cat118.3: PMA and Pulse Jobs screens default to All time ascending with ad
       portalJobsSrc.includes("Type:") &&
       portalJobsSrc.includes("Confirmed") &&
       portalJobsSrc.includes("Pipeline") &&
+      portalJobsSrc.includes("Stale pipeline") &&
       portalJobsSrc.includes("Projects") &&
       portalJobsSrc.includes("Retainers"),
-    "PortalJobsView must expose additive Status and Type pill groups"
+    "PortalJobsView must expose additive Status (incl. Stale pipeline) and Type pill groups"
   );
   const portalCompIdx = portalJobsSrc.indexOf("<span>Show completed jobs</span>");
   const portalLeftIdx = portalJobsSrc.indexOf("<span>Show left to invoice only");
@@ -205,20 +162,23 @@ test("Cat118.3: PMA and Pulse Jobs screens default to All time ascending with ad
     "PortalJobsView must place Show completed jobs, Show left to invoice only, and Show 0% jobs in exact order"
   );
   assert.ok(
+    !portalJobsSrc.includes('aria-label="Search scope"') && !portalJobsSrc.includes("JOB_SEARCH_SCOPES"),
+    "PortalJobsView must not render the search scope selector"
+  );
+  assert.ok(
     portalJobsSrc.includes("Retainer (var)") &&
+      portalJobsSrc.includes("To inv:") &&
       portalJobsSrc.includes('minWidth: "1160px"') &&
       portalJobsSrc.includes("matchesPortalJobSearch"),
-    "PortalJobsView must render single Retainer (var) pill, wider table layout, and full-detail search"
+    "PortalJobsView must render Retainer (var) pill, compact To inv badge, 1160px desktop table, and nested search"
   );
   assert.ok(
     portalJobsSrc.includes("usePortalTableViewportMaxHeight") &&
       portalJobsSrc.includes("isTableScrollEnabled") &&
-      portalJobsSrc.includes("data-scroll-anchor-key"),
-    "PortalJobsView must wire conditional viewport scroller and top-row anchor preservation"
-  );
-  assert.ok(
-    !portalJobsSrc.includes("useJobsTopReveal") && !portalJobsSrc.includes('behavior: "smooth"'),
-    "PortalJobsView must not reference useJobsTopReveal or smooth scrolling"
+      portalJobsSrc.includes("data-scroll-anchor-key") &&
+      !portalJobsSrc.includes("useJobsTopReveal") &&
+      portalJobsSrc.includes("containerEl.scrollTop ="),
+    "PortalJobsView must wire conditional viewport scroller, top-row preservation, and synchronous scrollTop without useJobsTopReveal"
   );
   for (const kpiViewRel of [
     "components/portal/PortalJobsView.jsx",
@@ -539,9 +499,12 @@ test("Cat118.7: Global search Option A + Scope 2, nextMonth period helper, Paid 
     "completed jobs, outside this month, pipeline jobs"
   );
 
+  const pmaJobsContainerSrc = readRel("components/JobsView.jsx");
+  assert.ok(pmaJobsContainerSrc.includes("<PortalJobsView"), "JobsView.jsx must embed PortalJobsView");
+  assert.ok(!pmaJobsContainerSrc.includes("useJobsTopReveal"), "JobsView.jsx must not reference deleted top-reveal hook");
+
   for (const rel of [
     "components/portal/PortalJobsView.jsx",
-    "components/JobsView.jsx",
     "components/portal/PortalInvoicesView.jsx",
   ]) {
     const src = readRel(rel);

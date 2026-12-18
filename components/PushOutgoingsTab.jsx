@@ -5,6 +5,7 @@ import UnmappedPlCategoriesBanner from "./UnmappedPlCategoriesBanner";
 import { useAuth } from "../hooks/useAuth";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
+import { toast, dismissToast } from "../utils/toastManager";
 
 export default function PushOutgoingsTab({
   allOutgoingsClients = [],
@@ -38,7 +39,14 @@ export default function PushOutgoingsTab({
   // Action states
   const [pullingPl, setPullingPl] = useState(false);
   const [pushingOutgoings, setPushingOutgoings] = useState(false);
-  const [statusMsg, setStatusMsg] = useState(null); // { type: 'success' | 'error' | 'warning', text: string }
+  const setStatusMsg = useCallback((next) => {
+    if (!next || !next.text) {
+      dismissToast("eom-push-outgoings");
+      return;
+    }
+    const t = next.type === "error" ? "error" : next.type === "warning" ? "warning" : next.type === "info" ? "info" : "success";
+    toast[t](next.text, { id: "eom-push-outgoings" });
+  }, []);
 
   // Sync initialClient / managedClient prop if changed externally
   useEffect(() => {
@@ -110,7 +118,7 @@ export default function PushOutgoingsTab({
     } finally {
       setLoading(false);
     }
-  }, [selectedClient, isAdmin, eomMonthKey]);
+  }, [selectedClient, isAdmin, eomMonthKey, setStatusMsg]);
 
   useEffect(() => {
     setShowPushHeldWarnModal(false);
@@ -552,31 +560,6 @@ export default function PushOutgoingsTab({
           </div>
         )}
       </div>
-
-      {/* Status Toast / Alert Banner */}
-      {statusMsg && (
-        <div style={{
-          marginBottom: "18px",
-          padding: "12px 16px",
-          borderRadius: "8px",
-          fontSize: "13px",
-          lineHeight: "1.4",
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          background: statusMsg.type === "success" ? "#f0fdf4" : statusMsg.type === "warning" ? "#fffbeb" : "#fef2f2",
-          border: `1px solid ${statusMsg.type === "success" ? "#bbf7d0" : statusMsg.type === "warning" ? "#fde68a" : "#fecaca"}`,
-          color: statusMsg.type === "success" ? "#166534" : statusMsg.type === "warning" ? "#92400e" : "#991b1b"
-        }}>
-          <div>{statusMsg.text}</div>
-          <button
-            onClick={() => setStatusMsg(null)}
-            style={{ background: "none", border: "none", color: "inherit", cursor: "pointer", fontSize: "16px", padding: "0 4px" }}
-          >
-            ✕
-          </button>
-        </div>
-      )}
 
       {selectedClient && !loading && quarantinedCategories.length > 0 && (
         <UnmappedPlCategoriesBanner

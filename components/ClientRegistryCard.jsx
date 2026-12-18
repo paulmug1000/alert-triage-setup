@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { useModalEscape } from "../hooks/useModalEscape";
+import { toast, dismissToast } from "../utils/toastManager";
 
 const STATUS_OPTIONS = [
   { value: "live", label: "Live" },
@@ -182,7 +183,13 @@ export default function ClientRegistryCard({ automationCommanderSheetId, onClien
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const setNotice = useCallback((msg) => {
+    if (!msg) {
+      dismissToast("client-registry");
+      return;
+    }
+    toast.success(msg, { id: "client-registry" });
+  }, []);
 
   useModalEscape(Boolean(showStatusModal), () => setShowStatusModal(false));
   useModalEscape(
@@ -673,9 +680,6 @@ export default function ClientRegistryCard({ automationCommanderSheetId, onClien
           </select>
           {renderStatusHelpButton()}
         </div>
-        {notice && (
-          <span style={{ fontSize: "12px", fontWeight: "600", color: "#166534" }}>{notice}</span>
-        )}
         {error && (
           <span style={{ fontSize: "12px", fontWeight: "600", color: "#dc2626" }}>{error}</span>
         )}

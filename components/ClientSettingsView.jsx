@@ -19,6 +19,7 @@ import {
   transformCrmRows,
 } from "../utils/crmPreviewHelpers";
 import { normalizeMaternityPolicy } from "../utils/salaryAdjustmentCore";
+import { toast, dismissToast } from "../utils/toastManager";
 
 const SECTIONS = [
   { id: "main", label: "Main", icon: "🏢", adminOnly: true },
@@ -433,7 +434,6 @@ export default function ClientSettingsView({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
-  const [saveSuccessMsg, setSaveSuccessMsg] = useState("");
   const [settings, setSettings] = useState(null);
   const isSettingsLoaded = Boolean(settings);
   const [initialSettingsSnapshot, setInitialSettingsSnapshot] = useState(null);
@@ -458,7 +458,6 @@ export default function ClientSettingsView({
   // Bank accounts fetch & modal state
   const [fetchingBankAccounts, setFetchingBankAccounts] = useState(false);
   const [bankAccountsError, setBankAccountsError] = useState("");
-  const [bankAccountsSuccess, setBankAccountsSuccess] = useState("");
   const [showBankModal, setShowBankModal] = useState(false);
   const [bankModalTarget, setBankModalTarget] = useState("cash"); // "cash" or "non-cash"
   const [potentialBankAccounts, setPotentialBankAccounts] = useState([]);
@@ -474,32 +473,20 @@ export default function ClientSettingsView({
   const [crmPreviewError, setCrmPreviewError] = useState("");
   const [pullingCrm, setPullingCrm] = useState(false);
   const [testingCrm, setTestingCrm] = useState(false);
-  const [crmTestSuccessMsg, setCrmTestSuccessMsg] = useState("");
-  const [crmTestErrorMsg, setCrmTestErrorMsg] = useState("");
   const [previewJobTab, setPreviewJobTab] = useState("confirmed"); // "confirmed" or "pipeline"
   const [checkingStatuses, setCheckingStatuses] = useState(false);
-  const [statusCheckMsg, setStatusCheckMsg] = useState("");
-  const [statusCheckError, setStatusCheckError] = useState("");
 
   // CRM Product lines checking
   const [checkingProductLines, setCheckingProductLines] = useState(false);
-  const [productLinesMsg, setProductLinesMsg] = useState("");
-  const [productLinesError, setProductLinesError] = useState("");
 
   // CRM Lead sources checking
   const [checkingLeadSources, setCheckingLeadSources] = useState(false);
-  const [leadSourcesMsg, setLeadSourcesMsg] = useState("");
-  const [leadSourcesError, setLeadSourcesError] = useState("");
 
   // Accounting Chart of accounts fetch
   const [fetchingCoa, setFetchingCoa] = useState(false);
-  const [coaMsg, setCoaMsg] = useState("");
-  const [coaError, setCoaError] = useState("");
 
   // Accounting P&L pull
   const [pullingPl, setPullingPl] = useState(false);
-  const [plMsg, setPlMsg] = useState("");
-  const [plError, setPlError] = useState("");
 
   // Settings search filter bar
   const [settingsSearchQuery, setSettingsSearchQuery] = useState("");
@@ -642,18 +629,8 @@ export default function ClientSettingsView({
       setPendingNavAction(() => () => {
         setSettings(null);
         setIsDirty(false);
-        setSaveSuccessMsg("");
         setErrorMsg("");
-        setStatusCheckMsg("");
-        setStatusCheckError("");
-        setProductLinesMsg("");
-        setProductLinesError("");
-        setLeadSourcesMsg("");
-        setLeadSourcesError("");
-        setCoaMsg("");
-        setCoaError("");
-        setPlMsg("");
-        setPlError("");
+        dismissToast("client-settings-save-error");
         setLastSyncedAt(null);
         loadedClientRef.current = null;
         crmPreviewLoadedClientRef.current = null;
@@ -668,18 +645,8 @@ export default function ClientSettingsView({
     // Clear old client settings immediately so they disappear while new client loads
     setSettings(null);
     setIsDirty(false);
-    setSaveSuccessMsg("");
     setErrorMsg("");
-    setStatusCheckMsg("");
-    setStatusCheckError("");
-    setProductLinesMsg("");
-    setProductLinesError("");
-    setLeadSourcesMsg("");
-    setLeadSourcesError("");
-    setCoaMsg("");
-    setCoaError("");
-    setPlMsg("");
-    setPlError("");
+    dismissToast("client-settings-save-error");
     setLastSyncedAt(null);
     loadedClientRef.current = null;
     crmPreviewLoadedClientRef.current = null;
@@ -694,8 +661,8 @@ export default function ClientSettingsView({
     if (managedClient?.clientName && managedClient.clientName !== selectedClientName) {
       setSettings(null);
       setIsDirty(false);
-      setSaveSuccessMsg("");
       setErrorMsg("");
+      dismissToast("client-settings-save-error");
       setLastSyncedAt(null);
       loadedClientRef.current = null;
       crmPreviewLoadedClientRef.current = null;
@@ -706,8 +673,8 @@ export default function ClientSettingsView({
       if (initialClientName && initialClientName !== selectedClientName && !managedClient) {
         setSettings(null);
         setIsDirty(false);
-        setSaveSuccessMsg("");
         setErrorMsg("");
+        dismissToast("client-settings-save-error");
         setLastSyncedAt(null);
         loadedClientRef.current = null;
         crmPreviewLoadedClientRef.current = null;
@@ -945,7 +912,8 @@ export default function ClientSettingsView({
 
     setLoading(true);
     setErrorMsg("");
-    setSaveSuccessMsg("");
+    dismissToast("client-settings-save");
+    dismissToast("client-settings-save-error");
 
     try {
       const q = new URLSearchParams({
@@ -1038,7 +1006,7 @@ export default function ClientSettingsView({
 
     setSaving(true);
     setErrorMsg("");
-    setSaveSuccessMsg("");
+    dismissToast("client-settings-save-error");
 
     try {
       const cleanSettings = stripReadOnlySettingsForSnapshot(settings);
@@ -1094,20 +1062,22 @@ export default function ClientSettingsView({
       const data = await res.json();
       if (data.success) {
         appGlobals?.invalidateCachedClientData?.(activeClientObj?.clientId);
-        setSaveSuccessMsg(effectiveIsAdmin ? "✓ All settings saved successfully to sheets and cache" : "All settings saved successfully");
+        toast.success(
+          effectiveIsAdmin ? "All settings saved successfully to sheets and cache" : "All settings saved successfully",
+          { id: "client-settings-save", duration: 4000 }
+        );
         setIsDirty(false);
         setInitialSettingsSnapshot(JSON.stringify(cleanSettings));
         setLastSyncedAt(data.savedAt || new Date().toISOString());
-        setTimeout(() => setSaveSuccessMsg(""), 4000);
         return true;
       } else {
         const msg = data.error || "Failed to save settings.";
-        setErrorMsg(effectiveIsAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+        toast.error(effectiveIsAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "client-settings-save-error" });
         return false;
       }
     } catch (err) {
       const msg = "Save error: " + err.message;
-      setErrorMsg(effectiveIsAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+      toast.error(effectiveIsAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "client-settings-save-error" });
       return false;
     } finally {
       setSaving(false);
@@ -1192,7 +1162,7 @@ export default function ClientSettingsView({
       }));
       setIsDirty(false);
       setErrorMsg("");
-      setSaveSuccessMsg("");
+      dismissToast("client-settings-save-error");
     } catch (err) {
       console.error("Failed to cancel changes:", err);
     }
@@ -1333,7 +1303,7 @@ export default function ClientSettingsView({
     setBankModalTarget(target);
     setFetchingBankAccounts(true);
     setBankAccountsError("");
-    setBankAccountsSuccess("");
+    dismissToast("client-settings-bank-accounts");
 
     try {
       const q = new URLSearchParams({
@@ -1407,7 +1377,10 @@ export default function ClientSettingsView({
         }
       }));
       setShowBankModal(false);
-      setBankAccountsSuccess(`Updated non-cash bank accounts list (${tempSelectedBankAccounts.length} selected). Remember to click "Save changes" to ${effectiveIsAdmin ? "persist to sheets" : "save your updates"}.`);
+      toast.info(
+        `Updated non-cash bank accounts list (${tempSelectedBankAccounts.length} selected). Remember to click "Save changes" to ${effectiveIsAdmin ? "persist to sheets" : "save your updates"}.`,
+        { id: "client-settings-bank-accounts", duration: 7000 }
+      );
     } else {
       updateSettingsField(prev => ({
         ...prev,
@@ -1418,7 +1391,10 @@ export default function ClientSettingsView({
         }
       }));
       setShowBankModal(false);
-      setBankAccountsSuccess(`Updated bank accounts list (${tempSelectedBankAccounts.length} selected). Remember to click "Save changes" to ${effectiveIsAdmin ? "persist to sheets" : "save your updates"}.`);
+      toast.info(
+        `Updated bank accounts list (${tempSelectedBankAccounts.length} selected). Remember to click "Save changes" to ${effectiveIsAdmin ? "persist to sheets" : "save your updates"}.`,
+        { id: "client-settings-bank-accounts", duration: 7000 }
+      );
     }
   };
 
@@ -1576,8 +1552,7 @@ export default function ClientSettingsView({
   const handlePullCrmData = async () => {
     if (!settings || !activeClientObj?.clientId) return;
     setPullingCrm(true);
-    setCrmTestSuccessMsg("");
-    setCrmTestErrorMsg("");
+    dismissToast("client-settings-crm-test");
 
     try {
       const res = await fetch("/api/client-settings", {
@@ -1618,11 +1593,12 @@ export default function ClientSettingsView({
         };
       });
 
-      setCrmTestSuccessMsg(data.message || `Pulled ${data.dealsPulled ?? 0} rows from CRM and refreshed field options.`);
-      setTimeout(() => setCrmTestSuccessMsg(""), 6000);
+      toast.success(
+        data.message || `Pulled ${data.dealsPulled ?? 0} rows from CRM and refreshed field options.`,
+        { id: "client-settings-crm-test", duration: 6000 }
+      );
     } catch (err) {
-      setCrmTestErrorMsg(err.message || "Failed to pull CRM data");
-      setTimeout(() => setCrmTestErrorMsg(""), 8000);
+      toast.error(err.message || "Failed to pull CRM data", { id: "client-settings-crm-test" });
     } finally {
       setPullingCrm(false);
     }
@@ -1631,8 +1607,7 @@ export default function ClientSettingsView({
   const handleTestCrmMappings = async () => {
     if (!settings || !activeClientObj?.clientId) return;
     setTestingCrm(true);
-    setCrmTestSuccessMsg("");
-    setCrmTestErrorMsg("");
+    dismissToast("client-settings-crm-test");
 
     try {
       const cleanSettings = stripReadOnlySettingsForSnapshot(settings);
@@ -1667,11 +1642,12 @@ export default function ClientSettingsView({
       setInitialSettingsSnapshot(JSON.stringify(cleanSettings));
       setIsDirty(false);
 
-      setCrmTestSuccessMsg(effectiveIsAdmin ? "✓ Settings applied and preview refreshed from Google Sheets!" : "Settings applied and preview refreshed");
-      setTimeout(() => setCrmTestSuccessMsg(""), 6000);
+      toast.success(
+        effectiveIsAdmin ? "Settings applied and preview refreshed from Google Sheets!" : "Settings applied and preview refreshed",
+        { id: "client-settings-crm-test", duration: 6000 }
+      );
     } catch (err) {
-      setCrmTestErrorMsg(err.message || "Failed to test CRM mappings");
-      setTimeout(() => setCrmTestErrorMsg(""), 8000);
+      toast.error(err.message || "Failed to test CRM mappings", { id: "client-settings-crm-test" });
     } finally {
       setTestingCrm(false);
     }
@@ -1680,8 +1656,7 @@ export default function ClientSettingsView({
   const handleCheckCrmStatuses = async () => {
     if (!settings) return;
     setCheckingStatuses(true);
-    setStatusCheckMsg("");
-    setStatusCheckError("");
+    dismissToast("client-settings-crm-statuses");
 
     try {
       const candidateStatuses = [];
@@ -1731,8 +1706,10 @@ export default function ClientSettingsView({
       }
 
       if (candidateStatuses.length === 0) {
-        setStatusCheckMsg("No opportunities or statuses found in CRM data.");
-        setTimeout(() => setStatusCheckMsg(""), 6000);
+        toast.info("No opportunities or statuses found in CRM data.", {
+          id: "client-settings-crm-statuses",
+          duration: 6000,
+        });
         return;
       }
 
@@ -1770,15 +1747,21 @@ export default function ClientSettingsView({
       }));
 
       if (addedCount > 0) {
-        setStatusCheckMsg(`✓ Found ${candidateStatuses.length} statuses in CRM data (${addedCount} new added).`);
+        toast.success(
+          `Found ${candidateStatuses.length} statuses in CRM data (${addedCount} new added).`,
+          { id: "client-settings-crm-statuses", duration: 6000 }
+        );
       } else {
-        setStatusCheckMsg(`✓ All ${candidateStatuses.length} statuses from CRM data are already in the list.`);
+        toast.success(
+          `All ${candidateStatuses.length} statuses from CRM data are already in the list.`,
+          { id: "client-settings-crm-statuses", duration: 6000 }
+        );
       }
-      setTimeout(() => setStatusCheckMsg(""), 6000);
     } catch (err) {
       console.error("Error checking CRM statuses:", err);
-      setStatusCheckError("Error checking CRM statuses: " + (err.message || String(err)));
-      setTimeout(() => setStatusCheckError(""), 8000);
+      toast.error("Error checking CRM statuses: " + (err.message || String(err)), {
+        id: "client-settings-crm-statuses",
+      });
     } finally {
       setCheckingStatuses(false);
     }
@@ -1877,8 +1860,7 @@ export default function ClientSettingsView({
   const handleCheckCrmProductLines = async () => {
     if (!settings) return;
     setCheckingProductLines(true);
-    setProductLinesMsg("");
-    setProductLinesError("");
+    dismissToast("client-settings-crm-product-lines");
 
     try {
       const candidateList = [];
@@ -1918,8 +1900,10 @@ export default function ClientSettingsView({
       }
 
       if (candidateList.length === 0) {
-        setProductLinesMsg("No product lines found in CRM data.");
-        setTimeout(() => setProductLinesMsg(""), 6000);
+        toast.info("No product lines found in CRM data.", {
+          id: "client-settings-crm-product-lines",
+          duration: 6000,
+        });
         return;
       }
 
@@ -1955,15 +1939,21 @@ export default function ClientSettingsView({
       }));
 
       if (addedCount > 0) {
-        setProductLinesMsg(`✓ Found ${candidateList.length} product lines in CRM (${addedCount} new added).`);
+        toast.success(
+          `Found ${candidateList.length} product lines in CRM (${addedCount} new added).`,
+          { id: "client-settings-crm-product-lines", duration: 6000 }
+        );
       } else {
-        setProductLinesMsg(`✓ All ${candidateList.length} product lines from CRM data are already in the list.`);
+        toast.success(
+          `All ${candidateList.length} product lines from CRM data are already in the list.`,
+          { id: "client-settings-crm-product-lines", duration: 6000 }
+        );
       }
-      setTimeout(() => setProductLinesMsg(""), 6000);
     } catch (err) {
       console.error("Error checking CRM product lines:", err);
-      setProductLinesError("Failed to check CRM product lines: " + (err.message || String(err)));
-      setTimeout(() => setProductLinesError(""), 8000);
+      toast.error("Failed to check CRM product lines: " + (err.message || String(err)), {
+        id: "client-settings-crm-product-lines",
+      });
     } finally {
       setCheckingProductLines(false);
     }
@@ -1972,8 +1962,7 @@ export default function ClientSettingsView({
   const handleCheckCrmLeadSources = async () => {
     if (!settings) return;
     setCheckingLeadSources(true);
-    setLeadSourcesMsg("");
-    setLeadSourcesError("");
+    dismissToast("client-settings-crm-lead-sources");
 
     try {
       const candidateList = [];
@@ -2013,8 +2002,10 @@ export default function ClientSettingsView({
       }
 
       if (candidateList.length === 0) {
-        setLeadSourcesMsg("No lead sources found in CRM data.");
-        setTimeout(() => setLeadSourcesMsg(""), 6000);
+        toast.info("No lead sources found in CRM data.", {
+          id: "client-settings-crm-lead-sources",
+          duration: 6000,
+        });
         return;
       }
 
@@ -2050,15 +2041,21 @@ export default function ClientSettingsView({
       }));
 
       if (addedCount > 0) {
-        setLeadSourcesMsg(`✓ Found ${candidateList.length} lead sources in CRM (${addedCount} new added).`);
+        toast.success(
+          `Found ${candidateList.length} lead sources in CRM (${addedCount} new added).`,
+          { id: "client-settings-crm-lead-sources", duration: 6000 }
+        );
       } else {
-        setLeadSourcesMsg(`✓ All ${candidateList.length} lead sources from CRM data are already in the list.`);
+        toast.success(
+          `All ${candidateList.length} lead sources from CRM data are already in the list.`,
+          { id: "client-settings-crm-lead-sources", duration: 6000 }
+        );
       }
-      setTimeout(() => setLeadSourcesMsg(""), 6000);
     } catch (err) {
       console.error("Error checking CRM lead sources:", err);
-      setLeadSourcesError("Failed to check CRM lead sources: " + (err.message || String(err)));
-      setTimeout(() => setLeadSourcesError(""), 8000);
+      toast.error("Failed to check CRM lead sources: " + (err.message || String(err)), {
+        id: "client-settings-crm-lead-sources",
+      });
     } finally {
       setCheckingLeadSources(false);
     }
@@ -2067,8 +2064,7 @@ export default function ClientSettingsView({
   const handleFetchChartOfAccounts = async () => {
     if (!activeClientObj?.clientId) return;
     setFetchingCoa(true);
-    setCoaMsg("");
-    setCoaError("");
+    dismissToast("client-settings-coa");
 
     try {
       const res = await fetch("/api/client-settings", {
@@ -2098,12 +2094,15 @@ export default function ClientSettingsView({
         };
       });
 
-      setCoaMsg(`✓ Refreshed ${updatedAccounts.length} accounts from Chart of Accounts.`);
-      setTimeout(() => setCoaMsg(""), 6000);
+      toast.success(`Refreshed ${updatedAccounts.length} accounts from Chart of Accounts.`, {
+        id: "client-settings-coa",
+        duration: 6000,
+      });
     } catch (err) {
       console.error("Error refreshing chart of accounts:", err);
-      setCoaError("Failed to fetch chart of accounts: " + (err.message || String(err)));
-      setTimeout(() => setCoaError(""), 8000);
+      toast.error("Failed to fetch chart of accounts: " + (err.message || String(err)), {
+        id: "client-settings-coa",
+      });
     } finally {
       setFetchingCoa(false);
     }
@@ -2112,8 +2111,7 @@ export default function ClientSettingsView({
   const handlePullFreshPL = async () => {
     if (!activeClientObj?.clientId) return;
     setPullingPl(true);
-    setPlMsg("");
-    setPlError("");
+    dismissToast("client-settings-pl");
 
     try {
       const res = await fetch("/api/client-settings", {
@@ -2144,12 +2142,15 @@ export default function ClientSettingsView({
         };
       });
 
-      setPlMsg(`✓ Successfully pulled ${updatedCategories.length} categories from P&L.`);
-      setTimeout(() => setPlMsg(""), 6000);
+      toast.success(`Successfully pulled ${updatedCategories.length} categories from P&L.`, {
+        id: "client-settings-pl",
+        duration: 6000,
+      });
     } catch (err) {
       console.error("Error pulling P&L:", err);
-      setPlError("Failed to pull P&L: " + (err.message || String(err)));
-      setTimeout(() => setPlError(""), 8000);
+      toast.error("Failed to pull P&L: " + (err.message || String(err)), {
+        id: "client-settings-pl",
+      });
     } finally {
       setPullingPl(false);
     }
@@ -2642,11 +2643,6 @@ export default function ClientSettingsView({
       {errorMsg && (
         <div style={{ background: "#FEE2E2", border: "1px solid #FECACA", color: "#991B1B", padding: "10px 14px", borderRadius: "8px", fontSize: "13px", marginBottom: "16px" }}>
           {errorMsg}
-        </div>
-      )}
-      {saveSuccessMsg && (
-        <div style={{ background: "#DCFCE7", border: "1px solid #BBF7D0", color: "#166534", padding: "10px 14px", borderRadius: "8px", fontSize: "13px", fontWeight: "600", marginBottom: "16px" }}>
-          {saveSuccessMsg}
         </div>
       )}
 
@@ -4306,13 +4302,6 @@ export default function ClientSettingsView({
                       </div>
                     )}
 
-                    {bankAccountsSuccess && (
-                      <div style={{ background: "#F0FDF4", border: "1px solid #86EFAC", borderRadius: "6px", padding: "10px 12px", fontSize: "12px", color: "#166534", marginBottom: "14px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                        <span>✓ {bankAccountsSuccess}</span>
-                        <button type="button" onClick={() => setBankAccountsSuccess("")} style={{ background: "none", border: "none", color: "#166534", cursor: "pointer", fontWeight: "bold" }}>✕</button>
-                      </div>
-                    )}
-
                     {/* ── Sub-section 1: Cash bank accounts ── */}
                     <div data-setting-id="setting-accounting-cashBankAccounts" style={{ marginBottom: "24px", ...settingHighlightStyle("setting-accounting-cashBankAccounts") }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px", marginBottom: "14px" }}>
@@ -4931,16 +4920,6 @@ export default function ClientSettingsView({
                             ? "Select categories from your Chart of Accounts to track contractors and other pass-through outgoings."
                             : "Select categories from your Chart of Accounts to track contractor outgoings."}
                         </p>
-                        {coaMsg && (
-                          <div style={{ marginTop: "4px", fontSize: "12px", color: "#166534", fontWeight: "600" }}>
-                            {coaMsg}
-                          </div>
-                        )}
-                        {coaError && (
-                          <div style={{ marginTop: "4px", fontSize: "12px", color: "#DC2626", fontWeight: "600" }}>
-                            {coaError}
-                          </div>
-                        )}
                       </div>
 
                       <button
@@ -5025,16 +5004,6 @@ export default function ClientSettingsView({
                         <p style={{ margin: 0, fontSize: "12px", color: "#64748B" }}>
                           Assign categories from your P&amp;L into Pulse financial categories. Each P&amp;L category can only be selected once.
                         </p>
-                        {plMsg && (
-                          <div style={{ marginTop: "4px", fontSize: "12px", color: "#166534", fontWeight: "600" }}>
-                            {plMsg}
-                          </div>
-                        )}
-                        {plError && (
-                          <div style={{ marginTop: "4px", fontSize: "12px", color: "#DC2626", fontWeight: "600" }}>
-                            {plError}
-                          </div>
-                        )}
                       </div>
 
                       <button
@@ -5160,19 +5129,6 @@ export default function ClientSettingsView({
               {/* ── 4. CRM (MERGED) ─────────────────────────────────────────── */}
               {activeSection === "crm" && (
                 <div>
-                  {/* Global Feedback for CRM tests */}
-                  {crmTestSuccessMsg && (
-                    <div style={{ background: "#F0FDF4", border: "1px solid #86EFAC", borderRadius: "6px", padding: "10px 14px", fontSize: "13px", color: "#166534", marginBottom: "18px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                      <span>{crmTestSuccessMsg}</span>
-                      <button type="button" onClick={() => setCrmTestSuccessMsg("")} style={{ background: "none", border: "none", color: "#166534", cursor: "pointer", fontWeight: "bold" }}>✕</button>
-                    </div>
-                  )}
-                  {crmTestErrorMsg && (
-                    <div style={{ background: "#FEF2F2", border: "1px solid #FCA5A5", borderRadius: "6px", padding: "10px 14px", fontSize: "13px", color: "#B91C1C", marginBottom: "18px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                      <span>{crmTestErrorMsg}</span>
-                      <button type="button" onClick={() => setCrmTestErrorMsg("")} style={{ background: "none", border: "none", color: "#B91C1C", cursor: "pointer", fontWeight: "bold" }}>✕</button>
-                    </div>
-                  )}
                   {crmPreviewError && (
                     <div style={{ background: "#FEF2F2", border: "1px solid #FCA5A5", borderRadius: "6px", padding: "10px 14px", fontSize: "13px", color: "#B91C1C", marginBottom: "18px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                       <span>{crmPreviewError}</span>
@@ -6129,16 +6085,6 @@ export default function ClientSettingsView({
                       <div style={{ display: "flex", gap: "10px", marginTop: "4px" }}>
                         {renderCellRef("KeyInfo!L32:N75")}
                       </div>
-                      {statusCheckMsg && (
-                        <div style={{ marginTop: "6px", fontSize: "12px", color: "#166534", fontWeight: "600" }}>
-                          {statusCheckMsg}
-                        </div>
-                      )}
-                      {statusCheckError && (
-                        <div style={{ marginTop: "6px", fontSize: "12px", color: "#DC2626", fontWeight: "600" }}>
-                          {statusCheckError}
-                        </div>
-                      )}
                     </div>
 
                     <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -6508,16 +6454,6 @@ export default function ClientSettingsView({
                             {renderAdminNote("jobs.productLineMappings")}
                           </div>
                           {renderCellRef("KeyInfo!E23:F62")}
-                          {productLinesMsg && (
-                            <div style={{ marginTop: "4px", fontSize: "12px", color: "#166534", fontWeight: "600" }}>
-                              {productLinesMsg}
-                            </div>
-                          )}
-                          {productLinesError && (
-                            <div style={{ marginTop: "4px", fontSize: "12px", color: "#DC2626", fontWeight: "600" }}>
-                              {productLinesError}
-                            </div>
-                          )}
                         </div>
 
                         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -6692,16 +6628,6 @@ export default function ClientSettingsView({
                             {renderAdminNote("jobs.leadSourceMappings")}
                           </div>
                           {renderCellRef("KeyInfo!I32:J75")}
-                          {leadSourcesMsg && (
-                            <div style={{ marginTop: "4px", fontSize: "12px", color: "#166534", fontWeight: "600" }}>
-                              {leadSourcesMsg}
-                            </div>
-                          )}
-                          {leadSourcesError && (
-                            <div style={{ marginTop: "4px", fontSize: "12px", color: "#DC2626", fontWeight: "600" }}>
-                              {leadSourcesError}
-                            </div>
-                          )}
                         </div>
 
                         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>

@@ -60,6 +60,7 @@ export default async function handler(req, res) {
     endClientName,
     isVariableRetainerSeries,
     seriesName,
+    crmOverride = false,
   } = req.body || {};
 
   const parsedRow = parseInt(rowNumber, 10);
@@ -75,6 +76,7 @@ export default async function handler(req, res) {
   let verifiedClientName = "";
   let directHandled = false;
   const isPortalAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
+  const allowAdminCrmOverride = Boolean(isPortalAdmin && !isReadOnlySession(sessionUser) && crmOverride === true);
   try {
     sheets = await getSheetsClient();
 
@@ -104,7 +106,7 @@ export default async function handler(req, res) {
         targetTab: expectedTabCanonical,
         jobUuid: jobUuid || null,
         rowNum: !isNaN(parsedRow) && parsedRow >= 2 ? parsedRow : null,
-        checkCrmGuard: true,
+        ...(allowAdminCrmOverride ? { checkCrmGuard: false } : { checkCrmGuard: true }),
         expectedEndClientName: endClientName || "",
         expectedJobName: jobName || "",
       });
@@ -181,7 +183,7 @@ export default async function handler(req, res) {
           rowNum: !isNaN(parsedRow) && parsedRow >= 2 ? parsedRow : null,
           seriesName: seriesName || jobName || "",
           endClientName: endClientName || "",
-          checkCrmGuard: true,
+          ...(allowAdminCrmOverride ? { checkCrmGuard: false } : { checkCrmGuard: true }),
         });
         if (directVarDel?.blockedByCrmGuard) {
           const rawBlocked = directVarDel.error || "Cannot delete a CRM-linked retainer directly.";

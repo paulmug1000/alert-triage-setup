@@ -7,7 +7,6 @@ export function useSettings() {
   const [settingsEditDaily, setSettingsEditDaily] = useState(30);
   const [settingsEditAnomaly, setSettingsEditAnomaly] = useState(15);
   const [settingsSaving, setSettingsSaving] = useState(false);
-  const [settingsSaveMsg, setSettingsSaveMsg] = useState("");
 
   const [sweepSchedule, setSweepSchedule] = useState(null);
   const [sweepScheduleLoading, setSweepScheduleLoading] = useState(false);
@@ -173,7 +172,6 @@ export function useSettings() {
     settingsData, setSettingsData, settingsLoading, setSettingsLoading,
     settingsEditHourly, setSettingsEditHourly, settingsEditDaily, setSettingsEditDaily,
     settingsEditAnomaly, setSettingsEditAnomaly, settingsSaving, setSettingsSaving,
-    settingsSaveMsg, setSettingsSaveMsg,
     sweepSchedule, setSweepSchedule, sweepScheduleLoading, setSweepScheduleLoading,
     sweepScheduleLoaded, setSweepScheduleLoaded, sweepFrequencySaving, setSweepFrequencySaving,
     flagSweepLog, setFlagSweepLog, flagSweepLogLoading, setFlagSweepLogLoading,

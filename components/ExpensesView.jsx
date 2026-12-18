@@ -21,6 +21,7 @@ import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { resolveSpreadsheetKeyAction, findNextGridCoordinate, scrollGridCellIntoView } from "../utils/spreadsheetNav";
 import { evaluatePmaExpenseFyRelevance, normalizeOutgoingMatchName } from "../utils/outgoingFyVisibilityHelpers";
+import { toast } from "../utils/toastManager";
 
 const getExpRowKey = (e) => (e?.outgoingItemUuid ? `uuid:${e.outgoingItemUuid}` : `row:${e?.sheetRow}`);
 
@@ -1143,7 +1144,6 @@ export default function ExpensesView({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
-  const [saveSuccessMsg, setSaveSuccessMsg] = useState("");
   const [saveStatus, setSaveStatus] = useState("idle"); // "idle" | "saving" | "saved" | "error"
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
 
@@ -1481,8 +1481,7 @@ export default function ExpensesView({
   });
 
   const showSuccess = useCallback((msg) => {
-    setSaveSuccessMsg(msg);
-    setTimeout(() => setSaveSuccessMsg(""), 4000);
+    toast.success(msg, { id: "expenses-save-success", duration: 4000 });
   }, []);
 
   // Filtered clients list
@@ -4345,22 +4344,6 @@ export default function ExpensesView({
           >
             ✕
           </button>
-        </div>
-      )}
-
-      {selectedClient && saveSuccessMsg && (
-        <div
-          style={{
-            background: "#f0fdf4",
-            border: "1px solid #bbf7d0",
-            color: "#15803d",
-            padding: "10px 14px",
-            borderRadius: "6px",
-            fontSize: "13px",
-            marginBottom: "16px",
-          }}
-        >
-          ✓ {saveSuccessMsg}
         </div>
       )}
 

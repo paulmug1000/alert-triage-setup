@@ -617,7 +617,7 @@ export function MonthViewSkeleton() {
 /**
  * Composite Skeleton for the Cashflow Forecast View.
  */
-export function CashflowSkeleton() {
+export function CashflowSkeleton({ showKpis = true } = {}) {
   return (
     <div data-pulse-skeleton="true" style={{ width: "100%", maxWidth: "1440px", margin: "0 auto", padding: "0 12px 3rem" }}>
       {/* Top Action Bar */}
@@ -629,9 +629,10 @@ export function CashflowSkeleton() {
         </div>
       </div>
 
-      {/* Top 3 Summary KPI Cards */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "16px", marginBottom: "24px" }}>
-        {[1, 2, 3].map((card) => (
+      {/* Top 4 Summary KPI Cards */}
+      {showKpis && (
+      <div className="cashflow-kpi-strip" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "16px", marginBottom: "24px" }}>
+        {[1, 2, 3, 4].map((card) => (
           <SkeletonCard key={card} padding="18px 20px">
             <Skeleton width="45%" height="12px" style={{ marginBottom: "10px" }} />
             <Skeleton width="70%" height="26px" style={{ marginBottom: "8px" }} />
@@ -639,6 +640,7 @@ export function CashflowSkeleton() {
           </SkeletonCard>
         ))}
       </div>
+      )}
 
       {/* Large Cashflow Multi-Week Table */}
       <SkeletonCard padding="0" style={{ overflow: "hidden" }}>
@@ -689,7 +691,7 @@ export function CashflowSkeleton() {
 /**
  * Composite Skeleton for Budget Variance / Budget View.
  */
-export function BudgetSkeleton() {
+export function BudgetSkeleton({ showKpis = true } = {}) {
   return (
     <div data-pulse-skeleton="true" style={{ width: "100%", maxWidth: "1440px", margin: "0 auto", padding: "0 12px 3rem" }}>
       {/* Top Action Bar */}
@@ -702,6 +704,7 @@ export function BudgetSkeleton() {
       </div>
 
       {/* KPI Cards */}
+      {showKpis && (
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "16px", marginBottom: "20px" }}>
         {[1, 2, 3, 4].map((i) => (
           <SkeletonCard key={i} padding="16px 20px">
@@ -711,6 +714,7 @@ export function BudgetSkeleton() {
           </SkeletonCard>
         ))}
       </div>
+      )}
 
       {/* Budget Table */}
       <SkeletonTable rows={12} columns={6} colWidths={["28%", "14%", "14%", "14%", "15%", "15%"]} />
@@ -721,7 +725,7 @@ export function BudgetSkeleton() {
 /**
  * Composite Skeleton for Performance Views (FY, YTD, Scenarios).
  */
-export function PerformanceSkeleton({ isYtd = false }) {
+export function PerformanceSkeleton({ isYtd = false, showKpis = true } = {}) {
   return (
     <div data-pulse-skeleton="true" style={{ width: "100%", maxWidth: "1440px", margin: "0 auto", padding: "0 12px 3rem" }}>
       {/* Top Action Bar */}
@@ -734,7 +738,8 @@ export function PerformanceSkeleton({ isYtd = false }) {
       </div>
 
       {/* 4 Summary Stat Cards */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "16px", marginBottom: "20px" }}>
+      {showKpis && (
+      <div className="portal-kpi-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "16px", marginBottom: "20px" }}>
         {[1, 2, 3, 4].map((i) => (
           <SkeletonCard key={i} padding="18px 20px">
             <Skeleton width="55%" height="12px" style={{ marginBottom: "8px" }} />
@@ -743,6 +748,7 @@ export function PerformanceSkeleton({ isYtd = false }) {
           </SkeletonCard>
         ))}
       </div>
+      )}
 
       {/* Trajectory Chart Card */}
       <SkeletonCard padding="20px 24px" style={{ marginBottom: "20px" }}>

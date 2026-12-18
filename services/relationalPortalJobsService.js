@@ -45,6 +45,10 @@ import {
   splitEntityFormulasAndNotes,
   syncJobBridgeLayoutAfterDirectWrite,
 } from "./phase8BridgeLayoutService.js";
+import {
+  detectJobFormulaConflicts_,
+  buildFormulaOverrideWarningResponse,
+} from "./formulaOverrideHelper.js";
 import { getJobExternalSheetLinks } from "./externalSheetLinksService.js";
 import { getToleranceValues } from "./sharedHelpers.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
@@ -835,6 +839,7 @@ export async function savePortalJobDirect({
   canOverrideCrm = false,
   crmOverride = false,
   crmOverrideNote = "",
+  confirmFormulaOverride = false,
   userEmail = "",
   userRole = "",
   skipRecordStageOverride = false,
@@ -1079,6 +1084,8 @@ export async function savePortalJobDirect({
           { key: "leadSrc", hasInput: job.leadSource !== undefined, nextVal: job.leadSource, prevVal: sourceJob.lead_source ?? "" },
           { key: "prodLine", hasInput: job.productLine !== undefined, nextVal: job.productLine, prevVal: sourceJob.product_line ?? "" },
           { key: "projectRetainer", hasInput: job.projectRetainer !== undefined, nextVal: job.projectRetainer, prevVal: sourceJob.job_type ?? "" },
+          { key: "externalCosts", hasInput: isJobCosting && job.externalCosts !== undefined, nextVal: job.externalCosts, prevVal: sourceJob.jc_external_costs ?? "" },
+          { key: "vat", hasInput: job.vat !== undefined, nextVal: job.vat, prevVal: sourceJob.vat_applicable ?? "Yes" },
         ];
         const changedLocked = {};
         for (const pair of candidatePairs) {
@@ -1101,6 +1108,55 @@ export async function savePortalJobDirect({
           }
         }
       }
+    }
+  }
+
+  if (!isNewJobFlag && sourceJob && !isSheetChange && !confirmFormulaOverride) {
+    const fRowNum = sourceJob.sheet_row_num || null;
+    const fUpdates = [];
+    if (job.client !== undefined) fUpdates.push({ colLetters: "A", rowNum: fRowNum, rowOffset: 0, value: job.client });
+    if (job.jobName !== undefined) fUpdates.push({ colLetters: "B", rowNum: fRowNum, rowOffset: 0, value: job.jobName });
+    if (job.projectCode !== undefined) fUpdates.push({ colLetters: "C", rowNum: fRowNum, rowOffset: 0, value: job.projectCode });
+    if (job.dateConfirmed !== undefined) fUpdates.push({ colLetters: "D", rowNum: fRowNum, rowOffset: 0, value: job.dateConfirmed });
+    if (job.leadSource !== undefined) fUpdates.push({ colLetters: "E", rowNum: fRowNum, rowOffset: 0, value: job.leadSource });
+    if (job.revenue !== undefined || job.jobRevenue !== undefined) {
+      fUpdates.push({ colLetters: isJobCosting ? "I" : "AG", rowNum: fRowNum, rowOffset: 0, value: job.revenue ?? job.jobRevenue });
+    }
+    if (isJobCosting) {
+      if (job.contractorCosts !== undefined) fUpdates.push({ colLetters: "K", rowNum: fRowNum, rowOffset: 0, value: job.contractorCosts });
+      if (job.externalCosts !== undefined) fUpdates.push({ colLetters: "Q", rowNum: fRowNum, rowOffset: 0, value: job.externalCosts });
+    } else if (job.directCosts !== undefined) {
+      fUpdates.push({ colLetters: "AH", rowNum: fRowNum, rowOffset: 0, value: job.directCosts });
+    }
+    if (expectedSourceTab === "Confirmed" && job.rechargedExpenses !== undefined) {
+      fUpdates.push({ colLetters: "R", rowNum: fRowNum, rowOffset: 0, value: job.rechargedExpenses });
+    }
+    if (job.vat !== undefined) fUpdates.push({ colLetters: "AI", rowNum: fRowNum, rowOffset: 0, value: job.vat });
+    if (job.projectRetainer !== undefined) fUpdates.push({ colLetters: "AJ", rowNum: fRowNum, rowOffset: 0, value: job.projectRetainer });
+    if (job.productLine !== undefined) fUpdates.push({ colLetters: "AK", rowNum: fRowNum, rowOffset: 0, value: job.productLine });
+    if (job.startDate !== undefined) fUpdates.push({ colLetters: isJobCosting ? "F" : "AL", rowNum: fRowNum, rowOffset: 0, value: job.startDate });
+    if (job.endDate !== undefined || job.noEndDate !== undefined) {
+      fUpdates.push({ colLetters: isJobCosting ? "G" : "AM", rowNum: fRowNum, rowOffset: 0, value: job.noEndDate ? NO_END_DATE_SHEET_VALUE : job.endDate });
+    }
+    if (expectedSourceTab === "Pipeline" && job.likelihood !== undefined) {
+      fUpdates.push({ colLetters: isJobCosting ? "J" : "AN", rowNum: fRowNum, rowOffset: 0, value: job.likelihood });
+    }
+    const { conflicts } = detectJobFormulaConflicts_({
+      job: sourceJob,
+      tabName: expectedSourceTab,
+      updates: fUpdates,
+      isJobCosting,
+    });
+    if (conflicts.length > 0) {
+      const warnResp = buildFormulaOverrideWarningResponse({ conflicts, isSysAdmin: isAdmin });
+      return {
+        handled: true,
+        statusCode: 409,
+        success: false,
+        requiresFormulaOverride: true,
+        formulaConflicts: warnResp.formulaConflicts || [],
+        error: warnResp.error,
+      };
     }
   }
 
@@ -2030,6 +2086,17 @@ export async function savePortalJobDirect({
   if (isSheetChange && sourceJob?.id) {
     const oldSeriesId = sourceJob.retainer_series_id;
     await relinkPulseNotesJobIdDirect_(supabase, sbCtx, sourceJob.id, savedJobId);
+    const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
+    await relinkCommissionsForJobTransition({
+      supabase,
+      clientId: sbCtx.clientId,
+      fromJobId: sourceJob.id,
+      fromRetainerSeriesId: oldSeriesId || null,
+      toJobId: savedJobId,
+      toRetainerSeriesId: persistRes.savedJob?.retainer_series_id || null,
+      toTabType: sheetName === "Pipeline" ? "pipeline" : "confirmed",
+      clearRetainerSeriesIfAbsent: true,
+    }).catch(() => { });
     await supabase.from("pulse_jobs").delete().eq("id", sourceJob.id).eq("client_id", sbCtx.clientId);
     await cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, oldSeriesId);
   }
@@ -2292,6 +2359,7 @@ export async function confirmPortalJobDirect({
   canOverrideCrm = false,
   crmOverride = false,
   crmOverrideNote = "",
+  confirmFormulaOverride = false,
   userEmail = "",
   userRole = "",
   skipRecordStageOverride = false,
@@ -2850,6 +2918,7 @@ export async function unconfirmPortalJobDirect({
   canOverrideCrm = false,
   crmOverride = false,
   crmOverrideNote = "",
+  confirmFormulaOverride = false,
   userEmail = "",
   userRole = "",
   skipRecordStageOverride = false,

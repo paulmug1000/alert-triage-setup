@@ -12,6 +12,7 @@ import PmaClientNoteBadge from "./PmaClientNoteBadge";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { toast, dismissToast } from "../utils/toastManager";
 import { SalaryIncreasesModal } from "./budget/BudgetSalaryModals";
 import OneOffBonusesModal from "./salaries/OneOffBonusesModal";
 import TemporaryAdjustmentsModal from "./salaries/TemporaryAdjustmentsModal";
@@ -380,7 +381,6 @@ export default function SalariesView({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
-  const [saveSuccessMsg, setSaveSuccessMsg] = useState("");
 
   // Month & FY View Controls
   const [selectedMonthIndices, setSelectedMonthIndices] = useState(() => [salariesData?.defaultMonthIndex ?? 0]);
@@ -442,18 +442,15 @@ export default function SalariesView({
   const [psReleaseInput, setPsReleaseInput] = useState("");
   const [savingPsRelease, setSavingPsRelease] = useState(false);
   const [psReleaseError, setPsReleaseError] = useState("");
-  const [psReleaseSuccess, setPsReleaseSuccess] = useState("");
   const [psReleaseEditorOpenYm, setPsReleaseEditorOpenYm] = useState("");
   const [eaEditorOpenYm, setEaEditorOpenYm] = useState("");
   const [eaInputVal, setEaInputVal] = useState("");
   const [savingEaActual, setSavingEaActual] = useState(false);
   const [eaError, setEaError] = useState("");
-  const [eaSuccess, setEaSuccess] = useState("");
   const [statRecovEditorOpenYm, setStatRecovEditorOpenYm] = useState("");
   const [statRecovInputVal, setStatRecovInputVal] = useState("");
   const [savingStatRecovActual, setSavingStatRecovActual] = useState(false);
   const [statRecovError, setStatRecovError] = useState("");
-  const [statRecovSuccess, setStatRecovSuccess] = useState("");
   const [dividendDragState, setDividendDragState] = useState(null); // { sheetRow, startIdx, currentIdx, sourceValue, colLetters }
   const [dividendSaveStatus, setDividendSaveStatus] = useState("idle"); // "idle" | "saving" | "saved" | "error"
   const [dividendSaveError, setDividendSaveError] = useState("");
@@ -495,6 +492,7 @@ export default function SalariesView({
     }
     setDividendSaveStatus("idle");
     setDividendSaveError("");
+    dismissToast("salaries-dividend-error");
     setPendingDividendCells(new Set());
     setRecentlySavedDividendCells(new Set());
     setEditingActuals(null);
@@ -508,12 +506,10 @@ export default function SalariesView({
     setEaEditorOpenYm("");
     setEaInputVal("");
     setEaError("");
-    setEaSuccess("");
     setTempAdjustmentsOpen(null);
     setStatRecovEditorOpenYm("");
     setStatRecovInputVal("");
     setStatRecovError("");
-    setStatRecovSuccess("");
     setActiveDivCell(null);
     setInlineDivEdit(null);
   }, [selectedClientKey]);
@@ -788,8 +784,7 @@ export default function SalariesView({
 
   // Flash success message helper
   const showSuccess = (msg) => {
-    setSaveSuccessMsg(msg);
-    setTimeout(() => setSaveSuccessMsg(""), 4000);
+    toast.success(msg, { id: "salaries-save-success", duration: 4000 });
   };
 
   // ── SAVE EMPLOYEE HANDLER ──────────────────────────────────────────────────
@@ -892,6 +887,7 @@ export default function SalariesView({
     setEditingDividendPct(false);
     setSavingDividendPct(true);
     setDividendSaveError("");
+    dismissToast("salaries-dividend-error");
     setError(null);
     lastFailedDividendActionRef.current = null;
     setDividendSaveStatus("saving");
@@ -978,6 +974,7 @@ export default function SalariesView({
       lastFailedDividendActionRef.current = { type: "pct", deliveryPct: nextPct };
       const errMsg = err.message || "Error saving delivery %";
       setDividendSaveError(errMsg);
+      toast.error(errMsg, { id: "salaries-dividend-error" });
       setDividendSaveStatus("error");
       setError(errMsg);
     } finally {
@@ -1037,6 +1034,7 @@ export default function SalariesView({
 
     setEditingDividendMonth(null);
     setDividendSaveError("");
+    dismissToast("salaries-dividend-error");
     setError(null);
     lastFailedDividendActionRef.current = null;
     setDividendSaveStatus("saving");
@@ -1149,6 +1147,7 @@ export default function SalariesView({
       };
       const errMsg = err.message || "Error saving dividend amount";
       setDividendSaveError(errMsg);
+      toast.error(errMsg, { id: "salaries-dividend-error" });
       setDividendSaveStatus("error");
       setError(errMsg);
     }
@@ -1694,7 +1693,7 @@ export default function SalariesView({
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to zero out employee amounts");
       }
-      setSaveSuccessMsg(`Zeroed out ${ea.name} for ${currentMonth.label}.`);
+      showSuccess(`Zeroed out ${ea.name} for ${currentMonth.label}.`);
       fetchSalaries(selectedClient, true, true);
     } catch (err) {
       setError(err.message || "Failed to zero out employee amounts");
@@ -2464,22 +2463,6 @@ export default function SalariesView({
           >
             ✕
           </button>
-        </div>
-      )}
-
-      {selectedClient && saveSuccessMsg && (
-        <div
-          style={{
-            background: "#f0fdf4",
-            border: "1px solid #bbf7d0",
-            color: "#15803d",
-            padding: "10px 14px",
-            borderRadius: "6px",
-            fontSize: "13px",
-            marginBottom: "16px",
-          }}
-        >
-          ✓ {saveSuccessMsg}
         </div>
       )}
 
@@ -4336,7 +4319,6 @@ export default function SalariesView({
                             type="button"
                             onClick={() => {
                               setEaError("");
-                              setEaSuccess("");
                               const seedVal = currentMonth.eaActualMeta?.isActual
                                 ? Number(currentMonth.eaActualMeta.amount ?? 0)
                                 : Number(displayedPeriod.summaryNum?.employmentAllowanceUsage ?? 0);
@@ -4360,14 +4342,10 @@ export default function SalariesView({
                       <div style={{ fontSize: "14px", fontWeight: 600, color: "#166534", marginTop: "2px" }}>
                         {displayedPeriod.summary.employmentAllowanceUsage}
                       </div>
-                      {eaSuccess && !isMultiMonth && (
-                        <div style={{ fontSize: "11px", color: "#15803d", marginTop: "3px" }}>{eaSuccess}</div>
-                      )}
                       {!isMultiMonth && currentMonth?.isoMonth && eaEditorOpenYm === currentMonth.isoMonth && !user?.isReadOnly && isAdmin && (() => {
                         const submitEaActual = async ({ clear = false } = {}) => {
                           if (!selectedClient || !selectedClientKey) return;
                           setEaError("");
-                          setEaSuccess("");
                           let parsedAmt = 0;
                           if (!clear) {
                             const clean = String(eaInputVal || "").replace(/[£$€,\s]/g, "").trim();
@@ -4396,7 +4374,7 @@ export default function SalariesView({
                             if (!res.ok || !json.success) {
                               throw new Error(json.error || "Failed to update actual Employment Allowance");
                             }
-                            setEaSuccess(clear ? "Reverted to modelled calculation." : `Saved ${formatSignedCurrency(json.amount, monthCurrencySym)} actual.`);
+                            showSuccess(clear ? "Reverted Employment Allowance to modelled calculation." : `Saved ${formatSignedCurrency(json.amount, monthCurrencySym)} Employment Allowance actual.`);
                             setEaEditorOpenYm("");
                             await fetchSalaries(selectedClient, true, true);
                           } catch (err) {
@@ -4482,7 +4460,6 @@ export default function SalariesView({
                               type="button"
                               onClick={() => {
                                 setStatRecovError("");
-                                setStatRecovSuccess("");
                                 const seedVal = currentMonth.statutoryRecoveryMeta?.isActual
                                   ? Number(currentMonth.statutoryRecoveryMeta.amount ?? 0)
                                   : Number(currentMonth.summaryNum?.statutoryRecovery ?? 0);
@@ -4506,14 +4483,10 @@ export default function SalariesView({
                         <div style={{ fontSize: "14px", fontWeight: 600, color: "#0f766e", marginTop: "2px" }}>
                           {displayedPeriod.summary.statutoryRecovery || formatSignedCurrency(0, monthCurrencySym)}
                         </div>
-                        {statRecovSuccess && !isMultiMonth && (
-                          <div style={{ fontSize: "11px", color: "#15803d", marginTop: "3px" }}>{statRecovSuccess}</div>
-                        )}
                         {!isMultiMonth && currentMonth?.isoMonth && statRecovEditorOpenYm === currentMonth.isoMonth && !user?.isReadOnly && isAdmin && (() => {
                           const submitStatRecovActual = async ({ clear = false } = {}) => {
                             if (!selectedClient || !selectedClientKey) return;
                             setStatRecovError("");
-                            setStatRecovSuccess("");
                             let parsedAmt = 0;
                             if (!clear) {
                               const clean = String(statRecovInputVal || "").replace(/[£$€,\s]/g, "").trim();
@@ -4542,7 +4515,7 @@ export default function SalariesView({
                               if (!res.ok || !json.success) {
                                 throw new Error(json.error || "Failed to update actual statutory pay recovery");
                               }
-                              setStatRecovSuccess(clear ? "Reverted to modelled recovery." : `Saved ${formatSignedCurrency(json.amount, monthCurrencySym)} actual.`);
+                              showSuccess(clear ? "Reverted statutory pay recovery to modelled recovery." : `Saved ${formatSignedCurrency(json.amount, monthCurrencySym)} statutory pay recovery actual.`);
                               setStatRecovEditorOpenYm("");
                               await fetchSalaries(selectedClient, true, true);
                             } catch (err) {
@@ -4663,7 +4636,6 @@ export default function SalariesView({
                             type="button"
                             onClick={() => {
                               setPsReleaseError("");
-                              setPsReleaseSuccess("");
                               setPsReleaseInput(
                                 monthPs?.suggestedReleaseAmount > 0 ? String(monthPs.suggestedReleaseAmount) : ""
                               );
@@ -4701,7 +4673,6 @@ export default function SalariesView({
                     const submitPsRelease = async ({ clear = false } = {}) => {
                       if (!canEditRelease || !selectedClient || !selectedClientKey) return;
                       setPsReleaseError("");
-                      setPsReleaseSuccess("");
                       let parsedAmt = 0;
                       if (!clear) {
                         const clean = String(inputVal || "").replace(/[£$€,\s]/g, "").trim();
@@ -4729,7 +4700,7 @@ export default function SalariesView({
                         if (!res.ok || !json.success) {
                           throw new Error(json.error || "Failed to update profit share accrual release");
                         }
-                        setPsReleaseSuccess(clear ? "Cleared profit share accrual release." : `Saved ${formatSignedCurrency(json.amount, monthCurrencySym)} release.`);
+                        showSuccess(clear ? "Cleared profit share accrual release." : `Saved ${formatSignedCurrency(json.amount, monthCurrencySym)} profit share release.`);
                         setPsReleaseEditorOpenYm("");
                         await fetchSalaries(selectedClient, true, true);
                       } catch (err) {
@@ -4852,7 +4823,6 @@ export default function SalariesView({
                                 Clear
                               </button>
                             )}
-                            {psReleaseSuccess && <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#166534" }}>{psReleaseSuccess}</span>}
                             {psReleaseError && <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#dc2626" }}>{psReleaseError}</span>}
                           </div>
                         )}
@@ -7356,6 +7326,7 @@ export default function SalariesView({
           isSysAdmin={isSysAdmin}
           mode="live"
           surface="pma"
+          budgetSyncMeta={salariesData?.budgetSyncMeta || null}
           onSaved={() => {
             const targetKey = getClientId(selectedClient);
             if (targetKey && invalidateCachedClientData) {

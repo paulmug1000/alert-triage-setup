@@ -48,6 +48,7 @@ export default function BudgetView({
   onRefresh,
   isSenior = false,
   showExpansionBreakdowns = true,
+  showKpis = true,
 }) {
   const expansionsEnabled = Boolean(
     showExpansionBreakdowns &&
@@ -377,6 +378,7 @@ export default function BudgetView({
   }
 
   if (!data || (!hasTypedBudget && rawVals.length === 0)) {
+    if (!showKpis) return <BudgetSkeleton showKpis={false} />;
     return <BudgetSkeleton />;
   }
 
@@ -1027,6 +1029,25 @@ export default function BudgetView({
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
             </button>
           </div>
+          {Boolean(data?.approvedByFy?.[String(selectedYearIdx)] ?? (selectedYearIdx === 0 && data?.isApproved)) && (
+            <span
+              title="Approved budget"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "5px",
+                padding: "3px 9px",
+                borderRadius: "999px",
+                background: "#ecfdf5",
+                border: "1px solid #a7f3d0",
+                color: "#065f46",
+                fontSize: "11.5px",
+                fontWeight: 600,
+              }}
+            >
+              Approved
+            </span>
+          )}
         </div>
       </div>
 

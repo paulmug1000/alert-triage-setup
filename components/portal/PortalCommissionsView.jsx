@@ -7,6 +7,7 @@ import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 import { usePortalTableViewportMaxHeight } from "../../hooks/usePortalTableViewportMaxHeight";
 import { readPortalSearchParams, syncPortalViewParams } from "../../utils/portalUrlState";
 import { downloadCsv, sanitizeSpreadsheetTerms, toSheetDateFormat, isNoEndDateSentinel } from "../../utils/helpers";
+import { toast, dismissToast } from "../../utils/toastManager";
 
 const TRIGGER_LABELS = {
   on_client_payment: "When client pays invoice",
@@ -134,7 +135,6 @@ export default function PortalCommissionsView({
   const [busyInstId, setBusyInstId] = useState(null);
   const [confirmDeleteAgrId, setConfirmDeleteAgrId] = useState(null);
   const [deletingAgrId, setDeletingAgrId] = useState(null);
-  const [banner, setBanner] = useState(null);
 
   useEffect(() => {
     if (!syncUrl || typeof window === "undefined") {
@@ -304,7 +304,7 @@ export default function PortalCommissionsView({
   const handleMarkPaid = async (inst) => {
     if (isReadOnly || !clientId) return;
     setBusyInstId(inst.id);
-    setBanner(null);
+    dismissToast("portal-commissions");
     try {
       const res = await fetch("/api/portal/commissions", {
         method: "POST",
@@ -321,9 +321,9 @@ export default function PortalCommissionsView({
       if (typeof setData === "function" && Array.isArray(json?.agreements)) setData(json);
       else reload({ silent: true });
       onCommissionsChanged?.();
-      setBanner({ type: "success", message: `Marked commission for ${inst.payeeDisplayName} as paid.` });
+      toast.success(`Marked commission for ${inst.payeeDisplayName} as paid.`, { id: "portal-commissions" });
     } catch (err) {
-      setBanner({ type: "error", message: sanitizeSpreadsheetTerms(err?.message || "Failed updating commission status.") });
+      toast.error(sanitizeSpreadsheetTerms(err?.message || "Failed updating commission status."), { id: "portal-commissions" });
     } finally {
       setBusyInstId(null);
     }
@@ -332,7 +332,7 @@ export default function PortalCommissionsView({
   const handleDeleteAgreement = async (agrId) => {
     if (isReadOnly || !clientId) return;
     setDeletingAgrId(agrId);
-    setBanner(null);
+    dismissToast("portal-commissions");
     try {
       const res = await fetch("/api/portal/commissions", {
         method: "POST",
@@ -350,9 +350,9 @@ export default function PortalCommissionsView({
       if (typeof setData === "function" && Array.isArray(json?.agreements)) setData(json);
       else reload({ silent: true });
       onCommissionsChanged?.();
-      setBanner({ type: "success", message: "Commission agreement deleted." });
+      toast.success("Commission agreement deleted.", { id: "portal-commissions" });
     } catch (err) {
-      setBanner({ type: "error", message: sanitizeSpreadsheetTerms(err?.message || "Failed deleting commission.") });
+      toast.error(sanitizeSpreadsheetTerms(err?.message || "Failed deleting commission."), { id: "portal-commissions" });
     } finally {
       setDeletingAgrId(null);
     }
@@ -447,33 +447,6 @@ export default function PortalCommissionsView({
               </svg>
             </button>
           </div>
-        </div>
-      )}
-
-      {banner && (
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            padding: "10px 14px",
-            borderRadius: "8px",
-            background: banner.type === "error" ? "#fef2f2" : "#f0fdf4",
-            border: `1px solid ${banner.type === "error" ? "#fecaca" : "#bbf7d0"}`,
-            color: banner.type === "error" ? "#991b1b" : "#166534",
-            fontSize: "13px",
-            fontWeight: 500,
-          }}
-        >
-          <span>{banner.message}</span>
-          <button
-            type="button"
-            onClick={() => setBanner(null)}
-            style={{ background: "none", border: "none", cursor: "pointer", fontSize: "16px", color: "inherit" }}
-            aria-label="Dismiss message"
-          >
-            ×
-          </button>
         </div>
       )}
 

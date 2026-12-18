@@ -9,6 +9,7 @@ import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { formatMoney as universalFormatMoney, buildBudgetDeepDiveData } from "../services/deepDiveHelper";
 import { downloadCsv, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { toast, dismissToast } from "../utils/toastManager";
 import {
   extractPayrollTaxTable,
   computeEmployerMonthlyCost,
@@ -37,6 +38,7 @@ import {
   isSystemBudgetCommissionExpenseItem,
   normalizeAssumedDirectCostsByFy,
   normalizeBudgetCommissionsByFy,
+  normalizeBudgetLocksByFy,
   normalizeBudgetPlannedBonuses,
   parsePensionOptInFlag,
   resolveAssumedDirectCostPctForMonth,
@@ -258,7 +260,7 @@ export default function BudgetView({
   onSelectClient,
 }) {
   const { user } = useAuth();
-  const isAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager"));
+  const canManageBudget = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager"));
   const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
   const canViewSalaries = useMemo(() => {
     if (!user) return false;
@@ -310,7 +312,6 @@ export default function BudgetView({
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
-  const [saveSuccessMsg, setSaveSuccessMsg] = useState("");
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
 
   // Cell Note Modal State
@@ -347,6 +348,9 @@ export default function BudgetView({
   const [deleteBudgetRowPrompt, setDeleteBudgetRowPrompt] = useState(null); // { kind: "expense" | "contractor", sheetRow, name, otherFyActive }
   const [deletingBudgetRow, setDeletingBudgetRow] = useState(false);
   const [importSpreadsheetOpen, setImportSpreadsheetOpen] = useState(false);
+  const [unlockModalOpen, setUnlockModalOpen] = useState(false);
+  const [lockActionBusy, setLockActionBusy] = useState(false);
+  const [salarySyncBusy, setSalarySyncBusy] = useState(false);
 
   // Cell In-Place Editing & Batched Save State
   const [editingCell, setEditingCell] = useState(null); // { sheetRow, colIdx, editValue, selectAllOnFocus, quickEntry }
@@ -583,6 +587,7 @@ export default function BudgetView({
     inFlightSavesRef.current = 0;
     setSaveStatus("idle");
     setSaveErrorMsg("");
+    dismissToast("budget-save-error");
     setSelectedExpCell(null);
     setExpColMenu(null);
     setExpCellCtxMenu(null);
@@ -839,6 +844,7 @@ export default function BudgetView({
       !pullPrevFyOpen &&
       !copySectionModal.isOpen &&
       !deleteEmpPrompt &&
+      !unlockModalOpen &&
       !activePopover?.isOpen,
     onRevalidate: () => {
       if (selectedClient) {
@@ -892,6 +898,18 @@ export default function BudgetView({
   }, [budgetData?.fyStartYms, budgetData?.clientTargets?.fyStartYms, currentFy?.months, row0, fyCols, selectedFyIdx]);
 
   const perFyListsEnabled = Boolean(budgetData?.perFyListsEnabled);
+  const activeFyLock = useMemo(
+    () => (activeFyStartYm ? budgetData?.budgetLocksByFy?.[activeFyStartYm] || null : null),
+    [budgetData?.budgetLocksByFy, activeFyStartYm]
+  );
+  const activeFySalarySync = useMemo(
+    () => (activeFyStartYm ? budgetData?.salarySyncByFy?.[activeFyStartYm] || null : null),
+    [budgetData?.salarySyncByFy, activeFyStartYm]
+  );
+  const isActiveFyLocked = Boolean(activeFyLock?.locked);
+  const isActiveFySalarySynced = Boolean(activeFySalarySync?.enabled);
+  const isAdmin = canManageBudget && !isActiveFyLocked;
+  const canEditSalaries = isAdmin && canViewSalaries && !isActiveFySalarySynced;
   const activeMetaCols = useMemo(
     () => getBudgetFyMetaCols(selectedFyIdx, perFyListsEnabled),
     [selectedFyIdx, perFyListsEnabled]
@@ -1003,6 +1021,11 @@ export default function BudgetView({
     const normAssumedDcByFy = normalizeAssumedDirectCostsByFy(budgetData?.assumedDirectCostsByFy);
     const normCommByFy = normalizeBudgetCommissionsByFy(budgetData?.commissionsAssumptionsByFy);
     const normPlannedBonuses = normalizeBudgetPlannedBonuses(budgetData?.plannedBonuses);
+    const normLocksByFy = normalizeBudgetLocksByFy(budgetData?.budgetLocksByFy);
+    const activeFrozen =
+      activeFyStartYm && normLocksByFy[activeFyStartYm]?.locked
+        ? normLocksByFy[activeFyStartYm]?.frozenConfig || null
+        : null;
     const activeAssumedDc = (activeFyStartYm && normAssumedDcByFy[activeFyStartYm]) || null;
     const activeCommCfg = (activeFyStartYm && normCommByFy[activeFyStartYm]) || null;
 
@@ -1125,6 +1148,15 @@ export default function BudgetView({
           ? fCfg.monthCols
           : Array.from({ length: 12 }, (_, mIdx) => (fIdx === 0 ? 6 : fIdx === 1 ? 21 : 36) + mIdx);
       const fStartYm = resolveFyStartYmForIdx(fIdx, fCfg, fCols);
+      const fFrozen =
+        fStartYm && normLocksByFy[fStartYm]?.locked ? normLocksByFy[fStartYm]?.frozenConfig || null : null;
+      const fTaxTables = fFrozen?.payrollTaxTables || budgetData?.payrollTaxTables || null;
+      const fLegacyTaxTable = fTaxTables ? extractPayrollTaxTable(fTaxTables) : payrollTaxTable;
+      const fSerEligible =
+        typeof fFrozen?.smallEmployersReliefEligible === "boolean"
+          ? fFrozen.smallEmployersReliefEligible
+          : serEligible;
+      const fDefaultMatPolicy = fFrozen?.defaultMaternityPolicy || defaultMatPolicy;
       const fParity = isBudgetSalaryParityFy(fStartYm, {
         minFyStartYm: budgetData?.salaryParityMinFyStartYm || DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
         parityByFy: budgetData?.salaryParityByFy || null,
@@ -1230,7 +1262,7 @@ export default function BudgetView({
         let costPm = 0;
         if (fParity) {
           const m0TaxTbl = resolvePayrollTaxTableForMonth(
-            budgetData?.payrollTaxTables || payrollTaxTable,
+            fTaxTables || fLegacyTaxTable,
             fMonthMetas[0]?.ukTaxYearCode
           );
           const baseMonthly = (salFields.fteSalary * salFields.fte) / 12;
@@ -1241,7 +1273,7 @@ export default function BudgetView({
         } else {
           costPm =
             salFields.equivSalary !== 0
-              ? computeEmployerMonthlyCost(salFields.equivSalary, payrollTaxTable)
+              ? computeEmployerMonthlyCost(salFields.equivSalary, fLegacyTaxTable)
               : parseNum(row[fMetaCols.costCol]?.v);
         }
 
@@ -1250,7 +1282,7 @@ export default function BudgetView({
           const isStaticOverride = staticSet.has(cIdx);
           const mMeta = fMonthMetas[mIdx];
           const mTaxTbl = resolvePayrollTaxTableForMonth(
-            budgetData?.payrollTaxTables || payrollTaxTable,
+            fTaxTables || fLegacyTaxTable,
             mMeta?.ukTaxYearCode
           );
           const { bonusGross: empBonusGross, matchedBonuses: empMatchedBonuses } =
@@ -1274,15 +1306,15 @@ export default function BudgetView({
             daysInMonth: mMeta?.daysInMonth,
             ukTaxYearCode: mMeta?.ukTaxYearCode,
             monthYm: mMeta?.ym || "",
-            taxTable: fParity ? mTaxTbl : payrollTaxTable,
-            payrollTaxTables: budgetData?.payrollTaxTables || null,
+            taxTable: fParity ? mTaxTbl : fLegacyTaxTable,
+            payrollTaxTables: fTaxTables,
             isParityMode: fParity,
             employeeId: meta?.id || null,
             sheetRow,
             rules: fRules,
             adjustments: itemAdjustments,
-            smallEmployersReliefEligible: serEligible,
-            defaultMaternityPolicy: defaultMatPolicy,
+            smallEmployersReliefEligible: fSerEligible,
+            defaultMaternityPolicy: fDefaultMatPolicy,
             plannedBonusGross: empBonusGross,
             matchedBonuses: empMatchedBonuses,
             staticOverrideValue: isStaticOverride ? parseNum(row[cIdx]?.v) : null,
@@ -1348,6 +1380,14 @@ export default function BudgetView({
     let prevEaRemaining = 0;
     for (let mGlobal = 0; mGlobal < allMonthMetas.length; mGlobal++) {
       const mInfo = allMonthMetas[mGlobal] || {};
+      const mFyYm = allMonthFyStartYm[mGlobal] || "";
+      const mFrozen = mFyYm && normLocksByFy[mFyYm]?.locked ? normLocksByFy[mFyYm]?.frozenConfig || null : null;
+      const mEaEligible = typeof mFrozen?.eaEligible === "boolean" ? mFrozen.eaEligible : eaEligible;
+      const mEaAmount = Number.isFinite(Number(mFrozen?.eaAmount)) ? Number(mFrozen.eaAmount) : eaAmount;
+      const mEaOpening =
+        mFrozen && Object.prototype.hasOwnProperty.call(mFrozen, "eaOpeningBalance")
+          ? mFrozen.eaOpeningBalance
+          : eaOpeningBalance;
       const eaStep = stepEmploymentAllowanceMonth({
         mIndex: mGlobal,
         month1: mInfo.month1,
@@ -1356,14 +1396,13 @@ export default function BudgetView({
         deliveryGross: deliveryGrossByMonth[mGlobal] || 0,
         nonDeliveryGross: nonDeliveryGrossByMonth[mGlobal] || 0,
         prevEaRemaining,
-        eaEligible,
-        eaAmount,
-        eaOpeningBalance,
+        eaEligible: mEaEligible,
+        eaAmount: mEaAmount,
+        eaOpeningBalance: mEaOpening,
         applyToTotals: Boolean(applyByMonth[mGlobal]),
       });
-      const mFyYm = allMonthFyStartYm[mGlobal] || "";
       const commTaxTbl = resolvePayrollTaxTableForMonth(
-        budgetData?.payrollTaxTables || payrollTaxTable,
+        mFrozen?.payrollTaxTables || budgetData?.payrollTaxTables || payrollTaxTable,
         mInfo.ukTaxYearCode
       );
       const commStep = computeBudgetCommissionMonth({
@@ -1374,7 +1413,7 @@ export default function BudgetView({
         isIncomeMode: !isRevMode,
         taxTable: commTaxTbl,
         eaAvailableAfterStaff: eaStep.eaRemaining,
-        eaEligible,
+        eaEligible: mEaEligible,
         applyEa: Boolean(applyByMonth[mGlobal]),
       });
       prevEaRemaining = commStep.eaRemainingAfterComm;
@@ -1392,7 +1431,9 @@ export default function BudgetView({
 
     // Dividends (Row 119 -> matrix[118])
     const divRow = matrix[118] || [];
-    const divDelPct = parsePct(divRow[4]?.v);
+    const divDelPct = Number.isFinite(Number(activeFrozen?.dividendDeliveryPct))
+      ? Math.max(0, Math.min(1, Number(activeFrozen.dividendDeliveryPct)))
+      : parsePct(divRow[4]?.v);
     const divVals = getMonthVals(118);
     const divDel = divVals.map((v) => v * divDelPct);
     const divNonDel = divVals.map((v) => v * (1 - divDelPct));
@@ -1430,7 +1471,9 @@ export default function BudgetView({
         months: r143Vals.map((v) => Math.round((Number(v) || 0) * 100) / 100),
       });
     }
-    const del142 = matrix[141]?.[4]?.v ? parsePct(matrix[141][4].v) : 1;
+    const del142 = Number.isFinite(Number(activeFrozen?.makingUpCosDeliveryPct))
+      ? Math.max(0, Math.min(1, Number(activeFrozen.makingUpCosDeliveryPct)))
+      : (matrix[141]?.[4]?.v ? parsePct(matrix[141][4].v) : 1);
 
     // 5. Other Expenses (Rows 149 to 251 -> matrix[148] to matrix[250]) + Budget Commissions Option A
     const expDel = new Array(12).fill(0);
@@ -1505,8 +1548,16 @@ export default function BudgetView({
     }
 
     // 6. Making up CoS (Row 142 -> matrix[141]) & Summary Rollups (matching outgoingsCalc.js verbatim)
-    const profitSharePct = Number(budgetData?.profitSharePct) || 0;
-    const profitShareNone = budgetData?.profitShareNone !== false;
+    const profitSharePct = Number.isFinite(Number(activeFrozen?.profitSharePct))
+      ? Number(activeFrozen.profitSharePct)
+      : (Number(budgetData?.profitSharePct) || 0);
+    const profitShareNone =
+      typeof activeFrozen?.profitShareNone === "boolean"
+        ? activeFrozen.profitShareNone
+        : (budgetData?.profitShareNone !== false);
+    const activeMakingUpCosPct = Number.isFinite(Number(activeFrozen?.makingUpCosPct))
+      ? Number(activeFrozen.makingUpCosPct)
+      : desCosPct;
     const makingUpCosVals = new Array(12).fill(0);
     const staffDel = new Array(12).fill(0);
     const staffNonDel = new Array(12).fill(0);
@@ -1540,7 +1591,7 @@ export default function BudgetView({
         c126Del: contractorDel[m],
         c126NonDel: contractorNonDel[m],
         r143Val: r143Vals[m] || 0,
-        b142: desCosPct,
+        b142: activeMakingUpCosPct,
         del142,
         del143: r143DelPct,
         isIncome: !isRevMode,
@@ -1712,6 +1763,16 @@ export default function BudgetView({
 
     const normNonOpMap = normalizeBudgetNonOperatingByFy(budgetData?.nonOperatingByFy);
     const activeNonOp = activeFyStartYm ? normNonOpMap[activeFyStartYm] || null : null;
+    const effectiveCorpTaxConfig =
+      activeFrozen?.corpTaxFyConfig && activeFyStartYm
+        ? {
+            ...(budgetData?.corpTaxConfig || {}),
+            byFy: {
+              ...((budgetData?.corpTaxConfig && budgetData.corpTaxConfig.byFy) || {}),
+              [activeFyStartYm]: activeFrozen.corpTaxFyConfig,
+            },
+          }
+        : budgetData?.corpTaxConfig || null;
     const rawBelowOpProfit = computeFyBelowOperatingProfit({
       fyStartYm: activeFyStartYm,
       fyEndYm: fyConfigs?.[selectedFyIdx]?.months?.[11]?.parsed?.isoMonth || "",
@@ -1723,7 +1784,7 @@ export default function BudgetView({
       nonOpIncomeMonths: activeNonOp?.enabled ? activeNonOp.nonOpIncomeMonths : [],
       nonOpExpenseMonths: activeNonOp?.enabled ? activeNonOp.nonOpExpenseMonths : [],
       monthStatuses: new Array(12).fill("Budget"),
-      corpTaxConfig: budgetData?.corpTaxConfig || null,
+      corpTaxConfig: effectiveCorpTaxConfig,
     });
     const belowOperatingProfit = canViewSalaries
       ? rawBelowOpProfit
@@ -1789,6 +1850,7 @@ export default function BudgetView({
     budgetData?.commissionsAssumptionsByFy,
     budgetData?.plannedBonuses,
     budgetData?.nonOperatingByFy,
+    budgetData?.budgetLocksByFy,
     budgetData?.corpTaxConfig,
     budgetData?.fyStartYms,
     budgetData?.clientTargets?.fyStartYms,
@@ -2325,6 +2387,7 @@ export default function BudgetView({
       inFlightSavesRef.current += 1;
       setSaveStatus("saving");
       setSaveErrorMsg("");
+      dismissToast("budget-save-error");
 
       try {
         const res = await fetch("/api/pma/budget", {
@@ -2422,6 +2485,7 @@ export default function BudgetView({
           : sanitizeSpreadsheetTerms(err.message || "Failed to save changes");
         setSaveStatus("error");
         setSaveErrorMsg(safeErr);
+        toast.error(safeErr, { id: "budget-save-error" });
         setError(safeErr);
       } finally {
         inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
@@ -2463,6 +2527,7 @@ export default function BudgetView({
 
       setSaveStatus("saving");
       setSaveErrorMsg("");
+      dismissToast("budget-save-error");
       if (saveTimeoutRef.current) {
         clearTimeout(saveTimeoutRef.current);
         saveTimeoutRef.current = null;
@@ -2536,8 +2601,10 @@ export default function BudgetView({
     if (!isAdmin || !noteModalData || !selectedClient) return;
     const { sheetRow, colIdx } = noteModalData;
     await queueBatchSave([], [{ sheetRow, colIdx, note: newNote }], { immediate: true });
-    setSaveSuccessMsg(isSysAdmin ? `Updated note on Row ${sheetRow}` : "Note updated");
-    setTimeout(() => setSaveSuccessMsg(""), 3000);
+    toast.success(isSysAdmin ? `Updated note on Row ${sheetRow}` : "Note updated", {
+      id: "budget-save-success",
+      duration: 3000,
+    });
   };
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -2627,12 +2694,12 @@ export default function BudgetView({
       }
       invalidateCachedClientData(targetKey, "budget");
       invalidateCachedClientData(targetKey, ["views", "nbtofind", "dashboard", "expenses", "cash"]);
-      setSaveSuccessMsg(
+      toast.success(
         isCustom
           ? `Applied stepped spread totalling ${formatMoney(cleanNum)} across ${activeFyLabel}`
-          : `Spread ${formatMoney(cleanNum)} evenly across ${activeFyLabel}`
+          : `Spread ${formatMoney(cleanNum)} evenly across ${activeFyLabel}`,
+        { id: "budget-save-success", duration: 3500 }
       );
-      setTimeout(() => setSaveSuccessMsg(""), 3500);
     } catch (err) {
       console.error("spread_view_row error:", err);
       if (activeClientIdRef.current === targetKey) {
@@ -2745,6 +2812,7 @@ export default function BudgetView({
       setSavingTargets(true);
       setSaveStatus("saving");
       setSaveErrorMsg("");
+      dismissToast("budget-save-error");
       try {
         const res = await fetch("/api/pma/budget", {
           method: "POST",
@@ -2782,14 +2850,14 @@ export default function BudgetView({
           setSaveStatus((cur) => (cur === "saved" ? "idle" : cur));
         }, 2500);
         if (successMsg) {
-          setSaveSuccessMsg(successMsg);
-          setTimeout(() => setSaveSuccessMsg(""), 3500);
+          toast.success(successMsg, { id: "budget-save-success", duration: 3500 });
         }
       } catch (err) {
         if (activeClientIdRef.current !== targetKey) return;
         const msg = isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to save targets");
         setSaveStatus("error");
         setSaveErrorMsg(msg || "Failed to save targets");
+        toast.error(msg || "Failed to save targets", { id: "budget-save-error" });
         setError(msg || "Failed to save targets");
         fetchBudgetData(targetClient, true);
       } finally {
@@ -3392,6 +3460,7 @@ export default function BudgetView({
   // Helper for cell editable options
   const getEditableOpts = (sheetRow, colIdx, cellValue) => {
     if (!isAdmin) return null;
+    if (isActiveFySalarySynced && ((sheetRow >= 58 && sheetRow <= 112) || sheetRow === 119)) return null;
     const isSemanticFteSalary = colIdx === SEMANTIC_COL_FTE_SALARY;
     const isSemanticFte = colIdx === SEMANTIC_COL_FTE;
     const isEditable = isSemanticFteSalary || isSemanticFte || isBudgetCellEditable(sheetRow, colIdx);
@@ -3496,8 +3565,7 @@ export default function BudgetView({
         [],
         { immediate: false }
       );
-      setSaveSuccessMsg(label);
-      setTimeout(() => setSaveSuccessMsg(""), 3000);
+      toast.success(label, { id: "budget-save-success", duration: 3000 });
     },
     [isAdmin, matrix, queueBatchSave]
   );
@@ -3513,8 +3581,9 @@ export default function BudgetView({
         value: it.oldValue,
       }));
       queueBatchSave(undoUpdates, [], { immediate: false });
-      setSaveSuccessMsg(`Undid: ${entry.label}`);
-      setTimeout(() => setSaveSuccessMsg(""), 2500);
+      queueMicrotask(() => {
+        toast.success(`Undid: ${entry.label}`, { id: "budget-save-success", duration: 2500 });
+      });
       return {
         undoStack: prev.undoStack.slice(0, -1),
         redoStack: [...prev.redoStack.slice(-49), entry],
@@ -3533,8 +3602,9 @@ export default function BudgetView({
         value: it.newValue,
       }));
       queueBatchSave(redoUpdates, [], { immediate: false });
-      setSaveSuccessMsg(`Redid: ${entry.label}`);
-      setTimeout(() => setSaveSuccessMsg(""), 2500);
+      queueMicrotask(() => {
+        toast.success(`Redid: ${entry.label}`, { id: "budget-save-success", duration: 2500 });
+      });
       return {
         undoStack: [...prev.undoStack.slice(-49), entry],
         redoStack: prev.redoStack.slice(0, -1),
@@ -3568,6 +3638,8 @@ export default function BudgetView({
           ...(data?.commissionSuggestionsByFy ? { commissionSuggestionsByFy: data.commissionSuggestionsByFy } : {}),
           ...(data?.nonOperatingByFy ? { nonOperatingByFy: data.nonOperatingByFy } : {}),
           ...(data?.corpTaxConfig ? { corpTaxConfig: data.corpTaxConfig } : {}),
+          ...(data?.budgetLocksByFy ? { budgetLocksByFy: data.budgetLocksByFy } : {}),
+          ...(data?.salarySyncByFy ? { salarySyncByFy: data.salarySyncByFy } : {}),
           ...(Array.isArray(data?.plannedBonuses) ? { plannedBonuses: data.plannedBonuses } : {}),
           ...(typeof data?.useGpMethod === "boolean" ? { useGpMethod: data.useGpMethod } : {}),
           ...(typeof data?.showStaffCostsRatio === "boolean" ? { showStaffCostsRatio: data.showStaffCostsRatio } : {}),
@@ -3584,11 +3656,110 @@ export default function BudgetView({
         return nextData;
       });
       if (message) {
-        setSaveSuccessMsg(message);
-        setTimeout(() => setSaveSuccessMsg(""), 3500);
+        toast.success(message, { id: "budget-save-success", duration: 3500 });
       }
     },
     [getClientId, setCachedClientData, invalidateCachedClientData]
+  );
+
+  const handleSetBudgetLockState = useCallback(
+    async ({ locked, absorbLiveSalariesOnUnlock = false }) => {
+      if (!selectedClient || !activeFyStartYm || lockActionBusy) return;
+      setLockActionBusy(true);
+      setError(null);
+      try {
+        const res = await fetch("/api/pma/budget", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_budget_fy_lock",
+            clientName: selectedClient.clientName,
+            clientId: selectedClient.clientId,
+            fyIdx: selectedFyIdx,
+            fyStartYm: activeFyStartYm,
+            locked: Boolean(locked),
+            absorbLiveSalariesOnUnlock: Boolean(!locked && absorbLiveSalariesOnUnlock),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error || "Failed updating budget lock state");
+        }
+        setUnlockModalOpen(false);
+        handleServerPayloadApplied(data, data.message || (locked ? "Budget locked" : "Budget unlocked"));
+      } catch (err) {
+        const msg = err?.message || "Failed updating budget lock state";
+        setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+      } finally {
+        setLockActionBusy(false);
+      }
+    },
+    [selectedClient, activeFyStartYm, selectedFyIdx, lockActionBusy, handleServerPayloadApplied, isSysAdmin]
+  );
+
+  const handleRevertApprovedSnapshot = useCallback(async () => {
+    if (!selectedClient || !activeFyStartYm || lockActionBusy) return;
+    setLockActionBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/pma/budget", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "revert_budget_fy_snapshot",
+          clientName: selectedClient.clientName,
+          clientId: selectedClient.clientId,
+          fyIdx: selectedFyIdx,
+          fyStartYm: activeFyStartYm,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Failed reverting budget snapshot");
+      }
+      handleServerPayloadApplied(data, data.message || "Reverted budget to last locked snapshot");
+    } catch (err) {
+      const msg = err?.message || "Failed reverting budget snapshot";
+      setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+    } finally {
+      setLockActionBusy(false);
+    }
+  }, [selectedClient, activeFyStartYm, selectedFyIdx, lockActionBusy, handleServerPayloadApplied, isSysAdmin]);
+
+  const handleToggleSalaryLiveSync = useCallback(
+    async (nextEnabled) => {
+      if (!selectedClient || !activeFyStartYm || salarySyncBusy || isActiveFyLocked) return;
+      setSalarySyncBusy(true);
+      setError(null);
+      try {
+        const res = await fetch("/api/pma/budget", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_budget_salary_live_sync",
+            clientName: selectedClient.clientName,
+            clientId: selectedClient.clientId,
+            fyIdx: selectedFyIdx,
+            fyStartYm: activeFyStartYm,
+            enabled: Boolean(nextEnabled),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error || "Failed updating live salary alignment");
+        }
+        handleServerPayloadApplied(
+          data,
+          data.message || (nextEnabled ? "Aligned budget salaries with live salaries" : "Turned off live salary alignment")
+        );
+      } catch (err) {
+        const msg = err?.message || "Failed updating live salary alignment";
+        setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+      } finally {
+        setSalarySyncBusy(false);
+      }
+    },
+    [selectedClient, activeFyStartYm, selectedFyIdx, salarySyncBusy, isActiveFyLocked, handleServerPayloadApplied, isSysAdmin]
   );
 
   const handleAddExpenseCategory = async (e) => {
@@ -4027,6 +4198,7 @@ export default function BudgetView({
         const msg = isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to reorder employees");
         setSaveStatus("error");
         setSaveErrorMsg(msg || "Failed to reorder employees");
+        toast.error(msg || "Failed to reorder employees", { id: "budget-save-error" });
         setError(msg || "Failed to reorder employees");
         fetchBudgetData(selectedClient, true);
       } finally {
@@ -4192,6 +4364,7 @@ export default function BudgetView({
         const msg = isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to reorder expenses");
         setSaveStatus("error");
         setSaveErrorMsg(msg || "Failed to reorder expenses");
+        toast.error(msg || "Failed to reorder expenses", { id: "budget-save-error" });
         setError(msg || "Failed to reorder expenses");
         fetchBudgetData(selectedClient, true);
       } finally {
@@ -4851,6 +5024,102 @@ export default function BudgetView({
               </button>
             )}
 
+            {/* Lock / Unlock / Revert Approved Budget Controls */}
+            {canManageBudget && activeFyStartYm && (
+              <>
+                {!isActiveFyLocked ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={lockActionBusy || loading}
+                      onClick={() => handleSetBudgetLockState({ locked: true })}
+                      title={`Lock approved budget for ${activeFyLabel}`}
+                      style={{
+                        padding: "6px 12px",
+                        background: "#ecfdf5",
+                        border: "1px solid #6ee7b7",
+                        borderRadius: "6px",
+                        fontSize: "13px",
+                        fontWeight: 600,
+                        color: "#065f46",
+                        cursor: lockActionBusy ? "wait" : "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                      }}
+                    >
+                      {lockActionBusy && <Spinner size={12} color="#065f46" />}
+                      <span>Lock approved budget</span>
+                    </button>
+                    {activeFyLock?.hasRevertSnapshot && (
+                      <button
+                        type="button"
+                        disabled={lockActionBusy || loading}
+                        onClick={handleRevertApprovedSnapshot}
+                        title={`Revert ${activeFyLabel} changes back to the last locked approved budget`}
+                        style={{
+                          padding: "6px 12px",
+                          background: "#fffbeb",
+                          border: "1px solid #fcd34d",
+                          borderRadius: "6px",
+                          fontSize: "13px",
+                          fontWeight: 600,
+                          color: "#92400e",
+                          cursor: lockActionBusy ? "wait" : "pointer",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "6px",
+                        }}
+                      >
+                        <span>Revert to last locked budget</span>
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <span
+                      title={
+                        activeFyLock?.lockedAt
+                          ? `Approved and locked on ${new Date(activeFyLock.lockedAt).toLocaleDateString("en-GB")}`
+                          : "Approved and locked"
+                      }
+                      style={{
+                        padding: "5px 10px",
+                        borderRadius: "999px",
+                        background: "#d1fae5",
+                        border: "1px solid #6ee7b7",
+                        color: "#065f46",
+                        fontSize: "12px",
+                        fontWeight: 700,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                      }}
+                    >
+                      <span>Approved &amp; locked</span>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={lockActionBusy || loading}
+                      onClick={() => setUnlockModalOpen(true)}
+                      style={{
+                        padding: "6px 12px",
+                        background: "#ffffff",
+                        border: "1px solid #cbd5e1",
+                        borderRadius: "6px",
+                        fontSize: "13px",
+                        fontWeight: 600,
+                        color: "#334155",
+                        cursor: lockActionBusy ? "wait" : "pointer",
+                      }}
+                    >
+                      Unlock budget
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+
             {/* CSV Export Button */}
             <button
               type="button"
@@ -4992,22 +5261,6 @@ export default function BudgetView({
         </div>
       )}
 
-      {selectedClient && saveSuccessMsg && (
-        <div
-          style={{
-            background: "#f0fdf4",
-            border: "1px solid #bbf7d0",
-            color: "#15803d",
-            padding: "10px 14px",
-            borderRadius: "6px",
-            fontSize: "13px",
-            marginBottom: "16px",
-          }}
-        >
-          ✓ {saveSuccessMsg}
-        </div>
-      )}
-
       {/* Main Loading Skeleton */}
       {(selectedClient || managedClient) && (loading || !budgetData) && !budgetData && !error && (
         <BudgetSkeleton />
@@ -5016,6 +5269,49 @@ export default function BudgetView({
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* 1. TOP FULL-YEAR BUDGET OVERVIEW TABLE                                */}
       {/* ───────────────────────────────────────────────────────────────────── */}
+      {selectedClient && budgetData && computedModel && isActiveFyLocked && (
+        <div
+          style={{
+            marginBottom: "14px",
+            padding: "10px 14px",
+            borderRadius: "8px",
+            background: "#ecfdf5",
+            border: "1px solid #a7f3d0",
+            color: "#065f46",
+            fontSize: "12.5px",
+            fontWeight: 500,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "8px",
+          }}
+        >
+          <span>
+            <strong>{activeFyLabel} budget is approved and locked.</strong> Figures, payroll rules, tax tables, and client assumptions are frozen against external updates.
+          </span>
+          {canManageBudget && (
+            <button
+              type="button"
+              disabled={lockActionBusy}
+              onClick={() => setUnlockModalOpen(true)}
+              style={{
+                padding: "4px 10px",
+                borderRadius: "5px",
+                border: "1px solid #6ee7b7",
+                background: "#ffffff",
+                color: "#065f46",
+                fontSize: "12px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              Unlock to edit
+            </button>
+          )}
+        </div>
+      )}
+
       {selectedClient && budgetData && computedModel && (
         <div
           style={{
@@ -5718,25 +6014,73 @@ export default function BudgetView({
               </div>
 
               <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                {canViewSalaries && canManageBudget && activeFyStartYm && (
+                  <label
+                    title={
+                      isActiveFyLocked
+                        ? "Unlock this financial year to change live salary alignment"
+                        : "Mirror live employees, dividends, salary increases, planned bonuses, and temporary adjustments into this financial year"
+                    }
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      padding: "4px 10px",
+                      borderRadius: "999px",
+                      border: `1px solid ${isActiveFySalarySynced ? "#0f766e" : "#cbd5e1"}`,
+                      background: isActiveFySalarySynced ? "#f0fdfa" : "#ffffff",
+                      color: isActiveFySalarySynced ? "#0f766e" : "#334155",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: isActiveFyLocked || salarySyncBusy ? "not-allowed" : "pointer",
+                      opacity: isActiveFyLocked ? 0.65 : 1,
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isActiveFySalarySynced}
+                      disabled={isActiveFyLocked || salarySyncBusy}
+                      onChange={(e) => handleToggleSalaryLiveSync(e.target.checked)}
+                    />
+                    {salarySyncBusy && <Spinner size={11} color="#0f766e" />}
+                    <span>Keep aligned with live salaries</span>
+                  </label>
+                )}
+                {canViewSalaries && isActiveFySalarySynced && (
+                  <span
+                    style={{
+                      fontSize: "11.5px",
+                      padding: "3px 8px",
+                      borderRadius: "999px",
+                      background: "#ccfbf1",
+                      color: "#115e59",
+                      fontWeight: 600,
+                    }}
+                  >
+                    Synced with live salaries
+                  </span>
+                )}
                 {canViewSalaries && isAdmin && (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => setPullEmployeesOpen(true)}
-                      style={{
-                        padding: "5px 10px",
-                        borderRadius: "4px",
-                        border: "1px solid #4f46e5",
-                        background: "#eef2ff",
-                        color: "#312e81",
-                        fontSize: "12px",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      Pull latest employees
-                    </button>
-                    {fyConfigs.length > 1 && (
+                    {canEditSalaries && (
+                      <button
+                        type="button"
+                        onClick={() => setPullEmployeesOpen(true)}
+                        style={{
+                          padding: "5px 10px",
+                          borderRadius: "4px",
+                          border: "1px solid #4f46e5",
+                          background: "#eef2ff",
+                          color: "#312e81",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Pull latest employees
+                      </button>
+                    )}
+                    {canEditSalaries && fyConfigs.length > 1 && (
                       <button
                         type="button"
                         onClick={() => setCopySectionModal({ isOpen: true, section: "salary" })}
@@ -5791,7 +6135,9 @@ export default function BudgetView({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setTempAdjustmentsOpen({ initialTab: "list", initialEmployeeId: "" })}
+                      disabled={!canEditSalaries}
+                      title={!canEditSalaries ? "Synced with live salaries — edit temporary adjustments in Salaries or turn off alignment first" : undefined}
+                      onClick={() => canEditSalaries && setTempAdjustmentsOpen({ initialTab: "list", initialEmployeeId: "" })}
                       style={{
                         padding: "5px 10px",
                         borderRadius: "4px",
@@ -5800,7 +6146,8 @@ export default function BudgetView({
                         color: activeBudgetTempAdjCount > 0 ? "#ffffff" : "#92400e",
                         fontSize: "12px",
                         fontWeight: 600,
-                        cursor: "pointer",
+                        cursor: canEditSalaries ? "pointer" : "not-allowed",
+                        opacity: canEditSalaries ? 1 : 0.55,
                         display: "inline-flex",
                         alignItems: "center",
                         gap: "5px",
@@ -6178,7 +6525,7 @@ export default function BudgetView({
                         const endMth = formatBudgetSalaryDate(row[activeMetaCols.endCol]?.v, { parseAllDates: true });
                         const delPct = row[activeMetaCols.delCol]?.v ?? "";
                         const calcSalaryRow = computedModel?.salaryByRow?.[sheetRow] || null;
-                        const canDragSalRow = isAdmin && !reorderingSalaries;
+                        const canDragSalRow = canEditSalaries && !reorderingSalaries;
                         const isDraggingSalRow = salRowDragState?.draggedRow === sheetRow;
                         const isSalDropTarget =
                           salRowDragState &&
@@ -6250,18 +6597,25 @@ export default function BudgetView({
                                 data-testid={`budget-sal-grip-${sheetRow}`}
                                 onMouseDown={(e) => {
                                   e.stopPropagation();
-                                  if (!reorderingSalaries) {
+                                  if (canEditSalaries && !reorderingSalaries) {
                                     salDragArmedRowRef.current = sheetRow;
                                   }
                                 }}
-                                title={reorderingSalaries ? "Reordering..." : "Drag to reorder employee"}
+                                title={
+                                  !canEditSalaries
+                                    ? "Synced with live salaries"
+                                    : reorderingSalaries
+                                      ? "Reordering..."
+                                      : "Drag to reorder employee"
+                                }
                                 style={{
                                   width: "22px",
                                   minWidth: "22px",
                                   padding: "2px",
                                   textAlign: "center",
-                                  cursor: reorderingSalaries ? "wait" : "grab",
+                                  cursor: !canEditSalaries ? "default" : reorderingSalaries ? "wait" : "grab",
                                   color: "#94a3b8",
+                                  opacity: canEditSalaries ? 1 : 0.3,
                                   userSelect: "none",
                                   verticalAlign: "middle",
                                 }}
@@ -6361,7 +6715,7 @@ export default function BudgetView({
                                     whiteSpace: "nowrap",
                                   }}
                                 >
-                                  {isAdmin ? (
+                                  {canEditSalaries ? (
                                     <select
                                       aria-label={`Pension participation for ${name || "employee"}`}
                                       value={salFields.hasPension ? "yes" : "no"}
@@ -6439,7 +6793,7 @@ export default function BudgetView({
                               <BudgetDateCell
                                 value={startMth}
                                 emptyLabel="Set date"
-                                isAdmin={isAdmin}
+                                isAdmin={canEditSalaries}
                                 compact={true}
                                 onCommit={(nextVal) => {
                                   if (nextVal !== startMth) {
@@ -6449,7 +6803,7 @@ export default function BudgetView({
                               />
                               <CellNoteIndicator
                                 note={row[activeMetaCols.startCol]?.note || ""}
-                                showAddOnHover={isAdmin}
+                                showAddOnHover={canEditSalaries}
                                 onClick={() =>
                                   handleOpenNoteModal(
                                     sheetRow,
@@ -6474,7 +6828,7 @@ export default function BudgetView({
                               <BudgetDateCell
                                 value={endMth}
                                 emptyLabel="No end date"
-                                isAdmin={isAdmin}
+                                isAdmin={canEditSalaries}
                                 compact={true}
                                 onCommit={(nextVal) => {
                                   if (nextVal !== endMth) {
@@ -6484,7 +6838,7 @@ export default function BudgetView({
                               />
                               <CellNoteIndicator
                                 note={row[activeMetaCols.endCol]?.note || ""}
-                                showAddOnHover={isAdmin}
+                                showAddOnHover={canEditSalaries}
                                 onClick={() =>
                                   handleOpenNoteModal(
                                     sheetRow,
@@ -6606,6 +6960,7 @@ export default function BudgetView({
 
                             {isAdmin && (
                               <td style={{ padding: "3px 2px", textAlign: "center", background: "#f8fafc", borderLeft: "1px solid #f1f5f9" }}>
+                                {canEditSalaries && (
                                 <button
                                   type="button"
                                   title={`Remove ${name || "employee"}`}
@@ -6637,6 +6992,7 @@ export default function BudgetView({
                                 >
                                   ✕
                                 </button>
+                                )}
                               </td>
                             )}
                           </tr>
@@ -6788,7 +7144,7 @@ export default function BudgetView({
                                   setFillDragState(updated);
                                 }}
                                 fillHandleProps={
-                                  isAdmin && !opts?.isEditing
+                                  canEditSalaries && !opts?.isEditing
                                     ? {
                                         onMouseDown: (e) => {
                                           e.stopPropagation();
@@ -7175,7 +7531,7 @@ export default function BudgetView({
                 </div>
 
                 {/* Inline Add Employee Bar */}
-                {isAdmin && (
+                {canEditSalaries && (
                   <form
                     onSubmit={handleAddSalaryEmployee}
                     style={{
@@ -10156,6 +10512,7 @@ export default function BudgetView({
             fyLabel={activeFyLabel}
             perFyListsEnabled={perFyListsEnabled}
             isSalaryParityFy={isSalaryParityFy}
+            readOnly={!canEditSalaries}
             onSaved={(data) => handleServerPayloadApplied(data, "Saved planned salary increase rules")}
           />
 
@@ -10194,8 +10551,7 @@ export default function BudgetView({
                 );
               }
               if (msg) {
-                setSaveSuccessMsg(msg);
-                setTimeout(() => setSaveSuccessMsg(""), 3500);
+                toast.success(msg, { id: "budget-save-success", duration: 3500 });
               }
               if (selectedClient) fetchBudgetData(selectedClient, true, true);
             }}
@@ -10215,8 +10571,127 @@ export default function BudgetView({
             payrollTaxTables={budgetData?.payrollTaxTables || null}
             formatMoney2={formatMoney2}
             isSysAdmin={isSysAdmin}
+            readOnly={!canEditSalaries}
             onSaved={(data, msg) => handleServerPayloadApplied(data, msg)}
           />
+
+          {unlockModalOpen && (
+            <div
+              onClick={() => !lockActionBusy && setUnlockModalOpen(false)}
+              style={{
+                position: "fixed",
+                inset: 0,
+                background: "rgba(15, 23, 42, 0.55)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                zIndex: 9999,
+                padding: "16px",
+              }}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  background: "#ffffff",
+                  borderRadius: "10px",
+                  boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
+                  width: "100%",
+                  maxWidth: "480px",
+                  overflow: "hidden",
+                  border: "1px solid #cbd5e1",
+                }}
+              >
+                <div style={{ padding: "14px 20px", background: "#065f46", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <h3 style={{ margin: 0, fontSize: "15.5px", fontWeight: 700 }}>
+                    Unlock {activeFyLabel} budget
+                  </h3>
+                  <button
+                    type="button"
+                    disabled={lockActionBusy}
+                    onClick={() => setUnlockModalOpen(false)}
+                    style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+                  >
+                    ✕
+                  </button>
+                </div>
+                <div style={{ padding: "18px 20px", fontSize: "13px", color: "#334155", lineHeight: 1.5, display: "flex", flexDirection: "column", gap: "12px" }}>
+                  <p style={{ margin: 0 }}>
+                    Choose how you would like to unlock the approved budget for <strong>{activeFyLabel}</strong>:
+                  </p>
+                  <button
+                    type="button"
+                    disabled={lockActionBusy}
+                    onClick={() => handleSetBudgetLockState({ locked: false, absorbLiveSalariesOnUnlock: false })}
+                    style={{
+                      textAlign: "left",
+                      padding: "12px 14px",
+                      borderRadius: "8px",
+                      border: "1px solid #cbd5e1",
+                      background: "#f8fafc",
+                      cursor: lockActionBusy ? "wait" : "pointer",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "4px",
+                    }}
+                  >
+                    <span style={{ fontWeight: 700, color: "#0f172a", fontSize: "13.5px" }}>
+                      Unlock and keep current figures
+                    </span>
+                    <span style={{ fontSize: "12px", color: "#475569" }}>
+                      Keeps all current salary, bonus, dividend, and expense values intact so you can make targeted edits.
+                    </span>
+                  </button>
+                  {canViewSalaries && (
+                    <button
+                      type="button"
+                      disabled={lockActionBusy}
+                      onClick={() => handleSetBudgetLockState({ locked: false, absorbLiveSalariesOnUnlock: true })}
+                      style={{
+                        textAlign: "left",
+                        padding: "12px 14px",
+                        borderRadius: "8px",
+                        border: "1px solid #99f6e4",
+                        background: "#f0fdfa",
+                        cursor: lockActionBusy ? "wait" : "pointer",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "4px",
+                      }}
+                    >
+                      <span style={{ fontWeight: 700, color: "#0f766e", fontSize: "13.5px" }}>
+                        Unlock and update salaries from live
+                      </span>
+                      <span style={{ fontSize: "12px", color: "#115e59" }}>
+                        Unlocks this financial year and refreshes employees, dividends, salary increases, bonuses, and temporary adjustments from Live Salaries.
+                      </span>
+                    </button>
+                  )}
+                  <p style={{ margin: 0, fontSize: "11.5px", color: "#64748b" }}>
+                    The last locked snapshot will remain saved so you can revert back if needed.
+                  </p>
+                </div>
+                <div style={{ padding: "12px 20px", borderTop: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    disabled={lockActionBusy}
+                    onClick={() => setUnlockModalOpen(false)}
+                    style={{
+                      padding: "7px 14px",
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5e1",
+                      background: "#ffffff",
+                      color: "#334155",
+                      fontSize: "13px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {deleteEmpPrompt && (
             <div

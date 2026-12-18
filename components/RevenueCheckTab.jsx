@@ -4,6 +4,7 @@ import DeferredSearchInput from "./DeferredSearchInput";
 import EditClientSelector from "./EditClientSelector";
 import { useAuth } from "../hooks/useAuth";
 import { eomWorkMonthToTargetMonth, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { toast, dismissToast } from "../utils/toastManager";
 
 function formatGBP(num) {
   if (num == null || isNaN(num)) return "£0.00";
@@ -59,7 +60,14 @@ export default function RevenueCheckTab({
   const [loading, setLoading] = useState(false);
   const [runningSync, setRunningSync] = useState(false);
   const [error, setError] = useState("");
-  const [statusMsg, setStatusMsg] = useState(null); // { type: 'success'|'error', text: string }
+  const setStatusMsg = useCallback((next) => {
+    if (!next || !next.text) {
+      dismissToast("eom-revenue-check");
+      return;
+    }
+    const t = next.type === "error" ? "error" : next.type === "warning" ? "warning" : next.type === "info" ? "info" : "success";
+    toast[t](next.text, { id: "eom-revenue-check" });
+  }, []);
 
   // Filter state
   const [filterMode, setFilterMode] = useState("all"); // 'all' | 'discrepancies' | 'matched'
@@ -182,7 +190,7 @@ export default function RevenueCheckTab({
     } finally {
       setLoading(false);
     }
-  }, [selectedClient, selectedMonthKey]);
+  }, [selectedClient, selectedMonthKey, setStatusMsg]);
 
   useEffect(() => {
     if (selectedClient && selectedMonthKey) {
@@ -703,25 +711,6 @@ export default function RevenueCheckTab({
       </div>
 
       {/* Notifications */}
-      {statusMsg && (
-        <div
-          style={{
-            padding: "10px 14px",
-            marginBottom: "16px",
-            borderRadius: "6px",
-            fontSize: "13px",
-            background: statusMsg.type === "success" ? "#f0fdf4" : (statusMsg.type === "info" ? "#eff6ff" : "#fef2f2"),
-            color: statusMsg.type === "success" ? "#166534" : (statusMsg.type === "info" ? "#1e40af" : "#991b1b"),
-            border: `1px solid ${statusMsg.type === "success" ? "#bbf7d0" : (statusMsg.type === "info" ? "#bfdbfe" : "#fecaca")}`,
-            display: "flex",
-            alignItems: "center",
-            gap: "8px"
-          }}
-        >
-          {statusMsg.text}
-        </div>
-      )}
-
       {error && (
         <div
           style={{

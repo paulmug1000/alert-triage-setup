@@ -18,6 +18,7 @@ import {
   applyOptimisticNbRowUpdate,
 } from "../utils/nbToFindFillHelpers";
 import { resolveSpreadsheetKeyAction, findNextGridCoordinate, scrollGridCellIntoView } from "../utils/spreadsheetNav";
+import { toast } from "../utils/toastManager";
 
 const formatCurrency = (val) => {
   if (val === null || val === undefined || val === "") return "£0";
@@ -73,7 +74,6 @@ export default function NBToFindView({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
-  const [saveSuccessMsg, setSaveSuccessMsg] = useState("");
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
 
   // FY Navigation
@@ -291,8 +291,7 @@ export default function NBToFindView({
   }, []);
 
   const showSuccess = (msg) => {
-    setSaveSuccessMsg(msg);
-    setTimeout(() => setSaveSuccessMsg(""), 4000);
+    toast.success(msg, { id: "nbtofind-save-success", duration: 4000 });
   };
 
   const filteredClients = useMemo(() => {
@@ -1721,22 +1720,6 @@ export default function NBToFindView({
           >
             ✕
           </button>
-        </div>
-      )}
-
-      {selectedClient && saveSuccessMsg && (
-        <div
-          style={{
-            background: "#f0fdf4",
-            border: "1px solid #bbf7d0",
-            color: "#15803d",
-            padding: "10px 14px",
-            borderRadius: "6px",
-            fontSize: "13px",
-            marginBottom: "16px",
-          }}
-        >
-          ✓ {saveSuccessMsg}
         </div>
       )}
 

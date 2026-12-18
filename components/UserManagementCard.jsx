@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
+import { toast, dismissToast } from "../utils/toastManager";
 
 const ROLE_OPTIONS = [
   {
@@ -54,7 +55,13 @@ export default function UserManagementCard({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const setNotice = useCallback((msg) => {
+    if (!msg) {
+      dismissToast("user-management");
+      return;
+    }
+    toast.success(msg, { id: "user-management" });
+  }, []);
 
   const [searchQuery, setSearchQuery] = useState(defaultClientFilter || "");
   const [roleFilter, setRoleFilter] = useState("all");
@@ -394,22 +401,6 @@ export default function UserManagementCard({
           }}
         >
           {error}
-        </div>
-      )}
-
-      {notice && (
-        <div
-          style={{
-            padding: "10px 14px",
-            borderRadius: 8,
-            background: "#f0fdf4",
-            border: "1px solid #bbf7d0",
-            color: "#166534",
-            fontSize: 12,
-            marginBottom: 14,
-          }}
-        >
-          {notice}
         </div>
       )}
 

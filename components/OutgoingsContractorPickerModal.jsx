@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
-import { formatCurrency } from "./JobsView";
+import { formatCurrency } from "./jobsViewHelpers";
 import { isPlaceholderExpense, toSheetDateFormat, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import {
   groupContractorsWithCategories,

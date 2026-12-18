@@ -1,6 +1,7 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useRef } from "react";
 import { CompareScalesIcon } from "./PulseCompareTrigger";
 import { analyzeFigureComparison, formatComparisonValue } from "../../services/figureComparisonHelper";
+import { useToastBottomOffset } from "../../hooks/useToast";
 
 export default function PulseCompareBar({
   isCompareMode = false,
@@ -23,7 +24,16 @@ export default function PulseCompareBar({
     });
   }, [selectedFigures, currencySymbol, thousandsSeparator, isSenior]);
 
-  if (!isCompareMode && selectedFigures.length === 0 && !loadingBudgetPreset) {
+  const barRef = useRef(null);
+  const isBarVisible = Boolean(isCompareMode || selectedFigures.length > 0 || loadingBudgetPreset);
+
+  useToastBottomOffset("pulse-compare-bar", isBarVisible, barRef, {
+    fallbackPx: 76,
+    gapPx: 10,
+    rightEdgeWidthPx: 460,
+  });
+
+  if (!isBarVisible) {
     return null;
   }
 
@@ -123,6 +133,7 @@ export default function PulseCompareBar({
 
   return (
     <div
+      ref={barRef}
       role="region"
       aria-label="Figure comparison tray"
       className="pulse-compare-bar"

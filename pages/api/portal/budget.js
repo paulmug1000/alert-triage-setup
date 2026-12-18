@@ -8,6 +8,7 @@ import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/he
 import { getBudgetLineSemanticMeta, BUDGET_PAYROLL_DIVIDEND_METRIC_KEYS } from "../../../utils/budgetRowKeys.js";
 import { hasNBToFindInBudget, parseMoney } from "../../../services/deepDiveHelper.js";
 import { computeBudgetModel } from "../../../services/calcEngine/outgoingsCalc.js";
+import { buildPublicBudgetLocksByFy } from "../../../utils/budgetCalcHelper.js";
 import { redactBelowOperatingProfitForRestrictedUser } from "../../../utils/corpTaxCalcHelper.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "../../../services/tenantKeyInfoService.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
@@ -250,6 +251,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
             ? relBundle.rollups._budgetRollups.plannedBonuses
             : [],
           nonOperatingByFy: relBundle?.rollups?._budgetRollups?.nonOperatingByFy || null,
+          budgetLocksByFy: relBundle?.rollups?._budgetRollups?.budgetLocksByFy || null,
           fallbackBudgetTab: rawBudState,
           fallbackPerfTab: finRes?.tabs?.Performance || null,
         });
@@ -504,6 +506,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
           : [],
         nonOperatingByFy: relBundleRef?.rollups?._budgetRollups?.nonOperatingByFy || null,
         corpTaxConfig: tki?.key_info_extra?.corpTaxConfig || null,
+        budgetLocksByFy: relBundleRef?.rollups?._budgetRollups?.budgetLocksByFy || null,
         salaryIncreaseRules,
         employeeAdjustments: Array.isArray(relBundleRef?.employeeAdjustments)
           ? relBundleRef.employeeAdjustments.filter((a) => String(a?.scope || "").toLowerCase() === "budget")
@@ -530,6 +533,23 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
     });
   }
 
+  const fallbackPublicLocks = buildPublicBudgetLocksByFy(
+    relBundleRef?.rollups?._budgetRollups?.budgetLocksByFy || null,
+    { includeFrozenConfig: false, includeStaffIdentity: false }
+  );
+  const annotatedParsedYears = parsedYears.map((yr, idx) => {
+    const fyStartIso = Array.isArray(belowOperatingProfitByYear)
+      ? belowOperatingProfitByYear[idx]?.fyStartYm || ""
+      : "";
+    const lockEntry = fyStartIso ? fallbackPublicLocks[fyStartIso] || null : null;
+    return {
+      ...yr,
+      fyStartYm: fyStartIso || undefined,
+      isApproved: Boolean(lockEntry?.locked),
+      approvedAt: lockEntry?.locked ? lockEntry.lockedAt || null : null,
+    };
+  });
+
   return {
     _horizonV: 3,
     _cachedAt: new Date().toISOString(),
@@ -539,7 +559,8 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
     mode,
     directCostsMode,
     currentYearIdx,
-    years: parsedYears,
+    approvedByFy: annotatedParsedYears.map((y) => Boolean(y.isApproved)),
+    years: annotatedParsedYears,
     rawVals: budgetDisp,
     mathVals: budgetMath,
     breakdown,

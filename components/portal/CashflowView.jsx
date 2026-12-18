@@ -30,6 +30,7 @@ import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { readPortalSearchParams, syncPortalViewParams, parseBoolParam } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
+import { computePortalCashflowKpis } from "../../utils/portalKeyDataKpis";
 
 export default function CashflowView({
   clientName,
@@ -42,6 +43,7 @@ export default function CashflowView({
   onRefresh,
   isSenior = false,
   showExpansionBreakdowns = true,
+  showKpis = true,
 }) {
   const expansionsEnabled = Boolean(
     showExpansionBreakdowns &&
@@ -147,7 +149,7 @@ export default function CashflowView({
   }
 
   if (!data) {
-    return <CashflowSkeleton />;
+    return <CashflowSkeleton showKpis={showKpis} />;
   }
 
   const rollingMonths = data.rollingMonths || [];
@@ -1112,25 +1114,34 @@ export default function CashflowView({
         </div>
       </div>
 
-      {/* 3-Card Cashflow KPI Strip */}
-      {(() => {
-        const series = exclClosingNums.length > 0 ? exclClosingNums : inclClosingNums;
-        if (series.length === 0) return null;
-        const currVal = series[0] ?? 0;
-        let minBalance = series[0] ?? 0;
-        let minIdx = 0;
-        let maxBalance = series[0] ?? 0;
-        let maxIdx = 0;
-        series.forEach((v, i) => {
-          if (v < minBalance) {
-            minBalance = v;
-            minIdx = i;
-          }
-          if (v > maxBalance) {
-            maxBalance = v;
-            maxIdx = i;
-          }
+      {/* 4-Card Cashflow KPI Strip */}
+      {showKpis && (() => {
+        const cashKpis = computePortalCashflowKpis({
+          rollingMonths,
+          rollingMonthKeys: data.rollingMonthKeys || [],
+          currentMonth: data.currentMonth || "",
+          currentMonthIdx: data.currentMonthIdx,
+          exclClosingNums,
+          inclClosingNums,
+          exclRawNet,
+          inclRawNet,
+          exclDetailRawSeries: exclDetails.map((d) => d.rawValues || []),
+          inclDetailRawSeries: inclDetails.map((d) => d.rawValues || []),
         });
+        if (!cashKpis) return null;
+
+        const formatSignedMoney = (val) => {
+          const rounded = Math.round(Number(val) || 0);
+          if (rounded === 0) return formatMoney(0);
+          return rounded > 0 ? `+${formatMoney(rounded)}` : `-${formatMoney(Math.abs(rounded))}`;
+        };
+
+        const currVal = cashKpis.latestClosing.amount;
+        const netRounded = Math.round(Number(cashKpis.thisMonthNet.amount) || 0);
+        const netColor = netRounded < 0 ? "#dc2626" : netRounded > 0 ? "#15803d" : "#0f172a";
+        const minBalance = cashKpis.lowestProjected.amount;
+        const maxBalance = cashKpis.peakProjected.amount;
+
         return (
           <div className="cashflow-kpi-strip" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "12px" }}>
             <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
@@ -1141,9 +1152,27 @@ export default function CashflowView({
                 {formatMoney(currVal)}
               </div>
               <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
-                {rollingMonths[0] || ""}
+                {cashKpis.latestClosing.monthLabel}
               </div>
             </div>
+
+            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
+              <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+                {"This month's net movement"}
+              </div>
+              <div style={{ fontSize: "1.18rem", fontWeight: 700, color: netColor, marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
+                {formatSignedMoney(cashKpis.thisMonthNet.amount)}
+              </div>
+              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
+                {cashKpis.thisMonthNet.monthLabel} ({cashKpis.basisLabel})
+              </div>
+              {cashKpis.thisMonthNet.hasInflowOutflow && (
+                <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px", fontVariantNumeric: "tabular-nums" }}>
+                  {formatMoney(cashKpis.thisMonthNet.inflows)} in · {formatMoney(cashKpis.thisMonthNet.outflows)} out
+                </div>
+              )}
+            </div>
+
             <div style={{ background: "#ffffff", border: minBalance < 0 ? "1px solid #fecaca" : "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
               <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
                 Lowest projected balance
@@ -1152,9 +1181,10 @@ export default function CashflowView({
                 {formatMoney(minBalance)}
               </div>
               <div style={{ fontSize: "11px", color: minBalance < 0 ? "#b91c1c" : "#64748b", marginTop: "1px" }}>
-                {rollingMonths[minIdx] || ""} (excl. pipeline)
+                {cashKpis.lowestProjected.monthLabel} ({cashKpis.basisLabel})
               </div>
             </div>
+
             <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
               <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
                 Peak projected balance
@@ -1163,7 +1193,7 @@ export default function CashflowView({
                 {formatMoney(maxBalance)}
               </div>
               <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
-                {rollingMonths[maxIdx] || ""} (excl. pipeline)
+                {cashKpis.peakProjected.monthLabel} ({cashKpis.basisLabel})
               </div>
             </div>
           </div>

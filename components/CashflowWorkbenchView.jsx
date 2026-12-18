@@ -6,6 +6,7 @@ import DeferredSearchInput from "./DeferredSearchInput";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { performTransactionsUpdate } from "../services/reconTransactionsMerge";
+import { toast, dismissToast } from "../utils/toastManager";
 import {
   formatDateDMmmYy,
   buildAlignedComparison,
@@ -699,9 +700,7 @@ export default function CashflowWorkbenchView({
   // Ingestion & Sync states
   const [fetchingApi, setFetchingApi] = useState(false);
   const [updatingTxns, setUpdatingTxns] = useState(false);
-  const [apiMsg, setApiMsg] = useState("");
   const [syncing, setSyncing] = useState(false);
-  const [syncMsg, setSyncMsg] = useState("");
   const [autoSaveStatus, setAutoSaveStatus] = useState("saved"); // "saved" | "saving" | "error"
   const autoSaveTimerRef = useRef(null);
   const saveQueueRef = useRef(Promise.resolve());
@@ -745,11 +744,11 @@ export default function CashflowWorkbenchView({
       });
       const data = await resp.json();
       if (!data.success) throw new Error(data.error || (isAdmin ? "Failed to update platform in DA1" : "Failed to update statement platform"));
-      setApiMsg(`✓ Statement platform set to ${data.platform}${isAdmin ? " in DA1" : ""}`);
+      toast.success(`Statement platform set to ${data.platform}${isAdmin ? " in DA1" : ""}`, { id: "cashflow-wb-api" });
       if (onRefresh) onRefresh();
     } catch (err) {
       console.error("Error setting DA1 platform:", err);
-      setApiMsg(`⚠️ ${err.message}`);
+      toast.error(err.message || "Failed to update statement platform", { id: "cashflow-wb-api" });
     } finally {
       setUpdatingDa1(false);
     }
@@ -779,7 +778,7 @@ export default function CashflowWorkbenchView({
       setGuidedStep(1);
       setGuidedCashAccountIdx(0);
       setGuidedReviewSearch("");
-      setApiMsg("");
+      dismissToast("cashflow-wb-api");
       setIsGuidedSetupOpen(false);
     },
     {
@@ -849,10 +848,10 @@ export default function CashflowWorkbenchView({
       const res = await resp.json();
       if (!res.success) throw new Error(res.error || "Failed to save note");
 
-      setApiMsg("✓ Salaries explanation note saved to cashflow adjustment.");
+      toast.success("Salaries explanation note saved to cashflow adjustment.", { id: "cashflow-wb-api" });
       if (onRefresh) onRefresh();
     } catch (err) {
-      setApiMsg(`⚠️ ${err.message || "Failed to save salaries note"}`);
+      toast.error(err.message || "Failed to save salaries note", { id: "cashflow-wb-api" });
     } finally {
       setApplyingSalariesNote(false);
     }
@@ -1200,7 +1199,7 @@ export default function CashflowWorkbenchView({
     if (isReadOnly) return;
     if (!clientInfo?.clientId || !tabName || dismissingNew) return;
     if (newTxnsCount === 0) {
-      if (!silent) setApiMsg("No new transactions to dismiss");
+      if (!silent) toast.info("No new transactions to dismiss", { id: "cashflow-wb-api" });
       return;
     }
     setDismissingNew(true);
@@ -1216,7 +1215,7 @@ export default function CashflowWorkbenchView({
         })
       });
       setBankTxns(prev => prev.map(t => ({ ...t, isNew: false })));
-      if (!silent) setApiMsg("✓ New transaction highlights marked as reviewed");
+      if (!silent) toast.success("New transaction highlights marked as reviewed", { id: "cashflow-wb-api" });
     } catch (err) {
       if (!silent) {
         console.warn("Failed to dismiss new transaction highlights:", err);
@@ -1641,7 +1640,7 @@ export default function CashflowWorkbenchView({
       return { success: false, error: errMsg };
     }
     setFetchingApi(true);
-    setApiMsg("");
+    dismissToast("cashflow-wb-api");
     try {
       const resp = await fetch("/api/triage", {
         method: "POST",
@@ -1666,17 +1665,17 @@ export default function CashflowWorkbenchView({
         })));
         lastBankTxnsMutationWasUserEditRef.current = true;
         setBankTxns(mapped);
-        setApiMsg(`✓ Fetched ${mapped.length} reconciled transactions via ${data.tool?.toUpperCase()} API for tracked accounts.`);
+        toast.success(`Fetched ${mapped.length} reconciled transactions via ${data.tool?.toUpperCase()} API for tracked accounts.`, { id: "cashflow-wb-api" });
         // Automatically save to the Recon Sheet in the background
         triggerAutoSync(mapped, unreconItems && unreconItems.length > 0 ? unreconItems : undefined);
         return { success: true, count: mapped.length, tool: data.tool };
       } else {
-        setApiMsg(`ℹ️ Connected ${data.tool?.toUpperCase()} returned 0 transactions for the tracked accounts in this month.`);
+        toast.info(`Connected ${data.tool?.toUpperCase()} returned 0 transactions for the tracked accounts in this month.`, { id: "cashflow-wb-api" });
         return { success: true, count: 0, tool: data.tool };
       }
     } catch (err) {
       console.error("Error fetching API transactions:", err);
-      setApiMsg(`⚠️ ${err.message}`);
+      toast.error(err.message || "Failed to fetch transactions", { id: "cashflow-wb-api" });
       setCustomModal({
         title: "API download failed",
         message: err.message,
@@ -1704,7 +1703,7 @@ export default function CashflowWorkbenchView({
         setGuidedStep(1);
         setGuidedCashAccountIdx(0);
         setIsGuidedSetupOpen(true);
-        setApiMsg("Month reset. Guided setup started.");
+        toast.info("Month reset. Guided setup started.", { id: "cashflow-wb-api" });
       }
     });
   };
@@ -1759,7 +1758,7 @@ export default function CashflowWorkbenchView({
       return;
     }
     setUpdatingTxns(true);
-    setApiMsg("");
+    dismissToast("cashflow-wb-api");
     try {
       const resp = await fetch("/api/triage", {
         method: "POST",
@@ -1787,7 +1786,7 @@ export default function CashflowWorkbenchView({
         })));
         lastBankTxnsMutationWasUserEditRef.current = true;
         setBankTxns(mapped);
-        setApiMsg(`✓ Loaded ${mapped.length} reconciled transactions via ${data.tool?.toUpperCase()} API.`);
+        toast.success(`Loaded ${mapped.length} reconciled transactions via ${data.tool?.toUpperCase()} API.`, { id: "cashflow-wb-api" });
         triggerAutoSync(mapped, undefined);
         return;
       }
@@ -1811,7 +1810,7 @@ export default function CashflowWorkbenchView({
 
       const nonCashClearedText = result.matchedNonCashCount > 0 ? `, ${result.matchedNonCashCount} non-cash P&L addition${result.matchedNonCashCount === 1 ? "" : "s"} cleared` : "";
       const msg = `✓ Update complete: ${result.newAddedCount} new transaction${result.newAddedCount === 1 ? "" : "s"} added${result.matchedFromUnreconCount > 0 ? ` (${result.matchedFromUnreconCount} cash unreconciled matched)` : ""}${nonCashClearedText}, ${result.updatedCount} updated${result.deletedCount > 0 ? `, ${result.deletedCount} removed` : ""}.`;
-      setApiMsg(msg);
+      toast.success(msg, { id: "cashflow-wb-api" });
       setCustomModal({
         title: "Bank transactions updated",
         message: msg,
@@ -1964,9 +1963,9 @@ export default function CashflowWorkbenchView({
           if (!resp.ok || resData?.success === false) {
             setAutoSaveStatus("error");
             if (resp.status === 409 || resData?.code === "RECON_ROW_MISMATCH") {
-              setApiMsg("⚠️ The transaction list changed in the background — refreshing transactions so your category change can be applied cleanly.");
+              toast.warning("The transaction list changed in the background — refreshing transactions so your category change can be applied cleanly.", { id: "cashflow-wb-api" });
             } else {
-              setApiMsg("⚠️ Could not save category change — refreshing transactions.");
+              toast.error("Could not save category change — refreshing transactions.", { id: "cashflow-wb-api" });
             }
             needsRefreshAfterQueueRef.current = true;
             return;
@@ -1986,7 +1985,7 @@ export default function CashflowWorkbenchView({
         } catch (e) {
           console.warn("Failed background category cell update:", e);
           setAutoSaveStatus("error");
-          setApiMsg("⚠️ Could not save category change — refreshing transactions.");
+          toast.error("Could not save category change — refreshing transactions.", { id: "cashflow-wb-api" });
           needsRefreshAfterQueueRef.current = true;
         }
       });
@@ -2056,7 +2055,7 @@ export default function CashflowWorkbenchView({
     setBankTxns(updatedBank);
     setUnreconItems(updatedUnrecon);
     triggerAutoSync(updatedBank, updatedUnrecon, { unreconOnly: true });
-    setApiMsg(`✓ Cleared unreconciled item: ${tx.payee || tx.particulars || "Item"}`);
+    toast.success(`Cleared unreconciled item: ${tx.payee || tx.particulars || "Item"}`, { id: "cashflow-wb-api" });
   };
 
   const handlePromptDeleteUnrecon = (tx) => {
@@ -2109,9 +2108,12 @@ export default function CashflowWorkbenchView({
       })));
       lastBankTxnsMutationWasUserEditRef.current = true;
       setBankTxns(updated);
-      setApiMsg(isAdmin
-        ? `✓ Recategorised ${updated.length} bank transactions using historical learning from past Recon Sheet tabs.`
-        : `✓ Recategorised ${updated.length} bank transactions using historical learning from past reconciliations.`);
+      toast.success(
+        isAdmin
+          ? `Recategorised ${updated.length} bank transactions using historical learning from past Recon Sheet tabs.`
+          : `Recategorised ${updated.length} bank transactions using historical learning from past reconciliations.`,
+        { id: "cashflow-wb-api" }
+      );
       triggerAutoSync(updated, unreconItems);
     } catch (err) {
       console.error("Recategorise all error:", err);
@@ -2420,13 +2422,16 @@ export default function CashflowWorkbenchView({
     setSyncing(true);
     try {
       await triggerAutoSync(bankTxns, unreconItems);
-      setSyncMsg(isAdmin
-        ? `✓ Synchronized ${bankTxns.length} bank transactions to recon sheet '${tabName}'.`
-        : `✓ Synchronized ${bankTxns.length} bank transactions for ${reconData?.targetMonthLabel || tabName}.`);
+      toast.success(
+        isAdmin
+          ? `Synchronized ${bankTxns.length} bank transactions to recon sheet '${tabName}'.`
+          : `Synchronized ${bankTxns.length} bank transactions for ${reconData?.targetMonthLabel || tabName}.`,
+        { id: "cashflow-wb-sync" }
+      );
       if (onRefresh) onRefresh();
     } catch (err) {
       console.error("Sync error:", err);
-      setSyncMsg(`Sync failed: ${isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message)}`);
+      toast.error(`Sync failed: ${isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message)}`, { id: "cashflow-wb-sync" });
     } finally {
       setSyncing(false);
     }
@@ -2738,16 +2743,6 @@ export default function CashflowWorkbenchView({
       ) : (
         <>
           {/* Messages */}
-          {apiMsg && (
-            <div style={{ padding: "8px 12px", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: "6px", fontSize: "12px", color: "#166534", marginBottom: "10px" }}>
-              {apiMsg}
-            </div>
-          )}
-          {syncMsg && (
-            <div style={{ padding: "8px 12px", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: "6px", fontSize: "12px", color: "#166534", marginBottom: "10px" }}>
-              {syncMsg}
-            </div>
-          )}
           {tabError && (
             <div style={{ padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", fontSize: "12px", color: "#991b1b", marginBottom: "10px" }}>
               ⚠️ {tabError}
@@ -5194,7 +5189,7 @@ export default function CashflowWorkbenchView({
                   setUnreconItems([]);
                   setGuidedStep(1);
                   setGuidedCashAccountIdx(0);
-                  setApiMsg("");
+                  dismissToast("cashflow-wb-api");
                   setIsGuidedSetupOpen(false);
                 }}
                 style={{
@@ -5325,12 +5320,6 @@ export default function CashflowWorkbenchView({
                       </span>
                     </div>
                   </div>
-
-                  {apiMsg && (
-                    <div style={{ padding: "10px 14px", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: "8px", fontSize: "12px", color: "#166534" }}>
-                      {apiMsg}
-                    </div>
-                  )}
 
                   <div style={{ display: "flex", alignItems: "center", gap: "12px", marginTop: "10px", flexWrap: "wrap" }}>
                     <button

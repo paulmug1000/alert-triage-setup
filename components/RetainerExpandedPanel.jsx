@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import PlaceholderPill, { isAutoPlaceholder } from "./PlaceholderPill";
 import Spinner from "./Spinner";
-import { toSheetDateFormat } from "./JobsView";
+import { toSheetDateFormat } from "./jobsViewHelpers";
 import {
   isPlaceholderInvoice,
   isPlaceholderExpense,

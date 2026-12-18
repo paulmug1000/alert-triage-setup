@@ -95,6 +95,7 @@ export default function PortalDirectCostsView({
   syncUrl = true,
   useViewportTop = false,
   viewInJobsLabel = "View in jobs →",
+  showKpis = true,
 }) {
   const isContractorsSection = mode === "contractors";
   const viewSlug = isContractorsSection ? "contractors" : "passthrough";
@@ -632,6 +633,7 @@ export default function PortalDirectCostsView({
       )}
 
       {/* 4 Actionable Summary KPI Cards */}
+      {showKpis && (
       <div
         className="portal-kpi-grid"
         style={{
@@ -865,6 +867,7 @@ export default function PortalDirectCostsView({
           </div>
         </div>
       </div>
+      )}
 
       {/* Time Period Selector Bar */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>

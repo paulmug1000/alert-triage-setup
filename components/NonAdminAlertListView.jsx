@@ -13,6 +13,7 @@ import UnlinkedCommissionPayeeCard from "./alerts/UnlinkedCommissionPayeeCard";
 import PayableCommissionAlertCard from "./alerts/PayableCommissionAlertCard";
 import { useAuth } from "../hooks/useAuth";
 import { useModalEscape } from "../hooks/useModalEscape";
+import { ToastBottomOffsetReserve } from "./ToastHost";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
 import { KNOWN_PROACTIVE_ALERT_TYPES, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatAlertNoteDate, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 
@@ -2561,6 +2562,7 @@ export default function NonAdminAlertListView({
           padding: "12px", display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap",
           boxShadow: "0 -2px 8px rgba(0,0,0,0.08)", zIndex: 10, marginTop: "12px"
         }}>
+          <ToastBottomOffsetReserve offsetKey="alert-bulk-nonadmin" heightPx={66} />
           <span style={{ fontSize: "13px", color: "#5b21b6", fontWeight: "600", flex: 1 }}>
             {proactiveBulkSelected.size} alert{proactiveBulkSelected.size !== 1 ? "s" : ""} selected
           </span>

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from "react";
 import Spinner from "../Spinner";
+import { toast, dismissToast } from "../../utils/toastManager";
 
 function ProgressiveCategoryDropdowns({
   items,
@@ -91,7 +92,14 @@ export default function ManualCategoryTrackingPanel({
   const [contractorsManual, setContractorsManual] = useState([]);
   const [passThroughManual, setPassThroughManual] = useState([]);
   const [showPassThrough, setShowPassThrough] = useState(false);
-  const [feedback, setFeedback] = useState(null);
+  const setFeedback = useCallback((next) => {
+    if (!next || !next.message) {
+      dismissToast("setup-manual-category");
+      return;
+    }
+    const t = next.type === "error" ? "error" : next.type === "warning" ? "warning" : next.type === "info" ? "info" : "success";
+    toast[t](next.message, { id: "setup-manual-category" });
+  }, []);
 
   const loadSettings = useCallback(async () => {
     if (!clientName && !clientId) {
@@ -121,7 +129,7 @@ export default function ManualCategoryTrackingPanel({
     } finally {
       setLoading(false);
     }
-  }, [clientId, clientName]);
+  }, [clientId, clientName, setFeedback]);
 
   useEffect(() => {
     loadSettings();
@@ -264,39 +272,6 @@ export default function ManualCategoryTrackingPanel({
           </span>
         </button>
       </div>
-
-      {feedback && (
-        <div
-          style={{
-            padding: "8px 12px",
-            borderRadius: "6px",
-            marginBottom: "12px",
-            fontSize: "12px",
-            fontWeight: "500",
-            background:
-              feedback.type === "error"
-                ? "#FEF2F2"
-                : feedback.type === "warning"
-                  ? "#FFFBEB"
-                  : "#ECFDF5",
-            border: `1px solid ${
-              feedback.type === "error"
-                ? "#FECACA"
-                : feedback.type === "warning"
-                  ? "#FDE68A"
-                  : "#A7F3D0"
-            }`,
-            color:
-              feedback.type === "error"
-                ? "#991B1B"
-                : feedback.type === "warning"
-                  ? "#92400E"
-                  : "#065F46"
-          }}
-        >
-          {feedback.message}
-        </div>
-      )}
 
       {chartOfAccounts.length === 0 ? (
         <div

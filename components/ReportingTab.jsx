@@ -4,6 +4,7 @@ import ReportStyleEditorModal from "./ReportStyleEditorModal";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { eomWorkMonthToTargetMonth, toSafeExternalHref } from "../utils/helpers";
 import { CHART_SPEAKER_NOTE_CODES } from "../config/mgmtRepChartCodes";
+import { toast, dismissToast } from "../utils/toastManager";
 
 /**
  * Shifts a YYYY-MM month key by delta months (+1 or -1)
@@ -57,7 +58,14 @@ export default function ReportingTab({
 }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [statusMsg, setStatusMsg] = useState(null); // { type: 'success' | 'error' | 'info', text: string }
+  const setStatusMsg = useCallback((next) => {
+    if (!next || !next.text) {
+      dismissToast("reporting-status");
+      return;
+    }
+    const t = next.type === "error" ? "error" : next.type === "warning" ? "warning" : next.type === "info" ? "info" : "success";
+    toast[t](next.text, { id: "reporting-status" });
+  }, []);
 
   // Clients & configuration
   const [clients, setClients] = useState([]);
@@ -101,7 +109,14 @@ export default function ReportingTab({
   const [overheadConfirming, setOverheadConfirming] = useState(false);
   const [addingBudgetCategory, setAddingBudgetCategory] = useState(null); // category name or "__ALL__"
   const [overheadError, setOverheadError] = useState("");
-  const [overheadNotice, setOverheadNotice] = useState(null); // { type: 'success' | 'info' | 'error', text: string }
+  const setOverheadNotice = useCallback((next) => {
+    if (!next || !next.text) {
+      dismissToast("reporting-overhead");
+      return;
+    }
+    const t = next.type === "error" ? "error" : next.type === "warning" ? "warning" : next.type === "info" ? "info" : "success";
+    toast[t](next.text, { id: "reporting-overhead" });
+  }, []);
   const [overheadData, setOverheadData] = useState({
     currentMonthFormatted: "",
     leftHeaders: ["Category", "Actual", "Budget", "Variance", "%"],
@@ -115,7 +130,14 @@ export default function ReportingTab({
   const [narrativeModalClient, setNarrativeModalClient] = useState(null);
   const [narrativeLoading, setNarrativeLoading] = useState(false);
   const [narrativeError, setNarrativeError] = useState("");
-  const [narrativeNotice, setNarrativeNotice] = useState(null); // { type: 'success' | 'info' | 'error', text: string }
+  const setNarrativeNotice = useCallback((next) => {
+    if (!next || !next.text) {
+      dismissToast("reporting-narrative");
+      return;
+    }
+    const t = next.type === "error" ? "error" : next.type === "warning" ? "warning" : next.type === "info" ? "info" : "success";
+    toast[t](next.text, { id: "reporting-narrative" });
+  }, []);
   const [narrativeWorkbench, setNarrativeWorkbench] = useState(null);
   const [activeSlideNumber, setActiveSlideNumber] = useState(null);
   const [generatingSlideNum, setGeneratingSlideNum] = useState(null); // slideNumber or "__ALL__"
@@ -2122,30 +2144,6 @@ export default function ReportingTab({
         </div>
       </div>
 
-      {/* ── NOTIFICATION STATUS BANNER ─────────────────────────────────────────── */}
-      {statusMsg && (
-        <div style={{
-          marginBottom: "16px",
-          padding: "10px 16px",
-          borderRadius: "8px",
-          fontSize: "13px",
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          backgroundColor: statusMsg.type === "error" ? "#fef2f2" : (statusMsg.type === "warning" ? "#fffbeb" : "#f0fdf4"),
-          border: `1px solid ${statusMsg.type === "error" ? "#fecaca" : (statusMsg.type === "warning" ? "#fde68a" : "#bbf7d0")}`,
-          color: statusMsg.type === "error" ? "#991b1b" : (statusMsg.type === "warning" ? "#92400e" : "#166534")
-        }}>
-          <div>{statusMsg.text}</div>
-          <button
-            onClick={() => setStatusMsg(null)}
-            style={{ background: "none", border: "none", cursor: "pointer", color: "inherit", fontWeight: "bold" }}
-          >
-            ✕
-          </button>
-        </div>
-      )}
-
       {error && (
         <div style={{
           marginBottom: "16px",
@@ -3369,29 +3367,6 @@ export default function ReportingTab({
                   </div>
                 )}
 
-                {overheadNotice && (
-                  <div style={{
-                    padding: "10px 14px",
-                    borderRadius: "8px",
-                    background: overheadNotice.type === "error" ? "#fef2f2" : "#f0fdf4",
-                    border: `1px solid ${overheadNotice.type === "error" ? "#fecaca" : "#bbf7d0"}`,
-                    color: overheadNotice.type === "error" ? "#991b1b" : "#166534",
-                    fontSize: "13px",
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center"
-                  }}>
-                    <span>{overheadNotice.text}</span>
-                    <button
-                      type="button"
-                      onClick={() => setOverheadNotice(null)}
-                      style={{ background: "none", border: "none", cursor: "pointer", color: "inherit", fontWeight: 700 }}
-                    >
-                      ✕
-                    </button>
-                  </div>
-                )}
-
                 {overheadLoading ? (
                   <div style={{ padding: "60px 20px", textAlign: "center", color: "#64748b", display: "flex", flexDirection: "column", alignItems: "center", gap: "12px" }}>
                     <Spinner size="28px" color="#0284c7" />
@@ -4244,7 +4219,7 @@ export default function ReportingTab({
               </div>
 
               {/* Alerts / Notices Banner */}
-              {(narrativeError || narrativeNotice || narrativeWorkbench?.overheadMismatchWarning) && (
+              {(narrativeError || narrativeWorkbench?.overheadMismatchWarning) && (
                 <div style={{
                   padding: "10px 22px",
                   borderBottom: "1px solid #e2e8f0",
@@ -4271,30 +4246,6 @@ export default function ReportingTab({
                         type="button"
                         onClick={() => setNarrativeError("")}
                         style={{ background: "none", border: "none", color: "#b91c1c", cursor: "pointer", fontWeight: 700 }}
-                      >
-                        ×
-                      </button>
-                    </div>
-                  )}
-
-                  {narrativeNotice && (
-                    <div style={{
-                      padding: "9px 12px",
-                      borderRadius: "6px",
-                      background: narrativeNotice.type === "error" ? "#fef2f2" : "#f0fdf4",
-                      border: `1px solid ${narrativeNotice.type === "error" ? "#fecaca" : "#bbf7d0"}`,
-                      color: narrativeNotice.type === "error" ? "#b91c1c" : "#15803d",
-                      fontSize: "12px",
-                      fontWeight: 600,
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center"
-                    }}>
-                      <span>{narrativeNotice.text}</span>
-                      <button
-                        type="button"
-                        onClick={() => setNarrativeNotice(null)}
-                        style={{ background: "none", border: "none", color: "inherit", cursor: "pointer", fontWeight: 700 }}
                       >
                         ×
                       </button>

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { ExpenseDetailsContent } from "./ExpenseDetailsModal";
-import { formatCurrency, JobDateInput, toSheetDateFormat } from "./JobsView";
+import { formatCurrency, JobDateInput, toSheetDateFormat } from "./jobsViewHelpers";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";

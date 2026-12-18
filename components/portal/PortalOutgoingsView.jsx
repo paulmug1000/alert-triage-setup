@@ -5,6 +5,7 @@ import DeepDivePopover from "./DeepDivePopover";
 import PortalErrorCard from "./PortalErrorCard";
 import { formatMoney, parseMoney, buildExpenseCategoryDeepDiveData } from "../../services/deepDiveHelper";
 import { downloadCsv, isPlaceholderExpense, sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { toast, dismissToast } from "../../utils/toastManager";
 import { computeMonthlyContractorsKpis, computePortalMakingUpCosRow } from "../../utils/portalDirectCostsHelpers";
 import { computeExpensesOverheadsKpis } from "../../utils/portalKeyDataKpis";
 import {
@@ -250,6 +251,7 @@ export default function PortalOutgoingsView({
   isGridFocused = true,
   sectionTitle = null,
   onToggleCollapse = null,
+  showKpis = true,
 }) {
   const outgoingsData = data?.outgoings;
   const defaultYear = outgoingsData?.currentYear || 1;
@@ -290,7 +292,13 @@ export default function PortalOutgoingsView({
   const [editDeliveryPcts, setEditDeliveryPcts] = useState({}); // { [itemKey]: string } (for Dividends)
   const [optimisticDeliveryPcts, setOptimisticDeliveryPcts] = useState({});
   const [isSaving, setIsSaving] = useState(false);
-  const [saveError, setSaveError] = useState(null);
+  const setSaveError = useCallback((msg) => {
+    if (msg) {
+      toast.error(msg, { id: "portal-outgoings-save-error" });
+    } else {
+      dismissToast("portal-outgoings-save-error");
+    }
+  }, []);
   const [optimisticAllocs, setOptimisticAllocs] = useState({}); // { [year]: { [itemKey]: string[] } }
   const [optimisticBlocks, setOptimisticBlocks] = useState({}); // { [year]: { [itemKey]: { [mIdx]: blocks[] } } }
   const [activeCell, setActiveCell] = useState(null); // { itemKey, colIdx }
@@ -303,7 +311,6 @@ export default function PortalOutgoingsView({
   const [redoStack, setRedoStack] = useState([]);
   const [editUndoStack, setEditUndoStack] = useState([]);
   const [editRedoStack, setEditRedoStack] = useState([]);
-  const [gridNotice, setGridNotice] = useState("");
   const quickSumScopeRef = useRef(null);
   const inlineContractorEditRef = useRef(null);
   const inlineContractorValueRef = useRef("");
@@ -318,7 +325,6 @@ export default function PortalOutgoingsView({
   const cellSaveQueueRef = useRef(new Map());
   const batchSaveQueueRef = useRef(Promise.resolve());
   const refreshDebounceTimerRef = useRef(null);
-  const gridNoticeTimerRef = useRef(null);
   const applyDirectChangesRef = useRef(null);
   const commitInlineCellEditRef = useRef(null);
 
@@ -335,11 +341,10 @@ export default function PortalOutgoingsView({
   const reorderQueueRef = useRef(Promise.resolve());
   const pendingReorderCountRef = useRef(0);
   const [pendingReorderCount, setPendingReorderCount] = useState(0);
-  const [reorderSavedToast, setReorderSavedToast] = useState(false);
-  const reorderSavedTimerRef = useRef(null);
+  const reorderOutcomeRef = useRef("none"); // "none" | "saved" | "error"
+  const wasPendingReorderRef = useRef(false);
   const [recentlyMovedId, setRecentlyMovedId] = useState(null);
   const recentlyMovedTimerRef = useRef(null);
-  const [reorderError, setReorderError] = useState("");
   const [showAddExpenseModal, setShowAddExpenseModal] = useState(false);
 
   useEffect(() => {
@@ -349,12 +354,28 @@ export default function PortalOutgoingsView({
     window.addEventListener("mouseup", clearDragArm);
     return () => {
       window.removeEventListener("mouseup", clearDragArm);
-      if (reorderSavedTimerRef.current) clearTimeout(reorderSavedTimerRef.current);
       if (recentlyMovedTimerRef.current) clearTimeout(recentlyMovedTimerRef.current);
       if (refreshDebounceTimerRef.current) clearTimeout(refreshDebounceTimerRef.current);
-      if (gridNoticeTimerRef.current) clearTimeout(gridNoticeTimerRef.current);
+      if (wasPendingReorderRef.current) {
+        dismissToast("portal-contractor-reorder");
+      }
     };
   }, []);
+
+  useEffect(() => {
+    if (category === "contractors" && pendingReorderCount > 0) {
+      if (!wasPendingReorderRef.current) {
+        reorderOutcomeRef.current = "none";
+      }
+      wasPendingReorderRef.current = true;
+      toast.loading("Saving order...", { id: "portal-contractor-reorder" });
+    } else if (wasPendingReorderRef.current) {
+      wasPendingReorderRef.current = false;
+      if (reorderOutcomeRef.current === "none") {
+        dismissToast("portal-contractor-reorder");
+      }
+    }
+  }, [category, pendingReorderCount]);
   const [localNewItems, setLocalNewItems] = useState([]);
   const [editingContractor, setEditingContractor] = useState(null);
   const [localContractorUpdates, setLocalContractorUpdates] = useState({});
@@ -828,12 +849,7 @@ export default function PortalOutgoingsView({
   }, [category, data?.outgoingsMeta, selectedYear, monthHeaders.length, thousandsSeparator]);
 
   const showGridNotice = useCallback((msg) => {
-    setGridNotice(msg);
-    if (gridNoticeTimerRef.current) clearTimeout(gridNoticeTimerRef.current);
-    gridNoticeTimerRef.current = window.setTimeout(() => {
-      setGridNotice("");
-      gridNoticeTimerRef.current = null;
-    }, 2800);
+    toast.warning(msg, { id: "portal-outgoings-grid-notice", duration: 3200 });
   }, []);
 
   const hasDeliveryPctCol = category === "dividends";
@@ -1340,6 +1356,7 @@ export default function PortalOutgoingsView({
     itemsList,
     serializeOutgoingAmountForSave,
     scheduleDebouncedRefresh,
+    setSaveError,
   ]);
 
   useEffect(() => {
@@ -1442,6 +1459,7 @@ export default function PortalOutgoingsView({
     getCurrentCellDisplayValue,
     isAdmin,
     thousandsSeparator,
+    setSaveError,
   ]);
 
   const commitInlineCellEdit = useCallback((navDir = null, { wrapHorizontal = false } = {}) => {
@@ -1517,6 +1535,7 @@ export default function PortalOutgoingsView({
     orderedVisibleItems,
     isCellLockedAt,
     resolveItemKey,
+    setSaveError,
   ]);
 
   useEffect(() => {
@@ -2206,6 +2225,7 @@ export default function PortalOutgoingsView({
       showGridNotice,
       scheduleDebouncedRefresh,
       isAdmin,
+      setSaveError,
     ]
   );
 
@@ -2487,7 +2507,7 @@ export default function PortalOutgoingsView({
     setRedoStack([]);
     setEditUndoStack([]);
     setEditRedoStack([]);
-    setGridNotice("");
+    dismissToast("portal-outgoings-grid-notice");
   }, [clientId, category, selectedYear, effectiveContractorsSubMode]);
 
   const onGridActivatedRef = useRef(onGridActivated);
@@ -2785,6 +2805,7 @@ export default function PortalOutgoingsView({
   const vatRate = Number(data?.vatRate ?? data?.clientInfo?.vatRate ?? 0.2);
 
   const expensesKpis = useMemo(() => {
+    if (!showKpis) return null;
     if (!outgoingsData || category !== "expenses") return null;
     return computeExpensesOverheadsKpis({
       expenses: itemsList,
@@ -2814,9 +2835,11 @@ export default function PortalOutgoingsView({
     isEditing,
     editValues,
     optimisticAllocs,
+    showKpis,
   ]);
 
   const monthlyKpis = useMemo(() => {
+    if (!showKpis) return null;
     if (!outgoingsData || category !== "contractors" || !hasNamedMonthlyContractors) return null;
     return computeMonthlyContractorsKpis({
       contractors: itemsList,
@@ -2852,6 +2875,7 @@ export default function PortalOutgoingsView({
     editValues,
     optimisticAllocs,
     optimisticBlocks,
+    showKpis,
   ]);
 
   const toggleCategoryCollapse = useCallback((catKey) => {
@@ -2896,12 +2920,8 @@ export default function PortalOutgoingsView({
   }, []);
 
   const triggerOrderSavedToast = useCallback(() => {
-    setReorderSavedToast(true);
-    if (reorderSavedTimerRef.current) clearTimeout(reorderSavedTimerRef.current);
-    reorderSavedTimerRef.current = window.setTimeout(() => {
-      setReorderSavedToast(false);
-      reorderSavedTimerRef.current = null;
-    }, 2000);
+    reorderOutcomeRef.current = "saved";
+    toast.success("Order saved", { id: "portal-contractor-reorder", duration: 2500 });
   }, []);
 
   const handleReorderCategoryDrag = useCallback(
@@ -2922,12 +2942,7 @@ export default function PortalOutgoingsView({
       optimisticOrderRef.current = nextState;
       setOptimisticOrder(nextState);
       flashMovedIndicator(draggedCategoryUuid);
-      setReorderError("");
-      setReorderSavedToast(false);
-      if (reorderSavedTimerRef.current) {
-        clearTimeout(reorderSavedTimerRef.current);
-        reorderSavedTimerRef.current = null;
-      }
+      reorderOutcomeRef.current = "none";
 
       pendingReorderCountRef.current += 1;
       setPendingReorderCount(pendingReorderCountRef.current);
@@ -2960,7 +2975,8 @@ export default function PortalOutgoingsView({
         })
         .catch(async (err) => {
           const msg = err?.message || "Failed to reorder categories.";
-          setReorderError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+          reorderOutcomeRef.current = "error";
+          toast.error(isAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "portal-contractor-reorder" });
           pendingReorderCountRef.current = Math.max(0, pendingReorderCountRef.current - 1);
           setPendingReorderCount(pendingReorderCountRef.current);
           if (pendingReorderCountRef.current === 0) {
@@ -3008,12 +3024,7 @@ export default function PortalOutgoingsView({
         });
       }
       flashMovedIndicator(contractorUuid);
-      setReorderError("");
-      setReorderSavedToast(false);
-      if (reorderSavedTimerRef.current) {
-        clearTimeout(reorderSavedTimerRef.current);
-        reorderSavedTimerRef.current = null;
-      }
+      reorderOutcomeRef.current = "none";
 
       pendingReorderCountRef.current += 1;
       setPendingReorderCount(pendingReorderCountRef.current);
@@ -3049,7 +3060,8 @@ export default function PortalOutgoingsView({
         })
         .catch(async (err) => {
           const msg = err?.message || "Failed to reorder contractor.";
-          setReorderError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+          reorderOutcomeRef.current = "error";
+          toast.error(isAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "portal-contractor-reorder" });
           pendingReorderCountRef.current = Math.max(0, pendingReorderCountRef.current - 1);
           setPendingReorderCount(pendingReorderCountRef.current);
           if (pendingReorderCountRef.current === 0) {
@@ -5527,39 +5539,6 @@ export default function PortalOutgoingsView({
         </div>
       </div>
 
-      {saveError && (
-        <div
-          style={{
-            background: "#fef2f2",
-            border: "1px solid #fecaca",
-            borderRadius: "6px",
-            padding: "0.6rem 0.85rem",
-            color: "#991b1b",
-            fontSize: "12px",
-          }}
-        >
-          {saveError}
-        </div>
-      )}
-
-      {gridNotice && (
-        <div
-          role="status"
-          aria-live="polite"
-          style={{
-            background: "#fffbeb",
-            border: "1px solid #fde68a",
-            borderRadius: "6px",
-            padding: "0.5rem 0.85rem",
-            color: "#92400e",
-            fontSize: "12px",
-            fontWeight: 600,
-          }}
-        >
-          {gridNotice}
-        </div>
-      )}
-
       {/* Main Table(s) */}
       <div style={{ position: "relative", width: "100%", display: "flex", alignItems: "center" }}>
 
@@ -5960,6 +5939,7 @@ export default function PortalOutgoingsView({
                   onNavigateToJob={onNavigateToJob}
                   isReadOnly={isReadOnly}
                   isAdmin={isAdmin}
+                  showKpis={showKpis}
                 />
               )
             ) : showMonthlyContractorsSection ? (
@@ -6516,69 +6496,6 @@ export default function PortalOutgoingsView({
             if (onRefresh) onRefresh();
           }}
         />
-      )}
-
-      {category === "contractors" && (pendingReorderCount > 0 || reorderSavedToast || reorderError) && (
-        <div
-          role="status"
-          aria-live="polite"
-          style={{
-            position: "fixed",
-            bottom: "20px",
-            right: "20px",
-            zIndex: 2400,
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "8px",
-            padding: "9px 14px",
-            borderRadius: "8px",
-            fontSize: "12.5px",
-            fontWeight: 600,
-            boxShadow: "0 10px 25px -5px rgba(15, 23, 42, 0.18), 0 4px 10px -2px rgba(15, 23, 42, 0.08)",
-            background: reorderError ? "#fef2f2" : pendingReorderCount > 0 ? "#ffffff" : "#f0fdf4",
-            border: reorderError
-              ? "1px solid #fecaca"
-              : pendingReorderCount > 0
-                ? "1px solid #bfdbfe"
-                : "1px solid #bbf7d0",
-            color: reorderError ? "#b91c1c" : pendingReorderCount > 0 ? "#1e40af" : "#166534",
-          }}
-        >
-          {pendingReorderCount > 0 ? (
-            <>
-              <Spinner size={13} color="#1d4ed8" />
-              <span>Saving order...</span>
-            </>
-          ) : reorderError ? (
-            <>
-              <span>{reorderError}</span>
-              <button
-                type="button"
-                onClick={() => setReorderError("")}
-                style={{
-                  background: "none",
-                  border: "none",
-                  color: "#b91c1c",
-                  cursor: "pointer",
-                  fontSize: "15px",
-                  fontWeight: 700,
-                  lineHeight: 1,
-                  padding: "0 2px",
-                }}
-                aria-label="Dismiss message"
-              >
-                ×
-              </button>
-            </>
-          ) : (
-            <>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-              <span>Order saved</span>
-            </>
-          )}
-        </div>
       )}
 
       {!embedded && (

@@ -960,6 +960,8 @@ export function SalaryIncreasesModal({
   fyLabel = "",
   perFyListsEnabled = false,
   isSalaryParityFy = false,
+  budgetSyncMeta = null,
+  readOnly = false,
 }) {
   const isLiveMode = mode === "live";
   const useFteSalary = isLiveMode || Boolean(isSalaryParityFy);
@@ -984,6 +986,9 @@ export function SalaryIncreasesModal({
   const [pullReplaceExisting, setPullReplaceExisting] = useState(false);
   const [pullAvailableFys, setPullAvailableFys] = useState([]);
   const [pullSelectedFyStartYm, setPullSelectedFyStartYm] = useState("");
+  const [alsoApplyToLive, setAlsoApplyToLive] = useState(false);
+  const [alsoApplyToBudget, setAlsoApplyToBudget] = useState(false);
+  const [selectedBudgetFys, setSelectedBudgetFys] = useState([]);
   const wasOpenRef = useRef(false);
   const baselineRulesRef = useRef("[]");
   const defaultEmpKeyRef = useRef("");
@@ -1018,7 +1023,13 @@ export function SalaryIncreasesModal({
     setPullReplaceExisting(false);
     setPullAvailableFys([]);
     setPullSelectedFyStartYm("");
-  }, [isOpen, rules, employees]);
+    setAlsoApplyToLive(false);
+    setAlsoApplyToBudget(false);
+    const defaultBudgetTargets = (budgetSyncMeta?.availableFys || [])
+      .filter((f) => f && !f.locked && !f.liveSyncEnabled && f.fyStartYm)
+      .map((f) => f.fyStartYm);
+    setSelectedBudgetFys(defaultBudgetTargets);
+  }, [isOpen, rules, employees, budgetSyncMeta]);
 
   const activeEmployees = useMemo(
     () => (employees || []).filter((e) => String(e.name || "").trim() !== ""),
@@ -1368,6 +1379,7 @@ export function SalaryIncreasesModal({
       setLocalRules(rulesToSave);
       resetForm({ keepScopeAndEmployee: true });
     }
+    if (saving || readOnly) return;
     setSaving(true);
     setError("");
     try {
@@ -1392,6 +1404,8 @@ export function SalaryIncreasesModal({
             clientName: selectedClient.clientName,
             clientId: selectedClient.clientId,
             rules: rulesToSave,
+            alsoApplyToBudget,
+            alsoApplyToBudgetFyStartYms: alsoApplyToBudget ? selectedBudgetFys : [],
           }),
         });
       } else {
@@ -1405,6 +1419,7 @@ export function SalaryIncreasesModal({
             fyIdx,
             ...(fyStartYm ? { fyStartYm } : {}),
             rules: rulesToSave,
+            alsoApplyToLive,
           }),
         });
       }
@@ -2003,11 +2018,83 @@ export function SalaryIncreasesModal({
             justifyContent: "space-between",
             alignItems: "center",
             gap: "12px",
+            flexWrap: "wrap",
           }}
         >
-          <span style={{ fontSize: "12px", color: hasUnsavedDraft ? "#4338ca" : "#64748b", fontWeight: hasUnsavedDraft ? 600 : 400 }}>
-            {hasUnsavedDraft ? "Unsaved rule in the form will be included when you save." : ""}
-          </span>
+          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+            {!isLiveMode && (
+              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12.5px", color: readOnly ? "#94a3b8" : "#334155", cursor: readOnly ? "not-allowed" : "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={alsoApplyToLive}
+                  disabled={saving || readOnly}
+                  onChange={(e) => setAlsoApplyToLive(e.target.checked)}
+                />
+                <span>Also apply to live salaries</span>
+              </label>
+            )}
+            {isLiveMode && !isPortalSurface && (budgetSyncMeta?.availableFys || []).length > 0 && (
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12.5px", color: "#334155", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={alsoApplyToBudget}
+                    disabled={saving}
+                    onChange={(e) => setAlsoApplyToBudget(e.target.checked)}
+                  />
+                  <span>Also apply to budget</span>
+                </label>
+                {alsoApplyToBudget && (
+                  <div style={{ display: "inline-flex", gap: "6px", flexWrap: "wrap" }}>
+                    {(budgetSyncMeta?.availableFys || []).map((fy) => {
+                      const blocked = fy.locked || fy.liveSyncEnabled;
+                      const checked = selectedBudgetFys.includes(fy.fyStartYm);
+                      return (
+                        <label
+                          key={fy.fyStartYm}
+                          title={fy.locked ? "Locked in budget" : fy.liveSyncEnabled ? "Synced automatically with live salaries" : `Apply to ${fy.label}`}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "4px",
+                            padding: "2px 7px",
+                            borderRadius: "4px",
+                            border: "1px solid #cbd5e1",
+                            background: blocked ? "#f1f5f9" : checked ? "#eef2ff" : "#ffffff",
+                            color: blocked ? "#64748b" : "#1e293b",
+                            fontSize: "11.5px",
+                            cursor: blocked ? "not-allowed" : "pointer",
+                          }}
+                        >
+                          {!blocked && (
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={saving}
+                              onChange={(e) =>
+                                setSelectedBudgetFys((prev) =>
+                                  e.target.checked
+                                    ? [...new Set([...prev, fy.fyStartYm])]
+                                    : prev.filter((x) => x !== fy.fyStartYm)
+                                )
+                              }
+                            />
+                          )}
+                          <span>
+                            {fy.label}
+                            {fy.locked ? " (Locked)" : fy.liveSyncEnabled ? " (Auto-synced)" : ""}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+            <span style={{ fontSize: "12px", color: hasUnsavedDraft ? "#4338ca" : "#64748b", fontWeight: hasUnsavedDraft ? 600 : 400 }}>
+              {hasUnsavedDraft ? "Unsaved rule in the form will be included when you save." : ""}
+            </span>
+          </div>
           <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
           <button
             type="button"
@@ -2028,17 +2115,17 @@ export function SalaryIncreasesModal({
           </button>
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || readOnly}
             onClick={handleSaveRules}
             style={{
               padding: "7px 16px",
               borderRadius: "6px",
               border: "none",
-              background: "#312e81",
+              background: readOnly ? "#94a3b8" : "#312e81",
               color: "#ffffff",
               fontSize: "13px",
               fontWeight: 600,
-              cursor: saving ? "wait" : "pointer",
+              cursor: saving ? "wait" : readOnly ? "not-allowed" : "pointer",
               display: "inline-flex",
               alignItems: "center",
               gap: "6px",

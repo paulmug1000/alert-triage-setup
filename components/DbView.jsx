@@ -19,6 +19,7 @@ const ReconSheetModal = dynamic(() => import("./ReconSheetModal"), { ssr: false 
 const TimeCompSheetModal = dynamic(() => import("./TimeCompSheetModal"), { ssr: false });
 import { cardStyle, formatCronScheduleLabel } from "./dbViewHelpers";
 import DbViewCoreSections from "./DbViewCoreSections";
+import { toast, dismissToast } from "../utils/toastManager";
 
 function ElapsedTimer({ startedAt, suffix = "", wrapParens = false }) {
   const [elapsedMs, setElapsedMs] = useState(() => (startedAt ? Math.max(0, Date.now() - startedAt) : 0));
@@ -59,9 +60,8 @@ export default function DbView({
 
   // Live operation progress & feedback state
   const [activeOp, setActiveOp] = useState(null); // { key, label, startedAt }
+  const activeOpRef = useRef(false);
   const [feedbackMsg, setFeedbackMsg] = useState(null);
-  const [toastMsg, setToastMsg] = useState(null);
-  const toastTimerRef = useRef(null);
 
   // Alert memory panel state
   const [showAlertMemoryTool, setShowAlertMemoryTool] = useState(false);
@@ -85,17 +85,17 @@ export default function DbView({
   const [reconModalOpen, setReconModalOpen] = useState(false);
   const [timeCompModalOpen, setTimeCompModalOpen] = useState(false);
 
-  const showToast = useCallback((toast) => {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToastMsg(toast);
-    toastTimerRef.current = setTimeout(() => {
-      setToastMsg(null);
-    }, 6500);
+  const showToast = useCallback((entry) => {
+    if (!entry?.text) return;
+    const t = entry.type === "error" ? "error" : entry.type === "warning" ? "warning" : "success";
+    toast[t](entry.text, { id: "db-view-op", ...(t === "error" ? {} : { duration: 6500 }) });
   }, []);
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (activeOpRef.current) {
+        dismissToast("db-view-op");
+      }
     };
   }, []);
 
@@ -177,8 +177,11 @@ export default function DbView({
 
   const runTrackedOperation = async (key, label, fn) => {
     const startedAt = Date.now();
+    activeOpRef.current = true;
     setActiveOp({ key, label, startedAt });
     setFeedbackMsg(null);
+    toast.loading(label, { id: "db-view-op", startedAt });
+    let emitted = false;
     try {
       const result = await fn();
       if (key !== "refresh") {
@@ -197,6 +200,7 @@ export default function DbView({
         };
         setFeedbackMsg(msg);
         showToast({ type: msg.type, text: `${msg.text} (${secs}s)` });
+        emitted = true;
       }
       return result;
     } catch (err) {
@@ -208,9 +212,14 @@ export default function DbView({
       };
       setFeedbackMsg(errMsg);
       showToast({ type: "error", text: errMsg.text });
+      emitted = true;
       return null;
     } finally {
+      activeOpRef.current = false;
       setActiveOp(null);
+      if (!emitted) {
+        dismissToast("db-view-op");
+      }
     }
   };
 
@@ -1333,62 +1342,6 @@ export default function DbView({
             </div>
           )}
         </>
-      )}
-
-      {/* Floating Bottom-Right Live Feedback Toast */}
-      {(activeOp || toastMsg) && (
-        <div
-          style={{
-            position: "fixed",
-            bottom: "20px",
-            right: "24px",
-            zIndex: 9000,
-            maxWidth: "420px",
-            padding: "11px 14px",
-            borderRadius: "9px",
-            boxShadow: "0 12px 28px rgba(15, 23, 42, 0.22)",
-            background: activeOp
-              ? "#0f172a"
-              : toastMsg?.type === "error"
-                ? "#7f1d1d"
-                : "#065f46",
-            color: "#ffffff",
-            fontSize: "12.5px",
-            fontWeight: 500,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: "12px",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            {activeOp && <Spinner size={13} color="#93c5fd" style={{ marginRight: 0 }} />}
-            <span>
-              {activeOp
-                ? <>{activeOp.label} <ElapsedTimer startedAt={activeOp.startedAt} wrapParens /></>
-                : toastMsg?.text}
-            </span>
-          </div>
-          {!activeOp && toastMsg && (
-            <button
-              type="button"
-              onClick={() => setToastMsg(null)}
-              style={{
-                background: "none",
-                border: "none",
-                color: "#ffffff",
-                opacity: 0.85,
-                cursor: "pointer",
-                fontSize: "14px",
-                fontWeight: 700,
-                padding: 0,
-                lineHeight: 1,
-              }}
-            >
-              ×
-            </button>
-          )}
-        </div>
       )}
 
       {/* Direct Supabase Database & Bridge Inspector Modal */}

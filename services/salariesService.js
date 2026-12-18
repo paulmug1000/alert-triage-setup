@@ -28,6 +28,7 @@ import { getSupabaseAdmin } from "./supabaseClient.js";
 import { scheduleWaitUntil_ } from "./alertState.js";
 import { parseSheetDate, toInputDateFormat, toSheetDateFormat, stripSheetTextEscape } from "../utils/helpers.js";
 import {
+  DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
   extractPayrollTaxTable,
   filterSalaryIncreaseRulesForFy,
   formatBudgetDateDMmmYy,
@@ -35,8 +36,14 @@ import {
   isBudgetPerFyEnabled,
   isBudgetSalaryParityFy,
   normalizeBudgetCategoryName,
+  normalizeBudgetLocksByFy,
+  normalizeBudgetSalarySyncByFy,
   parseBudgetDateToSerial,
 } from "../utils/budgetCalcHelper.js";
+import {
+  ensurePerFyBudgetEnabledForClient,
+  mapSalaryIncreaseRulesToEmployees,
+} from "./budgetSalarySyncService.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
 import {
@@ -1020,7 +1027,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       sbCtx?.clientId
         ? getSupabaseAdmin()
             .from("pulse_nb_to_find")
-            .select("salaries_rollups")
+            .select("salaries_rollups, budget_rollups")
             .eq("client_id", sbCtx.clientId)
             .maybeSingle()
             .then((r) => r, () => ({ data: null }))
@@ -1141,6 +1148,40 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       .trim()
       .toLowerCase();
 
+    const salBudRollups =
+      salMetaRes?.data?.budget_rollups && typeof salMetaRes.data.budget_rollups === "object"
+        ? salMetaRes.data.budget_rollups
+        : {};
+    const budLocksByFy = normalizeBudgetLocksByFy(salBudRollups.budgetLocksByFy);
+    const budSyncByFy = normalizeBudgetSalarySyncByFy(salBudRollups.salarySyncByFy);
+    const salBudHdrRow = salBudRollups?.rows?.["0"] || {};
+    const salBudCal =
+      salTki?.bridgeFyCalendar ||
+      salTki?.fyCalendar ||
+      (salTki?.sheet_fy_start_date || salTki?.fy_start_date
+        ? computeFyCalendar(salTki.sheet_fy_start_date || salTki.fy_start_date, { fyCount: 3 })
+        : null);
+    const budgetSyncMeta = {
+      availableFys: [0, 1, 2]
+        .map((idx) => {
+          const totalCol = idx === 0 ? 19 : idx === 1 ? 34 : 49;
+          const m0 = salBudCal?.months?.[idx * 12];
+          const endYr = salBudCal?.months?.[idx * 12 + 11]?.year ?? null;
+          const ym = String(m0?.ym || "").trim();
+          if (!/^\d{4}-\d{2}$/.test(ym)) return null;
+          const hdrLabel = formatCleanFyLabel(salBudHdrRow[String(totalCol)] || "", "");
+          const label = hdrLabel || (endYr ? `FY${String(endYr).slice(-2)}` : `FY${idx + 1}`);
+          return {
+            fyIdx: idx,
+            fyStartYm: ym,
+            label,
+            locked: Boolean(budLocksByFy[ym]?.locked),
+            liveSyncEnabled: Boolean(budSyncByFy[ym]?.enabled),
+          };
+        })
+        .filter(Boolean),
+    };
+
     const result = {
       success: true,
       clientName,
@@ -1151,6 +1192,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       months,
       dividends: dividendsSection,
       salaryIncreaseRules: liveSalaryIncreaseRules,
+      budgetSyncMeta,
       temporaryAdjustments: liveTemporaryAdjustments,
       temporaryAdjustmentsActiveCount: liveTemporaryAdjustments.filter((a) => a && a.enabled !== false).length,
       temporaryAdjustmentsSchemaReady,
@@ -2626,6 +2668,8 @@ export async function saveLiveSalaryIncreaseRules({
   clientSheetId = null,
   clientName = "Client",
   rules = [],
+  alsoApplyToBudget = false,
+  alsoApplyToBudgetFyStartYms = [],
   sessionUser = null,
 }) {
   if (!clientSheetId && !masterSheetId) {
@@ -2807,6 +2851,120 @@ export async function saveLiveSalaryIncreaseRules({
   });
   await invalidateSalariesCache(masterSheetId, clientSheetId, { skipRecomputeFlush: true });
 
+  const budgetAppliedFys = [];
+  const budgetSkippedLockedFys = [];
+  const budgetAutoSyncedFys = [];
+  const cleanReqBudFys = Array.isArray(alsoApplyToBudgetFyStartYms)
+    ? [...new Set(alsoApplyToBudgetFyStartYms.map((y) => String(y || "").trim()).filter((y) => /^\d{4}-\d{2}$/.test(y)))]
+    : [];
+
+  if (alsoApplyToBudget || cleanReqBudFys.length > 0) {
+    const perFyRes = await ensurePerFyBudgetEnabledForClient(supabase, sbCtx);
+    const allBudRows = perFyRes.budRows || [];
+    const budLookups = perFyRes.ymLookups || ymLookups;
+    const { data: budNb } = await supabase
+      .from("pulse_nb_to_find")
+      .select("id, budget_rollups")
+      .eq("client_id", sbCtx.clientId)
+      .maybeSingle();
+    const prevBudRollups =
+      budNb?.budget_rollups && typeof budNb.budget_rollups === "object"
+        ? JSON.parse(JSON.stringify(budNb.budget_rollups))
+        : { rowCount: 260, rows: {} };
+    const budLocks = normalizeBudgetLocksByFy(prevBudRollups.budgetLocksByFy);
+    const budSyncs = normalizeBudgetSalarySyncByFy(prevBudRollups.salarySyncByFy);
+    const budFyYms = [6, 21, 36]
+      .map((c) => String(budLookups?.Budget?.colToYm?.get(c) || "").trim())
+      .filter((y) => /^\d{4}-\d{2}$/.test(y));
+    const targetFys = cleanReqBudFys.length > 0 ? cleanReqBudFys : budFyYms;
+    const aliases =
+      tki?.key_info_extra?.employeeNameAliases && typeof tki.key_info_extra.employeeNameAliases === "object"
+        ? tki.key_info_extra.employeeNameAliases
+        : {};
+
+    let updatedRules = Array.isArray(prevBudRollups.salaryIncreaseRules)
+      ? [...prevBudRollups.salaryIncreaseRules]
+      : [];
+    const prevBudRuleCells =
+      prevBudRollups._salaryRuleCells && typeof prevBudRollups._salaryRuleCells === "object"
+        ? { ...prevBudRollups._salaryRuleCells }
+        : {};
+    const prevBudPrevRuleCells =
+      prevBudRollups._prevSalaryRuleCells && typeof prevBudRollups._prevSalaryRuleCells === "object"
+        ? { ...prevBudRollups._prevSalaryRuleCells }
+        : {};
+
+    let budRulesMutated = false;
+    for (const fyYm of targetFys) {
+      if (budLocks[fyYm]?.locked) {
+        budgetSkippedLockedFys.push(fyYm);
+        continue;
+      }
+      if (budSyncs[fyYm]?.enabled) {
+        budgetAutoSyncedFys.push(fyYm);
+        continue;
+      }
+      const fyBudEmps = allBudRows.filter(
+        (r) =>
+          r &&
+          r.section === "salary" &&
+          String(r.fy_start_ym || "").trim() === fyYm &&
+          (String(r.name || "").trim() || Number(r.equiv_salary) > 0)
+      );
+      const isTargetParityFy = isBudgetSalaryParityFy(fyYm, {
+        minFyStartYm: prevBudRollups.salaryParityMinFyStartYm || DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
+        parityByFy: prevBudRollups.salaryParityByFy || null,
+      });
+      const { mapped } = mapSalaryIncreaseRulesToEmployees({
+        rules: cleanedRules,
+        targetFyStartYm: fyYm,
+        sourceEmployeesById: empById,
+        sourceEmployeesByRow: empByRow,
+        targetEmployees: fyBudEmps,
+        aliases,
+        convertFteToEquiv: !isTargetParityFy,
+        newIds: true,
+      });
+      updatedRules = [
+        ...updatedRules.filter((r) => String(r?.fyStartYm || "").trim() !== fyYm),
+        ...mapped,
+      ];
+      const fyIndex = budFyYms.indexOf(fyYm);
+      if (fyIndex >= 0) {
+        const startC = fyIndex === 0 ? 6 : fyIndex === 1 ? 21 : 36;
+        const mColsSet = new Set(Array.from({ length: 12 }, (_, m) => String(startC + m)));
+        for (const rk of Object.keys(prevBudRuleCells)) {
+          const colStr = rk.includes(":") ? rk.split(":")[1] : "";
+          if (mColsSet.has(colStr)) {
+            delete prevBudRuleCells[rk];
+            delete prevBudPrevRuleCells[rk];
+          }
+        }
+      }
+      budgetAppliedFys.push(fyYm);
+      budRulesMutated = true;
+    }
+
+    if (budRulesMutated && budNb?.id) {
+      await supabase
+        .from("pulse_nb_to_find")
+        .update({
+          budget_rollups: {
+            ...prevBudRollups,
+            salaryIncreaseRules: updatedRules,
+            _salaryRuleCells: prevBudRuleCells,
+            _prevSalaryRuleCells: prevBudPrevRuleCells,
+          },
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", budNb.id)
+        .eq("client_id", sbCtx.clientId);
+      await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+        deferComparisonRecompute: true,
+      });
+    }
+  }
+
   scheduleWaitUntil_(
     () =>
       logPmaActivity({
@@ -2823,6 +2981,9 @@ export async function saveLiveSalaryIncreaseRules({
   return {
     success: true,
     salaryIncreaseRules: cleanedRules,
+    budgetAppliedFys,
+    budgetSkippedLockedFys,
+    budgetAutoSyncedFys,
   };
 }
 

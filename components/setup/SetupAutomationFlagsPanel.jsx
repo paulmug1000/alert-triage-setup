@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import Spinner from "../Spinner";
 import AutomationSettingsPanel from "../AutomationSettingsPanel";
+import { toast, dismissToast } from "../../utils/toastManager";
 
 export default function SetupAutomationFlagsPanel({
   clientId = "",
@@ -11,7 +12,7 @@ export default function SetupAutomationFlagsPanel({
 }) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [feedback, setFeedback] = useState(null);
+  const [loadError, setLoadError] = useState("");
   const [automation, setAutomation] = useState(null);
   const [crmContext, setCrmContext] = useState({});
 
@@ -19,7 +20,7 @@ export default function SetupAutomationFlagsPanel({
     if (!isAdmin || (!clientName && !clientId)) return;
     let active = true;
     setLoading(true);
-    setFeedback(null);
+    setLoadError("");
 
     const qs = new URLSearchParams({
       clientName,
@@ -52,7 +53,7 @@ export default function SetupAutomationFlagsPanel({
       })
       .catch((err) => {
         if (active) {
-          setFeedback({ type: "error", message: err.message || "Failed to load automation settings." });
+          setLoadError(err.message || "Failed to load automation settings.");
         }
       })
       .finally(() => {
@@ -75,7 +76,7 @@ export default function SetupAutomationFlagsPanel({
   const handleSave = async () => {
     if (!automation || (!clientName && !clientId)) return;
     setSaving(true);
-    setFeedback(null);
+    dismissToast("setup-automation-flags");
     try {
       const res = await fetch("/api/client-settings", {
         method: "POST",
@@ -90,10 +91,10 @@ export default function SetupAutomationFlagsPanel({
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to save automation settings.");
       }
-      setFeedback({ type: "success", message: "Automation presets and sync rules saved successfully." });
+      toast.success("Automation presets and sync rules saved successfully.", { id: "setup-automation-flags" });
       onSaved?.();
     } catch (err) {
-      setFeedback({ type: "error", message: err.message || "Failed to save automation settings." });
+      toast.error(err.message || "Failed to save automation settings.", { id: "setup-automation-flags" });
     } finally {
       setSaving(false);
     }
@@ -112,7 +113,7 @@ export default function SetupAutomationFlagsPanel({
 
   return (
     <div style={{ padding: "16px", borderRadius: "10px", background: "#FFFFFF", border: "1px solid #E2E8F0" }}>
-      {feedback && (
+      {loadError && (
         <div
           style={{
             padding: "10px 14px",
@@ -120,12 +121,12 @@ export default function SetupAutomationFlagsPanel({
             marginBottom: "14px",
             fontSize: "13px",
             fontWeight: "500",
-            background: feedback.type === "success" ? "#ECFDF5" : "#FEF2F2",
-            border: `1px solid ${feedback.type === "success" ? "#A7F3D0" : "#FECACA"}`,
-            color: feedback.type === "success" ? "#065F46" : "#991B1B",
+            background: "#FEF2F2",
+            border: "1px solid #FECACA",
+            color: "#991B1B",
           }}
         >
-          {feedback.message}
+          {loadError}
         </div>
       )}
 

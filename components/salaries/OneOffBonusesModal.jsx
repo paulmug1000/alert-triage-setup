@@ -142,6 +142,14 @@ export default function OneOffBonusesModal({
   const [errorMsg, setErrorMsg] = useState("");
   const [infoMsg, setInfoMsg] = useState("");
   const [dragOver, setDragOver] = useState(false);
+  const [budgetFyContext, setBudgetFyContext] = useState(null);
+  const [alsoApplyToBudget, setAlsoApplyToBudget] = useState(false);
+  const [pullBudLoading, setPullBudLoading] = useState(false);
+  const [pullBudApplying, setPullBudApplying] = useState(false);
+  const [pullBudFys, setPullBudFys] = useState([]);
+  const [pullBudSelectedFyYm, setPullBudSelectedFyYm] = useState("");
+  const [pullBudItems, setPullBudItems] = useState([]);
+  const [pullBudSelectedIds, setPullBudSelectedIds] = useState(new Set());
 
   const safeErr = useCallback(
     (msg) => (isSysAdmin ? String(msg || "") : sanitizeSpreadsheetTerms(String(msg || ""))),
@@ -184,6 +192,7 @@ export default function OneOffBonusesModal({
         setBonuses(Array.isArray(d.bonuses) ? d.bonuses : []);
         setBatches(Array.isArray(d.batches) ? d.batches : []);
         setPreviewContext(d.previewContext || null);
+        setBudgetFyContext(d.budgetFyContext || null);
       } catch (err) {
         setErrorMsg(safeErr(err?.message || "Failed to load one-off bonuses."));
       } finally {
@@ -772,6 +781,12 @@ export default function OneOffBonusesModal({
           source: activeCommitSummary.source,
           entries: activeCommitSummary.entries,
           aliasesToSave: activeCommitSummary.aliasesToSave,
+          alsoApplyToBudget: Boolean(
+            alsoApplyToBudget &&
+              budgetFyContext?.matchingFy &&
+              !budgetFyContext.matchingFy.locked &&
+              !budgetFyContext.matchingFy.liveSyncEnabled
+          ),
         }),
       });
       const d = await res.json();
@@ -786,12 +801,88 @@ export default function OneOffBonusesModal({
       setReviewRows([]);
       setManualRows({});
       setBonusLabel("");
+      setAlsoApplyToBudget(false);
       setActiveTab("existing");
       setInfoMsg(d.message || "One-off bonuses added to forecast.");
     } catch (err) {
       setErrorMsg(safeErr(err?.message || "Failed to save one-off bonuses."));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const loadPullBudgetPreview = async (requestedFyYm = "") => {
+    if (!selectedClient || pullBudLoading) return;
+    setPullBudLoading(true);
+    setErrorMsg("");
+    try {
+      const res = await fetch("/api/pma/salary-bonuses", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "preview_pull_budget_bonuses",
+          clientId: String(clientId || ""),
+          clientName: selectedClient.clientName,
+          ...(requestedFyYm ? { fyStartYm: requestedFyYm } : {}),
+          ...(targetMonthKey && !requestedFyYm ? { monthKey: targetMonthKey } : {}),
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok || !d.success) {
+        throw new Error(d.error || "Failed to preview budget planned bonuses.");
+      }
+      const items = Array.isArray(d.items) ? d.items : [];
+      setPullBudFys(Array.isArray(d.availableFys) ? d.availableFys : []);
+      setPullBudSelectedFyYm(d.selectedFyStartYm || "");
+      setPullBudItems(items);
+      const selectable = new Set(
+        items
+          .filter((it) => it.matchedEmployeeId && !it.hasActualInMonth && !it.alreadyExists)
+          .map((it) => it.id)
+      );
+      setPullBudSelectedIds(selectable);
+    } catch (err) {
+      setErrorMsg(safeErr(err?.message || "Failed to preview budget planned bonuses."));
+    } finally {
+      setPullBudLoading(false);
+    }
+  };
+
+  const handleApplyPullFromBudget = async () => {
+    if (!selectedClient || pullBudApplying) return;
+    const chosen = pullBudItems.filter(
+      (it) =>
+        pullBudSelectedIds.has(it.id) &&
+        it.matchedEmployeeId &&
+        !it.hasActualInMonth &&
+        !it.alreadyExists
+    );
+    if (chosen.length === 0) return;
+    setPullBudApplying(true);
+    setErrorMsg("");
+    try {
+      const res = await fetch("/api/pma/salary-bonuses", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "apply_pull_budget_bonuses",
+          clientId: String(clientId || ""),
+          clientName: selectedClient.clientName,
+          items: chosen,
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok || !d.success) {
+        throw new Error(d.error || "Failed to apply bonuses from budget.");
+      }
+      await fetchBonusData(targetMonthKey);
+      onSaved?.(d.message || "Pulled planned bonuses from budget.");
+      setInfoMsg(d.message || "Pulled planned bonuses from budget.");
+      setActiveTab("existing");
+    } catch (err) {
+      setErrorMsg(safeErr(err?.message || "Failed to apply bonuses from budget."));
+    } finally {
+      setPullBudApplying(false);
     }
   };
 
@@ -983,6 +1074,27 @@ export default function OneOffBonusesModal({
                     {bonuses.length}
                   </span>
                 )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab("pull_budget");
+                  setErrorMsg("");
+                  loadPullBudgetPreview("");
+                }}
+                style={{
+                  padding: "6px 12px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background: activeTab === "pull_budget" ? "#ffffff" : "transparent",
+                  color: activeTab === "pull_budget" ? "#0f172a" : "#475569",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  boxShadow: activeTab === "pull_budget" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                }}
+              >
+                Pull from budget
               </button>
             </div>
 
@@ -1899,6 +2011,111 @@ export default function OneOffBonusesModal({
               )}
             </div>
           )}
+
+          {activeTab === "pull_budget" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px", background: "#f8fafc", padding: "10px 14px", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
+                <div style={{ fontSize: "12.5px", color: "#334155" }}>
+                  Select planned bonuses from the client&apos;s budget to copy into live salary forecasts.
+                </div>
+                {pullBudFys.length > 0 && (
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                    <span style={{ fontSize: "12px", color: "#475569", fontWeight: 600 }}>Budget FY:</span>
+                    <select
+                      value={pullBudSelectedFyYm}
+                      disabled={pullBudLoading || pullBudApplying}
+                      onChange={(e) => loadPullBudgetPreview(e.target.value)}
+                      style={{
+                        padding: "5px 8px",
+                        borderRadius: "6px",
+                        border: "1px solid #cbd5e1",
+                        fontSize: "12.5px",
+                        background: "#ffffff",
+                      }}
+                    >
+                      {pullBudFys.map((f) => (
+                        <option key={f.fyStartYm} value={f.fyStartYm}>
+                          {f.label} ({f.fyStartYm})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {pullBudLoading ? (
+                <div style={{ padding: "28px", textAlign: "center", color: "#64748b", fontSize: "13px", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px" }}>
+                  <Spinner size={15} color="#059669" />
+                  <span>Checking budget planned bonuses...</span>
+                </div>
+              ) : pullBudItems.length === 0 ? (
+                <div style={{ padding: "28px", textAlign: "center", color: "#64748b", fontSize: "13px", background: "#f8fafc", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
+                  No enabled planned bonuses found in the selected budget year.
+                </div>
+              ) : (
+                <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflow: "hidden" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
+                    <thead>
+                      <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", textAlign: "left", color: "#475569" }}>
+                        <th style={{ padding: "8px 10px", width: "36px" }}></th>
+                        <th style={{ padding: "8px 10px" }}>Month</th>
+                        <th style={{ padding: "8px 10px" }}>Budget employee</th>
+                        <th style={{ padding: "8px 10px" }}>Matched live employee</th>
+                        <th style={{ padding: "8px 10px", textAlign: "right" }}>Amount</th>
+                        <th style={{ padding: "8px 10px" }}>Label</th>
+                        <th style={{ padding: "8px 10px" }}>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pullBudItems.map((it) => {
+                        const disabled = !it.matchedEmployeeId || it.hasActualInMonth || it.alreadyExists;
+                        const checked = !disabled && pullBudSelectedIds.has(it.id);
+                        return (
+                          <tr key={it.id} style={{ borderBottom: "1px solid #f1f5f9", background: disabled ? "#f8fafc" : "#ffffff" }}>
+                            <td style={{ padding: "8px 10px", textAlign: "center" }}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={disabled || pullBudApplying}
+                                onChange={(e) =>
+                                  setPullBudSelectedIds((prev) => {
+                                    const next = new Set(prev);
+                                    if (e.target.checked) next.add(it.id);
+                                    else next.delete(it.id);
+                                    return next;
+                                  })
+                                }
+                              />
+                            </td>
+                            <td style={{ padding: "8px 10px", color: "#334155", whiteSpace: "nowrap" }}>{it.monthLabel || it.periodYm}</td>
+                            <td style={{ padding: "8px 10px", fontWeight: 600, color: "#1e293b" }}>{it.budgetEmployeeName}</td>
+                            <td style={{ padding: "8px 10px", color: it.matchedEmployeeId ? "#0f766e" : "#b91c1c" }}>
+                              {it.matchedEmployeeName || "No match"}
+                            </td>
+                            <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+                              {fmtMoney2(it.amount, resolvedCurrencySym)}
+                            </td>
+                            <td style={{ padding: "8px 10px", color: "#64748b" }}>{it.label || "—"}</td>
+                            <td style={{ padding: "8px 10px", fontSize: "11.5px" }}>
+                              {!it.matchedEmployeeId ? (
+                                <span style={{ color: "#b91c1c", fontWeight: 600 }}>Unmatched</span>
+                              ) : it.hasActualInMonth ? (
+                                <span style={{ color: "#9a3412", fontWeight: 600 }}>Actuals recorded</span>
+                              ) : it.alreadyExists ? (
+                                <span style={{ color: "#475569", fontWeight: 600 }}>Already added</span>
+                              ) : (
+                                <span style={{ color: "#059669", fontWeight: 600 }}>Ready</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Footer */}
@@ -1916,7 +2133,7 @@ export default function OneOffBonusesModal({
         >
           {activeTab === "add" ? (
             <>
-              <div style={{ display: "flex", gap: "18px", fontSize: "12.5px", color: "#334155", flexWrap: "wrap" }}>
+              <div style={{ display: "flex", gap: "16px", fontSize: "12.5px", color: "#334155", flexWrap: "wrap", alignItems: "center" }}>
                 <span>
                   Selected: <strong>{activeCommitSummary.count}</strong>
                 </span>
@@ -1934,7 +2151,28 @@ export default function OneOffBonusesModal({
                 </span>
               </div>
 
-              <div style={{ display: "flex", gap: "8px" }}>
+              <div style={{ display: "flex", gap: "12px", alignItems: "center", flexWrap: "wrap" }}>
+                {budgetFyContext?.matchingFy && !budgetFyContext.matchingFy.locked && !budgetFyContext.matchingFy.liveSyncEnabled && (
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12.5px", color: "#334155", cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={alsoApplyToBudget}
+                      disabled={saving || extracting}
+                      onChange={(e) => setAlsoApplyToBudget(e.target.checked)}
+                    />
+                    <span>Also apply to {budgetFyContext.matchingFy.label} budget</span>
+                  </label>
+                )}
+                {budgetFyContext?.matchingFy?.liveSyncEnabled && !budgetFyContext.matchingFy.locked && (
+                  <span style={{ fontSize: "11.5px", color: "#0f766e", background: "#f0fdfa", border: "1px solid #99f6e4", padding: "3px 8px", borderRadius: "999px", fontWeight: 600 }}>
+                    Auto-syncs to {budgetFyContext.matchingFy.label} budget
+                  </span>
+                )}
+                {budgetFyContext?.matchingFy?.locked && (
+                  <span style={{ fontSize: "11.5px", color: "#64748b", background: "#f1f5f9", border: "1px solid #cbd5e1", padding: "3px 8px", borderRadius: "999px", fontWeight: 600 }}>
+                    {budgetFyContext.matchingFy.label} budget is locked
+                  </span>
+                )}
                 <button
                   type="button"
                   disabled={saving || extracting}
@@ -1978,6 +2216,58 @@ export default function OneOffBonusesModal({
                 >
                   {saving && <Spinner size={13} color="#ffffff" />}
                   <span>Add bonuses to forecast</span>
+                </button>
+              </div>
+            </>
+          ) : activeTab === "pull_budget" ? (
+            <>
+              <span style={{ fontSize: "12px", color: "#64748b" }}>
+                Applies selected planned bonuses into live forecast payroll (skips employees with actuals recorded).
+              </span>
+              <div style={{ display: "flex", gap: "8px" }}>
+                <button
+                  type="button"
+                  disabled={pullBudApplying}
+                  onClick={onClose}
+                  style={{
+                    padding: "8px 14px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#334155",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={pullBudLoading || pullBudApplying || pullBudSelectedIds.size === 0}
+                  onClick={handleApplyPullFromBudget}
+                  style={{
+                    padding: "8px 16px",
+                    borderRadius: "6px",
+                    border: "none",
+                    background:
+                      pullBudLoading || pullBudApplying || pullBudSelectedIds.size === 0
+                        ? "#94a3b8"
+                        : "#059669",
+                    color: "#ffffff",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    cursor:
+                      pullBudLoading || pullBudApplying || pullBudSelectedIds.size === 0
+                        ? "not-allowed"
+                        : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                >
+                  {pullBudApplying && <Spinner size={13} color="#ffffff" />}
+                  <span>Apply selected bonuses</span>
                 </button>
               </div>
             </>

@@ -3,6 +3,7 @@ import { getSheetsClient } from "../../../services/sheetsClient.js";
 import {
   resolveAuthorizedApiTenant,
   isReadOnlySession,
+  isPulseOnlyUser,
   getCanonicalAcSheetId,
 } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
@@ -10,6 +11,10 @@ import {
   batchAssignOrUnassignJobItems,
   moveAccountingItemToJob,
 } from "../../../services/accountingCatalogService.js";
+import {
+  handleMoveInvoiceToJob,
+  handleMoveExpenseToJob,
+} from "../../../services/workspaces.js";
 import {
   assertTrustedOrigin,
   sanitizeSpreadsheetTerms,
@@ -56,6 +61,7 @@ export default async function handler(req, res) {
     clientSheetId: rawClientSheetId = "",
     clientName,
     itemType = "invoice",
+    sourceJob = null,
     targetJob = null,
     assignItems = [],
     unassignKeys = [],
@@ -65,10 +71,16 @@ export default async function handler(req, res) {
     newJobBudget,
     itemKey = "",
     sourceType = "auto",
+    invoice = null,
+    expense = null,
+    tabName = "confirmed",
+    moveAllSiblingTranches = false,
+    createNewRow = true,
+    targetSlotNum = 1,
   } = req.body || {};
 
-  if (action !== "batch_assign" && action !== "move") {
-    return res.status(400).json({ success: false, error: "Invalid action. Must be 'batch_assign' or 'move'." });
+  if (action !== "batch_assign" && action !== "move" && action !== "move_slot") {
+    return res.status(400).json({ success: false, error: "Invalid action. Must be 'batch_assign', 'move', or 'move_slot'." });
   }
   if (itemType !== "invoice" && itemType !== "directCost") {
     return res.status(400).json({ success: false, error: "Invalid itemType. Must be 'invoice' or 'directCost'." });
@@ -76,11 +88,15 @@ export default async function handler(req, res) {
   if (!targetJob || typeof targetJob !== "object") {
     return res.status(400).json({ success: false, error: "Missing targetJob." });
   }
+  if (action === "move_slot" && (!sourceJob || typeof sourceJob !== "object")) {
+    return res.status(400).json({ success: false, error: "Missing sourceJob." });
+  }
   if (action === "batch_assign") {
     const aLen = Array.isArray(assignItems) ? assignItems.length : 0;
     const uLen = Array.isArray(unassignKeys) ? unassignKeys.length : 0;
-    if (aLen + uLen > 50) {
-      return res.status(400).json({ success: false, error: "Too many items in a single batch (maximum 50)." });
+    const maxBatch = !isPulseOnlyUser(sessionUser) ? 500 : 100;
+    if (aLen + uLen > maxBatch) {
+      return res.status(400).json({ success: false, error: `Too many items in a single batch (maximum ${maxBatch}).` });
     }
   }
 
@@ -131,6 +147,64 @@ export default async function handler(req, res) {
         isSysAdmin,
       });
       return res.status(200).json(result);
+    }
+
+    if (action === "move_slot") {
+      const itemPayload = itemType === "invoice" ? invoice : expense;
+      if (!itemPayload || typeof itemPayload !== "object") {
+        return res.status(400).json({ success: false, error: `Missing ${itemType === "invoice" ? "invoice" : "expense"} item details.` });
+      }
+      let capturedStatus = 200;
+      let capturedBody = null;
+      const syntheticRes = {
+        status(code) {
+          capturedStatus = code;
+          return this;
+        },
+        json(payload) {
+          capturedBody = payload;
+          return payload;
+        },
+      };
+      const canonicalTab = String(tabName || "").trim().toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
+      const syntheticReq = {
+        _liveSessionUser: sessionUser,
+        body: {
+          clientSheetId: unwrapped,
+          clientName: verifiedClientName,
+          tabName: canonicalTab,
+          sourceRowNum: itemPayload.rowNumber || sourceJob.rowNumber,
+          sourceSlotNum: Number(itemPayload.slotNumber || itemPayload.slotNum || 1),
+          sourceJobUuid: sourceJob.jobUuid || null,
+          sourceInvoiceUuid: itemType === "invoice" ? (itemPayload.invoiceUuid || null) : null,
+          sourceExpenseUuid: itemType === "directCost" ? (itemPayload.expenseUuid || null) : null,
+          sourceJobClient: sourceJob.client || "",
+          sourceJobName: sourceJob.jobName || "",
+          targetRowNum: targetJob.rowNumber,
+          targetJobLastRow: targetJob.lastRowNumber || targetJob.rowNumber,
+          targetSlotNum: Number(targetSlotNum) || 1,
+          createNewRow: Boolean(createNewRow),
+          targetJobUuid: targetJob.jobUuid || null,
+          targetJobClient: targetJob.client || "",
+          targetJobName: targetJob.jobName || "",
+          updateTargetRevenue: Boolean(updateJobRevenue),
+          newTargetRevenue: newJobRevenue,
+          updateTargetBudget: Boolean(updateJobBudget),
+          newTargetBudget: newJobBudget,
+          moveAllSiblingTranches: Boolean(moveAllSiblingTranches),
+          ...(itemType === "invoice" ? { invoice: itemPayload } : { expense: itemPayload }),
+          automationCommanderSheetId,
+        },
+      };
+      if (itemType === "invoice") {
+        await handleMoveInvoiceToJob(syntheticReq, syntheticRes, sheets);
+      } else {
+        await handleMoveExpenseToJob(syntheticReq, syntheticRes, sheets);
+      }
+      if (!isSysAdmin && capturedBody && typeof capturedBody === "object" && typeof capturedBody.error === "string") {
+        capturedBody = { ...capturedBody, error: sanitizeSpreadsheetTerms(capturedBody.error) };
+      }
+      return res.status(capturedStatus).json(capturedBody || { success: false, error: "Could not move item." });
     }
 
     const result = await batchAssignOrUnassignJobItems({

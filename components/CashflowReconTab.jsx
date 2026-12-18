@@ -10,6 +10,7 @@ import UnmappedPlCategoriesBanner from "./UnmappedPlCategoriesBanner";
 import { cashRowNumToKey } from "../utils/cashRowKeys";
 import { eomWorkMonthToTargetMonth, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
+import { toast, dismissToast } from "../utils/toastManager";
 import BankReconDetailModal, {
   BankReconStatusBadge,
   formatReconMoney,
@@ -104,7 +105,13 @@ export default function CashflowReconTab({
   const [loading, setLoading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState("");
-  const [successMsg, setSuccessMsg] = useState("");
+  const setSuccessMsg = useCallback((msg) => {
+    if (!msg) {
+      dismissToast("cashflow-recon-success");
+      return;
+    }
+    toast.success(msg, { id: "cashflow-recon-success" });
+  }, []);
 
   // 3-Month Rolling Cashflow Modal State & Header Action Triggers
   const [isMatrixModalOpen, setIsMatrixModalOpen] = useState(false);
@@ -223,7 +230,7 @@ export default function CashflowReconTab({
       });
       setSuccessMsg("Salaries explanation note saved to cashflow adjustment.");
     } catch (err) {
-      setError(err.message || "Failed to save salaries note");
+      toast.error(err.message || "Failed to save salaries note", { id: "cashflow-recon-error" });
     } finally {
       setApplyingSalariesNote(false);
     }
@@ -294,7 +301,7 @@ export default function CashflowReconTab({
       });
       setSuccessMsg("FX / settlement explanation note saved to adjustment.");
     } catch (err) {
-      setError(err.message || "Failed to save FX / settlement variance note");
+      toast.error(err.message || "Failed to save FX / settlement variance note", { id: "cashflow-recon-error" });
     }
   };
 
@@ -552,6 +559,7 @@ export default function CashflowReconTab({
       setSuccessMsg("");
     }
     setError("");
+    dismissToast("cashflow-recon-error");
 
     try {
       if (silent) {
@@ -587,7 +595,7 @@ export default function CashflowReconTab({
         }
       }
     }
-  }, [selectedClient, allOutgoingsClients, effectiveMonthKey]);
+  }, [selectedClient, allOutgoingsClients, effectiveMonthKey, setSuccessMsg]);
 
   useEffect(() => {
     setLiveSignedActuals(null);
@@ -998,6 +1006,7 @@ export default function CashflowReconTab({
     const targetState = !cell.isResolved;
     setResolvingCellKey(cellKey);
     setError("");
+    dismissToast("cashflow-recon-error");
     try {
       const resp = await fetch("/api/triage", {
         method: "POST",
@@ -1294,6 +1303,7 @@ export default function CashflowReconTab({
     if (isReadOnly || !editingCell || !currentClientInfo) return;
     setSavingEdit(true);
     setError("");
+    dismissToast("cashflow-recon-error");
     try {
       const cleanVal = typeof editValue === "string" ? editValue.trim().replace(/^['’]=/, "=") : editValue;
       const targetEdit = { ...editingCell };
@@ -1513,6 +1523,7 @@ export default function CashflowReconTab({
 
     setMatchingActuals(true);
     setError("");
+    dismissToast("cashflow-recon-error");
     setShowMatchConfirm(false);
 
     try {
@@ -1846,6 +1857,7 @@ export default function CashflowReconTab({
     setApplyingRecon(true);
     setApplyingReconRow(resolvedRowKey || targetRow);
     setError("");
+    dismissToast("cashflow-recon-error");
     try {
       const cleanFormula = typeof formula === "string" ? formula.trim().replace(/^['’]=/, "=") : undefined;
       const optimisticEntry = {
@@ -1950,6 +1962,7 @@ export default function CashflowReconTab({
     if (isReadOnly || !noteModal || !currentClientInfo || !reconData) return;
     setSavingNote(true);
     setError("");
+    dismissToast("cashflow-recon-error");
 
     const finalNote = formatCombinedNote(generalNoteDraft, pulseNoteDraft);
     const modalRowKey = noteModal.rowKey || (noteModal.sheetRow ? cashRowNumToKey(noteModal.sheetRow) || `t1_recon_${noteModal.sheetRow}` : "");
@@ -2199,6 +2212,7 @@ export default function CashflowReconTab({
     if (isReadOnly || !offsetModal || !currentClientInfo || !reconData || !targetCol || !nextCol) return;
     setSavingOffset(true);
     setError("");
+    dismissToast("cashflow-recon-error");
 
     try {
       const m = offsetModal;
@@ -3022,12 +3036,6 @@ export default function CashflowReconTab({
           ⚠️ {error}
         </div>
       )}
-      {successMsg && (
-        <div style={{ padding: "10px 14px", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: "8px", color: "#15803d", fontSize: "13px", marginBottom: "14px" }}>
-          ✓ {successMsg}
-        </div>
-      )}
-
       {reconData && quarantinedCategories.length > 0 && (
         <UnmappedPlCategoriesBanner
           bannerId="cashflow-unmapped-categories-banner"

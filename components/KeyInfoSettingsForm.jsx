@@ -3,6 +3,7 @@ import Spinner from "./Spinner";
 import { AUTOMATION_FREQUENCY_OPTIONS, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import InvoiceNumberFormattingControl from "./setup/InvoiceNumberFormattingControl";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
+import { toast, dismissToast } from "../utils/toastManager";
 
 const VAT_QUARTERS_OPTIONS = [
   "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec",
@@ -22,7 +23,14 @@ export default function KeyInfoSettingsForm({ clientId, clientName, onSaved, isA
   const appGlobals = useOptionalAppGlobals();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [feedback, setFeedback] = useState(null);
+  const setFeedback = (next) => {
+    if (!next || !next.message) {
+      dismissToast("pma-keyinfo-settings");
+      return;
+    }
+    const t = next.type === "error" ? "error" : next.type === "warning" ? "warning" : "success";
+    toast[t](next.message, { id: "pma-keyinfo-settings" });
+  };
 
   // Form Fields
   const [startDate, setStartDate] = useState("");
@@ -157,27 +165,6 @@ export default function KeyInfoSettingsForm({ clientId, clientName, onSaved, isA
 
   return (
     <form onSubmit={handleSave}>
-      {feedback && (
-        <div
-          style={{
-            padding: "10px 14px",
-            borderRadius: "8px",
-            marginBottom: "14px",
-            fontSize: "13px",
-            fontWeight: "500",
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            background: feedback.type === "success" ? "#ECFDF5" : "#FEF2F2",
-            border: `1px solid ${feedback.type === "success" ? "#A7F3D0" : "#FECACA"}`,
-            color: feedback.type === "success" ? "#065F46" : "#991B1B"
-          }}
-        >
-          <span>{feedback.type === "success" ? "✓" : "⚠️"}</span>
-          <span>{feedback.message}</span>
-        </div>
-      )}
-
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "14px", marginBottom: "16px" }}>
         {/* Start Date */}
         <div>

@@ -5098,6 +5098,7 @@ export function parsePortalJobsFromFormattedRows({
   jobType = "Confirmed",
   isJobCosting = false,
   relLookup = null,
+  deletedSigsSet = null,
 }) {
   if (!Array.isArray(rows) || rows.length < 2) return [];
   const maxRow = rows.length;
@@ -5214,14 +5215,10 @@ export function parsePortalJobsFromFormattedRows({
 
     if (!client && !jobName && !isParent) { i++; continue; }
 
-    if (jobType === "Pipeline") {
-      const copied =
-        getValueByHeader(row, ["copied to confirmed tab?", "copied to confirmed?", "copied to confirmed"]) ||
-        (row[107] !== undefined ? String(row[107]).trim() : "");
-      if (["yes", "y", "true"].includes(String(copied).toLowerCase().trim())) { i++; continue; }
-    }
+    const rowSig = `${rowNum}:${String(client || "").trim().toLowerCase()}:${String(jobName || "").trim().toLowerCase()}`;
+    if (deletedSigsSet && deletedSigsSet.has(rowSig)) { i++; continue; }
 
-    if (isParent) {
+    {
       const projectRetainer = getValueByHeader(row, ["project / retainer", "proj / ret"]) || "Project";
       const isRetainer = projectRetainer.toLowerCase().includes("retainer");
       const rawSplitAe = getValueByHeader(row, ["revunevensplit"]) || (row[30] !== undefined ? String(row[30]) : "");
@@ -5242,18 +5239,38 @@ export function parsePortalJobsFromFormattedRows({
           ? (getValueByHeader(nextRow, ["recharged expenses (excl vat)", "recharged expenses", "rechgd exp"]) ||
             (nextRow[17] !== undefined ? String(nextRow[17]).trim() : ""))
           : "";
-        if (
-          nextClient === client &&
-          nextJobName === jobName &&
-          (!nextRev || String(nextRev).trim() === "" || Math.abs(parseMoneyLocal(nextRev)) < 0.001) &&
-          (!nextDC || String(nextDC).trim() === "" || Math.abs(parseMoneyLocal(nextDC)) < 0.001) &&
-          (!nextRech || String(nextRech).trim() === "" || Math.abs(parseMoneyLocal(nextRech)) < 0.001)
-        ) {
+        const nextStart = getValueByHeader(nextRow, "start date") || (colMap["start date"] === undefined && nextRow[37] !== undefined ? String(nextRow[37]).trim() : "");
+        const nextEnd = getValueByHeader(nextRow, "end date") || (colMap["end date"] === undefined && nextRow[38] !== undefined ? String(nextRow[38]).trim() : "");
+        const nextSplitAe = getValueByHeader(nextRow, ["revunevensplit"]) || (nextRow[30] !== undefined ? String(nextRow[30]) : "");
+        const hasParentIndicators =
+          nextStart !== "" ||
+          nextEnd !== "" ||
+          Boolean(parseVariableRetainerTag(nextSplitAe)) ||
+          (nextRev !== "" && Math.abs(parseMoneyLocal(nextRev)) >= 0.001) ||
+          (nextDC !== "" && Math.abs(parseMoneyLocal(nextDC)) >= 0.001) ||
+          (nextRech !== "" && Math.abs(parseMoneyLocal(nextRech)) >= 0.001);
+        if (hasParentIndicators) break;
+
+        const clientMatches = !nextClient || nextClient.toLowerCase() === String(client || "").toLowerCase();
+        const jobMatches =
+          (nextJobName && nextJobName.toLowerCase() === String(jobName || "").toLowerCase()) ||
+          (!nextJobName && Boolean(
+            nextRow[41] || nextRow[42] || (jobType === "Confirmed" && (nextRow[46] || nextRow[47])) || nextRow[75] || nextRow[76]
+          ));
+
+        if (clientMatches && jobMatches) {
           childRows.push({ row: nextRow, rowNum: j + 1 });
           j++;
         } else {
           break;
         }
+      }
+
+      if (jobType === "Pipeline") {
+        const copied =
+          getValueByHeader(row, ["copied to confirmed tab?", "copied to confirmed?", "copied to confirmed"]) ||
+          (row[107] !== undefined ? String(row[107]).trim() : "");
+        if (["yes", "y", "true"].includes(String(copied).toLowerCase().trim())) { i = j; continue; }
       }
 
       const invoices = [];
@@ -5549,8 +5566,6 @@ export function parsePortalJobsFromFormattedRows({
 
       parsed.push(jobObj);
       i = j;
-    } else {
-      i++;
     }
   }
 

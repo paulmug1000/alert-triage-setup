@@ -25,6 +25,7 @@ import { useTriage } from "../contexts/TriageContext";
 import { useAuth } from "../hooks/useAuth";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { isPlaceholderInvoice, isDraftInvoice, groupSlotItemsForDisplay, getRetainerRowMonthLabel, getRetainerDurationMonths, formatJobEndDateDisplay, stripCurrency } from "../utils/helpers";
+import { toast, dismissToast } from "../utils/toastManager";
 
 const formatCurrency = (val) => {
   const s = String(val || "").trim();
@@ -231,7 +232,6 @@ export default function InvoicesView({
   const [jobsSearchTerm, setJobsSearchTerm] = useState("");
   const [expandedRetainerKeys, setExpandedRetainerKeys] = useState(() => new Set());
   const [expandedAllFutureSeriesKeys, setExpandedAllFutureSeriesKeys] = useState(() => new Set());
-  const [placementToast, setPlacementToast] = useState(null);
   const [selectedInvoiceNos, setSelectedInvoiceNos] = useState(() => new Set());
   const [placeModalState, setPlaceModalState] = useState(null);
   const [placeModalError, setPlaceModalError] = useState("");
@@ -251,19 +251,13 @@ export default function InvoicesView({
   useEffect(() => {
     setSelectedInvoiceNos(new Set());
     setInvoicesPlacing(null);
-    setPlacementToast(null);
+    dismissToast("pma-invoice-placement");
     setJobsSearchTerm("");
     setInvoicesShowAll(false);
     setExpandedRetainerKeys(new Set());
     setExpandedAllFutureSeriesKeys(new Set());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [invoicesClient?.clientId, invoicesClient?.clientName]);
-
-  useEffect(() => {
-    if (!placementToast) return;
-    const t = window.setTimeout(() => setPlacementToast(null), 9000);
-    return () => window.clearTimeout(t);
-  }, [placementToast]);
 
   const scrollSearchIntoViewOnMobile = React.useCallback(() => {
     if (typeof window === "undefined" || window.innerWidth > 768) return;
@@ -857,11 +851,12 @@ export default function InvoicesView({
 
       const targetDesc = `${effectiveClientName ? `${effectiveClientName} — ` : ""}${effectiveJobName}`;
       const revSuffix = data.updatedRevenue !== undefined ? ` · Revenue updated to £${Number(data.updatedRevenue).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "";
-      setPlacementToast({
-        message: invoicesPayload.length === 1
+      toast.success(
+        invoicesPayload.length === 1
           ? `Placed invoice #${primaryInvPayload.invoiceNo} (£${Number(primaryInvPayload.amount || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}) on ${targetDesc}${revSuffix}`
           : `Placed ${invoicesPayload.length} invoices on ${targetDesc}${revSuffix}`,
-      });
+        { id: "pma-invoice-placement", duration: 7500 }
+      );
 
       // Invalidate cross-screen caches and run background silent sync
       if (invoicesClient?.clientId) {
@@ -1283,9 +1278,10 @@ export default function InvoicesView({
               }
 
               const targetDesc = `${jobClientName ? `${jobClientName} — ` : ""}${createdJobName}`;
-              setPlacementToast({
-                message: `Created job "${targetDesc}" and placed invoice #${invRef} (£${invAmt.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`,
-              });
+              toast.success(
+                `Created job "${targetDesc}" and placed invoice #${invRef} (£${invAmt.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`,
+                { id: "pma-invoice-placement", duration: 7500 }
+              );
             }
             if (invoicesClient?.clientId) {
               invalidateCachedClientData?.(invoicesClient.clientId);
@@ -1873,44 +1869,6 @@ export default function InvoicesView({
                         />
                       </div>
                     </div>
-
-                    {placementToast && (
-                      <div
-                        role="status"
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          gap: "12px",
-                          padding: "10px 14px",
-                          marginBottom: "12px",
-                          borderRadius: "8px",
-                          background: "#f0fdf4",
-                          border: "1px solid #86efac",
-                          color: "#166534",
-                          fontSize: "13px",
-                          fontWeight: "600",
-                        }}
-                      >
-                        <span>{placementToast.message}</span>
-                        <button
-                          type="button"
-                          onClick={() => setPlacementToast(null)}
-                          aria-label="Dismiss confirmation"
-                          style={{
-                            background: "none",
-                            border: "none",
-                            color: "#166534",
-                            cursor: "pointer",
-                            fontSize: "16px",
-                            lineHeight: 1,
-                            padding: "2px 4px",
-                          }}
-                        >
-                          ×
-                        </button>
-                      </div>
-                    )}
 
                     {/* ========================================================================= */}
                     {/* MODERN VIEW                                                               */}

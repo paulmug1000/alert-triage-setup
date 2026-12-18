@@ -12,6 +12,7 @@ import {
   formatRateBasisLabel,
   resolveFyCorpTaxSetting,
 } from "../utils/corpTaxCalcHelper";
+import { toast, dismissToast } from "../utils/toastManager";
 
 function absMonthToYm_(abs) {
   if (typeof abs !== "number" || !Number.isFinite(abs)) return "";
@@ -108,7 +109,6 @@ export default function VATView({
   const [taxBillModalCtx, setTaxBillModalCtx] = useState(null);
   const [reapplyingType, setReapplyingType] = useState(null);
   const [showAllVatBillFys, setShowAllVatBillFys] = useState(false);
-  const [taxBillToast, setTaxBillToast] = useState(null);
   const [ctRateModeDraft, setCtRateModeDraft] = useState("auto_uk");
   const [ctManualRateDraft, setCtManualRateDraft] = useState("");
   const [ctAssocDraft, setCtAssocDraft] = useState("0");
@@ -139,7 +139,7 @@ export default function VATView({
           setShowOtherVatScheme(false);
           setSaveFeedback({});
           setTaxBillModalCtx(null);
-          setTaxBillToast(null);
+          queueMicrotask(() => dismissToast("vat-tax-bill"));
         }
         return match;
       });
@@ -160,7 +160,7 @@ export default function VATView({
             setShowOtherVatScheme(false);
             setSaveFeedback({});
             setTaxBillModalCtx(null);
-            setTaxBillToast(null);
+            queueMicrotask(() => dismissToast("vat-tax-bill"));
           }
           return match;
         });
@@ -172,7 +172,7 @@ export default function VATView({
     setShowOtherVatScheme(false);
     setSaveFeedback({});
     setTaxBillModalCtx(null);
-    setTaxBillToast(null);
+    dismissToast("vat-tax-bill");
     if (managedClient && onClearManagedClient) {
       onClearManagedClient();
     } else {
@@ -480,15 +480,14 @@ export default function VATView({
       await fetchVatData(selectedClient, true, true);
     }
     const skipped = Array.isArray(resJson?.skippedMonths) ? resJson.skippedMonths : [];
-    setTaxBillToast({
-      type: skipped.length > 0 ? "warning" : "success",
-      message: skipped.length > 0
-        ? `${actionLabel}. Note: manual or reconciled months (${skipped.join(", ")}) were preserved.`
-        : actionLabel,
-    });
-    setTimeout(() => {
-      setTaxBillToast((prev) => (prev ? null : prev));
-    }, 5000);
+    const message = skipped.length > 0
+      ? `${actionLabel}. Note: manual or reconciled months (${skipped.join(", ")}) were preserved.`
+      : actionLabel;
+    if (skipped.length > 0) {
+      toast.warning(message, { id: "vat-tax-bill", duration: 7000 });
+    } else {
+      toast.success(message, { id: "vat-tax-bill", duration: 5000 });
+    }
   }, [getClientId, selectedClient, invalidateCachedClientData, setCachedClientData, fetchVatData]);
 
   const handleReapplyTaxBills = async (taxType) => {
@@ -512,7 +511,7 @@ export default function VATView({
       }
       await handleTaxBillSaved(resData, "Re-applied tax bill schedule to cashflow");
     } catch (err) {
-      setTaxBillToast({ type: "error", message: err.message || "Failed to re-apply tax schedule" });
+      toast.error(err.message || "Failed to re-apply tax schedule", { id: "vat-tax-bill" });
     } finally {
       setReapplyingType(null);
     }
@@ -2355,39 +2354,6 @@ export default function VATView({
 
             {/* Active scheme VAT tables */}
             {vatData.sections.map((section) => renderVatTable(section, "primary"))}
-
-            {taxBillToast && (
-              <div
-                style={{
-                  marginTop: "12px",
-                  padding: "10px 14px",
-                  borderRadius: "6px",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  background:
-                    taxBillToast.type === "error"
-                      ? "#fef2f2"
-                      : taxBillToast.type === "warning"
-                        ? "#fffbeb"
-                        : "#f0fdf4",
-                  color:
-                    taxBillToast.type === "error"
-                      ? "#b91c1c"
-                      : taxBillToast.type === "warning"
-                        ? "#92400e"
-                        : "#166534",
-                  border: `1px solid ${
-                    taxBillToast.type === "error"
-                      ? "#fecaca"
-                      : taxBillToast.type === "warning"
-                        ? "#fde68a"
-                        : "#bbf7d0"
-                  }`,
-                }}
-              >
-                {taxBillToast.message}
-              </div>
-            )}
 
             {/* Actual VAT bills & payment schedule */}
             {renderTaxBillsCard("vat")}

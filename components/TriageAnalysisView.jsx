@@ -20,6 +20,7 @@ import ExpenseDetailsModal from "./ExpenseDetailsModal";
 import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
 import MultiLineInvoiceSplitCard from "./alerts/MultiLineInvoiceSplitCard";
 import UnmappedCrmValueMappingCard from "./alerts/UnmappedCrmValueMappingCard";
+import { toast } from "../utils/toastManager";
 
 export default function TriageAnalysisView({
   styles, setScreen, getFlagName, setActiveNav,
@@ -72,7 +73,6 @@ export default function TriageAnalysisView({
   const [revenueMatchPromptModal, setRevenueMatchPromptModal] = useState(null);
   const [isCheckingCell, setIsCheckingCell] = useState(false);
   const [activeOptionIdx, setActiveOptionIdx] = useState(null);
-  const [feedbackMessage, setFeedbackMessage] = useState("");
   const [manualSplitExpandedByAlert, setManualSplitExpandedByAlert] = useState({});
 
   React.useEffect(() => {
@@ -545,7 +545,9 @@ export default function TriageAnalysisView({
 
       setOutgoingsPickerOpen(false);
       setPlacementPrompt(null);
-      setFeedbackMessage(`✓ Placed expense of £${amt.toFixed(2)} on contractor ${contractor.name} (${month.label})`);
+      toast.success(`Placed expense of £${amt.toFixed(2)} on contractor ${contractor.name} (${month.label})`, {
+        id: "triage-analysis-feedback",
+      });
       await handleResolveAlertAfterPlacement(alert, `Placed expense of £${amt.toFixed(2)} on contractor ${contractor.name} (${month.label})`);
     } catch (err) {
       setAcceptError(`Error placing expense: ${err.message}`);
@@ -853,30 +855,6 @@ export default function TriageAnalysisView({
       </div>
 
       <div style={styles.card}>
-        {feedbackMessage && (
-          <div style={{
-            marginBottom: "16px",
-            padding: "10px 16px",
-            background: "#ecfdf5",
-            border: "1px solid #6ee7b7",
-            borderRadius: "8px",
-            color: "#065f46",
-            fontSize: "13px",
-            fontWeight: "600",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between"
-          }}>
-            <span>{feedbackMessage}</span>
-            <button
-              type="button"
-              onClick={() => setFeedbackMessage("")}
-              style={{ background: "none", border: "none", color: "#065f46", cursor: "pointer", fontSize: "14px", fontWeight: "700" }}
-            >
-              ✕
-            </button>
-          </div>
-        )}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "16px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
             <button className="triage-btn" onClick={() => { setAcceptError(""); setCurrentClientAlertIndex(0); setScreen("alertSelection"); }} style={{ ...styles.buttonSecondary, fontSize: "13px" }} title="Back to alerts (Esc)">
@@ -2223,7 +2201,10 @@ export default function TriageAnalysisView({
                                 setActiveOptionIdx("split-0");
                                 const res = await acceptOption(payloadOption);
                                 if (res?.partialSplit && res?.message) {
-                                  setFeedbackMessage(res.message);
+                                  toast.fromMessage(res.message, {
+                                    id: "triage-analysis-feedback",
+                                    defaultType: "success",
+                                  });
                                 }
                                 return res;
                               }}
@@ -2248,7 +2229,10 @@ export default function TriageAnalysisView({
                                   setActiveOptionIdx("split-manual");
                                   const res = await acceptOption(payloadOption);
                                   if (res?.partialSplit && res?.message) {
-                                    setFeedbackMessage(res.message);
+                                    toast.fromMessage(res.message, {
+                                      id: "triage-analysis-feedback",
+                                      defaultType: "success",
+                                    });
                                   }
                                   return res;
                                 }}
@@ -2397,7 +2381,9 @@ export default function TriageAnalysisView({
                                     if (targetCName && typeof invalidateCachedClientData === "function") {
                                       invalidateCachedClientData(targetCName);
                                     }
-                                    setFeedbackMessage(resData?.message || "CRM mapping saved.");
+                                    toast.success(resData?.message || "CRM mapping saved.", {
+                                      id: "triage-analysis-feedback",
+                                    });
                                     const alertId = `${alert.sheetName}-${alert.rowNumber}`;
                                     setProcessedAlerts(new Set([...processedAlerts, alertId]));
                                     const resolvedFp = alert.fingerprintHash;

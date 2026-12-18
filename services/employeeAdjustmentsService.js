@@ -23,6 +23,7 @@ import {
 import { logPmaActivity } from "./pmaLogger.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { loadTenantKeyInfo, upsertTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
+import { assertBudgetFyEditableForClient } from "./budgetSalarySyncService.js";
 import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
 import { convertSalariesColMapToSemanticMap, splitEntityFormulasAndNotes } from "./phase8BridgeLayoutService.js";
@@ -750,6 +751,10 @@ export async function saveEmployeeAdjustment({
       resolvedFyStartYm = String(budRow.fy_start_ym).trim();
     }
     targetName = String(budRow.name || "").trim();
+    await assertBudgetFyEditableForClient(supabase, sbCtx, {
+      fyStartYm: resolvedFyStartYm,
+      touchesSalariesOrDividends: true,
+    });
   }
 
   // Load existing adjustments for overlap validation
@@ -906,6 +911,13 @@ export async function toggleEmployeeAdjustment({
     throw err;
   }
 
+  if (existing.scope === "budget") {
+    await assertBudgetFyEditableForClient(supabase, sbCtx, {
+      fyStartYm: existing.fy_start_ym || "",
+      touchesSalariesOrDividends: true,
+    });
+  }
+
   const nextEnabled = Boolean(enabled);
   if (nextEnabled) {
     const peers = await fetchPagedList_(() => {
@@ -995,6 +1007,13 @@ export async function deleteEmployeeAdjustment({
     const err = new Error("Adjustment not found.");
     err.statusCode = 404;
     throw err;
+  }
+
+  if (existing.scope === "budget") {
+    await assertBudgetFyEditableForClient(supabase, sbCtx, {
+      fyStartYm: existing.fy_start_ym || "",
+      touchesSalariesOrDividends: true,
+    });
   }
 
   const { error: delErr } = await supabase
@@ -1426,6 +1445,11 @@ export async function applyPullLiveTemporaryAdjustments({
 }) {
   const supabase = getSupabaseAdmin();
   const preview = await previewPullLiveTemporaryAdjustments({ sbCtx, fyIdx, fyStartYm });
+  await assertBudgetFyEditableForClient(supabase, sbCtx, {
+    fyIdx,
+    fyStartYm: preview.fyStartYm || fyStartYm || "",
+    touchesSalariesOrDividends: true,
+  });
   if (!preview.schemaReady) {
     const err = new Error(
       "Temporary salary adjustments database migration (0055) has not been applied yet."

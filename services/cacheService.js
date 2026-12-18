@@ -465,7 +465,7 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
     exactKeys.add(`portal_cash_${id}`);
     exactKeys.add(`pulse:portal:keydata:${id}`);
     exactKeys.add(`pulse:portal:key-data:${id}`);
-    for (const kt of ["all", "confirmed", "pipeline", "outgoings", "salaries", "nbtofind", "overview", "budget"]) {
+    for (const kt of ["all", "jobs", "confirmed", "pipeline", "outgoings", "salaries", "nbtofind", "overview", "budget"]) {
       exactKeys.add(`pulse:portal:keydata:${id}:${kt}`);
       exactKeys.add(`pulse:portal:key-data:${id}:${kt}`);
     }

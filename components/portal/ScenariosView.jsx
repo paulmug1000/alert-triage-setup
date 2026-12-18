@@ -13,6 +13,7 @@ import { getMarginThresholdStyle } from "../../utils/marginThresholds";
 import { PulseMath, mutateFYDataForScenarios, getDeepDiveType, buildDeepDiveData, formatMoney as universalFormatMoney, parseMoney, formatCurrencyString, isNBToFindLabel, hasNBToFindInPerformance } from "../../services/deepDiveHelper";
 import { isNoEndDateSentinel, downloadCsv } from "../../utils/helpers";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
+import { toast } from "../../utils/toastManager";
 import {
   getPerformanceRowExpansionType,
   getAvailableGroupDimensions,
@@ -163,7 +164,6 @@ export default function ScenariosView({
   const [isPinnedScenario, setIsPinnedScenario] = useState(false);
   const [savingScenario, setSavingScenario] = useState(false);
   const [scenarioError, setScenarioError] = useState("");
-  const [scenarioSuccess, setScenarioSuccess] = useState("");
 
   const effectiveAdjsByYear = useMemo(
     () =>
@@ -388,12 +388,10 @@ export default function ScenariosView({
     setIsPrivateScenario(false);
     setIsPinnedScenario(false);
     setScenarioError("");
-    setScenarioSuccess("");
   }, []);
 
   const handleSelectSavedScenario = useCallback((scId) => {
     setScenarioError("");
-    setScenarioSuccess("");
     if (!scId) {
       handleResetScenarios();
       return;
@@ -498,7 +496,6 @@ export default function ScenariosView({
     }
     setSavingScenario(true);
     setScenarioError("");
-    setScenarioSuccess("");
     try {
       const payload = {
         ...(!asNew && activeScenarioId ? { id: activeScenarioId } : {}),
@@ -532,7 +529,7 @@ export default function ScenariosView({
       if (json.scenario?.id) {
         setActiveScenarioId(json.scenario.id);
       }
-      setScenarioSuccess(`Saved scenario "${json.scenario?.name || cleanName}".`);
+      toast.success(`Saved scenario "${json.scenario?.name || cleanName}".`, { id: "portal-scenarios" });
       await loadSavedScenarios();
       return true;
     } catch (err) {
@@ -547,7 +544,6 @@ export default function ScenariosView({
     if (!clientId || !scId || savingScenario) return;
     setSavingScenario(true);
     setScenarioError("");
-    setScenarioSuccess("");
     try {
       const qs = new URLSearchParams({ clientId, clientName: clientName || "", id: scId });
       const res = await fetch(`/api/portal/scenarios?${qs.toString()}`, { method: "DELETE" });
@@ -559,7 +555,7 @@ export default function ScenariosView({
       if (activeScenarioId === scId) {
         handleResetScenarios();
       }
-      setScenarioSuccess("Scenario deleted.");
+      toast.success("Scenario deleted.", { id: "portal-scenarios" });
       await loadSavedScenarios();
     } catch (err) {
       setScenarioError(err?.message || "Unable to delete scenario.");
@@ -1534,7 +1530,6 @@ export default function ScenariosView({
         canManagePrivacy={Boolean(canManagePrivacy)}
         savingScenario={savingScenario}
         scenarioError={scenarioError}
-        scenarioSuccess={scenarioSuccess}
         viewMode={viewMode}
         setViewMode={setViewMode}
         isScenarioDataReady={isScenarioDataReady}

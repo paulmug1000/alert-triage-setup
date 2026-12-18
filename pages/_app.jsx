@@ -3,6 +3,7 @@ import Head from "next/head";
 import { Kumbh_Sans } from "next/font/google";
 import ErrorBoundary from "../components/ErrorBoundary";
 import ModalEscapeHost from "../components/ModalEscapeHost";
+import ToastHost from "../components/ToastHost";
 import { AppGlobalsProvider } from "../hooks/useAppGlobals";
 
 const kumbhSans = Kumbh_Sans({
@@ -147,6 +148,12 @@ export default function App({ Component, pageProps }) {
             max-height: none !important;
           }
         }
+        @media (max-width: 768px), (orientation: landscape) and (max-height: 520px) and (max-width: 1024px) {
+          .portal-kpi-grid,
+          .cashflow-kpi-strip {
+            display: none !important;
+          }
+        }
         @keyframes triage-spin {
           0% {
             transform: rotate(0deg);
@@ -191,6 +198,27 @@ export default function App({ Component, pageProps }) {
         .pulse-skeleton.pulse-skeleton-dark {
           background-color: rgba(255, 255, 255, 0.35) !important;
         }
+        @keyframes pulse-toast-enter {
+          0% {
+            opacity: 0;
+            transform: translateY(10px) scale(0.98);
+          }
+          100% {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+          }
+        }
+        .pulse-toast-item {
+          animation: pulse-toast-enter 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .pulse-toast-host {
+            transition: none !important;
+          }
+          .pulse-toast-item {
+            animation: none !important;
+          }
+        }
       `}</style>
       <div className={`${kumbhSans.className} ${kumbhSans.variable}`} style={{ fontFamily: "var(--font-pulse-sans)" }}>
         <AppGlobalsProvider>
@@ -198,6 +226,7 @@ export default function App({ Component, pageProps }) {
             <Component {...pageProps} />
           </ErrorBoundary>
           <ModalEscapeHost />
+          <ToastHost />
         </AppGlobalsProvider>
       </div>
     </>

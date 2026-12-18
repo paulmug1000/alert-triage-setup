@@ -3442,19 +3442,31 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
           .reduce((s, exp) => s + (exp.amount || 0), 0) * 100
       ) / 100;
 
-      // Determine revenue & direct costs forecast / override for this month
+      // Determine revenue, recharged expenses & direct costs forecast / override for this month
       const curRev = Math.round(retParseMoney(m.row[32]) * 100) / 100;
       const curDC = Math.round(retParseMoney(m.row[33]) * 100) / 100;
+      const curRech = Math.round(retParseMoney(m.row[17]) * 100) / 100;
+      const curJcContractor = isJobCosting ? Math.round(retParseMoney(m.row[10]) * 100) / 100 : curDC;
+      const curJcExternal = isJobCosting ? Math.round(retParseMoney(m.row[16]) * 100) / 100 : 0;
       const vf = forecastEditMap.get(origRowNum);
 
       let targetRev = curRev;
       let targetDC = curDC;
+      let targetRech = curRech;
+      let targetJcContractor = curJcContractor;
+      let targetJcExternal = curJcExternal;
+      const hasJcSplitEdit = Boolean(
+        isJobCosting && vf && (vf.contractorCosts !== undefined || vf.externalCosts !== undefined)
+      );
       let nextOverrideRev = Boolean(m.vrMeta?.overrideRev);
       let nextOverrideDc = Boolean(m.vrMeta?.overrideDc);
 
       if (vf?.resetToBase) {
         targetRev = newBaseRev;
         targetDC = newBaseDC;
+        targetRech = 0;
+        targetJcContractor = newBaseDC;
+        targetJcExternal = 0;
         nextOverrideRev = false;
         nextOverrideDc = false;
       } else {
@@ -3470,11 +3482,27 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
           targetRev = newBaseRev;
         }
 
-        if (vf && Math.abs(uiDc - uiOrigDc) > 0.01) {
+        if (hasJcSplitEdit) {
+          targetJcContractor = vf.contractorCosts !== undefined
+            ? Math.max(0, Math.round(retParseMoney(vf.contractorCosts) * 100) / 100)
+            : curJcContractor;
+          targetJcExternal = vf.externalCosts !== undefined
+            ? Math.max(0, Math.round(retParseMoney(vf.externalCosts) * 100) / 100)
+            : curJcExternal;
+          const splitTotalDc = Math.round((targetJcContractor + targetJcExternal) * 100) / 100;
+          if (Math.abs(splitTotalDc - uiOrigDc) > 0.01 || Math.abs(targetJcContractor - curJcContractor) > 0.01 || Math.abs(targetJcExternal - curJcExternal) > 0.01) {
+            targetDC = splitTotalDc;
+            nextOverrideDc = Math.abs(targetDC - newBaseDC) > 0.005;
+          }
+        } else if (vf && Math.abs(uiDc - uiOrigDc) > 0.01) {
           targetDC = uiDc;
           nextOverrideDc = Math.abs(uiDc - newBaseDC) > 0.005;
         } else if (isEffectiveBase && !nextOverrideDc && realBillsTotal <= newBaseDC + 0.01) {
           targetDC = newBaseDC;
+        }
+
+        if (vf && vf.rechargedExpenses !== undefined) {
+          targetRech = Math.max(0, Math.round(retParseMoney(vf.rechargedExpenses) * 100) / 100);
         }
       }
 
@@ -3483,10 +3511,14 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
       }
       if (realBillsTotal > targetDC + 0.01) {
         targetDC = realBillsTotal;
+        if (isJobCosting) {
+          targetJcContractor = Math.max(0, Math.round((targetDC - targetJcExternal) * 100) / 100);
+        }
       }
 
       const revFormula = String(fRow[32] ?? "").trim();
       const dcFormula = String(fRow[isJobCosting ? 10 : 33] ?? "").trim();
+      const rechFormula = String(fRow[17] ?? "").trim();
       const apFormula = String(fRow[41] ?? "").trim();
 
       if (rowExtLinks?.revenue) {
@@ -3495,14 +3527,31 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
       }
       if (rowExtLinks?.directCosts) {
         targetDC = curDC;
+        targetJcContractor = curJcContractor;
+        targetJcExternal = curJcExternal;
         nextOverrideDc = Boolean(m.vrMeta?.overrideDc);
+      }
+      if (rowExtLinks?.rechargedExpenses || rechFormula.startsWith("=")) {
+        targetRech = curRech;
       }
 
       if (!rowExtLinks?.revenue && !revFormula.startsWith("=") && Math.abs(targetRev - curRev) > 0.01) {
         batchData.push({ range: `Confirmed!AG${rNum}`, values: [[targetRev]] });
       }
-      if (!rowExtLinks?.directCosts && !dcFormula.startsWith("=") && Math.abs(targetDC - curDC) > 0.01) {
-        batchData.push({ range: `Confirmed!${isJobCosting ? "K" : "AH"}${rNum}`, values: [[targetDC]] });
+      if (!rowExtLinks?.rechargedExpenses && !rechFormula.startsWith("=") && Math.abs(targetRech - curRech) > 0.01) {
+        batchData.push({ range: `Confirmed!R${rNum}`, values: [[targetRech > 0 ? targetRech : ""]] });
+      }
+      const jcSplitChanged =
+        isJobCosting &&
+        (Math.abs(targetJcContractor - curJcContractor) > 0.01 || Math.abs(targetJcExternal - curJcExternal) > 0.01);
+      if (!rowExtLinks?.directCosts && !dcFormula.startsWith("=") && (Math.abs(targetDC - curDC) > 0.01 || jcSplitChanged)) {
+        if (isJobCosting) {
+          const effK = hasJcSplitEdit || vf?.resetToBase || targetJcExternal > 0 ? targetJcContractor : targetDC;
+          batchData.push({ range: `Confirmed!K${rNum}`, values: [[effK > 0 ? effK : ""]] });
+          batchData.push({ range: `Confirmed!Q${rNum}`, values: [[targetJcExternal > 0 ? targetJcExternal : ""]] });
+        } else {
+          batchData.push({ range: `Confirmed!AH${rNum}`, values: [[targetDC]] });
+        }
       }
 
       const monthBaseRevTag = isEffectiveBase ? newBaseRev : (m.vrMeta?.baseRev ?? newBaseRev);
@@ -3560,11 +3609,13 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
         const s1Ref = String(m.row[42] ?? "").trim();
         const s1Status = String(m.row[45] ?? "").trim().toLowerCase();
         if ((!s1Ref || isPlaceholderInvoice(s1Ref, s1Status)) && !s1Status.includes("sent") && !s1Status.includes("paid")) {
+          const totalBillableMonth = Math.round((targetRev + targetRech) * 100) / 100;
           const maxDim = new Date(m.mStart.getFullYear(), m.mStart.getMonth() + 1, 0).getDate();
           const sendDateStr = retFmtDate(new Date(m.mStart.getFullYear(), m.mStart.getMonth(), Math.min(newSendDay, maxDim)));
           batchData.push(
-            { range: `Confirmed!AP${rNum}`, values: [[targetRev]] },
-            { range: `Confirmed!AR${rNum}`, values: [[sendDateStr]] }
+            { range: `Confirmed!AP${rNum}`, values: [[totalBillableMonth]] },
+            { range: `Confirmed!AR${rNum}`, values: [[sendDateStr]] },
+            { range: `Confirmed!AU${rNum}`, values: [[targetRech > 0 ? targetRech : ""]] }
           );
         }
       }

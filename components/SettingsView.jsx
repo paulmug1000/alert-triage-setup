@@ -8,6 +8,7 @@ import UserManagementCard from "./UserManagementCard";
 import { useSettings } from "../hooks/useSettings";
 import { useTriage } from "../contexts/TriageContext";
 import HelpTooltip from "./HelpTooltip";
+import { toast, dismissToast } from "../utils/toastManager";
 
 const ClientSettingsView = dynamic(() => import("./ClientSettingsView"), {
   ssr: false,
@@ -111,21 +112,17 @@ export default function SettingsView({
     }
   }, [managedClient, initialClientName]);
 
-  const [triggeringProactive, setTriggeringProactive] = useState(false);
-  const [triggerProactiveMsg, setTriggerProactiveMsg] = useState("");
   const [showZeroActivityLogs, setShowZeroActivityLogs] = useState(false);
 
   // User preference: Daily alerts digest email
   const [dailyAlertsEmail, setDailyAlertsEmail] = useState("Yes");
   const [prefLoading, setPrefLoading] = useState(true);
   const [prefSaving, setPrefSaving] = useState(false);
-  const [prefSavedMsg, setPrefSavedMsg] = useState("");
 
   const {
     settingsData, setSettingsData, settingsLoading, setSettingsLoading,
     settingsEditHourly, setSettingsEditHourly, settingsEditDaily, setSettingsEditDaily,
     settingsEditAnomaly, setSettingsEditAnomaly, settingsSaving, setSettingsSaving,
-    settingsSaveMsg, setSettingsSaveMsg,
     sweepSchedule, setSweepSchedule, sweepScheduleLoading, setSweepScheduleLoading,
     sweepScheduleLoaded, setSweepScheduleLoaded, sweepFrequencySaving, setSweepFrequencySaving,
     flagSweepLog, setFlagSweepLog, flagSweepLogLoading, setFlagSweepLogLoading,
@@ -226,7 +223,7 @@ export default function SettingsView({
     const prevVal = dailyAlertsEmail;
     setDailyAlertsEmail(val);
     setPrefSaving(true);
-    setPrefSavedMsg("");
+    dismissToast("settings-pref");
     try {
       const res = await fetch("/api/triage", {
         method: "POST",
@@ -238,15 +235,14 @@ export default function SettingsView({
       });
       const d = await res.json().catch(() => ({}));
       if (res.ok && d?.success) {
-        setPrefSavedMsg("✓ Saved");
-        setTimeout(() => setPrefSavedMsg(""), 3000);
+        toast.success("Notification preferences saved", { id: "settings-pref" });
       } else {
         setDailyAlertsEmail(prevVal);
-        setPrefSavedMsg("Error: " + (d?.error || "Failed to save"));
+        toast.error(d?.error || "Failed to save notification preferences", { id: "settings-pref" });
       }
     } catch (err) {
       setDailyAlertsEmail(prevVal);
-      setPrefSavedMsg("Error: " + err.message);
+      toast.error(err.message || "Failed to save notification preferences", { id: "settings-pref" });
     } finally {
       setPrefSaving(false);
     }
@@ -296,7 +292,8 @@ export default function SettingsView({
   ]);
 
   const saveSettings = async () => {
-    setSettingsSaving(true); setSettingsSaveMsg("");
+    setSettingsSaving(true);
+    dismissToast("settings-limits");
     try {
       const res = await fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -307,10 +304,15 @@ export default function SettingsView({
       });
       const d = await res.json();
       if (d.success) {
-        setSettingsSaveMsg("✓ Saved");
-      } else { setSettingsSaveMsg("Error: " + d.error); }
-    } catch (e) { setSettingsSaveMsg("Error: " + e.message); }
-    finally { setSettingsSaving(false); }
+        toast.success("Usage limits saved", { id: "settings-limits" });
+      } else {
+        toast.error(d.error || "Failed to save usage limits", { id: "settings-limits" });
+      }
+    } catch (e) {
+      toast.error(e.message || "Failed to save usage limits", { id: "settings-limits" });
+    } finally {
+      setSettingsSaving(false);
+    }
   };
 
   const u = settingsData?.usage;
@@ -525,11 +527,6 @@ export default function SettingsView({
               {prefSaving && (
                 <span style={{ fontSize: "12px", color: "#666", display: "inline-flex", alignItems: "center", gap: "5px" }}>
                   <Spinner size={12} color="#0066cc" /> Saving...
-                </span>
-              )}
-              {prefSavedMsg && (
-                <span style={{ fontSize: "12px", color: prefSavedMsg.startsWith("Error") ? "#dc2626" : "#166534", fontWeight: "600" }}>
-                  {prefSavedMsg}
                 </span>
               )}
             </div>
@@ -878,16 +875,16 @@ export default function SettingsView({
                         </div>
                         <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "6px", flexShrink: 0 }}>
                           <button className="triage-btn" disabled={isLoading} onClick={async () => {
-                            setTriggeringProactive(true); setTriggerProactiveMsg("");
+                            dismissToast("settings-proactive");
                             try {
                               await refreshTriage(true);
-                              setTriggerProactiveMsg("✓ Checks complete! Alerts updated.");
-                            } catch (e) { setTriggerProactiveMsg("Error: " + e.message); }
-                            finally { setTriggeringProactive(false); }
+                              toast.success("Checks complete. Alerts updated.", { id: "settings-proactive" });
+                            } catch (e) {
+                              toast.error(e.message || "Failed to run checks", { id: "settings-proactive" });
+                            }
                           }} style={{ background: "#f0f0f0", color: "#1a1a1a", border: "1px solid #ddd", padding: "6px 12px", borderRadius: "6px", fontSize: "12px", cursor: isLoading ? "default" : "pointer", whiteSpace: "nowrap" }}>
                             {isLoading ? <><Spinner size={12} />Running...</> : "▶ Run Checks Now"}
                           </button>
-                          {triggerProactiveMsg && <span style={{ fontSize: "11px", color: triggerProactiveMsg.startsWith("✓") ? "#16a34a" : "#dc2626" }}>{triggerProactiveMsg}</span>}
                         </div>
                       </div>
 
@@ -965,7 +962,6 @@ export default function SettingsView({
                         style={{ padding: "8px 20px", background: settingsSaving ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: settingsSaving ? "default" : "pointer", fontSize: "13px", fontWeight: "600" }}>
                         {settingsSaving ? "Saving..." : "Save changes"}
                       </button>
-                      {settingsSaveMsg && <span style={{ fontSize: "13px", color: settingsSaveMsg.startsWith("✓") ? "#166534" : "#dc2626" }}>{settingsSaveMsg}</span>}
                     </div>
                     <div style={{ marginTop: "12px", fontSize: "12px", color: "#888" }}>
                       Note: limits apply to automated precompute only. On-demand analysis (clicking an alert) is always unrestricted.

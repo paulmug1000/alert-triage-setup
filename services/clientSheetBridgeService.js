@@ -7178,7 +7178,7 @@ export function computeSheetBridgePendingSync_({
   return Boolean(inFlightActive || recentSyncPendingBridge || sourceNewerThanOutbound);
 }
 
-const CASH_IMPACTING_RECALC_TABS = new Set(["Outgoings", "Confirmed", "Pipeline", "Salaries", "Budget", "Cash"]);
+const CASH_IMPACTING_RECALC_TABS = new Set(["Outgoings", "Confirmed", "Pipeline", "Salaries", "Budget", "Cash", "NBtoFind"]);
 
 /**
  * Detects internally inconsistent `Cash` opening balance formulas (`row 4 = prev col row 34` and
@@ -7300,7 +7300,8 @@ async function maybeHealStaleCashRecalcAfterOutboundPush_({
 
     const touchedCashImpacting = (touchedTabNames || []).some((t) => CASH_IMPACTING_RECALC_TABS.has(t));
     const wroteOutgNotes = outboundValueRanges.some((vr) => String(vr?.range || "").startsWith("OutgNotes!"));
-    if (!touchedCashImpacting || (allOutboundDiffs.length < 10 && !wroteOutgNotes)) {
+    const touchedNbToFind = (touchedTabNames || []).includes("NBtoFind");
+    if (!touchedCashImpacting || (allOutboundDiffs.length < 10 && !wroteOutgNotes && !touchedNbToFind)) {
       return { checked: false, healed: false };
     }
 

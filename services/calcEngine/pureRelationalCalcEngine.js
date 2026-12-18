@@ -1882,6 +1882,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
         : [],
       nonOperatingByFy: nbToFindRow?.budget_rollups?.nonOperatingByFy || null,
       corpTaxConfig: tenantKeyInfo?.key_info_extra?.corpTaxConfig || null,
+      budgetLocksByFy: nbToFindRow?.budget_rollups?.budgetLocksByFy || null,
     });
   } else {
     budgetResult = {
@@ -3355,6 +3356,7 @@ async function executeRecalculateClientPureRelational_({
   forwardYearsAfterCurrent = 4,
   dirtyDomains = null,
   skipCommissionsSync = false,
+  skipBudgetSalarySync = false,
   readConcurrency = 8,
   writeConcurrency = 4,
 } = {}) {
@@ -3382,6 +3384,29 @@ async function executeRecalculateClientPureRelational_({
       }
     } catch (commErr) {
       console.warn(`[pureRelationalCalcEngine] Commissions sync warning (${clientId}):`, commErr?.message || commErr);
+    }
+  }
+
+  const BUDGET_SAL_SYNC_TRIGGERS = new Set(["salaries", "outgoings"]);
+  const shouldSyncAlignedBudget =
+    persist &&
+    !skipBudgetSalarySync &&
+    (!Array.isArray(effectiveDirtyDomains) ||
+      effectiveDirtyDomains.length === 0 ||
+      effectiveDirtyDomains.some((d) => BUDGET_SAL_SYNC_TRIGGERS.has(String(d || "").trim().toLowerCase())));
+  if (shouldSyncAlignedBudget) {
+    try {
+      const { syncAlignedBudgetSalariesFromLive } = await import("../budgetSalarySyncService.js");
+      const budSync = await syncAlignedBudgetSalariesFromLive(supabase, clientId, { clientName });
+      const budDirty = Array.isArray(budSync?.dirtyDomains) ? budSync.dirtyDomains : [];
+      if (budDirty.length > 0 && Array.isArray(effectiveDirtyDomains) && effectiveDirtyDomains.length > 0) {
+        effectiveDirtyDomains = [...new Set([...effectiveDirtyDomains, ...budDirty])];
+      }
+    } catch (budSyncErr) {
+      console.warn(
+        `[pureRelationalCalcEngine] Budget live-salary sync warning (${clientId}):`,
+        budSyncErr?.message || budSyncErr
+      );
     }
   }
 

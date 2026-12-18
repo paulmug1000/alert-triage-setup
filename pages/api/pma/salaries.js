@@ -172,6 +172,10 @@ export default async function handler(req, res) {
           clientSheetId,
           clientName: clientName || "Client",
           rules,
+          alsoApplyToBudget: Boolean(req.body?.alsoApplyToBudget),
+          alsoApplyToBudgetFyStartYms: Array.isArray(req.body?.alsoApplyToBudgetFyStartYms)
+            ? req.body.alsoApplyToBudgetFyStartYms
+            : [],
           sessionUser,
         });
         return res.status(200).json(result);

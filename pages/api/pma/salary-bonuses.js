@@ -10,6 +10,8 @@ import {
   saveEmployeeBonusesBatch,
   updateSingleEmployeeBonus,
   deleteEmployeeBonuses,
+  previewPullBudgetPlannedBonuses,
+  applyPullBudgetPlannedBonuses,
 } from "../../../services/employeeBonusesService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
@@ -106,12 +108,13 @@ export default async function handler(req, res) {
 
   if (req.method === "POST") {
     if (!assertTrustedOrigin(req, res)) return;
-    if (isReadOnlySession(sessionUser)) {
-      return res.status(403).json({ success: false, error: "Read-only session cannot modify salary bonuses." });
-    }
 
     const body = req.body || {};
     const action = String(body.action || "").trim();
+    const isReadPreview = action === "preview_pull_budget_bonuses" || action === "preview_bonuses";
+    if (!isReadPreview && isReadOnlySession(sessionUser)) {
+      return res.status(403).json({ success: false, error: "Read-only session cannot modify salary bonuses." });
+    }
     let { clientId = "", clientName = "", masterSheetId = "", clientSheetId = "" } = body;
 
     if (!clientId && !clientSheetId && clientName) {
@@ -189,8 +192,31 @@ export default async function handler(req, res) {
         return res.status(200).json({ success: true, ...result });
       }
 
+      if (action === "preview_pull_budget_bonuses") {
+        const result = await previewPullBudgetPlannedBonuses({
+          sbCtx,
+          fyStartYm: String(body.fyStartYm || "").trim(),
+          periodYm: String(body.monthKey || body.periodYm || "").trim(),
+        });
+        return res.status(200).json({ success: true, ...result });
+      }
+
+      if (action === "apply_pull_budget_bonuses") {
+        const items = Array.isArray(body.items) ? body.items : [];
+        if (items.length > 200) {
+          return res.status(400).json({ success: false, error: "At most 200 bonus items can be pulled at once." });
+        }
+        const result = await applyPullBudgetPlannedBonuses({
+          sbCtx,
+          items,
+          sessionUser,
+        });
+        mutatedClientName = sbCtx.clientName || resolvedClientName;
+        return res.status(200).json(result);
+      }
+
       if (action === "save_bonuses_batch") {
-        const { monthKey = "", label = "", source = "manual", entries = [], aliasesToSave = [] } = body;
+        const { monthKey = "", label = "", source = "manual", entries = [], aliasesToSave = [], alsoApplyToBudget = false } = body;
         const result = await saveEmployeeBonusesBatch({
           sbCtx,
           periodYm: monthKey,
@@ -198,6 +224,7 @@ export default async function handler(req, res) {
           source,
           entries,
           aliasesToSave,
+          alsoApplyToBudget: Boolean(alsoApplyToBudget),
           sessionUser,
         });
         mutatedClientName = sbCtx.clientName || resolvedClientName;

@@ -39,7 +39,6 @@ export function ScenariosSavedToolbar({
   canManagePrivacy = false,
   savingScenario = false,
   scenarioError = "",
-  scenarioSuccess = "",
   viewMode = "pnl",
   setViewMode,
   isScenarioDataReady = false,
@@ -307,18 +306,18 @@ export function ScenariosSavedToolbar({
         </div>
       )}
 
-      {(scenarioError || scenarioSuccess) && (
+      {scenarioError && (
         <div
           style={{
             padding: "8px 12px",
             borderRadius: "6px",
             fontSize: "12px",
-            background: scenarioError ? "#fef2f2" : "#ecfdf5",
-            border: `1px solid ${scenarioError ? "#fecaca" : "#a7f3d0"}`,
-            color: scenarioError ? "#b91c1c" : "#047857",
+            background: "#fef2f2",
+            border: "1px solid #fecaca",
+            color: "#b91c1c",
           }}
         >
-          {scenarioError || scenarioSuccess}
+          {scenarioError}
         </div>
       )}
       <style jsx>{`

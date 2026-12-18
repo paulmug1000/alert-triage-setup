@@ -42,6 +42,9 @@ const {
   evaluateDemoRefreshDue,
   evaluateFyRolloverWarning,
 } = await import("../../services/demoClients/demoClientRefreshService.js");
+const { reconstructBridgeInputsTabFromBundle } = await import(
+  "../../services/sheetBridge/sheetBridgeTabReconstructor.js"
+);
 
 test("Cat140.1: evaluateDemoRefreshDue enforces 1st closing balance & 4th roll-forward UK schedules with catch-up", () => {
   resetOfflineHarness();
@@ -329,6 +332,166 @@ test("Cat140.5: API, Cron, Navigation, Security, Stage 7C, Test Tagging, and Ver
     "utf8"
   );
   assert.match(refreshSvcSrc, /snapshotsRes\?\.snapshots/);
+  assert.match(refreshSvcSrc, /profileOverride:\s*profile/);
+  assert.match(refreshSvcSrc, /clearParityMonitorBaselineForClient/);
 
-  assert.ok(Number.parseFloat(SYSTEM_VERSION) >= 2.881, `Expected bumped SYSTEM_VERSION >= 2.881, got ${SYSTEM_VERSION}`);
+  assert.match(viewSrc, /Failed:/);
+
+  const bridgeSvcSrc = fs.readFileSync(
+    path.join(rootDir, "services/clientSheetBridgeService.js"),
+    "utf8"
+  );
+  assert.match(bridgeSvcSrc, /CASH_IMPACTING_RECALC_TABS[\s\S]*"NBtoFind"/);
+  assert.match(bridgeSvcSrc, /touchedNbToFind/);
+
+  assert.ok(Number.parseFloat(SYSTEM_VERSION) >= 2.898, `Expected bumped SYSTEM_VERSION >= 2.898, got ${SYSTEM_VERSION}`);
+});
+
+test("Cat140.6: NBtoFind raw_cells, Outgoings row 111, bridge fallback, tx reconciliation, and per-client cooldown", () => {
+  const sharedLeadSources = ["Referral", "Website / Inbound", "LinkedIn", "Existing Client Expansion", "Partner Network"];
+  const sharedProductLines = ["PL1 - Strategy", "PL2 - Execution", "PL3 - AI Delivery"];
+
+  const baseKeyInfo = {
+    fy_start_date: "1-Apr-2025",
+    fy_count: 3,
+    revenue_or_income_mode: "Income",
+    direct_costs_mode: "Pass-through",
+    cashflow_contractors_method: "Cell values",
+    making_up_cos_pct: 0.5,
+    profit_share_pct: 0.1,
+    vat_rate: 0.2,
+    vat_quarters: "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec",
+    vat_payment_scheme: "Accrual",
+    tax_payment_method: "Standard",
+    corporation_tax_rate: 0.25,
+    lead_sources: sharedLeadSources,
+    product_lines: sharedProductLines,
+  };
+
+  // 1. Ayefour Design: raw_cells + Outgoings row 111 Yes/Curr/Next
+  const ayefour = generateDemoClientDataset({
+    clientId: "28f2da61-4040-467c-a380-90538078f8ef",
+    clientName: "Ayefour Design",
+    tenantKeyInfo: baseKeyInfo,
+    nowDate: new Date("2026-12-18T12:00:00Z"),
+    mode: "full_rebuild",
+  });
+  assert.equal(ayefour.validation.allPassed, true, `Ayefour full_rebuild failed: ${JSON.stringify(ayefour.validation.checks)}`);
+  assert.deepEqual(ayefour.nbToFindRecord.raw_cells, { "8:0": "Yes", "11:0": "Yes", "20:0": 0.04 });
+  const ayefourR111 = ayefour.outgoingItems.find((o) => Number(o.sheet_row_num) === 111);
+  assert.equal(ayefourR111?.name, "Making up CoS to 50%");
+  assert.equal(ayefourR111?.vat_applicable, "Yes");
+  assert.equal(ayefourR111?.invoice_timing, "Curr");
+  assert.equal(ayefourR111?.payment_timing, "Next");
+  assert.equal(ayefourR111?.delivery_pct, 1);
+  assert.deepEqual(ayefourR111?.raw_scalars, { 0: "Making up CoS to 50%", 1: "Yes", 2: "Curr", 3: "Next", 4: 1 });
+
+  // 2. APPTEST: raw_cells + Outgoings row 111 blank/No/Curr/Curr
+  const apptest = generateDemoClientDataset({
+    clientId: "8d727f9d-7158-478e-a71e-d32a393fb456",
+    clientName: "APPTEST",
+    tenantKeyInfo: { ...baseKeyInfo, revenue_or_income_mode: "Revenue", direct_costs_mode: "Contractors" },
+    nowDate: new Date("2026-12-18T12:00:00Z"),
+    mode: "full_rebuild",
+  });
+  assert.equal(apptest.validation.allPassed, true, `APPTEST full_rebuild failed: ${JSON.stringify(apptest.validation.checks)}`);
+  assert.deepEqual(apptest.nbToFindRecord.raw_cells, { "8:0": "Yes", "11:0": "Yes", "20:0": 0 });
+  const apptestR111 = apptest.outgoingItems.find((o) => Number(o.sheet_row_num) === 111);
+  assert.equal(apptestR111?.name, "");
+  assert.equal(apptestR111?.vat_applicable, "No");
+  assert.equal(apptestR111?.invoice_timing, "Curr");
+  assert.equal(apptestR111?.payment_timing, "Curr");
+  assert.equal(apptestR111?.delivery_pct, 0);
+  assert.deepEqual(apptestR111?.raw_scalars, { 0: "", 1: "", 2: "", 3: "", 4: "" });
+
+  // 3. sheetBridgeTabReconstructor falls back to structured NBtoFind columns when raw_cells is empty
+  const { valuesGrid } = reconstructBridgeInputsTabFromBundle(
+    {
+      rollups: { _nbMeta: { rowCount: 25 } },
+      nbRecord: {
+        use_targets: "Yes",
+        use_budget_for_targets: "Yes",
+        direct_costs_pct: "0.04",
+        raw_cells: {},
+        reconciled_rollups: {},
+      },
+      employees: [],
+      outgoingItems: [],
+      budgetItems: [],
+      contractorEntries: [],
+      cashAdjustments: [],
+    },
+    "NBtoFind",
+    {
+      ymLookupsOverride: {
+        NBtoFind: { ymToCol: new Map(), colToYm: new Map() },
+      },
+    }
+  );
+  assert.equal(valuesGrid[8]?.[0], "Yes");
+  assert.equal(valuesGrid[11]?.[0], "Yes");
+  assert.equal(valuesGrid[20]?.[0], 0.04);
+
+  // 4. monthly_rollforward regenerates mismatched prevYm AND mismatched prior closed months (< prevYm)
+  const tamperedPrevYmTxs = ayefour.periodTransactions.map((t) =>
+    t.period_ym === "2026-11" ? { ...t, net_amount: Number(t.net_amount) + 17.5 } : t
+  );
+  const tamperedClosedTxs = tamperedPrevYmTxs.map((t) =>
+    t.period_ym === "2026-09" ? { ...t, net_amount: Number(t.net_amount) + 42.25 } : t
+  );
+  const ayefourRoll = generateDemoClientDataset({
+    clientId: "28f2da61-4040-467c-a380-90538078f8ef",
+    clientName: "Ayefour Design",
+    tenantKeyInfo: baseKeyInfo,
+    existingJobs: ayefour.jobs,
+    existingInvoices: ayefour.invoices,
+    existingExpenses: ayefour.jobExpenses,
+    existingEmployees: ayefour.employees,
+    existingOutgoingItems: ayefour.outgoingItems,
+    existingTransactions: tamperedClosedTxs,
+    existingVatActuals: ayefour.vatActuals,
+    existingCashAdjustments: ayefour.cashAdjustments,
+    nowDate: new Date("2026-12-18T12:00:00Z"),
+    mode: "monthly_rollforward",
+  });
+  assert.equal(ayefourRoll.validation.checks.transactionsReconciled, true);
+  assert.equal(ayefourRoll.validation.metrics.txMismatchMonths, 0);
+  assert.equal(ayefourRoll.validation.metrics.missingTxMonths, 0);
+
+  // 5. evaluateDemoRefreshDue tracks per-client completion and same-day failure cooldown
+  const partialState = {
+    clients: {
+      "Ayefour Design": { lastRollforwardYm: "2026-12", lastAttemptOk: true },
+      APPTEST: {
+        lastRollforwardYm: "",
+        lastAttemptAction: "monthly_rollforward",
+        lastAttemptPeriodYm: "2026-12",
+        lastAttemptDateUk: "2026-12-18",
+        lastAttemptOk: false,
+      },
+    },
+  };
+  const sameDayDue = evaluateDemoRefreshDue({
+    config: DEFAULT_DEMO_CLIENTS_CONFIG,
+    state: partialState,
+    londonParts: { year: 2026, month: 12, day: 18, hour: 11, minute: 0 },
+  });
+  assert.equal(sameDayDue.anyDue, false, "Failed APPTEST should stay in same-day cooldown");
+
+  const nextDayDue = evaluateDemoRefreshDue({
+    config: DEFAULT_DEMO_CLIENTS_CONFIG,
+    state: partialState,
+    londonParts: { year: 2026, month: 12, day: 19, hour: 2, minute: 35 },
+  });
+  assert.equal(nextDayDue.rollforwardDue, true);
+  assert.deepEqual(nextDayDue.dueRollforwardClients, ["APPTEST"]);
+
+  const forcedSameDay = evaluateDemoRefreshDue({
+    config: DEFAULT_DEMO_CLIENTS_CONFIG,
+    state: partialState,
+    londonParts: { year: 2026, month: 12, day: 18, hour: 11, minute: 0 },
+    force: true,
+  });
+  assert.equal(forcedSameDay.rollforwardDue, true);
+  assert.deepEqual(forcedSameDay.dueRollforwardClients, ["APPTEST", "Ayefour Design"]);
 });

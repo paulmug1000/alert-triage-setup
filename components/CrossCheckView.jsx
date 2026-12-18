@@ -5,6 +5,7 @@ import DeferredSearchInput from "./DeferredSearchInput";
 import { useModalScrollLock } from "../hooks/useModalScrollLock";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { formatJobEndDateDisplay } from "../utils/helpers";
+import { toast, dismissToast } from "../utils/toastManager";
 
 const REASON_TAGS = [
   "FX / rounding",
@@ -115,7 +116,14 @@ export default function CrossCheckView({
   const [clientLoading, setClientLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
-  const [statusBanner, setStatusBanner] = useState(null);
+  const setStatusBanner = useCallback((next) => {
+    if (!next || !next.text) {
+      dismissToast("cross-check-status");
+      return;
+    }
+    const t = next.type === "warning" ? "warning" : next.type === "error" ? "error" : "success";
+    toast[t](next.text, { id: "cross-check-status" });
+  }, []);
   const [showFullBridge, setShowFullBridge] = useState(false);
   const [showStructuralFooter, setShowStructuralFooter] = useState(false);
 
@@ -189,7 +197,7 @@ export default function CrossCheckView({
     setStatusBanner(null);
     setFleetSearch("");
     setFleetFilter("all");
-  }, [selectedClientName]);
+  }, [selectedClientName, setStatusBanner]);
 
   const selectedClientObj = useMemo(() => {
     if (!selectedClientName) return null;
@@ -224,6 +232,7 @@ export default function CrossCheckView({
     setFleetRefreshing(true);
     setFleetRefreshSummary(null);
     setErrorMsg("");
+    dismissToast("cross-check-error");
     try {
       const res = await fetch("/api/pma/cross-check", {
         method: "POST",
@@ -237,7 +246,7 @@ export default function CrossCheckView({
       setFleetData(json);
       setFleetRefreshSummary(json.refreshSummary || null);
     } catch (err) {
-      setErrorMsg(err?.message || "Failed to refresh missing fleet data.");
+      toast.error(err?.message || "Failed to refresh missing fleet data.", { id: "cross-check-error" });
     } finally {
       setFleetRefreshing(false);
     }
@@ -288,6 +297,7 @@ export default function CrossCheckView({
     setClientData(null);
     setStatusBanner(null);
     setErrorMsg("");
+    dismissToast("cross-check-error");
     setPeriodPreset("all");
     setFromYm("");
     setToYm("");
@@ -300,6 +310,7 @@ export default function CrossCheckView({
     setRefreshing(true);
     setStatusBanner(null);
     setErrorMsg("");
+    dismissToast("cross-check-error");
     try {
       const res = await fetch("/api/pma/cross-check", {
         method: "POST",
@@ -325,7 +336,7 @@ export default function CrossCheckView({
             : `Refreshed P&L${histCount > 0 ? ` (+${histCount} historical month${histCount === 1 ? "" : "s"})` : ""} and ${json.refreshSummary?.bsSnapshotsCount || 0} Balance Sheet month-ends from ${json.accountingTool}.`,
       });
     } catch (err) {
-      setErrorMsg(err?.message || "Failed to refresh accounting data.");
+      toast.error(err?.message || "Failed to refresh accounting data.", { id: "cross-check-error" });
     } finally {
       setRefreshing(false);
     }
@@ -419,6 +430,7 @@ export default function CrossCheckView({
     }
     setSavingReclass(true);
     setErrorMsg("");
+    dismissToast("cross-check-error");
     try {
       const res = await fetch("/api/pma/cross-check", {
         method: "POST",
@@ -443,7 +455,7 @@ export default function CrossCheckView({
         text: `Moved ${fmtMoney(numAmt, currency)} from PAYE payroll to non-operating expenses for ${activeDrill.monthObj.label}.`,
       });
     } catch (err) {
-      setErrorMsg(err?.message || "Failed to save non-operating reclassification.");
+      toast.error(err?.message || "Failed to save non-operating reclassification.", { id: "cross-check-error" });
     } finally {
       setSavingReclass(false);
     }
@@ -453,6 +465,7 @@ export default function CrossCheckView({
     if (!activeDrill || activeDrill.kind !== "cell" || !clientData?.clientId || savingReclass) return;
     setSavingReclass(true);
     setErrorMsg("");
+    dismissToast("cross-check-error");
     try {
       const res = await fetch("/api/pma/cross-check", {
         method: "POST",
@@ -471,7 +484,7 @@ export default function CrossCheckView({
       refreshOpenDrillAfterPost(json);
       setStatusBanner({ type: "success", text: `Removed non-operating reclassification for ${activeDrill.monthObj.label}.` });
     } catch (err) {
-      setErrorMsg(err?.message || "Failed to remove reclassification.");
+      toast.error(err?.message || "Failed to remove reclassification.", { id: "cross-check-error" });
     } finally {
       setSavingReclass(false);
     }
@@ -481,6 +494,7 @@ export default function CrossCheckView({
     if (!activeDrill || activeDrill.kind !== "cell" || !clientData?.clientId || applyingEaSync) return;
     setApplyingEaSync(true);
     setErrorMsg("");
+    dismissToast("cross-check-error");
     try {
       const res = await fetch("/api/pma/cross-check", {
         method: "POST",
@@ -506,7 +520,7 @@ export default function CrossCheckView({
           : `Applied actual Employment Allowance (${fmtMoney(Number(amount), currency)}) for ${activeDrill.monthObj.label}.`,
       });
     } catch (err) {
-      setErrorMsg(err?.message || "Failed to update actual Employment Allowance.");
+      toast.error(err?.message || "Failed to update actual Employment Allowance.", { id: "cross-check-error" });
     } finally {
       setApplyingEaSync(false);
     }
@@ -525,6 +539,7 @@ export default function CrossCheckView({
     if (!activeDrill || !clientData?.clientId || savingSignoff) return;
     setSavingSignoff(true);
     setErrorMsg("");
+    dismissToast("cross-check-error");
     try {
       const payload =
         activeDrill.kind === "job_lifetime"
@@ -566,7 +581,7 @@ export default function CrossCheckView({
       setActiveDrill(null);
       setStatusBanner({ type: "success", text: "Variance sign-off saved." });
     } catch (err) {
-      setErrorMsg(err?.message || "Failed to save sign-off.");
+      toast.error(err?.message || "Failed to save sign-off.", { id: "cross-check-error" });
     } finally {
       setSavingSignoff(false);
     }
@@ -576,6 +591,7 @@ export default function CrossCheckView({
     if (!activeDrill || !clientData?.clientId || savingSignoff) return;
     setSavingSignoff(true);
     setErrorMsg("");
+    dismissToast("cross-check-error");
     try {
       const payload =
         activeDrill.kind === "job_lifetime"
@@ -609,7 +625,7 @@ export default function CrossCheckView({
       setActiveDrill(null);
       setStatusBanner({ type: "success", text: "Sign-off removed." });
     } catch (err) {
-      setErrorMsg(err?.message || "Failed to remove sign-off.");
+      toast.error(err?.message || "Failed to remove sign-off.", { id: "cross-check-error" });
     } finally {
       setSavingSignoff(false);
     }
@@ -1316,22 +1332,6 @@ export default function CrossCheckView({
       {errorMsg && (
         <div style={{ marginBottom: "14px", padding: "12px 14px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", color: "#991b1b", fontSize: "13px" }}>
           {errorMsg}
-        </div>
-      )}
-
-      {statusBanner && (
-        <div
-          style={{
-            marginBottom: "14px",
-            padding: "10px 14px",
-            background: statusBanner.type === "warning" ? "#fffbeb" : "#ecfdf5",
-            border: `1px solid ${statusBanner.type === "warning" ? "#fde68a" : "#a7f3d0"}`,
-            borderRadius: "8px",
-            color: statusBanner.type === "warning" ? "#92400e" : "#065f46",
-            fontSize: "13px",
-          }}
-        >
-          {statusBanner.text}
         </div>
       )}
 

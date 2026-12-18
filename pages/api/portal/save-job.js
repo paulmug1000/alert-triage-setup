@@ -31,6 +31,10 @@ import { relinkNotesForJobChange } from "../../../services/pulseNotesService.js"
 import { savePortalJobDirect } from "../../../services/relationalPortalJobsService.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import { canUserOverrideCrm } from "../../../utils/crmSyncPermissions.js";
+import {
+  detectJobFormulaConflicts_,
+  buildFormulaOverrideWarningResponse,
+} from "../../../services/formulaOverrideHelper.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../../../utils/pulseNotesKeys.js";
 import {
   canonicalizeInvoiceStatus,
@@ -517,7 +521,16 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please wait a moment and try again." });
   }
 
-  const { action: bodyAction, clientId: reqClientId = "", clientSheetId: rawClientSheetId = "", clientName, job } = req.body || {};
+  const {
+    action: bodyAction,
+    clientId: reqClientId = "",
+    clientSheetId: rawClientSheetId = "",
+    clientName,
+    job,
+    crmOverride = false,
+    crmOverrideNote = "",
+    confirmFormulaOverride = false,
+  } = req.body || {};
 
   const isVarRetainerAction =
     bodyAction === "update_variable_retainer_base" ||
@@ -662,8 +675,9 @@ export default async function handler(req, res) {
 
     const canEnterFormulasDirect = isPortalAdmin;
     const canOverrideCrm = canUserOverrideCrm(sessionUser);
-    const crmOverrideDirect = Boolean((canOverrideCrm || isPortalAdmin) && req.body?.crmOverride === true);
-    const crmOverrideNoteDirect = String(req.body?.crmOverrideNote || "").slice(0, 300);
+    const crmOverrideDirect = Boolean((canOverrideCrm || isPortalAdmin) && crmOverride === true);
+    const crmOverrideNoteDirect = String(crmOverrideNote || "").slice(0, 300);
+    const confirmFormulaOverrideFlag = Boolean(confirmFormulaOverride);
     const directSaveRes = await savePortalJobDirect({
       clientSheetId,
       clientName: verifiedClientName || clientName || "",
@@ -673,6 +687,7 @@ export default async function handler(req, res) {
       canOverrideCrm,
       crmOverride: crmOverrideDirect,
       crmOverrideNote: crmOverrideNoteDirect,
+      confirmFormulaOverride: confirmFormulaOverrideFlag,
       userEmail: sessionUser.email || "",
       userRole: sessionUser.role || (isPortalAdmin ? "Admin" : ""),
       deferComparisonRecompute: true,
@@ -683,6 +698,12 @@ export default async function handler(req, res) {
         return res.status(directSaveRes.statusCode || 400).json({
           success: false,
           error: isPortalAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
+          ...(directSaveRes.requiresFormulaOverride
+            ? {
+                requiresFormulaOverride: true,
+                formulaConflicts: directSaveRes.formulaConflicts || [],
+              }
+            : {}),
         });
       }
       didFlushImmediate = true;
@@ -977,7 +998,7 @@ export default async function handler(req, res) {
           }
         }
 
-        if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("pipeline", crmDrives)) {
+        if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("pipeline", crmDrives) && !crmOverrideDirect) {
           return res.status(400).json({
             success: false,
             error: `Cannot manually promote a CRM pipeline deal. Please update the deal status directly in ${getCrmDisplayName(crmTool)}.`,
@@ -1793,6 +1814,54 @@ export default async function handler(req, res) {
     for (let c = 0; c < maxCols; c++) {
       if (existingParentRow[c] !== undefined) {
         updatedParentRow[c] = existingParentRow[c];
+      }
+    }
+
+    if (!isNewJob && !isSheetChange && !confirmFormulaOverrideFlag && Array.isArray(existingParentRow) && existingParentRow.length > 0) {
+      const legacyFormulasMap = {};
+      for (let cIdx = 0; cIdx < existingParentRow.length; cIdx++) {
+        const v = existingParentRow[cIdx];
+        if (typeof v === "string" && v.trim().startsWith("=")) {
+          legacyFormulasMap[`0:${cIdx}`] = v.trim();
+        }
+      }
+      if (Object.keys(legacyFormulasMap).length > 0) {
+        const legacyJobForConflict = {
+          raw_formulas: Object.fromEntries(
+            Object.entries(legacyFormulasMap).map(([k, v]) => [k.slice(2), v])
+          ),
+          field_formulas: legacyFormulasMap,
+          sheet_row_num: parentRow,
+        };
+        const legacyUpdates = [];
+        if (job.revenue !== undefined || job.jobRevenue !== undefined) {
+          legacyUpdates.push({ colLetters: isJobCosting ? "I" : "AG", rowNum: parentRow, rowOffset: 0, value: job.revenue ?? job.jobRevenue });
+        }
+        if (isJobCosting) {
+          if (job.contractorCosts !== undefined) legacyUpdates.push({ colLetters: "K", rowNum: parentRow, rowOffset: 0, value: job.contractorCosts });
+          if (job.externalCosts !== undefined) legacyUpdates.push({ colLetters: "Q", rowNum: parentRow, rowOffset: 0, value: job.externalCosts });
+        } else if (job.directCosts !== undefined) {
+          legacyUpdates.push({ colLetters: "AH", rowNum: parentRow, rowOffset: 0, value: job.directCosts });
+        }
+        if (isTargetConfirmed && job.rechargedExpenses !== undefined) {
+          legacyUpdates.push({ colLetters: "R", rowNum: parentRow, rowOffset: 0, value: job.rechargedExpenses });
+        }
+        if (job.startDate !== undefined) legacyUpdates.push({ colLetters: isJobCosting ? "F" : "AL", rowNum: parentRow, rowOffset: 0, value: job.startDate });
+        if (job.endDate !== undefined || job.noEndDate !== undefined) {
+          legacyUpdates.push({ colLetters: isJobCosting ? "G" : "AM", rowNum: parentRow, rowOffset: 0, value: job.noEndDate ? NO_END_DATE_SHEET_VALUE : job.endDate });
+        }
+        const { conflicts: legacyConflicts } = detectJobFormulaConflicts_({
+          job: legacyJobForConflict,
+          tabName: sheetName,
+          updates: legacyUpdates,
+          isJobCosting,
+        });
+        if (legacyConflicts.length > 0) {
+          return res.status(409).json({
+            success: false,
+            ...buildFormulaOverrideWarningResponse({ conflicts: legacyConflicts, isSysAdmin: isPortalAdmin }),
+          });
+        }
       }
     }
 

@@ -46,6 +46,7 @@ if (typeof window !== "undefined") {
 
 export const DEMO_CLIENTS_CONFIG_KEY = "demo_clients_manager_config";
 export const DEMO_CLIENTS_STATE_KEY = "demo_clients_manager_state";
+const PARITY_MONITOR_STATE_KEY = "client_parity_monitor_state";
 
 export const DEFAULT_DEMO_CLIENTS_CONFIG = Object.freeze({
   enabled: true,
@@ -208,12 +209,40 @@ export function evaluateFyRolloverWarning({ tenantKeyInfo = {}, nowDate = new Da
   };
 }
 
+function getCurrentLondonParts(nowDate = new Date()) {
+  const p = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/London",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(nowDate);
+  const m = Object.fromEntries(p.map((x) => [x.type, x.value]));
+  return {
+    year: Number(m.year),
+    month: Number(m.month),
+    day: Number(m.day),
+    hour: Number(m.hour) === 24 ? 0 : Number(m.hour),
+    minute: Number(m.minute),
+  };
+}
+
+function formatLondonDateYmd(lp = {}) {
+  const y = Number(lp.year) || new Date().getUTCFullYear();
+  const m = Number(lp.month) || new Date().getUTCMonth() + 1;
+  const d = Number(lp.day) || new Date().getUTCDate();
+  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
 /**
  * Evaluates whether the 1st-of-month closing balance task and/or 4th-of-month
  * monthly roll-forward task are due now in Europe/London UK time (with automatic
- * catch-up on later days of the same month).
+ * catch-up on later days of the same month). Tracks completion per client when
+ * `state.clients` is present while keeping legacy top-level state compatibility.
  */
-export function evaluateDemoRefreshDue({ config, state, londonParts, force = false } = {}) {
+export function evaluateDemoRefreshDue({ config, state, londonParts, force = false, clientName = null } = {}) {
   const cfg = normalizeDemoClientsConfig(config);
   const st = state && typeof state === "object" ? state : {};
   const lp = londonParts || {};
@@ -223,12 +252,15 @@ export function evaluateDemoRefreshDue({ config, state, londonParts, force = fal
   const hour = Number(lp.hour) || 0;
   const minute = Number(lp.minute) || 0;
   const currentYm = `${year}-${String(month).padStart(2, "0")}`;
+  const currentDateUk = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 
   if (!cfg.enabled && !force) {
     return {
       closingBalanceDue: false,
       rollforwardDue: false,
       anyDue: false,
+      dueClosingBalanceClients: [],
+      dueRollforwardClients: [],
       currentYm,
       reason: "disabled",
     };
@@ -237,23 +269,74 @@ export function evaluateDemoRefreshDue({ config, state, londonParts, force = fal
   const pastScheduledMinuteToday =
     hour > cfg.runHourUk || (hour === cfg.runHourUk && minute >= cfg.runMinuteUk);
 
-  const lastClosingYm = String(st.lastClosingBalanceYm || "").trim();
-  const lastRollforwardYm = String(st.lastRollforwardYm || "").trim();
-
   const closingWindowReached =
     day > cfg.closingBalanceDay || (day === cfg.closingBalanceDay && pastScheduledMinuteToday);
   const rollforwardWindowReached =
     day > cfg.rollforwardDay || (day === cfg.rollforwardDay && pastScheduledMinuteToday);
 
-  const closingBalanceDue = Boolean(
-    force || (closingWindowReached && lastClosingYm !== currentYm && lastRollforwardYm !== currentYm)
-  );
-  const rollforwardDue = Boolean(force || (rollforwardWindowReached && lastRollforwardYm !== currentYm));
+  const targetClients = clientName
+    ? [getCanonicalDemoClientName(clientName)].filter(Boolean)
+    : DEMO_CLIENT_ALLOWLIST.filter((name) => cfg.clients[name]?.enabled);
+
+  if (force && targetClients.length === 0) {
+    return {
+      closingBalanceDue: true,
+      rollforwardDue: true,
+      anyDue: true,
+      dueClosingBalanceClients: [],
+      dueRollforwardClients: [],
+      currentYm,
+      reason: "forced",
+    };
+  }
+
+  const hasPerClientState = Boolean(st.clients && typeof st.clients === "object" && !Array.isArray(st.clients));
+  const dueClosingBalanceClients = [];
+  const dueRollforwardClients = [];
+
+  for (const name of targetClients) {
+    if (force) {
+      dueClosingBalanceClients.push(name);
+      dueRollforwardClients.push(name);
+      continue;
+    }
+
+    const cs =
+      hasPerClientState && !PROTOTYPE_KEYS.has(name)
+        ? (st.clients[name] && typeof st.clients[name] === "object" ? st.clients[name] : {})
+        : st;
+    const lastClosingYm = String(cs.lastClosingBalanceYm || "").trim();
+    const lastRollforwardYm = String(cs.lastRollforwardYm || "").trim();
+
+    const onDailyFailCooldown = (actionName) =>
+      cs.lastAttemptOk === false &&
+      String(cs.lastAttemptAction || "") === actionName &&
+      String(cs.lastAttemptPeriodYm || "") === currentYm &&
+      String(cs.lastAttemptDateUk || "") === currentDateUk;
+
+    if (rollforwardWindowReached && lastRollforwardYm !== currentYm) {
+      if (!onDailyFailCooldown("monthly_rollforward")) {
+        dueRollforwardClients.push(name);
+      }
+    } else if (
+      closingWindowReached &&
+      lastClosingYm !== currentYm &&
+      lastRollforwardYm !== currentYm &&
+      !onDailyFailCooldown("closing_balance_update")
+    ) {
+      dueClosingBalanceClients.push(name);
+    }
+  }
+
+  const rollforwardDue = dueRollforwardClients.length > 0;
+  const closingBalanceDue = dueClosingBalanceClients.length > 0;
 
   return {
     closingBalanceDue,
     rollforwardDue,
     anyDue: closingBalanceDue || rollforwardDue,
+    dueClosingBalanceClients,
+    dueRollforwardClients,
     currentYm,
     reason: force
       ? "forced"
@@ -358,6 +441,94 @@ async function recordDemoRunHistory(supabase, prevState, entry, extraStateFields
     entry.actor || "Admin"
   );
   return nextState;
+}
+
+function buildPerClientStatePatch(
+  prevState,
+  config,
+  canonicalName,
+  patchFields,
+  { markRollforwardYm = "", markClosingBalanceYm = "", nowIso = new Date().toISOString() } = {}
+) {
+  const base = prevState && typeof prevState === "object" && !Array.isArray(prevState) ? prevState : {};
+  const rawClients =
+    base.clients && typeof base.clients === "object" && !Array.isArray(base.clients) ? base.clients : {};
+  const nextClients = {};
+  for (const name of DEMO_CLIENT_ALLOWLIST) {
+    if (PROTOTYPE_KEYS.has(name)) continue;
+    const prevEntry = rawClients[name] && typeof rawClients[name] === "object" ? rawClients[name] : {};
+    nextClients[name] = { ...prevEntry };
+  }
+  if (canonicalName && !PROTOTYPE_KEYS.has(canonicalName)) {
+    nextClients[canonicalName] = {
+      ...(nextClients[canonicalName] || {}),
+      ...(patchFields || {}),
+    };
+  }
+
+  const cfg = normalizeDemoClientsConfig(config);
+  const enabledClients = DEMO_CLIENT_ALLOWLIST.filter((n) => cfg.clients[n]?.enabled);
+  const extra = { clients: nextClients };
+
+  if (markRollforwardYm && enabledClients.length > 0) {
+    const allRolled = enabledClients.every(
+      (n) => String(nextClients[n]?.lastRollforwardYm || "").trim() === markRollforwardYm
+    );
+    if (allRolled) {
+      extra.lastRollforwardYm = markRollforwardYm;
+      extra.lastRollforwardAt = nowIso;
+    }
+  }
+
+  if (markClosingBalanceYm && enabledClients.length > 0) {
+    const allClosed = enabledClients.every((n) => {
+      const lc = String(nextClients[n]?.lastClosingBalanceYm || "").trim();
+      const lr = String(nextClients[n]?.lastRollforwardYm || "").trim();
+      return lc === markClosingBalanceYm || lr === markClosingBalanceYm;
+    });
+    if (allClosed) {
+      extra.lastClosingBalanceYm = markClosingBalanceYm;
+      extra.lastClosingBalanceAt = nowIso;
+    }
+  }
+
+  return extra;
+}
+
+async function clearParityMonitorBaselineForClient(supabase, canonicalName, actor = "Admin") {
+  if (!supabase || !canonicalName || PROTOTYPE_KEYS.has(canonicalName)) return false;
+  try {
+    const res = await readSystemConfigJson(supabase, PARITY_MONITOR_STATE_KEY, null);
+    const cur = res?.value;
+    if (!cur || typeof cur !== "object" || Array.isArray(cur)) return false;
+    const hasBase =
+      cur.baselines &&
+      typeof cur.baselines === "object" &&
+      Object.prototype.hasOwnProperty.call(cur.baselines, canonicalName);
+    const hasPending =
+      cur.pendingMismatches &&
+      typeof cur.pendingMismatches === "object" &&
+      Object.prototype.hasOwnProperty.call(cur.pendingMismatches, canonicalName);
+    if (!hasBase && !hasPending) return false;
+
+    const nextBaselines = cur.baselines && typeof cur.baselines === "object" ? { ...cur.baselines } : {};
+    const nextPending =
+      cur.pendingMismatches && typeof cur.pendingMismatches === "object" ? { ...cur.pendingMismatches } : {};
+    delete nextBaselines[canonicalName];
+    delete nextPending[canonicalName];
+
+    await writeSystemConfigJson(
+      supabase,
+      PARITY_MONITOR_STATE_KEY,
+      { ...cur, baselines: nextBaselines, pendingMismatches: nextPending },
+      "Cached client parity monitor status and baseline anomaly counts",
+      actor
+    );
+    return true;
+  } catch (err) {
+    console.warn(`[demoClientRefresh] Failed clearing parity baseline for ${canonicalName}: ${err?.message || err}`);
+    return false;
+  }
 }
 
 function extract36FromStmtRow(row, fyCalendar, windowOffsetMonths = 0) {
@@ -508,19 +679,7 @@ export async function getDemoClientsOverview({ supabase = null, nowDate = new Da
   const config = normalizeDemoClientsConfig(cfgRes.value);
   const state = stateRes.value && typeof stateRes.value === "object" ? stateRes.value : {};
 
-  const nowLondonParts = (() => {
-    const p = new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Europe/London",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }).formatToParts(nowDate);
-    const m = Object.fromEntries(p.map((x) => [x.type, x.value]));
-    return { year: Number(m.year), month: Number(m.month), day: Number(m.day), hour: Number(m.hour), minute: Number(m.minute) };
-  })();
+  const nowLondonParts = getCurrentLondonParts(nowDate);
   const scheduleStatus = evaluateDemoRefreshDue({ config, state, londonParts: nowLondonParts });
 
   const clients = [];
@@ -741,6 +900,7 @@ export async function getDemoClientsOverview({ supabase = null, nowDate = new Da
       lastRollforwardYm: state.lastRollforwardYm || "",
       lastRollforwardAt: state.lastRollforwardAt || "",
       lastScheduledSource: state.lastScheduledSource || "",
+      clients: state.clients && typeof state.clients === "object" ? state.clients : {},
       history: Array.isArray(state.history) ? state.history.slice(0, 20) : [],
     },
     scheduleStatus,
@@ -895,27 +1055,53 @@ export async function runDemoClientClosingBalanceUpdate({
   await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId);
 
   let bridgeSynced = false;
+  let bridgeError = "";
   if (syncSheetBridge && ctx.sheetBridgeMode === "live") {
-    await pushSupabaseClientToSheet(canonicalName, { triggerSource: "demo_closing_balance" }).catch((err) => {
-      console.warn(`[demoClientRefresh] Sheet bridge push skipped after closing balance (${canonicalName}): ${err.message}`);
-    });
-    bridgeSynced = true;
+    try {
+      await pushSupabaseClientToSheet(canonicalName, { triggerSource: "demo_closing_balance" });
+      bridgeSynced = true;
+    } catch (err) {
+      bridgeError = err?.message || String(err);
+      console.warn(`[demoClientRefresh] Sheet bridge push skipped after closing balance (${canonicalName}): ${bridgeError}`);
+    }
   }
 
-  const stateRes = await readSystemConfigJson(sb, DEMO_CLIENTS_STATE_KEY, {});
+  const [cfgRes, stateRes] = await Promise.all([
+    readSystemConfigJson(sb, DEMO_CLIENTS_CONFIG_KEY, DEFAULT_DEMO_CLIENTS_CONFIG),
+    readSystemConfigJson(sb, DEMO_CLIENTS_STATE_KEY, {}),
+  ]);
+  const nowIso = new Date().toISOString();
+  const attemptDateUk = formatLondonDateYmd(getCurrentLondonParts(nowDate));
+  const perClientExtra = buildPerClientStatePatch(
+    stateRes.value,
+    cfgRes.value,
+    canonicalName,
+    {
+      lastClosingBalanceYm: currentYm,
+      lastClosingBalanceAt: nowIso,
+      lastAttemptAction: "closing_balance_update",
+      lastAttemptPeriodYm: currentYm,
+      lastAttemptDateUk: attemptDateUk,
+      lastAttemptOk: true,
+      lastError: "",
+    },
+    { markClosingBalanceYm: currentYm, nowIso }
+  );
   await recordDemoRunHistory(
     sb,
     stateRes.value,
     {
-      timestamp: new Date().toISOString(),
+      timestamp: nowIso,
       clientName: canonicalName,
       action: "closing_balance_update",
       periodYm: prevYm,
       closingBalanceValue,
+      bridgeSynced,
+      ...(bridgeError ? { bridgeError } : {}),
       actor,
       ok: true,
     },
-    { lastClosingBalanceYm: currentYm, lastClosingBalanceAt: new Date().toISOString() }
+    perClientExtra
   );
 
   await logPmaActivity({
@@ -933,6 +1119,7 @@ export async function runDemoClientClosingBalanceUpdate({
     periodYm: prevYm,
     closingBalanceValue,
     bridgeSynced,
+    ...(bridgeError ? { bridgeError } : {}),
   };
 }
 
@@ -986,7 +1173,7 @@ export async function runDemoClientRefresh({
     existingCashAdjustments: inputs.cashAdjustments || [],
     nowDate,
     mode: safeMode,
-    profile,
+    profileOverride: profile,
   });
 
   const fyRollover = evaluateFyRolloverWarning({ tenantKeyInfo: inputs.tenantKeyInfo || {}, nowDate });
@@ -1101,16 +1288,21 @@ export async function runDemoClientRefresh({
 
   // 6. Optional Google Sheet Bridge push
   let bridgeSynced = false;
+  let bridgeError = "";
   if (syncSheetBridge && config.syncSheetBridgeOnRefresh && ctx.sheetBridgeMode === "live") {
-    await pushSupabaseClientToSheet(canonicalName, { triggerSource: "demo_refresh" }).catch((err) => {
-      console.warn(`[demoClientRefresh] Sheet bridge push skipped (${canonicalName}): ${err.message}`);
-    });
-    bridgeSynced = true;
+    try {
+      await pushSupabaseClientToSheet(canonicalName, { triggerSource: "demo_refresh" });
+      bridgeSynced = true;
+    } catch (err) {
+      bridgeError = err?.message || String(err);
+      console.warn(`[demoClientRefresh] Sheet bridge push skipped (${canonicalName}): ${bridgeError}`);
+    }
   }
 
   invalidateMasterEngineCache(ctx.clientSheetId);
   invalidateMasterEngineCache(ctx.masterSheetId);
   await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId);
+  await clearParityMonitorBaselineForClient(sb, canonicalName, actor);
 
   // 7. Save post-write clean baseline snapshot if requested or none exists
   let baselineSnapshotId = config.baselineSnapshotIds?.[canonicalName] || "";
@@ -1139,22 +1331,41 @@ export async function runDemoClientRefresh({
   }
 
   const stateRes = await readSystemConfigJson(sb, DEMO_CLIENTS_STATE_KEY, {});
+  const nowIso = new Date().toISOString();
+  const actionName = safeMode === "full_rebuild" ? "full_rebuild" : "monthly_rollforward";
+  const attemptDateUk = formatLondonDateYmd(getCurrentLondonParts(nowDate));
+  const perClientExtra = buildPerClientStatePatch(
+    stateRes.value,
+    config,
+    canonicalName,
+    {
+      lastRollforwardYm: dataset.currentYm,
+      lastRollforwardAt: nowIso,
+      lastAttemptAction: actionName,
+      lastAttemptPeriodYm: dataset.currentYm,
+      lastAttemptDateUk: attemptDateUk,
+      lastAttemptOk: true,
+      lastError: "",
+    },
+    { markRollforwardYm: dataset.currentYm, nowIso }
+  );
   await recordDemoRunHistory(
     sb,
     stateRes.value,
     {
-      timestamp: new Date().toISOString(),
+      timestamp: nowIso,
       clientName: canonicalName,
-      action: safeMode === "full_rebuild" ? "full_rebuild" : "monthly_rollforward",
+      action: actionName,
       periodYm: dataset.currentYm,
       preBackupSnapshotId: preBackup?.id || "",
       baselineSnapshotId,
       crmRowsWritten: crmSyncResult?.writtenRows || 0,
       bridgeSynced,
+      ...(bridgeError ? { bridgeError } : {}),
       actor,
       ok: true,
     },
-    { lastRollforwardYm: dataset.currentYm, lastRollforwardAt: new Date().toISOString() }
+    perClientExtra
   );
 
   await logPmaActivity({
@@ -1176,6 +1387,7 @@ export async function runDemoClientRefresh({
     baselineSnapshotId,
     crmSyncResult,
     bridgeSynced,
+    ...(bridgeError ? { bridgeError } : {}),
   };
 }
 
@@ -1222,6 +1434,7 @@ export async function resetDemoClientToBaseline({
     invalidateMasterEngineCache(ctx.clientSheetId);
     invalidateMasterEngineCache(ctx.masterSheetId);
     await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId);
+    await clearParityMonitorBaselineForClient(sb, canonicalName, actor);
   }
 
   const stateRes = await readSystemConfigJson(sb, DEMO_CLIENTS_STATE_KEY, {});
@@ -1261,13 +1474,14 @@ export async function runScheduledDemoClientsCronSweep({
   const sb = supabase || getSupabaseAdmin();
   if (!sb) throw new Error("Supabase admin client is unavailable.");
 
+  const resolvedLondonParts = londonParts || getCurrentLondonParts();
   const [cfgRes, stateRes] = await Promise.all([
     readSystemConfigJson(sb, DEMO_CLIENTS_CONFIG_KEY, DEFAULT_DEMO_CLIENTS_CONFIG),
     readSystemConfigJson(sb, DEMO_CLIENTS_STATE_KEY, {}),
   ]);
   const config = normalizeDemoClientsConfig(cfgRes.value);
   const state = stateRes.value && typeof stateRes.value === "object" ? stateRes.value : {};
-  const due = evaluateDemoRefreshDue({ config, state, londonParts, force });
+  const due = evaluateDemoRefreshDue({ config, state, londonParts: resolvedLondonParts, force });
 
   if (!due.anyDue) {
     return { skipped: true, reason: due.reason, currentYm: due.currentYm, results: [] };
@@ -1276,12 +1490,18 @@ export async function runScheduledDemoClientsCronSweep({
   const results = [];
   const errors = [];
   const activeClients = DEMO_CLIENT_ALLOWLIST.filter((name) => config.clients[name]?.enabled);
+  const attemptDateUk = formatLondonDateYmd(resolvedLondonParts);
 
   // Run 4th-of-month rollforward first when due (it already sets Row 36 + recalculates everything);
   // otherwise run 1st-of-month closing balance update.
   for (const clientName of activeClients) {
+    const runRollforward = due.dueRollforwardClients.includes(clientName);
+    const runClosing = !runRollforward && due.dueClosingBalanceClients.includes(clientName);
+    if (!runRollforward && !runClosing) continue;
+
+    const taskAction = runRollforward ? "monthly_rollforward" : "closing_balance_update";
     try {
-      if (due.rollforwardDue) {
+      if (runRollforward) {
         const res = await runDemoClientRefresh({
           supabase: sb,
           clientName,
@@ -1293,7 +1513,7 @@ export async function runScheduledDemoClientsCronSweep({
           actor: "System (Cron)",
         });
         results.push({ clientName, task: "monthly_rollforward", ok: res.ok });
-      } else if (due.closingBalanceDue) {
+      } else {
         const res = await runDemoClientClosingBalanceUpdate({
           supabase: sb,
           clientName,
@@ -1304,7 +1524,41 @@ export async function runScheduledDemoClientsCronSweep({
         results.push({ clientName, task: "closing_balance_update", ok: res.ok });
       }
     } catch (err) {
-      errors.push({ clientName, error: err?.message || String(err) });
+      const errMsg = err?.message || String(err);
+      errors.push({ clientName, task: taskAction, error: errMsg });
+      try {
+        const latestStateRes = await readSystemConfigJson(sb, DEMO_CLIENTS_STATE_KEY, {});
+        const failPatch = buildPerClientStatePatch(latestStateRes.value, config, clientName, {
+          lastAttemptAction: taskAction,
+          lastAttemptPeriodYm: due.currentYm,
+          lastAttemptDateUk: attemptDateUk,
+          lastAttemptOk: false,
+          lastError: errMsg.slice(0, 500),
+        });
+        await recordDemoRunHistory(
+          sb,
+          latestStateRes.value,
+          {
+            timestamp: new Date().toISOString(),
+            clientName,
+            action: taskAction,
+            periodYm: due.currentYm,
+            bridgeSynced: false,
+            actor: "System (Cron)",
+            ok: false,
+            error: errMsg.slice(0, 500),
+          },
+          failPatch
+        );
+      } catch (recErr) {
+        console.warn(`[demoClientRefresh] Failed recording error state for ${clientName}: ${recErr?.message || recErr}`);
+      }
+      await logPmaActivity({
+        clientName,
+        action: "demo_client_refresh_failed",
+        details: `Scheduled ${taskAction} failed for ${clientName} (${due.currentYm}): ${errMsg.slice(0, 300)}`,
+        actor: "System (Cron)",
+      }).catch(() => {});
     }
   }
 

@@ -33,6 +33,8 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import PmaClientNoteBadge from "./PmaClientNoteBadge";
 import { useTriage } from "../contexts/TriageContext";
 import { useAuth } from "../hooks/useAuth";
+import { ToastBottomOffsetReserve } from "./ToastHost";
+import { toast, dismissToast } from "../utils/toastManager";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import {
@@ -669,7 +671,6 @@ export default function OutgoingsView({
   const viewMode = "modern";
   const [expandedRetainerKeys, setExpandedRetainerKeys] = useState(() => new Set());
   const [expandedAllFutureSeriesKeys, setExpandedAllFutureSeriesKeys] = useState(() => new Set());
-  const [dcPlacementToast, setDcPlacementToast] = useState(null);
   const getNewRowSavingKey = (j) => `newrow-${j?.jobUuid || j?.rows?.[0]?.rowNum || `${j?.client || ""}|||${j?.jobName || ""}`}`;
   const toggleRetainerExpand = (key) => {
     setExpandedRetainerKeys(prev => {
@@ -720,11 +721,10 @@ export default function OutgoingsView({
   const pendingReorderCountRef = useRef(0);
   const [pendingReorderCount, setPendingReorderCount] = useState(0);
   const preReorderSnapshotRef = useRef(null);
-  const [reorderSavedToast, setReorderSavedToast] = useState(false);
-  const reorderSavedTimerRef = useRef(null);
+  const reorderOutcomeRef = useRef("none"); // "none" | "saved" | "error"
+  const wasPendingReorderRef = useRef(false);
   const [recentlyMovedId, setRecentlyMovedId] = useState(null);
   const recentlyMovedTimerRef = useRef(null);
-  const [contractorReorderError, setContractorReorderError] = useState("");
   const [directCostsJobSearch, setDirectCostsJobSearch] = useState("");
 
   useEffect(() => {
@@ -734,10 +734,27 @@ export default function OutgoingsView({
     window.addEventListener("mouseup", clearDragArm);
     return () => {
       window.removeEventListener("mouseup", clearDragArm);
-      if (reorderSavedTimerRef.current) clearTimeout(reorderSavedTimerRef.current);
       if (recentlyMovedTimerRef.current) clearTimeout(recentlyMovedTimerRef.current);
+      if (wasPendingReorderRef.current) {
+        dismissToast("pma-contractor-reorder");
+      }
     };
   }, []);
+
+  useEffect(() => {
+    if (pendingReorderCount > 0) {
+      if (!wasPendingReorderRef.current) {
+        reorderOutcomeRef.current = "none";
+      }
+      wasPendingReorderRef.current = true;
+      toast.loading("Saving order...", { id: "pma-contractor-reorder" });
+    } else if (wasPendingReorderRef.current) {
+      wasPendingReorderRef.current = false;
+      if (reorderOutcomeRef.current === "none") {
+        dismissToast("pma-contractor-reorder");
+      }
+    }
+  }, [pendingReorderCount]);
   const [selectedJobForDetail, setSelectedJobForDetail] = useState(null);
   const [placeholderChoicePrompt, setPlaceholderChoicePrompt] = useState(null);
   const [editingContractor, setEditingContractor] = useState(null);
@@ -862,12 +879,8 @@ export default function OutgoingsView({
   }, []);
 
   const triggerOrderSavedToast = useCallback(() => {
-    setReorderSavedToast(true);
-    if (reorderSavedTimerRef.current) clearTimeout(reorderSavedTimerRef.current);
-    reorderSavedTimerRef.current = window.setTimeout(() => {
-      setReorderSavedToast(false);
-      reorderSavedTimerRef.current = null;
-    }, 2000);
+    reorderOutcomeRef.current = "saved";
+    toast.success("Order saved", { id: "pma-contractor-reorder", duration: 2500 });
   }, []);
 
   const handleReorderCategoryDrag = useCallback(
@@ -904,12 +917,7 @@ export default function OutgoingsView({
         return updated;
       });
       flashMovedIndicator(draggedCategoryUuid);
-      setContractorReorderError("");
-      setReorderSavedToast(false);
-      if (reorderSavedTimerRef.current) {
-        clearTimeout(reorderSavedTimerRef.current);
-        reorderSavedTimerRef.current = null;
-      }
+      reorderOutcomeRef.current = "none";
 
       pendingReorderCountRef.current += 1;
       setPendingReorderCount(pendingReorderCountRef.current);
@@ -950,7 +958,8 @@ export default function OutgoingsView({
         })
         .catch(async (err) => {
           const msg = err?.message || "Failed to reorder categories.";
-          setContractorReorderError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+          reorderOutcomeRef.current = "error";
+          toast.error(isAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "pma-contractor-reorder" });
           pendingReorderCountRef.current = Math.max(0, pendingReorderCountRef.current - 1);
           setPendingReorderCount(pendingReorderCountRef.current);
           if (pendingReorderCountRef.current === 0) {
@@ -1043,12 +1052,7 @@ export default function OutgoingsView({
         });
       }
       flashMovedIndicator(contractorUuid);
-      setContractorReorderError("");
-      setReorderSavedToast(false);
-      if (reorderSavedTimerRef.current) {
-        clearTimeout(reorderSavedTimerRef.current);
-        reorderSavedTimerRef.current = null;
-      }
+      reorderOutcomeRef.current = "none";
 
       pendingReorderCountRef.current += 1;
       setPendingReorderCount(pendingReorderCountRef.current);
@@ -1092,7 +1096,8 @@ export default function OutgoingsView({
         })
         .catch(async (err) => {
           const msg = err?.message || "Failed to reorder contractor.";
-          setContractorReorderError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+          reorderOutcomeRef.current = "error";
+          toast.error(isAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "pma-contractor-reorder" });
           pendingReorderCountRef.current = Math.max(0, pendingReorderCountRef.current - 1);
           setPendingReorderCount(pendingReorderCountRef.current);
           if (pendingReorderCountRef.current === 0) {
@@ -1161,12 +1166,6 @@ export default function OutgoingsView({
     }
     return keys;
   }, [selectedInboxAppIds, displayedInbox, outgoingsPlacing]);
-
-  useEffect(() => {
-    if (!dcPlacementToast) return;
-    const t = window.setTimeout(() => setDcPlacementToast(null), 9000);
-    return () => window.clearTimeout(t);
-  }, [dcPlacementToast]);
 
   const markClientCleared = useCallback((clientName) => {
     if (!clientName) return;
@@ -1389,11 +1388,12 @@ export default function OutgoingsView({
           };
         }));
         const targetDesc = `${job.client ? `${job.client} — ` : ""}${job.jobName}`;
-        setDcPlacementToast({
-          message: toPlace.length === 1
+        toast.success(
+          toPlace.length === 1
             ? `Placed direct cost "${toPlace[0]?.description || toPlace[0]?.appId || "expense"}" on ${targetDesc}`
             : `Placed ${toPlace.length} direct costs on ${targetDesc}`,
-        });
+          { id: "pma-dc-placement", duration: 7500 }
+        );
         const clientToReload = effectiveClientObj || outgoingsClient;
         if (clientToReload?.clientId && typeof invalidateCachedClientData === "function") {
           invalidateCachedClientData(clientToReload.clientId, "direct_costs_jobs_active");
@@ -2363,10 +2363,12 @@ export default function OutgoingsView({
     setContractorRowDrag(null);
     preReorderSnapshotRef.current = null;
     pendingReorderCountRef.current = 0;
+    reorderOutcomeRef.current = "none";
+    wasPendingReorderRef.current = false;
     setPendingReorderCount(0);
-    setReorderSavedToast(false);
     setRecentlyMovedId(null);
-    setContractorReorderError("");
+    dismissToast("pma-contractor-reorder");
+    dismissToast("pma-dc-placement");
     pendingContractorUpdatesRef.current.clear();
     if (contractorSaveTimeoutRef.current) {
       clearTimeout(contractorSaveTimeoutRef.current);
@@ -6529,6 +6531,7 @@ export default function OutgoingsView({
                   pointerEvents: "none",
                 }}
               >
+                <ToastBottomOffsetReserve offsetKey="outgoings-inbox-pill" heightPx={58} />
                 <button
                   type="button"
                   onClick={() => inboxSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
@@ -6661,44 +6664,6 @@ export default function OutgoingsView({
                     />
                   </div>
                 </div>
-
-                {dcPlacementToast && (
-                  <div
-                    role="status"
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: "12px",
-                      padding: "10px 14px",
-                      marginBottom: "12px",
-                      borderRadius: "8px",
-                      background: "#f0fdf4",
-                      border: "1px solid #86efac",
-                      color: "#166534",
-                      fontSize: "13px",
-                      fontWeight: "600",
-                    }}
-                  >
-                    <span>{dcPlacementToast.message}</span>
-                    <button
-                      type="button"
-                      onClick={() => setDcPlacementToast(null)}
-                      aria-label="Dismiss confirmation"
-                      style={{
-                        background: "none",
-                        border: "none",
-                        color: "#166534",
-                        cursor: "pointer",
-                        fontSize: "16px",
-                        lineHeight: 1,
-                        padding: "2px 4px",
-                      }}
-                    >
-                      ×
-                    </button>
-                  </div>
-                )}
 
                 {/* ========================================================================= */}
                 {/* MODERN VIEW                                                               */}
@@ -7811,69 +7776,6 @@ export default function OutgoingsView({
             <span>{contractorContextMenu.hasCellValueOnly && !contractorContextMenu.hasPlaceholders ? "Clear amount" : "Clear placeholders"}</span>
             <span style={{ fontSize: "11px", color: "#94a3b8" }}>Del</span>
           </button>
-        </div>
-      )}
-
-      {(pendingReorderCount > 0 || reorderSavedToast || contractorReorderError) && (
-        <div
-          role="status"
-          aria-live="polite"
-          style={{
-            position: "fixed",
-            bottom: "20px",
-            right: "20px",
-            zIndex: 2400,
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "8px",
-            padding: "9px 14px",
-            borderRadius: "8px",
-            fontSize: "12.5px",
-            fontWeight: 600,
-            boxShadow: "0 10px 25px -5px rgba(15, 23, 42, 0.18), 0 4px 10px -2px rgba(15, 23, 42, 0.08)",
-            background: contractorReorderError ? "#fef2f2" : pendingReorderCount > 0 ? "#ffffff" : "#f0fdf4",
-            border: contractorReorderError
-              ? "1px solid #fecaca"
-              : pendingReorderCount > 0
-                ? "1px solid #bfdbfe"
-                : "1px solid #bbf7d0",
-            color: contractorReorderError ? "#b91c1c" : pendingReorderCount > 0 ? "#1e40af" : "#166534",
-          }}
-        >
-          {pendingReorderCount > 0 ? (
-            <>
-              <Spinner size={13} color="#1d4ed8" />
-              <span>Saving order...</span>
-            </>
-          ) : contractorReorderError ? (
-            <>
-              <span>{contractorReorderError}</span>
-              <button
-                type="button"
-                onClick={() => setContractorReorderError("")}
-                style={{
-                  background: "none",
-                  border: "none",
-                  color: "#b91c1c",
-                  cursor: "pointer",
-                  fontSize: "15px",
-                  fontWeight: 700,
-                  lineHeight: 1,
-                  padding: "0 2px",
-                }}
-                aria-label="Dismiss error"
-              >
-                ×
-              </button>
-            </>
-          ) : (
-            <>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-              <span>Order saved</span>
-            </>
-          )}
         </div>
       )}
     </>

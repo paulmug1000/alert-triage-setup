@@ -1081,8 +1081,8 @@ test("Cat94.10: Invoice numbers omit '#', Jobs/Invoices share matching tall tabl
     "PortalJobsView must enable scrollable container conditionally outside the table width when completed jobs are shown"
   );
   assert.ok(
-    pmaJobsSrc.includes("pulse-outside-table-scroll") && pmaJobsSrc.includes("outsideScrollbarWidth"),
-    "PMA JobsView must place conditional scrollbar outside the table width"
+    pmaJobsSrc.includes("<PortalJobsView") && pmaJobsSrc.includes("embedded={true}"),
+    "PMA JobsView must embed unified PortalJobsView (which places conditional scrollbar outside table width)"
   );
   assert.ok(invSrc.includes("measureAndApplyMaxHeight()"), "PortalInvoicesView must measure viewport maxHeight before synchronous anchor positioning");
   assert.ok(jobsSrc.includes("measureAndApplyMaxHeight()"), "PortalJobsView must measure viewport maxHeight before synchronous anchor positioning");

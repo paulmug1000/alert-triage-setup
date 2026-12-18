@@ -99,6 +99,7 @@ import {
   findAllTimeJobsTodayAnchorIndex,
   getPortalJobNestedMatchSummary,
   getPortalJobSearchScore,
+  isJobRetainerRecord,
   matchesJobActiveInPeriod,
   matchesPortalJobSearch,
   resolveDateWindowBounds,
@@ -106,6 +107,16 @@ import {
 } from "../../utils/portalInvoicesHelpers";
 import { computeMatchInvoicedRevenueTarget } from "../../utils/jobItemsHelpers";
 import { HighlightText } from "../jobsViewHelpers";
+import {
+  CrmRowStatusPills,
+  CrmModalOverrideBanner,
+  ExternalSheetFieldTrigger,
+  ExternalSheetModalToggle,
+  MarkPipelineAlreadyConfirmedButton,
+  AdminDeleteJobDiagnostics,
+  AdminCrmDeleteOverrideCheckbox,
+  RoleModalExtensionsHost,
+} from "../jobs/JobsRoleExtensions";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
@@ -199,7 +210,7 @@ export default function PortalJobsView({
   onNavigateToInvoice,
   onNavigateToDirectCost,
   isPassThroughMode = false,
-  isReadOnly = false,
+  isReadOnly: isReadOnlyProp = false,
   isSeniorRestricted = false,
   commissionsEnabled = true,
   onCommissionsChanged = null,
@@ -208,8 +219,29 @@ export default function PortalJobsView({
   onCloseExternalJobModal = null,
   onViewInJobs = null,
   getViewInJobsHref = null,
+  user = null,
+  isAdmin: isAdminProp = false,
+  isSysAdmin: isSysAdminProp = false,
+  embedded = false,
+  syncUrl = true,
+  showKpis = true,
+  surface = "portal",
+  initialFilter = "",
+  initialFilterSeq = 0,
+  onFilterChange = null,
+  headerLeftExtra = null,
+  headerRightExtra = null,
 }) {
-  const [filterType, setFilterType] = useState("all"); // 'all' | 'confirmed' | 'pipeline'
+  const isReadOnly = Boolean(isReadOnlyProp || user?.isReadOnly);
+  const isSysAdmin = Boolean(
+    !isReadOnly && (user?.role === "Admin" || (user ? user?.isAdmin && user?.role !== "ClientManager" : isSysAdminProp))
+  );
+  const canManageAdvanced = Boolean(
+    !isReadOnly && (isSysAdmin || user?.role === "ClientManager" || isAdminProp)
+  );
+  const externalSheetLinkingEnabled = Boolean(data?.externalSheetLinkingEnabled);
+
+  const [filterType, setFilterType] = useState("all"); // 'all' | 'confirmed' | 'pipeline' | 'stale_pipeline'
   const [jobTypeFilter, setJobTypeFilter] = useState("all"); // 'all' | 'project' | 'retainer'
   const [periodPreset, setPeriodPreset] = useState("all");
   const [customFrom, setCustomFrom] = useState("");
@@ -217,6 +249,7 @@ export default function PortalJobsView({
   const [searchTerm, setSearchTerm] = useState("");
   const [sortByRelevance, setSortByRelevance] = useState(true);
   const [sortBy, setSortBy] = useState("startDateAsc");
+  const [visibleRowLimit, setVisibleRowLimit] = useState(80);
   const tableScrollRef = useRef(null);
   const pendingPreserveAnchorRef = useRef(null);
   const togglePortalSort = (colBase, defaultDir = "asc") => {
@@ -233,6 +266,8 @@ export default function PortalJobsView({
   const [isConfirming, setIsConfirming] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteJobPrompt, setDeleteJobPrompt] = useState(null); // null or job object pending delete confirmation
+  const [bulkMoveTargetJobKey, setBulkMoveTargetJobKey] = useState("");
+  const [bulkMoveSearch, setBulkMoveSearch] = useState("");
   const [saveError, setSaveError] = useState(null);
   const [optimisticJobs, setOptimisticJobs] = useState({}); // { [key]: job }
   const [enableSplit, setEnableSplit] = useState(false);
@@ -242,15 +277,26 @@ export default function PortalJobsView({
 
   const [deletePromptInvoice, setDeletePromptInvoice] = useState(null); // { idx, inv }
   const [movingPromptInvoice, setMovingPromptInvoice] = useState(null); // { idx, inv }
+  const [deletePromptExpense, setDeletePromptExpense] = useState(null); // { idx, exp }
+  const [movingPromptExpense, setMovingPromptExpense] = useState(null); // { idx, exp }
   const [newJobFromInvoice, setNewJobFromInvoice] = useState(null); // { idx, inv }
   const [moveJobSearch, setMoveJobSearch] = useState("");
   const [isMovingInvoice, setIsMovingInvoice] = useState(false);
+  const [isMovingExpense, setIsMovingExpense] = useState(false);
   const [crmWarningPrompt, setCrmWarningPrompt] = useState(null); // { type: "duplicate" | "renewal", job }
   const [commissionsModalDeal, setCommissionsModalDeal] = useState(null);
   const [pipelineInvoicesExpanded, setPipelineInvoicesExpanded] = useState(false);
   const [pipelineExpensesExpanded, setPipelineExpensesExpanded] = useState(false);
   const [pipelineCustomInvoicesMode, setPipelineCustomInvoicesMode] = useState(false);
   const [pipelineCustomExpensesMode, setPipelineCustomExpensesMode] = useState(false);
+  const [isCrmModalUnlocked, setIsCrmModalUnlocked] = useState(false);
+  const [crmUnlockNote, setCrmUnlockNote] = useState("");
+  const [crmUnlockPrompt, setCrmUnlockPrompt] = useState(null);
+  const [extLinkModalTarget, setExtLinkModalTarget] = useState(null);
+  const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
+  const [formulaOverrideSaving, setFormulaOverrideSaving] = useState(false);
+  const [adminDeleteCrmOverride, setAdminDeleteCrmOverride] = useState(false);
+  const [showVarRechargedCol, setShowVarRechargedCol] = useState(false);
   const editingJobBaselineRef = useRef("");
   const prevEditingJobOpenRef = useRef(false);
   const syncEditingJobBaselineRef = useRef(false);
@@ -313,14 +359,42 @@ export default function PortalJobsView({
     return serializeEditingJobState(editingJob, enableSplit, lockedMonths) !== editingJobBaselineRef.current;
   };
 
+  const requestCloseEditingModal = () => {
+    if (isSaving || isConfirming || isDeleting || isMovingInvoice || isMovingExpense || formulaOverrideSaving) return;
+    if (
+      hasEditingJobChanges() &&
+      typeof window !== "undefined" &&
+      !window.confirm("You have unsaved changes to this job. Discard changes?")
+    ) {
+      return;
+    }
+    setEditingJob(null);
+    setCustomModalHeading(null);
+    setDeletePromptInvoice(null);
+    setMovingPromptInvoice(null);
+    setDeletePromptExpense(null);
+    setMovingPromptExpense(null);
+    setIsCrmModalUnlocked(false);
+    setCrmUnlockNote("");
+    setCrmUnlockPrompt(null);
+    setFormulaOverridePrompt(null);
+    setShowVarRechargedCol(false);
+  };
+
   useModalEscape(
     Boolean(editingJob),
     () => {
       setEditingJob(null);
       setCustomModalHeading(null);
+      setIsCrmModalUnlocked(false);
+      setCrmUnlockNote("");
+      setDeletePromptInvoice(null);
+      setMovingPromptInvoice(null);
+      setDeletePromptExpense(null);
+      setMovingPromptExpense(null);
     },
     {
-      isSaving: Boolean(isSaving || isConfirming || isDeleting || isMovingInvoice),
+      isSaving: Boolean(isSaving || isConfirming || isDeleting || isMovingInvoice || isMovingExpense || formulaOverrideSaving),
       hasUnsavedChanges: hasEditingJobChanges,
       unsavedMessage:
         "You have unsaved changes to this job. If you close now, your pending changes will be lost.",
@@ -333,15 +407,32 @@ export default function PortalJobsView({
           setMovingPromptInvoice(null);
           return true;
         }
+        if (deletePromptExpense) {
+          setDeletePromptExpense(null);
+          return true;
+        }
+        if (movingPromptExpense) {
+          setMovingPromptExpense(null);
+          return true;
+        }
         return false;
       },
     }
   );
 
-  useModalEscape(Boolean(deleteJobPrompt), () => setDeleteJobPrompt(null), {
-    isSaving: Boolean(isDeleting),
-    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
-  });
+  useModalEscape(
+    Boolean(deleteJobPrompt),
+    () => {
+      setDeleteJobPrompt(null);
+      setBulkMoveTargetJobKey("");
+      setBulkMoveSearch("");
+      setAdminDeleteCrmOverride(false);
+    },
+    {
+      isSaving: Boolean(isDeleting),
+      priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+    }
+  );
 
   useModalEscape(Boolean(crmWarningPrompt), () => setCrmWarningPrompt(null), {
     priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
@@ -356,7 +447,7 @@ export default function PortalJobsView({
   } = useClientCommissions({
     clientId: clientId || "",
     clientName: clientName || "",
-    surface: "portal",
+    surface,
     isSeniorRestricted,
     enabled: Boolean(clientId && commissionsEnabled !== false),
   });
@@ -659,9 +750,9 @@ export default function PortalJobsView({
       ),
       invoices: editingJob.invoices || [],
       expenses: editingJob.directExpenses || [],
-      isAdmin: false,
+      isAdmin: isSysAdmin,
     });
-  }, [editingJob, isPersistedEditingJob, isReadOnly, isEditingCrmDeal, isEditingCrmPipelineDeal]);
+  }, [editingJob, isPersistedEditingJob, isReadOnly, isEditingCrmDeal, isEditingCrmPipelineDeal, isSysAdmin]);
 
   const isConvertingExistingToVar = Boolean(
     isPersistedEditingJob &&
@@ -672,6 +763,10 @@ export default function PortalJobsView({
   );
   const isEditFieldLocked = (fieldKey) => {
     if (isReadOnly) return true;
+    if (canManageAdvanced && isCrmModalUnlocked) {
+      if (fieldKey === "projectCode") return !isSysAdmin;
+      return false;
+    }
     if (fieldKey === "projectCode" || fieldKey === "status") return isEditingCrmDeal;
     return isCrmJobFieldLocked(editingJob, fieldKey, {
       crmTool,
@@ -680,6 +775,12 @@ export default function PortalJobsView({
     });
   };
   const getFieldLockTitle = (fieldKey) => {
+    if (canManageAdvanced && isCrmModalUnlocked) {
+      if (fieldKey === "projectCode" && !isSysAdmin) {
+        return `Synced with ${crmDisplayName} — Project code cannot be changed here`;
+      }
+      return undefined;
+    }
     if (fieldKey === "projectCode" || fieldKey === "status") {
       return isEditingCrmDeal && !isReadOnly ? `Synced with ${crmDisplayName}` : undefined;
     }
@@ -723,6 +824,44 @@ export default function PortalJobsView({
     let targetSaved = false;
     try {
       const inv = promptInfo.inv;
+      const isSyncedReal = Boolean(hasAccounting && inv?.ref && !isPlaceholderInvoice(inv.ref, inv.status));
+      if (isSyncedReal) {
+        const res = await fetch("/api/portal/assign-job-items", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clientId,
+            clientName,
+            action: "move",
+            itemType: "invoice",
+            itemKey: inv.ref,
+            targetJob: {
+              jobUuid: targetJob.jobUuid || null,
+              rowNum: targetJob.rowNumber,
+              client: targetJob.client || "",
+              jobName: targetJob.jobName || "",
+            },
+          }),
+        });
+        const resData = await res.json().catch(() => ({}));
+        if (!res.ok || !resData?.success) {
+          throw new Error(resData?.error || "Failed to move invoice to target job");
+        }
+        targetSaved = true;
+        const cleanRefUpper = String(inv.ref || "").trim().replace(/^#/, "").toUpperCase();
+        const updatedInvoices = (editingJob?.invoices || []).filter((cur, i) => {
+          if (promptInfo.isComposite && cleanRefUpper) {
+            return String(cur?.ref || "").trim().replace(/^#/, "").toUpperCase() !== cleanRefUpper;
+          }
+          return i !== promptInfo.idx;
+        });
+        syncEditingJobBaselineRef.current = true;
+        setEditingJob((prev) => (prev ? { ...prev, invoices: updatedInvoices } : prev));
+        setMovingPromptInvoice(null);
+        if (onRefresh) onRefresh();
+        return;
+      }
+
       const targetInvoices = Array.isArray(targetJob.invoices) ? [...targetJob.invoices] : [];
       targetInvoices.push({
         amount: inv.amount || "",
@@ -789,6 +928,191 @@ export default function PortalJobsView({
       if (targetSaved && onRefresh) onRefresh();
     } finally {
       setIsMovingInvoice(false);
+    }
+  };
+
+  const handleUnassignExpense = async (promptInfo) => {
+    const exp = promptInfo?.exp;
+    if (!exp || isMovingExpense) return;
+    const isSyncedReal = Boolean(hasAccounting && exp.appId && !isPlaceholderExpense(exp.appId, exp.desc, exp.status));
+    if (!isSyncedReal) {
+      if (promptInfo.isComposite && Array.isArray(promptInfo.slotIndices)) {
+        const idxSet = new Set(promptInfo.slotIndices);
+        setEditingJob((prev) =>
+          prev
+            ? {
+                ...prev,
+                directExpenses: (prev.directExpenses || []).filter((_, i) => !idxSet.has(i)),
+              }
+            : prev
+        );
+      } else {
+        removeExpense(promptInfo.idx);
+      }
+      setDeletePromptExpense(null);
+      return;
+    }
+
+    setIsMovingExpense(true);
+    setSaveError(null);
+    try {
+      const res = await fetch("/api/portal/assign-job-items", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId,
+          clientName,
+          action: "batch_assign",
+          itemType: "directCost",
+          targetJob: {
+            jobUuid: editingJob?.jobUuid || null,
+            rowNum: exp.monthRowNumber || editingJob?.rowNumber,
+            client: editingJob?.client || "",
+            jobName: editingJob?.jobName || "",
+          },
+          assignItems: [],
+          unassignKeys: [exp.appId],
+        }),
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.success) {
+        throw new Error(resData?.error || "Failed to unassign direct cost from this job");
+      }
+      const cleanAppId = String(exp.appId || "").trim().toUpperCase();
+      const updatedExpenses = (editingJob?.directExpenses || []).filter((cur, i) => {
+        if (cleanAppId) {
+          return String(cur?.appId || "").trim().toUpperCase() !== cleanAppId;
+        }
+        return i !== promptInfo.idx;
+      });
+      syncEditingJobBaselineRef.current = true;
+      setEditingJob((prev) => (prev ? { ...prev, directExpenses: updatedExpenses } : prev));
+      setDeletePromptExpense(null);
+      if (onRefresh) onRefresh();
+    } catch (err) {
+      const cleanMsg = sanitizeSpreadsheetTerms(err?.message || "Failed to unassign direct cost");
+      setSaveError(cleanMsg);
+    } finally {
+      setIsMovingExpense(false);
+    }
+  };
+
+  const handleMoveExpenseToTarget = async (targetJob, promptInfo) => {
+    setIsMovingExpense(true);
+    setSaveError(null);
+    let movedOk = false;
+    try {
+      const exp = promptInfo.exp;
+      const isSyncedReal = Boolean(hasAccounting && exp?.appId && !isPlaceholderExpense(exp.appId, exp.desc, exp.status));
+      if (isSyncedReal) {
+        const res = await fetch("/api/portal/assign-job-items", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clientId,
+            clientName,
+            action: "move",
+            itemType: "directCost",
+            itemKey: exp.appId,
+            targetJob: {
+              jobUuid: targetJob.jobUuid || null,
+              rowNum: targetJob.rowNumber,
+              client: targetJob.client || "",
+              jobName: targetJob.jobName || "",
+            },
+          }),
+        });
+        const resData = await res.json().catch(() => ({}));
+        if (!res.ok || !resData?.success) {
+          throw new Error(resData?.error || "Failed to move direct cost to target job");
+        }
+        movedOk = true;
+      } else if (editingJob?.jobUuid || editingJob?.rowNumber) {
+        const srcTabName = String(editingJob?.type || "Confirmed");
+        const slotNumber = Number(exp.slotNumber || exp.num || (promptInfo.idx ?? 0) + 1);
+        const res = await fetch("/api/portal/assign-job-items", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clientId,
+            clientName,
+            action: "move_slot",
+            itemType: "directCost",
+            tabName: srcTabName,
+            sourceJob: {
+              jobUuid: editingJob.jobUuid || null,
+              rowNumber: exp.monthRowNumber || editingJob.rowNumber,
+              client: editingJob.client || "",
+              jobName: editingJob.jobName || "",
+            },
+            targetJob: {
+              jobUuid: targetJob.jobUuid || null,
+              rowNumber: targetJob.rowNumber,
+              lastRowNumber: targetJob.lastRowNumber || targetJob.rowNumber,
+              client: targetJob.client || "",
+              jobName: targetJob.jobName || "",
+            },
+            expense: {
+              ...exp,
+              rowNumber: exp.monthRowNumber || editingJob.rowNumber,
+              slotNumber,
+            },
+            moveAllSiblingTranches: Boolean(promptInfo.isComposite),
+          }),
+        });
+        const resData = await res.json().catch(() => ({}));
+        if (!res.ok || !resData?.success) {
+          throw new Error(resData?.error || "Failed to move direct cost to target job");
+        }
+        movedOk = true;
+      } else {
+        const targetExpenses = Array.isArray(targetJob.directExpenses) ? [...targetJob.directExpenses] : [];
+        targetExpenses.push({
+          desc: exp.desc || "",
+          amount: exp.amount || "",
+          vat: exp.vat || "Yes",
+          recDate: exp.recDate || "",
+          days: exp.days || "30",
+          status: exp.status || "",
+        });
+        const res = await fetch("/api/portal/save-job", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clientId,
+            clientName,
+            job: {
+              ...targetJob,
+              directExpenses: targetExpenses,
+            },
+          }),
+        });
+        const resData = await res.json().catch(() => ({}));
+        if (!res.ok || !resData?.success) {
+          throw new Error(resData?.error || "Failed to move direct cost to target job");
+        }
+        movedOk = true;
+      }
+
+      const idxSet = new Set(Array.isArray(promptInfo.slotIndices) ? promptInfo.slotIndices : [promptInfo.idx]);
+      const cleanAppId = String(exp?.appId || "").trim().toUpperCase();
+      const updatedExpenses = (editingJob?.directExpenses || []).filter((cur, i) => {
+        if (cleanAppId && !isPlaceholderExpense(cur?.appId, cur?.desc, cur?.status)) {
+          return String(cur?.appId || "").trim().toUpperCase() !== cleanAppId;
+        }
+        return !idxSet.has(i);
+      });
+      syncEditingJobBaselineRef.current = true;
+      setEditingJob((prev) => (prev ? { ...prev, directExpenses: updatedExpenses } : prev));
+      setMovingPromptExpense(null);
+      if (onRefresh) onRefresh();
+    } catch (err) {
+      const cleanMsg = sanitizeSpreadsheetTerms(err?.message || "Failed to move direct cost");
+      setSaveError(cleanMsg);
+      alert("Error moving direct cost: " + cleanMsg);
+      if (movedOk && onRefresh) onRefresh();
+    } finally {
+      setIsMovingExpense(false);
     }
   };
 
@@ -1078,6 +1402,17 @@ export default function PortalJobsView({
     [baseVisibleJobs, periodPreset, customFrom, customTo, fyStartYmd, fyEndYmd, todayYmd, thousandsSeparator]
   );
 
+  const isJobStalePipeline = useCallback(
+    (j) => {
+      if (!j || j.type !== "Pipeline") return false;
+      if (j.copied || isZeroPercentPipelineJob(j)) return false;
+      const sYmd = toInputDateFormat(j.startDate);
+      const eYmd = isNoEndDateSentinel(j.endDate) ? "" : toInputDateFormat(j.endDate);
+      return Boolean((sYmd && sYmd < todayYmd) || (eYmd && eYmd < todayYmd));
+    },
+    [todayYmd]
+  );
+
   const evaluateJobFilterStatus = useCallback(
     (j) => {
       if (!j) {
@@ -1087,6 +1422,7 @@ export default function PortalJobsView({
           isZeroPct: false,
           isCompleted: false,
           isRet: false,
+          isStalePipe: false,
           hasLeftToInvoice: false,
           matchesStatus: false,
           matchesType: false,
@@ -1095,35 +1431,46 @@ export default function PortalJobsView({
         };
       }
       const isZeroPct = isZeroPercentPipelineJob(j);
+      const isStalePipe = isJobStalePipeline(j);
       const comp = completionByJob.get(j);
       const isCompleted = Boolean(comp?.isCompleted);
-      const isRet =
-        String(j.projectRetainer || "").toLowerCase().includes("retainer") ||
-        Boolean(j.isVariableRetainerSeries || j.isVariableRetainer);
+      const isRet = isJobRetainerRecord(j);
       const hasLeftToInvoice = Boolean(j.type === "Confirmed" && (comp?.leftToInvoice || 0) > 0.01);
       const matchesStatus =
         filterType === "all" ||
         (filterType === "confirmed" && j.type === "Confirmed") ||
-        (filterType === "pipeline" && j.type === "Pipeline");
+        (filterType === "pipeline" && j.type === "Pipeline") ||
+        (filterType === "stale_pipeline" && isStalePipe);
       const matchesType =
         jobTypeFilter === "all" ||
         (jobTypeFilter === "project" && !isRet) ||
         (jobTypeFilter === "retainer" && isRet);
       const matchesLeft = !onlyLeftToInvoice || hasLeftToInvoice;
-      const matchesPeriod = matchesJobActiveInPeriod(j, {
-        period: periodPreset,
-        from: customFrom,
-        to: customTo,
-        fyStartYmd,
-        fyEndYmd,
-        todayYmd,
-        hasLeftToInvoice,
-      });
+      const matchesPeriod =
+        filterType === "stale_pipeline"
+          ? true
+          : matchesJobActiveInPeriod(j, {
+              period: periodPreset,
+              from: customFrom,
+              to: customTo,
+              fyStartYmd,
+              fyEndYmd,
+              todayYmd,
+              hasLeftToInvoice,
+            });
 
       const reasons = [];
       if (!showCompletedJobs && isCompleted) reasons.push("completed jobs");
       if (!showZeroPercentJobs && isZeroPct) reasons.push("0% likelihood");
-      if (!matchesStatus) reasons.push(filterType === "confirmed" ? "pipeline jobs" : "confirmed jobs");
+      if (!matchesStatus) {
+        reasons.push(
+          filterType === "confirmed"
+            ? "pipeline jobs"
+            : filterType === "stale_pipeline"
+              ? "non-stale jobs"
+              : "confirmed jobs"
+        );
+      }
       if (!matchesType) reasons.push(jobTypeFilter === "project" ? "retainers" : "projects");
       if (!matchesLeft) reasons.push(j.type === "Pipeline" ? "pipeline jobs" : "fully invoiced");
       if (!matchesPeriod) reasons.push(`outside ${windowBounds.label.toLowerCase()}`);
@@ -1134,6 +1481,7 @@ export default function PortalJobsView({
         isZeroPct,
         isCompleted,
         isRet,
+        isStalePipe,
         hasLeftToInvoice,
         matchesStatus,
         matchesType,
@@ -1143,6 +1491,7 @@ export default function PortalJobsView({
     },
     [
       completionByJob,
+      isJobStalePipeline,
       filterType,
       jobTypeFilter,
       onlyLeftToInvoice,
@@ -1164,6 +1513,7 @@ export default function PortalJobsView({
         statusAll: 0,
         confirmed: jobsData?.confirmedCount || 0,
         pipeline: jobsData?.pipelineCount || 0,
+        stalePipeline: 0,
         typeAll: 0,
         project: 0,
         retainer: 0,
@@ -1174,6 +1524,7 @@ export default function PortalJobsView({
     let statusAll = 0;
     let confirmed = 0;
     let pipeline = 0;
+    let stalePipeline = 0;
     let typeAll = 0;
     let project = 0;
     let retainer = 0;
@@ -1186,6 +1537,9 @@ export default function PortalJobsView({
       const st = evaluateJobFilterStatus(j);
       if (!showCompletedJobs && st.isCompleted) continue;
       if (!showZeroPercentJobs && st.isZeroPct) continue;
+      if (st.isStalePipe && st.matchesType && st.matchesLeft) {
+        stalePipeline++;
+      }
       if (!st.matchesPeriod) continue;
 
       if (st.hasLeftToInvoice && st.matchesType && (filterType === "all" || filterType === "confirmed")) {
@@ -1209,6 +1563,7 @@ export default function PortalJobsView({
       statusAll,
       confirmed,
       pipeline,
+      stalePipeline,
       typeAll,
       project,
       retainer,
@@ -1225,6 +1580,19 @@ export default function PortalJobsView({
     showZeroPercentJobs,
     filterType,
   ]);
+
+  const existingClientsList = useMemo(() => {
+    const set = new Set();
+    (data?.existingClients || []).forEach((c) => {
+      const s = String(c || "").trim();
+      if (s) set.add(s);
+    });
+    (jobsData?.all || []).forEach((j) => {
+      const s = String(j?.client || "").trim();
+      if (s) set.add(s);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [data?.existingClients, jobsData?.all]);
 
   const productLineOptions = useMemo(() => {
     const fromApi = data?.formOptions?.productLines || [];
@@ -1497,8 +1865,29 @@ export default function PortalJobsView({
     );
   }, [measureAndApplyMaxHeight, isTableScrollEnabled, filteredJobs, outsideFilterJobs, monthStartAnchorIdx]);
 
+  useEffect(() => {
+    setVisibleRowLimit(80);
+  }, [
+    clientId,
+    filterType,
+    jobTypeFilter,
+    periodPreset,
+    customFrom,
+    customTo,
+    searchTerm,
+    sortBy,
+    showZeroPercentJobs,
+    showCompletedJobs,
+    onlyLeftToInvoice,
+  ]);
+
+  const displayedFilteredJobs = useMemo(
+    () => filteredJobs.slice(0, visibleRowLimit),
+    [filteredJobs, visibleRowLimit]
+  );
+
   const combinedRenderItems = useMemo(() => {
-    const items = filteredJobs.map((job, idx) => ({
+    const items = displayedFilteredJobs.map((job, idx) => ({
       kind: "job",
       job,
       isOutsideFilter: false,
@@ -1506,7 +1895,7 @@ export default function PortalJobsView({
       zebraIdx: idx,
       globalIdx: idx,
     }));
-    if (outsideFilterJobs.length > 0) {
+    if (outsideFilterJobs.length > 0 && displayedFilteredJobs.length >= filteredJobs.length) {
       items.push({ kind: "divider", outsideCount: outsideFilterJobs.length });
       outsideFilterJobs.forEach((entry, idx) => {
         items.push({
@@ -1520,7 +1909,7 @@ export default function PortalJobsView({
       });
     }
     return items;
-  }, [filteredJobs, outsideFilterJobs]);
+  }, [displayedFilteredJobs, filteredJobs.length, outsideFilterJobs]);
 
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
@@ -1528,7 +1917,7 @@ export default function PortalJobsView({
   const hasJobsData = Boolean(data?.jobs);
 
   useEffect(() => {
-    if (modalOnly) {
+    if (!syncUrl || modalOnly) {
       setUrlHydratedKey(hydrateKey);
       return;
     }
@@ -1539,6 +1928,7 @@ export default function PortalJobsView({
       "all",
       "confirmed",
       "pipeline",
+      "stale_pipeline",
       "project",
       "retainer",
     ]);
@@ -1597,7 +1987,34 @@ export default function PortalJobsView({
     setCurrentPage(Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1);
 
     setUrlHydratedKey(hydrateKey);
-  }, [urlHydratedKey, hydrateKey, modalOnly]);
+  }, [syncUrl, urlHydratedKey, hydrateKey, modalOnly]);
+
+  useEffect(() => {
+    if (!initialFilter) return;
+    const f = String(initialFilter).trim().toLowerCase();
+    if (f === "needs_invoicing" || f === "left_to_invoice") {
+      setFilterType("confirmed");
+      setJobTypeFilter("all");
+      setOnlyLeftToInvoice(true);
+    } else if (f === "project" || f === "retainer") {
+      setFilterType("all");
+      setJobTypeFilter(f);
+      setOnlyLeftToInvoice(false);
+    } else if (["all", "confirmed", "pipeline", "stale_pipeline"].includes(f)) {
+      setFilterType(f);
+      setJobTypeFilter("all");
+      if (f === "pipeline" || f === "stale_pipeline") setOnlyLeftToInvoice(false);
+    }
+    setCurrentPage(1);
+  }, [initialFilter, initialFilterSeq]);
+
+  const onFilterChangeRef = useRef(onFilterChange);
+  onFilterChangeRef.current = onFilterChange;
+  useEffect(() => {
+    if (typeof onFilterChangeRef.current === "function") {
+      onFilterChangeRef.current(onlyLeftToInvoice ? "left_to_invoice" : filterType);
+    }
+  }, [filterType, onlyLeftToInvoice]);
 
   useEffect(() => {
     if (urlHydratedKey !== hydrateKey || !hasJobsData) return;
@@ -1607,7 +2024,7 @@ export default function PortalJobsView({
   }, [urlHydratedKey, hydrateKey, hasJobsData, currentPage, totalPages]);
 
   useEffect(() => {
-    if (modalOnly) return;
+    if (!syncUrl || modalOnly) return;
     if (urlHydratedKey !== hydrateKey) return;
     const cleanQ = searchTerm.trim().slice(0, 120);
     syncPortalViewParams("jobs", {
@@ -1624,6 +2041,7 @@ export default function PortalJobsView({
       page: currentPage > 1 ? String(currentPage) : null,
     });
   }, [
+    syncUrl,
     modalOnly,
     urlHydratedKey,
     hydrateKey,
@@ -1652,7 +2070,7 @@ export default function PortalJobsView({
     if (val === undefined || val === null) return "";
     const s = String(val).trim();
     if (!s || s === "—" || s === "-") return "";
-    if (s.startsWith("=")) return "";
+    if (s.startsWith("=")) return isSysAdmin ? s : "";
     const num = Math.round((parseMoney(s, thousandsSeparator) || 0) * 100) / 100;
     return Number.isFinite(num) ? String(num) : "";
   };
@@ -1785,13 +2203,23 @@ export default function PortalJobsView({
     setPipelineCustomExpensesMode(false);
   };
 
-  const isRechargedActiveForJob = (jobObj) => {
+  const isRechargedActiveForJob = useCallback((jobObj) => {
     if (!jobObj || jobObj.type === "Pipeline") return false;
+    if (jobObj.isVariableRetainerSeries) {
+      if (showVarRechargedCol) return true;
+      const hasVarRech = (jobObj.varMonthForecasts || []).some(
+        (m) => (parseMoney(m.rechargedExpenses, thousandsSeparator) || 0) > 0.001
+      );
+      const hasVarInvRech = (jobObj.invoices || []).some(
+        (inv) => (parseMoney(inv.ofWhichRechgd, thousandsSeparator) || 0) > 0.001
+      );
+      return hasVarRech || hasVarInvRech;
+    }
     if (jobObj.hasRechargedExpenses !== undefined) return Boolean(jobObj.hasRechargedExpenses);
     const hasJobRech = (parseMoney(jobObj.rechargedExpenses, thousandsSeparator) || 0) > 0.001;
     const hasInvRech = (jobObj.invoices || []).some((inv) => (parseMoney(inv.ofWhichRechgd, thousandsSeparator) || 0) > 0.001);
     return hasJobRech || hasInvRech;
-  };
+  }, [showVarRechargedCol, thousandsSeparator]);
 
   const editingJobInvoiceMatchInfo = useMemo(() => {
     if (!editingJob) return null;
@@ -1905,6 +2333,45 @@ export default function PortalJobsView({
       directCostsMatchTarget,
     };
   }, [editingJob, isConvertingExistingToVar, isPersistedEditingJob, isClientJobCosting, thousandsSeparator, contractorDayRate, standardChargeOutRate]);
+
+  const overAllocationWarnings = useMemo(() => {
+    if (!editingJob) return { invoicesOver: false, expensesOver: false, invoicesMessage: "", expensesMessage: "" };
+    const isRetainerJob = String(editingJob?.projectRetainer || "").toLowerCase() === "retainer";
+    if (isRetainerJob || editingJob.isVariableRetainerSeries) {
+      return { invoicesOver: false, expensesOver: false, invoicesMessage: "", expensesMessage: "" };
+    }
+    const jobRevenue = parseMoney(editingJob.revenue, thousandsSeparator) || 0;
+    const rechActive = editingJob.type === "Confirmed" && !isConvertingExistingToVar && isRechargedActiveForJob(editingJob);
+    const jobRecharged = rechActive ? Math.max(0, parseMoney(editingJob.rechargedExpenses, thousandsSeparator) || 0) : 0;
+    const totalBillable = jobRevenue + jobRecharged;
+    const jobDirectCosts = parseMoney(editingJob.directCosts, thousandsSeparator) || 0;
+
+    let nonAutoInvoicesTotal = 0;
+    (editingJob.invoices || []).forEach((inv) => {
+      const amt = parseMoney(inv.amount, thousandsSeparator);
+      const safeAmt = isNaN(amt) ? 0 : amt;
+      if (!isPortalAutoInvoiceItem(inv)) nonAutoInvoicesTotal += safeAmt;
+    });
+    let nonAutoExpensesTotal = 0;
+    (editingJob.directExpenses || []).forEach((exp) => {
+      const amt = parseMoney(exp.amount, thousandsSeparator);
+      const safeAmt = isNaN(amt) ? 0 : amt;
+      if (!isPortalAutoExpenseItem(exp)) nonAutoExpensesTotal += safeAmt;
+    });
+
+    const invoicesOver = nonAutoInvoicesTotal > totalBillable + 0.01;
+    const expensesOver = nonAutoExpensesTotal > jobDirectCosts + 0.01;
+    return {
+      invoicesOver,
+      expensesOver,
+      invoicesMessage: invoicesOver
+        ? `Assigned invoices (${formatMoney(nonAutoInvoicesTotal, 2, currencySymbol, thousandsSeparator)}) exceed ${jobRecharged > 0 ? `total billable (${formatMoney(totalBillable, 2, currencySymbol, thousandsSeparator)})` : `job revenue (${formatMoney(jobRevenue, 2, currencySymbol, thousandsSeparator)})`}. Saving will leave this flagged as over-invoiced.`
+        : "",
+      expensesMessage: expensesOver
+        ? `Assigned direct costs (${formatMoney(nonAutoExpensesTotal, 2, currencySymbol, thousandsSeparator)}) exceed job direct costs (${formatMoney(jobDirectCosts, 2, currencySymbol, thousandsSeparator)}). Saving will leave this flagged as over-allocated.`
+        : "",
+    };
+  }, [editingJob, isConvertingExistingToVar, isRechargedActiveForJob, thousandsSeparator, currencySymbol]);
 
   const applyRechargedSmartAllocation = (prevJob, rawRechValue = prevJob?.rechargedExpenses) => {
     if (!prevJob || prevJob.type === "Pipeline") return prevJob;
@@ -2040,6 +2507,15 @@ export default function PortalJobsView({
     if (isReadOnly) return;
     setSaveError(null);
     setCustomModalHeading(null);
+    setIsCrmModalUnlocked(false);
+    setCrmUnlockNote("");
+    setCrmUnlockPrompt(null);
+    setFormulaOverridePrompt(null);
+    setShowVarRechargedCol(false);
+    setDeletePromptInvoice(null);
+    setMovingPromptInvoice(null);
+    setDeletePromptExpense(null);
+    setMovingPromptExpense(null);
     setEnableSplit(false);
     setLockedMonths({});
     lockedMonthsRef.current = {};
@@ -2086,6 +2562,17 @@ export default function PortalJobsView({
     if (e) e.stopPropagation();
     setSaveError(null);
     setCustomModalHeading(null);
+    setIsCrmModalUnlocked(false);
+    setCrmUnlockNote("");
+    setCrmUnlockPrompt(null);
+    setFormulaOverridePrompt(null);
+    setDeletePromptInvoice(null);
+    setMovingPromptInvoice(null);
+    setDeletePromptExpense(null);
+    setMovingPromptExpense(null);
+    setAdminDeleteCrmOverride(false);
+    setBulkMoveTargetJobKey("");
+    setBulkMoveSearch("");
 
     if (job?.isVariableRetainerSeries) {
       const months = Array.isArray(job.varSeriesMonths) ? job.varSeriesMonths : [];
@@ -2134,6 +2621,9 @@ export default function PortalJobsView({
         });
         const revN = mr.revNum ?? (parseMoney(mr.revenue, thousandsSeparator) || 0);
         const dcN = mr.costsNum ?? (parseMoney(mr.directCosts, thousandsSeparator) || 0);
+        const rechN = mr.rechargedExpensesNum ?? (parseMoney(mr.rechargedExpenses, thousandsSeparator) || 0);
+        const contractorN = parseMoney(mr.contractorCosts, thousandsSeparator) || 0;
+        const extN = parseMoney(mr.externalCosts, thousandsSeparator) || 0;
         return {
           rowNumber: mr.rowNumber,
           jobUuid: mr.jobUuid || null,
@@ -2143,6 +2633,9 @@ export default function PortalJobsView({
           origRevenue: String(revN),
           directCosts: String(dcN),
           origDirectCosts: String(dcN),
+          rechargedExpenses: String(rechN),
+          contractorCosts: mr.contractorCosts !== undefined && String(mr.contractorCosts).trim() !== "" ? String(contractorN) : "",
+          externalCosts: String(extN),
           isRevOverridden: Boolean(mr.varRetainerMeta?.overrideRev),
           isDcOverridden: Boolean(mr.varRetainerMeta?.overrideDc),
           externalSheetLinks: mr.externalSheetLinks || null,
@@ -2156,6 +2649,10 @@ export default function PortalJobsView({
       lockedMonthsRef.current = {};
       setVarItemMonthFilter("all");
       setShowVarMonthlyForecasts(false);
+      setShowVarRechargedCol(
+        monthForecasts.some((mf) => (parseFloat(mf.rechargedExpenses) || 0) > 0.005) ||
+        flatInvs.some((inv) => (parseMoney(inv.ofWhichRechgd, thousandsSeparator) || 0) > 0.005)
+      );
       resetPipelineSectionStates(flatInvs, flatExps);
       setEditingJob({
         ...job,
@@ -2670,8 +3167,16 @@ export default function PortalJobsView({
 
   const handleConfirmJob = async () => {
     if (isReadOnly || (!editingJob?.jobUuid && !editingJob?.rowNumber)) return;
-    if (isEditingCrmPipelineDeal) {
-      setSaveError(`CRM pipeline deals cannot be manually promoted to confirmed. This must be updated directly in ${crmDisplayName}.`);
+    if (isEditingCrmPipelineDeal && !(canManageAdvanced && isCrmModalUnlocked)) {
+      if (canManageAdvanced) {
+        setCrmUnlockPrompt({
+          crmDisplayName,
+          jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
+          isConfirmed: false,
+        });
+      } else {
+        setSaveError(`CRM pipeline deals cannot be manually promoted to confirmed. This must be updated directly in ${crmDisplayName}.`);
+      }
       return;
     }
     setIsConfirming(true);
@@ -2685,6 +3190,9 @@ export default function PortalJobsView({
           clientName,
           pipelineRow: editingJob.rowNumber,
           ...(editingJob.jobUuid ? { jobUuid: editingJob.jobUuid } : {}),
+          ...(canManageAdvanced && isCrmModalUnlocked
+            ? { crmOverride: true, ...(crmUnlockNote ? { crmOverrideNote: crmUnlockNote } : {}) }
+            : {}),
         }),
       });
       const resData = await res.json();
@@ -2692,6 +3200,8 @@ export default function PortalJobsView({
         throw new Error(resData.error || "Failed to confirm job");
       }
       setEditingJob(null);
+      setIsCrmModalUnlocked(false);
+      setCrmUnlockNote("");
       if (onRefresh) {
         onRefresh();
         if (resData.backgroundProvisioning) {
@@ -2709,6 +3219,18 @@ export default function PortalJobsView({
 
   const handleUnconfirmJob = async () => {
     if (isReadOnly || (!editingJob?.jobUuid && !editingJob?.rowNumber)) return;
+    if (isEditingCrmDeal && !(canManageAdvanced && isCrmModalUnlocked)) {
+      if (canManageAdvanced) {
+        setCrmUnlockPrompt({
+          crmDisplayName,
+          jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
+          isConfirmed: true,
+        });
+      } else {
+        setSaveError(`Synced with ${crmDisplayName} — unlock CRM fields first.`);
+      }
+      return;
+    }
     const hasActualInvoices = (editingJob.invoices || []).some(
       (inv) => Boolean(inv.ref && String(inv.ref).trim() !== "" && !isPlaceholderInvoice(inv.ref, inv.status))
     );
@@ -2735,6 +3257,9 @@ export default function PortalJobsView({
           clientName,
           confirmedRow: editingJob.rowNumber,
           ...(editingJob.jobUuid ? { jobUuid: editingJob.jobUuid } : {}),
+          ...(canManageAdvanced && isCrmModalUnlocked
+            ? { crmOverride: true, ...(crmUnlockNote ? { crmOverrideNote: crmUnlockNote } : {}) }
+            : {}),
         }),
       });
       const resData = await res.json();
@@ -2742,6 +3267,8 @@ export default function PortalJobsView({
         throw new Error(resData.error || "Failed to unconfirm job");
       }
       setEditingJob(null);
+      setIsCrmModalUnlocked(false);
+      setCrmUnlockNote("");
       if (onRefresh) onRefresh();
     } catch (err) {
       console.error("Unconfirm job error:", err);
@@ -2751,11 +3278,42 @@ export default function PortalJobsView({
     }
   };
 
-  const handleDeleteJob = async (targetJob) => {
+  const handleDeleteJob = async (targetJob, { bulkMoveTargetJob = null } = {}) => {
     if (isReadOnly || (!targetJob?.jobUuid && !targetJob?.rowNumber) || isDeleting) return;
     setIsDeleting(true);
     setSaveError(null);
     try {
+      const activeRealInvoices = (targetJob.invoices || []).filter(
+        (inv) => Boolean(inv.ref && String(inv.ref).trim() !== "" && !isPlaceholderInvoice(inv.ref, inv.status))
+      );
+      if (bulkMoveTargetJob && activeRealInvoices.length > 0) {
+        for (const inv of activeRealInvoices) {
+          const moveRes = await fetch("/api/portal/assign-job-items", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              clientId,
+              clientName,
+              action: "move",
+              itemType: "invoice",
+              itemKey: inv.ref,
+              targetJob: {
+                jobUuid: bulkMoveTargetJob.jobUuid || null,
+                rowNum: bulkMoveTargetJob.rowNumber,
+                client: bulkMoveTargetJob.client || "",
+                jobName: bulkMoveTargetJob.jobName || "",
+              },
+            }),
+          });
+          const moveData = await moveRes.json().catch(() => ({}));
+          if (!moveRes.ok || !moveData?.success) {
+            throw new Error(
+              moveData?.error || `Failed to move invoice ${inv.ref} to the selected job. Job deletion aborted.`
+            );
+          }
+        }
+      }
+
       const res = await fetch("/api/portal/delete-job", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2769,6 +3327,7 @@ export default function PortalJobsView({
           endClientName: targetJob.client || "",
           isVariableRetainerSeries: Boolean(targetJob.isVariableRetainerSeries),
           seriesName: targetJob.seriesName || targetJob.jobName || "",
+          ...(isSysAdmin && adminDeleteCrmOverride ? { crmOverride: true } : {}),
         }),
       });
       const resData = await res.json();
@@ -2802,19 +3361,27 @@ export default function PortalJobsView({
       });
 
       setDeleteJobPrompt(null);
+      setBulkMoveTargetJobKey("");
+      setBulkMoveSearch("");
+      setAdminDeleteCrmOverride(false);
       setEditingJob(null);
+      setIsCrmModalUnlocked(false);
+      setCrmUnlockNote("");
       setCustomModalHeading(null);
       if (onRefresh) onRefresh();
     } catch (err) {
       console.error("Delete job error:", err);
       setDeleteJobPrompt(null);
-      setSaveError(err.message || "Failed to delete job.");
+      setBulkMoveTargetJobKey("");
+      setBulkMoveSearch("");
+      setAdminDeleteCrmOverride(false);
+      setSaveError(sanitizeSpreadsheetTerms(err.message || "Failed to delete job."));
     } finally {
       setIsDeleting(false);
     }
   };
 
-  const handleSaveJob = async (e) => {
+  const handleSaveJob = async (e, { confirmFormulaOverride = false } = {}) => {
     if (e && typeof e.preventDefault === "function") e.preventDefault();
     if (isReadOnly) return;
     if (!editingJob.client?.trim() || !editingJob.jobName?.trim()) {
@@ -2827,7 +3394,7 @@ export default function PortalJobsView({
       return;
     }
 
-    if (isEditingCrmPipelineDeal && String(editingJob?.type || "").toLowerCase() === "confirmed") {
+    if (isEditingCrmPipelineDeal && String(editingJob?.type || "").toLowerCase() === "confirmed" && !(canManageAdvanced && isCrmModalUnlocked)) {
       setSaveError(`CRM pipeline deals cannot be manually promoted to confirmed. This must be updated directly in ${crmDisplayName}.`);
       return;
     }
@@ -3016,10 +3583,11 @@ export default function PortalJobsView({
         unallocRech > 0.001 &&
         (totalBillable - nonAutoInvoicesTotal) >= (unallocRech - 0.01);
       if (
-        totalRechAllocated > jobRecharged + 0.01 ||
-        ((jobRecharged > 0.001 || totalRechAllocated > 0.001) &&
-          Math.abs(totalRechAllocated - jobRecharged) > 0.01 &&
-          !canAttachUnallocRechToAuto)
+        !editingJob.isVariableRetainerSeries &&
+        (totalRechAllocated > jobRecharged + 0.01 ||
+          ((jobRecharged > 0.001 || totalRechAllocated > 0.001) &&
+            Math.abs(totalRechAllocated - jobRecharged) > 0.01 &&
+            !canAttachUnallocRechToAuto))
       ) {
         setSaveError(`Recharged amounts across invoices (${formatGBP(totalRechAllocated)}) must equal total recharged expenses (${formatGBP(jobRecharged)}) before saving.`);
         return;
@@ -3033,18 +3601,9 @@ export default function PortalJobsView({
       if (!isPortalAutoExp(exp)) nonAutoExpensesTotal += safeAmt;
     });
 
-    // Over-allocation check (invoices) - skip for Retainers where parent revenue is the monthly fee; auto placeholders shrink on save
-    if (!isRetainerJob && nonAutoInvoicesTotal > totalBillable + 0.01) {
-      const targetDesc = jobRecharged > 0 ? `total billable (${formatGBP(totalBillable)})` : `job revenue (${formatGBP(jobRevenue)})`;
-      setSaveError(`Total invoices (${formatGBP(nonAutoInvoicesTotal)}) exceed ${targetDesc}. Please adjust the job revenue, recharged expenses, or your manual placeholders before saving.`);
-      return;
-    }
-
-    // Over-allocation check (direct expenses) - auto placeholders shrink on save
-    if (!isRetainerJob && nonAutoExpensesTotal > jobDirectCosts + 0.01) {
-      setSaveError(`Total direct expenses (${formatGBP(nonAutoExpensesTotal)}) exceed job direct costs (${formatGBP(jobDirectCosts)}). Please adjust the job direct costs or your manual placeholders before saving.`);
-      return;
-    }
+    // Over-allocation check (non-blocking warning shown in modal UI)
+    const _invoicesOverAllocated = !isRetainerJob && nonAutoInvoicesTotal > totalBillable + 0.01;
+    const _expensesOverAllocated = !isRetainerJob && nonAutoExpensesTotal > jobDirectCosts + 0.01;
 
     // Under-allocation gaps are filled silently behind the scenes by /api/portal/save-job automatic placeholders.
 
@@ -3152,10 +3711,21 @@ export default function PortalJobsView({
           clientId,
           clientName,
           job: jobToSave,
+          ...(canManageAdvanced && isCrmModalUnlocked
+            ? { crmOverride: true, ...(crmUnlockNote ? { crmOverrideNote: crmUnlockNote } : {}) }
+            : {}),
+          ...(confirmFormulaOverride ? { confirmFormulaOverride: true } : {}),
         }),
       });
 
       const resData = await res.json();
+      if (res.status === 409 && resData?.requiresFormulaOverride) {
+        setFormulaOverridePrompt({
+          conflicts: Array.isArray(resData.formulaConflicts) ? resData.formulaConflicts : [],
+          message: resData.error || "",
+        });
+        return;
+      }
       if (!resData.success) {
         throw new Error(resData.error || "Failed to save job");
       }
@@ -3314,6 +3884,7 @@ export default function PortalJobsView({
             </div>
           </div>
         </div>
+
       );
     }
     return (
@@ -3382,16 +3953,89 @@ export default function PortalJobsView({
             <span>Loading job details...</span>
           </div>
         </div>
+
       );
     }
     return <PortalTableSkeleton title="Jobs" columns={7} />;
   }
+
+  const renderToolbarUtilityControls = () => (
+    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+      {headerRightExtra}
+      <button
+        type="button"
+        className="refresh-btn no-click-spinner"
+        onClick={onRefresh}
+        disabled={isLoading}
+        title="Refresh data"
+        style={{
+          background: "transparent",
+          border: "none",
+          cursor: "pointer",
+          padding: "6px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          color: "#0047AB",
+          borderRadius: "50%",
+        }}
+      >
+        <svg
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          style={{
+            animation: isLoading ? "spin 1s linear infinite" : "none",
+          }}
+        >
+          <path d="M23 4v6h-6" />
+          <path d="M1 20v-6h6" />
+          <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+        </svg>
+      </button>
+
+      <button
+        type="button"
+        onClick={handleDownloadCSV}
+        title="Download CSV"
+        style={{
+          background: "transparent",
+          border: "none",
+          cursor: "pointer",
+          padding: "6px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          color: "#0047AB",
+          borderRadius: "50%",
+        }}
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="7 10 12 15 17 10" />
+          <line x1="12" y1="15" x2="12" y2="3" />
+        </svg>
+      </button>
+
+      <PulseNoteTrigger
+        variant="toolbar"
+        title="Job notes"
+        onClick={() => openAllNotes({ entityType: "job" })}
+      />
+    </div>
+  );
 
   return (
     <div style={modalOnly ? { display: "contents" } : { display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
       {!modalOnly && (
         <>
       {/* Action Bar */}
+      {!embedded && (
       <div
         className="portal-action-bar"
         style={{
@@ -3403,222 +4047,19 @@ export default function PortalJobsView({
           padding: "0.25rem 0",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
           <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
             Jobs
           </h2>
+          {headerLeftExtra}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          {canShowCrmSync && crmSyncState.running && (
-            <div
-              role="status"
-              aria-live="polite"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "8px",
-                background: "#eff6ff",
-                border: "1px solid #bfdbfe",
-                color: "#1e40af",
-                borderRadius: "6px",
-                padding: "6px 12px",
-                fontSize: "12px",
-                fontWeight: 600,
-              }}
-            >
-              <Spinner size={13} color="#0047AB" style={{ marginRight: 0 }} />
-              <span>{crmSyncState.stageMessage || `Syncing with ${crmDisplayName}…`}</span>
-              {crmElapsedSec >= 4 && (
-                <span style={{ color: "#3b82f6", fontWeight: 700 }}>{crmElapsedSec}s</span>
-              )}
-            </div>
-          )}
-
-          {canShowCrmSync && !crmSyncState.running && !isReadOnly && (() => {
-            const showCrmSyncSuccess = Boolean(crmSyncState.feedback && crmSyncState.feedback.type !== "error");
-            return (
-              <button
-                type="button"
-                disabled={showCrmSyncSuccess}
-                onClick={showCrmSyncSuccess ? undefined : handleStartCrmSync}
-                title={
-                  showCrmSyncSuccess
-                    ? (crmSyncState.feedback.text || `Synced with ${crmDisplayName}`)
-                    : `Fetch the latest pipeline updates from ${crmDisplayName}`
-                }
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  background: showCrmSyncSuccess ? "#f0fdf4" : "#ffffff",
-                  color: showCrmSyncSuccess ? "#166534" : "#0047AB",
-                  border: showCrmSyncSuccess ? "1px solid #86efac" : "1px solid #cbd5e1",
-                  borderRadius: "6px",
-                  padding: "6px 12px",
-                  fontSize: "12.5px",
-                  fontWeight: 700,
-                  cursor: showCrmSyncSuccess ? "default" : "pointer",
-                  transition: "background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease",
-                }}
-              >
-                {showCrmSyncSuccess ? (
-                  <>
-                    <svg
-                      width="14"
-                      height="14"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="#166534"
-                      strokeWidth="2.6"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                    >
-                      <polyline points="20 6 9 17 4 12" />
-                    </svg>
-                    <span>Success</span>
-                  </>
-                ) : (
-                  <>
-                    <CrmSyncIcon size={14} color="#0047AB" />
-                    <span>Sync with {crmDisplayName}</span>
-                  </>
-                )}
-              </button>
-            );
-          })()}
-
-          {!isReadOnly && (
-            <button
-              type="button"
-              onClick={handleOpenAddJob}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-                background: "#0047AB",
-                color: "#ffffff",
-                border: "none",
-                borderRadius: "6px",
-                padding: "6px 14px",
-                fontSize: "12.5px",
-                fontWeight: 700,
-                cursor: "pointer",
-              }}
-            >
-              <span>+</span>
-              <span>Add job</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            className="refresh-btn no-click-spinner"
-            onClick={onRefresh}
-            disabled={isLoading}
-            title="Refresh data"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "6px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-              borderRadius: "50%",
-            }}
-          >
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              style={{
-                animation: isLoading ? "spin 1s linear infinite" : "none",
-              }}
-            >
-              <path d="M23 4v6h-6" />
-              <path d="M1 20v-6h6" />
-              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-            </svg>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleDownloadCSV}
-            title="Download CSV"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "6px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-              borderRadius: "50%",
-            }}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-          </button>
-
-          <PulseNoteTrigger
-            variant="toolbar"
-            title="Job notes"
-            onClick={() => openAllNotes({ entityType: "job" })}
-          />
-        </div>
+        {renderToolbarUtilityControls()}
       </div>
-
-      {crmSyncState.feedback?.type === "error" && !crmSyncState.running && (
-        <div
-          role="alert"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: "12px",
-            padding: "8px 12px",
-            borderRadius: "6px",
-            fontSize: "12.5px",
-            fontWeight: 600,
-            background: "#fef2f2",
-            border: "1px solid #fecaca",
-            color: "#991b1b",
-          }}
-        >
-          <span>{crmSyncState.feedback.text}</span>
-          <button
-            type="button"
-            onClick={() => setCrmSyncState((prev) => ({ ...prev, feedback: null }))}
-            aria-label="Dismiss message"
-            style={{
-              background: "transparent",
-              border: "none",
-              color: "inherit",
-              cursor: "pointer",
-              fontSize: "15px",
-              lineHeight: 1,
-              padding: "0 4px",
-              opacity: 0.75,
-            }}
-          >
-            ×
-          </button>
-        </div>
       )}
 
       {/* 4 Bounded Summary KPI Cards (aligned with Invoices) */}
+      {showKpis && (
       <div
         className="portal-kpi-grid"
         style={{
@@ -3712,6 +4153,7 @@ export default function PortalJobsView({
           </div>
         </div>
 
+
         {/* Card 3: Open pipeline */}
         <button
           type="button"
@@ -3767,7 +4209,7 @@ export default function PortalJobsView({
           onClick={() => {
             setOnlyLeftToInvoice((prev) => {
               const next = !prev;
-              if (next && filterType === "pipeline") {
+              if (next && (filterType === "pipeline" || filterType === "stale_pipeline")) {
                 setFilterType("all");
               }
               return next;
@@ -3815,9 +4257,11 @@ export default function PortalJobsView({
           </div>
         </button>
       </div>
+      )}
 
       {/* Time period selector bar */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", flexWrap: "wrap", gap: "10px" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: embedded ? "space-between" : "flex-start", flexWrap: "wrap", gap: "10px" }}>
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
         <div
           className="portal-jobs-period-bar"
           style={{
@@ -3906,6 +4350,9 @@ export default function PortalJobsView({
             </div>
           )}
         </div>
+        {embedded && headerLeftExtra}
+        </div>
+        {embedded && renderToolbarUtilityControls()}
       </div>
 
       {/* Filter Bar (Additive Status & Type pill groups) */}
@@ -3913,7 +4360,7 @@ export default function PortalJobsView({
         className="portal-filter-container"
         style={{
           display: "flex",
-          justifyContent: "flex-start",
+          justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
           gap: "12px",
@@ -3923,7 +4370,8 @@ export default function PortalJobsView({
           border: "1px solid #e2e8f0",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", width: "100%" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap", width: "100%" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
           {/* Status filter group */}
           <div className="portal-filter-group" style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
             <span style={{ fontSize: "12px", fontWeight: 700, color: "#64748b", marginRight: "2px" }}>
@@ -3933,12 +4381,15 @@ export default function PortalJobsView({
               { id: "all", label: `All (${visibleJobCounts.statusAll})` },
               { id: "confirmed", label: `Confirmed (${visibleJobCounts.confirmed})` },
               { id: "pipeline", label: `Pipeline (${visibleJobCounts.pipeline})` },
+              ...((visibleJobCounts.stalePipeline > 0 || filterType === "stale_pipeline")
+                ? [{ id: "stale_pipeline", label: `Stale pipeline (${visibleJobCounts.stalePipeline})` }]
+                : []),
             ].map((tab) => (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => {
-                  if (tab.id === "pipeline") {
+                  if (tab.id === "pipeline" || tab.id === "stale_pipeline") {
                     setOnlyLeftToInvoice(false);
                   }
                   setFilterType(tab.id);
@@ -3950,9 +4401,18 @@ export default function PortalJobsView({
                   fontSize: "12px",
                   fontWeight: 600,
                   cursor: "pointer",
-                  border: filterType === tab.id ? "1px solid #0047AB" : "1px solid #e2e8f0",
-                  background: filterType === tab.id ? "#0047AB" : "#f8fafc",
-                  color: filterType === tab.id ? "#ffffff" : "#475569",
+                  border:
+                    filterType === tab.id
+                      ? `1px solid ${tab.id === "stale_pipeline" ? "#d97706" : "#0047AB"}`
+                      : `1px solid ${tab.id === "stale_pipeline" ? "#fde68a" : "#e2e8f0"}`,
+                  background:
+                    filterType === tab.id
+                      ? (tab.id === "stale_pipeline" ? "#d97706" : "#0047AB")
+                      : (tab.id === "stale_pipeline" ? "#fffbeb" : "#f8fafc"),
+                  color:
+                    filterType === tab.id
+                      ? "#ffffff"
+                      : (tab.id === "stale_pipeline" ? "#b45309" : "#475569"),
                 }}
               >
                 {tab.label}
@@ -3994,8 +4454,154 @@ export default function PortalJobsView({
               </button>
             ))}
           </div>
+          </div>
+
+          {((canShowCrmSync && (crmSyncState.running || !isReadOnly)) || !isReadOnly) && (
+            <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              {canShowCrmSync && crmSyncState.running && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    background: "#eff6ff",
+                    border: "1px solid #bfdbfe",
+                    color: "#1e40af",
+                    borderRadius: "6px",
+                    padding: "6px 12px",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                  }}
+                >
+                  <Spinner size={13} color="#0047AB" style={{ marginRight: 0 }} />
+                  <span>{crmSyncState.stageMessage || `Syncing with ${crmDisplayName}…`}</span>
+                  {crmElapsedSec >= 4 && (
+                    <span style={{ color: "#3b82f6", fontWeight: 700 }}>{crmElapsedSec}s</span>
+                  )}
+                </div>
+              )}
+
+              {canShowCrmSync && !crmSyncState.running && !isReadOnly && (() => {
+                const showCrmSyncSuccess = Boolean(crmSyncState.feedback && crmSyncState.feedback.type !== "error");
+                return (
+                  <button
+                    type="button"
+                    disabled={showCrmSyncSuccess}
+                    onClick={showCrmSyncSuccess ? undefined : handleStartCrmSync}
+                    title={
+                      showCrmSyncSuccess
+                        ? (crmSyncState.feedback.text || `Synced with ${crmDisplayName}`)
+                        : `Fetch the latest pipeline updates from ${crmDisplayName}`
+                    }
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      background: showCrmSyncSuccess ? "#f0fdf4" : "#ffffff",
+                      color: showCrmSyncSuccess ? "#166534" : "#0047AB",
+                      border: showCrmSyncSuccess ? "1px solid #86efac" : "1px solid #cbd5e1",
+                      borderRadius: "6px",
+                      padding: "6px 12px",
+                      fontSize: "12.5px",
+                      fontWeight: 700,
+                      cursor: showCrmSyncSuccess ? "default" : "pointer",
+                      transition: "background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease",
+                    }}
+                  >
+                    {showCrmSyncSuccess ? (
+                      <>
+                        <svg
+                          width="14"
+                          height="14"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="#166534"
+                          strokeWidth="2.6"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <polyline points="20 6 9 17 4 12" />
+                        </svg>
+                        <span>Success</span>
+                      </>
+                    ) : (
+                      <>
+                        <CrmSyncIcon size={14} color="#0047AB" />
+                        <span>Sync with {crmDisplayName}</span>
+                      </>
+                    )}
+                  </button>
+                );
+              })()}
+
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={handleOpenAddJob}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    background: "#0047AB",
+                    color: "#ffffff",
+                    border: "none",
+                    borderRadius: "6px",
+                    padding: "6px 14px",
+                    fontSize: "12.5px",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  <span>+</span>
+                  <span>Add job</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
+
       </div>
+
+      {crmSyncState.feedback?.type === "error" && !crmSyncState.running && (
+        <div
+          role="alert"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "12px",
+            padding: "8px 12px",
+            borderRadius: "6px",
+            fontSize: "12.5px",
+            fontWeight: 600,
+            background: "#fef2f2",
+            border: "1px solid #fecaca",
+            color: "#991b1b",
+          }}
+        >
+          <span>{crmSyncState.feedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setCrmSyncState((prev) => ({ ...prev, feedback: null }))}
+            aria-label="Dismiss message"
+            style={{
+              background: "transparent",
+              border: "none",
+              color: "inherit",
+              cursor: "pointer",
+              fontSize: "15px",
+              lineHeight: 1,
+              padding: "0 4px",
+              opacity: 0.75,
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       {/* Main Jobs Table (Fitting desktop width) */}
       <div
@@ -4174,7 +4780,7 @@ export default function PortalJobsView({
                 checked={onlyLeftToInvoice}
                 onChange={(e) => {
                   const checked = e.target.checked;
-                  if (checked && filterType === "pipeline") {
+                  if (checked && (filterType === "pipeline" || filterType === "stale_pipeline")) {
                     setFilterType("all");
                   }
                   setOnlyLeftToInvoice(checked);
@@ -4227,6 +4833,7 @@ export default function PortalJobsView({
             </label>
           </div>
         </div>
+
         <div
           ref={tableScrollRef}
           className={`portal-jobs-table-scroll pulse-outside-table-scroll${isTableScrollEnabled ? " is-scroll-enabled" : ""}`}
@@ -4508,6 +5115,9 @@ export default function PortalJobsView({
                               const rowCodeNorm = normalizeOverrideProjectCode(job.projectCode || "");
                               const rowOverride = isJobFromCrm && rowCodeNorm ? crmOverridesByCode?.[rowCodeNorm] : null;
                               if (!rowOverride) return null;
+                              if (canManageAdvanced) {
+                                return <CrmRowStatusPills canManageAdvanced={canManageAdvanced} override={rowOverride} />;
+                              }
                               return (
                                 <span
                                   title={`Updated manually — awaiting ${crmDisplayName} update`}
@@ -4842,7 +5452,11 @@ export default function PortalJobsView({
                         const rowLeftToInv = isConfirmed && jobComp ? Number(jobComp.leftToInvoice || 0) : 0;
                         const rowFullyInvoiced = Boolean(isConfirmed && !isRet && jobComp && jobComp.billableTotal > 0.01 && rowLeftToInv <= 0.01);
                         return (
-                          <td style={{ padding: "10px 8px", textAlign: "right", fontWeight: 700, color: "#0047AB", fontSize: "13.5px", overflow: "hidden", verticalAlign: "middle" }}>
+                          <td
+                            data-sum-value={parseMoney(job.revenue, thousandsSeparator) || 0}
+                            data-sum-currency={currencySymbol}
+                            style={{ padding: "10px 8px", textAlign: "right", fontWeight: 700, color: "#0047AB", fontSize: "13.5px", overflow: "hidden", verticalAlign: "middle" }}
+                          >
                             <div>{formatGBP(job.revenue)}</div>
                             {isConfirmed && (parseMoney(job.rechargedExpenses, thousandsSeparator) || 0) > 0 && (
                               <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginTop: "2px" }}>
@@ -4943,9 +5557,58 @@ export default function PortalJobsView({
                       })()}
 
                       {/* Direct Costs */}
-                      <td style={{ padding: "10px 8px", textAlign: "right", color: "#64748b", fontSize: "13.5px", overflow: "hidden", verticalAlign: "middle", whiteSpace: "nowrap" }}>
-                        {formatGBP(job.directCosts)}
-                      </td>
+                      {(() => {
+                        const isRetDc = String(job.projectRetainer || "").toLowerCase().includes("retainer");
+                        const rowLeftToRec = isConfirmed && jobComp ? Number(jobComp.leftToReceive || 0) : 0;
+                        const rowDcBudget = isConfirmed && jobComp ? Number(jobComp.directCostsTotal || 0) : 0;
+                        const rowFullyRec = Boolean(isConfirmed && !isRetDc && jobComp?.isCostsFullyReceived && rowDcBudget > 0.01);
+                        return (
+                          <td
+                            data-sum-value={parseMoney(job.directCosts, thousandsSeparator) || 0}
+                            data-sum-currency={currencySymbol}
+                            style={{ padding: "10px 8px", textAlign: "right", color: "#64748b", fontSize: "13.5px", overflow: "hidden", verticalAlign: "middle", whiteSpace: "nowrap" }}
+                          >
+                            <div>{formatGBP(job.directCosts)}</div>
+                            {rowLeftToRec > 0.01 ? (
+                              <div style={{ marginTop: "3px", display: "flex", justifyContent: "flex-end" }}>
+                                <span
+                                  style={{
+                                    padding: "1px 6px",
+                                    borderRadius: "6px",
+                                    fontSize: "10px",
+                                    fontWeight: 600,
+                                    background: "#fef3c7",
+                                    color: "#92400e",
+                                    border: "1px solid #fde68a",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                  title={`Direct costs: ${formatGBP(rowDcBudget)} · Received: ${formatGBP(jobComp.directCostsReceivedTotal)} · Left to receive: ${formatGBP(rowLeftToRec)}`}
+                                >
+                                  Left to rec: {formatGBP(rowLeftToRec)}
+                                </span>
+                              </div>
+                            ) : rowFullyRec ? (
+                              <div style={{ marginTop: "3px", display: "flex", justifyContent: "flex-end" }}>
+                                <span
+                                  style={{
+                                    padding: "1px 6px",
+                                    borderRadius: "6px",
+                                    fontSize: "10px",
+                                    fontWeight: 600,
+                                    background: "#dcfce7",
+                                    color: "#166534",
+                                    border: "1px solid #bbf7d0",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                  title={`Received: ${formatGBP(jobComp.directCostsReceivedTotal)}`}
+                                >
+                                  ✓ Received
+                                </span>
+                              </div>
+                            ) : null}
+                          </td>
+                        );
+                      })()}
 
                       {/* Start Date */}
                       <td style={{ padding: "10px 6px", textAlign: "center", color: "#64748b", fontSize: "12px", whiteSpace: "nowrap", overflow: "hidden", verticalAlign: "middle" }}>
@@ -5173,20 +5836,24 @@ export default function PortalJobsView({
                         </span>
                         {isJobFromCrm && <CrmSyncBadge crmDisplayName={crmDisplayName} size={18} iconSize={10} />}
                         {rowOverride && (
-                          <span
-                            title={`Updated manually — awaiting ${crmDisplayName} update`}
-                            style={{
-                              padding: "1px 6px",
-                              borderRadius: "10px",
-                              fontSize: "10px",
-                              fontWeight: 600,
-                              background: "#fffbeb",
-                              color: "#b45309",
-                              border: "1px solid #fde68a",
-                            }}
-                          >
-                            Updated manually — awaiting {crmDisplayName} update
-                          </span>
+                          canManageAdvanced ? (
+                            <CrmRowStatusPills canManageAdvanced={canManageAdvanced} override={rowOverride} />
+                          ) : (
+                            <span
+                              title={`Updated manually — awaiting ${crmDisplayName} update`}
+                              style={{
+                                padding: "1px 6px",
+                                borderRadius: "10px",
+                                fontSize: "10px",
+                                fontWeight: 600,
+                                background: "#fffbeb",
+                                color: "#b45309",
+                                border: "1px solid #fde68a",
+                              }}
+                            >
+                              Updated manually — awaiting {crmDisplayName} update
+                            </span>
+                          )
                         )}
                         {hasExternalSheetLink && (
                           <span
@@ -5499,6 +6166,53 @@ export default function PortalJobsView({
 
                       <div style={{ fontSize: "12px", color: "#64748b", fontVariantNumeric: "tabular-nums", textAlign: "right" }}>
                         <div>Direct costs: <strong style={{ color: "#334155" }}>{formatGBP(job.directCosts)}</strong></div>
+                        {(() => {
+                          const mIsRetDc = String(job.projectRetainer || "").toLowerCase().includes("retainer");
+                          const mLeftToRec = isConfirmed && jobComp ? Number(jobComp.leftToReceive || 0) : 0;
+                          const mDcBudget = isConfirmed && jobComp ? Number(jobComp.directCostsTotal || 0) : 0;
+                          const mFullyRec = Boolean(isConfirmed && !mIsRetDc && jobComp?.isCostsFullyReceived && mDcBudget > 0.01);
+                          if (mLeftToRec > 0.01) {
+                            return (
+                              <div style={{ marginTop: "3px", display: "flex", justifyContent: "flex-end" }}>
+                                <span
+                                  style={{
+                                    padding: "1px 6px",
+                                    borderRadius: "6px",
+                                    fontSize: "10px",
+                                    fontWeight: 600,
+                                    background: "#fef3c7",
+                                    color: "#92400e",
+                                    border: "1px solid #fde68a",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  Left to rec: {formatGBP(mLeftToRec)}
+                                </span>
+                              </div>
+                            );
+                          }
+                          if (mFullyRec) {
+                            return (
+                              <div style={{ marginTop: "3px", display: "flex", justifyContent: "flex-end" }}>
+                                <span
+                                  style={{
+                                    padding: "1px 6px",
+                                    borderRadius: "6px",
+                                    fontSize: "10px",
+                                    fontWeight: 600,
+                                    background: "#dcfce7",
+                                    color: "#166534",
+                                    border: "1px solid #bbf7d0",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  ✓ Received
+                                </span>
+                              </div>
+                            );
+                          }
+                          return null;
+                        })()}
                       </div>
                     </div>
 
@@ -5549,6 +6263,63 @@ export default function PortalJobsView({
             )}
           </div>
         </div>
+
+
+        {/* Progressive row loading footer */}
+        {filteredJobs.length > visibleRowLimit && (
+          <div
+            style={{
+              padding: "0.6rem 1rem",
+              borderTop: "1px solid #e2e8f0",
+              background: "#f8fafc",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "8px",
+              fontSize: "12px",
+              borderRadius: "0 0 7px 7px",
+            }}
+          >
+            <span style={{ color: "#64748b", fontWeight: 500 }}>
+              Showing {displayedFilteredJobs.length} of {filteredJobs.length} jobs
+            </span>
+            <div style={{ display: "flex", gap: "8px" }}>
+              <button
+                type="button"
+                onClick={() => setVisibleRowLimit((n) => n + 80)}
+                style={{
+                  padding: "4px 12px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#0047AB",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Show next {Math.min(80, filteredJobs.length - displayedFilteredJobs.length)}
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleRowLimit(filteredJobs.length)}
+                style={{
+                  padding: "4px 12px",
+                  borderRadius: "6px",
+                  border: "1px solid #93c5fd",
+                  background: "#eff6ff",
+                  color: "#0047AB",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Show all ({filteredJobs.length})
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Pagination footer */}
         {totalPages > 1 && (
@@ -5615,12 +6386,7 @@ export default function PortalJobsView({
         >
           <div
             aria-hidden="true"
-            onClick={() => {
-              if (!isSaving && !isConfirming && !isDeleting && !isMovingInvoice) {
-                setEditingJob(null);
-                setCustomModalHeading(null);
-              }
-            }}
+            onClick={requestCloseEditingModal}
             style={{
               position: "absolute",
               inset: 0,
@@ -5686,6 +6452,23 @@ export default function PortalJobsView({
                 )}
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                {isPersistedEditingJob && !editingJob.isVariableRetainerSeries && (
+                  <ExternalSheetModalToggle
+                    canManageAdvanced={canManageAdvanced}
+                    externalSheetLinkingEnabled={externalSheetLinkingEnabled}
+                    externalSheetLinks={editingJob.externalSheetLinks || null}
+                    onLinkField={(ft) =>
+                      setExtLinkModalTarget({
+                        jobUuid: editingJob.jobUuid || null,
+                        tabName: String(editingJob.type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed",
+                        rowNum: editingJob.rowNumber,
+                        jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
+                        fieldType: ft,
+                        currentLink: editingJob.externalSheetLinks?.[ft] || null,
+                      })
+                    }
+                  />
+                )}
                 {modalOnly && isPersistedEditingJob && typeof onViewInJobs === "function" && (
                   <a
                     href={typeof getViewInJobsHref === "function" ? getViewInJobsHref(editingJob) : "/pulse?view=jobs&period=all"}
@@ -5761,10 +6544,7 @@ export default function PortalJobsView({
                 })()}
                 <button
                   type="button"
-                  onClick={() => {
-                    setEditingJob(null);
-                    setCustomModalHeading(null);
-                  }}
+                  onClick={requestCloseEditingModal}
                   disabled={isSaving || isConfirming || isDeleting}
                   style={{
                     background: "transparent",
@@ -5809,6 +6589,53 @@ export default function PortalJobsView({
                   {saveError}
                 </div>
               )}
+
+              {(overAllocationWarnings.invoicesOver || overAllocationWarnings.expensesOver) && (
+                <div
+                  style={{
+                    background: "#fffbeb",
+                    border: "1px solid #fde68a",
+                    borderRadius: "6px",
+                    padding: "0.6rem 0.85rem",
+                    color: "#92400e",
+                    fontSize: "12px",
+                    marginBottom: "1rem",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "4px",
+                  }}
+                >
+                  <div style={{ fontWeight: 700 }}>Over-allocation warning</div>
+                  {overAllocationWarnings.invoicesOver && <div>{overAllocationWarnings.invoicesMessage}</div>}
+                  {overAllocationWarnings.expensesOver && <div>{overAllocationWarnings.expensesMessage}</div>}
+                </div>
+              )}
+
+              <CrmModalOverrideBanner
+                canManageAdvanced={canManageAdvanced}
+                isCrmDeal={isEditingCrmDeal}
+                crmDisplayName={crmDisplayName}
+                isUnlocked={isCrmModalUnlocked}
+                override={editingJobOverride}
+                projectCode={editingJob.projectCode || ""}
+                clientId={clientId || ""}
+                clientName={clientName || ""}
+                onRequestUnlock={() =>
+                  setCrmUnlockPrompt({
+                    crmDisplayName,
+                    jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
+                    isConfirmed: String(editingJob.type || "").toLowerCase() === "confirmed",
+                  })
+                }
+                onRelock={() => {
+                  setIsCrmModalUnlocked(false);
+                  setCrmUnlockNote("");
+                }}
+                onAfterResolve={() => {
+                  onRefresh?.();
+                }}
+                onError={(msg) => setSaveError(msg)}
+              />
 
               <form id="job-modal-form" onSubmit={handleSaveJob} style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", maxWidth: "100%", minWidth: 0 }}>
                 <fieldset disabled={isReadOnly} style={{ border: "none", padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: "1rem", minWidth: 0, width: "100%", maxWidth: "100%" }}>
@@ -5857,12 +6684,18 @@ export default function PortalJobsView({
                       <input
                         type="text"
                         required
+                        list="pulse-jobs-existing-clients-list"
                         disabled={isEditFieldLocked("client")}
                         title={getFieldLockTitle("client")}
                         value={editingJob.client || ""}
                         onChange={(e) => setEditingJob({ ...editingJob, client: e.target.value })}
                         style={getFieldInputStyle("client", false)}
                       />
+                      <datalist id="pulse-jobs-existing-clients-list">
+                        {existingClientsList.map((c) => (
+                          <option key={c} value={c} />
+                        ))}
+                      </datalist>
                     </div>
                     <div title={getFieldLockTitle("jobName")}>
                       <label style={formLabelStyle} title="Compulsory field">Job name *</label>
@@ -6002,10 +6835,11 @@ export default function PortalJobsView({
                       <label style={formLabelStyle} title="Compulsory field">Status *</label>
                       <select
                         value={editingJob.type || ""}
-                        disabled={isReadOnly || isEditingCrmDeal || isEditingCrmPipelineDeal || Boolean(editingJob.isVariableRetainerSeries)}
-                        title={crmLockedTooltip || (isEditingCrmPipelineDeal ? `Status must be updated directly in ${crmDisplayName}` : undefined)}
+                        disabled={isReadOnly || (isEditingCrmDeal && !(canManageAdvanced && isCrmModalUnlocked)) || (isEditingCrmPipelineDeal && !(canManageAdvanced && isCrmModalUnlocked)) || Boolean(editingJob.isVariableRetainerSeries)}
+                        title={crmLockedTooltip || (isEditingCrmPipelineDeal && !(canManageAdvanced && isCrmModalUnlocked) ? `Status must be updated directly in ${crmDisplayName}` : undefined)}
                         onChange={(e) => {
-                          if (isEditingCrmPipelineDeal || isEditingCrmDeal || editingJob.isVariableRetainerSeries) return;
+                          if ((isEditingCrmPipelineDeal || isEditingCrmDeal) && !(canManageAdvanced && isCrmModalUnlocked)) return;
+                          if (editingJob.isVariableRetainerSeries) return;
                           const newType = e.target.value;
                           const isExistingPipe = String(editingJob.originalType || "").toLowerCase() === "pipeline";
                           if (newType === "Confirmed") {
@@ -6053,9 +6887,9 @@ export default function PortalJobsView({
                         }}
                         style={{
                           ...formInputStyle,
-                          cursor: (isEditingCrmDeal || isEditingCrmPipelineDeal || editingJob.isVariableRetainerSeries) ? "not-allowed" : "pointer",
-                          backgroundColor: (isEditingCrmDeal || isEditingCrmPipelineDeal || editingJob.isVariableRetainerSeries) ? "#f8fafc" : "#ffffff",
-                          opacity: (isEditingCrmDeal || isEditingCrmPipelineDeal || editingJob.isVariableRetainerSeries) ? 0.85 : 1,
+                          cursor: ((isEditingCrmDeal || isEditingCrmPipelineDeal) && !(canManageAdvanced && isCrmModalUnlocked)) || editingJob.isVariableRetainerSeries ? "not-allowed" : "pointer",
+                          backgroundColor: ((isEditingCrmDeal || isEditingCrmPipelineDeal) && !(canManageAdvanced && isCrmModalUnlocked)) || editingJob.isVariableRetainerSeries ? "#f8fafc" : "#ffffff",
+                          opacity: ((isEditingCrmDeal || isEditingCrmPipelineDeal) && !(canManageAdvanced && isCrmModalUnlocked)) || editingJob.isVariableRetainerSeries ? 0.85 : 1,
                         }}
                       >
                         <option value=""></option>
@@ -6076,7 +6910,7 @@ export default function PortalJobsView({
                           const val = e.target.value;
                           const num = parseFloat(String(val).replace(/[%,\s]/g, ""));
                           if (!isNaN(num) && num >= 100) {
-                            if (isEditingCrmPipelineDeal) {
+                            if (isEditingCrmPipelineDeal && !(canManageAdvanced && isCrmModalUnlocked)) {
                               setSaveError(`CRM pipeline deals cannot be manually promoted to confirmed. This must be updated directly in ${crmDisplayName}.`);
                               return;
                             }
@@ -6105,7 +6939,7 @@ export default function PortalJobsView({
                           const normalized = normalizeLikelihoodInput(raw);
                           const num = parseFloat(String(normalized).replace(/[%,\s]/g, ""));
                           if (!isNaN(num) && num >= 100) {
-                            if (isEditingCrmPipelineDeal) {
+                            if (isEditingCrmPipelineDeal && !(canManageAdvanced && isCrmModalUnlocked)) {
                               setSaveError(`CRM pipeline deals cannot be manually promoted to confirmed. This must be updated directly in ${crmDisplayName}.`);
                               return;
                             }
@@ -6251,9 +7085,31 @@ export default function PortalJobsView({
                       <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "0.85rem" }}>
                         <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: showRechRow ? "2fr 2fr 2fr 1fr" : "2fr 1fr", gap: "0.75rem" }}>
                           <div title={jcRevLockedTitle}>
-                            <label style={formLabelStyle} title="Compulsory field">
-                              {isVarRetainerRow3 ? "Base monthly revenue (excl. VAT) *" : (isRetainerRow3 ? "Monthly revenue (excl. VAT) *" : "Revenue (excl. VAT) *")}
-                            </label>
+                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                              <label style={formLabelStyle} title="Compulsory field">
+                                {isVarRetainerRow3 ? "Base monthly revenue (excl. VAT) *" : (isRetainerRow3 ? "Monthly revenue (excl. VAT) *" : "Revenue (excl. VAT) *")}
+                              </label>
+                              {isPersistedEditingJob && !editingJob.isVariableRetainerSeries && (
+                                <ExternalSheetFieldTrigger
+                                  canManageAdvanced={canManageAdvanced}
+                                  externalSheetLinkingEnabled={externalSheetLinkingEnabled}
+                                  isSysAdmin={isSysAdmin}
+                                  fieldLabel="revenue"
+                                  link={editingJob.externalSheetLinks?.revenue || null}
+                                  compact
+                                  onClick={() =>
+                                    setExtLinkModalTarget({
+                                      jobUuid: editingJob.jobUuid || null,
+                                      tabName: String(editingJob.type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed",
+                                      rowNum: editingJob.rowNumber,
+                                      jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
+                                      fieldType: "revenue",
+                                      currentLink: editingJob.externalSheetLinks?.revenue || null,
+                                    })
+                                  }
+                                />
+                              )}
+                            </div>
                             <input
                               type="text"
                               required
@@ -6500,9 +7356,31 @@ export default function PortalJobsView({
                     return (
                     <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: stdRechActive ? "2fr 2fr 2fr 2fr 1fr" : "2fr 2fr 1fr", gap: "0.75rem" }}>
                       <div title={stdRevTitle}>
-                        <label style={formLabelStyle} title="Compulsory field">
-                          {isVarRetainerRow3 ? "Base monthly revenue (excl. VAT) *" : (isRetainerRow3 ? "Monthly revenue (excl. VAT) *" : "Revenue (excl. VAT) *")}
-                        </label>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                          <label style={formLabelStyle} title="Compulsory field">
+                            {isVarRetainerRow3 ? "Base monthly revenue (excl. VAT) *" : (isRetainerRow3 ? "Monthly revenue (excl. VAT) *" : "Revenue (excl. VAT) *")}
+                          </label>
+                          {isPersistedEditingJob && !editingJob.isVariableRetainerSeries && (
+                            <ExternalSheetFieldTrigger
+                              canManageAdvanced={canManageAdvanced}
+                              externalSheetLinkingEnabled={externalSheetLinkingEnabled}
+                              isSysAdmin={isSysAdmin}
+                              fieldLabel="revenue"
+                              link={editingJob.externalSheetLinks?.revenue || null}
+                              compact
+                              onClick={() =>
+                                setExtLinkModalTarget({
+                                  jobUuid: editingJob.jobUuid || null,
+                                  tabName: String(editingJob.type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed",
+                                  rowNum: editingJob.rowNumber,
+                                  jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
+                                  fieldType: "revenue",
+                                  currentLink: editingJob.externalSheetLinks?.revenue || null,
+                                })
+                              }
+                            />
+                          )}
+                        </div>
                         <input
                           type="text"
                           required
@@ -6612,9 +7490,31 @@ export default function PortalJobsView({
                         </>
                       )}
                       <div title={stdDcTitle}>
-                        <label style={formLabelStyle} title="Compulsory field">
-                          {isVarRetainerRow3 ? "Base monthly direct costs (excl. VAT) *" : (isRetainerRow3 ? "Monthly direct costs (excl. VAT) *" : "Direct costs (excl. VAT) *")}
-                        </label>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                          <label style={formLabelStyle} title="Compulsory field">
+                            {isVarRetainerRow3 ? "Base monthly direct costs (excl. VAT) *" : (isRetainerRow3 ? "Monthly direct costs (excl. VAT) *" : "Direct costs (excl. VAT) *")}
+                          </label>
+                          {isPersistedEditingJob && !editingJob.isVariableRetainerSeries && (
+                            <ExternalSheetFieldTrigger
+                              canManageAdvanced={canManageAdvanced}
+                              externalSheetLinkingEnabled={externalSheetLinkingEnabled}
+                              isSysAdmin={isSysAdmin}
+                              fieldLabel="direct costs"
+                              link={editingJob.externalSheetLinks?.directCosts || null}
+                              compact
+                              onClick={() =>
+                                setExtLinkModalTarget({
+                                  jobUuid: editingJob.jobUuid || null,
+                                  tabName: String(editingJob.type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed",
+                                  rowNum: editingJob.rowNumber,
+                                  jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
+                                  fieldType: "directCosts",
+                                  currentLink: editingJob.externalSheetLinks?.directCosts || null,
+                                })
+                              }
+                            />
+                          )}
+                        </div>
                         <input
                           type="text"
                           required
@@ -6847,6 +7747,8 @@ export default function PortalJobsView({
                     const overriddenCount = monthForecasts.filter((mf) => mf.isRevOverridden || mf.isDcOverridden).length;
                     const baseRevVal = parseMoney(editingJob.revenue, thousandsSeparator) || 0;
                     const baseDcVal = parseMoney(editingJob.directCosts, thousandsSeparator) || 0;
+                    const isVarJc = Boolean(editingJob.isJobCosting || isClientJobCosting);
+                    const hasAnyVarRech = showVarRechargedCol || monthForecasts.some((mf) => (parseFloat(mf.rechargedExpenses) || 0) > 0.005);
                     const updateMonthForecastField = (rowNum, patch) => {
                       setEditingJob((prev) => {
                         if (!prev) return prev;
@@ -6878,24 +7780,47 @@ export default function PortalJobsView({
                               Updating base revenue or direct costs applies to uninvoiced, non-overridden months from the selected month onward.
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => setShowVarMonthlyForecasts((v) => !v)}
-                            style={{
-                              padding: "5px 10px",
-                              borderRadius: "6px",
-                              border: "1px solid #cbd5e1",
-                              background: "#ffffff",
-                              color: "#0369a1",
-                              fontSize: "12px",
-                              fontWeight: 600,
-                              cursor: "pointer",
-                            }}
-                          >
-                            {showVarMonthlyForecasts
-                              ? "Hide monthly forecasts"
-                              : `Monthly forecasts (${monthForecasts.length} ${monthForecasts.length === 1 ? "month" : "months"}${overriddenCount > 0 ? ` · ${overriddenCount} overridden` : ""})`}
-                          </button>
+                          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                            {!isReadOnly && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!hasAnyVarRech) setShowVarMonthlyForecasts(true);
+                                  setShowVarRechargedCol((v) => !v);
+                                }}
+                                style={{
+                                  padding: "5px 10px",
+                                  borderRadius: "6px",
+                                  border: "1px solid #cbd5e1",
+                                  background: hasAnyVarRech ? "#eff6ff" : "#ffffff",
+                                  color: hasAnyVarRech ? "#0047AB" : "#475569",
+                                  fontSize: "12px",
+                                  fontWeight: 600,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                {hasAnyVarRech ? "Recharged expenses column active" : "+ Add recharged expenses"}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setShowVarMonthlyForecasts((v) => !v)}
+                              style={{
+                                padding: "5px 10px",
+                                borderRadius: "6px",
+                                border: "1px solid #cbd5e1",
+                                background: "#ffffff",
+                                color: "#0369a1",
+                                fontSize: "12px",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                              }}
+                            >
+                              {showVarMonthlyForecasts
+                                ? "Hide monthly forecasts"
+                                : `Monthly forecasts (${monthForecasts.length} ${monthForecasts.length === 1 ? "month" : "months"}${overriddenCount > 0 ? ` · ${overriddenCount} overridden` : ""})`}
+                            </button>
+                          </div>
                         </div>
 
                         <div className="modal-form-row modal-form-row-var" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem" }}>
@@ -6933,7 +7858,16 @@ export default function PortalJobsView({
                                   <th style={{ padding: "6px 8px" }}>Month</th>
                                   <th style={{ padding: "6px 8px" }}>Status</th>
                                   <th style={{ padding: "6px 8px" }}>Revenue ({currencySymbol})</th>
-                                  <th style={{ padding: "6px 8px" }}>Direct costs ({currencySymbol})</th>
+                                  {hasAnyVarRech && <th style={{ padding: "6px 8px" }}>Recharged ({currencySymbol})</th>}
+                                  {isVarJc ? (
+                                    <>
+                                      <th style={{ padding: "6px 8px" }}>Contractor ({currencySymbol})</th>
+                                      <th style={{ padding: "6px 8px" }}>External ({currencySymbol})</th>
+                                      <th style={{ padding: "6px 8px" }}>Direct costs ({currencySymbol})</th>
+                                    </>
+                                  ) : (
+                                    <th style={{ padding: "6px 8px" }}>Direct costs ({currencySymbol})</th>
+                                  )}
                                   <th style={{ padding: "6px 8px", textAlign: "right" }}>Action</th>
                                 </tr>
                               </thead>
@@ -6946,6 +7880,7 @@ export default function PortalJobsView({
                                     : isOverridden
                                       ? { background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }
                                       : { background: "#f1f5f9", color: "#475569", border: "1px solid #e2e8f0" };
+                                  const monthTabName = String(editingJob.type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
                                   return (
                                     <tr key={mf.rowNumber} style={{ borderBottom: "1px solid #f1f5f9" }}>
                                       <td style={{ padding: "6px 8px", fontWeight: 600, color: "#1e293b", whiteSpace: "nowrap" }}>
@@ -6960,77 +7895,200 @@ export default function PortalJobsView({
                                         {(() => {
                                           const isRevExtLinked = Boolean(mf.externalSheetLinks?.revenue?.linked);
                                           return (
-                                            <>
-                                              <input
-                                                type="number"
-                                                step="0.01"
-                                                disabled={isReadOnly || isRevExtLinked}
-                                                readOnly={isRevExtLinked}
-                                                title={isRevExtLinked ? "Synced with Google Sheet" : undefined}
-                                                value={mf.revenue}
-                                                onChange={(e) => {
-                                                  if (isRevExtLinked) return;
-                                                  const v = e.target.value;
-                                                  const vNum = parseFloat(v);
-                                                  updateMonthForecastField(mf.rowNumber, {
-                                                    revenue: v,
-                                                    resetToBase: false,
-                                                    isRevOverridden: !isNaN(vNum) && Math.abs(vNum - baseRevVal) > 0.005,
-                                                  });
-                                                }}
-                                                style={{
-                                                  ...formInputStyle,
-                                                  padding: "4px 6px",
-                                                  fontSize: "12px",
-                                                  ...(isRevExtLinked ? { backgroundColor: "#f0f9ff", color: "#0369a1", borderColor: "#bae6fd", cursor: "not-allowed", fontWeight: 600 } : {}),
-                                                }}
-                                              />
+                                            <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                                              <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                                                <input
+                                                  type="number"
+                                                  step="0.01"
+                                                  disabled={isReadOnly || isRevExtLinked}
+                                                  readOnly={isRevExtLinked}
+                                                  title={isRevExtLinked ? "Synced with Google Sheet" : undefined}
+                                                  value={mf.revenue}
+                                                  onChange={(e) => {
+                                                    if (isRevExtLinked) return;
+                                                    const v = e.target.value;
+                                                    const vNum = parseFloat(v);
+                                                    const nextPatch = {
+                                                      revenue: v,
+                                                      resetToBase: false,
+                                                      isRevOverridden: !isNaN(vNum) && Math.abs(vNum - baseRevVal) > 0.005,
+                                                    };
+                                                    if (isVarJc && String(mf.contractorCosts ?? "").trim() === "" && standardChargeOutRate > 0) {
+                                                      const autoContractor = ((isNaN(vNum) ? 0 : vNum) / standardChargeOutRate) * contractorDayRate;
+                                                      const extN = parseFloat(mf.externalCosts) || 0;
+                                                      const recomputedDc = Math.round((autoContractor + extN) * 100) / 100;
+                                                      nextPatch.directCosts = String(recomputedDc);
+                                                      nextPatch.isDcOverridden = Math.abs(recomputedDc - baseDcVal) > 0.005;
+                                                    }
+                                                    updateMonthForecastField(mf.rowNumber, nextPatch);
+                                                  }}
+                                                  style={{
+                                                    ...formInputStyle,
+                                                    padding: "4px 6px",
+                                                    fontSize: "12px",
+                                                    minWidth: "74px",
+                                                    ...(isRevExtLinked ? { backgroundColor: "#f0f9ff", color: "#0369a1", borderColor: "#bae6fd", cursor: "not-allowed", fontWeight: 600 } : {}),
+                                                  }}
+                                                />
+                                                <ExternalSheetFieldTrigger
+                                                  canManageAdvanced={canManageAdvanced}
+                                                  externalSheetLinkingEnabled={externalSheetLinkingEnabled}
+                                                  isSysAdmin={isSysAdmin}
+                                                  fieldLabel="revenue"
+                                                  link={mf.externalSheetLinks?.revenue || null}
+                                                  compact
+                                                  onClick={() =>
+                                                    setExtLinkModalTarget({
+                                                      jobUuid: mf.jobUuid || null,
+                                                      tabName: monthTabName,
+                                                      rowNum: mf.rowNumber,
+                                                      jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""} (${mf.monthLabel})`,
+                                                      fieldType: "revenue",
+                                                      currentLink: mf.externalSheetLinks?.revenue || null,
+                                                    })
+                                                  }
+                                                />
+                                              </div>
                                               {isRevExtLinked && (
-                                                <div style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", color: "#0369a1", fontWeight: 600, marginTop: "2px", whiteSpace: "nowrap" }}>
+                                                <div style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
                                                   <CrmSyncIcon size={9} color="#0369a1" strokeWidth={2.2} />
                                                   <span>Synced with Google Sheet</span>
                                                 </div>
                                               )}
-                                            </>
+                                            </div>
                                           );
                                         })()}
                                       </td>
+                                      {hasAnyVarRech && (
+                                        <td style={{ padding: "5px 8px" }}>
+                                          <input
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            disabled={isReadOnly}
+                                            value={mf.rechargedExpenses ?? "0"}
+                                            onChange={(e) =>
+                                              updateMonthForecastField(mf.rowNumber, {
+                                                rechargedExpenses: e.target.value,
+                                              })
+                                            }
+                                            style={{ ...formInputStyle, padding: "4px 6px", fontSize: "12px", minWidth: "70px" }}
+                                          />
+                                        </td>
+                                      )}
+                                      {isVarJc && (
+                                        <>
+                                          <td style={{ padding: "5px 8px" }}>
+                                            <input
+                                              type="number"
+                                              step="0.01"
+                                              min="0"
+                                              placeholder="Auto"
+                                              disabled={isReadOnly}
+                                              value={mf.contractorCosts ?? ""}
+                                              onChange={(e) => {
+                                                const v = e.target.value;
+                                                const revN = parseFloat(mf.revenue) || 0;
+                                                const extN = parseFloat(mf.externalCosts) || 0;
+                                                const cN = v.trim() === ""
+                                                  ? (standardChargeOutRate > 0 ? (revN / standardChargeOutRate) * contractorDayRate : 0)
+                                                  : (parseFloat(v) || 0);
+                                                const nextDc = Math.round((cN + extN) * 100) / 100;
+                                                updateMonthForecastField(mf.rowNumber, {
+                                                  contractorCosts: v,
+                                                  directCosts: String(nextDc),
+                                                  resetToBase: false,
+                                                  isDcOverridden: Math.abs(nextDc - baseDcVal) > 0.005,
+                                                });
+                                              }}
+                                              style={{ ...formInputStyle, padding: "4px 6px", fontSize: "12px", minWidth: "68px" }}
+                                            />
+                                          </td>
+                                          <td style={{ padding: "5px 8px" }}>
+                                            <input
+                                              type="number"
+                                              step="0.01"
+                                              min="0"
+                                              disabled={isReadOnly}
+                                              value={mf.externalCosts ?? "0"}
+                                              onChange={(e) => {
+                                                const v = e.target.value;
+                                                const revN = parseFloat(mf.revenue) || 0;
+                                                const cStr = String(mf.contractorCosts ?? "").trim();
+                                                const cN = cStr === ""
+                                                  ? (standardChargeOutRate > 0 ? (revN / standardChargeOutRate) * contractorDayRate : 0)
+                                                  : (parseFloat(cStr) || 0);
+                                                const nextDc = Math.round((cN + (parseFloat(v) || 0)) * 100) / 100;
+                                                updateMonthForecastField(mf.rowNumber, {
+                                                  externalCosts: v,
+                                                  directCosts: String(nextDc),
+                                                  resetToBase: false,
+                                                  isDcOverridden: Math.abs(nextDc - baseDcVal) > 0.005,
+                                                });
+                                              }}
+                                              style={{ ...formInputStyle, padding: "4px 6px", fontSize: "12px", minWidth: "68px" }}
+                                            />
+                                          </td>
+                                        </>
+                                      )}
                                       <td style={{ padding: "5px 8px" }}>
                                         {(() => {
                                           const isDcExtLinked = Boolean(mf.externalSheetLinks?.directCosts?.linked);
                                           return (
-                                            <>
-                                              <input
-                                                type="number"
-                                                step="0.01"
-                                                disabled={isReadOnly || isDcExtLinked}
-                                                readOnly={isDcExtLinked}
-                                                title={isDcExtLinked ? "Synced with Google Sheet" : undefined}
-                                                value={mf.directCosts}
-                                                onChange={(e) => {
-                                                  if (isDcExtLinked) return;
-                                                  const v = e.target.value;
-                                                  const vNum = parseFloat(v);
-                                                  updateMonthForecastField(mf.rowNumber, {
-                                                    directCosts: v,
-                                                    resetToBase: false,
-                                                    isDcOverridden: !isNaN(vNum) && Math.abs(vNum - baseDcVal) > 0.005,
-                                                  });
-                                                }}
-                                                style={{
-                                                  ...formInputStyle,
-                                                  padding: "4px 6px",
-                                                  fontSize: "12px",
-                                                  ...(isDcExtLinked ? { backgroundColor: "#f0f9ff", color: "#0369a1", borderColor: "#bae6fd", cursor: "not-allowed", fontWeight: 600 } : {}),
-                                                }}
-                                              />
+                                            <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                                              <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                                                <input
+                                                  type="number"
+                                                  step="0.01"
+                                                  disabled={isReadOnly || isDcExtLinked || isVarJc}
+                                                  readOnly={isDcExtLinked || isVarJc}
+                                                  title={isDcExtLinked ? "Synced with Google Sheet" : isVarJc ? "Computed from Contractor + External costs" : undefined}
+                                                  value={mf.directCosts}
+                                                  onChange={(e) => {
+                                                    if (isDcExtLinked || isVarJc) return;
+                                                    const v = e.target.value;
+                                                    const vNum = parseFloat(v);
+                                                    updateMonthForecastField(mf.rowNumber, {
+                                                      directCosts: v,
+                                                      resetToBase: false,
+                                                      isDcOverridden: !isNaN(vNum) && Math.abs(vNum - baseDcVal) > 0.005,
+                                                    });
+                                                  }}
+                                                  style={{
+                                                    ...formInputStyle,
+                                                    padding: "4px 6px",
+                                                    fontSize: "12px",
+                                                    minWidth: "74px",
+                                                    ...(isVarJc ? { backgroundColor: "#f1f5f9", cursor: "not-allowed" } : {}),
+                                                    ...(isDcExtLinked ? { backgroundColor: "#f0f9ff", color: "#0369a1", borderColor: "#bae6fd", cursor: "not-allowed", fontWeight: 600 } : {}),
+                                                  }}
+                                                />
+                                                <ExternalSheetFieldTrigger
+                                                  canManageAdvanced={canManageAdvanced}
+                                                  externalSheetLinkingEnabled={externalSheetLinkingEnabled}
+                                                  isSysAdmin={isSysAdmin}
+                                                  fieldLabel="direct costs"
+                                                  link={mf.externalSheetLinks?.directCosts || null}
+                                                  compact
+                                                  onClick={() =>
+                                                    setExtLinkModalTarget({
+                                                      jobUuid: mf.jobUuid || null,
+                                                      tabName: monthTabName,
+                                                      rowNum: mf.rowNumber,
+                                                      jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""} (${mf.monthLabel})`,
+                                                      fieldType: "directCosts",
+                                                      currentLink: mf.externalSheetLinks?.directCosts || null,
+                                                    })
+                                                  }
+                                                />
+                                              </div>
                                               {isDcExtLinked && (
-                                                <div style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", color: "#0369a1", fontWeight: 600, marginTop: "2px", whiteSpace: "nowrap" }}>
+                                                <div style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
                                                   <CrmSyncIcon size={9} color="#0369a1" strokeWidth={2.2} />
                                                   <span>Synced with Google Sheet</span>
                                                 </div>
                                               )}
-                                            </>
+                                            </div>
                                           );
                                         })()}
                                       </td>
@@ -7045,7 +8103,7 @@ export default function PortalJobsView({
                                               type="button"
                                               onClick={() => updateMonthForecastField(mf.rowNumber, {
                                                 ...(!isRevExtLinked ? { revenue: String(baseRevVal), isRevOverridden: false } : {}),
-                                                ...(!isDcExtLinked ? { directCosts: String(baseDcVal), isDcOverridden: false } : {}),
+                                                ...(!isDcExtLinked ? { directCosts: String(baseDcVal), contractorCosts: "", externalCosts: "0", isDcOverridden: false } : {}),
                                                 resetToBase: !isRevExtLinked && !isDcExtLinked,
                                               })}
                                               style={{
@@ -7864,6 +8922,38 @@ export default function PortalJobsView({
                                   <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
                                     Total: {currencySymbol}{formatSummaryNum(inv.totalAmount)}
                                   </div>
+                                  {!isReadOnly && (() => {
+                                    const compIdx = inv.receivedTranches?.[0]?.originalIndex ?? inv.balanceTranche?.originalIndex ?? 0;
+                                    const firstSlot = (editingJob.invoices || [])[compIdx] || {};
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setDeletePromptInvoice({
+                                            idx: compIdx,
+                                            inv: { ...firstSlot, ref: inv.ref || firstSlot.ref, amount: String(inv.totalAmount) },
+                                            isComposite: true,
+                                          });
+                                          setMovingPromptInvoice(null);
+                                        }}
+                                        title="Move or remove invoice from this job"
+                                        style={{
+                                          background: "transparent",
+                                          border: "none",
+                                          color: "#94a3b8",
+                                          cursor: "pointer",
+                                          fontSize: "14px",
+                                          padding: "2px",
+                                          display: "flex",
+                                          alignItems: "center",
+                                        }}
+                                        onMouseEnter={(e) => { e.currentTarget.style.color = "#ef4444"; }}
+                                        onMouseLeave={(e) => { e.currentTarget.style.color = "#94a3b8"; }}
+                                      >
+                                        ✕
+                                      </button>
+                                    );
+                                  })()}
                                 </div>
                               </div>
 
@@ -9163,6 +10253,48 @@ export default function PortalJobsView({
                                   <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
                                     Total: {currencySymbol}{formatSummaryNum(exp.totalAmount)}
                                   </div>
+                                  {!isReadOnly && (() => {
+                                    const compIdx = exp.paidTranches?.[0]?.originalIndex ?? exp.balanceTranche?.originalIndex ?? 0;
+                                    const firstSlot = (editingJob.directExpenses || [])[compIdx] || {};
+                                    const slotIndices = [
+                                      ...(exp.paidTranches || []).map((t) => t.originalIndex),
+                                      ...(exp.balanceTranche ? [exp.balanceTranche.originalIndex] : []),
+                                    ].filter((n) => Number.isInteger(n));
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setDeletePromptExpense({
+                                            idx: compIdx,
+                                            exp: {
+                                              ...firstSlot,
+                                              appId: exp.appId || firstSlot.appId,
+                                              desc: exp.desc || firstSlot.desc,
+                                              amount: String(exp.totalAmount),
+                                            },
+                                            isComposite: true,
+                                            slotIndices,
+                                          });
+                                          setMovingPromptExpense(null);
+                                        }}
+                                        title="Move or remove direct cost from this job"
+                                        style={{
+                                          background: "transparent",
+                                          border: "none",
+                                          color: "#94a3b8",
+                                          cursor: "pointer",
+                                          fontSize: "14px",
+                                          padding: "2px",
+                                          display: "flex",
+                                          alignItems: "center",
+                                        }}
+                                        onMouseEnter={(e) => { e.currentTarget.style.color = "#ef4444"; }}
+                                        onMouseLeave={(e) => { e.currentTarget.style.color = "#94a3b8"; }}
+                                      >
+                                        ✕
+                                      </button>
+                                    );
+                                  })()}
                                 </div>
                               </div>
 
@@ -9593,34 +10725,32 @@ export default function PortalJobsView({
                                   Total: {currencySymbol}{formatSummaryNum(parseMoney(exp.amount, thousandsSeparator))}
                                 </div>
                                 {!isReadOnly && (
-                                  isActual ? (
-                                    <span title="Synced bill cannot be deleted" style={{ color: "#cbd5e1", fontSize: "12px", cursor: "not-allowed" }}>
-                                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                        <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                                        <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-                                      </svg>
-                                    </span>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => removeExpense(idx)}
-                                      title="Delete expense"
-                                      style={{
-                                        background: "transparent",
-                                        border: "none",
-                                        color: "#94a3b8",
-                                        cursor: "pointer",
-                                        fontSize: "14px",
-                                        padding: "2px",
-                                        display: "flex",
-                                        alignItems: "center"
-                                      }}
-                                      onMouseEnter={(e) => { e.currentTarget.style.color = "#ef4444"; }}
-                                      onMouseLeave={(e) => { e.currentTarget.style.color = "#94a3b8"; }}
-                                    >
-                                      ✕
-                                    </button>
-                                  )
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isActual || exp.desc || exp.amount || exp.appId) {
+                                        setDeletePromptExpense({ idx, exp, isComposite: false });
+                                        setMovingPromptExpense(null);
+                                      } else {
+                                        removeExpense(idx);
+                                      }
+                                    }}
+                                    title={isActual ? "Move or unassign direct cost from this job" : "Move or remove direct cost"}
+                                    style={{
+                                      background: "transparent",
+                                      border: "none",
+                                      color: "#94a3b8",
+                                      cursor: "pointer",
+                                      fontSize: "14px",
+                                      padding: "2px",
+                                      display: "flex",
+                                      alignItems: "center",
+                                    }}
+                                    onMouseEnter={(e) => { e.currentTarget.style.color = "#ef4444"; }}
+                                    onMouseLeave={(e) => { e.currentTarget.style.color = "#94a3b8"; }}
+                                  >
+                                    ✕
+                                  </button>
                                 )}
                               </div>
                             </div>
@@ -9774,6 +10904,174 @@ export default function PortalJobsView({
                         </button>
                       )}
                     </div>
+
+                    {deletePromptExpense && (
+                      <div
+                        style={{
+                          marginTop: "8px",
+                          padding: "12px",
+                          background: "#f8fafc",
+                          border: "1px solid #e2e8f0",
+                          borderRadius: "6px",
+                        }}
+                      >
+                        <div style={{ fontSize: "12.5px", fontWeight: "600", color: "#0f172a", marginBottom: "4px" }}>
+                          Remove direct cost from this job?
+                        </div>
+                        <div style={{ fontSize: "11.5px", color: "#64748b", marginBottom: "10px", lineHeight: "1.4" }}>
+                          Would you like to move this direct cost to another job or remove it from this job?
+                        </div>
+                        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", justifyContent: "flex-end" }}>
+                          <button
+                            type="button"
+                            disabled={isMovingExpense}
+                            onClick={() => setDeletePromptExpense(null)}
+                            style={{
+                              padding: "5px 10px",
+                              background: "#f1f5f9",
+                              border: "1px solid #cbd5e1",
+                              borderRadius: "5px",
+                              cursor: "pointer",
+                              fontSize: "12px",
+                              color: "#334155",
+                            }}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isMovingExpense}
+                            onClick={() => {
+                              setMovingPromptExpense(deletePromptExpense);
+                              setDeletePromptExpense(null);
+                            }}
+                            style={{
+                              padding: "5px 10px",
+                              background: "#ffffff",
+                              border: "1px solid #bfdbfe",
+                              borderRadius: "5px",
+                              cursor: "pointer",
+                              fontSize: "12px",
+                              color: "#1d4ed8",
+                              fontWeight: "500",
+                            }}
+                          >
+                            Move to a different job
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isMovingExpense}
+                            onClick={() => handleUnassignExpense(deletePromptExpense)}
+                            style={{
+                              padding: "5px 10px",
+                              background: "#fee2e2",
+                              border: "1px solid #fecaca",
+                              borderRadius: "5px",
+                              cursor: isMovingExpense ? "wait" : "pointer",
+                              fontSize: "12px",
+                              color: "#b91c1c",
+                              fontWeight: "600",
+                            }}
+                          >
+                            {isMovingExpense ? "Removing..." : "Delete from job anyway"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {movingPromptExpense && (
+                      <div
+                        style={{
+                          marginTop: "8px",
+                          padding: "12px",
+                          background: "#f8fafc",
+                          border: "1px solid #cbd5e1",
+                          borderRadius: "6px",
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
+                          <div style={{ fontSize: "12.5px", fontWeight: "600", color: "#0f172a" }}>
+                            Move {movingPromptExpense.exp.desc || movingPromptExpense.exp.appId || `direct cost ${movingPromptExpense.idx + 1}`} to another job
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setMovingPromptExpense(null)}
+                            style={{ background: "transparent", border: "none", cursor: "pointer", fontSize: "16px", color: "#94a3b8" }}
+                          >
+                            ×
+                          </button>
+                        </div>
+                        <DeferredSearchInput
+                          type="text"
+                          placeholder="Search target job..."
+                          value={moveJobSearch}
+                          onChange={(e) => setMoveJobSearch(e.target.value)}
+                          showClearButton
+                          spinnerColor="#0047AB"
+                          style={{
+                            ...formInputStyle,
+                            padding: "5px 8px",
+                            fontSize: "12px",
+                            marginBottom: "8px",
+                            width: "100%",
+                            boxSizing: "border-box",
+                          }}
+                        />
+                        <div style={{ maxHeight: "150px", overflowY: "auto", border: "1px solid #e2e8f0", borderRadius: "5px", background: "#ffffff" }}>
+                          {candidateTargetJobs.length === 0 ? (
+                            <div style={{ padding: "10px", fontSize: "12px", color: "#64748b", textAlign: "center" }}>
+                              No matching jobs found
+                            </div>
+                          ) : (
+                            candidateTargetJobs.map((j, i) => (
+                              <div
+                                key={j.id || i}
+                                onClick={() => !isMovingExpense && handleMoveExpenseToTarget(j, movingPromptExpense)}
+                                style={{
+                                  padding: "7px 10px",
+                                  borderBottom: i < candidateTargetJobs.length - 1 ? "1px solid #f1f5f9" : "none",
+                                  cursor: isMovingExpense ? "wait" : "pointer",
+                                  display: "flex",
+                                  justifyContent: "space-between",
+                                  alignItems: "center",
+                                  fontSize: "12px",
+                                }}
+                                onMouseEnter={(e) => (e.currentTarget.style.background = "#f8fafc")}
+                                onMouseLeave={(e) => (e.currentTarget.style.background = "#ffffff")}
+                              >
+                                <div>
+                                  <div style={{ fontWeight: "600", color: "#1e293b" }}>{j.jobName}</div>
+                                  <div style={{ fontSize: "10.5px", color: "#64748b" }}>
+                                    {j.client}{j.projectCode ? ` · ${j.projectCode}` : ""}
+                                  </div>
+                                </div>
+                                <div style={{ fontSize: "11px", fontWeight: "600", color: "#0284c7" }}>
+                                  Select
+                                </div>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "8px" }}>
+                          <button
+                            type="button"
+                            onClick={() => setMovingPromptExpense(null)}
+                            disabled={isMovingExpense}
+                            style={{
+                              padding: "5px 10px",
+                              background: "#f1f5f9",
+                              border: "1px solid #cbd5e1",
+                              borderRadius: "5px",
+                              cursor: "pointer",
+                              fontSize: "12px",
+                              color: "#334155",
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
                                   </>
                                 )}
                               </>
@@ -9919,8 +11217,9 @@ export default function PortalJobsView({
               {(() => {
                 const isExistingEditable = Boolean(!isReadOnly && isPersistedEditingJob);
                 const jobTypeLower = String(editingJob.type || "").toLowerCase();
-                const showConfirmBtn = isExistingEditable && jobTypeLower === "pipeline" && !isEditingCrmPipelineDeal;
-                const showUnconfirmBtn = isExistingEditable && !editingJob.isVariableRetainerSeries && jobTypeLower === "confirmed" && !isEditingCrmDeal;
+                const showConfirmBtn = isExistingEditable && jobTypeLower === "pipeline" && (!isEditingCrmPipelineDeal || (canManageAdvanced && isCrmModalUnlocked));
+                const showUnconfirmBtn = isExistingEditable && !editingJob.isVariableRetainerSeries && jobTypeLower === "confirmed" && (!isEditingCrmDeal || (canManageAdvanced && isCrmModalUnlocked));
+                const showAlreadyConfirmedBtn = isExistingEditable && jobTypeLower === "pipeline";
                 const hasActualInvoices = showUnconfirmBtn && (editingJob.invoices || []).some(
                   (inv) => Boolean(inv.ref && String(inv.ref).trim() !== "" && !isPlaceholderInvoice(inv.ref, inv.status))
                 );
@@ -9965,6 +11264,36 @@ export default function PortalJobsView({
                             {isConfirming ? <Spinner size={14} color="#ffffff" /> : null}
                             <span>{isConfirming ? "Confirming..." : "Confirm job"}</span>
                           </button>
+                        )}
+
+                        {showAlreadyConfirmedBtn && (
+                          <MarkPipelineAlreadyConfirmedButton
+                            canManageAdvanced={canManageAdvanced}
+                            isPipelineJob={jobTypeLower === "pipeline"}
+                            isNewJob={!isPersistedEditingJob}
+                            isCrmLocked={isEditingCrmPipelineDeal}
+                            isCrmUnlocked={isCrmModalUnlocked}
+                            crmDisplayName={crmDisplayName}
+                            crmOverrideNote={crmUnlockNote}
+                            clientId={clientId || ""}
+                            clientName={clientName || ""}
+                            job={editingJob}
+                            disabled={isBusy}
+                            onRequireUnlock={() =>
+                              setCrmUnlockPrompt({
+                                crmDisplayName,
+                                jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
+                                isConfirmed: false,
+                              })
+                            }
+                            onSuccess={() => {
+                              setEditingJob(null);
+                              setIsCrmModalUnlocked(false);
+                              setCrmUnlockNote("");
+                              onRefresh?.();
+                            }}
+                            onError={(msg) => setSaveError(msg)}
+                          />
                         )}
 
                         {showUnconfirmBtn && (
@@ -10059,25 +11388,30 @@ export default function PortalJobsView({
 
                         <button
                           type="button"
-                          onClick={() => setDeleteJobPrompt(editingJob)}
-                          disabled={isBusy || isEditingCrmDeal}
+                          onClick={() => {
+                            setBulkMoveTargetJobKey("");
+                            setBulkMoveSearch("");
+                            setAdminDeleteCrmOverride(false);
+                            setDeleteJobPrompt(editingJob);
+                          }}
+                          disabled={isBusy || (isEditingCrmDeal && !isSysAdmin)}
                           style={{
-                            background: isEditingCrmDeal ? "#f1f5f9" : "#ffffff",
-                            border: `1px solid ${isEditingCrmDeal ? "#cbd5e1" : "#fca5a5"}`,
-                            color: isEditingCrmDeal ? "#94a3b8" : "#dc2626",
+                            background: isEditingCrmDeal && !isSysAdmin ? "#f1f5f9" : "#ffffff",
+                            border: `1px solid ${isEditingCrmDeal && !isSysAdmin ? "#cbd5e1" : "#fca5a5"}`,
+                            color: isEditingCrmDeal && !isSysAdmin ? "#94a3b8" : "#dc2626",
                             padding: "7px 14px",
                             borderRadius: "6px",
                             fontSize: "13px",
                             fontWeight: 600,
-                            cursor: (isBusy || isEditingCrmDeal) ? "not-allowed" : "pointer",
+                            cursor: (isBusy || (isEditingCrmDeal && !isSysAdmin)) ? "not-allowed" : "pointer",
                             display: "inline-flex",
                             alignItems: "center",
                             gap: "6px",
                             transition: "all 0.15s ease",
                           }}
-                          onMouseEnter={(e) => { if (!isBusy && !isEditingCrmDeal) e.currentTarget.style.backgroundColor = "#fef2f2"; }}
-                          onMouseLeave={(e) => { if (!isEditingCrmDeal) e.currentTarget.style.backgroundColor = "#ffffff"; }}
-                          title={isEditingCrmDeal ? `Synced with ${crmDisplayName}` : "Delete this job from Pulse"}
+                          onMouseEnter={(e) => { if (!isBusy && (!isEditingCrmDeal || isSysAdmin)) e.currentTarget.style.backgroundColor = "#fef2f2"; }}
+                          onMouseLeave={(e) => { if (!isEditingCrmDeal || isSysAdmin) e.currentTarget.style.backgroundColor = "#ffffff"; }}
+                          title={isEditingCrmDeal && !isSysAdmin ? `Synced with ${crmDisplayName}` : "Delete this job from Pulse"}
                         >
                           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                             <polyline points="3 6 5 6 21 6" />
@@ -10103,10 +11437,7 @@ export default function PortalJobsView({
               <div style={{ display: "flex", alignItems: "center", gap: "10px", flexShrink: 0 }}>
                 <button
                   type="button"
-                  onClick={() => {
-                    setEditingJob(null);
-                    setCustomModalHeading(null);
-                  }}
+                  onClick={requestCloseEditingModal}
                   disabled={isSaving || isConfirming || isDeleting}
                   style={{
                     background: "#ffffff",
@@ -10150,6 +11481,7 @@ export default function PortalJobsView({
             </div>
           </div>
         </div>
+
       )}
 
       {/* Delete job confirmation modal */}
@@ -10167,6 +11499,22 @@ export default function PortalJobsView({
         });
         const isVarSeriesBlocked = Boolean(deleteJobPrompt.isVariableRetainerSeries && (realInvoices.length > 0 || realExpenses.length > 0));
         const isPromptCrm = isCrmDeal(deleteJobPrompt, crmTool, crmDrives);
+        const allJobsListForDelete = Array.isArray(data?.jobs?.all) ? data.jobs.all : [];
+        const bulkSearch = bulkMoveSearch.trim().toLowerCase();
+        const bulkMoveCandidateJobs = allJobsListForDelete.filter((j) => {
+          if (!j || j.type !== "Confirmed") return false;
+          if (j.jobUuid && deleteJobPrompt.jobUuid && j.jobUuid === deleteJobPrompt.jobUuid) return false;
+          if (j.rowNumber && deleteJobPrompt.rowNumber && j.rowNumber === deleteJobPrompt.rowNumber) return false;
+          if (!bulkSearch) return true;
+          return (
+            String(j.jobName || "").toLowerCase().includes(bulkSearch) ||
+            String(j.client || "").toLowerCase().includes(bulkSearch)
+          );
+        });
+        const selectedBulkMoveTarget = bulkMoveTargetJobKey
+          ? allJobsListForDelete.find((j) => String(j.jobUuid || j.id || j.rowNumber) === bulkMoveTargetJobKey) || null
+          : null;
+        const deleteBlockedByCrm = Boolean(isPromptCrm && (!isSysAdmin || !adminDeleteCrmOverride));
 
         return (
           <div
@@ -10185,7 +11533,12 @@ export default function PortalJobsView({
               padding: "1rem",
             }}
             onClick={(e) => {
-              if (e.target === e.currentTarget && !isDeleting) setDeleteJobPrompt(null);
+              if (e.target === e.currentTarget && !isDeleting) {
+                setDeleteJobPrompt(null);
+                setBulkMoveTargetJobKey("");
+                setBulkMoveSearch("");
+                setAdminDeleteCrmOverride(false);
+              }
             }}
           >
             <div
@@ -10193,8 +11546,10 @@ export default function PortalJobsView({
                 background: "#ffffff",
                 borderRadius: "12px",
                 padding: "1.5rem",
-                maxWidth: "490px",
+                maxWidth: "510px",
                 width: "100%",
+                maxHeight: "90dvh",
+                overflowY: "auto",
                 boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.15), 0 10px 10px -5px rgba(0, 0, 0, 0.05)",
                 border: "1px solid #e2e8f0",
               }}
@@ -10225,6 +11580,11 @@ export default function PortalJobsView({
                   <p style={{ margin: 0, fontSize: "13.5px", color: "#334155", lineHeight: "1.5" }}>
                     Are you sure you want to delete <strong>&ldquo;{deleteJobPrompt.jobName || "this job"}&rdquo;</strong>?
                   </p>
+                  <AdminDeleteJobDiagnostics
+                    isSysAdmin={isSysAdmin}
+                    rowNumber={deleteJobPrompt.rowNumber}
+                    childRowNumbers={deleteJobPrompt.childRowNumbers}
+                  />
                 </div>
               </div>
 
@@ -10243,27 +11603,79 @@ export default function PortalJobsView({
                 <div style={{ background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "8px", padding: "10px 12px", marginBottom: "12px", fontSize: "12.5px", color: "#92400e", lineHeight: "1.45" }}>
                   This variable retainer cannot be deleted because it has actual invoices or expenses assigned to it. Please reassign or remove them first.
                 </div>
-              ) : realInvoices.length > 0 && (
+              ) : (realInvoices.length > 0 || realExpenses.length > 0) && (
                 <div style={{ background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "8px", padding: "10px 12px", marginBottom: "12px", fontSize: "12.5px", color: "#92400e" }}>
-                  <div style={{ fontWeight: 700, marginBottom: "5px" }}>
-                    This job contains {realInvoices.length} active invoice{realInvoices.length > 1 ? "s" : ""}:
-                  </div>
-                  <ul style={{ margin: "0 0 6px 0", paddingLeft: "18px", fontSize: "12px", color: "#78350f" }}>
-                    {realInvoices.map((inv, idx) => (
-                      <li key={idx}>
-                        <strong>{inv.ref}</strong> — {inv.amount ? formatGBP(inv.amount) : `${currencySymbol}0.00`}
-                      </li>
-                    ))}
-                  </ul>
-                  <div style={{ fontSize: "12px", lineHeight: "1.45" }}>
-                    Deleting this job will unassign {realInvoices.length > 1 ? "these invoices" : "this invoice"} from it.
-                  </div>
+                  {realInvoices.length > 0 && (
+                    <div style={{ marginBottom: realExpenses.length > 0 ? "10px" : 0 }}>
+                      <div style={{ fontWeight: 700, marginBottom: "5px" }}>
+                        This job contains {realInvoices.length} active invoice{realInvoices.length > 1 ? "s" : ""}:
+                      </div>
+                      <ul style={{ margin: "0 0 6px 0", paddingLeft: "18px", fontSize: "12px", color: "#78350f" }}>
+                        {realInvoices.map((inv, idx) => (
+                          <li key={idx}>
+                            <strong>{inv.ref}</strong> — {inv.amount ? formatGBP(inv.amount) : `${currencySymbol}0.00`}
+                          </li>
+                        ))}
+                      </ul>
+                      <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px dashed #fcd34d" }}>
+                        <label style={{ display: "block", fontSize: "11.5px", fontWeight: 700, color: "#92400e", marginBottom: "4px" }}>
+                          Move {realInvoices.length > 1 ? "invoices" : "invoice"} to another job first (optional):
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Filter destination jobs..."
+                          value={bulkMoveSearch}
+                          onChange={(e) => setBulkMoveSearch(e.target.value)}
+                          style={{ ...formInputStyle, padding: "4px 8px", fontSize: "11.5px", marginBottom: "5px" }}
+                        />
+                        <select
+                          value={bulkMoveTargetJobKey}
+                          onChange={(e) => setBulkMoveTargetJobKey(e.target.value)}
+                          style={{ ...formInputStyle, padding: "5px 8px", fontSize: "12px" }}
+                        >
+                          <option value="">Leave unassigned after deleting</option>
+                          {bulkMoveCandidateJobs.slice(0, 60).map((j, i) => {
+                            const k = String(j.jobUuid || j.id || j.rowNumber || i);
+                            return (
+                              <option key={k} value={k}>
+                                {j.client ? `${j.client} — ` : ""}{j.jobName}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+                  {realExpenses.length > 0 && (
+                    <div>
+                      <div style={{ fontWeight: 700, marginBottom: "5px" }}>
+                        This job contains {realExpenses.length} active direct cost{realExpenses.length > 1 ? "s" : ""}:
+                      </div>
+                      <ul style={{ margin: "0 0 4px 0", paddingLeft: "18px", fontSize: "12px", color: "#78350f" }}>
+                        {realExpenses.map((exp, idx) => (
+                          <li key={idx}>
+                            <strong>{exp.desc || exp.appId || "Direct cost"}</strong> — {exp.amount ? formatGBP(exp.amount) : `${currencySymbol}0.00`}
+                          </li>
+                        ))}
+                      </ul>
+                      <div style={{ fontSize: "11.5px" }}>
+                        Deleting this job will unassign {realExpenses.length > 1 ? "these direct costs" : "this direct cost"} from it.
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
               {isPromptCrm && (
                 <div style={{ background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "8px", padding: "10px 12px", marginBottom: "12px", fontSize: "12px", color: "#92400e", lineHeight: "1.45" }}>
                   This job is syncing with {crmDisplayName}. Deleting it here will not remove it from {crmDisplayName}, so it may reappear on the next sync.
+                  <AdminCrmDeleteOverrideCheckbox
+                    isSysAdmin={isSysAdmin}
+                    isCrmDeal={isPromptCrm}
+                    crmDisplayName={crmDisplayName}
+                    checked={adminDeleteCrmOverride}
+                    onChange={setAdminDeleteCrmOverride}
+                  />
                 </div>
               )}
 
@@ -10274,7 +11686,12 @@ export default function PortalJobsView({
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
                 <button
                   type="button"
-                  onClick={() => setDeleteJobPrompt(null)}
+                  onClick={() => {
+                    setDeleteJobPrompt(null);
+                    setBulkMoveTargetJobKey("");
+                    setBulkMoveSearch("");
+                    setAdminDeleteCrmOverride(false);
+                  }}
                   disabled={isDeleting}
                   style={{
                     background: "#ffffff",
@@ -10291,17 +11708,17 @@ export default function PortalJobsView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleDeleteJob(deleteJobPrompt)}
-                  disabled={isDeleting || isVarSeriesBlocked}
+                  onClick={() => handleDeleteJob(deleteJobPrompt, { bulkMoveTargetJob: selectedBulkMoveTarget })}
+                  disabled={isDeleting || isVarSeriesBlocked || deleteBlockedByCrm}
                   style={{
-                    background: isVarSeriesBlocked ? "#f1f5f9" : "#dc2626",
-                    border: isVarSeriesBlocked ? "1px solid #cbd5e1" : "none",
-                    color: isVarSeriesBlocked ? "#94a3b8" : "#ffffff",
+                    background: isVarSeriesBlocked || deleteBlockedByCrm ? "#f1f5f9" : "#dc2626",
+                    border: isVarSeriesBlocked || deleteBlockedByCrm ? "1px solid #cbd5e1" : "none",
+                    color: isVarSeriesBlocked || deleteBlockedByCrm ? "#94a3b8" : "#ffffff",
                     padding: "7px 16px",
                     borderRadius: "6px",
                     fontSize: "13px",
                     fontWeight: 700,
-                    cursor: isDeleting ? "wait" : (isVarSeriesBlocked ? "not-allowed" : "pointer"),
+                    cursor: isDeleting ? "wait" : (isVarSeriesBlocked || deleteBlockedByCrm ? "not-allowed" : "pointer"),
                     display: "inline-flex",
                     alignItems: "center",
                     gap: "6px",
@@ -10309,7 +11726,13 @@ export default function PortalJobsView({
                   }}
                 >
                   {isDeleting ? <Spinner size={13} color="#ffffff" /> : null}
-                  <span>{isDeleting ? "Deleting..." : "Delete job"}</span>
+                  <span>
+                    {isDeleting
+                      ? "Deleting..."
+                      : selectedBulkMoveTarget
+                        ? "Move invoices & delete job"
+                        : "Delete job"}
+                  </span>
                 </button>
               </div>
             </div>
@@ -10421,6 +11844,7 @@ export default function PortalJobsView({
             </div>
           </div>
         </div>
+
       )}
 
       {newJobFromInvoice && (
@@ -10485,8 +11909,8 @@ export default function PortalJobsView({
         <InvoiceDetailsModal
           isOpen={Boolean(viewingInvoiceDetails)}
           target={viewingInvoiceDetails}
-          surface="portal"
-          isAdmin={false}
+          surface={surface}
+          isAdmin={isSysAdmin}
           onClose={() => setViewingInvoiceDetails(null)}
         />
       )}
@@ -10495,8 +11919,8 @@ export default function PortalJobsView({
         <ExpenseDetailsModal
           isOpen={Boolean(viewingExpenseDetails)}
           target={viewingExpenseDetails}
-          surface="portal"
-          isAdmin={false}
+          surface={surface}
+          isAdmin={isSysAdmin}
           onClose={() => setViewingExpenseDetails(null)}
         />
       )}
@@ -10516,7 +11940,8 @@ export default function PortalJobsView({
             isOpen={Boolean(assignModalType)}
             onClose={() => setAssignModalType(null)}
             itemType={assignModalType}
-            surface="portal"
+            surface={surface}
+            isAdmin={isSysAdmin}
             clientName={clientName}
             clientId={clientId}
             currencySymbol={currencySymbol}
@@ -10661,7 +12086,7 @@ export default function PortalJobsView({
         <JobCommissionsModal
           isOpen={Boolean(commissionsModalDeal)}
           onClose={() => setCommissionsModalDeal(null)}
-          surface="portal"
+          surface={surface}
           clientId={clientId || ""}
           clientName={clientName || ""}
           deal={commissionsModalDeal}
@@ -10669,7 +12094,7 @@ export default function PortalJobsView({
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
           isReadOnly={isReadOnly}
-          isSysAdmin={false}
+          isSysAdmin={isSysAdmin}
           onSaved={(savedPayload) => {
             if (typeof setCommissionsData === "function" && Array.isArray(savedPayload?.agreements)) {
               setCommissionsData(savedPayload);
@@ -10681,6 +12106,65 @@ export default function PortalJobsView({
           }}
         />
       )}
+
+      <RoleModalExtensionsHost
+        crmUnlockPrompt={crmUnlockPrompt}
+        onCancelCrmUnlock={() => setCrmUnlockPrompt(null)}
+        onConfirmCrmUnlock={(note) => {
+          setIsCrmModalUnlocked(true);
+          setCrmUnlockNote(String(note || "").trim());
+          setCrmUnlockPrompt(null);
+        }}
+        extLinkModalTarget={extLinkModalTarget}
+        clientId={clientId || ""}
+        clientName={clientName || ""}
+        currencySymbol={currencySymbol}
+        isSysAdmin={isSysAdmin}
+        onCloseExtLinkModal={() => setExtLinkModalTarget(null)}
+        onSavedExtLink={(savedInfo) => {
+          setExtLinkModalTarget(null);
+          if (savedInfo?.fieldType) {
+            setEditingJob((prev) => {
+              if (!prev) return prev;
+              const nextLinkVal = savedInfo.removed ? null : (savedInfo.link || { linked: true });
+              if (prev.isVariableRetainerSeries && savedInfo.rowNum) {
+                const nextMonths = (prev.varMonthForecasts || []).map((mf) => {
+                  if (String(mf.rowNumber) !== String(savedInfo.rowNum)) return mf;
+                  return {
+                    ...mf,
+                    externalSheetLinks: {
+                      ...(mf.externalSheetLinks || {}),
+                      [savedInfo.fieldType]: nextLinkVal,
+                    },
+                  };
+                });
+                return { ...prev, varMonthForecasts: nextMonths };
+              }
+              return {
+                ...prev,
+                externalSheetLinks: {
+                  ...(prev.externalSheetLinks || {}),
+                  [savedInfo.fieldType]: nextLinkVal,
+                },
+              };
+            });
+          }
+          onRefresh?.();
+        }}
+        formulaOverridePrompt={formulaOverridePrompt}
+        formulaOverrideSaving={formulaOverrideSaving}
+        onCancelFormulaOverride={() => setFormulaOverridePrompt(null)}
+        onConfirmFormulaOverride={async () => {
+          if (formulaOverrideSaving) return;
+          setFormulaOverrideSaving(true);
+          try {
+            setFormulaOverridePrompt(null);
+            await handleSaveJob(null, { confirmFormulaOverride: true });
+          } finally {
+            setFormulaOverrideSaving(false);
+          }
+        }}
+      />
 
       <style jsx>{`
         .portal-mobile-sort-row,

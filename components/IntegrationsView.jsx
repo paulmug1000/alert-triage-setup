@@ -7,6 +7,7 @@ import GoogleSheetLinkModal from "./integrations/GoogleSheetLinkModal";
 import ExcelLinkModal from "./integrations/ExcelLinkModal";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
+import { toast, dismissToast } from "../utils/toastManager";
 
 // ============================================================================
 // CONFIGURATION & METADATA FOR CRM INTEGRATIONS
@@ -139,7 +140,14 @@ export default function IntegrationsView({
   const [clientsData, setClientsData] = useState([]);
   const [sharedXero, setSharedXero] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [feedback, setFeedback] = useState(null);
+  const setFeedback = useCallback((next) => {
+    if (!next || !next.message) {
+      dismissToast("pma-integrations");
+      return;
+    }
+    const t = next.type === "error" ? "error" : next.type === "warning" ? "warning" : next.type === "info" ? "info" : "success";
+    toast[t](next.message, { id: "pma-integrations" });
+  }, []);
 
   // Search & jump navigation
   const [searchTerm, setSearchTerm] = useState("");
@@ -880,34 +888,7 @@ export default function IntegrationsView({
         </div>
       )}
 
-      {/* ── FEEDBACK NOTIFICATION BANNER ────────────────────────────────────── */}
-      {feedback && (
-        <div
-          style={{
-            padding: "12px 18px",
-            borderRadius: "10px",
-            fontSize: "13px",
-            marginBottom: "20px",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            background: feedback.type === "success" ? "#ecfdf5" : feedback.type === "error" ? "#fef2f2" : "#eff6ff",
-            color: feedback.type === "success" ? "#065f46" : feedback.type === "error" ? "#991b1b" : "#1e40af",
-            border: `1px solid ${feedback.type === "success" ? "#a7f3d0" : feedback.type === "error" ? "#fecaca" : "#bfdbfe"}`
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <span style={{ fontSize: "16px" }}>{feedback.type === "success" ? "✓" : feedback.type === "error" ? "⚠️" : "ℹ️"}</span>
-            <span style={{ fontWeight: "600" }}>{feedback.message}</span>
-          </div>
-          <button
-            onClick={() => setFeedback(null)}
-            style={{ background: "none", border: "none", cursor: "pointer", color: "inherit", fontWeight: "700", fontSize: "14px" }}
-          >
-            ✕
-          </button>
-        </div>
-      )}
+      {/* ── CLIENTS LIST / ACCORDION ────────────────────────────────────────── */}
 
       {/* ── CENTRAL ADVISOR XERO ACCOUNT BANNER ─────────────────────────────── */}
       {isAdmin && !managedClient && (

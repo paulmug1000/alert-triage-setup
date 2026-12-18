@@ -24,8 +24,16 @@ import { logPmaActivity } from "./pmaLogger.js";
 import { loadTenantKeyInfo, upsertTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { isEmployeeActiveInMonth } from "./calcEngine/salariesCalc.js";
 import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
-import { resolveEffectiveSalaryForMonth } from "../utils/budgetCalcHelper.js";
+import {
+  formatCleanFyLabel,
+  normalizeBudgetCategoryName,
+  normalizeBudgetLocksByFy,
+  normalizeBudgetPlannedBonuses,
+  normalizeBudgetSalarySyncByFy,
+  resolveEffectiveSalaryForMonth,
+} from "../utils/budgetCalcHelper.js";
 import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
+import { ensurePerFyBudgetEnabledForClient } from "./budgetSalarySyncService.js";
 import { convertSalariesColMapToSemanticMap, splitEntityFormulasAndNotes } from "./phase8BridgeLayoutService.js";
 import {
   PROTOTYPE_KEYS,
@@ -1079,12 +1087,70 @@ export async function listClientEmployeeBonuses({ sbCtx, periodYm = null, filter
     g.items.push(b);
   }
 
+  const budgetFyContext = await resolveBudgetFyContextForBonusYm_(sb, sbCtx, periodYm).catch(() => ({
+    availableFys: [],
+    matchingFy: null,
+  }));
+
   return {
     schemaReady: true,
     bonuses,
     batches: [...batchMap.values()],
     previewContext,
+    budgetFyContext,
   };
+}
+
+async function resolveBudgetFyContextForBonusYm_(supabase, sbCtx, periodYm = "") {
+  const [nbRes, ymLookups, tki] = await Promise.all([
+    supabase
+      .from("pulse_nb_to_find")
+      .select("id, budget_rollups")
+      .eq("client_id", sbCtx.clientId)
+      .maybeSingle()
+      .then((r) => r, () => ({ data: null })),
+    loadClientYmLookups_(sbCtx, supabase).catch(() => null),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+  ]);
+  const rollups = nbRes?.data?.budget_rollups && typeof nbRes.data.budget_rollups === "object"
+    ? nbRes.data.budget_rollups
+    : {};
+  const locks = normalizeBudgetLocksByFy(rollups.budgetLocksByFy);
+  const syncs = normalizeBudgetSalarySyncByFy(rollups.salarySyncByFy);
+  const cal =
+    tki?.bridgeFyCalendar ||
+    tki?.fyCalendar ||
+    (tki?.sheet_fy_start_date || tki?.fy_start_date
+      ? computeFyCalendar(tki.sheet_fy_start_date || tki.fy_start_date, { fyCount: 3 })
+      : null);
+  const hdrRow = rollups?.rows?.["0"] || {};
+
+  const availableFys = [0, 1, 2].map((idx) => {
+    const startCol = idx === 0 ? 6 : idx === 1 ? 21 : 36;
+    const totalCol = idx === 0 ? 19 : idx === 1 ? 34 : 49;
+    const monthYms = Array.from({ length: 12 }, (_, m) =>
+      String(ymLookups?.Budget?.colToYm?.get(startCol + m) || cal?.months?.[idx * 12 + m]?.ym || "").trim()
+    ).filter((y) => YM_RE.test(y));
+    const fyStartYm = monthYms[0] || "";
+    const hdrLabel = formatCleanFyLabel(hdrRow[String(totalCol)] || "", "");
+    const endYr = cal?.months?.[idx * 12 + 11]?.year ?? null;
+    const label = hdrLabel || (endYr ? `FY${String(endYr).slice(-2)}` : `FY${idx + 1}`);
+    return {
+      fyIdx: idx,
+      fyStartYm,
+      label,
+      monthYms,
+      locked: Boolean(fyStartYm && locks[fyStartYm]?.locked),
+      liveSyncEnabled: Boolean(fyStartYm && syncs[fyStartYm]?.enabled),
+    };
+  }).filter((f) => YM_RE.test(f.fyStartYm));
+
+  const cleanYm = String(periodYm || "").trim();
+  const matchingFy = YM_RE.test(cleanYm)
+    ? availableFys.find((f) => f.monthYms.includes(cleanYm)) || null
+    : null;
+
+  return { availableFys, matchingFy, rollups, nbRow: nbRes?.data || null, tki };
 }
 
 /**
@@ -1298,6 +1364,7 @@ export async function saveEmployeeBonusesBatch({
   source = "manual",
   entries = [],
   aliasesToSave = [],
+  alsoApplyToBudget = false,
   sessionUser = null,
 }) {
   const sb = getSupabaseAdmin();
@@ -1428,6 +1495,95 @@ export async function saveEmployeeBonusesBatch({
   const { invalidateSalariesCache } = await import("./salariesService.js");
   await invalidateSalariesCache(sbCtx.masterSheetId, sbCtx.clientSheetId);
 
+  let budgetAppliedCount = 0;
+  let budgetAutoSynced = false;
+  let budgetSkippedReason = "";
+  if (alsoApplyToBudget) {
+    const budCtx = await resolveBudgetFyContextForBonusYm_(sb, sbCtx, cleanYm).catch(() => null);
+    const matchFy = budCtx?.matchingFy || null;
+    if (!matchFy) {
+      budgetSkippedReason = "out_of_window";
+    } else if (matchFy.locked) {
+      budgetSkippedReason = "locked";
+    } else if (matchFy.liveSyncEnabled) {
+      budgetAutoSynced = true;
+    } else {
+      const perFyRes = await ensurePerFyBudgetEnabledForClient(sb, sbCtx);
+      const fyBudSalaries = (perFyRes.budRows || []).filter(
+        (r) =>
+          r &&
+          r.section === "salary" &&
+          String(r.fy_start_ym || "").trim() === matchFy.fyStartYm &&
+          (String(r.name || "").trim() || Number(r.equiv_salary) > 0)
+      );
+      const matchList = fyBudSalaries.map((r) => ({
+        id: r.id,
+        employee_name: r.name || "",
+        sheet_row_num: r.sheet_row_num,
+      }));
+      const byBudId = new Map(fyBudSalaries.map((r) => [String(r.id), r]));
+      const tkiSavedAliases = previewContext.savedAliases || {};
+
+      const nbBudRes = await sb
+        .from("pulse_nb_to_find")
+        .select("id, budget_rollups")
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle();
+      const prevRollups =
+        nbBudRes?.data?.budget_rollups && typeof nbBudRes.data.budget_rollups === "object"
+          ? JSON.parse(JSON.stringify(nbBudRes.data.budget_rollups))
+          : { rowCount: 260, rows: {} };
+      const existingPlanned = normalizeBudgetPlannedBonuses(prevRollups.plannedBonuses);
+      const dupKeys = new Set(
+        existingPlanned.map(
+          (b) =>
+            `${b.fyStartYm || ""}|${b.periodYm}|${normalizeBudgetCategoryName(b.employeeName)}|${round2_(b.amount)}|${String(b.label || "").trim().toLowerCase()}`
+        )
+      );
+      const additions = [];
+      for (const row of insertRows) {
+        const empMeta = empById.get(row.employee_id);
+        const empName = String(empMeta?.name || "").trim();
+        if (!empName) continue;
+        const hit = matchBonusNameToEmployees(empName, matchList, tkiSavedAliases);
+        const targetBud = hit?.matchedEmployeeId ? byBudId.get(String(hit.matchedEmployeeId)) || null : null;
+        if (!targetBud) continue;
+        const dKey = `${matchFy.fyStartYm}|${cleanYm}|${normalizeBudgetCategoryName(targetBud.name)}|${round2_(row.amount)}|${String(row.label || "").trim().toLowerCase()}`;
+        if (dupKeys.has(dKey)) continue;
+        dupKeys.add(dKey);
+        additions.push({
+          id: `pb_cross_${crypto.randomUUID()}`,
+          fyStartYm: matchFy.fyStartYm,
+          periodYm: cleanYm,
+          budgetItemId: targetBud.id,
+          sheetRow: targetBud.sheet_row_num ?? null,
+          employeeName: targetBud.name || empName,
+          amount: round2_(row.amount),
+          label: row.label || "",
+          source: "live_pull",
+          enabled: true,
+          sortOrder: existingPlanned.length + additions.length,
+        });
+      }
+      if (additions.length > 0 && nbBudRes?.data?.id) {
+        const nextPlanned = normalizeBudgetPlannedBonuses([...existingPlanned, ...additions]);
+        await sb
+          .from("pulse_nb_to_find")
+          .update({
+            budget_rollups: { ...prevRollups, plannedBonuses: nextPlanned },
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", nbBudRes.data.id)
+          .eq("client_id", sbCtx.clientId);
+        await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+          deferBackgroundRecompute: true,
+          deferComparisonRecompute: true,
+        });
+        budgetAppliedCount = additions.length;
+      }
+    }
+  }
+
   const totalSaved = round2_(insertRows.reduce((s, r) => s + r.amount, 0));
   logPmaActivity({
     clientName: sbCtx.clientName || "Client",
@@ -1444,9 +1600,317 @@ export async function saveEmployeeBonusesBatch({
     savedCount: insertRows.length,
     totalAmount: totalSaved,
     skippedActuals,
+    budgetAppliedCount,
+    budgetAutoSynced,
+    budgetSkippedReason,
     bonuses: inserted || [],
-    message: `Added ${insertRows.length} one-off bonus${insertRows.length === 1 ? "" : "es"} for ${previewContext.monthLabel || cleanYm}.`,
+    message:
+      budgetAppliedCount > 0
+        ? `Added ${insertRows.length} one-off bonus${insertRows.length === 1 ? "" : "es"} for ${previewContext.monthLabel || cleanYm} and applied ${budgetAppliedCount} to budget.`
+        : `Added ${insertRows.length} one-off bonus${insertRows.length === 1 ? "" : "es"} for ${previewContext.monthLabel || cleanYm}.`,
   };
+}
+
+/**
+ * Shared helper to insert validated forecast bonuses into `pulse_employee_bonuses`,
+ * skip duplicates or employees with payroll actuals recorded, and recompute Live Salaries.
+ */
+async function insertCrossAppliedLiveBonuses_({
+  sb,
+  sbCtx,
+  items = [],
+  defaultLabel = "Pulled from budget",
+  sessionUser = null,
+}) {
+  const schemaStatus = await checkEmployeeBonusesSchemaStatus(sb);
+  if (!schemaStatus.schemaReady) {
+    throw Object.assign(
+      new Error("One-off bonuses table is not available yet. Please apply migration 0052 first."),
+      { statusCode: 503 }
+    );
+  }
+  const cleanItems = Array.isArray(items) ? items : [];
+  if (cleanItems.length === 0) {
+    return { success: true, savedCount: 0, totalAmount: 0, skippedActuals: [], skippedDuplicates: 0 };
+  }
+
+  const distinctYms = [...new Set(cleanItems.map((it) => String(it.periodYm || "").trim()).filter((y) => YM_RE.test(y)))];
+  const existingRows = await fetchPagedList_(
+    () =>
+      sb
+        .from("pulse_employee_bonuses")
+        .select("id, employee_id, period_ym, amount, label")
+        .eq("client_id", sbCtx.clientId)
+        .in("period_ym", distinctYms),
+    { ignoreMissingSchema: true }
+  );
+  const existingSig = new Set(
+    (existingRows || []).map(
+      (b) => `${b.employee_id}|${b.period_ym}|${round2_(b.amount)}|${String(b.label || "").trim().toLowerCase()}`
+    )
+  );
+
+  const previewByYm = new Map();
+  for (const ym of distinctYms) {
+    previewByYm.set(ym, await getBonusPreviewContextForClient({ supabase: sb, sbCtx, periodYm: ym }));
+  }
+
+  const createdBy = String(sessionUser?.email || "").trim().slice(0, 200);
+  const batchId = crypto.randomUUID();
+  const insertRows = [];
+  const skippedActuals = [];
+  let skippedDuplicates = 0;
+  const affectedEmpIds = new Set();
+  const affectedYms = new Set();
+
+  for (const item of cleanItems) {
+    const cleanYm = String(item?.periodYm || "").trim();
+    const empId = String(item?.employeeId || item?.matchedEmployeeId || "").trim();
+    if (!YM_RE.test(cleanYm) || !UUID_REGEX.test(empId)) continue;
+    const pCtx = previewByYm.get(cleanYm);
+    const empMeta = (pCtx?.employees || []).find((e) => e.id === empId) || null;
+    if (!empMeta) continue;
+    const amt = round2_(Number(item?.amount) || 0);
+    if (amt <= 0 || amt > 10_000_000) continue;
+    if (empMeta.hasActualInMonth) {
+      skippedActuals.push(`${empMeta.name} (${cleanYm})`);
+      continue;
+    }
+    const itemLabel = String(item?.label || defaultLabel).trim().slice(0, 140);
+    const sig = `${empId}|${cleanYm}|${amt}|${itemLabel.toLowerCase()}`;
+    if (existingSig.has(sig)) {
+      skippedDuplicates += 1;
+      continue;
+    }
+    existingSig.add(sig);
+    affectedEmpIds.add(empId);
+    affectedYms.add(cleanYm);
+    insertRows.push({
+      client_id: sbCtx.clientId,
+      client_name: sbCtx.clientName || "",
+      employee_id: empId,
+      period_ym: cleanYm,
+      amount: amt,
+      label: itemLabel,
+      note: String(item?.note || "").trim().slice(0, 300),
+      batch_id: batchId,
+      source: "manual",
+      status: "forecast",
+      created_by: createdBy,
+    });
+  }
+
+  if (insertRows.length === 0) {
+    return {
+      success: true,
+      savedCount: 0,
+      totalAmount: 0,
+      skippedActuals,
+      skippedDuplicates,
+      message: skippedActuals.length > 0
+        ? `Skipped ${skippedActuals.length} item(s) where actual payroll is already recorded.`
+        : "No new bonuses to apply.",
+    };
+  }
+
+  const { data: inserted, error: insErr } = await sb
+    .from("pulse_employee_bonuses")
+    .insert(insertRows)
+    .select(BONUS_SELECT_COLS);
+  if (insErr) throw new Error(`Failed saving bonuses to live salaries: ${insErr.message}`);
+
+  const syncRes = await syncEmployeeOneOffBonusesToEmployees_({
+    supabase: sb,
+    sbCtx,
+    targetEmployeeIds: [...affectedEmpIds],
+    targetYms: [...affectedYms],
+  });
+
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
+    notesChangedTabs: syncRes.notesChanged ? ["Salaries"] : [],
+    deferComparisonRecompute: true,
+  });
+
+  const { invalidateSalariesCache } = await import("./salariesService.js");
+  await invalidateSalariesCache(sbCtx.masterSheetId, sbCtx.clientSheetId);
+
+  const totalSaved = round2_(insertRows.reduce((s, r) => s + r.amount, 0));
+  return {
+    success: true,
+    batchId,
+    savedCount: insertRows.length,
+    totalAmount: totalSaved,
+    skippedActuals,
+    skippedDuplicates,
+    bonuses: inserted || [],
+  };
+}
+
+/**
+ * Previews pulling planned one-off bonuses from Budget (`budget_rollups.plannedBonuses`)
+ * into Live Salaries (`pulse_employee_bonuses`), matching by employee name/aliases.
+ */
+export async function previewPullBudgetPlannedBonuses({ sbCtx, fyStartYm = "", periodYm = "" } = {}) {
+  const sb = getSupabaseAdmin();
+  if (!sb || !sbCtx?.clientId) {
+    throw Object.assign(new Error("Client context not resolved."), { statusCode: 400 });
+  }
+
+  const [budCtx, tki, liveBonuses] = await Promise.all([
+    resolveBudgetFyContextForBonusYm_(sb, sbCtx, periodYm),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase: sb }).catch(() => null),
+    fetchPagedList_(
+      () =>
+        sb
+          .from("pulse_employee_bonuses")
+          .select("id, employee_id, period_ym, amount, label, status")
+          .eq("client_id", sbCtx.clientId),
+      { ignoreMissingSchema: true }
+    ),
+  ]);
+
+  const availableFys = budCtx.availableFys || [];
+  const cleanReqFy = String(fyStartYm || "").trim();
+  const selectedFy =
+    (YM_RE.test(cleanReqFy) && availableFys.find((f) => f.fyStartYm === cleanReqFy)) ||
+    budCtx.matchingFy ||
+    availableFys[0] ||
+    null;
+  const selectedFyStartYm = selectedFy?.fyStartYm || "";
+  const fyMonthSet = new Set(selectedFy?.monthYms || []);
+
+  const allPlanned = normalizeBudgetPlannedBonuses(budCtx?.rollups?.plannedBonuses).filter((b) => {
+    if (!b || !b.enabled || round2_(b.amount) <= 0) return false;
+    if (selectedFyStartYm && b.fyStartYm) return b.fyStartYm === selectedFyStartYm;
+    if (fyMonthSet.size > 0) return fyMonthSet.has(b.periodYm);
+    return true;
+  });
+
+  const cleanPeriodFilter = String(periodYm || "").trim();
+  const targetPlanned =
+    YM_RE.test(cleanPeriodFilter) && !cleanReqFy
+      ? allPlanned.filter((b) => b.periodYm === cleanPeriodFilter)
+      : allPlanned;
+
+  const ymToPreview = [...new Set(targetPlanned.map((b) => b.periodYm).filter((y) => YM_RE.test(y)))];
+  const previewByYm = new Map();
+  for (const ym of ymToPreview) {
+    previewByYm.set(ym, await getBonusPreviewContextForClient({ supabase: sb, sbCtx, periodYm: ym }));
+  }
+
+  const savedAliases = readSavedEmployeeAliases_(tki);
+  const existingSig = new Set(
+    (liveBonuses || []).map(
+      (b) => `${b.employee_id}|${b.period_ym}|${round2_(b.amount)}|${String(b.label || "").trim().toLowerCase()}`
+    )
+  );
+
+  const items = targetPlanned.map((b) => {
+    const pCtx = previewByYm.get(b.periodYm);
+    const liveEmps = pCtx?.employees || [];
+    const match = matchBonusNameToEmployees(b.employeeName, liveEmps, savedAliases);
+    const matchedEmp = match?.matchedEmployeeId
+      ? liveEmps.find((e) => e.id === match.matchedEmployeeId) || null
+      : null;
+    const amt = round2_(b.amount);
+    const sig = matchedEmp
+      ? `${matchedEmp.id}|${b.periodYm}|${amt}|${String(b.label || "").trim().toLowerCase()}`
+      : "";
+    return {
+      id: b.id,
+      periodYm: b.periodYm,
+      monthLabel: pCtx?.monthLabel || b.periodYm,
+      budgetEmployeeName: b.employeeName,
+      matchedEmployeeId: matchedEmp?.id || null,
+      matchedEmployeeName: matchedEmp?.name || "",
+      matchConfidence: match?.confidence || "none",
+      amount: amt,
+      label: b.label || "",
+      hasActualInMonth: Boolean(matchedEmp?.hasActualInMonth),
+      alreadyExists: Boolean(sig && existingSig.has(sig)),
+    };
+  });
+
+  return {
+    availableFys,
+    selectedFyStartYm,
+    items,
+  };
+}
+
+/**
+ * Applies selected Budget planned bonuses into Live Salaries (`pulse_employee_bonuses`).
+ */
+export async function applyPullBudgetPlannedBonuses({ sbCtx, items = [], sessionUser = null } = {}) {
+  const sb = getSupabaseAdmin();
+  if (!sb || !sbCtx?.clientId) {
+    throw Object.assign(new Error("Client context not resolved."), { statusCode: 400 });
+  }
+  const cleanItems = (Array.isArray(items) ? items : []).slice(0, 200);
+  const res = await insertCrossAppliedLiveBonuses_({
+    sb,
+    sbCtx,
+    items: cleanItems,
+    defaultLabel: "Pulled from budget",
+    sessionUser,
+  });
+  if (res.savedCount > 0) {
+    logPmaActivity({
+      clientName: sbCtx.clientName || "Client",
+      category: "SALARIES",
+      userEmail: String(sessionUser?.email || "unknown"),
+      action: "PULL_BUDGET_BONUSES",
+      summary: `Pulled ${res.savedCount} bonus(es) from Budget into Live Salaries`,
+      details: `${res.savedCount} bonus(es) pulled`,
+    }).catch(() => {});
+  }
+  return {
+    ...res,
+    message:
+      res.savedCount > 0
+        ? `Applied ${res.savedCount} bonus${res.savedCount === 1 ? "" : "es"} from Budget into Live Salaries.`
+        : res.message || "No new bonuses to apply.",
+  };
+}
+
+/**
+ * Cross-applies Budget planned bonuses (`saveBudgetPlannedBonuses` with `alsoApplyToLive`)
+ * into Live Salaries, matching by employee name/aliases and skipping months with recorded actuals.
+ */
+export async function applyPlannedBonusesToLive({ sbCtx, bonuses = [], sessionUser = null } = {}) {
+  const sb = getSupabaseAdmin();
+  if (!sb || !sbCtx?.clientId) return { savedCount: 0, skippedActuals: [], skippedDuplicates: 0 };
+  const activeBonuses = (Array.isArray(bonuses) ? bonuses : []).filter((b) => b && b.enabled !== false && round2_(b.amount) > 0);
+  if (activeBonuses.length === 0) return { savedCount: 0, skippedActuals: [], skippedDuplicates: 0 };
+
+  const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase: sb }).catch(() => null);
+  const savedAliases = readSavedEmployeeAliases_(tki);
+  const { data: liveEmps } = await sb
+    .from("pulse_employees")
+    .select("id, sheet_row_num, employee_name, raw_scalars")
+    .eq("client_id", sbCtx.clientId)
+    .range(0, 999)
+    .then((r) => r, () => ({ data: [] }));
+  const cleanLiveEmps = (Array.isArray(liveEmps) ? liveEmps : []).filter((e) => !e?.raw_scalars?._isSystemCommissionRow);
+
+  const items = [];
+  for (const b of activeBonuses) {
+    const match = matchBonusNameToEmployees(b.employeeName, cleanLiveEmps, savedAliases);
+    if (!match?.matchedEmployeeId) continue;
+    items.push({
+      employeeId: match.matchedEmployeeId,
+      periodYm: b.periodYm,
+      amount: b.amount,
+      label: b.label || "",
+    });
+  }
+  return insertCrossAppliedLiveBonuses_({
+    sb,
+    sbCtx,
+    items,
+    defaultLabel: "Budget planned bonus",
+    sessionUser,
+  });
 }
 
 /**

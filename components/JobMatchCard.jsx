@@ -5,7 +5,7 @@ import {
   getJobInvoiceItems,
   getJobExpenseItems,
   getJobFinancialMetrics
-} from "./JobsView";
+} from "./jobsViewHelpers";
 import { isPlaceholderInvoice, isPlaceholderExpense, cleanUserFacingText, sanitizeSpreadsheetTerms, getRetainerRowMonthLabel, formatLikelihood, formatJobEndDateDisplay } from "../utils/helpers";
 
 const fmtGBP = (val) => {

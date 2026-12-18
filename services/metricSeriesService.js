@@ -32,7 +32,10 @@ import {
   recalculateClientPureRelational,
 } from "./calcEngine/pureRelationalCalcEngine.js";
 import { toNumOrZero, computeBudgetModel } from "./calcEngine/outgoingsCalc.js";
-import { isBudgetPerFyEnabled } from "../utils/budgetCalcHelper.js";
+import {
+  buildPublicBudgetLocksByFy,
+  isBudgetPerFyEnabled,
+} from "../utils/budgetCalcHelper.js";
 import { extractOutgoingFyVisibility } from "../utils/outgoingFyVisibilityHelpers.js";
 import { CANONICAL_STATEMENT_SKELETONS } from "./calcEngine/canonicalStatementSkeletonsData.js";
 import {
@@ -1692,6 +1695,7 @@ export function buildPortalBudgetPayloadFromSeries({
   commissionsAssumptionsByFy = null,
   plannedBonuses = [],
   nonOperatingByFy = null,
+  budgetLocksByFy = null,
   fallbackBudgetTab = null,
   fallbackPerfTab = null,
   now = new Date(),
@@ -1728,6 +1732,10 @@ export function buildPortalBudgetPayloadFromSeries({
   const ccy = kiCtx?.currencySymbol || series.tenantKeyInfo?.currency_symbol || "£";
   const sep = kiCtx?.thousandsSeparator || series.tenantKeyInfo?.thousands_separator || ",";
   const zeroCcy = formatCurrencyString("£0", null, ccy, sep);
+  const publicLocksByFy = buildPublicBudgetLocksByFy(budgetLocksByFy, {
+    includeFrozenConfig: false,
+    includeStaffIdentity: false,
+  });
 
   const budgetUuidByRow = new Map();
   for (const b of budgetItems || []) {
@@ -1889,10 +1897,15 @@ export function buildPortalBudgetPayloadFromSeries({
       });
     }
 
+    const yearStartYm = String(calMonths[fyStartM]?.ym || "").trim();
+    const yearLockEntry = yearStartYm ? publicLocksByFy[yearStartYm] || null : null;
     return {
       id: `year${yIdx + 1}`,
       label: `Year ${yIdx + 1}`,
       yearIndex: yIdx,
+      fyStartYm: yearStartYm,
+      isApproved: Boolean(yearLockEntry?.locked),
+      approvedAt: yearLockEntry?.locked ? yearLockEntry.lockedAt || null : null,
       months,
       fyTotalLabel,
       rows,
@@ -1949,6 +1962,7 @@ export function buildPortalBudgetPayloadFromSeries({
       plannedBonuses,
       nonOperatingByFy,
       corpTaxConfig: series.tenantKeyInfo?.key_info_extra?.corpTaxConfig || null,
+      budgetLocksByFy,
     });
     if (budModel?.breakdown) breakdown = budModel.breakdown;
     if (Array.isArray(budModel?.belowOperatingProfitByFy)) {
@@ -1957,7 +1971,17 @@ export function buildPortalBudgetPayloadFromSeries({
   }
   if (!Array.isArray(belowOperatingProfitByYear)) {
     const normNonOp = normalizeBudgetNonOperatingByFy(nonOperatingByFy);
-    const normCtCfg = normalizeCorpTaxConfig(series.tenantKeyInfo?.key_info_extra?.corpTaxConfig);
+    const baseCtCfg = normalizeCorpTaxConfig(series.tenantKeyInfo?.key_info_extra?.corpTaxConfig);
+    const normCtCfg = {
+      ...baseCtCfg,
+      byFy: { ...(baseCtCfg?.byFy || {}) },
+    };
+    const rawLocks = budgetLocksByFy && typeof budgetLocksByFy === "object" ? budgetLocksByFy : {};
+    for (const [lockFyYm, lockEntry] of Object.entries(rawLocks)) {
+      if (lockEntry?.locked && lockEntry?.frozenConfig?.corpTaxFyConfig) {
+        normCtCfg.byFy[lockFyYm] = { ...lockEntry.frozenConfig.corpTaxFyConfig };
+      }
+    }
     const fallbackInputs = Array.from({ length: fyCount }, (_, yIdx) => {
       const startM = yIdx * 12;
       const fyStartYm = String(calMonths[startM]?.ym || "");
@@ -1998,6 +2022,7 @@ export function buildPortalBudgetPayloadFromSeries({
     mode,
     directCostsMode,
     currentYearIdx,
+    approvedByFy: parsedYears.map((y) => Boolean(y?.isApproved)),
     years: parsedYears,
     rawVals,
     mathVals,

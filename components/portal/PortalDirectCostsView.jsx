@@ -2280,7 +2280,7 @@ export default function PortalDirectCostsView({
           .portal-list-search-bar {
             padding: 0.65rem 0.75rem !important;
           }
-          .portal-list-search-bar :global(input) {
+          .portal-list-search-bar :global(input:not([type="checkbox"])) {
             max-width: 100% !important;
             width: 100% !important;
           }

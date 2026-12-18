@@ -1414,6 +1414,7 @@ export default function PortalInvoicesView({
                 color: showPaidInvoices ? "#0047AB" : "#475569",
                 cursor: "pointer",
                 userSelect: "none",
+                whiteSpace: "nowrap",
                 padding: "4px 8px",
                 borderRadius: "6px",
                 background: showPaidInvoices ? "#eff6ff" : "#ffffff",
@@ -1441,6 +1442,7 @@ export default function PortalInvoicesView({
                   accentColor: "#0047AB",
                   width: "13px",
                   height: "13px",
+                  flexShrink: 0,
                   margin: 0,
                 }}
               />
@@ -2638,7 +2640,7 @@ export default function PortalInvoicesView({
           .portal-list-search-bar {
             padding: 0.65rem 0.75rem !important;
           }
-          .portal-list-search-bar :global(input) {
+          .portal-list-search-bar :global(input:not([type="checkbox"])) {
             max-width: 100% !important;
             width: 100% !important;
           }

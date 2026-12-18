@@ -4727,6 +4727,7 @@ export default function PortalJobsView({
                 color: showCompletedJobs ? "#0047AB" : "#475569",
                 cursor: "pointer",
                 userSelect: "none",
+                whiteSpace: "nowrap",
                 padding: "4px 8px",
                 borderRadius: "6px",
                 background: showCompletedJobs ? "#eff6ff" : "#ffffff",
@@ -4752,6 +4753,7 @@ export default function PortalJobsView({
                   accentColor: "#0047AB",
                   width: "13px",
                   height: "13px",
+                  flexShrink: 0,
                   margin: 0,
                 }}
               />
@@ -4768,6 +4770,7 @@ export default function PortalJobsView({
                 color: onlyLeftToInvoice ? "#92400e" : "#475569",
                 cursor: "pointer",
                 userSelect: "none",
+                whiteSpace: "nowrap",
                 padding: "4px 8px",
                 borderRadius: "6px",
                 background: onlyLeftToInvoice ? "#fffbeb" : "#ffffff",
@@ -4791,6 +4794,7 @@ export default function PortalJobsView({
                   accentColor: "#d97706",
                   width: "13px",
                   height: "13px",
+                  flexShrink: 0,
                   margin: 0,
                 }}
               />
@@ -4807,6 +4811,7 @@ export default function PortalJobsView({
                 color: showZeroPercentJobs ? "#0047AB" : "#475569",
                 cursor: "pointer",
                 userSelect: "none",
+                whiteSpace: "nowrap",
                 padding: "4px 8px",
                 borderRadius: "6px",
                 background: showZeroPercentJobs ? "#eff6ff" : "#ffffff",
@@ -4826,6 +4831,7 @@ export default function PortalJobsView({
                   accentColor: "#0047AB",
                   width: "13px",
                   height: "13px",
+                  flexShrink: 0,
                   margin: 0,
                 }}
               />
@@ -12276,7 +12282,7 @@ export default function PortalJobsView({
           .portal-jobs-search-bar {
             padding: 0.65rem 0.75rem !important;
           }
-          .portal-jobs-search-bar input {
+          .portal-jobs-search-bar :global(input:not([type="checkbox"])) {
             max-width: 100% !important;
             width: 100% !important;
           }

@@ -303,3 +303,24 @@ test("Cat136.5: Shared PMA views hide 4 KPI cards and PortalJobsView places Sync
     "PortalJobsView must anchor Sync with CRM & Add job to the right-hand edge of .portal-filter-container"
   );
 });
+
+test("Cat136.6: Mobile search-bar full-width input rule excludes checkboxes so checkbox pills stay compact", () => {
+  const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");
+  assert.ok(
+    portalJobsSrc.includes('.portal-jobs-search-bar :global(input:not([type="checkbox"]))') &&
+      !portalJobsSrc.includes(".portal-jobs-search-bar input {"),
+    "PortalJobsView mobile search-bar rule must exclude type='checkbox' inputs"
+  );
+
+  for (const rel of [
+    "components/portal/PortalInvoicesView.jsx",
+    "components/portal/PortalDirectCostsView.jsx",
+  ]) {
+    const src = readRel(rel);
+    assert.ok(
+      src.includes('.portal-list-search-bar :global(input:not([type="checkbox"]))') &&
+        !src.includes(".portal-list-search-bar :global(input) {"),
+      `${rel} mobile search-bar rule must exclude type='checkbox' inputs`
+    );
+  }
+});

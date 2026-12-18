@@ -958,7 +958,7 @@ export async function fetchAndBuildPortalHomeAndPerformance(
   sheets,
   rawOrWrappedClientSheetId,
   clientName = "",
-  { saveToCache = true, _forceFinancialsReadMode = null } = {}
+  { saveToCache = true, bypassCache = false, _forceFinancialsReadMode = null } = {}
 ) {
   const cleanClientId = unwrapSheetId(extractSheetIdFromUrl(rawOrWrappedClientSheetId) || rawOrWrappedClientSheetId);
   if (!cleanClientId) throw new Error("clientSheetId is required");
@@ -968,7 +968,8 @@ export async function fetchAndBuildPortalHomeAndPerformance(
       ? _forceFinancialsReadMode
       : null;
 
-  const inFlightKey = forceMode ? `${cleanClientId}::${forceMode}` : cleanClientId;
+  const baseInFlightKey = forceMode ? `${cleanClientId}::${forceMode}` : cleanClientId;
+  const inFlightKey = bypassCache ? `${baseInFlightKey}::bypass` : baseInFlightKey;
   if (_inFlightHomeBuilds.has(inFlightKey)) {
     return _inFlightHomeBuilds.get(inFlightKey);
   }
@@ -994,7 +995,9 @@ export async function fetchAndBuildPortalHomeAndPerformance(
     if (useRelReads && sbCtx?.clientId) {
       const [{ bundle, tabs }, series] = await Promise.all([
         loadRelationalFinancialGrids(sbCtx, ["Dashboard", "Year0Data", "KeyInfo"]),
-        (isGridRetired || forceMode !== "grid") ? loadClientContinuousMetricSeries(sbCtx).catch(() => null) : Promise.resolve(null),
+        (isGridRetired || forceMode !== "grid")
+          ? loadClientContinuousMetricSeries(sbCtx, { bypassCache }).catch(() => null)
+          : Promise.resolve(null),
       ]);
       if (series || (tabs.Dashboard && tabs.Year0Data)) {
         const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });

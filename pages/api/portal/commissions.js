@@ -30,7 +30,10 @@ import {
   flushImmediateAndScheduleBackgroundClientRecomputes,
   markClientRecentDirectEdit,
 } from "../../../services/masterEngineService.js";
-import { recalculateClientPureRelational } from "../../../services/calcEngine/pureRelationalCalcEngine.js";
+import {
+  markClientRelationalInputsDirty,
+  recalculateClientPureRelational,
+} from "../../../services/calcEngine/pureRelationalCalcEngine.js";
 import { invalidatePmaClientCache } from "../../../services/cacheService.js";
 import { clearPortalFeatureFlagsMemoryCache } from "../../../services/portalDataService.js";
 import { logPulseActivity } from "../../../services/pulseLogger.js";
@@ -205,6 +208,9 @@ export default async function handler(req, res) {
     const commDirtyDomains = actionRes?.syncRes?.dirtyDomains || actionRes?.dirtyDomains || [];
     const hasSyncRes = Boolean(actionRes?.syncRes);
     const shouldRecalc = !hasSyncRes || commDirtyDomains.length > 0;
+    if (shouldRecalc) {
+      await markClientRelationalInputsDirty(resolvedClientUuid).catch(() => {});
+    }
     const [, payload] = await Promise.all([
       shouldRecalc
         ? recalculateClientPureRelational({

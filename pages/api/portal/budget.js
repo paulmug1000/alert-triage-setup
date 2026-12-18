@@ -162,7 +162,7 @@ function buildBudgetBreakdownFromGrid_(
   };
 }
 
-export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientName = "", _forceInputsReadMode = null, _forceFinancialsReadMode = null }) {
+export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientName = "", bypassCache = false, _forceInputsReadMode = null, _forceFinancialsReadMode = null }) {
   const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: clientSheetId, clientName }).catch(() => null);
   const forceMode =
     _forceInputsReadMode === "grid" || _forceInputsReadMode === "relational"
@@ -205,7 +205,9 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
       useRelFinReads
         ? loadRelationalFinancialGrids(sbCtx, ["Performance"]).catch(() => null)
         : Promise.resolve(null),
-      (isGridRetired || (forceMode !== "grid" && forceFinMode !== "grid")) ? loadClientContinuousMetricSeries(sbCtx).catch(() => null) : Promise.resolve(null),
+      (isGridRetired || (forceMode !== "grid" && forceFinMode !== "grid"))
+        ? loadClientContinuousMetricSeries(sbCtx, { bypassCache }).catch(() => null)
+        : Promise.resolve(null),
     ]);
     relBundleRef = relBundle;
 
@@ -598,6 +600,7 @@ export default async function handler(req, res) {
           sheets,
           clientSheetId,
           clientName: auth.clientName || clientName,
+          bypassCache,
         }),
     });
 

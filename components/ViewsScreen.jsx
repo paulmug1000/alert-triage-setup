@@ -11,6 +11,7 @@ import PortalSalariesView from "./portal/PortalSalariesView";
 import PortalNBToFindView from "./portal/PortalNBToFindView";
 import BudgetView from "./portal/BudgetView";
 import { subscribeClientDataChanged, doesSyncEventMatchClient } from "../utils/clientDataSync";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 const VIEWS_STALE_AFTER_MS = 45000;
 const SWR_FOLLOWUP_DELAY_MS = 1500;
@@ -39,7 +40,7 @@ export default function ViewsScreen({
 }) {
   const { user } = useAuth();
   const isAdmin = propIsAdmin !== undefined ? propIsAdmin : (!user?.isReadOnly && !!(user?.isAdmin || user?.role === "Admin"));
-  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
   const getClientId = useCallback(
     (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()),
     [resolveClientCacheKey]
@@ -621,17 +622,34 @@ export default function ViewsScreen({
       ["contractors", "expenses", "salaries", "dividends", "nbToFind"].includes(activeTab)
     ) {
       fetchKeyData(selectedClient);
+      if (activeTab === "nbToFind") {
+        fetchPerformance(selectedClient);
+      }
       if (activeTab === "contractors") {
         fetchDirectCosts(selectedClient);
       }
     }
   }, [selectedClient, activeTab, getClientId, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget, fetchDirectCosts]);
 
+  const invalidateLocalClientMeta = useCallback((cid) => {
+    if (!cid) return;
+    for (const bucket of Object.keys(cacheMetaRef.current)) {
+      if (cacheMetaRef.current[bucket]) {
+        cacheMetaRef.current[bucket][cid] = 0;
+      }
+    }
+  }, []);
+
   const handleRefreshCurrentView = useCallback(async (tabOverride, { silent = false, serverBypass = true } = {}) => {
     const client = selectedClientRef.current;
     if (!client) return;
+    const cid = getClientId(client);
     const tab = typeof tabOverride === "string" ? tabOverride : activeTabRef.current;
     if (!silent) setIsRefreshing(true);
+    if (!silent && serverBypass && cid) {
+      invalidateLocalClientMeta(cid);
+      invalidateCachedClientData?.(client, "views");
+    }
     const minSpin = silent ? Promise.resolve() : new Promise((r) => setTimeout(r, 600));
     const fetchOpts = { forceNetwork: true };
     try {
@@ -654,6 +672,9 @@ export default function ViewsScreen({
         );
       } else if (["contractors", "expenses", "salaries", "dividends", "nbToFind"].includes(tab)) {
         tasks.push(fetchKeyData(client, serverBypass, silent, fetchOpts));
+        if (tab === "nbToFind") {
+          tasks.push(fetchPerformance(client, serverBypass, silent, fetchOpts));
+        }
         if (tab === "contractors") {
           tasks.push(fetchDirectCosts(client, serverBypass, silent, fetchOpts));
         }
@@ -662,16 +683,7 @@ export default function ViewsScreen({
     } finally {
       if (!silent) setIsRefreshing(false);
     }
-  }, [fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget, fetchDirectCosts]);
-
-  const invalidateLocalClientMeta = useCallback((cid) => {
-    if (!cid) return;
-    for (const bucket of Object.keys(cacheMetaRef.current)) {
-      if (cacheMetaRef.current[bucket]) {
-        cacheMetaRef.current[bucket][cid] = 0;
-      }
-    }
-  }, []);
+  }, [getClientId, invalidateLocalClientMeta, invalidateCachedClientData, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget, fetchDirectCosts]);
 
   useEffect(() => {
     let debounceTimer = null;
@@ -686,7 +698,7 @@ export default function ViewsScreen({
         if (debounceTimer) clearTimeout(debounceTimer);
         debounceTimer = setTimeout(() => {
           debounceTimer = null;
-          handleRefreshCurrentView(activeTabRef.current, { silent: true, serverBypass: false });
+          handleRefreshCurrentView(activeTabRef.current, { silent: true, serverBypass: true });
         }, 250);
       } else {
         pendingCrossTabSyncRef.current = true;
@@ -704,7 +716,7 @@ export default function ViewsScreen({
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
       if (!pendingCrossTabSyncRef.current) return;
       pendingCrossTabSyncRef.current = false;
-      handleRefreshCurrentView(activeTabRef.current, { silent: true, serverBypass: false });
+      handleRefreshCurrentView(activeTabRef.current, { silent: true, serverBypass: true });
     };
     window.addEventListener("focus", handleCrossTabResume);
     if (typeof document !== "undefined") {
@@ -860,6 +872,69 @@ export default function ViewsScreen({
         <div style={{ background: "#ffffff", borderRadius: "12px", border: "1px solid #e2e8f0", boxShadow: "0 2px 8px rgba(0,0,0,0.04)", overflow: "visible" }}>
           {/* View Content Display */}
           <div className="pma-views-content-inner">
+            {(() => {
+              const tabRefreshFailure = {
+                fyPerformance: { hasData: Boolean(perfData), isLoading: loadingPerf || loadingKeyData || isRefreshing, error: perfError || keyDataError },
+                cashflow: { hasData: Boolean(cashData), isLoading: loadingCash || loadingKeyData || isRefreshing, error: cashError || keyDataError },
+                budgetOverview: { hasData: Boolean(budgetData), isLoading: loadingBudget || loadingPerf || isRefreshing, error: budgetError || perfError },
+                contractors: { hasData: Boolean(keyData), isLoading: loadingKeyData || loadingDirectCosts || isRefreshing, error: keyDataError || directCostsError },
+                expenses: { hasData: Boolean(keyData), isLoading: loadingKeyData || isRefreshing, error: keyDataError },
+                salaries: { hasData: Boolean(keyData), isLoading: loadingKeyData || isRefreshing, error: keyDataError },
+                dividends: { hasData: Boolean(keyData), isLoading: loadingKeyData || isRefreshing, error: keyDataError },
+                nbToFind: { hasData: Boolean(keyData), isLoading: loadingKeyData || loadingPerf || isRefreshing, error: keyDataError || perfError },
+              }[activeTab];
+              if (!tabRefreshFailure || !tabRefreshFailure.hasData || !tabRefreshFailure.error || tabRefreshFailure.isLoading) {
+                return null;
+              }
+              const cleanErr = isAdmin ? String(tabRefreshFailure.error) : sanitizeSpreadsheetTerms(String(tabRefreshFailure.error));
+              return (
+                <div
+                  role="alert"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "12px",
+                    flexWrap: "wrap",
+                    padding: "10px 14px",
+                    marginBottom: "12px",
+                    borderRadius: "8px",
+                    background: "#fef2f2",
+                    border: "1px solid #fecaca",
+                    color: "#991b1b",
+                    fontSize: "0.875rem",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flex: "1 1 260px" }}>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true">
+                      <circle cx="12" cy="12" r="10" />
+                      <line x1="12" y1="8" x2="12" y2="12" />
+                      <line x1="12" y1="16" x2="12.01" y2="16" />
+                    </svg>
+                    <span style={{ lineHeight: 1.4 }}>
+                      <strong>Unable to refresh latest figures</strong> — showing previously loaded data ({cleanErr}).
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRefreshCurrentView(activeTab)}
+                    style={{
+                      background: "#ffffff",
+                      color: "#991b1b",
+                      border: "1px solid #fca5a5",
+                      borderRadius: "6px",
+                      padding: "5px 12px",
+                      fontSize: "0.8125rem",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    Try again
+                  </button>
+                </div>
+              );
+            })()}
             {activeTab === "fyPerformance" && (
               <PerformanceFYView
                 key={cid || "fyPerformance"}
@@ -985,10 +1060,11 @@ export default function ViewsScreen({
                 clientName={selectedClient.clientName || "Client"}
                 clientId={cid}
                 data={keyData}
+                performanceData={perfData}
                 currencySymbol={currencySymbol}
                 thousandsSeparator={thousandsSeparator}
-                isLoading={loadingKeyData || isRefreshing}
-                error={keyDataError}
+                isLoading={loadingKeyData || loadingPerf || isRefreshing}
+                error={keyDataError || perfError}
                 onRefresh={() => handleRefreshCurrentView("nbToFind")}
                 isReadOnly={Boolean(user?.isReadOnly)}
               />

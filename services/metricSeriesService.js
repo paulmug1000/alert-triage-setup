@@ -28,6 +28,8 @@ import {
   computeClientCalendarBucket,
   fetchPaginatedMetricSeriesByScopes,
   unpackDomainVectorsFromStorage_,
+  isClientMetricSeriesDirty,
+  recalculateClientPureRelational,
 } from "./calcEngine/pureRelationalCalcEngine.js";
 import { toNumOrZero, computeBudgetModel } from "./calcEngine/outgoingsCalc.js";
 import { isBudgetPerFyEnabled } from "../utils/budgetCalcHelper.js";
@@ -754,11 +756,12 @@ export async function loadClientContinuousMetricSeries(
       return cached.value;
     }
   } else {
-    _seriesCache.delete(cacheKey);
+    invalidateClientMetricSeriesCache(clientId);
   }
 
-  if (_inFlightSeries.has(cacheKey)) {
-    return _inFlightSeries.get(cacheKey);
+  const inFlightKey = bypassCache ? `${cacheKey}:bypass` : cacheKey;
+  if (_inFlightSeries.has(inFlightKey)) {
+    return _inFlightSeries.get(inFlightKey);
   }
 
   const workPromise = (async () => {
@@ -779,17 +782,47 @@ export async function loadClientContinuousMetricSeries(
           : computeFyCalendar(tki.fy_start_date, { fyCount: expectedFyCount });
       if (!fyCalendar?.months?.length) return null;
 
+      let seriesDirty = scenarioId === "base" ? await isClientMetricSeriesDirty(clientId).catch(() => false) : false;
+
       if (supabase && stage5Status?.stage5Ready) {
-        const { data: dagRow, error: dagErr } = await supabase
+        let { data: dagRow, error: dagErr } = await supabase
           .from("pulse_calc_dag_states")
           .select(DAG_STATE_SELECT_COLS)
           .eq("client_id", clientId)
           .eq("scenario_id", scenarioId)
           .maybeSingle();
 
+        if (seriesDirty && bypassCache && scenarioId === "base") {
+          try {
+            await recalculateClientPureRelational({
+              clientId,
+              clientName: sbCtx?.clientName || tki?.client_name || "",
+              persist: true,
+              forwardYearsAfterCurrent,
+            });
+            const reloaded = await supabase
+              .from("pulse_calc_dag_states")
+              .select(DAG_STATE_SELECT_COLS)
+              .eq("client_id", clientId)
+              .eq("scenario_id", scenarioId)
+              .maybeSingle();
+            if (!reloaded.error && reloaded.data) {
+              dagRow = reloaded.data;
+              dagErr = null;
+            }
+            seriesDirty = await isClientMetricSeriesDirty(clientId).catch(() => false);
+          } catch (healErr) {
+            console.warn(
+              `[metricSeriesService] Self-heal recompute warning for ${clientId}:`,
+              healErr?.message || healErr
+            );
+          }
+        }
+
         const expectedBucket = computeClientCalendarBucket({ tenantKeyInfo: tki, jobs: [] });
         const canServeFromSql = Boolean(
-          !dagErr &&
+          !seriesDirty &&
+            !dagErr &&
             dagRow &&
             String(dagRow.fy_start_date || "") === String(fyCalendar.fyStartIso || "") &&
             Number(dagRow.fy_count || 0) >= expectedFyCount &&
@@ -864,7 +897,7 @@ export async function loadClientContinuousMetricSeries(
         }
       }
 
-      // Seamless fallback (pre-0042 or unpersisted fixture)
+      // Seamless fallback (pre-0042, unpersisted fixture, or live mid-flight dirty inputs)
       const rolling = await computeClientRollingHorizonModel(clientId, {
         forwardYearsAfterCurrent,
         includeInputs: true,
@@ -873,7 +906,7 @@ export async function loadClientContinuousMetricSeries(
         return null;
       }
       const projected = projectRollingModelToContinuousSeries(rolling, { scenarioId });
-      if (projected) {
+      if (projected && !seriesDirty) {
         _seriesCache.set(cacheKey, { value: projected, expiry: Date.now() + SERIES_CACHE_TTL_MS });
         registerCacheKey_([clientId, sbCtx?.clientName, tki?.client_name], cacheKey);
       }
@@ -884,11 +917,11 @@ export async function loadClientContinuousMetricSeries(
     }
   })();
 
-  _inFlightSeries.set(cacheKey, workPromise);
+  _inFlightSeries.set(inFlightKey, workPromise);
   try {
     return await workPromise;
   } finally {
-    _inFlightSeries.delete(cacheKey);
+    _inFlightSeries.delete(inFlightKey);
   }
 }
 

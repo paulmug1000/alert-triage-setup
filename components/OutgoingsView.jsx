@@ -685,7 +685,25 @@ export default function OutgoingsView({
   const [outgoingsReplacePrompt, setOutgoingsReplacePrompt] = useState(null); // { exp, contractor, colLetter, realBlocks, manualTotal, blocksToKeep }
   const [replacingCellAction, setReplacingCellAction] = useState(null);
   const [savingContractorCellKey, setSavingContractorCellKey] = useState(null);
-  const [savingCosMonth, setSavingCosMonth] = useState(null);
+  const [savingCosMonths, setSavingCosMonths] = useState({});
+  const pendingCosZeroMapRef = useRef({});
+  const cosZeroDebounceTimerRef = useRef(null);
+  useEffect(() => {
+    pendingCosZeroMapRef.current = {};
+    if (cosZeroDebounceTimerRef.current) {
+      clearTimeout(cosZeroDebounceTimerRef.current);
+      cosZeroDebounceTimerRef.current = null;
+    }
+    setSavingCosMonths({});
+  }, [outgoingsClient?.clientId]);
+  useEffect(() => {
+    return () => {
+      if (cosZeroDebounceTimerRef.current) {
+        clearTimeout(cosZeroDebounceTimerRef.current);
+        cosZeroDebounceTimerRef.current = null;
+      }
+    };
+  }, []);
   const [isEditingTarget, setIsEditingTarget] = useState(false);
   const [targetInputValue, setTargetInputValue] = useState("");
   const [isSavingTarget, setIsSavingTarget] = useState(false);
@@ -1737,8 +1755,84 @@ export default function OutgoingsView({
     outgoingsPlacingRef.current = null;
   };
 
-  const handleToggleMakingUpCosZero = async (colLetter, newZeroState) => {
-    setSavingCosMonth(colLetter);
+  const flushPendingMakingUpCosZero = async (clientSnapshot) => {
+    const batchMap = pendingCosZeroMapRef.current;
+    pendingCosZeroMapRef.current = {};
+    const entries = Object.entries(batchMap);
+    if (entries.length === 0 || !clientSnapshot) return;
+
+    const updates = entries.map(([cl, z]) => ({ colLetter: cl, zero: Boolean(z) }));
+    const lastEntry = updates[updates.length - 1];
+    try {
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "set_making_up_cos_zero",
+          clientId: clientSnapshot.clientId || "",
+          clientName: clientSnapshot.clientName || clientSnapshot.name || "",
+          colLetter: lastEntry.colLetter,
+          zero: lastEntry.zero,
+          updates,
+        }),
+      });
+      const data = await res.json();
+      if (data?.success) {
+        const returnedCells =
+          data.cells && typeof data.cells === "object" && Object.keys(data.cells).length > 0
+            ? data.cells
+            : {
+                [data.colLetter || lastEntry.colLetter]: {
+                  isZero: data.isZero,
+                  amount: data.amount,
+                  formatted: data.formatted,
+                  overrideValue: data.overrideValue,
+                },
+              };
+        setOutgoingsData(prev => {
+          if (!prev?.makingUpCos) return prev;
+          const nextCells = { ...prev.makingUpCos.cells };
+          for (const [cl, info] of Object.entries(returnedCells)) {
+            const curCell = nextCells[cl] || {};
+            nextCells[cl] = {
+              ...curCell,
+              isZero: info.isZero,
+              amount: info.amount,
+              formatted: info.formatted,
+              overrideValue: info.overrideValue,
+              _prevAmount: !info.isZero ? info.amount : curCell._prevAmount,
+              _prevFormatted: !info.isZero ? info.formatted : curCell._prevFormatted,
+            };
+          }
+          return {
+            ...prev,
+            makingUpCos: {
+              ...prev.makingUpCos,
+              cells: nextCells,
+            },
+          };
+        });
+        if (typeof invalidateCachedClientData === "function" && clientSnapshot?.clientId) {
+          invalidateCachedClientData(clientSnapshot.clientId, "outgoings");
+        }
+      } else {
+        console.error("Failed to update Making up Cos:", data?.error);
+        loadOutgoings(clientSnapshot, true);
+      }
+    } catch (err) {
+      console.error("Error updating Making up Cos zero:", err);
+      loadOutgoings(clientSnapshot, true);
+    } finally {
+      setSavingCosMonths(prev => {
+        const next = { ...prev };
+        for (const [cl] of entries) delete next[cl];
+        return next;
+      });
+    }
+  };
+
+  const handleToggleMakingUpCosZero = (colLetter, newZeroState) => {
+    setSavingCosMonths(prev => ({ ...prev, [colLetter]: true }));
 
     // Optimistic UI update
     setOutgoingsData(prev => {
@@ -1765,55 +1859,15 @@ export default function OutgoingsView({
       };
     });
 
-    try {
-      const res = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "set_making_up_cos_zero",
-          clientId: outgoingsClient?.clientId || "",
-          clientName: outgoingsClient?.clientName || outgoingsClient?.name || "",
-          colLetter,
-          zero: newZeroState,
-        }),
-      });
-      const data = await res.json();
-      if (data?.success) {
-        setOutgoingsData(prev => {
-          if (!prev?.makingUpCos) return prev;
-          const curCell = prev.makingUpCos.cells?.[colLetter] || {};
-          return {
-            ...prev,
-            makingUpCos: {
-              ...prev.makingUpCos,
-              cells: {
-                ...prev.makingUpCos.cells,
-                [colLetter]: {
-                  ...curCell,
-                  isZero: data.isZero,
-                  amount: data.amount,
-                  formatted: data.formatted,
-                  overrideValue: data.overrideValue,
-                  _prevAmount: !data.isZero ? data.amount : curCell._prevAmount,
-                  _prevFormatted: !data.isZero ? data.formatted : curCell._prevFormatted,
-                }
-              }
-            }
-          };
-        });
-        if (typeof invalidateCachedClientData === "function" && outgoingsClient?.clientId) {
-          invalidateCachedClientData(outgoingsClient.clientId, "outgoings");
-        }
-      } else {
-        console.error("Failed to update Making up Cos:", data?.error);
-        loadOutgoings(outgoingsClient, true);
-      }
-    } catch (err) {
-      console.error("Error updating Making up Cos zero:", err);
-      loadOutgoings(outgoingsClient, true);
-    } finally {
-      setSavingCosMonth(null);
+    pendingCosZeroMapRef.current[colLetter] = Boolean(newZeroState);
+    if (cosZeroDebounceTimerRef.current) {
+      clearTimeout(cosZeroDebounceTimerRef.current);
     }
+    const clientSnapshot = outgoingsClient;
+    cosZeroDebounceTimerRef.current = setTimeout(() => {
+      cosZeroDebounceTimerRef.current = null;
+      flushPendingMakingUpCosZero(clientSnapshot);
+    }, 300);
   };
 
   const handleSaveTarget = async (inputVal) => {
@@ -3271,7 +3325,8 @@ export default function OutgoingsView({
       !outgoingsInboxLoading &&
       !directCostsLoading &&
       !savingContractorCellKey &&
-      !savingCosMonth &&
+      Object.keys(savingCosMonths).length === 0 &&
+      Object.keys(pendingCosZeroMapRef.current).length === 0 &&
       !isEditingTarget &&
       !isSavingTarget &&
       !directCostsSavingCell &&
@@ -6376,7 +6431,7 @@ export default function OutgoingsView({
                         {visibleMonths.map((m, monthIdx) => {
                           const cosCell = outgoingsData.makingUpCos?.cells?.[m.colLetter] || { amount: 0, formatted: "£0", isZero: false };
                           const isZero = !!cosCell.isZero;
-                          const isSaving = savingCosMonth === m.colLetter;
+                          const isSaving = Boolean(savingCosMonths[m.colLetter]);
                           const isCurr = isCurrentMonth(m.isoMonth || m.label);
                           const cellDisabled = isCosZeroTarget || isSaving;
 

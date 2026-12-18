@@ -26,6 +26,7 @@ import {
   resolveStage2WriteMode_,
   resolveSupabaseSheetContext,
 } from "./masterEngineService.js";
+import { markClientRelationalInputsDirty } from "./calcEngine/pureRelationalCalcEngine.js";
 import { scheduleBackgroundClientRecompute_ } from "./masterEngineRecomputeService.js";
 import {
   upsertTenantKeyInfo,
@@ -5033,123 +5034,296 @@ export async function updateOutgoingsVendorDirect({
   };
 }
 
+const _makingUpCosMutexByClient = new Map();
+
+function withMakingUpCosLock_(clientId, fn) {
+  const key = String(clientId || "").trim() || "_default";
+  const prev = _makingUpCosMutexByClient.get(key) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  const cleanup = next.finally(() => {
+    if (_makingUpCosMutexByClient.get(key) === cleanup) {
+      _makingUpCosMutexByClient.delete(key);
+    }
+  });
+  _makingUpCosMutexByClient.set(key, cleanup);
+  return next;
+}
+
+function stripUnpaidPlaceholderNote_(note) {
+  const s = String(note || "");
+  if (!s || !s.includes("{App ID:")) return { stripped: false, value: s };
+  const firstDataIdx = s.indexOf("{App ID:");
+  const rawBlocks = s
+    .slice(firstDataIdx)
+    .split(/(?=\{App ID:)/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+  if (rawBlocks.length === 0) return { stripped: false, value: s };
+
+  const allUnpaidPlaceholders = rawBlocks.every((raw) => {
+    const appId = (raw.match(/\{App ID:\s*([^}]*)\}/i) || [])[1] || "";
+    const desc = (raw.match(/\{Description:\s*([^}]*)\}/i) || [])[1] || "";
+    const status = (raw.match(/\{Status:\s*([^}]*)\}/i) || [])[1] || "";
+    const stLower = String(status).trim().toLowerCase();
+    if (stLower === "paid" || stLower.includes("part-paid (paid)")) return false;
+    return isPlaceholderExpense(appId.trim(), desc.trim(), status.trim());
+  });
+  if (!allUnpaidPlaceholders) return { stripped: false, value: s };
+
+  const prefix = firstDataIdx > 0 ? s.slice(0, firstDataIdx).trim() : "";
+  return { stripped: true, value: prefix };
+}
+
+function stripZeroedMakingUpCosPlaceholderNotes_(row111Existing, targetColIndices = null, ymLookup = null) {
+  if (!row111Existing) return { changed: false, cellNotes: {}, fieldNotes: {} };
+  const { cellNotes } = hydrateEntityFormulasAndNotes_(row111Existing, {
+    entityType: "outgoing_item",
+    ymLookup,
+  });
+  const cols =
+    targetColIndices === null
+      ? Object.keys(cellNotes)
+      : [...new Set((Array.isArray(targetColIndices) ? targetColIndices : [targetColIndices]).map((c) => String(c)))];
+
+  let changed = false;
+  for (const colKey of cols) {
+    const res = stripUnpaidPlaceholderNote_(cellNotes[colKey]);
+    if (!res.stripped) continue;
+    if (res.value) {
+      cellNotes[colKey] = res.value;
+    } else {
+      delete cellNotes[colKey];
+    }
+    changed = true;
+  }
+
+  let fieldNotesForSplit = row111Existing.field_notes || {};
+  if (targetColIndices === null && fieldNotesForSplit && typeof fieldNotesForSplit === "object") {
+    const nextFieldNotes = { ...fieldNotesForSplit };
+    for (const [fk, fv] of Object.entries(nextFieldNotes)) {
+      if (!fk.startsWith("ym:")) continue;
+      const res = stripUnpaidPlaceholderNote_(fv);
+      if (!res.stripped) continue;
+      if (res.value) {
+        nextFieldNotes[fk] = res.value;
+      } else {
+        delete nextFieldNotes[fk];
+      }
+      changed = true;
+    }
+    fieldNotesForSplit = nextFieldNotes;
+  }
+
+  if (!changed) {
+    return { changed: false, cellNotes, fieldNotes: row111Existing.field_notes || {} };
+  }
+  const split = splitEntityFormulasAndNotes({
+    entityType: "outgoing_item",
+    record: {
+      custom_formulas: row111Existing.custom_formulas || {},
+      cell_notes: cellNotes,
+      field_formulas: row111Existing.field_formulas || {},
+      field_notes: fieldNotesForSplit,
+    },
+    tabName: "Outgoings",
+    colToYm: ymLookup?.colToYm,
+  });
+  return {
+    changed: true,
+    cellNotes: split.sheetCellNotes,
+    fieldNotes: split.fieldNotes,
+  };
+}
+
 export async function setMakingUpCosZeroDirect({
   clientSheetId,
   clientName,
   colLetter,
   monthKey = null,
   zero,
+  updates = null,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
 
   const supabase = getSupabaseAdmin();
   const ymLookups = await loadClientYmLookups_(sbCtx, supabase);
-  const colIdx = resolveMonthlyColIdx_(monthKey || colLetter, ymLookups.Outgoings.ymToCol);
-  if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) {
-    throw Object.assign(new Error("Invalid Outgoings monthly column"), { statusCode: 400 });
-  }
-  const cleanColLetter = colIdxToLetter_(colIdx);
 
-  const { data: existing, error: fetchErr } = await supabase
-    .from("pulse_outgoing_items")
-    .select("*")
-    .eq("client_id", sbCtx.clientId)
-    .eq("sheet_row_num", 112)
-    .maybeSingle();
-  if (fetchErr) throw new Error(`Failed loading Making up CoS row 112: ${fetchErr.message}`);
+  const rawUpdates =
+    Array.isArray(updates) && updates.length > 0
+      ? updates
+      : [{ colLetter, monthKey, zero }];
 
-  const monthlyMap = resolveSemanticMonthlyColMap_(existing, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
-  const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing || {}, {
-    entityType: "outgoing_item",
-    ymLookup: ymLookups.Outgoings,
+  const resolvedUpdates = rawUpdates.map((u) => {
+    const colIdx = resolveMonthlyColIdx_(u?.monthKey || u?.colLetter, ymLookups.Outgoings.ymToCol);
+    if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) {
+      throw Object.assign(new Error("Invalid Outgoings monthly column"), { statusCode: 400 });
+    }
+    return {
+      colIdx,
+      cleanColLetter: colIdxToLetter_(colIdx),
+      monthKey: u?.monthKey || ymLookups.Outgoings.colToYm.get(colIdx) || null,
+      zero: Boolean(u?.zero),
+    };
   });
-  const writeValue = zero ? "Zero" : "";
-  applyNormalizedCellWrite_(monthlyMap, customFormulas, String(colIdx), "Outgoings", 111, colIdx, writeValue);
 
-  const split = splitEntityFormulasAndNotes({
-    entityType: "outgoing_item",
-    record: {
+  let row111NotesChanged = false;
+  await withMakingUpCosLock_(sbCtx.clientId, async () => {
+    const { data: existing, error: fetchErr } = await supabase
+      .from("pulse_outgoing_items")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("sheet_row_num", 112)
+      .maybeSingle();
+    if (fetchErr) throw new Error(`Failed loading Making up CoS row 112: ${fetchErr.message}`);
+
+    const monthlyMap = resolveSemanticMonthlyColMap_(existing, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
+    const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing || {}, {
+      entityType: "outgoing_item",
+      ymLookup: ymLookups.Outgoings,
+    });
+    for (const u of resolvedUpdates) {
+      const writeValue = u.zero ? "Zero" : "";
+      applyNormalizedCellWrite_(monthlyMap, customFormulas, String(u.colIdx), "Outgoings", 111, u.colIdx, writeValue);
+    }
+
+    const split = splitEntityFormulasAndNotes({
+      entityType: "outgoing_item",
+      record: {
+        custom_formulas: customFormulas,
+        cell_notes: cellNotes,
+        field_formulas: existing?.field_formulas,
+        field_notes: existing?.field_notes,
+      },
+      tabName: "Outgoings",
+      colToYm: ymLookups.Outgoings.colToYm,
+    });
+
+    const payload = {
+      client_id: sbCtx.clientId,
+      client_name: sbCtx.clientName,
+      section: "making_up_cos",
+      sort_order: existing?.sort_order ?? 112,
+      sheet_row_num: 112,
+      name: existing?.name !== undefined ? existing.name : String(existing?.raw_scalars?.["0"] ?? ""),
+      vat_applicable: existing?.vat_applicable || "No",
+      invoice_timing: existing?.invoice_timing || "Curr",
+      payment_timing: existing?.payment_timing || "Curr",
+      delivery_pct: existing?.delivery_pct ?? 0,
+      is_hidden: false,
+      is_system_row: false,
+      monthly_amounts: monthlyMap,
+      monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(existing?.monthly_ym_amounts, convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm), ymLookups.Outgoings.ymToCol),
+      fy_totals: existing?.fy_totals || {},
+      raw_scalars: existing?.raw_scalars || {},
       custom_formulas: customFormulas,
       cell_notes: cellNotes,
-      field_formulas: existing?.field_formulas,
-      field_notes: existing?.field_notes,
-    },
-    tabName: "Outgoings",
-    colToYm: ymLookups.Outgoings.colToYm,
+      field_formulas: split.fieldFormulas,
+      field_notes: split.fieldNotes,
+    };
+
+    if (existing?.id) {
+      const { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id);
+      if (error) throw new Error(`Failed updating Making up CoS row 112: ${error.message}`);
+    } else {
+      const { error } = await supabase.from("pulse_outgoing_items").insert(payload);
+      if (error) throw new Error(`Failed inserting Making up CoS row 112: ${error.message}`);
+    }
+
+    const zeroedCols = resolvedUpdates.filter((u) => u.zero).map((u) => u.colIdx);
+    if (zeroedCols.length > 0) {
+      const { data: row111Existing } = await supabase
+        .from("pulse_outgoing_items")
+        .select("id, sheet_row_num, custom_formulas, cell_notes, field_formulas, field_notes")
+        .eq("client_id", sbCtx.clientId)
+        .eq("sheet_row_num", 111)
+        .maybeSingle();
+      if (row111Existing?.id) {
+        const cleaned = stripZeroedMakingUpCosPlaceholderNotes_(row111Existing, zeroedCols, ymLookups.Outgoings);
+        if (cleaned.changed) {
+          row111NotesChanged = true;
+          await supabase
+            .from("pulse_outgoing_items")
+            .update({
+              cell_notes: cleaned.cellNotes,
+              field_notes: cleaned.fieldNotes,
+            })
+            .eq("id", row111Existing.id);
+        }
+      }
+    }
+
+    await markClientRelationalInputsDirty(sbCtx.clientId);
   });
-
-  const payload = {
-    client_id: sbCtx.clientId,
-    client_name: sbCtx.clientName,
-    section: "making_up_cos",
-    sort_order: existing?.sort_order ?? 112,
-    sheet_row_num: 112,
-    name: existing?.name !== undefined ? existing.name : String(existing?.raw_scalars?.["0"] ?? ""),
-    vat_applicable: existing?.vat_applicable || "No",
-    invoice_timing: existing?.invoice_timing || "Curr",
-    payment_timing: existing?.payment_timing || "Curr",
-    delivery_pct: existing?.delivery_pct ?? 0,
-    is_hidden: false,
-    is_system_row: false,
-    monthly_amounts: monthlyMap,
-    monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(existing?.monthly_ym_amounts, convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm), ymLookups.Outgoings.ymToCol),
-    fy_totals: existing?.fy_totals || {},
-    raw_scalars: existing?.raw_scalars || {},
-    custom_formulas: customFormulas,
-    cell_notes: cellNotes,
-    field_formulas: split.fieldFormulas,
-    field_notes: split.fieldNotes,
-  };
-
-  if (existing?.id) {
-    const { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id);
-    if (error) throw new Error(`Failed updating Making up CoS row 112: ${error.message}`);
-  } else {
-    const { error } = await supabase.from("pulse_outgoing_items").insert(payload);
-    if (error) throw new Error(`Failed inserting Making up CoS row 112: ${error.message}`);
-  }
 
   const commitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], {
     skipPrimaryRelationalInputsSync: true,
     deferComparisonRecompute: true,
+    ...(row111NotesChanged ? { notesChangedTabs: ["Outgoings"] } : {}),
   });
 
-  // Read recalculated Row 111 (preferring fresh evaluated grid in blueprint_ast/shadow mode)
-  let recalculatedAmount = 0;
-  let recalculatedFormatted = "£0";
-  try {
-    let raw111 = commitRes?.grids?.Outgoings?.values?.[110]?.[colIdx];
-    if (raw111 === undefined) {
-      if (resolveStage2WriteMode_(sbCtx) === "pure_entity") {
+  // Read recalculated Row 111 across all affected columns cleanly
+  let m111 = {};
+  let bpValues = null;
+  if (!commitRes?.grids?.Outgoings?.values) {
+    if (resolveStage2WriteMode_(sbCtx) === "pure_entity") {
+      try {
         const { data: row111Rec } = await supabase
           .from("pulse_outgoing_items")
           .select("monthly_amounts, monthly_ym_amounts")
           .eq("client_id", sbCtx.clientId)
           .eq("sheet_row_num", 111)
           .maybeSingle();
-        const m111 = resolveSemanticMonthlyColMap_(row111Rec, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
-        raw111 = m111[String(colIdx)] ?? 0;
-      } else {
+        m111 = resolveSemanticMonthlyColMap_(row111Rec, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
+      } catch { }
+    } else {
+      try {
         const { data: bp } = await getLiveClientTabGrid_(sbCtx, "Outgoings");
-        raw111 = bp?.values_grid?.[110]?.[colIdx];
-      }
+        bpValues = bp?.values_grid || null;
+      } catch { }
     }
-    recalculatedAmount = parseNumericOrDefault_(raw111, 0);
-    recalculatedFormatted =
-      formatCellForDisplay("client", "Outgoings", 110, colIdx, raw111) ||
+  }
+
+  const cells = {};
+  let lastCell = {
+    colLetter: resolvedUpdates[0].cleanColLetter,
+    monthKey: resolvedUpdates[0].monthKey,
+    isZero: resolvedUpdates[0].zero,
+    overrideValue: resolvedUpdates[0].zero ? "Zero" : "",
+    amount: 0,
+    formatted: "£0",
+  };
+  for (const u of resolvedUpdates) {
+    let raw111 = commitRes?.grids?.Outgoings?.values?.[110]?.[u.colIdx];
+    if (raw111 === undefined) {
+      raw111 = bpValues ? bpValues?.[110]?.[u.colIdx] : (m111[String(u.colIdx)] ?? 0);
+    }
+    const recalculatedAmount = parseNumericOrDefault_(raw111, 0);
+    const recalculatedFormatted =
+      formatCellForDisplay("client", "Outgoings", 110, u.colIdx, raw111) ||
       (recalculatedAmount ? `£${Math.round(recalculatedAmount).toLocaleString("en-GB")}` : "£0");
-  } catch { }
+    const cellEntry = {
+      colLetter: u.cleanColLetter,
+      monthKey: u.monthKey,
+      isZero: u.zero,
+      overrideValue: u.zero ? "Zero" : "",
+      amount: recalculatedAmount,
+      formatted: recalculatedFormatted,
+    };
+    cells[u.cleanColLetter] = cellEntry;
+    lastCell = cellEntry;
+  }
 
   return {
     handled: true,
     clientName: sbCtx.clientName,
-    colLetter: cleanColLetter,
-    monthKey: ymLookups.Outgoings.colToYm.get(colIdx) || monthKey || null,
-    isZero: !!zero,
-    overrideValue: writeValue,
-    amount: recalculatedAmount,
-    formatted: recalculatedFormatted,
+    colLetter: lastCell.colLetter,
+    monthKey: lastCell.monthKey,
+    isZero: lastCell.isZero,
+    overrideValue: lastCell.overrideValue,
+    amount: lastCell.amount,
+    formatted: lastCell.formatted,
+    cells,
   };
 }
 
@@ -5169,114 +5343,141 @@ export async function setMakingUpCosTargetDirect({
   const formattedPct = `${cleanNum}%`;
 
   const supabase = getSupabaseAdmin();
-  const [ymLookups, { data: existing, error: fetchErr }] = await Promise.all([
-    loadClientYmLookups_(sbCtx, supabase),
-    supabase
-      .from("pulse_outgoing_items")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("sheet_row_num", 112)
-      .maybeSingle(),
-  ]);
-  if (fetchErr) throw new Error(`Failed loading Making up CoS row 112: ${fetchErr.message}`);
+  let ymLookups = null;
+  let row111NotesChanged = false;
+  await withMakingUpCosLock_(sbCtx.clientId, async () => {
+    const [loadedLookups, { data: existing, error: fetchErr }] = await Promise.all([
+      loadClientYmLookups_(sbCtx, supabase),
+      supabase
+        .from("pulse_outgoing_items")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("sheet_row_num", 112)
+        .maybeSingle(),
+    ]);
+    ymLookups = loadedLookups;
+    if (fetchErr) throw new Error(`Failed loading Making up CoS row 112: ${fetchErr.message}`);
 
-  const rawScalars = existing?.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
-  const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing || {}, {
-    entityType: "outgoing_item",
-    ymLookup: ymLookups.Outgoings,
-  });
-  applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", 111, 0, formattedPct);
+    const rawScalars = existing?.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
+    const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing || {}, {
+      entityType: "outgoing_item",
+      ymLookup: ymLookups.Outgoings,
+    });
+    applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", 111, 0, formattedPct);
 
-  const split = splitEntityFormulasAndNotes({
-    entityType: "outgoing_item",
-    record: {
+    const split = splitEntityFormulasAndNotes({
+      entityType: "outgoing_item",
+      record: {
+        custom_formulas: customFormulas,
+        cell_notes: cellNotes,
+        field_formulas: existing?.field_formulas,
+        field_notes: existing?.field_notes,
+      },
+      tabName: "Outgoings",
+      colToYm: ymLookups.Outgoings.colToYm,
+    });
+
+    const existingYmMap =
+      existing?.monthly_ym_amounts && Object.keys(existing.monthly_ym_amounts).length > 0
+        ? existing.monthly_ym_amounts
+        : convertColMapToYmMap(existing?.monthly_amounts || {}, ymLookups.Outgoings.colToYm);
+
+    const payload = {
+      client_id: sbCtx.clientId,
+      client_name: sbCtx.clientName,
+      section: "making_up_cos",
+      sort_order: existing?.sort_order ?? 112,
+      sheet_row_num: 112,
+      name: formattedPct,
+      vat_applicable: existing?.vat_applicable || "No",
+      invoice_timing: existing?.invoice_timing || "Curr",
+      payment_timing: existing?.payment_timing || "Curr",
+      delivery_pct: existing?.delivery_pct ?? 0,
+      is_hidden: false,
+      is_system_row: false,
+      monthly_amounts: existing?.monthly_amounts || {},
+      monthly_ym_amounts: existingYmMap,
+      fy_totals: existing?.fy_totals || {},
+      raw_scalars: rawScalars,
       custom_formulas: customFormulas,
       cell_notes: cellNotes,
-      field_formulas: existing?.field_formulas,
-      field_notes: existing?.field_notes,
-    },
-    tabName: "Outgoings",
-    colToYm: ymLookups.Outgoings.colToYm,
-  });
+      field_formulas: split.fieldFormulas,
+      field_notes: split.fieldNotes,
+    };
 
-  const existingYmMap =
-    existing?.monthly_ym_amounts && Object.keys(existing.monthly_ym_amounts).length > 0
-      ? existing.monthly_ym_amounts
-      : convertColMapToYmMap(existing?.monthly_amounts || {}, ymLookups.Outgoings.colToYm);
-
-  const payload = {
-    client_id: sbCtx.clientId,
-    client_name: sbCtx.clientName,
-    section: "making_up_cos",
-    sort_order: existing?.sort_order ?? 112,
-    sheet_row_num: 112,
-    name: formattedPct,
-    vat_applicable: existing?.vat_applicable || "No",
-    invoice_timing: existing?.invoice_timing || "Curr",
-    payment_timing: existing?.payment_timing || "Curr",
-    delivery_pct: existing?.delivery_pct ?? 0,
-    is_hidden: false,
-    is_system_row: false,
-    monthly_amounts: existing?.monthly_amounts || {},
-    monthly_ym_amounts: existingYmMap,
-    fy_totals: existing?.fy_totals || {},
-    raw_scalars: rawScalars,
-    custom_formulas: customFormulas,
-    cell_notes: cellNotes,
-    field_formulas: split.fieldFormulas,
-    field_notes: split.fieldNotes,
-  };
-
-  if (existing?.id) {
-    const { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id);
-    if (error) throw new Error(`Failed updating Making up CoS target: ${error.message}`);
-  } else {
-    const { error } = await supabase.from("pulse_outgoing_items").insert(payload);
-    if (error) throw new Error(`Failed inserting Making up CoS target: ${error.message}`);
-  }
-
-  if (cleanNum > 0) {
-    const { data: row111Existing, error: row111ReadErr } = await supabase
-      .from("pulse_outgoing_items")
-      .select("id")
-      .eq("client_id", sbCtx.clientId)
-      .eq("sheet_row_num", 111)
-      .maybeSingle();
-    if (row111ReadErr) throw new Error(`Failed checking Making up CoS row 111: ${row111ReadErr.message}`);
-    if (!row111Existing?.id) {
-      const { error: row111InsErr } = await supabase.from("pulse_outgoing_items").insert({
-        client_id: sbCtx.clientId,
-        client_name: sbCtx.clientName,
-        section: "making_up_cos",
-        sort_order: 111,
-        sheet_row_num: 111,
-        name: `Making up CoS to ${cleanNum}%`,
-        vat_applicable: "Yes",
-        invoice_timing: "Curr",
-        payment_timing: "Next",
-        delivery_pct: 1,
-        is_hidden: false,
-        is_system_row: true,
-        monthly_amounts: {},
-        monthly_ym_amounts: {},
-        fy_totals: {},
-        raw_scalars: {},
-        custom_formulas: {},
-        cell_notes: {},
-        field_formulas: {},
-        field_notes: {},
-      });
-      if (row111InsErr) throw new Error(`Failed inserting Making up CoS row 111: ${row111InsErr.message}`);
+    if (existing?.id) {
+      const { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id);
+      if (error) throw new Error(`Failed updating Making up CoS target: ${error.message}`);
+    } else {
+      const { error } = await supabase.from("pulse_outgoing_items").insert(payload);
+      if (error) throw new Error(`Failed inserting Making up CoS target: ${error.message}`);
     }
-  }
 
-  await upsertTenantKeyInfo(sbCtx, { making_up_cos_pct: cleanNum / 100 }, { supabase }).catch((e) =>
-    console.warn("[setMakingUpCosTargetDirect] tenant_key_info sync warning:", e.message)
-  );
+    if (cleanNum > 0) {
+      const { data: row111Existing, error: row111ReadErr } = await supabase
+        .from("pulse_outgoing_items")
+        .select("id")
+        .eq("client_id", sbCtx.clientId)
+        .eq("sheet_row_num", 111)
+        .maybeSingle();
+      if (row111ReadErr) throw new Error(`Failed checking Making up CoS row 111: ${row111ReadErr.message}`);
+      if (!row111Existing?.id) {
+        const { error: row111InsErr } = await supabase.from("pulse_outgoing_items").insert({
+          client_id: sbCtx.clientId,
+          client_name: sbCtx.clientName,
+          section: "making_up_cos",
+          sort_order: 111,
+          sheet_row_num: 111,
+          name: `Making up CoS to ${cleanNum}%`,
+          vat_applicable: "Yes",
+          invoice_timing: "Curr",
+          payment_timing: "Next",
+          delivery_pct: 1,
+          is_hidden: false,
+          is_system_row: true,
+          monthly_amounts: {},
+          monthly_ym_amounts: {},
+          fy_totals: {},
+          raw_scalars: {},
+          custom_formulas: {},
+          cell_notes: {},
+          field_formulas: {},
+          field_notes: {},
+        });
+        if (row111InsErr) throw new Error(`Failed inserting Making up CoS row 111: ${row111InsErr.message}`);
+      }
+    } else {
+      const { data: row111Existing } = await supabase
+        .from("pulse_outgoing_items")
+        .select("id, sheet_row_num, custom_formulas, cell_notes, field_formulas, field_notes")
+        .eq("client_id", sbCtx.clientId)
+        .eq("sheet_row_num", 111)
+        .maybeSingle();
+      if (row111Existing?.id) {
+        const cleaned = stripZeroedMakingUpCosPlaceholderNotes_(row111Existing, null, ymLookups.Outgoings);
+        if (cleaned.changed) {
+          row111NotesChanged = true;
+          await supabase
+            .from("pulse_outgoing_items")
+            .update({
+              cell_notes: cleaned.cellNotes,
+              field_notes: cleaned.fieldNotes,
+            })
+            .eq("id", row111Existing.id);
+        }
+      }
+    }
+
+    await upsertTenantKeyInfo(sbCtx, { making_up_cos_pct: cleanNum / 100 }, { supabase }).catch((e) =>
+      console.warn("[setMakingUpCosTargetDirect] tenant_key_info sync warning:", e.message)
+    );
+    await markClientRelationalInputsDirty(sbCtx.clientId);
+  });
 
   const commitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], {
     skipPrimaryRelationalInputsSync: true,
     deferComparisonRecompute: true,
+    ...(row111NotesChanged ? { notesChangedTabs: ["Outgoings"] } : {}),
   });
 
   // Read recalculated rows 111 & 112 (preferring fresh evaluated grid in blueprint_ast/shadow mode)

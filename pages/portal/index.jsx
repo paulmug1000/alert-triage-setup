@@ -31,6 +31,7 @@ import {
   subscribeClientDataChanged,
   doesSyncEventMatchClient,
 } from "../../utils/clientDataSync";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 const PORTAL_FETCH_TIMEOUT_MS = process.env.NODE_ENV === "development" ? 60000 : 15000;
 const PORTAL_KEYDATA_TIMEOUT_MS = process.env.NODE_ENV === "development" ? 60000 : 20000;
@@ -827,7 +828,7 @@ export default function PortalPage({
     const readyForSilentKeyData =
       (["dashboard", "ytd"].includes(activeView) && Boolean(performanceData) && !loadingPerformance && !loadingPayload) ||
       (activeView === "cash" && Boolean(cashflowData) && !loadingCashflow) ||
-      (activeView === "budgetVariance" && Boolean(performanceData && budgetData) && !loadingPerformance && !loadingBudget);
+      (["viewBudget", "budgetVariance"].includes(activeView) && Boolean(performanceData && budgetData) && !loadingPerformance && !loadingBudget);
 
     if (readyForSilentKeyData && !keyData && !loadingKeyData && !keyDataError) {
       fetchKeyData(selectedClient, false, true);
@@ -859,28 +860,33 @@ export default function PortalPage({
   }, []);
 
   const handleRefreshPayload = () => {
-    if (selectedClient) {
-      fetchPayload(selectedClient, true);
-      fetchKeyData(selectedClient, true);
+    const activeClient = selectedClientRef.current || selectedClient;
+    if (activeClient) {
+      fetchPayload(activeClient, true);
+      fetchKeyData(activeClient, true, Boolean(dataStateRef.current.keyData));
+      refreshLoadedSiblingDatasets(activeClient, new Set(["payload", "keyData"]));
     }
   };
 
   const handleRefreshPerformance = () => {
-    if (selectedClient) {
-      const clientSnapshot = selectedClient;
-      fetchPerformance(clientSnapshot, true);
+    const activeClient = selectedClientRef.current || selectedClient;
+    if (activeClient) {
+      fetchPerformance(activeClient, true);
       setTimeout(() => {
-        if (activeClientIdRef.current === clientSnapshot.clientId) {
-          fetchKeyData(clientSnapshot, true, true);
+        if (activeClientIdRef.current === activeClient.clientId) {
+          fetchKeyData(activeClient, true, true);
         }
       }, 150);
+      refreshLoadedSiblingDatasets(activeClient, new Set(["performance", "keyData"]));
     }
   };
 
   const handleRefreshCashflow = () => {
-    if (selectedClient) {
-      fetchCashflow(selectedClient, true);
-      fetchKeyData(selectedClient, true);
+    const activeClient = selectedClientRef.current || selectedClient;
+    if (activeClient) {
+      fetchCashflow(activeClient, true);
+      fetchKeyData(activeClient, true, Boolean(dataStateRef.current.keyData));
+      refreshLoadedSiblingDatasets(activeClient, new Set(["cashflow", "keyData"]));
     }
   };
 
@@ -1312,16 +1318,71 @@ export default function PortalPage({
     };
   }, [hasHomeFullyLoaded, currentClientId, fetchKeyData, fetchCashflow, fetchBudget]);
 
+  const refreshLoadedSiblingDatasets = useCallback((activeClient, primarySet = new Set()) => {
+    if (!activeClient?.clientId) return;
+    const s = dataStateRef.current;
+    if (!primarySet.has("payload")) {
+      fetchPayload(activeClient, true, true);
+    }
+    if (!primarySet.has("performance")) {
+      if (s.performanceData) fetchPerformance(activeClient, true, true);
+      else datasetFetchedAtRef.current.performance = 0;
+    }
+    if (!primarySet.has("keyData")) {
+      if (s.keyData) fetchKeyData(activeClient, true, true);
+      else datasetFetchedAtRef.current.keyData = 0;
+    }
+    if (!primarySet.has("cashflow")) {
+      if (s.cashflowData) fetchCashflow(activeClient, true, true);
+      else datasetFetchedAtRef.current.cashflow = 0;
+    }
+    if (!primarySet.has("budget")) {
+      if (s.budgetData) fetchBudget(activeClient, true, true);
+      else datasetFetchedAtRef.current.budget = 0;
+    }
+    if (!primarySet.has("invoices")) {
+      if (s.invoicesData) fetchInvoices(activeClient, true, true);
+      else {
+        setInvoicesData(null);
+        datasetFetchedAtRef.current.invoices = 0;
+      }
+    }
+    if (!primarySet.has("directCosts")) {
+      if (s.directCostsData) fetchDirectCosts(activeClient, true, true);
+      else {
+        setDirectCostsData(null);
+        datasetFetchedAtRef.current.directCosts = 0;
+      }
+    }
+    if (!primarySet.has("leadSource")) {
+      if (s.leadSourceData) fetchLeadSourceAnalysis(activeClient, true, true);
+      else datasetFetchedAtRef.current.leadSource = 0;
+    }
+    emitPortalClientSync(activeClient, ["all"]);
+  }, [
+    fetchPayload,
+    fetchPerformance,
+    fetchKeyData,
+    fetchCashflow,
+    fetchBudget,
+    fetchInvoices,
+    fetchDirectCosts,
+    fetchLeadSourceAnalysis,
+    emitPortalClientSync,
+  ]);
+
   const handleRefreshBudget = () => {
-    if (selectedClient) {
-      fetchBudget(selectedClient, true);
-      fetchPerformance(selectedClient, true);
-      fetchKeyData(selectedClient, true);
+    const activeClient = selectedClientRef.current || selectedClient;
+    if (activeClient) {
+      fetchBudget(activeClient, true);
+      fetchPerformance(activeClient, true);
+      fetchKeyData(activeClient, true);
+      refreshLoadedSiblingDatasets(activeClient, new Set(["budget", "performance", "keyData"]));
     }
   };
 
   // Shared silent refresh helper for the active view (used by 60s poll, focus/visibilitychange, and cross-tab sync)
-  const triggerSilentRefreshForCurrentView = useCallback((clientOverride = null) => {
+  const triggerSilentRefreshForCurrentView = useCallback((clientOverride = null, options = {}) => {
     const client = clientOverride || selectedClientRef.current;
     if (!client?.clientId) return;
     // Avoid interrupting active inline edits or open modal workflows during background polls
@@ -1333,31 +1394,35 @@ export default function PortalPage({
         return;
       }
     }
+    const shouldBypass = Boolean(options?.forceBypass || pendingCrossTabSyncRef.current);
     pendingCrossTabSyncRef.current = false;
     lastAutoRefreshAtRef.current = Date.now();
     const currentView = activeViewRef.current;
-    fetchPayload(client, false, true);
+    fetchPayload(client, shouldBypass, true);
 
-    if (["dashboard", "ytd", "perfBreakdown", "scenarios"].includes(currentView)) {
-      fetchPerformance(client, false, true);
+    if (["dashboard", "ytd", "perfBreakdown", "scenarios", "viewBudget", "budgetVariance", "nbtofind"].includes(currentView)) {
+      fetchPerformance(client, shouldBypass, true);
     }
     if (["cash", "cashBreakdown", "scenarios"].includes(currentView)) {
-      fetchCashflow(client, false, true);
+      fetchCashflow(client, shouldBypass, true);
     }
-    if (["month", "dashboard", "ytd", "cash", "jobs", "commissions", "contractors", "expenses", "salaries", "dividends", "nbtofind", "cashBreakdown", "scenarios", "perfBreakdown"].includes(currentView)) {
-      fetchKeyData(client, false, true);
+    if (["month", "dashboard", "ytd", "cash", "jobs", "commissions", "contractors", "expenses", "salaries", "dividends", "nbtofind", "cashBreakdown", "scenarios", "perfBreakdown", "viewBudget", "budgetVariance"].includes(currentView)) {
+      fetchKeyData(client, shouldBypass, true);
     }
     if (currentView === "invoices") {
-      fetchInvoices(client, false, true);
+      fetchInvoices(client, shouldBypass, true);
     }
     if (currentView === "passthrough" || currentView === "contractors") {
-      fetchDirectCosts(client, false, true);
+      fetchDirectCosts(client, shouldBypass, true);
     }
     if (["viewBudget", "budgetVariance"].includes(currentView)) {
-      fetchBudget(client, false, true);
+      fetchBudget(client, shouldBypass, true);
     }
     if (currentView === "leadSourceAnalysis") {
-      fetchLeadSourceAnalysis(client, false, true);
+      fetchLeadSourceAnalysis(client, shouldBypass, true);
+    }
+    if (currentView === "commissions" && shouldBypass) {
+      setCommissionsReloadTick((t) => t + 1);
     }
   }, [fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchInvoices, fetchDirectCosts, fetchBudget, fetchLeadSourceAnalysis]);
 
@@ -1388,8 +1453,9 @@ export default function PortalPage({
       if (typeof document !== "undefined" && document.visibilityState !== "visible") {
         return;
       }
-      if (pendingCrossTabSyncRef.current || Date.now() - lastAutoRefreshAtRef.current >= 60000) {
-        triggerSilentRefreshForCurrentView(selectedClient);
+      const hadPendingSync = pendingCrossTabSyncRef.current;
+      if (hadPendingSync || Date.now() - lastAutoRefreshAtRef.current >= 60000) {
+        triggerSilentRefreshForCurrentView(selectedClient, { forceBypass: hadPendingSync });
       }
     };
 
@@ -1422,7 +1488,7 @@ export default function PortalPage({
         if (debounceTimer) clearTimeout(debounceTimer);
         debounceTimer = setTimeout(() => {
           debounceTimer = null;
-          triggerSilentRefreshForCurrentView();
+          triggerSilentRefreshForCurrentView(null, { forceBypass: true });
         }, 250);
       } else {
         pendingCrossTabSyncRef.current = true;
@@ -1471,6 +1537,9 @@ export default function PortalPage({
       if (s.keyData && isStale("keyData")) fetchKeyData(client, false, true);
     } else if (["jobs", "contractors", "expenses", "salaries", "dividends", "nbtofind", "commissions"].includes(activeView)) {
       if (s.keyData && isStale("keyData")) fetchKeyData(client, false, true);
+      if (activeView === "nbtofind" && s.performanceData && isStale("performance")) {
+        fetchPerformance(client, false, true);
+      }
       if (activeView === "contractors" && s.directCostsData && isStale("directCosts")) {
         fetchDirectCosts(client, false, true);
       }
@@ -2536,6 +2605,178 @@ export default function PortalPage({
           onReset={() => handleSelectView("month")}
         >
         <>
+          {(() => {
+            if (!selectedClient) return null;
+            const refreshStateByView = {
+              month: {
+                hasData: Boolean(payload),
+                isLoading: loadingPayload || loadingPerformance,
+                error: payloadError || perfError,
+                onRetry: handleRefreshPayload,
+              },
+              dashboard: {
+                hasData: Boolean(performanceData),
+                isLoading: loadingPerformance,
+                error: perfError,
+                onRetry: handleRefreshPerformance,
+              },
+              ytd: {
+                hasData: Boolean(performanceData),
+                isLoading: loadingPerformance,
+                error: perfError,
+                onRetry: handleRefreshPerformance,
+              },
+              perfBreakdown: {
+                hasData: Boolean(performanceData),
+                isLoading: loadingPerformance || loadingKeyData,
+                error: perfError || keyDataError,
+                onRetry: handleRefreshPerformance,
+              },
+              cash: {
+                hasData: Boolean(cashflowData),
+                isLoading: loadingCashflow,
+                error: cashError,
+                onRetry: handleRefreshCashflow,
+              },
+              cashBreakdown: {
+                hasData: Boolean(cashflowData),
+                isLoading: loadingCashflow || loadingKeyData,
+                error: cashError || keyDataError,
+                onRetry: handleRefreshCashflow,
+              },
+              jobs: {
+                hasData: Boolean(keyData),
+                isLoading: loadingKeyData,
+                error: keyDataError,
+                onRetry: handleRefreshKeyData,
+              },
+              invoices: {
+                hasData: Boolean(invoicesData),
+                isLoading: loadingInvoices,
+                error: invoicesError,
+                onRetry: handleRefreshInvoices,
+              },
+              passthrough: {
+                hasData: Boolean(directCostsData),
+                isLoading: loadingDirectCosts,
+                error: directCostsError,
+                onRetry: handleRefreshDirectCosts,
+              },
+              contractors: {
+                hasData: Boolean(keyData),
+                isLoading: loadingKeyData || loadingDirectCosts,
+                error: keyDataError || directCostsError,
+                onRetry: handleRefreshKeyData,
+              },
+              expenses: {
+                hasData: Boolean(keyData),
+                isLoading: loadingKeyData,
+                error: keyDataError,
+                onRetry: handleRefreshKeyData,
+              },
+              salaries: {
+                hasData: Boolean(keyData),
+                isLoading: loadingKeyData,
+                error: keyDataError,
+                onRetry: handleRefreshKeyData,
+              },
+              nbtofind: {
+                hasData: Boolean(keyData),
+                isLoading: loadingKeyData || loadingPerformance,
+                error: keyDataError || perfError,
+                onRetry: handleRefreshKeyData,
+              },
+              viewBudget: {
+                hasData: Boolean(budgetData),
+                isLoading: loadingBudget || loadingPerformance,
+                error: budgetError || perfError,
+                onRetry: handleRefreshBudget,
+              },
+              budgetVariance: {
+                hasData: Boolean(budgetData),
+                isLoading: loadingBudget || loadingPerformance,
+                error: budgetError || perfError,
+                onRetry: handleRefreshBudget,
+              },
+              scenarios: {
+                hasData: Boolean(performanceData),
+                isLoading: loadingPerformance || loadingKeyData,
+                error: perfError || keyDataError,
+                onRetry: () => {
+                  const activeClient = selectedClientRef.current || selectedClient;
+                  if (activeClient) {
+                    fetchPerformance(activeClient, true);
+                    fetchKeyData(activeClient, true);
+                    fetchCashflow(activeClient, true);
+                    refreshLoadedSiblingDatasets(activeClient, new Set(["performance", "keyData", "cashflow"]));
+                  }
+                },
+              },
+              leadSourceAnalysis: {
+                hasData: Boolean(leadSourceData),
+                isLoading: loadingLeadSource,
+                error: leadSourceError,
+                onRetry: () => {
+                  const activeClient = selectedClientRef.current || selectedClient;
+                  if (activeClient) {
+                    fetchLeadSourceAnalysis(activeClient, true);
+                    refreshLoadedSiblingDatasets(activeClient, new Set(["leadSource"]));
+                  }
+                },
+              },
+            };
+            const failure = refreshStateByView[activeView];
+            if (!failure || !failure.hasData || !failure.error || failure.isLoading) return null;
+            const cleanErr = user?.isAdmin ? String(failure.error) : sanitizeSpreadsheetTerms(String(failure.error));
+            return (
+              <div
+                role="alert"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "12px",
+                  flexWrap: "wrap",
+                  padding: "10px 14px",
+                  marginBottom: "12px",
+                  borderRadius: "8px",
+                  background: "#fef2f2",
+                  border: "1px solid #fecaca",
+                  color: "#991b1b",
+                  fontSize: "0.875rem",
+                  fontFamily: "var(--font-pulse-sans)",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flex: "1 1 260px" }}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true">
+                    <circle cx="12" cy="12" r="10" />
+                    <line x1="12" y1="8" x2="12" y2="12" />
+                    <line x1="12" y1="16" x2="12.01" y2="16" />
+                  </svg>
+                  <span style={{ lineHeight: 1.4 }}>
+                    <strong>Unable to refresh latest figures</strong> — showing previously loaded data ({cleanErr}).
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={failure.onRetry}
+                  style={{
+                    background: "#ffffff",
+                    color: "#991b1b",
+                    border: "1px solid #fca5a5",
+                    borderRadius: "6px",
+                    padding: "5px 12px",
+                    fontSize: "0.8125rem",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  Try again
+                </button>
+              </div>
+            );
+          })()}
           {activeView === "month" && (
             <MonthView
               clientName={resolvedHeaderClientName || "Client"}
@@ -2944,10 +3185,12 @@ export default function PortalPage({
                   isLoading={loadingPerformance || loadingKeyData}
                   error={perfError || keyDataError}
                   onRefresh={() => {
-                    if (selectedClient) {
-                      fetchPerformance(selectedClient, true);
-                      fetchKeyData(selectedClient, true);
-                      fetchCashflow(selectedClient, true);
+                    const activeClient = selectedClientRef.current || selectedClient;
+                    if (activeClient) {
+                      fetchPerformance(activeClient, true);
+                      fetchKeyData(activeClient, true);
+                      fetchCashflow(activeClient, true);
+                      refreshLoadedSiblingDatasets(activeClient, new Set(["performance", "keyData", "cashflow"]));
                     }
                   }}
                   isSenior={isSeniorRestricted}
@@ -2967,7 +3210,11 @@ export default function PortalPage({
                   isLoading={loadingLeadSource}
                   error={leadSourceError}
                   onRefresh={() => {
-                    if (selectedClient) fetchLeadSourceAnalysis(selectedClient, true);
+                    const activeClient = selectedClientRef.current || selectedClient;
+                    if (activeClient) {
+                      fetchLeadSourceAnalysis(activeClient, true);
+                      refreshLoadedSiblingDatasets(activeClient, new Set(["leadSource"]));
+                    }
                   }}
                   isAdmin={Boolean(user?.isAdmin)}
                 />

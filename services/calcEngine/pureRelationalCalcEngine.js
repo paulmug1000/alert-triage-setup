@@ -18,8 +18,10 @@
  * ============================================================================
  */
 
+import crypto from "node:crypto";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { getSupabaseAdmin } from "../supabaseClient.js";
+import { redisClient, ensureRedisConnected } from "../redisClient.js";
 import { checkStage3SchemaStatus, serializeOutgoingPeriodTransactionsJson } from "../stage3SchemaStatus.js";
 import { checkStage5SchemaStatus } from "../stage5SchemaStatus.js";
 import { checkEmployeeAdjustmentsSchemaStatus } from "../employeeAdjustmentsSchemaStatus.js";
@@ -75,6 +77,131 @@ import {
   hasAnyBudgetTargetFy,
   resolveEffectiveMonthlyTargets,
 } from "../../utils/clientTargetsHelper.js";
+
+const RECALC_DIRTY_SEQ_PREFIX = "pulse:recalc_dirty_seq:";
+const RECALC_CLEAN_SEQ_PREFIX = "pulse:recalc_clean_seq:";
+const RECALC_DIRTY_TS_PREFIX = "pulse:recalc_dirty_ts:";
+const RECALC_LOCK_PREFIX = "pulse:recalc_lock:";
+
+const _localDirtySeqByClient = new Map();
+const _localCleanSeqByClient = new Map();
+const _localDirtyTsByClient = new Map();
+const _inFlightPersistRecalcByClient = new Map();
+const _pendingPersistRecalcByClient = new Map();
+
+export function mergeDirtyDomains_(a, b) {
+  if (!Array.isArray(a) || a.length === 0 || !Array.isArray(b) || b.length === 0) {
+    return null;
+  }
+  return [...new Set([...a, ...b])];
+}
+
+export async function markClientRelationalInputsDirty(clientId) {
+  const cid = String(clientId || "").trim();
+  if (!cid) return 0;
+  const nextLocal = (_localDirtySeqByClient.get(cid) || 0) + 1;
+  _localDirtySeqByClient.set(cid, nextLocal);
+  _localDirtyTsByClient.set(cid, Date.now());
+  import("../metricSeriesService.js")
+    .then(({ invalidateClientMetricSeriesCache }) => invalidateClientMetricSeriesCache(cid))
+    .catch(() => {});
+  try {
+    if (!redisClient?.isOpen) {
+      await ensureRedisConnected(200).catch(() => false);
+    }
+    if (redisClient?.isOpen) {
+      const rSeq = await redisClient.incr(`${RECALC_DIRTY_SEQ_PREFIX}${cid}`);
+      await Promise.all([
+        redisClient.expire(`${RECALC_DIRTY_SEQ_PREFIX}${cid}`, 86400),
+        redisClient.set(`${RECALC_DIRTY_TS_PREFIX}${cid}`, String(Date.now()), { EX: 86400 }),
+      ]).catch(() => {});
+      if (Number.isFinite(Number(rSeq)) && Number(rSeq) > nextLocal) {
+        _localDirtySeqByClient.set(cid, Number(rSeq));
+      }
+    }
+  } catch { }
+  return _localDirtySeqByClient.get(cid) || nextLocal;
+}
+
+export async function isClientMetricSeriesDirty(clientId) {
+  const cid = String(clientId || "").trim();
+  if (!cid) return false;
+  let dirtySeq = _localDirtySeqByClient.get(cid) || 0;
+  let cleanSeq = _localCleanSeqByClient.get(cid) || 0;
+  try {
+    if (!redisClient?.isOpen) {
+      await ensureRedisConnected(200).catch(() => false);
+    }
+    if (redisClient?.isOpen) {
+      const [rDirty, rClean] = await Promise.all([
+        redisClient.get(`${RECALC_DIRTY_SEQ_PREFIX}${cid}`),
+        redisClient.get(`${RECALC_CLEAN_SEQ_PREFIX}${cid}`),
+      ]);
+      if (rDirty !== null) dirtySeq = Math.max(dirtySeq, Number(rDirty) || 0);
+      if (rClean !== null) cleanSeq = Math.max(cleanSeq, Number(rClean) || 0);
+    }
+  } catch { }
+  return dirtySeq > cleanSeq;
+}
+
+async function readCurrentRecalcSeqs_(cid) {
+  let dirtySeq = _localDirtySeqByClient.get(cid) || 0;
+  let cleanSeq = _localCleanSeqByClient.get(cid) || 0;
+  try {
+    if (redisClient?.isOpen) {
+      const [rDirty, rClean] = await Promise.all([
+        redisClient.get(`${RECALC_DIRTY_SEQ_PREFIX}${cid}`),
+        redisClient.get(`${RECALC_CLEAN_SEQ_PREFIX}${cid}`),
+      ]);
+      if (rDirty !== null) dirtySeq = Math.max(dirtySeq, Number(rDirty) || 0);
+      if (rClean !== null) cleanSeq = Math.max(cleanSeq, Number(rClean) || 0);
+    }
+  } catch { }
+  return { dirtySeq, cleanSeq };
+}
+
+async function markClientRelationalInputsClean_(cid, targetSeq) {
+  if (!cid) return;
+  const seqNum = Number(targetSeq) || 0;
+  const nextLocal = Math.max(_localCleanSeqByClient.get(cid) || 0, seqNum);
+  _localCleanSeqByClient.set(cid, nextLocal);
+  try {
+    if (redisClient?.isOpen) {
+      const existing = Number(await redisClient.get(`${RECALC_CLEAN_SEQ_PREFIX}${cid}`)) || 0;
+      const finalSeq = Math.max(existing, nextLocal);
+      if (finalSeq > 0) {
+        await redisClient.set(`${RECALC_CLEAN_SEQ_PREFIX}${cid}`, String(finalSeq), { EX: 86400 });
+        _localCleanSeqByClient.set(cid, finalSeq);
+      }
+    }
+  } catch { }
+}
+
+async function acquireClientRecalcRedisLock_(cid) {
+  if (!cid || !redisClient?.isOpen) return null;
+  const lockKey = `${RECALC_LOCK_PREFIX}${cid}`;
+  const token = crypto.randomUUID();
+  for (let attempt = 0; attempt < 80; attempt++) {
+    try {
+      const acquired = await redisClient.set(lockKey, token, { NX: true, EX: 45 });
+      if (acquired === "OK") return { lockKey, token };
+    } catch {
+      return null;
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return null;
+}
+
+async function releaseClientRecalcRedisLock_(lockHandle) {
+  if (!lockHandle || !redisClient?.isOpen) return;
+  try {
+    const current = await redisClient.get(lockHandle.lockKey);
+    if (current === lockHandle.token) {
+      await redisClient.del(lockHandle.lockKey);
+    }
+  } catch { }
+}
 
 if (typeof window !== "undefined") {
   throw new Error("calcEngine/pureRelationalCalcEngine.js is server-only and must not be imported in client code.");
@@ -3117,8 +3244,90 @@ async function persistStage5ContinuousArtifacts_({
  * Executes pure relational calculation for `clientId` and optionally persists updated rows
  * back to `pulse_metric_series`, `pulse_job_period_recognitions`, `pulse_calc_dag_states`,
  * plus 3-FY Sheet Bridge compatibility tables.
+ *
+ * When `persist` is true, per-client calls serialize and coalesce overlapping runs so
+ * rapid multi-cell mutations converge cleanly on the latest inputs without out-of-order SQL writes.
  */
-export async function recalculateClientPureRelational({
+export async function recalculateClientPureRelational(opts = {}) {
+  const cid = String(opts?.clientId || "").trim();
+  if (!opts?.persist || !cid) {
+    return executeRecalculateClientPureRelational_(opts);
+  }
+
+  if (_inFlightPersistRecalcByClient.has(cid)) {
+    const existing = _pendingPersistRecalcByClient.get(cid);
+    if (existing) {
+      const cur = existing.mergedOpts;
+      existing.mergedOpts = {
+        ...cur,
+        ...(opts.clientName ? { clientName: opts.clientName } : {}),
+        ...(opts.asOfDate !== undefined ? { asOfDate: opts.asOfDate } : {}),
+        ...(opts.useStoredRollupDate !== undefined ? { useStoredRollupDate: opts.useStoredRollupDate } : {}),
+        ...(opts.salariesSummaryOverrides !== undefined ? { salariesSummaryOverrides: opts.salariesSummaryOverrides } : {}),
+        ...(opts.rollingHorizon !== undefined ? { rollingHorizon: opts.rollingHorizon } : {}),
+        ...(opts.fyCount !== undefined ? { fyCount: opts.fyCount } : {}),
+        ...(opts.forwardYearsAfterCurrent !== undefined ? { forwardYearsAfterCurrent: opts.forwardYearsAfterCurrent } : {}),
+        ...(opts.readConcurrency !== undefined ? { readConcurrency: opts.readConcurrency } : {}),
+        ...(opts.writeConcurrency !== undefined ? { writeConcurrency: opts.writeConcurrency } : {}),
+        dirtyDomains: mergeDirtyDomains_(cur.dirtyDomains, opts.dirtyDomains),
+        skipCommissionsSync: Boolean(cur.skipCommissionsSync) && Boolean(opts.skipCommissionsSync),
+        forceRefreshHeaders: Boolean(cur.forceRefreshHeaders) || Boolean(opts.forceRefreshHeaders),
+        persist: true,
+      };
+      return existing.promise;
+    }
+
+    let resolvePending;
+    let rejectPending;
+    const pendingPromise = new Promise((resolve, reject) => {
+      resolvePending = resolve;
+      rejectPending = reject;
+    });
+    _pendingPersistRecalcByClient.set(cid, {
+      mergedOpts: { ...opts, persist: true },
+      promise: pendingPromise,
+      resolve: resolvePending,
+      reject: rejectPending,
+    });
+    return pendingPromise;
+  }
+
+  let resolveInitial;
+  let rejectInitial;
+  const initialPromise = new Promise((resolve, reject) => {
+    resolveInitial = resolve;
+    rejectInitial = reject;
+  });
+
+  const runnerPromise = (async () => {
+    try {
+      const firstRes = await executeRecalculateClientPureRelational_(opts);
+      resolveInitial(firstRes);
+    } catch (err) {
+      rejectInitial(err);
+    }
+
+    while (_pendingPersistRecalcByClient.has(cid)) {
+      const nextEntry = _pendingPersistRecalcByClient.get(cid);
+      _pendingPersistRecalcByClient.delete(cid);
+      try {
+        const nextRes = await executeRecalculateClientPureRelational_(nextEntry.mergedOpts);
+        nextEntry.resolve(nextRes);
+      } catch (err) {
+        nextEntry.reject(err);
+      }
+    }
+  })().finally(() => {
+    if (_inFlightPersistRecalcByClient.get(cid) === runnerPromise) {
+      _inFlightPersistRecalcByClient.delete(cid);
+    }
+  });
+
+  _inFlightPersistRecalcByClient.set(cid, runnerPromise);
+  return initialPromise;
+}
+
+async function executeRecalculateClientPureRelational_({
   clientId,
   clientName = "",
   persist = false,
@@ -3137,6 +3346,8 @@ export async function recalculateClientPureRelational({
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase admin client unavailable.");
 
+  const lockHandle = persist ? await acquireClientRecalcRedisLock_(clientId) : null;
+  try {
   let effectiveDirtyDomains = dirtyDomains;
   let commSyncDirtyDomains = [];
   const COMMISSION_TRIGGER_DOMAINS = new Set(["confirmed", "pipeline", "salaries", "outgoings"]);
@@ -3159,6 +3370,7 @@ export async function recalculateClientPureRelational({
     }
   }
 
+  const { dirtySeq: observedDirtySeq } = persist ? await readCurrentRecalcSeqs_(clientId) : { dirtySeq: 0 };
   const inputs = await loadPureRelationalInputs(supabase, clientId, { dirtyDomains: effectiveDirtyDomains });
   const stage5Status =
     inputs._stage5SchemaStatus ||
@@ -4202,26 +4414,31 @@ export async function recalculateClientPureRelational({
       }
     : null;
 
-  const stage5StatsPromise = stage5Status.stage5Ready
-    ? persistStage5ContinuousArtifacts_({
-        supabase,
-        clientId,
-        clientName: resolvedName,
-        scenarioId: "base",
-        inputs,
-        result,
-        closure,
-        nowIso,
-        readConcurrency,
-        writeConcurrency,
-      })
-    : Promise.resolve({
-        metricSeriesUpserted: 0,
-        metricSeriesDeleted: 0,
-        jobRecognitionsUpserted: 0,
-        jobRecognitionsDeleted: 0,
-        dagStateUpdated: false,
-      });
+  const { cleanSeq: latestCleanSeq } = await readCurrentRecalcSeqs_(clientId);
+  const supersededByNewerRun = Boolean(observedDirtySeq > 0 && latestCleanSeq > observedDirtySeq);
+
+  const stage5StatsPromise =
+    stage5Status.stage5Ready && !supersededByNewerRun
+      ? persistStage5ContinuousArtifacts_({
+          supabase,
+          clientId,
+          clientName: resolvedName,
+          scenarioId: "base",
+          inputs,
+          result,
+          closure,
+          nowIso,
+          readConcurrency,
+          writeConcurrency,
+        })
+      : Promise.resolve({
+          metricSeriesUpserted: 0,
+          metricSeriesDeleted: 0,
+          jobRecognitionsUpserted: 0,
+          jobRecognitionsDeleted: 0,
+          dagStateUpdated: false,
+          skippedSuperseded: supersededByNewerRun,
+        });
 
   const [, , , , , stage5Stats] = await Promise.all([
     upsertInChunks_(supabase, "pulse_job_monthly_rollups", rollupUpserts, "client_id,month_index", {
@@ -4601,6 +4818,10 @@ export async function recalculateClientPureRelational({
     }
   }
 
+  if (!supersededByNewerRun && stage5Stats?.dagStateUpdated !== false) {
+    await markClientRelationalInputsClean_(clientId, observedDirtySeq);
+  }
+
   // Invalidate L1 caches cleanly across relational financials, metric series, and KeyInfo
   try {
     const [
@@ -4645,6 +4866,9 @@ export async function recalculateClientPureRelational({
     inputs,
     result,
   };
+  } finally {
+    await releaseClientRecalcRedisLock_(lockHandle);
+  }
 }
 
 /**

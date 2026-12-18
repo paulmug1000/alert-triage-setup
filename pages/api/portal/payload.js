@@ -96,7 +96,7 @@ export default async function handler(req, res) {
           freshSheets,
           cleanClientId,
           auth.clientName || clientName,
-          { saveToCache: true }
+          { saveToCache: true, bypassCache }
         );
         bundledPerformanceData = built.performanceData;
         return built.payload;

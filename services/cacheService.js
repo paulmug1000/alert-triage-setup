@@ -84,7 +84,8 @@ if (!global._pulseMemoryCache) {
 
 import { waitUntil } from "@vercel/functions";
 import { redisClient, ensureRedisConnected, scanRedisKeys } from "./redisClient.js";
-import { unwrapSheetId } from "./sheetTokenService.js";
+import { unwrapSheetId, isUuidString } from "./sheetTokenService.js";
+import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 
 const CACHE_IDX_PREFIX = "pulse:cache_idx:";
 const CACHE_INV_TS_PREFIX = "pulse:cache_inv_ts:";
@@ -415,8 +416,37 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
   const rawMaster = masterSheetId
     ? String(masterSheetId).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1")
     : null;
-  const cleanClientId = rawClient ? unwrapSheetId(rawClient) || rawClient : null;
-  const cleanMasterId = rawMaster ? unwrapSheetId(rawMaster) || rawMaster : null;
+  let cleanClientId = rawClient ? unwrapSheetId(rawClient) || rawClient : null;
+  let cleanMasterId = rawMaster ? unwrapSheetId(rawMaster) || rawMaster : null;
+  let resolvedClientUuid = cleanClientId && isUuidString(cleanClientId) ? cleanClientId : null;
+  let resolvedClientName = null;
+
+  if (resolvedClientUuid && isSupabaseConfigured()) {
+    try {
+      const sb = getSupabaseAdmin();
+      if (sb) {
+        const { data: cRow } = await sb
+          .from("clients")
+          .select("id, client_name, client_sheet_id, master_sheet_id")
+          .eq("id", resolvedClientUuid)
+          .maybeSingle();
+        if (cRow) {
+          resolvedClientUuid = cRow.id || resolvedClientUuid;
+          resolvedClientName = cRow.client_name || null;
+          if (cRow.client_sheet_id) cleanClientId = cRow.client_sheet_id;
+          if (!cleanMasterId && cRow.master_sheet_id) cleanMasterId = cRow.master_sheet_id;
+        }
+      }
+    } catch { }
+  }
+
+  import("./metricSeriesService.js")
+    .then(({ invalidateClientMetricSeriesCache }) => {
+      if (cleanClientId) invalidateClientMetricSeriesCache(cleanClientId);
+      if (resolvedClientUuid) invalidateClientMetricSeriesCache(resolvedClientUuid);
+      if (resolvedClientName) invalidateClientMetricSeriesCache(resolvedClientName);
+    })
+    .catch(() => {});
 
   const l1Patterns = [];
   const exactKeys = new Set();

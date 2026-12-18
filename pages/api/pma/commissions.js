@@ -27,7 +27,10 @@ import {
   upsertClientCommissionPayeeAlias,
   upsertClientJobCommission,
 } from "../../../services/commissionsService.js";
-import { recalculateClientPureRelational } from "../../../services/calcEngine/pureRelationalCalcEngine.js";
+import {
+  markClientRelationalInputsDirty,
+  recalculateClientPureRelational,
+} from "../../../services/calcEngine/pureRelationalCalcEngine.js";
 import {
   flushImmediateAndScheduleBackgroundClientRecomputes,
   markClientRecentDirectEdit,
@@ -232,6 +235,9 @@ export default async function handler(req, res) {
     const commDirtyDomains = actionRes?.syncRes?.dirtyDomains || actionRes?.dirtyDomains || [];
     const hasSyncRes = Boolean(actionRes?.syncRes);
     const shouldRecalc = !hasSyncRes || commDirtyDomains.length > 0;
+    if (shouldRecalc) {
+      await markClientRelationalInputsDirty(clientId).catch(() => {});
+    }
     const [, payload] = await Promise.all([
       shouldRecalc
         ? recalculateClientPureRelational({

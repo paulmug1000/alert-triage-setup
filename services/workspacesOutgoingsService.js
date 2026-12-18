@@ -1804,14 +1804,36 @@ export async function handleUpdateOutgoingNotesBatch(req, res, sheets) {
 }
 
 export async function handleSetMakingUpCosZero(req, res, sheets) {
-  const { clientSheetId, colLetter, zero, clientName, automationCommanderSheetId } = req.body;
-  if (!clientSheetId || !colLetter) {
+  const { clientSheetId, colLetter, zero, clientName, automationCommanderSheetId, updates: rawUpdates } = req.body;
+  const hasBatchUpdates = Array.isArray(rawUpdates) && rawUpdates.length > 0;
+  if (!clientSheetId || (!colLetter && !hasBatchUpdates)) {
     return res.status(400).json({ success: false, error: "Missing required fields: clientSheetId, colLetter" });
   }
-  const cleanColLetter = String(colLetter).trim().toUpperCase();
-  if (!/^[E-Z]$|^A[A-Z]$/.test(cleanColLetter)) {
-    return res.status(400).json({ success: false, error: "Invalid Outgoings monthly column" });
+  if (hasBatchUpdates && rawUpdates.length > 60) {
+    return res.status(400).json({ success: false, error: "Too many Making up CoS updates in one batch." });
   }
+
+  const normalizedUpdates = hasBatchUpdates
+    ? rawUpdates.map((u) => {
+        const cl = String(u?.colLetter || "").trim().toUpperCase();
+        if (!/^[E-Z]$|^A[A-Z]$/.test(cl)) {
+          throw Object.assign(new Error("Invalid Outgoings monthly column"), { statusCode: 400 });
+        }
+        return {
+          colLetter: cl,
+          monthKey: u?.monthKey || u?.periodYm || null,
+          zero: Boolean(u?.zero),
+        };
+      })
+    : (() => {
+        const cl = String(colLetter || "").trim().toUpperCase();
+        if (!/^[E-Z]$|^A[A-Z]$/.test(cl)) {
+          throw Object.assign(new Error("Invalid Outgoings monthly column"), { statusCode: 400 });
+        }
+        return [{ colLetter: cl, monthKey: req.body.monthKey || req.body.periodYm || null, zero: Boolean(zero) }];
+      })();
+  const cleanColLetter = normalizedUpdates[normalizedUpdates.length - 1].colLetter;
+  const lastZero = normalizedUpdates[normalizedUpdates.length - 1].zero;
 
   const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
   const sessionUser = getSessionUser(req);
@@ -1828,24 +1850,44 @@ export async function handleSetMakingUpCosZero(req, res, sheets) {
       clientName: clientName || "",
       colLetter: cleanColLetter,
       monthKey: req.body.monthKey || req.body.periodYm || null,
-      zero: Boolean(zero),
+      zero: lastZero,
+      updates: normalizedUpdates,
     });
     if (directCosZero?.handled) {
-      await invalidatePmaClientCache(sheetIdClean, null, ["outgoings", "views", "cash"]).catch(() => { });
+      await invalidatePmaClientCache(sheetIdClean, null, [
+        "outgoings",
+        "views",
+        "performance",
+        "dashboard",
+        "budget",
+        "cash",
+      ]).catch(() => { });
+      const colsList = normalizedUpdates.map((u) => u.colLetter);
+      const isSingle = normalizedUpdates.length === 1;
       const bgZeroLog = logPmaActivity(sheets, {
         automationCommanderSheetId,
         clientName: directCosZero.clientName || clientName || "",
         category: "EXPENSES",
-        action: zero ? "Making up CoS zeroed" : "Making up CoS restored",
-        summary: zero
-          ? `Zeroed Making up CoS for ${directCosZero.colLetter} (row 112)`
-          : `Restored Making up CoS for ${directCosZero.colLetter} (cleared row 112)`,
-        details: {
-          cellRef: `Outgoings!${directCosZero.colLetter}112`,
-          colLetter: directCosZero.colLetter,
-          zero: directCosZero.isZero,
-          amount: directCosZero.amount,
-        },
+        action: lastZero ? "Making up CoS zeroed" : "Making up CoS restored",
+        summary: isSingle
+          ? (directCosZero.isZero
+              ? `Zeroed Making up CoS for ${directCosZero.colLetter} (row 112)`
+              : `Restored Making up CoS for ${directCosZero.colLetter} (cleared row 112)`)
+          : `Updated Making up CoS overrides for ${colsList.join(", ")} (row 112)`,
+        details: isSingle
+          ? {
+              cellRef: `Outgoings!${directCosZero.colLetter}112`,
+              colLetter: directCosZero.colLetter,
+              zero: directCosZero.isZero,
+              amount: directCosZero.amount,
+            }
+          : {
+              updates: normalizedUpdates.map((u) => ({
+                cellRef: `Outgoings!${u.colLetter}112`,
+                colLetter: u.colLetter,
+                zero: u.zero,
+              })),
+            },
         user: sessionUser?.email || "Unknown user",
       }).catch(e => console.error("PMA log failed:", e));
       try { waitUntil(bgZeroLog); } catch (_) { }
@@ -1856,6 +1898,7 @@ export async function handleSetMakingUpCosZero(req, res, sheets) {
         overrideValue: directCosZero.overrideValue,
         amount: directCosZero.amount,
         formatted: directCosZero.formatted,
+        cells: directCosZero.cells || {},
       });
     }
 

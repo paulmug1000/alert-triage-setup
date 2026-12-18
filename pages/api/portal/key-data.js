@@ -359,6 +359,7 @@ export default async function handler(req, res) {
           sheets,
           clientSheetId,
           clientName: auth.clientName || clientName,
+          bypassCache,
         }),
     });
 
@@ -382,6 +383,7 @@ export async function buildPortalKeyDataPayload({
   sheets,
   clientSheetId,
   clientName = "",
+  bypassCache = false,
   initialReconSheetId = null,
   _forceInputsReadMode = null,
   _forceFinancialsReadMode = null,
@@ -2232,7 +2234,7 @@ export async function buildPortalKeyDataPayload({
       (isGridRetired || (forceInputMode !== "grid" && forceFinMode !== "grid"))
   );
   const series = canLoadSeries
-    ? await loadClientContinuousMetricSeries(sbCtx, { includeInputs: true }).catch(() => null)
+    ? await loadClientContinuousMetricSeries(sbCtx, { includeInputs: true, bypassCache }).catch(() => null)
     : null;
 
   const rawCommCfgEnabled =

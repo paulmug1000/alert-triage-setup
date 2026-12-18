@@ -138,6 +138,7 @@ export async function buildPortalCashPayload({
   sheets,
   clientSheetId,
   clientName = "",
+  bypassCache = false,
   _forceFinancialsReadMode = null,
 }) {
   const cleanSheetId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
@@ -173,7 +174,9 @@ export async function buildPortalCashPayload({
       loadRelationalFinancialGrids(sbCtx, ["Cash"], {
         includeCashAdjustments: true,
       }),
-      (sbCtx?.gridStorageRetired === true || forceMode !== "grid") ? loadClientContinuousMetricSeries(sbCtx).catch(() => null) : Promise.resolve(null),
+      (sbCtx?.gridStorageRetired === true || forceMode !== "grid")
+        ? loadClientContinuousMetricSeries(sbCtx, { bypassCache }).catch(() => null)
+        : Promise.resolve(null),
     ]);
     if (series || tabs.Cash || isPureRel) {
       const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
@@ -490,6 +493,7 @@ export default async function handler(req, res) {
           sheets,
           clientSheetId,
           clientName: auth.clientName || clientName,
+          bypassCache,
         }),
     });
 

@@ -1605,6 +1605,9 @@ export async function commitDirectRelationalProjectionToEngine_(
   }
   await Promise.all([
     markClientRecentDirectEdit(ctx.clientName),
+    import("./calcEngine/pureRelationalCalcEngine.js").then(({ markClientRelationalInputsDirty }) =>
+      markClientRelationalInputsDirty(ctx.clientId)
+    ),
     ...tabs.map((t) => bumpCrossInstanceTabRevision_(ctx.clientName, "client", t)),
   ]).catch(() => []);
   if (

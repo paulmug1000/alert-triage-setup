@@ -34,6 +34,8 @@ import { invalidatePmaClientCache } from "./cacheService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { extractSheetIdFromUrl, colIndexToLetter } from "./sheetUtils.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
+import { loadClientContinuousMetricSeries } from "./metricSeriesService.js";
+import { buildUnifiedCorpTaxByFyFromSeries, normalizeCorpTaxConfig } from "../utils/corpTaxCalcHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/taxBillsService.js must never run in browser code.");
@@ -377,6 +379,7 @@ export function buildClientTaxObligationPeriods({
   cashValues = [],
   cashAdjustments = [],
   taxBills = [],
+  unifiedCorpTaxByFy = null,
 } = {}) {
   const months = Array.isArray(fyCalendar?.months) ? fyCalendar.months : [];
   const totalMonths = months.length || 36;
@@ -648,6 +651,14 @@ export function buildClientTaxObligationPeriods({
     let ukTieredAmount = null;
     let taxableProfit = null;
     let transfersSetAside = null;
+    let effectiveRatePct = null;
+    let rateMode = null;
+    let rateBasis = null;
+
+    const unifiedEntry =
+      unifiedCorpTaxByFy && typeof unifiedCorpTaxByFy === "object"
+        ? unifiedCorpTaxByFy[isYear0 ? "year0" : `fy${fyIdx + 1}`] || unifiedCorpTaxByFy[periodStartYm] || null
+        : null;
 
     if (isYear0) {
       const j19Adj = adjByRowYm.get(`19:${defaultDueYm}`);
@@ -670,14 +681,30 @@ export function buildClientTaxObligationPeriods({
           }
         }
       }
+      if (!isPlaceholder && unifiedEntry) {
+        modelledAmount = round2(unifiedEntry.modelledTaxTotal);
+        taxableProfit = round2(unifiedEntry.taxableProfitTotal);
+        effectiveRatePct = unifiedEntry.effectiveRatePct;
+        rateMode = unifiedEntry.rateMode;
+        rateBasis = unifiedEntry.rateBasis;
+      }
     } else {
       const ctExclPipe = readStmtFyTotal(perfValues, 63, fyIdx);
       const ctTiered = readStmtFyTotal(perfValues, 66, fyIdx);
       const profitExDiv = readStmtFyTotal(perfValues, 57, fyIdx);
       const ctInclPipe = readStmtFyTotal(perfValues, 58, fyIdx);
-      if (ctExclPipe !== null) modelledAmount = round2(ctExclPipe);
-      if (ctTiered !== null) ukTieredAmount = round2(ctTiered);
-      if (profitExDiv !== null) taxableProfit = round2(profitExDiv);
+      if (unifiedEntry) {
+        modelledAmount = round2(unifiedEntry.modelledTaxTotal);
+        ukTieredAmount = round2(unifiedEntry.modelledTaxTotal);
+        taxableProfit = round2(unifiedEntry.taxableProfitTotal);
+        effectiveRatePct = unifiedEntry.effectiveRatePct;
+        rateMode = unifiedEntry.rateMode;
+        rateBasis = unifiedEntry.rateBasis;
+      } else {
+        if (ctExclPipe !== null) modelledAmount = round2(ctExclPipe);
+        if (ctTiered !== null) ukTieredAmount = round2(ctTiered);
+        if (profitExDiv !== null) taxableProfit = round2(profitExDiv);
+      }
       if (isTransfersMode && ctExclPipe !== null) {
         transfersSetAside = round2(ctExclPipe);
       } else if (isTransfersMode && ctInclPipe !== null) {
@@ -720,6 +747,9 @@ export function buildClientTaxObligationPeriods({
       modelledAmount,
       ukTieredAmount,
       taxableProfit,
+      effectiveRatePct,
+      rateMode,
+      rateBasis,
       impliedEffectiveRatePct,
       transfersSetAside,
       potVariance,
@@ -781,7 +811,12 @@ async function fetchClientCashAdjustmentsRows_(supabase, clientId) {
 /**
  * Loads the full VAT & Corporation Tax obligation schedule for PMA Taxes view.
  */
-export async function loadClientTaxBillsSchedule({ clientId = "", clientName = "", clientSheetId = "" } = {}) {
+export async function loadClientTaxBillsSchedule({
+  clientId = "",
+  clientName = "",
+  clientSheetId = "",
+  bypassSeriesCache = false,
+} = {}) {
   const cleanSheetId = clientSheetId ? unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId) : "";
   const sbCtx = await resolveSupabaseSheetContext({
     clientId,
@@ -802,15 +837,18 @@ export async function loadClientTaxBillsSchedule({ clientId = "", clientName = "
       vatBills: [],
       corpTaxBills: [],
       horizonMonths: [],
+      corpTaxConfig: normalizeCorpTaxConfig(null),
+      unifiedCorpTaxByFy: {},
     };
   }
 
   const supabase = getSupabaseAdmin();
-  const [tki, finRes, billsWrap, adjRows] = await Promise.all([
-    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+  const [tki, finRes, billsWrap, adjRows, series] = await Promise.all([
+    loadTenantKeyInfo(sbCtx.clientId, { supabase, bypassCache: Boolean(bypassSeriesCache) }).catch(() => null),
     loadRelationalFinancialGrids(sbCtx, ["VAT", "Performance", "Cash"], { includeCashAdjustments: false }).catch(() => ({ bundle: null, tabs: {} })),
     fetchClientTaxBillsRows_(supabase, sbCtx.clientId),
     fetchClientCashAdjustmentsRows_(supabase, sbCtx.clientId).catch(() => []),
+    loadClientContinuousMetricSeries(sbCtx, { bypassCache: Boolean(bypassSeriesCache) }).catch(() => null),
   ]);
 
   const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: finRes?.bundle }).catch(() => null);
@@ -828,6 +866,14 @@ export async function loadClientTaxBillsSchedule({ clientId = "", clientName = "
     ? sliceFinancialTabValues(finRes.tabs.Cash, "Cash", { startRow0: 0, endRow0: 75, startCol0: 0, endCol0: 36, formatted: false })
     : [];
 
+  const unifiedRes = series
+    ? buildUnifiedCorpTaxByFyFromSeries({
+        series,
+        tenantKeyInfo: tki || series.tenantKeyInfo || {},
+        corpTaxBills: billsWrap.rows || [],
+      })
+    : { byKey: {} };
+
   const schedule = buildClientTaxObligationPeriods({
     tenantKeyInfo: tki || {},
     fyCalendar,
@@ -837,6 +883,7 @@ export async function loadClientTaxBillsSchedule({ clientId = "", clientName = "
     cashValues,
     cashAdjustments: adjRows,
     taxBills: billsWrap.rows,
+    unifiedCorpTaxByFy: unifiedRes.byKey,
   });
 
   return {
@@ -846,6 +893,8 @@ export async function loadClientTaxBillsSchedule({ clientId = "", clientName = "
     cashManagedColsReady: billsWrap.schemaStatus.cashManagedColsReady,
     currencySymbol: kiCtx?.currencySymbol || tki?.currency_symbol || "£",
     thousandsSeparator: kiCtx?.thousandsSeparator || tki?.thousands_separator || ",",
+    corpTaxConfig: normalizeCorpTaxConfig(tki?.key_info_extra?.corpTaxConfig),
+    unifiedCorpTaxByFy: unifiedRes.byKey || {},
     ...schedule,
   };
 }

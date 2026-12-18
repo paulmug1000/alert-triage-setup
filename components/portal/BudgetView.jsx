@@ -3,6 +3,11 @@ import Spinner from "../Spinner";
 import { BudgetSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
 import DeepDivePopover from "./DeepDivePopover";
+import BelowOperatingProfitToggle, {
+  POST_TAX_PROFIT_BAR_BG,
+  POST_TAX_PROFIT_ACCENT,
+} from "./BelowOperatingProfitToggle";
+import { buildCorpTaxDeepDiveData } from "../../utils/corpTaxCalcHelper";
 import { getMarginThresholdColor } from "../../utils/marginThresholds";
 import { computePortalBudgetDefaultFyIndex } from "../../utils/budgetCalcHelper";
 import { formatMoney as universalFormatMoney, parseMoney, hasNBToFindInPerformance, hasNBToFindInBudget, buildBudgetDeepDiveData } from "../../services/deepDiveHelper";
@@ -71,6 +76,7 @@ export default function BudgetView({
   const [activePopover, setActivePopover] = useState(null);
   const [expandedRows, setExpandedRows] = useState({});
   const [expandedSubNodes, setExpandedSubNodes] = useState({});
+  const [showBelowOpProfit, setShowBelowOpProfit] = useState(false);
 
   useEffect(() => {
     setActivePopover(null);
@@ -469,6 +475,7 @@ export default function BudgetView({
     if (l.includes("gross profit margin") || l.includes("gross profit %")) accentBar = "#e69138";
     else if (l.includes("overheads as %") || l.includes("overheads %") || l.includes("outgoings as %") || l.includes("outgoings %")) accentBar = "#45818e";
     else if (l.includes("operating profit %")) accentBar = "#1155cc";
+    else if (l.includes("post-tax profit %")) accentBar = POST_TAX_PROFIT_ACCENT;
     else if (l.includes("staff costs to") || l.includes("staff ratio")) accentBar = "#64748b";
 
     tableRows.push({
@@ -548,6 +555,72 @@ export default function BudgetView({
   } else if (showExtraRows && isStaffRedacted) {
     addSpacer(18);
     addDataRow(isRevMode ? "Staff costs to revenue %" : "Staff costs to income %", staffToIncPct, false, false, true, "#ffffff", "#0047AB", false, true);
+  }
+
+  const activeBop =
+    data?.belowOperatingProfitByYear?.[selectedYearIdx] ||
+    data?.breakdown?.belowOperatingProfitByFy?.[selectedYearIdx] ||
+    null;
+
+  if (showBelowOpProfit && activeBop) {
+    const to13 = (arr, tot) => [
+      ...Array.from({ length: 12 }, (_, m) => Number(arr?.[m]) || 0),
+      Number(tot) || 0,
+    ];
+    addSpacer(14);
+    if (activeBop.hasNonOpIncome) {
+      addDataRow(
+        "Non-operating income",
+        to13(activeBop.nonOpIncomeMonths, activeBop.nonOpIncomeTotal),
+        true,
+        false,
+        false,
+        "#ffffff",
+        "#0047AB"
+      );
+    }
+    if (activeBop.hasNonOpExpense) {
+      addDataRow(
+        "Non-operating expenses",
+        to13(activeBop.nonOpExpenseMonths, activeBop.nonOpExpenseTotal),
+        true,
+        false,
+        false,
+        "#ffffff",
+        "#0047AB"
+      );
+    }
+    addDataRow(
+      "Corporation tax (modelled)",
+      to13(activeBop.modelledTaxMonths, activeBop.modelledTaxTotal),
+      true,
+      false,
+      false,
+      "#ffffff",
+      "#0047AB",
+      false,
+      false,
+      "corpTax"
+    );
+    addDataRow(
+      "Post-tax profit",
+      to13(activeBop.postTaxProfitMonths, activeBop.postTaxProfitTotal),
+      true,
+      true,
+      false,
+      POST_TAX_PROFIT_BAR_BG,
+      "#ffffff"
+    );
+    addSpacer(10);
+    addDataRow(
+      "Post-tax profit %",
+      to13(activeBop.postTaxProfitPctMonths, activeBop.postTaxProfitPctTotal),
+      false,
+      false,
+      true,
+      "#ffffff",
+      "#0047AB"
+    );
   }
 
   const COMPOSITE_METRIC_KEYS = new Set([
@@ -638,14 +711,22 @@ export default function BudgetView({
 
     const norm = normalizeComparisonMetric(row.label, { ddType: row.ddType || "" });
     const isComposite = COMPOSITE_METRIC_KEYS.has(norm.metricKey);
-    if ((!row.ddType && !isComposite) || Math.abs(Number(val) || 0) < 0.001) return;
+    if ((!row.ddType && !isComposite) || (row.ddType !== "corpTax" && Math.abs(Number(val) || 0) < 0.001)) return;
 
     const isStaffType = row.ddType === "staffDel" || row.ddType === "staffNonDel";
     const isRestricted = Boolean(isStaffRedacted && isStaffType);
-    const compareSnapshot = buildBudgetCellCompareSnapshot(row, mIdx, periodLabel);
+    const compareSnapshot = row.ddType === "corpTax" ? null : buildBudgetCellCompareSnapshot(row, mIdx, periodLabel);
 
     let ddData = null;
-    if (isComposite && compareSnapshot) {
+    if (row.ddType === "corpTax") {
+      ddData = buildCorpTaxDeepDiveData({
+        bop: activeBop,
+        monthIndex: mIdx,
+        periodLabel,
+        taxKind: "modelled",
+        isRestricted: Boolean(isStaffRedacted),
+      });
+    } else if (isComposite && compareSnapshot) {
       ddData = buildCompositeRowDeepDiveData({
         metricKey: norm.metricKey,
         rowLabel: row.label,
@@ -680,9 +761,9 @@ export default function BudgetView({
       total: ddData.total,
       items: ddData.items || [],
       sections: ddData.sections || null,
-      isLoading: Boolean(isLoading && !data?.breakdown),
+      isLoading: row.ddType === "corpTax" ? false : Boolean(isLoading && !data?.breakdown),
       compareSnapshot,
-      _clickParams: {
+      _clickParams: row.ddType === "corpTax" ? null : {
         ddType: row.ddType,
         periodLabel,
         yearIndex: selectedYearIdx,
@@ -1104,7 +1185,7 @@ export default function BudgetView({
                   const rowHeight = isBigTotal ? "32px" : isMargin ? "21px" : "25px";
                   const fontSize = isBigTotal ? "13px" : isMargin ? "11px" : "11.5px";
                   const borderBottom = isBigTotal ? "2px solid #cbd5e1" : "1px solid #f1f5f9";
-                  const canExpand = Boolean(expansionsEnabled && r.ddType && !r.isRedacted && data?.breakdown);
+                  const canExpand = Boolean(expansionsEnabled && r.ddType && r.ddType !== "corpTax" && !r.isRedacted && data?.breakdown);
                   const expKey = r.ddType || String(rIdx);
                   const isRowExpanded = Boolean(canExpand && expandedRows[expKey]);
                   const toggleBudgetRow = () => {
@@ -1165,7 +1246,7 @@ export default function BudgetView({
                         const monthLabel = monthHeaders[mIdx] || `Month ${mIdx + 1}`;
                         const normMetric = normalizeComparisonMetric(r.label, { ddType: r.ddType || "" });
                         const isComposite = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
-                        const isClickable = Boolean((r.ddType || isComposite) && !r.isRedacted && Math.abs(Number(val) || 0) >= 0.001);
+                        const isClickable = Boolean((r.ddType || isComposite) && !r.isRedacted && (r.ddType === "corpTax" || Math.abs(Number(val) || 0) >= 0.001));
                         const cellSnap = !r.isRedacted ? buildBudgetCellCompareSnapshot(r, mIdx, monthLabel) : null;
                         const selOrder = cellSnap ? compareApi?.getSelectionOrder(cellSnap.id) || 0 : 0;
                         const canCompare = Boolean(compareApi?.isCompareMode && cellSnap);
@@ -1302,7 +1383,7 @@ export default function BudgetView({
                         const totalPeriodLabel = `${activeFyLabel} total`;
                         const normMetric = normalizeComparisonMetric(r.label, { ddType: r.ddType || "" });
                         const isComposite = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
-                        const isClickable = Boolean((r.ddType || isComposite) && !r.isRedacted && Math.abs(Number(totalVal) || 0) >= 0.001);
+                        const isClickable = Boolean((r.ddType || isComposite) && !r.isRedacted && (r.ddType === "corpTax" || Math.abs(Number(totalVal) || 0) >= 0.001));
                         const totalSnap = !r.isRedacted ? buildBudgetCellCompareSnapshot(r, -1, totalPeriodLabel) : null;
                         const totalSelOrder = totalSnap ? compareApi?.getSelectionOrder(totalSnap.id) || 0 : 0;
                         const canCompareTotal = Boolean(compareApi?.isCompareMode && totalSnap);
@@ -1468,6 +1549,10 @@ export default function BudgetView({
               </tbody>
             </table>
           </div>
+          <BelowOperatingProfitToggle
+            expanded={showBelowOpProfit}
+            onToggle={() => setShowBelowOpProfit((prev) => !prev)}
+          />
         </div>
       </div>
 

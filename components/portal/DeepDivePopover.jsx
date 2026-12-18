@@ -141,6 +141,7 @@ export default function DeepDivePopover({
   if (!mounted || !isOpen || !targetRect) return null;
 
   const formatGBP = (val) => {
+    if (val === "—") return "—";
     return formatMoney(val, 2, currencySymbol, thousandsSeparator);
   };
 

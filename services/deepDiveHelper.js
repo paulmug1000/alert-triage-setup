@@ -10,6 +10,7 @@ import {
   isSystemManagedCommissionExpenseLabel,
 } from "../utils/outgoingFyVisibilityHelpers.js";
 import { evaluateScenarioCommissionsDeltas, normalizeHeaderMonthToYm } from "./scenarioCommissionsHelper.js";
+import { recomputeScenarioBelowOperatingProfit } from "../utils/corpTaxCalcHelper.js";
 
 /**
  * Normalizes float/formatting artifacts in auto-generated Making up CoS labels
@@ -5282,6 +5283,10 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
           setRowCellVal(rIdx, "—", null);
           return;
         }
+        const curRawMv = isTotalCol ? rows[rIdx].totalVal : rows[rIdx].monthlyValues?.[m];
+        if (Math.abs(delta) < 1e-6 && curRawMv !== undefined && curRawMv !== null && curRawMv !== "") {
+          return;
+        }
         const visualBaseline = getVisualVal(rIdx);
         let valToFormat = visualBaseline + delta;
         if (rIdx === 4) {
@@ -5389,6 +5394,24 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
   }
 
   yearData.scenarioMeta = scenarioMeta;
+  if (activeYear?.belowOperatingProfit) {
+    const readRow12 = (rIdx) =>
+      Array.from({ length: 12 }, (_, m) => {
+        const rawM = rows[rIdx]?.monthlyMath?.[m];
+        if (typeof rawM === "number" && Number.isFinite(rawM)) return rawM;
+        const mv = rows[rIdx]?.monthlyValues?.[m];
+        if (mv !== undefined && mv !== null && mv !== "" && mv !== "—") {
+          return parseMoney(mv, ccySep);
+        }
+        return 0;
+      });
+    yearData.belowOperatingProfit = recomputeScenarioBelowOperatingProfit(activeYear.belowOperatingProfit, {
+      revenueMonths: readRow12(8),
+      operatingProfitMonths: readRow12(29),
+      monthStatuses: yearData.statusValues || yearData.monthStatuses,
+      priorFyEffectiveRate: scenariosConfig.priorFyEffectiveRate,
+    });
+  }
   return yearData;
 }
 

@@ -1880,6 +1880,8 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       plannedBonuses: Array.isArray(nbToFindRow?.budget_rollups?.plannedBonuses)
         ? nbToFindRow.budget_rollups.plannedBonuses
         : [],
+      nonOperatingByFy: nbToFindRow?.budget_rollups?.nonOperatingByFy || null,
+      corpTaxConfig: tenantKeyInfo?.key_info_extra?.corpTaxConfig || null,
     });
   } else {
     budgetResult = {

@@ -1,6 +1,10 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { BudgetSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
+import BelowOperatingProfitToggle, {
+  POST_TAX_PROFIT_BAR_BG,
+  POST_TAX_PROFIT_ACCENT,
+} from "./BelowOperatingProfitToggle";
 import { getMarginThresholdColor } from "../../utils/marginThresholds";
 import { findPerformanceRowForBudgetVariance } from "../../utils/budgetCalcHelper";
 import { formatMoney as universalFormatMoney, parseMoney as universalParseMoney, hasNBToFindInPerformance, hasNBToFindInBudget } from "../../services/deepDiveHelper";
@@ -61,6 +65,7 @@ export default function BudgetVarianceView({
   const [userYearIdx, setUserYearIdx] = useState(null);
   const [expandedRows, setExpandedRows] = useState({});
   const [expandedSubNodes, setExpandedSubNodes] = useState({});
+  const [showBelowOpProfit, setShowBelowOpProfit] = useState(false);
   const { openNotes, getEntitySummary } = usePulseNotes();
   const compareApi = usePulseCompareOptional();
 
@@ -551,6 +556,26 @@ export default function BudgetVarianceView({
   const budMetrics = mapMetrics(getBud, true);
   const actMetrics = mapMetrics(getAct, false);
 
+  const actBop = activeYear?.belowOperatingProfit || null;
+  const budBop =
+    data?.belowOperatingProfitByYear?.[selectedYearIdx] ||
+    data?.breakdown?.belowOperatingProfitByFy?.[selectedYearIdx] ||
+    null;
+
+  const to12 = (arr) => Array.from({ length: 12 }, (_, m) => Number(arr?.[m]) || 0);
+  actMetrics.nonOpIncome = to12(actBop?.nonOpIncomeMonths);
+  budMetrics.nonOpIncome = to12(budBop?.nonOpIncomeMonths);
+  actMetrics.nonOpExpense = to12(actBop?.nonOpExpenseMonths);
+  budMetrics.nonOpExpense = to12(budBop?.nonOpExpenseMonths);
+  actMetrics.corpTaxModelled = to12(actBop?.modelledTaxMonths);
+  budMetrics.corpTaxModelled = to12(budBop?.modelledTaxMonths);
+  actMetrics.corpTaxActual = to12(actBop?.actualTaxMonths);
+  budMetrics.corpTaxActual = to12(budBop?.modelledTaxMonths);
+  actMetrics.postTaxProfit = to12(actBop?.postTaxProfitMonths);
+  budMetrics.postTaxProfit = to12(budBop?.postTaxProfitMonths);
+  actMetrics.postTaxProfitPct = to12(actBop?.postTaxProfitPctMonths);
+  budMetrics.postTaxProfitPct = to12(budBop?.postTaxProfitPctMonths);
+
   const budMakingUpCosMonthly = useMemo(() => {
     if (isStaffRedacted || isNoGrossProfitMode || !data?.breakdown?.makingUpCos) {
       return new Array(12).fill(0);
@@ -720,6 +745,7 @@ export default function BudgetVarianceView({
     if (l.includes("gross profit margin") || l.includes("gross profit %")) accentBar = "#e69138";
     else if (l.includes("overheads as %") || l.includes("overheads %") || l.includes("outgoings as %") || l.includes("outgoings %")) accentBar = "#45818e";
     else if (l.includes("operating profit %")) accentBar = "#1155cc";
+    else if (l.includes("post-tax profit %")) accentBar = POST_TAX_PROFIT_ACCENT;
     else if (l.includes("staff costs to") || l.includes("staff ratio")) accentBar = "#64748b";
 
     tableRows.push({
@@ -734,7 +760,7 @@ export default function BudgetVarianceView({
       accentBar,
       isBold: isBigTotal || isBold,
       hideVariance,
-      bg: isBigTotal ? (label.includes("Total revenue") || label.includes("Total income") ? "#9900ff" : label.includes("Gross") ? "#e69138" : (l.includes("overheads") || l.includes("outgoings")) ? "#45818e" : "#1155cc") : "#ffffff",
+      bg: isBigTotal ? (label.includes("Total revenue") || label.includes("Total income") ? "#9900ff" : label.includes("Gross") ? "#e69138" : (l.includes("overheads") || l.includes("outgoings")) ? "#45818e" : l.includes("post-tax profit") ? POST_TAX_PROFIT_BAR_BG : "#1155cc") : "#ffffff",
       color: isBigTotal ? "#ffffff" : "#0047AB",
       height: isBigTotal ? 32 : (isMargin ? 21 : 25),
       fontSize: isBigTotal ? 13 : (isMargin ? 11 : 11.5),
@@ -798,6 +824,23 @@ export default function BudgetVarianceView({
   if (showExtraRows) {
     addSpacer(18);
     addDataRow(isRevMode ? "Staff costs to revenue %" : "Staff costs to income %", "staffToIncPct", false, false, true, true, false, isStaffRedacted, isStaffRedacted);
+  }
+
+  if (showBelowOpProfit && (actBop || budBop)) {
+    addSpacer(14);
+    if (actBop?.hasNonOpIncome || budBop?.hasNonOpIncome) {
+      addDataRow("Non-operating income", "nonOpIncome", true, false, false, false);
+    }
+    if (actBop?.hasNonOpExpense || budBop?.hasNonOpExpense) {
+      addDataRow("Non-operating expenses", "nonOpExpense", true, false, false, true);
+    }
+    addDataRow("Corporation tax (modelled)", "corpTaxModelled", true, false, false, true);
+    if (actBop?.hasActualBill) {
+      addDataRow("Corporation tax (actual)", "corpTaxActual", true, false, false, true, true);
+    }
+    addDataRow("Post-tax profit", "postTaxProfit", true, true, false, false);
+    addSpacer(10);
+    addDataRow("Post-tax profit %", "postTaxProfitPct", false, false, true, false);
   }
 
   const computeRowDisplay = (r) => {
@@ -869,6 +912,11 @@ export default function BudgetVarianceView({
         const budRev = sumArr(budMetrics.totalRev, limit);
         actSum = actRev ? (sumArr(actMetrics.staffDel, limit) + sumArr(actMetrics.staffNonDel, limit)) / actRev : 0;
         budSum = budRev ? (sumArr(budMetrics.staffDel, limit) + sumArr(budMetrics.staffNonDel, limit)) / budRev : 0;
+      } else if (r.metricKey === "postTaxProfitPct") {
+        const actRev = sumArr(actMetrics.totalRev, limit);
+        const budRev = sumArr(budMetrics.totalRev, limit);
+        actSum = actRev ? sumArr(actMetrics.postTaxProfit, limit) / actRev : 0;
+        budSum = budRev ? sumArr(budMetrics.postTaxProfit, limit) / budRev : 0;
       }
     }
 
@@ -2897,6 +2945,11 @@ export default function BudgetVarianceView({
               </tbody>
             </table>
           </div>
+          <BelowOperatingProfitToggle
+            expanded={showBelowOpProfit}
+            onToggle={() => setShowBelowOpProfit((prev) => !prev)}
+            hasActualBill={Boolean(actBop?.hasActualBill)}
+          />
         </div>
       </div>
 

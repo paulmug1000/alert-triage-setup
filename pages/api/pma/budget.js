@@ -52,7 +52,9 @@ import {
   saveBudgetCommissionsAssumptions,
   saveBudgetPlannedBonuses,
   previewPullLivePlannedBonuses,
+  saveBudgetNonOperatingItems,
 } from "../../../services/budgetPmaService.js";
+import { redactBelowOperatingProfitForRestrictedUser } from "../../../utils/corpTaxCalcHelper.js";
 import { ISO_YM_RE, PROTOTYPE_KEYS as TARGET_PROTOTYPE_KEYS, parseFiniteTargetNumber } from "../../../utils/clientTargetsHelper.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
@@ -92,6 +94,9 @@ function sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin) {
       salaryIncreaseRules: [],
       temporaryAdjustments: [],
       plannedBonuses: [],
+      ...(Array.isArray(out.belowOperatingProfitByFy)
+        ? { belowOperatingProfitByFy: out.belowOperatingProfitByFy.map((b) => redactBelowOperatingProfitForRestrictedUser(b)) }
+        : {}),
       budgetItemMetaByRow: safeMeta,
       ...(out.budgetItemMetaByFyAndRow ? { budgetItemMetaByFyAndRow: safeMetaByFyAndRow } : {}),
       ...(Array.isArray(out.updatedMatrix)
@@ -609,8 +614,8 @@ export default async function handler(req, res) {
 
     if (action === "copy_budget_section_from_prev_fy") {
       const section = String(body.section || "").trim().toLowerCase();
-      if (!["salary", "contractor", "expense"].includes(section)) {
-        return res.status(400).json({ success: false, error: "section must be salary, contractor, or expense." });
+      if (!["salary", "contractor", "expense", "non_operating"].includes(section)) {
+        return res.status(400).json({ success: false, error: "section must be salary, contractor, expense, or non_operating." });
       }
       if (section === "salary" && !canViewSalariesAndDividends(sessionUser)) {
         return res.status(403).json({ success: false, error: "Forbidden: Salary access restricted." });
@@ -625,6 +630,7 @@ export default async function handler(req, res) {
         copySalaryIncreaseRules: Boolean(body.copySalaryIncreaseRules),
         copyTemporaryAdjustments: Boolean(body.copyTemporaryAdjustments),
         copyPlannedBonuses: Boolean(body.copyPlannedBonuses),
+        copyNonOperating: Boolean(body.copyNonOperating),
         includeMonthlyAmounts: body.includeMonthlyAmounts !== false,
         excludeHistoricalLeavers: body.excludeHistoricalLeavers !== false,
         replaceExisting: body.replaceExisting !== false,
@@ -728,6 +734,19 @@ export default async function handler(req, res) {
         masterSheetId,
         fyIdx: body.fyIdx ?? 0,
         fyStartYm: body.fyStartYm || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "save_non_operating_items") {
+      const result = await saveBudgetNonOperatingItems({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
+        config: body.config,
+        userEmail: sessionUser.email || "",
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
     }

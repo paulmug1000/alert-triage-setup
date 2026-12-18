@@ -42,6 +42,13 @@ import {
   isNBToFindLabel,
   hasNBToFindInBudget,
 } from "./deepDiveHelper.js";
+import {
+  buildMonthBelowOperatingProfitSnapshot,
+  buildUnifiedCorpTaxByFyFromSeries,
+  computeMultiYearBelowOperatingProfit,
+  normalizeBudgetNonOperatingByFy,
+  normalizeCorpTaxConfig,
+} from "../utils/corpTaxCalcHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -453,6 +460,7 @@ export function projectRollingModelToContinuousSeries(rolling, { scenarioId = "b
     outgoingsResult: res.outgoingsResult || {},
     salariesResult: res.salariesResult || {},
     nbToFindResult: res.nbToFindResult || {},
+    corpTaxBills: inputs.corpTaxBills || [],
     tenantKeyInfo: res.tenantKeyInfo || inputs.tenantKeyInfo || {},
     inputs,
   };
@@ -721,6 +729,7 @@ function reconstructSeriesFromSql_({
     outgoingsResult: rawOutg,
     salariesResult: dv.salariesResult || {},
     nbToFindResult: dv.nbToFindResult || scopes.nb_to_find.rowsByKey || {},
+    corpTaxBills: extraInputs.corpTaxBills || [],
     tenantKeyInfo: tki || {},
     inputs: {
       cashAdjustments: extraInputs.cashAdjustments || [],
@@ -838,7 +847,7 @@ export async function loadClientContinuousMetricSeries(
             Number(dagRow.fy_count) > fyCalendar.fyCount
               ? computeFyCalendar(tki.fy_start_date, { fyCount: Number(dagRow.fy_count) })
               : fyCalendar;
-          const [seriesRows, cashAdjustments, outgoingItems, vatPeriodActuals, outgoingPeriodTransactions] =
+          const [seriesRows, cashAdjustments, corpTaxBills, outgoingItems, vatPeriodActuals, outgoingPeriodTransactions] =
             await Promise.all([
               fetchPaginatedMetricSeriesByScopes(supabase, clientId, {
                 scenarioId,
@@ -854,6 +863,14 @@ export async function loadClientContinuousMetricSeries(
                 clientId,
                 "id, sheet_row_num, sheet_col_idx, period_ym, cell_note"
               ).catch(() => []),
+              Promise.resolve(
+                supabase
+                  .from("pulse_tax_bills")
+                  .select("id, tax_type, period_key, period_start_ym, period_end_ym, actual_amount, status, reference")
+                  .eq("client_id", clientId)
+                  .eq("tax_type", "corp_tax")
+                  .range(0, 199)
+              ).then((r) => (Array.isArray(r?.data) ? r.data : []), () => []),
               includeInputs
                 ? fetchPaginatedRowsByClientId_(
                     supabase,
@@ -887,7 +904,7 @@ export async function loadClientContinuousMetricSeries(
             fyCalendar: effectiveCal,
             bridgeOffsetYears,
             scenarioId,
-            extraInputs: { cashAdjustments, outgoingItems, vatPeriodActuals, outgoingPeriodTransactions },
+            extraInputs: { cashAdjustments, corpTaxBills, outgoingItems, vatPeriodActuals, outgoingPeriodTransactions },
           });
           if (series) {
             _seriesCache.set(cacheKey, { value: series, expiry: Date.now() + SERIES_CACHE_TTL_MS });
@@ -906,6 +923,16 @@ export async function loadClientContinuousMetricSeries(
         return null;
       }
       const projected = projectRollingModelToContinuousSeries(rolling, { scenarioId });
+      if (projected && supabase) {
+        projected.corpTaxBills = await Promise.resolve(
+          supabase
+            .from("pulse_tax_bills")
+            .select("id, tax_type, period_key, period_start_ym, period_end_ym, actual_amount, status, reference")
+            .eq("client_id", clientId)
+            .eq("tax_type", "corp_tax")
+            .range(0, 199)
+        ).then((r) => (Array.isArray(r?.data) ? r.data : []), () => []);
+      }
       if (projected && !seriesDirty) {
         _seriesCache.set(cacheKey, { value: projected, expiry: Date.now() + SERIES_CACHE_TTL_MS });
         registerCacheKey_([clientId, sbCtx?.clientName, tki?.client_name], cacheKey);
@@ -1088,6 +1115,12 @@ export function buildPortalHomeAndPerformanceFromSeries({
     });
   }
 
+  const unifiedBelowOp = buildUnifiedCorpTaxByFyFromSeries({
+    series,
+    tenantKeyInfo: series.tenantKeyInfo,
+    corpTaxBills: series.corpTaxBills || [],
+  });
+
   const londonYM = getLondonYearMonth_();
   const extractMonthBreakdown = (offsetMonths, bannerKind) => {
     const targetYM = addMonthsYM_(londonYM.year, londonYM.month0, offsetMonths);
@@ -1129,12 +1162,20 @@ export function buildPortalHomeAndPerformanceFromSeries({
           : `This month’s ${revTopic} is forecast to be`;
     const hText = `${prefix}\n${revText}\nwith gross profit of  ${gpText}  (${gpPctText})\nand operating profit of  ${opText}  (${opPctText})`;
 
+    let monthBelowOp = null;
+    if (entry) {
+      const targetYIdx = entry.source === "year0" ? 0 : Math.floor(entry.idx / 12) + 1;
+      const targetMIdx = entry.source === "year0" ? entry.idx : entry.idx % 12;
+      monthBelowOp = buildMonthBelowOperatingProfitSnapshot(unifiedBelowOp.list[targetYIdx] || null, targetMIdx);
+    }
+
     return {
       rows,
       tableRows: rows,
       headerText: hText,
       monthPeriod: rows[0]?.value || "",
       monthStatus: rows[1]?.value || "Forecast",
+      belowOperatingProfit: monthBelowOp,
     };
   };
 
@@ -1438,6 +1479,7 @@ export function buildPortalHomeAndPerformanceFromSeries({
       statusValues: monthStatuses,
       totalColHeader,
       rows,
+      belowOperatingProfit: unifiedBelowOp.list[yIdx] || null,
     };
   });
 
@@ -1649,6 +1691,7 @@ export function buildPortalBudgetPayloadFromSeries({
   assumedDirectCostsByFy = null,
   commissionsAssumptionsByFy = null,
   plannedBonuses = [],
+  nonOperatingByFy = null,
   fallbackBudgetTab = null,
   fallbackPerfTab = null,
   now = new Date(),
@@ -1885,6 +1928,7 @@ export function buildPortalBudgetPayloadFromSeries({
     profitShare: null,
     expenses: [],
   };
+  let belowOperatingProfitByYear = null;
   if (Array.isArray(budgetItems) && budgetItems.length > 0) {
     const budModel = computeBudgetModel({
       budgetItems,
@@ -1903,9 +1947,47 @@ export function buildPortalBudgetPayloadFromSeries({
       assumedDirectCostsByFy,
       commissionsAssumptionsByFy,
       plannedBonuses,
+      nonOperatingByFy,
+      corpTaxConfig: series.tenantKeyInfo?.key_info_extra?.corpTaxConfig || null,
     });
     if (budModel?.breakdown) breakdown = budModel.breakdown;
+    if (Array.isArray(budModel?.belowOperatingProfitByFy)) {
+      belowOperatingProfitByYear = budModel.belowOperatingProfitByFy;
+    }
   }
+  if (!Array.isArray(belowOperatingProfitByYear)) {
+    const normNonOp = normalizeBudgetNonOperatingByFy(nonOperatingByFy);
+    const normCtCfg = normalizeCorpTaxConfig(series.tenantKeyInfo?.key_info_extra?.corpTaxConfig);
+    const fallbackInputs = Array.from({ length: fyCount }, (_, yIdx) => {
+      const startM = yIdx * 12;
+      const fyStartYm = String(calMonths[startM]?.ym || "");
+      const fyEndYm = String(calMonths[startM + 11]?.ym || "");
+      const nonOp = fyStartYm ? normNonOp[fyStartYm] || null : null;
+      const read12 = (rk) =>
+        Array.from({ length: 12 }, (_, m) => Number(budScope.rowsByKey[rk]?.[startM + m]) || 0);
+      return {
+        fyStartYm,
+        fyEndYm,
+        fyId: `fy${yIdx + 1}`,
+        isYear0: false,
+        revenueMonths: read12("R26"),
+        operatingProfitMonths: read12("R47"),
+        dividendsAsSalaryMonths: read12("R119"),
+        nonOpIncomeMonths: nonOp?.enabled ? nonOp.nonOpIncomeMonths : new Array(12).fill(0),
+        nonOpExpenseMonths: nonOp?.enabled ? nonOp.nonOpExpenseMonths : new Array(12).fill(0),
+        monthStatuses: new Array(12).fill("Budget"),
+      };
+    });
+    belowOperatingProfitByYear = computeMultiYearBelowOperatingProfit({
+      yearsInput: fallbackInputs,
+      corpTaxConfig: normCtCfg,
+      isBudget: true,
+    });
+  }
+  breakdown = {
+    ...breakdown,
+    belowOperatingProfitByFy: belowOperatingProfitByYear,
+  };
 
   return {
     _horizonV: 3,
@@ -1920,6 +2002,7 @@ export function buildPortalBudgetPayloadFromSeries({
     rawVals,
     mathVals,
     breakdown,
+    belowOperatingProfitByYear,
     inputsReadMode: "relational",
   };
 }

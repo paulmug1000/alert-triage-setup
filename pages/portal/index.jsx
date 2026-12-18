@@ -957,7 +957,7 @@ export default function PortalPage({
 
   useEffect(() => {
     if (activeView === "invoices" && selectedClient?.clientId) {
-      if ((!invoicesData || invoicesData._schemaV !== 5) && !loadingInvoices && !invoicesError) {
+      if ((!invoicesData || invoicesData._schemaV !== 6) && !loadingInvoices && !invoicesError) {
         fetchInvoices(selectedClient, false);
       }
     }

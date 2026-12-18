@@ -97,6 +97,12 @@ export function getBudgetLineSemanticMeta(rowNum, label = "") {
   if (l.includes("overheads as %") || l.includes("overheads %")) return { metricKey: "overheads_pct_revenue", sensitivity: null };
   if (l.includes("operating profit %")) return { metricKey: "operating_profit_pct", sensitivity: null };
   if (l.includes("operating profit")) return { metricKey: "operating_profit", sensitivity: null };
+  if (l.includes("non-operating income")) return { metricKey: "non_operating_income", sensitivity: null };
+  if (l.includes("non-operating expenses")) return { metricKey: "non_operating_expenses", sensitivity: null };
+  if (l.includes("corporation tax (modelled)")) return { metricKey: "corporation_tax_modelled", sensitivity: null };
+  if (l.includes("corporation tax")) return { metricKey: "corporation_tax_actual", sensitivity: null };
+  if (l.includes("post-tax profit %")) return { metricKey: "post_tax_profit_pct", sensitivity: null };
+  if (l.includes("post-tax profit")) return { metricKey: "post_tax_profit", sensitivity: null };
   if (l.includes("dividend")) return { metricKey: "dividends", sensitivity: "payroll_or_dividends" };
   if (l.includes("retained profit")) return { metricKey: "retained_profit", sensitivity: "payroll_or_dividends" };
   return { metricKey: "", sensitivity: isSensitiveLabel ? "payroll_or_dividends" : null };

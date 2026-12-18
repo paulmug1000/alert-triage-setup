@@ -2,6 +2,11 @@ import React, { useState, useRef, useEffect, useMemo } from "react";
 import { PerformanceSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
 import PortalErrorCard from "./PortalErrorCard";
+import BelowOperatingProfitToggle, {
+  POST_TAX_PROFIT_BAR_BG,
+  POST_TAX_PROFIT_ACCENT,
+} from "./BelowOperatingProfitToggle";
+import { buildCorpTaxDeepDiveData } from "../../utils/corpTaxCalcHelper";
 import { getMarginThresholdStyle } from "../../utils/marginThresholds";
 import { getDeepDiveType, buildDeepDiveData, DeepDiveEngine, parseMoney, formatMoney as universalFormatMoney, formatCurrencyString, isNBToFindLabel, hasNBToFindInPerformance } from "../../services/deepDiveHelper";
 import {
@@ -54,6 +59,7 @@ export default function PerformanceFYView({
   const [expandedSubNodes, setExpandedSubNodes] = useState({});
   const [expandedSummaryRows, setExpandedSummaryRows] = useState({});
   const [expandedSummarySubNodes, setExpandedSummarySubNodes] = useState({});
+  const [showBelowOpProfit, setShowBelowOpProfit] = useState(false);
   const { openNotes, getEntitySummary } = usePulseNotes();
   const compareApi = usePulseCompareOptional();
   const popstateTick = usePortalPopstateTick();
@@ -1038,6 +1044,32 @@ export default function PerformanceFYView({
     });
   };
 
+  const handleCorpTaxCellClick = (e, taxKind, mIdx, periodLabel) => {
+    const bop = activeYear?.belowOperatingProfit;
+    if (!bop) return;
+    const ddData = buildCorpTaxDeepDiveData({
+      bop,
+      monthIndex: mIdx,
+      periodLabel,
+      taxKind,
+      isRestricted: Boolean(isSenior),
+    });
+    if (!ddData) return;
+    setActivePopover({
+      isOpen: true,
+      targetRect: e.currentTarget.getBoundingClientRect(),
+      title: ddData.title,
+      period: ddData.period,
+      total: ddData.total,
+      items: ddData.items || [],
+      sections: ddData.sections || null,
+      isLoading: false,
+      noteTarget: null,
+      compareSnapshot: null,
+      _clickParams: null,
+    });
+  };
+
   const directCostsMode =
     String(
       keyData?.outgoingsMeta?.directCostsMode ||
@@ -1833,7 +1865,7 @@ export default function PerformanceFYView({
       <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
 
       {/* Main 12-Month Performance Table */}
-      <div style={{ position: "relative", width: "100%", display: "flex", alignItems: "center" }}>
+      <div style={{ position: "relative", width: "100%", display: "flex", flexDirection: "column", alignItems: "stretch" }}>
 
         {/* Scrollable Table Container */}
         <div
@@ -2455,9 +2487,159 @@ export default function PerformanceFYView({
                   </React.Fragment>
                 );
               })}
+              {showBelowOpProfit && activeYear?.belowOperatingProfit && (() => {
+                const bop = activeYear.belowOperatingProfit;
+                const fyHdrMonths = activeYear.headerMonths || [];
+                const fyStatuses = activeYear.statusValues || activeYear.monthStatuses || [];
+                const fyTotalPeriodLabel = `${activeYear?.fyLabel || "FY"} total`;
+                const fmtBopMoney = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
+                const fmtBopPct = (v) => `${Math.round((Number(v) || 0) * 100)}%`;
+
+                const bopRows = [
+                  ...(bop.hasNonOpIncome
+                    ? [{ key: "bop_non_op_inc", label: "Non-operating income", months: bop.nonOpIncomeMonths, total: bop.nonOpIncomeTotal, kind: "plain" }]
+                    : []),
+                  ...(bop.hasNonOpExpense
+                    ? [{ key: "bop_non_op_exp", label: "Non-operating expenses", months: bop.nonOpExpenseMonths, total: bop.nonOpExpenseTotal, kind: "plain" }]
+                    : []),
+                  {
+                    key: "bop_ct_mod",
+                    label: "Corporation tax (modelled)",
+                    months: bop.modelledTaxMonths,
+                    total: bop.modelledTaxTotal,
+                    kind: "tax",
+                    taxKind: "modelled",
+                    muted: Boolean(bop.hasActualBill),
+                  },
+                  ...(bop.hasActualBill
+                    ? [{
+                        key: "bop_ct_act",
+                        label: "Corporation tax (actual)",
+                        months: bop.actualTaxMonths,
+                        total: bop.actualTaxTotal,
+                        kind: "tax",
+                        taxKind: "actual",
+                        bold: true,
+                      }]
+                    : []),
+                  { key: "bop_post_tax", label: "Post-tax profit", months: bop.postTaxProfitMonths, total: bop.postTaxProfitTotal, kind: "major" },
+                  { key: "bop_post_tax_pct", label: "Post-tax profit %", months: bop.postTaxProfitPctMonths, total: bop.postTaxProfitPctTotal, kind: "pct" },
+                ];
+
+                return (
+                  <>
+                    <tr key="bop_spacer" style={{ height: "14px", lineHeight: 0 }}>
+                      <td style={{ padding: 0, background: "#ffffff", position: "sticky", left: 0, zIndex: 2, border: "none" }} />
+                      {fyHdrMonths.map((_, mIdx) => {
+                        const isAct = String(fyStatuses[mIdx] || "").trim().toLowerCase() === "actual";
+                        return <td key={mIdx} style={{ padding: 0, background: isAct ? "#f4f7fa" : "#ffffff", border: "none" }} />;
+                      })}
+                      <td
+                        style={{
+                          padding: 0,
+                          background: "rgba(0, 71, 171, 0.04)",
+                          border: "none",
+                          borderLeft: "1px solid #cbd5e1",
+                        }}
+                      />
+                    </tr>
+                    {bopRows.map((br) => {
+                      const isMajor = br.kind === "major";
+                      const isPct = br.kind === "pct";
+                      const isClickableTax = br.kind === "tax";
+                      const rowColor = isMajor ? "#ffffff" : br.muted ? "#64748b" : "#0047AB";
+                      return (
+                        <tr
+                          key={br.key}
+                          style={{
+                            height: isMajor ? "32px" : isPct ? "21px" : "25px",
+                            borderBottom: isMajor ? "2px solid #cbd5e1" : "1px solid #f1f5f9",
+                            background: isMajor ? POST_TAX_PROFIT_BAR_BG : "#ffffff",
+                            fontWeight: isMajor || br.bold ? 700 : 400,
+                          }}
+                        >
+                          <td
+                            style={{
+                              padding: isPct ? "2px 10px 2px 20px" : isMajor ? "4.5px 10px" : "4.5px 10px 4.5px 16px",
+                              color: rowColor,
+                              fontSize: isMajor ? "13px" : isPct ? "11px" : "11.5px",
+                              fontStyle: isPct ? "italic" : "normal",
+                              position: "sticky",
+                              left: 0,
+                              background: isMajor ? POST_TAX_PROFIT_BAR_BG : "#ffffff",
+                              borderLeft: isPct ? `4px solid ${POST_TAX_PROFIT_ACCENT}` : "none",
+                              zIndex: 2,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                              boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
+                            }}
+                            title={br.label}
+                          >
+                            {br.label}
+                          </td>
+                          {fyHdrMonths.map((monthLabel, mIdx) => {
+                            const isAct = String(fyStatuses[mIdx] || "").trim().toLowerCase() === "actual";
+                            const rawM = Number(br.months?.[mIdx]) || 0;
+                            const dispVal = isPct ? fmtBopPct(rawM) : fmtBopMoney(rawM);
+                            return (
+                              <td
+                                key={mIdx}
+                                onClick={isClickableTax ? (e) => handleCorpTaxCellClick(e, br.taxKind, mIdx, monthLabel || `Month ${mIdx + 1}`) : undefined}
+                                style={{
+                                  padding: isPct ? "1px 4px" : "4.5px 4px",
+                                  textAlign: "right",
+                                  color: rowColor,
+                                  fontSize: isMajor ? "13px" : isPct ? "11px" : "11.5px",
+                                  fontWeight: isMajor ? 700 : br.bold ? 700 : 400,
+                                  fontStyle: isPct ? "italic" : "normal",
+                                  background: isMajor ? "transparent" : isAct ? "#f4f7fa" : "#ffffff",
+                                  cursor: isClickableTax ? "pointer" : "default",
+                                  textDecoration: isClickableTax ? "underline dashed #94a3b8 1px" : "none",
+                                  textUnderlineOffset: "2px",
+                                  whiteSpace: "nowrap",
+                                  fontVariantNumeric: "tabular-nums",
+                                }}
+                              >
+                                {dispVal}
+                              </td>
+                            );
+                          })}
+                          <td
+                            onClick={isClickableTax ? (e) => handleCorpTaxCellClick(e, br.taxKind, -1, fyTotalPeriodLabel) : undefined}
+                            style={{
+                              padding: isPct ? "1px 8px" : "4.5px 10px",
+                              textAlign: "right",
+                              color: rowColor,
+                              fontSize: isMajor ? "13px" : isPct ? "11px" : "11.5px",
+                              fontWeight: isMajor ? 800 : br.bold ? 700 : 700,
+                              fontStyle: isPct ? "italic" : "normal",
+                              background: isMajor ? "transparent" : "rgba(0, 71, 171, 0.04)",
+                              borderLeft: "1px solid #cbd5e1",
+                              cursor: isClickableTax ? "pointer" : "default",
+                              textDecoration: isClickableTax ? "underline dashed #0047AB 1px" : "none",
+                              textUnderlineOffset: "2px",
+                              whiteSpace: "nowrap",
+                              fontVariantNumeric: "tabular-nums",
+                            }}
+                          >
+                            {isPct ? fmtBopPct(br.total) : fmtBopMoney(br.total)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </>
+                );
+              })()}
             </tbody>
           </table>
         </div>
+        <BelowOperatingProfitToggle
+          expanded={showBelowOpProfit}
+          onToggle={() => setShowBelowOpProfit((prev) => !prev)}
+          hasActualBill={Boolean(activeYear?.belowOperatingProfit?.hasActualBill)}
+          style={{ background: "transparent", borderTop: "none", padding: "4px 2px 0 0" }}
+        />
       </div>
 
       {/* Performance Trajectory Chart sitting below the table with 3x white space */}

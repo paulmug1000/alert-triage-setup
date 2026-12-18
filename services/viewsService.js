@@ -36,9 +36,16 @@ import {
   normalizeBudgetCommissionsByFy,
   normalizeBudgetPlannedBonuses,
 } from "../utils/budgetCalcHelper.js";
+import {
+  normalizeBudgetNonOperatingByFy,
+  normalizeCorpTaxConfig,
+} from "../utils/corpTaxCalcHelper.js";
 import { DEFAULT_MATERNITY_POLICY, normalizeMaternityPolicy } from "../utils/salaryAdjustmentCore.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
-import { buildClientTargetsViewPayload } from "./budgetPmaService.js";
+import {
+  buildClientTargetsViewPayload,
+  loadClientBudgetCommissionSuggestions,
+} from "./budgetPmaService.js";
 import {
   buildFinancialSheetRowData,
   canUseRelationalFinancialViewReads,
@@ -614,6 +621,8 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
       let assumedDirectCostsByFy = {};
       let commissionsAssumptionsByFy = {};
       let plannedBonuses = [];
+      let nonOperatingByFy = {};
+      let corpTaxConfig = normalizeCorpTaxConfig(null);
       let budgetItemMetaByRow = {};
       let budgetItemMetaByFyAndRow = null;
       let budgetYmLookups = null;
@@ -681,6 +690,7 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
             smallEmployersReliefEligible: serRaw === "yes" || serRaw === "true" || serRaw === "1",
             defaultMaternityPolicy: normalizeMaternityPolicy(tkiExtra.defaultMaternityPolicy || DEFAULT_MATERNITY_POLICY),
           };
+          corpTaxConfig = normalizeCorpTaxConfig(tkiExtra.corpTaxConfig);
         }
         temporaryAdjustments = Array.isArray(relBundle?.employeeAdjustments)
           ? relBundle.employeeAdjustments.filter((a) => String(a?.scope || "").toLowerCase() === "budget")
@@ -693,6 +703,9 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         );
         plannedBonuses = normalizeBudgetPlannedBonuses(
           relBundle?.rollups?._budgetRollups?.plannedBonuses
+        );
+        nonOperatingByFy = normalizeBudgetNonOperatingByFy(
+          relBundle?.rollups?._budgetRollups?.nonOperatingByFy
         );
         if (kiCtx && !kiCtx.data && (kiCtx.revenueFocus || kiCtx.directCostsMode)) {
           keyInfoRes = {
@@ -852,6 +865,19 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         ).trim()
       );
 
+      const commissionSuggestionsByFy = await loadClientBudgetCommissionSuggestions(
+        sbCtx?.clientId ? getSupabaseAdmin() : null,
+        sbCtx?.clientId || null,
+        {
+          fyStartYms,
+          fyConfigs,
+          outgoingItems: relBundleForTargets?.outgoingItems || [],
+          payrollTaxTables,
+          dashRows: dashPrevRevRows,
+          year0Rows: year0PrevRevRows,
+        }
+      );
+
       return saveAndReturn({
         success: true,
         tab: "budget",
@@ -877,7 +903,10 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         statutoryRecoveryConfig,
         assumedDirectCostsByFy,
         commissionsAssumptionsByFy,
+        commissionSuggestionsByFy,
         plannedBonuses,
+        nonOperatingByFy,
+        corpTaxConfig,
         budgetItemMetaByRow,
         budgetItemMetaByFyAndRow,
         clientTargets,

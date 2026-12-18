@@ -50,6 +50,17 @@ import CellNoteModal from "./CellNoteModal";
 import EditClientSelector from "./EditClientSelector";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import DeepDivePopover from "./portal/DeepDivePopover";
+import BelowOperatingProfitToggle, {
+  POST_TAX_PROFIT_BAR_BG,
+  POST_TAX_PROFIT_ACCENT,
+} from "./portal/BelowOperatingProfitToggle";
+import BudgetNonOperatingSection from "./budget/BudgetNonOperatingSection";
+import {
+  buildCorpTaxDeepDiveData,
+  computeFyBelowOperatingProfit,
+  normalizeBudgetNonOperatingByFy,
+  redactBelowOperatingProfitForRestrictedUser,
+} from "../utils/corpTaxCalcHelper";
 import { CopyBudgetSectionModal, PullEmployeesModal, SalaryIncreasesModal } from "./budget/BudgetSalaryModals";
 import BudgetAssumptionsBar from "./budget/BudgetAssumptionsBar";
 import BudgetPlannedBonusesModal from "./budget/BudgetPlannedBonusesModal";
@@ -378,6 +389,7 @@ export default function BudgetView({
   const fillDragRef = useRef(null);
   const [salarySort, setSalarySort] = useState({ key: "name", dir: "asc" });
   const [salRowDragState, setSalRowDragState] = useState(null); // { draggedRow, overRow, position }
+  const [showBelowOpProfit, setShowBelowOpProfit] = useState(false);
   const [reorderingSalaries, setReorderingSalaries] = useState(false);
   const salDragArmedRowRef = useRef(null);
   const salTableWrapperRef = useRef(null);
@@ -1698,6 +1710,25 @@ export default function BudgetView({
         }
       : null;
 
+    const normNonOpMap = normalizeBudgetNonOperatingByFy(budgetData?.nonOperatingByFy);
+    const activeNonOp = activeFyStartYm ? normNonOpMap[activeFyStartYm] || null : null;
+    const rawBelowOpProfit = computeFyBelowOperatingProfit({
+      fyStartYm: activeFyStartYm,
+      fyEndYm: fyConfigs?.[selectedFyIdx]?.months?.[11]?.parsed?.isoMonth || "",
+      fyId: `fy${selectedFyIdx + 1}`,
+      isBudget: true,
+      revenueMonths: totalRev,
+      operatingProfitMonths: opProfit,
+      dividendsAsSalaryMonths: divVals,
+      nonOpIncomeMonths: activeNonOp?.enabled ? activeNonOp.nonOpIncomeMonths : [],
+      nonOpExpenseMonths: activeNonOp?.enabled ? activeNonOp.nonOpExpenseMonths : [],
+      monthStatuses: new Array(12).fill("Budget"),
+      corpTaxConfig: budgetData?.corpTaxConfig || null,
+    });
+    const belowOperatingProfit = canViewSalaries
+      ? rawBelowOpProfit
+      : redactBelowOperatingProfitForRestrictedUser(rawBelowOpProfit);
+
     return {
       useGpMethod,
       conf: confWithTot,
@@ -1737,6 +1768,7 @@ export default function BudgetView({
       statRecovTotal: sumArr(fyStatRecovSelected),
       expDelTotal: sumArr(expDelEffective),
       expNonDelTotal: sumArr(expNonDelEffective),
+      belowOperatingProfit,
       breakdown,
     };
   }, [
@@ -1756,6 +1788,8 @@ export default function BudgetView({
     budgetData?.assumedDirectCostsByFy,
     budgetData?.commissionsAssumptionsByFy,
     budgetData?.plannedBonuses,
+    budgetData?.nonOperatingByFy,
+    budgetData?.corpTaxConfig,
     budgetData?.fyStartYms,
     budgetData?.clientTargets?.fyStartYms,
     budgetData?.salaryParityMinFyStartYm,
@@ -1770,6 +1804,7 @@ export default function BudgetView({
     activeMetaCols.delCol,
     budgetData?.profitSharePct,
     budgetData?.profitShareNone,
+    canViewSalaries,
   ]);
 
   // Construct Top Table Rows
@@ -1799,6 +1834,7 @@ export default function BudgetView({
       if (l.includes("gross profit margin") || l.includes("gross profit %")) accentBar = "#e69138";
       else if (l.includes("overheads as %") || l.includes("overheads %") || l.includes("outgoings as %") || l.includes("outgoings %")) accentBar = "#45818e";
       else if (l.includes("operating profit %")) accentBar = "#1155cc";
+      else if (l.includes("post-tax profit %")) accentBar = POST_TAX_PROFIT_ACCENT;
       else if (l.includes("staff costs to")) accentBar = "#64748b";
 
       rows.push({
@@ -1985,25 +2021,97 @@ export default function BudgetView({
       );
     }
 
+    if (showBelowOpProfit && computedModel?.belowOperatingProfit) {
+      const bop = computedModel.belowOperatingProfit;
+      const to13 = (arr, tot) => [
+        ...Array.from({ length: 12 }, (_, m) => Number(arr?.[m]) || 0),
+        Number(tot) || 0,
+      ];
+      addSpacer(14);
+      if (bop.hasNonOpIncome) {
+        addDataRow(
+          "Non-operating income",
+          to13(bop.nonOpIncomeMonths, bop.nonOpIncomeTotal),
+          true,
+          false,
+          false,
+          "#ffffff",
+          "#0047AB"
+        );
+      }
+      if (bop.hasNonOpExpense) {
+        addDataRow(
+          "Non-operating expenses",
+          to13(bop.nonOpExpenseMonths, bop.nonOpExpenseTotal),
+          true,
+          false,
+          false,
+          "#ffffff",
+          "#0047AB"
+        );
+      }
+      addDataRow(
+        "Corporation tax (modelled)",
+        to13(bop.modelledTaxMonths, bop.modelledTaxTotal),
+        true,
+        false,
+        false,
+        "#ffffff",
+        "#0047AB",
+        false,
+        false,
+        null,
+        "corpTax"
+      );
+      addDataRow(
+        "Post-tax profit",
+        to13(bop.postTaxProfitMonths, bop.postTaxProfitTotal),
+        true,
+        true,
+        false,
+        POST_TAX_PROFIT_BAR_BG,
+        "#ffffff"
+      );
+      addSpacer(10);
+      addDataRow(
+        "Post-tax profit %",
+        to13(bop.postTaxProfitPctMonths, bop.postTaxProfitPctTotal),
+        false,
+        false,
+        true,
+        "#ffffff",
+        "#0047AB"
+      );
+    }
+
     return rows;
-  }, [computedModel, isRevMode, directCostsMode, budgetData?.showStaffCostsRatio, canViewSalaries]);
+  }, [computedModel, isRevMode, directCostsMode, budgetData?.showStaffCostsRatio, canViewSalaries, showBelowOpProfit]);
 
   const handleOverviewCellClick = useCallback(
     (e, row, val, mIdx, periodLabel) => {
       const ddType = row?.ddType;
       if (!ddType) return;
       const isStaffType = ddType === "staffDel" || ddType === "staffNonDel";
-      if ((isStaffType && !canViewSalaries) || Math.abs(Number(val) || 0) < 0.001) return;
+      if ((isStaffType && !canViewSalaries) || (ddType !== "corpTax" && Math.abs(Number(val) || 0) < 0.001)) return;
 
-      const ddData = buildBudgetDeepDiveData({
-        ddType,
-        periodLabel,
-        yearIndex: 0,
-        monthIndex: mIdx,
-        cellValue: val,
-        breakdown: computedModel?.breakdown || null,
-        isRestricted: !canViewSalaries,
-      });
+      const ddData =
+        ddType === "corpTax"
+          ? buildCorpTaxDeepDiveData({
+              bop: computedModel?.belowOperatingProfit,
+              monthIndex: mIdx,
+              periodLabel,
+              taxKind: "modelled",
+              isRestricted: !canViewSalaries,
+            })
+          : buildBudgetDeepDiveData({
+              ddType,
+              periodLabel,
+              yearIndex: 0,
+              monthIndex: mIdx,
+              cellValue: val,
+              breakdown: computedModel?.breakdown || null,
+              isRestricted: !canViewSalaries,
+            });
       if (!ddData) return;
 
       setActivePopover({
@@ -2017,7 +2125,7 @@ export default function BudgetView({
         isLoading: false,
       });
     },
-    [canViewSalaries, computedModel?.breakdown]
+    [canViewSalaries, computedModel?.breakdown, computedModel?.belowOperatingProfit]
   );
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -3457,6 +3565,9 @@ export default function BudgetView({
           ...(data?.salaryParityByFy ? { salaryParityByFy: data.salaryParityByFy } : {}),
           ...(data?.assumedDirectCostsByFy ? { assumedDirectCostsByFy: data.assumedDirectCostsByFy } : {}),
           ...(data?.commissionsAssumptionsByFy ? { commissionsAssumptionsByFy: data.commissionsAssumptionsByFy } : {}),
+          ...(data?.commissionSuggestionsByFy ? { commissionSuggestionsByFy: data.commissionSuggestionsByFy } : {}),
+          ...(data?.nonOperatingByFy ? { nonOperatingByFy: data.nonOperatingByFy } : {}),
+          ...(data?.corpTaxConfig ? { corpTaxConfig: data.corpTaxConfig } : {}),
           ...(Array.isArray(data?.plannedBonuses) ? { plannedBonuses: data.plannedBonuses } : {}),
           ...(typeof data?.useGpMethod === "boolean" ? { useGpMethod: data.useGpMethod } : {}),
           ...(typeof data?.showStaffCostsRatio === "boolean" ? { showStaffCostsRatio: data.showStaffCostsRatio } : {}),
@@ -5351,7 +5462,7 @@ export default function BudgetView({
                         // Regular read-only cell
                         const isStaffType = r.ddType === "staffDel" || r.ddType === "staffNonDel";
                         const isClickable = Boolean(
-                          r.ddType && (!isStaffType || canViewSalaries) && Math.abs(Number(val) || 0) >= 0.001
+                          r.ddType && (!isStaffType || canViewSalaries) && (r.ddType === "corpTax" || Math.abs(Number(val) || 0) >= 0.001)
                         );
                         const monthLabel = monthHeaders[mIdx] || `Month ${mIdx + 1}`;
                         return (
@@ -5449,7 +5560,7 @@ export default function BudgetView({
                             !isMargin &&
                             r.ddType &&
                             (!isStaffType || canViewSalaries) &&
-                            Math.abs(Number(totalVal) || 0) >= 0.001
+                            (r.ddType === "corpTax" || Math.abs(Number(totalVal) || 0) >= 0.001)
                         );
                         return (
                           <td
@@ -5493,6 +5604,10 @@ export default function BudgetView({
               </tbody>
             </table>
           </div>
+          <BelowOperatingProfitToggle
+            expanded={showBelowOpProfit}
+            onToggle={() => setShowBelowOpProfit((prev) => !prev)}
+          />
         </div>
       )}
 
@@ -5514,6 +5629,11 @@ export default function BudgetView({
             commissionsEnabled={budgetData?.commissionsEnabled !== false}
             assumedDirectCostsConfig={budgetData?.assumedDirectCostsByFy?.[activeFyStartYm] || null}
             commissionsConfig={budgetData?.commissionsAssumptionsByFy?.[activeFyStartYm] || null}
+            commissionSuggestion={
+              (activeFyStartYm && budgetData?.commissionSuggestionsByFy?.[activeFyStartYm]) ||
+              budgetData?.commissionSuggestionsByFy?.[String(selectedFyIdx)] ||
+              null
+            }
             computedAssumedDcTotal={computedModel.assumedDcTotal}
             computedCommSummary={computedModel.commSummary}
             overlappingCommissionCategories={overlappingCommissionCategories}
@@ -8843,6 +8963,20 @@ export default function BudgetView({
                   </form>
                 )}
           </div>
+
+          <BudgetNonOperatingSection
+            selectedClient={selectedClient}
+            selectedFyIdx={selectedFyIdx}
+            fyStartYm={activeFyStartYm}
+            activeFyLabel={activeFyLabel}
+            monthHeaders={monthHeaders}
+            fyConfigs={fyConfigs}
+            isAdmin={isAdmin}
+            nonOperatingConfig={activeFyStartYm ? budgetData?.nonOperatingByFy?.[activeFyStartYm] || null : null}
+            allNonOperatingByFy={budgetData?.nonOperatingByFy || null}
+            formatMoney={formatMoney}
+            onSaved={(data, msg) => handleServerPayloadApplied(data, msg)}
+          />
 
           {/* ═════════════════════════════════════════════════════════════════ */}
           {/* 5. TARGETS SUB-SECTION (EoM Management Reporting & NB to find)    */}

@@ -538,6 +538,19 @@ test("Cat94.4: PortalShell placement, API security guards, and Rule 11/13 struct
   assert.ok(apiSrc.includes("sanitizeSpreadsheetTerms"), "API route must sanitize non-admin errors");
   assert.ok(apiSrc.includes("p._schemaV === 6") && apiSrc.includes("getTodayLocalIsoDate()"), "API route must validate _schemaV === 6 and same-day todayYmd freshness");
 
+  const svcSrc = readRel("services/portalInvoicesService.js");
+  const svcSchemaMatch = svcSrc.match(/_schemaV:\s*(\d+)/);
+  assert.ok(svcSchemaMatch, "services/portalInvoicesService.js must declare _schemaV");
+  const expectedSchemaV = svcSchemaMatch[1];
+  const portalIdxSrc = readRel("pages/portal/index.jsx");
+  const useInvoicesSrc = readRel("hooks/useInvoices.js");
+  assert.ok(apiSrc.includes(`p._schemaV === ${expectedSchemaV}`), `pages/api/portal/invoices.js must match _schemaV === ${expectedSchemaV}`);
+  assert.ok(portalIdxSrc.includes(`invoicesData._schemaV !== ${expectedSchemaV}`), `pages/portal/index.jsx must match invoicesData._schemaV !== ${expectedSchemaV}`);
+  assert.ok(
+    useInvoicesSrc.includes(`cached?.data?._schemaV === ${expectedSchemaV}`) && !useInvoicesSrc.includes("_schemaV === 5"),
+    `hooks/useInvoices.js must match cached?.data?._schemaV === ${expectedSchemaV} with zero stale _schemaV === 5 checks`
+  );
+
   const viewSrc = readRel("components/portal/PortalInvoicesView.jsx");
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(viewSrc), "PortalInvoicesView must not contain decorative emojis");
   assert.ok(!viewSrc.includes("{filteredInvoices.length} shown"), "PortalInvoicesView must not render the 'xx shown' pill");

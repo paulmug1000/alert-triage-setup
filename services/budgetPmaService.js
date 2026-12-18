@@ -14,7 +14,7 @@
  */
 
 import crypto from "node:crypto";
-import { getSupabaseAdmin } from "./supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { memoryCache, invalidatePmaClientCache } from "./cacheService.js";
@@ -56,6 +56,7 @@ import {
 } from "./formulaOverrideHelper.js";
 import { recordAuthorizedBridgeRowReorder } from "./clientSheetBridgeService.js";
 import { checkBudgetSalaryParitySchemaStatus } from "./budgetSalaryParitySchemaStatus.js";
+import { checkCommissionsSchemaStatus } from "./commissionsSchemaStatus.js";
 import { checkEmployeeAdjustmentsSchemaStatus } from "./employeeAdjustmentsSchemaStatus.js";
 import { isMissingEmployeeBonusesSchemaError } from "./employeeBonusesSchemaStatus.js";
 import { DEFAULT_MATERNITY_POLICY, normalizeMaternityPolicy } from "../utils/salaryAdjustmentCore.js";
@@ -74,6 +75,7 @@ import {
 import { sanitizeFormulaInput, stripSheetTextEscape, toSheetDateFormat } from "../utils/helpers.js";
 import {
   DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
+  computeBudgetCommissionSuggestionsByFy,
   computeEmployerMonthlyCost,
   extractPayrollTaxTable,
   filterSalaryIncreaseRulesForFy,
@@ -98,6 +100,10 @@ import {
   resolveEffectiveSalaryForMonth,
   shiftBudgetDateByYears,
 } from "../utils/budgetCalcHelper.js";
+import {
+  normalizeBudgetNonOperatingByFy,
+  normalizeCorpTaxConfig,
+} from "../utils/corpTaxCalcHelper.js";
 import {
   ISO_YM_RE,
   PROTOTYPE_KEYS as TARGET_PROTOTYPE_KEYS,
@@ -381,6 +387,107 @@ export function buildClientTargetsViewPayload({
   };
 }
 
+export async function loadClientBudgetCommissionSuggestions(
+  supabase,
+  clientId,
+  {
+    fyStartYms = [],
+    fyConfigs = [],
+    outgoingItems = [],
+    payrollTaxTables = null,
+    dashRows = null,
+    year0Rows = null,
+  } = {}
+) {
+  const cleanStartYms = Array.isArray(fyStartYms) ? fyStartYms : [];
+  const cleanLabels = [0, 1, 2].map((i) =>
+    formatCleanFyLabel(fyConfigs?.[i]?.label, `FY${i + 1}`)
+  );
+  const firstLbl = cleanLabels[0] || "";
+  const prevMatch = String(firstLbl).match(/(\d{2})$/);
+  const year0Label = prevMatch
+    ? `FY${String((parseInt(prevMatch[1], 10) + 99) % 100).padStart(2, "0")}`
+    : "Previous FY";
+
+  let resolvedDashRows = Array.isArray(dashRows) ? dashRows : null;
+  let resolvedYear0Rows = Array.isArray(year0Rows) ? year0Rows : null;
+  let confirmedAgreements = [];
+  let confirmedInstalments = [];
+
+  if (supabase && clientId) {
+    const commSchema = await checkCommissionsSchemaStatus(supabase).catch(() => ({ schemaReady: false }));
+    const tasks = [
+      resolvedDashRows
+        ? Promise.resolve({ data: resolvedDashRows })
+        : supabase
+            .from("pulse_financial_statements")
+            .select("row_index, fy1_months, fy2_months, fy3_months, fy_months_by_index, raw_row")
+            .eq("client_id", clientId)
+            .eq("statement_type", "dashboard")
+            .in("row_index", [1, 2, 9])
+            .then((r) => r, () => ({ data: [] })),
+      resolvedYear0Rows
+        ? Promise.resolve({ data: resolvedYear0Rows })
+        : supabase
+            .from("pulse_year0_lines")
+            .select("row_index, fy0_months, raw_row")
+            .eq("client_id", clientId)
+            .in("row_index", [1, 9])
+            .then((r) => r, () => ({ data: [] })),
+      commSchema?.schemaReady
+        ? fetchAllPagedRows(() =>
+            supabase
+              .from("pulse_job_commissions")
+              .select("id, job_id, retainer_series_id, tab_type, payee_type, calc_basis, rate_pct, fixed_amount")
+              .eq("client_id", clientId)
+              .eq("tab_type", "confirmed")
+          ).then((r) => r?.data || [], () => [])
+        : Promise.resolve([]),
+      commSchema?.schemaReady
+        ? fetchAllPagedRows(() =>
+            supabase
+              .from("pulse_job_commission_instalments")
+              .select("id, commission_id, job_id, status, scheduled_ym, effective_amount, unweighted_amount")
+              .eq("client_id", clientId)
+              .neq("status", "cancelled")
+          ).then((r) => r?.data || [], () => [])
+        : Promise.resolve([]),
+    ];
+    const [dRes, y0Res, agrData, instData] = await Promise.all(tasks);
+    resolvedDashRows = Array.isArray(dRes?.data) ? dRes.data : [];
+    resolvedYear0Rows = Array.isArray(y0Res?.data) ? y0Res.data : [];
+    confirmedAgreements = Array.isArray(agrData) ? agrData : [];
+    confirmedInstalments = Array.isArray(instData) ? instData : [];
+  }
+
+  const dashByIdx = new Map((resolvedDashRows || []).map((r) => [Number(r?.row_index), r]));
+  const y0ByIdx = new Map((resolvedYear0Rows || []).map((r) => [Number(r?.row_index), r]));
+  const dashRow2 = dashByIdx.get(2);
+  const dashRow9 = dashByIdx.get(9);
+  const y0Row9 = y0ByIdx.get(9);
+
+  return computeBudgetCommissionSuggestionsByFy({
+    fyStartYms: cleanStartYms,
+    fyLabels: cleanLabels,
+    year0Label,
+    year0RevenueMonths: Array.isArray(y0Row9?.fy0_months) ? y0Row9.fy0_months : [],
+    dashRevenueByFy: [
+      Array.isArray(dashRow9?.fy1_months) ? dashRow9.fy1_months : [],
+      Array.isArray(dashRow9?.fy2_months) ? dashRow9.fy2_months : [],
+      Array.isArray(dashRow9?.fy3_months) ? dashRow9.fy3_months : [],
+    ],
+    dashStatusByFy: [
+      Array.isArray(dashRow2?.fy1_months) ? dashRow2.fy1_months : [],
+      Array.isArray(dashRow2?.fy2_months) ? dashRow2.fy2_months : [],
+      Array.isArray(dashRow2?.fy3_months) ? dashRow2.fy3_months : [],
+    ],
+    confirmedAgreements,
+    confirmedInstalments,
+    outgoingItems: Array.isArray(outgoingItems) ? outgoingItems : [],
+    payrollTaxTables,
+  });
+}
+
 async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
   invalidateLocalBudgetViewCaches(cleanClientId, cleanMasterId);
   const sb = getSupabaseAdmin();
@@ -420,6 +527,13 @@ async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
     inputsBundle: relBundle,
   });
   const fyStartYms = [6, 21, 36].map((c) => String(ymLookups?.Budget?.colToYm?.get(c) || "").trim());
+  const payrollTaxTables =
+    tki?.payroll_tax_tables && typeof tki.payroll_tax_tables === "object" ? tki.payroll_tax_tables : {};
+  const commissionSuggestionsByFy = await loadClientBudgetCommissionSuggestions(sb, sbCtx?.clientId, {
+    fyStartYms,
+    outgoingItems: relBundle?.outgoingItems || [],
+    payrollTaxTables,
+  });
   const budgetItemMetaByRow = buildBudgetItemMetaByRow_(
     relBundle?.budgetItems || [],
     ymLookups?.Budget || null
@@ -451,8 +565,10 @@ async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
   const plannedBonuses = normalizeBudgetPlannedBonuses(
     relBundle?.rollups?._budgetRollups?.plannedBonuses
   );
-  const payrollTaxTables =
-    tki?.payroll_tax_tables && typeof tki.payroll_tax_tables === "object" ? tki.payroll_tax_tables : {};
+  const nonOperatingByFy = normalizeBudgetNonOperatingByFy(
+    relBundle?.rollups?._budgetRollups?.nonOperatingByFy
+  );
+  const corpTaxConfig = normalizeCorpTaxConfig(tki?.key_info_extra?.corpTaxConfig);
   const employmentAllowanceConfig = {
     eligible: String(tki?.employment_allowance_eligible || "").trim().toLowerCase() === "yes",
     amount: Number(tki?.employment_allowance_amount) || 0,
@@ -512,7 +628,10 @@ async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
     commissionsEnabled,
     assumedDirectCostsByFy,
     commissionsAssumptionsByFy,
+    commissionSuggestionsByFy,
     plannedBonuses,
+    nonOperatingByFy,
+    corpTaxConfig,
     budgetItemMetaByRow,
     budgetItemMetaByFyAndRow,
     clientTargets,
@@ -5924,11 +6043,68 @@ export async function copyBudgetSectionFromPrevFy({
   copySalaryIncreaseRules = false,
   copyTemporaryAdjustments = false,
   copyPlannedBonuses = false,
+  copyNonOperating = false,
   includeMonthlyAmounts = true,
   excludeHistoricalLeavers = true,
   replaceExisting = true,
   userEmail = "",
 }) {
+  if (String(section || "").trim().toLowerCase() === "non_operating") {
+    const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
+      clientName,
+      clientSheetId,
+      masterSheetId,
+    });
+    const supabase = getSupabaseAdmin();
+    const ymLookups = await loadClientYmLookups_(sbCtx, supabase);
+    const tgtCtx = resolveBudgetFyContext_(ymLookups, { fyIdx: targetFyIdx });
+    const srcIdxResolved =
+      sourceFyIdx !== null && sourceFyIdx !== undefined && sourceFyIdx !== ""
+        ? parseInt(sourceFyIdx, 10)
+        : Math.max(0, tgtCtx.cleanFyIdx - 1);
+    const srcCtx = resolveBudgetFyContext_(ymLookups, { fyIdx: srcIdxResolved });
+    if (!ISO_YM_RE.test(tgtCtx.fyStartYm) || !ISO_YM_RE.test(srcCtx.fyStartYm)) {
+      const err = new Error("Valid source and target financial years are required.");
+      err.statusCode = 400;
+      throw err;
+    }
+    const { nbRow } = await loadBudgetPerFyContext_(supabase, sbCtx, []);
+    const allNonOp = normalizeBudgetNonOperatingByFy(nbRow?.budget_rollups?.nonOperatingByFy);
+    const srcNonOp = allNonOp[srcCtx.fyStartYm];
+    if (!srcNonOp) {
+      const err = new Error(`No non-operating items found in ${srcCtx.fyStartYm} to copy.`);
+      err.statusCode = 400;
+      throw err;
+    }
+    await persistBudgetRollupConfigPatch_(supabase, sbCtx, (prev) => {
+      const existing = normalizeBudgetNonOperatingByFy(prev.nonOperatingByFy);
+      return {
+        ...prev,
+        nonOperatingByFy: {
+          ...existing,
+          [tgtCtx.fyStartYm]: {
+            ...srcNonOp,
+            nonOpIncomeMonths: [...(srcNonOp.nonOpIncomeMonths || new Array(12).fill(0))],
+            nonOpExpenseMonths: [...(srcNonOp.nonOpExpenseMonths || new Array(12).fill(0))],
+          },
+        },
+      };
+    });
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+      deferBackgroundRecompute: true,
+      deferComparisonRecompute: true,
+    });
+    const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+    logPmaActivity(null, {
+      clientName: sbCtx.clientName,
+      category: "BUDGET",
+      action: "Budget Non-Operating Items Copied",
+      summary: `Copied non-operating items from ${srcCtx.fyStartYm} to ${tgtCtx.fyStartYm}`,
+      details: { sourceFyStartYm: srcCtx.fyStartYm, targetFyStartYm: tgtCtx.fyStartYm, userEmail },
+    }).catch(() => {});
+    return { success: true, section: "non_operating", ...rebuilt };
+  }
+
   const snap = await loadBudgetSectionCopySnapshot_({
     clientName,
     clientSheetId,
@@ -6212,11 +6388,25 @@ export async function copyBudgetSectionFromPrevFy({
       : [...prevPlannedBonuses, ...clonedBonuses];
   }
 
+  const prevNonOpMap = normalizeBudgetNonOperatingByFy(prevRollups.nonOperatingByFy);
+  let nextNonOpMap = prevNonOpMap;
+  if (copyNonOperating && sourceFyStartYm && targetFyStartYm && prevNonOpMap[sourceFyStartYm]) {
+    nextNonOpMap = {
+      ...prevNonOpMap,
+      [targetFyStartYm]: {
+        ...prevNonOpMap[sourceFyStartYm],
+        nonOpIncomeMonths: [...(prevNonOpMap[sourceFyStartYm].nonOpIncomeMonths || new Array(12).fill(0))],
+        nonOpExpenseMonths: [...(prevNonOpMap[sourceFyStartYm].nonOpExpenseMonths || new Array(12).fill(0))],
+      },
+    };
+  }
+
   const nextRollups = {
     ...prevRollups,
     perFyListsEnabled: true,
     salaryIncreaseRules: nextRules,
     plannedBonuses: nextPlannedBonuses,
+    nonOperatingByFy: nextNonOpMap,
   };
   if (nbRow?.id) {
     const { error: updErr } = await supabase
@@ -7015,4 +7205,80 @@ export async function previewPullLivePlannedBonuses({
     fyStartYm: fyCtx.fyStartYm,
     items,
   };
+}
+
+/**
+ * Validates and persists per-FY non-operating income and expense budgets into
+ * `pulse_nb_to_find.budget_rollups.nonOperatingByFy` and recomputes Budget.
+ */
+export async function saveBudgetNonOperatingItems({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  fyIdx = 0,
+  fyStartYm = "",
+  config = {},
+  userEmail = "",
+} = {}) {
+  const rawCfg = config && typeof config === "object" && !Array.isArray(config) ? config : {};
+  rejectFormulaField_(rawCfg.incomeLabel, "non-operating income label");
+  rejectFormulaField_(rawCfg.expenseLabel, "non-operating expense label");
+  for (const arr of [rawCfg.nonOpIncomeMonths, rawCfg.nonOpExpenseMonths]) {
+    if (Array.isArray(arr)) {
+      for (const v of arr) {
+        rejectFormulaField_(v, "non-operating monthly amount");
+      }
+    }
+  }
+
+  const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+  });
+  const supabase = getSupabaseAdmin();
+  const ymLookups = await loadClientYmLookups_(sbCtx, supabase);
+  const fyCtx = resolveBudgetFyContext_(ymLookups, { fyIdx, fyStartYm });
+  if (!ISO_YM_RE.test(fyCtx.fyStartYm)) {
+    const err = new Error("A valid financial year start month (YYYY-MM) is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanSingle = normalizeBudgetNonOperatingByFy({ [fyCtx.fyStartYm]: rawCfg })[fyCtx.fyStartYm] || {
+    enabled: false,
+    nonOpIncomeMonths: new Array(12).fill(0),
+    nonOpExpenseMonths: new Array(12).fill(0),
+    incomeLabel: "Non-operating income",
+    expenseLabel: "Non-operating expenses",
+  };
+
+  await persistBudgetRollupConfigPatch_(supabase, sbCtx, (prev) => {
+    const existing = normalizeBudgetNonOperatingByFy(prev.nonOperatingByFy);
+    return {
+      ...prev,
+      nonOperatingByFy: {
+        ...existing,
+        [fyCtx.fyStartYm]: cleanSingle,
+      },
+    };
+  });
+
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+    deferBackgroundRecompute: true,
+    deferComparisonRecompute: true,
+  });
+
+  const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+  logPmaActivity(null, {
+    clientName: sbCtx.clientName,
+    category: "BUDGET",
+    action: "Budget Non-Operating Items Updated",
+    summary: cleanSingle.enabled
+      ? `Updated budget non-operating items (${fyCtx.fyStartYm})`
+      : `Disabled budget non-operating items (${fyCtx.fyStartYm})`,
+    details: { fyStartYm: fyCtx.fyStartYm, ...cleanSingle, userEmail },
+  }).catch(() => {});
+
+  return { success: true, ...rebuilt };
 }

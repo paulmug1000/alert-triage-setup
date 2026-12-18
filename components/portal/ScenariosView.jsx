@@ -1,11 +1,18 @@
 import React, { useState, useMemo, useEffect, useCallback } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import Skeleton, { PerformanceSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
 import PortalErrorCard from "./PortalErrorCard";
+import BelowOperatingProfitToggle, {
+  POST_TAX_PROFIT_BAR_BG,
+  POST_TAX_PROFIT_ACCENT,
+} from "./BelowOperatingProfitToggle";
+import { buildCorpTaxDeepDiveData } from "../../utils/corpTaxCalcHelper";
 import { getMarginThresholdStyle } from "../../utils/marginThresholds";
 import { PulseMath, mutateFYDataForScenarios, getDeepDiveType, buildDeepDiveData, formatMoney as universalFormatMoney, parseMoney, formatCurrencyString, isNBToFindLabel, hasNBToFindInPerformance } from "../../services/deepDiveHelper";
 import { isNoEndDateSentinel, downloadCsv } from "../../utils/helpers";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
 import {
   getPerformanceRowExpansionType,
   getAvailableGroupDimensions,
@@ -77,6 +84,7 @@ export default function ScenariosView({
   const [pipelineSort, setPipelineSort] = useState("likelihood-desc");
   const [expandedRows, setExpandedRows] = useState({});
   const [expandedSubNodes, setExpandedSubNodes] = useState({});
+  const [showBelowOpProfit, setShowBelowOpProfit] = useState(false);
   const { openNotes, getEntitySummary } = usePulseNotes();
   const compareApi = usePulseCompareOptional();
 
@@ -138,6 +146,11 @@ export default function ScenariosView({
   const [revCashLagMonths, setRevCashLagMonths] = useState(1);
   const [includePipelineInCash, setIncludePipelineInCash] = useState(true);
   const [includeNbInCash, setIncludeNbInCash] = useState(false);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+
+  useModalEscape(Boolean(confirmResetOpen), () => setConfirmResetOpen(false), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
   const [precompiledStaffDeltaByYm, setPrecompiledStaffDeltaByYm] = useState(null);
 
   const [savedScenarios, setSavedScenarios] = useState([]);
@@ -693,44 +706,17 @@ export default function ScenariosView({
     performanceData?.splitMethod ||
     "EvenByMonth";
 
-  const mutatedYearData = useMemo(() => {
-    if (!activeYear?.rows) return null;
-    if (isYear0 || !isScenarioDataReady) return activeYear;
-    return mutateFYDataForScenarios(activeYear, {
-      confirmedJobs: confirmedJobIds,
-      disabledJobs: disabledJobIds,
-      adjs,
-      jobs: pipelineJobs,
-      outgoingsMeta: keyData?.outgoingsMeta,
-      nbtofind: keyData?.nbtofind,
-      mode: performanceData?.mode || keyData?.outgoingsMeta?.mode,
-      directCostsMode,
-      profitShareSwitch: keyData?.outgoingsMeta?.profitShareSwitch,
-      profitSharePct: keyData?.outgoingsMeta?.profitSharePct,
-      splitEnabled: keyData?.splitEnabled,
-      revenueSpreadMethod,
-      scenarioCommissions: keyData?.scenarioCommissions || null,
-      yearIndex: activeYearIdx,
-      currencySymbol,
-      thousandsSeparator,
-      isSenior: Boolean(isSenior),
-    });
-  }, [activeYear, isYear0, isScenarioDataReady, confirmedJobIds, disabledJobIds, adjs, pipelineJobs, performanceData?.mode, directCostsMode, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, revenueSpreadMethod, activeYearIdx, currencySymbol, thousandsSeparator, isSenior]);
-
-  // Calculate Scenario Deltas across all forecast years for Cash Runway
+  // Calculate Scenario Deltas across all forecast years first (preserving multi-year CT rate floor)
   const mutatedYearsByIdx = useMemo(() => {
     const out = {};
+    let lastPositiveActiveRate = 0;
     years.forEach((yr, yIdx) => {
       if (!yr?.rows) return;
       if (isHistoricalYearObj(yr, yIdx) || !isScenarioDataReady) {
         out[yIdx] = yr;
         return;
       }
-      if (yIdx === activeYearIdx && mutatedYearData) {
-        out[yIdx] = mutatedYearData;
-        return;
-      }
-      out[yIdx] = mutateFYDataForScenarios(yr, {
+      const nextYr = mutateFYDataForScenarios(yr, {
         confirmedJobs: confirmedJobIds,
         disabledJobs: disabledJobIds,
         adjs: effectiveAdjsByYear[yIdx] || createEmptyAdjs(),
@@ -744,14 +730,26 @@ export default function ScenariosView({
         splitEnabled: keyData?.splitEnabled,
         revenueSpreadMethod,
         scenarioCommissions: keyData?.scenarioCommissions || null,
+        priorFyEffectiveRate: lastPositiveActiveRate,
         yearIndex: yIdx,
         currencySymbol,
         thousandsSeparator,
         isSenior: Boolean(isSenior),
       });
+      out[yIdx] = nextYr;
+      const effRate = Number(nextYr?.belowOperatingProfit?.effectiveRate) || 0;
+      if (effRate > 0) {
+        lastPositiveActiveRate = effRate;
+      }
     });
     return out;
-  }, [years, activeYearIdx, mutatedYearData, isScenarioDataReady, confirmedJobIds, disabledJobIds, effectiveAdjsByYear, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, revenueSpreadMethod, performanceData?.mode, directCostsMode, currencySymbol, thousandsSeparator, isSenior]);
+  }, [years, isScenarioDataReady, confirmedJobIds, disabledJobIds, effectiveAdjsByYear, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, revenueSpreadMethod, performanceData?.mode, directCostsMode, currencySymbol, thousandsSeparator, isSenior]);
+
+  const mutatedYearData = useMemo(() => {
+    if (!activeYear?.rows) return null;
+    if (isYear0 || !isScenarioDataReady) return activeYear;
+    return mutatedYearsByIdx[activeYearIdx] || activeYear;
+  }, [mutatedYearsByIdx, activeYearIdx, activeYear, isYear0, isScenarioDataReady]);
 
   const nowDate = new Date();
   const currentCalendarYm = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}`;
@@ -780,6 +778,7 @@ export default function ScenariosView({
   );
 
   const mutatedRows = mutatedYearData?.rows || activeYear?.rows || [];
+  const scenarioBop = mutatedYearData?.belowOperatingProfit || activeYear?.belowOperatingProfit || null;
   const showNBToFind = hasNBToFindInPerformance(performanceData) !== false;
 
   const scenariosConfig = useMemo(() => ({
@@ -1003,6 +1002,31 @@ export default function ScenariosView({
       isLoading: isDataLoading,
       compareSnapshot,
       _clickParams: { ddType, periodLabel, mIdx, val, rIdx, activeYearIdx, targetDate, isIncomeMode, rect, isComposite, metricKey: norm.metricKey, rowLabel, compareSnapshot },
+    });
+  };
+
+  const handleCorpTaxCellClick = (e, taxKind, mIdx, periodLabel) => {
+    if (!scenarioBop) return;
+    const ddData = buildCorpTaxDeepDiveData({
+      bop: scenarioBop,
+      monthIndex: mIdx,
+      periodLabel,
+      taxKind,
+      isRestricted: Boolean(isSenior),
+    });
+    if (!ddData) return;
+    setActivePopover({
+      isOpen: true,
+      targetRect: e.currentTarget.getBoundingClientRect(),
+      title: ddData.title,
+      period: ddData.period,
+      total: ddData.total,
+      items: ddData.items || [],
+      sections: ddData.sections || null,
+      isLoading: false,
+      noteTarget: null,
+      compareSnapshot: null,
+      _clickParams: null,
     });
   };
 
@@ -1233,6 +1257,53 @@ export default function ScenariosView({
         }
       }
     });
+    if (showBelowOpProfit && scenarioBop) {
+      const fmtCsvBop = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
+      const fmtCsvPct = (v) => `${Math.round((Number(v) || 0) * 100)}%`;
+      exportRows.push([]);
+      if (scenarioBop.hasNonOpIncome) {
+        exportRows.push([
+          "Non-operating income",
+          ...(scenarioBop.nonOpIncomeMonths || []).map(fmtCsvBop),
+          "",
+          fmtCsvBop(scenarioBop.nonOpIncomeTotal),
+        ]);
+      }
+      if (scenarioBop.hasNonOpExpense) {
+        exportRows.push([
+          "Non-operating expenses",
+          ...(scenarioBop.nonOpExpenseMonths || []).map(fmtCsvBop),
+          "",
+          fmtCsvBop(scenarioBop.nonOpExpenseTotal),
+        ]);
+      }
+      exportRows.push([
+        "Corporation tax (modelled)",
+        ...(scenarioBop.modelledTaxMonths || []).map(fmtCsvBop),
+        "",
+        fmtCsvBop(scenarioBop.modelledTaxTotal),
+      ]);
+      if (scenarioBop.hasActualBill) {
+        exportRows.push([
+          "Corporation tax (actual)",
+          ...(scenarioBop.actualTaxMonths || []).map(fmtCsvBop),
+          "",
+          fmtCsvBop(scenarioBop.actualTaxTotal),
+        ]);
+      }
+      exportRows.push([
+        "Post-tax profit",
+        ...(scenarioBop.postTaxProfitMonths || []).map(fmtCsvBop),
+        "",
+        fmtCsvBop(scenarioBop.postTaxProfitTotal),
+      ]);
+      exportRows.push([
+        "Post-tax profit %",
+        ...(scenarioBop.postTaxProfitPctMonths || []).map(fmtCsvPct),
+        "",
+        fmtCsvPct(scenarioBop.postTaxProfitPctTotal),
+      ]);
+    }
     downloadCsv(`Pulse_Scenarios_${fyName}_${dateStr}.csv`, exportRows);
   };
 
@@ -1290,26 +1361,6 @@ export default function ScenariosView({
 
           {/* Controls */}
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <button
-              type="button"
-              onClick={handleResetScenarios}
-              disabled={!isScenarioDataReady}
-              title={isScenarioDataReady ? "Reset scenario inputs" : "Loading scenario data"}
-              style={{
-                background: "#ffffff",
-                border: "1px solid #cbd5e1",
-                color: "#475569",
-                padding: "5px 12px",
-                borderRadius: "6px",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                cursor: isScenarioDataReady ? "pointer" : "not-allowed",
-                opacity: isScenarioDataReady ? 1 : 0.6,
-              }}
-            >
-              Reset scenario
-            </button>
-
             <PulseCompareTrigger variant="toolbar" />
 
             {(() => {
@@ -1489,6 +1540,7 @@ export default function ScenariosView({
         isScenarioDataReady={isScenarioDataReady}
         onSelectScenario={handleSelectSavedScenario}
         onSaveScenario={handleSaveScenario}
+        onResetScenario={() => setConfirmResetOpen(true)}
         onDeleteScenario={handleDeleteScenario}
       />
 
@@ -2131,6 +2183,205 @@ export default function ScenariosView({
                   );
                 })}
 
+                {showBelowOpProfit && scenarioBop && (() => {
+                  const bop = scenarioBop;
+                  const fyTotalPeriodLabel = `${activeYear?.fyLabel || "FY"} total`;
+                  const fmtBopPct = (v) => `${Math.round((Number(v) || 0) * 100)}%`;
+
+                  const bopRows = [
+                    ...(bop.hasNonOpIncome
+                      ? [{ key: "bop_non_op_inc", label: "Non-operating income", months: bop.nonOpIncomeMonths, total: bop.nonOpIncomeTotal, kind: "plain" }]
+                      : []),
+                    ...(bop.hasNonOpExpense
+                      ? [{ key: "bop_non_op_exp", label: "Non-operating expenses", months: bop.nonOpExpenseMonths, total: bop.nonOpExpenseTotal, kind: "plain" }]
+                      : []),
+                    {
+                      key: "bop_ct_mod",
+                      label: "Corporation tax (modelled)",
+                      months: bop.modelledTaxMonths,
+                      total: bop.modelledTaxTotal,
+                      kind: "tax",
+                      taxKind: "modelled",
+                      muted: Boolean(bop.hasActualBill),
+                    },
+                    ...(bop.hasActualBill
+                      ? [{
+                          key: "bop_ct_act",
+                          label: "Corporation tax (actual)",
+                          months: bop.actualTaxMonths,
+                          total: bop.actualTaxTotal,
+                          kind: "tax",
+                          taxKind: "actual",
+                          bold: true,
+                        }]
+                      : []),
+                    { key: "bop_post_tax", label: "Post-tax profit", months: bop.postTaxProfitMonths, total: bop.postTaxProfitTotal, kind: "major" },
+                    { key: "bop_post_tax_pct", label: "Post-tax profit %", months: bop.postTaxProfitPctMonths, total: bop.postTaxProfitPctTotal, kind: "pct" },
+                  ];
+
+                  return (
+                    <>
+                      <tr key="bop_spacer" style={{ height: "14px", lineHeight: 0 }}>
+                        <td
+                          className="scenario-col-first"
+                          style={{
+                            padding: 0,
+                            background: "#ffffff",
+                            position: "sticky",
+                            left: 0,
+                            zIndex: 2,
+                            width: "240px",
+                            minWidth: "240px",
+                            maxWidth: "240px",
+                            border: "none",
+                          }}
+                        />
+                        {headerMonths.map((_, mIdx) => {
+                          const st = String(activeYear?.statusValues?.[mIdx] || "").trim().toLowerCase();
+                          const isAct = st === "actual";
+                          return <td key={mIdx} style={{ padding: 0, background: isAct ? "#f4f7fa" : "#ffffff", border: "none" }} />;
+                        })}
+                        <td
+                          style={{
+                            padding: 0,
+                            background: "rgba(0, 71, 171, 0.04)",
+                            border: "none",
+                            borderLeft: "1px solid #cbd5e1",
+                          }}
+                        />
+                      </tr>
+                      {bopRows.map((br) => {
+                        const isMajor = br.kind === "major";
+                        const isPct = br.kind === "pct";
+                        const isClickableTax = !isYear0 && br.kind === "tax";
+                        const rowColor = isMajor ? "#ffffff" : br.muted ? "#64748b" : "#0047AB";
+                        return (
+                          <tr
+                            key={br.key}
+                            style={{
+                              height: isMajor ? "32px" : isPct ? "21px" : "25px",
+                              borderBottom: isMajor ? "2px solid #cbd5e1" : "1px solid #f1f5f9",
+                              background: isMajor ? POST_TAX_PROFIT_BAR_BG : "#ffffff",
+                              fontWeight: isMajor || br.bold ? 700 : 400,
+                            }}
+                          >
+                            <td
+                              className="scenario-col-first"
+                              style={{
+                                padding: isPct ? "2px 10px 2px 20px" : isMajor ? "4.5px 10px" : "4.5px 10px 4.5px 16px",
+                                color: rowColor,
+                                fontSize: isMajor ? "13px" : isPct ? "11px" : "11.5px",
+                                fontStyle: isPct ? "italic" : "normal",
+                                position: "sticky",
+                                left: 0,
+                                background: isMajor ? POST_TAX_PROFIT_BAR_BG : "#ffffff",
+                                borderLeft: isPct ? `4px solid ${POST_TAX_PROFIT_ACCENT}` : "none",
+                                zIndex: 2,
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                                width: "240px",
+                                minWidth: "240px",
+                                maxWidth: "240px",
+                                boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
+                              }}
+                              title={br.label}
+                            >
+                              {br.label}
+                            </td>
+                            {headerMonths.map((monthLabel, mIdx) => {
+                              const st = String(activeYear?.statusValues?.[mIdx] || "").trim().toLowerCase();
+                              const isAct = st === "actual";
+                              const rawM = Number(br.months?.[mIdx]) || 0;
+                              const dispVal = isPct ? fmtBopPct(rawM) : formatMoney(rawM);
+                              return (
+                                <td
+                                  key={mIdx}
+                                  onClick={isClickableTax ? (e) => handleCorpTaxCellClick(e, br.taxKind, mIdx, monthLabel || `Month ${mIdx + 1}`) : undefined}
+                                  style={{
+                                    padding: isPct ? "1px 4px" : "4.5px 4px",
+                                    textAlign: "right",
+                                    color: rowColor,
+                                    fontSize: isMajor ? "13px" : isPct ? "11px" : "11.5px",
+                                    fontWeight: isMajor ? 700 : br.bold ? 700 : 400,
+                                    fontStyle: isPct ? "italic" : "normal",
+                                    background: isMajor ? "transparent" : isAct ? "#f4f7fa" : "#ffffff",
+                                    cursor: isClickableTax ? "pointer" : "default",
+                                    textDecoration: isClickableTax ? "underline dashed #94a3b8 1px" : "none",
+                                    textUnderlineOffset: "2px",
+                                    whiteSpace: "nowrap",
+                                    fontVariantNumeric: "tabular-nums",
+                                  }}
+                                >
+                                  {dispVal}
+                                </td>
+                              );
+                            })}
+                            <td
+                              onClick={isClickableTax ? (e) => handleCorpTaxCellClick(e, br.taxKind, -1, fyTotalPeriodLabel) : undefined}
+                              style={{
+                                padding: isPct ? "1px 8px" : "4.5px 10px",
+                                textAlign: "right",
+                                color: rowColor,
+                                fontSize: isMajor ? "13px" : isPct ? "11px" : "11.5px",
+                                fontWeight: isMajor ? 800 : br.bold ? 700 : 600,
+                                fontStyle: isPct ? "italic" : "normal",
+                                background: isMajor ? "transparent" : "rgba(0, 71, 171, 0.04)",
+                                borderLeft: "1px solid #cbd5e1",
+                                cursor: isClickableTax ? "pointer" : "default",
+                                textDecoration: isClickableTax ? "underline dashed #0047AB 1px" : "none",
+                                textUnderlineOffset: "2px",
+                                whiteSpace: "nowrap",
+                                fontVariantNumeric: "tabular-nums",
+                              }}
+                            >
+                              {isPct ? fmtBopPct(br.total) : formatMoney(br.total)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </>
+                  );
+                })()}
+
+                {scenarioBop && (
+                  <tr key="bop_toggle_row" style={{ height: "24px", background: "#ffffff" }}>
+                    <td
+                      className="scenario-col-first"
+                      style={{
+                        padding: 0,
+                        background: "#ffffff",
+                        position: "sticky",
+                        left: 0,
+                        zIndex: 2,
+                        width: "240px",
+                        minWidth: "240px",
+                        maxWidth: "240px",
+                        border: "none",
+                      }}
+                    />
+                    <td
+                      colSpan={headerMonths.length}
+                      style={{ padding: 0, background: "#ffffff", border: "none" }}
+                    />
+                    <td
+                      style={{
+                        padding: "2px 6px",
+                        background: "rgba(0, 71, 171, 0.04)",
+                        borderLeft: "1px solid #cbd5e1",
+                        textAlign: "right",
+                      }}
+                    >
+                      <BelowOperatingProfitToggle
+                        expanded={showBelowOpProfit}
+                        onToggle={() => setShowBelowOpProfit((prev) => !prev)}
+                        hasActualBill={Boolean(scenarioBop?.hasActualBill)}
+                        style={{ background: "transparent", borderTop: "none", padding: 0 }}
+                      />
+                    </td>
+                  </tr>
+                )}
+
                 {/* Synchronized Financial Adjustments Section Divider Row */}
                 <tr style={{ background: "#f8fafc", borderTop: "2px solid #cbd5e1", borderBottom: "1px solid #cbd5e1" }}>
                   <td
@@ -2753,6 +3004,123 @@ export default function ScenariosView({
           thousandsSeparator={thousandsSeparator}
         />
       )}
+
+      {confirmResetOpen && (() => {
+        const modal = (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="scenarios-reset-confirm-title"
+            onClick={() => setConfirmResetOpen(false)}
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(15, 23, 42, 0.55)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 9999,
+              padding: "16px",
+              fontFamily: "var(--font-pulse-sans)",
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                background: "#ffffff",
+                borderRadius: "10px",
+                boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
+                width: "100%",
+                maxWidth: "430px",
+                overflow: "hidden",
+                border: "1px solid #cbd5e1",
+              }}
+            >
+              <div
+                style={{
+                  padding: "14px 18px",
+                  background: "#f8fafc",
+                  borderBottom: "1px solid #e2e8f0",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                }}
+              >
+                <h3
+                  id="scenarios-reset-confirm-title"
+                  style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#0f172a" }}
+                >
+                  Reset scenario
+                </h3>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  onClick={() => setConfirmResetOpen(false)}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    color: "#64748b",
+                    fontSize: "18px",
+                    lineHeight: 1,
+                    cursor: "pointer",
+                    padding: "2px 4px",
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+              <div style={{ padding: "16px 18px" }}>
+                <p style={{ margin: "0 0 8px", fontSize: "13px", fontWeight: 600, color: "#1e293b" }}>
+                  Are you sure you want to reset this scenario?
+                </p>
+                <p style={{ margin: 0, fontSize: "12.5px", color: "#64748b", lineHeight: 1.45 }}>
+                  {activeScenarioId
+                    ? "All unsaved changes and adjustments will be cleared, returning to the baseline forecast. Your saved scenario will not be deleted."
+                    : "All adjustments, pipeline selections, role hires, and recurring adjustments will be cleared, returning to the baseline forecast."}
+                </p>
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "18px" }}>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetOpen(false)}
+                    style={{
+                      padding: "7px 14px",
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5e1",
+                      background: "#ffffff",
+                      color: "#334155",
+                      fontSize: "13px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmResetOpen(false);
+                      handleResetScenarios();
+                    }}
+                    style={{
+                      padding: "7px 16px",
+                      borderRadius: "6px",
+                      border: "none",
+                      background: "#dc2626",
+                      color: "#ffffff",
+                      fontSize: "13px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Reset scenario
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+        return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
+      })()}
 
       <style jsx>{`
         .portal-table-scroll-hint {

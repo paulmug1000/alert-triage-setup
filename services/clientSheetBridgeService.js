@@ -196,6 +196,18 @@ const TEXT_ONLY_SLOT_COLS = new Set([
 const OUTGOINGS_TEXT_ONLY_COLS = new Set([0, 1, 2, 3]);
 const SALARIES_TEXT_ONLY_COLS = new Set([0, 1]);
 
+function isOutgoingsDeliveryPctRow0_(row0) {
+  return (
+    Number.isInteger(row0) &&
+    ((row0 >= 12 && row0 <= 109) ||
+      row0 === 117 ||
+      row0 === 118 ||
+      (row0 >= 125 && row0 <= 223) ||
+      (row0 >= 261 && row0 <= 270) ||
+      (row0 >= 281 && row0 <= 290))
+  );
+}
+
 export function isBridgeTextOnlyCell_(tabName, row0, col0) {
   if (tabName === "OutgNotes") return true;
   if (tabName === "Confirmed" || tabName === "Pipeline") {
@@ -894,6 +906,10 @@ function parseComparableNumber_(val) {
   if (!s || s.startsWith("'")) return null;
   // Never coerce leading-zero codes (e.g. "0008", "0123") as plain numbers
   if (/^[-+]?0\d+$/.test(s)) return null;
+  if (/^[-+]?\d+(?:\.\d+)?%$/.test(s)) {
+    const n = Number(s.slice(0, -1));
+    return Number.isFinite(n) ? (n === 0 ? 0 : n / 100) : null;
+  }
   if (!/^[-+]?[£$€]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(s)) return null;
   const cleaned = s.replace(/[£$€,\s]/g, "");
   const n = Number(cleaned);
@@ -1219,6 +1235,25 @@ export function isCellAllowedForOutboundBridgeWrite(
   return true;
 }
 
+function formatOutgoingsDeliveryPctForSheet_(val) {
+  if (typeof val === "number") {
+    if (!Number.isFinite(val) || val < 0 || val > 1) return null;
+    return val === 0 ? "0%" : `${Number((val * 100).toPrecision(12))}%`;
+  }
+  if (typeof val === "string") {
+    const s = val.trim();
+    if (!s) return null;
+    if (/^\d+(?:\.\d+)?%$/.test(s)) return s;
+    if (/^\d+(?:\.\d+)?$/.test(s)) {
+      const n = Number(s);
+      if (Number.isFinite(n) && n >= 0 && n <= 1) {
+        return n === 0 ? "0%" : `${Number((n * 100).toPrecision(12))}%`;
+      }
+    }
+  }
+  return null;
+}
+
 function formatBridgeCellValueForSheet_(tabName, col0, val, { isFormula = false, row0 = 1 } = {}) {
   if (val === undefined || val === null) return "";
   if (isFormula && typeof val === "string" && val.trim().startsWith("=")) {
@@ -1230,6 +1265,10 @@ function formatBridgeCellValueForSheet_(tabName, col0, val, { isFormula = false,
     // Always prefix one leading apostrophe so Google Sheets USER_ENTERED strips it
     // and stores the exact literal string (never coerced as date/number/boolean/formula).
     return `'${s}`;
+  }
+  if (tabName === "Outgoings" && col0 === 4 && isOutgoingsDeliveryPctRow0_(row0)) {
+    const pctFormatted = formatOutgoingsDeliveryPctForSheet_(val);
+    if (pctFormatted !== null) return pctFormatted;
   }
   if (typeof val === "number" || typeof val === "boolean") {
     return val;
@@ -2420,11 +2459,15 @@ function getRowContextLabel_(tabName, row0, supaValues = [], sheetValues = []) {
   return `Row ${row0 + 1}`;
 }
 
-function formatHumanDiffVal_(val, { tabName, col0, fieldLabel = "", isNote = false } = {}) {
+function formatHumanDiffVal_(val, { tabName, col0, row0 = null, fieldLabel = "", isNote = false } = {}) {
   if (val === "" || val === null || val === undefined) return "blank";
 
   const isConfPipe = tabName === "Confirmed" || tabName === "Pipeline";
-  if ((isConfPipe && col0 === 39) || /likelihood/i.test(fieldLabel)) {
+  if (
+    (isConfPipe && col0 === 39) ||
+    /likelihood/i.test(fieldLabel) ||
+    (tabName === "Outgoings" && col0 === 4 && isOutgoingsDeliveryPctRow0_(row0))
+  ) {
     const num = typeof val === "number" ? val : Number(val);
     if (Number.isFinite(num) && num >= 0 && num <= 1) {
       return `${Math.round(num * 100)}%`;
@@ -2510,8 +2553,8 @@ export function buildHumanReadableBridgeRows(diffs = [], tabGridsMap = {}, direc
     });
 
     const shown = enriched.slice(0, 5).map(({ d, fieldLabel, isNote }) => {
-      const fromStr = formatHumanDiffVal_(d.from, { tabName: group.tabName, col0: d.col0, fieldLabel, isNote });
-      const toStr = formatHumanDiffVal_(d.to, { tabName: group.tabName, col0: d.col0, fieldLabel, isNote });
+      const fromStr = formatHumanDiffVal_(d.from, { tabName: group.tabName, col0: d.col0, row0: d.row0, fieldLabel, isNote });
+      const toStr = formatHumanDiffVal_(d.to, { tabName: group.tabName, col0: d.col0, row0: d.row0, fieldLabel, isNote });
       return `${fieldLabel}: ${fromStr} → ${toStr}`;
     });
 
@@ -2574,6 +2617,87 @@ export function buildOutboundOutgoingsCategoryFormattingRequests({
         fields: "userEnteredFormat.textFormat.bold",
       },
     });
+  }
+  return requests;
+}
+
+/**
+ * Builds coalesced `repeatCell` PERCENT (`0%`) formatting requests for `Outgoings` Col E
+ * delivery % rows written outbound or detected with non-PERCENT numeric formatting on the sheet.
+ */
+export function buildOutboundOutgoingsDeliveryPctFormattingRequests({
+  sheetId,
+  outboundCellChanges = [],
+  existingPercentRowNums = null,
+  nonPercentRowNumsToHeal = null,
+  maxRowCount = null,
+} = {}) {
+  if (!Number.isInteger(sheetId)) return [];
+  const existingPctSet = existingPercentRowNums instanceof Set ? existingPercentRowNums : null;
+  const rows0ToFormat = new Set();
+  const clearedOrNonPctRows0 = new Set();
+
+  for (const ch of outboundCellChanges || []) {
+    if (!ch || ch.col0 !== 4 || !Number.isInteger(ch.row0) || !isOutgoingsDeliveryPctRow0_(ch.row0)) continue;
+    if (Number.isInteger(maxRowCount) && ch.row0 >= maxRowCount) continue;
+    const to = ch.to;
+    const isFormula = Boolean(ch.isFormula) || (typeof to === "string" && to.trim().startsWith("="));
+    const isNumeric = typeof to === "number" && Number.isFinite(to) && to >= 0 && to <= 1;
+    const trimmed = typeof to === "string" ? to.trim() : "";
+    const isPctOrNumStr =
+      typeof to === "string" &&
+      trimmed !== "" &&
+      (/^\d+(?:\.\d+)?%$/.test(trimmed) ||
+        (/^\d+(?:\.\d+)?$/.test(trimmed) && Number(trimmed) >= 0 && Number(trimmed) <= 1));
+    if (!isFormula && !isNumeric && !isPctOrNumStr) {
+      clearedOrNonPctRows0.add(ch.row0);
+      continue;
+    }
+    if (existingPctSet && existingPctSet.has(ch.row0 + 1)) continue;
+    rows0ToFormat.add(ch.row0);
+  }
+
+  for (const row1 of nonPercentRowNumsToHeal || []) {
+    const r0 = Number(row1) - 1;
+    if (!isOutgoingsDeliveryPctRow0_(r0)) continue;
+    if (Number.isInteger(maxRowCount) && r0 >= maxRowCount) continue;
+    if (clearedOrNonPctRows0.has(r0)) continue;
+    if (existingPctSet && existingPctSet.has(r0 + 1)) continue;
+    rows0ToFormat.add(r0);
+  }
+
+  if (rows0ToFormat.size === 0) return [];
+  const sortedRows0 = [...rows0ToFormat].sort((a, b) => a - b);
+  const requests = [];
+  let runStart = sortedRows0[0];
+  let runEnd = sortedRows0[0] + 1;
+  for (let i = 1; i <= sortedRows0.length; i++) {
+    const r0 = sortedRows0[i];
+    if (r0 === runEnd) {
+      runEnd++;
+      continue;
+    }
+    requests.push({
+      repeatCell: {
+        range: {
+          sheetId,
+          startRowIndex: runStart,
+          endRowIndex: runEnd,
+          startColumnIndex: 4,
+          endColumnIndex: 5,
+        },
+        cell: {
+          userEnteredFormat: {
+            numberFormat: { type: "PERCENT", pattern: "0%" },
+          },
+        },
+        fields: "userEnteredFormat.numberFormat",
+      },
+    });
+    if (i < sortedRows0.length) {
+      runStart = r0;
+      runEnd = r0 + 1;
+    }
   }
   return requests;
 }
@@ -3109,6 +3233,7 @@ export async function fetchRealSheetTabsAndNotes_(
       const colARowEnd = Math.min(110, rowCap);
       fetchedNoteBoundsByTab.Outgoings = { startRow0: 12, endRow0: endRow1 - 1, cols: [[0, 0], [6, 47]] };
       if (colARowEnd >= 13) noteRangesToFetch.push(`'Outgoings'!A13:A${colARowEnd}`);
+      if (endRow1 >= 13) noteRangesToFetch.push(`'Outgoings'!E13:E${endRow1}`);
       noteRangesToFetch.push(`'Outgoings'!G13:AV${endRow1}`);
     } else if (t === "Cash") {
       const endRow1 = Math.min(76, rowCap);
@@ -3166,7 +3291,7 @@ export async function fetchRealSheetTabsAndNotes_(
         rawSheets.spreadsheets.get({
           spreadsheetId,
           ranges: noteRangesToFetch,
-          fields: "sheets(properties.title,data(startRow,startColumn,rowData.values(note,userEnteredFormat.textFormat.bold)))",
+          fields: "sheets(properties.title,data(startRow,startColumn,rowData.values(note,userEnteredFormat.textFormat.bold,userEnteredFormat.numberFormat.type,effectiveFormat.numberFormat.type)))",
         })
       ).catch((noteErr) => {
         notesFetchFailed = true;
@@ -3196,6 +3321,9 @@ export async function fetchRealSheetTabsAndNotes_(
     if (!tName || !cfg || !resultByTab[tName]) continue;
     const notesOut = resultByTab[tName].notes || createSafeMap_();
     const outgBoldRows = tName === "Outgoings" && !notesFetchFailed ? new Set() : null;
+    const outgColEPercentRows = tName === "Outgoings" && !notesFetchFailed ? new Set() : null;
+    const outgColENonPercentNumericRows = tName === "Outgoings" && !notesFetchFailed ? new Set() : null;
+    let sawOutgColEFormatMetadata = false;
     for (const gridData of sheetObj?.data || []) {
       const sR = Number(gridData?.startRow ?? cfg.startRow0 ?? 0);
       const sC = Number(gridData?.startColumn ?? cfg.startCol0 ?? 0);
@@ -3208,11 +3336,32 @@ export async function fetchRealSheetTabsAndNotes_(
             const row1 = sR + rOff + 1;
             if (row1 >= 13 && row1 <= 110) outgBoldRows.add(row1);
           }
+          if (outgColEPercentRows && sC + cOff === 4) {
+            const r0 = sR + rOff;
+            const row1 = r0 + 1;
+            const fmtType =
+              cellObj?.effectiveFormat?.numberFormat?.type ||
+              cellObj?.userEnteredFormat?.numberFormat?.type ||
+              "";
+            if (fmtType) sawOutgColEFormatMetadata = true;
+            if (fmtType === "PERCENT") {
+              outgColEPercentRows.add(row1);
+            } else if (isOutgoingsDeliveryPctRow0_(r0)) {
+              const rawVal = resultByTab.Outgoings?.values?.[r0]?.[4];
+              if (typeof rawVal === "number" && Number.isFinite(rawVal) && rawVal >= 0 && rawVal <= 1) {
+                outgColENonPercentNumericRows.add(row1);
+              }
+            }
+          }
         });
       });
     }
     resultByTab[tName].notes = notesOut;
     if (outgBoldRows) resultByTab[tName].colABoldRows = outgBoldRows;
+    if (sawOutgColEFormatMetadata) {
+      resultByTab[tName].colEPercentRows = outgColEPercentRows;
+      resultByTab[tName].colENonPercentNumericRows = outgColENonPercentNumericRows;
+    }
   }
 
   return { sheetPropsByTitle, resultByTab, fetchedNoteBoundsByTab, notesFetchFailed };
@@ -5194,8 +5343,28 @@ export async function checkAndSyncClientSheetBridge(
 
       let finalDriveVersion = driveMeta.version;
       let finalModifiedTime = driveMeta.modifiedTime;
+      const hasOutgoingsDeliveryPctFormatHeal = Boolean(
+        wantsOutbound &&
+          mergeResults.some(
+            (mr) =>
+              mr.tabName === "Outgoings" &&
+              mr.sheetTab?.colENonPercentNumericRows?.size > 0 &&
+              buildOutboundOutgoingsDeliveryPctFormattingRequests({
+                sheetId: mr.sheetTab?.sheetId ?? 0,
+                outboundCellChanges: mr.merge.outboundCellChanges,
+                existingPercentRowNums: mr.sheetTab?.colEPercentRows || null,
+                nonPercentRowNumsToHeal: mr.sheetTab?.colENonPercentNumericRows || null,
+                maxRowCount: mr.sheetTab?.rowCount || null,
+              }).length > 0
+          )
+      );
+      let appliedOutgoingsDeliveryPctFormatHeal = false;
       const effectiveStructuralCount = executedPreDiffCoreCount + cosmeticGroupOps.length;
-      const hasOutboundWork = outboundValueRanges.length > 0 || outboundNoteRequests.length > 0 || effectiveStructuralCount > 0;
+      const hasOutboundWork =
+        outboundValueRanges.length > 0 ||
+        outboundNoteRequests.length > 0 ||
+        effectiveStructuralCount > 0 ||
+        hasOutgoingsDeliveryPctFormatHeal;
 
       // Pre-write row-shift circuit breaker MUST run BEFORE inbound Supabase writes commit
       if (wantsOutbound && effectiveMode === "live" && hasOutboundWork) {
@@ -5410,8 +5579,11 @@ export async function checkAndSyncClientSheetBridge(
         // Phase 2B: Sync slot repeatCell formatting (bold+underline for PLACE-INV/PLACE-EXP, dates, currency, TEXT)
         try {
           const slotFormatRequests = [];
+          let hasOutgoingsDelPctReqs = false;
           for (const mr of mergeResults) {
-            if (!mr.merge.outboundCellChanges?.length) continue;
+            const hasOutgoingsHeal =
+              mr.tabName === "Outgoings" && (mr.sheetTab?.colENonPercentNumericRows?.size || 0) > 0;
+            if (!mr.merge.outboundCellChanges?.length && !hasOutgoingsHeal) continue;
             const realGid = mr.sheetTab?.sheetId ?? (await resolveRealGid_(mr.tabName));
             if (!Number.isInteger(realGid)) continue;
             if (mr.tabName === "Confirmed" || mr.tabName === "Pipeline") {
@@ -5433,6 +5605,17 @@ export async function checkAndSyncClientSheetBridge(
                   maxRowCount: effectiveRowCountByTab[mr.tabName] || null,
                 })
               );
+              const delPctReqs = buildOutboundOutgoingsDeliveryPctFormattingRequests({
+                sheetId: realGid,
+                outboundCellChanges: mr.merge.outboundCellChanges,
+                existingPercentRowNums: mr.sheetTab?.colEPercentRows || null,
+                nonPercentRowNumsToHeal: mr.sheetTab?.colENonPercentNumericRows || null,
+                maxRowCount: effectiveRowCountByTab[mr.tabName] || null,
+              });
+              if (delPctReqs.length > 0) {
+                hasOutgoingsDelPctReqs = true;
+                slotFormatRequests.push(...delPctReqs);
+              }
             }
           }
           for (let i = 0; i < slotFormatRequests.length; i += 100) {
@@ -5443,6 +5626,9 @@ export async function checkAndSyncClientSheetBridge(
                 requestBody: { requests: fmtChunk },
               })
             );
+          }
+          if (hasOutgoingsDeliveryPctFormatHeal && hasOutgoingsDelPctReqs) {
+            appliedOutgoingsDeliveryPctFormatHeal = true;
           }
         } catch (fmtErr) {
           console.warn(
@@ -5682,6 +5868,11 @@ export async function checkAndSyncClientSheetBridge(
       if (allConflicts.length > 0) {
         summaryParts.push(`${allConflicts.length} same-cell conflict(s) (Sheet kept)`);
       }
+      if (appliedOutgoingsDeliveryPctFormatHeal) {
+        summaryParts.push("Restored percentage formatting on Outgoings delivery % column");
+      } else if (effectiveMode === "dry_run" && hasOutgoingsDeliveryPctFormatHeal) {
+        summaryParts.push("Would restore percentage formatting on Outgoings delivery % column");
+      }
       if (summaryParts.length === 0) {
         summaryParts.push(`In sync — no differences found (Drive v${finalDriveVersion || "?"})`);
       }
@@ -5693,7 +5884,8 @@ export async function checkAndSyncClientSheetBridge(
         allInboundDiffs.length > 0 ||
         allOutboundDiffs.length > 0 ||
         allConflicts.length > 0 ||
-        effectiveStructuralCount > 0;
+        effectiveStructuralCount > 0 ||
+        appliedOutgoingsDeliveryPctFormatHeal;
 
       const logEntry = shouldLog
         ? {
@@ -6469,12 +6661,16 @@ export async function pushSupabaseClientToSheet(clientName, options = {}) {
       );
     }
 
+    let appliedPushOutgoingsDelHeal = false;
     if (pushJobMergeResults.length > 0) {
       try {
         const pushFmtReqs = [];
+        let hasPushOutgoingsDelHealReqs = false;
         for (const mr of pushJobMergeResults) {
           const sId = mr.sheetTab?.sheetId;
-          if (!Number.isInteger(sId) || !mr.merge.outboundCellChanges?.length) continue;
+          const hasOutgoingsHeal =
+            mr.tabName === "Outgoings" && (mr.sheetTab?.colENonPercentNumericRows?.size || 0) > 0;
+          if (!Number.isInteger(sId) || (!mr.merge.outboundCellChanges?.length && !hasOutgoingsHeal)) continue;
           if (mr.tabName === "Confirmed" || mr.tabName === "Pipeline") {
             pushFmtReqs.push(
               ...buildOutboundSlotFormattingRequests({
@@ -6492,6 +6688,17 @@ export async function pushSupabaseClientToSheet(clientName, options = {}) {
                 headerRowNums: mr.supaRec?.outgoingsHeaderRowNums || null,
               })
             );
+            const delPctReqs = buildOutboundOutgoingsDeliveryPctFormattingRequests({
+              sheetId: sId,
+              outboundCellChanges: mr.merge.outboundCellChanges,
+              existingPercentRowNums: mr.sheetTab?.colEPercentRows || null,
+              nonPercentRowNumsToHeal: mr.sheetTab?.colENonPercentNumericRows || null,
+              maxRowCount: mr.sheetTab?.rowCount || null,
+            });
+            if (delPctReqs.length > 0) {
+              if (hasOutgoingsHeal) hasPushOutgoingsDelHealReqs = true;
+              pushFmtReqs.push(...delPctReqs);
+            }
           }
         }
         for (let i = 0; i < pushFmtReqs.length; i += 100) {
@@ -6502,6 +6709,9 @@ export async function pushSupabaseClientToSheet(clientName, options = {}) {
               requestBody: { requests: fmtChunk },
             })
           );
+        }
+        if (hasPushOutgoingsDelHealReqs) {
+          appliedPushOutgoingsDelHeal = true;
         }
 
         const hasPushJobTabs = pushJobMergeResults.some((mr) => mr.tabName === "Confirmed" || mr.tabName === "Pipeline");
@@ -6602,7 +6812,9 @@ export async function pushSupabaseClientToSheet(clientName, options = {}) {
     const summaryText =
       outboundValueRanges.length > 0 || outboundNoteRequests.length > 0
         ? `Pushed Supabase data to Google Sheet: ${allOutboundDiffs.length} field(s) across ${outReadable.totalRowsChanged} row(s) (${outboundTabsChanged.join(", ")}) (Drive v${finalDriveMeta.version || "?"})`
-        : `Google Sheet already matches Supabase across ${tabsSyncedCount} tab(s) (Drive v${finalDriveMeta.version || "?"})`;
+        : appliedPushOutgoingsDelHeal
+          ? `Restored percentage formatting on Google Sheet (Outgoings) (Drive v${finalDriveMeta.version || "?"})`
+          : `Google Sheet already matches Supabase across ${tabsSyncedCount} tab(s) (Drive v${finalDriveMeta.version || "?"})`;
 
     const sampleDiffs = allOutboundDiffs.slice(0, 20).map((d) => ({
       direction: "out",

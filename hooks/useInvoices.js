@@ -88,7 +88,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
     const cid = resolveClientCacheKey ? resolveClientCacheKey(initialClient) : String(initialClient?.clientId || "").trim();
     if (cid) {
       const cached = getCachedClientData(cid, "portal_invoices");
-      if (cached?.data?._schemaV === 5 && Array.isArray(cached.data.invoices)) {
+      if (cached?.data?._schemaV === 6 && Array.isArray(cached.data.invoices)) {
         return cached.data;
       }
     }
@@ -239,7 +239,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
 
     if (!bypassCache && !silent) {
       const cached = getCachedClientData(cid, cacheKey);
-      if (cached?.data?._schemaV === 5 && Array.isArray(cached.data.invoices)) {
+      if (cached?.data?._schemaV === 6 && Array.isArray(cached.data.invoices)) {
         setPortalInvoicesData(cached.data);
         setPortalInvoicesError(null);
         setPortalInvoicesLoading(false);

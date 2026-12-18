@@ -2155,3 +2155,367 @@ export function resolvePlannedBonusesForEmployeeMonth({
 
   return { bonusGross, matchedBonuses };
 }
+
+function addMonthsYmBud_(ym, deltaMonths) {
+  const s = String(ym || "").trim();
+  const m = /^(\d{4})-(\d{2})$/.exec(s);
+  if (!m) return "";
+  const yr = parseInt(m[1], 10);
+  const mo = parseInt(m[2], 10);
+  if (!Number.isInteger(yr) || !Number.isInteger(mo) || mo < 1 || mo > 12) return "";
+  const dt = new Date(Date.UTC(yr, mo - 1 + (Number(deltaMonths) || 0), 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+function normPctRateBud_(rawVal) {
+  if (rawVal === null || rawVal === undefined || rawVal === "") return 0;
+  if (typeof rawVal === "number") {
+    if (!Number.isFinite(rawVal)) return 0;
+    return rawVal > 1 ? rawVal / 100 : rawVal;
+  }
+  const s = String(rawVal).trim();
+  if (!s) return 0;
+  const hasPct = s.endsWith("%");
+  const n = toNum(s, 0);
+  if (!Number.isFinite(n)) return 0;
+  if (hasPct || n > 1) return n / 100;
+  return n;
+}
+
+/**
+ * Computes per-FY Budget Commission Modeller suggestions (`pctRevenueWithCommission`,
+ * `commissionRatePct`, `effectivePctOfRevenue`, `employeeSharePct`, `deliveryPct`)
+ * from previous-FY closed "Actual" months using confirmed commission agreements &
+ * instalments, with fallback to Outgoings commission expense rows (backing out
+ * employer NIC/pension on-costs on employee commission rows).
+ */
+export function computeBudgetCommissionSuggestionsByFy({
+  fyStartYms = [],
+  fyLabels = [],
+  year0Label = "Previous FY",
+  year0RevenueMonths = [],
+  dashRevenueByFy = [],
+  dashStatusByFy = [],
+  confirmedAgreements = [],
+  confirmedInstalments = [],
+  outgoingItems = [],
+  payrollTaxTables = null,
+} = {}) {
+  const out = {};
+  const fyCount = Math.max(3, Math.min(6, Array.isArray(fyStartYms) ? fyStartYms.length : 3));
+
+  const agreementsById = new Map();
+  for (const agr of Array.isArray(confirmedAgreements) ? confirmedAgreements : []) {
+    if (!agr || !agr.id) continue;
+    if (agr.tab_type && String(agr.tab_type).trim().toLowerCase() !== "confirmed") continue;
+    agreementsById.set(String(agr.id), agr);
+  }
+
+  const instalmentsList = (Array.isArray(confirmedInstalments) ? confirmedInstalments : []).filter(
+    (inst) => inst && String(inst.status || "").trim().toLowerCase() !== "cancelled"
+  );
+
+  const commOutItems = [];
+  for (const it of Array.isArray(outgoingItems) ? outgoingItems : []) {
+    if (!it || typeof it !== "object") continue;
+    const rn = Number(it.sheet_row_num);
+    const sec = String(it.section || "").trim().toLowerCase();
+    const isExpSec = sec === "expense" || sec === "expenses" || (!sec && rn >= 125 && rn <= 224);
+    if (!isExpSec || rn === 225 || rn === 226) continue;
+    if (isSystemBudgetCommissionExpenseItem(it)) continue;
+    const nm = String(it.name || "").trim();
+    const code = String(it.item_code || "").trim();
+    const roleHint = String(it?.raw_scalars?._commissionRole || "").trim().toLowerCase();
+    const isEmpComm = /employee\s+commissions/i.test(nm) || roleHint === "employee";
+    const isExtComm = !isEmpComm && (isExternalCommissionExpenseCategoryName(nm) || /^place-comm-/i.test(code));
+    if (isEmpComm || isExtComm) {
+      commOutItems.push({ item: it, isEmpComm, delPct: Math.max(0, Math.min(1, toNum(it.delivery_pct ?? 1, 1))) });
+    }
+  }
+
+  const year0StartYm = ISO_YM_BUD_RE.test(String(fyStartYms?.[0] || "").trim())
+    ? addMonthsYmBud_(fyStartYms[0], -12)
+    : "";
+  const year0Nums = Array.from({ length: 12 }, (_, m) => toNum(year0RevenueMonths?.[m], 0));
+  const year0HasAnyRev = year0Nums.some((v) => Math.abs(v) >= 0.005);
+
+  const evaluatePeriod = ({ kIdx = -1, fyStartYm = "", fyLabel = "", revMonths = [], actualFlags = [] }) => {
+    const actualYms = new Set();
+    const monthColByYm = new Map();
+    let actualRevenueTotal = 0;
+
+    for (let m = 0; m < 12; m++) {
+      const ym = fyStartYm ? addMonthsYmBud_(fyStartYm, m) : "";
+      const isAct = Boolean(actualFlags[m]);
+      if (isAct && ym) {
+        actualYms.add(ym);
+        if (kIdx >= 0 && kIdx <= 2) {
+          const bridgeCol = (kIdx === 0 ? 6 : kIdx === 1 ? 21 : 36) + m;
+          monthColByYm.set(ym, String(bridgeCol));
+        }
+      }
+      if (isAct) {
+        actualRevenueTotal += Number(revMonths[m]) || 0;
+      }
+    }
+    actualRevenueTotal = round2Budget_(actualRevenueTotal);
+    const actualMonthsCount = actualYms.size;
+
+    const emptyMetric = {
+      fyStartYm,
+      fyLabel,
+      actualMonthsCount,
+      actualRevenueTotal,
+      totalBaseCommission: 0,
+      effectivePctOfRevenue: 0,
+      pctRevenueWithCommission: 0,
+      commissionRatePct: 0,
+      employeeSharePct: 100,
+      deliveryPct: 100,
+      hasCommissionActuals: false,
+      usedFallbackOutgoings: false,
+    };
+
+    if (actualMonthsCount <= 0 || actualRevenueTotal <= 0) {
+      return emptyMetric;
+    }
+
+    let empBase = 0;
+    let extBase = 0;
+    const pctGroupMap = new Map();
+
+    for (const inst of instalmentsList) {
+      const ym = String(inst.scheduled_ym || "").trim();
+      if (!ym || !actualYms.has(ym)) continue;
+      const agr = agreementsById.get(String(inst.commission_id || ""));
+      if (!agr) continue;
+      const amt = Math.max(0, toNum(inst.effective_amount ?? inst.unweighted_amount, 0));
+      if (amt <= 0) continue;
+
+      if (String(agr.payee_type || "").trim().toLowerCase() === "employee") {
+        empBase += amt;
+      } else {
+        extBase += amt;
+      }
+
+      if (String(agr.calc_basis || "").trim() === "pct_fee_revenue") {
+        const rFrac = normPctRateBud_(agr.rate_pct);
+        if (rFrac > 0 && rFrac <= 1) {
+          const anchor = String(inst.job_id || agr.job_id || agr.retainer_series_id || agr.id || "");
+          const gKey = `${anchor}::${ym}`;
+          if (!pctGroupMap.has(gKey)) {
+            pctGroupMap.set(gKey, { commSum: 0, maxImpliedRev: 0 });
+          }
+          const grp = pctGroupMap.get(gKey);
+          grp.commSum += amt;
+          const impliedRev = amt / rFrac;
+          if (impliedRev > grp.maxImpliedRev) {
+            grp.maxImpliedRev = impliedRev;
+          }
+        }
+      }
+    }
+
+    let sumPctComm = 0;
+    let sumImpliedRev = 0;
+    for (const grp of pctGroupMap.values()) {
+      if (grp.commSum > 0 && grp.maxImpliedRev > 0) {
+        sumPctComm += grp.commSum;
+        sumImpliedRev += grp.maxImpliedRev;
+      }
+    }
+    const avgDealRatePct =
+      sumImpliedRev > 0.005 ? round2Budget_((sumPctComm / sumImpliedRev) * 100) : 0;
+
+    let outgRawTotal = 0;
+    let outgWeightedDelTotal = 0;
+    let fallbackEmpBase = 0;
+    let fallbackExtBase = 0;
+
+    for (const ym of actualYms) {
+      const colKey = monthColByYm.get(ym) || "";
+      const mTaxTbl = normalizePayrollTaxTableEntry(
+        resolvePayrollTaxTableForMonth(payrollTaxTables, ukTaxYearCodeForYm(ym))
+      );
+      const empGrossUp = 1 + (Number(mTaxTbl.erNicRate) || 0) + (Number(mTaxTbl.pensionErRate) || 0);
+
+      for (const entry of commOutItems) {
+        const it = entry.item;
+        let rawVal = undefined;
+        if (
+          it.monthly_ym_amounts &&
+          typeof it.monthly_ym_amounts === "object" &&
+          !PROTOTYPE_KEYS.has(ym) &&
+          Object.prototype.hasOwnProperty.call(it.monthly_ym_amounts, ym)
+        ) {
+          rawVal = it.monthly_ym_amounts[ym];
+        } else if (
+          colKey &&
+          it.monthly_amounts &&
+          typeof it.monthly_amounts === "object" &&
+          !PROTOTYPE_KEYS.has(colKey) &&
+          Object.prototype.hasOwnProperty.call(it.monthly_amounts, colKey)
+        ) {
+          rawVal = it.monthly_amounts[colKey];
+        }
+        const amt = Math.max(0, toNum(rawVal, 0));
+        if (amt <= 0) continue;
+        outgRawTotal += amt;
+        outgWeightedDelTotal += amt * entry.delPct;
+        if (entry.isEmpComm) {
+          fallbackEmpBase += empGrossUp > 0 ? amt / empGrossUp : amt;
+        } else {
+          fallbackExtBase += amt;
+        }
+      }
+    }
+
+    let usedFallbackOutgoings = false;
+    if (empBase + extBase < 0.005 && fallbackEmpBase + fallbackExtBase >= 0.005) {
+      empBase = fallbackEmpBase;
+      extBase = fallbackExtBase;
+      usedFallbackOutgoings = true;
+    }
+
+    const totalBaseCommission = round2Budget_(empBase + extBase);
+    const effectivePctOfRevenue = round2Budget_((totalBaseCommission / actualRevenueTotal) * 100);
+    const hasCommissionActuals = totalBaseCommission >= 0.01 && effectivePctOfRevenue > 0;
+    const employeeSharePct = hasCommissionActuals
+      ? Math.max(0, Math.min(100, Math.round((empBase / totalBaseCommission) * 1000) / 10))
+      : 100;
+    const deliveryPct =
+      outgRawTotal > 0.005
+        ? Math.max(0, Math.min(100, Math.round((outgWeightedDelTotal / outgRawTotal) * 1000) / 10))
+        : 100;
+
+    let commissionRatePct = 0;
+    let pctRevenueWithCommission = 0;
+    if (hasCommissionActuals) {
+      if (avgDealRatePct > 0 && avgDealRatePct >= effectivePctOfRevenue) {
+        commissionRatePct = Math.min(100, round2Budget_(avgDealRatePct));
+        pctRevenueWithCommission = Math.min(
+          100,
+          round2Budget_((effectivePctOfRevenue / commissionRatePct) * 100)
+        );
+      } else {
+        pctRevenueWithCommission = 100;
+        commissionRatePct = Math.min(100, effectivePctOfRevenue);
+      }
+    }
+
+    return {
+      fyStartYm,
+      fyLabel,
+      actualMonthsCount,
+      actualRevenueTotal,
+      totalBaseCommission,
+      effectivePctOfRevenue,
+      pctRevenueWithCommission,
+      commissionRatePct,
+      employeeSharePct,
+      deliveryPct,
+      hasCommissionActuals,
+      usedFallbackOutgoings,
+    };
+  };
+
+  // Sequential historical/active periods: [0]=Year0, [1]=FY1, [2]=FY2, ...
+  const periods = [
+    evaluatePeriod({
+      kIdx: -1,
+      fyStartYm: year0StartYm,
+      fyLabel: String(year0Label || "Previous FY").trim() || "Previous FY",
+      revMonths: year0Nums,
+      actualFlags: Array.from({ length: 12 }, (_, m) => {
+        const raw = year0RevenueMonths?.[m];
+        return year0HasAnyRev && raw !== null && raw !== undefined && String(raw).trim() !== "";
+      }),
+    }),
+  ];
+
+  for (let k = 0; k < fyCount; k++) {
+    const startYm = String(fyStartYms?.[k] || "").trim();
+    const lbl = String(fyLabels?.[k] || `FY${k + 1}`).trim() || `FY${k + 1}`;
+    const revs = Array.from({ length: 12 }, (_, m) => toNum(dashRevenueByFy?.[k]?.[m], 0));
+    const actFlags = Array.from({ length: 12 }, (_, m) => {
+      return String(dashStatusByFy?.[k]?.[m] || "").trim().toLowerCase() === "actual";
+    });
+    periods.push(
+      evaluatePeriod({
+        kIdx: k,
+        fyStartYm: startYm,
+        fyLabel: lbl,
+        revMonths: revs,
+        actualFlags: actFlags,
+      })
+    );
+  }
+
+  for (let bIdx = 0; bIdx < fyCount; bIdx++) {
+    const immediatePrev = periods[bIdx];
+    let chosen = null;
+    let sourceKind = "none";
+
+    if (immediatePrev && immediatePrev.actualMonthsCount > 0 && immediatePrev.actualRevenueTotal > 0) {
+      if (!immediatePrev.hasCommissionActuals && bIdx === 0 && periods[1]?.hasCommissionActuals) {
+        chosen = periods[1];
+        sourceKind = "current_fy_ytd";
+      } else {
+        chosen = immediatePrev;
+        sourceKind = immediatePrev.actualMonthsCount === 12 ? "prev_fy_full" : "prev_fy_ytd";
+      }
+    } else {
+      // Immediate prior FY has 0 actual months: walk backward to most recent period with actuals
+      for (let p = bIdx - 1; p >= 0; p--) {
+        if (periods[p]?.actualMonthsCount > 0 && periods[p]?.actualRevenueTotal > 0 && periods[p]?.hasCommissionActuals) {
+          chosen = periods[p];
+          sourceKind = "latest_actual_fy";
+          break;
+        }
+      }
+      if (!chosen) {
+        for (let p = bIdx - 1; p >= 0; p--) {
+          if (periods[p]?.actualMonthsCount > 0 && periods[p]?.actualRevenueTotal > 0) {
+            chosen = periods[p];
+            sourceKind = "latest_actual_fy";
+            break;
+          }
+        }
+      }
+    }
+
+    const suggestion = chosen
+      ? {
+          ...chosen,
+          sourceKind,
+          sourceLabel:
+            chosen.actualMonthsCount === 12
+              ? `${chosen.fyLabel} actuals`
+              : `${chosen.fyLabel} YTD actuals (${chosen.actualMonthsCount} mo)`,
+        }
+      : {
+          fyStartYm: "",
+          fyLabel: "",
+          actualMonthsCount: 0,
+          actualRevenueTotal: 0,
+          totalBaseCommission: 0,
+          effectivePctOfRevenue: 0,
+          pctRevenueWithCommission: 0,
+          commissionRatePct: 0,
+          employeeSharePct: 100,
+          deliveryPct: 100,
+          hasCommissionActuals: false,
+          usedFallbackOutgoings: false,
+          sourceKind: "none",
+          sourceLabel: "",
+        };
+
+    const targetStartYm = String(fyStartYms?.[bIdx] || "").trim();
+    if (targetStartYm && !PROTOTYPE_KEYS.has(targetStartYm)) {
+      out[targetStartYm] = suggestion;
+    }
+    out[String(bIdx)] = suggestion;
+  }
+
+  return out;
+}

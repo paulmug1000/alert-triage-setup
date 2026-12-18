@@ -18,6 +18,10 @@ import {
   loadRelationalKeyInfoContext,
   sliceFinancialTabValues,
 } from "./relationalFinancialViewHelper.js";
+import {
+  buildMonthBelowOperatingProfitSnapshot,
+  computeMultiYearBelowOperatingProfit,
+} from "../utils/corpTaxCalcHelper.js";
 
 export const PORTAL_L1_TTL_SECS = 60;
 export const PORTAL_REDIS_TTL_SECS = 86400; // 24h Redis SWR retention
@@ -477,12 +481,74 @@ export function buildPortalPayloadFromGrids({
 
     const mPeriod = rows[0]?.value || "";
     const mStatus = rows[1]?.value || "Forecast";
-    return { rows, tableRows: rows, headerText: hText, monthPeriod: mPeriod, monthStatus: mStatus };
+    return {
+      rows,
+      tableRows: rows,
+      headerText: hText,
+      monthPeriod: mPeriod,
+      monthStatus: mStatus,
+      entryMeta: entry ? { source: entry.source, colIdx: entry.colIdx } : null,
+    };
   };
 
   const currMonthData = extractMonthFromSource(0, "curr");
   const prevMonthData = extractMonthFromSource(-1, "prev");
   const nextMonthData = extractMonthFromSource(1, "next");
+
+  const dashFyCountForCt = getDashboardFyCount_(dashDisp);
+  const gridBopInputs = [];
+  const readGrid12 = (dispGrid, mathGrid, startCol, rowIdx) =>
+    Array.from({ length: 12 }, (_, m) => {
+      const rm = mathGrid?.[rowIdx]?.[startCol + m];
+      if (typeof rm === "number" && Number.isFinite(rm)) return rm;
+      const rd = dispGrid?.[rowIdx]?.[startCol + m];
+      return rd !== undefined && rd !== null && String(rd).trim() !== ""
+        ? parseMoney(String(rd), thousandsSeparator)
+        : 0;
+    });
+  gridBopInputs.push({
+    fyId: "year0",
+    isYear0: true,
+    revenueMonths: readGrid12(year0Disp, year0Math, 0, 8),
+    operatingProfitMonths: readGrid12(year0Disp, year0Math, 0, 29),
+    nonOpIncomeMonths: new Array(12).fill(0),
+    nonOpExpenseMonths: new Array(12).fill(0),
+    monthStatuses: new Array(12).fill("Actual"),
+  });
+  for (let fy = 0; fy < dashFyCountForCt; fy++) {
+    const startC = 6 + fy * 15;
+    gridBopInputs.push({
+      fyId: `fy${fy + 1}`,
+      isYear0: false,
+      revenueMonths: readGrid12(dashDisp, dashMath, startC, 8),
+      operatingProfitMonths: readGrid12(dashDisp, dashMath, startC, 29),
+      nonOpIncomeMonths: new Array(12).fill(0),
+      nonOpExpenseMonths: new Array(12).fill(0),
+      monthStatuses: Array.from({ length: 12 }, (_, m) => String(dashDisp?.[1]?.[startC + m] || "Forecast").trim()),
+    });
+  }
+  const gridBopList = computeMultiYearBelowOperatingProfit({
+    yearsInput: gridBopInputs,
+    corpTaxConfig: null,
+    isBudget: false,
+  });
+  const resolveMonthBopSnap = (mBlock) => {
+    const em = mBlock?.entryMeta;
+    if (!em) return null;
+    if (em.source === "year0") {
+      return buildMonthBelowOperatingProfitSnapshot(gridBopList[0] || null, em.colIdx);
+    }
+    const rel = em.colIdx - 6;
+    const fyIdx = Math.floor(rel / 15);
+    const mInFy = rel % 15;
+    if (fyIdx >= 0 && mInFy >= 0 && mInFy < 12) {
+      return buildMonthBelowOperatingProfitSnapshot(gridBopList[fyIdx + 1] || null, mInFy);
+    }
+    return null;
+  };
+  currMonthData.belowOperatingProfit = resolveMonthBopSnap(currMonthData);
+  prevMonthData.belowOperatingProfit = resolveMonthBopSnap(prevMonthData);
+  nextMonthData.belowOperatingProfit = resolveMonthBopSnap(nextMonthData);
 
   const tableRows = currMonthData.rows;
   const headerText = currMonthData.headerText;
@@ -674,6 +740,7 @@ export function buildPortalPayloadFromGrids({
       monthStatus,
       thresholds,
       tableRows,
+      belowOperatingProfit: currMonthData.belowOperatingProfit || null,
       kpis: {
         revenue: revenueFormatted,
         confirmedIncome: confirmedFormatted,
@@ -908,6 +975,28 @@ export function buildPortalPerformanceFromGrids({
       totalColHeader,
       rows,
     };
+  });
+
+  const perfBopInputs = years.map((yr, yIdx) => {
+    const readRow12 = (rIdx) =>
+      Array.from({ length: 12 }, (_, m) => Number(yr.rows?.[rIdx]?.monthlyMath?.[m]) || 0);
+    return {
+      fyId: yIdx === 0 ? "year0" : `fy${yIdx}`,
+      isYear0: yIdx === 0,
+      revenueMonths: readRow12(8),
+      operatingProfitMonths: readRow12(29),
+      nonOpIncomeMonths: new Array(12).fill(0),
+      nonOpExpenseMonths: new Array(12).fill(0),
+      monthStatuses: yIdx === 0 ? new Array(12).fill("Actual") : yr.monthStatuses || [],
+    };
+  });
+  const perfBopList = computeMultiYearBelowOperatingProfit({
+    yearsInput: perfBopInputs,
+    corpTaxConfig: null,
+    isBudget: false,
+  });
+  years.forEach((yr, idx) => {
+    yr.belowOperatingProfit = perfBopList[idx] || null;
   });
 
   return {

@@ -24,7 +24,10 @@ import {
   loadRelationalKeyInfoContext,
   sliceFinancialTabValues,
 } from "./relationalFinancialViewHelper.js";
-import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { loadTenantKeyInfo, upsertTenantKeyInfo, invalidateTenantKeyInfoCache } from "./tenantKeyInfoService.js";
+import { getSupabaseAdmin } from "./supabaseClient.js";
+import { invalidateClientMetricSeriesCache } from "./metricSeriesService.js";
+import { normalizeCorpTaxConfig } from "../utils/corpTaxCalcHelper.js";
 import { loadClientTaxBillsSchedule } from "./taxBillsService.js";
 
 const MONTH_NAMES = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -427,6 +430,8 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         Array.isArray(p.otherSections) &&
         p.corpTax &&
         Array.isArray(p.corpTax.sections) &&
+        p.corpTax.unifiedByFy &&
+        typeof p.corpTax.unifiedByFy === "object" &&
         Array.isArray(p.fyConfigs)
       ),
     fetchFreshFn: async () => {
@@ -611,9 +616,16 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
           monthCols.push(mObj);
         }
 
+        const firstMo = monthCols[0];
+        const fyStartYm =
+          firstMo && Number.isInteger(firstMo.year) && Number.isInteger(firstMo.monthIdx)
+            ? `${firstMo.year}-${String(firstMo.monthIdx + 1).padStart(2, "0")}`
+            : "";
+
         return {
           index: def.index,
           id: def.id,
+          fyStartYm,
           label: fyLabel,
           totalHeaderLabel,
           totalCol: def.totalCol,
@@ -758,8 +770,20 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
             clientId: sbCtx.clientId,
             clientName: sbCtx.clientName || clientName || "",
             clientSheetId: cleanClientId,
+            bypassSeriesCache: Boolean(bypassCache),
           }).catch(() => null)
         : null;
+
+      const unifiedByFy =
+        taxBillsData?.unifiedCorpTaxByFy && typeof taxBillsData.unifiedCorpTaxByFy === "object"
+          ? taxBillsData.unifiedCorpTaxByFy
+          : {};
+      const corpTaxConfig = normalizeCorpTaxConfig(taxBillsData?.corpTaxConfig || null);
+
+      const enrichedFyConfigs = fyConfigs.map((fc) => ({
+        ...fc,
+        fyStartYm: fc.fyStartYm || unifiedByFy[fc.id]?.fyStartYm || "",
+      }));
 
       return {
         success: true,
@@ -772,12 +796,14 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         isTransfersMode: Boolean(taxBillsData?.isTransfersMode),
         currencySymbol,
         thousandsSeparator,
-        fyConfigs,
+        fyConfigs: enrichedFyConfigs,
         defaultFyIndex,
         sections,
         otherSections,
         corpTax: {
           sections: corpTaxSections,
+          config: corpTaxConfig,
+          unifiedByFy,
         },
         taxBills: taxBillsData
           ? {
@@ -908,5 +934,141 @@ export async function saveCorpTaxRate({
       ratePct: cleanPct,
       decimalRate,
     },
+  };
+}
+
+/**
+ * Updates unified per-FY Corporation Tax rate mode (`auto_uk` vs `manual` + rate %)
+ * and company-level `associatedCompaniesCount` in `tenant_key_info.key_info_extra.corpTaxConfig`.
+ */
+export async function saveCorpTaxConfig({
+  clientName = "",
+  clientSheetId = "",
+  fyId = "",
+  fyStartYm = "",
+  fyLabel = "",
+  rateMode = "auto_uk",
+  manualRatePct = null,
+  associatedCompaniesCount = undefined,
+  userEmail = "",
+  isSysAdmin = false,
+} = {}) {
+  if (!clientSheetId) throw new Error("Client Sheet ID is required.");
+  const cleanClientId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
+  if (!cleanClientId) throw new Error("Client Sheet ID is required.");
+
+  const cleanFyId = String(fyId || "").trim().toLowerCase();
+  const cleanFyStartYm = String(fyStartYm || "").trim();
+  const targetKey = /^\d{4}-\d{2}$/.test(cleanFyStartYm) ? cleanFyStartYm : cleanFyId;
+  if (!targetKey || targetKey === "__proto__" || targetKey === "constructor" || targetKey === "prototype") {
+    throw new Error("A valid financial year identifier is required.");
+  }
+
+  const cleanMode = String(rateMode || "auto_uk").trim().toLowerCase() === "manual" ? "manual" : "auto_uk";
+  let cleanManualPct = null;
+  if (cleanMode === "manual") {
+    const parsedPct =
+      typeof manualRatePct === "number" ? manualRatePct : parseFloat(String(manualRatePct ?? "").trim());
+    if (!Number.isFinite(parsedPct) || parsedPct < 0 || parsedPct > 100) {
+      throw new Error("Manual corporation tax rate must be a percentage between 0 and 100.");
+    }
+    cleanManualPct = Math.round(parsedPct * 100) / 100;
+  }
+
+  const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: cleanClientId, clientName }).catch(() => null);
+  if (!sbCtx?.clientId) {
+    throw new Error("Client record not found.");
+  }
+  const supabase = getSupabaseAdmin();
+  if (!supabase) throw new Error("Supabase admin client unavailable.");
+
+  const existingTki = await loadTenantKeyInfo(sbCtx.clientId, { bypassCache: true, supabase }).catch(() => null);
+  const prevExtra =
+    existingTki?.key_info_extra && typeof existingTki.key_info_extra === "object"
+      ? { ...existingTki.key_info_extra }
+      : {};
+  const prevCfg = normalizeCorpTaxConfig(prevExtra.corpTaxConfig);
+
+  let nextAssoc = prevCfg.associatedCompaniesCount;
+  if (associatedCompaniesCount !== undefined && associatedCompaniesCount !== null && associatedCompaniesCount !== "") {
+    const parsedAssoc = Number(associatedCompaniesCount);
+    if (!Number.isFinite(parsedAssoc) || parsedAssoc < 0 || parsedAssoc > 50 || !Number.isInteger(parsedAssoc)) {
+      throw new Error("Associated companies count must be a whole number between 0 and 50.");
+    }
+    nextAssoc = parsedAssoc;
+  }
+
+  const nextByFy = { ...prevCfg.byFy };
+  if (cleanMode === "auto_uk") {
+    delete nextByFy[targetKey];
+    if (cleanFyId && cleanFyId !== targetKey) delete nextByFy[cleanFyId];
+  } else {
+    nextByFy[targetKey] = { rateMode: "manual", manualRatePct: cleanManualPct };
+  }
+
+  const nextCorpTaxConfig = normalizeCorpTaxConfig({
+    associatedCompaniesCount: nextAssoc,
+    byFy: nextByFy,
+  });
+
+  await upsertTenantKeyInfo(
+    sbCtx,
+    { key_info_extra: { ...prevExtra, corpTaxConfig: nextCorpTaxConfig } },
+    { supabase }
+  );
+  invalidateTenantKeyInfoCache(sbCtx.clientName || clientName, sbCtx.clientId);
+
+  if (cleanMode === "manual" && cleanManualPct !== null && CORP_TAX_COL_BY_FY[cleanFyId]) {
+    const colLetter = CORP_TAX_COL_BY_FY[cleanFyId];
+    const decimalRate = Math.round(cleanManualPct * 10000) / 1000000;
+    await updatePerformanceInputCellDirect({
+      clientSheetId: cleanClientId,
+      clientName: sbCtx.clientName || clientName || "",
+      rowNum: 72,
+      colIdx: colLetterToNum(colLetter) - 1,
+      value: decimalRate,
+      deferBackgroundRecompute: true,
+      confirmFormulaOverride: true,
+      isSysAdmin,
+    }).catch(() => {});
+  }
+
+  invalidateClientMetricSeriesCache(sbCtx.clientId);
+  await invalidatePmaClientCache(cleanClientId, null, [
+    "vat",
+    "performance",
+    "cash",
+    "views",
+    "budget",
+    "dashboard",
+    "payload",
+  ]);
+  await flushImmediateAndScheduleBackgroundClientRecomputes(null, sbCtx.clientName || cleanClientId).catch(() => {});
+
+  const resolvedFyLabel = String(fyLabel || targetKey).trim();
+  logPmaActivity({
+    clientName: sbCtx.clientName || clientName || "Client",
+    category: "TAXES",
+    action: "CORP_TAX_CONFIG_UPDATED",
+    summary:
+      cleanMode === "manual"
+        ? `Set corporation tax (${resolvedFyLabel}) to manual ${cleanManualPct}% (associated companies: ${nextAssoc})`
+        : `Set corporation tax (${resolvedFyLabel}) to Auto UK marginal relief (associated companies: ${nextAssoc})`,
+    details: {
+      fyId: cleanFyId,
+      fyStartYm: cleanFyStartYm,
+      fyLabel: resolvedFyLabel,
+      rateMode: cleanMode,
+      manualRatePct: cleanManualPct,
+      associatedCompaniesCount: nextAssoc,
+    },
+    userEmail: userEmail || "PMA User",
+  }).catch(() => {});
+
+  const data = await fetchVatData(sbCtx.clientName || clientName || "Client", cleanClientId, true);
+  return {
+    success: true,
+    config: nextCorpTaxConfig,
+    data,
   };
 }

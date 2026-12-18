@@ -62,6 +62,11 @@ import {
   resolveFyStartYmForMonth,
   resolveFyUseBudgetMode,
 } from "../../utils/clientTargetsHelper.js";
+import {
+  computeMultiYearBelowOperatingProfit,
+  normalizeBudgetNonOperatingByFy,
+  normalizeCorpTaxConfig,
+} from "../../utils/corpTaxCalcHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error("calcEngine/outgoingsCalc.js is server-only and must not be imported in client code.");
@@ -389,10 +394,14 @@ export function computeBudgetModel({
   assumedDirectCostsByFy = null,
   commissionsAssumptionsByFy = null,
   plannedBonuses = [],
+  nonOperatingByFy = null,
+  corpTaxConfig = null,
 } = {}) {
   const normAssumedDcByFy = normalizeAssumedDirectCostsByFy(assumedDirectCostsByFy);
   const normCommByFy = normalizeBudgetCommissionsByFy(commissionsAssumptionsByFy);
   const normPlannedBonuses = normalizeBudgetPlannedBonuses(plannedBonuses);
+  const normNonOpByFy = normalizeBudgetNonOperatingByFy(nonOperatingByFy);
+  const effectiveCorpTaxCfg = normalizeCorpTaxConfig(corpTaxConfig ?? tenantKeyInfo?.key_info_extra?.corpTaxConfig);
   const round2_ = (v) => Math.round((Number(v) || 0) * 100) / 100;
   const hasAnyNonZero_ = (arr) => Array.isArray(arr) && arr.some((v) => Math.abs(Number(v) || 0) >= 0.005);
   const months = fyCalendar?.months || [];
@@ -1213,6 +1222,32 @@ export function computeBudgetModel({
     }
   }
 
+  const belowOpYearsInput = Array.from({ length: fyCount }, (_, fy) => {
+    const startIdx = fy * 12;
+    const fyStartYm = fyStartYmByFyIdx[fy] || "";
+    const fyEndYm = String(months[startIdx + 11]?.ym || "").trim();
+    const nonOpEntry = fyStartYm && !PROTOTYPE_KEYS.has(fyStartYm) ? normNonOpByFy[fyStartYm] || null : null;
+    const slice12 = (arr) =>
+      Array.from({ length: 12 }, (_, m) => toNumOrZero(arr?.[startIdx + m]));
+    return {
+      fyStartYm,
+      fyEndYm,
+      fyId: `fy${fy + 1}`,
+      isYear0: false,
+      revenueMonths: slice12(rows.R26),
+      operatingProfitMonths: slice12(rows.R47),
+      dividendsAsSalaryMonths: slice12(rows.R119),
+      nonOpIncomeMonths: nonOpEntry?.enabled ? nonOpEntry.nonOpIncomeMonths : new Array(12).fill(0),
+      nonOpExpenseMonths: nonOpEntry?.enabled ? nonOpEntry.nonOpExpenseMonths : new Array(12).fill(0),
+      monthStatuses: new Array(12).fill("Budget"),
+    };
+  });
+  const belowOperatingProfitByFy = computeMultiYearBelowOperatingProfit({
+    yearsInput: belowOpYearsInput,
+    corpTaxConfig: effectiveCorpTaxCfg,
+    isBudget: true,
+  });
+
   const breakdown = {
     useGpMethod: !useGpNo,
     isIncomeMode: isIncome,
@@ -1321,6 +1356,7 @@ export function computeBudgetModel({
           ]
         : []),
     ],
+    belowOperatingProfitByFy,
   };
 
   return {
@@ -1341,6 +1377,7 @@ export function computeBudgetModel({
     budgetCommDelMonths,
     budgetCommNonDelMonths,
     salaryParityByFy: salaryParityByFyMap,
+    belowOperatingProfitByFy,
     breakdown,
   };
 }

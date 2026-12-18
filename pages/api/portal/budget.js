@@ -8,6 +8,7 @@ import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/he
 import { getBudgetLineSemanticMeta, BUDGET_PAYROLL_DIVIDEND_METRIC_KEYS } from "../../../utils/budgetRowKeys.js";
 import { hasNBToFindInBudget, parseMoney } from "../../../services/deepDiveHelper.js";
 import { computeBudgetModel } from "../../../services/calcEngine/outgoingsCalc.js";
+import { redactBelowOperatingProfitForRestrictedUser } from "../../../utils/corpTaxCalcHelper.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "../../../services/tenantKeyInfoService.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import {
@@ -248,6 +249,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
           plannedBonuses: Array.isArray(relBundle?.rollups?._budgetRollups?.plannedBonuses)
             ? relBundle.rollups._budgetRollups.plannedBonuses
             : [],
+          nonOperatingByFy: relBundle?.rollups?._budgetRollups?.nonOperatingByFy || null,
           fallbackBudgetTab: rawBudState,
           fallbackPerfTab: finRes?.tabs?.Performance || null,
         });
@@ -475,6 +477,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
   const hasNBToFind = Boolean(hasNBToFindInBudget({ rawVals: budgetDisp, mathVals: budgetMath, mode }));
 
   let breakdown = null;
+  let belowOperatingProfitByYear = null;
   if (usedRelReads && sbCtx?.clientId) {
     const tki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
     if (tki?.fy_start_date && Array.isArray(relBundleRef?.budgetItems)) {
@@ -499,12 +502,17 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
         plannedBonuses: Array.isArray(relBundleRef?.rollups?._budgetRollups?.plannedBonuses)
           ? relBundleRef.rollups._budgetRollups.plannedBonuses
           : [],
+        nonOperatingByFy: relBundleRef?.rollups?._budgetRollups?.nonOperatingByFy || null,
+        corpTaxConfig: tki?.key_info_extra?.corpTaxConfig || null,
         salaryIncreaseRules,
         employeeAdjustments: Array.isArray(relBundleRef?.employeeAdjustments)
           ? relBundleRef.employeeAdjustments.filter((a) => String(a?.scope || "").toLowerCase() === "budget")
           : [],
       });
       breakdown = budModel?.breakdown || null;
+      if (Array.isArray(budModel?.belowOperatingProfitByFy)) {
+        belowOperatingProfitByYear = budModel.belowOperatingProfitByFy;
+      }
     } else if (budStateRef) {
       const maxCol0 = Math.max(49, 6 + yearBlocks.length * 15 - 1);
       const gridDisp260 = sliceRelationalTabValues(budStateRef, "Budget", { startRow0: 0, endRow0: 259, startCol0: 0, endCol0: maxCol0, formatted: true });
@@ -535,6 +543,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
     rawVals: budgetDisp,
     mathVals: budgetMath,
     breakdown,
+    belowOperatingProfitByYear: Array.isArray(belowOperatingProfitByYear) ? belowOperatingProfitByYear : [],
     inputsReadMode: usedRelReads ? "relational" : "grid",
   };
 }
@@ -604,7 +613,12 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: BUDGET_CACHE_TTL_SECS,
       redisTtlSecs: BUDGET_REDIS_TTL_SECS,
-      isValidPayload: (p) => Boolean(p && p._horizonV === 3 && (p.hasBudget !== undefined || p._noBudgetTab)),
+      isValidPayload: (p) =>
+        Boolean(
+          p &&
+          p._horizonV === 3 &&
+          (p.hasBudget === false || p._noBudgetTab || Array.isArray(p.belowOperatingProfitByYear))
+        ),
       fetchFreshFn: () =>
         buildPortalBudgetPayload({
           sheets,
@@ -674,7 +688,19 @@ export default async function handler(req, res) {
             directCosts: [],
             makingUpCos: null,
             profitShare: null,
+            ...(Array.isArray(responseData.breakdown.belowOperatingProfitByFy)
+              ? {
+                  belowOperatingProfitByFy: responseData.breakdown.belowOperatingProfitByFy.map((b) =>
+                    redactBelowOperatingProfitForRestrictedUser(b)
+                  ),
+                }
+              : {}),
           };
+        }
+        if (Array.isArray(responseData.belowOperatingProfitByYear)) {
+          responseData.belowOperatingProfitByYear = responseData.belowOperatingProfitByYear.map((b) =>
+            redactBelowOperatingProfitForRestrictedUser(b)
+          );
         }
       }
     }

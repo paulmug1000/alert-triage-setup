@@ -20,6 +20,7 @@
 
 import { parseMoney } from "./deepDiveHelper.js";
 import { evaluateScenarioCommissionsDeltas } from "./scenarioCommissionsHelper.js";
+import { recomputeScenarioBelowOperatingProfit } from "../utils/corpTaxCalcHelper.js";
 
 const MONTHS_SHORT_MAP = {
   jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
@@ -423,6 +424,7 @@ export function computeScenarioCashRunway({
       const sm = mutYr?.scenarioMeta?.hasCashDecomposition ? mutYr.scenarioMeta : null;
 
       let deltaRevTotal = 0;
+      let deltaRevPnl = 0;
       let deltaRevVatBase = 0;
       let deltaStaff = 0;
       let deltaExpExStaff = 0;
@@ -444,7 +446,7 @@ export function computeScenarioCashRunway({
               (Number(sm.disabledJobsWeightedRev?.[m]) || 0)
             : Number(sm.confirmedJobsGrossRev?.[m]) || 0;
           const revNbPnl = includeNbInCash ? Number(sm.activeNbRev?.[m]) || 0 : 0;
-          const deltaRevPnl = revManual + revPipelineTogglePnl + revNbPnl;
+          deltaRevPnl = revManual + revPipelineTogglePnl + revNbPnl;
 
           const dcPipelineTogglePnl = includePipeline
             ? (Number(sm.confirmedJobsGrossDC?.[m]) || 0) -
@@ -549,6 +551,7 @@ export function computeScenarioCashRunway({
         deltaRevTotal = isActual
           ? 0
           : rawDeltaRev - deltaNb - (!includePipeline ? deltaPipe : 0) + (includeNbInCash ? mutNb : 0);
+        deltaRevPnl = deltaRevTotal;
         deltaRevVatBase = deltaRevTotal;
 
         if (!isActual) {
@@ -642,6 +645,7 @@ export function computeScenarioCashRunway({
         mutRev,
         baseOp,
         deltaRevTotal,
+        deltaRevPnl,
         deltaRevVatBase,
         deltaStaff,
         deltaExpExStaff,
@@ -784,22 +788,86 @@ export function computeScenarioCashRunway({
     }
 
     // Month-9 Corporation Tax delta per forecast FY (if within horizon)
+    let basePriorRate = 0;
+    let scenPriorRate = 0;
     for (let fy = 0; fy < forecastYears.length; fy++) {
       const fyStart = fy * 12;
       const fyEnd = Math.min(T - 1, fyStart + 11);
-      let fyBaseOp = 0;
-      let fyOpDelta = 0;
-      for (let t = fyStart; t <= fyEnd; t++) {
-        fyBaseOp += entries[t].baseOp || 0;
-        fyOpDelta += entries[t].deltaOp;
+      const yrObj = forecastYears[fy]?.yr;
+      const yrBop = yrObj?.belowOperatingProfit || null;
+      let ctDelta = 0;
+
+      if (yrBop && typeof yrBop === "object") {
+        let hasAnyOpDelta = false;
+        for (let t = fyStart; t <= fyEnd; t++) {
+          if (!entries[t].isActual && Math.abs(entries[t].deltaOp || 0) > 1e-4) {
+            hasAnyOpDelta = true;
+            break;
+          }
+        }
+        if (yrBop.hasActualBill) {
+          ctDelta = 0;
+          const eff = Number(yrBop.effectiveRate) || 0;
+          if (eff > 0) {
+            basePriorRate = eff;
+            scenPriorRate = eff;
+          }
+        } else if (!hasAnyOpDelta && Math.abs(scenPriorRate - basePriorRate) < 1e-6) {
+          ctDelta = 0;
+          const eff = Number(yrBop.effectiveRate) || 0;
+          if (eff > 0) {
+            basePriorRate = eff;
+            scenPriorRate = eff;
+          }
+        } else {
+          const baseRev12 = new Array(12).fill(0);
+          const baseOp12 = new Array(12).fill(0);
+          const scenRev12 = new Array(12).fill(0);
+          const scenOp12 = new Array(12).fill(0);
+          for (let t = fyStart; t <= fyEnd; t++) {
+            const e = entries[t];
+            const mLocal = t - fyStart;
+            baseRev12[mLocal] = e.baseRev || 0;
+            baseOp12[mLocal] = e.baseOp || 0;
+            scenRev12[mLocal] = (e.baseRev || 0) + (e.isActual ? 0 : (e.deltaRevPnl || 0));
+            scenOp12[mLocal] = (e.baseOp || 0) + (e.isActual ? 0 : (e.deltaOp || 0));
+          }
+          const baseRunwayBop = recomputeScenarioBelowOperatingProfit(yrBop, {
+            revenueMonths: baseRev12,
+            operatingProfitMonths: baseOp12,
+            priorFyEffectiveRate: basePriorRate,
+          });
+          const scenRunwayBop = recomputeScenarioBelowOperatingProfit(yrBop, {
+            revenueMonths: scenRev12,
+            operatingProfitMonths: scenOp12,
+            priorFyEffectiveRate: scenPriorRate,
+          });
+          ctDelta =
+            (Number(scenRunwayBop?.modelledTaxTotal) || 0) -
+            (Number(baseRunwayBop?.modelledTaxTotal) || 0);
+          if ((Number(baseRunwayBop?.effectiveRate) || 0) > 0) {
+            basePriorRate = Number(baseRunwayBop.effectiveRate);
+          }
+          if ((Number(scenRunwayBop?.effectiveRate) || 0) > 0) {
+            scenPriorRate = Number(scenRunwayBop.effectiveRate);
+          }
+        }
+      } else {
+        let fyBaseOp = 0;
+        let fyOpDelta = 0;
+        for (let t = fyStart; t <= fyEnd; t++) {
+          fyBaseOp += entries[t].baseOp || 0;
+          fyOpDelta += entries[t].deltaOp;
+        }
+        const fyRate =
+          taxRateCashByFy && Number.isFinite(Number(taxRateCashByFy[fy]))
+            ? Number(taxRateCashByFy[fy])
+            : corpTaxRate;
+        const baseCt = Math.max(0, fyBaseOp * fyRate);
+        const scenCt = Math.max(0, (fyBaseOp + fyOpDelta) * fyRate);
+        ctDelta = scenCt - baseCt;
       }
-      const fyRate =
-        taxRateCashByFy && Number.isFinite(Number(taxRateCashByFy[fy]))
-          ? Number(taxRateCashByFy[fy])
-          : corpTaxRate;
-      const baseCt = Math.max(0, fyBaseOp * fyRate);
-      const scenCt = Math.max(0, (fyBaseOp + fyOpDelta) * fyRate);
-      const ctDelta = scenCt - baseCt;
+
       const ctPayIdx = fyEnd + corpTaxPayOffset;
       if (ctPayIdx < T && !entries[ctPayIdx].isActual && Math.abs(ctDelta) > 0.001) {
         corpTaxCashDelta[ctPayIdx] -= ctDelta;

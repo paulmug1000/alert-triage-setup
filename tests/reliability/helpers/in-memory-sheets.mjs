@@ -122,6 +122,7 @@ export function createInMemorySheets(initialBooks = {}, options = {}) {
         values,
         formulas,
         notes, // Map-like object keyed by "r0:c0" or 2D array normalized to object
+        formats: t.formats && typeof t.formats === "object" ? clone(t.formats) : {},
         rowGroups: Array.isArray(t.rowGroups) ? clone(t.rowGroups) : [],
         hiddenRows: new Set(t.hiddenRows || []),
       });
@@ -261,6 +262,9 @@ export function createInMemorySheets(initialBooks = {}, options = {}) {
             tab.values[r0][c0] = serial;
           } else if (/^[-+]?\d+(?:\.\d+)?$/.test(trimmed)) {
             tab.values[r0][c0] = Number(trimmed);
+          } else if (/^[-+]?\d+(?:\.\d+)?%$/.test(trimmed)) {
+            const n = Number(trimmed.slice(0, -1));
+            tab.values[r0][c0] = Number.isFinite(n) ? (n === 0 ? 0 : n / 100) : val;
           } else {
             tab.values[r0][c0] = val;
           }
@@ -387,6 +391,13 @@ export function createInMemorySheets(initialBooks = {}, options = {}) {
                     const note = s.notes?.[`${r}:${c}`];
                     const cellObj = {};
                     if (note) cellObj.note = note;
+                    const fmt = s.formats?.[`${r}:${c}`];
+                    if (fmt) {
+                      cellObj.userEnteredFormat = clone(fmt);
+                      if (fmt.numberFormat) {
+                        cellObj.effectiveFormat = { numberFormat: clone(fmt.numberFormat) };
+                      }
+                    }
                     if (typeof f === "string" && f.startsWith("=")) {
                       cellObj.userEnteredValue = { formulaValue: f };
                     } else if (typeof v === "number") {
@@ -547,6 +558,31 @@ export function createInMemorySheets(initialBooks = {}, options = {}) {
                 tab.properties.gridProperties.rowCount = props.gridProperties.rowCount;
               }
               if (props.title) tab.properties.title = props.title;
+            }
+            replies.push({});
+          } else if (req.repeatCell) {
+            const { range, cell, fields } = req.repeatCell;
+            const tab = findTabById(book, range?.sheetId);
+            if (
+              tab &&
+              range &&
+              cell?.userEnteredFormat?.numberFormat &&
+              (!fields || fields.includes("numberFormat"))
+            ) {
+              const sR = Math.max(0, Number(range.startRowIndex || 0));
+              const eR = Number(range.endRowIndex || sR);
+              const sC = Math.max(0, Number(range.startColumnIndex || 0));
+              const eC = Number(range.endColumnIndex || sC);
+              if (!tab.formats || typeof tab.formats !== "object") tab.formats = {};
+              for (let r = sR; r < eR; r++) {
+                for (let c = sC; c < eC; c++) {
+                  const key = `${r}:${c}`;
+                  tab.formats[key] = {
+                    ...(tab.formats[key] || {}),
+                    numberFormat: clone(cell.userEnteredFormat.numberFormat),
+                  };
+                }
+              }
             }
             replies.push({});
           } else {

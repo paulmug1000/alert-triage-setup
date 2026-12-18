@@ -8,6 +8,10 @@ import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import ActualTaxBillModal from "./ActualTaxBillModal";
+import {
+  formatRateBasisLabel,
+  resolveFyCorpTaxSetting,
+} from "../utils/corpTaxCalcHelper";
 
 function absMonthToYm_(abs) {
   if (typeof abs !== "number" || !Number.isFinite(abs)) return "";
@@ -44,6 +48,7 @@ function isCompleteTaxesPayload_(data) {
     Array.isArray(data.otherSections) &&
     data.corpTax &&
     Array.isArray(data.corpTax.sections) &&
+    data.corpTax.unifiedByFy &&
     Array.isArray(data.fyConfigs)
   );
 }
@@ -104,6 +109,12 @@ export default function VATView({
   const [reapplyingType, setReapplyingType] = useState(null);
   const [showAllVatBillFys, setShowAllVatBillFys] = useState(false);
   const [taxBillToast, setTaxBillToast] = useState(null);
+  const [ctRateModeDraft, setCtRateModeDraft] = useState("auto_uk");
+  const [ctManualRateDraft, setCtManualRateDraft] = useState("");
+  const [ctAssocDraft, setCtAssocDraft] = useState("0");
+  const [savingCtConfig, setSavingCtConfig] = useState(false);
+  const [ctConfigFeedback, setCtConfigFeedback] = useState(null);
+  const [showLegacyCtDiagnostic, setShowLegacyCtDiagnostic] = useState(false);
   const fetchReqSeqRef = useRef(0);
   const activeClientIdRef = useRef("");
   activeClientIdRef.current = getClientId(selectedClient);
@@ -111,6 +122,8 @@ export default function VATView({
   useEffect(() => {
     setShowAllVatBillFys(false);
     setShowOtherVatScheme(false);
+    setShowLegacyCtDiagnostic(false);
+    setCtConfigFeedback(null);
   }, [selectedClient?.clientId, selectedClient?.clientName]);
 
   // Sync client selection from managedClient or initialClient
@@ -274,7 +287,22 @@ export default function VATView({
       }
       return next;
     });
-  }, [vatData, currentFy?.id]);
+    const unified = vatData?.corpTax?.unifiedByFy?.[fyId] || vatData?.corpTax?.unifiedByFy?.[currentFy.fyStartYm] || null;
+    const fySetting = resolveFyCorpTaxSetting(vatData?.corpTax?.config, {
+      fyStartYm: currentFy.fyStartYm || unified?.fyStartYm || "",
+      fyId,
+    });
+    setCtRateModeDraft(fySetting.rateMode || "auto_uk");
+    setCtManualRateDraft(
+      fySetting.rateMode === "manual" && fySetting.manualRatePct !== null
+        ? String(fySetting.manualRatePct)
+        : unified?.effectiveRatePct !== undefined && unified?.effectiveRatePct !== null
+          ? String(unified.effectiveRatePct)
+          : "19"
+    );
+    setCtAssocDraft(String(fySetting.associatedCompaniesCount ?? 0));
+    setCtConfigFeedback(null);
+  }, [vatData, currentFy?.id, currentFy?.fyStartYm]);
 
   const rawSymbol = vatData?.currencySymbol || selectedClient?.currencySymbol || "£";
   const currencySymbol = rawSymbol === "EUR" ? "€" : rawSymbol === "GBP" ? "£" : rawSymbol === "USD" ? "$" : rawSymbol;
@@ -372,6 +400,69 @@ export default function VATView({
       }));
     } finally {
       setSavingSection(null);
+    }
+  };
+
+  const handleSaveCorpTaxConfig = async () => {
+    const cid = getClientId(selectedClient);
+    if (!cid || !currentFy?.id || !canEditCorpTax) return;
+    const unified = vatData?.corpTax?.unifiedByFy?.[currentFy.id] || vatData?.corpTax?.unifiedByFy?.[currentFy.fyStartYm] || null;
+    const targetFyStartYm = currentFy.fyStartYm || unified?.fyStartYm || "";
+    const parsedAssoc = parseInt(String(ctAssocDraft ?? "0").trim(), 10);
+    if (!Number.isInteger(parsedAssoc) || parsedAssoc < 0 || parsedAssoc > 50) {
+      setCtConfigFeedback({ type: "error", message: "Associated companies must be an integer from 0 to 50." });
+      return;
+    }
+    let manualRatePct = null;
+    if (ctRateModeDraft === "manual") {
+      const parsedRate = parseFloat(String(ctManualRateDraft ?? "").trim());
+      if (!Number.isFinite(parsedRate) || parsedRate < 0 || parsedRate > 100) {
+        setCtConfigFeedback({ type: "error", message: "Enter a percentage between 0 and 100." });
+        return;
+      }
+      manualRatePct = parsedRate;
+    }
+
+    setSavingCtConfig(true);
+    setCtConfigFeedback(null);
+    try {
+      const res = await fetch("/api/pma/vat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_corp_tax_config",
+          clientName: selectedClient.clientName || "",
+          clientId: cid,
+          fyId: currentFy.id,
+          fyStartYm: targetFyStartYm,
+          fyLabel: currentFy.label,
+          rateMode: ctRateModeDraft,
+          manualRatePct,
+          associatedCompaniesCount: parsedAssoc,
+        }),
+      });
+      const resData = await res.json();
+      if (!res.ok || !resData.success) {
+        throw new Error(resData.error || "Failed to save corporation tax settings");
+      }
+      if (typeof invalidateCachedClientData === "function") {
+        invalidateCachedClientData(cid, "views");
+        invalidateCachedClientData(cid, "dashboard");
+        invalidateCachedClientData(cid, "budget");
+        invalidateCachedClientData(cid, "cash");
+      }
+      if (resData.data) {
+        setVatData(resData.data);
+        setCachedClientData(cid, "vat", resData.data);
+      }
+      setCtConfigFeedback({ type: "success", message: "Saved" });
+      setTimeout(() => {
+        setCtConfigFeedback((prev) => (prev?.type === "success" ? null : prev));
+      }, 2500);
+    } catch (err) {
+      setCtConfigFeedback({ type: "error", message: err.message || "Failed to save settings" });
+    } finally {
+      setSavingCtConfig(false);
     }
   };
 
@@ -1117,7 +1208,438 @@ export default function VATView({
     );
   };
 
-  const renderCorpTaxSection = (section) => {
+  const renderUnifiedCorpTaxCard = () => {
+    const fyId = currentFy?.id || "fy1";
+    const unified =
+      vatData?.corpTax?.unifiedByFy?.[fyId] ||
+      vatData?.corpTax?.unifiedByFy?.[currentFy?.fyStartYm] ||
+      null;
+    if (!unified) return null;
+
+    const currentSavedSetting = resolveFyCorpTaxSetting(vatData?.corpTax?.config, {
+      fyStartYm: currentFy?.fyStartYm || unified.fyStartYm || "",
+      fyId,
+    });
+    const parsedAssoc = parseInt(String(ctAssocDraft ?? "0").trim(), 10);
+    const parsedManual = parseFloat(String(ctManualRateDraft ?? "").trim());
+    const assocValid = Number.isInteger(parsedAssoc) && parsedAssoc >= 0 && parsedAssoc <= 50;
+    const manualValid =
+      ctRateModeDraft !== "manual" ||
+      (Number.isFinite(parsedManual) && parsedManual >= 0 && parsedManual <= 100);
+    const isDirty =
+      assocValid &&
+      manualValid &&
+      (ctRateModeDraft !== currentSavedSetting.rateMode ||
+        parsedAssoc !== Number(currentSavedSetting.associatedCompaniesCount ?? 0) ||
+        (ctRateModeDraft === "manual" &&
+          (currentSavedSetting.manualRatePct === null ||
+            Math.abs(parsedManual - Number(currentSavedSetting.manualRatePct)) > 0.0001)));
+
+    const rowsList = [
+      {
+        key: "op_profit",
+        label: "Operating profit",
+        months: unified.operatingProfitMonths || [],
+        total: unified.operatingProfitTotal || 0,
+        isPercent: false,
+        isHighlight: false,
+      },
+      ...(unified.hasNonOpIncome
+        ? [
+            {
+              key: "non_op_income",
+              label: "Non-operating income",
+              months: unified.nonOpIncomeMonths || [],
+              total: unified.nonOpIncomeTotal || 0,
+              isPercent: false,
+              isHighlight: false,
+            },
+          ]
+        : []),
+      ...(unified.hasNonOpExpense
+        ? [
+            {
+              key: "non_op_expense",
+              label: "Non-operating expenses",
+              months: (unified.nonOpExpenseMonths || []).map((v) => -(Number(v) || 0)),
+              total: -(Number(unified.nonOpExpenseTotal) || 0),
+              isPercent: false,
+              isHighlight: false,
+            },
+          ]
+        : []),
+      ...(unified.hasDividendAdjustment && Array.isArray(unified.dividendsAsSalaryMonths)
+        ? [
+            {
+              key: "div_add_back",
+              label: "Dividends as salary (non-deductible)",
+              months: unified.dividendsAsSalaryMonths || [],
+              total: unified.dividendsAsSalaryTotal || 0,
+              isPercent: false,
+              isHighlight: false,
+            },
+          ]
+        : []),
+      ...(Array.isArray(unified.taxableProfitMonths)
+        ? [
+            {
+              key: "taxable_profit",
+              label: "Taxable profit",
+              months: unified.taxableProfitMonths || [],
+              total: unified.taxableProfitTotal || 0,
+              isPercent: false,
+              isHighlight: false,
+            },
+          ]
+        : []),
+      {
+        key: "ct_modelled",
+        label: "Corporation tax (modelled)",
+        months: unified.modelledTaxMonths || [],
+        total: unified.modelledTaxTotal || 0,
+        isPercent: false,
+        isHighlight: true,
+      },
+      ...(unified.hasActualBill && Array.isArray(unified.actualTaxMonths)
+        ? [
+            {
+              key: "ct_actual",
+              label: "Corporation tax (actual)",
+              months: unified.actualTaxMonths || [],
+              total: unified.actualTaxTotal || 0,
+              isPercent: false,
+              isHighlight: true,
+            },
+          ]
+        : []),
+      {
+        key: "post_tax_profit",
+        label: "Post-tax profit",
+        months: unified.postTaxProfitMonths || [],
+        total: unified.postTaxProfitTotal || 0,
+        isPercent: false,
+        isHighlight: true,
+      },
+      {
+        key: "post_tax_pct",
+        label: "Post-tax profit %",
+        months: unified.postTaxProfitPctMonths || [],
+        total: unified.postTaxProfitPctTotal || 0,
+        isPercent: true,
+        isHighlight: false,
+      },
+    ];
+
+    return (
+      <div
+        key={`unified_ct_${fyId}`}
+        style={{
+          background: "#ffffff",
+          borderRadius: "8px",
+          border: "1px solid #cbd5e1",
+          boxShadow: "0 1px 3px rgba(0,0,0,0.05)",
+          overflow: "hidden",
+          marginBottom: "20px",
+        }}
+      >
+        <div
+          style={{
+            padding: "11px 16px",
+            background: "#f8fafc",
+            borderBottom: "1px solid #cbd5e1",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "12px",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+            <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
+              Corporation tax liability ({currentFy.label})
+            </h3>
+            <span
+              style={{
+                fontSize: "11px",
+                fontWeight: 700,
+                padding: "2px 8px",
+                borderRadius: "12px",
+                background: "#eff6ff",
+                color: "#1d4ed8",
+                border: "1px solid #bfdbfe",
+              }}
+            >
+              Effective rate: {Number(unified.effectiveRatePct || 0).toFixed(1)}% ({formatRateBasisLabel(unified.rateBasis)})
+            </span>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <label style={{ fontSize: "12px", fontWeight: 600, color: "#475569", display: "inline-flex", alignItems: "center", gap: "6px" }}>
+              <span>Tax mode:</span>
+              <select
+                value={ctRateModeDraft}
+                disabled={!canEditCorpTax || savingCtConfig}
+                onChange={(e) => setCtRateModeDraft(e.target.value)}
+                aria-label="Corporation tax rate mode"
+                style={{
+                  padding: "4px 8px",
+                  borderRadius: "5px",
+                  border: "1px solid #cbd5e1",
+                  background: canEditCorpTax ? "#ffffff" : "#f1f5f9",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  color: "#0f172a",
+                }}
+              >
+                <option value="auto_uk">Auto (UK marginal relief 19%–25%)</option>
+                <option value="manual">Manual rate override</option>
+              </select>
+            </label>
+
+            {ctRateModeDraft === "manual" && (
+              <div style={{ display: "inline-flex", alignItems: "center", position: "relative" }}>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.1"
+                  value={ctManualRateDraft}
+                  disabled={!canEditCorpTax || savingCtConfig}
+                  onChange={(e) => setCtManualRateDraft(e.target.value)}
+                  aria-label="Manual corporation tax rate percent"
+                  style={{
+                    width: "76px",
+                    padding: "4px 22px 4px 8px",
+                    borderRadius: "5px",
+                    border: "1px solid #cbd5e1",
+                    fontSize: "12.5px",
+                    fontWeight: 700,
+                    color: "#0f172a",
+                    textAlign: "right",
+                    background: canEditCorpTax ? "#ffffff" : "#f1f5f9",
+                    fontVariantNumeric: "tabular-nums",
+                  }}
+                />
+                <span
+                  style={{
+                    position: "absolute",
+                    right: "7px",
+                    fontSize: "11.5px",
+                    fontWeight: 600,
+                    color: "#64748b",
+                    pointerEvents: "none",
+                  }}
+                >
+                  %
+                </span>
+              </div>
+            )}
+
+            <label
+              style={{
+                fontSize: "12px",
+                fontWeight: 600,
+                color: "#475569",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "5px",
+              }}
+              title="Associated companies divide the £50k and £250k UK marginal relief thresholds by (N + 1)"
+            >
+              <span>Associated cos:</span>
+              <input
+                type="number"
+                min="0"
+                max="50"
+                step="1"
+                value={ctAssocDraft}
+                disabled={!canEditCorpTax || savingCtConfig}
+                onChange={(e) => setCtAssocDraft(e.target.value)}
+                aria-label="Associated companies count"
+                style={{
+                  width: "54px",
+                  padding: "4px 6px",
+                  borderRadius: "5px",
+                  border: "1px solid #cbd5e1",
+                  fontSize: "12.5px",
+                  fontWeight: 700,
+                  color: "#0f172a",
+                  textAlign: "right",
+                  background: canEditCorpTax ? "#ffffff" : "#f1f5f9",
+                  fontVariantNumeric: "tabular-nums",
+                }}
+              />
+            </label>
+
+            {canEditCorpTax && (
+              <button
+                type="button"
+                disabled={!isDirty || savingCtConfig}
+                onClick={handleSaveCorpTaxConfig}
+                style={{
+                  padding: "5px 12px",
+                  borderRadius: "5px",
+                  border: "1px solid",
+                  borderColor: isDirty && !savingCtConfig ? "#0047AB" : "#cbd5e1",
+                  background: isDirty && !savingCtConfig ? "#0047AB" : "#f1f5f9",
+                  color: isDirty && !savingCtConfig ? "#ffffff" : "#94a3b8",
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  cursor: isDirty && !savingCtConfig ? "pointer" : "not-allowed",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "5px",
+                }}
+              >
+                {savingCtConfig && <Spinner size={11} color="#64748b" />}
+                <span>{savingCtConfig ? "Saving..." : "Save"}</span>
+              </button>
+            )}
+
+            {ctConfigFeedback && (
+              <span
+                style={{
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  color: ctConfigFeedback.type === "error" ? "#b91c1c" : "#15803d",
+                }}
+              >
+                {ctConfigFeedback.message}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div style={{ overflowX: "auto" }}>
+          <table
+            data-sum-currency={currencySymbol}
+            data-sum-thousands={thousandsSeparator}
+            data-sum-decimals="2"
+            style={{ width: "100%", minWidth: "1040px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "11.5px", textAlign: "right" }}
+          >
+            {renderTableColGroup()}
+            <thead>
+              <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #cbd5e1" }}>
+                <th
+                  style={{
+                    padding: "8px 10px",
+                    textAlign: "left",
+                    fontWeight: 700,
+                    color: "#475569",
+                    position: "sticky",
+                    left: 0,
+                    zIndex: 2,
+                    background: "#f1f5f9",
+                    borderRight: "1px solid #e2e8f0",
+                  }}
+                >
+                  Line item
+                </th>
+                {currentFy.monthCols.map((m, mIdx) => (
+                  <th key={m.colIdx ?? `${m.label}_${mIdx}`} style={{ padding: "8px 4px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap" }}>
+                    {m.label}
+                  </th>
+                ))}
+                <th
+                  style={{
+                    padding: "8px 8px",
+                    fontWeight: 800,
+                    color: "#0047AB",
+                    background: "#eff6ff",
+                    whiteSpace: "nowrap",
+                    borderLeft: "1px solid #cbd5e1",
+                  }}
+                >
+                  {currentFy.totalHeaderLabel || `${currentFy.label} total`}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rowsList.map((row) => {
+                const isPercent = row.isPercent;
+                const isHighlight = row.isHighlight;
+                const rowBg = isHighlight ? "#f8fafc" : "#ffffff";
+                return (
+                  <tr
+                    key={row.key}
+                    style={{
+                      background: rowBg,
+                      borderTop: isHighlight ? "1px solid #cbd5e1" : "none",
+                      borderBottom: isHighlight ? "1px solid #cbd5e1" : "1px solid #f1f5f9",
+                    }}
+                  >
+                    <td
+                      style={{
+                        padding: "8px 10px",
+                        textAlign: "left",
+                        fontWeight: isHighlight ? 700 : 500,
+                        fontStyle: isPercent ? "italic" : "normal",
+                        color: isPercent ? "#475569" : isHighlight ? "#0f172a" : "#334155",
+                        position: "sticky",
+                        left: 0,
+                        zIndex: 1,
+                        background: rowBg,
+                        borderRight: "1px solid #e2e8f0",
+                      }}
+                    >
+                      {row.label}
+                    </td>
+                    {currentFy.monthCols.map((m, mIdx) => {
+                      const val = Number(row.months?.[mIdx]) || 0;
+                      const thresh = isPercent ? 0.0005 : 0.005;
+                      const isZero = Math.abs(val) < thresh;
+                      const isNeg = val < -thresh;
+                      return (
+                        <td
+                          key={m.colIdx ?? mIdx}
+                          data-sum-key={`uct:${fyId}:${row.key}:${m.colIdx ?? mIdx}`}
+                          data-sum-value={isPercent ? val * 100 : val}
+                          data-sum-unit={isPercent ? "percent" : undefined}
+                          data-sum-decimals={isPercent ? "1" : undefined}
+                          style={{
+                            padding: "8px 4px",
+                            fontSize: "11px",
+                            fontWeight: isHighlight ? 700 : 500,
+                            fontStyle: isPercent ? "italic" : "normal",
+                            color: isNeg ? "#dc2626" : isZero ? "#94a3b8" : isPercent ? "#475569" : "#0f172a",
+                            fontVariantNumeric: "tabular-nums",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {isPercent ? formatPercent(val) : formatMoney(val)}
+                        </td>
+                      );
+                    })}
+                    <td
+                      data-sum-key={`uct_tot:${fyId}:${row.key}`}
+                      data-sum-value={isPercent ? (Number(row.total) || 0) * 100 : Number(row.total) || 0}
+                      data-sum-unit={isPercent ? "percent" : undefined}
+                      data-sum-decimals={isPercent ? "1" : undefined}
+                      style={{
+                        padding: "8px 8px",
+                        fontSize: "11.5px",
+                        fontWeight: isHighlight ? 800 : 700,
+                        fontStyle: isPercent ? "italic" : "normal",
+                        background: isHighlight ? "#dbeafe" : "#f8fafc",
+                        color: Number(row.total) < (isPercent ? -0.0005 : -0.005) ? "#dc2626" : isPercent ? "#334155" : "#0047AB",
+                        borderLeft: "1px solid #cbd5e1",
+                        fontVariantNumeric: "tabular-nums",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {isPercent ? formatPercent(row.total) : formatMoney(row.total)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  };
+
+  const renderCorpTaxSection = (section, customTitle = null) => {
     const fyId = currentFy.id;
     const rateInfo = section.ratesByFy?.[fyId] || {};
     const savedPct = rateInfo.pct !== null && rateInfo.pct !== undefined ? rateInfo.pct : null;
@@ -1128,6 +1650,10 @@ export default function VATView({
     const isDirty = isValidDraft && (savedPct === null || Math.abs(parsedDraft - savedPct) > 0.0001);
     const isSaving = savingSection === section.key;
     const feedback = saveFeedback[section.key];
+    const unified =
+      vatData?.corpTax?.unifiedByFy?.[fyId] ||
+      vatData?.corpTax?.unifiedByFy?.[currentFy?.fyStartYm] ||
+      null;
 
     const firstRowNum = section.rows[0]?.sheetRow;
     const lastRowNum = section.rows[section.rows.length - 1]?.sheetRow;
@@ -1159,7 +1685,7 @@ export default function VATView({
         >
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
             <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
-              {section.title}
+              {customTitle || section.title}
             </h3>
             {isSysAdmin && firstRowNum && lastRowNum && (
               <span style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>
@@ -1169,8 +1695,31 @@ export default function VATView({
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {section.key === "cashflow" && unified && canEditCorpTax && (
+              <button
+                type="button"
+                onClick={() =>
+                  setRateDrafts((prev) => ({
+                    ...prev,
+                    [draftKey]: String(unified.effectiveRatePct ?? 0),
+                  }))
+                }
+                style={{
+                  padding: "4px 9px",
+                  borderRadius: "5px",
+                  border: "1px solid #bfdbfe",
+                  background: "#eff6ff",
+                  color: "#1d4ed8",
+                  fontSize: "11.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Match modelled rate ({Number(unified.effectiveRatePct || 0).toFixed(1)}%)
+              </button>
+            )}
             <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#475569" }}>
-              Rate ({currentFy.label}):
+              {section.key === "cashflow" && vatData?.isTransfersMode ? `Transfer set-aside (${currentFy.label}):` : `Rate (${currentFy.label}):`}
             </span>
 
             {canEditCorpTax ? (
@@ -1870,20 +2419,53 @@ export default function VATView({
           </div>
 
           {/* ── 2. CORPORATION TAX SECTION ── */}
-          {vatData.corpTax && Array.isArray(vatData.corpTax.sections) && vatData.corpTax.sections.length > 0 && (
+          {vatData.corpTax && (
             <div style={{ marginTop: "8px", paddingTop: "24px", borderTop: "1px solid #e2e8f0" }}>
-              <div style={{ display: "flex", alignItems: "baseline", gap: "10px", marginBottom: "14px", flexWrap: "wrap" }}>
-                <h2 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#0f172a" }}>
-                  Corporation tax
-                </h2>
-                {fyDateRangeLabel && (
-                  <span style={{ fontSize: "13px", fontWeight: 600, color: "#0047AB" }}>
-                    {currentFy.label} ({fyDateRangeLabel})
-                  </span>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", marginBottom: "14px", flexWrap: "wrap" }}>
+                <div style={{ display: "flex", alignItems: "baseline", gap: "10px", flexWrap: "wrap" }}>
+                  <h2 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#0f172a" }}>
+                    Corporation tax
+                  </h2>
+                  {fyDateRangeLabel && (
+                    <span style={{ fontSize: "13px", fontWeight: 600, color: "#0047AB" }}>
+                      {currentFy.label} ({fyDateRangeLabel})
+                    </span>
+                  )}
+                </div>
+                {isSysAdmin && Array.isArray(vatData.corpTax.sections) && vatData.corpTax.sections.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowLegacyCtDiagnostic((prev) => !prev)}
+                    style={{
+                      padding: "4px 10px",
+                      borderRadius: "5px",
+                      border: "1px solid #cbd5e1",
+                      background: "#ffffff",
+                      color: "#475569",
+                      fontSize: "11.5px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {showLegacyCtDiagnostic ? "Hide legacy sheet rows" : "Show legacy sheet rows"}
+                  </button>
                 )}
               </div>
 
-              {vatData.corpTax.sections.map((section) => renderCorpTaxSection(section))}
+              {renderUnifiedCorpTaxCard()}
+
+              {vatData.isTransfersMode &&
+                Array.isArray(vatData.corpTax.sections) &&
+                vatData.corpTax.sections
+                  .filter((sec) => sec.key === "cashflow")
+                  .map((section) => renderCorpTaxSection(section, "Monthly transfer set-aside (cashflow)"))}
+
+              {showLegacyCtDiagnostic &&
+                isSysAdmin &&
+                Array.isArray(vatData.corpTax.sections) &&
+                vatData.corpTax.sections
+                  .filter((sec) => !(vatData.isTransfersMode && sec.key === "cashflow"))
+                  .map((section) => renderCorpTaxSection(section))}
 
               {/* Actual corporation tax bills & payment schedule */}
               {renderTaxBillsCard("corp_tax")}

@@ -1,5 +1,5 @@
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
-import { fetchVatData, saveCorpTaxRate } from "../../../services/vatService.js";
+import { fetchVatData, saveCorpTaxRate, saveCorpTaxConfig } from "../../../services/vatService.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
 import { getClients } from "../../../services/workspaces.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
@@ -69,6 +69,29 @@ export function redactTaxesPayloadForNonAdmin(data) {
                 fyData: redactFyDataMap_(rRest.fyData),
               })),
             })),
+            ...(data.corpTax.unifiedByFy && typeof data.corpTax.unifiedByFy === "object"
+              ? {
+                  unifiedByFy: Object.fromEntries(
+                    Object.entries(data.corpTax.unifiedByFy).map(([k, entry]) => {
+                      if (!entry || typeof entry !== "object") return [k, entry];
+                      return [
+                        k,
+                        {
+                          ...entry,
+                          ...(entry.actualBill
+                            ? {
+                                actualBill: {
+                                  ...entry.actualBill,
+                                  reference: sanitizeSpreadsheetTerms(entry.actualBill.reference || ""),
+                                },
+                              }
+                            : {}),
+                        },
+                      ];
+                    })
+                  ),
+                }
+              : {}),
           },
         }
       : {}),
@@ -228,6 +251,66 @@ export default async function handler(req, res) {
     }
     clientName = bindAuth.clientName || clientName;
     clientSheetId = clientSheetId || bindAuth.clientSheetId;
+
+    if (action === "update_corp_tax_config") {
+      const {
+        fyStartYm = "",
+        rateMode = "auto_uk",
+        manualRatePct = null,
+        associatedCompaniesCount = undefined,
+      } = req.body || {};
+      const cleanFyId = String(fyId || "").trim().toLowerCase();
+      const cleanFyStartYm = String(fyStartYm || "").trim();
+      const cleanMode = String(rateMode || "auto_uk").trim().toLowerCase() === "manual" ? "manual" : "auto_uk";
+      if (cleanMode === "manual") {
+        const parsedManual = typeof manualRatePct === "number" ? manualRatePct : parseFloat(String(manualRatePct ?? "").trim());
+        if (!Number.isFinite(parsedManual) || parsedManual < 0 || parsedManual > 100) {
+          return res.status(400).json({
+            success: false,
+            error: "Manual corporation tax rate must be a percentage between 0 and 100.",
+          });
+        }
+      }
+      if (associatedCompaniesCount !== undefined && associatedCompaniesCount !== null && associatedCompaniesCount !== "") {
+        const parsedAssoc = Number(associatedCompaniesCount);
+        if (!Number.isFinite(parsedAssoc) || !Number.isInteger(parsedAssoc) || parsedAssoc < 0 || parsedAssoc > 50) {
+          return res.status(400).json({
+            success: false,
+            error: "Associated companies count must be a whole number between 0 and 50.",
+          });
+        }
+      }
+
+      try {
+        const result = await saveCorpTaxConfig({
+          clientName: clientName || "Client",
+          clientSheetId,
+          fyId: cleanFyId,
+          fyStartYm: cleanFyStartYm,
+          fyLabel: String(fyLabel || "").trim(),
+          rateMode: cleanMode,
+          manualRatePct,
+          associatedCompaniesCount,
+          userEmail: sessionUser.email || "",
+          isSysAdmin: Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")),
+        });
+        return res.status(200).json({
+          success: true,
+          config: result.config,
+          data: !sessionUser.isAdmin && result.data ? redactTaxesPayloadForNonAdmin(result.data) : result.data,
+        });
+      } catch (err) {
+        console.error("Error in POST /api/pma/vat (update_corp_tax_config):", err);
+        return res.status(500).json({
+          success: false,
+          error: sessionUser.isAdmin
+            ? (err.message || "Failed to update corporation tax settings")
+            : sanitizeSpreadsheetTerms(err.message || "Failed to update corporation tax settings"),
+        });
+      } finally {
+        await flushImmediateAndScheduleBackgroundClientRecomputes(null, clientName || clientSheetId).catch(() => {});
+      }
+    }
 
     if (action !== "update_corp_tax_rate") {
       return res.status(400).json({ success: false, error: "Unsupported action." });

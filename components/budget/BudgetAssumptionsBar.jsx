@@ -16,6 +16,7 @@ export default function BudgetAssumptionsBar({
   commissionsEnabled = true,
   assumedDirectCostsConfig = null,
   commissionsConfig = null,
+  commissionSuggestion = null,
   computedAssumedDcTotal = 0,
   computedCommSummary = null,
   overlappingCommissionCategories = [],
@@ -483,7 +484,9 @@ export default function BudgetAssumptionsBar({
                 <span style={{ fontSize: "11.5px", color: "#64748b" }}>
                   {commissionsConfig?.enabled && computedCommSummary
                     ? `${activeFyLabel} total in other expenses: ${formatMoney(computedCommSummary.totalExpense)} (base ${formatMoney(computedCommSummary.baseCommission)} + employer on-costs ${formatMoney(computedCommSummary.netEmployerOnCosts)})`
-                    : `Model ${activeFyLabel} commissions paid on a % of budgeted revenue, routed into other expenses.`}
+                    : commissionSuggestion?.hasCommissionActuals
+                      ? `Model ${activeFyLabel} commissions paid on a % of budgeted ${isIncomeMode ? "income" : "revenue"}, routed into other expenses. ${commissionSuggestion.sourceLabel}: ${commissionSuggestion.effectivePctOfRevenue}% of ${isIncomeMode ? "income" : "revenue"}.`
+                      : `Model ${activeFyLabel} commissions paid on a % of budgeted revenue, routed into other expenses.`}
                 </span>
               </div>
 
@@ -542,6 +545,61 @@ export default function BudgetAssumptionsBar({
                   />
                   <span>Include assumed commissions in {activeFyLabel} budget</span>
                 </label>
+
+                {commissionSuggestion?.hasCommissionActuals ? (
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: "8px",
+                      padding: "8px 10px",
+                      background: "#f0fdf4",
+                      border: "1px solid #bbf7d0",
+                      borderRadius: "6px",
+                    }}
+                  >
+                    <div style={{ fontSize: "11.5px", color: "#166534", lineHeight: 1.45, flex: "1 1 260px" }}>
+                      <strong>Suggested from {commissionSuggestion.sourceLabel}:</strong>{" "}
+                      {formatMoney(commissionSuggestion.totalBaseCommission)} base commissions across{" "}
+                      {formatMoney(commissionSuggestion.actualRevenueTotal)} {isIncomeMode ? "income" : "revenue"} (
+                      <strong>{commissionSuggestion.effectivePctOfRevenue}% effective</strong> —{" "}
+                      {commissionSuggestion.pctRevenueWithCommission}% of {isIncomeMode ? "income" : "revenue"} at{" "}
+                      {commissionSuggestion.commissionRatePct}% rate, {commissionSuggestion.employeeSharePct}% employee /{" "}
+                      {Math.round((100 - commissionSuggestion.employeeSharePct) * 10) / 10}% external).
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCommEnabled(true);
+                        setCommRevPct(String(commissionSuggestion.pctRevenueWithCommission));
+                        setCommRatePct(String(commissionSuggestion.commissionRatePct));
+                        setCommEmpSharePct(String(commissionSuggestion.employeeSharePct));
+                        if (useGpMethod) {
+                          setCommDelPct(String(commissionSuggestion.deliveryPct ?? 100));
+                        }
+                      }}
+                      style={{
+                        padding: "5px 10px",
+                        borderRadius: "5px",
+                        border: "1px solid #86efac",
+                        background: "#ffffff",
+                        color: "#15803d",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      Apply suggestion
+                    </button>
+                  </div>
+                ) : commissionSuggestion && commissionSuggestion.actualMonthsCount > 0 ? (
+                  <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                    No commissions recorded in {commissionSuggestion.sourceLabel}.
+                  </div>
+                ) : null}
 
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px" }}>
                   <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", color: "#334155" }}>

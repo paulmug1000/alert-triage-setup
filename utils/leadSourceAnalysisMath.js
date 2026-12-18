@@ -173,7 +173,7 @@ export function buildAvailableEndMonths({
     const label = formatLongMonthYm(ym);
     out.push({
       ym,
-      label: ym === currentYm ? `${label} (month-to-date)` : label,
+      label: ym === currentYm ? `${label} (to date)` : label,
       shortLabel: formatShortMonthYm(ym),
       isCurrentMonth: ym === currentYm,
     });

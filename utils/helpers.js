@@ -1,3 +1,5 @@
+import { redactBelowOperatingProfitForRestrictedUser } from "./corpTaxCalcHelper.js";
+
 export const DEFAULT_STALE_PUSH_DAYS = 10;
 
 export function parseStalePushDays(raw, fallback = DEFAULT_STALE_PUSH_DAYS) {
@@ -4791,6 +4793,9 @@ function redactPortalMonthBlock_(monthBlock) {
     ...monthBlock,
     ...(Array.isArray(monthBlock.rows) ? { rows: redactRows(monthBlock.rows) } : {}),
     ...(Array.isArray(monthBlock.tableRows) ? { tableRows: redactRows(monthBlock.tableRows) } : {}),
+    ...(monthBlock.belowOperatingProfit
+      ? { belowOperatingProfit: redactBelowOperatingProfitForRestrictedUser(monthBlock.belowOperatingProfit) }
+      : {}),
   };
 }
 
@@ -4846,6 +4851,9 @@ export function redactPortalPerformanceForUser(perfData, user) {
       if (!yr || typeof yr !== "object" || !Array.isArray(yr.rows)) return yr;
       return {
         ...yr,
+        ...(yr.belowOperatingProfit
+          ? { belowOperatingProfit: redactBelowOperatingProfitForRestrictedUser(yr.belowOperatingProfit) }
+          : {}),
         rows: yr.rows.map((row) => {
           if (!row || typeof row !== "object") return row;
           if (!isRestrictedPerfRow(row)) return row;

@@ -1,9 +1,13 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 import Spinner from "../Spinner";
 import { MonthViewSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
+import BelowOperatingProfitToggle, { POST_TAX_PROFIT_BAR_BG, POST_TAX_PROFIT_ACCENT } from "./BelowOperatingProfitToggle";
 import PortalErrorCard from "./PortalErrorCard";
 import PulseNoteTrigger from "./PulseNoteTrigger";
+import { buildCorpTaxDeepDiveData } from "../../utils/corpTaxCalcHelper";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { getMarginThresholdColor } from "../../utils/marginThresholds";
@@ -41,9 +45,13 @@ export default function MonthView({
   const currencySymbol = propCurrencySymbol || payload?.clientInfo?.currencySymbol || payload?.currencySymbol || "£";
   const thousandsSeparator = propThousandsSeparator || payload?.clientInfo?.thousandsSeparator || payload?.thousandsSeparator || ",";
   const [activePopover, setActivePopover] = useState(null);
+  const [showBelowOpProfit, setShowBelowOpProfit] = useState(false);
   const [activePeriod, setActivePeriod] = useState("curr"); // 'curr' | 'prev' | 'next'
   const prevClientIdRef = useRef(clientId);
   const touchStartRef = useRef(null);
+  const leftColRef = useRef(null);
+  const rightColRef = useRef(null);
+  const bopTbodyRef = useRef(null);
 
   const canGoPrev = activePeriod === "curr" || activePeriod === "next";
   const canGoNext = activePeriod === "curr" || activePeriod === "prev";
@@ -167,6 +175,43 @@ export default function MonthView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keyData]);
 
+  const activeMonthPreview =
+    payload?.months?.[activePeriod] || (activePeriod === "curr" ? payload?.currMonth : null) || payload?.currMonth;
+  const isBopExpanded = Boolean(showBelowOpProfit && activeMonthPreview?.belowOperatingProfit);
+
+  useIsomorphicLayoutEffect(() => {
+    const rightEl = rightColRef.current;
+    if (!rightEl) return;
+    if (!isBopExpanded) {
+      rightEl.style.removeProperty("--home-right-locked-h");
+      return;
+    }
+    const syncLockedHeight = () => {
+      const leftEl = leftColRef.current;
+      const bopEl = bopTbodyRef.current;
+      if (!leftEl || !bopEl || !rightColRef.current) return;
+      const leftH = leftEl.getBoundingClientRect().height;
+      const bopH = bopEl.getBoundingClientRect().height;
+      if (leftH > 0 && bopH > 0 && leftH - bopH > 0) {
+        rightColRef.current.style.setProperty("--home-right-locked-h", `${leftH - bopH}px`);
+      } else {
+        rightColRef.current.style.removeProperty("--home-right-locked-h");
+      }
+    };
+    syncLockedHeight();
+    let ro = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(syncLockedHeight);
+      if (leftColRef.current) ro.observe(leftColRef.current);
+      if (bopTbodyRef.current) ro.observe(bopTbodyRef.current);
+    }
+    window.addEventListener("resize", syncLockedHeight);
+    return () => {
+      if (ro) ro.disconnect();
+      window.removeEventListener("resize", syncLockedHeight);
+    };
+  }, [isBopExpanded, activePeriod, clientId, payload]);
+
   // Render immediately as soon as payload is ready so the Pulse Home Page never blocks on secondary fetches.
   const isReady = Boolean(payload);
 
@@ -236,6 +281,27 @@ export default function MonthView({
       sections: ddData.sections || null,
       isLoading: isDataLoading,
       _clickParams: { ddType, monthPeriod, mIdx, val, parsedTargetDate, isIncomeMode, rect },
+    });
+  };
+
+  const handleCorpTaxCellClick = (e, taxKind = "modelled") => {
+    const bop = activeMonthData?.belowOperatingProfit;
+    if (!bop) return;
+    const ddData = buildCorpTaxDeepDiveData({
+      bop,
+      periodLabel: monthPeriod,
+      taxKind,
+      isRestricted: Boolean(isSenior),
+    });
+    setActivePopover({
+      isOpen: true,
+      targetRect: e.currentTarget.getBoundingClientRect(),
+      title: ddData.title,
+      period: ddData.period,
+      total: ddData.total,
+      items: ddData.items || [],
+      sections: ddData.sections || null,
+      isLoading: false,
     });
   };
 
@@ -446,7 +512,7 @@ export default function MonthView({
       {/* 2-Column Responsive Workspace Grid */}
       <div className="home-workspace-grid">
         {/* Left Column: Executive Summary + Monthly Blueprint Table */}
-        <div className="home-col-left">
+        <div ref={leftColRef} className="home-col-left">
           {/* Executive Summary Box (Ice-blue tint) */}
           {headerSummaryText && (
             <div
@@ -921,13 +987,114 @@ export default function MonthView({
                     return rowEl;
                   })}
                 </tbody>
+                {isBopExpanded && (() => {
+                  const bop = activeMonthData.belowOperatingProfit;
+                  const fmtBopMoney = (v) => formatMoney(v, 0, currencySymbol, thousandsSeparator);
+                  const fmtBopPct = (v) => `${Math.round((Number(v) || 0) * 100)}%`;
+                  const rowList = [
+                    ...(bop.hasNonOpIncome
+                      ? [{ key: "non_op_inc", label: "Non-operating income", value: fmtBopMoney(bop.nonOpIncome), kind: "plain" }]
+                      : []),
+                    ...(bop.hasNonOpExpense
+                      ? [{ key: "non_op_exp", label: "Non-operating expenses", value: fmtBopMoney(bop.nonOpExpense), kind: "plain" }]
+                      : []),
+                    {
+                      key: "ct_mod",
+                      label: "Corporation tax (modelled)",
+                      value: fmtBopMoney(bop.modelledTax),
+                      kind: "tax",
+                      taxKind: "modelled",
+                    },
+                    ...(bop.hasActualBill
+                      ? [{
+                          key: "ct_act",
+                          label: "Corporation tax (actual)",
+                          value: fmtBopMoney(bop.actualTax),
+                          kind: "tax",
+                          taxKind: "actual",
+                        }]
+                      : []),
+                    { key: "post_tax", label: "Post-tax profit", value: fmtBopMoney(bop.postTaxProfit), kind: "major" },
+                    { key: "post_tax_pct", label: "Post-tax profit %", value: fmtBopPct(bop.postTaxProfitPct), kind: "pct" },
+                  ];
+                  return (
+                    <tbody ref={bopTbodyRef} className="month-bop-tbody">
+                      <tr style={{ height: "14px", lineHeight: 0 }}>
+                        <td style={{ padding: 0, border: "none", background: "#ffffff" }} />
+                        <td style={{ padding: 0, border: "none", background: "rgba(0, 71, 171, 0.04)", borderLeft: "1px solid #cbd5e1" }} />
+                      </tr>
+                      {rowList.map((br) => {
+                        const isMajor = br.kind === "major";
+                        const isPct = br.kind === "pct";
+                        const isClickableTax = br.kind === "tax";
+                        return (
+                          <tr
+                            key={br.key}
+                            style={{
+                              height: isMajor ? "32px" : isPct ? "21px" : "24px",
+                              borderBottom: isMajor ? "2px solid #cbd5e1" : "1px solid #f1f5f9",
+                              background: isMajor ? POST_TAX_PROFIT_BAR_BG : "#ffffff",
+                            }}
+                          >
+                            <td
+                              style={{
+                                padding: isPct ? "2px 8px 2px 20px" : isMajor ? "4px 8px 4px 12px" : "4px 8px 4px 16px",
+                                textAlign: "left",
+                                color: isMajor ? "#ffffff" : "#0047AB",
+                                fontWeight: isMajor ? 700 : 400,
+                                fontStyle: isPct ? "italic" : "normal",
+                                fontSize: isMajor ? "13px" : isPct ? "11px" : "11.5px",
+                                borderLeft: isPct ? `4px solid ${POST_TAX_PROFIT_ACCENT}` : "none",
+                                background: isMajor ? POST_TAX_PROFIT_BAR_BG : "#ffffff",
+                              }}
+                            >
+                              {br.label}
+                            </td>
+                            <td
+                              className="month-val-cell"
+                              onClick={isClickableTax ? (e) => handleCorpTaxCellClick(e, br.taxKind) : undefined}
+                              style={{
+                                padding: isPct ? "1px 6px" : "4px 16px",
+                                textAlign: "right",
+                                background: isMajor ? POST_TAX_PROFIT_BAR_BG : "rgba(0, 71, 171, 0.04)",
+                                borderLeft: "1px solid #cbd5e1",
+                                color: isMajor ? "#ffffff" : "#0047AB",
+                                fontWeight: isMajor ? 700 : 400,
+                                fontStyle: isPct ? "italic" : "normal",
+                                fontSize: isMajor ? "13px" : isPct ? "11px" : "11.5px",
+                                cursor: isClickableTax ? "pointer" : "default",
+                                textDecoration: isClickableTax ? "underline dashed #0047AB 1px" : "none",
+                                textUnderlineOffset: isClickableTax ? "3px" : "initial",
+                                width: "120px",
+                                fontVariantNumeric: "tabular-nums",
+                              }}
+                            >
+                              {br.value}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  );
+                })()}
               </table>
+              <BelowOperatingProfitToggle
+                expanded={showBelowOpProfit}
+                onToggle={() => setShowBelowOpProfit((prev) => !prev)}
+                hasActualBill={Boolean(activeMonthData?.belowOperatingProfit?.hasActualBill)}
+                className="month-bop-toggle-anchor"
+                style={{ background: "transparent", borderTop: "none", padding: "4px 2px 0 0" }}
+              />
             </div>
           </div>
         </div>
 
         {/* Right Column: "At a glance" + "Last 12 months" Chart */}
-        <div className="home-col-right">
+        <div
+          ref={rightColRef}
+          className="home-col-right"
+          data-bop-expanded={isBopExpanded ? "true" : undefined}
+        >
           {/* "At a glance" Card */}
           <div
             className="home-glance-card"
@@ -1183,7 +1350,10 @@ export default function MonthView({
       width: 100%;
       min-width: 0;
       min-height: 0;
-      height: 100%;
+      height: var(--home-right-locked-h, 100%);
+    }
+    .home-col-right[data-bop-expanded="true"] {
+      align-self: start;
     }
     .home-chart-card {
       flex: 1 1 0%;
@@ -1230,6 +1400,12 @@ export default function MonthView({
     }
     .home-chart-legend {
       font-size: 11.5px;
+    }
+    .month-bop-toggle-anchor {
+      position: absolute;
+      top: 100%;
+      left: 0;
+      right: 0;
     }
     .month-header-row-mobile {
       display: none;
@@ -1314,6 +1490,9 @@ export default function MonthView({
         display: block !important;
         margin: 0 !important;
         touch-action: pan-y;
+      }
+      .month-bop-toggle-anchor {
+        position: static !important;
       }
       .month-blueprint-table {
         width: 100% !important;

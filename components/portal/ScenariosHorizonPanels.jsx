@@ -45,6 +45,7 @@ export function ScenariosSavedToolbar({
   isScenarioDataReady = false,
   onSelectScenario,
   onSaveScenario,
+  onResetScenario,
   onDeleteScenario,
 }) {
   const [showSaveForm, setShowSaveForm] = useState(false);
@@ -105,6 +106,28 @@ export function ScenariosSavedToolbar({
           >
             {activeScenarioId ? "Save or update" : "Save scenario"}
           </button>
+
+          {typeof onResetScenario === "function" && (
+            <button
+              type="button"
+              onClick={onResetScenario}
+              disabled={!isScenarioDataReady || savingScenario}
+              title={isScenarioDataReady ? "Reset scenario inputs" : "Loading scenario data"}
+              style={{
+                padding: "6px 12px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                background: "#ffffff",
+                color: "#475569",
+                fontSize: "12px",
+                fontWeight: 600,
+                cursor: isScenarioDataReady && !savingScenario ? "pointer" : "not-allowed",
+                opacity: isScenarioDataReady && !savingScenario ? 1 : 0.6,
+              }}
+            >
+              Reset scenario
+            </button>
+          )}
 
           {activeScenarioId && (
             <button

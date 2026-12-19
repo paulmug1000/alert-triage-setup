@@ -23,6 +23,11 @@ import {
   buildExcludedPlCategoryKeys,
   isExcludedPlCategory,
 } from "./utils/plCategoryHelpers.js";
+import {
+  normalizeDepreciationTreatmentConfig,
+  parseFyStartMonth1,
+  resolveMonthlyDepreciationForYm,
+} from "../utils/depreciationTreatmentHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeOutgoingsSyncService.js must never run in browser code.");
@@ -1500,7 +1505,18 @@ export async function computeExpenseTransactionBreakdownEdits_({
   fetchSingleMonthPlFn = null,
   allowQuarantine = true,
   releasedQuarantineCategories = [],
+  yeJournalDeltas = null,
+  depreciationTreatment = null,
+  fyStartMonth1 = null,
 } = {}) {
+  const effectiveFyStartMonth1 = Number.isInteger(fyStartMonth1) && fyStartMonth1 >= 1 && fyStartMonth1 <= 12
+    ? fyStartMonth1
+    : parseFyStartMonth1(tenantKeyInfo?.fy_start_date || keyInfoGrid?.[1]?.[1]);
+  const effectiveDepConfig = depreciationTreatment
+    ? normalizeDepreciationTreatmentConfig(depreciationTreatment, { plCompSeedColsAtoE: null })
+    : (Array.isArray(plCompGrid) && plCompGrid.length > 27
+        ? normalizeDepreciationTreatmentConfig(null, { plCompSeedColsAtoE: plCompGrid })
+        : normalizeDepreciationTreatmentConfig(null));
   if (!Array.isArray(outgoingsValues) || outgoingsValues.length === 0) {
     return { success: false, error: "'Outgoings' tab not found in Client Sheet" };
   }
@@ -2090,6 +2106,9 @@ export async function computeExpenseTransactionBreakdownEdits_({
     const billsSumByCatNorm = new Map();
     let accrualVat = 0;
     let cashVat = 0;
+    const yeBackedEntriesForMonth = yeJournalDeltas?.backedOutMatchEntriesByYm?.get?.(monthKey) || [];
+    const yeMatchedBackoutIdx = new Set();
+    const yeOccCounter = new Map();
 
     for (const row of expenseRows || []) {
       const rawAccount = String(row[6] || "").trim();
@@ -2111,6 +2130,34 @@ export async function computeExpenseTransactionBreakdownEdits_({
 
       const paidDate = parseDateSafe_(row[9]);
       if (invDate && invDate.getFullYear() === targetYear && invDate.getMonth() === targetMonth) {
+        // Check whether this manual journal line is held/excluded/spread by YE journal treatment
+        let isBackedOutYeLine = false;
+        if (yeBackedEntriesForMonth.length > 0) {
+          const jMeta = row._journalMeta && typeof row._journalMeta === "object" ? row._journalMeta : null;
+          const isMj = Boolean(jMeta?.isManualJournal || ref.toLowerCase().startsWith("manual journal"));
+          if (isMj) {
+            const jId = String(jMeta?.journalId || ref || row[8] || "jnl").trim().replace(/-\d+$/, "") || "jnl";
+            const occKey = `${jId}|${normCat}`;
+            const occIdx = yeOccCounter.get(occKey) || 0;
+            yeOccCounter.set(occKey, occIdx + 1);
+            const builtKey = `${jId}::${normCat}::${occIdx}`;
+            const docPart = String(jMeta?.docNumber || ref.replace(/^Manual Journal\s*[-–]?\s*/i, "").trim() || jId).toLowerCase();
+            const matchIdx = yeBackedEntriesForMonth.findIndex((be, bi) => {
+              if (yeMatchedBackoutIdx.has(bi)) return false;
+              if (be.lineKey && be.lineKey === builtKey) return true;
+              if (be.normalizedAccount !== normCat) return false;
+              if (be.journalId && be.journalId === jId && Math.abs(be.signedNetAmount - net) < 0.02) return true;
+              if (be.docNumber && be.docNumber.toLowerCase() === docPart && Math.abs(be.signedNetAmount - net) < 0.02) return true;
+              return false;
+            });
+            if (matchIdx !== -1) {
+              isBackedOutYeLine = true;
+              yeMatchedBackoutIdx.add(matchIdx);
+            }
+          }
+        }
+        if (isBackedOutYeLine) continue;
+
         accrualVat += vat;
         monthTxns.push({
           d: fmtDate_(invDate),
@@ -2279,7 +2326,9 @@ export async function computeExpenseTransactionBreakdownEdits_({
     const lastCheckedAt = storedFp?.lastCheckedAt || 0;
     const isCooldownExpired = nowMs - lastCheckedAt > SIX_HOURS_MS;
 
+    const depPolicyForPull = resolveMonthlyDepreciationForYm(effectiveDepConfig, monthKey, effectiveFyStartMonth1);
     const isDepMissing = Boolean(
+      depPolicyForPull.mode !== "fixed_per_month" &&
       isLatestFinalized &&
       depreciationTargetRow !== -1 &&
       (!plMonthData || !plMonthData.depreciation) &&
@@ -2389,35 +2438,93 @@ export async function computeExpenseTransactionBreakdownEdits_({
       const curCatVal = parseFloat(nextOutgoingsValues[cat.rowIdx][c]) || 0;
 
       if (cat.isDepreciation) {
-        if (plMonthData && plMonthData.depreciation > 0) {
-          targetVal = plMonthData.depreciation;
-        } else if (curCatVal > 0) {
-          targetVal = curCatVal;
-        } else {
-          targetVal = 0;
-        }
+        const depPolicy = resolveMonthlyDepreciationForYm(effectiveDepConfig, monthKey, effectiveFyStartMonth1);
+        const yeDepBackout = Number(yeJournalDeltas?.depreciationBackoutByYm?.[monthKey]) || 0;
+        const yeDepSpread = Number(yeJournalDeltas?.depreciationSpreadAddByYm?.[monthKey]) || 0;
+        const hasYeDepAdj = Math.abs(yeDepBackout) >= 0.005 || Math.abs(yeDepSpread) >= 0.005;
 
-        if (targetVal > 0) {
-          monthTxns.push({
-            d: monthEndStr,
-            c: cat.name,
-            s: "Depreciation (from P&L)",
-            r: "P&L",
-            n: Math.round(targetVal * 100) / 100,
-            v: 0,
-            g: Math.round(targetVal * 100) / 100,
-            p: "",
-            u: false,
-          });
+        if (depPolicy.mode === "fixed_per_month") {
+          targetVal = Math.round(depPolicy.monthlyAmount * 100) / 100;
+          if (targetVal > 0) {
+            monthTxns.push({
+              d: monthEndStr,
+              c: cat.name,
+              s: "Fixed monthly depreciation",
+              r: "PULSE",
+              n: targetVal,
+              v: 0,
+              g: targetVal,
+              p: "",
+              u: false,
+            });
+          }
+        } else {
+          if (hasYeDepAdj) {
+            const basePlDep = plMonthData && plMonthData.depreciation ? Number(plMonthData.depreciation) : 0;
+            targetVal = Math.round((basePlDep - yeDepBackout + yeDepSpread) * 100) / 100;
+          } else if (plMonthData && plMonthData.depreciation > 0) {
+            targetVal = plMonthData.depreciation;
+          } else if (curCatVal > 0) {
+            targetVal = curCatVal;
+          } else {
+            targetVal = 0;
+          }
+
+          if (Math.abs(targetVal) >= 0.005) {
+            const baseAfterBackout = Math.round(((plMonthData?.depreciation || 0) - yeDepBackout) * 100) / 100;
+            if (Math.abs(baseAfterBackout) >= 0.005 && !hasYeDepAdj) {
+              monthTxns.push({
+                d: monthEndStr,
+                c: cat.name,
+                s: "Depreciation (from P&L)",
+                r: "P&L",
+                n: Math.round(targetVal * 100) / 100,
+                v: 0,
+                g: Math.round(targetVal * 100) / 100,
+                p: "",
+                u: false,
+              });
+            } else {
+              if (Math.abs(baseAfterBackout) >= 0.005) {
+                monthTxns.push({
+                  d: monthEndStr,
+                  c: cat.name,
+                  s: "Depreciation (from P&L)",
+                  r: "P&L",
+                  n: baseAfterBackout,
+                  v: 0,
+                  g: baseAfterBackout,
+                  p: "",
+                  u: false,
+                });
+              }
+              if (Math.abs(yeDepSpread) >= 0.005) {
+                monthTxns.push({
+                  d: monthEndStr,
+                  c: cat.name,
+                  s: "Year-end journal spread (1/12 of FY)",
+                  r: "YE-SPREAD",
+                  n: Math.round(yeDepSpread * 100) / 100,
+                  v: 0,
+                  g: Math.round(yeDepSpread * 100) / 100,
+                  p: "",
+                  u: false,
+                });
+              }
+            }
+          }
         }
       } else {
         const unrecNet = unrecSumByCatNorm.get(cat.normName) || 0;
         const billsSum = billsSumByCatNorm.get(cat.normName) || 0;
+        const yeBackout = Number(yeJournalDeltas?.backoutBySourceYmAndCat?.[monthKey]?.[cat.normName]) || 0;
+        const yeSpreadAdd = Number(yeJournalDeltas?.spreadAddByTargetYmAndCat?.[monthKey]?.[cat.normName]) || 0;
 
         if (hasPlForMonth && plMonthData.categories.has(cat.normName)) {
-          const plVal = plMonthData.categories.get(cat.normName) || 0;
-          targetVal = Math.round((plVal + unrecNet) * 100) / 100;
-          const journalDiff = Math.round((plVal - billsSum) * 100) / 100;
+          const rawPlVal = plMonthData.categories.get(cat.normName) || 0;
+          const adjustedPlBase = Math.round((rawPlVal - yeBackout) * 100) / 100;
+          targetVal = Math.round((adjustedPlBase + yeSpreadAdd + unrecNet) * 100) / 100;
+          const journalDiff = Math.round((adjustedPlBase - billsSum) * 100) / 100;
           if (Math.abs(journalDiff) >= 0.01) {
             monthTxns.push({
               d: monthEndStr,
@@ -2431,9 +2538,23 @@ export async function computeExpenseTransactionBreakdownEdits_({
               u: false,
             });
           }
+          if (Math.abs(yeSpreadAdd) >= 0.01) {
+            monthTxns.push({
+              d: monthEndStr,
+              c: cat.name,
+              s: "Year-end journal spread (1/12 of FY)",
+              r: "YE-SPREAD",
+              n: Math.round(yeSpreadAdd * 100) / 100,
+              v: 0,
+              g: Math.round(yeSpreadAdd * 100) / 100,
+              p: "",
+              u: false,
+            });
+          }
         } else if (hasPlForMonth) {
-          targetVal = Math.round(unrecNet * 100) / 100;
-          const journalDiff = Math.round((0 - billsSum) * 100) / 100;
+          const adjustedPlBase = Math.round((0 - yeBackout) * 100) / 100;
+          targetVal = Math.round((adjustedPlBase + yeSpreadAdd + unrecNet) * 100) / 100;
+          const journalDiff = Math.round((adjustedPlBase - billsSum) * 100) / 100;
           if (Math.abs(journalDiff) >= 0.01) {
             monthTxns.push({
               d: monthEndStr,
@@ -2443,6 +2564,19 @@ export async function computeExpenseTransactionBreakdownEdits_({
               n: journalDiff,
               v: 0,
               g: journalDiff,
+              p: "",
+              u: false,
+            });
+          }
+          if (Math.abs(yeSpreadAdd) >= 0.01) {
+            monthTxns.push({
+              d: monthEndStr,
+              c: cat.name,
+              s: "Year-end journal spread (1/12 of FY)",
+              r: "YE-SPREAD",
+              n: Math.round(yeSpreadAdd * 100) / 100,
+              v: 0,
+              g: Math.round(yeSpreadAdd * 100) / 100,
               p: "",
               u: false,
             });
@@ -2453,8 +2587,16 @@ export async function computeExpenseTransactionBreakdownEdits_({
       }
 
       const isSystemRecharged = cat.rowNum === 225 || cat.rowNum === 226 || cat.rowNum === 238;
+      const depPolicyForAuth = cat.isDepreciation
+        ? resolveMonthlyDepreciationForYm(effectiveDepConfig, monthKey, effectiveFyStartMonth1)
+        : null;
       const isPlAuthoritative = cat.isDepreciation
-        ? Boolean(plMonthData && plMonthData.depreciation > 0)
+        ? Boolean(
+            depPolicyForAuth?.mode === "fixed_per_month" ||
+            (plMonthData && plMonthData.depreciation > 0) ||
+            Math.abs(Number(yeJournalDeltas?.depreciationBackoutByYm?.[monthKey]) || 0) >= 0.005 ||
+            Math.abs(Number(yeJournalDeltas?.depreciationSpreadAddByYm?.[monthKey]) || 0) >= 0.005
+          )
         : Boolean(hasPlForMonth);
       const existingCellF = formulasGrid[cat.rowIdx]?.[c];
       const hasExistingFormula = typeof existingCellF === "string" && existingCellF.startsWith("=");

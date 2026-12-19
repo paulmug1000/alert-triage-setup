@@ -96,19 +96,10 @@ export function getCashEffectiveFormat(
     numVal = parseCashCellNumber(displayValue);
   }
 
-  const inRule1Range =
-    (r0 >= 19 && r0 <= 20 && (c0 === 0 || (c0 >= 37 && c0 <= 53))) ||
-    (r0 === 20 && c0 >= 1 && c0 <= 36) ||
-    (r0 >= 66 && r0 <= 67 && c0 >= 0 && c0 <= 53);
-
   const inCorpTaxVatRange =
     c0 >= 1 && c0 <= 36 && (r0 === 18 || r0 === 20 || (r0 >= 60 && r0 <= 67));
 
-  if (inRule1Range && Number.isFinite(numVal) && Math.abs(numVal - 50000) < 1e-9) {
-    bg = YELLOW_RGB;
-  } else if (inCorpTaxVatRange && Number.isFinite(numVal) && Math.abs(numVal + 1000000) < 1e-9) {
-    bg = YELLOW_RGB;
-  } else if (inCorpTaxVatRange && Number.isFinite(numVal) && numVal > 1e-9) {
+  if (inCorpTaxVatRange && Number.isFinite(numVal) && numVal > 1e-9) {
     bg = CREAM_ORANGE_RGB;
   } else if ((r0 === 3 || r0 === 44) && c0 >= 2 && c0 <= 36) {
     const prevVal = prevActualClosingVal !== undefined ? prevActualClosingVal : valuesGrid?.[35]?.[c0 - 1];

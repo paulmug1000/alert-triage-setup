@@ -20,6 +20,7 @@ import {
 } from "../utils/crmPreviewHelpers";
 import { normalizeMaternityPolicy } from "../utils/salaryAdjustmentCore";
 import { toast, dismissToast } from "../utils/toastManager";
+import DepreciationTreatmentPanel from "./expenses/DepreciationTreatmentPanel";
 
 const SECTIONS = [
   { id: "main", label: "Main", icon: "🏢", adminOnly: true },
@@ -5078,6 +5079,25 @@ export default function ClientSettingsView({
                           </div>
                         );
                       })}
+                    </div>
+
+                    {/* Depreciation treatment (As-is vs Fixed per month, per FY) */}
+                    <div style={{ marginTop: "18px" }}>
+                      <DepreciationTreatmentPanel
+                        compact
+                        value={settings.accounting?.depreciationTreatment}
+                        fyList={settings.accounting?.fyList || []}
+                        currencySymbol={settings.main?.currencySymbol || settings.customisation?.currencySymbol || "£"}
+                        onChange={(nextDepCfg) =>
+                          updateSettingsField((prev) => ({
+                            ...prev,
+                            accounting: {
+                              ...prev.accounting,
+                              depreciationTreatment: nextDepCfg,
+                            },
+                          }))
+                        }
+                      />
                     </div>
 
                     {/* Remaining Categories Box */}

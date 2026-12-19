@@ -43,6 +43,10 @@ import { getSupabaseAdmin } from "./supabaseClient.js";
 import { clearPortalFeatureFlagsMemoryCache } from "./portalDataService.js";
 import { formatCellForDisplay, formatGridForDisplay } from "./utils/sheetValueUtils.js";
 import { resolveEffectiveCrmRuleList } from "../utils/crmSyncPermissions.js";
+import {
+  buildDepreciationFyList,
+  normalizeDepreciationTreatmentConfig,
+} from "../utils/depreciationTreatmentHelpers.js";
 import { DEFAULT_MATERNITY_POLICY, normalizeMaternityPolicy } from "../utils/salaryAdjustmentCore.js";
 import {
   refreshNativeChartOfAccounts,
@@ -782,6 +786,13 @@ function buildSettingsObjectFromRelational_({
       plCategories,
       sheetRemainingCategories,
       mappings: accountingMappings,
+      depreciationTreatment: normalizeDepreciationTreatmentConfig(
+        syncCfg?.depreciation_treatment,
+        { plCompSeedColsAtoE: syncCfg?.pl_comp_meta?.seedColsAtoE }
+      ),
+      fyList: buildDepreciationFyList(effectiveTki?.fy_start_date, {
+        fyCount: effectiveTki?.fy_count || 3,
+      }),
     },
     crm: {
       toolInUse: String(effectiveTki?.crm_tool || "None").trim(),
@@ -2950,6 +2961,24 @@ async function saveClientSettingsRelational_({
   }
 
   await Promise.all(persistOps);
+
+  if (
+    settings.accounting?.depreciationTreatment &&
+    typeof settings.accounting.depreciationTreatment === "object" &&
+    !Array.isArray(settings.accounting.depreciationTreatment) &&
+    sbCtx?.clientId
+  ) {
+    try {
+      const { saveAndApplyClientDepreciationTreatment } = await import("./yeJournalTreatmentsService.js");
+      await saveAndApplyClientDepreciationTreatment(
+        sbCtx,
+        settings.accounting.depreciationTreatment,
+        { skipFinalRecalc: true, supabase: sb }
+      );
+    } catch (depErr) {
+      console.warn("⚠️ Failed persisting depreciation treatment from saveClientSettings:", depErr?.message || depErr);
+    }
+  }
 
   if (nextCommissionsConfig && sbCtx?.clientId) {
     try {

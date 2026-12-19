@@ -351,7 +351,7 @@ test("Cat149.4: saveInitialTaxSetupData syncs pulse_tax_bills (including zero-cl
   assert.equal(Number(bills[0].actual_amount), 18500);
   assert.equal(bills[0].source, "Initial setup");
 
-  // 2) Clear CT to 0 -> deletes Initial setup pulse_tax_bills row
+  // 2) Clear CT to 0 -> deletes Initial setup pulse_tax_bills row AND records confirmed £0 in initialTaxState
   await saveInitialTaxSetupData({
     clientName: f.clientName,
     masterSheetId,
@@ -361,8 +361,55 @@ test("Cat149.4: saveInitialTaxSetupData syncs pulse_tax_bills (including zero-cl
   });
   bills = supabase.__getRows("pulse_tax_bills");
   assert.equal(bills.length, 0);
+  const tkiAfterClear = supabase.__getRows("tenant_key_info").find((r) => r.client_id === clientId);
+  assert.equal(tkiAfterClear?.key_info_extra?.initialTaxState?.corpTax?.status, "confirmed");
+  assert.equal(tkiAfterClear?.key_info_extra?.initialTaxState?.corpTax?.amount, 0);
 
-  // 3) Check unconfigured_initial_tax_placeholder detects -1,000,000 CT and +50,000 VAT in next 12 months
+  // 3) Structural check fires for unconfirmed upcoming Year 0 CT & initial VAT even when forecast value is £0
+  const unconfirmedFound = await checkUnconfiguredInitialTaxPlaceholders_({
+    supabase,
+    clientId,
+    clientName: f.clientName,
+    tenantKeyInfo: {
+      fy_start_date: "2026-04-01",
+      tax_payment_method: "Standard",
+      vat_quarters: "Apr-Jun, Jul-Sep, Oct-Dec, Jan-Mar",
+      vat_payment_scheme: "Accrual",
+    },
+    isSetupClient: false,
+    nowYm: "2026-04",
+  });
+  assert.equal(unconfirmedFound.length, 1);
+  assert.equal(unconfirmedFound[0].alertType, "unconfigured_initial_tax_placeholder");
+  assert.deepEqual(unconfirmedFound[0].taxKinds, ["Corporation Tax", "VAT"]);
+  assert.ok(unconfirmedFound[0].taxesUrl.startsWith("/pma?nav=taxes"));
+
+  // Confirmed £0 in initialTaxState suppresses CT & initial VAT alerts cleanly
+  const ctConfirmedOnly = await checkUnconfiguredInitialTaxPlaceholders_({
+    supabase,
+    clientId,
+    clientName: f.clientName,
+    tenantKeyInfo: {
+      fy_start_date: "2026-04-01",
+      tax_payment_method: "Standard",
+      vat_quarters: "Apr-Jun, Jul-Sep, Oct-Dec, Jan-Mar",
+      vat_payment_scheme: "Accrual",
+      key_info_extra: {
+        initialTaxState: {
+          corpTax: { periodKey: "2025-04..2026-03", dueYm: "2026-12", status: "confirmed", amount: 0, basis: "initial_setup" },
+          vat: {
+            "2025-12..2026-02": { periodKey: "2025-12..2026-02", dueYm: "2026-04", status: "confirmed", amount: 0, basis: "initial_setup" },
+            "2026-03..2026-05": { periodKey: "2026-03..2026-05", dueYm: "2026-07", status: "confirmed", amount: 0, basis: "initial_setup" },
+          },
+        },
+      },
+    },
+    isSetupClient: false,
+    nowYm: "2026-04",
+  });
+  assert.equal(ctConfirmedOnly.length, 0);
+
+  // 4) Legacy safety net still detects residual -1,000,000 CT and +50,000 VAT in next 12 months
   const now = new Date();
   const ymNext = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
   await supabase.from("pulse_metric_series").insert([
@@ -433,5 +480,5 @@ test("Cat149.5: Phase 3 UI/API static compliance (zero emojis, security guards, 
   }
 
   const alertSrc = fs.readFileSync(path.join(REPO_ROOT, "components/AlertSelectionView.jsx"), "utf8");
-  assert.equal(alertSrc.includes('href="/pma?nav=setup"'), true, "PMA setup link must use canonical /pma prefix");
+  assert.equal(alertSrc.includes("/pma?nav=taxes"), true, "PMA taxes alert link must use canonical /pma prefix");
 });

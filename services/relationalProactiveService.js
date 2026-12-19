@@ -70,6 +70,7 @@ import {
   checkStaleCashReconCarryovers_,
   checkUnconfiguredInitialTaxPlaceholders_,
   checkSubZeroCashDips_,
+  checkPendingYeJournals_,
   deduplicateProactiveJobAlerts_,
 } from "./proactiveChecks.js";
 import { hasActiveCrmIntegration, isActiveClientRow, isPlaceholderInvoice, isPlaceholderExpense } from "../utils/helpers.js";
@@ -1509,6 +1510,7 @@ export async function runRelationalProactiveChecksForClient(
     staleCarryoverAlerts,
     unconfTaxAlerts,
     subZeroCashAlerts,
+    pendingYeJournalAlerts,
   ] = await Promise.all([
     checkAutoLogErrors_(clientName, masterSheetId, sharedData),
     checkAutoLogInfiniteLoops_(clientName, masterSheetId, sharedData),
@@ -1539,6 +1541,7 @@ export async function runRelationalProactiveChecksForClient(
     checkStaleCashReconCarryovers_(ctx?.clientId, clientName),
     checkUnconfiguredInitialTaxPlaceholders_({ clientId: ctx?.clientId, clientName }),
     checkSubZeroCashDips_({ clientId: ctx?.clientId, clientName }),
+    checkPendingYeJournals_({ clientId: ctx?.clientId, clientName }),
   ]);
 
   const rawStandardAlerts = [
@@ -1567,6 +1570,7 @@ export async function runRelationalProactiveChecksForClient(
     ...staleCarryoverAlerts,
     ...unconfTaxAlerts,
     ...subZeroCashAlerts,
+    ...pendingYeJournalAlerts,
   ];
 
   // Precedence rules: uninvoiced_revenue > uninvoiced_new_job and under-invoiced revenue_mismatch for the same job
@@ -1743,6 +1747,7 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
     checkStaleCashReconCarryovers_(ctx?.clientId, clientName),
     checkUnconfiguredInitialTaxPlaceholders_({ clientId: ctx?.clientId, clientName }),
     checkSubZeroCashDips_({ clientId: ctx?.clientId, clientName }),
+    checkPendingYeJournals_({ clientId: ctx?.clientId, clientName }),
   ]);
 
   const filtered = deduplicateProactiveJobAlerts_(results.flat());

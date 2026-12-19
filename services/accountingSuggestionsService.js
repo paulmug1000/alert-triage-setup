@@ -33,6 +33,11 @@ import { getIntegrationTokens, updateRefreshedTokens, getSharedXeroGrant, update
 import { refreshXeroTokens } from "./xeroService.js";
 import { refreshQBTokens, assertValidQBRealmId } from "./quickbooksService.js";
 import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
+import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
+import {
+  buildDepreciationFyList,
+  normalizeDepreciationTreatmentConfig,
+} from "../utils/depreciationTreatmentHelpers.js";
 import { saveClientSettings } from "./clientSettingsService.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadTenantKeyInfo, computeRemainingPlCategories, invalidateTenantKeyInfoCache } from "./tenantKeyInfoService.js";
@@ -1150,13 +1155,31 @@ export async function suggestCategoryMappings({ clientName, masterSheetId, isAdm
     }
   });
 
+  let depreciationTreatment = normalizeDepreciationTreatmentConfig(null);
+  let fyList = [];
+  if (supaCtx?.clientId) {
+    const [depTki, depConnCfg] = await Promise.all([
+      loadTenantKeyInfo(supaCtx.clientId).catch(() => null),
+      loadTenantConnectorConfig(supaCtx).catch(() => null),
+    ]);
+    depreciationTreatment = normalizeDepreciationTreatmentConfig(
+      depConnCfg?.depreciation_treatment,
+      { plCompSeedColsAtoE: depConnCfg?.pl_comp_meta?.seedColsAtoE }
+    );
+    fyList = buildDepreciationFyList(depTki?.fy_start_date, {
+      fyCount: depTki?.fy_count || 3,
+    });
+  }
+
   return {
     success: true,
     sourceOrigin,
     totalCandidateCategories: candidateEntries.length,
     currentMappings,
     suggested,
-    remainingCategories
+    remainingCategories,
+    depreciationTreatment,
+    fyList,
   };
 }
 
@@ -1192,7 +1215,7 @@ export async function applyAccountingSettings({ clientName, masterSheetId, setti
 /**
  * Writes approved category mapping rules to Master Sheet KeyInfo!BA2:BA180.
  */
-export async function applyCategoryMappings({ clientName, masterSheetId, mappings }) {
+export async function applyCategoryMappings({ clientName, masterSheetId, mappings, depreciationTreatment = null }) {
   if (!clientName || !masterSheetId) {
     throw new Error("Missing clientName or masterSheetId parameter.");
   }
@@ -1222,7 +1245,10 @@ export async function applyCategoryMappings({ clientName, masterSheetId, mapping
     masterSheetId: cleanMasterId,
     settings: {
       accounting: {
-        mappings: payloadMappings
+        mappings: payloadMappings,
+        ...(depreciationTreatment && typeof depreciationTreatment === "object" && !Array.isArray(depreciationTreatment)
+          ? { depreciationTreatment }
+          : {}),
       }
     }
   });

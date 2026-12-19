@@ -333,11 +333,42 @@ test("Cat151.5: sub_zero_cash_dip fires strictly below £0 (never reserve breach
       summary: { lowestDailyBalance: 12000, lowestDailyDate: "2026-12-28" },
     },
     monthlySeriesRows: [
-      { metric_key: "R35", period_ym: "2027-01", numeric_value: 25000 },
-      { metric_key: "R77", period_ym: "2027-01", numeric_value: 45000 },
+      { metric_key: "R36", period_ym: "2026-11", numeric_value: 20000 },
+      { metric_key: "R34", period_ym: "2027-01", numeric_value: 25000 },
+      { metric_key: "R76", period_ym: "2027-01", numeric_value: 45000 },
     ],
   });
   assert.equal(okAlerts.length, 0);
+
+  // Option 3: Stale (>3 months old) or missing R36 suppresses alerts cleanly
+  const staleR36Alerts = evaluateSubZeroCashDipFromModels({
+    clientId: "c-btb",
+    clientName: "Beyond the Blueprint",
+    nowYm: "2026-12",
+    confirmedWeekly: {
+      weeks: [{ lowestDailyBalance: -1257784, lowestDailyDate: "2026-12-22" }],
+      summary: { lowestDailyBalance: -1257784, lowestDailyDate: "2026-12-22" },
+    },
+    monthlySeriesRows: [
+      { metric_key: "R36", period_ym: "2025-01", numeric_value: 30214 },
+      { metric_key: "R34", period_ym: "2027-01", numeric_value: -50000 },
+    ],
+  });
+  assert.equal(staleR36Alerts.length, 0, "Stale R36 (23 months old) must suppress sub-zero alert");
+
+  const missingR36Alerts = evaluateSubZeroCashDipFromModels({
+    clientId: "c-none",
+    clientName: "NoActualCo",
+    nowYm: "2026-12",
+    confirmedWeekly: {
+      weeks: [{ lowestDailyBalance: -5000, lowestDailyDate: "2026-12-22" }],
+      summary: { lowestDailyBalance: -5000, lowestDailyDate: "2026-12-22" },
+    },
+    monthlySeriesRows: [
+      { metric_key: "R34", period_ym: "2027-01", numeric_value: -5000 },
+    ],
+  });
+  assert.equal(missingR36Alerts.length, 0, "Missing R36 must suppress sub-zero alert");
 
   // Sub-zero intra-week dip triggers urgent alert with canonical /pma link and zero spreadsheet terms
   const dipAlerts = evaluateSubZeroCashDipFromModels({
@@ -352,7 +383,9 @@ test("Cat151.5: sub_zero_cash_dip fires strictly below £0 (never reserve breach
       weeks: [{ lowestDailyBalance: 1500, lowestDailyDate: "2027-01-28" }],
       summary: { lowestDailyBalance: 1500, lowestDailyDate: "2027-01-28" },
     },
-    monthlySeriesRows: [],
+    monthlySeriesRows: [
+      { metric_key: "R36", period_ym: "2026-11", numeric_value: 5793.73 },
+    ],
   });
   assert.equal(dipAlerts.length, 1);
   assert.equal(dipAlerts[0].alertType, "sub_zero_cash_dip");
@@ -361,4 +394,48 @@ test("Cat151.5: sub_zero_cash_dip fires strictly below £0 (never reserve breach
   const summary = getProactiveCardTitle(dipAlerts[0]);
   assert.ok(summary.includes("excluding pipeline"));
   assert.equal(summary, sanitizeSpreadsheetTerms(summary));
+
+  // Monthly R34 / R76 sub-zero closing balance triggers cleanly (even when weekly stays positive)
+  const monthlyDipAlerts = evaluateSubZeroCashDipFromModels({
+    clientId: "c3",
+    clientName: "Orinoco Communications",
+    nowYm: "2026-12",
+    confirmedWeekly: {
+      weeks: [{ lowestDailyBalance: 2000, lowestDailyDate: "2027-01-15" }],
+      summary: { lowestDailyBalance: 2000, lowestDailyDate: "2027-01-15" },
+    },
+    weightedWeekly: {
+      weeks: [{ lowestDailyBalance: 5000, lowestDailyDate: "2027-01-15" }],
+      summary: { lowestDailyBalance: 5000, lowestDailyDate: "2027-01-15" },
+    },
+    monthlySeriesRows: [
+      { metric_key: "R36", period_ym: "2026-11", numeric_value: 3010.14 },
+      { metric_key: "R34", period_ym: "2027-04", numeric_value: -15568.96 },
+      { metric_key: "R76", period_ym: "2027-04", numeric_value: -12490.13 },
+    ],
+  });
+  assert.equal(monthlyDipAlerts.length, 1);
+  assert.equal(monthlyDipAlerts[0].sourceKind, "monthly");
+  assert.equal(monthlyDipAlerts[0].dipsEvenWithPipeline, true);
+  assert.equal(monthlyDipAlerts[0].worstBalance, -15568.96);
+
+  // Active cashflow client with recent negative R36 (e.g. Advance Online) still fires
+  const overdraftClientAlerts = evaluateSubZeroCashDipFromModels({
+    clientId: "c4",
+    clientName: "Advance Online",
+    nowYm: "2026-12",
+    confirmedWeekly: {
+      weeks: [{ lowestDailyBalance: -136991.32, lowestDailyDate: "2026-12-28" }],
+      summary: { lowestDailyBalance: -136991.32, lowestDailyDate: "2026-12-28" },
+    },
+    weightedWeekly: {
+      weeks: [{ lowestDailyBalance: -136991.32, lowestDailyDate: "2026-12-28" }],
+      summary: { lowestDailyBalance: -136991.32, lowestDailyDate: "2026-12-28" },
+    },
+    monthlySeriesRows: [
+      { metric_key: "R36", period_ym: "2026-11", numeric_value: -32114.11 },
+    ],
+  });
+  assert.equal(overdraftClientAlerts.length, 1);
+  assert.equal(overdraftClientAlerts[0].dipsEvenWithPipeline, true);
 });

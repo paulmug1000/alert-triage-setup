@@ -8,6 +8,7 @@ import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import ActualTaxBillModal from "./ActualTaxBillModal";
+import InitialTaxPaymentsModal from "./setup/InitialTaxPaymentsModal";
 import {
   formatRateBasisLabel,
   resolveFyCorpTaxSetting,
@@ -107,6 +108,7 @@ export default function VATView({
   const [saveFeedback, setSaveFeedback] = useState({});
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
   const [taxBillModalCtx, setTaxBillModalCtx] = useState(null);
+  const [showInitialTaxModal, setShowInitialTaxModal] = useState(false);
   const [reapplyingType, setReapplyingType] = useState(null);
   const [showAllVatBillFys, setShowAllVatBillFys] = useState(false);
   const [ctRateModeDraft, setCtRateModeDraft] = useState("auto_uk");
@@ -531,6 +533,8 @@ export default function VATView({
       : allBills;
 
     const confirmedCount = allBills.filter((b) => Boolean(b.existingBill)).length;
+    const unconfirmedInitialBills = allBills.filter((b) => Boolean(b.needsInitialConfirmation));
+    const hasInitialPeriod = allBills.some((b) => Boolean(b.isInitialSlot || b.isYear0));
     const outOfSyncBills = allBills.filter((b) => b.syncStatus === "out_of_sync");
     const overriddenBills = allBills.filter((b) => b.syncStatus === "reconciled_override");
 
@@ -591,6 +595,24 @@ export default function VATView({
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {!isTransfers && canEditCorpTax && hasInitialPeriod && (
+              <button
+                type="button"
+                onClick={() => setShowInitialTaxModal(true)}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: "6px",
+                  border: unconfirmedInitialBills.length > 0 ? "1px solid #d97706" : "1px solid #cbd5e1",
+                  background: unconfirmedInitialBills.length > 0 ? "#fef3c7" : "#ffffff",
+                  color: unconfirmedInitialBills.length > 0 ? "#92400e" : "#334155",
+                  fontSize: "11.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Initial tax estimates
+              </button>
+            )}
             {outOfSyncBills.length > 0 && canEditCorpTax && schemaReady && (
               <button
                 type="button"
@@ -637,6 +659,32 @@ export default function VATView({
           </div>
         )}
 
+        {unconfirmedInitialBills.length > 0 && !isTransfers && (
+          <div style={{ padding: "8px 16px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "12px", color: "#92400e", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" }}>
+            <span>
+              {unconfirmedInitialBills.length} initial {isVat ? "VAT" : "Corporation Tax"} period{unconfirmedInitialBills.length > 1 ? "s need" : " needs"} confirmation with an actual bill or best estimate.
+            </span>
+            {canEditCorpTax && (
+              <button
+                type="button"
+                onClick={() => setShowInitialTaxModal(true)}
+                style={{
+                  padding: "3px 9px",
+                  borderRadius: "5px",
+                  border: "1px solid #d97706",
+                  background: "#ffffff",
+                  color: "#92400e",
+                  fontSize: "11.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Review initial estimates
+              </button>
+            )}
+          </div>
+        )}
+
         {overriddenBills.length > 0 && (
           <div style={{ padding: "8px 16px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "12px", color: "#92400e" }}>
             One or more months have manual or reconciled cashflow overrides that take precedence. Use Re-apply to cash if you want the confirmed bill schedule to overwrite them.
@@ -675,7 +723,9 @@ export default function VATView({
                 visibleBills.map((b, idx) => {
                   const ex = b.existingBill;
                   const statusLabel = !ex
-                    ? "Modelled"
+                    ? b.needsInitialConfirmation
+                      ? "Needs confirmation"
+                      : "Modelled"
                     : ex.status === "paid"
                       ? "Paid"
                       : "Confirmed";
@@ -708,12 +758,19 @@ export default function VATView({
                         )}
                       </td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#334155" }}>
-                        {b.isPlaceholder ? (
+                        {b.isPlaceholder && (b.modelledAmount === null || b.modelledAmount === undefined) ? (
                           <span style={{ fontSize: "11px", padding: "2px 6px", borderRadius: "4px", background: "#fef3c7", color: "#92400e", fontWeight: 600 }}>
-                            Not set
+                            Not confirmed
                           </span>
                         ) : b.modelledAmount !== null && b.modelledAmount !== undefined ? (
-                          formatMoney(b.modelledAmount)
+                          <div style={{ display: "inline-flex", flexDirection: "column", alignItems: "flex-end", gap: "2px" }}>
+                            <span>{formatMoney(b.modelledAmount)}</span>
+                            {b.needsInitialConfirmation && (
+                              <span style={{ fontSize: "10px", color: "#92400e", fontWeight: 600 }}>
+                                {b.initialTaxStatus === "estimated" ? "Auto-estimate" : "Unconfirmed"}
+                              </span>
+                            )}
+                          </div>
                         ) : (
                           "—"
                         )}
@@ -771,13 +828,17 @@ export default function VATView({
                                   ? "#dcfce7"
                                   : statusLabel === "Confirmed"
                                     ? "#dbeafe"
-                                    : "#f1f5f9",
+                                    : statusLabel === "Needs confirmation"
+                                      ? "#fef3c7"
+                                      : "#f1f5f9",
                               color:
                                 statusLabel === "Paid"
                                   ? "#166534"
                                   : statusLabel === "Confirmed"
                                     ? "#1d4ed8"
-                                    : "#64748b",
+                                    : statusLabel === "Needs confirmation"
+                                      ? "#92400e"
+                                      : "#64748b",
                             }}
                           >
                             {statusLabel}
@@ -2465,6 +2526,17 @@ export default function VATView({
         thousandsSeparator={thousandsSeparator}
         horizonMonths={vatData?.taxBills?.horizonMonths || []}
         onSaved={(resJson) => handleTaxBillSaved(resJson, "Actual tax bill saved")}
+      />
+
+      <InitialTaxPaymentsModal
+        isOpen={showInitialTaxModal}
+        onClose={() => setShowInitialTaxModal(false)}
+        clientId={getClientId(selectedClient)}
+        clientName={selectedClient?.clientName || ""}
+        isAdmin={isSysAdmin}
+        onCompleted={() => {
+          if (selectedClient) fetchVatData(selectedClient, true, true);
+        }}
       />
     </div>
   );

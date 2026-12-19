@@ -969,6 +969,15 @@ export async function pullYear0PL({ clientName, masterSheetId }) {
       summary: `Pulled Year 0 P&L (${reportData.rowOrder.length} rows) from ${auth.tool}`,
     }).catch(() => { });
 
+    if (sbCtx?.clientId) {
+      const { autoSeedInitialTaxEstimatesFromYear0_ } = await import("./taxSetupService.js");
+      await autoSeedInitialTaxEstimatesFromYear0_({
+        supabase,
+        clientId: sbCtx.clientId,
+        clientName: resolvedName,
+      }).catch(() => {});
+    }
+
     return await getYear0SetupData({ clientName: resolvedName, masterSheetId: effectiveMasterId });
   }
 
@@ -1479,6 +1488,15 @@ export async function saveYear0Adjustments({
       action: "YEAR0_ADJUSTMENTS_SAVED",
       summary: `Saved Year 0 adjustments (Dividends in lieu of salary: ${round2(divTotal)}, Delivery split: ${round2(deliveryPct)}%)`,
     }).catch(() => { });
+
+    if (sbCtx?.clientId) {
+      const { autoSeedInitialTaxEstimatesFromYear0_ } = await import("./taxSetupService.js");
+      await autoSeedInitialTaxEstimatesFromYear0_({
+        supabase: getSupabaseAdmin(),
+        clientId: sbCtx.clientId,
+        clientName: resolvedName,
+      }).catch(() => {});
+    }
 
     return await getYear0SetupData({ clientName: resolvedName, masterSheetId: effectiveMasterId });
   }

@@ -506,7 +506,7 @@ export default function ActualTaxBillModal({
                 {billContext.modelledAmount !== null && billContext.modelledAmount !== undefined
                   ? fmtMoney(billContext.modelledAmount)
                   : billContext.isPlaceholder
-                    ? "Placeholder (not set)"
+                    ? "Not yet confirmed"
                     : "—"}
               </div>
             </div>

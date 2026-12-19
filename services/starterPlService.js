@@ -41,7 +41,13 @@ import {
   invalidateSalariesCache,
 } from "./salariesService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
-import { patchTenantConnectorConfig } from "./stage6SchemaStatus.js";
+import { patchTenantConnectorConfig, loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
+import {
+  buildDepreciationFyList,
+  normalizeDepreciationTreatmentConfig,
+  parseFyStartMonth1,
+  resolveMonthlyDepreciationForYm,
+} from "../utils/depreciationTreatmentHelpers.js";
 import {
   flushImmediateAndScheduleBackgroundClientRecomputes,
   resolveClientSheetIdFromMaster,
@@ -1390,7 +1396,31 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
     ...overheadsCats.filter((c) => !trackedNameSet.has(c.toLowerCase())).map((c) => buildCategoryItem(c, "Overhead")),
   ];
   const depreciationItem =
-    mappedSections.depreciation.length > 0 ? buildCategoryItem(mappedSections.depreciation[0], "Depreciation") : null;
+    mappedSections.depreciation.length > 0
+      ? buildCategoryItem(mappedSections.depreciation[0], "Depreciation")
+      : buildCategoryItem("Depreciation expense", "Depreciation");
+  const depTrailingSum = trailing12Months.reduce(
+    (s, tm) => s + (parseFloat(depreciationItem?.monthlyByKey?.[tm.monthKey]) || 0),
+    0
+  );
+  const suggestedMonthlyDepreciation = depTrailingSum > 0
+    ? Math.round((depTrailingSum / 12) * 100) / 100
+    : 0;
+  let depreciationTreatment = normalizeDepreciationTreatmentConfig(null);
+  let fyList = [];
+  if (sbCtx?.clientId) {
+    const [depTki, depConnCfg] = await Promise.all([
+      loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
+      loadTenantConnectorConfig(sbCtx).catch(() => null),
+    ]);
+    depreciationTreatment = normalizeDepreciationTreatmentConfig(
+      depConnCfg?.depreciation_treatment,
+      { plCompSeedColsAtoE: depConnCfg?.pl_comp_meta?.seedColsAtoE }
+    );
+    fyList = buildDepreciationFyList(depTki?.fy_start_date, {
+      fyCount: depTki?.fy_count || 3,
+    });
+  }
   const nonOpIncomeCategories = mappedSections.nonOpIncome.map((c) => buildCategoryItem(c, "NonOpIncome"));
   const nonOpExpenseCategories = mappedSections.nonOpExpenses.map((c) => buildCategoryItem(c, "NonOpExpense"));
 
@@ -1610,6 +1640,9 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
     defaultCheckedMonthKeys,
     expenseCategories,
     depreciationItem,
+    depreciationTreatment,
+    fyList,
+    suggestedMonthlyDepreciation,
     nonOpIncomeCategories,
     nonOpExpenseCategories,
     contractors,
@@ -1722,6 +1755,7 @@ export async function pushStarterPlSetup({
   outgoingsMonths = [],
   expenseItems = [],
   depreciationItem = null,
+  depreciationTreatment = null,
   nonOpIncomeItems = [],
   nonOpExpenseItems = [],
   contractors = [],
@@ -2057,9 +2091,34 @@ export async function pushStarterPlSetup({
 
   // --- 2. OTHER EXPENSES + DEPRECIATION (Rows 126 .. expenseEndRow, safely above Recharged expenses) ---
   const expHeight = Math.max(0, landmarks.expenseEndRow - landmarks.expenseStartRow + 1);
+  let effectiveDepreciationItem = depreciationItem;
+  if (depreciationTreatment && typeof depreciationTreatment === "object") {
+    const normDep = normalizeDepreciationTreatmentConfig(depreciationTreatment);
+    const depFyStartM1 = parseFyStartMonth1(startDate);
+    const nextMonthly = { ...(depreciationItem?.monthlyByKey || {}) };
+    const nextForecast = { ...(depreciationItem?.forecastMonthlyByKey || {}) };
+    for (const m of activeMonths) {
+      const eff = resolveMonthlyDepreciationForYm(normDep, m.monthKey, depFyStartM1);
+      if (eff.mode === "fixed_per_month") {
+        nextMonthly[m.monthKey] = eff.monthlyAmount;
+        nextForecast[m.monthKey] = eff.monthlyAmount;
+      }
+    }
+    const anyFixedPositive =
+      (normDep.defaultMode === "fixed_per_month" && normDep.defaultMonthlyAmount > 0) ||
+      Object.values(normDep.byFyStartYm || {}).some((ov) => ov?.mode === "fixed_per_month" && ov?.monthlyAmount > 0);
+    if (effectiveDepreciationItem || anyFixedPositive) {
+      effectiveDepreciationItem = {
+        ...(effectiveDepreciationItem || { name: "Depreciation expense" }),
+        sectionType: "Depreciation",
+        monthlyByKey: nextMonthly,
+        forecastMonthlyByKey: nextForecast,
+      };
+    }
+  }
   const combinedExpenses = [
     ...(expenseItems || []),
-    ...(depreciationItem ? [{ ...depreciationItem, sectionType: "Depreciation" }] : []),
+    ...(effectiveDepreciationItem ? [{ ...effectiveDepreciationItem, sectionType: "Depreciation" }] : []),
   ].slice(0, expHeight);
 
   const expMetaRows = [];
@@ -2294,6 +2353,14 @@ export async function pushStarterPlSetup({
     });
 
     invalidateClientRelationalFinancialsCache(resolvedName);
+    if (depreciationTreatment && typeof depreciationTreatment === "object" && sbCtx?.clientId) {
+      try {
+        const { saveAndApplyClientDepreciationTreatment } = await import("./yeJournalTreatmentsService.js");
+        await saveAndApplyClientDepreciationTreatment(sbCtx, depreciationTreatment, { skipFinalRecalc: true });
+      } catch (depErr) {
+        console.warn(`[StarterPL] Depreciation treatment persist warning (${resolvedName}):`, depErr?.message || depErr);
+      }
+    }
     await Promise.allSettled([
       invalidateSalariesCache(effectiveMasterId, cleanClientId),
       invalidatePmaClientCache(cleanClientId, effectiveMasterId, ["outgoings", "budget", "cash", "dashboard", "expenses", "views", "all"]),

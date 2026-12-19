@@ -62,6 +62,18 @@ import {
   peekReleasedQuarantineCategories,
   withClientPlClassifyWriteLock,
 } from "../plQuarantineService.js";
+import {
+  loadClientYeJournalTreatments,
+  reconcileBoundaryJournalsDuringOutgoingsSync,
+} from "../yeJournalTreatmentsService.js";
+import {
+  normalizeDepreciationTreatmentConfig,
+  parseFyStartMonth1,
+} from "../../utils/depreciationTreatmentHelpers.js";
+import {
+  computeEffectiveYeJournalDeltasByYm,
+  normalizeYeAccountKey,
+} from "../../utils/yeJournalHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("services/automators/pureOutgoingsAutomatorService.js is server-only.");
@@ -796,6 +808,8 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     connStateOverride = null,
     fetchSingleMonthPlFnOverride = null,
     releasedQuarantineCategoriesOverride = null,
+    yeTreatmentsOverride = null,
+    depreciationTreatmentOverride = null,
     nowDate = new Date(),
     targetMonthKey = "",
   } = {}
@@ -914,6 +928,34 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     if (rawFp) storedFingerprints = JSON.parse(rawFp);
   } catch {}
 
+  const fyStartMonth1 = parseFyStartMonth1(repo.tenantKeyInfo?.fy_start_date || keyInfoGrid?.[1]?.[1]);
+  const depConfig = depreciationTreatmentOverride
+    ? normalizeDepreciationTreatmentConfig(depreciationTreatmentOverride)
+    : normalizeDepreciationTreatmentConfig(connState?.config?.depreciation_treatment, {
+        plCompSeedColsAtoE: connState?.config?.pl_comp_meta?.seedColsAtoE || repo.masterBundle?.config?.pl_comp_meta?.seedColsAtoE,
+      });
+  const isQbBreakdown = /quickbooks/i.test(
+    String(repo.tenantKeyInfo?.accounting_tool || keyInfoGrid?.[10]?.[1] || "")
+  );
+  const existingYeTreatments = Array.isArray(yeTreatmentsOverride)
+    ? yeTreatmentsOverride
+    : (ctx?.clientId && !repoOverride
+        ? await loadClientYeJournalTreatments(ctx, { connectorConfig: connState?.config || null }).catch(() => [])
+        : []);
+  const reconciledYe = await reconcileBoundaryJournalsDuringOutgoingsSync({
+    ctx,
+    expenseRows,
+    existingOutgoingPeriodTxns: Array.isArray(repo.outgoingPeriodTransactions) ? repo.outgoingPeriodTransactions : [],
+    existingTreatments: existingYeTreatments,
+    tenantKeyInfo: repo.tenantKeyInfo || null,
+    isQbBreakdown,
+    dryRun,
+  });
+  const yeJournalDeltas = computeEffectiveYeJournalDeltasByYm(
+    reconciledYe.effectiveTreatments,
+    { fyStartMonth1 }
+  );
+
   const { values, formulas, itemsByRowNum, unpinnedItemIds } = buildOutgoingsMatricesFromRepo_(repo);
   const pendingReleasedCategories = Array.isArray(releasedQuarantineCategoriesOverride)
     ? releasedQuarantineCategoriesOverride
@@ -935,6 +977,9 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     nowDate,
     allowQuarantine: true,
     releasedQuarantineCategories: pendingReleasedCategories,
+    yeJournalDeltas,
+    depreciationTreatment: depConfig,
+    fyStartMonth1,
     fetchSingleMonthPlFn: async (fromDateStr, toDateStr, targetYear, targetMonth, monthKey) => {
       if (typeof fetchSingleMonthPlFnOverride === "function") {
         return fetchSingleMonthPlFnOverride(fromDateStr, toDateStr, targetYear, targetMonth, monthKey);
@@ -1023,14 +1068,14 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     ...(evalRes.dirtyCategoryRowNums || []),
     ...((evalRes.addedCategoryRows || []).map((a) => a.rowNum)),
   ]);
-  const hasOutgMut =
+  const hasOutgMutBase =
     (evalRes.clearedInvalidRows?.length || 0) > 0 ||
     (evalRes.clearedUnfinalizedCols?.length || 0) > 0 ||
     (evalRes.labelEdits?.length || 0) > 0 ||
     (evalRes.addedCategoryRows?.length || 0) > 0 ||
     (evalRes.changedMonthColumns?.length || 0) > 0;
 
-  if (hasOutgMut) {
+  if (hasOutgMutBase) {
     const rollupRowsToSync = new Set();
     if ((evalRes.labelEdits?.length || 0) > 0 || (evalRes.clearedUnfinalizedCols?.length || 0) > 0) {
       rollupRowsToSync.add(299);
@@ -1054,6 +1099,97 @@ export async function syncExpenseTransactionBreakdownPureEntity(
       upsertNonOpRollupRows: [...rollupRowsToSync],
     });
   }
+
+  // Reconcile idempotent `_yeSpreadApplied` deltas on non-finalised / pre-recon months
+  // (months already overwritten by the P&L-authoritative finalised-month loop above skip this).
+  let spreadNonFinalMutated = false;
+  const finalisedYmSet = new Set();
+  const outHeadersForSpread = evalRes.nextOutgoingsValues?.[0] || [];
+  for (const rPeriod of reconBundle?.periods || []) {
+    const iso = String(rPeriod?.iso_month || "").slice(0, 7);
+    const rawCr2 = rPeriod?.raw_cr2 && typeof rPeriod.raw_cr2 === "object" ? rPeriod.raw_cr2.value : rPeriod?.raw_cr2;
+    const isComp = Boolean(
+      rPeriod?.is_complete === true ||
+      String(rPeriod?.completion_value || "").trim().toUpperCase() === "TRUE" ||
+      rawCr2 === true ||
+      String(rawCr2 || "").trim().toUpperCase() === "TRUE"
+    );
+    if (isComp && /^\d{4}-\d{2}$/.test(iso)) finalisedYmSet.add(iso);
+  }
+  const cutoffSpreadDate = new Date(nowDate.getFullYear(), nowDate.getMonth() - 13, 1);
+  const futureSpreadDate = new Date(nowDate.getFullYear(), nowDate.getMonth() + 2, 1);
+  const cutoffSpreadYm = `${cutoffSpreadDate.getFullYear()}-${String(cutoffSpreadDate.getMonth() + 1).padStart(2, "0")}`;
+  const futureSpreadYm = `${futureSpreadDate.getFullYear()}-${String(futureSpreadDate.getMonth() + 1).padStart(2, "0")}`;
+  const isPlAuthoritativeYm = (ym) => finalisedYmSet.has(ym) && ym >= cutoffSpreadYm && ym <= futureSpreadYm;
+
+  for (const item of repo.outgoingItems || []) {
+    if (!item || String(item.section || "").toLowerCase() !== "expense") continue;
+    if (isSystemManagedCommissionOutgoingItem_(item)) continue;
+    const normCat = normalizeYeAccountKey(item.name || "");
+    if (!normCat) continue;
+    const isDepItem = normCat.includes("depreciation");
+    const rs = item.raw_scalars && typeof item.raw_scalars === "object" ? item.raw_scalars : {};
+    const prevApplied = rs._yeSpreadApplied && typeof rs._yeSpreadApplied === "object" ? { ...rs._yeSpreadApplied } : {};
+    const desiredApplied = Object.create(null);
+
+    if (isDepItem) {
+      for (const [ym, amt] of Object.entries(yeJournalDeltas.depreciationSpreadAddByYm || {})) {
+        if (!isPlAuthoritativeYm(ym) && Math.abs(Number(amt) || 0) >= 0.005) {
+          desiredApplied[ym] = Math.round(Number(amt) * 100) / 100;
+        }
+      }
+    } else {
+      for (const [ym, catMap] of Object.entries(yeJournalDeltas.spreadAddByTargetYmAndCat || {})) {
+        if (isPlAuthoritativeYm(ym)) continue;
+        const amt = Number(catMap?.[normCat]) || 0;
+        if (Math.abs(amt) >= 0.005) {
+          desiredApplied[ym] = Math.round(amt * 100) / 100;
+        }
+      }
+    }
+
+    const allSpreadYms = new Set([...Object.keys(prevApplied), ...Object.keys(desiredApplied)]);
+    let itemChanged = false;
+    const nextYmAmounts = item.monthly_ym_amounts && typeof item.monthly_ym_amounts === "object" ? { ...item.monthly_ym_amounts } : {};
+    const nextColAmounts = item.monthly_amounts && typeof item.monthly_amounts === "object" ? { ...item.monthly_amounts } : {};
+    const nextApplied = { ...prevApplied };
+
+    for (const ym of allSpreadYms) {
+      if (PROTOTYPE_KEYS.has(ym) || !/^\d{4}-\d{2}$/.test(ym)) continue;
+      if (isPlAuthoritativeYm(ym)) {
+        // Finalised month is owned authoritatively by P&L breakdown loop; drop stale tracker
+        if (Object.prototype.hasOwnProperty.call(nextApplied, ym)) {
+          delete nextApplied[ym];
+          itemChanged = true;
+        }
+        continue;
+      }
+      const prevAmt = Math.round((Number(prevApplied[ym]) || 0) * 100) / 100;
+      const targetAmt = Math.round((Number(desiredApplied[ym]) || 0) * 100) / 100;
+      const delta = Math.round((targetAmt - prevAmt) * 100) / 100;
+      if (Math.abs(delta) >= 0.005) {
+        const curVal = Number(nextYmAmounts[ym]) || 0;
+        const nextVal = Math.round((curVal + delta) * 100) / 100;
+        nextYmAmounts[ym] = nextVal;
+        const cIdx = typeof repo.getColIdxForYm === "function" ? repo.getColIdxForYm(ym) : null;
+        if (cIdx !== null && cIdx >= 0 && cIdx < outHeadersForSpread.length) {
+          nextColAmounts[String(cIdx)] = nextVal;
+        }
+        if (Math.abs(targetAmt) >= 0.005) nextApplied[ym] = targetAmt;
+        else delete nextApplied[ym];
+        itemChanged = true;
+      }
+    }
+
+    if (itemChanged) {
+      item.monthly_ym_amounts = nextYmAmounts;
+      item.monthly_amounts = nextColAmounts;
+      item.raw_scalars = { ...rs, _yeSpreadApplied: nextApplied };
+      if (typeof repo.markOutgoingItemsDirty === "function") repo.markOutgoingItemsDirty();
+      spreadNonFinalMutated = true;
+    }
+  }
+  const hasOutgMut = hasOutgMutBase || spreadNonFinalMutated;
 
   let persistedFreshSeed = null;
   let filteredAutoLogEntries = evalRes.autoLogEntries || [];

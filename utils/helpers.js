@@ -809,6 +809,7 @@ export const PROACTIVE_TYPE_LABELS = {
   stale_unrecon_gap: "Stale UNRECON-GAP expense",
   retroactive_outgoings_update: "Retroactive P&L outgoings update",
   unmapped_pl_category: "Unmapped P&L category",
+  ye_journal_review: "Year-end journal review",
   part_paid_balance: "Part-paid balance",
   salary_forecast_in_actual_month: "Payroll forecast in actual month",
   external_sheet_sync_error: "External Google Sheet sync error",
@@ -817,7 +818,7 @@ export const PROACTIVE_TYPE_LABELS = {
   unlinked_commission_payee: "Unlinked commission payee",
   commission_payable_on_payment: "Commission now payable",
   stale_cash_recon_carryover: "Cleared cash recon carry-over",
-  unconfigured_initial_tax_placeholder: "Unconfigured initial tax estimate",
+  unconfigured_initial_tax_placeholder: "Initial tax estimate unconfirmed",
   sub_zero_cash_dip: "Projected sub-zero cash balance",
 };
 
@@ -2668,6 +2669,10 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
       return "Placeholder expense received date is overdue and has not been reconciled";
     case "retroactive_outgoings_update":
       return "Actual expenses were added to a past month";
+    case "ye_journal_review":
+      return m.monthLabel
+        ? `Manual journal held for review (${m.monthLabel})`
+        : "Manual journal held for review";
     case "unmapped_pl_category": {
       const catName = getCleanPLCategoryName(alert);
       return catName && catName !== "Unknown Category"
@@ -2851,7 +2856,7 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
       const kinds = Array.isArray(m.taxKinds) && m.taxKinds.length > 0
         ? m.taxKinds.join(" and ")
         : "tax";
-      return `Initial ${kinds} estimate still unconfigured`;
+      return `Initial ${kinds} estimate needs confirmation`;
     }
     case "sub_zero_cash_dip": {
       const worstVal = Number(m.worstBalance ?? alert.worstBalance);
@@ -6267,6 +6272,7 @@ const ACTION_REQUIRED_ALERT_TYPES = new Set([
   "deleted_expense",
   "retainer_shrink_blocked",
   "unmapped_pl_category",
+  "ye_journal_review",
   "unlinked_commission_payee",
   "commission_payable_on_payment",
   "unconfigured_initial_tax_placeholder",

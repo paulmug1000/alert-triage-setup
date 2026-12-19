@@ -8062,10 +8062,34 @@ export async function checkStaleCashReconCarryovers_(clientId, clientName = "") 
   return alerts;
 }
 
+function addMonthsYmTaxCheck_(ym, deltaMonths) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(ym || "").trim());
+  if (!m) return "";
+  const abs = Number(m[1]) * 12 + (Number(m[2]) - 1) + Number(deltaMonths || 0);
+  const y = Math.floor(abs / 12);
+  const m0 = ((abs % 12) + 12) % 12;
+  return `${y}-${String(m0 + 1).padStart(2, "0")}`;
+}
+
+function parseLegacyTaxCellNumber_(raw) {
+  if (raw === null || raw === undefined || raw === "") return null;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  if (s.startsWith("=")) {
+    const m = /=\s*if\s*\([^,]+,\s*[^,]+,\s*([-+]?\d+(?:\.\d+)?)\s*\)/i.exec(s);
+    if (m && Number.isFinite(Number(m[1]))) return Number(m[1]);
+    return null;
+  }
+  const n = Number(s.replace(/[£$€,\s]/g, ""));
+  return Number.isFinite(n) ? n : null;
+}
+
 /**
- * Pure-relational proactive check detecting unconfigured initial Year 0
- * Corporation Tax (-£1,000,000) or VAT (+£50,000) placeholders within the next
- * 12 forecast months for live Standard-tax clients
+ * Pure-relational proactive check detecting unconfirmed initial Year 0
+ * Corporation Tax or opening-quarter VAT obligations within the next
+ * 12 forecast months for live Standard-tax clients (plus any legacy
+ * -£1,000,000 / +£50,000 sentinel values if still present)
  * (`unconfigured_initial_tax_placeholder`).
  */
 export async function checkUnconfiguredInitialTaxPlaceholders_({
@@ -8074,6 +8098,7 @@ export async function checkUnconfiguredInitialTaxPlaceholders_({
   clientName = "",
   tenantKeyInfo = null,
   isSetupClient = false,
+  nowYm = "",
 } = {}) {
   const alerts = [];
   if (!clientId || isSetupClient) return alerts;
@@ -8092,13 +8117,20 @@ export async function checkUnconfiguredInitialTaxPlaceholders_({
     if (taxMethod.includes("transfer")) return alerts;
 
     // Build rolling 12-month window from current London YYYY-MM
-    const londonParts = new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Europe/London",
-      year: "numeric",
-      month: "2-digit",
-    }).formatToParts(new Date());
-    const yrNow = Number(londonParts.find((p) => p.type === "year")?.value) || new Date().getUTCFullYear();
-    const moNow = Number(londonParts.find((p) => p.type === "month")?.value) || new Date().getUTCMonth() + 1;
+    let yrNow;
+    let moNow;
+    if (/^\d{4}-\d{2}$/.test(String(nowYm || ""))) {
+      yrNow = Number(String(nowYm).slice(0, 4));
+      moNow = Number(String(nowYm).slice(5, 7));
+    } else {
+      const londonParts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Europe/London",
+        year: "numeric",
+        month: "2-digit",
+      }).formatToParts(new Date());
+      yrNow = Number(londonParts.find((p) => p.type === "year")?.value) || new Date().getUTCFullYear();
+      moNow = Number(londonParts.find((p) => p.type === "month")?.value) || new Date().getUTCMonth() + 1;
+    }
     const windowYms = new Set();
     for (let offset = 0; offset < 12; offset++) {
       const abs = yrNow * 12 + (moNow - 1) + offset;
@@ -8107,16 +8139,48 @@ export async function checkUnconfiguredInitialTaxPlaceholders_({
       windowYms.add(`${y}-${String(m0 + 1).padStart(2, "0")}`);
     }
 
-    const seriesRes = await fetchAllPagedRows(() =>
+    const [{ computeFyCalendar }, { computeVatQuarterIndex }] = await Promise.all([
+      import("./tenantKeyInfoService.js"),
+      import("./calcEngine/statementsCalc.js"),
+    ]);
+    const fyCalendar = tki.fyCalendar?.months?.length >= 9 ? tki.fyCalendar : computeFyCalendar(tki.fy_start_date);
+    const fyMonths = Array.isArray(fyCalendar?.months) ? fyCalendar.months : [];
+    const vatQIdx = computeVatQuarterIndex(tki, fyCalendar);
+    const vatSchemeIsCash = String(tki.vat_payment_scheme || "Accrual").trim().toLowerCase().includes("cash");
+
+    const [seriesRes, billsRes, cashAdjRes, vatSchedRes] = await Promise.all([
+      fetchAllPagedRows(() =>
+        sb
+          .from("pulse_metric_series")
+          .select("metric_key, period_ym, numeric_value, text_value")
+          .eq("client_id", clientId)
+          .eq("scenario_id", "base")
+          .eq("statement_scope", "cashflow")
+          .in("metric_key", ["R19", "R20", "R21", "R22", "R36"])
+          .order("period_ym", { ascending: true })
+      ).catch(() => ({ data: [] })),
       sb
-        .from("pulse_metric_series")
-        .select("metric_key, period_ym, numeric_value, text_value")
+        .from("pulse_tax_bills")
+        .select("tax_type, period_key, default_due_ym, actual_amount, status, source")
         .eq("client_id", clientId)
-        .eq("scenario_id", "base")
-        .eq("statement_scope", "cashflow")
-        .in("metric_key", ["R19", "R20", "R21", "R22", "R36"])
-        .order("period_ym", { ascending: true })
-    );
+        .then((r) => (r.error ? { data: [] } : r))
+        .catch(() => ({ data: [] })),
+      sb
+        .from("pulse_cash_adjustments")
+        .select("sheet_row_num, period_ym, formula, raw_value, numeric_value")
+        .eq("client_id", clientId)
+        .in("sheet_row_num", [19, 20, 22])
+        .then((r) => (r.error ? { data: [] } : r))
+        .catch(() => ({ data: [] })),
+      sb
+        .from("pulse_vat_schedules")
+        .select("row_index, fy1_months, fy_months_by_index")
+        .eq("client_id", clientId)
+        .in("row_index", [32, 34])
+        .then((r) => (r.error ? { data: [] } : r))
+        .catch(() => ({ data: [] })),
+    ]);
+
     const rows = Array.isArray(seriesRes?.data) ? seriesRes.data : [];
     const byYm = new Map();
     for (const r of rows) {
@@ -8129,21 +8193,30 @@ export async function checkUnconfiguredInitialTaxPlaceholders_({
       }
       const mk = String(r?.metric_key || "").trim();
       if (mk === "R36") {
-        const hasActual =
-          (r.numeric_value !== null && r.numeric_value !== undefined) ||
+        rec.hasActual =
+          (r.numeric_value !== null && r.numeric_value !== undefined && Number.isFinite(Number(r.numeric_value))) ||
           (r.text_value !== null && r.text_value !== undefined && String(r.text_value).trim() !== "");
-        rec.hasActual = hasActual;
       } else {
         rec[mk] = r.numeric_value !== null && r.numeric_value !== undefined ? Number(r.numeric_value) : 0;
       }
     }
 
-    if (byYm.size === 0) return alerts;
+    const bills = Array.isArray(billsRes?.data) ? billsRes.data : [];
+    const cashAdjs = Array.isArray(cashAdjRes?.data) ? cashAdjRes.data : [];
+    const vatRows = Array.isArray(vatSchedRes?.data) ? vatSchedRes.data : [];
+    const initState =
+      tki?.key_info_extra?.initialTaxState &&
+      typeof tki.key_info_extra.initialTaxState === "object" &&
+      !Array.isArray(tki.key_info_extra.initialTaxState)
+        ? tki.key_info_extra.initialTaxState
+        : {};
 
-    const ctMonths = [];
-    const vatMonths = [];
-    const sortedYms = [...byYm.keys()].sort();
-    for (const ym of sortedYms) {
+    const ctMonthsSet = new Set();
+    const vatMonthsSet = new Set();
+    const statusNotes = [];
+
+    // 1) Legacy sentinel safety net (catches any unmigrated -1,000,000 / +50,000 rows in open forecast months)
+    for (const ym of [...byYm.keys()].sort()) {
       const rec = byYm.get(ym);
       if (rec?.hasActual) continue;
       const r19 = Number(rec?.R19) || 0;
@@ -8151,13 +8224,92 @@ export async function checkUnconfiguredInitialTaxPlaceholders_({
       const r21 = Number(rec?.R21) || 0;
       const r22 = Number(rec?.R22) || 0;
       if (Math.abs(r19 - -1000000) < 1 && Math.abs(r19 + r20 - -1000000) < 1) {
-        ctMonths.push(ym);
+        ctMonthsSet.add(ym);
       }
       if (Math.abs(r21 - 50000) < 1 && Math.abs(r21 + r22 - 50000) < 1) {
-        vatMonths.push(ym);
+        vatMonthsSet.add(ym);
       }
     }
 
+    // 2) Structural confirmation check: Year 0 Corporation Tax (Month 9 of FY1)
+    if (fyMonths.length >= 9 && fyMonths[0]?.ym && fyMonths[8]?.ym) {
+      const fyStartYm = fyMonths[0].ym;
+      const y0DueYm = fyMonths[8].ym;
+      const y0PeriodKey = `${addMonthsYmTaxCheck_(fyStartYm, -12)}..${addMonthsYmTaxCheck_(fyStartYm, -1)}`;
+      if (windowYms.has(y0DueYm) && !byYm.get(y0DueYm)?.hasActual) {
+        const hasBill = bills.some((b) => b.tax_type === "corp_tax" && (b.period_key === y0PeriodKey || b.default_due_ym === y0DueYm));
+        const ctState = initState?.corpTax || null;
+        const ctConfirmedInState =
+          ctState?.status === "confirmed" &&
+          (!ctState.periodKey || ctState.periodKey === y0PeriodKey || ctState.dueYm === y0DueYm);
+        const r19Adj = cashAdjs.find((a) => Number(a.sheet_row_num) === 19 && String(a.period_ym || "").trim() === y0DueYm);
+        const r20Adj = cashAdjs.find((a) => Number(a.sheet_row_num) === 20 && String(a.period_ym || "").trim() === y0DueYm);
+        const r19Val = r19Adj ? parseLegacyTaxCellNumber_(r19Adj.formula || r19Adj.raw_value || r19Adj.numeric_value) : null;
+        const r19ExplicitManual =
+          r19Val !== null &&
+          Math.abs(r19Val) > 0.01 &&
+          Math.abs(r19Val - -1000000) > 1 &&
+          ctState?.status !== "estimated";
+        const r20SeriesVal = Number(byYm.get(y0DueYm)?.R20) || 0;
+        const r20ExplicitManual =
+          Boolean(r20Adj && Math.abs(parseLegacyTaxCellNumber_(r20Adj.numeric_value) || 0) > 0.01) ||
+          Math.abs(r20SeriesVal) > 0.01;
+        const r19Plus20Legacy =
+          Math.abs((Number(byYm.get(y0DueYm)?.R19) || 0) + (Number(byYm.get(y0DueYm)?.R20) || 0) - -1000000) < 1;
+
+        const isConfirmed = hasBill || ctConfirmedInState || r19ExplicitManual || (r20ExplicitManual && !r19Plus20Legacy);
+        if (!isConfirmed) {
+          ctMonthsSet.add(y0DueYm);
+          const curCt = Math.abs((Number(byYm.get(y0DueYm)?.R19) || 0) + (Number(byYm.get(y0DueYm)?.R20) || 0));
+          statusNotes.push(
+            ctState?.status === "estimated" && Number(ctState.amount) > 0
+              ? `Corporation Tax due ${formatPulseMonthYm(y0DueYm)} is currently auto-estimated at ${fmtSubZeroGbp_(ctState.amount)}`
+              : curCt > 0.01 && Math.abs(curCt - 1000000) > 1
+                ? `Corporation Tax due ${formatPulseMonthYm(y0DueYm)} is currently forecast at ${fmtSubZeroGbp_(curCt)}`
+                : `Corporation Tax due ${formatPulseMonthYm(y0DueYm)} is currently £0`
+          );
+        }
+      }
+    }
+
+    // 3) Structural confirmation check: Opening-quarter VAT (m = 0..3 matching stagger cycle)
+    const vatRow = vatRows.find((r) => Number(r.row_index) === (vatSchemeIsCash ? 34 : 32));
+    const vatArr = vatRow?.fy_months_by_index?.["0"] || vatRow?.fy1_months || [];
+    for (let m = 0; m < Math.min(4, fyMonths.length); m++) {
+      if ((m % 3) + 1 !== vatQIdx) continue;
+      const vDueYm = fyMonths[m]?.ym || "";
+      if (!vDueYm || !windowYms.has(vDueYm) || byYm.get(vDueYm)?.hasActual) continue;
+      const vPeriodKey = `${addMonthsYmTaxCheck_(vDueYm, -4)}..${addMonthsYmTaxCheck_(vDueYm, -2)}`;
+      const hasBill = bills.some((b) => b.tax_type === "vat" && (b.period_key === vPeriodKey || b.default_due_ym === vDueYm));
+      const vState = initState?.vat?.[vPeriodKey] || null;
+      const vConfirmedInState = vState?.status === "confirmed";
+      const slotVal = parseLegacyTaxCellNumber_(vatArr[m]);
+      const slotExplicitManual =
+        slotVal !== null &&
+        Math.abs(slotVal) > 0.01 &&
+        Math.abs(slotVal - 50000) > 1 &&
+        vState?.status !== "estimated";
+      const r22Adj = cashAdjs.find((a) => Number(a.sheet_row_num) === 22 && String(a.period_ym || "").trim() === vDueYm);
+      const r22SeriesVal = Number(byYm.get(vDueYm)?.R22) || 0;
+      const r22ExplicitManual =
+        Boolean(r22Adj && Math.abs(parseLegacyTaxCellNumber_(r22Adj.numeric_value) || 0) > 0.01) ||
+        Math.abs(r22SeriesVal) > 0.01;
+      const r21Plus22Legacy =
+        Math.abs((Number(byYm.get(vDueYm)?.R21) || 0) + (Number(byYm.get(vDueYm)?.R22) || 0) - 50000) < 1;
+
+      const isConfirmed = hasBill || vConfirmedInState || slotExplicitManual || (r22ExplicitManual && !r21Plus22Legacy);
+      if (!isConfirmed) {
+        vatMonthsSet.add(vDueYm);
+        statusNotes.push(
+          vState?.status === "estimated" && Math.abs(Number(vState.amount) || 0) > 0.01
+            ? `VAT due ${formatPulseMonthYm(vDueYm)} is currently auto-estimated at ${fmtSubZeroGbp_(Math.abs(Number(vState.amount)))}`
+            : `VAT due ${formatPulseMonthYm(vDueYm)} is currently £0`
+        );
+      }
+    }
+
+    const ctMonths = [...ctMonthsSet].sort();
+    const vatMonths = [...vatMonthsSet].sort();
     const taxKinds = [];
     if (ctMonths.length > 0) taxKinds.push("Corporation Tax");
     if (vatMonths.length > 0) taxKinds.push("VAT");
@@ -8165,7 +8317,9 @@ export async function checkUnconfiguredInitialTaxPlaceholders_({
 
     const affectedMonths = [...new Set([...ctMonths, ...vatMonths])].sort();
     const kindsLabel = taxKinds.join(" and ");
+    const taxesUrl = `/pma?nav=taxes&client=${encodeURIComponent(clientName || "")}`;
     const alertKey = `unconfigured_initial_tax_placeholder|${clientName}|${taxKinds.join("+")}|${affectedMonths.join(",")}`;
+    const notesSuffix = statusNotes.length > 0 ? ` ${statusNotes.join("; ")}.` : "";
     alerts.push({
       alertType: "unconfigured_initial_tax_placeholder",
       alertKey,
@@ -8173,15 +8327,17 @@ export async function checkUnconfiguredInitialTaxPlaceholders_({
       clientName,
       taxKinds,
       affectedMonths,
+      taxesUrl,
       setupUrl: "/pma?nav=setup",
-      heading: `Initial ${kindsLabel} estimate still unconfigured`,
-      detail: `Forecast cashflow for ${clientName || "this client"} still contains default onboarding placeholder figures for ${kindsLabel} (${affectedMonths.join(", ")}). Open initial tax setup to replace them with actual estimates.`,
+      heading: `Initial ${kindsLabel} estimate needs confirmation`,
+      detail: `${clientName || "This client"} has upcoming initial ${kindsLabel} period(s) (${affectedMonths.map(formatPulseMonthYm).join(", ")}) without a confirmed actual bill or best estimate.${notesSuffix} Review and confirm in Taxes.`,
       metadata: {
         clientId,
         taxKinds,
         affectedMonths,
         ctMonths,
         vatMonths,
+        taxesUrl,
         setupUrl: "/pma?nav=setup",
       },
     });
@@ -8210,7 +8366,52 @@ export function evaluateSubZeroCashDipFromModels({
   weightedWeekly = null,
   monthlySeriesRows = [],
   nowYm = "",
+  requireRecentActualBalance = true,
+  maxActualAgeMonths = 3,
 } = {}) {
+  // Resolve current reference year/month (London) before scanning R36 recency & 6-month window
+  let baseYr;
+  let baseMo;
+  if (/^\d{4}-\d{2}$/.test(String(nowYm || ""))) {
+    baseYr = Number(nowYm.slice(0, 4));
+    baseMo = Number(nowYm.slice(5, 7));
+  } else {
+    const londonParts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/London",
+      year: "numeric",
+      month: "2-digit",
+    }).formatToParts(new Date());
+    baseYr = Number(londonParts.find((p) => p.type === "year")?.value) || new Date().getUTCFullYear();
+    baseMo = Number(londonParts.find((p) => p.type === "month")?.value) || new Date().getUTCMonth() + 1;
+  }
+  const baseAbs = baseYr * 12 + (baseMo - 1);
+
+  // Scan ALL rows for latest actual EoM balance (R36) before filtering to forward windowYms
+  let latestActualYm = "";
+  let latestActualAbs = null;
+  for (const r of monthlySeriesRows || []) {
+    if (String(r?.metric_key || "").trim() !== "R36") continue;
+    const hasActual =
+      (r.numeric_value !== null && r.numeric_value !== undefined && Number.isFinite(Number(r.numeric_value))) ||
+      (r.text_value !== null && r.text_value !== undefined && String(r.text_value).trim() !== "");
+    if (!hasActual) continue;
+    const ym = String(r?.period_ym || "").trim();
+    const m = /^(\d{4})-(\d{2})$/.exec(ym);
+    if (!m) continue;
+    const abs = Number(m[1]) * 12 + (Number(m[2]) - 1);
+    if (latestActualAbs === null || abs > latestActualAbs) {
+      latestActualAbs = abs;
+      latestActualYm = ym;
+    }
+  }
+
+  // Option 3: Suppress projected sub-zero alerts when actual EoM cash balance tracking is absent or stale
+  if (requireRecentActualBalance) {
+    if (latestActualAbs === null || baseAbs - latestActualAbs > maxActualAgeMonths) {
+      return [];
+    }
+  }
+
   let weeklyDip = null;
   const confWeeks = Array.isArray(confirmedWeekly?.weeks) ? confirmedWeekly.weeks : [];
   const weightWeeks = Array.isArray(weightedWeekly?.weeks) ? weightedWeekly.weeks : [];
@@ -8232,23 +8433,9 @@ export function evaluateSubZeroCashDipFromModels({
   }
 
   // Rolling 6-month monthly window (current month + 5 ahead)
-  let baseYr;
-  let baseMo;
-  if (/^\d{4}-\d{2}$/.test(String(nowYm || ""))) {
-    baseYr = Number(nowYm.slice(0, 4));
-    baseMo = Number(nowYm.slice(5, 7));
-  } else {
-    const londonParts = new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Europe/London",
-      year: "numeric",
-      month: "2-digit",
-    }).formatToParts(new Date());
-    baseYr = Number(londonParts.find((p) => p.type === "year")?.value) || new Date().getUTCFullYear();
-    baseMo = Number(londonParts.find((p) => p.type === "month")?.value) || new Date().getUTCMonth() + 1;
-  }
   const windowYms = new Set();
   for (let offset = 0; offset < 6; offset++) {
-    const abs = baseYr * 12 + (baseMo - 1) + offset;
+    const abs = baseAbs + offset;
     const y = Math.floor(abs / 12);
     const m0 = ((abs % 12) + 12) % 12;
     windowYms.add(`${y}-${String(m0 + 1).padStart(2, "0")}`);
@@ -8266,7 +8453,7 @@ export function evaluateSubZeroCashDipFromModels({
     const mk = String(r?.metric_key || "").trim();
     if (mk === "R36") {
       rec.hasActual =
-        (r.numeric_value !== null && r.numeric_value !== undefined) ||
+        (r.numeric_value !== null && r.numeric_value !== undefined && Number.isFinite(Number(r.numeric_value))) ||
         (r.text_value !== null && r.text_value !== undefined && String(r.text_value).trim() !== "");
     } else if (r.numeric_value !== null && r.numeric_value !== undefined) {
       rec[mk] = Number(r.numeric_value);
@@ -8277,12 +8464,9 @@ export function evaluateSubZeroCashDipFromModels({
   for (const ym of [...byYm.keys()].sort()) {
     const rec = byYm.get(ym);
     if (!rec || rec.hasActual) continue;
-    // Skip months polluted by unconfigured Year 0 Corp Tax (-£1,000,000) placeholder
-    const ctTotal = (Number(rec.R19) || 0) + (Number(rec.R20) || 0);
-    if (Math.abs(ctTotal - -1000000) < 1) continue;
-    const exclClose = Number(rec.R35);
+    const exclClose = Number(rec.R34);
     if (!Number.isFinite(exclClose) || exclClose >= -0.01) continue;
-    const inclClose = Number.isFinite(Number(rec.R77)) ? Number(rec.R77) : exclClose;
+    const inclClose = Number.isFinite(Number(rec.R76)) ? Number(rec.R76) : exclClose;
     if (!monthlyDip) {
       monthlyDip = {
         firstDipYm: ym,
@@ -8412,7 +8596,7 @@ export async function checkSubZeroCashDips_({
           .eq("client_id", clientId)
           .eq("scenario_id", "base")
           .eq("statement_scope", "cashflow")
-          .in("metric_key", ["R19", "R20", "R21", "R22", "R35", "R36", "R77"])
+          .in("metric_key", ["R19", "R20", "R21", "R22", "R34", "R36", "R76"])
           .order("period_ym", { ascending: true })
       ).catch(() => ({ data: [] })),
     ]);
@@ -8429,6 +8613,83 @@ export async function checkSubZeroCashDips_({
     });
   } catch (err) {
     console.warn(`Error in checkSubZeroCashDips_ for ${clientName}:`, err?.message || err);
+    return [];
+  }
+}
+
+/**
+ * Emits an actionable `ye_journal_review` alert for each Month 12 (`fy_end`) or
+ * Month 1 (`fy_start_reverse`) period that has manual journal lines auto-held
+ * (`treatment = "pending"`) out of Pulse Outgoings pending PMA review.
+ */
+export async function checkPendingYeJournals_({ clientId, clientName, treatmentsOverride = null } = {}) {
+  try {
+    if (!clientId || !clientName) return [];
+    let rows = Array.isArray(treatmentsOverride) ? treatmentsOverride : null;
+    if (rows === null) {
+      const { loadClientYeJournalTreatments } = await import("./yeJournalTreatmentsService.js");
+      rows = await loadClientYeJournalTreatments({ clientId, clientName }).catch(() => []);
+    }
+    const pending = (rows || []).filter((r) => r && String(r.treatment || "").toLowerCase() === "pending");
+    if (pending.length === 0) return [];
+
+    const byYm = new Map();
+    for (const r of pending) {
+      const ym = String(r.period_ym || "").trim();
+      if (!ym) continue;
+      if (!byYm.has(ym)) byYm.set(ym, []);
+      byYm.get(ym).push(r);
+    }
+
+    const alerts = [];
+    const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    for (const [periodYm, lines] of byYm.entries()) {
+      const [yStr, mStr] = periodYm.split("-");
+      const mIdx = parseInt(mStr, 10) - 1;
+      const monthLabel = mIdx >= 0 && mIdx < 12 ? `${SHORT_MONTHS[mIdx]} ${yStr}` : periodYm;
+      const isStart = lines.some((l) => l.period_role === "fy_start_reverse");
+      const netTotal = Math.round(lines.reduce((s, l) => s + (Number(l.signed_net_amount) || 0), 0) * 100) / 100;
+      const heading = isStart
+        ? `Start-of-year manual journal held for review (${monthLabel})`
+        : `End-of-year manual journal held for review (${monthLabel})`;
+      const sign = netTotal >= 0 ? "+" : "-";
+      const formattedTotal = `${sign}£${Math.abs(netTotal).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      const accountPreview = [...new Set(lines.map((l) => l.account_name).filter(Boolean))].slice(0, 4).join(", ");
+      const alertKey = `ye_journal_review|${clientName}|${periodYm}`;
+
+      alerts.push({
+        alertType: "ye_journal_review",
+        alertKey,
+        legacyAlertKey: alertKey,
+        severity: "actionable",
+        category: "Expenses",
+        heading,
+        title: heading,
+        detail: `${lines.length} manual journal line${lines.length === 1 ? "" : "s"} (${formattedTotal} net impact${accountPreview ? ` across ${accountPreview}` : ""}) are held out of expenses pending review. Choose whether to ignore, spread across the financial year, or keep each line in ${monthLabel}.`,
+        clientName,
+        timestamp: lines[0]?.updated_at || new Date().toISOString(),
+        metadata: {
+          clientId,
+          clientName,
+          periodYm,
+          monthLabel,
+          periodRole: isStart ? "fy_start_reverse" : "fy_end",
+          lineCount: lines.length,
+          netTotal,
+          lines: lines.slice(0, 30).map((l) => ({
+            lineKey: l.line_key,
+            accountName: l.account_name,
+            docNumber: l.doc_number,
+            narration: l.narration,
+            signedNetAmount: Number(l.signed_net_amount) || 0,
+            plBucket: l.pl_bucket,
+          })),
+        },
+      });
+    }
+    return alerts;
+  } catch (err) {
+    console.warn(`Error in checkPendingYeJournals_ for ${clientName}:`, err?.message || err);
     return [];
   }
 }

@@ -396,6 +396,12 @@ export function buildClientTaxObligationPeriods({
 
   const taxPaymentMethod = String(tenantKeyInfo?.tax_payment_method || "Standard").trim() || "Standard";
   const isTransfersMode = taxPaymentMethod.toLowerCase().startsWith("transfer");
+  const initialTaxState =
+    tenantKeyInfo?.key_info_extra?.initialTaxState &&
+    typeof tenantKeyInfo.key_info_extra.initialTaxState === "object" &&
+    !Array.isArray(tenantKeyInfo.key_info_extra.initialTaxState)
+      ? tenantKeyInfo.key_info_extra.initialTaxState
+      : {};
   const vatScheme = String(tenantKeyInfo?.vat_payment_scheme || "Accrual").trim().toLowerCase().includes("cash")
     ? "Cash"
     : "Accrual";
@@ -621,6 +627,35 @@ export function buildClientTaxObligationPeriods({
     }
 
     const existingBill = billByKey.get(`vat::${periodKey}`) || null;
+    const vatInitState =
+      isInitialSlot && initialTaxState?.vat && typeof initialTaxState.vat === "object"
+        ? initialTaxState.vat[periodKey] || null
+        : null;
+    const vat22Adj = isInitialSlot ? adjByRowYm.get(`22:${dueYm}`) : null;
+    const hasVat22Manual = Boolean(vat22Adj && Math.abs(toFiniteNumOrNull(vat22Adj.numeric_value) || 0) > 0.01);
+    const hasVatSchedExplicit =
+      isInitialSlot &&
+      !isPlaceholder &&
+      modelledAmount !== null &&
+      Math.abs(modelledAmount) > 0.01 &&
+      vatInitState?.status !== "estimated";
+    const isConfirmedInitial = Boolean(
+      !isInitialSlot ||
+      isTransfersMode ||
+      existingBill ||
+      vatInitState?.status === "confirmed" ||
+      hasVatSchedExplicit ||
+      hasVat22Manual
+    );
+    const needsInitialConfirmation = Boolean(!isTransfersMode && isInitialSlot && !isConfirmedInitial);
+    const initialTaxStatus = !isInitialSlot
+      ? null
+      : isConfirmedInitial
+        ? "confirmed"
+        : vatInitState?.status === "estimated"
+          ? "estimated"
+          : "unconfigured";
+    const initialTaxBasis = isInitialSlot ? (existingBill ? "actual_bill" : vatInitState?.basis || null) : null;
     const effectiveModelled = existingBill?.modelledAmountSnapshot ?? modelledAmount;
     const variance =
       existingBill && modelledAmount !== null
@@ -652,6 +687,9 @@ export function buildClientTaxObligationPeriods({
       dueFyId: `fy${dueFyIdx + 1}`,
       isInitialSlot,
       isPlaceholder,
+      needsInitialConfirmation,
+      initialTaxStatus,
+      initialTaxBasis,
       modelledAmount,
       snapshotModelledAmount: effectiveModelled,
       pipelineVatDiff: Math.abs(pipelineVatDiff) >= 0.01 ? pipelineVatDiff : 0,
@@ -747,6 +785,35 @@ export function buildClientTaxObligationPeriods({
     }
 
     const existingBill = billByKey.get(`corp_tax::${periodKey}`) || null;
+    const ctInitState =
+      isYear0 && initialTaxState?.corpTax && typeof initialTaxState.corpTax === "object"
+        ? initialTaxState.corpTax
+        : null;
+    const ct20Adj = isYear0 ? adjByRowYm.get(`20:${defaultDueYm}`) : null;
+    const hasCt20Manual = Boolean(ct20Adj && Math.abs(toFiniteNumOrNull(ct20Adj.numeric_value) || 0) > 0.01);
+    const hasCt19Explicit =
+      isYear0 &&
+      !isPlaceholder &&
+      modelledAmount !== null &&
+      Math.abs(modelledAmount) > 0.01 &&
+      ctInitState?.status !== "estimated";
+    const isConfirmedCtInitial = Boolean(
+      !isYear0 ||
+      isTransfersMode ||
+      existingBill ||
+      (ctInitState?.status === "confirmed" && (!ctInitState.periodKey || ctInitState.periodKey === periodKey)) ||
+      hasCt19Explicit ||
+      hasCt20Manual
+    );
+    const needsInitialConfirmation = Boolean(!isTransfersMode && isYear0 && !isConfirmedCtInitial);
+    const initialTaxStatus = !isYear0
+      ? null
+      : isConfirmedCtInitial
+        ? "confirmed"
+        : ctInitState?.status === "estimated"
+          ? "estimated"
+          : "unconfigured";
+    const initialTaxBasis = isYear0 ? (existingBill ? "actual_bill" : ctInitState?.basis || null) : null;
     const variance =
       existingBill && modelledAmount !== null
         ? round2(existingBill.actualAmount - modelledAmount)
@@ -789,6 +856,9 @@ export function buildClientTaxObligationPeriods({
       dueFyId: `fy${fyIdx + 2}`,
       isYear0,
       isPlaceholder,
+      needsInitialConfirmation,
+      initialTaxStatus,
+      initialTaxBasis,
       modelledAmount,
       ukTieredAmount,
       taxableProfit,
@@ -1579,6 +1649,31 @@ export async function upsertClientTaxBill({
     forceReapply,
     tki,
   });
+
+  // Mirror confirmed Year 0 Corp Tax / Initial Quarter VAT into `initialTaxState` (covers £0 nil returns too)
+  try {
+    const fyMonths = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
+    const fyStartYm = fyMonths[0]?.ym || "";
+    const dueIdx = fyMonths.findIndex((m) => m?.ym === defaultDueYm);
+    const isInitialCt = taxType === "corp_tax" && fyStartYm && periodEndYm === addMonthsToYm(fyStartYm, -1);
+    const isInitialVat = taxType === "vat" && dueIdx >= 0 && dueIdx < 4;
+    if (isInitialCt || isInitialVat) {
+      const { persistInitialTaxState_ } = await import("./taxSetupService.js");
+      await persistInitialTaxState_({
+        supabase,
+        clientId: sbCtx.clientId,
+        clientName: sbCtx.clientName || clientName || "",
+        corpTaxPatch: isInitialCt
+          ? { periodKey, dueYm: defaultDueYm, status: "confirmed", amount: roundedActual, basis: "actual_bill", updatedAt: nowIso }
+          : null,
+        vatPatches: isInitialVat
+          ? { [periodKey]: { periodKey, dueYm: defaultDueYm, status: "confirmed", amount: roundedActual, basis: "actual_bill", updatedAt: nowIso } }
+          : null,
+      });
+    }
+  } catch {
+    // Non-fatal: `pulse_tax_bills` already persisted
+  }
 
   const dirtyTabs = syncRes.vatPlaceholderTouched ? ["Cash", "VAT"] : ["Cash"];
   await commitDirectRelationalProjectionToEngine_(sbCtx, dirtyTabs, {

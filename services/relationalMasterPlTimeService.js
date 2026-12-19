@@ -40,6 +40,11 @@ import {
   isInvalidPlExpenseLabel,
   normalizePlCategoryKey,
 } from "./utils/plCategoryHelpers.js";
+import {
+  normalizeDepreciationTreatmentConfig,
+  parseFyStartMonth1,
+  resolveMonthlyDepreciationForYm,
+} from "../utils/depreciationTreatmentHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -659,10 +664,31 @@ export async function evaluateRelationalPLCompDirect(
   const a29Fallback = getCell(plComp, 28, 0);
   const depExtraF = extraSumForBucket("depreciation", 3, 0, false);
   const depExtraM = extraSumForBucket("depreciation", 3, 0, true);
+  const depFyStartM1 = parseFyStartMonth1(resolvedTki?.fy_start_date || getCell(ki, 1, 1));
+  const depConfig = normalizeDepreciationTreatmentConfig(cfg?.depreciation_treatment, {
+    plCompSeedColsAtoE: cfg?.pl_comp_meta?.seedColsAtoE || plComp,
+  });
+  const resolvePlCompColYm_ = (mIdx) => {
+    const rawHdr = getCell(plComp, 0, 5 + mIdx);
+    const ser = toSerialOrNull(rawHdr);
+    if (ser !== null && ser > 20000 && ser < 100000) {
+      const ymd = serialToYMD(ser);
+      if (ymd?.year && ymd?.month1) {
+        return `${ymd.year}-${String(ymd.month1).padStart(2, "0")}`;
+      }
+    }
+    const isoMatch = String(rawHdr || "").trim().match(/^(\d{4})-(\d{2})/);
+    if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}`;
+    return "";
+  };
   for (const colStart of [5, 12, 19]) {
     for (let m = 0; m < 6; m++) {
       const c0 = colStart + m;
-      if (gsEq(a28Mode, "As-Is")) {
+      const colYm = resolvePlCompColYm_(m);
+      const effDep = colYm ? resolveMonthlyDepreciationForYm(depConfig, colYm, depFyStartM1) : null;
+      if (effDep?.mode === "fixed_per_month") {
+        setCell(plComp, 28, c0, effDep.monthlyAmount);
+      } else if (effDep?.mode === "as_is" || gsEq(a28Mode, "As-Is")) {
         const extra = colStart === 5 ? depExtraF[m] : colStart === 12 ? depExtraM[m] : (depExtraF[m] + depExtraM[m]);
         const s =
           toNumOrZero(getCell(plComp, 25, c0)) +

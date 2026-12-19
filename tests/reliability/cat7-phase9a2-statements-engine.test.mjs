@@ -262,8 +262,8 @@ test("computeVat & computeCash support Transfers vs Standard tax, R36 bank reset
   const perf = computePerformance({ calcsRollups: calcs, nbToFindResult: nb, outgoingsResult: outg, tenantKeyInfo: tkiStd, fyCalendar });
   const vat = computeVat({ calcsRollups: calcs, outgoingsResult: outg, tenantKeyInfo: tkiStd, fyCalendar });
 
-  // VAT R34 M1=50000 placeholder, M4 = -(2000+2000+2000) = -6000
-  assert.equal(vat.rows.R34[1], 50000);
+  // VAT R34 M1 defaults to 0 (no +50000 sentinel placeholder), M4 = -(2000+2000+2000) = -6000
+  assert.equal(vat.rows.R34[1], 0);
   assert.equal(vat.rows.R34[4], -6000);
 
   const cash = computeCash({
@@ -291,9 +291,9 @@ test("computeVat & computeCash support Transfers vs Standard tax, R36 bank reset
   assert.equal(cash.rows.R45[1], 30000);
   // Semantic formula evaluated in M1: confirmed_cash_in (12000) * 0.1 = 1200
   assert.equal(cash.rows.R29[1], 1200);
-  // Standard corp tax M8 = -1000000, M20 = -FY1 T63
-  assert.equal(cash.rows.R19[8], -1000000);
-  assert.equal(cash.rows.R61[8], -1000000);
+  // Standard corp tax M8 defaults to 0 (no -1000000 sentinel placeholder), M20 = -FY1 T63
+  assert.equal(cash.rows.R19[8], 0);
+  assert.equal(cash.rows.R61[8], 0);
   assert.equal(cash.rows.R19[20], -perf.fyTotals[0].R63);
   assert.equal(cash.rows.R61[20], -perf.fyTotals[0].R63);
 });

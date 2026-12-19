@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef } from "react";
 import Spinner from "../Spinner";
 import DeferredSearchInput from "../DeferredSearchInput";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import DepreciationTreatmentPanel from "../expenses/DepreciationTreatmentPanel";
+import { normalizeDepreciationTreatmentConfig } from "../../utils/depreciationTreatmentHelpers";
 
 const SECTIONS = [
   { key: "cosStaffCosts", label: "CoS staff costs", max: 500, range: "Relational category group", badgeColor: "#DCFCE7", textColor: "#15803D", desc: "Salaries, Wages, Employers NI, Staff Pension, Freelancers" },
@@ -33,6 +35,8 @@ export default function CategoryMappingSuggestionModal({
   const [totalCategories, setTotalCategories] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTab, setActiveTab] = useState("cosStaffCosts");
+  const [depreciationTreatment, setDepreciationTreatment] = useState(() => normalizeDepreciationTreatmentConfig(null));
+  const [fyList, setFyList] = useState([]);
 
   // State: mapped categories grouped by section key
   const [mappings, setMappings] = useState({
@@ -62,6 +66,8 @@ export default function CategoryMappingSuggestionModal({
     setTotalCategories(0);
     setSearchQuery("");
     setActiveTab("cosStaffCosts");
+    setDepreciationTreatment(normalizeDepreciationTreatmentConfig(null));
+    setFyList([]);
     setMappings({
       cosStaffCosts: [],
       nonCosStaffCosts: [],
@@ -123,7 +129,10 @@ export default function CategoryMappingSuggestionModal({
           ignore: result.suggested.ignore || [],
           overheads: result.suggested.overheads || []
         };
-        baselineRef.current = JSON.stringify(nextMappings);
+        const nextDepCfg = normalizeDepreciationTreatmentConfig(result.depreciationTreatment);
+        setDepreciationTreatment(nextDepCfg);
+        setFyList(Array.isArray(result.fyList) ? result.fyList : []);
+        baselineRef.current = JSON.stringify({ mappings: nextMappings, depreciationTreatment: nextDepCfg });
         setMappings(nextMappings);
       }
       setHasPulled(true);
@@ -137,7 +146,7 @@ export default function CategoryMappingSuggestionModal({
   useModalEscape(Boolean(isOpen), onClose, {
     isSaving: Boolean(saving || loading),
     hasUnsavedChanges: Boolean(
-      isOpen && hasPulled && baselineRef.current && JSON.stringify(mappings) !== baselineRef.current
+      isOpen && hasPulled && baselineRef.current && JSON.stringify({ mappings, depreciationTreatment }) !== baselineRef.current
     ),
   });
 
@@ -183,7 +192,8 @@ export default function CategoryMappingSuggestionModal({
         body: JSON.stringify({
           ...(clientId ? { clientId } : {}),
           clientName,
-          mappings
+          mappings,
+          depreciationTreatment,
         })
       });
 
@@ -448,6 +458,18 @@ export default function CategoryMappingSuggestionModal({
               {activeSection.max < 999 && currentList.length > activeSection.max && (
                 <div style={{ padding: "8px 12px", borderRadius: "6px", background: "#FFFBEB", border: "1px solid #FDE68A", color: "#92400E", fontSize: "11px", marginBottom: "10px" }}>
                   ⚠️ Section holds {currentList.length} items, but {isAdmin ? `Master Sheet range ${activeSection.range}` : "this section"} allows a maximum of {activeSection.max}. Please move excess categories to General Overheads or Ignore.
+                </div>
+              )}
+
+              {activeTab === "depreciation" && (
+                <div style={{ marginBottom: "12px" }}>
+                  <DepreciationTreatmentPanel
+                    compact
+                    value={depreciationTreatment}
+                    fyList={fyList}
+                    onChange={setDepreciationTreatment}
+                    disabled={saving}
+                  />
                 </div>
               )}
 

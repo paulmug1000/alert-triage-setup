@@ -43,6 +43,9 @@ import { computeSalariesRollups } from "./calcEngine/salariesCalc.js";
 import { checkEmployeeAdjustmentsSchemaStatus } from "./employeeAdjustmentsSchemaStatus.js";
 import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
 import { assertValidQBRealmId } from "./nativeConnectorUtils.js";
+import { loadClientYeJournalTreatments } from "./yeJournalTreatmentsService.js";
+import { parseFyStartMonth1 } from "../utils/depreciationTreatmentHelpers.js";
+import { computeEffectiveYeJournalDeltasByYm } from "../utils/yeJournalHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -1440,6 +1443,7 @@ export async function evaluateClientAccountingCrossCheck(
     signoffs,
     employeesRes,
     nbToFindRes,
+    yeTreatments,
   ] = await Promise.all([
     loadTenantKeyInfo(ctx.clientId, { supabase: sb }).catch(() => ({})),
     loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({})),
@@ -1578,6 +1582,7 @@ export async function evaluateClientAccountingCrossCheck(
       .maybeSingle()
       .then((r) => r)
       .catch(() => ({ data: null })),
+    loadClientYeJournalTreatments(ctx, { supabase: sb }).catch(() => []),
   ]);
 
   const safeTki = tki || {};
@@ -2176,6 +2181,42 @@ export async function evaluateClientAccountingCrossCheck(
     plAdjByYm[ym].items.push({ accountName: accLabel, amount: amt, bucket: cosPart !== 0 && ohPart === 0 ? "cos" : "overheads" });
   }
 
+  // Year-end / reversing manual journal treatment deltas grouped by YYYY-MM
+  const yeFyStartM1 = parseFyStartMonth1(safeTki?.fy_start_date || "");
+  const yeDeltas = computeEffectiveYeJournalDeltasByYm(yeTreatments || [], { fyStartMonth1: yeFyStartM1 });
+  const yeAdjByYm = createSafeMap_();
+  for (const [ym, catDeltaMap] of Object.entries(yeDeltas?.netPlDeltaByYmAndCat || {})) {
+    if (!ym || PROTOTYPE_KEYS.has(ym) || !catDeltaMap || typeof catDeltaMap !== "object") continue;
+    for (const [nk, rawDelta] of Object.entries(catDeltaMap)) {
+      if (!nk || PROTOTYPE_KEYS.has(nk)) continue;
+      const amt = round2_(toNum_(rawDelta));
+      if (Math.abs(amt) < 0.005) continue;
+      let delPct = 0;
+      if (!useGpNo) {
+        if (Object.prototype.hasOwnProperty.call(outgExpDelPctByNormCat, nk)) {
+          delPct = outgExpDelPctByNormCat[nk];
+        } else if (
+          matchesCategorySet_(nk, otherCosSetTki) ||
+          matchesCategorySet_(nk, passthroughSetTki) ||
+          matchesCategorySet_(nk, contractorSetTki)
+        ) {
+          delPct = 1;
+        }
+      }
+      if (!yeAdjByYm[ym]) {
+        yeAdjByYm[ym] = { total: 0, cosTotal: 0, overheadsTotal: 0, overheadsByNormCat: createSafeMap_() };
+      }
+      const cosPart = round2_(amt * delPct);
+      const ohPart = round2_(amt - cosPart);
+      yeAdjByYm[ym].total = round2_(yeAdjByYm[ym].total + amt);
+      yeAdjByYm[ym].cosTotal = round2_(yeAdjByYm[ym].cosTotal + cosPart);
+      yeAdjByYm[ym].overheadsTotal = round2_(yeAdjByYm[ym].overheadsTotal + ohPart);
+      if (Math.abs(ohPart) >= 0.005) {
+        yeAdjByYm[ym].overheadsByNormCat[nk] = round2_((yeAdjByYm[ym].overheadsByNormCat[nk] || 0) + ohPart);
+      }
+    }
+  }
+
   // Bank closing balances by YYYY-MM
   const pulseBankByYm = createSafeMap_();
   for (const b of bankBalancesRes?.data || []) {
@@ -2330,8 +2371,11 @@ export async function evaluateClientAccountingCrossCheck(
     const reconAdjTotal = round2_(plAdjByYm[ym]?.total || 0);
     const cosAdjTotal = round2_(plAdjByYm[ym]?.cosTotal || 0);
     const ohAdjTotal = round2_(plAdjByYm[ym]?.overheadsTotal || 0);
-    const acctDirectCostsWithAdj = round2_(acctPlDirectCosts + cosAdjTotal);
-    const acctOverheadsWithAdj = round2_(acctPlOverheads + ohAdjTotal);
+    const yeAdjTotal = round2_(yeAdjByYm[ym]?.total || 0);
+    const yeCosDelta = round2_(yeAdjByYm[ym]?.cosTotal || 0);
+    const yeOhDelta = round2_(yeAdjByYm[ym]?.overheadsTotal || 0);
+    const acctDirectCostsWithAdj = round2_(acctPlDirectCosts + cosAdjTotal + yeCosDelta);
+    const acctOverheadsWithAdj = round2_(acctPlOverheads + ohAdjTotal + yeOhDelta);
 
     const computedAcctOpProfit = round2_(acctPlRevenue - acctPlDirectCosts - acctPlStaffTotal - acctPlOverheads);
     const computedAcctNetProfit = hasPl
@@ -2354,7 +2398,7 @@ export async function evaluateClientAccountingCrossCheck(
     const commissionPhasingBridge = round2_(-outgCommPhasingOh - empCommPhasingDelta);
     const pulseStructuralDeductions = round2_(-(pulseDivsInPl + pulseDepreciation + pulseMakingUpCos));
     const expectedPulseOpProfit = hasPl
-      ? round2_(computedAcctOpProfit + revPhasingShift + cosPhasingShift + subcontractorPhasingShift + commissionPhasingBridge - reconAdjTotal + pulseStructuralDeductions)
+      ? round2_(computedAcctOpProfit + revPhasingShift + cosPhasingShift + subcontractorPhasingShift + commissionPhasingBridge - reconAdjTotal - yeAdjTotal + pulseStructuralDeductions)
       : 0;
 
     // Drill-down: job-level revenue phasing breakdown
@@ -2386,24 +2430,28 @@ export async function evaluateClientAccountingCrossCheck(
     const pulseCats = outgExpByYmCat[ym] || createSafeMap_();
     const acctCats = pl?.categoryAmounts || createSafeMap_();
     const reconOhCats = plAdjByYm[ym]?.overheadsByNormCat || createSafeMap_();
+    const yeOhCats = yeAdjByYm[ym]?.overheadsByNormCat || createSafeMap_();
     const allCatKeys = new Set([
       ...Object.keys(pulseCats),
       ...Object.keys(acctCats),
       ...Object.keys(reconOhCats),
+      ...Object.keys(yeOhCats),
     ]);
     const overheadCategoryRows = [];
     for (const ck of allCatKeys) {
       const pAmt = round2_(pulseCats[ck]?.amount || 0);
       const aPlAmt = round2_(acctCats[ck]?.amount || 0);
       const rAdjAmt = round2_(reconOhCats[ck]?.amount || 0);
-      const aCombinedAmt = round2_(aPlAmt + rAdjAmt);
+      const yAdjAmt = round2_(yeOhCats[ck] || 0);
+      const aCombinedAmt = round2_(aPlAmt + rAdjAmt + yAdjAmt);
       const diff = round2_(pAmt - aCombinedAmt);
-      if (Math.abs(pAmt) > 0.01 || Math.abs(aPlAmt) > 0.01 || Math.abs(rAdjAmt) > 0.01) {
+      if (Math.abs(pAmt) > 0.01 || Math.abs(aPlAmt) > 0.01 || Math.abs(rAdjAmt) > 0.01 || Math.abs(yAdjAmt) > 0.01) {
         overheadCategoryRows.push({
           category: pulseCats[ck]?.name || acctCats[ck]?.name || reconOhCats[ck]?.name || ck,
           pulseAmount: pAmt,
           accountingPlAmount: aPlAmt,
           reconAdjustmentAmount: rAdjAmt,
+          yeJournalAdjustmentAmount: yAdjAmt,
           accountingAmount: aCombinedAmt,
           variance: diff,
         });

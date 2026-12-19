@@ -75,7 +75,7 @@ export default async function handler(req, res) {
       return res.status(403).json({ success: false, error: "Read-only session cannot modify category mappings." });
     }
     const reqClientId = String(req.body?.clientId || "").trim();
-    let { clientName = "", masterSheetId = "", mappings } = req.body || {};
+    let { clientName = "", masterSheetId = "", mappings, depreciationTreatment = null } = req.body || {};
     if ((!reqClientId && !clientName) || !mappings) {
       return res.status(400).json({ success: false, error: "Missing required clientId/clientName or mappings payload." });
     }
@@ -93,7 +93,14 @@ export default async function handler(req, res) {
     }
 
     try {
-      const result = await applyCategoryMappings({ clientName, masterSheetId, mappings });
+      const result = await applyCategoryMappings({
+        clientName,
+        masterSheetId,
+        mappings,
+        ...(depreciationTreatment && typeof depreciationTreatment === "object" && !Array.isArray(depreciationTreatment)
+          ? { depreciationTreatment }
+          : {}),
+      });
       return res.status(200).json(result);
     } catch (err) {
       console.error("POST /api/setup/suggest-category-mappings error:", err);

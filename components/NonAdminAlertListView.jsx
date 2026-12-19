@@ -65,6 +65,7 @@ export default function NonAdminAlertListView({
   onViewExpenseDetails,
   onDeleteInvoice,
   onDeleteExpense,
+  onReviewYeJournals,
   proactiveBulkMode = false,
   proactiveBulkSelected = new Set(),
   setProactiveBulkSelected,
@@ -1479,9 +1480,70 @@ export default function NonAdminAlertListView({
                                   )}
                                 </div>
                               )}
+                              {typeof onReviewYeJournals === "function" && (() => {
+                                const ymMatch = String(alert.heading || alert.title || alert.detail || "").match(/\b(\d{4}-\d{2})\b/);
+                                const isYe = /journal/i.test(String(alert.detail || ""));
+                                if (!ymMatch && !isYe) return null;
+                                return (
+                                  <div style={{ marginTop: "6px" }}>
+                                    <button
+                                      type="button"
+                                      onClick={() => onReviewYeJournals({
+                                        clientId: alert.metadata?.clientId || selectedClient?.clientId || "",
+                                        clientName: alert.clientName || selectedClient?.clientName || "",
+                                        focusPeriodYm: ymMatch ? ymMatch[1] : "",
+                                        alertKey: "",
+                                        rowIndex: null,
+                                      })}
+                                      style={{
+                                        padding: "5px 10px",
+                                        borderRadius: "6px",
+                                        border: "1px solid #023f98",
+                                        background: "#EFF6FF",
+                                        color: "#023f98",
+                                        fontSize: "12px",
+                                        fontWeight: 600,
+                                        cursor: "pointer",
+                                      }}
+                                    >
+                                      Review year-end journal lines
+                                    </button>
+                                  </div>
+                                );
+                              })()}
                             </div>
                           );
                         })()}
+
+                        {alert.alertType === "ye_journal_review" && typeof onReviewYeJournals === "function" && (
+                          <div style={{ fontSize: "12px", color: "#475569", display: "flex", flexDirection: "column", gap: "8px", marginTop: "4px" }}>
+                            <div>{sanitizeSpreadsheetTerms(String(alert.detail || ""))}</div>
+                            <div>
+                              <button
+                                type="button"
+                                onClick={() => onReviewYeJournals({
+                                  clientId: alert.metadata?.clientId || selectedClient?.clientId || "",
+                                  clientName: alert.clientName || selectedClient?.clientName || "",
+                                  focusPeriodYm: alert.metadata?.periodYm || "",
+                                  alertKey: alert.alertKey || "",
+                                  rowIndex: alert.rowIndex ?? null,
+                                })}
+                                style={{
+                                  padding: "6px 12px",
+                                  borderRadius: "6px",
+                                  border: "none",
+                                  background: "#023f98",
+                                  color: "#FFFFFF",
+                                  fontSize: "12px",
+                                  fontWeight: 600,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                Review journal lines
+                              </button>
+                            </div>
+                          </div>
+                        )}
 
                         {alert.alertType === "unmapped_pl_category" && (() => {
                           const catName = alert.metadata?.categoryName || alert.metadata?.cleanName || alert.heading;
@@ -2387,10 +2449,10 @@ export default function NonAdminAlertListView({
 
                         {alert.alertType === "unconfigured_initial_tax_placeholder" && (
                           <div style={{ fontSize: "12px", color: "#334155", marginTop: "4px", marginBottom: "6px", display: "flex", flexDirection: "column", gap: "6px" }}>
-                            <div>{sanitizeSpreadsheetTerms(alert.detail || "Initial onboarding tax placeholder figures are still present in the cashflow forecast.")}</div>
+                            <div>{sanitizeSpreadsheetTerms(alert.detail || "Initial tax estimates need confirmation with an actual bill or best estimate.")}</div>
                             <div>
                               <a
-                                href="/pma?nav=setup"
+                                href={m.taxesUrl || alert.taxesUrl || `/pma?nav=taxes&client=${encodeURIComponent(alert.clientName || selectedClient?.clientName || "")}`}
                                 style={{
                                   display: "inline-block",
                                   padding: "4px 10px",
@@ -2402,7 +2464,7 @@ export default function NonAdminAlertListView({
                                   textDecoration: "none",
                                 }}
                               >
-                                Open initial tax setup
+                                Review tax bills and estimates
                               </a>
                             </div>
                           </div>

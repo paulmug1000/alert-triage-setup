@@ -1067,7 +1067,7 @@ function extractCashStaticMeta_(existingCashRows = [], cashAdjustments = [], cal
 }
 
 function extractVatInitialOverrides_(vatRows = [], vatQIdx, { windowOffsetMonths = 0, statementInputs = null, fyCalendar = null } = {}) {
-  // Capture manual starting-quarter VAT payments (`m < 4`, e.g. client-specific historical balance replacing £50,000 placeholder)
+  // Capture manual starting-quarter VAT payments (`m < 4`, ignoring any residual legacy 50,000 placeholder)
   const overrides = {};
   const byR = new Map(vatRows.map((r) => [Number(r.row_index), r]));
   const siVat = statementInputs?.vatInitialOverridesByYm;
@@ -1086,8 +1086,8 @@ function extractVatInitialOverrides_(vatRows = [], vatQIdx, { windowOffsetMonths
       const raw = fy0Arr[m];
       if (raw === "" || raw === null || raw === undefined) continue;
       const val = toNumOrZero(raw);
-      const expectedDefault = vatQIdx === (m % 3) + 1 ? 50000 : 0;
-      if (Math.abs(val - expectedDefault) > 0.01) {
+      if (Math.abs(val - 50000) < 0.01 && vatQIdx === (m % 3) + 1) continue;
+      if (Math.abs(val) > 0.01) {
         overrides[`${rNum}:${m}`] = val;
       }
     }

@@ -419,6 +419,14 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     orderBy: [{ col: "signed_off_at", ascending: false }],
     searchCols: ["period_ym", "check_domain", "item_key", "reason_tag", "signed_off_by"],
   }),
+  pulse_ye_journal_treatments: Object.freeze({
+    group: "External ingestion & comparisons",
+    scope: "client_id",
+    label: "Year-end journal treatments",
+    cols: "id, client_id, period_ym, fy_start_ym, period_role, journal_id, doc_number, account_name, pl_bucket, signed_net_amount, treatment, is_adjusting, decided_by, decided_at, updated_at",
+    orderBy: [{ col: "period_ym", ascending: false }, { col: "journal_id", ascending: true }],
+    searchCols: ["period_ym", "doc_number", "account_name", "narration", "treatment"],
+  }),
   pulse_crm_overrides: Object.freeze({
     group: "External ingestion & comparisons",
     scope: "client_id",

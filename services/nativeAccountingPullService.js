@@ -2139,7 +2139,14 @@ export function buildQBBillDetails_({
   const computedLineNet =
     totalLineNet !== null && totalLineNet !== undefined
       ? Number(totalLineNet) || 0
-      : expenseLines.reduce((s, l) => s + (isDeposit ? -(Number(l.Amount) || 0) : Number(l.Amount) || 0), 0);
+      : expenseLines.reduce(
+          (s, l) =>
+            s +
+            (isDeposit || isQBJournalCreditLine_(l)
+              ? -(Number(l.Amount) || 0)
+              : Number(l.Amount) || 0),
+          0
+        );
   const computedTotalTax =
     totalTax !== null && totalTax !== undefined
       ? Number(totalTax) || 0
@@ -2219,7 +2226,10 @@ export function buildQBBillDetails_({
 
     const accountCode = acctRef?.value ? lookupAccountCode(acctRef.value, acctRef.name) : "";
     const accountName = String(acctRef?.name || itemName || "").trim();
-    const rawLineAmt = isDeposit ? -(Number(l.Amount) || 0) : Number(l.Amount) || 0;
+    const rawLineAmt =
+      isDeposit || isQBJournalCreditLine_(l)
+        ? -(Number(l.Amount) || 0)
+        : Number(l.Amount) || 0;
     const net = round2(rawLineAmt * effectiveCreditRatio);
     let vat = 0;
     if (computedTotalTax !== 0) {
@@ -2330,11 +2340,25 @@ export function buildQBBillDetails_({
   };
 }
 
+function isQBJournalCreditLine_(line) {
+  return (
+    line?.DetailType === "JournalEntryLineDetail" &&
+    String(line?.JournalEntryLineDetail?.PostingType || "").trim().toLowerCase() === "credit"
+  );
+}
+
 function makeIdsUnique_(rows, rowMetaWeakMap = null, metaByExternalId = null) {
   const idCounts = Object.create(null);
   const idIndex = 8;
   return rows.map((row) => {
     const out = [...row];
+    if (row?._journalMeta) {
+      Object.defineProperty(out, "_journalMeta", {
+        value: row._journalMeta,
+        enumerable: false,
+        configurable: true,
+      });
+    }
     const id = out[idIndex];
     if (idCounts[id]) {
       idCounts[id]++;
@@ -2855,6 +2879,21 @@ async function fetchXeroCostTransactions_({
                 gross,
                 mjDateStr,
               ];
+              Object.defineProperty(rowArr, "_journalMeta", {
+                value: {
+                  isManualJournal: true,
+                  tool: "xero",
+                  journalId: String(mj.ManualJournalID || "").trim(),
+                  docNumber: String(mj.ManualJournalID || "").trim().slice(0, 8),
+                  narration: String(mj.Narration || "").trim(),
+                  lineDescription: String(line.Description || "").trim(),
+                  lineId: String(line.JournalLineID || "").trim(),
+                  isAdjusting: false,
+                  txnDate: mjDateStr,
+                },
+                enumerable: false,
+                configurable: true,
+              });
               if (rowMetaWeakMap) {
                 rowMetaWeakMap.set(rowArr, {
                   entityType: "ManualJournal",
@@ -3002,10 +3041,13 @@ async function fetchQBCostTransactions_({
       for (const l of item.Line || []) {
         if (
           l.DetailType === "AccountBasedExpenseLineDetail" ||
-          l.DetailType === "ItemBasedExpenseLineDetail" ||
-          l.DetailType === "JournalEntryLineDetail"
+          l.DetailType === "ItemBasedExpenseLineDetail"
         ) {
           totalLineNet += l.Amount || 0;
+        } else if (l.DetailType === "JournalEntryLineDetail") {
+          totalLineNet += isQBJournalCreditLine_(l)
+            ? -(parseFloat(l.Amount) || 0)
+            : (parseFloat(l.Amount) || 0);
         } else if (
           isDeposit &&
           l.DetailType === "DepositLineDetail" &&
@@ -3075,7 +3117,12 @@ async function fetchQBCostTransactions_({
           const shouldInclude = fetchAllExpenses || (targetCodes && targetCodes.includes(matchedCode)) || isItemBased;
           if (!shouldInclude) continue;
 
-          const rawLineNet = isDeposit ? -(parseFloat(line.Amount) || 0) : line.Amount || 0;
+          const rawAmtNum = parseFloat(line.Amount) || 0;
+          const rawLineNet = isDeposit
+            ? -rawAmtNum
+            : isQBJournalCreditLine_(line)
+              ? -rawAmtNum
+              : rawAmtNum;
           if (isDeposit && Math.abs(rawLineNet) < 0.001) continue;
           const net = Math.round(rawLineNet * creditRatio * 100) / 100;
           const lineTaxCodeId = String(
@@ -3142,6 +3189,24 @@ async function fetchQBCostTransactions_({
             basePaid,
             dueDateStr,
           ];
+          if (type === "Journal") {
+            Object.defineProperty(rowArr, "_journalMeta", {
+              value: {
+                isManualJournal: true,
+                tool: "quickbooks",
+                journalId: String(item.Id || "").trim(),
+                docNumber: String(item.DocNumber || item.Id || "").trim(),
+                narration: String(item.PrivateNote || "").trim(),
+                lineDescription: String(line.Description || "").trim(),
+                lineId: String(line.Id || "").trim(),
+                postingType: String(line.JournalEntryLineDetail?.PostingType || "").trim(),
+                isAdjusting: Boolean(item.Adjustment),
+                txnDate: String(item.TxnDate || "").split("T")[0],
+              },
+              enumerable: false,
+              configurable: true,
+            });
+          }
           if (rowMetaWeakMap) {
             const normalizedEntityType = type === "Journal" ? "JournalEntry" : type;
             rowMetaWeakMap.set(rowArr, {
@@ -5908,5 +5973,245 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
     dashboardData,
     rechargedExpenseItems,
     appRowsCount: appData.length,
+  };
+}
+
+/**
+ * Targeted live fetcher for manual journals (`JournalEntry` in QuickBooks,
+ * `ManualJournal` in Xero) restricted to specific FY-boundary `YYYY-MM` months
+ * (Month 12 / Month 1). Gracefully returns empty list when disconnected.
+ */
+export async function fetchTargetedBoundaryManualJournals(
+  ctx,
+  { targetYms = [], fetchImpl = null, sleepImpl = null, tokenOverride = null, keyInfoOverride = null } = {}
+) {
+  const cleanYms = [...new Set((Array.isArray(targetYms) ? targetYms : []).map((y) => String(y || "").trim()).filter((y) => /^\d{4}-\d{2}$/.test(y)))].sort();
+  if (cleanYms.length === 0) {
+    return { success: true, tool: "", journals: [], warning: "" };
+  }
+
+  const ymSet = new Set(cleanYms);
+  const firstYm = cleanYms[0];
+  const lastYm = cleanYms[cleanYms.length - 1];
+  const [lastY, lastM] = lastYm.split("-").map(Number);
+  const lastDayNum = new Date(Date.UTC(lastY, lastM, 0)).getUTCDate();
+  const minStart = `${firstYm}-01`;
+  const maxEnd = `${lastYm}-${String(lastDayNum).padStart(2, "0")}`;
+
+  const state = await loadConnectorContextState(ctx, keyInfoOverride);
+  const tki = state.tki || null;
+  const hasExplicitKeyInfo = Array.isArray(keyInfoOverride) && keyInfoOverride.length > 0;
+  const tool = normalizeAccountingToolName_(
+    hasExplicitKeyInfo ? readKeyInfoCellRaw(keyInfoOverride, "Q4", "None") : String(tki?.accounting_tool || "None")
+  );
+  if (tool !== "xero" && tool !== "quickbooks") {
+    return { success: false, tool, journals: [], warning: "No Xero or QuickBooks accounting connection configured." };
+  }
+
+  let auth;
+  try {
+    auth = await resolveAccountingAuth_(
+      ctx,
+      { tki, keyInfoOverride: hasExplicitKeyInfo ? keyInfoOverride : null },
+      tool,
+      tokenOverride
+    );
+  } catch (err) {
+    return {
+      success: false,
+      tool,
+      journals: [],
+      warning: err?.message || "Accounting connection token unavailable.",
+    };
+  }
+
+  const sleeper = typeof sleepImpl === "function" ? sleepImpl : defaultSleepMs;
+  const journals = [];
+  const warnings = [];
+
+  if (tool === "quickbooks") {
+    const safeRealmId = assertValidQBRealmId(auth.tenantOrRealmId);
+    const headers = { Authorization: `Bearer ${auth.accessToken}`, Accept: "application/json" };
+
+    const accountTypeById = new Map();
+    const accQuery = "SELECT Id, Name, AcctNum, AccountType FROM Account MAXRESULTS 1000";
+    const accRes = await fetchQuickBooksWithRetry_(
+      `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(accQuery)}`,
+      { headers },
+      { label: "QB Accounts (YE Journals)", fetchImpl, sleepImpl: sleeper }
+    );
+    if (accRes.ok) {
+      for (const a of accRes.json?.QueryResponse?.Account || []) {
+        if (a?.Id) {
+          accountTypeById.set(String(a.Id), {
+            name: String(a.Name || "").trim(),
+            acctNum: String(a.AcctNum || "").trim(),
+            accountType: String(a.AccountType || "").trim(),
+          });
+        }
+      }
+    } else {
+      warnings.push(`QuickBooks accounts lookup returned HTTP ${accRes.status}.`);
+    }
+
+    const pageSize = 500;
+    let startPos = 1;
+    for (let p = 0; p < 10; p++) {
+      const sql = `SELECT * FROM JournalEntry WHERE TxnDate >= '${minStart}' AND TxnDate <= '${maxEnd}' STARTPOSITION ${startPos} MAXRESULTS ${pageSize}`;
+      const jeRes = await fetchQuickBooksWithRetry_(
+        `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(sql)}&minorversion=65`,
+        { headers },
+        { label: `QB JournalEntry p${p + 1} (YE)`, fetchImpl, sleepImpl: sleeper }
+      );
+      if (!jeRes.ok) {
+        warnings.push(`QuickBooks manual journals lookup returned HTTP ${jeRes.status}.`);
+        break;
+      }
+      const pageItems = jeRes.json?.QueryResponse?.JournalEntry || [];
+      for (const item of pageItems) {
+        const txnDate = String(item.TxnDate || "").split("T")[0];
+        const ym = txnDate.slice(0, 7);
+        if (!ymSet.has(ym)) continue;
+        const rate = parseFloat(item.ExchangeRate);
+        const fx = Number.isFinite(rate) && rate > 0 ? rate : 1;
+        const lines = [];
+        for (const l of item.Line || []) {
+          if (l?.DetailType !== "JournalEntryLineDetail") continue;
+          const det = l.JournalEntryLineDetail || {};
+          const accId = String(det.AccountRef?.value || "").trim();
+          const accMeta = accId ? accountTypeById.get(accId) : null;
+          const accName = String(det.AccountRef?.name || accMeta?.name || "").trim();
+          if (!accName) continue;
+          const rawAmt = parseFloat(l.Amount) || 0;
+          const isCredit = String(det.PostingType || "").trim().toLowerCase() === "credit";
+          const signedNet = round2_((isCredit ? -rawAmt : rawAmt) * fx);
+          if (Math.abs(signedNet) < 0.005) continue;
+          lines.push({
+            lineId: String(l.Id || "").trim(),
+            accountName: accName,
+            accountCode: accMeta?.acctNum || "",
+            accountType: accMeta?.accountType || "",
+            postingType: String(det.PostingType || "").trim(),
+            lineDescription: String(l.Description || "").trim(),
+            signedNetAmount: signedNet,
+            vatAmount: 0,
+            isPlAccount: /^(Income|Other Income|Expense|Other Expense|Cost of Goods Sold)$/i.test(accMeta?.accountType || ""),
+          });
+        }
+        if (lines.length === 0) continue;
+        journals.push({
+          tool: "quickbooks",
+          journalId: String(item.Id || "").trim(),
+          docNumber: String(item.DocNumber || item.Id || "").trim(),
+          txnDate,
+          periodYm: ym,
+          narration: String(item.PrivateNote || "").trim(),
+          isAdjusting: Boolean(item.Adjustment),
+          lines,
+        });
+      }
+      if (pageItems.length < pageSize) break;
+      startPos += pageItems.length;
+      await sleeper(100);
+    }
+  } else if (tool === "xero") {
+    const headers = {
+      Authorization: `Bearer ${auth.accessToken}`,
+      "xero-tenant-id": auth.tenantOrRealmId,
+      Accept: "application/json",
+    };
+
+    const accByCode = new Map();
+    const accRes = await fetchXeroWithRetry_(
+      "https://api.xero.com/api.xro/2.0/Accounts",
+      { headers },
+      { label: "Xero Accounts (YE Journals)", fetchImpl, sleepImpl: sleeper }
+    );
+    if (accRes.ok) {
+      for (const a of accRes.json?.Accounts || []) {
+        const code = String(a?.Code || "").trim();
+        if (code) {
+          accByCode.set(code, {
+            name: String(a.Name || "").trim(),
+            accountClass: String(a.Class || "").trim(),
+            accountType: String(a.Type || "").trim(),
+          });
+        }
+      }
+    } else {
+      warnings.push(`Xero accounts lookup returned HTTP ${accRes.status}.`);
+    }
+
+    const [sy, sm, sd] = minStart.split("-").map(Number);
+    const [ey, em, ed] = maxEnd.split("-").map(Number);
+    const jnlWhere = `Status=="POSTED" AND Date>=DateTime(${sy},${sm},${sd}) AND Date<=DateTime(${ey},${em},${ed})`;
+    for (let page = 1; page <= 10; page++) {
+      if (page > 1) await sleeper(250);
+      const jnlUrl = `https://api.xero.com/api.xro/2.0/ManualJournals?where=${encodeURIComponent(jnlWhere)}&page=${page}`;
+      const jnlRes = await fetchXeroWithRetry_(
+        jnlUrl,
+        { headers },
+        { label: `Xero ManualJournals p${page} (YE)`, fetchImpl, sleepImpl: sleeper }
+      );
+      if (jnlRes.status === 401 || jnlRes.status === 403) {
+        warnings.push("Xero connection lacks manual journal read permission (accounting.journals.read).");
+        break;
+      }
+      if (!jnlRes.ok) {
+        warnings.push(`Xero manual journals lookup returned HTTP ${jnlRes.status}.`);
+        break;
+      }
+      const list = jnlRes.json?.ManualJournals || [];
+      for (const mj of list) {
+        let txnDate = "";
+        if (mj.Date) {
+          const dm = String(mj.Date).match(/-?\d+/);
+          if (dm) txnDate = new Date(parseInt(dm[0], 10)).toISOString().split("T")[0];
+        }
+        if (!txnDate) txnDate = String(mj.DateString || "").split("T")[0];
+        const ym = txnDate.slice(0, 7);
+        if (!ymSet.has(ym)) continue;
+        const lines = [];
+        for (const l of mj.JournalLines || mj.Lines || []) {
+          const code = String(l.AccountCode || "").trim();
+          const accMeta = code ? accByCode.get(code) : null;
+          const accName = String(l.AccountName || accMeta?.name || code || "").trim();
+          if (!accName) continue;
+          const signedNet = round2_(parseFloat(l.LineAmount) || 0);
+          if (Math.abs(signedNet) < 0.005) continue;
+          const accClass = String(accMeta?.accountClass || "").toUpperCase();
+          lines.push({
+            lineId: String(l.JournalLineID || "").trim(),
+            accountName: accName,
+            accountCode: code,
+            accountType: accMeta?.accountType || accClass,
+            postingType: signedNet >= 0 ? "Debit" : "Credit",
+            lineDescription: String(l.Description || "").trim(),
+            signedNetAmount: signedNet,
+            vatAmount: round2_(parseFloat(l.TaxAmount) || 0),
+            isPlAccount: accClass === "EXPENSE" || accClass === "DIRECTCOSTS" || accClass === "OVERHEADS" || accClass === "REVENUE",
+          });
+        }
+        if (lines.length === 0) continue;
+        journals.push({
+          tool: "xero",
+          journalId: String(mj.ManualJournalID || "").trim(),
+          docNumber: String(mj.ManualJournalID || "").trim().slice(0, 8),
+          txnDate,
+          periodYm: ym,
+          narration: String(mj.Narration || "").trim(),
+          isAdjusting: false,
+          lines,
+        });
+      }
+      if (list.length < 100) break;
+    }
+  }
+
+  return {
+    success: true,
+    tool,
+    journals,
+    warning: warnings.join(" ").trim(),
   };
 }

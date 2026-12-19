@@ -72,6 +72,7 @@ export default async function handler(req, res) {
     outgoingsMonths,
     expenseItems,
     depreciationItem,
+    depreciationTreatment,
     nonOpIncomeItems,
     nonOpExpenseItems,
     contractors,
@@ -168,6 +169,9 @@ export default async function handler(req, res) {
         outgoingsMonths,
         expenseItems,
         depreciationItem,
+        ...(depreciationTreatment && typeof depreciationTreatment === "object" && !Array.isArray(depreciationTreatment)
+          ? { depreciationTreatment }
+          : {}),
         nonOpIncomeItems,
         nonOpExpenseItems,
         contractors,

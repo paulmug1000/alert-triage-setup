@@ -2489,7 +2489,7 @@ export async function reprojectTenantBridgeInputsForCalendarChange({
         nextCashOrigins[originKey] = origin;
       } else if (isCanonicalCash && inTarget && !adj.cell_note) {
         if ((Number(adj.sheet_row_num) === 19 || Number(adj.sheet_row_num) === 61) && nextColIdx === 9) {
-          nextFormula = shifted.shiftedFormula.replace(/,-Performance!\$[A-Z]+\$63\)/i, ",-1000000)");
+          nextFormula = shifted.shiftedFormula.replace(/,-Performance!\$[A-Z]+\$63\)/i, ",0)");
           nextSemFormula = "";
           origin.lastProjectedFormula = nextFormula;
           nextCashOrigins[originKey] = origin;

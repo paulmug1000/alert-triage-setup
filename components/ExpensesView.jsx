@@ -7,6 +7,7 @@ import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import YeJournalReviewModal from "./expenses/YeJournalReviewModal";
 
 export {
   getExpRowKey,
@@ -249,6 +250,37 @@ export default function ExpensesView({
 
   const activeClientId = getClientId(selectedClient);
   const [headerActionsEl, setHeaderActionsEl] = useState(null);
+  const [yeJournalSummary, setYeJournalSummary] = useState({ pendingCount: 0, unreviewedCount: 0 });
+  const [yeModalOpen, setYeModalOpen] = useState(false);
+  const [yeModalInitialTab, setYeModalInitialTab] = useState("journals");
+
+  const loadYeJournalSummary = useCallback(async () => {
+    const cid = activeClientId;
+    const cName = selectedClient?.clientName || "";
+    if (!cid && !cName) {
+      setYeJournalSummary({ pendingCount: 0, unreviewedCount: 0 });
+      return;
+    }
+    try {
+      const qs = new URLSearchParams();
+      if (cid) qs.set("clientId", cid);
+      if (cName) qs.set("clientName", cName);
+      const res = await fetch(`/api/pma/ye-journals?${qs.toString()}`);
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        setYeJournalSummary({
+          pendingCount: Number(data.pendingLineCount) || 0,
+          unreviewedCount: Number(data.unreviewedLineCount) || 0,
+        });
+      }
+    } catch {
+      // Non-fatal badge fetch
+    }
+  }, [activeClientId, selectedClient?.clientName]);
+
+  useEffect(() => {
+    loadYeJournalSummary();
+  }, [loadYeJournalSummary]);
 
   return (
     <div className="pma-expenses-page-container" style={{ maxWidth: "1400px", margin: "0 auto", padding: "20px 16px 110px" }}>
@@ -309,6 +341,71 @@ export default function ExpensesView({
             marginLeft: "auto",
           }}
         >
+          {selectedClient && !isReadOnly && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setYeModalInitialTab("journals");
+                  setYeModalOpen(true);
+                }}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  padding: "6px 12px",
+                  borderRadius: "6px",
+                  border: yeJournalSummary.pendingCount > 0 ? "1px solid #F59E0B" : "1px solid #cbd5e1",
+                  background: yeJournalSummary.pendingCount > 0 ? "#FFFBEB" : "#ffffff",
+                  color: yeJournalSummary.pendingCount > 0 ? "#92400E" : "#334155",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                <span>Year-end journals</span>
+                {(yeJournalSummary.pendingCount > 0 || yeJournalSummary.unreviewedCount > 0) && (
+                  <span
+                    style={{
+                      padding: "1px 6px",
+                      borderRadius: "999px",
+                      fontSize: "10px",
+                      fontWeight: 700,
+                      background: yeJournalSummary.pendingCount > 0 ? "#F59E0B" : "#E2E8F0",
+                      color: yeJournalSummary.pendingCount > 0 ? "#FFFFFF" : "#334155",
+                    }}
+                  >
+                    {yeJournalSummary.pendingCount > 0
+                      ? `${yeJournalSummary.pendingCount} held`
+                      : `${yeJournalSummary.unreviewedCount} unreviewed`}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setYeModalInitialTab("depreciation");
+                  setYeModalOpen(true);
+                }}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  padding: "6px 12px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#334155",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Depreciation
+              </button>
+            </>
+          )}
           <div
             ref={setHeaderActionsEl}
             data-pma-header-actions="true"
@@ -316,6 +413,48 @@ export default function ExpensesView({
           />
         </div>
       </div>
+
+      {selectedClient && !isReadOnly && yeJournalSummary.pendingCount > 0 && (
+        <div
+          style={{
+            marginBottom: "14px",
+            padding: "11px 14px",
+            borderRadius: "8px",
+            background: "#FFFBEB",
+            border: "1px solid #FCD34D",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "12px",
+            flexWrap: "wrap",
+          }}
+        >
+          <div style={{ fontSize: "13px", color: "#92400E" }}>
+            <strong>{yeJournalSummary.pendingCount} year-end or opening manual journal line{yeJournalSummary.pendingCount === 1 ? "" : "s"}</strong>{" "}
+            {yeJournalSummary.pendingCount === 1 ? "is" : "are"} currently held out of expenses pending review.
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setYeModalInitialTab("journals");
+              setYeModalOpen(true);
+            }}
+            style={{
+              padding: "6px 12px",
+              borderRadius: "6px",
+              border: "1px solid #D97706",
+              background: "#D97706",
+              color: "#FFFFFF",
+              fontSize: "12px",
+              fontWeight: 600,
+              cursor: "pointer",
+              whiteSpace: "nowrap",
+            }}
+          >
+            Review journal lines
+          </button>
+        </div>
+      )}
 
       {!selectedClient && (
         <EditClientSelector
@@ -351,6 +490,21 @@ export default function ExpensesView({
           />
         </PulseNotesProvider>
       ))}
+
+      {selectedClient && (
+        <YeJournalReviewModal
+          isOpen={yeModalOpen}
+          onClose={() => setYeModalOpen(false)}
+          clientId={activeClientId}
+          clientName={selectedClient.clientName || ""}
+          currencySymbol={keyData?.currencySymbol || selectedClient?.currencySymbol || "£"}
+          initialTab={yeModalInitialTab}
+          onSaved={() => {
+            loadYeJournalSummary();
+            handleRefresh?.();
+          }}
+        />
+      )}
     </div>
   );
 }

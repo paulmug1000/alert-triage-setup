@@ -10,6 +10,12 @@ import {
   roundToNearest50,
 } from "../../utils/starterPlCalc";
 import { handleAlwaysRenderedGridKeyDown } from "../../utils/spreadsheetNav";
+import DepreciationTreatmentPanel from "../expenses/DepreciationTreatmentPanel";
+import {
+  normalizeDepreciationTreatmentConfig,
+  parseFyStartMonth1,
+  resolveMonthlyDepreciationForYm,
+} from "../../utils/depreciationTreatmentHelpers";
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -85,6 +91,9 @@ export default function StarterPlModal({
   // Editable sections state
   const [expenseItems, setExpenseItems] = useState([]);
   const [depreciationItem, setDepreciationItem] = useState(null);
+  const [depreciationTreatment, setDepreciationTreatment] = useState(() => normalizeDepreciationTreatmentConfig(null));
+  const [fyList, setFyList] = useState([]);
+  const [suggestedMonthlyDepreciation, setSuggestedMonthlyDepreciation] = useState(0);
   const [nonOpIncomeItems, setNonOpIncomeItems] = useState([]);
   const [nonOpExpenseItems, setNonOpExpenseItems] = useState([]);
 
@@ -172,6 +181,9 @@ export default function StarterPlModal({
       ? String(round2(payload.dividends.forecastDefaultAmount))
       : "";
 
+    const nextDepCfg = normalizeDepreciationTreatmentConfig(payload?.depreciationTreatment);
+    const nextFyList = Array.isArray(payload?.fyList) ? payload.fyList : [];
+    const nextSuggestedDep = Number(payload?.suggestedMonthlyDepreciation) || 0;
     setCheckedMonthKeys(defaultChecked);
     setForecastBasis("trailing12");
     setConfirmOverwrite(nextConfirmOverwrite);
@@ -180,6 +192,9 @@ export default function StarterPlModal({
     setHistoryVendorId("");
     setExpenseItems(nextExpenseItems);
     setDepreciationItem(nextDepreciationItem);
+    setDepreciationTreatment(nextDepCfg);
+    setFyList(nextFyList);
+    setSuggestedMonthlyDepreciation(nextSuggestedDep);
     setNonOpIncomeItems(nextNonOpIncomeItems);
     setNonOpExpenseItems(nextNonOpExpenseItems);
     setContractors(nextContractors);
@@ -196,6 +211,7 @@ export default function StarterPlModal({
       forecastBasis: "trailing12",
       expenseItems: nextExpenseItems,
       depreciationItem: nextDepreciationItem,
+      depreciationTreatment: nextDepCfg,
       nonOpIncomeItems: nextNonOpIncomeItems,
       nonOpExpenseItems: nextNonOpExpenseItems,
       mappingSelections: {},
@@ -810,6 +826,7 @@ export default function StarterPlModal({
           outgoingsMonths,
           expenseItems,
           depreciationItem,
+          depreciationTreatment,
           nonOpIncomeItems,
           nonOpExpenseItems,
           contractors,
@@ -843,6 +860,7 @@ export default function StarterPlModal({
     forecastBasis,
     expenseItems,
     depreciationItem,
+    depreciationTreatment,
     nonOpIncomeItems,
     nonOpExpenseItems,
     mappingSelections,
@@ -2478,6 +2496,48 @@ export default function StarterPlModal({
                       }),
                     "#F1F5F9"
                   )}
+
+                  <div style={{ marginTop: "14px", marginBottom: "10px" }}>
+                    <DepreciationTreatmentPanel
+                      compact
+                      value={depreciationTreatment}
+                      fyList={fyList}
+                      currencySymbol={data?.currency === "USD" ? "$" : data?.currency === "EUR" ? "€" : "£"}
+                      suggestedMonthlyAmount={suggestedMonthlyDepreciation}
+                      suggestedSourceLabel={
+                        suggestedMonthlyDepreciation > 0
+                          ? "Suggested from 1/12 of trailing 12-month P&L depreciation."
+                          : ""
+                      }
+                      onChange={(nextCfg) => {
+                        setDepreciationTreatment(nextCfg);
+                        const months = data?.outgoingsMonths || [];
+                        const fyStartM1 = parseFyStartMonth1(fyList?.[0]?.fyStartYm || months?.[0]?.monthKey);
+                        if (months.length > 0) {
+                          setDepreciationItem((prev) => {
+                            const base = prev || {
+                              name: "Depreciation expense",
+                              sectionType: "Depreciation",
+                              monthlyByKey: {},
+                              forecastMonthlyByKey: {},
+                              trailing12mAvg: 0,
+                              currentFyAvg: 0,
+                            };
+                            const nextMonthly = { ...(base.monthlyByKey || {}) };
+                            const nextForecast = { ...(base.forecastMonthlyByKey || {}) };
+                            for (const m of months) {
+                              const eff = resolveMonthlyDepreciationForYm(nextCfg, m.monthKey, fyStartM1);
+                              if (eff.mode === "fixed_per_month") {
+                                nextMonthly[m.monthKey] = eff.monthlyAmount;
+                                nextForecast[m.monthKey] = eff.monthlyAmount;
+                              }
+                            }
+                            return { ...base, monthlyByKey: nextMonthly, forecastMonthlyByKey: nextForecast };
+                          });
+                        }
+                      }}
+                    />
+                  </div>
 
                   {depreciationItem &&
                     renderCategorySection(

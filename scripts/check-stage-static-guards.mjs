@@ -104,6 +104,8 @@ const SERVER_ONLY_IMPORTS = [
   "outgoingFyVisibilitySchemaStatus",
   "outgoingFyVisibilityService",
   "outgoingsCashScheduleSchemaStatus",
+  "yeJournalTreatmentsSchemaStatus",
+  "yeJournalTreatmentsService",
   "customerPaymentStatsService",
   "weeklyCashflowEngine",
   "pipelineSnapshotsSchemaStatus",

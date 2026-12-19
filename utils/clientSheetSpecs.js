@@ -143,17 +143,6 @@ function getGridCellVal(grid, rawGrid, r, c) {
 
 function applyCashCf(style, { r, c, rawValue, displayValue, grid }) {
   const n = getSheetNum(rawValue, displayValue);
-  if (
-    ((r >= 19 && r <= 20 && (c === 0 || c >= 37)) ||
-      (r === 20 && c >= 1 && c <= 36) ||
-      (r >= 66 && r <= 67)) &&
-    n === 50000
-  ) {
-    return { ...style, bg: "#ffff00" };
-  }
-  if ((r === 18 || r === 20 || (r >= 60 && r <= 67)) && c >= 1 && c <= 36 && n === -1000000) {
-    return { ...style, bg: "#ffff00" };
-  }
   if ((r === 18 || r === 20 || (r >= 60 && r <= 67)) && c >= 1 && c <= 36 && n > 0) {
     return { ...style, bg: "#fff2cc" };
   }

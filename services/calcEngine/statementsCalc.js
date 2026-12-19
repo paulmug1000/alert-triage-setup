@@ -1283,7 +1283,7 @@ export function computeVat({
       } else if (!isPayMonth) {
         rows[`R${rNum}`][m] = 0;
       } else if (m < 4) {
-        rows[`R${rNum}`][m] = 50000;
+        rows[`R${rNum}`][m] = 0;
       } else {
         rows[`R${rNum}`][m] = -(netArr[m - 4] + netArr[m - 3] + netArr[m - 2]);
       }
@@ -1675,7 +1675,7 @@ export function computeCash({
     let def19 = 0;
     if (m > 0) {
       if (isTransfers) def19 = -toNumOrZero(pRows.R63?.[m - 1]);
-      else if (m === 8) def19 = -1000000;
+      else if (m === 8) def19 = 0;
       else if (m >= 20 && (m - 8) % 12 === 0) {
         const prevFyIdx = (m - 8) / 12 - 1;
         def19 = -toNumOrZero(pFy[prevFyIdx]?.R63);
@@ -1823,7 +1823,7 @@ export function computeCash({
     let def61 = 0;
     if (m > 0) {
       if (isTransfers) def61 = -toNumOrZero(pRows.R58?.[m - 1]);
-      else if (m === 8) def61 = -1000000;
+      else if (m === 8) def61 = 0;
       else if (m >= 20 && (m - 8) % 12 === 0) {
         const prevFyIdx = (m - 8) / 12 - 1;
         def61 = -toNumOrZero(pFy[prevFyIdx]?.R63); // Verbatim blueprint -$T$63, -$AI$63, ...

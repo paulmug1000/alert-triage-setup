@@ -391,21 +391,100 @@ export function applyWhatIfSandboxToWeekly({
     return -1;
   };
 
+  const hasItemsData = weeks.length > 0 && weeks.every((w) => Array.isArray(w?.items));
+  const weekItems = hasItemsData
+    ? weeks.map((w) => w.items.map((it) => ({ ...it })))
+    : null;
+  const origById = new Map();
+  if (hasItemsData) {
+    for (const w of weeks) {
+      for (const it of w.items) {
+        if (it?.id) origById.set(it.id, it);
+      }
+    }
+  }
+
   const firstWeekStartYmd = weeks[0]?.startYmd || "";
   for (const inv of candidateInvoices || []) {
     const shiftDays = Number(invoiceShiftsById?.[inv.id]) || 0;
     if (shiftDays === 0) continue;
     hasActiveMutations = true;
     const oldIdx = findWeekIdx(inv.expectedDateYmd);
-    const newYmd = addDaysYmd(inv.expectedDateYmd, shiftDays);
-    let newIdx = findWeekIdx(newYmd);
+    const rawNewYmd = addDaysYmd(inv.expectedDateYmd, shiftDays);
+    let clampedNewYmd = rawNewYmd;
+    let newIdx = findWeekIdx(rawNewYmd);
     // Conservation-of-cash guard: bringing an unpaid invoice earlier cannot vanish before Week 1
-    if (shiftDays < 0 && oldIdx >= 0 && newIdx === -1 && firstWeekStartYmd && newYmd < firstWeekStartYmd) {
+    if (shiftDays < 0 && oldIdx >= 0 && newIdx === -1 && firstWeekStartYmd && rawNewYmd < firstWeekStartYmd) {
       newIdx = 0;
+      clampedNewYmd = firstWeekStartYmd;
     }
-    if (oldIdx === newIdx) continue;
-    if (oldIdx >= 0) weekDeltas[oldIdx] = round2(weekDeltas[oldIdx] - inv.grossAmount);
-    if (newIdx >= 0) weekDeltas[newIdx] = round2(weekDeltas[newIdx] + inv.grossAmount);
+    const shiftTag = `shifted ${shiftDays > 0 ? `+${shiftDays}` : shiftDays}d`;
+    if (oldIdx === newIdx) {
+      if (hasItemsData && oldIdx >= 0) {
+        const matchIdx = weekItems[oldIdx].findIndex((it) => it?.id === inv.id);
+        if (matchIdx >= 0) {
+          const origItem = weekItems[oldIdx][matchIdx];
+          const origSubLabel = String(origItem.subLabel || "").trim();
+          weekItems[oldIdx][matchIdx] = {
+            ...origItem,
+            dateYmd: clampedNewYmd,
+            subLabel: origSubLabel ? `${origSubLabel} · ${shiftTag}` : `What-if: ${shiftTag}`,
+            isSandboxShifted: true,
+          };
+        }
+      }
+      continue;
+    }
+    if (oldIdx >= 0) {
+      weekDeltas[oldIdx] = round2(weekDeltas[oldIdx] - inv.grossAmount);
+      if (hasItemsData) {
+        const removeIdx = weekItems[oldIdx].findIndex((it) => it?.id === inv.id);
+        if (removeIdx >= 0) {
+          weekItems[oldIdx].splice(removeIdx, 1);
+        } else {
+          weekItems[oldIdx].push({
+            id: `sandbox_shift_out_${inv.id}`,
+            dateYmd: inv.expectedDateYmd,
+            bucket: "adjustment",
+            label: inv.customerName || "Invoice shift",
+            subLabel: `What-if: ${shiftTag}`,
+            amount: -round2(inv.grossAmount),
+            category: "sandbox_shift",
+            isSandboxShifted: true,
+          });
+        }
+      }
+    }
+    if (newIdx >= 0) {
+      weekDeltas[newIdx] = round2(weekDeltas[newIdx] + inv.grossAmount);
+      if (hasItemsData) {
+        const origItem = origById.get(inv.id);
+        const origSubLabel = origItem ? String(origItem.subLabel || "").trim() : String(inv.invoiceRef || "").trim();
+        const shiftedItem = origItem
+          ? {
+              ...origItem,
+              dateYmd: clampedNewYmd,
+              amount: round2(inv.grossAmount),
+              subLabel: origSubLabel ? `${origSubLabel} · ${shiftTag}` : `What-if: ${shiftTag}`,
+              isSandboxShifted: true,
+            }
+          : {
+              id: inv.id,
+              dateYmd: clampedNewYmd,
+              bucket: "inflow",
+              label: `${inv.customerName || "Customer"}${inv.jobName ? ` — ${inv.jobName}` : ""}`,
+              subLabel: origSubLabel ? `${origSubLabel} · ${shiftTag}` : `What-if: ${shiftTag}`,
+              amount: round2(inv.grossAmount),
+              category: inv.isPipeline ? "pipeline_in" : "confirmed_in",
+              customerName: inv.customerName || "",
+              jobName: inv.jobName || "",
+              invoiceRef: inv.invoiceRef || "",
+              isPipeline: Boolean(inv.isPipeline),
+              isSandboxShifted: true,
+            };
+        weekItems[newIdx].push(shiftedItem);
+      }
+    }
   }
 
   for (const [idxStr, rawAmt] of Object.entries(customDeltaByWeekIdx || {})) {
@@ -415,6 +494,18 @@ export function applyWhatIfSandboxToWeekly({
     if (!Number.isFinite(amt) || Math.abs(amt) < 0.01) continue;
     hasActiveMutations = true;
     weekDeltas[idx] = round2(weekDeltas[idx] + amt);
+    if (hasItemsData) {
+      weekItems[idx].push({
+        id: `sandbox_custom_${idx}`,
+        dateYmd: weeks[idx].endYmd,
+        bucket: "adjustment",
+        label: "What-if adjustment",
+        subLabel: "Provisional overlay",
+        amount: round2(amt),
+        category: "sandbox_custom",
+        isSandboxItem: true,
+      });
+    }
   }
 
   if (!hasActiveMutations) return { ...weeklyData, hasSandboxOverlay: false };
@@ -425,6 +516,65 @@ export function applyWhatIfSandboxToWeekly({
   const nextWeeks = weeks.map((w, idx) => {
     const delta = weekDeltas[idx] || 0;
     const wOpening = running;
+    if (hasItemsData) {
+      const sortedItems = weekItems[idx]
+        .map((item, origIdx) => ({ item, origIdx }))
+        .sort((a, b) => {
+          const dateCmp = String(a.item.dateYmd || "").localeCompare(String(b.item.dateYmd || ""));
+          if (dateCmp !== 0) return dateCmp;
+          const aIn = (Number(a.item.amount) || 0) >= 0 ? 0 : 1;
+          const bIn = (Number(b.item.amount) || 0) >= 0 ? 0 : 1;
+          return aIn - bIn || a.origIdx - b.origIdx;
+        })
+        .map((x) => x.item);
+      let inflows = 0;
+      let payrollAndTaxOut = 0;
+      let suppliersAndOverheadsOut = 0;
+      let adjustmentsNet = 0;
+      let wLowest = wOpening;
+      let wLowestDate = w.startYmd;
+      const simulatedItems = [];
+      for (let i = 0; i < sortedItems.length; i++) {
+        const item = sortedItems[i];
+        const amt = round2(Number(item.amount) || 0);
+        running = round2(running + amt);
+        if (item.bucket === "inflow") inflows += amt;
+        else if (item.bucket === "payroll_tax") payrollAndTaxOut += amt;
+        else if (item.bucket === "supplier_overhead") suppliersAndOverheadsOut += amt;
+        else adjustmentsNet += amt;
+        simulatedItems.push({
+          ...item,
+          amount: amt,
+          runningBalance: running,
+        });
+        const isDayLast = i === sortedItems.length - 1 || sortedItems[i + 1]?.dateYmd !== item.dateYmd;
+        if (isDayLast && running < wLowest) {
+          wLowest = running;
+          wLowestDate = item.dateYmd || w.endYmd;
+        }
+      }
+      const nextNet = round2(running - wOpening);
+      if (wLowest < lowestDailyBalance) {
+        lowestDailyBalance = wLowest;
+        lowestDailyDate = wLowestDate;
+      }
+      return {
+        ...w,
+        openingBalance: wOpening,
+        inflows: round2(inflows),
+        payrollAndTaxOut: round2(payrollAndTaxOut),
+        suppliersAndOverheadsOut: round2(suppliersAndOverheadsOut),
+        adjustmentsNet: round2(adjustmentsNet),
+        netMovement: nextNet,
+        closingBalance: running,
+        lowestDailyBalance: round2(wLowest),
+        lowestDailyDate: wLowestDate,
+        items: simulatedItems,
+        baselineClosingBalance: w.closingBalance,
+        sandboxDelta: delta,
+      };
+    }
+
     const nextInflows = round2((Number(w.inflows) || 0) + (delta > 0 ? delta : 0));
     const nextAdj = round2((Number(w.adjustmentsNet) || 0) + (delta < 0 ? delta : 0));
     const nextNet = round2((Number(w.netMovement) || 0) + delta);

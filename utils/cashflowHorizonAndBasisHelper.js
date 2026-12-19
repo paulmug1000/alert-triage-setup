@@ -882,3 +882,85 @@ export function computeSplitTaxTransferAllocation({
     vatSuggestedCarryOver,
   };
 }
+
+/**
+ * Computes per-transaction running balances and sub-zero / reserve / week-low
+ * indicators for a single week inside the 13-week cashflow breakdown view.
+ */
+export function buildWeeklyRunningBalanceRows(week, { reserveThreshold = null } = {}) {
+  const openingBalance = round2(Number(week?.openingBalance) || 0);
+  const items = Array.isArray(week?.items) ? week.items : [];
+  const reserveVal = Number(reserveThreshold);
+  const hasReserve = Number.isFinite(reserveVal) && reserveVal > 0;
+  const openingIsBelowZero = openingBalance < -0.005;
+  const openingIsBelowReserve = !openingIsBelowZero && hasReserve && openingBalance < reserveVal - 0.005;
+
+  let running = openingBalance;
+  const rows = items.map((it, idx) => {
+    const prevBalance = running;
+    const amt = round2(Number(it?.amount) || 0);
+    running = round2(running + amt);
+    const isBelowZero = running < -0.005;
+    const pushedBelowZero = prevBalance >= -0.005 && running < -0.005;
+    const isBelowReserve = !isBelowZero && hasReserve && running < reserveVal - 0.005;
+    const isDayLast = idx === items.length - 1 || items[idx + 1]?.dateYmd !== it?.dateYmd;
+    return {
+      ...it,
+      amount: amt,
+      prevBalance,
+      runningBalance: running,
+      isBelowZero,
+      pushedBelowZero,
+      isBelowReserve,
+      isDayLast,
+      isWeekLow: false,
+    };
+  });
+
+  const closingBalance = Number.isFinite(Number(week?.closingBalance))
+    ? round2(Number(week.closingBalance))
+    : running;
+
+  if (rows.length > 0) {
+    const metaLow = Number(week?.lowestDailyBalance);
+    const hasMetaLow = Number.isFinite(metaLow) && metaLow < openingBalance - 0.005;
+    let targetRow = null;
+
+    if (hasMetaLow && week?.lowestDailyDate) {
+      targetRow = rows.find(
+        (r) =>
+          r.isDayLast &&
+          r.dateYmd === week.lowestDailyDate &&
+          Math.abs(r.runningBalance - metaLow) <= 0.02
+      ) || null;
+    }
+
+    if (!targetRow) {
+      let minEod = openingBalance - 0.005;
+      for (const r of rows) {
+        if (!r.isDayLast) continue;
+        if (r.runningBalance < minEod) {
+          minEod = r.runningBalance;
+          targetRow = r;
+        }
+      }
+    }
+
+    if (
+      targetRow &&
+      (targetRow.isBelowZero ||
+        targetRow.isBelowReserve ||
+        targetRow.runningBalance < closingBalance - 0.5)
+    ) {
+      targetRow.isWeekLow = true;
+    }
+  }
+
+  return {
+    openingBalance,
+    closingBalance,
+    openingIsBelowZero,
+    openingIsBelowReserve,
+    rows,
+  };
+}

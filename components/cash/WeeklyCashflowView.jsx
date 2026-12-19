@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
-import { formatPulseDateDmy } from "../../utils/cashflowHorizonAndBasisHelper";
+import { buildWeeklyRunningBalanceRows, formatPulseDateDmy } from "../../utils/cashflowHorizonAndBasisHelper";
 import Spinner from "../Spinner";
 
 function computeNiceAxisScale(rawMinVal, rawMaxVal, targetTicks = 6) {
@@ -557,44 +557,192 @@ export default function WeeklyCashflowView({
                       <td style={{ padding: "9px 10px", textAlign: "right", color: w.suppliersAndOverheadsOut < 0 ? "#b91c1c" : "#64748b", fontVariantNumeric: "tabular-nums" }}>{fmt(w.suppliersAndOverheadsOut)}</td>
                       <td style={{ padding: "9px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{fmt(w.adjustmentsNet)}</td>
                       <td style={{ padding: "9px 10px", textAlign: "right", fontWeight: 700, color: w.closingBalance < 0 ? "#dc2626" : "#0047AB", fontVariantNumeric: "tabular-nums" }}>{fmt(w.closingBalance)}</td>
-                      <td style={{ padding: "9px 12px", textAlign: "right", fontWeight: lowBreach ? 700 : 500, color: lowBreach ? "#b45309" : "#475569", fontVariantNumeric: "tabular-nums" }}>
+                      <td style={{ padding: "9px 12px", textAlign: "right", fontWeight: lowBreach ? 700 : 500, color: w.lowestDailyBalance < 0 ? "#dc2626" : lowBreach ? "#b45309" : "#475569", fontVariantNumeric: "tabular-nums" }}>
                         {fmt(w.lowestDailyBalance)}
                       </td>
                     </tr>
-                    {isOpen && (
-                      <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
-                        <td colSpan={8} style={{ padding: "10px 20px" }}>
-                          {(!w.items || w.items.length === 0) ? (
-                            <div style={{ fontSize: "12px", color: "#64748b" }}>No dated movements scheduled in this week.</div>
-                          ) : (
-                            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                              {w.items.map((it) => (
-                                <div
-                                  key={it.id}
-                                  style={{
-                                    display: "flex",
-                                    justifyContent: "space-between",
-                                    gap: "12px",
-                                    fontSize: "12px",
-                                    padding: "3px 0",
-                                    borderBottom: "1px dashed #e2e8f0",
-                                  }}
-                                >
-                                  <span>
-                                    <span style={{ color: "#64748b", marginRight: "8px", fontVariantNumeric: "tabular-nums" }}>{formatPulseDateDmy(it.dateYmd)}</span>
-                                    <strong style={{ color: "#0f172a" }}>{it.label}</strong>
-                                    {it.subLabel && <span style={{ color: "#64748b" }}> · {it.subLabel}</span>}
-                                  </span>
-                                  <span style={{ fontWeight: 700, color: it.amount < 0 ? "#b91c1c" : "#15803d", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
-                                    {fmtSigned(it.amount)}
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    )}
+                    {isOpen && (() => {
+                      const breakdown = buildWeeklyRunningBalanceRows(w, { reserveThreshold });
+                      const pillBase = {
+                        display: "inline-block",
+                        marginLeft: "8px",
+                        padding: "1px 6px",
+                        borderRadius: "9999px",
+                        fontSize: "10.5px",
+                        fontWeight: 700,
+                        lineHeight: "1.4",
+                        verticalAlign: "middle",
+                        whiteSpace: "nowrap",
+                      };
+                      const redPill = {
+                        ...pillBase,
+                        background: "#fee2e2",
+                        color: "#b91c1c",
+                        border: "1px solid #fecaca",
+                      };
+                      const amberPill = {
+                        ...pillBase,
+                        background: "#fef3c7",
+                        color: "#b45309",
+                        border: "1px solid #fde68a",
+                      };
+                      return (
+                        <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                          <td colSpan={8} style={{ padding: "10px 20px" }}>
+                            {breakdown.rows.length === 0 ? (
+                              <div style={{ fontSize: "12px", color: "#64748b" }}>No dated movements scheduled in this week.</div>
+                            ) : (
+                              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                                <thead>
+                                  <tr style={{ color: "#475569", borderBottom: "1px solid #cbd5e1", fontSize: "11px", fontWeight: 700 }}>
+                                    <th style={{ padding: "4px 8px 6px 10px", textAlign: "left", whiteSpace: "nowrap", width: "96px" }}>Date</th>
+                                    <th style={{ padding: "4px 8px 6px", textAlign: "left" }}>Transaction</th>
+                                    <th style={{ padding: "4px 10px 6px", textAlign: "right", whiteSpace: "nowrap", width: "110px" }}>Amount</th>
+                                    <th style={{ padding: "4px 10px 6px", textAlign: "right", whiteSpace: "nowrap", width: "128px" }}>Running balance</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  <tr
+                                    style={{
+                                      background: breakdown.openingIsBelowZero ? "#fef2f2" : "#f1f5f9",
+                                      borderBottom: "1px solid #e2e8f0",
+                                    }}
+                                  >
+                                    <td
+                                      style={{
+                                        padding: "5px 8px 5px 7px",
+                                        color: "#64748b",
+                                        whiteSpace: "nowrap",
+                                        fontVariantNumeric: "tabular-nums",
+                                        borderLeft: breakdown.openingIsBelowZero ? "3px solid #dc2626" : "3px solid transparent",
+                                      }}
+                                    >
+                                      {formatPulseDateDmy(w.startYmd)}
+                                    </td>
+                                    <td style={{ padding: "5px 8px", color: "#334155", fontWeight: 600 }}>
+                                      Opening balance
+                                      {breakdown.openingIsBelowZero && <span style={redPill}>Below zero</span>}
+                                    </td>
+                                    <td style={{ padding: "5px 10px", textAlign: "right", color: "#94a3b8", fontVariantNumeric: "tabular-nums" }}>—</td>
+                                    <td
+                                      style={{
+                                        padding: "5px 10px",
+                                        textAlign: "right",
+                                        fontWeight: 700,
+                                        color: breakdown.openingIsBelowZero ? "#dc2626" : breakdown.openingIsBelowReserve ? "#b45309" : "#0f172a",
+                                        fontVariantNumeric: "tabular-nums",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      {fmt(breakdown.openingBalance)}
+                                    </td>
+                                  </tr>
+                                  {breakdown.rows.map((it) => {
+                                    const rowBorderBottom = it.isDayLast ? "1px solid #e2e8f0" : "1px dashed #e2e8f0";
+                                    let badge = null;
+                                    if (it.pushedBelowZero && it.isWeekLow) {
+                                      badge = <span style={redPill}>Below zero · week low</span>;
+                                    } else if (it.pushedBelowZero) {
+                                      badge = <span style={redPill}>Below zero</span>;
+                                    } else if (it.isWeekLow) {
+                                      badge = <span style={it.isBelowZero ? redPill : amberPill}>Week low</span>;
+                                    }
+                                    return (
+                                      <tr
+                                        key={it.id}
+                                        style={{
+                                          background: it.isBelowZero ? "#fef2f2" : "transparent",
+                                          borderBottom: rowBorderBottom,
+                                        }}
+                                      >
+                                        <td
+                                          style={{
+                                            padding: "4px 8px 4px 7px",
+                                            color: "#64748b",
+                                            whiteSpace: "nowrap",
+                                            fontVariantNumeric: "tabular-nums",
+                                            borderLeft: it.isBelowZero ? "3px solid #dc2626" : "3px solid transparent",
+                                          }}
+                                        >
+                                          {formatPulseDateDmy(it.dateYmd)}
+                                        </td>
+                                        <td style={{ padding: "4px 8px", color: "#0f172a" }}>
+                                          <strong>{it.label}</strong>
+                                          {it.subLabel && <span style={{ color: "#64748b" }}> · {it.subLabel}</span>}
+                                          {badge}
+                                        </td>
+                                        <td
+                                          style={{
+                                            padding: "4px 10px",
+                                            textAlign: "right",
+                                            fontWeight: 700,
+                                            color: it.amount < 0 ? "#b91c1c" : it.amount > 0 ? "#15803d" : "#64748b",
+                                            fontVariantNumeric: "tabular-nums",
+                                            whiteSpace: "nowrap",
+                                          }}
+                                        >
+                                          {fmtSigned(it.amount)}
+                                        </td>
+                                        <td
+                                          style={{
+                                            padding: "4px 10px",
+                                            textAlign: "right",
+                                            fontWeight: it.isBelowZero || it.isBelowReserve || it.isWeekLow ? 700 : 500,
+                                            color: it.isBelowZero ? "#dc2626" : it.isBelowReserve ? "#b45309" : "#0f172a",
+                                            fontVariantNumeric: "tabular-nums",
+                                            whiteSpace: "nowrap",
+                                          }}
+                                        >
+                                          {fmt(it.runningBalance)}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                  <tr style={{ background: "#f1f5f9", borderTop: "1px solid #cbd5e1" }}>
+                                    <td
+                                      style={{
+                                        padding: "5px 8px 5px 7px",
+                                        color: "#64748b",
+                                        whiteSpace: "nowrap",
+                                        fontVariantNumeric: "tabular-nums",
+                                        borderLeft: "3px solid transparent",
+                                      }}
+                                    >
+                                      {formatPulseDateDmy(w.endYmd)}
+                                    </td>
+                                    <td style={{ padding: "5px 8px", color: "#0f172a", fontWeight: 700 }}>Closing balance</td>
+                                    <td
+                                      style={{
+                                        padding: "5px 10px",
+                                        textAlign: "right",
+                                        fontWeight: 700,
+                                        color: (Number(w.netMovement) || 0) < 0 ? "#b91c1c" : (Number(w.netMovement) || 0) > 0 ? "#15803d" : "#64748b",
+                                        fontVariantNumeric: "tabular-nums",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      {fmtSigned(w.netMovement)}
+                                    </td>
+                                    <td
+                                      style={{
+                                        padding: "5px 10px",
+                                        textAlign: "right",
+                                        fontWeight: 700,
+                                        color: w.closingBalance < 0 ? "#dc2626" : "#0047AB",
+                                        fontVariantNumeric: "tabular-nums",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      {fmt(w.closingBalance)}
+                                    </td>
+                                  </tr>
+                                </tbody>
+                              </table>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })()}
                   </React.Fragment>
                 );
               })}

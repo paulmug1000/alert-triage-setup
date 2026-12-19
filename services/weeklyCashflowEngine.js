@@ -707,14 +707,24 @@ export function compileWeeklyCashflowModel({
     for (let d = wStartIdx; d <= wEndIdx; d++) {
       const curYmd = msToYmd(startMs + d * MS_PER_DAY);
       const curYm = curYmd.slice(0, 7);
-      const dayEvents = eventsByDay[d] || [];
+      const dayEvents = (eventsByDay[d] || [])
+        .map((evt, idx) => ({ evt, idx }))
+        .sort((a, b) => {
+          const aIn = a.evt.amount >= 0 ? 0 : 1;
+          const bIn = b.evt.amount >= 0 ? 0 : 1;
+          return aIn - bIn || a.idx - b.idx;
+        })
+        .map((x) => x.evt);
       for (const evt of dayEvents) {
         running = round2(running + evt.amount);
         if (evt.bucket === "inflow") inflows += evt.amount;
         else if (evt.bucket === "payroll_tax") payrollAndTaxOut += evt.amount;
         else if (evt.bucket === "supplier_overhead") suppliersAndOverheadsOut += evt.amount;
         else adjustmentsNet += evt.amount;
-        wItems.push(evt);
+        wItems.push({
+          ...evt,
+          runningBalance: running,
+        });
       }
       if (running < wLowest) {
         wLowest = running;

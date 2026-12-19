@@ -1143,7 +1143,22 @@ export async function saveCashBankBreakdownDirect({
     };
   }
 
-  const total = Math.round(cleanAccounts.reduce((s, a) => s + a.amount, 0) * 100) / 100;
+  const isTransfersMode = String(tkiBrk?.tax_payment_method || "Standard")
+    .trim()
+    .toLowerCase()
+    .startsWith("transfer");
+  const configuredBanks = [
+    ...(Array.isArray(tkiBrk?.bank_account_details) ? tkiBrk.bank_account_details : []),
+    ...(Array.isArray(tkiBrk?.key_info_extra?.trackedTaxReserveAccounts)
+      ? tkiBrk.key_info_extra.trackedTaxReserveAccounts.map((a) => ({ ...a, accountRole: "tax_reserve" }))
+      : []),
+  ];
+  const { resolveOperatingCashAccounts } = await import("../utils/cashflowHorizonAndBasisHelper.js");
+  const splitRes = resolveOperatingCashAccounts(cleanAccounts, {
+    isTransfersMode,
+    configuredBankAccounts: configuredBanks,
+  });
+  const total = isTransfersMode ? splitRes.operatingTotal : splitRes.fullTotal;
   try {
     const { ensurePreReconCashflowSnapshot } = await import("./cashflowSnapshotsService.js");
     await ensurePreReconCashflowSnapshot({
@@ -1154,7 +1169,9 @@ export async function saveCashBankBreakdownDirect({
       capturedBy: userEmail || "pma_cash_edit",
     });
   } catch { }
-  const sheetCellValue = buildRow36FormulaFromAccounts(cleanAccounts);
+  const sheetCellValue = buildRow36FormulaFromAccounts(splitRes.allAccounts, {
+    excludeTaxReserve: isTransfersMode,
+  });
   const saveCashRes = await saveCashBatchDirect({
     clientName: sbCtx.clientName,
     clientSheetId,
@@ -1169,7 +1186,7 @@ export async function saveCashBankBreakdownDirect({
   const savedEntry = await saveClientCashBankBreakdownMonth({
     clientName: sbCtx.clientName,
     monthKey: cleanMonth,
-    accounts: cleanAccounts,
+    accounts: splitRes.allAccounts,
     total,
     source: "pma_cash_edit",
     basis: "manual",

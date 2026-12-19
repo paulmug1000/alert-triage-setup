@@ -2408,6 +2408,29 @@ export default function NonAdminAlertListView({
                           </div>
                         )}
 
+                        {alert.alertType === "sub_zero_cash_dip" && (
+                          <div style={{ fontSize: "12px", color: "#334155", marginTop: "4px", marginBottom: "6px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                            <div>{sanitizeSpreadsheetTerms(alert.detail || "Projected operating cash balance dips below zero.")}</div>
+                            <div>
+                              <a
+                                href={m.cashUrl || alert.cashUrl || `/pma?nav=cash&client=${encodeURIComponent(alert.clientName || selectedClient?.clientName || "")}`}
+                                style={{
+                                  display: "inline-block",
+                                  padding: "4px 10px",
+                                  borderRadius: "6px",
+                                  background: "#b91c1c",
+                                  color: "#ffffff",
+                                  fontSize: "11.5px",
+                                  fontWeight: 600,
+                                  textDecoration: "none",
+                                }}
+                              >
+                                Open cashflow forecast
+                              </a>
+                            </div>
+                          </div>
+                        )}
+
                         {!KNOWN_PROACTIVE_TYPES.has(alert.alertType) && (
                           <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                             {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}

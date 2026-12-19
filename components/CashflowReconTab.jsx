@@ -9,6 +9,7 @@ import { buildAlignedComparison, summarizeSettlementVariances, buildCombinedTaxB
 import EditClientSelector from "./EditClientSelector";
 import UnmappedPlCategoriesBanner from "./UnmappedPlCategoriesBanner";
 import { cashRowNumToKey } from "../utils/cashRowKeys";
+import { computeSplitTaxTransferAllocation } from "../utils/cashflowHorizonAndBasisHelper";
 import { eomWorkMonthToTargetMonth, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { toast, dismissToast } from "../utils/toastManager";
@@ -170,6 +171,9 @@ export default function CashflowReconTab({
   // Future month offset modal
   const [offsetModal, setOffsetModal] = useState(null);
   const [savingOffset, setSavingOffset] = useState(false);
+  // Option A Split Tax Transfer Reconciliation & Deferral modal
+  const [transferSplitModal, setTransferSplitModal] = useState(null);
+  const [savingTransferSplit, setSavingTransferSplit] = useState(false);
   const [forecastAccuracyOpen, setForecastAccuracyOpen] = useState(false);
 
   // Note editor modal
@@ -987,9 +991,10 @@ export default function CashflowReconTab({
     return false;
   }, [reconData, effectiveReconActuals, targetCol]);
 
-  // Helper: check if combined transfer recon figure is actively in use on VAT adjustment row
+  // Helper: check if combined transfer recon figure is actively in use (legacy transfer_recon OR Option A split single_recon)
   const isReconUsedForTransfer = useCallback((elem) => {
     const vatAdjKey = getReconRowKey(elem?.vatAdjRow);
+    const corpAdjKey = getReconRowKey(elem?.corpAdjRow);
     if (!vatAdjKey || !reconData?.rows || combinedTransferTxVal === null) return false;
 
     const adjRowObj = reconData.rows.find(r => getReconRowKey(r) === vatAdjKey);
@@ -1009,6 +1014,24 @@ export default function CashflowReconTab({
       const intStr = String(Math.round(combinedTransferTxVal));
       if (cleanRaw.includes("SUM") && (cleanRaw.includes(fixedStr) || cleanRaw.includes(intStr))) {
         return true;
+      }
+    }
+    // Check Option A split: corpBase + corpAdj + vatBase + vatAdj matches combinedTransferTxVal
+    if (corpAdjKey && elem?.corpBaseRow && elem?.vatBaseRow) {
+      const corpAdjRowObj = reconData.rows.find(r => getReconRowKey(r) === corpAdjKey);
+      const cAdjCell = corpAdjRowObj?.cells.find(c => c.colIdx === targetCol?.colIdx);
+      const cBaseCell = elem.corpBaseRow.cells?.find(c => c.colIdx === targetCol?.colIdx);
+      const vBaseCell = elem.vatBaseRow.cells?.find(c => c.colIdx === targetCol?.colIdx);
+      const hasSplitRecon = Boolean(
+        (cAdjCell?.reconMatchedTargetAmount !== null && cAdjCell?.reconMatchedTargetAmount !== undefined) ||
+          (adjCell?.reconMatchedTargetAmount !== null && adjCell?.reconMatchedTargetAmount !== undefined)
+      );
+      if (hasSplitRecon) {
+        const numOf = (c) => (c?.numVal !== undefined && c?.numVal !== null ? Number(c.numVal) : parseAmount(c?.v));
+        const totalApplied = numOf(cBaseCell) + numOf(cAdjCell) + numOf(vBaseCell) + numOf(adjCell);
+        if (Math.abs(totalApplied - combinedTransferTxVal) < 0.05) {
+          return true;
+        }
       }
     }
     return false;
@@ -1466,68 +1489,126 @@ export default function CashflowReconTab({
     }
   };
 
-  // Option A: Combined Transfer Recon (reconciles combined Corp Tax + VAT against Transfer total via VAT adjustment row)
-  const handleUseCombinedTransferRecon = (elem, targetColObj) => {
+  // Option A: Combined Transfer Recon opens Split Tax Transfer Reconciliation & Deferral Modal
+  const handleUseCombinedTransferRecon = (elem, targetColObj, { defaultMissed = false } = {}) => {
     if (!effectiveReconActuals || !elem?.corpBaseRow || !elem?.corpAdjRow || !elem?.vatBaseRow || !elem?.vatAdjRow) {
-      setError("Cannot apply combined transfer recon: tax rows or actuals are missing.");
+      setError("Cannot apply split tax transfer recon: tax rows or actuals are missing.");
       return;
     }
-
     const col = targetColObj || targetCol;
     if (!col) return;
-    const colLetter = col.colLetter || "";
-    const reconVal = combinedTransferTxVal || 0;
-    const targetAdjRowKey = getReconRowKey(elem.vatAdjRow);
-    const targetAdjustmentRow = elem.vatAdjRow.sheetRow ?? null;
+    const tIdx = (reconData.selectedCols || []).findIndex(c => c.colIdx === col.colIdx);
+    const safeIdx = tIdx !== -1 ? tIdx : 1;
+    const numOf = (cell) => (cell?.numVal !== undefined && cell?.numVal !== null ? Number(cell.numVal) : parseAmount(cell?.v));
+    const corpBaseVal = numOf(elem.corpBaseRow?.cells?.[safeIdx]);
+    const vatBaseVal = numOf(elem.vatBaseRow?.cells?.[safeIdx]);
+    const transferActual = Number((combinedTransferTxVal ?? 0).toFixed(2));
+    const isZeroTransfer = Math.abs(transferActual) < 0.005;
+    const initialMode = defaultMissed || isZeroTransfer ? "missed" : "corp_first";
+    const split = computeSplitTaxTransferAllocation({
+      transferActual,
+      corpCurrentTotal: corpBaseVal,
+      vatCurrentTotal: vatBaseVal,
+      mode: initialMode,
+    });
+    const tLbl = col.label || reconData?.targetMonthLabel || "this month";
+    const nLbl = nextCol?.label || "next month";
+    const shouldDefer = Boolean(nextCol && (defaultMissed || isZeroTransfer));
+    setTransferSplitModal({
+      elem,
+      targetCol: col,
+      transferActual,
+      corpBaseVal,
+      vatBaseVal,
+      mode: initialMode,
+      customCorpActual: String(split.corpActual),
+      customVatActual: String(split.vatActual),
+      deferToNextMonth: shouldDefer,
+      corpCarryOverOverride: "",
+      vatCarryOverOverride: "",
+      corpTargetNote: initialMode === "missed" ? `${tLbl} corporation tax transfer not made.` : `Reconciled ${tLbl} corporation tax transfer share.`,
+      vatTargetNote: initialMode === "missed" ? `${tLbl} VAT transfer not made.` : `Reconciled ${tLbl} VAT transfer share.`,
+      corpNextNote: initialMode === "missed" ? `Make-up transfer for ${tLbl} corporation tax.` : `Carry-over from ${tLbl} corporation tax transfer.`,
+      vatNextNote: initialMode === "missed" ? `Make-up transfer for ${tLbl} VAT.` : `Carry-over from ${tLbl} VAT transfer.`,
+      corpTargetPulseNote: initialMode === "missed" ? `${tLbl} corporation tax transfer deferred to ${nLbl}.` : "",
+      vatTargetPulseNote: initialMode === "missed" ? `${tLbl} VAT transfer deferred to ${nLbl}.` : "",
+      corpNextPulseNote: initialMode === "missed" ? `Deferred ${tLbl} corporation tax transfer.` : "",
+      vatNextPulseNote: initialMode === "missed" ? `Deferred ${tLbl} VAT transfer.` : "",
+    });
+  };
 
-    const r1 = elem.corpBaseRow.sheetRow;
-    const r2 = elem.corpAdjRow.sheetRow;
-    const r3 = elem.vatBaseRow.sheetRow;
-    const isContiguous = Boolean(r1 && r2 && r3 && r2 === r1 + 1 && r3 === r2 + 1);
-    const formula = colLetter && r1 && r2 && r3
-      ? (isContiguous
-        ? `=${reconVal.toFixed(2)}-SUM(${colLetter}${r1}:${colLetter}${r3})`
-        : `=${reconVal.toFixed(2)}-(${colLetter}${r1}+${colLetter}${r2}+${colLetter}${r3})`)
-      : undefined;
-    const formulaSpec = {
-      kind: "transfer_recon",
-      actualAmount: reconVal,
-      corpBaseRowKey: getReconRowKey(elem.corpBaseRow),
-      corpAdjRowKey: getReconRowKey(elem.corpAdjRow),
-      vatBaseRowKey: getReconRowKey(elem.vatBaseRow),
-      ...(r1 ? { corpBaseSheetRow: r1 } : {}),
-      ...(r2 ? { corpAdjSheetRow: r2 } : {}),
-      ...(r3 ? { vatBaseSheetRow: r3 } : {}),
-      colIdx: col.colIdx,
-      ...(colLetter ? { colLetter } : {}),
-    };
-
-    const adjRowObj = reconData.rows.find(r => getReconRowKey(r) === targetAdjRowKey);
-    const adjCell = adjRowObj?.cells.find(c => c.colIdx === col.colIdx);
-    const currentVal = adjCell?.v ?? "";
-    const rawVal = adjCell?.rawVal ?? "";
-    const currentFormula = (typeof rawVal === "string" && (rawVal.startsWith("=") || /^['’]=/.test(rawVal))) ? rawVal.replace(/^['’]/, "") : "";
-    const hasExistingFormula = Boolean(currentFormula || adjCell?.hasFormula);
-
-    const cleanStr = String(rawVal || currentVal).replace(/[£,\s]/g, "").trim();
-    const num = parseFloat(cleanStr);
-    const isNonZero = cleanStr !== "" && cleanStr !== "0" && cleanStr !== "0.00" && !isNaN(num) && num !== 0;
-
-    if (isNonZero || hasExistingFormula) {
-      setOverwriteModal({
-        mappedItem: elem.title || "Tax transfers (Corporation tax & VAT)",
-        formula,
-        formulaSpec,
-        targetRow: targetAdjustmentRow,
-        targetRowKey: targetAdjRowKey,
-        colLetter,
-        colIdx: col.colIdx,
-        currentValue: currentVal,
-        currentFormula,
-        adjRowLabel: adjRowObj?.label || (isAdmin && targetAdjustmentRow ? `Row ${targetAdjustmentRow}` : "Adjustment")
+  const handleSaveSplitTransferRecon = async () => {
+    if (isReadOnly || !transferSplitModal || !currentClientInfo || !reconData) return;
+    setSavingTransferSplit(true);
+    setError("");
+    dismissToast("cashflow-recon-error");
+    try {
+      const m = transferSplitModal;
+      const split = computeSplitTaxTransferAllocation({
+        transferActual: m.transferActual,
+        corpCurrentTotal: m.corpBaseVal,
+        vatCurrentTotal: m.vatBaseVal,
+        mode: m.mode,
+        customCorpActual: m.customCorpActual,
+        customVatActual: m.customVatActual,
       });
-    } else {
-      executeApplyReconFormula(targetAdjustmentRow, colLetter, formula, undefined, col.colIdx, targetAdjRowKey, formulaSpec);
+      const corpCarry = m.corpCarryOverOverride !== "" && Number.isFinite(Number(m.corpCarryOverOverride))
+        ? Number(m.corpCarryOverOverride)
+        : split.corpSuggestedCarryOver;
+      const vatCarry = m.vatCarryOverOverride !== "" && Number.isFinite(Number(m.vatCarryOverOverride))
+        ? Number(m.vatCarryOverOverride)
+        : split.vatSuggestedCarryOver;
+
+      const resp = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "apply_split_tax_transfer_recon",
+          clientId: currentClientInfo.clientId,
+          clientName: selectedClient,
+          targetColIdx: m.targetCol.colIdx,
+          targetColLetter: m.targetCol.colLetter || "",
+          targetPeriodYm: m.targetCol.monthKey || reconData?.targetMonthKey || "",
+          nextColIdx: nextCol?.colIdx,
+          nextColLetter: nextCol?.colLetter || "",
+          nextPeriodYm: nextCol?.monthKey || "",
+          corpBaseRowKey: getReconRowKey(m.elem.corpBaseRow),
+          corpBaseSheetRow: m.elem.corpBaseRow.sheetRow,
+          corpAdjRowKey: getReconRowKey(m.elem.corpAdjRow),
+          corpAdjSheetRow: m.elem.corpAdjRow.sheetRow,
+          vatBaseRowKey: getReconRowKey(m.elem.vatBaseRow),
+          vatBaseSheetRow: m.elem.vatBaseRow.sheetRow,
+          vatAdjRowKey: getReconRowKey(m.elem.vatAdjRow),
+          vatAdjSheetRow: m.elem.vatAdjRow.sheetRow,
+          corpBaseSnapshot: m.corpBaseVal,
+          vatBaseSnapshot: m.vatBaseVal,
+          corpActualAmount: split.corpActual,
+          vatActualAmount: split.vatActual,
+          deferToNextMonth: Boolean(m.deferToNextMonth && nextCol),
+          corpCarryOverAmount: corpCarry,
+          vatCarryOverAmount: vatCarry,
+          offsetMode: "custom",
+          corpTargetNote: formatCombinedNote(m.corpTargetNote, m.corpTargetPulseNote),
+          vatTargetNote: formatCombinedNote(m.vatTargetNote, m.vatTargetPulseNote),
+          corpNextNote: formatCombinedNote(m.corpNextNote, m.corpNextPulseNote),
+          vatNextNote: formatCombinedNote(m.vatNextNote, m.vatNextPulseNote),
+          markResolved: true,
+        }),
+      });
+      const res = await resp.json();
+      if (!res.success) throw new Error(res.error || "Failed to apply split tax transfer reconciliation.");
+      setTransferSplitModal(null);
+      setSuccessMsg(
+        m.deferToNextMonth && nextCol
+          ? `Split tax transfer applied for ${m.targetCol.label} and deferred separately to ${nextCol.label}.`
+          : `Split tax transfer reconciliation applied for ${m.targetCol.label}.`
+      );
+      await loadData(selectedClient, { silent: true });
+    } catch (err) {
+      console.error("Error applying split tax transfer recon:", err);
+      setError(err.message);
+    } finally {
+      setSavingTransferSplit(false);
     }
   };
 
@@ -1624,30 +1705,41 @@ export default function CashflowReconTab({
       if (isCombinedTransferMode && corpBaseRow && vatBaseRow && (getReconTargetAdjRowKey(vatBaseRow) || vatBaseRow.targetAdjustmentRow)) {
         const vatAdjKey = getReconTargetAdjRowKey(vatBaseRow);
         const corpAdjKey = getReconTargetAdjRowKey(corpBaseRow) || cashRowNumToKey(20);
-        const r1 = corpBaseRow.sheetRow;
-        const r2 = corpBaseRow.targetAdjustmentRow || (r1 ? r1 + 1 : null);
-        const r3 = vatBaseRow.sheetRow;
-        const isContiguous = Boolean(r1 && r2 && r3 && r2 === r1 + 1 && r3 === r2 + 1);
+        const cBaseCell = corpBaseRow.cells?.find(c => c.colIdx === colIdx);
+        const vBaseCell = vatBaseRow.cells?.find(c => c.colIdx === colIdx);
+        const numOf = (c) => (c?.numVal !== undefined && c?.numVal !== null ? Number(c.numVal) : parseAmount(c?.v));
         const transferVal = combinedTransferTxVal || 0;
-        const transferFormula = colLetter && r1 && r2 && r3
-          ? (isContiguous
-            ? `=${transferVal.toFixed(2)}-SUM(${colLetter}${r1}:${colLetter}${r3})`
-            : `=${transferVal.toFixed(2)}-(${colLetter}${r1}+${colLetter}${r2}+${colLetter}${r3})`)
-          : undefined;
+        const split = computeSplitTaxTransferAllocation({
+          transferActual: transferVal,
+          corpCurrentTotal: numOf(cBaseCell),
+          vatCurrentTotal: numOf(vBaseCell),
+          mode: Math.abs(transferVal) < 0.005 ? "missed" : "corp_first",
+        });
+        const corpFormula = colLetter && corpBaseRow.sheetRow ? `=${split.corpActual.toFixed(2)}-${colLetter}${corpBaseRow.sheetRow}` : undefined;
+        const vatFormula = colLetter && vatBaseRow.sheetRow ? `=${split.vatActual.toFixed(2)}-${colLetter}${vatBaseRow.sheetRow}` : undefined;
 
+        adjustments.push({
+          rowKey: corpAdjKey,
+          ...(corpBaseRow.targetAdjustmentRow ? { sheetRow: corpBaseRow.targetAdjustmentRow } : {}),
+          ...(corpFormula ? { formula: corpFormula } : {}),
+          formulaSpec: {
+            kind: "single_recon",
+            actualAmount: split.corpActual,
+            baseRowKey: getReconRowKey(corpBaseRow),
+            ...(corpBaseRow.sheetRow ? { baseSheetRow: corpBaseRow.sheetRow } : {}),
+            colIdx,
+            ...(colLetter ? { colLetter } : {}),
+          },
+        });
         adjustments.push({
           rowKey: vatAdjKey,
           ...(vatBaseRow.targetAdjustmentRow ? { sheetRow: vatBaseRow.targetAdjustmentRow } : {}),
-          ...(transferFormula ? { formula: transferFormula } : {}),
+          ...(vatFormula ? { formula: vatFormula } : {}),
           formulaSpec: {
-            kind: "transfer_recon",
-            actualAmount: transferVal,
-            corpBaseRowKey: getReconRowKey(corpBaseRow),
-            corpAdjRowKey: corpAdjKey,
-            vatBaseRowKey: getReconRowKey(vatBaseRow),
-            ...(r1 ? { corpBaseSheetRow: r1 } : {}),
-            ...(r2 ? { corpAdjSheetRow: r2 } : {}),
-            ...(r3 ? { vatBaseSheetRow: r3 } : {}),
+            kind: "single_recon",
+            actualAmount: split.vatActual,
+            baseRowKey: getReconRowKey(vatBaseRow),
+            ...(vatBaseRow.sheetRow ? { baseSheetRow: vatBaseRow.sheetRow } : {}),
             colIdx,
             ...(colLetter ? { colLetter } : {}),
           },
@@ -2414,6 +2506,9 @@ export default function CashflowReconTab({
         (generalNoteDraft !== noteModalBaselineRef.current.general ||
           pulseNoteDraft !== noteModalBaselineRef.current.pulse)
     ),
+  });
+  useModalEscape(Boolean(transferSplitModal), () => setTransferSplitModal(null), {
+    isSaving: Boolean(savingTransferSplit),
   });
   useModalEscape(Boolean(offsetModal && targetCol && nextCol), () => setOffsetModal(null), {
     isSaving: Boolean(savingOffset),
@@ -3836,6 +3931,30 @@ export default function CashflowReconTab({
                                               <>
                                                 <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
                                                   {renderNoteButton(elem.corpAdjRow, corpAdjCell)}
+                                                  {nextCol && (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => handleOpenOffsetModal({
+                                                        baseRow: elem.corpBaseRow,
+                                                        adjRow: elem.corpAdjRow,
+                                                        title: "Corporation tax transfer",
+                                                        mappedItemType: "corporation_tax"
+                                                      })}
+                                                      title={`Offset corporation tax transfer in ${nextCol.label}`}
+                                                      style={{
+                                                        padding: "2px 6px",
+                                                        borderRadius: "4px",
+                                                        border: "1px solid #cbd5e1",
+                                                        background: "#ffffff",
+                                                        color: "#475569",
+                                                        fontSize: "9px",
+                                                        fontWeight: "700",
+                                                        cursor: "pointer"
+                                                      }}
+                                                    >
+                                                      ⇄ {(nextCol.label || "Next").split(" ")[0]}
+                                                    </button>
+                                                  )}
                                                 </div>
                                                 <span
                                                   onClick={() => handleStartEdit(elem.corpAdjRow, corpAdjCell)}
@@ -3969,9 +4088,10 @@ export default function CashflowReconTab({
                                                     const isThisRowApplying = applyingRecon && (applyingReconRow === vatAdjKey || applyingReconRow === elem.vatAdjRow?.sheetRow);
                                                     return (
                                                       <button
+                                                        type="button"
                                                         onClick={() => handleUseCombinedTransferRecon(elem, col)}
                                                         disabled={applyingRecon}
-                                                        title={isReconUsed ? "Combined transfer recon actual is currently applied" : "Reconcile combined Corporation tax + VAT against Transfer total"}
+                                                        title={isReconUsed ? "Tax transfer reconciliation applied — click to adjust split" : "Split and reconcile combined Corporation tax & VAT against bank transfer total"}
                                                         style={{
                                                           padding: "2px 7px",
                                                           borderRadius: "4px",
@@ -3990,22 +4110,39 @@ export default function CashflowReconTab({
                                                         }}
                                                       >
                                                         {isThisRowApplying ? <Spinner size={9} /> : null}
-                                                        Recon
+                                                        {isReconUsed ? "Split" : "Recon / split"}
                                                       </button>
                                                     );
                                                   })()}
+                                                  {nextCol && Math.abs(combinedTransferTxVal || 0) < 0.01 && Math.abs(corpTotal + vatTotal) >= 0.05 && (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => handleUseCombinedTransferRecon(elem, col, { defaultMissed: true })}
+                                                      title={`Defer missed ${col.label} VAT and corporation tax transfers separately to ${nextCol.label}`}
+                                                      style={{
+                                                        padding: "2px 6px",
+                                                        borderRadius: "4px",
+                                                        border: "1px solid #fde68a",
+                                                        background: "#fffbeb",
+                                                        color: "#92400e",
+                                                        fontSize: "9px",
+                                                        fontWeight: "700",
+                                                        cursor: "pointer"
+                                                      }}
+                                                    >
+                                                      Missed transfer
+                                                    </button>
+                                                  )}
                                                   {nextCol && (
                                                     <button
                                                       type="button"
                                                       onClick={() => handleOpenOffsetModal({
                                                         baseRow: elem.vatBaseRow,
                                                         adjRow: elem.vatAdjRow,
-                                                        title: "Tax transfers (Corporation tax & VAT)",
-                                                        mappedItemType: "tax_transfer",
-                                                        isCombinedTransfer: true,
-                                                        combinedElem: elem
+                                                        title: "VAT transfer",
+                                                        mappedItemType: "vat"
                                                       })}
-                                                      title={`Offset combined tax transfers in ${nextCol.label}`}
+                                                      title={`Offset VAT transfer in ${nextCol.label}`}
                                                       style={{
                                                         padding: "2px 6px",
                                                         borderRadius: "4px",
@@ -6390,6 +6527,290 @@ export default function CashflowReconTab({
           </div>
         </div>
       )}
+      {transferSplitModal && (() => {
+        const m = transferSplitModal;
+        const split = computeSplitTaxTransferAllocation({
+          transferActual: m.transferActual,
+          corpCurrentTotal: m.corpBaseVal,
+          vatCurrentTotal: m.vatBaseVal,
+          mode: m.mode,
+          customCorpActual: m.customCorpActual,
+          customVatActual: m.customVatActual,
+        });
+        const corpCarry = m.corpCarryOverOverride !== "" && Number.isFinite(Number(m.corpCarryOverOverride))
+          ? Number(m.corpCarryOverOverride)
+          : split.corpSuggestedCarryOver;
+        const vatCarry = m.vatCarryOverOverride !== "" && Number.isFinite(Number(m.vatCarryOverOverride))
+          ? Number(m.vatCarryOverOverride)
+          : split.vatSuggestedCarryOver;
+        const tLbl = m.targetCol?.label || "Target month";
+        const nLbl = nextCol?.label || "Next month";
+        const setMode = (nextMode) => {
+          const ns = computeSplitTaxTransferAllocation({
+            transferActual: m.transferActual,
+            corpCurrentTotal: m.corpBaseVal,
+            vatCurrentTotal: m.vatBaseVal,
+            mode: nextMode,
+          });
+          setTransferSplitModal((prev) => prev ? ({
+            ...prev,
+            mode: nextMode,
+            customCorpActual: String(ns.corpActual),
+            customVatActual: String(ns.vatActual),
+            corpCarryOverOverride: "",
+            vatCarryOverOverride: "",
+            ...(nextMode === "missed" ? {
+              deferToNextMonth: Boolean(nextCol),
+              corpTargetNote: `${tLbl} corporation tax transfer not made.`,
+              vatTargetNote: `${tLbl} VAT transfer not made.`,
+              corpNextNote: `Make-up transfer for ${tLbl} corporation tax.`,
+              vatNextNote: `Make-up transfer for ${tLbl} VAT.`,
+            } : {}),
+          }) : prev);
+        };
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Split tax transfer reconciliation"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !savingTransferSplit) setTransferSplitModal(null);
+            }}
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: 10020,
+              background: "rgba(15, 23, 42, 0.5)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "16px",
+            }}
+          >
+            <div style={{ width: "100%", maxWidth: "660px", maxHeight: "90vh", overflowY: "auto", background: "#ffffff", borderRadius: "12px", boxShadow: "0 20px 45px rgba(15, 23, 42, 0.25)", border: "1px solid #cbd5e1" }}>
+              <div style={{ padding: "14px 18px", borderBottom: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div>
+                  <div style={{ fontSize: "15px", fontWeight: 700, color: "#0f172a" }}>Split tax transfer reconciliation — {tLbl}</div>
+                  <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
+                    Allocate the combined bank transfer across corporation tax and VAT separately.
+                  </div>
+                </div>
+                <button type="button" onClick={() => !savingTransferSplit && setTransferSplitModal(null)} style={{ border: "none", background: "transparent", fontSize: "18px", color: "#64748b", cursor: "pointer" }}>×</button>
+              </div>
+              <div style={{ padding: "16px 18px", display: "flex", flexDirection: "column", gap: "14px" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "8px", fontSize: "12px" }}>
+                  <div style={{ padding: "8px 10px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px" }}>
+                    <div style={{ color: "#64748b", fontSize: "11px" }}>Corp tax forecast</div>
+                    <div style={{ fontWeight: 700, color: "#0f172a" }}>{formatGBP(m.corpBaseVal)}</div>
+                  </div>
+                  <div style={{ padding: "8px 10px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px" }}>
+                    <div style={{ color: "#64748b", fontSize: "11px" }}>VAT forecast</div>
+                    <div style={{ fontWeight: 700, color: "#0f172a" }}>{formatGBP(m.vatBaseVal)}</div>
+                  </div>
+                  <div style={{ padding: "8px 10px", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px" }}>
+                    <div style={{ color: "#1d4ed8", fontSize: "11px" }}>Bank transfer actual</div>
+                    <div style={{ fontWeight: 700, color: "#1e3a8a" }}>{formatGBP(m.transferActual)}</div>
+                  </div>
+                  <div style={{ padding: "8px 10px", background: Math.abs(m.transferActual - split.combinedModelled) < 0.05 ? "#ecfdf5" : "#fef2f2", border: `1px solid ${Math.abs(m.transferActual - split.combinedModelled) < 0.05 ? "#a7f3d0" : "#fecaca"}`, borderRadius: "8px" }}>
+                    <div style={{ color: "#475569", fontSize: "11px" }}>Total variance</div>
+                    <div style={{ fontWeight: 700, color: Math.abs(m.transferActual - split.combinedModelled) < 0.05 ? "#047857" : "#b91c1c" }}>{formatGBP(m.transferActual - split.combinedModelled)}</div>
+                  </div>
+                </div>
+
+                <div>
+                  <div style={{ fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>Allocation method</div>
+                  <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                    {[
+                      { id: "missed", label: "Missed transfer (£0 paid — defer both)" },
+                      { id: "corp_first", label: "Match corporation tax first, remainder to VAT" },
+                      { id: "proportional", label: "Proportional split" },
+                      { id: "custom", label: "Custom split" },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setMode(opt.id)}
+                        style={{
+                          padding: "6px 10px",
+                          fontSize: "11.5px",
+                          fontWeight: m.mode === opt.id ? 700 : 500,
+                          borderRadius: "6px",
+                          border: m.mode === opt.id ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
+                          background: m.mode === opt.id ? "#eff6ff" : "#ffffff",
+                          color: m.mode === opt.id ? "#0047AB" : "#334155",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                  <div style={{ padding: "10px 12px", border: "1px solid #e2e8f0", borderRadius: "8px", background: "#f8fafc" }}>
+                    <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a", marginBottom: "6px" }}>Corporation tax</div>
+                    <label style={{ display: "block", fontSize: "11px", color: "#475569", marginBottom: "2px" }}>Allocated actual</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      disabled={m.mode !== "custom"}
+                      value={m.mode === "custom" ? m.customCorpActual : String(split.corpActual)}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const n = parseFloat(raw);
+                        setTransferSplitModal((prev) => prev ? ({
+                          ...prev,
+                          customCorpActual: raw,
+                          customVatActual: Number.isFinite(n) ? String(Math.round((prev.transferActual - n) * 100) / 100) : prev.customVatActual,
+                        }) : prev);
+                      }}
+                      style={{ width: "100%", boxSizing: "border-box", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: m.mode === "custom" ? "#ffffff" : "#f1f5f9" }}
+                    />
+                    <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "6px" }}>
+                      {tLbl} offset: <strong style={{ color: "#0f172a" }}>{formatGBP(split.corpVarianceDelta)}</strong>
+                    </div>
+                    {m.deferToNextMonth && nextCol && (
+                      <div style={{ marginTop: "6px" }}>
+                        <label style={{ display: "block", fontSize: "11px", color: "#4338ca", marginBottom: "2px" }}>{nLbl} make-up offset</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={m.corpCarryOverOverride !== "" ? m.corpCarryOverOverride : String(split.corpSuggestedCarryOver)}
+                          onChange={(e) => setTransferSplitModal((prev) => prev ? ({ ...prev, corpCarryOverOverride: e.target.value }) : prev)}
+                          style={{ width: "100%", boxSizing: "border-box", padding: "5px 8px", borderRadius: "6px", border: "1px solid #c7d2fe", fontSize: "12px", background: "#eef2ff" }}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div style={{ padding: "10px 12px", border: "1px solid #e2e8f0", borderRadius: "8px", background: "#f8fafc" }}>
+                    <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a", marginBottom: "6px" }}>VAT</div>
+                    <label style={{ display: "block", fontSize: "11px", color: "#475569", marginBottom: "2px" }}>Allocated actual</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      disabled={m.mode !== "custom"}
+                      value={m.mode === "custom" ? m.customVatActual : String(split.vatActual)}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const n = parseFloat(raw);
+                        setTransferSplitModal((prev) => prev ? ({
+                          ...prev,
+                          customVatActual: raw,
+                          customCorpActual: Number.isFinite(n) ? String(Math.round((prev.transferActual - n) * 100) / 100) : prev.customCorpActual,
+                        }) : prev);
+                      }}
+                      style={{ width: "100%", boxSizing: "border-box", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: m.mode === "custom" ? "#ffffff" : "#f1f5f9" }}
+                    />
+                    <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "6px" }}>
+                      {tLbl} offset: <strong style={{ color: "#0f172a" }}>{formatGBP(split.vatVarianceDelta)}</strong>
+                    </div>
+                    {m.deferToNextMonth && nextCol && (
+                      <div style={{ marginTop: "6px" }}>
+                        <label style={{ display: "block", fontSize: "11px", color: "#4338ca", marginBottom: "2px" }}>{nLbl} make-up offset</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={m.vatCarryOverOverride !== "" ? m.vatCarryOverOverride : String(split.vatSuggestedCarryOver)}
+                          onChange={(e) => setTransferSplitModal((prev) => prev ? ({ ...prev, vatCarryOverOverride: e.target.value }) : prev)}
+                          style={{ width: "100%", boxSizing: "border-box", padding: "5px 8px", borderRadius: "6px", border: "1px solid #c7d2fe", fontSize: "12px", background: "#eef2ff" }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {nextCol && (
+                  <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(m.deferToNextMonth)}
+                      onChange={(e) => setTransferSplitModal((prev) => prev ? ({ ...prev, deferToNextMonth: e.target.checked }) : prev)}
+                    />
+                    <span>Carry differences over to {nLbl} as separate VAT and corporation tax offsets</span>
+                  </label>
+                )}
+
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", fontSize: "11.5px" }}>
+                  <div>
+                    <label style={{ display: "block", fontWeight: 600, color: "#475569", marginBottom: "3px" }}>Corporation tax note ({tLbl})</label>
+                    <input
+                      type="text"
+                      value={m.corpTargetNote}
+                      onChange={(e) => setTransferSplitModal((prev) => prev ? ({ ...prev, corpTargetNote: e.target.value }) : prev)}
+                      style={{ width: "100%", boxSizing: "border-box", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "11.5px" }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: "block", fontWeight: 600, color: "#475569", marginBottom: "3px" }}>VAT note ({tLbl})</label>
+                    <input
+                      type="text"
+                      value={m.vatTargetNote}
+                      onChange={(e) => setTransferSplitModal((prev) => prev ? ({ ...prev, vatTargetNote: e.target.value }) : prev)}
+                      style={{ width: "100%", boxSizing: "border-box", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "11.5px" }}
+                    />
+                  </div>
+                  {m.deferToNextMonth && nextCol && (
+                    <>
+                      <div>
+                        <label style={{ display: "block", fontWeight: 600, color: "#4338ca", marginBottom: "3px" }}>Corporation tax make-up note ({nLbl})</label>
+                        <input
+                          type="text"
+                          value={m.corpNextNote}
+                          onChange={(e) => setTransferSplitModal((prev) => prev ? ({ ...prev, corpNextNote: e.target.value }) : prev)}
+                          style={{ width: "100%", boxSizing: "border-box", padding: "6px 8px", borderRadius: "6px", border: "1px solid #c7d2fe", fontSize: "11.5px" }}
+                        />
+                      </div>
+                      <div>
+                        <label style={{ display: "block", fontWeight: 600, color: "#4338ca", marginBottom: "3px" }}>VAT make-up note ({nLbl})</label>
+                        <input
+                          type="text"
+                          value={m.vatNextNote}
+                          onChange={(e) => setTransferSplitModal((prev) => prev ? ({ ...prev, vatNextNote: e.target.value }) : prev)}
+                          style={{ width: "100%", boxSizing: "border-box", padding: "6px 8px", borderRadius: "6px", border: "1px solid #c7d2fe", fontSize: "11.5px" }}
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {Math.abs(split.unallocatedDiff) >= 0.01 && (
+                  <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#fffbeb", border: "1px solid #fde68a", fontSize: "12px", color: "#92400e" }}>
+                    Warning: allocated actuals differ from bank transfer total by {formatGBP(split.unallocatedDiff)}.
+                  </div>
+                )}
+
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", paddingTop: "8px", borderTop: "1px solid #e2e8f0" }}>
+                  <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                    {m.deferToNextMonth && nextCol
+                      ? `${nLbl} carry-overs: Corp tax ${formatGBP(corpCarry)} · VAT ${formatGBP(vatCarry)}`
+                      : `Allocated total: ${formatGBP(split.allocatedTotal)}`}
+                  </div>
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <button
+                      type="button"
+                      disabled={savingTransferSplit}
+                      onClick={() => setTransferSplitModal(null)}
+                      style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingTransferSplit}
+                      onClick={handleSaveSplitTransferRecon}
+                      style={{ padding: "7px 16px", borderRadius: "6px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "12.5px", fontWeight: 600, cursor: savingTransferSplit ? "wait" : "pointer" }}
+                    >
+                      {savingTransferSplit ? "Applying..." : m.deferToNextMonth && nextCol ? "Apply split & defer" : "Apply split reconciliation"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       <BankReconDetailModal
         isOpen={bankReconModalOpen}
         onClose={() => setBankReconModalOpen(false)}

@@ -12,7 +12,7 @@ import {
   loadClientContinuousMetricSeries,
   buildPortalCashPayloadFromSeries,
 } from "../../../services/metricSeriesService.js";
-import { buildPortalTaxBillMetaByMonth } from "../../../services/taxBillsService.js";
+import { buildPortalTaxBillMetaByMonth, loadClientTaxBillsSchedule, computeTaxPotAdequacySummary } from "../../../services/taxBillsService.js";
 import { buildPortalAdjustmentItemsByMonth } from "../../../services/cashAdjustmentsService.js";
 import { loadUnscheduledCashJobsSummary } from "../../../services/customerPaymentStatsService.js";
 import { getClientCashBankBreakdowns } from "../../../services/cashBankBreakdownService.js";
@@ -236,11 +236,41 @@ export async function buildPortalCashPayload({
     unscheduledJobsWarning = unschWarn && unschWarn.totalCount > 0 ? unschWarn : null;
 
     const cashReserveConfig = normalizeCashReserveConfig(tkiInfo?.key_info_extra?.cashReserveConfig);
-    const configuredBanks = Array.isArray(tkiInfo?.bank_account_details) ? tkiInfo.bank_account_details : [];
+    const isTransfersMode = String(tkiInfo?.tax_payment_method || "Standard")
+      .trim()
+      .toLowerCase()
+      .startsWith("transfer");
+    const trackedTaxReserveAccounts = Array.isArray(tkiInfo?.key_info_extra?.trackedTaxReserveAccounts)
+      ? tkiInfo.key_info_extra.trackedTaxReserveAccounts
+      : [];
+    const configuredBanks = [
+      ...(Array.isArray(tkiInfo?.bank_account_details) ? tkiInfo.bank_account_details : []),
+      ...trackedTaxReserveAccounts.map((a) => ({ ...a, accountRole: "tax_reserve" })),
+    ];
     const bdMonths = bankBd?.months && typeof bankBd.months === "object" ? Object.keys(bankBd.months).sort() : [];
     const latestBdYm = bdMonths.length > 0 ? bdMonths[bdMonths.length - 1] : "";
     const latestBdAccounts = latestBdYm ? (bankBd.months[latestBdYm]?.accounts || []) : [];
     const potStats = summarizeBankAccountsByRole(latestBdAccounts, configuredBanks);
+    let taxPotAdequacy = null;
+    const hasTaxReserveAccount =
+      trackedTaxReserveAccounts.length > 0 ||
+      Math.abs(potStats.taxReserveCash || 0) > 0.005 ||
+      configuredBanks.some((b) => String(b?.accountRole || "").toLowerCase() === "tax_reserve");
+    if (isTransfersMode && hasTaxReserveAccount) {
+      const taxSchedule = await loadClientTaxBillsSchedule({
+        clientId: sbCtx.clientId,
+        clientName: sbCtx.clientName,
+        clientSheetId: cleanSheetId,
+      }).catch(() => null);
+      if (taxSchedule) {
+        taxPotAdequacy = computeTaxPotAdequacySummary({
+          taxSchedule,
+          asOfYm: latestBdYm,
+          taxReserveCash: potStats.taxReserveCash,
+          hasTaxReserveAccount,
+        });
+      }
+    }
     const vatRate = Number.isFinite(Number(tkiInfo?.vat_rate)) ? Number(tkiInfo.vat_rate) : 0.2;
     const defaultDays = Number.isFinite(Number(tkiInfo?.default_days_to_pay)) ? Number(tkiInfo.default_days_to_pay) : 30;
     const highConfidencePipelineByYm = Object.create(null);
@@ -297,10 +327,12 @@ export async function buildPortalCashPayload({
     }
     treasuryMeta = {
       cashReserveConfig,
+      isTransfersMode,
       bankPotSummary: {
         latestPeriodYm: latestBdYm,
         ...potStats,
       },
+      ...(taxPotAdequacy ? { taxPotAdequacy } : {}),
       highConfidencePipelineByYm,
     };
   }

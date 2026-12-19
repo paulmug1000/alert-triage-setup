@@ -114,3 +114,80 @@ test("Cat142.2: LeadSourceAnalysisView places controls bar directly beneath KPI 
     "Right group must render 'Up to:' + ending month selector immediately to the left of the Both / Per month / By source toggle"
   );
 });
+
+test("Cat142.3: ScenariosView places saved-scenario toolbar on the same row as the FY selector, right-aligned, and Performance/Cashflow switcher on its own row above the table", () => {
+  const scenariosSrc = readRel("components/portal/ScenariosView.jsx");
+  const panelsSrc = readRel("components/portal/ScenariosHorizonPanels.jsx");
+
+  // Single ScenariosSavedToolbar call inside .portal-subbar-row with FY selector via leftContent
+  const matches = scenariosSrc.match(/<ScenariosSavedToolbar\b/g) || [];
+  assert.equal(matches.length, 1, "ScenariosView must render exactly one <ScenariosSavedToolbar>");
+
+  const subbarIdx = scenariosSrc.indexOf('className="portal-subbar-row"');
+  const toolbarIdx = scenariosSrc.indexOf("<ScenariosSavedToolbar");
+  const modeRowIdx = scenariosSrc.indexOf('className="scenarios-mode-row"');
+  const modeSwitcherViewIdx = scenariosSrc.indexOf('className="scenarios-mode-switcher"');
+  const runwayBranchIdx = scenariosSrc.indexOf('{viewMode === "runway" && (');
+  const pnlBranchIdx = scenariosSrc.indexOf('{viewMode === "pnl" && (', runwayBranchIdx);
+  assert.ok(
+    subbarIdx !== -1 && toolbarIdx > subbarIdx && modeRowIdx > toolbarIdx && modeSwitcherViewIdx > modeRowIdx && runwayBranchIdx > modeSwitcherViewIdx && pnlBranchIdx > runwayBranchIdx,
+    "ScenariosView must render <ScenariosSavedToolbar> inside .portal-subbar-row, then .scenarios-mode-row/.scenarios-mode-switcher on its own row directly before runway/pnl branches"
+  );
+  const subbarSlice = scenariosSrc.slice(subbarIdx, modeRowIdx);
+  assert.ok(subbarSlice.includes("leftContent={"), "ScenariosView must pass the FY selector into ScenariosSavedToolbar via leftContent");
+  assert.ok(
+    subbarSlice.includes('aria-label="Previous year"') && subbarSlice.includes('aria-label="Next year"'),
+    "ScenariosView leftContent must include the FY prev/next selector"
+  );
+
+  const modeRowSlice = scenariosSrc.slice(modeRowIdx, runwayBranchIdx);
+  assert.ok(
+    modeRowSlice.includes('label: "Performance"') && modeRowSlice.includes('label: "Cashflow"'),
+    "ScenariosView .scenarios-mode-row must render the Performance / Cashflow switcher"
+  );
+
+  // ScenariosSavedToolbar layout structure: flat .scenarios-saved-row with left FY slot and right-aligned saved-scenario controls (without mode switcher)
+  const toolbarStart = panelsSrc.indexOf("export function ScenariosSavedToolbar");
+  const toolbarEnd = panelsSrc.indexOf("export function ScenariosMultiYearPlanners");
+  const toolbarSlice = panelsSrc.slice(toolbarStart, toolbarEnd);
+
+  assert.ok(toolbarSlice.includes("leftContent = null"), "ScenariosSavedToolbar must accept leftContent = null prop");
+  assert.ok(toolbarSlice.includes('className="scenarios-saved-row"'), "ScenariosSavedToolbar must render flat .scenarios-saved-row");
+  assert.ok(!toolbarSlice.includes('className="scenarios-saved-card"'), "ScenariosSavedToolbar must not wrap the single row in .scenarios-saved-card");
+  assert.ok(!toolbarSlice.includes("scenarios-mode-switcher"), "ScenariosSavedToolbar must not render .scenarios-mode-switcher");
+  assert.ok(toolbarSlice.includes('justifyContent: "space-between"'), "ScenariosSavedToolbar row must use space-between alignment");
+
+  const fySlotIdx = toolbarSlice.indexOf('className="scenarios-fy-slot"');
+  const controlsIdx = toolbarSlice.indexOf('className="scenarios-saved-controls"');
+  const selectGroupIdx = toolbarSlice.indexOf('className="scenarios-saved-select-group"');
+  const saveFormIdx = toolbarSlice.indexOf("{showSaveForm && (");
+  const errorIdx = toolbarSlice.indexOf("{scenarioError && (");
+
+  assert.ok(
+    fySlotIdx !== -1 && controlsIdx > fySlotIdx && selectGroupIdx > controlsIdx,
+    "ScenariosSavedToolbar must render .scenarios-fy-slot on the left and .scenarios-saved-controls (.scenarios-saved-select-group) on the right"
+  );
+  assert.ok(
+    saveFormIdx > selectGroupIdx && errorIdx > saveFormIdx,
+    "Expandable showSaveForm and scenarioError banner must render beneath .scenarios-saved-row"
+  );
+
+  const controlsSlice = toolbarSlice.slice(controlsIdx, selectGroupIdx);
+  assert.ok(
+    controlsSlice.includes('marginLeft: "auto"') && controlsSlice.includes('justifyContent: "flex-end"'),
+    ".scenarios-saved-controls must right-align using marginLeft: auto and justifyContent: flex-end"
+  );
+
+  assert.equal(/[\u{1F300}-\u{1FAFF}]/u.test(toolbarSlice), false, "ScenariosSavedToolbar must contain zero decorative emojis");
+  assert.equal(
+    /\b(spreadsheet|google sheet|sheet|tab|cell|workbook)\b/i.test(toolbarSlice),
+    false,
+    "ScenariosSavedToolbar must contain zero Rule 13 spreadsheet jargon"
+  );
+  assert.equal(/[\u{1F300}-\u{1FAFF}]/u.test(modeRowSlice), false, "ScenariosView mode row must contain zero decorative emojis");
+  assert.equal(
+    /\b(spreadsheet|google sheet|sheet|tab|cell|workbook)\b/i.test(modeRowSlice.replace(/\btab\b/g, "")),
+    false,
+    "ScenariosView mode row must contain zero Rule 13 spreadsheet jargon"
+  );
+});

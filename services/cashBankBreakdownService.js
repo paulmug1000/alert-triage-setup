@@ -105,10 +105,14 @@ export function sanitizeBreakdownAccounts(accounts = []) {
  * Builds the sheet cell value or additive formula for Client!Cash Row 36.
  * Returns "" when no accounts exist, 0 when all accounts are zero, a numeric
  * scalar for a single non-zero account, or "=a+b-c" for >= 2 non-zero accounts.
+ * When `excludeTaxReserve` is true (e.g. Transfers mode), `tax_reserve` accounts
+ * are strictly excluded from Operating Cashflow Row 36.
  */
-export function buildRow36FormulaFromAccounts(accounts = []) {
-  const clean = sanitizeBreakdownAccounts(accounts);
-  if (clean.length === 0) return "";
+export function buildRow36FormulaFromAccounts(accounts = [], { excludeTaxReserve = false } = {}) {
+  const clean = sanitizeBreakdownAccounts(accounts).filter((a) =>
+    excludeTaxReserve ? a.accountRole !== "tax_reserve" : true
+  );
+  if (clean.length === 0) return excludeTaxReserve && Array.isArray(accounts) && accounts.length > 0 ? 0 : "";
 
   const nonZero = clean.filter((a) => Math.abs(a.amount) > 0.0001);
   if (nonZero.length === 0) return 0;
@@ -551,13 +555,24 @@ export function resolveMonthlyBankBreakdown({
     const cleanAccounts = sanitizeBreakdownAccounts(storedEntry.accounts);
     if (cleanAccounts.length > 0) {
       const storedTotal = round2(cleanAccounts.reduce((s, a) => s + a.amount, 0));
-      const matchesCell = cleanNumeric === null ? true : matchesAmount_(storedTotal, cleanNumeric);
+      const operatingTotal = round2(
+        cleanAccounts
+          .filter((a) => a.accountRole !== "tax_reserve")
+          .reduce((s, a) => s + a.amount, 0)
+      );
+      const hasTaxReserve = cleanAccounts.some((a) => a.accountRole === "tax_reserve");
+      const matchesCell =
+        cleanNumeric === null
+          ? true
+          : matchesAmount_(storedTotal, cleanNumeric) ||
+            (hasTaxReserve && matchesAmount_(operatingTotal, cleanNumeric));
       return {
         monthKey: monthKey || storedEntry.monthKey || null,
         source: storedEntry.source || "saved",
         basis: storedEntry.basis || "manual",
         accounts: cleanAccounts,
         total: storedTotal,
+        operatingTotal,
         matchesCell,
         cellTotal: cleanNumeric,
         labelsInferred: false,

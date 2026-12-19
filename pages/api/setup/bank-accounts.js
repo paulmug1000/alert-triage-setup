@@ -57,7 +57,15 @@ export default async function handler(req, res) {
   }
 
   const isAdmin = Boolean(!sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"));
-  let { clientId = "", clientName = "", masterSheetId = "", action, cashAccounts, nonCashAccounts } = req.body || {};
+  let {
+    clientId = "",
+    clientName = "",
+    masterSheetId = "",
+    action,
+    cashAccounts,
+    taxReserveAccounts = [],
+    nonCashAccounts,
+  } = req.body || {};
 
   if (!String(clientId || "").trim() && !clientName) {
     return res.status(400).json({ success: false, error: "Missing required clientId or clientName parameter." });
@@ -97,13 +105,17 @@ export default async function handler(req, res) {
       if (!Array.isArray(cashAccounts) || !Array.isArray(nonCashAccounts)) {
         return res.status(400).json({ success: false, error: "cashAccounts and nonCashAccounts arrays are required." });
       }
-      if (cashAccounts.length > 20 || nonCashAccounts.length > 20) {
-        return res.status(400).json({ success: false, error: "Bank account lists exceed maximum limit (20 per list)." });
+      if (!Array.isArray(taxReserveAccounts)) {
+        return res.status(400).json({ success: false, error: "taxReserveAccounts must be an array." });
+      }
+      if (cashAccounts.length > 20 || nonCashAccounts.length > 20 || taxReserveAccounts.length > 6) {
+        return res.status(400).json({ success: false, error: "Bank account lists exceed maximum limit (20 cash/non-cash, 6 tax reserve)." });
       }
       const result = await saveSetupBankAccounts({
         clientName,
         masterSheetId: resolvedMasterId,
         cashAccounts,
+        taxReserveAccounts,
         nonCashAccounts,
       });
       return res.status(200).json({ success: true, ...result });

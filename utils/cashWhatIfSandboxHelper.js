@@ -1,11 +1,11 @@
 /**
  * ============================================================================
- * NON-DESTRUCTIVE "WHAT-IF TIMING SANDBOX" HELPER
+ * NON-DESTRUCTIVE "WHAT-IF TIMING PLANNER" HELPER
  * (`utils/cashWhatIfSandboxHelper.js`)
  * ============================================================================
- * Pure JS, zero server-only imports. Computes client-side timing-shift and
- * provisional-delta overlays across both Monthly Forecast and 13-Week View
- * without mutating any persisted database records.
+ * Pure JS, zero server-only imports. Computes client-side timing-shift,
+ * customer payment-habit overlays, and provisional-delta overlays across both
+ * Monthly Forecast and 13-Week View without mutating persisted DB records.
  * ============================================================================
  */
 
@@ -23,32 +23,268 @@ function addDaysYmd(ymd, daysDelta) {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
 }
 
+function diffDaysYmd(fromYmd, toYmd) {
+  const m1 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(fromYmd || ""));
+  const m2 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(toYmd || ""));
+  if (!m1 || !m2) return 0;
+  const ms1 = Date.UTC(Number(m1[1]), Number(m1[2]) - 1, Number(m1[3]));
+  const ms2 = Date.UTC(Number(m2[1]), Number(m2[2]) - 1, Number(m2[3]));
+  return Math.round((ms2 - ms1) / MS_PER_DAY);
+}
+
+function clampEarlyShiftDays(rawShift, { expectedDateYmd = "", sendDateYmd = "", todayYmd = "", openFloorYmd = "" } = {}) {
+  const clamped = Math.max(-30, Math.min(120, Math.round(Number(rawShift) || 0)));
+  if (clamped >= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(String(expectedDateYmd || ""))) {
+    return clamped;
+  }
+  const floors = [todayYmd, sendDateYmd, openFloorYmd].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || "")));
+  if (floors.length === 0) return clamped;
+  const earliestPossibleYmd = floors.sort()[floors.length - 1];
+  if (expectedDateYmd <= earliestPossibleYmd) return 0;
+  const minAllowedShift = diffDaysYmd(expectedDateYmd, earliestPossibleYmd);
+  return Math.max(minAllowedShift, clamped);
+}
+
+const CORPORATE_SUFFIX_TOKENS = new Set([
+  "limited",
+  "ltd",
+  "llp",
+  "plc",
+  "inc",
+  "incorporated",
+  "corp",
+  "corporation",
+  "co",
+  "company",
+  "llc",
+  "gmbh",
+  "pty",
+]);
+
 /**
- * Extracts top upcoming unpaid invoices (up to 25, sorted largest first) for
- * interactive delay/acceleration sliders in the sandbox bar.
+ * Matches `services/customerPaymentStatsService.js` normalization key verbatim.
  */
-export function extractSandboxCandidateInvoices({ weeklyData = null, maxItems = 25 } = {}) {
+export function normalizeCustomerHabitKey(name) {
+  const cleaned = String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\((?:uk|us|usa|eu|gb|group|holdings)\)/gi, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  const tokens = cleaned.split(/\s+/).filter(Boolean);
+  while (tokens.length > 1 && CORPORATE_SUFFIX_TOKENS.has(tokens[tokens.length - 1])) {
+    tokens.pop();
+  }
+  return tokens.join(" ");
+}
+
+function lookupCustomerHabitStat(statsByCustomer, customerName) {
+  if (!statsByCustomer || typeof statsByCustomer !== "object") return null;
+  const key = normalizeCustomerHabitKey(customerName);
+  if (key && Object.prototype.hasOwnProperty.call(statsByCustomer, key)) {
+    return statsByCustomer[key];
+  }
+  const rawKey = String(customerName || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  if (rawKey && rawKey !== key && Object.prototype.hasOwnProperty.call(statsByCustomer, rawKey)) {
+    return statsByCustomer[rawKey];
+  }
+  return null;
+}
+
+function resolveCandidateAmountForMode(inv, mode = "weighted") {
+  const clean = String(mode || "weighted").trim().toLowerCase();
+  if (clean === "confirmed") {
+    return Number.isFinite(Number(inv.confirmedGrossAmount))
+      ? Number(inv.confirmedGrossAmount)
+      : inv.isPipeline
+        ? 0
+        : Number(inv.grossAmount) || 0;
+  }
+  if (clean === "high_prob" || clean === "full_plan_high_prob") {
+    return Number.isFinite(Number(inv.highProbGrossAmount))
+      ? Number(inv.highProbGrossAmount)
+      : inv.isPipeline
+        ? inv.isHighProb
+          ? Number(inv.unweightedGrossAmount ?? inv.grossAmount) || 0
+          : 0
+        : Number(inv.grossAmount) || 0;
+  }
+  return Number.isFinite(Number(inv.weightedGrossAmount))
+    ? Number(inv.weightedGrossAmount)
+    : Number(inv.grossAmount) || 0;
+}
+
+/**
+ * Extracts upcoming unpaid invoices (sorted largest first) for interactive
+ * timing controls and customer payment-habit overlays in the planner bar.
+ */
+export function extractSandboxCandidateInvoices({
+  weeklyData = null,
+  rawWeeklyRoot = null,
+  basisKey = "weighted",
+  statsByCustomer = {},
+  defaultDaysToPay = 30,
+  todayYmd = "",
+  firstOpenMonthYm = "",
+  maxItems = 250,
+} = {}) {
+  const cleanBasis = String(basisKey || "weighted").trim().toLowerCase();
+  const resolvedTodayYmd = String(todayYmd || rawWeeklyRoot?.todayYmd || weeklyData?.todayYmd || "").trim();
+  const openFloorYmd = /^\d{4}-\d{2}$/.test(String(firstOpenMonthYm || "").trim())
+    ? `${String(firstOpenMonthYm).trim()}-01`
+    : "";
   const out = [];
   const seen = new Set();
-  for (const w of weeklyData?.weeks || []) {
-    for (const evt of w?.items || []) {
-      if (evt?.bucket !== "inflow" || evt.amount <= 0) continue;
-      if (seen.has(evt.id)) continue;
-      seen.add(evt.id);
+
+  const sourceList = Array.isArray(rawWeeklyRoot?.upcomingUnpaidInvoices)
+    ? rawWeeklyRoot.upcomingUnpaidInvoices
+    : null;
+
+  if (sourceList && sourceList.length > 0) {
+    for (const inv of sourceList) {
+      if (!inv || !inv.id || seen.has(inv.id)) continue;
+      const modeAmt = resolveCandidateAmountForMode(inv, cleanBasis);
+      if (modeAmt <= 0.01) continue;
+      seen.add(inv.id);
+      const stat = lookupCustomerHabitStat(statsByCustomer, inv.customerName);
+      let habitStat = null;
+      if (stat && Number(stat.sampleCount) >= 1 && Number.isFinite(Number(stat.medianDaysToPay))) {
+        const assumedDays = Number.isFinite(Number(inv.assumedDaysToPay))
+          ? Math.max(0, Math.round(Number(inv.assumedDaysToPay)))
+          : defaultDaysToPay;
+        const medianDays = Math.max(0, Math.round(Number(stat.medianDaysToPay)));
+        const recommendedShiftDays = clampEarlyShiftDays(medianDays - assumedDays, {
+          expectedDateYmd: inv.expectedDateYmd || "",
+          sendDateYmd: inv.sendDateYmd || "",
+          todayYmd: resolvedTodayYmd,
+          openFloorYmd,
+        });
+        habitStat = {
+          sampleCount: Number(stat.sampleCount),
+          medianDaysToPay: medianDays,
+          p75DaysToPay: Number.isFinite(Number(stat.p75DaysToPay))
+            ? Math.max(0, Math.round(Number(stat.p75DaysToPay)))
+            : medianDays,
+          assumedDaysToPay: assumedDays,
+          recommendedShiftDays,
+        };
+      }
       out.push({
-        id: evt.id,
-        customerName: evt.customerName || evt.label || "Customer",
-        jobName: evt.jobName || "",
-        invoiceRef: evt.invoiceRef || "",
-        expectedDateYmd: evt.dateYmd,
-        periodYm: String(evt.dateYmd || "").slice(0, 7),
-        grossAmount: round2(evt.amount),
-        isPipeline: Boolean(evt.isPipeline),
+        id: inv.id,
+        customerName: inv.customerName || "Customer",
+        jobName: inv.jobName || "",
+        invoiceRef: inv.invoiceRef || "",
+        sendDateYmd: inv.sendDateYmd || "",
+        expectedDateYmd: inv.expectedDateYmd || "",
+        periodYm: inv.periodYm || String(inv.expectedDateYmd || "").slice(0, 7),
+        assumedDaysToPay: Number.isFinite(Number(inv.assumedDaysToPay)) ? Number(inv.assumedDaysToPay) : defaultDaysToPay,
+        grossAmount: round2(modeAmt),
+        confirmedGrossAmount: round2(Number(inv.confirmedGrossAmount) || 0),
+        weightedGrossAmount: round2(Number(inv.weightedGrossAmount) || 0),
+        highProbGrossAmount: round2(Number(inv.highProbGrossAmount) || 0),
+        isPipeline: Boolean(inv.isPipeline),
+        isHighProb: Boolean(inv.isHighProb),
+        habitStat,
       });
     }
+  } else {
+    for (const w of weeklyData?.weeks || []) {
+      for (const evt of w?.items || []) {
+        if (evt?.bucket !== "inflow" || evt.amount <= 0) continue;
+        if (evt.category === "nb_in") continue;
+        if (seen.has(evt.id)) continue;
+        seen.add(evt.id);
+        const custName = evt.customerName || evt.label || "Customer";
+        const stat = lookupCustomerHabitStat(statsByCustomer, custName);
+        let habitStat = null;
+        if (stat && Number(stat.sampleCount) >= 1 && Number.isFinite(Number(stat.medianDaysToPay))) {
+          const assumedDays = Number.isFinite(Number(evt.assumedDaysToPay))
+            ? Math.max(0, Math.round(Number(evt.assumedDaysToPay)))
+            : defaultDaysToPay;
+          const medianDays = Math.max(0, Math.round(Number(stat.medianDaysToPay)));
+          const recommendedShiftDays = clampEarlyShiftDays(medianDays - assumedDays, {
+            expectedDateYmd: evt.dateYmd || "",
+            sendDateYmd: evt.sendDateYmd || "",
+            todayYmd: resolvedTodayYmd,
+            openFloorYmd,
+          });
+          habitStat = {
+            sampleCount: Number(stat.sampleCount),
+            medianDaysToPay: medianDays,
+            p75DaysToPay: Number.isFinite(Number(stat.p75DaysToPay))
+              ? Math.max(0, Math.round(Number(stat.p75DaysToPay)))
+              : medianDays,
+            assumedDaysToPay: assumedDays,
+            recommendedShiftDays,
+          };
+        }
+        const amt = round2(evt.amount);
+        const isPipe = Boolean(evt.isPipeline);
+        out.push({
+          id: evt.id,
+          customerName: custName,
+          jobName: evt.jobName || "",
+          invoiceRef: evt.invoiceRef || "",
+          sendDateYmd: evt.sendDateYmd || "",
+          expectedDateYmd: evt.dateYmd,
+          periodYm: String(evt.dateYmd || "").slice(0, 7),
+          assumedDaysToPay: Number.isFinite(Number(evt.assumedDaysToPay)) ? Number(evt.assumedDaysToPay) : defaultDaysToPay,
+          grossAmount: amt,
+          confirmedGrossAmount: isPipe ? 0 : amt,
+          weightedGrossAmount: amt,
+          highProbGrossAmount: isPipe ? ((Number(evt.rawLikelihoodPct) || 0) >= 75 ? amt : 0) : amt,
+          isPipeline: isPipe,
+          isHighProb: !isPipe || (Number(evt.rawLikelihoodPct) || 0) >= 75,
+          habitStat,
+        });
+      }
+    }
   }
+
   out.sort((a, b) => b.grossAmount - a.grossAmount);
   return out.slice(0, maxItems);
+}
+
+/**
+ * Builds an invoice shift map applying each customer's actual historical median
+ * payment timing relative to the assumed days-to-pay on each upcoming invoice.
+ */
+export function buildHabitShiftsMap(candidateInvoices = []) {
+  const shiftsById = {};
+  let matchedCount = 0;
+  let delayedCount = 0;
+  let acceleratedCount = 0;
+  let delayedAmount = 0;
+  let acceleratedAmount = 0;
+  for (const inv of candidateInvoices || []) {
+    if (!inv?.id || !inv?.habitStat) continue;
+    matchedCount++;
+    const delta = Math.round(Number(inv.habitStat.recommendedShiftDays) || 0);
+    if (delta !== 0) {
+      shiftsById[inv.id] = delta;
+      if (delta > 0) {
+        delayedCount++;
+        delayedAmount += Number(inv.grossAmount) || 0;
+      } else {
+        acceleratedCount++;
+        acceleratedAmount += Number(inv.grossAmount) || 0;
+      }
+    }
+  }
+  return {
+    shiftsById,
+    matchedCount,
+    delayedCount,
+    acceleratedCount,
+    netShiftedCount: delayedCount + acceleratedCount,
+    delayedAmount: round2(delayedAmount),
+    acceleratedAmount: round2(acceleratedAmount),
+  };
 }
 
 /**
@@ -64,20 +300,29 @@ export function applyWhatIfSandboxToMonthly({
   invoiceShiftsById = {},
   customDeltaByYm = {},
   candidateInvoices = [],
+  seriesMode = "weighted",
 } = {}) {
   const n = Math.max(windowMonthKeys.length, baseClosingNums.length);
+  const firstOpenIdx = hasActualClosingForLatest && windowMonthKeys.length > 1 ? 1 : 0;
+  const firstOpenYm = windowMonthKeys[firstOpenIdx] || "";
   const deltaByYm = new Map();
   let hasActiveMutations = false;
 
   for (const inv of candidateInvoices || []) {
     const shiftDays = Number(invoiceShiftsById?.[inv.id]) || 0;
     if (shiftDays === 0) continue;
+    const invAmt = resolveCandidateAmountForMode(inv, seriesMode);
+    if (invAmt <= 0.01) continue;
     hasActiveMutations = true;
     const oldYm = String(inv.expectedDateYmd || "").slice(0, 7);
-    const newYm = addDaysYmd(inv.expectedDateYmd, shiftDays).slice(0, 7);
+    let newYm = addDaysYmd(inv.expectedDateYmd, shiftDays).slice(0, 7);
+    // Conservation-of-cash guard: bringing an unpaid invoice earlier cannot drop it into a closed month
+    if (shiftDays < 0 && firstOpenYm && oldYm >= firstOpenYm && newYm < firstOpenYm) {
+      newYm = firstOpenYm;
+    }
     if (oldYm === newYm) continue;
-    deltaByYm.set(oldYm, round2((deltaByYm.get(oldYm) || 0) - inv.grossAmount));
-    deltaByYm.set(newYm, round2((deltaByYm.get(newYm) || 0) + inv.grossAmount));
+    deltaByYm.set(oldYm, round2((deltaByYm.get(oldYm) || 0) - invAmt));
+    deltaByYm.set(newYm, round2((deltaByYm.get(newYm) || 0) + invAmt));
   }
 
   for (const [ym, rawAmt] of Object.entries(customDeltaByYm || {})) {
@@ -146,13 +391,19 @@ export function applyWhatIfSandboxToWeekly({
     return -1;
   };
 
+  const firstWeekStartYmd = weeks[0]?.startYmd || "";
   for (const inv of candidateInvoices || []) {
     const shiftDays = Number(invoiceShiftsById?.[inv.id]) || 0;
     if (shiftDays === 0) continue;
     hasActiveMutations = true;
     const oldIdx = findWeekIdx(inv.expectedDateYmd);
     const newYmd = addDaysYmd(inv.expectedDateYmd, shiftDays);
-    const newIdx = findWeekIdx(newYmd);
+    let newIdx = findWeekIdx(newYmd);
+    // Conservation-of-cash guard: bringing an unpaid invoice earlier cannot vanish before Week 1
+    if (shiftDays < 0 && oldIdx >= 0 && newIdx === -1 && firstWeekStartYmd && newYmd < firstWeekStartYmd) {
+      newIdx = 0;
+    }
+    if (oldIdx === newIdx) continue;
     if (oldIdx >= 0) weekDeltas[oldIdx] = round2(weekDeltas[oldIdx] - inv.grossAmount);
     if (newIdx >= 0) weekDeltas[newIdx] = round2(weekDeltas[newIdx] + inv.grossAmount);
   }

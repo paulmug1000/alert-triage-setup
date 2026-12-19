@@ -390,7 +390,7 @@ test("Cat150.6: d-Mmm-yy formatting, two-tier scenario selectors, 3-line graph, 
 test("Cat150.7: Action row ordering, 300px table/chart height alignment, and orange-above-green SVG layering", () => {
   const cashflowSrc = readRel("components/portal/CashflowView.jsx");
 
-  const actionsIdx = cashflowSrc.indexOf("Test timing shifts");
+  const actionsIdx = cashflowSrc.indexOf("What-if planner");
   const scenarioIdx = cashflowSrc.indexOf('aria-label="Forecast scenario"');
   const periodIdx = cashflowSrc.indexOf('aria-label="Time period"');
   assert.ok(actionsIdx > 0 && scenarioIdx > 0 && periodIdx > 0, "control sections exist");

@@ -38,6 +38,7 @@ import {
   computeCashBasisSeries,
   resolveEffectiveCashReserveAmount,
   formatCashReserveBasisText,
+  formatCashAdjustmentDisplayMeta,
   formatPulseDateDmy,
   formatPulseMonthYm,
   resolveEffectiveBasisKey,
@@ -49,6 +50,7 @@ import {
 } from "../../utils/cashflowHorizonAndBasisHelper";
 import {
   extractSandboxCandidateInvoices,
+  buildHabitShiftsMap,
   applyWhatIfSandboxToMonthly,
   applyWhatIfSandboxToWeekly,
 } from "../../utils/cashWhatIfSandboxHelper";
@@ -90,21 +92,129 @@ export default function CashflowView({
       ).length
     : 0;
 
+  const CASH_DDTYPE_TO_ADJ_CATS = {
+    cashConfInflow: ["cashConfInflow"],
+    cashSalaries: isSenior ? [] : ["cashSalaries"],
+    cashDividends: isSenior ? [] : ["dividends"],
+    conCash_excl: ["cashContractors", "dirCosts"],
+    cashContractors: ["cashContractors", "dirCosts"],
+    dirCash_excl: ["dirCosts"],
+    cashDirCosts: ["dirCosts"],
+    cashOutgoings: ["cashOutgoings"],
+    cashTaxes: ["taxCash", "vatCash"],
+    nonOpIncCash: ["nonOpIncCash"],
+    nonOpExpCash: ["nonOpExpCash"],
+    otherMoveCash: ["otherMoveCash"],
+  };
+
+  const TARGET_KEY_TO_METRIC_KEY = {
+    cash_incoming_adjustment: "cash_incoming_adjustment",
+    salaries_adjustment: "salaries_adjustment",
+    dividends_adjustment: "dividends_adjustment",
+    contractors_adjustment: "contractors_adjustment",
+    direct_costs_adjustment: "direct_costs_adjustment",
+    other_expenses_adjustment: "other_expenses_adjustment",
+    corporation_tax_adjustment: "corp_tax_adjustment",
+    vat_adjustment: "vat_adjustment",
+    non_operating_income_adjustment: "non_op_income_adjustment",
+    non_operating_expenses_adjustment: "non_op_expenses_adjustment",
+    other_cash_movements: "other_cash_movements",
+    other_adjustments: "other_cash_adjustments",
+  };
+
   const resolveAdjustmentItems = (mIdx, ddType, sectionKey) => {
-    const srcMonthKeys =
+    const sliced =
       horizonKey === CASH_HORIZON_DEFAULT
-        ? data?.rollingMonthKeys
-        : sliceCashDataForHorizon(data, horizonKey)?.rollingMonthKeys;
+        ? data
+        : sliceCashDataForHorizon(data, horizonKey);
+    const srcMonthKeys = sliced?.rollingMonthKeys || [];
     const mk = srcMonthKeys?.[mIdx] || data?.rollingMonthKeys?.[mIdx] || data?.allMonthKeys?.[mIdx] || "";
-    if (!mk || !ddType) return null;
-    const rawList = data?.adjustmentItemsByMonth?.[mk]?.[ddType];
-    if (!Array.isArray(rawList) || rawList.length === 0) return null;
+    const monthBucket = mk ? data?.adjustmentItemsByMonth?.[mk] : null;
+    if (!monthBucket || !ddType) return null;
+
+    const resolvedModeStr = String(data?.mode || keyData?.outgoingsMeta?.mode || "").trim().toLowerCase();
+    const rawDcStr = String(
+      data?.directCostsMode ||
+        keyData?.outgoingsMeta?.directCostsMode ||
+        keyData?.directCostsMode ||
+        keyData?.nbtofind?.directCostsMode ||
+        "Contractors"
+    ).trim();
+    const isPassThroughLocal = resolvedModeStr.includes("income") || rawDcStr.toLowerCase().includes("pass");
+    const catKeys =
+      (ddType === "conCash_excl" || ddType === "cashContractors") && isPassThroughLocal
+        ? ["cashContractors"]
+        : CASH_DDTYPE_TO_ADJ_CATS[ddType] || [ddType];
+
     const isIncl = sectionKey === "incl";
-    return rawList.filter((it) => {
-      if (!it) return false;
-      const scope = it.pipelineScope || "both";
-      return isIncl ? scope === "both" || scope === "incl_only" : scope === "both" || scope === "excl_only";
-    });
+    const sectionRows = (isIncl ? sliced?.includingPipeline : sliced?.excludingPipeline) || [];
+    const monthTaxMeta = mk && data?.taxBillMetaByMonth ? data.taxBillMetaByMonth[mk] : null;
+
+    const rawList = [];
+    for (const ck of catKeys) {
+      const listForCat = monthBucket[ck];
+      if (!Array.isArray(listForCat)) continue;
+      for (const it of listForCat) {
+        if (!it || it.supersededByRecon) continue;
+        const scope = it.pipelineScope || "both";
+        const scopeMatch = isIncl
+          ? scope === "both" || scope === "incl_only"
+          : scope === "both" || scope === "excl_only";
+        if (!scopeMatch) continue;
+        if (it.sourceKind === "tax_bill") {
+          const isVatBill = it.targetRowKey === "vat_adjustment" || it.categoryKey === "vatCash";
+          const slot = isVatBill ? monthTaxMeta?.vat : monthTaxMeta?.corpTax;
+          if (slot?.isActual) continue;
+        }
+        rawList.push(it);
+      }
+    }
+    if (rawList.length === 0) return null;
+
+    // Sum non-pin deltas grouped by targetRowKey so each pin_total resolves its own exact delta
+    const nonPinSumsByTarget = new Map();
+    for (const it of rawList) {
+      const mode = String(it.effectMode || "delta").toLowerCase();
+      if (mode === "pin_total" || mode === "recon_pin") continue;
+      const tk = String(it.targetRowKey || "");
+      nonPinSumsByTarget.set(tk, (nonPinSumsByTarget.get(tk) || 0) + (Number(it.amount) || 0));
+    }
+
+    const readMetricAdjVal = (targetRowKey) => {
+      const mKey = TARGET_KEY_TO_METRIC_KEY[targetRowKey];
+      if (!mKey) return null;
+      const rowObj = sectionRows.find((r) => r?.metricKey === mKey);
+      if (!rowObj) return null;
+      const rv = rowObj.rollingRawValues?.[mIdx];
+      if (typeof rv === "number" && Number.isFinite(rv)) return rv;
+      const parsed = universalParseMoney(rowObj.rollingValues?.[mIdx], propThousandsSeparator || keyData?.thousandsSeparator || ",");
+      return Number.isFinite(parsed) ? parsed : 0;
+    };
+
+    const enriched = [];
+    for (const it of rawList) {
+      const mode = String(it.effectMode || "delta").toLowerCase();
+      const isPin = mode === "pin_total" || mode === "recon_pin";
+      const tk = String(it.targetRowKey || "");
+      let resolvedDelta = Math.round((Number(it.amount) || 0) * 100) / 100;
+      if (isPin) {
+        const liveAdj = readMetricAdjVal(tk);
+        if (liveAdj !== null) {
+          resolvedDelta = Math.round((liveAdj - (nonPinSumsByTarget.get(tk) || 0)) * 100) / 100;
+        }
+        if (Math.abs(resolvedDelta) < 0.005) continue;
+      }
+      const meta = formatCashAdjustmentDisplayMeta(it);
+      enriched.push({
+        ...it,
+        resolvedDelta,
+        displayTitle: meta.displayTitle,
+        fullDescription: meta.fullDescription,
+        sourceBadge: meta.sourceBadge,
+      });
+    }
+
+    return enriched.length > 0 ? enriched : null;
   };
   const expansionsEnabled = Boolean(
     showExpansionBreakdowns &&
@@ -125,6 +235,12 @@ export default function CashflowView({
   const [weeklyRefreshTick, setWeeklyRefreshTick] = useState(0);
   const [sandboxOpen, setSandboxOpen] = useState(false);
   const [invoiceShiftsById, setInvoiceShiftsById] = useState({});
+  const [habitOverlayActive, setHabitOverlayActive] = useState(false);
+  const [paymentStatsState, setPaymentStatsState] = useState({
+    statsByCustomer: {},
+    defaultDaysToPay: 30,
+    loading: false,
+  });
   const [customPeriodKey, setCustomPeriodKey] = useState("");
   const [customAmountInput, setCustomAmountInput] = useState("");
   const [activePopover, setActivePopover] = useState(null);
@@ -147,9 +263,44 @@ export default function CashflowView({
     setExpandedRows({});
     setExpandedSubNodes({});
     setInvoiceShiftsById({});
+    setHabitOverlayActive(false);
     setCustomPeriodKey("");
     setCustomAmountInput("");
   }, [clientName]);
+
+  useEffect(() => {
+    if (!clientId && !clientName) {
+      setPaymentStatsState({ statsByCustomer: {}, defaultDaysToPay: 30, loading: false });
+      return;
+    }
+    let cancelled = false;
+    setPaymentStatsState((prev) => ({ ...prev, loading: true }));
+    const qs = new URLSearchParams();
+    if (clientId) qs.set("clientId", clientId);
+    if (clientName) qs.set("clientName", clientName);
+    fetch(`/api/portal/customer-payment-stats?${qs.toString()}`)
+      .then(async (resp) => {
+        const json = await resp.json().catch(() => ({}));
+        if (!resp.ok || !json.success) return null;
+        return json;
+      })
+      .then((json) => {
+        if (cancelled) return;
+        setPaymentStatsState({
+          statsByCustomer: json?.statsByCustomer && typeof json.statsByCustomer === "object" ? json.statsByCustomer : {},
+          defaultDaysToPay: Number.isFinite(Number(json?.defaultDaysToPay)) ? Number(json.defaultDaysToPay) : 30,
+          loading: false,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPaymentStatsState({ statsByCustomer: {}, defaultDaysToPay: 30, loading: false });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [clientId, clientName, weeklyRefreshTick]);
 
   useEffect(() => {
     if (!clientId && !clientName) {
@@ -430,6 +581,7 @@ export default function CashflowView({
   const inclRows = activeData.includingPipeline || [];
   const availableHorizons = buildAvailableCashHorizons(data);
   const bankPotSummary = data?.treasuryMeta?.bankPotSummary || null;
+  const taxPotAdequacy = data?.treasuryMeta?.taxPotAdequacy || managerMeta?.taxPotAdequacy || null;
   const activeReserveConfig =
     managerMeta?.cashReserveConfig ||
     data?.treasuryMeta?.cashReserveConfig ||
@@ -641,6 +793,8 @@ export default function CashflowView({
         parentValues,
         getBreakdown: detail.getBreakdown,
         getNote: detail.getNote,
+        getAdjustmentItems: (mIdx) => resolveAdjustmentItems(mIdx, detail.ddType, sectionKey),
+        parentCategoryLabel: detail.label,
         keyData,
         isRestricted: isSenior,
         sectionKey,
@@ -693,6 +847,7 @@ export default function CashflowView({
       items: ddData.items || [],
       sections: ddData.sections || null,
       isLoading: false,
+      _expandedAdjItem: ddData._expandedAdjItem || null,
     });
   };
 
@@ -1259,23 +1414,17 @@ export default function CashflowView({
     thousandsSeparator,
   });
 
+  const useHighProbPipeline =
+    (scenarioKey === "incl_pipeline" || scenarioKey === "incl_new_business") &&
+    pipelineSubKey === "high_prob";
+  const isHighProbSelected = scenarioKey === "incl_pipeline" && pipelineSubKey === "high_prob";
+  const isNbSelected = scenarioKey === "incl_new_business";
+  const isNbHighProbSelected = isNbSelected && pipelineSubKey === "high_prob";
+
   const basisModel = computeCashBasisSeries({
     slicedData: activeData,
     basisKey,
-    exclOpeningNums: exclRawOpening,
-    exclNetNums: exclRawNet,
-    exclClosingNums: baseExclClosingNums,
-    inclOpeningNums: inclRawOpening,
-    inclNetNums: inclRawNet,
-    inclClosingNums: baseInclClosingNums,
-    hasActualClosingForLatest,
-    currencySymbol,
-    thousandsSeparator,
-  });
-
-  const fullPlanBasis = computeCashBasisSeries({
-    slicedData: activeData,
-    basisKey: "full_plan",
+    pipelineBasisKey: pipelineSubKey,
     exclOpeningNums: exclRawOpening,
     exclNetNums: exclRawNet,
     exclClosingNums: baseExclClosingNums,
@@ -1301,7 +1450,66 @@ export default function CashflowView({
     thousandsSeparator,
   });
 
-  const sandboxCandidateInvoices = extractSandboxCandidateInvoices({ weeklyData });
+  const fullPlanWeightedBasis = computeCashBasisSeries({
+    slicedData: activeData,
+    basisKey: "full_plan",
+    pipelineBasisKey: "weighted",
+    exclOpeningNums: exclRawOpening,
+    exclNetNums: exclRawNet,
+    exclClosingNums: baseExclClosingNums,
+    inclOpeningNums: inclRawOpening,
+    inclNetNums: inclRawNet,
+    inclClosingNums: baseInclClosingNums,
+    hasActualClosingForLatest,
+    currencySymbol,
+    thousandsSeparator,
+  });
+
+  const fullPlanHighProbBasis = computeCashBasisSeries({
+    slicedData: activeData,
+    basisKey: "full_plan_high_prob",
+    pipelineBasisKey: "high_prob",
+    exclOpeningNums: exclRawOpening,
+    exclNetNums: exclRawNet,
+    exclClosingNums: baseExclClosingNums,
+    inclOpeningNums: inclRawOpening,
+    inclNetNums: inclRawNet,
+    inclClosingNums: baseInclClosingNums,
+    hasActualClosingForLatest,
+    currencySymbol,
+    thousandsSeparator,
+  });
+
+  const fullPlanBasis = useHighProbPipeline ? fullPlanHighProbBasis : fullPlanWeightedBasis;
+
+  const weeklyBasisKey =
+    scenarioKey === "excl_pipeline"
+      ? "confirmed"
+      : scenarioKey === "incl_pipeline"
+        ? pipelineSubKey === "high_prob"
+          ? "high_prob"
+          : "weighted"
+        : pipelineSubKey === "high_prob"
+          ? "full_plan_high_prob"
+          : "full_plan_weighted";
+  const weeklyModels = weeklyData?.modelsByBasis || null;
+  const activeWeeklyModel = weeklyModels?.[weeklyBasisKey] || weeklyData;
+
+  const firstOpenMonthYm =
+    hasActualClosingForLatest && rollingMonthKeys.length > 1
+      ? rollingMonthKeys[1]
+      : rollingMonthKeys[0] || "";
+  const sandboxCandidateInvoices = extractSandboxCandidateInvoices({
+    weeklyData: activeWeeklyModel,
+    rawWeeklyRoot: weeklyData,
+    basisKey: weeklyBasisKey,
+    statsByCustomer: paymentStatsState.statsByCustomer,
+    defaultDaysToPay: paymentStatsState.defaultDaysToPay,
+    todayYmd: weeklyData?.todayYmd || "",
+    firstOpenMonthYm,
+  });
+  const habitSummary = buildHabitShiftsMap(sandboxCandidateInvoices);
+
   const customAmtNum = Number(customAmountInput);
   const hasCustomSandboxAmt =
     sandboxOpen && Number.isFinite(customAmtNum) && Math.abs(customAmtNum) >= 0.01 && Boolean(customPeriodKey);
@@ -1320,6 +1528,7 @@ export default function CashflowView({
         invoiceShiftsById,
         customDeltaByYm,
         candidateInvoices: sandboxCandidateInvoices,
+        seriesMode: "confirmed",
       })
     : {
         hasActiveMutations: false,
@@ -1338,6 +1547,7 @@ export default function CashflowView({
         invoiceShiftsById,
         customDeltaByYm,
         candidateInvoices: sandboxCandidateInvoices,
+        seriesMode: "weighted",
       })
     : {
         hasActiveMutations: false,
@@ -1356,6 +1566,7 @@ export default function CashflowView({
         invoiceShiftsById,
         customDeltaByYm,
         candidateInvoices: sandboxCandidateInvoices,
+        seriesMode: "high_prob",
       })
     : {
         hasActiveMutations: false,
@@ -1374,6 +1585,7 @@ export default function CashflowView({
         invoiceShiftsById,
         customDeltaByYm,
         candidateInvoices: sandboxCandidateInvoices,
+        seriesMode: useHighProbPipeline ? "high_prob" : "weighted",
       })
     : {
         hasActiveMutations: false,
@@ -1384,15 +1596,13 @@ export default function CashflowView({
 
   const sandboxWeekly = sandboxOpen
     ? applyWhatIfSandboxToWeekly({
-        weeklyData,
+        weeklyData: activeWeeklyModel,
         invoiceShiftsById,
         customDeltaByWeekIdx,
         candidateInvoices: sandboxCandidateInvoices,
       })
-    : weeklyData;
+    : activeWeeklyModel;
 
-  const isHighProbSelected = scenarioKey === "incl_pipeline" && pipelineSubKey === "high_prob";
-  const isNbSelected = scenarioKey === "incl_new_business";
   const hasMonthlySandbox = Boolean(
     sandboxOpen &&
       (sandboxExcl.hasActiveMutations ||
@@ -1402,36 +1612,53 @@ export default function CashflowView({
   );
 
   // Table series for the active scenario
-  const baselineExclSeries = isHighProbSelected ? highProbBasis.closingNums : baseExclClosingNums;
+  const useSyntheticExclSeries = isHighProbSelected || isNbHighProbSelected;
+  const baselineExclSeries = isNbHighProbSelected
+    ? fullPlanHighProbBasis.closingNums
+    : isHighProbSelected
+      ? highProbBasis.closingNums
+      : baseExclClosingNums;
   const baselineInclSeries = isNbSelected ? fullPlanBasis.closingNums : baseInclClosingNums;
 
-  const exclClosingNums = isHighProbSelected
+  const exclClosingNums = isNbHighProbSelected
     ? hasMonthlySandbox
-      ? sandboxHighProb.sandboxClosingNums
-      : highProbBasis.closingNums
-    : hasMonthlySandbox
-      ? sandboxExcl.sandboxClosingNums
-      : baseExclClosingNums;
+      ? sandboxNb.sandboxClosingNums
+      : fullPlanHighProbBasis.closingNums
+    : isHighProbSelected
+      ? hasMonthlySandbox
+        ? sandboxHighProb.sandboxClosingNums
+        : highProbBasis.closingNums
+      : hasMonthlySandbox
+        ? sandboxExcl.sandboxClosingNums
+        : baseExclClosingNums;
   const inclClosingNums = hasMonthlySandbox ? sandboxIncl.sandboxClosingNums : baselineInclSeries;
 
-  const displayExclNetNums = isHighProbSelected
+  const displayExclNetNums = isNbHighProbSelected
     ? hasMonthlySandbox
-      ? sandboxHighProb.sandboxNetNums
-      : highProbBasis.netNums
-    : hasMonthlySandbox
-      ? sandboxExcl.sandboxNetNums
-      : exclRawNet;
+      ? sandboxNb.sandboxNetNums
+      : fullPlanHighProbBasis.netNums
+    : isHighProbSelected
+      ? hasMonthlySandbox
+        ? sandboxHighProb.sandboxNetNums
+        : highProbBasis.netNums
+      : hasMonthlySandbox
+        ? sandboxExcl.sandboxNetNums
+        : exclRawNet;
   const displayInclNetNums = hasMonthlySandbox
     ? sandboxIncl.sandboxNetNums
     : basisModel.isSynthetic && basisModel.showIncl
       ? basisModel.netNums
       : inclRawNet;
 
-  const displayExclOpeningNums = isHighProbSelected ? highProbBasis.openingNums : exclRawOpening;
+  const displayExclOpeningNums = isNbHighProbSelected
+    ? fullPlanHighProbBasis.openingNums
+    : isHighProbSelected
+      ? highProbBasis.openingNums
+      : exclRawOpening;
   const displayInclOpeningNums = basisModel.isSynthetic && basisModel.showIncl ? basisModel.openingNums : inclRawOpening;
 
   const displayExclClosing =
-    isHighProbSelected || hasMonthlySandbox
+    useSyntheticExclSeries || hasMonthlySandbox
       ? exclClosingNums.map((v) => formatMoney(v))
       : exclClosing;
   const displayInclClosing =
@@ -1439,7 +1666,7 @@ export default function CashflowView({
       ? inclClosingNums.map((v) => formatMoney(v))
       : inclClosing;
   const displayExclNet =
-    isHighProbSelected || hasMonthlySandbox
+    useSyntheticExclSeries || hasMonthlySandbox
       ? displayExclNetNums.map((v) => formatMoney(v))
       : exclNet;
   const displayInclNet =
@@ -1447,7 +1674,7 @@ export default function CashflowView({
       ? displayInclNetNums.map((v) => formatMoney(v))
       : inclNet;
   const displayExclOpening =
-    isHighProbSelected || hasMonthlySandbox
+    useSyntheticExclSeries || hasMonthlySandbox
       ? displayExclOpeningNums.map((v, i) => (i === 0 ? formatMoney(v) : formatMoney(exclClosingNums[i - 1])))
       : exclOpening;
   const displayInclOpening =
@@ -1457,7 +1684,7 @@ export default function CashflowView({
 
   // Always show all 3 scenario curves on the Monthly chart
   const chartExclNums = hasMonthlySandbox ? sandboxExcl.sandboxClosingNums : baseExclClosingNums;
-  const chartInclNums = isHighProbSelected
+  const chartInclNums = useHighProbPipeline
     ? hasMonthlySandbox
       ? sandboxHighProb.sandboxClosingNums
       : highProbBasis.closingNums
@@ -1465,7 +1692,7 @@ export default function CashflowView({
       ? sandboxIncl.sandboxClosingNums
       : baseInclClosingNums;
   const chartNbNums = hasMonthlySandbox ? sandboxNb.sandboxClosingNums : fullPlanBasis.closingNums;
-  const chartInclLabel = isHighProbSelected ? "Including pipeline (all 75%+)" : "Including pipeline";
+  const chartInclLabel = useHighProbPipeline ? "Including pipeline (all 75%+)" : "Including pipeline";
   const hasNewBusinessSeriesDiff = chartNbNums.some(
     (v, idx) => Math.abs((v ?? 0) - (chartInclNums[idx] ?? 0)) >= 0.01
   );
@@ -1477,7 +1704,7 @@ export default function CashflowView({
     ...chartInclNums,
     ...chartNbNums,
     ...(hasMonthlySandbox ? baseExclClosingNums : []),
-    ...(hasMonthlySandbox ? (isHighProbSelected ? highProbBasis.closingNums : baseInclClosingNums) : []),
+    ...(hasMonthlySandbox ? (useHighProbPipeline ? highProbBasis.closingNums : baseInclClosingNums) : []),
     ...(hasMonthlySandbox ? fullPlanBasis.closingNums : []),
     ...(reserveThreshold && reserveThreshold > 0 ? [reserveThreshold] : []),
   ];
@@ -1545,14 +1772,14 @@ export default function CashflowView({
   const nbPath = makeSmoothPath(chartNbNums);
   const baselineExclPath = hasMonthlySandbox ? makeSmoothPath(baseExclClosingNums) : "";
   const baselineInclPath = hasMonthlySandbox
-    ? makeSmoothPath(isHighProbSelected ? highProbBasis.closingNums : baseInclClosingNums)
+    ? makeSmoothPath(useHighProbPipeline ? highProbBasis.closingNums : baseInclClosingNums)
     : "";
   const baselineNbPath = hasMonthlySandbox ? makeSmoothPath(fullPlanBasis.closingNums) : "";
 
   const sandboxLowestDelta = (() => {
     if (!sandboxOpen) return null;
     if (subTab === "weekly" && sandboxWeekly?.hasSandboxOverlay) {
-      return Math.round(((sandboxWeekly.summary?.lowestDailyBalance || 0) - (weeklyData?.summary?.lowestDailyBalance || 0)) * 100) / 100;
+      return Math.round(((sandboxWeekly.summary?.lowestDailyBalance || 0) - (activeWeeklyModel?.summary?.lowestDailyBalance || 0)) * 100) / 100;
     }
     if (subTab === "monthly" && hasMonthlySandbox) {
       const baseSeries = basisModel.showExcl ? baselineExclSeries : baselineInclSeries;
@@ -1565,14 +1792,14 @@ export default function CashflowView({
 
   const customPeriodOptions =
     subTab === "weekly"
-      ? (weeklyData?.weeks || []).map((w, i) => ({
+      ? (activeWeeklyModel?.weeks || []).map((w, i) => ({
           value: String(i),
           label: `${formatPulseDateDmy(w.startYmd)} – ${formatPulseDateDmy(w.endYmd)}`,
         }))
       : rollingMonths.map((mLbl, i) => ({ value: rollingMonthKeys[i] || "", label: mLbl })).filter((o) => Boolean(o.value));
 
   const formatTroughBadge = (ym, closingVal) => {
-    const t = ym && weeklyData?.intraMonthTroughsByYm ? weeklyData.intraMonthTroughsByYm[ym] : null;
+    const t = ym && activeWeeklyModel?.intraMonthTroughsByYm ? activeWeeklyModel.intraMonthTroughsByYm[ym] : null;
     if (!t || !Number.isFinite(t.minDailyBalance)) return null;
     const dipsZero = t.minDailyBalance < -0.01 && closingVal >= -0.01;
     if (!dipsZero) return null;
@@ -1720,6 +1947,50 @@ export default function CashflowView({
                 </div>
               );
             })()
+          ) : canManageCash && activePopover?._expandedAdjItem && roleExtRef.current ? (
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              {activePopover._expandedAdjItem.id && !String(activePopover._expandedAdjItem.id).startsWith("legacy_") && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const adjIt = activePopover._expandedAdjItem;
+                    setActivePopover(null);
+                    roleExtRef.current?.openEditItem(adjIt);
+                  }}
+                  style={{
+                    padding: "5px 10px",
+                    borderRadius: "6px",
+                    border: "none",
+                    background: "#0047AB",
+                    color: "#fff",
+                    fontSize: "11.5px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Edit adjustment
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setActivePopover(null);
+                  roleExtRef.current?.openDrawer();
+                }}
+                style={{
+                  padding: "5px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#fff",
+                  color: "#334155",
+                  fontSize: "11.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                View all
+              </button>
+            </div>
           ) : null
         }
       />
@@ -1913,7 +2184,25 @@ export default function CashflowView({
               <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {cashKpis.latestClosing.monthLabel}
               </div>
-              {bankPotSummary?.hasRoleSplit && (
+              {taxPotAdequacy && (taxPotAdequacy.hasTaxReserveAccount || Math.abs(taxPotAdequacy.taxReserveCash || 0) > 0.01) ? (
+                <div
+                  title={`Tax pot: ${formatMoney(taxPotAdequacy.taxReserveCash)} vs ${formatMoney(taxPotAdequacy.accruedUnpaidTotal)} accrued unpaid tax (VAT ${formatMoney(taxPotAdequacy.accruedUnpaidVat)} + Corp tax ${formatMoney(taxPotAdequacy.accruedUnpaidCorpTax)})`}
+                  style={{
+                    fontSize: "11px",
+                    fontWeight: 600,
+                    color: taxPotAdequacy.status === "shortfall" ? "#b91c1c" : "#047857",
+                    lineHeight: "15px",
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  Tax pot: {formatShortMoney(taxPotAdequacy.taxReserveCash)} ·{" "}
+                  {taxPotAdequacy.status === "shortfall"
+                    ? `${formatShortMoney(taxPotAdequacy.surplusOrShortfall)} shortfall`
+                    : `${formatSignedMoney(Math.max(0, taxPotAdequacy.surplusOrShortfall))} cover`}
+                </div>
+              ) : bankPotSummary?.hasRoleSplit ? (
                 <div
                   title={`Operating: ${formatMoney(bankPotSummary.operatingCash)} · Tax reserve: ${formatMoney(bankPotSummary.taxReserveCash)}${Math.abs(bankPotSummary.savingsCash || 0) > 0.01 ? ` · Savings: ${formatMoney(bankPotSummary.savingsCash)}` : ""}`}
                   style={{ fontSize: "11px", color: "#475569", lineHeight: "15px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
@@ -1921,7 +2210,7 @@ export default function CashflowView({
                   Op: {formatShortMoney(bankPotSummary.operatingCash)} · Tax pot: {formatShortMoney(bankPotSummary.taxReserveCash)}
                   {Math.abs(bankPotSummary.savingsCash || 0) > 0.01 ? ` · Savings: ${formatShortMoney(bankPotSummary.savingsCash)}` : ""}
                 </div>
-              )}
+              ) : null}
             </div>
 
             <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
@@ -2061,7 +2350,7 @@ export default function CashflowView({
               whiteSpace: "nowrap",
             }}
           >
-            Test timing shifts
+            What-if planner
           </button>
           {canManageCash && (clientId || clientName) && (
             <button
@@ -2139,54 +2428,52 @@ export default function CashflowView({
             })}
           </div>
 
-          {subTab === "monthly" && (
-            <div
-              role="group"
-              aria-label="Forecast scenario"
-              style={{
-                display: "inline-flex",
-                background: "#f1f5f9",
-                padding: "3px",
-                borderRadius: "8px",
-                border: "1px solid #e2e8f0",
-                gap: "2px",
-                flexWrap: "wrap",
-              }}
-            >
-              {CASH_SCENARIO_OPTIONS.map((opt) => {
-                const active = scenarioKey === opt.key;
-                const activeColor =
-                  opt.key === "excl_pipeline"
-                    ? "#7e22ce"
-                    : opt.key === "incl_pipeline"
-                      ? "#b45309"
-                      : "#0f766e";
-                return (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => setScenarioKey(opt.key)}
-                    style={{
-                      padding: "5px 11px",
-                      borderRadius: "6px",
-                      border: "none",
-                      background: active ? "#ffffff" : "transparent",
-                      color: active ? activeColor : "#475569",
-                      fontSize: "12px",
-                      fontWeight: active ? 700 : 600,
-                      cursor: "pointer",
-                      boxShadow: active ? "0 1px 2px rgba(15, 23, 42, 0.08)" : "none",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          <div
+            role="group"
+            aria-label="Forecast scenario"
+            style={{
+              display: "inline-flex",
+              background: "#f1f5f9",
+              padding: "3px",
+              borderRadius: "8px",
+              border: "1px solid #e2e8f0",
+              gap: "2px",
+              flexWrap: "wrap",
+            }}
+          >
+            {CASH_SCENARIO_OPTIONS.map((opt) => {
+              const active = scenarioKey === opt.key;
+              const activeColor =
+                opt.key === "excl_pipeline"
+                  ? "#7e22ce"
+                  : opt.key === "incl_pipeline"
+                    ? "#b45309"
+                    : "#0f766e";
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setScenarioKey(opt.key)}
+                  style={{
+                    padding: "5px 11px",
+                    borderRadius: "6px",
+                    border: "none",
+                    background: active ? "#ffffff" : "transparent",
+                    color: active ? activeColor : "#475569",
+                    fontSize: "12px",
+                    fontWeight: active ? 700 : 600,
+                    cursor: "pointer",
+                    boxShadow: active ? "0 1px 2px rgba(15, 23, 42, 0.08)" : "none",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
 
-          {subTab === "monthly" && scenarioKey === "incl_pipeline" && (
+          {(scenarioKey === "incl_pipeline" || scenarioKey === "incl_new_business") && (
             <div
               role="group"
               aria-label="Pipeline confidence"
@@ -2274,15 +2561,31 @@ export default function CashflowView({
         <CashWhatIfSandboxBar
           candidateInvoices={sandboxCandidateInvoices}
           invoiceShiftsById={invoiceShiftsById}
-          onShiftInvoice={(id, days) =>
-            setInvoiceShiftsById((prev) => ({ ...prev, [id]: Number(days) || 0 }))
-          }
+          onShiftInvoice={(id, days) => {
+            setHabitOverlayActive(false);
+            setInvoiceShiftsById((prev) => ({ ...prev, [id]: Number(days) || 0 }));
+          }}
+          habitOverlayActive={habitOverlayActive}
+          habitMatchCount={habitSummary.matchedCount}
+          habitDelayedCount={habitSummary.delayedCount}
+          habitAcceleratedCount={habitSummary.acceleratedCount}
+          habitStatsLoading={paymentStatsState.loading}
+          onTogglePaymentHabits={() => {
+            if (habitOverlayActive) {
+              setHabitOverlayActive(false);
+              setInvoiceShiftsById({});
+            } else {
+              setInvoiceShiftsById(habitSummary.shiftsById);
+              setHabitOverlayActive(true);
+            }
+          }}
           customPeriodOptions={customPeriodOptions}
           customPeriodKey={customPeriodKey}
           customAmountInput={customAmountInput}
           onChangeCustomPeriod={setCustomPeriodKey}
           onChangeCustomAmount={setCustomAmountInput}
           onReset={() => {
+            setHabitOverlayActive(false);
             setInvoiceShiftsById({});
             setCustomPeriodKey("");
             setCustomAmountInput("");
@@ -2308,7 +2611,9 @@ export default function CashflowView({
       {subTab === "weekly" ? (
         <WeeklyCashflowView
           weeklyData={sandboxWeekly}
-          baselineWeeklyData={sandboxWeekly?.hasSandboxOverlay ? weeklyData : null}
+          baselineWeeklyData={sandboxWeekly?.hasSandboxOverlay ? activeWeeklyModel : null}
+          activeScenarioKey={scenarioKey}
+          activeScenarioLabel={basisModel.label}
           isLoading={weeklyLoading}
           error={weeklyError}
           reserveThreshold={reserveThreshold}
@@ -2445,10 +2750,23 @@ export default function CashflowView({
                       }}
                     >
                       <span style={{ position: "sticky", left: "14px", display: "inline-flex", alignItems: "center", gap: "8px" }}>
-                        <span style={{ width: "8px", height: "8px", borderRadius: "50%", background: isHighProbSelected ? "#e69138" : "#9900ff" }} />
-                        {isHighProbSelected
-                          ? "Including pipeline — all 75%+"
-                          : "Excluding pipeline"}
+                        <span
+                          style={{
+                            width: "8px",
+                            height: "8px",
+                            borderRadius: "50%",
+                            background: isNbHighProbSelected
+                              ? "#0d9488"
+                              : isHighProbSelected
+                                ? "#e69138"
+                                : "#9900ff",
+                          }}
+                        />
+                        {isNbHighProbSelected
+                          ? "Including new business — all 75%+"
+                          : isHighProbSelected
+                            ? "Including pipeline — all 75%+"
+                            : "Excluding pipeline"}
                       </span>
                     </td>
                   </tr>

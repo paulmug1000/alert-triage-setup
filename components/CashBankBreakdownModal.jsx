@@ -24,6 +24,8 @@ export default function CashBankBreakdownModal({
   onSelectMonth = null,
   colLetter = "",
   isSysAdmin = false,
+  isTransfersMode = false,
+  taxPotAdequacy = null,
   currencySymbol = "£",
   configuredBankAccounts = [],
   initialBreakdown = null,
@@ -530,16 +532,25 @@ export default function CashBankBreakdownModal({
               justifyContent: "space-between",
             }}
           >
-            <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>Total actual closing balance</span>
+            <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+              {isTransfersMode && potTotals.taxReserve !== 0
+                ? "Operating cash closing balance"
+                : "Total actual closing balance"}
+            </span>
             <span
               style={{
                 fontSize: "15px",
                 fontWeight: 700,
-                color: liveTotal < 0 ? "#dc2626" : "#0047AB",
+                color:
+                  (isTransfersMode ? round2(potTotals.operating + potTotals.savings) : liveTotal) < 0
+                    ? "#dc2626"
+                    : "#0047AB",
                 fontVariantNumeric: "tabular-nums",
               }}
             >
-              {formatMoney2(liveTotal)}
+              {formatMoney2(
+                isTransfersMode ? round2(potTotals.operating + potTotals.savings) : liveTotal
+              )}
             </span>
           </div>
           {potTotals.hasSplit && (
@@ -549,17 +560,60 @@ export default function CashBankBreakdownModal({
                 fontSize: "11.5px",
                 color: "#475569",
                 display: "flex",
-                justifyContent: "flex-end",
+                justifyContent: "space-between",
+                alignItems: "center",
                 gap: "12px",
                 flexWrap: "wrap",
               }}
             >
-              <span>Operating: <strong>{formatMoney2(potTotals.operating)}</strong></span>
-              <span>Tax reserve: <strong>{formatMoney2(potTotals.taxReserve)}</strong></span>
-              {potTotals.savings !== 0 && (
-                <span>Savings: <strong>{formatMoney2(potTotals.savings)}</strong></span>
-              )}
+              <span>
+                {isTransfersMode && potTotals.taxReserve !== 0
+                  ? "Tax reserve excluded from operating cashflow."
+                  : "Breakdown by account role:"}
+              </span>
+              <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
+                <span>Operating: <strong>{formatMoney2(potTotals.operating)}</strong></span>
+                {potTotals.savings !== 0 && (
+                  <span>Savings: <strong>{formatMoney2(potTotals.savings)}</strong></span>
+                )}
+                <span>Tax reserve: <strong>{formatMoney2(potTotals.taxReserve)}</strong></span>
+              </div>
             </div>
+          )}
+          {isTransfersMode && taxPotAdequacy && (taxPotAdequacy.hasTaxReserveAccount || potTotals.taxReserve !== 0) && (
+            (() => {
+              const liveDiff = round2(potTotals.taxReserve - (Number(taxPotAdequacy.accruedUnpaidTotal) || 0));
+              const isShort = (Number(taxPotAdequacy.accruedUnpaidTotal) || 0) > 0.01 && liveDiff < -0.5;
+              return (
+                <div
+                  style={{
+                    marginTop: "8px",
+                    padding: "8px 10px",
+                    borderRadius: "6px",
+                    background: isShort ? "#fef2f2" : "#ecfdf5",
+                    border: `1px solid ${isShort ? "#fecaca" : "#a7f3d0"}`,
+                    fontSize: "11.5px",
+                    color: isShort ? "#991b1b" : "#065f46",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    gap: "10px",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span>
+                    Accrued unpaid tax (VAT {formatMoney2(taxPotAdequacy.accruedUnpaidVat)} + Corp tax {formatMoney2(taxPotAdequacy.accruedUnpaidCorpTax)}):{" "}
+                    <strong>{formatMoney2(taxPotAdequacy.accruedUnpaidTotal)}</strong>
+                  </span>
+                  <span>
+                    <strong>
+                      {liveDiff >= -0.5
+                        ? `+${formatMoney2(Math.max(0, liveDiff))} cover`
+                        : `${formatMoney2(liveDiff)} shortfall`}
+                    </strong>
+                  </span>
+                </div>
+              );
+            })()
           )}
 
           {displayError && (

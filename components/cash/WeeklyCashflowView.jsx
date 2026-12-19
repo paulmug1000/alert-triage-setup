@@ -85,6 +85,9 @@ export function WeeklyKpiStrip({
 export default function WeeklyCashflowView({
   weeklyData = null,
   baselineWeeklyData = null,
+  activeScenarioKey = "",
+  activeScenarioLabel = "",
+  comparisonSeries = null,
   isLoading = false,
   error = "",
   reserveThreshold = null,
@@ -155,6 +158,16 @@ export default function WeeklyCashflowView({
   const baselineVals = Array.isArray(baselineWeeklyData?.weeks)
     ? baselineWeeklyData.weeks.map((w) => Number(w.closingBalance) || 0)
     : null;
+  const resolvedScenarioKey = activeScenarioKey || comparisonSeries?.activeScenarioKey || "";
+  const activeCurveColor =
+    resolvedScenarioKey === "excl_pipeline"
+      ? "#9900ff"
+      : resolvedScenarioKey === "incl_pipeline"
+        ? "#e69138"
+        : resolvedScenarioKey === "incl_new_business"
+          ? "#0d9488"
+          : "#0047AB";
+  const curveLegendLabel = activeScenarioLabel || "Week closing";
   const allChartVals = [
     ...closingVals,
     ...troughVals,
@@ -196,7 +209,10 @@ export default function WeeklyCashflowView({
       <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "14px 18px" }}>
         <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", marginBottom: "6px", flexWrap: "wrap", gap: "8px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "14px", fontSize: "11.5px", color: "#475569", flexWrap: "wrap" }}>
-            <span><span style={{ display: "inline-block", width: "12px", height: "3px", background: "#0047AB", marginRight: "5px", verticalAlign: "middle", borderRadius: "2px" }} />Week closing</span>
+            <span>
+              <span style={{ display: "inline-block", width: "12px", height: "3px", background: activeCurveColor, marginRight: "5px", verticalAlign: "middle", borderRadius: "2px" }} />
+              {curveLegendLabel}
+            </span>
             <span><span style={{ display: "inline-block", width: "12px", height: "0", borderTop: "2px dotted #f59e0b", marginRight: "5px", verticalAlign: "middle" }} />Intra-week low</span>
             {reserveThreshold && reserveThreshold > 0 && (
               <span
@@ -318,7 +334,7 @@ export default function WeeklyCashflowView({
                 <path d={toPath(baselineVals)} fill="none" stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="4 4" />
               )}
               <path d={toPath(troughVals)} fill="none" stroke="#f59e0b" strokeWidth="1.75" strokeDasharray="2 3" />
-              <path d={toPath(closingVals)} fill="none" stroke="#0047AB" strokeWidth="2.5" strokeLinejoin="round" />
+              <path d={toPath(closingVals)} fill="none" stroke={activeCurveColor} strokeWidth="2.5" strokeLinejoin="round" />
 
               {weeks.map((w, i) => {
                 const cx = getX(i);
@@ -344,7 +360,7 @@ export default function WeeklyCashflowView({
                       cx={cx}
                       cy={cyClose}
                       r={isHover ? "6" : "4"}
-                      fill={w.closingBalance < 0 ? "#dc2626" : "#0047AB"}
+                      fill={w.closingBalance < 0 ? "#dc2626" : activeCurveColor}
                       stroke="#ffffff"
                       strokeWidth="1.5"
                     />
@@ -475,7 +491,7 @@ export default function WeeklyCashflowView({
                   )}
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "14px", color: hoveredWeek.closingBalance < 0 ? "#fca5a5" : "#93c5fd", borderTop: "1px solid rgba(255, 255, 255, 0.1)", paddingTop: "3px" }}>
                     <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
-                      <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: hoveredWeek.closingBalance < 0 ? "#dc2626" : "#3b82f6" }} />
+                      <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: hoveredWeek.closingBalance < 0 ? "#dc2626" : activeCurveColor }} />
                       Week closing
                     </span>
                     <strong style={{ fontVariantNumeric: "tabular-nums" }}>{fmt(hoveredWeek.closingBalance)} ({fmtSigned(hoveredWeek.netMovement)})</strong>

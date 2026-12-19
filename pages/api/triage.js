@@ -116,6 +116,7 @@ import {
   toggleCashCellResolved,
   updateCashCellNote,
   applyCashFutureOffset,
+  applySplitTaxTransferRecon,
   updateReconTransactionCategory,
   syncReconBankTransactions,
   syncReconUnreconciledItems,
@@ -362,6 +363,7 @@ export default async function handler(req, res) {
       toggle_cash_cell_resolved: ["cash", "views"],
       update_cash_cell_note: ["cash", "views"],
       apply_cash_future_offset: ["cash", "views"],
+      apply_split_tax_transfer_recon: ["cash", "views"],
       batch_match_cashflow_actuals: ["cash", "views"],
       update_recon_transaction_category: ["cash", "views"],
       sync_recon_bank_transactions: ["cash", "views"],
@@ -1481,6 +1483,63 @@ export default async function handler(req, res) {
       } catch (err) {
         console.error("❌ apply_cash_future_offset error:", err);
         return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to apply future cash offset.") });
+      }
+
+    } else if (action === "apply_split_tax_transfer_recon") {
+      try {
+        const b = req.body || {};
+        if (!(await checkTriageClientAuth(sheets, sessionUser, b.clientName, [b.clientSheetId]))) {
+          return res.status(403).json({ success: false, error: "Access denied to this client" });
+        }
+        const assertFiniteAmt = (val, label) => {
+          const n = Number(val);
+          if (!Number.isFinite(n) || Math.abs(n) > 100_000_000) {
+            throw new Error(`Invalid ${label} amount.`);
+          }
+          return n;
+        };
+        const corpActualAmount = assertFiniteAmt(b.corpActualAmount ?? 0, "corporation tax actual");
+        const vatActualAmount = assertFiniteAmt(b.vatActualAmount ?? 0, "VAT actual");
+        const corpCarryOverAmount = assertFiniteAmt(b.corpCarryOverAmount ?? 0, "corporation tax carry-over");
+        const vatCarryOverAmount = assertFiniteAmt(b.vatCarryOverAmount ?? 0, "VAT carry-over");
+        const rawResult = await applySplitTaxTransferRecon({
+          clientSheetId: b.clientSheetId,
+          clientName: b.clientName,
+          automationCommanderSheetId: b.automationCommanderSheetId,
+          isAdmin: callerIsAdmin,
+          targetColIdx: b.targetColIdx,
+          targetColLetter: b.targetColLetter,
+          targetPeriodYm: b.targetPeriodYm,
+          nextColIdx: b.nextColIdx,
+          nextColLetter: b.nextColLetter,
+          nextPeriodYm: b.nextPeriodYm,
+          corpBaseRowKey: b.corpBaseRowKey,
+          corpBaseSheetRow: b.corpBaseSheetRow,
+          corpAdjRowKey: b.corpAdjRowKey,
+          corpAdjSheetRow: b.corpAdjSheetRow,
+          vatBaseRowKey: b.vatBaseRowKey,
+          vatBaseSheetRow: b.vatBaseSheetRow,
+          vatAdjRowKey: b.vatAdjRowKey,
+          vatAdjSheetRow: b.vatAdjSheetRow,
+          corpBaseSnapshot: Number(b.corpBaseSnapshot) || 0,
+          vatBaseSnapshot: Number(b.vatBaseSnapshot) || 0,
+          corpActualAmount,
+          vatActualAmount,
+          deferToNextMonth: Boolean(b.deferToNextMonth),
+          corpCarryOverAmount,
+          vatCarryOverAmount,
+          offsetMode: b.offsetMode === "linked" ? "linked" : "custom",
+          corpTargetNote: String(b.corpTargetNote || "").slice(0, 1000),
+          vatTargetNote: String(b.vatTargetNote || "").slice(0, 1000),
+          corpNextNote: String(b.corpNextNote || "").slice(0, 1000),
+          vatNextNote: String(b.vatNextNote || "").slice(0, 1000),
+          markResolved: b.markResolved !== false,
+        });
+        const result = callerIsAdmin ? rawResult : redactNonAdminReconPayload_(rawResult);
+        return res.status(200).json(result);
+      } catch (err) {
+        console.error("❌ apply_split_tax_transfer_recon error:", err);
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to apply split tax transfer reconciliation.") });
       }
 
     } else if (action === "batch_match_cashflow_actuals") {

@@ -1459,88 +1459,143 @@ export default function ScenariosView({
           </div>
         </div>
 
-        {/* Row 2: Financial Year Selector */}
+        {/* Row 2: Financial Year Selector (left) + Saved Scenarios Controls (right) */}
         <div
           className="portal-subbar-row"
           style={{
             display: "flex",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "8px 10px",
+            flexDirection: "column",
+            gap: "10px",
             width: "100%",
           }}
         >
-          {years.length > 1 ? (
-            <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
-              <button
-                type="button"
-                onClick={() => setSelectedYearIdx(Math.max(0, activeYearIdx - 1))}
-                disabled={activeYearIdx <= 0}
-                aria-label="Previous year"
-                title="Previous year"
-                style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: activeYearIdx > 0 ? "#0047AB" : "#94a3b8", cursor: activeYearIdx > 0 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
-              </button>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
-                {activeYear?.fyLabel || activeYear?.displayTitle}
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedYearIdx(Math.min(years.length - 1, activeYearIdx + 1))}
-                disabled={activeYearIdx >= years.length - 1}
-                aria-label="Next year"
-                title="Next year"
-                style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: activeYearIdx < years.length - 1 ? "#0047AB" : "#94a3b8", cursor: activeYearIdx < years.length - 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
-              </button>
-            </div>
-          ) : (
-            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <span
-                style={{
-                  padding: "2px 8px",
-                  borderRadius: "10px",
-                  fontSize: "11px",
-                  fontWeight: 700,
-                  background: "rgba(0, 71, 171, 0.08)",
-                  color: "#0047AB",
-                }}
-              >
-                {activeYear?.fyLabel || activeYear?.displayTitle}
-              </span>
-            </div>
-          )}
+          <ScenariosSavedToolbar
+            leftContent={
+              years.length > 1 ? (
+                <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", height: "32px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px", boxSizing: "border-box" }}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedYearIdx(Math.max(0, activeYearIdx - 1))}
+                    disabled={activeYearIdx <= 0}
+                    aria-label="Previous year"
+                    title="Previous year"
+                    style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: activeYearIdx > 0 ? "#0047AB" : "#94a3b8", cursor: activeYearIdx > 0 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
+                  </button>
+                  <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+                    {activeYear?.fyLabel || activeYear?.displayTitle}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedYearIdx(Math.min(years.length - 1, activeYearIdx + 1))}
+                    disabled={activeYearIdx >= years.length - 1}
+                    aria-label="Next year"
+                    title="Next year"
+                    style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: activeYearIdx < years.length - 1 ? "#0047AB" : "#94a3b8", cursor: activeYearIdx < years.length - 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+                  </button>
+                </div>
+              ) : (
+                <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                  <span
+                    style={{
+                      padding: "2px 8px",
+                      borderRadius: "10px",
+                      fontSize: "11px",
+                      fontWeight: 700,
+                      background: "rgba(0, 71, 171, 0.08)",
+                      color: "#0047AB",
+                    }}
+                  >
+                    {activeYear?.fyLabel || activeYear?.displayTitle}
+                  </span>
+                </div>
+              )
+            }
+            savedScenarios={savedScenarios}
+            loadingScenarios={loadingScenarios}
+            activeScenarioId={activeScenarioId}
+            scenarioName={scenarioName}
+            setScenarioName={setScenarioName}
+            scenarioDesc={scenarioDesc}
+            setScenarioDesc={setScenarioDesc}
+            isPrivateScenario={isPrivateScenario}
+            setIsPrivateScenario={setIsPrivateScenario}
+            isPinnedScenario={isPinnedScenario}
+            setIsPinnedScenario={setIsPinnedScenario}
+            canManagePrivacy={Boolean(canManagePrivacy)}
+            savingScenario={savingScenario}
+            scenarioError={scenarioError}
+            isScenarioDataReady={isScenarioDataReady}
+            onSelectScenario={handleSelectSavedScenario}
+            onSaveScenario={handleSaveScenario}
+            onResetScenario={() => setConfirmResetOpen(true)}
+            onDeleteScenario={handleDeleteScenario}
+          />
         </div>
       </div>
 
-      {/* Saved Scenarios Bar & View Mode Switcher */}
-      <ScenariosSavedToolbar
-        savedScenarios={savedScenarios}
-        loadingScenarios={loadingScenarios}
-        activeScenarioId={activeScenarioId}
-        scenarioName={scenarioName}
-        setScenarioName={setScenarioName}
-        scenarioDesc={scenarioDesc}
-        setScenarioDesc={setScenarioDesc}
-        isPrivateScenario={isPrivateScenario}
-        setIsPrivateScenario={setIsPrivateScenario}
-        isPinnedScenario={isPinnedScenario}
-        setIsPinnedScenario={setIsPinnedScenario}
-        canManagePrivacy={Boolean(canManagePrivacy)}
-        savingScenario={savingScenario}
-        scenarioError={scenarioError}
-        viewMode={viewMode}
-        setViewMode={setViewMode}
-        isScenarioDataReady={isScenarioDataReady}
-        onSelectScenario={handleSelectSavedScenario}
-        onSaveScenario={handleSaveScenario}
-        onResetScenario={() => setConfirmResetOpen(true)}
-        onDeleteScenario={handleDeleteScenario}
-      />
+      {/* View Mode Switcher + Active Table / Runway Panel */}
+      <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", width: "100%" }}>
+        <div
+          className="scenarios-mode-row"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "flex-start",
+            width: "100%",
+          }}
+        >
+          <div
+            className="scenarios-mode-switcher"
+            style={{
+              display: "inline-flex",
+              alignItems: "stretch",
+              height: "32px",
+              background: "#f1f5f9",
+              padding: "2px",
+              borderRadius: "7px",
+              border: "1px solid #e2e8f0",
+              gap: "2px",
+              boxSizing: "border-box",
+            }}
+          >
+            {[
+              { id: "pnl", label: "Performance" },
+              { id: "runway", label: "Cashflow" },
+            ].map((tab) => {
+              const active = viewMode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setViewMode(tab.id)}
+                  style={{
+                    padding: "0 14px",
+                    borderRadius: "5px",
+                    border: "none",
+                    background: active ? "#ffffff" : "transparent",
+                    color: active ? "#0047AB" : "#475569",
+                    fontSize: "12px",
+                    fontWeight: active ? 700 : 600,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    whiteSpace: "nowrap",
+                    cursor: "pointer",
+                    boxShadow: active ? "0 1px 2px rgba(0, 0, 0, 0.08)" : "none",
+                  }}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
-      {viewMode === "runway" && (
+        {viewMode === "runway" && (
         <ScenariosCashRunwayPanel
           cashRunway={cashRunway}
           loadingCash={loadingCash}
@@ -2605,6 +2660,7 @@ export default function ScenariosView({
       </div>
       </>
       )}
+      </div>
 
       {/* 2. PIPELINE SECTION: Pipeline Table (Exact 10 Columns Matching Original WebApp) */}
       {viewMode === "pnl" && (
@@ -3152,6 +3208,14 @@ export default function ScenariosView({
             width: 145px !important;
             min-width: 145px !important;
             max-width: 145px !important;
+          }
+          .scenarios-mode-switcher {
+            width: 100%;
+            display: flex !important;
+          }
+          .scenarios-mode-switcher button {
+            flex: 1 1 0%;
+            text-align: center;
           }
         }
         @media (orientation: landscape) and (max-height: 600px) {

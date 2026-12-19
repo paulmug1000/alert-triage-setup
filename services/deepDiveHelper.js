@@ -4060,22 +4060,28 @@ export function buildDeepDiveData({
       for (const it of list) {
         const mode = it.effectMode || "delta";
         const isPin = mode === "pin_total" || mode === "recon_pin";
-        const amt = isPin
-          ? Math.round((driftRounded - sumNonPinDeltas) * 100) / 100
-          : Math.round((Number(it.amount) || 0) * 100) / 100;
+        const hasResolvedDelta = Number.isFinite(Number(it.resolvedDelta));
+        const amt = hasResolvedDelta
+          ? Math.round(Number(it.resolvedDelta) * 100) / 100
+          : isPin
+            ? Math.round((driftRounded - sumNonPinDeltas) * 100) / 100
+            : Math.round((Number(it.amount) || 0) * 100) / 100;
         displayedSum += amt;
-        const cleanTitle = String(it.title || "Forecast adjustment").trim();
-        const cleanNote = String(it.clientNote || "").trim();
-        const fullLabel = cleanNote ? `${cleanTitle} — ${cleanNote}` : cleanTitle;
+        const cleanTitle = String(it.displayTitle || it.title || "Forecast adjustment").trim();
+        const cleanNote = String(it.fullDescription ?? it.clientNote ?? "").trim();
+        const showSub = Boolean(cleanNote && cleanNote !== cleanTitle);
         if (asSection) {
           targetList.push({
             id: it.id,
-            title: fullLabel,
+            title: cleanTitle,
+            ...(it.sourceBadge ? { sourceBadge: it.sourceBadge } : {}),
+            ...(showSub ? { subtitle: cleanNote } : {}),
             amount: amt,
             isAdjustment: true,
             adjustmentItem: it,
           });
         } else {
+          const fullLabel = showSub ? `${cleanTitle} — ${cleanNote}` : cleanTitle;
           targetList.push({
             id: it.id,
             name: fullLabel,

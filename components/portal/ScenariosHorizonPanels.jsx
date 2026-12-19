@@ -22,7 +22,7 @@ const INPUT_STYLE = {
 };
 
 /**
- * Saved Scenarios bar & segmented view mode selector (`Annual P&L` | `Cash runway`).
+ * Financial year slot and saved scenarios toolbar (selector, save, reset, delete).
  */
 export function ScenariosSavedToolbar({
   savedScenarios = [],
@@ -39,154 +39,148 @@ export function ScenariosSavedToolbar({
   canManagePrivacy = false,
   savingScenario = false,
   scenarioError = "",
-  viewMode = "pnl",
-  setViewMode,
   isScenarioDataReady = false,
   onSelectScenario,
   onSaveScenario,
   onResetScenario,
   onDeleteScenario,
+  leftContent = null,
 }) {
   const [showSaveForm, setShowSaveForm] = useState(false);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "10px", width: "100%" }}>
       <div
-        className="scenarios-saved-card"
+        className="scenarios-saved-row"
         style={{
-          ...CARD_STYLE,
-          padding: "12px 16px",
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
-          gap: "12px",
+          gap: "8px 12px",
+          width: "100%",
         }}
       >
-        {/* Left: Saved Scenario Selector & Save Controls */}
+        {leftContent && (
+          <div className="scenarios-fy-slot" style={{ display: "flex", alignItems: "center", flexShrink: 0 }}>
+            {leftContent}
+          </div>
+        )}
+
+        {/* Right: Saved Scenario Selector & Save/Reset/Delete Controls */}
         <div
-          className="scenarios-saved-select-group"
-          style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}
-        >
-          <label htmlFor="saved-scenario-select" style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
-            Saved scenario
-          </label>
-          <select
-            id="saved-scenario-select"
-            className="scenarios-saved-select"
-            value={activeScenarioId}
-            onChange={(e) => onSelectScenario(e.target.value)}
-            disabled={loadingScenarios}
-            style={{ ...INPUT_STYLE, minWidth: "210px", fontWeight: 600 }}
-          >
-            <option value="">Baseline (unsaved)</option>
-            {savedScenarios.map((sc) => (
-              <option key={sc.id} value={sc.id}>
-                {sc.is_pinned ? "* " : ""}{sc.name}{sc.is_private ? " (Private)" : ""}
-              </option>
-            ))}
-          </select>
-
-          <button
-            type="button"
-            disabled={!isScenarioDataReady || savingScenario}
-            onClick={() => setShowSaveForm((prev) => !prev)}
-            style={{
-              padding: "6px 12px",
-              borderRadius: "6px",
-              border: "1px solid #0047AB",
-              background: showSaveForm ? "#eff6ff" : "#0047AB",
-              color: showSaveForm ? "#0047AB" : "#ffffff",
-              fontSize: "12px",
-              fontWeight: 600,
-              cursor: isScenarioDataReady && !savingScenario ? "pointer" : "not-allowed",
-              opacity: isScenarioDataReady ? 1 : 0.6,
-            }}
-          >
-            {activeScenarioId ? "Save or update" : "Save scenario"}
-          </button>
-
-          {typeof onResetScenario === "function" && (
-            <button
-              type="button"
-              onClick={onResetScenario}
-              disabled={!isScenarioDataReady || savingScenario}
-              title={isScenarioDataReady ? "Reset scenario inputs" : "Loading scenario data"}
-              style={{
-                padding: "6px 12px",
-                borderRadius: "6px",
-                border: "1px solid #cbd5e1",
-                background: "#ffffff",
-                color: "#475569",
-                fontSize: "12px",
-                fontWeight: 600,
-                cursor: isScenarioDataReady && !savingScenario ? "pointer" : "not-allowed",
-                opacity: isScenarioDataReady && !savingScenario ? 1 : 0.6,
-              }}
-            >
-              Reset scenario
-            </button>
-          )}
-
-          {activeScenarioId && (
-            <button
-              type="button"
-              disabled={savingScenario}
-              onClick={() => onDeleteScenario(activeScenarioId)}
-              style={{
-                padding: "6px 10px",
-                borderRadius: "6px",
-                border: "1px solid #fecaca",
-                background: "#fef2f2",
-                color: "#b91c1c",
-                fontSize: "12px",
-                fontWeight: 600,
-                cursor: savingScenario ? "not-allowed" : "pointer",
-              }}
-            >
-              Delete
-            </button>
-          )}
-        </div>
-
-        {/* Right: Mode Switcher */}
-        <div
-          className="scenarios-mode-switcher"
+          className="scenarios-saved-controls"
           style={{
-            display: "inline-flex",
-            background: "#f1f5f9",
-            padding: "3px",
-            borderRadius: "8px",
-            border: "1px solid #e2e8f0",
-            gap: "2px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            flexWrap: "wrap",
+            gap: "8px 12px",
+            marginLeft: "auto",
           }}
         >
-          {[
-            { id: "pnl", label: "Performance" },
-            { id: "runway", label: "Cashflow" },
-          ].map((tab) => {
-            const active = viewMode === tab.id;
-            return (
+          <div
+            className="scenarios-saved-select-group"
+            style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "8px", flexWrap: "wrap" }}
+          >
+            <label htmlFor="saved-scenario-select" style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap" }}>
+              Saved scenario
+            </label>
+            <select
+              id="saved-scenario-select"
+              className="scenarios-saved-select"
+              value={activeScenarioId}
+              onChange={(e) => onSelectScenario(e.target.value)}
+              disabled={loadingScenarios}
+              style={{ ...INPUT_STYLE, height: "32px", padding: "0 10px", minWidth: "190px", maxWidth: "240px", fontWeight: 600, boxSizing: "border-box" }}
+            >
+              <option value="">Baseline (unsaved)</option>
+              {savedScenarios.map((sc) => (
+                <option key={sc.id} value={sc.id}>
+                  {sc.is_pinned ? "* " : ""}{sc.name}{sc.is_private ? " (Private)" : ""}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              disabled={!isScenarioDataReady || savingScenario}
+              onClick={() => setShowSaveForm((prev) => !prev)}
+              style={{
+                height: "32px",
+                padding: "0 12px",
+                borderRadius: "6px",
+                border: "1px solid #0047AB",
+                background: showSaveForm ? "#eff6ff" : "#0047AB",
+                color: showSaveForm ? "#0047AB" : "#ffffff",
+                fontSize: "12px",
+                fontWeight: 600,
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                whiteSpace: "nowrap",
+                boxSizing: "border-box",
+                cursor: isScenarioDataReady && !savingScenario ? "pointer" : "not-allowed",
+                opacity: isScenarioDataReady ? 1 : 0.6,
+              }}
+            >
+              {activeScenarioId ? "Save or update" : "Save scenario"}
+            </button>
+
+            {typeof onResetScenario === "function" && (
               <button
-                key={tab.id}
                 type="button"
-                onClick={() => setViewMode(tab.id)}
+                onClick={onResetScenario}
+                disabled={!isScenarioDataReady || savingScenario}
+                title={isScenarioDataReady ? "Reset scenario inputs" : "Loading scenario data"}
                 style={{
-                  padding: "6px 12px",
+                  height: "32px",
+                  padding: "0 12px",
                   borderRadius: "6px",
-                  border: "none",
-                  background: active ? "#ffffff" : "transparent",
-                  color: active ? "#0047AB" : "#475569",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#475569",
                   fontSize: "12px",
-                  fontWeight: active ? 700 : 600,
-                  cursor: "pointer",
-                  boxShadow: active ? "0 1px 2px rgba(0, 0, 0, 0.08)" : "none",
+                  fontWeight: 600,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  whiteSpace: "nowrap",
+                  boxSizing: "border-box",
+                  cursor: isScenarioDataReady && !savingScenario ? "pointer" : "not-allowed",
+                  opacity: isScenarioDataReady && !savingScenario ? 1 : 0.6,
                 }}
               >
-                {tab.label}
+                Reset scenario
               </button>
-            );
-          })}
+            )}
+
+            {activeScenarioId && (
+              <button
+                type="button"
+                disabled={savingScenario}
+                onClick={() => onDeleteScenario(activeScenarioId)}
+                style={{
+                  height: "32px",
+                  padding: "0 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #fecaca",
+                  background: "#fef2f2",
+                  color: "#b91c1c",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  whiteSpace: "nowrap",
+                  boxSizing: "border-box",
+                  cursor: savingScenario ? "not-allowed" : "pointer",
+                }}
+              >
+                Delete
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -322,25 +316,24 @@ export function ScenariosSavedToolbar({
       )}
       <style jsx>{`
         @media (max-width: 640px) {
-          .scenarios-saved-card {
-            padding: 10px 12px !important;
+          .scenarios-saved-row {
             gap: 10px !important;
+          }
+          .scenarios-saved-controls {
+            width: 100%;
+            margin-left: 0 !important;
+            justify-content: flex-start !important;
+            gap: 8px !important;
           }
           .scenarios-saved-select-group {
             width: 100%;
+            justify-content: flex-start !important;
           }
           .scenarios-saved-select {
             min-width: 0 !important;
+            max-width: none !important;
             width: 100% !important;
             flex: 1 1 160px;
-          }
-          .scenarios-mode-switcher {
-            width: 100%;
-            display: flex !important;
-          }
-          .scenarios-mode-switcher button {
-            flex: 1 1 0%;
-            text-align: center;
           }
         }
       `}</style>

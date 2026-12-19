@@ -46,6 +46,7 @@ import {
   checkPayableCommissionsOnClientPayment_,
   checkStaleCashReconCarryovers_,
   checkUnconfiguredInitialTaxPlaceholders_,
+  checkSubZeroCashDips_,
   isAutoLogTimestampNewer_,
   parseAutoLogTimestampMs_,
   deduplicateProactiveJobAlerts_,
@@ -4172,7 +4173,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 checkUnlinkedCommissionPayees_(sbCtx?.clientId || null, client.clientName),
                 checkPayableCommissionsOnClientPayment_(sbCtx?.clientId || null, client.clientName),
                 checkStaleCashReconCarryovers_(sbCtx?.clientId || null, client.clientName),
-                checkUnconfiguredInitialTaxPlaceholders_({ clientId: sbCtx?.clientId || null, clientName: client.clientName })
+                checkUnconfiguredInitialTaxPlaceholders_({ clientId: sbCtx?.clientId || null, clientName: client.clientName }),
+                checkSubZeroCashDips_({ clientId: sbCtx?.clientId || null, clientName: client.clientName })
               ];
 
               const proResults = await Promise.all(proChecks);
@@ -4210,7 +4212,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
               "unmapped_pl_category", "part_paid_balance",
               "salary_forecast_in_actual_month", "external_sheet_sync_error",
               "unallocated_credit_note", "unlinked_commission_payee", "commission_payable_on_payment",
-              "stale_cash_recon_carryover", "unconfigured_initial_tax_placeholder"
+              "stale_cash_recon_carryover", "unconfigured_initial_tax_placeholder", "sub_zero_cash_dip"
             ];
 
             const groupedProactive = {};

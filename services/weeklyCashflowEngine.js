@@ -16,6 +16,7 @@
 import { fetchAllPagedRows } from "./supabaseClient.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
+import { loadClientContinuousMetricSeries } from "./metricSeriesService.js";
 import { summarizeBankAccountsByRole } from "../utils/cashflowHorizonAndBasisHelper.js";
 
 if (typeof window !== "undefined") {
@@ -159,10 +160,110 @@ export function learnOverheadPaymentDaysFromRecon(reconItems = []) {
 }
 
 /**
+ * Resolves the pipeline job weighting multiplier for a given 13-week scenario basis.
+ */
+function resolvePipelineJobWeight(job, basisKey = "weighted") {
+  if (!job || String(job.tab_type || "").toLowerCase() !== "pipeline") return 1;
+  if (String(job.copied_to_confirmed || "").trim().toLowerCase() === "yes") return 0;
+  const cleanBasis = String(basisKey || "weighted").trim().toLowerCase();
+  if (cleanBasis === "confirmed") return 0;
+  const lik = Number(job.likelihood_pct);
+  const frac = Number.isFinite(lik)
+    ? lik > 1
+      ? Math.max(0, Math.min(1, lik / 100))
+      : Math.max(0, Math.min(1, lik))
+    : 0.5;
+  if (cleanBasis === "high_prob" || cleanBasis === "full_plan_high_prob") {
+    return frac >= 0.75 - 1e-6 ? 1 : 0;
+  }
+  return frac;
+}
+
+function resolveRawLikelihoodFrac(job) {
+  if (!job || String(job.tab_type || "").toLowerCase() !== "pipeline") return 1;
+  const lik = Number(job.likelihood_pct);
+  return Number.isFinite(lik)
+    ? lik > 1
+      ? Math.max(0, Math.min(1, lik / 100))
+      : Math.max(0, Math.min(1, lik))
+    : 0.5;
+}
+
+/**
+ * Extracts upcoming unpaid invoices up to `horizonDays` ahead so the What-if
+ * timing planner can overlay customer payment habits across both 13-week and
+ * Monthly horizons.
+ */
+export function extractUpcomingUnpaidInvoices({
+  todayYmd = "",
+  horizonDays = 400,
+  vatRate = 0.2,
+  defaultDaysToPay = 30,
+  jobs = [],
+  invoices = [],
+} = {}) {
+  const startYmd = /^\d{4}-\d{2}-\d{2}$/.test(String(todayYmd || ""))
+    ? String(todayYmd)
+    : getTodayLondonYmd();
+  const startMs = parseYmdUtcMs(startYmd);
+  const endMs = startMs + Math.max(90, Number(horizonDays) || 400) * MS_PER_DAY;
+  const jobsById = new Map();
+  for (const j of jobs || []) {
+    if (j?.id) jobsById.set(j.id, j);
+  }
+  const out = [];
+  for (const inv of invoices || []) {
+    if (!inv || !inv.job_id) continue;
+    const statusLower = String(inv.status || "").trim().toLowerCase();
+    if (statusLower === "paid" || statusLower === "void" || statusLower === "cancelled") continue;
+    const j = jobsById.get(inv.job_id);
+    if (!j) continue;
+    const isPipe = String(j.tab_type || "").toLowerCase() === "pipeline";
+    if (isPipe && String(j.copied_to_confirmed || "").trim().toLowerCase() === "yes") continue;
+    const amt = Number(inv.amount) || 0;
+    if (amt <= 0.01) continue;
+    const sendMs = parseYmdUtcMs(inv.send_date);
+    if (!Number.isFinite(sendMs)) continue;
+    const dtp = Number.isFinite(Number(inv.days_to_pay))
+      ? Math.max(0, Math.round(Number(inv.days_to_pay)))
+      : defaultDaysToPay;
+    const payMs = sendMs + dtp * MS_PER_DAY;
+    if (payMs < startMs || payMs > endMs) continue;
+    const vatMult = String(j.vat_applicable || "").trim().toLowerCase() === "yes" ? 1 + vatRate : 1;
+    const unweightedGross = round2(amt * vatMult);
+    if (unweightedGross <= 0.01) continue;
+    const frac = isPipe ? resolveRawLikelihoodFrac(j) : 1;
+    const isHighProb = !isPipe || frac >= 0.75 - 1e-6;
+    const expectedDateYmd = msToYmd(payMs);
+    out.push({
+      id: `inv_${inv.id}`,
+      customerName: String(j.customer_name || "Customer"),
+      jobName: String(j.job_name || ""),
+      invoiceRef: String(inv.invoice_ref || ""),
+      sendDateYmd: msToYmd(sendMs),
+      expectedDateYmd,
+      periodYm: expectedDateYmd.slice(0, 7),
+      assumedDaysToPay: dtp,
+      unweightedGrossAmount: unweightedGross,
+      weightedGrossAmount: round2(unweightedGross * frac),
+      highProbGrossAmount: isHighProb ? unweightedGross : 0,
+      confirmedGrossAmount: isPipe ? 0 : unweightedGross,
+      isPipeline: isPipe,
+      isHighProb,
+      rawLikelihoodPct: Math.round(frac * 100),
+      isPlaceholder: Boolean(inv.is_placeholder) || /^PLACE-/i.test(String(inv.invoice_ref || "")),
+    });
+  }
+  out.sort((a, b) => b.unweightedGrossAmount - a.unweightedGrossAmount);
+  return out;
+}
+
+/**
  * Pure deterministic 91-day / 13-week rolling treasury compiler.
  */
 export function compileWeeklyCashflowModel({
   todayYmd = "",
+  basisKey = "weighted",
   openingBalance = 0,
   bankPotSummary = null,
   vatRate = 0.2,
@@ -175,9 +276,13 @@ export function compileWeeklyCashflowModel({
   outgoingItems = [],
   cashAdjustmentItems = [],
   monthlyCashflowSeries = [],
+  nbCashSeries = null,
   reconItems = [],
   isSeniorUser = false,
 } = {}) {
+  const cleanBasis = String(basisKey || "weighted").trim().toLowerCase();
+  const includeNb = cleanBasis === "full_plan_weighted" || cleanBasis === "full_plan_high_prob";
+  const isHighProbBasis = cleanBasis === "high_prob" || cleanBasis === "full_plan_high_prob";
   const startYmd = /^\d{4}-\d{2}-\d{2}$/.test(String(todayYmd || ""))
     ? String(todayYmd)
     : getTodayLondonYmd();
@@ -218,6 +323,9 @@ export function compileWeeklyCashflowModel({
       customerName: String(evt.customerName || ""),
       jobName: String(evt.jobName || ""),
       invoiceRef: String(evt.invoiceRef || ""),
+      sendDateYmd: String(evt.sendDateYmd || ""),
+      assumedDaysToPay: Number.isFinite(Number(evt.assumedDaysToPay)) ? Number(evt.assumedDaysToPay) : undefined,
+      rawLikelihoodPct: Number.isFinite(Number(evt.rawLikelihoodPct)) ? Number(evt.rawLikelihoodPct) : undefined,
       isPipeline: Boolean(evt.isPipeline),
       isPlaceholder: Boolean(evt.isPlaceholder),
     });
@@ -242,16 +350,9 @@ export function compileWeeklyCashflowModel({
     if (isPipe && String(j.copied_to_confirmed || "").trim().toLowerCase() === "yes") continue;
     const amt = Number(inv.amount) || 0;
     if (amt <= 0.01) continue;
-    let weight = 1;
-    if (isPipe) {
-      const lik = Number(j.likelihood_pct);
-      if (Number.isFinite(lik)) {
-        weight = lik > 1 ? Math.max(0, Math.min(1, lik / 100)) : Math.max(0, Math.min(1, lik));
-      } else {
-        weight = 0.5;
-      }
-      if (weight <= 0) continue;
-    }
+    const frac = isPipe ? resolveRawLikelihoodFrac(j) : 1;
+    const weight = isPipe ? resolvePipelineJobWeight(j, cleanBasis) : 1;
+    if (weight <= 0) continue;
     const sendMs = parseYmdUtcMs(inv.send_date);
     if (!Number.isFinite(sendMs)) continue;
     const dtp = Number.isFinite(Number(inv.days_to_pay)) ? Math.max(0, Math.round(Number(inv.days_to_pay))) : defaultDaysToPay;
@@ -269,15 +370,23 @@ export function compileWeeklyCashflowModel({
       scheduledConfInflowByYm.set(payYm, (scheduledConfInflowByYm.get(payYm) || 0) + gross);
     }
 
+    const pipeTag = isPipe
+      ? isHighProbBasis
+        ? ` (${Math.round(frac * 100)}% pipeline · 100% incl.)`
+        : ` (${Math.round(weight * 100)}% pipeline)`
+      : "";
     pushEvent(payYmd, "inflow", {
       id: `inv_${inv.id}`,
       label: `${j.customer_name || "Customer"}${j.job_name ? ` — ${j.job_name}` : ""}`,
-      subLabel: `${inv.invoice_ref || "Planned invoice"}${isPipe ? ` (${Math.round(weight * 100)}% pipeline)` : ""}`,
+      subLabel: `${inv.invoice_ref || "Planned invoice"}${pipeTag}`,
       amount: gross,
       category: isPipe ? "pipeline_in" : "confirmed_in",
       customerName: j.customer_name || "",
       jobName: j.job_name || "",
       invoiceRef: inv.invoice_ref || "",
+      sendDateYmd: msToYmd(sendMs),
+      assumedDaysToPay: dtp,
+      rawLikelihoodPct: Math.round(frac * 100),
       isPipeline: isPipe,
       isPlaceholder: Boolean(inv.is_placeholder) || /^PLACE-/i.test(String(inv.invoice_ref || "")),
     });
@@ -290,20 +399,31 @@ export function compileWeeklyCashflowModel({
     if (statusLower === "paid") continue;
     const amt = Number(exp.amount) || 0;
     if (amt <= 0.01) continue;
+    const j = jobsById.get(exp.job_id);
+    const isPipe = j ? String(j.tab_type || "").toLowerCase() === "pipeline" : false;
+    const expWeight = isPipe ? resolvePipelineJobWeight(j, cleanBasis) : 1;
+    if (expWeight <= 0) continue;
     const recMs = parseYmdUtcMs(exp.received_date);
     if (!Number.isFinite(recMs)) continue;
     const dtp = Number.isFinite(Number(exp.days_to_pay)) ? Math.max(0, Math.round(Number(exp.days_to_pay))) : defaultDaysToPay;
     const payMs = recMs + dtp * MS_PER_DAY;
     if (payMs < startMs || payMs > endMs) continue;
     const vatMult = String(exp.vat_applicable || "").trim().toLowerCase() === "yes" ? 1 + vatRate : 1;
-    const grossOut = -round2(amt * vatMult);
-    const j = jobsById.get(exp.job_id);
+    const grossOut = -round2(amt * vatMult * expWeight);
+    if (Math.abs(grossOut) <= 0.01) continue;
+    const frac = isPipe ? resolveRawLikelihoodFrac(j) : 1;
+    const pipeSuffix = isPipe
+      ? isHighProbBasis
+        ? ` (${Math.round(frac * 100)}% pipeline · 100% incl.)`
+        : ` (${Math.round(expWeight * 100)}% pipeline)`
+      : "";
     pushEvent(msToYmd(payMs), "supplier_overhead", {
       id: `jexp_${exp.id}`,
       label: exp.description || j?.job_name || "Direct cost",
-      subLabel: j?.customer_name ? `Direct cost (${j.customer_name})` : "Direct cost",
+      subLabel: `${j?.customer_name ? `Direct cost (${j.customer_name})` : "Direct cost"}${pipeSuffix}`,
       amount: grossOut,
       category: "direct_cost",
+      isPipeline: isPipe,
     });
   }
 
@@ -451,11 +571,14 @@ export function compileWeeklyCashflowModel({
     }
   }
 
-  // 5) Composable cash adjustment items (dated mid-month by default)
+  // 5) Composable cash adjustment items (dated mid-month by default, scoped to scenario)
   for (const adj of cashAdjustmentItems || []) {
     if (!adj || adj.is_active === false) continue;
     const ym = String(adj.period_ym || "").trim();
     if (!windowYms.has(ym)) continue;
+    const scope = String(adj.pipeline_scope || "both").trim().toLowerCase();
+    if (cleanBasis === "confirmed" && scope === "incl_only") continue;
+    if (cleanBasis !== "confirmed" && scope === "excl_only") continue;
     const targetKey = String(adj.target_row_key || adj.category_key || "").trim();
     if (
       isSeniorUser &&
@@ -479,6 +602,57 @@ export function compileWeeklyCashflowModel({
       amount: round2(amt),
       category: targetKey || "other",
     });
+  }
+
+  // 5b) New business to find target cash overlay (only for full_plan_* scenarios)
+  if (includeNb && nbCashSeries && Array.isArray(nbCashSeries.months) && nbCashSeries.series) {
+    const nbIdxByYm = new Map();
+    nbCashSeries.months.forEach((m, i) => {
+      if (m) nbIdxByYm.set(String(m).trim(), i);
+    });
+    const spreadDays = [7, 14, 21, 28];
+    for (const ym of windowYms) {
+      const idx = nbIdxByYm.get(ym);
+      if (idx === undefined) continue;
+      const nbIn = round2(Number(nbCashSeries.series.nb_cash_in?.[idx]) || 0);
+      const nbDc = round2(Number(nbCashSeries.series.nb_direct_costs_out?.[idx]) || 0);
+      const nbVat = round2(Number(nbCashSeries.series.nb_vat_delta?.[idx]) || 0);
+      if (Math.abs(nbIn) > 0.01) {
+        const part = round2(nbIn / 4);
+        const rem = round2(nbIn - part * 3);
+        spreadDays.forEach((d, sIdx) => {
+          pushEvent(clampDayInMonth(ym, d), "inflow", {
+            id: `nb_in_${ym}_${d}`,
+            label: "New business target",
+            subLabel: "Target cash incoming (spread)",
+            amount: sIdx === 3 ? rem : part,
+            category: "nb_in",
+          });
+        });
+      }
+      if (Math.abs(nbDc) > 0.01) {
+        const part = round2(nbDc / 4);
+        const rem = round2(nbDc - part * 3);
+        spreadDays.forEach((d, sIdx) => {
+          pushEvent(clampDayInMonth(ym, d), "supplier_overhead", {
+            id: `nb_dc_${ym}_${d}`,
+            label: "New business direct costs",
+            subLabel: "Target direct costs (spread)",
+            amount: sIdx === 3 ? rem : part,
+            category: "nb_direct_cost",
+          });
+        });
+      }
+      if (Math.abs(nbVat) > 0.01) {
+        pushEvent(clampDayInMonth(ym, profile.vatDdDay), "payroll_tax", {
+          id: `nb_vat_${ym}`,
+          label: "New business VAT settlement",
+          subLabel: `Typical day ${profile.vatDdDay}`,
+          amount: nbVat,
+          category: "nb_vat",
+        });
+      }
+    }
   }
 
   // 6) Simulate daily running balance across all 91 days -> 13 weekly buckets + intra-month troughs
@@ -556,6 +730,7 @@ export function compileWeeklyCashflowModel({
   return {
     generatedAt: new Date().toISOString(),
     todayYmd: startYmd,
+    basisKey: cleanBasis,
     openingBalance: round2(openingBalance),
     bankPotSummary,
     paymentDayProfile: profile,
@@ -597,6 +772,7 @@ export async function buildClientWeeklyCashflow(
     adjItemsRes,
     seriesRes,
     reconRes,
+    continuousSeries,
   ] = await Promise.all([
     loadTenantKeyInfo(cid, { supabase }).catch(() => null),
     clientName
@@ -641,7 +817,7 @@ export async function buildClientWeeklyCashflow(
     fetchAllPagedRows(() =>
       supabase
         .from("pulse_cash_adjustment_items")
-        .select("id, period_ym, target_row_key, effect_mode, amount, title, is_active")
+        .select("id, period_ym, target_row_key, pipeline_scope, effect_mode, amount, title, is_active")
         .eq("client_id", cid)
         .eq("is_active", true)
         .order("id", { ascending: true })
@@ -664,15 +840,28 @@ export async function buildClientWeeklyCashflow(
         .eq("is_reconciled", true)
         .order("id", { ascending: true })
     ).catch(() => ({ data: [] })),
+    loadClientContinuousMetricSeries(supabase, { clientId: cid }).catch(() => null),
   ]);
 
   // Anchor opening balance to latest reconciled bank balance or current month R4
-  const configuredBanks = Array.isArray(tki?.bank_account_details) ? tki.bank_account_details : [];
+  const isTransfersMode = String(tki?.tax_payment_method || "Standard")
+    .trim()
+    .toLowerCase()
+    .startsWith("transfer");
+  const configuredBanks = [
+    ...(Array.isArray(tki?.bank_account_details) ? tki.bank_account_details : []),
+    ...(Array.isArray(tki?.key_info_extra?.trackedTaxReserveAccounts)
+      ? tki.key_info_extra.trackedTaxReserveAccounts.map((a) => ({ ...a, accountRole: "tax_reserve" }))
+      : []),
+  ];
   const bdMonths = bankBd?.months && typeof bankBd.months === "object" ? Object.keys(bankBd.months).sort() : [];
   const latestBdYm = bdMonths.length > 0 ? bdMonths[bdMonths.length - 1] : "";
   const latestBdAccounts = latestBdYm ? (bankBd.months[latestBdYm]?.accounts || []) : [];
   const potStats = summarizeBankAccountsByRole(latestBdAccounts, configuredBanks);
-  let openingBalance = latestBdYm && latestBdAccounts.length > 0 ? potStats.totalCash : 0;
+  let openingBalance =
+    latestBdYm && latestBdAccounts.length > 0
+      ? (isTransfersMode ? potStats.operatingAndSavingsCash : potStats.totalCash)
+      : 0;
 
   if (!latestBdYm || latestBdAccounts.length === 0) {
     const startYm = startYmd.slice(0, 7);
@@ -684,7 +873,7 @@ export async function buildClientWeeklyCashflow(
     }
   }
 
-  return compileWeeklyCashflowModel({
+  const baseArgs = {
     todayYmd: startYmd,
     openingBalance,
     bankPotSummary: {
@@ -701,7 +890,31 @@ export async function buildClientWeeklyCashflow(
     outgoingItems: outgRes?.data || [],
     cashAdjustmentItems: adjItemsRes?.data || [],
     monthlyCashflowSeries: seriesRes?.data || [],
+    nbCashSeries: continuousSeries?.nbCashSeries || null,
     reconItems: reconRes?.data || [],
     isSeniorUser,
+  };
+
+  const modelsByBasis = {
+    confirmed: compileWeeklyCashflowModel({ ...baseArgs, basisKey: "confirmed" }),
+    weighted: compileWeeklyCashflowModel({ ...baseArgs, basisKey: "weighted" }),
+    high_prob: compileWeeklyCashflowModel({ ...baseArgs, basisKey: "high_prob" }),
+    full_plan_weighted: compileWeeklyCashflowModel({ ...baseArgs, basisKey: "full_plan_weighted" }),
+    full_plan_high_prob: compileWeeklyCashflowModel({ ...baseArgs, basisKey: "full_plan_high_prob" }),
+  };
+
+  const upcomingUnpaidInvoices = extractUpcomingUnpaidInvoices({
+    todayYmd: startYmd,
+    horizonDays: 400,
+    vatRate: baseArgs.vatRate,
+    defaultDaysToPay: baseArgs.defaultDaysToPay,
+    jobs: baseArgs.jobs,
+    invoices: baseArgs.invoices,
   });
+
+  return {
+    ...modelsByBasis.weighted,
+    modelsByBasis,
+    upcomingUnpaidInvoices,
+  };
 }

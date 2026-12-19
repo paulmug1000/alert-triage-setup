@@ -26,30 +26,78 @@ if (typeof window !== "undefined") {
 }
 
 const STATS_CACHE_TTL_MS = 60_000;
+const STATS_CACHE_PREFIX = "cust_pay_stats_v2:";
 const _statsCache = new Map();
 const MS_PER_DAY = 86_400_000;
+const CORPORATE_SUFFIX_TOKENS = new Set([
+  "limited",
+  "ltd",
+  "llp",
+  "plc",
+  "inc",
+  "incorporated",
+  "corp",
+  "corporation",
+  "co",
+  "company",
+  "llc",
+  "gmbh",
+  "pty",
+]);
 
 export function invalidateCustomerPaymentStatsCache(clientId = "") {
   if (!clientId) {
     _statsCache.clear();
     return;
   }
-  _statsCache.delete(String(clientId));
+  _statsCache.delete(`${STATS_CACHE_PREFIX}${String(clientId)}`);
 }
 
 export function normalizeCustomerStatsKey(name) {
-  return String(name || "")
+  const cleaned = String(name || "")
     .trim()
     .toLowerCase()
-    .replace(/\b(?:limited|ltd|llp|plc|inc|corp|co)\.?$/i, "")
-    .replace(/[.,;:!?'"()]+/g, " ")
-    .replace(/\s+/g, " ")
+    .replace(/\((?:uk|us|usa|eu|gb|group|holdings)\)/gi, " ")
+    .replace(/[^a-z0-9]+/g, " ")
     .trim();
+  if (!cleaned) return "";
+  const tokens = cleaned.split(/\s+/).filter(Boolean);
+  while (tokens.length > 1 && CORPORATE_SUFFIX_TOKENS.has(tokens[tokens.length - 1])) {
+    tokens.pop();
+  }
+  return tokens.join(" ");
 }
 
 function parseIsoDateUtcMs(raw) {
-  const s = String(raw || "").trim();
+  if (raw === null || raw === undefined || raw === "") return NaN;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    if (raw >= 25000 && raw <= 80000) {
+      return Math.round((Math.floor(raw) - 25569) * MS_PER_DAY);
+    }
+    return NaN;
+  }
+  const s = String(raw).trim();
   if (!s) return NaN;
+
+  // Microsoft / Xero JSON epoch format: /Date(1796947200000+0000)/ or /Date(1796947200000)/
+  const msJson = /^\/Date\((-?\d+)(?:[+-]\d{4})?\)\/$/.exec(s);
+  if (msJson) {
+    const epochMs = Number(msJson[1]);
+    if (!Number.isFinite(epochMs)) return NaN;
+    const d = new Date(epochMs);
+    if (Number.isNaN(d.getTime())) return NaN;
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  }
+
+  // Excel serial date string (4-5 digits, e.g. "46342" -> 2026-11-16)
+  if (/^\d{4,5}(?:\.\d+)?$/.test(s)) {
+    const serial = Number(s);
+    if (Number.isFinite(serial) && serial >= 25000 && serial <= 80000) {
+      return Math.round((Math.floor(serial) - 25569) * MS_PER_DAY);
+    }
+    return NaN;
+  }
+
   const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
   if (iso) {
     const y = Number(iso[1]);
@@ -70,8 +118,22 @@ function parseIsoDateUtcMs(raw) {
     }
     return NaN;
   }
+  const dmy = /^(\d{1,2})[-\s]([a-zA-Z]{3})[-\s](\d{2,4})$/.exec(s);
+  if (dmy) {
+    const months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+    const mo = months[dmy[2].toLowerCase()];
+    let y = Number(dmy[3]);
+    if (y < 100) y += 2000;
+    const d = Number(dmy[1]);
+    if (mo !== undefined && y >= 1990 && y <= 2100 && d >= 1 && d <= 31) {
+      return Date.UTC(y, mo, d);
+    }
+    return NaN;
+  }
   const parsed = Date.parse(s);
-  return Number.isFinite(parsed) ? parsed : NaN;
+  if (!Number.isFinite(parsed)) return NaN;
+  const dt = new Date(parsed);
+  return Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate());
 }
 
 function percentileSorted(sorted, p) {
@@ -201,9 +263,10 @@ export async function loadClientCustomerPaymentStats(
   const cid = String(clientId || "").trim();
   if (!supabase || !cid) return Object.create(null);
 
+  const cacheKey = `${STATS_CACHE_PREFIX}${cid}`;
   const now = Date.now();
   if (!bypassCache) {
-    const cached = _statsCache.get(cid);
+    const cached = _statsCache.get(cacheKey);
     if (cached && now - cached.ts < STATS_CACHE_TTL_MS) {
       return cached.stats;
     }
@@ -226,7 +289,7 @@ export async function loadClientCustomerPaymentStats(
     referenceDate,
     lookbackMonths,
   });
-  _statsCache.set(cid, { ts: now, stats });
+  _statsCache.set(cacheKey, { ts: now, stats });
   return stats;
 }
 
@@ -236,10 +299,18 @@ export async function loadClientCustomerPaymentStats(
 export function lookupCustomerPaymentStat(statsByCustomer, customerName) {
   if (!statsByCustomer || typeof statsByCustomer !== "object") return null;
   const key = normalizeCustomerStatsKey(customerName);
-  if (!key) return null;
-  return Object.prototype.hasOwnProperty.call(statsByCustomer, key)
-    ? statsByCustomer[key]
-    : null;
+  if (key && Object.prototype.hasOwnProperty.call(statsByCustomer, key)) {
+    return statsByCustomer[key];
+  }
+  const rawKey = String(customerName || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  if (rawKey && rawKey !== key && Object.prototype.hasOwnProperty.call(statsByCustomer, rawKey)) {
+    return statsByCustomer[rawKey];
+  }
+  return null;
 }
 
 /**

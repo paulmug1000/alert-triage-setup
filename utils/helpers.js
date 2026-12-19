@@ -818,6 +818,7 @@ export const PROACTIVE_TYPE_LABELS = {
   commission_payable_on_payment: "Commission now payable",
   stale_cash_recon_carryover: "Cleared cash recon carry-over",
   unconfigured_initial_tax_placeholder: "Unconfigured initial tax estimate",
+  sub_zero_cash_dip: "Projected sub-zero cash balance",
 };
 
 export const KNOWN_PROACTIVE_ALERT_TYPES = new Set(Object.keys(PROACTIVE_TYPE_LABELS));
@@ -2851,6 +2852,15 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
         ? m.taxKinds.join(" and ")
         : "tax";
       return `Initial ${kinds} estimate still unconfigured`;
+    }
+    case "sub_zero_cash_dip": {
+      const worstVal = Number(m.worstBalance ?? alert.worstBalance);
+      const whenLbl = m.worstWhenLabel || alert.worstWhenLabel || "";
+      const exclOnly = !(m.dipsEvenWithPipeline ?? alert.dipsEvenWithPipeline);
+      const amtStr = Number.isFinite(worstVal)
+        ? `${worstVal < 0 ? "-" : ""}£${Math.abs(Math.round(worstVal)).toLocaleString("en-GB")}`
+        : "below £0";
+      return `Projected cash balance dips below zero${exclOnly ? " excluding pipeline" : ""} (${amtStr}${whenLbl ? ` on ${whenLbl}` : ""})`;
     }
     default:
       return isAdmin ? (alert.heading || "Proactive alert") : sanitizeSpreadsheetTerms(alert.heading || "Proactive alert");
@@ -6260,6 +6270,7 @@ const ACTION_REQUIRED_ALERT_TYPES = new Set([
   "unlinked_commission_payee",
   "commission_payable_on_payment",
   "unconfigured_initial_tax_placeholder",
+  "sub_zero_cash_dip",
   "invoiceDashboardDiscr",
   "contractorsDashboardDiscr",
   "passThroughDashboardDiscr",

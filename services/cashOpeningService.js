@@ -56,6 +56,7 @@ import {
 import { loadRelationalFinancialGrids } from "./relationalFinancialViewHelper.js";
 import { isDirectRelationalWriteEnabled, saveCashBatchDirect } from "./relationalWorkspaceService.js";
 import { syncEomCachedBankAccountsForClient } from "./eomToolsCore.js";
+import { resolveOperatingCashAccounts } from "../utils/cashflowHorizonAndBasisHelper.js";
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -136,7 +137,9 @@ export async function detectCashOpeningBalances({ clientName, masterSheetId }) {
   let currency = "GBP";
   let cleanClientId = sbCtx?.clientSheetId ? resolveCleanId(sbCtx.clientSheetId) : "";
   let cashAcctPairs = [];
+  let taxReserveAcctPairs = [];
   let nonCashAcctPairs = [];
+  let isTransfersMode = false;
   let cashHdrRow = [];
   let cashRow4 = [];
   let cashRow36 = [];
@@ -158,10 +161,14 @@ export async function detectCashOpeningBalances({ clientName, masterSheetId }) {
 
     startDate = parseYear0Date(tki?.fy_start_date);
     currency = String(tki?.primary_currency || "GBP").trim() || "GBP";
+    isTransfersMode = String(tki?.tax_payment_method || "Standard").trim().toLowerCase().startsWith("transfer");
     if (!cleanClientId) cleanClientId = `sb-client-${sbCtx.normalizedKey || sbCtx.clientId}`;
 
     cashAcctPairs = (Array.isArray(tki?.bank_account_details) ? tki.bank_account_details : [])
-      .map((a) => ({ name: String(a?.name || "").trim(), id: String(a?.id || "").trim() }))
+      .map((a) => ({ name: String(a?.name || "").trim(), id: String(a?.id || "").trim(), accountRole: String(a?.accountRole || "").trim().toLowerCase() }))
+      .filter((p) => (p.name || p.id) && p.accountRole !== "tax_reserve");
+    taxReserveAcctPairs = (Array.isArray(tki?.key_info_extra?.trackedTaxReserveAccounts) ? tki.key_info_extra.trackedTaxReserveAccounts : [])
+      .map((a) => ({ name: String(a?.name || "").trim(), id: String(a?.id || "").trim(), accountRole: "tax_reserve" }))
       .filter((p) => p.name || p.id);
     nonCashAcctPairs = (Array.isArray(tki?.tracked_non_cash_accounts) ? tki.tracked_non_cash_accounts : [])
       .map((a) => ({ name: String(a?.name || "").trim(), id: String(a?.id || "").trim() }))
@@ -330,13 +337,22 @@ export async function detectCashOpeningBalances({ clientName, masterSheetId }) {
 
   const nonCashIds = new Set(nonCashAcctPairs.map((p) => p.id.toLowerCase()).filter(Boolean));
   const nonCashNames = new Set(nonCashAcctPairs.map((p) => normalizeStr(p.name)).filter(Boolean));
+  const taxReserveIds = new Set(taxReserveAcctPairs.map((p) => p.id.toLowerCase()).filter(Boolean));
+  const taxReserveNames = new Set(taxReserveAcctPairs.map((p) => normalizeStr(p.name)).filter(Boolean));
   const cashIds = new Set(cashAcctPairs.map((p) => p.id.toLowerCase()).filter(Boolean));
   const cashNames = new Set(cashAcctPairs.map((p) => normalizeStr(p.name)).filter(Boolean));
+
+  const isTaxReserveAccount = (acc) => {
+    const idL = String(acc.accountId || "").trim().toLowerCase();
+    const nameN = normalizeStr(acc.accountName);
+    return (idL && taxReserveIds.has(idL)) || (nameN && taxReserveNames.has(nameN));
+  };
 
   const isAccountIncludedByDefault = (acc) => {
     const idL = String(acc.accountId || "").trim().toLowerCase();
     const nameN = normalizeStr(acc.accountName);
     if ((idL && nonCashIds.has(idL)) || (nameN && nonCashNames.has(nameN))) return false;
+    if (isTaxReserveAccount(acc)) return !isTransfersMode;
     if (cashIds.size > 0 || cashNames.size > 0) {
       return (idL && cashIds.has(idL)) || (nameN && cashNames.has(nameN));
     }
@@ -364,10 +380,12 @@ export async function detectCashOpeningBalances({ clientName, masterSheetId }) {
               normalizeStr(m.name) === normalizeStr(a.accountName)
           );
           const isArchived = String(metaMatch?.status || "").toUpperCase() === "ARCHIVED";
+          const isTaxRes = isTaxReserveAccount(a);
           const included = !isArchived && isAccountIncludedByDefault(a);
           return {
             accountId: a.accountId || normalizeStr(a.accountName),
             accountName: a.accountName,
+            accountRole: isTaxRes ? "tax_reserve" : "operating",
             statementBalance: a.statementBalance,
             closingXeroBalance: a.closingXeroBalance,
             difference: a.difference,
@@ -396,6 +414,7 @@ export async function detectCashOpeningBalances({ clientName, masterSheetId }) {
           const parsed = parseQuickBooksBalanceSheetBankAccounts(json);
           accounts = parsed.map((a) => ({
             ...a,
+            accountRole: isTaxReserveAccount(a) ? "tax_reserve" : "operating",
             included: isAccountIncludedByDefault(a),
           }));
         }
@@ -404,7 +423,7 @@ export async function detectCashOpeningBalances({ clientName, masterSheetId }) {
       }
     }
 
-    const activeAccounts = accounts.filter((a) => a.included);
+    const activeAccounts = accounts.filter((a) => a.included && !(isTransfersMode && a.accountRole === "tax_reserve"));
     const hasAnyStatement = activeAccounts.some((a) => a.hasStatementBalance);
     const statementTotal = round2(
       activeAccounts.reduce(
@@ -433,8 +452,10 @@ export async function detectCashOpeningBalances({ clientName, masterSheetId }) {
     currency,
     accountingTool,
     integrationNote,
+    isTransfersMode,
     hasConfiguredCashAccounts: cashAcctPairs.length > 0,
     configuredCashAccountNames: cashAcctPairs.map((p) => p.name).filter(Boolean),
+    configuredTaxReserveAccountNames: taxReserveAcctPairs.map((p) => p.name).filter(Boolean),
     startDateFormatted: startDate ? shortMonthLabel(startDate) : "",
     entries,
   };
@@ -461,6 +482,8 @@ export async function saveCashOpeningBalances({ clientName, masterSheetId, updat
   let sheets = null;
   let cleanClientId = sbCtx?.clientSheetId ? resolveCleanId(sbCtx.clientSheetId) : "";
   let cashHdrRow = [];
+  let isTransfersMode = false;
+  let configuredBanksForSave = [];
 
   if (useDirectRel) {
     if (!cleanClientId) cleanClientId = `sb-client-${sbCtx.normalizedKey || sbCtx.clientId}`;
@@ -468,6 +491,13 @@ export async function saveCashOpeningBalances({ clientName, masterSheetId, updat
       loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
       loadRelationalFinancialGrids(sbCtx, ["Cash"]).catch(() => null),
     ]);
+    isTransfersMode = String(tki?.tax_payment_method || "Standard").trim().toLowerCase().startsWith("transfer");
+    configuredBanksForSave = [
+      ...(Array.isArray(tki?.bank_account_details) ? tki.bank_account_details : []),
+      ...(Array.isArray(tki?.key_info_extra?.trackedTaxReserveAccounts)
+        ? tki.key_info_extra.trackedTaxReserveAccounts.map((a) => ({ ...a, accountRole: "tax_reserve" }))
+        : []),
+    ];
     const finHdr = Array.isArray(finRes?.tabs?.Cash?.values?.[0]) ? finRes.tabs.Cash.values[0] : [];
     if (finHdr.slice(1).some((v) => String(v || "").trim())) {
       cashHdrRow = finHdr;
@@ -557,14 +587,20 @@ export async function saveCashOpeningBalances({ clientName, masterSheetId, updat
     if (rowNum === 36 && resolvedClosingMonthKey && Array.isArray(item.accounts) && item.accounts.length > 0) {
       const cleanAccounts = sanitizeBreakdownAccounts(item.accounts);
       if (cleanAccounts.length > 0) {
-        const accountsSum = round2(cleanAccounts.reduce((s, a) => s + a.amount, 0));
-        if (Math.abs(accountsSum - val) <= 0.02) {
-          sheetCellVal = buildRow36FormulaFromAccounts(cleanAccounts);
+        const splitRes = resolveOperatingCashAccounts(cleanAccounts, {
+          isTransfersMode,
+          configuredBankAccounts: configuredBanksForSave,
+        });
+        const expectedTotal = isTransfersMode ? splitRes.operatingTotal : splitRes.fullTotal;
+        if (Math.abs(expectedTotal - val) <= 0.02) {
+          sheetCellVal = buildRow36FormulaFromAccounts(splitRes.allAccounts, {
+            excludeTaxReserve: isTransfersMode,
+          });
           breakdownSaves.push({
             clientName: resolvedClientForSave,
             monthKey: resolvedClosingMonthKey,
-            accounts: cleanAccounts,
-            total: val,
+            accounts: splitRes.allAccounts,
+            total: expectedTotal,
             source: "setup_cash_opening",
             basis: item.basis || "statement",
             updatedBy: "Setup",
@@ -697,7 +733,9 @@ export async function getSetupBankAccounts({ clientName, masterSheetId }) {
 
   let auth = null;
   let currency = "GBP";
+  let taxPaymentMethod = "Standard";
   let cashRows = [];
+  let taxReserveRows = [];
   let nonCashRows = [];
 
   if (usePureRelReads) {
@@ -707,24 +745,29 @@ export async function getSetupBankAccounts({ clientName, masterSheetId }) {
     ]);
     auth = authRes;
     currency = String(tki?.primary_currency || "GBP").trim() || "GBP";
+    taxPaymentMethod = String(tki?.tax_payment_method || "Standard").trim() || "Standard";
     cashRows = (Array.isArray(tki?.bank_account_details) ? tki.bank_account_details : []).map((a) => [a?.name || "", a?.id || ""]);
+    taxReserveRows = (Array.isArray(tki?.key_info_extra?.trackedTaxReserveAccounts) ? tki.key_info_extra.trackedTaxReserveAccounts : []).map((a) => [a?.name || "", a?.id || ""]);
     nonCashRows = (Array.isArray(tki?.tracked_non_cash_accounts) ? tki.tracked_non_cash_accounts : []).map((a) => [a?.name || "", a?.id || ""]);
   } else {
     const sheets = await getSheetsClient();
-    const [authRes, kiResp] = await Promise.all([
+    const [authRes, kiResp, tkiExtra] = await Promise.all([
       resolveAccountingToolAuth(clientName, cleanMasterId),
       withRetry(() =>
         sheets.spreadsheets.values.batchGet({
           spreadsheetId: cleanMasterId,
-          ranges: ["KeyInfo!B17", "KeyInfo!H12:I21", "KeyInfo!H23:I28"],
+          ranges: ["KeyInfo!B17", "KeyInfo!H12:I21", "KeyInfo!H23:I28", "KeyInfo!B10"],
           valueRenderOption: "UNFORMATTED_VALUE",
         })
       ),
+      sbCtx?.clientId ? loadTenantKeyInfo(sbCtx.clientId).catch(() => null) : Promise.resolve(null),
     ]);
     auth = authRes;
     currency = String(kiResp.data?.valueRanges?.[0]?.values?.[0]?.[0] || "GBP").trim() || "GBP";
     cashRows = kiResp.data?.valueRanges?.[1]?.values || [];
     nonCashRows = kiResp.data?.valueRanges?.[2]?.values || [];
+    taxPaymentMethod = String(kiResp.data?.valueRanges?.[3]?.values?.[0]?.[0] || tkiExtra?.tax_payment_method || "Standard").trim() || "Standard";
+    taxReserveRows = (Array.isArray(tkiExtra?.key_info_extra?.trackedTaxReserveAccounts) ? tkiExtra.key_info_extra.trackedTaxReserveAccounts : []).map((a) => [a?.name || "", a?.id || ""]);
   }
 
   if (!auth) {
@@ -939,28 +982,39 @@ export async function getSetupBankAccounts({ clientName, masterSheetId }) {
       .filter((p) => p.name && !p.name.endsWith(":"));
 
   const selectedCashAccounts = parsePairList(cashRows);
+  const selectedTaxReserveAccounts = parsePairList(taxReserveRows);
   const selectedNonCashAccounts = parsePairList(nonCashRows);
+
+  const taxReserveNameRe = /\b(tax|vat|hmrc|corp(?:oration)?\s*tax)\s*(pot|reserve|saver|savings|account)\b|\btax\s+pot\b/i;
+  const accountsWithHints = enrichedAccounts.map((acc) => ({
+    ...acc,
+    suggestedRole: taxReserveNameRe.test(String(acc.name || "")) ? "tax_reserve" : "",
+  }));
 
   return {
     clientName: clientName || "",
     currency,
     accountingTool: auth.tool,
+    taxPaymentMethod,
+    isTransfersMode: taxPaymentMethod.toLowerCase().startsWith("transfer"),
     prev2Label,
     prev1Label,
-    accounts: enrichedAccounts,
+    accounts: accountsWithHints,
     selectedCashAccounts,
+    selectedTaxReserveAccounts,
     selectedNonCashAccounts,
   };
 }
 
 /**
- * Saves Cash (KeyInfo!H12:I21, max 10) and Non-cash (KeyInfo!H23:I28, max 6) bank accounts
- * to Master KeyInfo matching clientSettingsService.js conventions.
+ * Saves Cash (KeyInfo!H12:I21, max 10), Tax reserve (key_info_extra.trackedTaxReserveAccounts, max 6),
+ * and Non-cash (KeyInfo!H23:I28, max 6) bank accounts to Master KeyInfo / tenant_key_info.
  */
 export async function saveSetupBankAccounts({
   clientName,
   masterSheetId,
   cashAccounts = [],
+  taxReserveAccounts = [],
   nonCashAccounts = [],
 }) {
   const cleanMasterId = resolveCleanId(masterSheetId);
@@ -1019,14 +1073,42 @@ export async function saveSetupBankAccounts({
     try {
       const sb = getSupabaseAdmin();
       if (sb) {
+        const cleanTaxReserveDetails = (taxReserveAccounts || [])
+          .filter((a) => a?.name && String(a.name).trim())
+          .slice(0, 6)
+          .map((a) => ({
+            name: String(a.name).trim(),
+            id: String(a.id || "").trim(),
+            accountRole: "tax_reserve",
+          }));
+        const taxReserveIdSet = new Set(cleanTaxReserveDetails.map((a) => a.id.toLowerCase()).filter(Boolean));
+        const taxReserveNameSet = new Set(cleanTaxReserveDetails.map((a) => normalizeStr(a.name)).filter(Boolean));
+
         const cleanCashDetails = (cashAccounts || [])
           .filter((a) => a?.name && String(a.name).trim())
+          .filter((a) => {
+            const aid = String(a.id || "").trim().toLowerCase();
+            const an = normalizeStr(a.name);
+            return !((aid && taxReserveIdSet.has(aid)) || (an && taxReserveNameSet.has(an)));
+          })
           .slice(0, 10)
-          .map((a) => ({ name: String(a.name).trim(), id: String(a.id || "").trim() }));
+          .map((a) => ({
+            name: String(a.name).trim(),
+            id: String(a.id || "").trim(),
+            accountRole: a.accountRole === "savings" ? "savings" : "operating",
+          }));
         const cleanNonCashDetails = (nonCashAccounts || [])
           .filter((a) => a?.name && String(a.name).trim())
           .slice(0, 6)
           .map((a) => ({ name: String(a.name).trim(), id: String(a.id || "").trim() }));
+
+        const existingTki = await loadTenantKeyInfo(flushCtx.clientId, { bypassCache: true, supabase: sb }).catch(() => null);
+        const nextExtra = {
+          ...(existingTki?.key_info_extra && typeof existingTki.key_info_extra === "object"
+            ? existingTki.key_info_extra
+            : {}),
+          trackedTaxReserveAccounts: cleanTaxReserveDetails,
+        };
 
         await Promise.all([
           upsertTenantKeyInfo(
@@ -1035,6 +1117,7 @@ export async function saveSetupBankAccounts({
               tracked_bank_accounts: cleanCashDetails.map((a) => a.name),
               bank_account_details: cleanCashDetails,
               tracked_non_cash_accounts: cleanNonCashDetails,
+              key_info_extra: nextExtra,
             },
             { supabase: sb }
           ).catch((tkiErr) => {
@@ -1070,19 +1153,21 @@ export async function saveSetupBankAccounts({
   }
 
   const cashCount = cashAccounts.filter((a) => a?.name).length;
+  const taxReserveCount = taxReserveAccounts.filter((a) => a?.name).length;
   const nonCashCount = nonCashAccounts.filter((a) => a?.name).length;
 
   await logPmaActivity(sheets, {
     clientName: clientName || "",
     category: "SETUP",
     action: "BANK_ACCOUNTS_CONFIGURED",
-    summary: `Configured ${cashCount} cash bank account(s) and ${nonCashCount} non-cash bank account(s)`,
-    details: { cashAccounts, nonCashAccounts },
+    summary: `Configured ${cashCount} operating/savings account(s), ${taxReserveCount} tax reserve account(s), and ${nonCashCount} non-cash account(s)`,
+    details: { cashAccounts, taxReserveAccounts, nonCashAccounts },
   }).catch(() => { });
 
   return {
     success: true,
     cashCount,
+    taxReserveCount,
     nonCashCount,
   };
 }

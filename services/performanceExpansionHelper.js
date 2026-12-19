@@ -28,6 +28,7 @@ import {
   formatCommissionRecognisedDetail,
   buildCommissionTopPopoverSections,
 } from "../utils/commissionExpenseFolding.js";
+import { formatCashAdjustmentDisplayMeta } from "../utils/cashflowHorizonAndBasisHelper.js";
 
 export const REVENUE_GROUP_DIMENSIONS = Object.freeze([
   { id: "jobType", label: "Job type" },
@@ -3147,6 +3148,105 @@ function buildCashSalariesBreakdownNodes({
 }
 
 /**
+ * Groups composable cashflow adjustment items across visible months into
+ * individual named child nodes carrying full item metadata for clickable popovers.
+ */
+function buildComposableAdjustmentExpansionNodes({
+  prefix,
+  monthCount,
+  getAdjustmentItems = null,
+  getNote = null,
+  fallbackAdjMonthly = null,
+  parentCategoryLabel = "",
+}) {
+  const rowMap = new Map();
+  const itemSumsByMonth = new Array(monthCount).fill(0);
+  let hasAnyItems = false;
+
+  if (typeof getAdjustmentItems === "function") {
+    for (let m = 0; m < monthCount; m++) {
+      const rawItems = getAdjustmentItems(m);
+      const list = Array.isArray(rawItems)
+        ? rawItems.filter((it) => it && typeof it === "object" && !it.supersededByRecon)
+        : [];
+      for (const it of list) {
+        const amt = Number.isFinite(Number(it.resolvedDelta))
+          ? round2(Number(it.resolvedDelta))
+          : round2(Number(it.amount) || 0);
+        if (Math.abs(amt) < 0.005) continue;
+        hasAnyItems = true;
+        const meta = formatCashAdjustmentDisplayMeta(it);
+        const displayTitle = String(it.displayTitle || meta.displayTitle || "Forecast adjustment").trim();
+        const fullDescription = String(it.fullDescription ?? meta.fullDescription ?? "").trim();
+        const sourceBadge = String(it.sourceBadge || meta.sourceBadge || "Forecast adjustment").trim();
+        const targetRowKey = String(it.targetRowKey || it.target_row_key || "").trim();
+        const enriched = {
+          ...it,
+          resolvedDelta: amt,
+          displayTitle,
+          fullDescription,
+          sourceBadge,
+        };
+        const groupKey = it.scheduleId
+          ? `sched:${it.scheduleId}:${it.legRole || ""}`
+          : `item:${targetRowKey}:${displayTitle.toLowerCase()}`;
+        let rec = rowMap.get(groupKey);
+        if (!rec) {
+          rec = {
+            key: `${prefix}:compAdj:${groupKey}`,
+            label: displayTitle,
+            monthlyValues: new Array(monthCount).fill(0),
+            adjustmentItemsByMonth: Array.from({ length: monthCount }, () => []),
+          };
+          rowMap.set(groupKey, rec);
+        }
+        rec.monthlyValues[m] = round2(rec.monthlyValues[m] + amt);
+        rec.adjustmentItemsByMonth[m].push(enriched);
+        itemSumsByMonth[m] = round2(itemSumsByMonth[m] + amt);
+      }
+    }
+  }
+
+  const adjNodes = Array.from(rowMap.values())
+    .filter((rec) => hasNonZero(rec.monthlyValues, 0.005))
+    .map((rec) => ({
+      key: rec.key,
+      label: rec.label,
+      depth: 1,
+      monthlyValues: rec.monthlyValues,
+      totalValue: round2(sumArr(rec.monthlyValues)),
+      isAdjustment: true,
+      parentCategoryLabel,
+      adjustmentItemsByMonth: rec.adjustmentItemsByMonth,
+      children: [],
+    }));
+
+  if (Array.isArray(fallbackAdjMonthly)) {
+    const residualMonthly = fallbackAdjMonthly.map((v, m) =>
+      round2((Number(v) || 0) - itemSumsByMonth[m])
+    );
+    if (hasNonZero(residualMonthly, 2)) {
+      const notesByMonth = Array.from({ length: monthCount }, (_, m) =>
+        typeof getNote === "function" ? String(getNote(m) || "").trim() : ""
+      );
+      adjNodes.push({
+        key: `${prefix}:adjResidual`,
+        label: hasAnyItems ? "Unitemised adjustment" : "Manual adjustment",
+        depth: 1,
+        monthlyValues: residualMonthly,
+        totalValue: round2(sumArr(residualMonthly)),
+        isAdjustment: true,
+        parentCategoryLabel,
+        adjustmentNotesByMonth: notesByMonth,
+        children: [],
+      });
+    }
+  }
+
+  return adjNodes;
+}
+
+/**
  * Builds multi-month expansion nodes for CashflowView across `rollingMonths`.
  */
 export function buildCashflowExpansionNodes({
@@ -3156,6 +3256,8 @@ export function buildCashflowExpansionNodes({
   parentValues = [],
   getBreakdown = null,
   getNote = null,
+  getAdjustmentItems = null,
+  parentCategoryLabel = "",
   keyData,
   isRestricted = false,
   sectionKey = "excl",
@@ -3205,6 +3307,14 @@ export function buildCashflowExpansionNodes({
       groupBy: resolvedGroupBy,
       configuredProductLines: configuredPls,
     });
+    const compAdjNodes = buildComposableAdjustmentExpansionNodes({
+      prefix,
+      monthCount,
+      getAdjustmentItems,
+      getNote,
+      parentCategoryLabel: parentCategoryLabel || "Cash incoming",
+    });
+    nodes.push(...compAdjNodes);
     appendMonthlyAdjustmentNodes({
       nodes,
       prefix,
@@ -3234,6 +3344,14 @@ export function buildCashflowExpansionNodes({
       configuredProductLines: configuredPls,
       isPipelineMixed: ddType === "cashDirCosts",
     });
+    const compAdjNodes = buildComposableAdjustmentExpansionNodes({
+      prefix,
+      monthCount,
+      getAdjustmentItems,
+      getNote,
+      parentCategoryLabel: parentCategoryLabel || "Direct costs",
+    });
+    nodes.push(...compAdjNodes);
     appendMonthlyAdjustmentNodes({
       nodes,
       prefix,
@@ -3246,13 +3364,33 @@ export function buildCashflowExpansionNodes({
 
   // 3. Salaries Cash Outgoing (Net Payroll, HMRC, Pension -> Individual Employees)
   if (ddType === "cashSalaries") {
-    return buildCashSalariesBreakdownNodes({
+    const salNodes = buildCashSalariesBreakdownNodes({
       prefix,
       monthDates,
       parentValues,
       salariesData: keyData.salaries,
       keyData,
     });
+    const compAdjNodes = buildComposableAdjustmentExpansionNodes({
+      prefix,
+      monthCount,
+      getAdjustmentItems,
+      getNote,
+      parentCategoryLabel: parentCategoryLabel || "Salaries",
+    });
+    if (compAdjNodes.length > 0) {
+      const filteredSal = salNodes.filter((n) => n.key !== `${prefix}:roundingAdj`);
+      filteredSal.push(...compAdjNodes);
+      appendMonthlyAdjustmentNodes({
+        nodes: filteredSal,
+        prefix,
+        monthCount,
+        parentMonthlyValues: parentValues,
+        parentTotalValue: sumArr(parentValues),
+      });
+      return filteredSal;
+    }
+    return salNodes;
   }
 
   // 4. Contractors Outgoing (merges job direct costs into a single unified list in Contractors mode)
@@ -3382,6 +3520,14 @@ export function buildCashflowExpansionNodes({
           children,
         };
       });
+    const compAdjNodes = buildComposableAdjustmentExpansionNodes({
+      prefix,
+      monthCount,
+      getAdjustmentItems,
+      getNote,
+      parentCategoryLabel: parentCategoryLabel || "Contractors",
+    });
+    nodes.push(...compAdjNodes);
     appendMonthlyAdjustmentNodes({
       nodes,
       prefix,
@@ -3503,6 +3649,14 @@ export function buildCashflowExpansionNodes({
         };
       });
 
+    const compAdjNodes = buildComposableAdjustmentExpansionNodes({
+      prefix,
+      monthCount,
+      getAdjustmentItems,
+      getNote,
+      parentCategoryLabel: parentCategoryLabel || "Other expenses",
+    });
+    nodes.push(...compAdjNodes);
     appendMonthlyAdjustmentNodes({
       nodes,
       prefix,
@@ -3539,17 +3693,15 @@ export function buildCashflowExpansionNodes({
         totalValue: round2(sumArr(n.monthlyValues)),
         children: [],
       }));
-    if (hasNonZero(adjMonthly, 0.01)) {
-      nodes.push({
-        key: `${prefix}:adj`,
-        label: "Manual adjustment",
-        depth: 1,
-        monthlyValues: adjMonthly,
-        totalValue: round2(sumArr(adjMonthly)),
-        isAdjustment: true,
-        children: [],
-      });
-    }
+    const compAdjNodes = buildComposableAdjustmentExpansionNodes({
+      prefix,
+      monthCount,
+      getAdjustmentItems,
+      getNote,
+      fallbackAdjMonthly: adjMonthly,
+      parentCategoryLabel: parentCategoryLabel || (ddType === "cashTaxes" ? "Tax" : ""),
+    });
+    nodes.push(...compAdjNodes);
     // Only return breakdown if there are >1 sub-rows or an explicit adjustment/split (e.g. Corp tax + VAT)
     if (nodes.length > 1 || (nodes.length === 1 && (nodes[0].isAdjustment || ddType === "cashTaxes"))) {
       return nodes;
@@ -3581,6 +3733,14 @@ export function flattenExpandedNodesForCsv(nodes = [], openMap = {}, formatRowFn
  */
 export function hasNodeCellPopoverBreakdown(node, mIdx = 0) {
   if (!node || node.isDimensionGroup || node.isDimensionEmpty) return false;
+  if (mIdx >= 0) {
+    if (Array.isArray(node.adjustmentItemsByMonth?.[mIdx]) && node.adjustmentItemsByMonth[mIdx].length > 0) {
+      return true;
+    }
+    if (typeof node.adjustmentNotesByMonth?.[mIdx] === "string" && node.adjustmentNotesByMonth[mIdx].trim() !== "") {
+      return true;
+    }
+  }
   const children = Array.isArray(node.children) ? node.children : [];
   if (children.length === 0 && !node.commissionTopPopoverMeta) return false;
   const isTotal = mIdx === -1;
@@ -3623,6 +3783,52 @@ export function buildNodeCellPopoverData({
       : Number((n?.monthlyValues ?? n?.actMonthlyValues)?.[mIdx]) || 0;
   const readVecAmt = (vec) =>
     isTotal ? round2(sumArr(Array.isArray(vec) ? vec : [])) : round2(Number(vec?.[mIdx]) || 0);
+
+  if (!isTotal && Array.isArray(node.adjustmentItemsByMonth?.[mIdx]) && node.adjustmentItemsByMonth[mIdx].length > 0) {
+    const adjList = node.adjustmentItemsByMonth[mIdx];
+    const sections = adjList.map((it) => {
+      const amt = Number.isFinite(Number(it.resolvedDelta))
+        ? round2(Number(it.resolvedDelta))
+        : round2(Number(it.amount) || 0);
+      const title = String(it.displayTitle || it.title || node.label || "Forecast adjustment").trim();
+      const desc = String(it.fullDescription || it.clientNote || "").trim();
+      return {
+        title,
+        ...(it.sourceBadge ? { sourceBadge: it.sourceBadge } : {}),
+        ...(desc && desc !== title ? { subtitle: desc } : {}),
+        amount: amt,
+        isAdjustment: true,
+        isAccordion: false,
+        adjustmentItem: it,
+      };
+    });
+    return {
+      title: node.parentCategoryLabel ? `${node.parentCategoryLabel} — adjustment` : node.label,
+      period: periodLabel,
+      total: round2(Number(cellVal) || sections.reduce((s, x) => s + x.amount, 0)),
+      items: [],
+      sections,
+      _expandedAdjItem: adjList.find((x) => x && x.id && !String(x.id).startsWith("legacy_")) || adjList[0] || null,
+    };
+  }
+
+  if (!isTotal && typeof node.adjustmentNotesByMonth?.[mIdx] === "string" && node.adjustmentNotesByMonth[mIdx].trim() !== "") {
+    return {
+      title: node.parentCategoryLabel ? `${node.parentCategoryLabel} — adjustment` : node.label,
+      period: periodLabel,
+      total: round2(Number(cellVal) || 0),
+      items: [],
+      sections: [
+        {
+          title: node.label || "Forecast adjustment",
+          subtitle: node.adjustmentNotesByMonth[mIdx].trim(),
+          amount: round2(Number(cellVal) || 0),
+          isAdjustment: true,
+          isAccordion: false,
+        },
+      ],
+    };
+  }
 
   if (node.commissionTopPopoverMeta) {
     const meta = node.commissionTopPopoverMeta;

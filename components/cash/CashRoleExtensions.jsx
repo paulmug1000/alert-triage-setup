@@ -79,6 +79,8 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
     actualClosingByMonth: {},
     latestClosedYm: "",
     taxPaymentMethod: "Standard",
+    isTransfersMode: false,
+    taxPotAdequacy: null,
     horizonMonths: [],
     cashReserveConfig: { mode: "none", value: 0 },
   });
@@ -121,6 +123,8 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
             json.bankBreakdownsByMonth || {}
           ),
           taxPaymentMethod: json.taxPaymentMethod || "Standard",
+          isTransfersMode: Boolean(json.isTransfersMode),
+          taxPotAdequacy: json.taxPotAdequacy || null,
           horizonMonths: Array.isArray(json.horizonMonths) ? json.horizonMonths : [],
           cashReserveConfig: json.cashReserveConfig || { mode: "none", value: 0 },
         };
@@ -492,6 +496,8 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
         availableMonths={availableBankMonths}
         onSelectMonth={(mk) => openBankBreakdown(mk)}
         isSysAdmin={Boolean(user?.isAdmin || user?.role === "Admin")}
+        isTransfersMode={Boolean(meta.isTransfersMode)}
+        taxPotAdequacy={meta.taxPotAdequacy || null}
         currencySymbol={currencySymbol}
         configuredBankAccounts={meta.configuredBankAccounts}
         initialBreakdown={meta.bankBreakdownsByMonth?.[bankModalState.monthKey] || null}

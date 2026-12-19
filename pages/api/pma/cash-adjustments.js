@@ -9,7 +9,7 @@ import {
   retireReconCarryoverAdjustment,
 } from "../../../services/cashAdjustmentsService.js";
 import { fetchCashData, saveCashBankBreakdown } from "../../../services/cashEditService.js";
-import { loadClientTaxBillsSchedule } from "../../../services/taxBillsService.js";
+import { loadClientTaxBillsSchedule, computeTaxPotAdequacySummary } from "../../../services/taxBillsService.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { getClients } from "../../../services/workspaces.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession, getCanonicalAcSheetId } from "../../../services/userPermissions.js";
@@ -22,6 +22,7 @@ import {
   normalizeCashReserveConfig,
   VALID_BANK_ACCOUNT_ROLES,
   formatPulseMonthYm,
+  summarizeBankAccountsByRole,
 } from "../../../utils/cashflowHorizonAndBasisHelper.js";
 
 if (typeof window !== "undefined") {
@@ -196,9 +197,48 @@ export default async function handler(req, res) {
         cashData?.bankBreakdownsByMonth && typeof cashData.bankBreakdownsByMonth === "object"
           ? cashData.bankBreakdownsByMonth
           : {};
-      const configuredBankAccounts = Array.isArray(cashData?.configuredBankAccounts)
-        ? cashData.configuredBankAccounts
+      const trackedTaxReserveAccounts = Array.isArray(tkiInfo?.key_info_extra?.trackedTaxReserveAccounts)
+        ? tkiInfo.key_info_extra.trackedTaxReserveAccounts
         : [];
+      const configuredBankAccounts = [
+        ...(Array.isArray(cashData?.configuredBankAccounts) ? cashData.configuredBankAccounts : []),
+      ];
+      const seenCfgIds = new Set(configuredBankAccounts.map((b) => String(b?.accountId || b?.id || "").toLowerCase()).filter(Boolean));
+      const seenCfgNames = new Set(configuredBankAccounts.map((b) => String(b?.name || "").toLowerCase().replace(/[^a-z0-9]/g, "")).filter(Boolean));
+      for (const tr of trackedTaxReserveAccounts) {
+        if (!tr?.name) continue;
+        const tid = String(tr.accountId || tr.id || "").trim().toLowerCase();
+        const tnm = String(tr.name).toLowerCase().replace(/[^a-z0-9]/g, "");
+        if ((tid && seenCfgIds.has(tid)) || (tnm && seenCfgNames.has(tnm))) continue;
+        if (tid) seenCfgIds.add(tid);
+        if (tnm) seenCfgNames.add(tnm);
+        configuredBankAccounts.push({
+          name: String(tr.name).trim(),
+          accountId: String(tr.accountId || tr.id || "").trim(),
+          accountRole: "tax_reserve",
+        });
+      }
+      const isTransfersMode = String(taxSchedule?.taxPaymentMethod || tkiInfo?.tax_payment_method || "Standard")
+        .trim()
+        .toLowerCase()
+        .startsWith("transfer");
+      const bdMonths = Object.keys(bankBreakdownsByMonth || {}).sort();
+      const latestBdYm = bdMonths.length > 0 ? bdMonths[bdMonths.length - 1] : "";
+      const latestBdAccounts = latestBdYm ? (bankBreakdownsByMonth[latestBdYm]?.accounts || []) : [];
+      const potStats = summarizeBankAccountsByRole(latestBdAccounts, configuredBankAccounts);
+      const hasTaxReserveAccount =
+        trackedTaxReserveAccounts.length > 0 ||
+        Math.abs(potStats.taxReserveCash || 0) > 0.005 ||
+        configuredBankAccounts.some((b) => String(b?.accountRole || "").toLowerCase() === "tax_reserve");
+      const taxPotAdequacy =
+        isTransfersMode && hasTaxReserveAccount && taxSchedule
+          ? computeTaxPotAdequacySummary({
+              taxSchedule,
+              asOfYm: latestBdYm,
+              taxReserveCash: potStats.taxReserveCash,
+              hasTaxReserveAccount,
+            })
+          : null;
       const actualClosingByMonth = buildActualClosingByMonth(cashData, bankBreakdownsByMonth);
       const cashReserveConfig = normalizeCashReserveConfig(tkiInfo?.key_info_extra?.cashReserveConfig);
       const paymentDayProfile =
@@ -223,6 +263,8 @@ export default async function handler(req, res) {
         currencySymbol: taxSchedule?.currencySymbol || cashData?.currencySymbol || "£",
         thousandsSeparator: taxSchedule?.thousandsSeparator || cashData?.thousandsSeparator || ",",
         taxPaymentMethod: taxSchedule?.taxPaymentMethod || "Standard",
+        isTransfersMode,
+        taxPotAdequacy,
         horizonMonths: Array.isArray(taxSchedule?.horizonMonths)
           ? taxSchedule.horizonMonths.map((m) => ({
               ...m,

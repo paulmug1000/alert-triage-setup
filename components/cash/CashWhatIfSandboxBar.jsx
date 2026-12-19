@@ -14,6 +14,12 @@ export default function CashWhatIfSandboxBar({
   candidateInvoices = [],
   invoiceShiftsById = {},
   onShiftInvoice,
+  habitOverlayActive = false,
+  habitMatchCount = 0,
+  habitDelayedCount = 0,
+  habitAcceleratedCount = 0,
+  habitStatsLoading = false,
+  onTogglePaymentHabits,
   customPeriodOptions = [],
   customPeriodKey = "",
   customAmountInput = "",
@@ -58,7 +64,7 @@ export default function CashWhatIfSandboxBar({
       >
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
           <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
-            What-if timing sandbox
+            What-if timing planner
           </span>
           <span
             style={{
@@ -137,7 +143,7 @@ export default function CashWhatIfSandboxBar({
               cursor: "pointer",
             }}
           >
-            Exit sandbox
+            Exit planner
           </button>
         </div>
       </div>
@@ -151,12 +157,48 @@ export default function CashWhatIfSandboxBar({
         }}
       >
         <div>
-          <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
-            Test delaying upcoming invoices
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "6px", flexWrap: "wrap" }}>
+            <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#334155" }}>
+              Test delaying upcoming invoices
+            </div>
+            {typeof onTogglePaymentHabits === "function" && (
+              <button
+                type="button"
+                disabled={habitStatsLoading || habitMatchCount === 0}
+                title={
+                  habitMatchCount > 0
+                    ? "Shift upcoming customer invoices to each customer's median historical payment days (trailing 18 months)"
+                    : "No matching paid invoice history found for upcoming customer invoices"
+                }
+                onClick={onTogglePaymentHabits}
+                style={{
+                  padding: "3px 9px",
+                  fontSize: "11px",
+                  fontWeight: 600,
+                  borderRadius: "9999px",
+                  border: habitOverlayActive ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                  background: habitOverlayActive ? "#0047AB" : "#ffffff",
+                  color: habitOverlayActive ? "#ffffff" : habitMatchCount > 0 ? "#0047AB" : "#94a3b8",
+                  cursor: habitStatsLoading || habitMatchCount === 0 ? "not-allowed" : "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {habitStatsLoading
+                  ? "Loading payment history..."
+                  : habitOverlayActive
+                    ? `Actual payment habits active (${habitMatchCount})`
+                    : "Simulate actual payment habits"}
+              </button>
+            )}
           </div>
+          {habitOverlayActive && (habitAcceleratedCount > 0 || habitDelayedCount > 0) && (
+            <div style={{ fontSize: "11px", color: "#475569", marginBottom: "6px" }}>
+              {habitAcceleratedCount} earlier · {habitDelayedCount} later (unpaid invoices clamped to today / open forecast)
+            </div>
+          )}
           {candidateInvoices.length === 0 ? (
             <div style={{ fontSize: "11.5px", color: "#64748b" }}>
-              No upcoming unpaid invoices in the next 13 weeks.
+              No upcoming unpaid invoices in the active forecast window.
             </div>
           ) : (
             <div
@@ -164,13 +206,15 @@ export default function CashWhatIfSandboxBar({
                 display: "flex",
                 flexDirection: "column",
                 gap: "5px",
-                maxHeight: "148px",
+                maxHeight: "168px",
                 overflowY: "auto",
                 paddingRight: "4px",
               }}
             >
-              {candidateInvoices.slice(0, 8).map((inv) => {
+              {candidateInvoices.slice(0, 40).map((inv) => {
                 const curShift = Number(invoiceShiftsById?.[inv.id]) || 0;
+                const isCustomShift = !SHIFT_OPTIONS.some((o) => o.value === curShift);
+                const hs = inv.habitStat || null;
                 return (
                   <div
                     key={inv.id}
@@ -191,6 +235,22 @@ export default function CashWhatIfSandboxBar({
                       <span style={{ color: "#64748b" }}>
                         ({fmt(inv.grossAmount)}{inv.expectedDateYmd ? ` · ${formatPulseDateDmy(inv.expectedDateYmd)}` : ""})
                       </span>
+                      {hs && (
+                        <span
+                          title={`Based on ${hs.sampleCount} paid invoice(s) in the last 18 months`}
+                          style={{
+                            marginLeft: "6px",
+                            fontSize: "10px",
+                            fontWeight: 600,
+                            color: hs.recommendedShiftDays > 0 ? "#b45309" : hs.recommendedShiftDays < 0 ? "#15803d" : "#64748b",
+                            background: hs.recommendedShiftDays > 0 ? "#fef3c7" : hs.recommendedShiftDays < 0 ? "#dcfce7" : "#f1f5f9",
+                            padding: "1px 5px",
+                            borderRadius: "4px",
+                          }}
+                        >
+                          Median {hs.medianDaysToPay}d vs {hs.assumedDaysToPay}d
+                        </span>
+                      )}
                     </div>
                     <select
                       aria-label={`Timing shift for ${inv.customerName}`}
@@ -206,6 +266,11 @@ export default function CashWhatIfSandboxBar({
                         fontWeight: 600,
                       }}
                     >
+                      {isCustomShift && (
+                        <option value={curShift}>
+                          {curShift > 0 ? `+${curShift}d` : `${curShift}d`} (habit)
+                        </option>
+                      )}
                       {SHIFT_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
                           {opt.label}

@@ -611,7 +611,21 @@ export default function DeepDivePopover({
                         fontSize: "13px",
                       }}
                     >
-                      <span style={{ color: "#64748b", fontStyle: "italic", fontSize: "12px", flex: 1, minWidth: 0, lineHeight: 1.4 }}>{sec.title}</span>
+                      <div style={{ flex: 1, minWidth: 0, lineHeight: 1.4 }}>
+                        <div style={{ color: "#334155", fontWeight: sec.subtitle ? 600 : 500, fontStyle: sec.subtitle ? "normal" : "italic", fontSize: "12px" }}>
+                          {sec.title}
+                        </div>
+                        {sec.sourceBadge && (
+                          <div style={{ display: "inline-block", marginTop: "3px", fontSize: "10px", fontWeight: 600, color: "#475569", background: "#e2e8f0", borderRadius: "4px", padding: "1px 6px" }}>
+                            {sec.sourceBadge}
+                          </div>
+                        )}
+                        {sec.subtitle && (
+                          <div style={{ color: "#64748b", fontSize: "11.5px", marginTop: "3px", lineHeight: 1.4 }}>
+                            {sec.subtitle}
+                          </div>
+                        )}
+                      </div>
                       <span style={{ fontWeight: 700, color: "#0047AB", whiteSpace: "nowrap", flexShrink: 0, minWidth: "95px", textAlign: "right" }}>{formatGBP(sec.amount)}</span>
                     </div>
                   );

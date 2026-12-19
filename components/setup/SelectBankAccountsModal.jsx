@@ -49,6 +49,7 @@ export default function SelectBankAccountsModal({
   const hydrate = (payload) => {
     setData(payload);
     const cashList = payload?.selectedCashAccounts || [];
+    const taxReserveList = payload?.selectedTaxReserveAccounts || [];
     const nonCashList = payload?.selectedNonCashAccounts || [];
     const nextRoles = {};
 
@@ -61,7 +62,8 @@ export default function SelectBankAccountsModal({
 
     for (const acc of payload?.accounts || []) {
       const k = accountKey(acc);
-      if (matchIn(acc, cashList)) nextRoles[k] = "cash";
+      if (matchIn(acc, taxReserveList)) nextRoles[k] = "tax_reserve";
+      else if (matchIn(acc, cashList)) nextRoles[k] = "cash";
       else if (matchIn(acc, nonCashList)) nextRoles[k] = "non_cash";
       else nextRoles[k] = "ignore";
     }
@@ -140,6 +142,10 @@ export default function SelectBankAccountsModal({
     () => accounts.filter((a) => roleByKey[accountKey(a)] === "cash").length,
     [accounts, roleByKey]
   );
+  const taxReserveCount = useMemo(
+    () => accounts.filter((a) => roleByKey[accountKey(a)] === "tax_reserve").length,
+    [accounts, roleByKey]
+  );
   const nonCashCount = useMemo(
     () => accounts.filter((a) => roleByKey[accountKey(a)] === "non_cash").length,
     [accounts, roleByKey]
@@ -148,7 +154,11 @@ export default function SelectBankAccountsModal({
   const handleSetRole = (acc, nextRole) => {
     const k = accountKey(acc);
     if (nextRole === "cash" && roleByKey[k] !== "cash" && cashCount >= 10) {
-      setFeedback({ type: "error", message: "Maximum of 10 cash bank accounts allowed." });
+      setFeedback({ type: "error", message: "Maximum of 10 operating / savings bank accounts allowed." });
+      return;
+    }
+    if (nextRole === "tax_reserve" && roleByKey[k] !== "tax_reserve" && taxReserveCount >= 6) {
+      setFeedback({ type: "error", message: "Maximum of 6 tax reserve accounts allowed." });
       return;
     }
     if (nextRole === "non_cash" && roleByKey[k] !== "non_cash" && nonCashCount >= 6) {
@@ -167,6 +177,10 @@ export default function SelectBankAccountsModal({
         .filter((a) => roleByKey[accountKey(a)] === "cash")
         .slice(0, 10)
         .map((a) => ({ name: a.name, id: a.id || "" }));
+      const taxReserveAccounts = accounts
+        .filter((a) => roleByKey[accountKey(a)] === "tax_reserve")
+        .slice(0, 6)
+        .map((a) => ({ name: a.name, id: a.id || "", accountRole: "tax_reserve" }));
       const nonCashAccounts = accounts
         .filter((a) => roleByKey[accountKey(a)] === "non_cash")
         .slice(0, 6)
@@ -180,6 +194,7 @@ export default function SelectBankAccountsModal({
           ...(clientId ? { clientId } : {}),
           clientName,
           cashAccounts,
+          taxReserveAccounts,
           nonCashAccounts,
         }),
       });
@@ -253,7 +268,7 @@ export default function SelectBankAccountsModal({
               Select bank accounts — {clientName}
             </h2>
             <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#64748B" }}>
-              Choose which accounts are tracked as cash bank accounts (for cash opening balances &amp; cash flow) and which are non-cash accounts (such as credit cards or loan accounts).
+              Choose operating &amp; savings accounts for cashflow forecasting, dedicated tax reserve accounts for tax pot cover tracking, and non-cash accounts (credit cards or loans).
             </p>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -330,9 +345,12 @@ export default function SelectBankAccountsModal({
                   marginBottom: "12px",
                 }}
               >
-                <div style={{ display: "flex", gap: "10px", alignItems: "center", fontSize: "12px" }}>
+                <div style={{ display: "flex", gap: "10px", alignItems: "center", fontSize: "12px", flexWrap: "wrap" }}>
                   <span style={{ padding: "4px 10px", borderRadius: "999px", backgroundColor: "#ECFDF5", color: "#047857", fontWeight: 700, border: "1px solid #A7F3D0" }}>
-                    Cash: {cashCount} / 10{isAdmin ? " (H12:I21)" : ""}
+                    Operating / savings: {cashCount} / 10{isAdmin ? " (H12:I21)" : ""}
+                  </span>
+                  <span style={{ padding: "4px 10px", borderRadius: "999px", backgroundColor: "#FEF3C7", color: "#92400E", fontWeight: 700, border: "1px solid #FDE68A" }}>
+                    Tax reserve: {taxReserveCount} / 6
                   </span>
                   <span style={{ padding: "4px 10px", borderRadius: "999px", backgroundColor: "#EFF6FF", color: "#1E40AF", fontWeight: 700, border: "1px solid #BFDBFE" }}>
                     Non-cash: {nonCashCount} / 6{isAdmin ? " (H23:I28)" : ""}
@@ -353,6 +371,22 @@ export default function SelectBankAccountsModal({
                 />
               </div>
 
+              {taxReserveCount > 0 && (
+                <div
+                  style={{
+                    marginBottom: "10px",
+                    padding: "8px 12px",
+                    borderRadius: "8px",
+                    backgroundColor: "#FFFBEB",
+                    border: "1px solid #FDE68A",
+                    fontSize: "12px",
+                    color: "#92400E",
+                  }}
+                >
+                  Tax reserve balances are tracked separately for tax pot cover, excluded from operating bank reconciliation, and excluded from operating cashflow balances in Transfers mode.
+                </div>
+              )}
+
               <div style={{ border: "1px solid #E2E8F0", borderRadius: "8px" }}>
                 <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
                   <thead>
@@ -370,7 +404,7 @@ export default function SelectBankAccountsModal({
                       <th style={{ textAlign: "right", padding: "8px 10px", width: "118px", whiteSpace: "nowrap" }}>
                         {data.prev1Label || "Prev mo"} close
                       </th>
-                      <th style={{ textAlign: "right", padding: "8px 12px", width: "225px" }}>Classification</th>
+                      <th style={{ textAlign: "right", padding: "8px 12px", width: "335px" }}>Classification</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -422,7 +456,8 @@ export default function SelectBankAccountsModal({
                             <td style={{ padding: "6px 12px", textAlign: "right" }}>
                               <div style={{ display: "inline-flex", borderRadius: "6px", overflow: "hidden", border: "1px solid #CBD5E1" }}>
                                 {[
-                                  { id: "cash", label: "Cash", activeBg: "#047857", activeFg: "#FFFFFF" },
+                                  { id: "cash", label: "Operating / savings", activeBg: "#047857", activeFg: "#FFFFFF" },
+                                  { id: "tax_reserve", label: "Tax reserve", activeBg: "#B45309", activeFg: "#FFFFFF" },
                                   { id: "non_cash", label: "Non-cash", activeBg: "#023f98", activeFg: "#FFFFFF" },
                                   { id: "ignore", label: "Ignore", activeBg: "#475569", activeFg: "#FFFFFF" },
                                 ].map((opt, oIdx) => {
@@ -433,7 +468,7 @@ export default function SelectBankAccountsModal({
                                       type="button"
                                       onClick={() => handleSetRole(acc, opt.id)}
                                       style={{
-                                        padding: "4px 10px",
+                                        padding: "4px 8px",
                                         border: "none",
                                         borderLeft: oIdx > 0 ? "1px solid #CBD5E1" : "none",
                                         backgroundColor: selected ? opt.activeBg : "#FFFFFF",
@@ -441,6 +476,7 @@ export default function SelectBankAccountsModal({
                                         fontSize: "11px",
                                         fontWeight: selected ? 700 : 500,
                                         cursor: "pointer",
+                                        whiteSpace: "nowrap",
                                       }}
                                     >
                                       {opt.label}

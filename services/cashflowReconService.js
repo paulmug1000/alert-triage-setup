@@ -3353,3 +3353,203 @@ export async function dismissNewBankTransactions({
   return { success: true };
 }
 
+export { computeSplitTaxTransferAllocation } from "../utils/cashflowHorizonAndBasisHelper.js";
+
+/**
+ * Option A atomic split reconciliation for combined Tax transfers (Corporation tax & VAT).
+ * Applies separate `single_recon` pins to Corporation tax and VAT adjustment rows
+ * in the target month, and optionally writes two separate `recon_carryover` make-up
+ * items into the following month.
+ */
+export async function applySplitTaxTransferRecon({
+  clientSheetId,
+  clientName = "",
+  automationCommanderSheetId,
+  isAdmin = false,
+  targetColIdx,
+  targetColLetter = "",
+  targetPeriodYm = "",
+  nextColIdx,
+  nextColLetter = "",
+  nextPeriodYm = "",
+  corpBaseRowKey = "t1_corporation_tax",
+  corpBaseSheetRow = 19,
+  corpAdjRowKey = "t1_corporation_tax_adjustment",
+  corpAdjSheetRow = 20,
+  vatBaseRowKey = "t1_vat",
+  vatBaseSheetRow = 21,
+  vatAdjRowKey = "t1_vat_adjustment",
+  vatAdjSheetRow = 22,
+  corpBaseSnapshot = 0,
+  vatBaseSnapshot = 0,
+  corpActualAmount = 0,
+  vatActualAmount = 0,
+  deferToNextMonth = false,
+  corpCarryOverAmount = 0,
+  vatCarryOverAmount = 0,
+  offsetMode = "custom",
+  corpTargetNote = "",
+  vatTargetNote = "",
+  corpNextNote = "",
+  vatNextNote = "",
+  markResolved = true,
+} = {}) {
+  const { colIdx: resolvedTargetIdx, colLetter: resolvedTargetLetter } = resolveReconCol_(targetColIdx, targetColLetter);
+  if (!clientSheetId || !Number.isInteger(resolvedTargetIdx) || !resolvedTargetLetter) {
+    throw new Error("Missing client workspace or target column for split tax transfer recon.");
+  }
+
+  const cleanCorpActual = Math.round((Number(corpActualAmount) || 0) * 100) / 100;
+  const cleanVatActual = Math.round((Number(vatActualAmount) || 0) * 100) / 100;
+  const cleanCorpCarry = Math.round((Number(corpCarryOverAmount) || 0) * 100) / 100;
+  const cleanVatCarry = Math.round((Number(vatCarryOverAmount) || 0) * 100) / 100;
+  const effOffsetMode = offsetMode === "linked" ? "linked" : "custom";
+
+  const corpFormula = `${resolvedTargetLetter}${Number(corpBaseSheetRow) || 19}`;
+  const vatFormula = `${resolvedTargetLetter}${Number(vatBaseSheetRow) || 21}`;
+  const corpTargetFormula = `=${cleanCorpActual.toFixed(2)}-${corpFormula}`;
+  const vatTargetFormula = `=${cleanVatActual.toFixed(2)}-${vatFormula}`;
+
+  const corpTargetSpec = {
+    kind: "single_recon",
+    actualAmount: cleanCorpActual,
+    baseRowKey: corpBaseRowKey,
+    ...(corpBaseSheetRow ? { baseSheetRow: corpBaseSheetRow } : {}),
+    colIdx: resolvedTargetIdx,
+    colLetter: resolvedTargetLetter,
+  };
+  const vatTargetSpec = {
+    kind: "single_recon",
+    actualAmount: cleanVatActual,
+    baseRowKey: vatBaseRowKey,
+    ...(vatBaseSheetRow ? { baseSheetRow: vatBaseSheetRow } : {}),
+    colIdx: resolvedTargetIdx,
+    colLetter: resolvedTargetLetter,
+  };
+
+  const canDefer =
+    Boolean(deferToNextMonth) &&
+    (Number.isInteger(Number(nextColIdx)) || /^\d{4}-\d{2}$/.test(String(nextPeriodYm || "")));
+
+  if (canDefer) {
+    const { colIdx: resolvedNextIdx, colLetter: resolvedNextLetter } = resolveReconCol_(nextColIdx, nextColLetter);
+    await applyCashFutureOffset({
+      clientSheetId,
+      sheetRow: corpAdjSheetRow,
+      rowKey: corpAdjRowKey,
+      targetColIdx: resolvedTargetIdx,
+      targetColLetter: resolvedTargetLetter,
+      targetPeriodYm,
+      nextColIdx: resolvedNextIdx,
+      nextColLetter: resolvedNextLetter,
+      nextPeriodYm,
+      targetValue: corpTargetFormula,
+      targetFormulaSpec: corpTargetSpec,
+      nextValue: effOffsetMode === "linked" ? `=-${resolvedTargetLetter}${corpAdjSheetRow}` : String(cleanCorpCarry),
+      nextValueSpec:
+        effOffsetMode === "linked"
+          ? {
+              kind: "linked_offset",
+              sourceRowKey: corpAdjRowKey,
+              sourceSheetRow: corpAdjSheetRow,
+              targetColIdx: resolvedTargetIdx,
+              targetColLetter: resolvedTargetLetter,
+            }
+          : null,
+      carryOverAmount: cleanCorpCarry,
+      clearNextOnly: Math.abs(cleanCorpCarry) < 0.005 && effOffsetMode !== "linked",
+      offsetMode: effOffsetMode,
+      modelledBaseSnapshot: Number(corpBaseSnapshot) || 0,
+      targetNote: corpTargetNote || undefined,
+      nextNote: corpNextNote || undefined,
+      clientName,
+      automationCommanderSheetId,
+      isAdmin,
+    });
+
+    await applyCashFutureOffset({
+      clientSheetId,
+      sheetRow: vatAdjSheetRow,
+      rowKey: vatAdjRowKey,
+      targetColIdx: resolvedTargetIdx,
+      targetColLetter: resolvedTargetLetter,
+      targetPeriodYm,
+      nextColIdx: resolvedNextIdx,
+      nextColLetter: resolvedNextLetter,
+      nextPeriodYm,
+      targetValue: vatTargetFormula,
+      targetFormulaSpec: vatTargetSpec,
+      nextValue: effOffsetMode === "linked" ? `=-${resolvedTargetLetter}${vatAdjSheetRow}` : String(cleanVatCarry),
+      nextValueSpec:
+        effOffsetMode === "linked"
+          ? {
+              kind: "linked_offset",
+              sourceRowKey: vatAdjRowKey,
+              sourceSheetRow: vatAdjSheetRow,
+              targetColIdx: resolvedTargetIdx,
+              targetColLetter: resolvedTargetLetter,
+            }
+          : null,
+      carryOverAmount: cleanVatCarry,
+      clearNextOnly: Math.abs(cleanVatCarry) < 0.005 && effOffsetMode !== "linked",
+      offsetMode: effOffsetMode,
+      modelledBaseSnapshot: Number(vatBaseSnapshot) || 0,
+      targetNote: vatTargetNote || undefined,
+      nextNote: vatNextNote || undefined,
+      clientName,
+      automationCommanderSheetId,
+      isAdmin,
+    });
+
+    if (markResolved) {
+      await batchMatchCashflowActuals({
+        clientSheetId,
+        colIdx: resolvedTargetIdx,
+        colLetter: resolvedTargetLetter,
+        adjustments: [],
+        resolvedRows: [corpBaseSheetRow, vatBaseSheetRow].filter(Boolean),
+        resolvedRowKeys: [corpBaseRowKey, vatBaseRowKey].filter(Boolean),
+        clientName,
+        automationCommanderSheetId,
+        isAdmin,
+      }).catch(() => {});
+    }
+  } else {
+    await batchMatchCashflowActuals({
+      clientSheetId,
+      colIdx: resolvedTargetIdx,
+      colLetter: resolvedTargetLetter,
+      adjustments: [
+        {
+          rowKey: corpAdjRowKey,
+          ...(corpAdjSheetRow ? { sheetRow: corpAdjSheetRow } : {}),
+          formula: corpTargetFormula,
+          formulaSpec: corpTargetSpec,
+          ...(corpTargetNote ? { note: corpTargetNote } : {}),
+        },
+        {
+          rowKey: vatAdjRowKey,
+          ...(vatAdjSheetRow ? { sheetRow: vatAdjSheetRow } : {}),
+          formula: vatTargetFormula,
+          formulaSpec: vatTargetSpec,
+          ...(vatTargetNote ? { note: vatTargetNote } : {}),
+        },
+      ],
+      resolvedRows: markResolved ? [corpBaseSheetRow, vatBaseSheetRow].filter(Boolean) : [],
+      resolvedRowKeys: markResolved ? [corpBaseRowKey, vatBaseRowKey].filter(Boolean) : [],
+      clientName,
+      automationCommanderSheetId,
+      isAdmin,
+    });
+  }
+
+  return {
+    success: true,
+    corpActualAmount: cleanCorpActual,
+    vatActualAmount: cleanVatActual,
+    deferredToNextMonth: canDefer,
+    corpCarryOverAmount: canDefer ? cleanCorpCarry : 0,
+    vatCarryOverAmount: canDefer ? cleanVatCarry : 0,
+  };
+}
+

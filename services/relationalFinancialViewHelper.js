@@ -120,12 +120,39 @@ export async function loadRelationalKeyInfoContext(
 
   const currencyRawB17 = String(tki?.primary_currency || tki?.currency_symbol || "GBP").trim() || "GBP";
 
-  const bankAccounts =
+  const primaryBankAccounts =
     Array.isArray(tki?.bank_account_details) && tki.bank_account_details.length > 0
       ? tki.bank_account_details
           .filter((b) => b?.name && !String(b.name).endsWith(":") && !String(b.name).toLowerCase().includes("non-cash"))
-          .map((b) => ({ name: String(b.name).trim(), accountId: String(b.id || "").trim() }))
+          .map((b) => ({
+            name: String(b.name).trim(),
+            accountId: String(b.accountId || b.id || "").trim(),
+            accountRole:
+              b.accountRole === "tax_reserve" || b.accountRole === "savings" || b.accountRole === "operating"
+                ? b.accountRole
+                : "operating",
+          }))
       : [];
+  const taxReserveBankAccounts = Array.isArray(tki?.key_info_extra?.trackedTaxReserveAccounts)
+    ? tki.key_info_extra.trackedTaxReserveAccounts
+        .filter((b) => b?.name && String(b.name).trim())
+        .map((b) => ({
+          name: String(b.name).trim(),
+          accountId: String(b.accountId || b.id || "").trim(),
+          accountRole: "tax_reserve",
+        }))
+    : [];
+  const seenBankIds = new Set(primaryBankAccounts.map((b) => b.accountId.toLowerCase()).filter(Boolean));
+  const seenBankNames = new Set(primaryBankAccounts.map((b) => b.name.toLowerCase().replace(/[^a-z0-9]/g, "")).filter(Boolean));
+  const bankAccounts = [...primaryBankAccounts];
+  for (const tb of taxReserveBankAccounts) {
+    const idL = tb.accountId.toLowerCase();
+    const nmN = tb.name.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if ((idL && seenBankIds.has(idL)) || (nmN && seenBankNames.has(nmN))) continue;
+    if (idL) seenBankIds.add(idL);
+    if (nmN) seenBankNames.add(nmN);
+    bankAccounts.push(tb);
+  }
 
   const kpiRules = kpiColourRulesTo18SlotArray(tki?.kpi_colour_rules);
   const thresholdsRaw = Array.from({ length: 18 }, (_, i) => {

@@ -15,6 +15,8 @@ import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { checkCommissionsSchemaStatus } from "./commissionsSchemaStatus.js";
 import { checkCashAdjustmentsSchemaStatus } from "./cashAdjustmentsSchemaStatus.js";
 import { resolveComposableCategoryMeta, SENSITIVE_TARGET_ROW_KEYS } from "./cashAdjustmentsCompiler.js";
+import { buildClientWeeklyCashflow } from "./weeklyCashflowEngine.js";
+import { formatPulseDateDmy, formatPulseMonthYm } from "../utils/cashflowHorizonAndBasisHelper.js";
 import {
   extractDirectCostSupplierPayees,
   normalizeClientCommissionsConfig,
@@ -8188,4 +8190,245 @@ export async function checkUnconfiguredInitialTaxPlaceholders_({
   }
 
   return alerts;
+}
+
+function fmtSubZeroGbp_(val) {
+  const num = Math.round(Number(val) || 0);
+  const abs = Math.abs(num).toLocaleString("en-GB");
+  return num < 0 ? `-£${abs}` : `£${abs}`;
+}
+
+/**
+ * Pure helper evaluating whether a client's 13-week daily simulation or
+ * near-term 6-month monthly forecast dips strictly below zero (`< -0.01`).
+ * Never triggers on reserve target breaches above £0.
+ */
+export function evaluateSubZeroCashDipFromModels({
+  clientId = null,
+  clientName = "",
+  confirmedWeekly = null,
+  weightedWeekly = null,
+  monthlySeriesRows = [],
+  nowYm = "",
+} = {}) {
+  let weeklyDip = null;
+  const confWeeks = Array.isArray(confirmedWeekly?.weeks) ? confirmedWeekly.weeks : [];
+  const weightWeeks = Array.isArray(weightedWeekly?.weeks) ? weightedWeekly.weeks : [];
+  const confLowest = Number(confirmedWeekly?.summary?.lowestDailyBalance);
+  if (Number.isFinite(confLowest) && confLowest < -0.01) {
+    const firstNegWeek = confWeeks.find((w) => Number(w?.lowestDailyBalance) < -0.01);
+    const firstDipDate = firstNegWeek?.lowestDailyDate || confirmedWeekly?.summary?.lowestDailyDate || "";
+    const weightLowest = Number(weightedWeekly?.summary?.lowestDailyBalance);
+    weeklyDip = {
+      lowestBalance: round2(confLowest),
+      lowestDate: String(confirmedWeekly?.summary?.lowestDailyDate || firstDipDate || ""),
+      firstDipDate: String(firstDipDate || ""),
+      firstDipYm: String(firstDipDate || "").slice(0, 7),
+      dipsWithPipeline: Number.isFinite(weightLowest) ? weightLowest < -0.01 : false,
+      weightedLowestBalance: Number.isFinite(weightLowest) ? round2(weightLowest) : null,
+      dipsWeekCount: confWeeks.filter((w) => Number(w?.lowestDailyBalance) < -0.01).length,
+      weightedDipsWeekCount: weightWeeks.filter((w) => Number(w?.lowestDailyBalance) < -0.01).length,
+    };
+  }
+
+  // Rolling 6-month monthly window (current month + 5 ahead)
+  let baseYr;
+  let baseMo;
+  if (/^\d{4}-\d{2}$/.test(String(nowYm || ""))) {
+    baseYr = Number(nowYm.slice(0, 4));
+    baseMo = Number(nowYm.slice(5, 7));
+  } else {
+    const londonParts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/London",
+      year: "numeric",
+      month: "2-digit",
+    }).formatToParts(new Date());
+    baseYr = Number(londonParts.find((p) => p.type === "year")?.value) || new Date().getUTCFullYear();
+    baseMo = Number(londonParts.find((p) => p.type === "month")?.value) || new Date().getUTCMonth() + 1;
+  }
+  const windowYms = new Set();
+  for (let offset = 0; offset < 6; offset++) {
+    const abs = baseYr * 12 + (baseMo - 1) + offset;
+    const y = Math.floor(abs / 12);
+    const m0 = ((abs % 12) + 12) % 12;
+    windowYms.add(`${y}-${String(m0 + 1).padStart(2, "0")}`);
+  }
+
+  const byYm = new Map();
+  for (const r of monthlySeriesRows || []) {
+    const ym = String(r?.period_ym || "").trim();
+    if (!windowYms.has(ym)) continue;
+    let rec = byYm.get(ym);
+    if (!rec) {
+      rec = {};
+      byYm.set(ym, rec);
+    }
+    const mk = String(r?.metric_key || "").trim();
+    if (mk === "R36") {
+      rec.hasActual =
+        (r.numeric_value !== null && r.numeric_value !== undefined) ||
+        (r.text_value !== null && r.text_value !== undefined && String(r.text_value).trim() !== "");
+    } else if (r.numeric_value !== null && r.numeric_value !== undefined) {
+      rec[mk] = Number(r.numeric_value);
+    }
+  }
+
+  let monthlyDip = null;
+  for (const ym of [...byYm.keys()].sort()) {
+    const rec = byYm.get(ym);
+    if (!rec || rec.hasActual) continue;
+    // Skip months polluted by unconfigured Year 0 Corp Tax (-£1,000,000) placeholder
+    const ctTotal = (Number(rec.R19) || 0) + (Number(rec.R20) || 0);
+    if (Math.abs(ctTotal - -1000000) < 1) continue;
+    const exclClose = Number(rec.R35);
+    if (!Number.isFinite(exclClose) || exclClose >= -0.01) continue;
+    const inclClose = Number.isFinite(Number(rec.R77)) ? Number(rec.R77) : exclClose;
+    if (!monthlyDip) {
+      monthlyDip = {
+        firstDipYm: ym,
+        worstBalance: round2(exclClose),
+        worstYm: ym,
+        dipsWithPipeline: inclClose < -0.01,
+        weightedWorstBalance: round2(inclClose),
+        affectedMonths: [ym],
+      };
+    } else {
+      monthlyDip.affectedMonths.push(ym);
+      if (exclClose < monthlyDip.worstBalance) {
+        monthlyDip.worstBalance = round2(exclClose);
+        monthlyDip.worstYm = ym;
+      }
+      if (inclClose < -0.01) {
+        monthlyDip.dipsWithPipeline = true;
+      }
+      if (inclClose < monthlyDip.weightedWorstBalance) {
+        monthlyDip.weightedWorstBalance = round2(inclClose);
+      }
+    }
+  }
+
+  if (!weeklyDip && !monthlyDip) return [];
+
+  const candidateFirstYms = [weeklyDip?.firstDipYm, monthlyDip?.firstDipYm].filter((v) => /^\d{4}-\d{2}$/.test(String(v || ""))).sort();
+  const firstDipYm = candidateFirstYms[0] || "";
+  const dipsEvenWithPipeline = Boolean(weeklyDip?.dipsWithPipeline || monthlyDip?.dipsWithPipeline);
+
+  let worstBalance = 0;
+  let worstWhenLabel = "";
+  let sourceKind = "monthly";
+  if (weeklyDip && (!monthlyDip || weeklyDip.lowestBalance <= monthlyDip.worstBalance)) {
+    worstBalance = weeklyDip.lowestBalance;
+    worstWhenLabel = weeklyDip.lowestDate ? formatPulseDateDmy(weeklyDip.lowestDate) : formatPulseMonthYm(weeklyDip.firstDipYm);
+    sourceKind = "weekly";
+  } else if (monthlyDip) {
+    worstBalance = monthlyDip.worstBalance;
+    worstWhenLabel = formatPulseMonthYm(monthlyDip.worstYm);
+    sourceKind = "monthly";
+  }
+
+  const cashUrl = `/pma?nav=cash&client=${encodeURIComponent(clientName || "")}`;
+  const alertKey = `sub_zero_cash_dip|${clientName}|${firstDipYm}|${dipsEvenWithPipeline ? "incl_pipe" : "excl_pipe"}`;
+  const scopeLabel = dipsEvenWithPipeline ? "" : " excluding pipeline";
+  const heading = `Projected cash balance dips below zero${scopeLabel} (${fmtSubZeroGbp_(worstBalance)} on ${worstWhenLabel})`;
+
+  const parts = [];
+  if (weeklyDip) {
+    parts.push(
+      `13-week daily simulation dips to ${fmtSubZeroGbp_(weeklyDip.lowestBalance)} on ${formatPulseDateDmy(weeklyDip.lowestDate)} (${weeklyDip.dipsWeekCount} week(s) below zero${weeklyDip.dipsWithPipeline ? ", including with weighted pipeline" : ", covered by weighted pipeline"}).`
+    );
+  }
+  if (monthlyDip) {
+    parts.push(
+      `Monthly forecast closes below zero in ${monthlyDip.affectedMonths.map(formatPulseMonthYm).join(", ")} (lowest ${fmtSubZeroGbp_(monthlyDip.worstBalance)} in ${formatPulseMonthYm(monthlyDip.worstYm)}${monthlyDip.dipsWithPipeline ? ", including with weighted pipeline" : ", covered by weighted pipeline"}).`
+    );
+  }
+  parts.push("Review upcoming timing, payment schedules, or pipeline conversion in the cashflow forecast.");
+
+  return [
+    {
+      alertType: "sub_zero_cash_dip",
+      alertKey,
+      clientId,
+      clientName,
+      firstDipYm,
+      worstBalance,
+      worstWhenLabel,
+      sourceKind,
+      dipsEvenWithPipeline,
+      cashUrl,
+      heading,
+      detail: parts.join(" "),
+      metadata: {
+        clientId,
+        firstDipYm,
+        worstBalance,
+        worstWhenLabel,
+        sourceKind,
+        dipsEvenWithPipeline,
+        weeklyDip,
+        monthlyDip,
+        cashUrl,
+      },
+    },
+  ];
+}
+
+/**
+ * Pure-relational proactive check detecting projected operating cash balances
+ * dipping strictly below zero (`< £0`) in either the 13-week daily simulation
+ * or the next 6 open forecast months (`sub_zero_cash_dip`).
+ * Explicitly excludes reserve target breaches above £0.
+ */
+export async function checkSubZeroCashDips_({
+  supabase = null,
+  clientId = null,
+  clientName = "",
+  isSetupClient = false,
+} = {}) {
+  if (!clientId || isSetupClient || !isSupabaseConfigured()) return [];
+
+  try {
+    const sb = supabase || getSupabaseAdmin();
+    if (!sb) return [];
+
+    const { data: clRow } = await sb
+      .from("clients")
+      .select("id, status")
+      .eq("id", clientId)
+      .maybeSingle();
+    const st = String(clRow?.status || "active").trim().toLowerCase();
+    if (["inactive", "archived", "setup", "offboarded"].includes(st)) return [];
+
+    const [weekly, seriesRes] = await Promise.all([
+      buildClientWeeklyCashflow(sb, {
+        clientId,
+        clientName,
+        isSeniorUser: true,
+      }).catch(() => null),
+      fetchAllPagedRows(() =>
+        sb
+          .from("pulse_metric_series")
+          .select("metric_key, period_ym, numeric_value, text_value")
+          .eq("client_id", clientId)
+          .eq("scenario_id", "base")
+          .eq("statement_scope", "cashflow")
+          .in("metric_key", ["R19", "R20", "R21", "R22", "R35", "R36", "R77"])
+          .order("period_ym", { ascending: true })
+      ).catch(() => ({ data: [] })),
+    ]);
+
+    const confirmedWeekly = weekly?.modelsByBasis?.confirmed || weekly || null;
+    const weightedWeekly = weekly?.modelsByBasis?.weighted || weekly || null;
+
+    return evaluateSubZeroCashDipFromModels({
+      clientId,
+      clientName,
+      confirmedWeekly,
+      weightedWeekly,
+      monthlySeriesRows: Array.isArray(seriesRes?.data) ? seriesRes.data : [],
+    });
+  } catch (err) {
+    console.warn(`Error in checkSubZeroCashDips_ for ${clientName}:`, err?.message || err);
+    return [];
+  }
 }

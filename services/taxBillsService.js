@@ -593,6 +593,17 @@ export function buildClientTaxObligationPeriods({
       }
     }
 
+    const monthlyAccrualsByYm = {};
+    if (!isInitialSlot) {
+      for (const qYm of [periodStartYm, addMonthsToYm(periodStartYm, 1), periodEndYm]) {
+        const qIdx = fyCalendar?.monthByYm?.get(qYm)?.index;
+        if (Number.isInteger(qIdx)) {
+          const val = readStmtTabVal(vatValues, netConfRow, qIdx);
+          if (val !== null) monthlyAccrualsByYm[qYm] = round2(val);
+        }
+      }
+    }
+
     if (isTransfersMode) {
       let sumTransfers = 0;
       let hasAny = false;
@@ -646,6 +657,7 @@ export function buildClientTaxObligationPeriods({
       pipelineVatDiff: Math.abs(pipelineVatDiff) >= 0.01 ? pipelineVatDiff : 0,
       transfersSetAside,
       potVariance,
+      monthlyAccrualsByYm,
       existingBill,
       variance,
       variancePct,
@@ -752,6 +764,17 @@ export function buildClientTaxObligationPeriods({
         ? round2(existingBill.actualAmount - transfersSetAside)
         : null;
 
+    const ctMonthlyAccrualsByYm = {};
+    if (!isYear0) {
+      for (let mo = 0; mo < 12; mo++) {
+        const mIdx = fyIdx * 12 + mo;
+        const mYm = months[mIdx]?.ym || "";
+        if (!mYm) continue;
+        const mv = readStmtTabVal(perfValues, 63, mIdx);
+        if (mv !== null) ctMonthlyAccrualsByYm[mYm] = round2(mv);
+      }
+    }
+
     corpTaxBills.push({
       taxType: "corp_tax",
       periodKey,
@@ -775,6 +798,7 @@ export function buildClientTaxObligationPeriods({
       impliedEffectiveRatePct,
       transfersSetAside,
       potVariance,
+      monthlyAccrualsByYm: ctMonthlyAccrualsByYm,
       existingBill,
       variance,
       variancePct,
@@ -791,6 +815,122 @@ export function buildClientTaxObligationPeriods({
     vatBills,
     corpTaxBills,
     horizonMonths: months.map((m) => ({ ym: m.ym, label: formatYmLabel(m.ym), fyIndex: m.fyIndex })),
+  };
+}
+
+function enumerateYmRange_(startYm, endYm) {
+  const out = [];
+  if (!/^\d{4}-\d{2}$/.test(startYm || "") || !/^\d{4}-\d{2}$/.test(endYm || "")) return out;
+  let cur = startYm;
+  for (let i = 0; i < 60 && cur <= endYm; i++) {
+    out.push(cur);
+    cur = addMonthsToYm(cur, 1);
+  }
+  return out;
+}
+
+/**
+ * Compares the client's saved Tax reserve pot balance against accrued unpaid
+ * VAT and Corporation Tax liabilities up to `asOfYm` (defaulting to previous calendar month).
+ */
+export function computeTaxPotAdequacySummary({
+  taxSchedule = null,
+  asOfYm = "",
+  taxReserveCash = 0,
+  hasTaxReserveAccount = false,
+} = {}) {
+  const now = new Date();
+  const prevCal = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+  const fallbackAsOf = `${prevCal.getUTCFullYear()}-${String(prevCal.getUTCMonth() + 1).padStart(2, "0")}`;
+  const effectiveAsOfYm = /^\d{4}-\d{2}$/.test(String(asOfYm || "").trim())
+    ? String(asOfYm).trim()
+    : fallbackAsOf;
+
+  const cleanReserve = round2(Number(taxReserveCash) || 0);
+
+  const computeUnpaidForList = (bills = []) => {
+    let unpaid = 0;
+    for (const bill of bills || []) {
+      if (!bill || bill.isPlaceholder) continue;
+      const startYm = String(bill.periodStartYm || "").trim();
+      const endYm = String(bill.periodEndYm || "").trim();
+      const dueYm = String(bill.existingBill?.defaultDueYm || bill.defaultDueYm || "").trim();
+      if (!startYm || startYm > effectiveAsOfYm) continue;
+
+      if (bill.existingBill) {
+        const status = String(bill.existingBill.status || "").trim().toLowerCase();
+        if (status === "paid") continue;
+        const sched = Array.isArray(bill.existingBill.paymentSchedule)
+          ? bill.existingBill.paymentSchedule
+          : [];
+        if (sched.length > 0) {
+          let futureSum = 0;
+          for (const leg of sched) {
+            const pYm = String(leg?.payment_ym || "").trim();
+            const amt = Number(leg?.amount) || 0;
+            if (pYm && pYm > effectiveAsOfYm && amt > 0) futureSum += amt;
+          }
+          unpaid += futureSum;
+        } else if (dueYm && dueYm > effectiveAsOfYm) {
+          unpaid += Math.max(0, Number(bill.existingBill.actualAmount) || 0);
+        }
+        continue;
+      }
+
+      if (endYm && endYm <= effectiveAsOfYm) {
+        if (dueYm && dueYm > effectiveAsOfYm) {
+          unpaid += Math.max(0, Number(bill.modelledAmount) || 0);
+        }
+      } else if (startYm <= effectiveAsOfYm && (!endYm || effectiveAsOfYm < endYm)) {
+        const monthlyMap = bill.monthlyAccrualsByYm && typeof bill.monthlyAccrualsByYm === "object"
+          ? bill.monthlyAccrualsByYm
+          : null;
+        const elapsedYms = enumerateYmRange_(startYm, effectiveAsOfYm);
+        if (monthlyMap && elapsedYms.some((ym) => Object.prototype.hasOwnProperty.call(monthlyMap, ym))) {
+          let acc = 0;
+          for (const ym of elapsedYms) {
+            if (Object.prototype.hasOwnProperty.call(monthlyMap, ym)) {
+              acc += Number(monthlyMap[ym]) || 0;
+            }
+          }
+          unpaid += Math.max(0, acc);
+        } else if (endYm && Number.isFinite(Number(bill.modelledAmount)) && Number(bill.modelledAmount) > 0) {
+          const totalMonthsInPeriod = Math.max(1, enumerateYmRange_(startYm, endYm).length);
+          const ratio = Math.min(1, elapsedYms.length / totalMonthsInPeriod);
+          unpaid += Math.max(0, Number(bill.modelledAmount) * ratio);
+        }
+      }
+    }
+    return round2(unpaid);
+  };
+
+  const accruedUnpaidVat = computeUnpaidForList(taxSchedule?.vatBills || []);
+  const accruedUnpaidCorpTax = computeUnpaidForList(taxSchedule?.corpTaxBills || []);
+  const accruedUnpaidTotal = round2(accruedUnpaidVat + accruedUnpaidCorpTax);
+  const surplusOrShortfall = round2(cleanReserve - accruedUnpaidTotal);
+  const coverRatioPct =
+    accruedUnpaidTotal > 0.01
+      ? Math.round((cleanReserve / accruedUnpaidTotal) * 100)
+      : cleanReserve >= 0
+        ? 100
+        : 0;
+  const status =
+    accruedUnpaidTotal <= 0.01
+      ? "clear"
+      : surplusOrShortfall >= -0.5
+        ? "funded"
+        : "shortfall";
+
+  return {
+    asOfYm: effectiveAsOfYm,
+    taxReserveCash: cleanReserve,
+    hasTaxReserveAccount: Boolean(hasTaxReserveAccount || Math.abs(cleanReserve) > 0.005),
+    accruedUnpaidVat,
+    accruedUnpaidCorpTax,
+    accruedUnpaidTotal,
+    surplusOrShortfall,
+    coverRatioPct,
+    status,
   };
 }
 

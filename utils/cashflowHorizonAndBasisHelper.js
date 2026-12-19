@@ -81,13 +81,12 @@ export function formatPulseMonthYm(raw) {
  */
 export function resolveEffectiveBasisKey(scenarioKey = "excl_pipeline", pipelineSubKey = "weighted") {
   const sc = String(scenarioKey || "excl_pipeline").trim().toLowerCase();
+  const sub = String(pipelineSubKey || "weighted").trim().toLowerCase();
   if (sc === "incl_pipeline") {
-    return String(pipelineSubKey || "weighted").trim().toLowerCase() === "high_prob"
-      ? "high_prob"
-      : "weighted";
+    return sub === "high_prob" ? "high_prob" : "weighted";
   }
   if (sc === "incl_new_business") {
-    return "full_plan";
+    return sub === "high_prob" ? "full_plan_high_prob" : "full_plan";
   }
   return "confirmed";
 }
@@ -102,6 +101,9 @@ export function parseBasisKeyToScenarioState(rawBasis = "") {
   }
   if (b === "high_prob") {
     return { scenarioKey: "incl_pipeline", pipelineSubKey: "high_prob" };
+  }
+  if (b === "full_plan_high_prob") {
+    return { scenarioKey: "incl_new_business", pipelineSubKey: "high_prob" };
   }
   if (b === "full_plan" || b === "incl_new_business") {
     return { scenarioKey: "incl_new_business", pipelineSubKey: "weighted" };
@@ -247,13 +249,104 @@ export function propagateWaterfallDeltas({
   return { opening, net, closing };
 }
 
+function buildHighProbPipelineSeries({
+  slicedData,
+  monthKeys,
+  exclOpeningNums,
+  exclNetNums,
+  exclClosingNums,
+  actualMask,
+  currencySymbol,
+  thousandsSeparator,
+}) {
+  const n = monthKeys.length;
+  const hpMap = slicedData?.treasuryMeta?.highConfidencePipelineByYm || {};
+  const cashIn = new Array(n).fill(0);
+  const dcOut = new Array(n).fill(0);
+  const deltas = new Array(n).fill(0);
+  for (let i = 0; i < n; i++) {
+    const ym = monthKeys[i];
+    const rec = ym && Object.prototype.hasOwnProperty.call(hpMap, ym) ? hpMap[ym] : null;
+    if (rec) {
+      cashIn[i] = round2(Number(rec.cashIn) || 0);
+      dcOut[i] = round2(Number(rec.directCostsOut) || 0);
+      deltas[i] = round2(Number(rec.netDelta) || cashIn[i] + dcOut[i]);
+    }
+  }
+  const prop = propagateWaterfallDeltas({
+    baseOpeningNums: exclOpeningNums,
+    baseNetNums: exclNetNums,
+    baseClosingNums: exclClosingNums,
+    actualClosingMask: actualMask,
+    deltasByMonth: deltas,
+  });
+  const extraRows = [
+    {
+      label: "Pipeline cash incoming (all 75%+)",
+      rawValues: cashIn,
+      values: cashIn.map((v) => formatSimpleMoney(v, currencySymbol, thousandsSeparator)),
+    },
+    {
+      label: "Pipeline direct costs (all 75%+)",
+      rawValues: dcOut,
+      values: dcOut.map((v) => formatSimpleMoney(v, currencySymbol, thousandsSeparator)),
+    },
+  ].filter((r) => r.rawValues.some((v) => Math.abs(v) > 0.01));
+
+  return { prop, extraRows };
+}
+
+function buildNbOverlayVectors(slicedData, monthKeys, currencySymbol, thousandsSeparator) {
+  const n = monthKeys.length;
+  const nb = slicedData?.nbCashSeries;
+  const nbMonths = Array.isArray(nb?.months) ? nb.months : [];
+  const idxByYm = new Map();
+  for (let i = 0; i < nbMonths.length; i++) {
+    if (nbMonths[i]) idxByYm.set(nbMonths[i], i);
+  }
+  const nbIn = new Array(n).fill(0);
+  const nbDc = new Array(n).fill(0);
+  const nbVat = new Array(n).fill(0);
+  const deltas = new Array(n).fill(0);
+  for (let i = 0; i < n; i++) {
+    const ym = monthKeys[i];
+    const srcIdx = ym && idxByYm.has(ym) ? idxByYm.get(ym) : -1;
+    if (srcIdx >= 0 && nb?.series) {
+      nbIn[i] = round2(Number(nb.series.nb_cash_in?.[srcIdx]) || 0);
+      nbDc[i] = round2(Number(nb.series.nb_direct_costs_out?.[srcIdx]) || 0);
+      nbVat[i] = round2(Number(nb.series.nb_vat_delta?.[srcIdx]) || 0);
+      deltas[i] = round2(Number(nb.series.nb_net_cash_delta?.[srcIdx]) || nbIn[i] + nbDc[i] + nbVat[i]);
+    }
+  }
+  const extraRows = [
+    {
+      label: "New business cash incoming",
+      rawValues: nbIn,
+      values: nbIn.map((v) => formatSimpleMoney(v, currencySymbol, thousandsSeparator)),
+    },
+    {
+      label: "New business direct costs",
+      rawValues: nbDc,
+      values: nbDc.map((v) => formatSimpleMoney(v, currencySymbol, thousandsSeparator)),
+    },
+    {
+      label: "New business VAT settlement",
+      rawValues: nbVat,
+      values: nbVat.map((v) => formatSimpleMoney(v, currencySymbol, thousandsSeparator)),
+    },
+  ].filter((r) => r.rawValues.some((v) => Math.abs(v) > 0.01));
+
+  return { deltas, extraRows };
+}
+
 /**
- * Projects an additive synthetic basis series for `high_prob` (>= 75% pipeline)
- * or `full_plan` (including non-double-counted `nbCashSeries` deltas).
+ * Projects an additive synthetic basis series for `high_prob` (>= 75% pipeline),
+ * `full_plan` (Weighted + NB), or `full_plan_high_prob` (All 75%+ + NB).
  */
 export function computeCashBasisSeries({
   slicedData,
   basisKey = CASH_BASIS_DEFAULT,
+  pipelineBasisKey = "weighted",
   exclOpeningNums = [],
   exclNetNums = [],
   exclClosingNums = [],
@@ -265,6 +358,7 @@ export function computeCashBasisSeries({
   thousandsSeparator = ",",
 }) {
   const cleanBasis = String(basisKey || CASH_BASIS_DEFAULT).trim().toLowerCase();
+  const cleanPipeBasis = String(pipelineBasisKey || "weighted").trim().toLowerCase();
   const monthKeys = Array.isArray(slicedData?.rollingMonthKeys) ? slicedData.rollingMonthKeys : [];
   const n = monthKeys.length;
   const actualMask = Array.from({ length: n }, (_, i) => i === 0 && hasActualClosingForLatest);
@@ -296,39 +390,16 @@ export function computeCashBasisSeries({
     };
   }
   if (cleanBasis === "high_prob") {
-    const hpMap = slicedData?.treasuryMeta?.highConfidencePipelineByYm || {};
-    const cashIn = new Array(n).fill(0);
-    const dcOut = new Array(n).fill(0);
-    const deltas = new Array(n).fill(0);
-    for (let i = 0; i < n; i++) {
-      const ym = monthKeys[i];
-      const rec = ym && Object.prototype.hasOwnProperty.call(hpMap, ym) ? hpMap[ym] : null;
-      if (rec) {
-        cashIn[i] = round2(Number(rec.cashIn) || 0);
-        dcOut[i] = round2(Number(rec.directCostsOut) || 0);
-        deltas[i] = round2(Number(rec.netDelta) || cashIn[i] + dcOut[i]);
-      }
-    }
-    const prop = propagateWaterfallDeltas({
-      baseOpeningNums: exclOpeningNums,
-      baseNetNums: exclNetNums,
-      baseClosingNums: exclClosingNums,
-      actualClosingMask: actualMask,
-      deltasByMonth: deltas,
+    const { prop, extraRows } = buildHighProbPipelineSeries({
+      slicedData,
+      monthKeys,
+      exclOpeningNums,
+      exclNetNums,
+      exclClosingNums,
+      actualMask,
+      currencySymbol,
+      thousandsSeparator,
     });
-    const extraRows = [
-      {
-        label: "Pipeline cash incoming (all 75%+)",
-        rawValues: cashIn,
-        values: cashIn.map((v) => formatSimpleMoney(v, currencySymbol, thousandsSeparator)),
-      },
-      {
-        label: "Pipeline direct costs (all 75%+)",
-        rawValues: dcOut,
-        values: dcOut.map((v) => formatSimpleMoney(v, currencySymbol, thousandsSeparator)),
-      },
-    ].filter((r) => r.rawValues.some((v) => Math.abs(v) > 0.01));
-
     return {
       basisKey: "high_prob",
       label: "All 75%+",
@@ -341,59 +412,53 @@ export function computeCashBasisSeries({
       isSynthetic: true,
     };
   }
+  if (cleanBasis === "full_plan_high_prob" || (cleanBasis === "full_plan" && cleanPipeBasis === "high_prob")) {
+    const hp = buildHighProbPipelineSeries({
+      slicedData,
+      monthKeys,
+      exclOpeningNums,
+      exclNetNums,
+      exclClosingNums,
+      actualMask,
+      currencySymbol,
+      thousandsSeparator,
+    });
+    const nb = buildNbOverlayVectors(slicedData, monthKeys, currencySymbol, thousandsSeparator);
+    const prop = propagateWaterfallDeltas({
+      baseOpeningNums: hp.prop.opening,
+      baseNetNums: hp.prop.net,
+      baseClosingNums: hp.prop.closing,
+      actualClosingMask: actualMask,
+      deltasByMonth: nb.deltas,
+    });
+    return {
+      basisKey: cleanBasis,
+      label: "Including new business (all 75%+)",
+      openingNums: prop.opening,
+      netNums: prop.net,
+      closingNums: prop.closing,
+      extraRows: [...hp.extraRows, ...nb.extraRows],
+      showExcl: true,
+      showIncl: false,
+      isSynthetic: true,
+    };
+  }
   if (cleanBasis === "full_plan") {
-    const nb = slicedData?.nbCashSeries;
-    const nbMonths = Array.isArray(nb?.months) ? nb.months : [];
-    const idxByYm = new Map();
-    for (let i = 0; i < nbMonths.length; i++) {
-      if (nbMonths[i]) idxByYm.set(nbMonths[i], i);
-    }
-    const nbIn = new Array(n).fill(0);
-    const nbDc = new Array(n).fill(0);
-    const nbVat = new Array(n).fill(0);
-    const deltas = new Array(n).fill(0);
-    for (let i = 0; i < n; i++) {
-      const ym = monthKeys[i];
-      const srcIdx = ym && idxByYm.has(ym) ? idxByYm.get(ym) : -1;
-      if (srcIdx >= 0 && nb?.series) {
-        nbIn[i] = round2(Number(nb.series.nb_cash_in?.[srcIdx]) || 0);
-        nbDc[i] = round2(Number(nb.series.nb_direct_costs_out?.[srcIdx]) || 0);
-        nbVat[i] = round2(Number(nb.series.nb_vat_delta?.[srcIdx]) || 0);
-        deltas[i] = round2(Number(nb.series.nb_net_cash_delta?.[srcIdx]) || nbIn[i] + nbDc[i] + nbVat[i]);
-      }
-    }
+    const nb = buildNbOverlayVectors(slicedData, monthKeys, currencySymbol, thousandsSeparator);
     const prop = propagateWaterfallDeltas({
       baseOpeningNums: inclOpeningNums,
       baseNetNums: inclNetNums,
       baseClosingNums: inclClosingNums,
       actualClosingMask: actualMask,
-      deltasByMonth: deltas,
+      deltasByMonth: nb.deltas,
     });
-    const extraRows = [
-      {
-        label: "New business cash incoming",
-        rawValues: nbIn,
-        values: nbIn.map((v) => formatSimpleMoney(v, currencySymbol, thousandsSeparator)),
-      },
-      {
-        label: "New business direct costs",
-        rawValues: nbDc,
-        values: nbDc.map((v) => formatSimpleMoney(v, currencySymbol, thousandsSeparator)),
-      },
-      {
-        label: "New business VAT settlement",
-        rawValues: nbVat,
-        values: nbVat.map((v) => formatSimpleMoney(v, currencySymbol, thousandsSeparator)),
-      },
-    ].filter((r) => r.rawValues.some((v) => Math.abs(v) > 0.01));
-
     return {
       basisKey: "full_plan",
       label: "Including new business",
       openingNums: prop.opening,
       netNums: prop.net,
       closingNums: prop.closing,
-      extraRows,
+      extraRows: nb.extraRows,
       showExcl: false,
       showIncl: true,
       isSynthetic: true,
@@ -521,11 +586,244 @@ export function summarizeBankAccountsByRole(accounts = [], configuredBankAccount
   operatingCash = round2(operatingCash);
   taxReserveCash = round2(taxReserveCash);
   savingsCash = round2(savingsCash);
+  const operatingAndSavingsCash = round2(operatingCash + savingsCash);
   return {
-    totalCash: round2(operatingCash + taxReserveCash + savingsCash),
+    totalCash: round2(operatingAndSavingsCash + taxReserveCash),
+    operatingAndSavingsCash,
     operatingCash,
     taxReserveCash,
     savingsCash,
     hasRoleSplit,
+  };
+}
+
+/**
+ * Splits a month's bank balance breakdown into Operating (+ general savings)
+ * vs Tax reserve accounts, enforcing that Operating Cashflow strictly excludes
+ * `tax_reserve` accounts when `isTransfersMode` is true.
+ */
+export function resolveOperatingCashAccounts(
+  accounts = [],
+  { isTransfersMode = false, configuredBankAccounts = [] } = {}
+) {
+  const roleById = new Map();
+  const roleByName = new Map();
+  for (const cfg of configuredBankAccounts || []) {
+    if (!cfg || typeof cfg !== "object") continue;
+    const rawRole = String(cfg.accountRole || "operating").trim().toLowerCase();
+    const role = VALID_BANK_ACCOUNT_ROLES.has(rawRole) ? rawRole : "operating";
+    const idKey = String(cfg.accountId || cfg.id || "").trim().toLowerCase();
+    const nameKey = normalizeAcctKey(cfg.name || cfg.accountName);
+    if (idKey) roleById.set(idKey, role);
+    if (nameKey) roleByName.set(nameKey, role);
+  }
+
+  const allAccounts = [];
+  const operatingAccounts = [];
+  let operatingTotal = 0;
+  let taxReserveTotal = 0;
+
+  for (const acct of accounts || []) {
+    if (!acct || typeof acct !== "object") continue;
+    const amt = Number(acct.amount);
+    if (!Number.isFinite(amt)) continue;
+    const rawRole = String(acct.accountRole || "").trim().toLowerCase();
+    let role = VALID_BANK_ACCOUNT_ROLES.has(rawRole) ? rawRole : "";
+    if (!role) {
+      const idKey = String(acct.accountId || acct.id || "").trim().toLowerCase();
+      const nameKey = normalizeAcctKey(acct.name || acct.accountName);
+      role = (idKey && roleById.get(idKey)) || (nameKey && roleByName.get(nameKey)) || "operating";
+    }
+    const enriched = { ...acct, accountRole: role };
+    allAccounts.push(enriched);
+    if (role === "tax_reserve") {
+      taxReserveTotal += amt;
+      if (!isTransfersMode) {
+        operatingAccounts.push(enriched);
+        operatingTotal += amt;
+      }
+    } else {
+      operatingAccounts.push(enriched);
+      operatingTotal += amt;
+    }
+  }
+
+  operatingTotal = round2(operatingTotal);
+  taxReserveTotal = round2(taxReserveTotal);
+  return {
+    allAccounts,
+    operatingAccounts,
+    operatingTotal,
+    taxReserveTotal,
+    fullTotal: round2(operatingTotal + (isTransfersMode ? taxReserveTotal : 0)),
+  };
+}
+
+const ADJUSTMENT_TARGET_LABELS = Object.freeze({
+  cash_incoming_adjustment: "Cash incoming",
+  salaries_adjustment: "Salaries",
+  dividends_adjustment: "Dividends",
+  contractors_adjustment: "Contractors",
+  direct_costs_adjustment: "Direct costs",
+  other_expenses_adjustment: "Other expenses",
+  corporation_tax_adjustment: "Corporation tax",
+  vat_adjustment: "VAT",
+  non_operating_income_adjustment: "Non-operating income",
+  non_operating_expenses_adjustment: "Non-operating expenses",
+  other_cash_movements: "Other cash movements",
+  other_adjustments: "Other adjustments",
+});
+
+function normalizeAdjustmentText(raw) {
+  let s = String(raw || "").trim();
+  if (!s) return "";
+  s = s.replace(/\bvat\b/gi, "VAT");
+  s = s.replace(/\bhmrc\b/gi, "HMRC");
+  s = s.replace(/\bpaye\b/gi, "PAYE");
+  s = s.replace(/\bnic\b/gi, "NIC");
+  s = s.replace(
+    /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{2})\b/gi,
+    (_, mo, yr) => `${mo.charAt(0).toUpperCase()}${mo.slice(1).toLowerCase()}-${yr}`
+  );
+  return s;
+}
+
+/**
+ * Normalizes a composable cash adjustment item into clean display metadata
+ * (`displayTitle`, `fullDescription`, `sourceBadge`) suitable for both
+ * expanded Cashflow rows and interactive deep-dive popovers.
+ */
+export function formatCashAdjustmentDisplayMeta(item) {
+  const it = item && typeof item === "object" ? item : {};
+  const mode = String(it.effectMode || it.effect_mode || "delta").trim().toLowerCase();
+  const sourceKind = String(it.sourceKind || it.source_kind || "manual").trim().toLowerCase();
+  const targetRowKey = String(it.targetRowKey || it.target_row_key || "").trim();
+  const catLabel =
+    (Object.prototype.hasOwnProperty.call(ADJUSTMENT_TARGET_LABELS, targetRowKey)
+      ? ADJUSTMENT_TARGET_LABELS[targetRowKey]
+      : "") || "Cashflow";
+
+  const rawTitle = String(it.title || "").trim();
+  const rawNote = String(it.clientNote ?? it.client_note ?? "").trim();
+  const normTitle = normalizeAdjustmentText(rawTitle);
+  const normNote = normalizeAdjustmentText(rawNote);
+  const isPin = mode === "pin_total" || mode === "recon_pin";
+  const isTruncated = /\.{3}$|…$/.test(normTitle);
+
+  let sourceBadge = "Forecast adjustment";
+  if (sourceKind === "tax_bill") sourceBadge = "Confirmed tax bill";
+  else if (isPin) sourceBadge = "Month-end bank reconciliation";
+  else if (sourceKind === "recon_carryover" || /^(?:carry-over|offset\b)/i.test(rawTitle)) {
+    sourceBadge = "Carry-over adjustment";
+  } else if (sourceKind === "commission_auto") sourceBadge = "Commission timing";
+  else if (sourceKind === "timing_shift") sourceBadge = "Timing shift";
+  else if (sourceKind === "recurring") sourceBadge = "Recurring adjustment";
+
+  let displayTitle = normTitle || (isPin ? `Month-end bank recon: ${catLabel}` : "Forecast adjustment");
+  if (isPin && sourceKind !== "tax_bill" && (isTruncated || /^reconciled\s+/i.test(rawTitle))) {
+    displayTitle = `Month-end bank recon: ${catLabel}`;
+  } else if (isTruncated && normNote && normNote.length <= 72 && !/\.{3}$|…$/.test(normNote)) {
+    displayTitle = normNote;
+  } else if (/^carry-over\s+/i.test(rawTitle) && rawTitle.length > 52) {
+    displayTitle = `Carry-over: ${catLabel}`;
+  } else if (/^offset\b/i.test(rawTitle) && rawTitle.length > 52) {
+    displayTitle = `Offset: ${catLabel}`;
+  }
+
+  const fullDescription =
+    normNote && !/\.{3}$|…$/.test(normNote)
+      ? normNote
+      : normTitle && normTitle !== displayTitle
+        ? normTitle
+        : normNote || "";
+
+  return {
+    displayTitle,
+    fullDescription,
+    sourceBadge,
+  };
+}
+
+/**
+ * Pure Option A splitter for combined Tax transfers (Corporation tax & VAT) in
+ * Cashflow Reconciliation when clients send one combined bank transfer.
+ */
+export function computeSplitTaxTransferAllocation({
+  transferActual = 0,
+  corpCurrentTotal = 0,
+  vatCurrentTotal = 0,
+  mode = "corp_first",
+  customCorpActual = null,
+  customVatActual = null,
+} = {}) {
+  const actual = round2(Number(transferActual) || 0);
+  const corpModelled = round2(Number(corpCurrentTotal) || 0);
+  const vatModelled = round2(Number(vatCurrentTotal) || 0);
+  const combinedModelled = round2(corpModelled + vatModelled);
+  const cleanMode = String(mode || "corp_first").trim().toLowerCase();
+
+  let corpActual = 0;
+  let vatActual = 0;
+
+  if (cleanMode === "missed") {
+    corpActual = 0;
+    vatActual = 0;
+  } else if (cleanMode === "proportional") {
+    if (Math.abs(combinedModelled) >= 0.01) {
+      corpActual = round2(actual * (corpModelled / combinedModelled));
+      vatActual = round2(actual - corpActual);
+    } else {
+      corpActual = round2(actual / 2);
+      vatActual = round2(actual - corpActual);
+    }
+  } else if (cleanMode === "custom") {
+    const hasCorp = customCorpActual !== null && customCorpActual !== undefined && customCorpActual !== "" && Number.isFinite(Number(customCorpActual));
+    const hasVat = customVatActual !== null && customVatActual !== undefined && customVatActual !== "" && Number.isFinite(Number(customVatActual));
+    if (hasCorp && hasVat) {
+      corpActual = round2(Number(customCorpActual));
+      vatActual = round2(Number(customVatActual));
+    } else if (hasCorp) {
+      corpActual = round2(Number(customCorpActual));
+      vatActual = round2(actual - corpActual);
+    } else if (hasVat) {
+      vatActual = round2(Number(customVatActual));
+      corpActual = round2(actual - vatActual);
+    } else {
+      corpActual = 0;
+      vatActual = round2(actual);
+    }
+  } else {
+    // Default: "corp_first" — match Corporation tax forecast first, remainder to VAT
+    if (Math.abs(actual) < 0.005) {
+      corpActual = 0;
+      vatActual = 0;
+    } else if (Math.sign(actual) === Math.sign(corpModelled) && Math.abs(corpModelled) >= 0.005) {
+      corpActual = Math.abs(actual) >= Math.abs(corpModelled) ? corpModelled : actual;
+      vatActual = round2(actual - corpActual);
+    } else {
+      corpActual = corpModelled;
+      vatActual = round2(actual - corpActual);
+    }
+  }
+
+  const corpVarianceDelta = round2(corpActual - corpModelled);
+  const vatVarianceDelta = round2(vatActual - vatModelled);
+  const corpSuggestedCarryOver = round2(-corpVarianceDelta);
+  const vatSuggestedCarryOver = round2(-vatVarianceDelta);
+
+  return {
+    mode: cleanMode,
+    transferActual: actual,
+    corpModelled,
+    vatModelled,
+    combinedModelled,
+    corpActual,
+    vatActual,
+    allocatedTotal: round2(corpActual + vatActual),
+    unallocatedDiff: round2(actual - (corpActual + vatActual)),
+    corpVarianceDelta,
+    vatVarianceDelta,
+    corpSuggestedCarryOver,
+    vatSuggestedCarryOver,
   };
 }

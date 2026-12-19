@@ -307,12 +307,29 @@ export async function fetchClientReconciledBankTransactions({
         const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
         const tki = await loadTenantKeyInfo(sbCtx.clientId);
         if (tki) {
+          const taxReserveExcl = Array.isArray(tki?.key_info_extra?.trackedTaxReserveAccounts)
+            ? tki.key_info_extra.trackedTaxReserveAccounts
+            : [];
+          const bankDetailsList = Array.isArray(tki.bank_account_details) ? tki.bank_account_details : [];
+          const taxReserveNames = new Set(
+            [
+              ...taxReserveExcl.map((a) => String(typeof a === "string" ? a : (a?.name || "")).trim().toLowerCase()),
+              ...bankDetailsList
+                .filter((a) => String(a?.accountRole || "").trim().toLowerCase() === "tax_reserve")
+                .map((a) => String(a?.name || "").trim().toLowerCase()),
+            ].filter(Boolean)
+          );
           const rawCash = Array.isArray(tki.tracked_bank_accounts) && tki.tracked_bank_accounts.length > 0
             ? tki.tracked_bank_accounts
-            : (Array.isArray(tki.bank_account_details) ? tki.bank_account_details : []);
+            : bankDetailsList;
           relCash = rawCash
             .map(a => String(typeof a === "string" ? a : (a?.name || "")).trim())
-            .filter(name => name && !name.toLowerCase().includes("non-cash") && !name.endsWith(":"));
+            .filter(name =>
+              name &&
+              !name.toLowerCase().includes("non-cash") &&
+              !name.endsWith(":") &&
+              !taxReserveNames.has(name.toLowerCase())
+            );
           relNonCash = (Array.isArray(tki.tracked_non_cash_accounts) ? tki.tracked_non_cash_accounts : [])
             .map(a => String(typeof a === "string" ? a : (a?.name || "")).trim())
             .filter(name => name && !name.toLowerCase().includes("non-cash bank accounts") && !name.endsWith(":"));
@@ -3012,12 +3029,29 @@ export async function autoReconcileClientBankTransactions({
           const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
           const tki = await loadTenantKeyInfo(sbCtx.clientId);
           if (tki) {
+            const taxReserveExcl = Array.isArray(tki?.key_info_extra?.trackedTaxReserveAccounts)
+              ? tki.key_info_extra.trackedTaxReserveAccounts
+              : [];
+            const bankDetailsList = Array.isArray(tki.bank_account_details) ? tki.bank_account_details : [];
+            const taxReserveNames = new Set(
+              [
+                ...taxReserveExcl.map((a) => String(typeof a === "string" ? a : (a?.name || "")).trim().toLowerCase()),
+                ...bankDetailsList
+                  .filter((a) => String(a?.accountRole || "").trim().toLowerCase() === "tax_reserve")
+                  .map((a) => String(a?.name || "").trim().toLowerCase()),
+              ].filter(Boolean)
+            );
             const rawCash = Array.isArray(tki.tracked_bank_accounts) && tki.tracked_bank_accounts.length > 0
               ? tki.tracked_bank_accounts
-              : (Array.isArray(tki.bank_account_details) ? tki.bank_account_details : []);
+              : bankDetailsList;
             relCash = rawCash
               .map(a => String(typeof a === "string" ? a : (a?.name || "")).trim())
-              .filter(acc => acc && !acc.toLowerCase().includes("non-cash") && !acc.endsWith(":"));
+              .filter(acc =>
+                acc &&
+                !acc.toLowerCase().includes("non-cash") &&
+                !acc.endsWith(":") &&
+                !taxReserveNames.has(acc.toLowerCase())
+              );
           }
         } catch (_) { }
         if (relCash.length === 0) {

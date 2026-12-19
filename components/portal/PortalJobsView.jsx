@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../../hooks/useModalEscape";
 import { usePortalTableViewportMaxHeight } from "../../hooks/usePortalTableViewportMaxHeight";
@@ -106,6 +107,15 @@ import {
   summarizeOutsideFilterReasons,
 } from "../../utils/portalInvoicesHelpers";
 import { computeMatchInvoicedRevenueTarget } from "../../utils/jobItemsHelpers";
+import RetainerChangeSendDatesModal from "../RetainerChangeSendDatesModal";
+import {
+  getRetainerKey,
+  detectRetainerCadence,
+  evaluateRetainerStatus,
+  computeRetainerBillingHealth,
+  matchRetainerRenewals,
+  resolvePortalVariableRetainerDisplayRates,
+} from "../../utils/retainersHelpers";
 import { HighlightText } from "../jobsViewHelpers";
 import {
   CrmRowStatusPills,
@@ -228,10 +238,13 @@ export default function PortalJobsView({
   showKpis = true,
   surface = "portal",
   initialFilter = "",
+  initialType = "",
+  initialMode = "",
   initialFilterSeq = 0,
   onFilterChange = null,
   headerLeftExtra = null,
   headerRightExtra = null,
+  pmaHeaderActionsEl = null,
 }) {
   const isReadOnly = Boolean(isReadOnlyProp || user?.isReadOnly);
   const isSysAdmin = Boolean(
@@ -244,6 +257,14 @@ export default function PortalJobsView({
 
   const [filterType, setFilterType] = useState("all"); // 'all' | 'confirmed' | 'pipeline' | 'stale_pipeline'
   const [jobTypeFilter, setJobTypeFilter] = useState("all"); // 'all' | 'project' | 'retainer'
+  const [retainerSubFilter, setRetainerSubFilter] = useState("all"); // 'all' | 'fixed' | 'variable' | 'no_end_date' | 'ending_soon' | 'no_renewal' | 'needs_attention'
+  const [sendDatesTarget, setSendDatesTarget] = useState(null);
+  const [splitPanelOpen, setSplitPanelOpen] = useState(false);
+  const [splitMonth, setSplitMonth] = useState("");
+  const [splitNewAmount, setSplitNewAmount] = useState("");
+  const [splitSaving, setSplitSaving] = useState(false);
+  const [splitError, setSplitError] = useState("");
+  const varForecastScrollRef = useRef(null);
   const [periodPreset, setPeriodPreset] = useState("all");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
@@ -315,6 +336,7 @@ export default function PortalJobsView({
       jobName: jobObj.jobName || "",
       projectRetainer: jobObj.projectRetainer || "Project",
       isVariableRetainer: Boolean(jobObj.isVariableRetainer),
+      invoiceFrequency: jobObj.invoiceFrequency || "monthly",
       likelihood: jobObj.likelihood || "",
       revenue: jobObj.revenue || "",
       directCosts: jobObj.directCosts || "",
@@ -1369,6 +1391,40 @@ export default function PortalJobsView({
     return map;
   }, [allGroupedJobs, todayYmd, thousandsSeparator]);
 
+  const retainerMetaByJob = useMemo(() => {
+    const map = new Map();
+    if (!Array.isArray(allGroupedJobs) || allGroupedJobs.length === 0) return map;
+    let todayDateObj = new Date();
+    if (todayYmd && /^\d{4}-\d{2}-\d{2}/.test(String(todayYmd))) {
+      const [yy, mm, dd] = String(todayYmd).slice(0, 10).split("-").map(Number);
+      todayDateObj = new Date(yy, (mm || 1) - 1, dd || 1);
+    }
+    const confirmedRetainers = [];
+    const pipelineJobs = [];
+    for (const j of allGroupedJobs) {
+      if (!j) continue;
+      if (j.type === "Confirmed" && isJobRetainerRecord(j)) {
+        confirmedRetainers.push(j);
+      } else if (j.type === "Pipeline") {
+        pipelineJobs.push(j);
+      }
+    }
+    const renewalsByKey = matchRetainerRenewals(confirmedRetainers, pipelineJobs);
+    for (const j of allGroupedJobs) {
+      if (!j || !isJobRetainerRecord(j)) continue;
+      const isVar = Boolean(j.isVariableRetainer || j.isVariableRetainerSeries);
+      const isConf = j.type === "Confirmed";
+      map.set(j, {
+        cadence: detectRetainerCadence(j),
+        statusInfo: evaluateRetainerStatus(j, todayDateObj),
+        billing: isConf && !isVar ? computeRetainerBillingHealth(j, todayDateObj) : null,
+        renewal: isConf ? (renewalsByKey.get(getRetainerKey(j)) || null) : null,
+        varRates: isVar ? resolvePortalVariableRetainerDisplayRates(j, todayYmd) : null,
+      });
+    }
+    return map;
+  }, [allGroupedJobs, todayYmd]);
+
   const hiddenCompletedCount = useMemo(() => {
     if (!baseVisibleJobs || showCompletedJobs) return 0;
     let count = 0;
@@ -1448,6 +1504,25 @@ export default function PortalJobsView({
         jobTypeFilter === "all" ||
         (jobTypeFilter === "project" && !isRet) ||
         (jobTypeFilter === "retainer" && isRet);
+      const retMeta = isRet ? retainerMetaByJob.get(j) : null;
+      let matchesRetainerSub = true;
+      if (jobTypeFilter === "retainer" && retainerSubFilter !== "all") {
+        if (!isRet) {
+          matchesRetainerSub = false;
+        } else if (retainerSubFilter === "fixed") {
+          matchesRetainerSub = !j.isVariableRetainer && !j.isVariableRetainerSeries;
+        } else if (retainerSubFilter === "variable") {
+          matchesRetainerSub = Boolean(j.isVariableRetainer || j.isVariableRetainerSeries);
+        } else if (retainerSubFilter === "no_end_date") {
+          matchesRetainerSub = Boolean(retMeta?.statusInfo?.isNoEndDate);
+        } else if (retainerSubFilter === "ending_soon") {
+          matchesRetainerSub = Boolean(retMeta?.statusInfo?.isEndingSoon);
+        } else if (retainerSubFilter === "no_renewal") {
+          matchesRetainerSub = j.type === "Confirmed" && retMeta?.renewal?.status === "missing";
+        } else if (retainerSubFilter === "needs_attention") {
+          matchesRetainerSub = Boolean(retMeta?.billing?.needsAttention);
+        }
+      }
       const matchesLeft = !onlyLeftToInvoice || hasLeftToInvoice;
       const matchesPeriod =
         filterType === "stale_pipeline"
@@ -1475,6 +1550,7 @@ export default function PortalJobsView({
         );
       }
       if (!matchesType) reasons.push(jobTypeFilter === "project" ? "retainers" : "projects");
+      if (matchesType && !matchesRetainerSub) reasons.push("other retainers");
       if (!matchesLeft) reasons.push(j.type === "Pipeline" ? "pipeline jobs" : "fully invoiced");
       if (!matchesPeriod) reasons.push(`outside ${windowBounds.label.toLowerCase()}`);
 
@@ -1488,15 +1564,18 @@ export default function PortalJobsView({
         hasLeftToInvoice,
         matchesStatus,
         matchesType,
+        matchesRetainerSub,
         matchesLeft,
         matchesPeriod,
       };
     },
     [
       completionByJob,
+      retainerMetaByJob,
       isJobStalePipeline,
       filterType,
       jobTypeFilter,
+      retainerSubFilter,
       onlyLeftToInvoice,
       periodPreset,
       customFrom,
@@ -1582,6 +1661,40 @@ export default function PortalJobsView({
     showCompletedJobs,
     showZeroPercentJobs,
     filterType,
+  ]);
+
+  const retainerSubCounts = useMemo(() => {
+    const empty = { all: 0, fixed: 0, variable: 0, no_end_date: 0, ending_soon: 0, no_renewal: 0, needs_attention: 0 };
+    if (!allGroupedJobs) return empty;
+    const q = searchTerm.trim();
+    const counts = { ...empty };
+    for (let i = 0; i < allGroupedJobs.length; i++) {
+      const j = allGroupedJobs[i];
+      if (!j || !isJobRetainerRecord(j)) continue;
+      if (q && !matchesPortalJobSearch(j, q, { extraNoteText: getJobExtraNoteText(j) })) continue;
+      const st = evaluateJobFilterStatus(j);
+      if (!showCompletedJobs && st.isCompleted) continue;
+      if (!showZeroPercentJobs && st.isZeroPct) continue;
+      if (!st.matchesPeriod || !st.matchesLeft || !st.matchesStatus) continue;
+      counts.all++;
+      const isVar = Boolean(j.isVariableRetainer || j.isVariableRetainerSeries);
+      if (isVar) counts.variable++;
+      else counts.fixed++;
+      const retMeta = retainerMetaByJob.get(j);
+      if (retMeta?.statusInfo?.isNoEndDate) counts.no_end_date++;
+      if (retMeta?.statusInfo?.isEndingSoon) counts.ending_soon++;
+      if (j.type === "Confirmed" && retMeta?.renewal?.status === "missing") counts.no_renewal++;
+      if (retMeta?.billing?.needsAttention) counts.needs_attention++;
+    }
+    return counts;
+  }, [
+    allGroupedJobs,
+    searchTerm,
+    getJobExtraNoteText,
+    evaluateJobFilterStatus,
+    retainerMetaByJob,
+    showCompletedJobs,
+    showZeroPercentJobs,
   ]);
 
   const existingClientsList = useMemo(() => {
@@ -1948,6 +2061,17 @@ export default function PortalJobsView({
       setJobTypeFilter(matchedType || "all");
     }
 
+    const matchedMode = matchCaseInsensitiveOption(sp.get("mode"), [
+      "all",
+      "fixed",
+      "variable",
+      "no_end_date",
+      "ending_soon",
+      "no_renewal",
+      "needs_attention",
+    ]);
+    setRetainerSubFilter(matchedMode || "all");
+
     const nextPeriod = matchCaseInsensitiveOption(sp.get("period"), ALLOWED_JOBS_PERIODS) || "all";
     setPeriodPreset(nextPeriod);
     setCustomFrom(sp.get("from") || "");
@@ -1993,31 +2117,53 @@ export default function PortalJobsView({
   }, [syncUrl, urlHydratedKey, hydrateKey, modalOnly]);
 
   useEffect(() => {
-    if (!initialFilter) return;
-    const f = String(initialFilter).trim().toLowerCase();
+    const f = String(initialFilter || "").trim().toLowerCase();
+    const t = String(initialType || "").trim().toLowerCase();
+    const m = String(initialMode || "").trim().toLowerCase();
+    if (!f && !t && !m) return;
+
+    const validTypes = ["all", "project", "retainer"];
+    const validModes = ["all", "fixed", "variable", "no_end_date", "ending_soon", "no_renewal", "needs_attention"];
+
     if (f === "needs_invoicing" || f === "left_to_invoice") {
       setFilterType("confirmed");
-      setJobTypeFilter("all");
+      setJobTypeFilter(validTypes.includes(t) ? t : "all");
+      setRetainerSubFilter(t === "retainer" && validModes.includes(m) ? m : "all");
       setOnlyLeftToInvoice(true);
     } else if (f === "project" || f === "retainer") {
       setFilterType("all");
-      setJobTypeFilter(f);
+      const effType = validTypes.includes(t) && t !== "all" ? t : f;
+      setJobTypeFilter(effType);
+      setRetainerSubFilter(effType === "retainer" && validModes.includes(m) ? m : "all");
       setOnlyLeftToInvoice(false);
     } else if (["all", "confirmed", "pipeline", "stale_pipeline"].includes(f)) {
       setFilterType(f);
-      setJobTypeFilter("all");
+      const effType = validTypes.includes(t) ? t : "all";
+      setJobTypeFilter(effType);
+      setRetainerSubFilter(effType === "retainer" && validModes.includes(m) ? m : "all");
       if (f === "pipeline" || f === "stale_pipeline") setOnlyLeftToInvoice(false);
+    } else if (validTypes.includes(t)) {
+      setJobTypeFilter(t);
+      setRetainerSubFilter(t === "retainer" && validModes.includes(m) ? m : "all");
+    } else if (validModes.includes(m)) {
+      setJobTypeFilter("retainer");
+      setRetainerSubFilter(m);
     }
     setCurrentPage(1);
-  }, [initialFilter, initialFilterSeq]);
+  }, [initialFilter, initialType, initialMode, initialFilterSeq]);
 
   const onFilterChangeRef = useRef(onFilterChange);
   onFilterChangeRef.current = onFilterChange;
   useEffect(() => {
     if (typeof onFilterChangeRef.current === "function") {
-      onFilterChangeRef.current(onlyLeftToInvoice ? "left_to_invoice" : filterType);
+      const nextFilter = onlyLeftToInvoice ? "left_to_invoice" : filterType;
+      onFilterChangeRef.current(nextFilter, {
+        filter: nextFilter,
+        type: jobTypeFilter,
+        mode: jobTypeFilter === "retainer" ? retainerSubFilter : "all",
+      });
     }
-  }, [filterType, onlyLeftToInvoice]);
+  }, [filterType, onlyLeftToInvoice, jobTypeFilter, retainerSubFilter]);
 
   useEffect(() => {
     if (urlHydratedKey !== hydrateKey || !hasJobsData) return;
@@ -2033,6 +2179,7 @@ export default function PortalJobsView({
     syncPortalViewParams("jobs", {
       filter: filterType === "all" ? null : filterType,
       type: jobTypeFilter === "all" ? null : jobTypeFilter,
+      mode: jobTypeFilter === "retainer" && retainerSubFilter !== "all" ? retainerSubFilter : null,
       period: periodPreset === "all" ? null : periodPreset,
       from: periodPreset === "custom" ? (customFrom || null) : null,
       to: periodPreset === "custom" ? (customTo || null) : null,
@@ -2050,6 +2197,7 @@ export default function PortalJobsView({
     hydrateKey,
     filterType,
     jobTypeFilter,
+    retainerSubFilter,
     periodPreset,
     customFrom,
     customTo,
@@ -2524,6 +2672,10 @@ export default function PortalJobsView({
     lockedMonthsRef.current = {};
     setVarItemMonthFilter("all");
     setShowVarMonthlyForecasts(false);
+    setSplitPanelOpen(false);
+    setSplitMonth("");
+    setSplitNewAmount("");
+    setSplitError("");
     resetPipelineSectionStates([], []);
     const defaultDaysStr = String(clientPlaceholderDefaults.defaultDaysToPay);
     const defaultExpVat = resolveDirectCostPlaceholderVat({
@@ -2537,6 +2689,7 @@ export default function PortalJobsView({
       client: "",
       jobName: "",
       projectRetainer: "Project",
+      invoiceFrequency: "monthly",
       likelihood: "",
       revenue: formatMoney(0, 2, currencySymbol, thousandsSeparator),
       directCosts: formatMoney(0, 2, currencySymbol, thousandsSeparator),
@@ -2576,6 +2729,10 @@ export default function PortalJobsView({
     setAdminDeleteCrmOverride(false);
     setBulkMoveTargetJobKey("");
     setBulkMoveSearch("");
+    setSplitPanelOpen(false);
+    setSplitMonth("");
+    setSplitNewAmount("");
+    setSplitError("");
 
     if (job?.isVariableRetainerSeries) {
       const months = Array.isArray(job.varSeriesMonths) ? job.varSeriesMonths : [];
@@ -2651,7 +2808,7 @@ export default function PortalJobsView({
       setLockedMonths({});
       lockedMonthsRef.current = {};
       setVarItemMonthFilter("all");
-      setShowVarMonthlyForecasts(false);
+      setShowVarMonthlyForecasts(true);
       setShowVarRechargedCol(
         monthForecasts.some((mf) => (parseFloat(mf.rechargedExpenses) || 0) > 0.005) ||
         flatInvs.some((inv) => (parseMoney(inv.ofWhichRechgd, thousandsSeparator) || 0) > 0.005)
@@ -2741,6 +2898,8 @@ export default function PortalJobsView({
       originalClient: job?.client || "",
       originalJobName: job?.jobName || "",
       originalProjectCode: job?.projectCode || "",
+      invoiceFrequency: detectRetainerCadence(job).intervalMonths === 3 ? "quarterly" : "monthly",
+      originalInvoiceFrequency: detectRetainerCadence(job).intervalMonths === 3 ? "quarterly" : "monthly",
       sendDay: String(job?.varRetainerMeta?.sendDay || 28),
       likelihood: job?.likelihood ? formatLikelihood(job.likelihood) : (String(job?.type || "").toLowerCase() === "confirmed" ? "100%" : "50%"),
       isJobCosting: jobIsJobCosting,
@@ -3039,6 +3198,7 @@ export default function PortalJobsView({
       client: job.client || "",
       jobName: renewalJobName,
       projectRetainer: "Retainer",
+      invoiceFrequency: detectRetainerCadence(job).intervalMonths === 3 ? "quarterly" : "monthly",
       revenue: normalizeAmount(job.revenue),
       directCosts: normalizeAmount(job.directCosts),
       isJobCosting: jobIsJobCosting,
@@ -3062,6 +3222,88 @@ export default function PortalJobsView({
       directExpenses: [{ num: 1, desc: "", amount: "", vat: defaultExpVat, recDate: "", days: defaultExpDays, status: "" }],
     });
   };
+
+  const handleSplitFixedRetainer = async () => {
+    if (!editingJob || splitSaving || isReadOnly) return;
+    const rawMonth = String(splitMonth || "").trim();
+    if (!/^\d{4}-\d{2}$/.test(rawMonth)) {
+      setSplitError("Please choose a valid effective month.");
+      return;
+    }
+    const [yrStr, moStr] = rawMonth.split("-");
+    const changeYear = parseInt(yrStr, 10);
+    const changeMonth = parseInt(moStr, 10) - 1;
+    if (!Number.isFinite(changeYear) || !Number.isFinite(changeMonth) || changeMonth < 0 || changeMonth > 11) {
+      setSplitError("Please choose a valid effective month.");
+      return;
+    }
+    const parsedAmt = parseMoney(splitNewAmount, thousandsSeparator);
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+      setSplitError("Please enter a valid positive monthly revenue amount.");
+      return;
+    }
+
+    setSplitSaving(true);
+    setSplitError("");
+    try {
+      const res = await fetch("/api/portal/save-job", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "change_retainer_monthly_amount",
+          clientId,
+          clientName,
+          client: editingJob.client || "",
+          jobName: editingJob.jobName || "",
+          rowNumber: editingJob.rowNumber,
+          code: editingJob.projectCode || "",
+          ...(editingJob.jobUuid ? { jobUuid: editingJob.jobUuid } : {}),
+          ...(editingJob.retainerSeriesId ? { retainerSeriesId: editingJob.retainerSeriesId } : {}),
+          changeMonth,
+          changeYear,
+          newMonthlyAmount: parsedAmt,
+          ...(canManageAdvanced && isCrmModalUnlocked
+            ? { crmOverride: true, ...(crmUnlockNote ? { crmOverrideNote: crmUnlockNote } : {}) }
+            : {}),
+        }),
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.success) {
+        const rawErr = resData?.error || "Failed to split retainer.";
+        setSplitError(isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+        return;
+      }
+      setSplitPanelOpen(false);
+      setSplitMonth("");
+      setSplitNewAmount("");
+      setEditingJob(null);
+      if (onRefresh) await onRefresh();
+    } catch (err) {
+      const rawErr = err?.message || "Failed to split retainer.";
+      setSplitError(isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+    } finally {
+      setSplitSaving(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!editingJob?.isVariableRetainerSeries || !showVarMonthlyForecasts) return;
+    const container = varForecastScrollRef.current;
+    if (!container) return;
+    const raf = typeof requestAnimationFrame === "function"
+      ? requestAnimationFrame(() => {
+          const curRow = container.querySelector('[data-current-month="true"]');
+          if (curRow && typeof curRow.scrollIntoView === "function") {
+            curRow.scrollIntoView({ block: "center" });
+          }
+        })
+      : null;
+    return () => {
+      if (raf !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(raf);
+      }
+    };
+  }, [editingJob?.id, editingJob?.isVariableRetainerSeries, showVarMonthlyForecasts]);
 
   // Uneven Revenue Split calculations
   const isProject = String(editingJob?.projectRetainer || "Project").toLowerCase() === "project";
@@ -3761,6 +4003,11 @@ export default function PortalJobsView({
             ...(editingJob.sendDay ? { invoiceSendDay: Math.min(28, Math.max(1, parseInt(editingJob.sendDay, 10) || 28)) } : {}),
           }
         : {}),
+      ...(isRetainerSaving && !editingJob.isVariableRetainer && !editingJob.isVariableRetainerSeries
+        ? {
+            invoiceFrequency: editingJob.invoiceFrequency === "quarterly" ? "quarterly" : "monthly",
+          }
+        : {}),
       ...(editingJob.isVariableRetainerSeries
         ? {
             isVariableRetainerSeries: true,
@@ -4103,12 +4350,17 @@ export default function PortalJobsView({
     </div>
   );
 
+  const toolbarUtilityControls = !modalOnly ? renderToolbarUtilityControls() : null;
+
   return (
     <div style={modalOnly ? { display: "contents" } : { display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
       {!modalOnly && (
         <>
+      {pmaHeaderActionsEl && toolbarUtilityControls
+        ? createPortal(toolbarUtilityControls, pmaHeaderActionsEl)
+        : null}
       {/* Action Bar */}
-      {!embedded && (
+      {!embedded && !pmaHeaderActionsEl && (
       <div
         className="portal-action-bar"
         style={{
@@ -4127,7 +4379,7 @@ export default function PortalJobsView({
           {headerLeftExtra}
         </div>
 
-        {renderToolbarUtilityControls()}
+        {toolbarUtilityControls}
       </div>
       )}
 
@@ -4155,31 +4407,31 @@ export default function PortalJobsView({
             border: filterType === "confirmed" ? "1px solid #0047AB" : "1px solid #e2e8f0",
             borderRadius: "10px",
             padding: "10px 14px",
-            minHeight: "96px",
             boxSizing: "border-box",
             boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
             display: "flex",
             flexDirection: "column",
             gap: "2px",
+            minWidth: 0,
             cursor: "pointer",
             fontFamily: "inherit",
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {jobsKpis.activeConfirmed.title}
             </span>
-            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
               {jobsKpis.activeConfirmed.subtitle}
             </span>
           </div>
-          <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15 }}>
+          <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {formatKpiMoney(jobsKpis.activeConfirmed.revenue)}
             <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b" }}>
+          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {jobsKpis.activeConfirmed.count} {jobsKpis.activeConfirmed.count === 1 ? "job" : "jobs"} ·{" "}
             {jobsKpis.activeConfirmed.projectCount} {jobsKpis.activeConfirmed.projectCount === 1 ? "project" : "projects"},{" "}
             {jobsKpis.activeConfirmed.retainerCount} {jobsKpis.activeConfirmed.retainerCount === 1 ? "retainer" : "retainers"}
@@ -4194,29 +4446,29 @@ export default function PortalJobsView({
             border: "1px solid #e2e8f0",
             borderRadius: "10px",
             padding: "10px 14px",
-            minHeight: "96px",
             boxSizing: "border-box",
             boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
             display: "flex",
             flexDirection: "column",
             gap: "2px",
+            minWidth: 0,
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {jobsKpis.startingPeriod.title}
             </span>
-            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
               {jobsKpis.startingPeriod.subtitle}
             </span>
           </div>
-          <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
+          <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {formatKpiMoney(jobsKpis.startingPeriod.confirmedRevenue)}
             <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b" }}>
+          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {jobsKpis.startingPeriod.confirmedCount} confirmed {jobsKpis.startingPeriod.confirmedCount === 1 ? "job" : "jobs"}
             {jobsKpis.startingPeriod.pipelineCount > 0 && (
               <>
@@ -4245,31 +4497,31 @@ export default function PortalJobsView({
             border: filterType === "pipeline" ? "1px solid #0047AB" : "1px solid #e2e8f0",
             borderRadius: "10px",
             padding: "10px 14px",
-            minHeight: "96px",
             boxSizing: "border-box",
             boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
             display: "flex",
             flexDirection: "column",
             gap: "2px",
+            minWidth: 0,
             cursor: "pointer",
             fontFamily: "inherit",
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {jobsKpis.openPipeline.title}
             </span>
-            <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600 }}>
+            <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
               {jobsKpis.openPipeline.subtitle}
             </span>
           </div>
-          <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15 }}>
+          <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {formatKpiMoney(jobsKpis.openPipeline.weightedRevenue)}
             <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b" }}>
+          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {jobsKpis.openPipeline.count} {jobsKpis.openPipeline.count === 1 ? "deal" : "deals"} ·{" "}
             {formatKpiMoney(jobsKpis.openPipeline.unweightedRevenue)} unweighted
           </div>
@@ -4299,31 +4551,31 @@ export default function PortalJobsView({
                 : "1px solid #e2e8f0"),
             borderRadius: "10px",
             padding: "10px 14px",
-            minHeight: "96px",
             boxSizing: "border-box",
             boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
             display: "flex",
             flexDirection: "column",
             gap: "2px",
+            minWidth: 0,
             cursor: "pointer",
             fontFamily: "inherit",
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", width: "100%" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", width: "100%", lineHeight: "16px" }}>
+            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {jobsKpis.leftToInvoice.title}
             </span>
-            <span style={{ fontSize: "11px", color: onlyLeftToInvoice ? "#b45309" : "#64748b", fontWeight: 600 }}>
+            <span style={{ fontSize: "11px", color: onlyLeftToInvoice ? "#b45309" : "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
               {onlyLeftToInvoice ? "Filtered" : jobsKpis.leftToInvoice.subtitle}
             </span>
           </div>
-          <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
+          <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {formatKpiMoney(jobsKpis.leftToInvoice.amount)}
             <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b" }}>
+          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {jobsKpis.leftToInvoice.endedToInvoiceCount + jobsKpis.leftToInvoice.endedAwaitingPaymentCount > 0
               ? `${jobsKpis.leftToInvoice.endedToInvoiceCount} ended to invoice · ${jobsKpis.leftToInvoice.endedAwaitingPaymentCount} awaiting payment`
               : `${jobsKpis.leftToInvoice.unbilledJobCount} ${jobsKpis.leftToInvoice.unbilledJobCount === 1 ? "job" : "jobs"} remaining`}
@@ -4425,7 +4677,7 @@ export default function PortalJobsView({
         </div>
         {embedded && headerLeftExtra}
         </div>
-        {embedded && renderToolbarUtilityControls()}
+        {embedded && !pmaHeaderActionsEl && renderToolbarUtilityControls()}
       </div>
 
       {/* Filter Bar (Additive Status & Type pill groups) */}
@@ -4510,6 +4762,7 @@ export default function PortalJobsView({
                 type="button"
                 onClick={() => {
                   setJobTypeFilter(tab.id);
+                  if (tab.id !== "retainer") setRetainerSubFilter("all");
                   setCurrentPage(1);
                 }}
                 style={{
@@ -4635,6 +4888,65 @@ export default function PortalJobsView({
             </div>
           )}
         </div>
+
+        {jobTypeFilter === "retainer" && (
+          <div
+            className="portal-filter-group portal-retainer-subfilters"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "6px",
+              flexWrap: "wrap",
+              paddingTop: "8px",
+              marginTop: "4px",
+              borderTop: "1px solid #f1f5f9",
+            }}
+          >
+            <span style={{ fontSize: "12px", fontWeight: 700, color: "#64748b", marginRight: "2px" }}>
+              Retainers:
+            </span>
+            {[
+              { id: "all", label: `All (${retainerSubCounts.all})` },
+              { id: "fixed", label: `Fixed (${retainerSubCounts.fixed})` },
+              { id: "variable", label: `Variable (${retainerSubCounts.variable})` },
+              { id: "no_end_date", label: `No end date (${retainerSubCounts.no_end_date})` },
+              { id: "ending_soon", label: `Ending soon (${retainerSubCounts.ending_soon})` },
+              { id: "no_renewal", label: `No renewal (${retainerSubCounts.no_renewal})` },
+              { id: "needs_attention", label: `Needs attention (${retainerSubCounts.needs_attention})` },
+            ].map((tab) => {
+              const isActive = retainerSubFilter === tab.id;
+              const isWarn = tab.id === "needs_attention" || tab.id === "ending_soon";
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setRetainerSubFilter(tab.id);
+                    setCurrentPage(1);
+                  }}
+                  style={{
+                    padding: "2px 9px",
+                    borderRadius: "14px",
+                    fontSize: "11.5px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    border: isActive
+                      ? `1px solid ${isWarn ? "#d97706" : "#0047AB"}`
+                      : `1px solid ${isWarn ? "#fde68a" : "#e2e8f0"}`,
+                    background: isActive
+                      ? (isWarn ? "#d97706" : "#0047AB")
+                      : (isWarn ? "#fffbeb" : "#f8fafc"),
+                    color: isActive
+                      ? "#ffffff"
+                      : (isWarn ? "#b45309" : "#475569"),
+                  }}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
       </div>
 
@@ -5499,6 +5811,29 @@ export default function PortalJobsView({
                               {job.projectRetainer || "Project"}
                             </span>
                           )}
+                          {(() => {
+                            const rMeta = retainerMetaByJob.get(job);
+                            const isFixedRet = isJobRetainerRecord(job) && !job.isVariableRetainer && !job.isVariableRetainerSeries;
+                            if (!isFixedRet || !rMeta?.cadence || rMeta.cadence.intervalMonths <= 1) return null;
+                            return (
+                              <span
+                                style={{
+                                  padding: "1px 6px",
+                                  borderRadius: "4px",
+                                  fontSize: "10.5px",
+                                  fontWeight: 600,
+                                  background: "#f0f9ff",
+                                  color: "#0369a1",
+                                  border: "1px solid #bae6fd",
+                                  whiteSpace: "nowrap",
+                                  display: "inline-block",
+                                }}
+                                title={`${rMeta.cadence.label} invoicing — revenue shown as monthly equivalent`}
+                              >
+                                {rMeta.cadence.intervalMonths === 3 ? "Quarterly inv." : `${rMeta.cadence.label} inv.`}
+                              </span>
+                            );
+                          })()}
                           {Boolean(data?.formOptions?.splitEnabled ?? data?.splitEnabled ?? false) && String(job.splitStr || "").trim().toLowerCase().startsWith("[split]") && (
                             <span
                               style={{
@@ -5527,22 +5862,95 @@ export default function PortalJobsView({
                         const commN = Number(commSummary?.totalUnweightedCommission) || 0;
                         const hasComm = Boolean(commSummary && (commSummary.agreementCount > 0 || commN > 0));
                         const canOpenComm = Boolean(!isSeniorRestricted && commissionsEnabled !== false && (dealTarget.jobId || dealTarget.retainerSeriesId));
-                        const isRet = String(job.projectRetainer || "").toLowerCase().includes("retainer");
-                        const rowLeftToInv = isConfirmed && jobComp ? Number(jobComp.leftToInvoice || 0) : 0;
+                        const isRet = isJobRetainerRecord(job);
+                        const isVarRet = Boolean(job.isVariableRetainer || job.isVariableRetainerSeries);
+                        const retMeta = isRet ? retainerMetaByJob.get(job) : null;
+                        const varRates = isVarRet ? retMeta?.varRates : null;
+                        const displayRevNum = varRates
+                          ? varRates.displayRevenue
+                          : (parseMoney(job.revenue, thousandsSeparator) || 0);
+                        const billing = isConfirmed && isRet && !isVarRet ? retMeta?.billing : null;
+                        const rowLeftToInv = isConfirmed && !isRet && jobComp ? Number(jobComp.leftToInvoice || 0) : 0;
                         const rowFullyInvoiced = Boolean(isConfirmed && !isRet && jobComp && jobComp.billableTotal > 0.01 && rowLeftToInv <= 0.01);
                         return (
                           <td
-                            data-sum-value={parseMoney(job.revenue, thousandsSeparator) || 0}
+                            data-sum-value={displayRevNum}
                             data-sum-currency={currencySymbol}
                             style={{ padding: "10px 8px", textAlign: "right", fontWeight: 700, color: "#0047AB", fontSize: "13.5px", overflow: "hidden", verticalAlign: "middle" }}
                           >
-                            <div>{formatGBP(job.revenue)}</div>
+                            <div>
+                              {formatGBP(displayRevNum)}
+                              {isRet && (
+                                <span style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginLeft: "2px" }}>
+                                  /mo
+                                </span>
+                              )}
+                            </div>
+                            {varRates?.isCurrentMonthOverride && Math.abs(varRates.displayRevenue - varRates.baseRevenue) > 0.005 && (
+                              <div
+                                style={{ fontSize: "10.5px", fontWeight: 500, color: "#64748b", marginTop: "1px" }}
+                                title={varRates.monthLabel ? `Override for ${varRates.monthLabel}` : "Current month override"}
+                              >
+                                Base: {formatGBP(varRates.baseRevenue)}/mo
+                              </div>
+                            )}
                             {isConfirmed && (parseMoney(job.rechargedExpenses, thousandsSeparator) || 0) > 0 && (
                               <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginTop: "2px" }}>
                                 + {formatGBP(job.rechargedExpenses)} recharged
                               </div>
                             )}
-                            {rowLeftToInv > 0.01 ? (
+                            {billing ? (
+                              <div style={{ marginTop: "3px", display: "flex", justifyContent: "flex-end", gap: "4px", flexWrap: "wrap" }}>
+                                {billing.overdueCount > 0 && (
+                                  <span
+                                    style={{
+                                      padding: "1px 6px",
+                                      borderRadius: "6px",
+                                      fontSize: "10px",
+                                      fontWeight: 600,
+                                      background: "#fef2f2",
+                                      color: "#b91c1c",
+                                      border: "1px solid #fecaca",
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    {billing.overdueCount} overdue
+                                  </span>
+                                )}
+                                {billing.overdueToSendCount > 0 && (
+                                  <span
+                                    style={{
+                                      padding: "1px 6px",
+                                      borderRadius: "6px",
+                                      fontSize: "10px",
+                                      fontWeight: 600,
+                                      background: "#fef3c7",
+                                      color: "#92400e",
+                                      border: "1px solid #fde68a",
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    {billing.overdueToSendCount} due to send
+                                  </span>
+                                )}
+                                {!billing.needsAttention && (billing.realCount > 0 || billing.placeholderCount > 0) && (
+                                  <span
+                                    style={{
+                                      padding: "1px 6px",
+                                      borderRadius: "6px",
+                                      fontSize: "10px",
+                                      fontWeight: 600,
+                                      background: "#dcfce7",
+                                      color: "#166534",
+                                      border: "1px solid #bbf7d0",
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    Up to date
+                                  </span>
+                                )}
+                              </div>
+                            ) : rowLeftToInv > 0.01 ? (
                               <div style={{ marginTop: "3px", display: "flex", justifyContent: "flex-end" }}>
                                 <span
                                   style={{
@@ -5637,17 +6045,38 @@ export default function PortalJobsView({
 
                       {/* Direct Costs */}
                       {(() => {
-                        const isRetDc = String(job.projectRetainer || "").toLowerCase().includes("retainer");
-                        const rowLeftToRec = isConfirmed && jobComp ? Number(jobComp.leftToReceive || 0) : 0;
+                        const isRetDc = isJobRetainerRecord(job);
+                        const isVarDc = Boolean(job.isVariableRetainer || job.isVariableRetainerSeries);
+                        const retMetaDc = isRetDc ? retainerMetaByJob.get(job) : null;
+                        const varRatesDc = isVarDc ? retMetaDc?.varRates : null;
+                        const displayDcNum = varRatesDc
+                          ? varRatesDc.displayDirectCosts
+                          : (parseMoney(job.directCosts, thousandsSeparator) || 0);
+                        const rowLeftToRec = isConfirmed && !isRetDc && jobComp ? Number(jobComp.leftToReceive || 0) : 0;
                         const rowDcBudget = isConfirmed && jobComp ? Number(jobComp.directCostsTotal || 0) : 0;
                         const rowFullyRec = Boolean(isConfirmed && !isRetDc && jobComp?.isCostsFullyReceived && rowDcBudget > 0.01);
                         return (
                           <td
-                            data-sum-value={parseMoney(job.directCosts, thousandsSeparator) || 0}
+                            data-sum-value={displayDcNum}
                             data-sum-currency={currencySymbol}
                             style={{ padding: "10px 8px", textAlign: "right", color: "#64748b", fontSize: "13.5px", overflow: "hidden", verticalAlign: "middle", whiteSpace: "nowrap" }}
                           >
-                            <div>{formatGBP(job.directCosts)}</div>
+                            <div>
+                              {formatGBP(displayDcNum)}
+                              {isRetDc && (
+                                <span style={{ fontSize: "11px", fontWeight: 500, color: "#94a3b8", marginLeft: "2px" }}>
+                                  /mo
+                                </span>
+                              )}
+                            </div>
+                            {varRatesDc?.isCurrentMonthOverride && Math.abs(varRatesDc.displayDirectCosts - varRatesDc.baseDirectCosts) > 0.005 && (
+                              <div
+                                style={{ fontSize: "10.5px", fontWeight: 500, color: "#94a3b8", marginTop: "1px" }}
+                                title={varRatesDc.monthLabel ? `Override for ${varRatesDc.monthLabel}` : "Current month override"}
+                              >
+                                Base: {formatGBP(varRatesDc.baseDirectCosts)}/mo
+                              </div>
+                            )}
                             {rowLeftToRec > 0.01 ? (
                               <div style={{ marginTop: "3px", display: "flex", justifyContent: "flex-end" }}>
                                 <span
@@ -5696,7 +6125,121 @@ export default function PortalJobsView({
 
                       {/* End Date */}
                       <td style={{ padding: "10px 6px", textAlign: "center", color: "#64748b", fontSize: "12px", whiteSpace: "nowrap", overflow: "hidden", verticalAlign: "middle" }}>
-                        {formatDateDMmmYy(job.endDate)}
+                        <div>{formatDateDMmmYy(job.endDate)}</div>
+                        {(() => {
+                          if (!isJobRetainerRecord(job)) return null;
+                          const rMeta = retainerMetaByJob.get(job);
+                          if (!rMeta) return null;
+                          const endingSoon = Boolean(rMeta.statusInfo?.isEndingSoon);
+                          const renewal = isConfirmed ? rMeta.renewal : null;
+                          if (!endingSoon && (!renewal || renewal.status === "ongoing")) return null;
+                          return (
+                            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "3px", marginTop: "3px" }}>
+                              {endingSoon && (
+                                <span
+                                  style={{
+                                    padding: "1px 6px",
+                                    borderRadius: "6px",
+                                    fontSize: "10px",
+                                    fontWeight: 600,
+                                    background: "#fef3c7",
+                                    color: "#92400e",
+                                    border: "1px solid #fde68a",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  Ending soon ({rMeta.statusInfo.daysUntilEnd}d)
+                                </span>
+                              )}
+                              {renewal?.status === "confirmed_renewal" && renewal.matchedJob && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleOpenEditJob(renewal.matchedJob);
+                                  }}
+                                  title={`Open renewal: ${renewal.matchedJob.jobName || ""}`}
+                                  style={{
+                                    padding: "1px 6px",
+                                    borderRadius: "6px",
+                                    fontSize: "10px",
+                                    fontWeight: 600,
+                                    background: "#dcfce7",
+                                    color: "#166534",
+                                    border: "1px solid #bbf7d0",
+                                    cursor: "pointer",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  Renewed
+                                </button>
+                              )}
+                              {renewal?.status === "in_pipeline" && renewal.matchedJob && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleOpenEditJob(renewal.matchedJob);
+                                  }}
+                                  title={`Open pipeline renewal: ${renewal.matchedJob.jobName || ""}`}
+                                  style={{
+                                    padding: "1px 6px",
+                                    borderRadius: "6px",
+                                    fontSize: "10px",
+                                    fontWeight: 600,
+                                    background: "#eff6ff",
+                                    color: "#1d4ed8",
+                                    border: "1px solid #bfdbfe",
+                                    cursor: "pointer",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  In pipeline ({formatLikelihood(renewal.matchedJob.likelihood) || "50%"})
+                                </button>
+                              )}
+                              {renewal?.status === "missing" && (
+                                <div style={{ display: "inline-flex", alignItems: "center", gap: "3px", flexWrap: "wrap", justifyContent: "center" }}>
+                                  <span
+                                    style={{
+                                      padding: "1px 6px",
+                                      borderRadius: "6px",
+                                      fontSize: "10px",
+                                      fontWeight: 600,
+                                      background: "#f1f5f9",
+                                      color: "#475569",
+                                      border: "1px solid #cbd5e1",
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    No renewal
+                                  </span>
+                                  {!isReadOnly && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        applyRenewalJob(job);
+                                      }}
+                                      style={{
+                                        padding: "1px 5px",
+                                        borderRadius: "6px",
+                                        fontSize: "10px",
+                                        fontWeight: 600,
+                                        background: "#ffffff",
+                                        color: "#0047AB",
+                                        border: "1px solid #bfdbfe",
+                                        cursor: "pointer",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      + Add renewal
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* Likelihood */}
@@ -6045,20 +6588,55 @@ export default function PortalJobsView({
                         const mCommAmt = Number(mComm?.totalUnweightedCommission) || 0;
                         const mHasComm = Boolean(mComm && (mComm.agreementCount > 0 || mCommAmt > 0));
                         const mCanOpenComm = Boolean(!isSeniorRestricted && commissionsEnabled !== false && (mDeal.jobId || mDeal.retainerSeriesId));
-                        const mIsRet = String(job.projectRetainer || "").toLowerCase().includes("retainer");
-                        const mLeftToInv = isConfirmed && jobComp ? Number(jobComp.leftToInvoice || 0) : 0;
+                        const mIsRet = isJobRetainerRecord(job);
+                        const mIsVarRet = Boolean(job.isVariableRetainer || job.isVariableRetainerSeries);
+                        const mRetMeta = mIsRet ? retainerMetaByJob.get(job) : null;
+                        const mVarRates = mIsVarRet ? mRetMeta?.varRates : null;
+                        const mDisplayRevNum = mVarRates
+                          ? mVarRates.displayRevenue
+                          : (parseMoney(job.revenue, thousandsSeparator) || 0);
+                        const mBilling = isConfirmed && mIsRet && !mIsVarRet ? mRetMeta?.billing : null;
+                        const mLeftToInv = isConfirmed && !mIsRet && jobComp ? Number(jobComp.leftToInvoice || 0) : 0;
                         const mFullyInvoiced = Boolean(isConfirmed && !mIsRet && jobComp && jobComp.billableTotal > 0.01 && mLeftToInv <= 0.01);
                         return (
                           <div style={{ textAlign: "right", flexShrink: 0 }}>
                             <div style={{ fontWeight: 700, color: "#0047AB", fontSize: "14px", fontVariantNumeric: "tabular-nums" }}>
-                              {formatGBP(job.revenue)}
+                              {formatGBP(mDisplayRevNum)}
+                              {mIsRet && (
+                                <span style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginLeft: "2px" }}>
+                                  /mo
+                                </span>
+                              )}
                             </div>
+                            {mVarRates?.isCurrentMonthOverride && Math.abs(mVarRates.displayRevenue - mVarRates.baseRevenue) > 0.005 && (
+                              <div style={{ fontSize: "10px", fontWeight: 500, color: "#64748b" }}>
+                                Base: {formatGBP(mVarRates.baseRevenue)}/mo
+                              </div>
+                            )}
                             {isConfirmed && (parseMoney(job.rechargedExpenses, thousandsSeparator) || 0) > 0 && (
                               <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b" }}>
                                 + {formatGBP(job.rechargedExpenses)} recharged
                               </div>
                             )}
-                            {mLeftToInv > 0.01 ? (
+                            {mBilling ? (
+                              <div style={{ marginTop: "3px", display: "flex", justifyContent: "flex-end", gap: "4px", flexWrap: "wrap" }}>
+                                {mBilling.overdueCount > 0 && (
+                                  <span style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "10px", fontWeight: 600, background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca", whiteSpace: "nowrap" }}>
+                                    {mBilling.overdueCount} overdue
+                                  </span>
+                                )}
+                                {mBilling.overdueToSendCount > 0 && (
+                                  <span style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "10px", fontWeight: 600, background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a", whiteSpace: "nowrap" }}>
+                                    {mBilling.overdueToSendCount} due to send
+                                  </span>
+                                )}
+                                {!mBilling.needsAttention && (mBilling.realCount > 0 || mBilling.placeholderCount > 0) && (
+                                  <span style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "10px", fontWeight: 600, background: "#dcfce7", color: "#166534", border: "1px solid #bbf7d0", whiteSpace: "nowrap" }}>
+                                    Up to date
+                                  </span>
+                                )}
+                              </div>
+                            ) : mLeftToInv > 0.01 ? (
                               <div style={{ marginTop: "3px", display: "flex", justifyContent: "flex-end" }}>
                                 <span
                                   style={{
@@ -6214,6 +6792,27 @@ export default function PortalJobsView({
                             {job.projectRetainer || "Project"}
                           </span>
                         )}
+                        {(() => {
+                          const mRMeta = retainerMetaByJob.get(job);
+                          const mIsFixedRet = isJobRetainerRecord(job) && !job.isVariableRetainer && !job.isVariableRetainerSeries;
+                          if (!mIsFixedRet || !mRMeta?.cadence || mRMeta.cadence.intervalMonths <= 1) return null;
+                          return (
+                            <span
+                              style={{
+                                padding: "1px 6px",
+                                borderRadius: "4px",
+                                fontSize: "10px",
+                                fontWeight: 600,
+                                background: "#f0f9ff",
+                                color: "#0369a1",
+                                border: "1px solid #bae6fd",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {mRMeta.cadence.intervalMonths === 3 ? "Quarterly inv." : `${mRMeta.cadence.label} inv.`}
+                            </span>
+                          );
+                        })()}
                         {Boolean(data?.formOptions?.splitEnabled ?? data?.splitEnabled ?? false) && String(job.splitStr || "").trim().toLowerCase().startsWith("[split]") && (
                           <span
                             style={{
@@ -6244,10 +6843,30 @@ export default function PortalJobsView({
                       </div>
 
                       <div style={{ fontSize: "12px", color: "#64748b", fontVariantNumeric: "tabular-nums", textAlign: "right" }}>
-                        <div>Direct costs: <strong style={{ color: "#334155" }}>{formatGBP(job.directCosts)}</strong></div>
                         {(() => {
-                          const mIsRetDc = String(job.projectRetainer || "").toLowerCase().includes("retainer");
-                          const mLeftToRec = isConfirmed && jobComp ? Number(jobComp.leftToReceive || 0) : 0;
+                          const mIsRetDc = isJobRetainerRecord(job);
+                          const mIsVarDc = Boolean(job.isVariableRetainer || job.isVariableRetainerSeries);
+                          const mRetMetaDc = mIsRetDc ? retainerMetaByJob.get(job) : null;
+                          const mVarRatesDc = mIsVarDc ? mRetMetaDc?.varRates : null;
+                          const mDisplayDcNum = mVarRatesDc
+                            ? mVarRatesDc.displayDirectCosts
+                            : (parseMoney(job.directCosts, thousandsSeparator) || 0);
+                          return (
+                            <>
+                              <div>
+                                Direct costs: <strong style={{ color: "#334155" }}>{formatGBP(mDisplayDcNum)}{mIsRetDc ? "/mo" : ""}</strong>
+                              </div>
+                              {mVarRatesDc?.isCurrentMonthOverride && Math.abs(mVarRatesDc.displayDirectCosts - mVarRatesDc.baseDirectCosts) > 0.005 && (
+                                <div style={{ fontSize: "10px", color: "#94a3b8" }}>
+                                  Base: {formatGBP(mVarRatesDc.baseDirectCosts)}/mo
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
+                        {(() => {
+                          const mIsRetDc = isJobRetainerRecord(job);
+                          const mLeftToRec = isConfirmed && !mIsRetDc && jobComp ? Number(jobComp.leftToReceive || 0) : 0;
                           const mDcBudget = isConfirmed && jobComp ? Number(jobComp.directCostsTotal || 0) : 0;
                           const mFullyRec = Boolean(isConfirmed && !mIsRetDc && jobComp?.isCostsFullyReceived && mDcBudget > 0.01);
                           if (mLeftToRec > 0.01) {
@@ -6309,6 +6928,58 @@ export default function PortalJobsView({
                             </span>
                           </>
                         )}
+                        {(() => {
+                          if (!isJobRetainerRecord(job)) return null;
+                          const mMeta = retainerMetaByJob.get(job);
+                          if (!mMeta) return null;
+                          const mEndingSoon = Boolean(mMeta.statusInfo?.isEndingSoon);
+                          const mRenewal = isConfirmed ? mMeta.renewal : null;
+                          return (
+                            <>
+                              {mEndingSoon && (
+                                <span style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "10px", fontWeight: 600, background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a", whiteSpace: "nowrap" }}>
+                                  Ending soon ({mMeta.statusInfo.daysUntilEnd}d)
+                                </span>
+                              )}
+                              {mRenewal?.status === "confirmed_renewal" && mRenewal.matchedJob && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleOpenEditJob(mRenewal.matchedJob);
+                                  }}
+                                  style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "10px", fontWeight: 600, background: "#dcfce7", color: "#166534", border: "1px solid #bbf7d0", cursor: "pointer", whiteSpace: "nowrap" }}
+                                >
+                                  Renewed
+                                </button>
+                              )}
+                              {mRenewal?.status === "in_pipeline" && mRenewal.matchedJob && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleOpenEditJob(mRenewal.matchedJob);
+                                  }}
+                                  style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "10px", fontWeight: 600, background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe", cursor: "pointer", whiteSpace: "nowrap" }}
+                                >
+                                  In pipeline ({formatLikelihood(mRenewal.matchedJob.likelihood) || "50%"})
+                                </button>
+                              )}
+                              {mRenewal?.status === "missing" && !isReadOnly && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    applyRenewalJob(job);
+                                  }}
+                                  style={{ padding: "1px 5px", borderRadius: "6px", fontSize: "10px", fontWeight: 600, background: "#ffffff", color: "#0047AB", border: "1px solid #bfdbfe", cursor: "pointer", whiteSpace: "nowrap" }}
+                                >
+                                  + Add renewal
+                                </button>
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
 
                       <PulseNoteTrigger
@@ -6909,6 +7580,58 @@ export default function PortalJobsView({
                           </label>
                         </div>
                       ) : null}
+                      {editingJob.projectRetainer === "Retainer" &&
+                        !editingJob.isVariableRetainer &&
+                        !editingJob.isVariableRetainerSeries &&
+                        !(isPersistedEditingJob && editingJob.originalIsVariableRetainer) && (() => {
+                          const hasRealInvForFreq = Boolean(
+                            isPersistedEditingJob &&
+                            editingJob.type === "Confirmed" &&
+                            (editingJob.invoices || []).some((inv) => {
+                              const r = String(inv?.ref || "").trim();
+                              const st = String(inv?.status || "").trim().toLowerCase();
+                              return (r && !isPlaceholderInvoice(r, st)) || st.includes("sent") || st.includes("paid");
+                            })
+                          );
+                          const freqDisabled = Boolean(isReadOnly || hasRealInvForFreq);
+                          return (
+                            <div style={{ marginTop: "8px" }}>
+                              <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "3px" }}>
+                                Invoicing frequency
+                              </label>
+                              <select
+                                value={editingJob.invoiceFrequency === "quarterly" ? "quarterly" : "monthly"}
+                                disabled={freqDisabled}
+                                title={hasRealInvForFreq ? "Invoicing frequency cannot be changed after real invoices have been recorded on this retainer." : undefined}
+                                onChange={(e) => {
+                                  if (freqDisabled) return;
+                                  setEditingJob({
+                                    ...editingJob,
+                                    invoiceFrequency: e.target.value === "quarterly" ? "quarterly" : "monthly",
+                                  });
+                                }}
+                                style={{
+                                  ...formSelectStyle,
+                                  padding: "4px 8px",
+                                  fontSize: "12px",
+                                  ...(freqDisabled ? { cursor: "not-allowed", backgroundColor: "#f8fafc", opacity: 0.78 } : {}),
+                                }}
+                              >
+                                <option value="monthly">Monthly</option>
+                                <option value="quarterly">Quarterly</option>
+                              </select>
+                              {hasRealInvForFreq ? (
+                                <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "3px", lineHeight: 1.35 }}>
+                                  Locked because real invoices have already been recorded.
+                                </div>
+                              ) : editingJob.invoiceFrequency === "quarterly" ? (
+                                <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "3px", lineHeight: 1.35 }}>
+                                  Quarterly invoices bill 3 × monthly revenue every 3 months. Always enter revenue as monthly.
+                                </div>
+                              ) : null}
+                            </div>
+                          );
+                        })()}
                     </div>
                     <div title={crmLockedTooltip}>
                       <label style={formLabelStyle} title="Compulsory field">Status *</label>
@@ -7491,6 +8214,148 @@ export default function PortalJobsView({
                             Base monthly forecast for uninvoiced future months
                           </div>
                         ) : null}
+                        {!isReadOnly &&
+                          isPersistedEditingJob &&
+                          editingJob.type === "Confirmed" &&
+                          isRetainerRow3 &&
+                          !isVarRetainerRow3 && (() => {
+                            const hasRealSentOrPaidInv = (editingJob.invoices || []).some((inv) => {
+                              const r = String(inv?.ref || "").trim();
+                              const st = String(inv?.status || "").trim().toLowerCase();
+                              return (r && !isPlaceholderInvoice(r, st)) || st.includes("sent") || st.includes("paid");
+                            });
+                            return (
+                              <div style={{ marginTop: "6px" }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                  {hasRealSentOrPaidInv && (
+                                    <span style={{ fontSize: "11px", color: "#64748b" }}>
+                                      Past sent or paid invoices remain unchanged.
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSplitError("");
+                                      setSplitPanelOpen((open) => {
+                                        const next = !open;
+                                        if (next && !splitMonth) {
+                                          const baseYm = String(todayYmd || "").slice(0, 7);
+                                          setSplitMonth(baseYm);
+                                        }
+                                        return next;
+                                      });
+                                    }}
+                                    style={{
+                                      background: splitPanelOpen ? "#eff6ff" : "#f8fafc",
+                                      border: "1px solid #bfdbfe",
+                                      color: "#0047AB",
+                                      fontSize: "11px",
+                                      fontWeight: 600,
+                                      padding: "2px 8px",
+                                      borderRadius: "5px",
+                                      cursor: "pointer",
+                                    }}
+                                  >
+                                    {splitPanelOpen ? "Hide split" : "Split retainer from month…"}
+                                  </button>
+                                </div>
+                                {splitPanelOpen && (
+                                  <div
+                                    style={{
+                                      marginTop: "8px",
+                                      padding: "10px",
+                                      borderRadius: "6px",
+                                      border: "1px solid #bfdbfe",
+                                      background: "#f8fafc",
+                                      display: "flex",
+                                      flexDirection: "column",
+                                      gap: "8px",
+                                    }}
+                                  >
+                                    <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#0f172a" }}>
+                                      Split retainer fee from a chosen month
+                                    </div>
+                                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", alignItems: "end" }}>
+                                      <div>
+                                        <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "3px" }}>
+                                          Effective from month
+                                        </label>
+                                        <input
+                                          type="month"
+                                          min={MIN_INPUT_MONTH}
+                                          max={MAX_INPUT_MONTH}
+                                          value={splitMonth}
+                                          disabled={splitSaving}
+                                          onChange={(e) => setSplitMonth(e.target.value)}
+                                          style={{ ...formInputStyle, padding: "5px 8px", fontSize: "12px" }}
+                                        />
+                                      </div>
+                                      <div>
+                                        <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "3px" }}>
+                                          New monthly revenue (excl. VAT)
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={splitNewAmount}
+                                          disabled={splitSaving}
+                                          placeholder={editingJob.revenue || "0.00"}
+                                          onChange={(e) => setSplitNewAmount(e.target.value)}
+                                          style={{ ...formInputStyle, padding: "5px 8px", fontSize: "12px" }}
+                                        />
+                                      </div>
+                                    </div>
+                                    {splitError && (
+                                      <div style={{ fontSize: "11px", color: "#b91c1c", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "4px", padding: "6px 8px" }}>
+                                        {splitError}
+                                      </div>
+                                    )}
+                                    <div style={{ display: "flex", justifyContent: "flex-end", gap: "6px" }}>
+                                      <button
+                                        type="button"
+                                        disabled={splitSaving}
+                                        onClick={() => {
+                                          setSplitPanelOpen(false);
+                                          setSplitError("");
+                                        }}
+                                        style={{
+                                          padding: "4px 10px",
+                                          borderRadius: "5px",
+                                          border: "1px solid #cbd5e1",
+                                          background: "#ffffff",
+                                          color: "#475569",
+                                          fontSize: "11.5px",
+                                          fontWeight: 600,
+                                          cursor: splitSaving ? "not-allowed" : "pointer",
+                                        }}
+                                      >
+                                        Cancel
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={splitSaving}
+                                        onClick={handleSplitFixedRetainer}
+                                        style={{
+                                          padding: "4px 12px",
+                                          borderRadius: "5px",
+                                          border: "none",
+                                          background: "#0047AB",
+                                          color: "#ffffff",
+                                          fontSize: "11.5px",
+                                          fontWeight: 600,
+                                          cursor: splitSaving ? "not-allowed" : "pointer",
+                                          display: "inline-flex",
+                                          alignItems: "center",
+                                          gap: "5px",
+                                        }}
+                                      >
+                                        {splitSaving ? <><Spinner size={12} color="#ffffff" style={{ marginRight: 0 }} /> Applying…</> : "Apply split"}
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                         {editingJobInvoiceMatchInfo?.isConfirmed && !editingJobInvoiceMatchInfo.isRetainer && !editingJobInvoiceMatchInfo.isVariableRetainer && (
                           editingJobInvoiceMatchInfo.liveComp.leftToInvoice > 0.01 ||
                           (editingJobInvoiceMatchInfo.matchInvoicedTarget && !stdRevDisabled)
@@ -7930,7 +8795,10 @@ export default function PortalJobsView({
                         </div>
 
                         {showVarMonthlyForecasts && (
-                          <div style={{ maxHeight: "280px", overflowY: "auto", overflowX: "auto", maxWidth: "100%", border: "1px solid #e2e8f0", borderRadius: "6px", background: "#ffffff" }}>
+                          <div
+                            ref={varForecastScrollRef}
+                            style={{ maxHeight: "280px", overflowY: "auto", overflowX: "auto", maxWidth: "100%", border: "1px solid #e2e8f0", borderRadius: "6px", background: "#ffffff" }}
+                          >
                             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
                               <thead>
                                 <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#64748b", textAlign: "left" }}>
@@ -7953,6 +8821,7 @@ export default function PortalJobsView({
                               <tbody>
                                 {monthForecasts.map((mf) => {
                                   const isOverridden = Boolean(mf.isRevOverridden || mf.isDcOverridden);
+                                  const isCurMonthRow = Boolean(mf.monthKey && mf.monthKey === String(todayYmd || "").slice(0, 7));
                                   const stLabel = mf.invoiced ? "Invoiced" : (isOverridden ? "Overridden" : "Base forecast");
                                   const stStyle = mf.invoiced
                                     ? { background: "#dcfce7", color: "#166534", border: "1px solid #bbf7d0" }
@@ -7961,7 +8830,14 @@ export default function PortalJobsView({
                                       : { background: "#f1f5f9", color: "#475569", border: "1px solid #e2e8f0" };
                                   const monthTabName = String(editingJob.type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
                                   return (
-                                    <tr key={mf.rowNumber} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                                    <tr
+                                      key={mf.rowNumber}
+                                      data-current-month={isCurMonthRow ? "true" : undefined}
+                                      style={{
+                                        borderBottom: "1px solid #f1f5f9",
+                                        ...(isCurMonthRow ? { background: "#eff6ff" } : {}),
+                                      }}
+                                    >
                                       <td style={{ padding: "6px 8px", fontWeight: 600, color: "#1e293b", whiteSpace: "nowrap" }}>
                                         {mf.monthLabel}
                                       </td>
@@ -8483,7 +9359,7 @@ export default function PortalJobsView({
                     const pipelineInvSummaryText = modalHasRealOrManualInvs
                       ? `${realOrManualInvCount} ${realOrManualInvCount === 1 ? "entry" : "entries"} added${pipelineRetainerRecurrenceText ? ` · ${pipelineRetainerRecurrenceText}` : ""}`
                       : isPipelineFixedRetainerModal
-                        ? `${formatGBP(effectiveModalRevNum)}/month · Day ${effInvDay} · ${effInvDays} days${pipelineRetainerRecurrenceText ? ` · ${pipelineRetainerRecurrenceText}` : ""}`
+                        ? `${formatGBP(effectiveModalRevNum)}/month · ${editingJob?.invoiceFrequency === "quarterly" ? "Quarterly invoicing" : `Day ${effInvDay}`} · ${effInvDays} days${pipelineRetainerRecurrenceText ? ` · ${pipelineRetainerRecurrenceText}` : ""}`
                         : `${formatGBP(effectiveModalRevNum)} · ${clientPlaceholderDefaults.invoiceLogicMode} · ${effInvDays} days`;
 
                     const pipelineExpSummaryText = modalHasRealOrManualExps
@@ -8651,31 +9527,88 @@ export default function PortalJobsView({
                                   </span>
                                 )}
                               </h4>
-                              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                                {editingJob.isVariableRetainerSeries && Array.isArray(editingJob.varMonthForecasts) && editingJob.varMonthForecasts.length > 0 && (
-                                  <select
-                                    value={varItemMonthFilter}
-                                    onChange={(e) => setVarItemMonthFilter(e.target.value)}
-                                    disabled={false}
-                                    aria-label="Filter invoices by month"
-                                    style={{
-                                      ...formSelectStyle,
-                                      width: "auto",
-                                      minWidth: "125px",
-                                      padding: "3px 8px",
-                                      fontSize: "11.5px",
-                                      fontWeight: 600,
-                                    }}
-                                  >
-                                    <option value="all">All months</option>
-                                    {editingJob.varMonthForecasts.map((mf) => (
-                                      <option key={mf.rowNumber} value={String(mf.rowNumber)}>
-                                        {mf.monthLabel}
-                                      </option>
-                                    ))}
-                                  </select>
-                                )}
-                                {!isReadOnly && hasAccounting && editingJob.type === "Confirmed" && (
+                              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                {editingJob.isVariableRetainerSeries && Array.isArray(editingJob.varMonthForecasts) && editingJob.varMonthForecasts.length > 0 && (() => {
+                                  const curYm = String(todayYmd || "").slice(0, 7);
+                                  const curMonthEntry = editingJob.varMonthForecasts.find((mf) => mf.monthKey === curYm) || null;
+                                  const isCurActive = Boolean(curMonthEntry && String(varItemMonthFilter) === String(curMonthEntry.rowNumber));
+                                  return (
+                                    <>
+                                      {curMonthEntry && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setVarItemMonthFilter(isCurActive ? "all" : String(curMonthEntry.rowNumber))}
+                                          style={{
+                                            padding: "3px 8px",
+                                            borderRadius: "5px",
+                                            border: isCurActive ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                                            background: isCurActive ? "#eff6ff" : "#ffffff",
+                                            color: isCurActive ? "#0047AB" : "#475569",
+                                            fontSize: "11px",
+                                            fontWeight: 600,
+                                            cursor: "pointer",
+                                          }}
+                                        >
+                                          {isCurActive ? "All months" : "Current month"}
+                                        </button>
+                                      )}
+                                      <select
+                                        value={varItemMonthFilter}
+                                        onChange={(e) => setVarItemMonthFilter(e.target.value)}
+                                        disabled={false}
+                                        aria-label="Filter invoices by month"
+                                        style={{
+                                          ...formSelectStyle,
+                                          width: "auto",
+                                          minWidth: "125px",
+                                          padding: "3px 8px",
+                                          fontSize: "11.5px",
+                                          fontWeight: 600,
+                                        }}
+                                      >
+                                        <option value="all">All months</option>
+                                        {editingJob.varMonthForecasts.map((mf) => (
+                                          <option key={mf.rowNumber} value={String(mf.rowNumber)}>
+                                            {mf.monthLabel}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </>
+                                  );
+                                })()}
+                                {!isReadOnly &&
+                                  isPersistedEditingJob &&
+                                  editingJob.type === "Confirmed" &&
+                                  String(editingJob.projectRetainer || "").toLowerCase() === "retainer" &&
+                                  !editingJob.isVariableRetainerSeries && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSendDatesTarget({
+                                          clientId,
+                                          clientName,
+                                          client: editingJob.client || "",
+                                          jobName: editingJob.jobName || "",
+                                          rowNumber: editingJob.rowNumber,
+                                          jobUuid: editingJob.jobUuid || null,
+                                          retainerSeriesId: editingJob.retainerSeriesId || null,
+                                        })
+                                      }
+                                      style={{
+                                        background: "#f8fafc",
+                                        border: "1px solid #cbd5e1",
+                                        color: "#334155",
+                                        fontSize: "11px",
+                                        fontWeight: 600,
+                                        padding: "4px 10px",
+                                        borderRadius: "5px",
+                                        cursor: "pointer",
+                                      }}
+                                    >
+                                      Change send dates
+                                    </button>
+                                  )}
+                                {!isReadOnly && canManageAdvanced && hasAccounting && editingJob.type === "Confirmed" && (
                                   <button
                                     type="button"
                                     onClick={() => isPersistedEditingJob && setAssignModalType("invoice")}
@@ -8740,7 +9673,9 @@ export default function PortalJobsView({
                                   </div>
                                   <div style={{ fontSize: "11.5px", color: "#64748b" }}>
                                     {isPipelineFixedRetainerModal
-                                      ? `Monthly on day ${effInvDay}`
+                                      ? (editingJob?.invoiceFrequency === "quarterly"
+                                        ? `Quarterly invoicing on day ${effInvDay} (bills 3 × monthly revenue)`
+                                        : `Monthly on day ${effInvDay}`)
                                       : `Project schedule rule: ${clientPlaceholderDefaults.invoiceLogicMode}`}
                                   </div>
                                   <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
@@ -9001,7 +9936,7 @@ export default function PortalJobsView({
                                   <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
                                     Total: {currencySymbol}{formatSummaryNum(inv.totalAmount)}
                                   </div>
-                                  {!isReadOnly && (() => {
+                                  {!isReadOnly && canManageAdvanced && (() => {
                                     const compIdx = inv.receivedTranches?.[0]?.originalIndex ?? inv.balanceTranche?.originalIndex ?? 0;
                                     const firstSlot = (editingJob.invoices || [])[compIdx] || {};
                                     return (
@@ -9442,7 +10377,7 @@ export default function PortalJobsView({
                                 <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
                                   Total: {currencySymbol}{formatSummaryNum(parseMoney(inv.amount, thousandsSeparator))}
                                 </div>
-                                {!isReadOnly && (
+                                {!isReadOnly && (!isLocked || canManageAdvanced) && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -9959,31 +10894,56 @@ export default function PortalJobsView({
                                     </span>
                                   )}
                                 </h4>
-                                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                                  {editingJob.isVariableRetainerSeries && Array.isArray(editingJob.varMonthForecasts) && editingJob.varMonthForecasts.length > 0 && (
-                                    <select
-                                      value={varItemMonthFilter}
-                                      onChange={(e) => setVarItemMonthFilter(e.target.value)}
-                                      disabled={false}
-                                      aria-label="Filter direct expenses by month"
-                                      style={{
-                                        ...formSelectStyle,
-                                        width: "auto",
-                                        minWidth: "125px",
-                                        padding: "3px 8px",
-                                        fontSize: "11.5px",
-                                        fontWeight: 600,
-                                      }}
-                                    >
-                                      <option value="all">All months</option>
-                                      {editingJob.varMonthForecasts.map((mf) => (
-                                        <option key={mf.rowNumber} value={String(mf.rowNumber)}>
-                                          {mf.monthLabel}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  )}
-                                  {!isReadOnly && hasAccounting && editingJob.type === "Confirmed" && (
+                                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                  {editingJob.isVariableRetainerSeries && Array.isArray(editingJob.varMonthForecasts) && editingJob.varMonthForecasts.length > 0 && (() => {
+                                    const curYm = String(todayYmd || "").slice(0, 7);
+                                    const curMonthEntry = editingJob.varMonthForecasts.find((mf) => mf.monthKey === curYm) || null;
+                                    const isCurActive = Boolean(curMonthEntry && String(varItemMonthFilter) === String(curMonthEntry.rowNumber));
+                                    return (
+                                      <>
+                                        {curMonthEntry && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setVarItemMonthFilter(isCurActive ? "all" : String(curMonthEntry.rowNumber))}
+                                            style={{
+                                              padding: "3px 8px",
+                                              borderRadius: "5px",
+                                              border: isCurActive ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                                              background: isCurActive ? "#eff6ff" : "#ffffff",
+                                              color: isCurActive ? "#0047AB" : "#475569",
+                                              fontSize: "11px",
+                                              fontWeight: 600,
+                                              cursor: "pointer",
+                                            }}
+                                          >
+                                            {isCurActive ? "All months" : "Current month"}
+                                          </button>
+                                        )}
+                                        <select
+                                          value={varItemMonthFilter}
+                                          onChange={(e) => setVarItemMonthFilter(e.target.value)}
+                                          disabled={false}
+                                          aria-label="Filter direct expenses by month"
+                                          style={{
+                                            ...formSelectStyle,
+                                            width: "auto",
+                                            minWidth: "125px",
+                                            padding: "3px 8px",
+                                            fontSize: "11.5px",
+                                            fontWeight: 600,
+                                          }}
+                                        >
+                                          <option value="all">All months</option>
+                                          {editingJob.varMonthForecasts.map((mf) => (
+                                            <option key={mf.rowNumber} value={String(mf.rowNumber)}>
+                                              {mf.monthLabel}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </>
+                                    );
+                                  })()}
+                                  {!isReadOnly && canManageAdvanced && hasAccounting && editingJob.type === "Confirmed" && (
                                     <button
                                       type="button"
                                       onClick={() => isPersistedEditingJob && setAssignModalType("directCost")}
@@ -10332,7 +11292,7 @@ export default function PortalJobsView({
                                   <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
                                     Total: {currencySymbol}{formatSummaryNum(exp.totalAmount)}
                                   </div>
-                                  {!isReadOnly && (() => {
+                                  {!isReadOnly && canManageAdvanced && (() => {
                                     const compIdx = exp.paidTranches?.[0]?.originalIndex ?? exp.balanceTranche?.originalIndex ?? 0;
                                     const firstSlot = (editingJob.directExpenses || [])[compIdx] || {};
                                     const slotIndices = [
@@ -10803,7 +11763,7 @@ export default function PortalJobsView({
                                 <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
                                   Total: {currencySymbol}{formatSummaryNum(parseMoney(exp.amount, thousandsSeparator))}
                                 </div>
-                                {!isReadOnly && (
+                                {!isReadOnly && (!isActual || canManageAdvanced) && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -12189,6 +13149,20 @@ export default function PortalJobsView({
           }}
         />
       )}
+
+      <RetainerChangeSendDatesModal
+        isOpen={Boolean(sendDatesTarget)}
+        target={sendDatesTarget}
+        clientId={clientId || ""}
+        user={user}
+        usePortalApi={true}
+        onClose={() => setSendDatesTarget(null)}
+        onUpdated={async () => {
+          setSendDatesTarget(null);
+          setEditingJob(null);
+          if (onRefresh) await onRefresh();
+        }}
+      />
 
       <RoleModalExtensionsHost
         crmUnlockPrompt={crmUnlockPrompt}

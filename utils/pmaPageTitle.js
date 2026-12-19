@@ -106,7 +106,7 @@ export function getPmaPageTitle({
     case "invoices":
       return "PMA - Invoices";
     case "retainers":
-      return "PMA - Retainers";
+      return "PMA - Jobs";
     case "salaries":
       return "PMA - Salaries";
     case "commissions":

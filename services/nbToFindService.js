@@ -115,10 +115,14 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
     let usedRelReads = false;
     let relBundleRef = null;
     let dash88Row = null;
+    let dash4Row = null;
+    let dash5Row = null;
+    let dash4SheetRow = null;
+    let dash5SheetRow = null;
 
     if (useRelReads && sbCtx?.clientId) {
       const sbAdmin = getSupabaseAdmin();
-      const [keyInfoOrBatch, relBundle, dash88Res] = await Promise.all([
+      const [keyInfoOrBatch, relBundle, dashRowsRes] = await Promise.all([
         (useRelFinReads || isPureRel)
           ? loadRelationalKeyInfoContext(sbCtx).catch(() => null)
           : getSheetsClient().then((sheets) =>
@@ -134,15 +138,18 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
         sbAdmin
           ? sbAdmin
               .from("pulse_financial_statements")
-              .select("fy1_months, fy2_months, fy3_months, fy_months_by_index")
+              .select("row_index, fy1_months, fy2_months, fy3_months, fy_months_by_index")
               .eq("client_id", sbCtx.clientId)
               .eq("statement_type", "dashboard")
-              .eq("row_index", 88)
-              .maybeSingle()
-          : Promise.resolve({ data: null }),
+              .in("row_index", [4, 5, 88])
+              .limit(3)
+          : Promise.resolve({ data: [] }),
       ]);
       relBundleRef = relBundle;
-      dash88Row = dash88Res?.data || null;
+      const dashRows = Array.isArray(dashRowsRes?.data) ? dashRowsRes.data : [];
+      dash88Row = dashRows.find((r) => r?.row_index === 88) || null;
+      dash4Row = dashRows.find((r) => r?.row_index === 4) || null;
+      dash5Row = dashRows.find((r) => r?.row_index === 5) || null;
       if (keyInfoOrBatch && !keyInfoOrBatch.data) {
         keyInfoB15 = String(keyInfoOrBatch.revenueFocus || "").trim();
         currencyRows = [
@@ -160,8 +167,8 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
       if (relBundle?.nbRecord?.reconciled_rollups?._nbMeta || (isPureRel && relBundle)) {
         usedRelReads = true;
         const nbState = reconstructRelationalTabFromBundle(relBundle, "NBtoFind");
-        rows = sliceRelationalTabValues(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 47, formatted: true });
-        gridRowData = buildRelationalSheetRowData(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 47, notesOnly: false });
+        rows = sliceRelationalTabValues(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 49, formatted: true });
+        gridRowData = buildRelationalSheetRowData(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 49, notesOnly: false });
         if (isPureRel && (!rows[0] || !rows[0].slice(6).some((v) => String(v || "").trim()))) {
           const tki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
           const fyMonths = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
@@ -188,10 +195,11 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
           return await sheets.spreadsheets.values.batchGet({
             spreadsheetId: cleanClientId,
             ranges: [
-              "NBtoFind!A1:AV25",
+              "NBtoFind!A1:AX25",
               "KeyInfo!B15",
               "KeyInfo!C4:D5",
               "KeyInfo!D8",
+              "Dashboard!A4:AX5",
             ],
             valueRenderOption: "FORMATTED_VALUE",
           });
@@ -199,7 +207,7 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
         withRetry(async () => {
           return await sheets.spreadsheets.get({
             spreadsheetId: cleanClientId,
-            ranges: ["NBtoFind!A1:AV25"],
+            ranges: ["NBtoFind!A1:AX25"],
             fields: "sheets.data.rowData.values(formattedValue,note)",
           });
         }),
@@ -211,6 +219,9 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
       keyInfoB15 = String(valueRanges[1]?.values?.[0]?.[0] || "").trim();
       currencyRows = valueRanges[2]?.values || [];
       keyInfoD8 = String(valueRanges[3]?.values?.[0]?.[0] || "").trim();
+      const dashSheetVals = valueRanges[4]?.values || [];
+      dash4SheetRow = dashSheetVals[0] || null;
+      dash5SheetRow = dashSheetVals[1] || null;
     }
 
       const rawCurrencySymbol = String(currencyRows?.[0]?.[1] || (currencyRows?.[0]?.[0] && currencyRows?.[0]?.[0] !== "Tracker currency" ? currencyRows?.[0]?.[0] : "") || "£").trim() || "£";
@@ -300,6 +311,25 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
         fy.fyStartYm = monthCols[0]?.isoMonth || "";
       });
 
+      // If any FY header label is still a generic fallback (e.g. "FY3") while siblings use "FY26"/"FY27",
+      // derive the matching two-digit FY label from the FY end month (monthCols[11].isoMonth).
+      const hasTwoDigitFySibling = fyConfigs.some((f) => /^FY\s*\d{2}$/i.test(String(f.label || "").trim()));
+      const hasSplitFySibling = fyConfigs.some((f) => /^FY\s*\d{2}\/\d{2}$/i.test(String(f.label || "").trim()));
+      if (hasTwoDigitFySibling || hasSplitFySibling) {
+        fyConfigs.forEach((fy) => {
+          if (!/^FY[123]$/i.test(String(fy.label || "").trim())) return;
+          const endIso = fy.monthCols?.[11]?.isoMonth || "";
+          const startIso = fy.monthCols?.[0]?.isoMonth || "";
+          const endMatch = /^(\d{4})-/.exec(endIso);
+          const startMatch = /^(\d{4})-/.exec(startIso);
+          if (hasSplitFySibling && startMatch && endMatch) {
+            fy.label = `FY ${startMatch[1].slice(2)}/${endMatch[1].slice(2)}`;
+          } else if (hasTwoDigitFySibling && endMatch) {
+            fy.label = `FY${endMatch[1].slice(2)}`;
+          }
+        });
+      }
+
       // Extract cell A9 (Use targets?), cell A12 (Use budget for income targets?) and cell A21 (NB direct costs as a percentage?)
       const cellA9 = String(rows[8]?.[0] || "").trim(); // Row 9, index 8
       const cellA12 = String(rows[11]?.[0] || "").trim(); // Row 12, index 11
@@ -347,7 +377,20 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
             value: r[m.colIdx] || "",
             note: rGrid[m.colIdx]?.note || "",
           }));
-          const total = r[fy.totalCol] || "£0";
+          const rawTotal = String(r[fy.totalCol] ?? "").trim();
+          let total = rawTotal;
+          if (!total) {
+            let sum = 0;
+            let hasAny = false;
+            months.forEach((mObj) => {
+              const n = parseFiniteTargetNumber(mObj.value);
+              if (n !== null) {
+                sum += n;
+                hasAny = true;
+              }
+            });
+            total = hasAny ? formatNbAmtLocal_(sum) : `${currencySymbol}0`;
+          }
           result[fy.id] = { label, months, total };
         });
 
@@ -438,6 +481,61 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
         row25.fyData[fy.id] = { label: row25Label, months };
       });
 
+      const extractStmtBandVal_ = (stmtRow, sheetRowArr, fIdx, colIdx, mIdx) => {
+        if (stmtRow) {
+          const byIdx = stmtRow.fy_months_by_index;
+          if (byIdx && typeof byIdx === "object" && !Array.isArray(byIdx) && Array.isArray(byIdx[String(fIdx)])) {
+            const num = parseFiniteTargetNumber(byIdx[String(fIdx)][mIdx]);
+            if (num !== null) return num;
+          }
+          const bands = [stmtRow.fy1_months, stmtRow.fy2_months, stmtRow.fy3_months];
+          const bandArr = bands[fIdx];
+          if (Array.isArray(bandArr)) {
+            const num = parseFiniteTargetNumber(bandArr[mIdx]);
+            if (num !== null) return num;
+          }
+        }
+        if (Array.isArray(sheetRowArr)) {
+          const num = parseFiniteTargetNumber(sheetRowArr[colIdx]);
+          if (num !== null) return num;
+        }
+        return null;
+      };
+
+      const confirmedAndPipeline = {
+        label: "Confirmed & weighted pipeline",
+        fyData: {},
+      };
+      fyConfigs.forEach((fy, fIdx) => {
+        let sum = 0;
+        let hasAny = false;
+        const months = fy.monthCols.map((m, mIdx) => {
+          const confNum = extractStmtBandVal_(dash4Row, dash4SheetRow, fIdx, m.colIdx, mIdx);
+          const pipeNum = extractStmtBandVal_(dash5Row, dash5SheetRow, fIdx, m.colIdx, mIdx);
+          const hasMonthData = confNum !== null || pipeNum !== null;
+          const totalNum = hasMonthData ? (confNum || 0) + (pipeNum || 0) : null;
+          if (totalNum !== null) {
+            sum += totalNum;
+            hasAny = true;
+          }
+          return {
+            colLetter: m.colLetter,
+            monthLabel: m.label,
+            isoMonth: m.isoMonth || null,
+            value: totalNum !== null ? formatNbAmtLocal_(totalNum) : "",
+            confirmedValue: confNum !== null ? formatNbAmtLocal_(confNum) : "",
+            pipelineValue: pipeNum !== null ? formatNbAmtLocal_(pipeNum) : "",
+            numericValue: totalNum,
+          };
+        });
+        confirmedAndPipeline.fyData[fy.id] = {
+          label: "Confirmed & weighted pipeline",
+          months,
+          total: hasAny ? formatNbAmtLocal_(sum) : `${currencySymbol}0`,
+          hasData: hasAny,
+        };
+      });
+
       const result = {
         success: true,
         clientName,
@@ -468,6 +566,7 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
           row20,
           row23,
           row25,
+          confirmedAndPipeline,
         },
         inputsReadMode: usedRelReads ? "relational" : "grid",
         lastUpdated: new Date().toISOString(),

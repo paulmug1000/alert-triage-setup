@@ -15,12 +15,9 @@ function readRel(relPath) {
 }
 
 function loadExpensesViewHelpers() {
-  const src = readRel("components/ExpensesView.jsx");
-  const startIdx = src.indexOf("const parseNum =");
-  const endIdx = src.indexOf("export default function ExpensesView");
-  assert.ok(startIdx > 0 && endIdx > startIdx, "Expected ExpensesView helper block");
+  const src = readRel("components/expenses/expensesCopyHelpers.js");
   const helperCode =
-    src.slice(startIdx, endIdx).replace(/export\s+/g, "") +
+    src.replace(/export\s+/g, "") +
     "\nreturn { computeBulkCopyPlan, formatCurrency, formatMoneyRounded, parseNum, detectCurrencySymbol, normalizeExpenseCategoryName };";
   return new Function(helperCode)();
 }
@@ -154,12 +151,13 @@ test("Cat55-1: computeBulkCopyPlan compares numeric values rather than formatted
 
 test("Cat55-2: Source guards enforce fresh Budget loading, serialized saves, and Budget cache invalidation", () => {
   const expensesViewSrc = readRel("components/ExpensesView.jsx");
-  assert.ok(expensesViewSrc.includes("inFlightSavesRef"), "ExpensesView must track in-flight batch saves");
-  assert.ok(expensesViewSrc.includes("mutationSeqRef"), "ExpensesView must track local mutation sequence");
-  assert.ok(expensesViewSrc.includes("budgetReqSeqRef"), "ExpensesView must sequence budget fetches");
+  const portalOutSrc = readRel("components/portal/PortalOutgoingsView.jsx");
+  const expExtSrc = readRel("components/expenses/ExpensesRoleExtensions.jsx");
+  assert.ok(portalOutSrc.includes("pendingDirectSavesRef") && portalOutSrc.includes("batchSaveQueueRef"), "PortalOutgoingsView must serialize batch saves");
+  assert.ok(expensesViewSrc.includes("keyDataReqSeqRef"), "ExpensesView must track fetch sequence");
   assert.ok(expensesViewSrc.includes("invalidateCachedClientData"), "ExpensesView must invalidate app client cache on mutation");
-  assert.ok(!expensesViewSrc.includes("loadBudgetExpenses();"), "Every automatic Copy-from-budget trigger must pass forceRefresh=true");
-  assert.ok(expensesViewSrc.includes("selectedSourceTotal"), "Copy modal must surface budget vs current total");
+  assert.ok(!portalOutSrc.includes("loadBudgetExpensesForCopy();"), "Every automatic Copy-from-budget trigger must pass forceRefresh argument");
+  assert.ok(expExtSrc.includes("selectedSourceTotal"), "Copy modal must surface budget vs current total");
 
   const expensesSvcSrc = readRel("services/expensesService.js");
   assert.ok(expensesSvcSrc.includes("ensureRedisConnected"), "expensesService must ensure Redis is connected before cache invalidation");
@@ -916,11 +914,12 @@ test("Cat55-5: Offline /api/pma/expenses save_batch creates missing budget-only 
 });
 
 test("Cat55-6: Source guards verify missing budget category creation UI, uncollapsed warnings, and non-admin redaction", () => {
-  const expViewSrc = readRel("components/ExpensesView.jsx");
-  assert.ok(expViewSrc.includes("createMissingCategories"), "ExpensesView must support createMissingCategories");
-  assert.ok(expViewSrc.includes("budgetFullSelectedTotal"), "ExpensesView must surface full budget total comparison");
-  assert.ok(expViewSrc.includes("executeBudgetCopyWithNewCategories"), "ExpensesView must batch-save created categories");
-  assert.ok(expViewSrc.includes("Create {copyModalPlan.budgetOnlyItems.length} missing budget"), "ExpensesView must surface missing budget categories prominently");
+  const expExtSrc = readRel("components/expenses/ExpensesRoleExtensions.jsx");
+  const portalOutSrc = readRel("components/portal/PortalOutgoingsView.jsx");
+  assert.ok(expExtSrc.includes("createMissingCategories"), "CopyExpensesModal must support createMissingCategories");
+  assert.ok(expExtSrc.includes("budgetFullSelectedTotal"), "CopyExpensesModal must surface full budget total comparison");
+  assert.ok(portalOutSrc.includes("executeBudgetCopyWithNewCategories"), "PortalOutgoingsView must batch-save created categories");
+  assert.ok(expExtSrc.includes("Create {copyModalPlan.budgetOnlyItems.length} missing budget"), "CopyExpensesModal must surface missing budget categories prominently");
 
   const apiSrc = readRel("pages/api/pma/expenses.js");
   assert.ok(apiSrc.includes("newCategories"), "API /api/pma/expenses save_batch must accept newCategories");

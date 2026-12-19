@@ -222,6 +222,27 @@ test("Cat101: OutgoingsView SSR defaults to By job when client has no By month c
       setCachedClientData(clientId, "outgoings", outgoingsPayload);
       setCachedClientData(clientId, "outgoings_inbox", { success: true, inbox: [] });
       setCachedClientData(clientId, "direct_costs_jobs_active", { success: true, jobs: jobsPayload });
+      setCachedClientData(clientId, "portal_key_data", {
+        success: true,
+        outgoings: {
+          currentYear: 1,
+          headers: { 1: ["Jan-26"] },
+          monthYms: { 1: ["2026-01"] },
+          fyLabels: { 1: "FY26" },
+          contractors: outgoingsPayload.contractors || [],
+          contractorCategories: outgoingsPayload.contractorCategories || [],
+          directCostsMode: outgoingsPayload.directCostsMode || "Contractors",
+        },
+        outgoingsMeta: {},
+      });
+      setCachedClientData(clientId, "portal_direct_costs", {
+        success: true,
+        items: [],
+        jobEntriesCount: (outgoingsPayload.contractors || []).length === 0 ? 1 : 0,
+        jobsById: {},
+        directCostsMode: outgoingsPayload.directCostsMode || "Contractors",
+        hasAccountingIntegration: true,
+      });
       return children;
     }
 
@@ -262,17 +283,17 @@ test("Cat101: OutgoingsView SSR defaults to By job when client has no By month c
       return ReactDOMServer.renderToStaticMarkup(tree);
     };
 
-    // 1. Full Contractors screen with no monthly contractors -> defaults to "By job"
+    // 1. Full Contractors screen with no monthly contractors -> defaults to "Job-based contractors"
     const screenEmptyHtml = renderOutgoings({ contractors: [], isModalOverlay: false });
-    assert.match(screenEmptyHtml, /Search jobs\.\.\./, "Full screen with no monthly contractors should render By job search bar");
-    assert.doesNotMatch(screenEmptyHtml, /Search vendors\.\.\./, "Full screen with no monthly contractors should not render By month vendors search bar");
+    assert.match(screenEmptyHtml, /Search supplier, description, reference or job\.\.\./, "Full screen with no monthly contractors should render Job-based contractors search bar");
+    assert.doesNotMatch(screenEmptyHtml, /Making up CoS/, "Full screen with no monthly contractors should not render Monthly contractors table");
 
-    // 2. Assign contractor costs modal with no monthly contractors -> defaults to "By job"
+    // 2. Assign contractor costs modal with no monthly contractors -> defaults to "Job-based contractors"
     const modalEmptyHtml = renderOutgoings({ contractors: [], isModalOverlay: true });
-    assert.match(modalEmptyHtml, /Search jobs\.\.\./, "Assign modal with no monthly contractors should render By job search bar");
-    assert.doesNotMatch(modalEmptyHtml, /Search vendors\.\.\./, "Assign modal with no monthly contractors should not render By month vendors search bar");
+    assert.match(modalEmptyHtml, /Search supplier, description, reference or job\.\.\./, "Assign modal with no monthly contractors should render Job-based contractors search bar");
+    assert.doesNotMatch(modalEmptyHtml, /Making up CoS/, "Assign modal with no monthly contractors should not render Monthly contractors table");
 
-    // 3. Category headers / Hide rows only -> still defaults to "By job"
+    // 3. Category headers / Hide rows only -> still defaults to "Job-based contractors"
     const headersOnlyHtml = renderOutgoings({
       contractors: [
         { name: "Pipeline", rowType: "header", isCategoryHeader: true, deliveryPct: "", cells: {} },
@@ -281,44 +302,49 @@ test("Cat101: OutgoingsView SSR defaults to By job when client has no By month c
       contractorCategories: [{ name: "Pipeline" }],
       isModalOverlay: false,
     });
-    assert.match(headersOnlyHtml, /Search jobs\.\.\./, "Headers/Hide only should still default to By job");
-    assert.doesNotMatch(headersOnlyHtml, /Search vendors\.\.\./, "Headers/Hide only should not default to By month");
+    assert.match(headersOnlyHtml, /Search supplier, description, reference or job\.\.\./, "Headers/Hide only should still default to Job-based contractors");
+    assert.doesNotMatch(headersOnlyHtml, /Making up CoS/, "Headers/Hide only should not default to Monthly contractors");
 
-    // 4. Client with at least one real monthly contractor -> defaults to "By month"
+    // 4. Client with at least one real monthly contractor -> defaults to "Monthly contractors"
     const withContractorHtml = renderOutgoings({
       contractors: [
         {
-          sheetRow: 13,
+          outgoingItemUuid: "item-jane-doe",
           name: "Jane Doe",
           rowType: "item",
-          vatFlag: "No",
-          invTiming: "Curr",
-          payTiming: "Curr",
+          vat: "No",
+          invoiceTiming: "Curr",
+          paymentTiming: "Curr",
           deliveryPct: "100%",
-          cells: { G: { value: "£0", numericValue: 0, note: "", topNote: "", blocks: [] } },
+          fyVisibility: { "2026-01": "pinned" },
+          allocations: { 1: ["£0"] },
+          totals: { 1: "£0" },
         },
       ],
       isModalOverlay: false,
     });
-    assert.match(withContractorHtml, /Search vendors\.\.\./, "Client with real contractor should default to By month");
-    assert.doesNotMatch(withContractorHtml, /Search jobs\.\.\./, "Client with real contractor should not default to By job");
+    assert.match(withContractorHtml, /Jane Doe/, "Client with real contractor should default to Monthly contractors table");
+    assert.doesNotMatch(withContractorHtml, /Search supplier, description, reference or job\.\.\./, "Client with real contractor should not default to Job-based contractors");
   });
 });
 
-test("Cat101: OutgoingsView and useOutgoings preserve modal overlay scoping, client-switch resets, and manual tab locks", () => {
+test("Cat101: OutgoingsView and PortalOutgoingsView preserve modal overlay scoping, client-switch resets, and manual tab locks", () => {
   const outgoingsViewSrc = fs.readFileSync(path.join(ROOT, "components/OutgoingsView.jsx"), "utf8");
+  const portalOutSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalOutgoingsView.jsx"), "utf8");
   const useOutgoingsSrc = fs.readFileSync(path.join(ROOT, "hooks/useOutgoings.js"), "utf8");
 
   assert.match(
     outgoingsViewSrc,
-    /useOutgoings\([\s\S]*managedClient \|\| initialClient,\s*\{\s*isModalOverlay\s*\}\)/,
-    "OutgoingsView must pass { isModalOverlay } into useOutgoings"
+    /<PortalOutgoingsView[\s\S]*isModalOverlay=\{Boolean\(isModalOverlay\)\}/,
+    "OutgoingsView must pass isModalOverlay into PortalOutgoingsView"
   );
-
+  assert.ok(
+    portalOutSrc.includes("contractorsSubModeExplicitRef") &&
+      portalOutSrc.includes("disableUrlSync") &&
+      portalOutSrc.includes("hasRealMonthlyContractors"),
+    "PortalOutgoingsView must track explicit tab selection, suppress URL sync in embedded/PMA mode, and derive default sub-mode from hasRealMonthlyContractors"
+  );
   assert.match(useOutgoingsSrc, /!isModalOverlay && typeof window !== "undefined"/, "useOutgoings must ignore URL subtab in modal overlay");
   assert.match(useOutgoingsSrc, /userSelectedSubTabClientKeyRef\.current = "";/, "setOutgoingsClient must reset manual tab lock on client switch");
   assert.match(useOutgoingsSrc, /tabResolvedClientKeyRef\.current = "";/, "setOutgoingsClient must reset resolved client tracking on client switch");
-  assert.match(useOutgoingsSrc, /userSelectedSubTabClientKeyRef\.current === cid/, "applyDefaultSubTabForClient must respect manual tab selection");
-  assert.match(useOutgoingsSrc, /applyDefaultSubTabForClient\(cid, nextGridData\)/, "hasGridCached path must apply default subtab");
-  assert.match(useOutgoingsSrc, /applyDefaultSubTabForClient\(cid, \{[\s\S]*contractors: fresh/, "applyGridData path must apply default subtab");
 });

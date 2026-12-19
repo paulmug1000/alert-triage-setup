@@ -886,17 +886,17 @@ export async function getDemoClientsOverview({ supabase = null, nowDate = new Da
           String(nbRes.data?.use_targets || "").toLowerCase() === "yes" &&
           String(nbRes.data?.use_budget_for_targets || "").toLowerCase() === "yes",
         cashStartBalance: cashExclArr[cashStartIdx] ?? null,
-        cashEndExcl: cashExclArr[months.length - 1] ?? null,
-        cashEndIncl: cashInclArr[months.length - 1] ?? null,
+        cashEndExcl: mEndChart > 0 ? (cashExclArr[mEndChart - 1] ?? null) : null,
+        cashEndIncl: mEndChart > 0 ? (cashInclArr[mEndChart - 1] ?? null) : null,
       },
       charts: {
         pnlLabels: months.slice(mStartChart, mEndChart).map((m) => m.ym),
         revenueSeries: revArr.slice(mStartChart, mEndChart).map(round2),
         gpSeries: gpArr.slice(mStartChart, mEndChart).map(round2),
         opSeries: opArr.slice(mStartChart, mEndChart).map(round2),
-        cashLabels: months.slice(cashStartIdx).map((m) => m.ym),
-        cashExclSeries: cashExclArr.slice(cashStartIdx).map(round2),
-        cashInclSeries: cashInclArr.slice(cashStartIdx).map(round2),
+        cashLabels: months.slice(cashStartIdx, mEndChart).map((m) => m.ym),
+        cashExclSeries: cashExclArr.slice(cashStartIdx, mEndChart).map(round2),
+        cashInclSeries: cashInclArr.slice(cashStartIdx, mEndChart).map(round2),
       },
       baseline: baselineSnap
         ? {

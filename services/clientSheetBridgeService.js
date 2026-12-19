@@ -895,8 +895,9 @@ function normalizeSheetDateForCompare_(s) {
     .trim()
     .match(/^0?(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/);
   if (!m) return null;
-  const yr = m[3].length === 4 ? m[3].slice(-2) : m[3];
-  return `${parseInt(m[1], 10)}-${m[2].toLowerCase()}-${yr}`;
+  const yrNum = parseInt(m[3], 10);
+  const fullYr = m[3].length === 2 ? (yrNum >= 70 ? 1900 + yrNum : 2000 + yrNum) : yrNum;
+  return `${parseInt(m[1], 10)}-${m[2].toLowerCase()}-${String(fullYr).padStart(4, "0")}`;
 }
 
 function parseComparableNumber_(val) {
@@ -1254,6 +1255,27 @@ function formatOutgoingsDeliveryPctForSheet_(val) {
   return null;
 }
 
+export function expandTwoDigitYearDateForUserEntered_(val) {
+  if (typeof val !== "string") return val;
+  const trimmed = val.trim();
+  const m = trimmed.match(/^(0?\d{1,2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2})$/i);
+  if (!m) return val;
+  const day = parseInt(m[1], 10);
+  const monthIdx = BRIDGE_MONTHS_SHORT_EN.indexOf(m[2].toLowerCase());
+  if (monthIdx < 0 || day < 1 || day > 31) return val;
+  const yy = parseInt(m[3], 10);
+  const yyyy = yy >= 70 ? 1900 + yy : 2000 + yy;
+  const check = new Date(Date.UTC(yyyy, monthIdx, day));
+  if (
+    check.getUTCFullYear() !== yyyy ||
+    check.getUTCMonth() !== monthIdx ||
+    check.getUTCDate() !== day
+  ) {
+    return val;
+  }
+  return `${day}-${m[2]}-${yyyy}`;
+}
+
 function formatBridgeCellValueForSheet_(tabName, col0, val, { isFormula = false, row0 = 1 } = {}) {
   if (val === undefined || val === null) return "";
   if (isFormula && typeof val === "string" && val.trim().startsWith("=")) {
@@ -1273,7 +1295,7 @@ function formatBridgeCellValueForSheet_(tabName, col0, val, { isFormula = false,
   if (typeof val === "number" || typeof val === "boolean") {
     return val;
   }
-  return sanitizeFormulaInput(String(val));
+  return expandTwoDigitYearDateForUserEntered_(sanitizeFormulaInput(String(val)));
 }
 
 /**

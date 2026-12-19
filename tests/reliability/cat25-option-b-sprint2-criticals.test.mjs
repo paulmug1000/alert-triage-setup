@@ -123,21 +123,29 @@ test("FE-W-C2: synthesizeReconFormulaFromSpec_ generates valid whitelisted formu
   assert.match(reconTabSrc, /nextValueSpec\s*=\s*\{[\s\S]*kind:\s*"linked_offset"/);
 });
 
-test("FE-W-C3 + FE-W-C4: NBToFindView and SalariesView key mutable state semantically and backend supports YYYY-MM / blank row fallbacks", () => {
-  const nbViewSrc = readRel("components/NBToFindView.jsx");
+test("FE-W-C3 + FE-W-C4: PortalNBToFindView and SalariesView key mutable state semantically and backend supports YYYY-MM / blank row fallbacks", () => {
+  const nbViewSrc = readRel("components/portal/PortalNBToFindView.jsx");
   assert.doesNotMatch(nbViewSrc, /initial\[m\.colLetter\]\s*=/);
   assert.doesNotMatch(nbViewSrc, /value=\{targetInputs\[m\.colLetter\]/);
-  assert.match(nbViewSrc, /handleToggleMonthActive\(getNbMonthKey\(m,\s*idx\)/);
+  assert.match(nbViewSrc, /action:\s*"save_settings"/);
+  assert.match(nbViewSrc, /u\.isoMonth \|\| u\.monthKey/);
 
   const nbSvcSrc = readRel("services/nbToFindService.js");
   assert.match(nbSvcSrc, /NBtoFind!A1:AV1/);
   assert.match(nbSvcSrc, /isoMonthToColLetter/);
 
   const salViewSrc = readRel("components/SalariesView.jsx");
-  assert.match(salViewSrc, /const getEmpKey =/);
-  assert.match(salViewSrc, /const getDivMonthKey =/);
-  assert.doesNotMatch(salViewSrc, /zeroingRow === ea\.sheetRow/);
-  assert.doesNotMatch(salViewSrc, /key=\{emp\.sheetRow\}/);
+  const salMatrixSrc = readRel("components/salaries/SalariesMonthlyMatrix.jsx");
+  const salModalsSrc = readRel("components/salaries/SalariesPayrollModals.jsx");
+  const portalSalSrc = readRel("components/portal/PortalSalariesView.jsx");
+  assert.match(salMatrixSrc, /export const getEmpKey =/);
+  assert.match(salModalsSrc, /export const getEmpKey =/);
+  assert.match(portalSalSrc, /category="dividends"/);
+  assert.match(salViewSrc, /<PortalSalariesView/);
+  for (const s of [salViewSrc, salMatrixSrc, salModalsSrc]) {
+    assert.doesNotMatch(s, /zeroingRow === ea\.sheetRow/);
+    assert.doesNotMatch(s, /key=\{emp\.sheetRow\}/);
+  }
 
   const salSvcSrc = readRel("services/salariesService.js");
   assert.match(salSvcSrc, /Salaries!A4:A53/);

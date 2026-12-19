@@ -378,40 +378,48 @@ test("Cat6-MultiMonth.5: GET /api/pma/salaries returns full-precision numeric fi
   assert.equal(typeof m0.employeeAmounts?.[0]?.sheetRow, "number");
 });
 
-test("Cat6-MultiMonth.6: SalariesView preserves Cat6 contracts, sentence case, and zero spreadsheet terms in new UI", () => {
+test("Cat6-MultiMonth.6: Unified Salaries UI preserves Cat6 contracts, sentence case, and zero spreadsheet terms in new UI", () => {
   resetOfflineHarness();
-  const src = fs.readFileSync(path.resolve(process.cwd(), "components", "SalariesView.jsx"), "utf8");
+  const matrixSrc = fs.readFileSync(path.resolve(process.cwd(), "components", "salaries", "SalariesMonthlyMatrix.jsx"), "utf8");
+  const popoverSrc = fs.readFileSync(path.resolve(process.cwd(), "components", "salaries", "SalaryCellBreakdownPopover.jsx"), "utf8");
+  const modalsSrc = fs.readFileSync(path.resolve(process.cwd(), "components", "salaries", "SalariesPayrollModals.jsx"), "utf8");
+  const portalSalSrc = fs.readFileSync(path.resolve(process.cwd(), "components", "portal", "PortalSalariesView.jsx"), "utf8");
 
   // Preserve Cat6 contracts
-  assert.ok(src.includes(">PAYE</th>"));
-  assert.ok(src.includes(">Net payment</th>"));
-  assert.ok(src.includes(">Type</th>"));
-  assert.ok(src.includes("colSpan={10}"));
-  assert.ok(src.includes('getTotalNetPayment("all")'));
-  assert.ok(src.includes('getTotalNetPayment("delivery")'));
-  assert.ok(src.includes('getTotalNetPayment("nonDelivery")'));
+  assert.ok(modalsSrc.includes('"PAYE"') && modalsSrc.includes("ACTUAL_FIELD_LABELS"));
+  assert.ok(modalsSrc.includes(">Net payment</th>"));
+  assert.ok(modalsSrc.includes("Total (all)"));
 
-  // Multi-month sentence-case labels
+  // Unified Salaries sentence-case labels across matrix, popover, and modals
   for (const label of [
-    "Period totals",
-    "Select period",
-    "Single month",
-    "Multiple months",
-    "Full FY",
-    "Expand all",
-    "Collapse all",
-    "Adjusted Er NICs for period",
-    "Total due to HMRC for period",
-    "Total leaving bank account in period",
-    "Spans April EA reset",
+    "Monthly costs",
+    "Team roster",
   ]) {
-    assert.ok(src.includes(label), `Expected SalariesView to include "${label}"`);
+    assert.ok(portalSalSrc.includes(label), `Expected PortalSalariesView to include "${label}"`);
+  }
+  for (const label of [
+    "Total cost",
+    "Gross pay",
+  ]) {
+    assert.ok(matrixSrc.includes(label), `Expected SalariesMonthlyMatrix to include "${label}"`);
+  }
+  for (const label of [
+    "Employer cost breakdown",
+    "Payroll &amp; HMRC breakdown",
+  ]) {
+    assert.ok(popoverSrc.includes(label), `Expected SalaryCellBreakdownPopover to include "${label}"`);
+  }
+  for (const label of [
+    "Total due to HMRC",
+    "Total leaving bank account this month",
+  ]) {
+    assert.ok(modalsSrc.includes(label), `Expected SalariesPayrollModals to include "${label}"`);
   }
 
-  // Zero spreadsheet terms inside Period Picker popover
-  const pickerStart = src.indexOf("{/* Period Picker Popover */}");
-  const pickerEnd = src.indexOf("{/* Partial actuals warning banner */}");
+  // Zero spreadsheet terms inside Month Payroll Summary Popover
+  const pickerStart = modalsSrc.indexOf("MODAL: MONTH PAYROLL SUMMARY POPOVER");
+  const pickerEnd = modalsSrc.indexOf("<FormulaOverrideConfirmModal");
   assert.ok(pickerStart > 0 && pickerEnd > pickerStart);
-  const pickerBlock = src.slice(pickerStart, pickerEnd);
+  const pickerBlock = modalsSrc.slice(pickerStart, pickerEnd);
   assert.equal(/\b(sheet|spreadsheet|tab|cell|workbook|row\s*\d|col\s*[a-z])\b/i.test(pickerBlock), false);
 });

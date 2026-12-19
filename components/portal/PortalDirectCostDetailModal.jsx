@@ -4,6 +4,7 @@ import { useModalEscape } from "../../hooks/useModalEscape";
 import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
 import PlaceholderPill, { generatePlaceholderExpenseId, isAutoPlaceholder } from "../PlaceholderPill";
+import PlaceholderChoiceModal from "../PlaceholderChoiceModal";
 import { ExpenseDetailsContent } from "../ExpenseDetailsModal";
 import AddContractorModal from "./AddContractorModal";
 import PulseNoteTrigger from "./PulseNoteTrigger";
@@ -112,6 +113,8 @@ export default function PortalDirectCostDetailModal({
   hasAccountingIntegration = false,
   isReadOnly = false,
   isAdmin = false,
+  canAssign = false,
+  isSysAdmin = false,
   onClose,
   onSelectItem,
   onViewInJobs,
@@ -126,8 +129,11 @@ export default function PortalDirectCostDetailModal({
   const [pickerSourceJob, setPickerSourceJob] = useState(null);
   const [pickerSearch, setPickerSearch] = useState("");
   const [overrunPrompt, setOverrunPrompt] = useState(null);
+  const [placeholderChoicePrompt, setPlaceholderChoicePrompt] = useState(null);
   const [removeConfirmJob, setRemoveConfirmJob] = useState(null);
   const [deleteConfirmJob, setDeleteConfirmJob] = useState(null);
+  const canAssignCosts = Boolean(!isReadOnly && canAssign);
+  const effectiveSysAdmin = Boolean(!isReadOnly && (isSysAdmin || isAdmin));
 
   // Contractors-mode: assign unassigned bill to a Monthly contractor row
   const [showContractorPicker, setShowContractorPicker] = useState(false);
@@ -230,6 +236,10 @@ export default function PortalDirectCostDetailModal({
     isSaving: Boolean(actionBusy),
     hasUnsavedChanges: isDaysDirty || isSlotDirty,
     onBeforeEscape: () => {
+      if (placeholderChoicePrompt) {
+        setPlaceholderChoicePrompt(null);
+        return true;
+      }
       if (overrunPrompt) {
         setOverrunPrompt(null);
         return true;
@@ -472,11 +482,20 @@ export default function PortalDirectCostDetailModal({
     }
   };
 
-  const executeAssignOrMoveToJob = async (targetJobObj, { updateJobBudget = false, newJobBudget = undefined } = {}) => {
+  const executeAssignOrMoveToJob = async (
+    targetJobObj,
+    {
+      updateJobBudget = false,
+      newJobBudget = undefined,
+      replacePlaceholderSlot = null,
+      keepManualPlaceholders = false,
+    } = {}
+  ) => {
     if (!targetJobObj || !item) return;
     setActionBusy(true);
     setActionError("");
     setOverrunPrompt(null);
+    setPlaceholderChoicePrompt(null);
 
     try {
       const targetPayload = {
@@ -508,6 +527,8 @@ export default function PortalDirectCostDetailModal({
                 itemType: "directCost",
                 itemKey: moveItemKey,
                 targetJob: targetPayload,
+                ...(replacePlaceholderSlot ? { replacePlaceholderSlot } : {}),
+                ...(keepManualPlaceholders ? { keepManualPlaceholders: true } : {}),
                 ...(updateJobBudget && newJobBudget !== undefined ? { updateJobBudget: true, newJobBudget } : {}),
               }
             : {
@@ -523,6 +544,8 @@ export default function PortalDirectCostDetailModal({
                   },
                 ],
                 unassignKeys: [],
+                ...(replacePlaceholderSlot ? { replacePlaceholderSlot } : {}),
+                ...(keepManualPlaceholders ? { keepManualPlaceholders: true } : {}),
                 ...(updateJobBudget && newJobBudget !== undefined ? { updateJobBudget: true, newJobBudget } : {}),
               };
 
@@ -606,7 +629,10 @@ export default function PortalDirectCostDetailModal({
     }
   };
 
-  const handlePickJobForAssignOrMove = (candidate) => {
+  const proceedAfterPlaceholderCheck = (
+    candidate,
+    { replacePlaceholderSlot = null, keepManualPlaceholders = false } = {}
+  ) => {
     const targetJobObj = candidate.job;
     const isRetainer = String(targetJobObj.projectRetainer || "").toLowerCase().includes("retainer");
     const costNet = Number(item?.netAmount) || 0;
@@ -617,11 +643,63 @@ export default function PortalDirectCostDetailModal({
           candidate,
           projectedTotal: projected,
           currentBudget: candidate.budget,
+          replacePlaceholderSlot,
+          keepManualPlaceholders,
         });
         return;
       }
     }
-    executeAssignOrMoveToJob(targetJobObj, { updateJobBudget: false });
+    executeAssignOrMoveToJob(targetJobObj, {
+      updateJobBudget: false,
+      replacePlaceholderSlot,
+      keepManualPlaceholders,
+    });
+  };
+
+  const handlePickJobForAssignOrMove = (candidate) => {
+    const targetJobObj = candidate.job;
+    const isAccountingTarget = Boolean(
+      hasAccountingIntegration &&
+        !item?.isPlaceholder &&
+        item?.hasAccountingMatch &&
+        !item?.isMultiJobSplit &&
+        item?.appId &&
+        (pickerMode === "assign" || pickerSourceJob?.type === "Confirmed")
+    );
+    if (isAccountingTarget && targetJobObj?.type === "Confirmed") {
+      const manualPhs = (Array.isArray(targetJobObj.directExpenses) ? targetJobObj.directExpenses : [])
+        .map((s, idx) => ({ ...s, slotNumber: s?.slotNumber || s?.slotNum || idx + 1 }))
+        .filter((s) => {
+          if (!s) return false;
+          const ref = String(s.appId || s.ref || "").trim();
+          const desc = String(s.desc ?? s.description ?? "").trim();
+          const st = String(s.status || "").trim();
+          const amt = parseMoney(s.amount, thousandsSeparator) || 0;
+          if (isAutoPlaceholder(ref)) return false;
+          const isManual =
+            isPlaceholderExpense(ref, desc, st) ||
+            ref.toUpperCase().startsWith("MANUAL") ||
+            (!ref && Math.abs(amt) >= 0.005);
+          const isBlankStatus = Boolean(ref && !st);
+          return isManual || isBlankStatus;
+        })
+        .map((s) => {
+          const ref = String(s.appId || s.ref || "").trim();
+          const st = String(s.status || "").trim();
+          return {
+            ...s,
+            _isBlankStatusRef: Boolean(ref && !isAutoPlaceholder(ref) && !st),
+          };
+        });
+      if (manualPhs.length > 0) {
+        setPlaceholderChoicePrompt({
+          candidate,
+          manualPlaceholders: manualPhs,
+        });
+        return;
+      }
+    }
+    proceedAfterPlaceholderCheck(candidate);
   };
 
   const handleRemoveFromJob = async (attJob) => {
@@ -717,13 +795,29 @@ export default function PortalDirectCostDetailModal({
     return Array.isArray(blks) ? blks : [];
   }, [selectedContractor, selectedContractorYm]);
 
-  const selectedMonthHasPlaceholder = useMemo(
-    () =>
-      selectedMonthExistingBlocks.some((b) =>
-        isPlaceholderExpense(b?.appId, b?.description, b?.status)
-      ),
-    [selectedMonthExistingBlocks]
+  const selectedMonthPlaceholderTotal = useMemo(() => {
+    return ROUND2(
+      selectedMonthExistingBlocks.reduce((sum, b) => {
+        if (!b) return sum;
+        const appStr = String(b?.appId || "").trim().toUpperCase();
+        if (appStr.startsWith("PLACE-COMM-")) return sum;
+        if (isPlaceholderExpense(b?.appId, b?.description, b?.status)) {
+          return sum + (parseMoney(b?.amount, thousandsSeparator) || 0);
+        }
+        return sum;
+      }, 0)
+    );
+  }, [selectedMonthExistingBlocks, thousandsSeparator]);
+
+  const selectedMonthHasPlaceholder = selectedMonthPlaceholderTotal > 0.004 || selectedMonthExistingBlocks.some((b) =>
+    !String(b?.appId || "").trim().toUpperCase().startsWith("PLACE-COMM-") &&
+    isPlaceholderExpense(b?.appId, b?.description, b?.status)
   );
+
+  const selectedMonthCanUseUpPlaceholder = useMemo(() => {
+    const net = ROUND2(item?.netAmount ?? 0);
+    return selectedMonthHasPlaceholder && net > 0 && net <= selectedMonthPlaceholderTotal + 0.001;
+  }, [selectedMonthHasPlaceholder, selectedMonthPlaceholderTotal, item?.netAmount]);
 
   const handleAssignToMonthlyContractor = async () => {
     if (!selectedContractor?.outgoingItemUuid || !selectedContractorYm || !item?.appId) {
@@ -732,7 +826,7 @@ export default function PortalDirectCostDetailModal({
     }
 
     const monthObj = availableContractorMonths.find((m) => m.ym === selectedContractorYm);
-    if (monthObj?.isReconciled && !isAdmin) {
+    if (monthObj?.isReconciled && !effectiveSysAdmin) {
       setActionError("That month is reconciled and locked.");
       return;
     }
@@ -744,22 +838,45 @@ export default function PortalDirectCostDetailModal({
         ? `${item.supplier} - ${item.displayDescription}`
         : item.displayDescription || item.supplier || "Contractor cost";
 
+    const placedNet = ROUND2(item.netAmount ?? 0);
     const newBlock = {
-      amount: String(ROUND2(item.netAmount ?? 0)),
+      amount: placedNet,
       description: billDesc,
-      appId: item.appId,
+      appId: item.rawAppId || item.appId,
       status: item.status === "Paid" ? "Paid" : "Received",
-      paidDate: item.paidDate ? toSheetDateFormat(item.paidDate) : "",
+      recDate: item.recDate ? toSheetDateFormat(item.recDate) || item.recDate : "",
+      payDate: item.paidDate ? toSheetDateFormat(item.paidDate) || item.paidDate : "",
+      vat: Math.abs(Number(item.vatAmount) || 0) > 0.005 ? "Yes" : "No",
     };
 
-    const existingCleaned = selectedMonthExistingBlocks.filter((b) => {
-      if (!b) return false;
-      if (contractorReplaceMode === "replace" && isPlaceholderExpense(b.appId, b.description, b.status)) {
-        return false;
+    const isCommBlock = (b) => String(b?.appId || "").trim().toUpperCase().startsWith("PLACE-COMM-");
+    const isPhBlock = (b) => !isCommBlock(b) && isPlaceholderExpense(b?.appId, b?.description, b?.status);
+    const nonPlaceholderBlocks = selectedMonthExistingBlocks.filter((b) => b && !isPhBlock(b));
+    const placeholderBlocks = selectedMonthExistingBlocks.filter((b) => b && isPhBlock(b));
+
+    let finalBlocks = [];
+    if (contractorReplaceMode === "replace") {
+      finalBlocks = [...nonPlaceholderBlocks, newBlock];
+    } else if (contractorReplaceMode === "use_up") {
+      let remainingToDeduct = placedNet;
+      const adjustedPlaceholders = [];
+      for (const pb of placeholderBlocks) {
+        const pbAmt = ROUND2(parseMoney(pb?.amount, thousandsSeparator) || 0);
+        if (remainingToDeduct > 0.004) {
+          if (pbAmt > remainingToDeduct + 0.004) {
+            adjustedPlaceholders.push({ ...pb, amount: ROUND2(pbAmt - remainingToDeduct) });
+            remainingToDeduct = 0;
+          } else {
+            remainingToDeduct = ROUND2(remainingToDeduct - pbAmt);
+          }
+        } else {
+          adjustedPlaceholders.push(pb);
+        }
       }
-      return true;
-    });
-    const finalBlocks = [...existingCleaned, newBlock];
+      finalBlocks = [...nonPlaceholderBlocks, ...adjustedPlaceholders, newBlock];
+    } else {
+      finalBlocks = [...selectedMonthExistingBlocks.filter(Boolean), newBlock];
+    }
 
     setActionBusy(true);
     setActionError("");
@@ -1351,7 +1468,7 @@ export default function PortalDirectCostDetailModal({
           )}
 
           {/* Unassigned Action Banner */}
-          {item.isUnassigned && !isReadOnly && (
+          {item.isUnassigned && canAssignCosts && (
             <div
               style={{
                 padding: "12px 14px",
@@ -1423,7 +1540,7 @@ export default function PortalDirectCostDetailModal({
           )}
 
           {/* Monthly Contractor Assignment Picker (Contractors mode only) */}
-          {showContractorPicker && isContractorsMode && !isReadOnly && (
+          {showContractorPicker && isContractorsMode && canAssignCosts && (
             <div
               style={{
                 border: "1px solid #93c5fd",
@@ -1542,7 +1659,7 @@ export default function PortalDirectCostDetailModal({
                     }}
                   >
                     {availableContractorMonths.map((m) => (
-                      <option key={m.ym} value={m.ym} disabled={Boolean(m.isReconciled && !isAdmin)}>
+                      <option key={m.ym} value={m.ym} disabled={Boolean(m.isReconciled && !effectiveSysAdmin)}>
                         {m.label}{m.isReconciled ? " (Reconciled)" : ""}
                       </option>
                     ))}
@@ -1563,7 +1680,7 @@ export default function PortalDirectCostDetailModal({
                   }}
                 >
                   <div style={{ fontSize: "12px", fontWeight: 600, color: "#92400e" }}>
-                    This contractor month already has a placeholder entry.
+                    This contractor month already has a placeholder entry ({fmtCurrency(selectedMonthPlaceholderTotal, currencySymbol, thousandsSeparator)}).
                   </div>
                   <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", fontSize: "12px", color: "#334155" }}>
                     <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
@@ -1576,6 +1693,18 @@ export default function PortalDirectCostDetailModal({
                       />
                       <span>Replace placeholder</span>
                     </label>
+                    {selectedMonthCanUseUpPlaceholder && (
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
+                        <input
+                          type="radio"
+                          name="dcContractorPlaceholderMode"
+                          value="use_up"
+                          checked={contractorReplaceMode === "use_up"}
+                          onChange={() => setContractorReplaceMode("use_up")}
+                        />
+                        <span>Use up placeholder</span>
+                      </label>
+                    )}
                     <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
                       <input
                         type="radio"
@@ -1675,6 +1804,8 @@ export default function PortalDirectCostDetailModal({
                         executeAssignOrMoveToJob(overrunPrompt.candidate.job, {
                           updateJobBudget: true,
                           newJobBudget: overrunPrompt.projectedTotal,
+                          replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot || null,
+                          keepManualPlaceholders: Boolean(overrunPrompt.keepManualPlaceholders),
                         })
                       }
                       style={{
@@ -1693,7 +1824,13 @@ export default function PortalDirectCostDetailModal({
                     <button
                       type="button"
                       disabled={actionBusy}
-                      onClick={() => executeAssignOrMoveToJob(overrunPrompt.candidate.job, { updateJobBudget: false })}
+                      onClick={() =>
+                        executeAssignOrMoveToJob(overrunPrompt.candidate.job, {
+                          updateJobBudget: false,
+                          replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot || null,
+                          keepManualPlaceholders: Boolean(overrunPrompt.keepManualPlaceholders),
+                        })
+                      }
                       style={{
                         padding: "6px 12px",
                         borderRadius: "6px",
@@ -1822,8 +1959,8 @@ export default function PortalDirectCostDetailModal({
               }}
             >
               <ExpenseDetailsContent
-                surface="portal"
-                isAdmin={false}
+                surface={effectiveSysAdmin ? "pma" : "portal"}
+                isAdmin={effectiveSysAdmin}
                 clientId={clientId}
                 clientName={clientName}
                 expenseId={item.appId || ""}
@@ -1983,7 +2120,7 @@ export default function PortalDirectCostDetailModal({
                             Edit cost
                           </button>
                         )}
-                        {!isReadOnly && (
+                        {!isReadOnly && (item.isPlaceholder || canAssignCosts) && (
                           <>
                             <button
                               type="button"
@@ -2026,7 +2163,7 @@ export default function PortalDirectCostDetailModal({
                               >
                                 Delete
                               </button>
-                            ) : (
+                            ) : canAssignCosts ? (
                               <button
                                 type="button"
                                 disabled={actionBusy}
@@ -2044,7 +2181,7 @@ export default function PortalDirectCostDetailModal({
                               >
                                 Remove from job
                               </button>
-                            )}
+                            ) : null}
                           </>
                         )}
                       </div>
@@ -2528,6 +2665,8 @@ export default function PortalDirectCostDetailModal({
         <AddContractorModal
           clientId={clientId}
           clientName={clientName}
+          initialName={item.supplier || ""}
+          initialVat={Math.abs(Number(item.vatAmount) || 0) > 0.005 ? "Yes" : "No"}
           onClose={() => setShowAddContractorModal(false)}
           onSuccess={async (newItem) => {
             setShowAddContractorModal(false);
@@ -2536,6 +2675,44 @@ export default function PortalDirectCostDetailModal({
             }
             await onMutated?.({ alsoRefreshKeyData: true });
           }}
+        />
+      )}
+
+      {placeholderChoicePrompt && (
+        <PlaceholderChoiceModal
+          isOpen={true}
+          type="expense"
+          job={placeholderChoicePrompt.candidate.job}
+          itemToPlace={{
+            appId: item.rawAppId || item.appId || "",
+            amount: item.netAmount,
+            desc: item.supplier || item.displayDescription || "",
+          }}
+          manualPlaceholders={placeholderChoicePrompt.manualPlaceholders}
+          onReplaceManual={(chosen) => {
+            const ctx = placeholderChoicePrompt;
+            setPlaceholderChoicePrompt(null);
+            proceedAfterPlaceholderCheck(ctx.candidate, {
+              replacePlaceholderSlot: {
+                slotNum: chosen.slotNumber || chosen.slotNum || 1,
+                rowNumber: chosen.rowNumber || null,
+                appId: chosen.appId || "",
+                desc: chosen.desc || chosen.description || "",
+                amount: chosen.amount,
+                allowReplaceBlankStatusRef: Boolean(chosen._isBlankStatusRef),
+              },
+              keepManualPlaceholders: true,
+            });
+          }}
+          onUseAuto={() => {
+            const ctx = placeholderChoicePrompt;
+            setPlaceholderChoicePrompt(null);
+            proceedAfterPlaceholderCheck(ctx.candidate, {
+              replacePlaceholderSlot: null,
+              keepManualPlaceholders: true,
+            });
+          }}
+          onClose={() => setPlaceholderChoicePrompt(null)}
         />
       )}
     </div>

@@ -8,10 +8,22 @@ import {
   DeepDiveEngine,
   CashDeepDiveEngine,
   parseMoney,
+  formatMoney,
   getSortedYearNums_,
   resolveJobDirectCostBreakdownForMonth_,
 } from "./deepDiveHelper.js";
 import { isEmployeeCommissionOutgoingRow } from "../utils/outgoingFyVisibilityHelpers.js";
+import {
+  foldCommissionExpenseScope,
+  isCommissionPhasingItem,
+  isEmployeeCommissionItem,
+  resolveUnifiedExternalChildLabel,
+  resolveOpenCommissionPayoutsForTargetYm,
+  resolveCommissionJobSeriesForScope,
+  formatCommissionPhasingDetail,
+  formatCommissionRecognisedDetail,
+  buildCommissionTopPopoverSections,
+} from "../utils/commissionExpenseFolding.js";
 
 export const REVENUE_GROUP_DIMENSIONS = Object.freeze([
   { id: "jobType", label: "Job type" },
@@ -618,13 +630,15 @@ function buildExpenseCategoryAndSupplierNodes({
     ? allOutgoingsExpenses
     : allOutgoingsExpenses.filter((e) => (isDel ? e.isDelivery : !e.isDelivery));
   const txnsByMonth = keyData?.outgoings?.transactionsByMonth || {};
+  const commDetails = keyData?.outgoings?.commissionExpenseDetails || null;
+  const periodYms = monthDates.map((d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
 
   const allExpMap = new Map();
   allOutgoingsExpenses.forEach((e) => {
     allExpMap.set(normCategory(e.name), e);
   });
 
-  const nodes = [];
+  const rawCategoryRecords = [];
 
   expenses.forEach((e, eIdx) => {
     const eNorm = normCategory(e.name);
@@ -703,6 +717,28 @@ function buildExpenseCategoryAndSupplierNodes({
         });
       }
 
+      if (!matchedInMonth && commDetails && !isCommissionPhasingItem(e) && !isEmployeeCommissionItem(e)) {
+        const openPayouts = resolveOpenCommissionPayoutsForTargetYm(commDetails, {
+          itemId: e.outgoingItemUuid || e.id || null,
+          categoryName: e.name,
+          ym: periodYms[m],
+          isDel,
+          includeAll: includeAllDelivery,
+        });
+        for (const p of openPayouts) {
+          monthTxns.push({
+            date: "",
+            supplier: String(p.payee || "External payee"),
+            ref: String(p.statusLabel || ""),
+            labelOverride: String(p.jobLabel || p.payee || "Commission"),
+            subLabelOverride: p.statusLabel ? String(p.statusLabel) : undefined,
+            jobTarget: p.jobTarget || null,
+            amount: round2(Number(p.amount) || 0),
+            isUnreconciled: false,
+          });
+        }
+      }
+
       catMonthly[m] = round2(monthAllocAmt);
 
       for (const tx of monthTxns) {
@@ -720,69 +756,20 @@ function buildExpenseCategoryAndSupplierNodes({
       }
     }
 
-    const catTotal = round2(sumArr(catMonthly));
-    if (!hasNonZero(catMonthly) && supplierMap.size === 0) return;
-
-    const catKey = normCategory(e.name) || String(e.name || eIdx);
-    const children = [];
-    if (supplierMap.size > 0) {
-      const supSums = new Array(monthCount).fill(0);
-      const sortedSups = Array.from(supplierMap.values())
-        .map((s) => ({ ...s, totalValue: round2(sumArr(s.monthlyValues)) }))
-        .filter((s) => hasNonZero(s.monthlyValues) || s.txns.length > 0)
-        .sort((a, b) => Math.abs(b.totalValue) - Math.abs(a.totalValue) || a.supplier.localeCompare(b.supplier));
-
-      sortedSups.forEach((s) => {
-        for (let m = 0; m < monthCount; m++) {
-          supSums[m] = round2(supSums[m] + s.monthlyValues[m]);
-        }
-        const txnChildren = s.txns.map((tx, tIdx) => {
-          const mv = new Array(monthCount).fill(0);
-          mv[tx.monthIdx] = tx.amount;
-          const lbl = tx.ref ? `${tx.date || "Txn"} · ${tx.ref}` : (tx.date || "Transaction");
-          return {
-            key: `${prefix}:cat:${catKey}:sup:${s.supplier}:txn:${tIdx}`,
-            label: lbl,
-            subLabel: tx.isUnreconciled ? "Pending" : undefined,
-            depth: 3,
-            monthlyValues: mv,
-            totalValue: tx.amount,
-            isTransaction: true,
-            children: [],
-          };
-        });
-
-        children.push({
-          key: `${prefix}:cat:${catKey}:sup:${s.supplier}`,
-          label: s.supplier,
-          depth: 2,
-          monthlyValues: s.monthlyValues,
-          totalValue: s.totalValue,
-          children: txnChildren,
-        });
-      });
-
-      const remMonthly = catMonthly.map((cv, m) => round2(cv - supSums[m]));
-      if (hasNonZero(remMonthly, 0.01)) {
-        children.push({
-          key: `${prefix}:cat:${catKey}:forecast_rem`,
-          label: "Forecast / unallocated",
-          depth: 2,
-          monthlyValues: remMonthly,
-          totalValue: round2(sumArr(remMonthly)),
-          isAdjustment: true,
-          children: [],
-        });
-      }
-    }
-
-    nodes.push({
-      key: `${prefix}:cat:${catKey}`,
-      label: e.name,
-      depth: 1,
+    rawCategoryRecords.push({
+      rawExpense: e,
+      outgoingItemUuid: e.outgoingItemUuid || e.id || null,
+      name: e.name,
+      isCommissionPhasingRow: Boolean(e.isCommissionPhasingRow || isCommissionPhasingItem(e)),
+      isEmployeeCommissionRow: Boolean(e.isEmployeeCommissionRow || isEmployeeCommissionItem(e)),
+      commissionExclusiveRow: Boolean(e.commissionExclusiveRow),
+      hasCommissionProjected: Boolean(e.hasCommissionProjected),
+      commissionPhasingByTarget: e.commissionPhasingByTarget || e.raw_scalars?._commissionPhasingByTarget || null,
       monthlyValues: catMonthly,
-      totalValue: catTotal,
-      children,
+      supplierMap,
+      hasTransactions: supplierMap.size > 0,
+      scenarioAdjMonthly: new Array(monthCount).fill(0),
+      keyHint: normCategory(e.name) || String(e.name || eIdx),
     });
   });
 
@@ -850,41 +837,23 @@ function buildExpenseCategoryAndSupplierNodes({
   }
 
   unmappedCatMap.forEach((entry) => {
-    if (!hasNonZero(entry.monthlyValues)) return;
+    if (!hasNonZero(entry.monthlyValues) && entry.supplierMap.size === 0) return;
     const uCatKey = normCategory(entry.name) || String(entry.name || "unmapped");
-    const children = [];
-    Array.from(entry.supplierMap.values()).forEach((sup) => {
-      const sTot = round2(sumArr(sup.monthlyValues));
-      if (!hasNonZero(sup.monthlyValues) && sup.txns.length === 0) return;
-      children.push({
-        key: `${prefix}:ucat:${uCatKey}:sup:${sup.supplier}`,
-        label: sup.supplier,
-        depth: 2,
-        monthlyValues: sup.monthlyValues,
-        totalValue: sTot,
-        children: sup.txns.map((tx, tIdx) => {
-          const mv = new Array(monthCount).fill(0);
-          mv[tx.monthIdx] = tx.amount;
-          return {
-            key: `${prefix}:ucat:${uCatKey}:sup:${sup.supplier}:txn:${tIdx}`,
-            label: tx.ref ? `${tx.date || "Txn"} · ${tx.ref}` : (tx.date || "Transaction"),
-            subLabel: tx.isUnreconciled ? "Pending" : undefined,
-            depth: 3,
-            monthlyValues: mv,
-            totalValue: tx.amount,
-            isTransaction: true,
-            children: [],
-          };
-        }),
-      });
-    });
-    nodes.push({
-      key: `${prefix}:ucat:${uCatKey}`,
-      label: entry.name,
-      depth: 1,
+    rawCategoryRecords.push({
+      rawExpense: null,
+      outgoingItemUuid: null,
+      name: entry.name,
+      isUnmapped: true,
+      isCommissionPhasingRow: isCommissionPhasingItem({ name: entry.name }),
+      isEmployeeCommissionRow: isEmployeeCommissionItem({ name: entry.name }),
+      commissionExclusiveRow: false,
+      hasCommissionProjected: false,
+      commissionPhasingByTarget: null,
       monthlyValues: entry.monthlyValues,
-      totalValue: round2(sumArr(entry.monthlyValues)),
-      children,
+      supplierMap: entry.supplierMap,
+      hasTransactions: entry.supplierMap.size > 0,
+      scenarioAdjMonthly: new Array(monthCount).fill(0),
+      keyHint: uCatKey,
     });
   });
 
@@ -919,56 +888,375 @@ function buildExpenseCategoryAndSupplierNodes({
 
     catDeltaMap.forEach(({ label: catLabel, monthly }, nKey) => {
       if (!hasNonZero(monthly)) return;
-      const existingIdx = nodes.findIndex((n) => normCategory(n.label) === nKey);
-      if (existingIdx !== -1) {
-        const node = nodes[existingIdx];
+      const existingRec = rawCategoryRecords.find((r) => normCategory(r.name) === nKey);
+      if (existingRec) {
         for (let m = 0; m < monthCount; m++) {
-          node.monthlyValues[m] = round2((Number(node.monthlyValues[m]) || 0) + monthly[m]);
-        }
-        node.totalValue = round2(sumArr(node.monthlyValues));
-        if (Array.isArray(node.children) && node.children.length > 0) {
-          let remNode = node.children.find(
-            (ch) =>
-              String(ch.key || "").includes(":forecast_rem") ||
-              String(ch.key || "").includes(":scen_comm_adj") ||
-              String(ch.label || "").trim().toLowerCase() === "forecast / unallocated"
-          );
-          if (remNode) {
-            for (let m = 0; m < monthCount; m++) {
-              remNode.monthlyValues[m] = round2((Number(remNode.monthlyValues[m]) || 0) + monthly[m]);
-            }
-            remNode.totalValue = round2(sumArr(remNode.monthlyValues));
-            if (!hasNonZero(remNode.monthlyValues, 0.01)) {
-              node.children = node.children.filter((ch) => ch !== remNode);
-            }
-          } else {
-            node.children.push({
-              key: `${prefix}:cat:${nKey}:scen_comm_adj`,
-              label: "Scenario pipeline commission adjustment",
-              depth: 2,
-              monthlyValues: [...monthly],
-              totalValue: round2(sumArr(monthly)),
-              isAdjustment: true,
-              children: [],
-            });
-          }
-        }
-        if (!hasNonZero(node.monthlyValues) && (!Array.isArray(node.children) || node.children.length === 0)) {
-          nodes.splice(existingIdx, 1);
-        } else if (!hasNonZero(node.monthlyValues) && node.children.every((ch) => ch.isAdjustment)) {
-          nodes.splice(existingIdx, 1);
+          existingRec.monthlyValues[m] = round2((Number(existingRec.monthlyValues[m]) || 0) + monthly[m]);
+          existingRec.scenarioAdjMonthly[m] = round2((Number(existingRec.scenarioAdjMonthly[m]) || 0) + monthly[m]);
         }
       } else {
-        nodes.push({
-          key: `${prefix}:cat:${nKey}`,
-          label: catLabel,
-          depth: 1,
-          monthlyValues: monthly,
-          totalValue: round2(sumArr(monthly)),
-          children: [],
+        rawCategoryRecords.push({
+          rawExpense: null,
+          outgoingItemUuid: null,
+          name: catLabel,
+          isCommissionPhasingRow: isCommissionPhasingItem({ name: catLabel }),
+          isEmployeeCommissionRow: isEmployeeCommissionItem({ name: catLabel }),
+          commissionExclusiveRow: false,
+          hasCommissionProjected: false,
+          commissionPhasingByTarget: null,
+          monthlyValues: [...monthly],
+          supplierMap: new Map(),
+          hasTransactions: false,
+          scenarioAdjMonthly: [...monthly],
+          keyHint: nKey,
         });
       }
     });
+  }
+
+  const buildSupplierChildrenForRecord = (rec, catMonthlyValues, keyPrefixBase, { includeScenarioAdj = true } = {}) => {
+    const children = [];
+    const supSums = new Array(monthCount).fill(0);
+    if (rec?.supplierMap && rec.supplierMap.size > 0) {
+      const sortedSups = Array.from(rec.supplierMap.values())
+        .map((s) => ({ ...s, totalValue: round2(sumArr(s.monthlyValues)) }))
+        .filter((s) => hasNonZero(s.monthlyValues) || s.txns.length > 0)
+        .sort((a, b) => Math.abs(b.totalValue) - Math.abs(a.totalValue) || a.supplier.localeCompare(b.supplier));
+
+      sortedSups.forEach((s) => {
+        for (let m = 0; m < monthCount; m++) {
+          supSums[m] = round2(supSums[m] + s.monthlyValues[m]);
+        }
+        const txnChildren = s.txns.map((tx, tIdx) => {
+          const mv = new Array(monthCount).fill(0);
+          mv[tx.monthIdx] = tx.amount;
+          const lbl = tx.labelOverride || (tx.ref ? `${tx.date || "Txn"} · ${tx.ref}` : (tx.date || "Transaction"));
+          const subLbl = tx.subLabelOverride !== undefined ? tx.subLabelOverride : (tx.isUnreconciled ? "Pending" : undefined);
+          return {
+            key: `${keyPrefixBase}:sup:${s.supplier}:txn:${tIdx}`,
+            label: lbl,
+            subLabel: subLbl,
+            depth: 3,
+            monthlyValues: mv,
+            totalValue: tx.amount,
+            isTransaction: true,
+            ...(tx.jobTarget ? { jobTarget: tx.jobTarget } : {}),
+            children: [],
+          };
+        });
+
+        children.push({
+          key: `${keyPrefixBase}:sup:${s.supplier}`,
+          label: s.supplier,
+          depth: 2,
+          monthlyValues: s.monthlyValues,
+          totalValue: s.totalValue,
+          children: txnChildren,
+        });
+      });
+
+      if (includeScenarioAdj && hasNonZero(rec.scenarioAdjMonthly, 0.01)) {
+        for (let m = 0; m < monthCount; m++) {
+          supSums[m] = round2(supSums[m] + rec.scenarioAdjMonthly[m]);
+        }
+        children.push({
+          key: `${keyPrefixBase}:scen_comm_adj`,
+          label: "Scenario pipeline commission adjustment",
+          depth: 2,
+          monthlyValues: [...rec.scenarioAdjMonthly],
+          totalValue: round2(sumArr(rec.scenarioAdjMonthly)),
+          isAdjustment: true,
+          children: [],
+        });
+      }
+    }
+
+    const remMonthly = catMonthlyValues.map((cv, m) => round2((Number(cv) || 0) - supSums[m]));
+    return { children, remMonthly, hasSuppliers: children.length > 0 };
+  };
+
+  const folded = foldCommissionExpenseScope({
+    items: rawCategoryRecords,
+    periodCount: monthCount,
+    periodYms,
+    commissionsMeta: keyData?.outgoings?.commissionsMeta || null,
+    getMonthlyBaseline: (rec) => rec.monthlyValues,
+    getPhasingByTarget: (rec) => rec.commissionPhasingByTarget || null,
+    hasItemTransactions: (rec) => Boolean(rec.hasTransactions),
+  });
+
+  const nodes = [];
+
+  const pushRegularRecordNode = (rec, monthlyVals) => {
+    if (!hasNonZero(monthlyVals) && !rec.hasTransactions) return;
+    const catKey = rec.keyHint || normCategory(rec.name);
+    const nodePrefix = rec.isUnmapped ? `${prefix}:ucat:${catKey}` : `${prefix}:cat:${catKey}`;
+    const { children, remMonthly, hasSuppliers } = buildSupplierChildrenForRecord(rec, monthlyVals, nodePrefix);
+    if (hasSuppliers && hasNonZero(remMonthly, 0.01)) {
+      children.push({
+        key: `${nodePrefix}:forecast_rem`,
+        label: "Forecast / unallocated",
+        depth: 2,
+        monthlyValues: remMonthly,
+        totalValue: round2(sumArr(remMonthly)),
+        isAdjustment: true,
+        children: [],
+      });
+    }
+    if (!hasNonZero(monthlyVals) && children.length === 0) return;
+    if (!hasNonZero(monthlyVals) && children.every((ch) => ch.isAdjustment)) return;
+    nodes.push({
+      key: nodePrefix,
+      label: rec.name,
+      depth: 1,
+      monthlyValues: monthlyVals,
+      totalValue: round2(sumArr(monthlyVals)),
+      children,
+    });
+  };
+
+  for (const reg of folded.regularItems) {
+    pushRegularRecordNode(reg.item, reg.monthly);
+  }
+  for (const inact of folded.inactiveExt) {
+    if (inact.item.hasTransactions) {
+      pushRegularRecordNode(inact.item, inact.baseline);
+    }
+  }
+
+  const buildPhasingJobChildren = (jobSeries, parentPhasingVec, phasingKeyPrefix, childDepth = 3) => {
+    if (!Array.isArray(jobSeries) || jobSeries.length === 0) return [];
+    const phasingChildren = [];
+    const sumChildren = new Array(monthCount).fill(0);
+    for (const js of jobSeries) {
+      if (!hasNonZero(js.monthlyPhasing, 0.005)) continue;
+      for (let m = 0; m < monthCount; m++) {
+        sumChildren[m] = round2(sumChildren[m] + (Number(js.monthlyPhasing[m]) || 0));
+      }
+      phasingChildren.push({
+        key: `${phasingKeyPrefix}:job:${js.key}`,
+        label: `${js.payee} · ${js.jobLabel}`,
+        subLabel: js.spanLabel || undefined,
+        depth: childDepth,
+        monthlyValues: [...js.monthlyPhasing],
+        totalValue: round2(sumArr(js.monthlyPhasing)),
+        isAdjustment: false,
+        ...(js.jobTarget ? { jobTarget: js.jobTarget } : {}),
+        phasingExplain: {
+          monthlyRecognised: [...js.monthlyRecognised],
+          monthlyBaseline: [...js.monthlyBaseline],
+          spanLabel: js.spanLabel || "",
+        },
+        children: [],
+      });
+    }
+    phasingChildren.sort((a, b) => Math.abs(b.totalValue) - Math.abs(a.totalValue));
+    if (phasingChildren.length > 0) {
+      const residual = Array.from({ length: monthCount }, (_, m) =>
+        round2((Number(parentPhasingVec?.[m]) || 0) - sumChildren[m])
+      );
+      if (hasNonZero(residual, 0.01)) {
+        phasingChildren.push({
+          key: `${phasingKeyPrefix}:other_adj`,
+          label: "Other phasing adjustment",
+          depth: childDepth,
+          monthlyValues: residual,
+          totalValue: round2(sumArr(residual)),
+          isAdjustment: true,
+          children: [],
+        });
+      }
+    }
+    return phasingChildren;
+  };
+
+  if (folded.mode === "employee_only") {
+    nodes.push({
+      key: `${prefix}:cat:employee_commissions`,
+      label: "Employee commissions",
+      depth: 1,
+      monthlyValues: folded.empCommMonthly,
+      totalValue: round2(sumArr(folded.empCommMonthly)),
+      children: [],
+    });
+  } else if (folded.mode === "multi_external_unphased") {
+    for (const ext of folded.activeExt) {
+      pushRegularRecordNode(ext.item, ext.baseline);
+    }
+  } else if (folded.mode === "single_external") {
+    const ext = folded.activeExt[0];
+    const rec = ext.item;
+    const catKey = rec.keyHint || normCategory(ext.name);
+    const nodePrefix = `${prefix}:cat:${catKey}`;
+    const { children, remMonthly, hasSuppliers } = buildSupplierChildrenForRecord(rec, ext.baseline, nodePrefix);
+    const singleJobSeries = ext.hasPhasing
+      ? resolveCommissionJobSeriesForScope(commDetails, {
+          targetItems: [rec],
+          periodYms,
+          isDel,
+          includeAll: includeAllDelivery,
+        })
+      : [];
+
+    if (ext.hasPhasing) {
+      if (hasNonZero(remMonthly, 0.01)) {
+        children.push({
+          key: hasSuppliers ? `${nodePrefix}:forecast_rem` : `${nodePrefix}:billed_forecast`,
+          label: hasSuppliers ? "Forecast / unallocated" : "Billed / forecast",
+          depth: 2,
+          monthlyValues: remMonthly,
+          totalValue: round2(sumArr(remMonthly)),
+          isAdjustment: hasSuppliers,
+          children: [],
+        });
+      }
+      const phasingKey = `${nodePrefix}:comm_phasing`;
+      children.push({
+        key: phasingKey,
+        label: "Commission phasing",
+        depth: 2,
+        monthlyValues: ext.attributedPhasing,
+        totalValue: round2(sumArr(ext.attributedPhasing)),
+        isAdjustment: true,
+        children: buildPhasingJobChildren(singleJobSeries, ext.attributedPhasing, phasingKey, 3),
+      });
+    } else if (hasSuppliers && hasNonZero(remMonthly, 0.01)) {
+      children.push({
+        key: `${nodePrefix}:forecast_rem`,
+        label: "Forecast / unallocated",
+        depth: 2,
+        monthlyValues: remMonthly,
+        totalValue: round2(sumArr(remMonthly)),
+        isAdjustment: true,
+        children: [],
+      });
+    }
+
+    if (hasNonZero(ext.netValues) || children.length > 0) {
+      const topMeta =
+        ext.hasPhasing && singleJobSeries.length > 0
+          ? {
+              jobSeries: singleJobSeries.map((js) => ({
+                key: js.key,
+                payee: js.payee,
+                jobLabel: js.jobLabel,
+                spanLabel: js.spanLabel || "",
+                ...(js.jobTarget ? { jobTarget: js.jobTarget } : {}),
+                monthlyRecognised: [...js.monthlyRecognised],
+                monthlyBaseline: [...js.monthlyBaseline],
+                monthlyPhasing: [...js.monthlyPhasing],
+              })),
+              monthlyBaselineTotal: [...ext.baseline],
+              monthlyPhasingTotal: [...ext.attributedPhasing],
+              monthlyEmpTotal: new Array(monthCount).fill(0),
+            }
+          : null;
+      nodes.push({
+        key: nodePrefix,
+        label: ext.name,
+        depth: 1,
+        monthlyValues: ext.netValues,
+        totalValue: round2(sumArr(ext.netValues)),
+        ...(topMeta ? { commissionTopPopoverMeta: topMeta } : {}),
+        children,
+      });
+    }
+  } else if (folded.mode === "unified_commissions") {
+    const commPrefix = `${prefix}:cat:commissions`;
+    const commChildren = [];
+    const unifiedTargetItems = folded.activeExt.map((e) => e.item);
+    const unifiedJobSeries = folded.hasPhasingTotal
+      ? resolveCommissionJobSeriesForScope(commDetails, {
+          targetItems: unifiedTargetItems,
+          periodYms,
+          isDel,
+          includeAll: includeAllDelivery,
+        })
+      : [];
+
+    folded.activeExt.forEach((ext, extIdx) => {
+      const rec = ext.item;
+      const extKey = rec.keyHint || normCategory(ext.name) || String(extIdx);
+      const childBasePrefix = `${commPrefix}:ext:${extKey}`;
+      const { children: rawSub, remMonthly, hasSuppliers } = buildSupplierChildrenForRecord(rec, ext.baseline, childBasePrefix);
+      if (hasSuppliers && hasNonZero(remMonthly, 0.01)) {
+        rawSub.push({
+          key: `${childBasePrefix}:forecast_rem`,
+          label: "Forecast / unallocated",
+          depth: 2,
+          monthlyValues: remMonthly,
+          totalValue: round2(sumArr(remMonthly)),
+          isAdjustment: true,
+          children: [],
+        });
+      }
+      const shiftedChildren = rawSub.map((ch) => shiftDepth(ch, 1));
+      commChildren.push({
+        key: childBasePrefix,
+        label: resolveUnifiedExternalChildLabel(ext.name),
+        depth: 2,
+        monthlyValues: ext.baseline,
+        totalValue: round2(sumArr(ext.baseline)),
+        children: shiftedChildren,
+      });
+    });
+
+    if (folded.hasEmpActivity) {
+      commChildren.push({
+        key: `${commPrefix}:emp`,
+        label: "Employee commissions",
+        depth: 2,
+        monthlyValues: folded.empCommMonthly,
+        totalValue: round2(sumArr(folded.empCommMonthly)),
+        children: [],
+      });
+    }
+
+    if (folded.hasPhasingTotal) {
+      const phasingKey = `${commPrefix}:phasing`;
+      commChildren.push({
+        key: phasingKey,
+        label: "Commission phasing",
+        depth: 2,
+        monthlyValues: folded.totalPhasing,
+        totalValue: round2(sumArr(folded.totalPhasing)),
+        isAdjustment: true,
+        children: buildPhasingJobChildren(unifiedJobSeries, folded.totalPhasing, phasingKey, 3),
+      });
+    }
+
+    if (hasNonZero(folded.unifiedNetValues) || commChildren.length > 0) {
+      const unifiedBaselineTotal = Array.from({ length: monthCount }, (_, m) =>
+        round2(folded.activeExt.reduce((s, e) => s + (Number(e.baseline?.[m]) || 0), 0))
+      );
+      const topMeta =
+        folded.hasPhasingTotal && unifiedJobSeries.length > 0
+          ? {
+              jobSeries: unifiedJobSeries.map((js) => ({
+                key: js.key,
+                payee: js.payee,
+                jobLabel: js.jobLabel,
+                spanLabel: js.spanLabel || "",
+                ...(js.jobTarget ? { jobTarget: js.jobTarget } : {}),
+                monthlyRecognised: [...js.monthlyRecognised],
+                monthlyBaseline: [...js.monthlyBaseline],
+                monthlyPhasing: [...js.monthlyPhasing],
+              })),
+              monthlyBaselineTotal: unifiedBaselineTotal,
+              monthlyPhasingTotal: [...folded.totalPhasing],
+              monthlyEmpTotal: [...folded.empCommMonthly],
+            }
+          : null;
+      nodes.push({
+        key: commPrefix,
+        label: "Commissions",
+        depth: 1,
+        monthlyValues: folded.unifiedNetValues,
+        totalValue: round2(sumArr(folded.unifiedNetValues)),
+        ...(topMeta ? { commissionTopPopoverMeta: topMeta } : {}),
+        children: commChildren,
+      });
+    }
   }
 
   nodes.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
@@ -1838,25 +2126,49 @@ export function buildPerformanceExpansionNodes({
  */
 export function bucketExpansionNodesByPeriods(nodes = [], periods = []) {
   if (!Array.isArray(nodes) || !Array.isArray(periods) || periods.length === 0) return [];
-  const out = [];
-  for (const node of nodes) {
-    const periodValues = periods.map((p) => {
+  const sumVecByPeriods = (vec) =>
+    periods.map((p) => {
       let s = 0;
       for (let m = p.startIdx; m <= p.endIdx; m++) {
-        s += Number(node.monthlyValues?.[m]) || 0;
+        s += Number(vec?.[m]) || 0;
       }
       return round2(s);
     });
+  const out = [];
+  for (const node of nodes) {
+    const periodValues = sumVecByPeriods(node.monthlyValues);
     const bucketedChildren = node.children?.length
       ? bucketExpansionNodesByPeriods(node.children, periods)
       : [];
     if (!hasNonZero(periodValues) && bucketedChildren.length === 0) continue;
-    out.push({
+    const nextNode = {
       ...node,
       monthlyValues: periodValues,
       totalValue: round2(sumArr(periodValues)),
       children: bucketedChildren,
-    });
+    };
+    if (node.phasingExplain) {
+      nextNode.phasingExplain = {
+        ...node.phasingExplain,
+        monthlyRecognised: sumVecByPeriods(node.phasingExplain.monthlyRecognised),
+        monthlyBaseline: sumVecByPeriods(node.phasingExplain.monthlyBaseline),
+      };
+    }
+    if (node.commissionTopPopoverMeta) {
+      nextNode.commissionTopPopoverMeta = {
+        ...node.commissionTopPopoverMeta,
+        jobSeries: (node.commissionTopPopoverMeta.jobSeries || []).map((js) => ({
+          ...js,
+          monthlyRecognised: sumVecByPeriods(js.monthlyRecognised),
+          monthlyBaseline: sumVecByPeriods(js.monthlyBaseline),
+          monthlyPhasing: sumVecByPeriods(js.monthlyPhasing),
+        })),
+        monthlyBaselineTotal: sumVecByPeriods(node.commissionTopPopoverMeta.monthlyBaselineTotal),
+        monthlyPhasingTotal: sumVecByPeriods(node.commissionTopPopoverMeta.monthlyPhasingTotal),
+        monthlyEmpTotal: sumVecByPeriods(node.commissionTopPopoverMeta.monthlyEmpTotal),
+      };
+    }
+    out.push(nextNode);
   }
   return out;
 }
@@ -2367,6 +2679,7 @@ export function buildBudgetVarianceExpansionNodes({
           budChildren: [],
           hasActualNode: false,
           hasBudgetNode: false,
+          commissionTopPopoverMeta: null,
           jobTarget: null,
         };
         mergedMap.set(nk, entry);
@@ -2380,6 +2693,9 @@ export function buildBudgetVarianceExpansionNodes({
       if (a.isMakingUpCos) e.isMakingUpCos = true;
       if (a.subLabel) e.subLabel = a.subLabel;
       if (a.jobTarget && !e.jobTarget) e.jobTarget = a.jobTarget;
+      if (a.commissionTopPopoverMeta && !e.commissionTopPopoverMeta) {
+        e.commissionTopPopoverMeta = a.commissionTopPopoverMeta;
+      }
       for (let m = 0; m < fullMonthCount; m++) {
         e.actMonthly12[m] = round2(e.actMonthly12[m] + (Number(a.monthlyValues?.[m]) || 0));
       }
@@ -2419,7 +2735,17 @@ export function buildBudgetVarianceExpansionNodes({
           budTotal: null,
           isCost: true,
           hideVariance: true,
-          children: (node.children || []).map(mapExpSub).filter((c) => hasNonZero(c.actMonthlyValues) || Math.abs(c.actTotal) >= 0.005),
+          ...(node.jobTarget ? { jobTarget: node.jobTarget } : {}),
+          ...(node.phasingExplain
+            ? {
+                phasingExplain: {
+                  ...node.phasingExplain,
+                  monthlyRecognised: toViewSlice(node.phasingExplain.monthlyRecognised),
+                  monthlyBaseline: toViewSlice(node.phasingExplain.monthlyBaseline),
+                },
+              }
+            : {}),
+          children: (node.children || []).map(mapExpSub).filter((c) => hasNonZero(c.actMonthlyValues) || Math.abs(c.actTotal) >= 0.005 || c.children.length > 0),
         });
         children = e.actChildren.map(mapExpSub).filter((c) => hasNonZero(c.actMonthlyValues) || Math.abs(c.actTotal) >= 0.005 || c.children.length > 0);
       } else if (e.actChildren.length > 0 || e.budChildren.length > 0) {
@@ -2447,6 +2773,22 @@ export function buildBudgetVarianceExpansionNodes({
         actTotal,
         budTotal,
         isCost,
+        ...(e.commissionTopPopoverMeta
+          ? {
+              commissionTopPopoverMeta: {
+                ...e.commissionTopPopoverMeta,
+                jobSeries: (e.commissionTopPopoverMeta.jobSeries || []).map((js) => ({
+                  ...js,
+                  monthlyRecognised: toViewSlice(js.monthlyRecognised),
+                  monthlyBaseline: toViewSlice(js.monthlyBaseline),
+                  monthlyPhasing: toViewSlice(js.monthlyPhasing),
+                })),
+                monthlyBaselineTotal: toViewSlice(e.commissionTopPopoverMeta.monthlyBaselineTotal),
+                monthlyPhasingTotal: toViewSlice(e.commissionTopPopoverMeta.monthlyPhasingTotal),
+                monthlyEmpTotal: toViewSlice(e.commissionTopPopoverMeta.monthlyEmpTotal),
+              },
+            }
+          : {}),
         isMakingUpCos: Boolean(e.isMakingUpCos),
         hideVariance: Boolean(e.isAdjustment) || depth > 1,
         ...(e.jobTarget ? { jobTarget: e.jobTarget } : {}),
@@ -3153,31 +3495,166 @@ export function flattenExpandedNodesForCsv(nodes = [], openMap = {}, formatRowFn
 export function hasNodeCellPopoverBreakdown(node, mIdx = 0) {
   if (!node || node.isDimensionGroup || node.isDimensionEmpty) return false;
   const children = Array.isArray(node.children) ? node.children : [];
-  if (children.length === 0) return false;
+  if (children.length === 0 && !node.commissionTopPopoverMeta) return false;
   const isTotal = mIdx === -1;
+  const readChildAmt = (ch) =>
+    isTotal
+      ? Number(ch.totalValue ?? ch.actTotal) || 0
+      : Number((ch.monthlyValues ?? ch.actMonthlyValues)?.[mIdx]) || 0;
+  if (node.commissionTopPopoverMeta) {
+    const meta = node.commissionTopPopoverMeta;
+    const recHit = (meta.jobSeries || []).some((js) => {
+      const amt = isTotal ? sumArr(js.monthlyRecognised || []) : Number(js.monthlyRecognised?.[mIdx]) || 0;
+      return Math.abs(amt) >= 0.005;
+    });
+    if (recHit) return true;
+  }
   return children.some((ch) => {
     if (!ch || ch.isDimensionEmpty) return false;
-    const amt = isTotal ? Number(ch.totalValue) || 0 : Number(ch.monthlyValues?.[mIdx]) || 0;
-    return Math.abs(amt) >= 0.005;
+    return Math.abs(readChildAmt(ch)) >= 0.005;
   });
 }
 
 /**
  * Builds a DeepDivePopover payload when clicking a monthly or total cell on an expanded sub-row.
  */
-export function buildNodeCellPopoverData({ node, mIdx = 0, periodLabel = "", cellVal = 0 }) {
+export function buildNodeCellPopoverData({
+  node,
+  mIdx = 0,
+  periodLabel = "",
+  cellVal = 0,
+  currencySymbol = "£",
+  thousandsSeparator = ",",
+}) {
   if (!node || node.isDimensionGroup || node.isDimensionEmpty) return null;
   const isTotal = mIdx === -1;
   const children = Array.isArray(node.children) ? node.children : [];
-  const items = [];
+  const formatAmt = (n) => formatMoney(n, 0, currencySymbol, thousandsSeparator);
+  const readNodeAmt = (n) =>
+    isTotal
+      ? Number(n?.totalValue ?? n?.actTotal) || 0
+      : Number((n?.monthlyValues ?? n?.actMonthlyValues)?.[mIdx]) || 0;
+  const readVecAmt = (vec) =>
+    isTotal ? round2(sumArr(Array.isArray(vec) ? vec : [])) : round2(Number(vec?.[mIdx]) || 0);
 
+  if (node.commissionTopPopoverMeta) {
+    const meta = node.commissionTopPopoverMeta;
+    const targetNetTotal = round2(Number(cellVal) || 0);
+    const recognisedItems = (meta.jobSeries || [])
+      .map((js) => {
+        const recAmt = readVecAmt(js.monthlyRecognised);
+        const baseAmt = readVecAmt(js.monthlyBaseline);
+        const phAmt = readVecAmt(js.monthlyPhasing);
+        if (Math.abs(recAmt) < 0.005) return null;
+        return {
+          vendor: js.payee,
+          jobLabel: js.jobLabel,
+          ...(js.jobTarget ? { jobTarget: js.jobTarget } : {}),
+          detail: formatCommissionRecognisedDetail({
+            baseline: baseAmt,
+            phasing: phAmt,
+            spanLabel: js.spanLabel || "",
+            formatAmt,
+          }),
+          amount: recAmt,
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+
+    const payoutItems = [];
+    const phasingItems = [];
+    for (const ch of children) {
+      if (!ch || ch.isDimensionEmpty) continue;
+      const chAmt = readNodeAmt(ch);
+      const isPhChild = String(ch.key || "").includes("comm_phasing") || String(ch.key || "").endsWith(":phasing") || String(ch.label || "").toLowerCase() === "commission phasing";
+      const isEmpChild = String(ch.key || "").endsWith(":emp") || String(ch.label || "").toLowerCase() === "employee commissions";
+      if (isPhChild) {
+        const grand = Array.isArray(ch.children) ? ch.children : [];
+        for (const g of grand) {
+          const gAmt = readNodeAmt(g);
+          if (Math.abs(gAmt) < 0.005) continue;
+          const detail = g.phasingExplain
+            ? formatCommissionPhasingDetail({
+                recognised: readVecAmt(g.phasingExplain.monthlyRecognised),
+                baseline: readVecAmt(g.phasingExplain.monthlyBaseline),
+                spanLabel: g.phasingExplain.spanLabel || "",
+                formatAmt,
+              })
+            : (g.subLabel || "");
+          phasingItems.push({
+            vendor: g.label,
+            detail,
+            ...(g.jobTarget ? { jobTarget: g.jobTarget } : {}),
+            amount: round2(gAmt),
+          });
+        }
+        continue;
+      }
+      if (isEmpChild) continue;
+      if (Math.abs(chAmt) < 0.005) continue;
+      const grand = Array.isArray(ch.children) ? ch.children : [];
+      if (grand.length > 0 && grand.some((g) => Math.abs(readNodeAmt(g)) >= 0.005)) {
+        for (const g of grand) {
+          const gAmt = readNodeAmt(g);
+          if (Math.abs(gAmt) < 0.005) continue;
+          payoutItems.push({
+            vendor: ch.label,
+            jobLabel: g.label,
+            detail: g.subLabel || "",
+            ...(g.jobTarget ? { jobTarget: g.jobTarget } : {}),
+            amount: round2(gAmt),
+          });
+        }
+      } else {
+        payoutItems.push({
+          vendor: ch.label,
+          detail: ch.subLabel || "",
+          ...(ch.jobTarget ? { jobTarget: ch.jobTarget } : {}),
+          amount: round2(chAmt),
+        });
+      }
+    }
+
+    const baseTotal = readVecAmt(meta.monthlyBaselineTotal);
+    const phTotal = readVecAmt(meta.monthlyPhasingTotal);
+    const empAmt = readVecAmt(meta.monthlyEmpTotal);
+    const sections = buildCommissionTopPopoverSections({
+      recognisedItems,
+      payoutItems,
+      phasingItems,
+      employeeAmount: empAmt,
+      baselineTotal: baseTotal,
+      phasingTotal: phTotal,
+      netTotal: targetNetTotal,
+      otherLabel: "Other / manual expenses",
+    });
+
+    return {
+      title: node.label,
+      period: periodLabel,
+      total: targetNetTotal,
+      items: [],
+      sections,
+    };
+  }
+
+  const items = [];
   for (const ch of children) {
     if (!ch || ch.isDimensionEmpty) continue;
-    const amt = isTotal ? Number(ch.totalValue) || 0 : Number(ch.monthlyValues?.[mIdx]) || 0;
+    const amt = readNodeAmt(ch);
     if (Math.abs(amt) < 0.005) continue;
+    const detail = ch.phasingExplain
+      ? formatCommissionPhasingDetail({
+          recognised: readVecAmt(ch.phasingExplain.monthlyRecognised),
+          baseline: readVecAmt(ch.phasingExplain.monthlyBaseline),
+          spanLabel: ch.phasingExplain.spanLabel || "",
+          formatAmt,
+        })
+      : (ch.subLabel || "");
     items.push({
       name: ch.label,
-      detail: ch.subLabel || "",
+      detail,
       amount: round2(amt),
       ...(ch.jobTarget ? { jobTarget: ch.jobTarget } : {}),
     });

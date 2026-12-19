@@ -365,17 +365,21 @@ test("Cat113-6: planBudgetSalaryRowReorder_ maps rows cleanly by UUID and row nu
 // ─────────────────────────────────────────────────────────────────────────────
 test("Cat113-7: UI surfaces & Portal API implement required controls without Rule 13 leaks", () => {
   const pmaSalSrc = readRel("components/SalariesView.jsx");
+  const salMatrixSrc = readRel("components/salaries/SalariesMonthlyMatrix.jsx");
   const portalSalSrc = readRel("components/portal/PortalSalariesView.jsx");
   const portalBudSrc = readRel("components/portal/BudgetView.jsx");
   const pmaBudSrc = readRel("components/BudgetView.jsx");
   const modalsSrc = readRel("components/budget/BudgetSalaryModals.jsx");
   const portalSalApiSrc = readRel("pages/api/portal/salaries.js");
 
-  // PMA Salaries: no '#' row number column, sortable columns, Salary increases button & modal
+  // PMA Salaries delegates to PortalSalariesView without '#' row number column
   assert.equal(pmaSalSrc.includes(">#{<") || pmaSalSrc.includes(">#<"), false);
-  assert.ok(pmaSalSrc.includes("handleToggleEmployeeSort"));
-  assert.ok(pmaSalSrc.includes("<SalaryIncreasesModal"));
-  assert.ok(pmaSalSrc.includes("Salary increases"));
+  assert.equal(salMatrixSrc.includes(">#{<") || salMatrixSrc.includes(">#<"), false);
+  assert.ok(pmaSalSrc.includes("<PortalSalariesView"));
+  assert.ok(pmaSalSrc.includes("showKpis={false}"));
+  assert.ok(portalSalSrc.includes("sortConfig"));
+  assert.ok(portalSalSrc.includes("<SalaryIncreasesModal"));
+  assert.ok(portalSalSrc.includes("Salary increases"));
 
   // Portal Salaries: Add employee, delete employee, sortable columns, Salary increases modal, no duplicate edit date span
   assert.ok(portalSalSrc.includes("handleAddEmployeeSubmit"));

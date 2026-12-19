@@ -2349,6 +2349,8 @@ export async function batchAssignOrUnassignJobItemsDirect({
   newJobRevenue,
   updateJobBudget = false,
   newJobBudget,
+  replacePlaceholderSlot = null,
+  keepManualPlaceholders = false,
   isSysAdmin = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -2406,6 +2408,7 @@ export async function batchAssignOrUnassignJobItemsDirect({
   const {
     buildUpdatedJobArraysFromRows_,
     findAvailableSlotInGroup_,
+    resolveExplicitPlaceholderSlotInGroup_,
     buildInvoiceWriteValues_,
     buildExpenseWriteValues_,
     buildExpenseDescription_,
@@ -2497,6 +2500,7 @@ export async function batchAssignOrUnassignJobItemsDirect({
       }
 
       // Step B: Assign selected accounting items into available slots
+      let usedExplicitPlaceholderSlot = false;
       for (const reqItem of assignItems) {
         const rawKey = typeof reqItem === "string" ? reqItem : (reqItem?.key || reqItem?.invoiceNo || reqItem?.appId);
         const key = String(rawKey || "").trim().toLowerCase();
@@ -2518,7 +2522,16 @@ export async function batchAssignOrUnassignJobItemsDirect({
         }
 
         const targetMonthKey = (typeof reqItem === "object" && reqItem?.monthKey) || authItem.monthKey || "";
-        const existingSlot = findAvailableSlotInGroup_(group, itemType, targetMonthKey);
+        let existingSlot = null;
+        if (!usedExplicitPlaceholderSlot && replacePlaceholderSlot) {
+          existingSlot = resolveExplicitPlaceholderSlotInGroup_(group, itemType, replacePlaceholderSlot);
+          if (existingSlot) usedExplicitPlaceholderSlot = true;
+        }
+        if (!existingSlot) {
+          existingSlot = findAvailableSlotInGroup_(group, itemType, targetMonthKey, {
+            keepManualPlaceholders: Boolean(keepManualPlaceholders || replacePlaceholderSlot),
+          });
+        }
         const targetVRow = existingSlot ? existingSlot.rowNum : appendVirtualChildRow();
         const targetVSlot = existingSlot ? existingSlot.slotNum : 1;
 
@@ -2614,6 +2627,8 @@ export async function moveAccountingItemToJobDirect({
   newJobRevenue,
   updateJobBudget = false,
   newJobBudget,
+  replacePlaceholderSlot = null,
+  keepManualPlaceholders = false,
   isSysAdmin = false,
 }) {
   const cleanKey = String(itemKey || "").trim().toLowerCase();
@@ -2631,6 +2646,7 @@ export async function moveAccountingItemToJobDirect({
   const {
     buildUpdatedJobArraysFromRows_,
     findAvailableSlotInGroup_,
+    resolveExplicitPlaceholderSlotInGroup_,
     buildInvoiceWriteValues_,
     buildExpenseWriteValues_,
     buildExpenseDescription_,

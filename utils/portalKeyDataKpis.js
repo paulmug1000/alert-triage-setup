@@ -10,6 +10,11 @@
 import { parseMoney } from "../services/deepDiveHelper.js";
 import { parseMonthLabelToYm, normalizeFyMatchKey } from "./portalUrlState.js";
 import { parseBudgetDateToSerial } from "./budgetCalcHelper.js";
+import {
+  foldCommissionExpenseScope,
+  isCommissionPhasingItem,
+  isEmployeeCommissionItem,
+} from "./commissionExpenseFolding.js";
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -136,6 +141,8 @@ export function hasAnyDividendsData(dividendsList = [], thousandsSeparator = ","
  */
 export function computeExpensesOverheadsKpis({
   expenses = [],
+  allExpenses = null,
+  commissionsMeta = null,
   monthYms = {},
   headers = {},
   reconciledMonths = {},
@@ -146,9 +153,29 @@ export function computeExpensesOverheadsKpis({
   todayYmd = getTodayLocalIsoDate(),
   getItemAllocations = null,
 } = {}) {
-  const overheadItems = (Array.isArray(expenses) ? expenses : []).filter(
-    (item) => item && !item.isDelivery && !item.isSystemRow
-  );
+  const expensesList = Array.isArray(expenses) ? expenses : [];
+  const expensesIndexByRef = new Map();
+  expensesList.forEach((it, idx) => {
+    if (it && typeof it === "object") expensesIndexByRef.set(it, idx);
+  });
+
+  const isExcludedSystemOverhead = (item) => {
+    if (!item || typeof item !== "object") return true;
+    if (item.isDelivery) return true;
+    const nm = String(item.name ?? item.category ?? "").trim().toLowerCase();
+    const rn = Number(item.rowNumber ?? item.sheetRow ?? item.sheet_row_num);
+    if (rn === 225 || rn === 226) return true;
+    if (/^recharged expenses\s*\((forecast|recovery)\)$/i.test(nm) || nm === "recharged expenses recovery") {
+      return true;
+    }
+    if (item.isSystemRow && !isCommissionPhasingItem(item) && !isEmployeeCommissionItem(item)) {
+      return true;
+    }
+    return false;
+  };
+
+  const sourceList = Array.isArray(allExpenses) && allExpenses.length > 0 ? allExpenses : expensesList;
+  const overheadItems = sourceList.filter((item) => !isExcludedSystemOverhead(item));
 
   const curYmd = String(todayYmd || getTodayLocalIsoDate()).slice(0, 10);
   const currentYm = /^\d{4}-\d{2}/.test(curYmd) ? curYmd.slice(0, 7) : "";
@@ -157,11 +184,90 @@ export function computeExpensesOverheadsKpis({
 
   const { ymLocation } = buildYmLocationMap(monthYms, headers);
 
-  const resolveAllocs = (item, yr, idx) => {
+  const resolveAllocs = (item, yr, fallbackIdx) => {
     if (typeof getItemAllocations === "function") {
-      return getItemAllocations(item, yr, idx) || [];
+      const mappedIdx = expensesIndexByRef.has(item) ? expensesIndexByRef.get(item) : fallbackIdx;
+      return getItemAllocations(item, yr, mappedIdx) || [];
     }
     return item?.allocations?.[yr] || item?.monthlyAllocations || [];
+  };
+
+  const foldedByYearCache = new Map();
+  const getFoldedOverheadsForYear = (yr) => {
+    if (foldedByYearCache.has(yr)) return foldedByYearCache.get(yr);
+    const yrHeaders = headers?.[yr] || monthYms?.[yr] || [];
+    const mCount = Math.max(1, yrHeaders.length || 12);
+    const yrPeriodYms = Array.from({ length: mCount }, (_, m) =>
+      String(monthYms?.[yr]?.[m] || "").trim() || parseMonthLabelToYm(headers?.[yr]?.[m]) || null
+    );
+
+    const itemVectors = overheadItems.map((item, idx) => {
+      const allocs = resolveAllocs(item, yr, idx);
+      const vec = Array.from({ length: mCount }, (_, m) => parseMoney(allocs?.[m], thousandsSeparator) || 0);
+      return { item, vec };
+    });
+
+    const folded = foldCommissionExpenseScope({
+      items: itemVectors.map((iv) => iv.item),
+      periodCount: mCount,
+      periodYms: yrPeriodYms,
+      commissionsMeta,
+      getMonthlyBaseline: (item) => {
+        const hit = itemVectors.find((iv) => iv.item === item);
+        return hit ? hit.vec : [];
+      },
+      hasItemTransactions: () => false,
+    });
+
+    const rows = [];
+    for (const reg of folded.regularItems) {
+      const vatMult = resolveVatMultiplier(reg.item, vatRate);
+      rows.push({
+        name: String(reg.item.name || reg.item.category || "Overhead").trim() || "Overhead",
+        netMonthly: reg.monthly,
+        grossMonthly: reg.monthly.map((v) => v * vatMult),
+      });
+    }
+    if (folded.mode === "employee_only") {
+      rows.push({
+        name: "Employee commissions",
+        netMonthly: folded.empCommMonthly,
+        grossMonthly: [...folded.empCommMonthly],
+      });
+    } else if (folded.mode === "multi_external_unphased") {
+      for (const ext of folded.activeExt) {
+        const vatMult = resolveVatMultiplier(ext.item, vatRate);
+        rows.push({
+          name: ext.name,
+          netMonthly: ext.baseline,
+          grossMonthly: ext.baseline.map((v) => v * vatMult),
+        });
+      }
+    } else if (folded.mode === "single_external") {
+      const ext = folded.activeExt[0];
+      const vatMult = resolveVatMultiplier(ext.item, vatRate);
+      rows.push({
+        name: ext.name,
+        netMonthly: ext.netValues,
+        grossMonthly: ext.baseline.map((v, m) => v * vatMult + (ext.attributedPhasing[m] || 0)),
+      });
+    } else if (folded.mode === "unified_commissions") {
+      rows.push({
+        name: "Commissions",
+        netMonthly: folded.unifiedNetValues,
+        grossMonthly: Array.from({ length: mCount }, (_, m) => {
+          let g = 0;
+          for (const ext of folded.activeExt) {
+            g += (ext.baseline[m] || 0) * resolveVatMultiplier(ext.item, vatRate);
+          }
+          g += (folded.empCommMonthly[m] || 0) + (folded.totalPhasing[m] || 0);
+          return g;
+        }),
+      });
+    }
+
+    foldedByYearCache.set(yr, rows);
+    return rows;
   };
 
   const computeCalendarMonthSummary = (targetYm) => {
@@ -183,13 +289,14 @@ export function computeExpensesOverheadsKpis({
     let grossAmount = 0;
     let activeCount = 0;
 
-    overheadItems.forEach((item, idx) => {
-      const allocs = resolveAllocs(item, yr, idx);
-      const val = parseMoney(allocs?.[mIdx], thousandsSeparator) || 0;
-      if (Math.abs(val) < 0.005) return;
-      activeCount += 1;
+    const foldedRows = getFoldedOverheadsForYear(yr);
+    foldedRows.forEach((row) => {
+      const val = Number(row.netMonthly?.[mIdx]) || 0;
+      const gVal = Number(row.grossMonthly?.[mIdx]) || 0;
+      if (Math.abs(val) < 0.005 && Math.abs(gVal) < 0.005) return;
+      if (Math.abs(val) >= 0.005) activeCount += 1;
       netAmount += val;
-      grossAmount += val * resolveVatMultiplier(item, vatRate);
+      grossAmount += gVal;
     });
 
     return {
@@ -257,17 +364,17 @@ export function computeExpensesOverheadsKpis({
   const forecastMonthCount = Math.max(0, fyMonthCount - reconciledMonthCount);
 
   const categoryTotals = [];
-  overheadItems.forEach((item, idx) => {
-    const allocs = resolveAllocs(item, selectedYear, idx);
-    const vatMult = resolveVatMultiplier(item, vatRate);
+  const selectedYearFolded = getFoldedOverheadsForYear(selectedYear);
+  selectedYearFolded.forEach((row) => {
     let rowFyNet = 0;
 
     for (let mIdx = 0; mIdx < fyMonthCount; mIdx++) {
-      const val = parseMoney(allocs?.[mIdx], thousandsSeparator) || 0;
-      if (Math.abs(val) < 0.005) continue;
+      const val = Number(row.netMonthly?.[mIdx]) || 0;
+      const gVal = Number(row.grossMonthly?.[mIdx]) || 0;
+      if (Math.abs(val) < 0.005 && Math.abs(gVal) < 0.005) continue;
       rowFyNet += val;
       fyNet += val;
-      fyGross += val * vatMult;
+      fyGross += gVal;
       if (reconciledMonths?.[selectedYear]?.[mIdx]) {
         actualsNet += val;
       } else {
@@ -280,7 +387,7 @@ export function computeExpensesOverheadsKpis({
     }
     if (rowFyNet >= 0.005) {
       categoryTotals.push({
-        name: String(item.name || "Overhead").trim() || "Overhead",
+        name: row.name,
         netAmount: round2(rowFyNet),
       });
     }
@@ -677,6 +784,10 @@ export function computeNbToFindKpis({
   fyLabel = "",
   thousandsSeparator = ",",
   todayYmd = getTodayLocalIsoDate(),
+  exactMonthAmounts = null,
+  exactDirectCostAmounts = null,
+  exactFyTotal = undefined,
+  exactDcTotal = undefined,
 } = {}) {
   if (!nbData) return null;
 
@@ -698,8 +809,14 @@ export function computeNbToFindKpis({
   for (let mIdx = 0; mIdx < monthCount; mIdx++) {
     const label = String(headers[mIdx] || "").trim();
     const ym = String(rawYms[mIdx] || "").trim() || parseMonthLabelToYm(label);
-    const val = parseMoney(allocations[mIdx], thousandsSeparator) || 0;
-    const dcVal = parseMoney(directCosts[mIdx], thousandsSeparator) || 0;
+    const val =
+      Array.isArray(exactMonthAmounts) && mIdx < exactMonthAmounts.length && Number.isFinite(Number(exactMonthAmounts[mIdx]))
+        ? Number(exactMonthAmounts[mIdx])
+        : (parseMoney(allocations[mIdx], thousandsSeparator) || 0);
+    const dcVal =
+      Array.isArray(exactDirectCostAmounts) && mIdx < exactDirectCostAmounts.length && Number.isFinite(Number(exactDirectCostAmounts[mIdx]))
+        ? Number(exactDirectCostAmounts[mIdx])
+        : (parseMoney(directCosts[mIdx], thousandsSeparator) || 0);
 
     totalTarget += val;
     totalDirectCosts += dcVal;
@@ -722,8 +839,8 @@ export function computeNbToFindKpis({
   const isPastFy = Boolean(currentYm && lastYm && lastYm < currentYm);
   const isCurrentFy = Boolean(currentYm && firstYm && lastYm && currentYm >= firstYm && currentYm <= lastYm);
 
-  const roundedTotal = round2(totalTarget);
-  const roundedDirectCosts = round2(totalDirectCosts);
+  const roundedTotal = Number.isFinite(exactFyTotal) ? round2(exactFyTotal) : round2(totalTarget);
+  const roundedDirectCosts = Number.isFinite(exactDcTotal) ? round2(exactDcTotal) : round2(totalDirectCosts);
   const resolvedFyLabel = fyLabel || `FY${selectedYear}`;
   const avgMonthly = round2(roundedTotal / monthCount);
   const avgPerActiveMonth = activeMonthCount > 0 ? round2(roundedTotal / activeMonthCount) : 0;
@@ -751,7 +868,16 @@ export function computeNbToFindKpis({
     remainingEntries = monthEntries;
   }
 
-  const remainingAmount = round2(remainingEntries.reduce((acc, m) => acc + m.amount, 0));
+  const remSet = new Set(remainingEntries);
+  const priorAmount = round2(
+    monthEntries.reduce((acc, m) => (remSet.has(m) ? acc : acc + m.amount), 0)
+  );
+  const remainingAmount =
+    !isPastFy && Number.isFinite(exactFyTotal)
+      ? Math.abs(priorAmount) < 0.005
+        ? roundedTotal
+        : round2(Math.max(0, roundedTotal - priorAmount))
+      : round2(remainingEntries.reduce((acc, m) => acc + m.amount, 0));
   const remainingMonthCount = remainingEntries.length;
   const remainingWithTargetCount = remainingEntries.filter((m) => m.amount > 0.005).length;
 

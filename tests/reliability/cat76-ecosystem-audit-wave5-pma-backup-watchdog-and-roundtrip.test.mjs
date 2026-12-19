@@ -219,23 +219,21 @@ test("Cat76 Wave5: PMA UI contracts (Budget, Expenses, Retainers, Outgoings), Ru
   assert.match(pullEmpSrc, /budgetItemUuid:\s*m\.budgetItemUuid\s*\|\|\s*null/);
   assert.match(pullEmpSrc, /sanitizeSpreadsheetTerms/);
 
+  const expHelperSrc = fs.readFileSync(path.join(REPO_ROOT, "components/expenses/expensesCopyHelpers.js"), "utf8");
   const expViewSrc = fs.readFileSync(path.join(REPO_ROOT, "components/ExpensesView.jsx"), "utf8");
-  assert.match(expViewSrc, /getExpRowKey/);
-  assert.match(expViewSrc, /exp\.sheetRow == null && Boolean\(exp\.outgoingItemUuid\)/);
+  assert.match(expHelperSrc, /getExpRowKey/);
+  assert.match(expHelperSrc, /e\.sheetRow == null && Boolean\(e\.outgoingItemUuid\)/);
   assert.match(expViewSrc, /sanitizeSpreadsheetTerms/);
-
-  const retViewSrc = fs.readFileSync(path.join(REPO_ROOT, "components/RetainersView.jsx"), "utf8");
-  assert.match(retViewSrc, /jobUuid:\s*mr\.jobUuid\s*\|\|\s*null/);
-  assert.match(retViewSrc, /job:\s*mrJobObj/);
-  assert.match(retViewSrc, /job\.retainerSeriesId \|\| job\.jobUuid/);
 
   const outSvcSrc = fs.readFileSync(path.join(REPO_ROOT, "services/workspacesOutgoingsService.js"), "utf8");
   assert.match(outSvcSrc, /resolvedUnpinnedUuid/);
   assert.match(outSvcSrc, /String\(oe\?\.section \|\| ""\)\.trim\(\)\.toLowerCase\(\) !== "contractor"/);
 
-  const outViewSrc = fs.readFileSync(path.join(REPO_ROOT, "components/OutgoingsView.jsx"), "utf8");
-  assert.match(outViewSrc, /getContractorRowKey/);
-  assert.match(outViewSrc, /outgoingItemUuid:\s*contractor/);
+  const portalOutSrc = fs.readFileSync(path.join(REPO_ROOT, "components/portal/PortalOutgoingsView.jsx"), "utf8");
+  const outWrapSrc = fs.readFileSync(path.join(REPO_ROOT, "components/OutgoingsView.jsx"), "utf8");
+  assert.match(portalOutSrc, /getOutgoingItemKey/);
+  assert.match(portalOutSrc, /outgoingItemUuid:\s*contractor/);
+  assert.match(outWrapSrc, /<PortalOutgoingsView/);
 
   const outModalSrc = fs.readFileSync(path.join(REPO_ROOT, "components/OutgoingsDetailModal.jsx"), "utf8");
   assert.match(outModalSrc, /resolvedOutgoingItemUuid/);

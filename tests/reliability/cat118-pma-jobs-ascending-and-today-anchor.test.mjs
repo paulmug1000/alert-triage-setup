@@ -181,15 +181,18 @@ test("Cat118.3: PMA and Pulse Jobs screens default to All time ascending with ad
     "PortalJobsView must wire conditional viewport scroller, top-row preservation, and synchronous scrollTop without useJobsTopReveal"
   );
   for (const kpiViewRel of [
+    "components/portal/PortalCommissionsView.jsx",
     "components/portal/PortalJobsView.jsx",
     "components/portal/PortalInvoicesView.jsx",
     "components/portal/PortalDirectCostsView.jsx",
     "components/portal/PortalOutgoingsView.jsx",
+    "components/portal/PortalSalariesView.jsx",
+    "components/portal/PortalNBToFindView.jsx",
   ]) {
     const kpiSrc = readRel(kpiViewRel);
     assert.ok(
-      kpiSrc.includes('minHeight: "96px"') && !kpiSrc.includes('minHeight: "116px"'),
-      `${kpiViewRel} must use compact 96px KPI card height`
+      kpiSrc.includes('padding: "10px 14px"') && !kpiSrc.includes('minHeight: "96px"') && !kpiSrc.includes('minHeight: "116px"'),
+      `${kpiViewRel} must use unified compact KPI card height parity matching Commissions`
     );
   }
 });
@@ -517,8 +520,9 @@ test("Cat118.7: Global search Option A + Scope 2, nextMonth period helper, Paid 
   assert.ok(invSrc.includes("Blank status"), "PortalInvoicesView must rename None pill to Blank status");
   assert.ok(invSrc.includes("Show paid invoices"), "PortalInvoicesView must render Show paid invoices checkbox");
   assert.ok(
-    /showUnassignedPill\s*=\s*Boolean\(\s*embedded\s*&&/.test(invSrc),
-    "PortalInvoicesView must only show Unassigned pill when embedded in PMA"
+    /showUnassignedPill\s*=\s*Boolean\(\s*canAssignInvoices\s*&&/.test(invSrc) &&
+      invSrc.includes("return canAssignInvoices ? raw : raw.filter((inv) => !inv?.isUnassigned);"),
+    "PortalInvoicesView must gate Unassigned pill and unassigned items by Admin/ClientManager role"
   );
   assert.ok(
     invSrc.includes("isTableScrollEnabled") && invSrc.includes("data-scroll-anchor-key"),

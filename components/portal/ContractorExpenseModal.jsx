@@ -90,10 +90,14 @@ export default function ContractorExpenseModal({
   clientName,
   isReadOnly = false,
   isMonthLocked = false,
+  canManageBills = false,
+  availableMonths = [],
   thousandsSeparator = ",",
   currencySymbol = "£",
   onClose,
   onSaveSuccess,
+  onReturnToInbox = null,
+  onMoveMonth = null,
 }) {
   const isNew = !item;
   const [currentAppId, setCurrentAppId] = useState("");
@@ -105,6 +109,10 @@ export default function ContractorExpenseModal({
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [confirmingReturn, setConfirmingReturn] = useState(false);
+  const [movingMonthMode, setMovingMonthMode] = useState(false);
+  const [targetMovePeriodYm, setTargetMovePeriodYm] = useState("");
+  const [isManagingBill, setIsManagingBill] = useState(false);
   const [viewingDetails, setViewingDetails] = useState(false);
   const [error, setError] = useState(null);
   const { openNotes, getEntitySummary } = usePulseNotes();
@@ -115,6 +123,10 @@ export default function ContractorExpenseModal({
   React.useEffect(() => {
     if (isOpen) {
       setConfirmingDelete(false);
+      setConfirmingReturn(false);
+      setMovingMonthMode(false);
+      setTargetMovePeriodYm("");
+      setIsManagingBill(false);
       setViewingDetails(false);
     }
     if (isOpen && contractor) {
@@ -349,6 +361,65 @@ export default function ContractorExpenseModal({
       setIsDeleting(false);
     }
   };
+
+  const handleReturnToInboxAction = async () => {
+    if (!canManageBills || !onReturnToInbox || isManagingBill || isSaving || isDeleting) return;
+    setIsManagingBill(true);
+    setError(null);
+    try {
+      const updatedBlocks = allBlocks.filter((b) => !isSameBlock(b));
+      await onReturnToInbox({
+        contractor,
+        item,
+        periodYm: resolvedPeriodYm,
+        monthLabel,
+        updatedBlocks,
+      });
+      onClose();
+    } catch (err) {
+      setError(sanitizeSpreadsheetTerms(err?.message || "Failed to return bill to unassigned"));
+    } finally {
+      setIsManagingBill(false);
+    }
+  };
+
+  const handleMoveMonthAction = async () => {
+    const destYm = targetMovePeriodYm || moveMonthOptions[0]?.periodYm || "";
+    if (!canManageBills || !onMoveMonth || !destYm || isManagingBill || isSaving || isDeleting) return;
+    setIsManagingBill(true);
+    setError(null);
+    try {
+      const chosen = availableMonths.find((m) => String(m?.periodYm || m) === destYm);
+      await onMoveMonth({
+        contractor,
+        item,
+        fromPeriodYm: resolvedPeriodYm,
+        toPeriodYm: destYm,
+        toMonthLabel: chosen?.monthLabel || destYm,
+        allBlocks,
+        remainingBlocks: allBlocks.filter((b) => !isSameBlock(b)),
+      });
+      onClose();
+    } catch (err) {
+      setError(sanitizeSpreadsheetTerms(err?.message || "Failed to move bill to another month"));
+    } finally {
+      setIsManagingBill(false);
+    }
+  };
+
+  const moveMonthOptions = Array.isArray(availableMonths)
+    ? availableMonths
+        .map((m) => (typeof m === "string" ? { periodYm: m, monthLabel: m } : m))
+        .filter((m) => m?.periodYm && m.periodYm !== resolvedPeriodYm)
+    : [];
+  const showBillManagementActions = Boolean(
+    !isNew &&
+      canManageBills &&
+      isLocked &&
+      !isCommissionManaged &&
+      !isReadOnlyBlocked &&
+      (onReturnToInbox || (onMoveMonth && moveMonthOptions.length > 0))
+  );
 
   const modalContent = (
     <div
@@ -766,12 +837,168 @@ export default function ContractorExpenseModal({
             style={{
               display: "flex",
               alignItems: "center",
-              justifyContent: !isNew && !isFieldLocked ? "space-between" : "flex-end",
+              justifyContent: (!isNew && !isFieldLocked) || showBillManagementActions ? "space-between" : "flex-end",
+              flexWrap: "wrap",
+              gap: "8px",
               marginTop: "0.5rem",
               paddingTop: "1rem",
               borderTop: "1px solid #f1f5f9",
             }}
           >
+            {showBillManagementActions && (
+              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                {onReturnToInbox && (
+                  confirmingReturn ? (
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                      <button
+                        type="button"
+                        onClick={handleReturnToInboxAction}
+                        disabled={isManagingBill}
+                        style={{
+                          background: "#dc2626",
+                          border: "none",
+                          color: "#ffffff",
+                          borderRadius: "6px",
+                          padding: "6px 12px",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          cursor: isManagingBill ? "wait" : "pointer",
+                        }}
+                      >
+                        {isManagingBill ? "Returning..." : "Confirm return"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmingReturn(false)}
+                        disabled={isManagingBill}
+                        style={{
+                          background: "#ffffff",
+                          border: "1px solid #cbd5e1",
+                          color: "#475569",
+                          borderRadius: "6px",
+                          padding: "6px 10px",
+                          fontSize: "12px",
+                          fontWeight: 500,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMovingMonthMode(false);
+                        setConfirmingReturn(true);
+                      }}
+                      disabled={isManagingBill || isSaving || isDeleting}
+                      style={{
+                        background: "#fff1f2",
+                        border: "1px solid #fecdd3",
+                        color: "#be123c",
+                        borderRadius: "6px",
+                        padding: "6px 11px",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Return to unassigned
+                    </button>
+                  )
+                )}
+
+                {onMoveMonth && moveMonthOptions.length > 0 && (
+                  movingMonthMode ? (
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                      <select
+                        aria-label="Target month"
+                        value={targetMovePeriodYm || moveMonthOptions[0]?.periodYm || ""}
+                        onChange={(e) => setTargetMovePeriodYm(e.target.value)}
+                        disabled={isManagingBill}
+                        style={{
+                          padding: "5px 8px",
+                          borderRadius: "6px",
+                          border: "1px solid #cbd5e1",
+                          fontSize: "12px",
+                          color: "#0f172a",
+                          background: "#ffffff",
+                        }}
+                      >
+                        {moveMonthOptions.map((m) => (
+                          <option key={m.periodYm} value={m.periodYm}>
+                            {m.monthLabel || m.periodYm}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!targetMovePeriodYm && moveMonthOptions[0]?.periodYm) {
+                            setTargetMovePeriodYm(moveMonthOptions[0].periodYm);
+                          }
+                          handleMoveMonthAction();
+                        }}
+                        disabled={isManagingBill || !(targetMovePeriodYm || moveMonthOptions[0]?.periodYm)}
+                        style={{
+                          background: "#0047AB",
+                          border: "none",
+                          color: "#ffffff",
+                          borderRadius: "6px",
+                          padding: "6px 12px",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          cursor: isManagingBill ? "wait" : "pointer",
+                        }}
+                      >
+                        {isManagingBill ? "Moving..." : "Move"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMovingMonthMode(false)}
+                        disabled={isManagingBill}
+                        style={{
+                          background: "#ffffff",
+                          border: "1px solid #cbd5e1",
+                          color: "#475569",
+                          borderRadius: "6px",
+                          padding: "6px 10px",
+                          fontSize: "12px",
+                          fontWeight: 500,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmingReturn(false);
+                        setTargetMovePeriodYm(moveMonthOptions[0]?.periodYm || "");
+                        setMovingMonthMode(true);
+                      }}
+                      disabled={isManagingBill || isSaving || isDeleting}
+                      style={{
+                        background: "#eff6ff",
+                        border: "1px solid #bfdbfe",
+                        color: "#1d4ed8",
+                        borderRadius: "6px",
+                        padding: "6px 11px",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Move to month...
+                    </button>
+                  )
+                )}
+              </div>
+            )}
+
             {!isNew && !isFieldLocked && !isReadOnlyBlocked && (
               confirmingDelete ? (
                 <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>

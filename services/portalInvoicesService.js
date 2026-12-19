@@ -187,6 +187,7 @@ export async function buildPortalInvoicesPayload({
           amountPaidGbp: detail?.amountPaidGbp ?? Number(rec.amount_paid || 0),
           amountDueGbp: detail?.amountDueGbp ?? Number(rec.amount_due || 0),
           rechargedAmountGbp: detail?.rechargedAmountGbp ?? Number(rec.recharged_amount || 0),
+          allocatedInvoiceNumbers: Array.isArray(detail?.allocatedInvoiceNumbers) ? detail.allocatedInvoiceNumbers : [],
         };
       });
     }

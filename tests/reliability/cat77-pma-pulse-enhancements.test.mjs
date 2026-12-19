@@ -389,12 +389,14 @@ test("Budget month-header Copy from expenses option and single-month targetMonth
 test("Dropdowns and floating menus across Pulse & PMA dismiss on Escape key", () => {
   const expectedCaptureFiles = [
     "components/BudgetView.jsx",
-    "components/ExpensesView.jsx",
-    "components/OutgoingsView.jsx",
+    "components/expenses/ExpensesRoleExtensions.jsx",
+    "components/outgoings/ContractorsRoleExtensions.jsx",
+    "components/inbox/OptionAJobAssignModal.jsx",
     "components/NavShell.jsx",
     "components/portal/PortalShell.jsx",
     "components/portal/SetupHoldingGate.jsx",
-    "components/SalariesView.jsx",
+    "components/salaries/SalariesPayrollModals.jsx",
+    "components/salaries/SalaryCellBreakdownPopover.jsx",
     "components/portal/PulseCompareTrigger.jsx",
     "components/CellNoteIndicator.jsx",
     "components/budget/BudgetExpensesModals.jsx",
@@ -531,9 +533,10 @@ test("Expenses spreadsheet import API, service, and UI contracts satisfy hardeni
   assert.ok(modalSrc.includes("sanitizeSpreadsheetTerms"));
   assert.match(modalSrc, /\buseModalEscape\s*\(/);
 
-  const viewSrc = fs.readFileSync(path.join(ROOT, "components/ExpensesView.jsx"), "utf8");
+  const viewSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalOutgoingsView.jsx"), "utf8");
+  const extSrc = fs.readFileSync(path.join(ROOT, "components/expenses/ExpensesRoleExtensions.jsx"), "utf8");
   assert.ok(viewSrc.includes("ImportExpensesSpreadsheetModal"));
-  assert.ok(viewSrc.includes("Import spreadsheet"));
+  assert.ok(extSrc.includes("Import spreadsheet"));
 });
 
 test("Ready-mode cell navigation & commit-without-auto-edit across Pulse & PMA grids", () => {
@@ -666,10 +669,7 @@ test("Ready-mode cell navigation & commit-without-auto-edit across Pulse & PMA g
     "components/portal/PortalOutgoingsView.jsx",
     "components/portal/PortalSalariesView.jsx",
     "components/CashEditView.jsx",
-    "components/ExpensesView.jsx",
-    "components/OutgoingsView.jsx",
-    "components/NBToFindView.jsx",
-    "components/SalariesView.jsx",
+    "components/portal/PortalNBToFindView.jsx",
     "components/BudgetView.jsx",
     "components/EditableSheetEditor.jsx",
   ];
@@ -692,13 +692,6 @@ test("Ready-mode cell navigation & commit-without-auto-edit across Pulse & PMA g
   );
   assert.equal(commitPortalSalBlock.includes("startInlineSalaryEdit("), false);
 
-  const outSrc = fs.readFileSync(path.join(ROOT, "components/OutgoingsView.jsx"), "utf8");
-  const commitOutBlock = outSrc.slice(
-    outSrc.indexOf("const commitInlineContractorEdit ="),
-    outSrc.indexOf("const commitInlineContractorEdit =") + 3800
-  );
-  assert.equal(commitOutBlock.includes("startInlineContractorEdit("), false);
-
   const nbSrc = fs.readFileSync(path.join(ROOT, "components/NBToFindView.jsx"), "utf8");
   const commitNbBlock = nbSrc.slice(
     nbSrc.indexOf("const commitInlineNbEditAndMove ="),
@@ -706,12 +699,8 @@ test("Ready-mode cell navigation & commit-without-auto-edit across Pulse & PMA g
   );
   assert.equal(commitNbBlock.includes("startInlineNbCellEdit("), false);
 
-  const salSrc = fs.readFileSync(path.join(ROOT, "components/SalariesView.jsx"), "utf8");
-  const commitSalDivBlock = salSrc.slice(
-    salSrc.indexOf("const commitInlineDivEdit ="),
-    salSrc.indexOf("const commitInlineDivEdit =") + 1400
-  );
-  assert.equal(commitSalDivBlock.includes("openInlineDivEdit("), false);
+  assert.ok(portalSalSrc.includes('<PortalOutgoingsView'));
+  assert.ok(portalSalSrc.includes('category="dividends"'));
 
   const budSrc = fs.readFileSync(path.join(ROOT, "components/BudgetView.jsx"), "utf8");
   assert.ok(budSrc.includes("editableOpts?.selectAllOnFocus !== false"));

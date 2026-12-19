@@ -76,7 +76,118 @@ function toLocalMidnight(date) {
  */
 export function getRetainerKey(job) {
   if (!job || typeof job !== "object") return "row-0";
-  return String(job.retainerSeriesId || job.jobUuid || `row-${job.parentRowNum || 0}`);
+  return String(
+    job.retainerSeriesId ||
+    job.jobUuid ||
+    job.id ||
+    `row-${job.parentRowNum || job.rowNumber || 0}`
+  );
+}
+
+/**
+ * Normalizes invoice slots across both legacy PMA retainer shapes (job.rows[].invoiceSlots)
+ * and unified Portal Jobs shapes (job.invoices).
+ */
+function extractUnifiedInvoiceSlots_(job) {
+  if (!job || typeof job !== "object") return [];
+  if (Array.isArray(job.rows) && job.rows.length > 0) {
+    const out = [];
+    for (const r of job.rows) {
+      for (const s of r?.invoiceSlots || []) {
+        if (s && typeof s === "object") out.push(s);
+      }
+    }
+    return out;
+  }
+  if (Array.isArray(job.invoices) && job.invoices.length > 0) {
+    return job.invoices
+      .filter((inv) => inv && typeof inv === "object")
+      .map((inv) => ({
+        ref: inv.ref ?? inv.invoiceRef ?? "",
+        amount: inv.amount ?? "",
+        sentDate: inv.sentDate ?? inv.sendDate ?? "",
+        daysToPay: inv.daysToPay ?? inv.days ?? 30,
+        status: inv.status ?? "",
+      }));
+  }
+  return [];
+}
+
+/**
+ * Resolves the display monthly revenue & direct costs for a variable retainer series
+ * based on today's month (`todayYmd`, YYYY-MM-DD). Falls back to base values when no
+ * month entry matches or when not a variable retainer.
+ */
+export function resolvePortalVariableRetainerDisplayRates(job, todayYmd = "") {
+  const baseRevenue = parseRetainerMoneyNumber(job?.baseRevenue ?? job?.varRetainerMeta?.baseRev ?? job?.revNum ?? job?.revenue);
+  const baseDirectCosts = parseRetainerMoneyNumber(job?.baseDirectCosts ?? job?.varRetainerMeta?.baseDC ?? job?.costsNum ?? job?.directCosts);
+  if (!job?.isVariableRetainer || !Array.isArray(job?.varSeriesMonths) || job.varSeriesMonths.length === 0) {
+    return {
+      displayRevenue: baseRevenue,
+      displayDirectCosts: baseDirectCosts,
+      baseRevenue,
+      baseDirectCosts,
+      isCurrentMonthOverride: false,
+      monthLabel: "",
+      activeMonthEntry: null,
+    };
+  }
+
+  let refDate = null;
+  if (todayYmd && /^\d{4}-\d{2}-\d{2}/.test(String(todayYmd))) {
+    const [y, m, d] = String(todayYmd).slice(0, 10).split("-").map(Number);
+    refDate = new Date(y, (m || 1) - 1, d || 1);
+  } else {
+    refDate = toLocalMidnight(new Date());
+  }
+  const targetYm = refDate.getFullYear() * 12 + refDate.getMonth();
+
+  let activeMonthEntry = null;
+  for (const entry of job.varSeriesMonths) {
+    const d = parseRetainerDate(entry?.startDate);
+    if (!d) continue;
+    const entryYm = d.getFullYear() * 12 + d.getMonth();
+    if (entryYm === targetYm) {
+      activeMonthEntry = entry;
+      break;
+    }
+  }
+  if (!activeMonthEntry) {
+    return {
+      displayRevenue: baseRevenue,
+      displayDirectCosts: baseDirectCosts,
+      baseRevenue,
+      baseDirectCosts,
+      isCurrentMonthOverride: false,
+      monthLabel: "",
+      activeMonthEntry: null,
+    };
+  }
+
+  const mRev =
+    activeMonthEntry.revNum !== undefined && activeMonthEntry.revNum !== null && activeMonthEntry.revNum !== ""
+      ? Number(activeMonthEntry.revNum) || 0
+      : parseRetainerMoneyNumber(activeMonthEntry.revenue);
+  const mDc =
+    activeMonthEntry.costsNum !== undefined && activeMonthEntry.costsNum !== null && activeMonthEntry.costsNum !== ""
+      ? Number(activeMonthEntry.costsNum) || 0
+      : parseRetainerMoneyNumber(activeMonthEntry.directCosts);
+  const isCurrentMonthOverride =
+    Math.abs(mRev - baseRevenue) > 0.005 || Math.abs(mDc - baseDirectCosts) > 0.005;
+  const activeDate = parseRetainerDate(activeMonthEntry.startDate);
+  const monthLabel = activeDate
+    ? `${RET_MONTH_LABELS[activeDate.getMonth()]} ${activeDate.getFullYear()}`
+    : "";
+
+  return {
+    displayRevenue: mRev,
+    displayDirectCosts: mDc,
+    baseRevenue,
+    baseDirectCosts,
+    isCurrentMonthOverride,
+    monthLabel,
+    activeMonthEntry,
+  };
 }
 
 /**
@@ -201,14 +312,18 @@ export function detectRetainerCadence(job) {
     return { intervalMonths: 1, label: "Monthly" };
   }
 
+  const slots = extractUnifiedInvoiceSlots_(job);
   const slotDates = [];
-  for (const r of job.rows || []) {
-    for (const s of r.invoiceSlots || []) {
-      const hasAny = Boolean((s.ref && String(s.ref).trim()) || (s.amount && String(s.amount).trim()));
-      if (!hasAny) continue;
-      const sd = parseRetainerDate(s.sentDate);
-      if (sd) slotDates.push(sd);
+  let hasQtrPlaceholder = false;
+  for (const s of slots) {
+    const refStr = String(s.ref || "").trim();
+    if (/^PLACE-INV-QTR/i.test(refStr)) {
+      hasQtrPlaceholder = true;
     }
+    const hasAny = Boolean(refStr || (s.amount !== undefined && s.amount !== null && String(s.amount).trim() !== ""));
+    if (!hasAny) continue;
+    const sd = parseRetainerDate(s.sentDate);
+    if (sd) slotDates.push(sd);
   }
   slotDates.sort((a, b) => a.getTime() - b.getTime());
 
@@ -243,6 +358,8 @@ export function detectRetainerCadence(job) {
       }
     }
     intervalMonths = bestDiff;
+  } else if (hasQtrPlaceholder || String(job.invoiceFrequency || "").trim().toLowerCase() === "quarterly") {
+    intervalMonths = 3;
   }
 
   let label = "Monthly";
@@ -303,8 +420,7 @@ export function computeRetainerBillingHealth(job, todayDate = new Date()) {
   let realCount = 0;
   let nextExpectedObj = null;
 
-  for (const r of job?.rows || []) {
-    for (const s of r.invoiceSlots || []) {
+  for (const s of extractUnifiedInvoiceSlots_(job)) {
       const hasRef = Boolean(s.ref && String(s.ref).trim() !== "");
       const hasAmt = parseRetainerMoneyNumber(s.amount) > 0;
       if (!hasRef && !hasAmt) continue;
@@ -344,7 +460,6 @@ export function computeRetainerBillingHealth(job, todayDate = new Date()) {
       if (isOverdue) {
         overdueCount++;
       }
-    }
   }
 
   return {
@@ -555,7 +670,7 @@ export function matchRetainerRenewals(retainersJobs = [], pipelineJobs = []) {
       if (score !== null) {
         pipelinePairs.push({
           retKey: retMeta.key,
-          pipeId: pj.jobUuid || `pipe:${pj.rowNum || idx}`,
+          pipeId: pj.jobUuid || pj.id || `pipe:${pj.rowNum || pj.rowNumber || idx}`,
           pipeJob: pj,
           score,
         });

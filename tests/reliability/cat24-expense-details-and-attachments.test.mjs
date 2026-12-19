@@ -633,24 +633,18 @@ test("Cat24.7: ExpenseDetailsModal uses vendored pdf.js canvas rendering instead
   assert.equal(/<iframe\b/i.test(modalSrc), false, "Must not render PDFs inside <iframe> under strict frame-src CSP");
 });
 
-test("Cat24.8: PMA Contractors screen modals and grid wire View bill details via ExpenseDetailsContent / ExpenseDetailsModal", () => {
-  const appRoot = fs.existsSync(path.resolve("components/OutgoingsEditModal.jsx"))
+test("Cat24.8: Unified Contractors modals and OutgoingsView wrapper wire ExpenseDetailsContent with Role 13 gating", () => {
+  const appRoot = fs.existsSync(path.resolve("components/portal/PortalDirectCostDetailModal.jsx"))
     ? process.cwd()
     : path.resolve("pulse-management-system");
-  const editModalSrc = fs.readFileSync(path.join(appRoot, "components/OutgoingsEditModal.jsx"), "utf8");
+  const dcModalSrc = fs.readFileSync(path.join(appRoot, "components/portal/PortalDirectCostDetailModal.jsx"), "utf8");
+  const contractorModalSrc = fs.readFileSync(path.join(appRoot, "components/portal/ContractorExpenseModal.jsx"), "utf8");
   const outgoingsViewSrc = fs.readFileSync(path.join(appRoot, "components/OutgoingsView.jsx"), "utf8");
-  const detailModalSrc = fs.readFileSync(path.join(appRoot, "components/OutgoingsDetailModal.jsx"), "utf8");
 
-  assert.ok(editModalSrc.includes("ExpenseDetailsContent"), "OutgoingsEditModal imports ExpenseDetailsContent");
-  assert.ok(editModalSrc.includes("View bill details"), "OutgoingsEditModal exposes View bill details button");
-  assert.ok(editModalSrc.includes('surface="pma"'), "OutgoingsEditModal passes surface=\"pma\"");
-
-  assert.ok(outgoingsViewSrc.includes("ExpenseDetailsModal"), "OutgoingsView renders ExpenseDetailsModal");
-  assert.ok(outgoingsViewSrc.includes("View bill details"), "OutgoingsView exposes View bill details actions");
-  assert.match(outgoingsViewSrc, /<OutgoingsEditModal[\s\S]*client=\{resolvedClientForVendor/, "OutgoingsView passes client to OutgoingsEditModal");
-  assert.match(outgoingsViewSrc, /<OutgoingsEditModal[\s\S]*isAdmin=\{isAdmin\}/, "OutgoingsView passes isAdmin to OutgoingsEditModal");
-
-  assert.ok(detailModalSrc.includes("ExpenseDetailsContent"), "OutgoingsDetailModal imports ExpenseDetailsContent");
-  assert.ok(detailModalSrc.includes("View bill details"), "OutgoingsDetailModal exposes View bill details button");
-  assert.ok(detailModalSrc.includes('surface="pma"'), "OutgoingsDetailModal passes surface=\"pma\"");
+  assert.ok(dcModalSrc.includes("ExpenseDetailsContent"), "PortalDirectCostDetailModal imports ExpenseDetailsContent");
+  assert.ok(dcModalSrc.includes("effectiveSysAdmin"), "PortalDirectCostDetailModal gates ExpenseDetailsContent surface/isAdmin by effectiveSysAdmin");
+  assert.ok(contractorModalSrc.includes("ExpenseDetailsContent"), "ContractorExpenseModal imports ExpenseDetailsContent");
+  assert.ok(outgoingsViewSrc.includes("<PortalOutgoingsView"), "OutgoingsView mounts unified PortalOutgoingsView");
+  assert.ok(outgoingsViewSrc.includes("<PortalDirectCostsView"), "OutgoingsView mounts unified PortalDirectCostsView");
+  assert.match(outgoingsViewSrc, /isAdmin=\{isAdmin\}/, "OutgoingsView forwards isAdmin into unified views");
 });

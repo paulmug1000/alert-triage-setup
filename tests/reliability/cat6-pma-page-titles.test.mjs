@@ -51,7 +51,7 @@ test("getPmaPageTitle resolves Data screens, Views tabs, and EoM sub-views", () 
   assert.equal(getPmaPageTitle({ activeNav: "passthrough", isPassThroughFallbackToContractors: false }), "PMA - Pass-through costs");
   assert.equal(getPmaPageTitle({ activeNav: "passthrough", isPassThroughFallbackToContractors: true }), "PMA - Contractors");
   assert.equal(getPmaPageTitle({ activeNav: "invoices" }), "PMA - Invoices");
-  assert.equal(getPmaPageTitle({ activeNav: "retainers" }), "PMA - Retainers");
+  assert.equal(getPmaPageTitle({ activeNav: "retainers" }), "PMA - Jobs");
   assert.equal(getPmaPageTitle({ activeNav: "salaries" }), "PMA - Salaries");
   assert.equal(getPmaPageTitle({ activeNav: "expenses" }), "PMA - Expenses");
   assert.equal(getPmaPageTitle({ activeNav: "nbtofind" }), "PMA - New business to find");

@@ -20,7 +20,13 @@ import {
   isContractorCategoryHeader,
   resolveContractorCategoryName,
 } from "../../../utils/contractorCategoriesHelpers.js";
-import { extractOutgoingFyVisibility, isSystemManagedCommissionExpenseLabel, isSystemManagedCommissionOutgoingRow } from "../../../utils/outgoingFyVisibilityHelpers.js";
+import {
+  extractOutgoingFyVisibility,
+  isCommissionPhasingOutgoingRow,
+  isEmployeeCommissionOutgoingRow,
+  isSystemManagedCommissionExpenseLabel,
+  isSystemManagedCommissionOutgoingRow,
+} from "../../../utils/outgoingFyVisibilityHelpers.js";
 import { extractCrmFieldMappingsFromTki, resolveCrmFieldLocksForClient } from "../../../utils/crmSyncPermissions.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import { extractPayrollTaxTable } from "../../../utils/budgetCalcHelper.js";
@@ -53,8 +59,13 @@ import {
   getAvailableReconTabsFromBundle,
   sliceReconTabValues,
 } from "../../../services/relationalReconService.js";
-import { buildPortalScenarioCommissionsModel } from "../../../services/commissionsService.js";
+import {
+  buildPortalScenarioCommissionsModel,
+  buildPortalCommissionExpenseBreakdown,
+} from "../../../services/commissionsService.js";
+import { normalizeClientCommissionsConfig } from "../../../services/commissionsScheduleEngine.js";
 import { redactScenarioCommissionsForRestrictedUser } from "../../../services/scenarioCommissionsHelper.js";
+import { redactCommissionExpenseDetailsForRestrictedUser } from "../../../utils/commissionExpenseFolding.js";
 
 const KEYDATA_CACHE_TTL_SECS = 60; // 60s L1 fresh window
 const KEYDATA_REDIS_TTL_SECS = 86400; // 24h Redis SWR retention
@@ -335,6 +346,14 @@ export default async function handler(req, res) {
               ),
             }
             : {}),
+          ...(data.outgoings.commissionExpenseDetails
+            ? {
+              commissionExpenseDetails: redactCommissionExpenseDetailsForRestrictedUser(
+                data.outgoings.commissionExpenseDetails,
+                (name) => isRestrictedCat(name) || matchesRestrictedPerson(name)
+              ),
+            }
+            : {}),
           transactionsByMonth: cleanTxByMonth,
           reconMonths: cleanReconMonths,
         }
@@ -362,7 +381,7 @@ export default async function handler(req, res) {
               p &&
               (p._horizonV === 3 || p._horizonV === 4) &&
               p._salCashV === 2 &&
-              p._scenCommV === 1 &&
+              p._scenCommV === 3 &&
               p.outgoingsMeta &&
               (p.salaries === null ||
                 (Array.isArray(p.salaries?.salaryIncreaseRules) &&
@@ -606,7 +625,7 @@ export async function buildPortalKeyDataPayload({
   }
   if (!isJobsOnlyMode && !useRelationalInputReads && hasOutgoings) batchRanges.push("Outgoings!A1:AV306");
   if (!isJobsOnlyMode && !useRelationalInputReads && hasOutgNotes) batchRanges.push("OutgNotes!A1:AV112");
-  if (!isJobsOnlyMode && !useRelationalInputReads && hasNBtoFind) batchRanges.push("NBtoFind!A1:AV50");
+  if (!isJobsOnlyMode && !useRelationalInputReads && hasNBtoFind) batchRanges.push("NBtoFind!A1:AX50");
 
   const needProxyKeyInfo = !preloadedKiCtx;
   if (needProxyKeyInfo) {
@@ -793,7 +812,7 @@ export async function buildPortalKeyDataPayload({
     }
     if (hasNBtoFind) {
       const nbState = reconstructRelationalTabFromBundle(relInputsBundle, "NBtoFind");
-      nbtofindRows = sliceRelationalTabValues(nbState, "NBtoFind", { startRow0: 0, endRow0: 49, startCol0: 0, endCol0: 47, formatted: true });
+      nbtofindRows = sliceRelationalTabValues(nbState, "NBtoFind", { startRow0: 0, endRow0: 49, startCol0: 0, endCol0: 49, formatted: true });
     }
   } else if (!isJobsOnlyMode && !isPureRelationalNoSheetFallback && (hasSalaries || hasOutgoings || hasOutgNotes || hasNBtoFind)) {
     const sheetsClient = await ensureSheets();
@@ -803,7 +822,7 @@ export async function buildPortalKeyDataPayload({
     }
     if (hasOutgoings) fallbackInputRanges.push("Outgoings!A1:AV306");
     if (hasOutgNotes) fallbackInputRanges.push("OutgNotes!A1:AV112");
-    if (hasNBtoFind) fallbackInputRanges.push("NBtoFind!A1:AV50");
+    if (hasNBtoFind) fallbackInputRanges.push("NBtoFind!A1:AX50");
     const [fbInputs, fbOutRaw] = await Promise.all([
       withRetry(() =>
         sheetsClient.spreadsheets.values.batchGet({
@@ -1333,6 +1352,9 @@ export async function buildPortalKeyDataPayload({
       const totalY3 = sumAllocations(rawAllocationsY3);
 
       const relOut = relInputsLookup?.outgoingsByRow?.get(r + 1) || null;
+      const isExpenseSection = startRow >= 125;
+      const isCommPhasing = isExpenseSection ? isCommissionPhasingOutgoingRow(relOut || { name }) : false;
+      const isEmpComm = isExpenseSection ? isEmployeeCommissionOutgoingRow(relOut || { name }) : false;
       items.push({
         rowNumber: r + 1,
         outgoingItemUuid: relOut?.id || null,
@@ -1344,6 +1366,20 @@ export async function buildPortalKeyDataPayload({
         isDelivery: deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0,
         isSystemRow: r === 224 || r === 225 || isSystemManagedCommissionExpenseLabel(name),
         fyVisibility: extractOutgoingFyVisibility(relOut),
+        ...(isExpenseSection
+          ? {
+              isCommissionPhasingRow: isCommPhasing,
+              isEmployeeCommissionRow: isEmpComm,
+              commissionExclusiveRow: Boolean(relOut?.raw_scalars?._commissionExclusiveRow),
+              hasCommissionProjected: Boolean(
+                relOut?.raw_scalars?._commissionProjectedByYm &&
+                Object.keys(relOut.raw_scalars._commissionProjectedByYm).length > 0
+              ),
+              ...(isCommPhasing && relOut?.raw_scalars?._commissionPhasingByTarget
+                ? { commissionPhasingByTarget: relOut.raw_scalars._commissionPhasingByTarget }
+                : {}),
+            }
+          : {}),
         ...(relOut?.row_type !== undefined
           ? {
               rowType: relOut.row_type === "header" ? "header" : "item",
@@ -1420,6 +1456,9 @@ export async function buildPortalKeyDataPayload({
       const totalY3 = sumAlloc(rawAllocationsY3);
       const delNum = Number(oe.delivery_pct);
       const deliveryPct = Number.isFinite(delNum) ? `${Math.round(delNum * 100)}%` : "0%";
+      const isExpSecOverflow = sectionKey === "expense";
+      const isCommPhasingOe = isExpSecOverflow ? isCommissionPhasingOutgoingRow(oe) : false;
+      const isEmpCommOe = isExpSecOverflow ? isEmployeeCommissionOutgoingRow(oe) : false;
       targetList.push({
         rowNumber: null,
         outgoingItemUuid: oe.id || null,
@@ -1431,6 +1470,20 @@ export async function buildPortalKeyDataPayload({
         isDelivery: deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0,
         isSystemRow: Boolean(oe.is_system_row) || isSystemManagedCommissionOutgoingRow(oe),
         fyVisibility: extractOutgoingFyVisibility(oe),
+        ...(isExpSecOverflow
+          ? {
+              isCommissionPhasingRow: isCommPhasingOe,
+              isEmployeeCommissionRow: isEmpCommOe,
+              commissionExclusiveRow: Boolean(oe?.raw_scalars?._commissionExclusiveRow),
+              hasCommissionProjected: Boolean(
+                oe?.raw_scalars?._commissionProjectedByYm &&
+                Object.keys(oe.raw_scalars._commissionProjectedByYm).length > 0
+              ),
+              ...(isCommPhasingOe && oe?.raw_scalars?._commissionPhasingByTarget
+                ? { commissionPhasingByTarget: oe.raw_scalars._commissionPhasingByTarget }
+                : {}),
+            }
+          : {}),
         ...(oe.row_type !== undefined
           ? {
               rowType: oe.row_type === "header" ? "header" : "item",
@@ -2332,10 +2385,31 @@ export async function buildPortalKeyDataPayload({
     corpTaxPaymentMonthOffset: 9,
   };
 
+  const rawCommCfg =
+    preloadedRelBundle?.tenantKeyInfo?.key_info_extra?.commissions ??
+    preloadedKiCtx?.tki?.key_info_extra?.commissions ??
+    fallbackTki?.key_info_extra?.commissions ??
+    null;
+  const normCommCfg = normalizeClientCommissionsConfig(rawCommCfg);
+  const outgoingsCommissionsMeta = {
+    enabled: Boolean(rawCommCfg?.enabled),
+    pnlRecognitionMode: normCommCfg.pnlRecognitionMode || "job_duration",
+    defaultExpenseCategory: normCommCfg.defaultExpenseCategory || "Referral fees",
+    deliveryExpenseItemId: normCommCfg.deliveryExpenseItemId || null,
+    nonDeliveryExpenseItemId: normCommCfg.nonDeliveryExpenseItemId || null,
+    leadSourceOutgoingItemIds: Array.from(
+      new Set(
+        (normCommCfg.leadSourceRules || [])
+          .filter((r) => r && r.enabled !== false && r.payeeType === "contractor" && r.outgoingItemId)
+          .map((r) => r.outgoingItemId)
+      )
+    ),
+  };
+
   const keyDataPayload = {
     _horizonV: 3,
     _salCashV: 2,
-    _scenCommV: 1,
+    _scenCommV: 3,
     _cachedAt: new Date().toISOString(),
     showExpansionBreakdowns,
     taxMeta: fallbackTaxMeta,
@@ -2381,6 +2455,7 @@ export async function buildPortalKeyDataPayload({
       contractors: contractorsList,
       contractorCategories,
       expenses: expensesList,
+      commissionsMeta: outgoingsCommissionsMeta,
       dividends: dividendsList,
       contractorSource: contractorSource || "Cell Values",
       isNotesMode,
@@ -2396,6 +2471,11 @@ export async function buildPortalKeyDataPayload({
         1: nbHeadersY1,
         2: nbHeadersY2,
         3: nbHeadersY3,
+      },
+      fyLabels: {
+        ...(String(nbtofindRows[0]?.[19] || "").trim() ? { 1: String(nbtofindRows[0]?.[19] || "").trim() } : {}),
+        ...(String(nbtofindRows[0]?.[34] || "").trim() ? { 2: String(nbtofindRows[0]?.[34] || "").trim() } : {}),
+        ...(String(nbtofindRows[0]?.[49] || "").trim() ? { 3: String(nbtofindRows[0]?.[49] || "").trim() } : {}),
       },
       monthYms: nbMonthYms,
       currentYear: currentOutgoingsYear,
@@ -2488,19 +2568,31 @@ export async function buildPortalKeyDataPayload({
     portalSalTki?.key_info_extra?.commissions?.enabled ??
     preloadedKiCtx?.tki?.key_info_extra?.commissions?.enabled ??
     series?.tenantKeyInfo?.key_info_extra?.commissions?.enabled;
-  const scenarioCommissions =
-    rawCommCfgEnabled !== false && sbCtx?.clientId && pipelineJobs.length > 0
-      ? await buildPortalScenarioCommissionsModel({
-          clientId: sbCtx.clientId,
-          clientName: sbCtx.clientName || clientName,
-          portalPipelineJobs: pipelineJobs,
-          tenantKeyInfo: portalSalTki || preloadedKiCtx?.tki || series?.tenantKeyInfo || null,
-          relBundle,
-          relInputsBundle,
-          series,
-          vatRate: effVatRate,
-        }).catch(() => null)
-      : null;
+  const [scenarioCommissions, commissionExpenseDetails] =
+    rawCommCfgEnabled !== false && sbCtx?.clientId
+      ? await Promise.all([
+          pipelineJobs.length > 0
+            ? buildPortalScenarioCommissionsModel({
+                clientId: sbCtx.clientId,
+                clientName: sbCtx.clientName || clientName,
+                portalPipelineJobs: pipelineJobs,
+                tenantKeyInfo: portalSalTki || preloadedKiCtx?.tki || series?.tenantKeyInfo || null,
+                relBundle,
+                relInputsBundle,
+                series,
+                vatRate: effVatRate,
+              }).catch(() => null)
+            : Promise.resolve(null),
+          buildPortalCommissionExpenseBreakdown({
+            clientId: sbCtx.clientId,
+            clientName: sbCtx.clientName || clientName,
+            tenantKeyInfo: portalSalTki || preloadedKiCtx?.tki || series?.tenantKeyInfo || null,
+            relBundle,
+            relInputsBundle,
+            series,
+          }).catch(() => null),
+        ])
+      : [null, null];
 
   if (scenarioCommissions?.byJob) {
     for (const pj of pipelineJobs) {
@@ -2511,6 +2603,9 @@ export async function buildPortalKeyDataPayload({
     }
   }
   keyDataPayload.scenarioCommissions = scenarioCommissions;
+  if (keyDataPayload.outgoings && commissionExpenseDetails) {
+    keyDataPayload.outgoings.commissionExpenseDetails = commissionExpenseDetails;
+  }
 
   if (series) {
     return extendPortalKeyDataFromSeries(series, keyDataPayload, {

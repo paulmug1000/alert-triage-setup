@@ -15,12 +15,9 @@ function readRel(relPath) {
 }
 
 function loadExpensesViewHelpers() {
-  const src = readRel("components/ExpensesView.jsx");
-  const startIdx = src.indexOf("const parseNum =");
-  const endIdx = src.indexOf("export default function ExpensesView");
-  assert.ok(startIdx > 0 && endIdx > startIdx, "Expected ExpensesView helper block");
+  const src = readRel("components/expenses/expensesCopyHelpers.js");
   const helperCode =
-    src.slice(startIdx, endIdx).replace(/export\s+/g, "") +
+    src.replace(/export\s+/g, "") +
     "\nreturn { computeBulkCopyPlan, extractSourceRechargedRecovery, formatCurrency, formatMoneyRounded, parseNum, detectCurrencySymbol, normalizeExpenseCategoryName };";
   return new Function(helperCode)();
 }
@@ -589,10 +586,10 @@ test("Cat130-4: Recharged recovery UI copy uses sentence case and contains zero 
   assert.ok(bannerStart > 0 && bannerEnd > bannerStart, "Expected RechargedRecoveryHelperBanner block");
   const bannerSrc = modalsSrc.slice(bannerStart, bannerEnd);
 
-  const expViewSrc = readRel("components/ExpensesView.jsx");
+  const expViewSrc = readRel("components/expenses/ExpensesRoleExtensions.jsx");
   const expRechStart = expViewSrc.indexOf("{/* Recharged recovery netting helper */}");
   const expRechEnd = expViewSrc.indexOf("{/* 4. Live Preview */}");
-  assert.ok(expRechStart > 0 && expRechEnd > expRechStart, "Expected ExpensesView recharged helper block");
+  assert.ok(expRechStart > 0 && expRechEnd > expRechStart, "Expected ExpensesRoleExtensions recharged helper block");
   const expRechSrc = expViewSrc.slice(expRechStart, expRechEnd);
 
   const forbidden = /\b(row\s*225|row\s*226|outgoings|keyinfo|year0plfromapp|plfromapp|spreadsheet|tab)\b/i;

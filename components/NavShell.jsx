@@ -348,7 +348,7 @@ if (typeof document !== "undefined") {
 export default function NavShell({
   activeNav, activeViewTab = "fyPerformance", onSelectViewTab,
   onHome, onAlerts, onOverview, onNotes, onActivity, onAppLog,
-  onOutgoings, onPassThrough, onInvoices, onRetainers, onJobs, onSalaries, onCommissions, onExpenses, onNBToFind, onBudget, onCash, onVat, onViews, onTools, onIntegrations, onSetup, onSettings, onCrossCheck, onClientTasks, onDemoClients, onDb,
+  onOutgoings, onPassThrough, onInvoices, onJobs, onSalaries, onCommissions, onExpenses, onNBToFind, onBudget, onCash, onVat, onViews, onTools, onIntegrations, onSetup, onSettings, onCrossCheck, onClientTasks, onDemoClients, onDb,
   homeAlertCount, homeWarning = false, notesCount = 0, integrationsCount, user, onLogout, clients = [],
   managedClient, activeEditClient, onSelectManagedClient, onClearManagedClient,
   isSingleClientUser: propIsSingleClientUser, singleClient: propSingleClient,
@@ -609,9 +609,8 @@ export default function NavShell({
     ? (portalClients.find((c) => c.clientName?.toLowerCase() === contextClient.clientName.toLowerCase()) || contextClient)
     : null;
   const effectiveContextDcMode = matchedContextClient?.directCostsMode || contextClient?.directCostsMode;
-  const showPassThroughNav = matchedContextClient
-    ? effectiveContextDcMode === "Pass-through"
-    : portalClients.some((c) => c.directCostsMode === "Pass-through");
+  const showContractorsNav = !matchedContextClient || effectiveContextDcMode !== "Pass-through";
+  const showPassThroughNav = !matchedContextClient || effectiveContextDcMode === "Pass-through";
 
   const allNavItems = [
     { key: "home", label: "Home", handler: onHome, warning: isAdmin && homeWarning },
@@ -623,10 +622,9 @@ export default function NavShell({
       isDropdown: true,
       children: [
         { key: "jobs", label: "Jobs", handler: onJobs },
-        { key: "outgoings", label: "Contractors", handler: onOutgoings },
+        ...(showContractorsNav ? [{ key: "outgoings", label: "Contractors", handler: onOutgoings }] : []),
         ...(showPassThroughNav ? [{ key: "passthrough", label: "Pass-through costs", handler: onPassThrough }] : []),
         { key: "invoices", label: "Invoices", handler: onInvoices },
-        { key: "retainers", label: "Retainers", handler: onRetainers },
         { key: "salaries", label: "Salaries", handler: onSalaries },
         { key: "commissions", label: "Commissions", handler: onCommissions },
         { key: "expenses", label: "Expenses", handler: onExpenses },
@@ -643,12 +641,10 @@ export default function NavShell({
       children: [
         { key: "view_fyPerformance", tabId: "fyPerformance", navKey: "views", label: "FY performance", handler: () => handleSelectViewOption("fyPerformance") },
         { key: "view_cashflow", tabId: "cashflow", navKey: "views", label: "Cashflow forecast", handler: () => handleSelectViewOption("cashflow") },
-        { key: "view_contractors", tabId: "contractors", navKey: "views", label: "Contractors", handler: () => handleSelectViewOption("contractors") },
-        { key: "view_expenses", tabId: "expenses", navKey: "views", label: "Expenses", handler: () => handleSelectViewOption("expenses") },
-        { key: "view_salaries", tabId: "salaries", navKey: "views", label: "Salaries", handler: () => handleSelectViewOption("salaries") },
-        { key: "view_dividends", tabId: "dividends", navKey: "views", label: "Dividends", handler: () => handleSelectViewOption("dividends") },
-        { key: "view_nbToFind", tabId: "nbToFind", navKey: "views", label: "New business to find", handler: () => handleSelectViewOption("nbToFind") },
+        { key: "view_scenarios", tabId: "scenarios", navKey: "views", label: "Scenarios", handler: () => handleSelectViewOption("scenarios") },
+        { key: "view_leadSourceAnalysis", tabId: "leadSourceAnalysis", navKey: "views", label: "Bookings & pipeline", handler: () => handleSelectViewOption("leadSourceAnalysis") },
         { key: "view_budgetOverview", tabId: "budgetOverview", navKey: "views", label: "Budget overview", handler: () => handleSelectViewOption("budgetOverview") },
+        { key: "view_budgetVariance", tabId: "budgetVariance", navKey: "views", label: "Budget variance analysis", handler: () => handleSelectViewOption("budgetVariance") },
       ],
     },
     { key: "tools", label: "EoM", handler: onTools },

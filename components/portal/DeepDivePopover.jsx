@@ -150,25 +150,36 @@ export default function DeepDivePopover({
   const qLower = searchTerm.toLowerCase().trim();
 
   const filteredSections = hasSections
-    ? sections
-        .map((sec) => {
-          if (!qLower) return sec;
-          const titleHit = String(sec.title || "").toLowerCase().includes(qLower);
-          if (!Array.isArray(sec.items)) return titleHit ? sec : null;
-          const matchingItems = sec.items.filter(
-            (it) =>
-              String(it.name || "").toLowerCase().includes(qLower) ||
-              String(it.vendor || "").toLowerCase().includes(qLower) ||
-              String(it.jobLabel || "").toLowerCase().includes(qLower) ||
-              String(it.jobName || "").toLowerCase().includes(qLower) ||
-              String(it.client || "").toLowerCase().includes(qLower) ||
-              String(it.role || "").toLowerCase().includes(qLower) ||
-              String(it.detail || "").toLowerCase().includes(qLower)
-          );
-          if (matchingItems.length > 0) return { ...sec, items: matchingItems };
-          return titleHit ? sec : null;
-        })
-        .filter(Boolean)
+    ? (() => {
+        const rawFiltered = sections
+          .map((sec) => {
+            if (sec?.isDivider) return sec;
+            if (!qLower) return sec;
+            const titleHit = String(sec.title || "").toLowerCase().includes(qLower);
+            if (!Array.isArray(sec.items)) return titleHit ? sec : null;
+            const matchingItems = sec.items.filter(
+              (it) =>
+                String(it.name || "").toLowerCase().includes(qLower) ||
+                String(it.vendor || "").toLowerCase().includes(qLower) ||
+                String(it.jobLabel || "").toLowerCase().includes(qLower) ||
+                String(it.jobName || "").toLowerCase().includes(qLower) ||
+                String(it.client || "").toLowerCase().includes(qLower) ||
+                String(it.role || "").toLowerCase().includes(qLower) ||
+                String(it.detail || "").toLowerCase().includes(qLower)
+            );
+            if (matchingItems.length > 0) return { ...sec, items: matchingItems };
+            return titleHit ? sec : null;
+          })
+          .filter(Boolean);
+        return rawFiltered.filter((sec, idx) => {
+          if (!sec?.isDivider) return true;
+          for (let j = idx + 1; j < rawFiltered.length; j++) {
+            if (rawFiltered[j]?.isDivider) return false;
+            return true;
+          }
+          return false;
+        });
+      })()
     : [];
 
   const filteredItems = items.filter((item) => {
@@ -416,8 +427,28 @@ export default function DeepDivePopover({
             <div>
               {filteredSections.map((sec, sIdx) => {
                 const secKey = sec.key || sIdx;
+                if (sec.isDivider) {
+                  return (
+                    <div
+                      key={secKey}
+                      style={{
+                        padding: "10px 4px 4px 4px",
+                        fontSize: "11px",
+                        fontWeight: 600,
+                        color: "#64748b",
+                        borderTop: sIdx > 0 ? "1px solid #e2e8f0" : "none",
+                        marginTop: sIdx > 0 ? "10px" : "0",
+                      }}
+                    >
+                      {sec.title}
+                    </div>
+                  );
+                }
                 const isAccordion = Boolean(sec.isAccordion);
-                const isExpanded = Boolean(openAccordions[secKey]);
+                const isExpanded =
+                  openAccordions[secKey] !== undefined
+                    ? Boolean(openAccordions[secKey])
+                    : Boolean(sec.defaultExpanded);
                 const isAdjustment = Boolean(sec.isAdjustment);
 
                 if (isAdjustment) {
@@ -513,7 +544,20 @@ export default function DeepDivePopover({
                               >
                                 <div style={{ color: "#111827", fontWeight: 500, flex: 1, minWidth: 0, lineHeight: 1.4 }}>
                                   <div style={{ fontWeight: item.isDirectCost || item.isJobDirectCost ? 600 : 500, color: "#0f172a" }}>
-                                    {item.vendor || item.name}{item.role ? ` – ${item.role}` : ""}
+                                    {canLinkJob(item) && !item.jobLabel ? (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => handleOpenJob(e, item.jobTarget)}
+                                        title="Open job details"
+                                        style={jobLinkBtnStyle}
+                                      >
+                                        {item.vendor || item.name}{item.role ? ` – ${item.role}` : ""}
+                                      </button>
+                                    ) : (
+                                      <>
+                                        {item.vendor || item.name}{item.role ? ` – ${item.role}` : ""}
+                                      </>
+                                    )}
                                   </div>
                                   {item.jobLabel && (
                                     <div style={{ fontSize: "11.5px", color: "#475569", fontWeight: 400, marginTop: "1px" }}>

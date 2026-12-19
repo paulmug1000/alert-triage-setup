@@ -599,10 +599,11 @@ export async function buildPortalDirectCostsPayload({
     fyEndYmd: fyBounds.fyEndYmd,
     todayYmd,
     items: assembled.items,
+    unassignedContractorItems: assembled.unassignedContractorItems || [],
     jobEntriesCount: assembled.jobEntriesCount,
     unassignedCount: assembled.unassignedCount,
     jobsById,
-    monthlyContractors: directCostsMode === "Contractors" ? monthlyContractors : [],
-    availableContractorMonths: directCostsMode === "Contractors" ? availableContractorMonths : [],
+    monthlyContractors,
+    availableContractorMonths,
   };
 }

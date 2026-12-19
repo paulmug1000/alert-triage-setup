@@ -3447,7 +3447,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
             : null) ||
           null;
         if (matchedOut?.raw_scalars) {
-          for (const ik of ["_commissionProjectedByYm", "_commissionExclusiveRow", "_isCommissionPhasingRow", "_commissionPhasingBucket", "_isEmployeeCommissionExpenseRow", "_employeeCommissionBucket", "_fyVisibility"]) {
+          for (const ik of ["_commissionProjectedByYm", "_commissionExclusiveRow", "_isCommissionPhasingRow", "_commissionPhasingBucket", "_commissionPhasingByTarget", "_isEmployeeCommissionExpenseRow", "_employeeCommissionBucket", "_fyVisibility"]) {
             if (Object.prototype.hasOwnProperty.call(matchedOut.raw_scalars, ik)) {
               item.raw_scalars = { ...(item.raw_scalars || {}), [ik]: structuredClone(matchedOut.raw_scalars[ik]) };
             }
@@ -4766,7 +4766,7 @@ export async function getClientRelationalInputsLookup(
       ? fetchAllRowsForClient_(supabase, "pulse_employees", ctx.clientId, { selectCols: "id, sheet_row_num, employee_name" })
       : Promise.resolve([]),
     includeOutgoing
-      ? fetchAllRowsForClient_(supabase, "pulse_outgoing_items", ctx.clientId, { selectCols: "id, section, sheet_row_num, name" })
+      ? fetchAllRowsForClient_(supabase, "pulse_outgoing_items", ctx.clientId, { selectCols: "id, section, sheet_row_num, name, raw_scalars" })
       : Promise.resolve([]),
     includeEntries
       ? fetchAllRowsForClient_(supabase, "pulse_contractor_entries", ctx.clientId, { selectCols: "id, outgoing_item_id, sheet_row_num, sheet_col_idx, block_order, external_app_id, is_placeholder" })

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from "react"
 import Head from "next/head";
 import { useRouter } from "next/router";
 import Spinner from "../components/Spinner";
-import { MonthViewSkeleton, PmaHomeSkeleton, PmaAlertsSkeleton, PmaActivitySkeleton, PmaTasksSkeleton, PmaInvoicesTableSkeleton, PmaJobsTableSkeleton, PmaOutgoingsTableSkeleton, PmaRetainersTableSkeleton, PmaSalariesSkeleton, PmaExpensesTableSkeleton, PmaNBToFindSkeleton, PmaVatSkeleton, PmaIntegrationsSkeleton, PmaSetupOverviewSkeleton, BudgetSkeleton } from "../components/Skeleton";
+import { MonthViewSkeleton, PmaHomeSkeleton, PmaAlertsSkeleton, PmaActivitySkeleton, PmaTasksSkeleton, PmaInvoicesTableSkeleton, PmaJobsTableSkeleton, PmaOutgoingsTableSkeleton, PmaSalariesSkeleton, PmaExpensesTableSkeleton, PmaNBToFindSkeleton, PmaVatSkeleton, PmaIntegrationsSkeleton, PmaSetupOverviewSkeleton, BudgetSkeleton } from "../components/Skeleton";
 import TruncatedCode from "../components/TruncatedCode";
 import NavShell from "../components/NavShell";
 import PmaQuickSumBar from "../components/PmaQuickSumBar";
@@ -23,8 +23,8 @@ const AlertSelectionView = dynamic(() => import("../components/AlertSelectionVie
 const TriageAnalysisView = dynamic(() => import("../components/TriageAnalysisView"), { ssr: false, loading: () => <PmaAlertsSkeleton /> });
 const InvoicesView = dynamic(() => import("../components/InvoicesView"), { ssr: false, loading: () => <PmaInvoicesTableSkeleton /> });
 const OutgoingsView = dynamic(() => import("../components/OutgoingsView"), { ssr: false, loading: () => <PmaOutgoingsTableSkeleton /> });
+const AlertUnassignedModalHost = dynamic(() => import("../components/inbox/AlertUnassignedModalHost"), { ssr: false });
 const JobsView = dynamic(() => import("../components/JobsView"), { ssr: false, loading: () => <PmaJobsTableSkeleton /> });
-const RetainersView = dynamic(() => import("../components/RetainersView"), { ssr: false, loading: () => <PmaRetainersTableSkeleton /> });
 const SalariesView = dynamic(() => import("../components/SalariesView"), { ssr: false, loading: () => <PmaSalariesSkeleton /> });
 const CommissionsView = dynamic(() => import("../components/CommissionsView"), { ssr: false, loading: () => <PmaExpensesTableSkeleton /> });
 const ExpensesView = dynamic(() => import("../components/ExpensesView"), { ssr: false, loading: () => <PmaExpensesTableSkeleton /> });
@@ -175,7 +175,7 @@ function TriageSystemContent({
 
   const [screen, setScreen] = useState("initial");
   const [activeNav, setActiveNav] = useState(() => {
-    const normalizeNav = (n) => (n === "vat" ? "taxes" : n === "tasks" ? "alerts" : n === "client-tasks" ? "clientTasks" : n === "demo-clients" ? "demoClients" : n);
+    const normalizeNav = (n) => (n === "vat" ? "taxes" : n === "tasks" ? "alerts" : n === "retainers" ? "jobs" : n === "contractors" ? "outgoings" : n === "client-tasks" ? "clientTasks" : n === "demo-clients" ? "demoClients" : n);
     if (initialNav) {
       if (initialNav === "alerts" && typeof window !== "undefined") {
         const t = new URLSearchParams(window.location.search).get("tab") || "";
@@ -364,8 +364,16 @@ function TriageSystemContent({
       } else if (query.nav === "alerts" && (query.tab === "overdue" || query.tab === "stale")) {
         setActiveNav("home");
         setAlertsTab("alerts");
+      } else if (query.nav === "retainers") {
+        setActiveNav("jobs");
+        setJobsDeepLink({
+          filter: "",
+          type: "retainer",
+          mode: typeof query.mode === "string" ? query.mode : "",
+          seq: Date.now(),
+        });
       } else {
-        setActiveNav(query.nav === "vat" ? "taxes" : query.nav === "client-tasks" ? "clientTasks" : query.nav === "demo-clients" ? "demoClients" : query.nav);
+        setActiveNav(query.nav === "vat" ? "taxes" : query.nav === "contractors" ? "outgoings" : query.nav === "client-tasks" ? "clientTasks" : query.nav === "demo-clients" ? "demoClients" : query.nav);
         if ((query.nav === "alerts" || asPath.toLowerCase().includes("/alerts")) && typeof query.tab === "string" && VALID_ALERTS_TABS.has(query.tab)) {
           setAlertsTab(query.tab);
         }
@@ -378,6 +386,8 @@ function TriageSystemContent({
         } else if (query.nav === "jobs") {
           setJobsDeepLink({
             filter: typeof query.filter === "string" ? query.filter : "",
+            type: typeof query.type === "string" ? query.type : "",
+            mode: typeof query.mode === "string" ? query.mode : "",
             seq: Date.now(),
           });
         }
@@ -461,22 +471,42 @@ function TriageSystemContent({
     return { subtab: "", filter: "", seq: 0 };
   });
   const [jobsDeepLink, setJobsDeepLink] = useState(() => {
+    if (initialQuery && typeof initialQuery === "object" && initialQuery.nav === "retainers") {
+      return {
+        filter: "",
+        type: "retainer",
+        mode: typeof initialQuery.mode === "string" ? initialQuery.mode : "",
+        seq: 0,
+      };
+    }
     if (initialQuery && typeof initialQuery === "object" && initialQuery.nav === "jobs") {
       return {
         filter: typeof initialQuery.filter === "string" ? initialQuery.filter : "",
+        type: typeof initialQuery.type === "string" ? initialQuery.type : "",
+        mode: typeof initialQuery.mode === "string" ? initialQuery.mode : "",
         seq: 0,
       };
     }
     if (typeof window !== "undefined") {
       const p = new URLSearchParams(window.location.search);
+      if (p.get("nav") === "retainers") {
+        return {
+          filter: "",
+          type: "retainer",
+          mode: p.get("mode") || "",
+          seq: 0,
+        };
+      }
       if (p.get("nav") === "jobs") {
         return {
           filter: p.get("filter") || "",
+          type: p.get("type") || "",
+          mode: p.get("mode") || "",
           seq: 0,
         };
       }
     }
-    return { filter: "", seq: 0 };
+    return { filter: "", type: "", mode: "", seq: 0 };
   });
   const [activeViewTab, setActiveViewTab] = useState(() => {
     if (initialQuery && typeof initialQuery === "object") {
@@ -492,7 +522,7 @@ function TriageSystemContent({
   const [overlayViewport, setOverlayViewport] = useState(null); // { height, offsetTop } on mobile visualViewport
 
   const EDIT_NAV_KEYS = useMemo(
-    () => new Set(["jobs", "outgoings", "passthrough", "invoices", "retainers", "salaries", "commissions", "expenses", "nbtofind", "budget", "cash", "taxes", "vat"]),
+    () => new Set(["jobs", "outgoings", "passthrough", "invoices", "salaries", "commissions", "expenses", "nbtofind", "budget", "cash", "taxes", "vat"]),
     []
   );
 
@@ -506,7 +536,7 @@ function TriageSystemContent({
       setInvoicesDeepLink({ subtab: "", filter: "", seq: 0 });
     }
     if (activeNav !== "jobs") {
-      setJobsDeepLink({ filter: "", seq: 0 });
+      setJobsDeepLink({ filter: "", type: "", mode: "", seq: 0 });
     }
     if (activeNav !== "views") {
       setViewsStickyClient(null);
@@ -923,6 +953,12 @@ function TriageSystemContent({
       });
     }
   }, [allClientsMap]);
+
+  const resolvedOverlayClient = useMemo(
+    () => (alertAssignOverlay?.client ? resolveFullClient(alertAssignOverlay.client) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [alertAssignOverlay?.client, allOutgoingsClients, triageEngine.clientsWithFlags, allClientsMap]
+  );
 
   useEffect(() => {
     if (activeNav === "alerts" && selectedClient && typeof appGlobals?.preloadClientData === "function") {
@@ -1431,7 +1467,7 @@ function TriageSystemContent({
     loadClients();
   });
   const handleNavJobs = () => navigateWithGuard(() => {
-    setJobsDeepLink({ filter: "", seq: Date.now() });
+    setJobsDeepLink({ filter: "", type: "", mode: "", seq: Date.now() });
     setActiveNav("jobs");
     loadClients();
   });
@@ -1456,7 +1492,6 @@ function TriageSystemContent({
     setJobsDeepLink({ filter: "stale_pipeline", seq: Date.now() });
     setActiveNav("jobs");
   });
-  const handleNavRetainers = () => navigateWithGuard(() => { setActiveNav("retainers"); loadClients(); });
   const handleNavSalaries = () => navigateWithGuard(() => { setActiveNav("salaries"); loadClients(); });
   const handleNavCommissions = () => navigateWithGuard(() => { setActiveNav("commissions"); loadClients(); });
   const handleNavCommissionsForClient = (client) => navigateWithGuard(() => {
@@ -1530,7 +1565,7 @@ function TriageSystemContent({
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (!isAuthenticated || authChecking || isPulseOnly || user?.isReadOnly) return;
-    const normalizedNav = activeNav === "vat" ? "taxes" : activeNav;
+    const normalizedNav = activeNav === "vat" ? "taxes" : activeNav === "contractors" ? "outgoings" : activeNav;
     const managedName = managedClient?.clientName || "";
     const stickyEditName = typeof editStickyClient === "string" ? editStickyClient : (editStickyClient?.clientName || "");
     const stickyViewName = typeof viewsStickyClient === "string" ? viewsStickyClient : (viewsStickyClient?.clientName || "");
@@ -1583,6 +1618,8 @@ function TriageSystemContent({
           if (invoicesDeepLink.filter && invoicesDeepLink.filter !== "all") params.set("filter", invoicesDeepLink.filter);
         } else if (normalizedNav === "jobs") {
           if (jobsDeepLink.filter && jobsDeepLink.filter !== "all") params.set("filter", jobsDeepLink.filter);
+          if (jobsDeepLink.type && jobsDeepLink.type !== "all") params.set("type", jobsDeepLink.type);
+          if (jobsDeepLink.type === "retainer" && jobsDeepLink.mode && jobsDeepLink.mode !== "all") params.set("mode", jobsDeepLink.mode);
         }
       } else {
         urlClient = managedName;
@@ -1605,7 +1642,7 @@ function TriageSystemContent({
         window.history.replaceState(historyState, "", target);
       }
     }
-  }, [activeNav, activeViewTab, eomSubView, setupEditingProcess, isAdmin, setupClientName, settingsClientName, settingsSection, settingsSubsection, helpArticleId, helpCategory, dbClientName, crossCheckClientName, crossCheckMonth, clientTasksClientName, editStickyClient, viewsStickyClient, managedClient, EDIT_NAV_KEYS, authChecking, isAuthenticated, isPulseOnly, user?.isReadOnly, triageEngine.selectedClient?.clientName, screen, alertsTab, invoicesDeepLink.subtab, invoicesDeepLink.filter, jobsDeepLink.filter]);
+  }, [activeNav, activeViewTab, eomSubView, setupEditingProcess, isAdmin, setupClientName, settingsClientName, settingsSection, settingsSubsection, helpArticleId, helpCategory, dbClientName, crossCheckClientName, crossCheckMonth, clientTasksClientName, editStickyClient, viewsStickyClient, managedClient, EDIT_NAV_KEYS, authChecking, isAuthenticated, isPulseOnly, user?.isReadOnly, triageEngine.selectedClient?.clientName, screen, alertsTab, invoicesDeepLink.subtab, invoicesDeepLink.filter, jobsDeepLink.filter, jobsDeepLink.type, jobsDeepLink.mode]);
 
   useEffect(() => {
     const onPopState = (e) => {
@@ -1617,8 +1654,16 @@ function TriageSystemContent({
         if (navFromState === "tasks") {
           setActiveNav("alerts");
           setAlertsTab(p.get("filter") === "resolved" ? "actioned" : "snoozed");
+        } else if (navFromState === "retainers") {
+          setActiveNav("jobs");
+          setJobsDeepLink({
+            filter: "",
+            type: "retainer",
+            mode: p.get("mode") || "",
+            seq: Date.now(),
+          });
         } else if (navFromState) {
-          setActiveNav(navFromState === "vat" ? "taxes" : navFromState === "client-tasks" ? "clientTasks" : navFromState === "demo-clients" ? "demoClients" : navFromState);
+          setActiveNav(navFromState === "vat" ? "taxes" : navFromState === "contractors" ? "outgoings" : navFromState === "client-tasks" ? "clientTasks" : navFromState === "demo-clients" ? "demoClients" : navFromState);
         } else if (path.includes("/alerts")) {
           setActiveNav("alerts");
         } else {
@@ -1661,6 +1706,8 @@ function TriageSystemContent({
         } else if (navFromState === "jobs") {
           setJobsDeepLink({
             filter: p.get("filter") || "",
+            type: p.get("type") || "",
+            mode: p.get("mode") || "",
             seq: Date.now(),
           });
         }
@@ -1675,7 +1722,12 @@ function TriageSystemContent({
         setHelpArticleId(p.get("article") || "");
         setHelpCategory(p.get("category") || "");
       } else if (e.state?.nav) {
-        setActiveNav(e.state.nav === "vat" ? "taxes" : e.state.nav);
+        if (e.state.nav === "retainers") {
+          setActiveNav("jobs");
+          setJobsDeepLink({ filter: "", type: "retainer", mode: "", seq: Date.now() });
+        } else {
+          setActiveNav(e.state.nav === "vat" ? "taxes" : e.state.nav);
+        }
       }
     };
     window.addEventListener("popstate", onPopState);
@@ -2215,22 +2267,6 @@ function TriageSystemContent({
       );
     }
 
-    // ── RETAINERS SCREEN ─────────────────────────────────────────────────────────
-    if (activeNav === "retainers") {
-      return (
-        <RetainersView
-          allOutgoingsClients={allOutgoingsClients}
-          styles={styles}
-          withModal={withModal}
-          isAdmin={isAdmin}
-          managedClient={managedClient}
-          onClearManagedClient={handleClearManagedClient}
-          initialClient={editStickyClient}
-          onSelectClient={setEditStickyClient}
-        />
-      );
-    }
-
     // ── SALARIES SCREEN ─────────────────────────────────────────────────────────
     if (activeNav === "salaries") {
       return (
@@ -2374,9 +2410,16 @@ function TriageSystemContent({
           onSelectClient={setEditStickyClient}
           isAdmin={isAdmin}
           initialFilter={jobsDeepLink.filter}
+          initialType={jobsDeepLink.type}
+          initialMode={jobsDeepLink.mode}
           initialFilterSeq={jobsDeepLink.seq}
-          onFilterChange={(nextFilter) =>
-            setJobsDeepLink((prev) => ({ ...prev, filter: nextFilter && nextFilter !== "all" ? nextFilter : "" }))
+          onFilterChange={(nextFilter, meta) =>
+            setJobsDeepLink((prev) => ({
+              ...prev,
+              filter: nextFilter && nextFilter !== "all" ? nextFilter : "",
+              type: meta?.type && meta.type !== "all" ? meta.type : "",
+              mode: meta?.type === "retainer" && meta?.mode && meta.mode !== "all" ? meta.mode : "",
+            }))
           }
           onNavigateToInvoice={() =>
             navigateWithGuard(() => {
@@ -2634,7 +2677,6 @@ function TriageSystemContent({
         onOutgoings={handleNavOutgoings}
         onPassThrough={handleNavPassThrough}
         onInvoices={handleNavInvoices}
-        onRetainers={handleNavRetainers}
         onJobs={handleNavJobs}
         onSalaries={handleNavSalaries}
         onCommissions={handleNavCommissions}
@@ -2676,238 +2718,20 @@ function TriageSystemContent({
           >
             {renderActiveView()}
           </ErrorBoundary>
-          {alertAssignOverlay && (
-          <div
-            className="pma-assign-overlay-backdrop"
-            style={{
-              position: "fixed",
-              top: overlayViewport ? `${overlayViewport.offsetTop}px` : 0,
-              left: 0,
-              right: 0,
-              bottom: overlayViewport ? "auto" : 0,
-              height: overlayViewport ? `${overlayViewport.height}px` : undefined,
-              zIndex: 950,
-              display: "flex",
-              alignItems: overlayViewport ? "stretch" : "center",
-              justifyContent: "center",
-              padding: "20px",
-              boxSizing: "border-box",
-            }}
-          >
-            <div
-              aria-hidden="true"
-              onClick={handleCloseAlertAssignOverlay}
-              style={{
-                position: "absolute",
-                inset: 0,
-                backgroundColor: "rgba(15, 23, 42, 0.58)",
-                backdropFilter: "blur(3px)",
-                WebkitBackdropFilter: "blur(3px)",
-                zIndex: 0,
-              }}
-            />
-            <style>{`
-              @media (max-width: 768px) {
-                .pma-assign-overlay-backdrop {
-                  padding: 0 !important;
-                  align-items: stretch !important;
-                  justify-content: flex-start !important;
-                }
-                .pma-assign-overlay-dialog {
-                  width: 100% !important;
-                  height: 100% !important;
-                  max-height: 100% !important;
-                  border-radius: 0 !important;
-                }
-                .pma-assign-overlay-header {
-                  padding: max(10px, env(safe-area-inset-top)) 14px 10px !important;
-                  gap: 8px !important;
-                }
-                .pma-assign-overlay-title {
-                  font-size: 15px !important;
-                }
-                .pma-assign-overlay-client-pill {
-                  font-size: 11.5px !important;
-                  padding: 2px 8px !important;
-                  max-width: 150px !important;
-                  overflow: hidden !important;
-                  text-overflow: ellipsis !important;
-                  white-space: nowrap !important;
-                }
-                .pma-assign-overlay-body {
-                  padding-bottom: 24px !important;
-                }
+          {alertAssignOverlay && resolvedOverlayClient && (
+            <AlertUnassignedModalHost
+              mode={
+                alertAssignOverlay.mode === "invoices"
+                  ? "invoices"
+                  : alertAssignOverlay.mode === "passthrough"
+                    ? "passthrough"
+                    : "contractors"
               }
-            `}</style>
-            <div
-              className="pma-assign-overlay-dialog"
-              role="dialog"
-              aria-modal="true"
-              aria-label={alertAssignOverlay.mode === "invoices" ? "Assign invoices" : alertAssignOverlay.mode === "passthrough" ? "Assign pass-through costs" : "Assign contractor costs"}
-              style={{
-                position: "relative",
-                zIndex: 1,
-                width: "min(96vw, 1680px)",
-                height: overlayViewport ? "100%" : "92dvh",
-                maxHeight: overlayViewport ? "100%" : "92dvh",
-                backgroundColor: "#f8fafc",
-                borderRadius: "14px",
-                boxShadow: "0 25px 60px -12px rgba(15, 23, 42, 0.45), 0 0 0 1px rgba(15, 23, 42, 0.08)",
-                display: "flex",
-                flexDirection: "column",
-                overflow: "hidden",
-              }}
-            >
-              {/* Modal sticky top header */}
-              <div
-                className="pma-assign-overlay-header"
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: "12px",
-                  padding: "14px 24px",
-                  backgroundColor: "#ffffff",
-                  borderBottom: "1px solid #e2e8f0",
-                  flexShrink: 0,
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "nowrap", minWidth: 0, flex: 1 }}>
-                  <span
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      width: "32px",
-                      height: "32px",
-                      borderRadius: "8px",
-                      backgroundColor: "#eff6ff",
-                      color: "#0047AB",
-                      flexShrink: 0,
-                    }}
-                  >
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      {alertAssignOverlay.mode === "invoices" ? (
-                        <>
-                          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                          <polyline points="14 2 14 8 20 8" />
-                          <line x1="16" y1="13" x2="8" y2="13" />
-                          <line x1="16" y1="17" x2="8" y2="17" />
-                        </>
-                      ) : (
-                        <>
-                          <rect x="2" y="5" width="20" height="14" rx="2" />
-                          <line x1="2" y1="10" x2="22" y2="10" />
-                        </>
-                      )}
-                    </svg>
-                  </span>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", minWidth: 0 }}>
-                    <h2 className="pma-assign-overlay-title" style={{ margin: 0, fontSize: "18px", fontWeight: 700, color: "#0f172a" }}>
-                      {alertAssignOverlay.mode === "invoices" ? "Assign invoices" : alertAssignOverlay.mode === "passthrough" ? "Assign pass-through costs" : "Assign contractor costs"}
-                    </h2>
-                    {alertAssignOverlay.client?.clientName && (
-                      <span
-                        className="pma-assign-overlay-client-pill"
-                        style={{
-                          fontSize: "13px",
-                          fontWeight: 600,
-                          color: "#0047AB",
-                          backgroundColor: "#eff6ff",
-                          border: "1px solid #bfdbfe",
-                          padding: "2px 10px",
-                          borderRadius: "999px",
-                        }}
-                      >
-                        {alertAssignOverlay.client.clientName}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
-                  <button
-                    type="button"
-                    onClick={handleCloseAlertAssignOverlay}
-                    style={{
-                      padding: "7px 14px",
-                      fontSize: "13px",
-                      fontWeight: 600,
-                      color: "#ffffff",
-                      backgroundColor: "#0047AB",
-                      border: "none",
-                      borderRadius: "7px",
-                      cursor: "pointer",
-                      boxShadow: "0 1px 2px rgba(0, 71, 171, 0.2)",
-                    }}
-                  >
-                    Done
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCloseAlertAssignOverlay}
-                    title="Close and return to alerts"
-                    aria-label="Close modal"
-                    style={{
-                      width: "34px",
-                      height: "34px",
-                      borderRadius: "8px",
-                      border: "1px solid #cbd5e1",
-                      backgroundColor: "#ffffff",
-                      color: "#475569",
-                      fontSize: "18px",
-                      lineHeight: 1,
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      cursor: "pointer",
-                    }}
-                  >
-                    ✕
-                  </button>
-                </div>
-              </div>
-
-              {/* Modal scrollable workspace body */}
-              <div
-                className="pma-assign-overlay-body"
-                style={{
-                  flex: 1,
-                  minHeight: 0,
-                  overflowY: "auto",
-                  overflowX: "hidden",
-                  WebkitOverflowScrolling: "touch",
-                  overscrollBehavior: "contain",
-                  position: "relative",
-                }}
-              >
-                {(() => {
-                  const overlayClient = resolveFullClient(alertAssignOverlay.client);
-                  return alertAssignOverlay.mode === "invoices" ? (
-                    <InvoicesView
-                      allOutgoingsClients={allOutgoingsClients}
-                      styles={styles}
-                      isAdmin={isAdmin}
-                      managedClient={overlayClient}
-                      initialClient={overlayClient}
-                      isModalOverlay={true}
-                    />
-                  ) : (
-                    <OutgoingsView
-                      screenMode={alertAssignOverlay.mode === "passthrough" ? "passthrough" : "contractors"}
-                      allOutgoingsClients={allOutgoingsClients}
-                      styles={styles}
-                      isAdmin={isAdmin}
-                      managedClient={overlayClient}
-                      initialClient={overlayClient}
-                      isModalOverlay={true}
-                    />
-                  );
-                })()}
-              </div>
-            </div>
-          </div>
-        )}
+              client={resolvedOverlayClient}
+              isAdmin={isAdmin}
+              onClose={handleCloseAlertAssignOverlay}
+            />
+          )}
         </div>
         <PmaQuickSumBar
           scopeRef={pmaQuickSumScopeRef}

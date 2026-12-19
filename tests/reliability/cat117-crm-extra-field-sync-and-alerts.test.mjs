@@ -2477,3 +2477,142 @@ test("Cat117.18 (Phase 2 follow-up): Option A Invoice & Expense rules enforce Ma
   assert.equal(invAlertsAfter.length, 0, "Only clientMismatch=Ignore diff remains -> 0 Inv alerts");
   assert.equal(dirAlertsAfter.length, 0, "Only descrMismatch=Ignore diff remains -> 0 Dir alerts");
 });
+
+test("Cat117.19: Pipeline directCostsMismatch treats 0 and blank as equal via pipelineNumEq on both BC and FI", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const basePipe = fixture.tables.pulse_jobs.find((j) => j.tab_type === "pipeline");
+  assert.ok(basePipe);
+
+  const makePipeJob = (uuidNum, rowNum, code, name, directCosts) => ({
+    ...basePipe,
+    id: makeSyntheticUuid(uuidNum),
+    sheet_row_num: rowNum,
+    project_code: code,
+    customer_name: "Alpha Co",
+    job_name: name,
+    revenue: 10000,
+    direct_costs: directCosts,
+    start_date: "2026-11-01",
+    end_date: "2026-12-31",
+    likelihood_pct: 0.5,
+    product_line: "PL1 - Advisory",
+    is_job_costing: false,
+    raw_scalars: { 3: "2026-10-01" },
+  });
+
+  const makeCrmDeal = (uuidNum, rowNum, code, name, directCosts) => ({
+    id: makeSyntheticUuid(uuidNum),
+    client_id: fixture.clientId,
+    client_name: fixture.clientName,
+    project_code: code,
+    company_name: "Alpha Co",
+    deal_name: name,
+    revenue: 10000,
+    direct_costs: directCosts,
+    start_date: "2026-11-01",
+    end_date: "2026-12-31",
+    likelihood: 0.5,
+    status: "Qualified",
+    deal_type: "Project",
+    lead_source: "",
+    date_added: "2026-10-01",
+    product_line: "PL1 - Advisory",
+    sheet_row_num: rowNum,
+    sort_order: rowNum,
+    raw_row: [
+      "Alpha Co",
+      name,
+      code,
+      10000,
+      directCosts,
+      "2026-11-01",
+      "2026-12-31",
+      0.5,
+      "Qualified",
+      "Project",
+      "",
+      "2026-10-01",
+      "PL1 - Advisory",
+      "Yes",
+      "",
+    ],
+  });
+
+  fixture.tables.pulse_jobs = [
+    makePipeJob(91901, 6, "DC-PIPE-BLANK-BLANK", "Blank vs Blank", 0),
+    makePipeJob(91902, 7, "DC-PIPE-ZERO-BLANK", "Zero vs Blank", 0),
+    makePipeJob(91903, 8, "DC-PIPE-500-BLANK", "500 vs Blank", 0),
+    makePipeJob(91904, 9, "DC-PIPE-BLANK-250", "Blank vs 250", 250),
+  ];
+
+  fixture.tables.crm_deals_raw = [
+    makeCrmDeal(91905, 2, "DC-PIPE-BLANK-BLANK", "Blank vs Blank", ""),
+    makeCrmDeal(91906, 3, "DC-PIPE-ZERO-BLANK", "Zero vs Blank", 0),
+    makeCrmDeal(91907, 4, "DC-PIPE-500-BLANK", "500 vs Blank", 500),
+    makeCrmDeal(91908, 5, "DC-PIPE-BLANK-250", "Blank vs 250", ""),
+  ];
+
+  makeStrictHarness(fixture, {
+    crmDrives: "Pipeline",
+    fieldMappings: {
+      client: { crmField: "Client", formatRule: "Other" },
+      job: { crmField: "Job name", formatRule: "" },
+      projectCode: { crmField: "Project code", formatRule: "" },
+      revenue: { crmField: "Revenue", formatRule: "Actual" },
+      directCosts: { crmField: "Direct costs", formatRule: "" },
+      startDate: { crmField: "Start date", formatRule: "Actual" },
+      endDate: { crmField: "End date", formatRule: "Actual" },
+      likelihood: { crmField: "% likel.", formatRule: "Actual" },
+      status: { crmField: "Status", formatRule: "" },
+      projectRetainer: { crmField: "Project / retainer", formatRule: "From CRM" },
+      productLine: { crmField: "Prod. line", formatRule: "Actual" },
+    },
+  });
+
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  const repo = await loadPureAutomatorRepo(ctx, {
+    includeConfirmed: true,
+    includePipeline: true,
+    includeOutgoings: false,
+    includeMasterTables: ["crmDeals"],
+  });
+  const seeds = buildMasterComparisonSeedGridsFromBundle(repo.masterBundle);
+  const evalRes = evaluateRelationalCrmDomain({
+    clientId: ctx.clientId,
+    clientName: ctx.clientName,
+    masterBundle: repo.masterBundle,
+    confCalcsGrid: [],
+    pipeCalcsGrid: [],
+    dataChgAlertGrid: seeds.DataChgAlert,
+    keyInfoGrid: seeds.KeyInfo,
+    crmListSeed: seeds.CRMList,
+    crmCompSeed: seeds.CRMComp,
+    crmMode: "Pipeline",
+    entityInputs: repo.buildComparisonEntityInputs(),
+  });
+
+  // Confirm Pulse emits "" for direct_costs === 0 rows so the test actually exercises 0 vs "".
+  for (const code of ["DC-PIPE-BLANK-BLANK", "DC-PIPE-ZERO-BLANK", "DC-PIPE-500-BLANK"]) {
+    const leftRow = evalRes.leftEvalRows.find((r) => r.aoRow?.[0] === code);
+    assert.ok(leftRow, `Missing leftEvalRow for ${code}`);
+    assert.equal(leftRow.aoRow[4], "", `Expected Pulse direct_costs cell to be blank for ${code}`);
+  }
+
+  for (const code of ["DC-PIPE-BLANK-BLANK", "DC-PIPE-ZERO-BLANK"]) {
+    const rows = evalRes.flaggedRows.filter((r) => r.entity_key === code);
+    assert.equal(rows.length, 0, `${code} must produce 0 flagged rows on both Left (BC) and Right (FI)`);
+  }
+
+  for (const code of ["DC-PIPE-500-BLANK", "DC-PIPE-BLANK-250"]) {
+    const rows = evalRes.flaggedRows.filter((r) => r.entity_key === code);
+    assert.equal(rows.length, 2, `${code} must flag both app_vs_pulse and pulse_vs_app`);
+    assert.deepEqual(
+      rows.map((r) => r.side).sort(),
+      ["app_vs_pulse", "pulse_vs_app"],
+      `${code} must flag both sides`
+    );
+    for (const r of rows) {
+      assert.equal(r.discrepancy_flags?.directCostsMismatch, true, `${code} (${r.side}) must set directCostsMismatch`);
+    }
+  }
+});

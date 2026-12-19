@@ -12,6 +12,8 @@ import {
   handleUpdateVariableRetainerMonth,
   handleSaveVariableRetainerSeries_,
   handleConvertJobToVariableRetainer,
+  handleChangeRetainerMonthlyAmount,
+  handleChangeRetainerSendDates,
   retDetectIntervalMonths,
   executeChangeRetainerEndDate,
   executeChangeRetainerStartDate,
@@ -536,8 +538,12 @@ export default async function handler(req, res) {
     bodyAction === "update_variable_retainer_base" ||
     bodyAction === "update_variable_retainer_month" ||
     bodyAction === "convert_job_to_variable_retainer";
+  const isFixedRetainerModalAction =
+    bodyAction === "change_retainer_monthly_amount" ||
+    bodyAction === "change_retainer_send_dates";
+  const isDelegatedRetainerAction = isVarRetainerAction || isFixedRetainerModalAction;
 
-  if ((!String(reqClientId || "").trim() && !String(rawClientSheetId || "").trim()) || (!job && !isVarRetainerAction)) {
+  if ((!String(reqClientId || "").trim() && !String(rawClientSheetId || "").trim()) || (!job && !isDelegatedRetainerAction)) {
     return res.status(400).json({ success: false, error: "clientId and job object are required" });
   }
 
@@ -579,18 +585,30 @@ export default async function handler(req, res) {
               const sanitized = { ...payload };
               if (typeof sanitized.error === "string") sanitized.error = sanitizeSpreadsheetTerms(sanitized.error);
               if (typeof sanitized.message === "string") sanitized.message = sanitizeSpreadsheetTerms(sanitized.message);
+              delete sanitized.newParentRowNum;
+              delete sanitized.relabelledRows;
+              delete sanitized.slotUpdates;
               return res.json(sanitized);
             }
             return res.json(payload);
           },
         };
 
-    if (isVarRetainerAction) {
+    if (isDelegatedRetainerAction) {
+      const bodyPayload = req.body || {};
+      const mappedParentRowNum =
+        bodyPayload.parentRowNum !== undefined && bodyPayload.parentRowNum !== null && bodyPayload.parentRowNum !== ""
+          ? bodyPayload.parentRowNum
+          : bodyPayload.rowNumber !== undefined && bodyPayload.rowNumber !== null && bodyPayload.rowNumber !== ""
+            ? bodyPayload.rowNumber
+            : undefined;
       const delegatedReq = {
         ...req,
+        _liveSessionUser: sessionUser,
         sessionUser,
         body: {
-          ...(req.body || {}),
+          ...bodyPayload,
+          ...(mappedParentRowNum !== undefined ? { parentRowNum: mappedParentRowNum } : {}),
           clientSheetId,
           clientName: verifiedClientName || clientName || "",
           isAdmin: isPortalAdmin,
@@ -598,6 +616,55 @@ export default async function handler(req, res) {
         },
       };
       const safeRes = makeSafeVarRes_();
+      if (bodyAction === "change_retainer_send_dates") {
+        return await handleChangeRetainerSendDates(delegatedReq, safeRes, sheets);
+      }
+      if (bodyAction === "change_retainer_monthly_amount") {
+        const canOverrideForAmt = canUserOverrideCrm(sessionUser) || isPortalAdmin;
+        const allowCrmOverride = Boolean(canOverrideForAmt && crmOverride === true);
+        const hasCrmCode = Boolean(String(bodyPayload.code || bodyPayload.projectCode || "").trim());
+        if (hasCrmCode && !allowCrmOverride) {
+          let crmTool = "None";
+          let crmDrives = "NA";
+          const tki = auth?.clientId ? await loadTenantKeyInfo(auth.clientId).catch(() => null) : null;
+          if (tki) {
+            crmTool = String(tki.crm_tool || "None").trim();
+            crmDrives = String(tki.crm_drives || "NA").trim();
+          } else {
+            try {
+              const kiResp = await withRetry(() =>
+                sheets.spreadsheets.values.get({
+                  spreadsheetId: clientSheetId,
+                  range: "KeyInfo!Q8:Q9",
+                  valueRenderOption: "FORMATTED_VALUE",
+                })
+              );
+              const kiRows = kiResp.data?.values || [];
+              if (kiRows[0]?.[0]) crmTool = String(kiRows[0][0]).trim();
+              if (kiRows[1]?.[0]) crmDrives = String(kiRows[1][0]).trim();
+            } catch (_) {
+              if (redisClient?.isOpen && verifiedClientName) {
+                try {
+                  const normKey = String(verifiedClientName).trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+                  const rawCfg = await redisClient.get(`pulse:setup:${normKey}`);
+                  if (rawCfg) {
+                    const parsed = JSON.parse(rawCfg);
+                    if (parsed.crmTool) crmTool = parsed.crmTool;
+                    if (parsed.crmDrives) crmDrives = parsed.crmDrives;
+                  }
+                } catch (_) {}
+              }
+            }
+          }
+          if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("confirmed", crmDrives)) {
+            return res.status(400).json({
+              success: false,
+              error: `Cannot manually change the monthly fee on a CRM-driven retainer. Please update it directly in ${getCrmDisplayName(crmTool)} or use an authorized override.`,
+            });
+          }
+        }
+        return await handleChangeRetainerMonthlyAmount(delegatedReq, safeRes, sheets);
+      }
       if (bodyAction === "convert_job_to_variable_retainer") {
         return await handleConvertJobToVariableRetainer(delegatedReq, safeRes, sheets);
       }
@@ -1297,6 +1364,18 @@ export default async function handler(req, res) {
     };
 
     const inherited = sanitizeInheritedPlaceholderDefaults(job?.inheritedPlaceholderDefaults);
+    const rawInvoiceFrequency = String(job?.invoiceFrequency || "").trim().toLowerCase();
+    const hasQuarterlyPlaceholder = (Array.isArray(validInvoices) ? validInvoices : []).some((inv) =>
+      /^PLACE-INV-QTR/i.test(String(inv?.ref || "").trim())
+    );
+    const resolvedInvoiceFrequency =
+      rawInvoiceFrequency === "quarterly"
+        ? "quarterly"
+        : rawInvoiceFrequency === "monthly"
+          ? "monthly"
+          : hasQuarterlyPlaceholder
+            ? "quarterly"
+            : "monthly";
 
     if (!isRetainer) {
       const nonAutoInvoices = validInvoices.filter((inv) => !isAutoInvItem(inv));
@@ -1475,7 +1554,12 @@ export default async function handler(req, res) {
         if (propDate < currentMonthStart) {
           propDate = new Date(now.getFullYear(), now.getMonth(), 5);
         }
-        const autoRef = prevAuto?.ref ? String(prevAuto.ref).trim() : generateAutoPlaceholderRef_("PLACE-INV");
+        const prevAutoRef = prevAuto?.ref ? String(prevAuto.ref).trim() : "";
+        const isPrevAutoQtr = /^PLACE-INV-QTR/i.test(prevAutoRef);
+        const autoRef =
+          resolvedInvoiceFrequency === "quarterly"
+            ? (isPrevAutoQtr ? prevAutoRef : generateAutoPlaceholderRef_("PLACE-INV-QTR"))
+            : (prevAutoRef && !isPrevAutoQtr ? prevAutoRef : generateAutoPlaceholderRef_("PLACE-INV"));
         const parsedDays = parseInt(String(prevAuto?.days || "").replace(/[^\d-]/g, ""), 10);
         const effectiveDays = !isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365
           ? parsedDays
@@ -1581,10 +1665,40 @@ export default async function handler(req, res) {
         .toLowerCase()
         .includes("retainer") &&
       !existingAeTag;
+    const hasExplicitInvFreq = rawInvoiceFrequency === "quarterly" || rawInvoiceFrequency === "monthly";
+    let didFixedRetainerCadenceChange = false;
+    if (
+      isTargetConfirmed &&
+      isFixedRetainer &&
+      !isNewJob &&
+      wasPreviouslyFixedRetainer &&
+      existingChildRows.length > 0 &&
+      hasExplicitInvFreq
+    ) {
+      const existingRetDates = validInvoices
+        .map((inv) => (inv?.sendDate ? parseSheetDate(inv.sendDate) : null))
+        .filter(Boolean);
+      const currentRetInterval = retDetectIntervalMonths(existingRetDates, "") || 1;
+      const targetRetInterval = resolvedInvoiceFrequency === "quarterly" ? 3 : 1;
+      if (currentRetInterval !== targetRetInterval) {
+        const hasRealRetInv = validInvoices.some((inv) => {
+          const r = String(inv?.ref || "").trim();
+          const st = String(inv?.status || "").trim().toLowerCase();
+          return (r && !isPlaceholderInvoice(r, st)) || st.includes("sent") || st.includes("paid");
+        });
+        if (hasRealRetInv) {
+          return res.status(400).json({
+            success: false,
+            error: "Cannot change invoicing frequency after real invoices have been recorded on this retainer.",
+          });
+        }
+        didFixedRetainerCadenceChange = true;
+      }
+    }
     const shouldProvisionRetainerSchedule =
       isTargetConfirmed &&
       isFixedRetainer &&
-      (isNewJob || !wasPreviouslyFixedRetainer || existingChildRows.length === 0);
+      (isNewJob || !wasPreviouslyFixedRetainer || existingChildRows.length === 0 || didFixedRetainerCadenceChange);
 
     if (isTargetConfirmed && !shouldProvisionRetainerSchedule && validInvoices.length > 0) {
       const totalJobRechgd = parseMoneyVal(job.rechargedExpenses);
@@ -2286,6 +2400,8 @@ export default async function handler(req, res) {
         vat: job.vat || "Yes",
         startDate: formatDate(job.startDate),
         endDate: (cols.endDate !== -1 ? updatedParentRow[cols.endDate] : formatDate(job.endDate)) || NO_END_DATE_SHEET_VALUE,
+        invoiceFrequency: resolvedInvoiceFrequency,
+        ...(job.invoiceSendDay ? { invoiceSendDay: job.invoiceSendDay } : {}),
         initialInvoices: validInvoices,
         initialExpenses: validExpenses,
       });

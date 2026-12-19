@@ -967,6 +967,9 @@ export function assembleUnifiedPortalInvoices({
       accountingInvoiceId: matchedAcct?.id || null,
       primaryInvoiceUuid: primaryInvoiceUuid || null,
       accountingJobHint: String(matchedAcct?.job || "").trim(),
+      allocatedInvoiceNumbers: Array.isArray(matchedAcct?.allocatedInvoiceNumbers)
+        ? matchedAcct.allocatedInvoiceNumbers
+        : [],
       client,
       reference: descInfo.reference,
       lineSummary: descInfo.lineSummary,
@@ -1420,7 +1423,7 @@ export function filterAndSortPortalInvoices(
 
   const filtered = (invoices || []).filter((inv) => {
     if (!includePrePulse && inv?.isPrePulse) return false;
-    if (!includePaid && filter !== "paid" && inv?.status === "Paid") return false;
+    if (!includePaid && filter !== "paid" && filter !== "unassigned" && inv?.status === "Paid") return false;
     if (!matchesPortalInvoiceFilter(inv, filter)) return false;
     if (!widenAllDates && !matchesDateRange(inv.sendDate, windowBounds.fromYmd, windowBounds.toYmd)) {
       return false;

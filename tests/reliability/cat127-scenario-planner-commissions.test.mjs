@@ -840,7 +840,7 @@ test("Cat127.4 Scenario Deep-Dive Popovers & Inline Row Expansions reconcile to 
     scenarioMeta: mutY2.scenarioMeta,
   };
 
-  // 1) expDel popover Apr 26 (m=0): now includes BOTH Commission phasing AND reclassified Employee commissions
+  // 1) expDel popover Apr 26 (m=0): Option 1A unifies external Referral fees/Commission phasing + Employee commissions under "Commissions"
   const aprDelExpDd = buildDeepDiveData({
     ddType: "expDel",
     periodLabel: "Apr 26",
@@ -853,10 +853,13 @@ test("Cat127.4 Scenario Deep-Dive Popovers & Inline Row Expansions reconcile to 
     scenariosConfig,
   });
   assert.equal(aprDelExpDd.items.some((it) => it.name === "Rounding adjustment"), false);
-  const cpDel = aprDelExpDd.items.find((it) => it.name === "Commission phasing");
-  assert.equal(cpDel.amount, 800);
-  const empCommExpItem = aprDelExpDd.items.find((it) => it.name === "Employee commissions");
-  assert.ok(empCommExpItem && empCommExpItem.amount > 200);
+  const commDelItem = aprDelExpDd.items.find((it) => it.name === "Commissions");
+  assert.ok(commDelItem, "Expected unified Commissions item when both external and employee commissions are active");
+  const cpDelTxn = commDelItem.transactions.find((t) => t.supplier === "Commission phasing (from Commissions)");
+  assert.equal(cpDelTxn?.amount, 800);
+  const empCommDelTxn = commDelItem.transactions.find((t) => t.supplier === "Employee commissions (from Commissions)");
+  assert.ok(empCommDelTxn && empCommDelTxn.amount > 200);
+  assert.equal(Math.round((800 + empCommDelTxn.amount) * 100) / 100, commDelItem.amount);
 
   // 2. staffDel popover Apr 26 (m=0): pure salaries + Contractors (Employee commissions live under Other expenses)
   const aprDelStaffDd = buildDeepDiveData({
@@ -888,9 +891,16 @@ test("Cat127.4 Scenario Deep-Dive Popovers & Inline Row Expansions reconcile to 
     scenariosConfig,
   });
   assert.equal(expNodes.some((n) => n.label === "Rounding adjustment"), false);
-  assert.equal(expNodes.find((n) => n.label === "Commission phasing").monthlyValues[0], 800);
-  assert.equal(expNodes.find((n) => n.label === "Referral fees").monthlyValues[1], 800);
-  assert.ok(expNodes.find((n) => n.label === "Employee commissions")?.monthlyValues[0] > 200);
+  const commNode = expNodes.find((n) => n.label === "Commissions");
+  assert.ok(commNode, "Expected unified Depth 1 Commissions node when external + employee commissions are active");
+  const empChild = commNode.children.find((c) => c.label === "Employee commissions");
+  const phChild = commNode.children.find((c) => c.label === "Commission phasing");
+  const refChild = commNode.children.find((c) => c.label === "Referral fees");
+  assert.ok(empChild && empChild.monthlyValues[0] > 200);
+  assert.equal(phChild?.monthlyValues[0], 800);
+  assert.equal(refChild?.monthlyValues[1], 800);
+  assert.equal(commNode.monthlyValues[0], Math.round((800 + empChild.monthlyValues[0]) * 100) / 100);
+  assert.equal(commNode.monthlyValues[1], Math.round((800 + empChild.monthlyValues[1]) * 100) / 100);
 
   const staffNodes = buildPerformanceExpansionNodes({
     expType: "staffDel",

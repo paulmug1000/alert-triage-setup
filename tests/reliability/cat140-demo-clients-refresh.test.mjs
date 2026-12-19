@@ -31,7 +31,14 @@ const {
   DEMO_CLIENT_ALLOWLIST,
   isAllowedDemoClientName,
   generateDemoClientDataset,
+  formatDMonYy,
+  parseYmFromDateStr,
 } = await import("../../services/demoClients/demoClientDataGenerator.js");
+const {
+  expandTwoDigitYearDateForUserEntered_,
+  areBridgeCellsEquivalent,
+  coalesceRowChangesToBatchRanges,
+} = await import("../../services/clientSheetBridgeService.js");
 const {
   APPTEST_CRM_SHEET_ID,
   buildApptestCrmSheetRows,
@@ -257,6 +264,7 @@ test("Cat140.4: External Google Sheet CRM builder sanitizes formula inputs and r
   assert.ok(String(rows[0][1]).startsWith("'+"));
   assert.ok(String(rows[0][9]).startsWith("'@"));
   assert.ok(String(rows[0][10]).startsWith("'-"));
+  assert.equal(rows[0][4], "");
   assert.equal(rows[0][7], "75%");
   assert.equal(rows[0][8], "Negotiation");
 
@@ -356,7 +364,7 @@ test("Cat140.5: API, Cron, Navigation, Security, Stage 7C, Test Tagging, and Ver
   assert.match(crmSvcSrc, /raw_payload[\s\S]*System ID \(Do Not Edit\)/);
   assert.match(crmSvcSrc, /pullResult\?\.rowsCount/);
 
-  assert.ok(Number.parseFloat(SYSTEM_VERSION) >= 2.902, `Expected bumped SYSTEM_VERSION >= 2.902, got ${SYSTEM_VERSION}`);
+  assert.ok(Number.parseFloat(SYSTEM_VERSION) >= 2.917, `Expected bumped SYSTEM_VERSION >= 2.917, got ${SYSTEM_VERSION}`);
 });
 
 test("Cat140.6: NBtoFind raw_cells, Outgoings row 111, bridge fallback, tx reconciliation, and per-client cooldown", () => {
@@ -612,8 +620,8 @@ test("Cat140.6: NBtoFind raw_cells, Outgoings row 111, bridge fallback, tx recon
     nowDate: new Date("2026-12-18T12:00:00Z"),
     mode: "full_rebuild",
   });
-  assert.equal(dsWithTsInputs.retainerPeriods.length, 1);
-  assert.equal(dsWithTsInputs.retainerPeriods[0].id, matchedRpId);
+  assert.equal(dsWithTsInputs.retainerPeriods.length, 44);
+  assert.ok(dsWithTsInputs.retainerPeriods.some((rp) => rp.id === matchedRpId));
   assert.equal(
     dsWithTsInputs.invoices.find((i) => i.id === "00000000-0000-4000-8000-000000000703")?.retainer_period_id,
     matchedRpId
@@ -644,4 +652,120 @@ test("Cat140.6: NBtoFind raw_cells, Outgoings row 111, bridge fallback, tx recon
       assert.equal("updated_at" in row, false, `${field} must omit updated_at`);
     }
   }
+});
+
+test("Cat140.9: Next-FY horizon cap, 4-digit >=2030 years, 1930s cleanup, Confirmed Retainer periods, and bridge date expansion", () => {
+  // 1. formatDMonYy keeps 2025-2029 short and emits 4-digit years for >=2030 / <2000
+  assert.equal(formatDMonYy("2026-12", 18), "18-Dec-26");
+  assert.equal(formatDMonYy("2029-12", 31), "31-Dec-29");
+  assert.equal(formatDMonYy("2030-01", 1), "1-Jan-2030");
+  assert.equal(formatDMonYy("1999-06", 5), "5-Jun-1999");
+
+  // 2. Generator caps jobs at end of Next FY (2028-03), drops corrupted 1930s serial dates, and creates proper retainer periods
+  const sharedLeadSources = ["Referral", "Website / Inbound", "LinkedIn"];
+  const sharedProductLines = ["PL1 - Strategy", "PL2 - Execution", "PL3 - AI Delivery"];
+  const corruptedJob = {
+    id: "00000000-0000-4000-8000-000000001930",
+    client_id: "8d727f9d-7158-478e-a71e-d32a393fb456",
+    client_name: "APPTEST",
+    tab_type: "confirmed",
+    customer_name: "Legacy Ghost",
+    job_name: "Corrupted 1930 Job",
+    revenue: 15000,
+    direct_costs: 0,
+    job_type: "Project",
+    start_date: "10959",
+    end_date: "10989",
+    date_confirmed: "10-Dec-29",
+    lead_source: "Referral",
+    product_line: "PL1 - Strategy",
+  };
+
+  for (const [name, ki] of [
+    ["APPTEST", {
+      fy_start_date: "1-Apr-2025",
+      fy_count: 3,
+      revenue_or_income_mode: "Revenue",
+      direct_costs_mode: "Contractors",
+      cashflow_contractors_method: "Notes metadata",
+      making_up_cos_pct: 0.5,
+      profit_share_pct: 0,
+      vat_rate: 0.2,
+      vat_quarters: "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec",
+      vat_payment_scheme: "Accrual",
+      tax_payment_method: "Standard",
+      corporation_tax_rate: 0.25,
+      lead_sources: sharedLeadSources,
+      product_lines: sharedProductLines,
+    }],
+    ["Ayefour Design", {
+      fy_start_date: "1-Apr-2025",
+      fy_count: 3,
+      revenue_or_income_mode: "Income",
+      direct_costs_mode: "Pass-through",
+      cashflow_contractors_method: "Cell values",
+      making_up_cos_pct: 0.5,
+      profit_share_pct: 0.1,
+      vat_rate: 0.2,
+      vat_quarters: "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec",
+      vat_payment_scheme: "Accrual",
+      tax_payment_method: "Standard",
+      corporation_tax_rate: 0.25,
+      lead_sources: sharedLeadSources,
+      product_lines: sharedProductLines,
+    }],
+  ]) {
+    const ds = generateDemoClientDataset({
+      clientId: name === "APPTEST" ? "8d727f9d-7158-478e-a71e-d32a393fb456" : "28f2da61-4040-467c-a380-90538078f8ef",
+      clientName: name,
+      tenantKeyInfo: ki,
+      existingJobs: name === "APPTEST" ? [corruptedJob] : [],
+      nowDate: new Date("2026-12-18T12:00:00Z"),
+      mode: "full_rebuild",
+    });
+
+    assert.equal(ds.validation.allPassed, true, `${name} validation failed`);
+    assert.equal(
+      ds.jobs.some((j) => j.id === corruptedJob.id),
+      false,
+      `${name} must drop corrupted pre-window 1930s serial-date jobs`
+    );
+    for (const j of ds.jobs) {
+      const sYm = parseYmFromDateStr(j.start_date);
+      const eYm = parseYmFromDateStr(j.end_date);
+      assert.ok(!sYm || sYm <= "2028-03", `${name} job ${j.job_name} starts after Next FY: ${sYm}`);
+      assert.ok(!eYm || eYm <= "2028-03", `${name} job ${j.job_name} ends after Next FY: ${eYm}`);
+    }
+
+    const confRets = ds.jobs.filter((j) => j.tab_type === "confirmed" && j.job_type === "Retainer");
+    assert.equal(confRets.length, 4, `${name} should generate 4 confirmed retainers`);
+    for (const ret of confRets) {
+      const rps = ds.retainerPeriods.filter((rp) => rp.job_id === ret.id);
+      const parentInvs = ds.invoices.filter((inv) => inv.job_id === ret.id && inv.row_offset === 0);
+      const childInvs = ds.invoices.filter(
+        (inv) => inv.job_id === ret.id && inv.row_offset > 0 && inv.retainer_period_id
+      );
+      assert.ok(rps.length > 0, `${name} retainer ${ret.job_name} must have retainerPeriods`);
+      assert.equal(ret.sheet_child_row_count, rps.length);
+      assert.equal(parentInvs.length, 0, `${name} retainer ${ret.job_name} must have 0 parent-row invoices`);
+      assert.equal(childInvs.length, rps.length, `${name} retainer ${ret.job_name} child invoices must match periods`);
+    }
+  }
+
+  // 3. Google Sheet Bridge USER_ENTERED 2-digit year expansion & century-aware date compare
+  assert.equal(expandTwoDigitYearDateForUserEntered_("1-Jan-30"), "1-Jan-2030");
+  assert.equal(expandTwoDigitYearDateForUserEntered_("1-Jan-26"), "1-Jan-2026");
+  assert.equal(expandTwoDigitYearDateForUserEntered_("1-Jan-99"), "1-Jan-1999");
+  assert.equal(expandTwoDigitYearDateForUserEntered_("31-Feb-30"), "31-Feb-30");
+  assert.equal(expandTwoDigitYearDateForUserEntered_("not-a-date"), "not-a-date");
+
+  assert.equal(areBridgeCellsEquivalent("1-Jan-30", "1-Jan-2030"), true);
+  assert.equal(areBridgeCellsEquivalent("1-Jan-1930", "1-Jan-2030"), false);
+
+  const ranges = coalesceRowChangesToBatchRanges("Confirmed", [
+    { row0: 5, col0: 37, to: "1-Jan-30" }, // Date column -> expanded
+    { row0: 5, col0: 42, to: "1-Jan-30" }, // Text-only invoice ref column -> literal apostrophe preserved
+  ]);
+  assert.equal(ranges.find((r) => r.range === "Confirmed!AL6")?.values?.[0]?.[0], "1-Jan-2030");
+  assert.equal(ranges.find((r) => r.range === "Confirmed!AQ6")?.values?.[0]?.[0], "'1-Jan-30");
 });

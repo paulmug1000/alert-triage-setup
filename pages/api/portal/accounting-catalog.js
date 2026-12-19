@@ -3,6 +3,7 @@ import { getSheetsClient } from "../../../services/sheetsClient.js";
 import {
   resolveAuthorizedApiTenant,
   isReadOnlySession,
+  canAccessPma,
 } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import {
@@ -27,6 +28,12 @@ export default async function handler(req, res) {
   const sessionUser = await resolveLiveSessionUser(req, res);
   if (!sessionUser) {
     return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
+  }
+  if (isReadOnlySession(sessionUser) || !canAccessPma(sessionUser)) {
+    return res.status(403).json({
+      success: false,
+      error: "Forbidden: Only Admins and Client Managers can access accounting assignment feeds.",
+    });
   }
 
   const {

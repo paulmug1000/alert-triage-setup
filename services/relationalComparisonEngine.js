@@ -3229,7 +3229,7 @@ export function evaluateRelationalCrmDomain({
     let AZ = hasAO && !gsValEq(AP, X) ? 1 : "";
     let BA = String(AO ?? "").trim() !== "" && !gsEq(String(AQ ?? "").trim(), String(Y ?? "").trim()) ? 1 : "";
     let BB = hasAO && !(isConfMode ? gsValEq(AR, AA) : pipelineNumEq(AR, AA)) ? 1 : "";
-    let BC = isDirectCostsMapped && hasAO && !(isJobCosting ? pipelineNumEq(AS, AB) : gsValEq(AS, AB)) ? 1 : "";
+    let BC = isDirectCostsMapped && hasAO && !(isJobCosting || !isConfMode ? pipelineNumEq(AS, AB) : gsValEq(AS, AB)) ? 1 : "";
     let BD = hasAO && !crmDateEq(AT, AC) ? 1 : "";
     let BE = hasAO && !crmDateEq(AU, AD) ? 1 : "";
     let BF = isConfMode ? "" : hasAO && !pipelineNumEq(AV, AE) ? 1 : "";
@@ -3457,7 +3457,7 @@ export function evaluateRelationalCrmDomain({
     let FF = FE === 1 ? "" : !gsValEq(EF, EV) ? 1 : "";
     let FG = FE === 1 ? "" : !gsEq(String(EG ?? "").trim(), String(EW ?? "").trim()) ? 1 : "";
     let FH = FE === 1 ? "" : !(isConfMode ? gsValEq(EI, EX) : pipelineNumEq(EI, EX)) ? 1 : "";
-    let FI = (FE === 1 || !isDirectCostsMapped) ? "" : !(isJobCosting ? pipelineNumEq(EJ, EY) : gsValEq(EJ, EY)) ? 1 : "";
+    let FI = (FE === 1 || !isDirectCostsMapped) ? "" : !(isJobCosting || !isConfMode ? pipelineNumEq(EJ, EY) : gsValEq(EJ, EY)) ? 1 : "";
     let FJ = FE === 1 ? "" : !crmDateEq(EK, EZ) ? 1 : "";
     let FK = FE === 1 ? "" : !crmDateEq(EL, FA) ? 1 : "";
     let fProdLineR = FE === 1 ? "" : (extraMapped.productLine && !ovRightFields.prodLine && !bothBlank(pulseProdLineRight, crmProdLineRight) && !crmTextEq(pulseProdLineRight, crmProdLineRight) ? 1 : "");

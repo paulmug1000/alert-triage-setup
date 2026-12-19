@@ -795,10 +795,10 @@ test("Cat20.4: Unpaid Pulse invoices and bills past lookback cutoff remain visib
 test("Cat20.6: All 8 non-job PMA editor views wire FormulaOverrideConfirmModal, handle requiresFormulaOverride, and pass Rule 13 isSysAdmin", () => {
   const viewsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../components");
   const broadenedAdminViews = [
-    "ExpensesView.jsx",
-    "SalariesView.jsx",
+    "portal/PortalOutgoingsView.jsx",
+    "salaries/SalariesPayrollModals.jsx",
     "CashEditView.jsx",
-    "NBToFindView.jsx",
+    "portal/PortalNBToFindView.jsx",
     "BudgetView.jsx",
     "VATView.jsx",
   ];
@@ -806,9 +806,15 @@ test("Cat20.6: All 8 non-job PMA editor views wire FormulaOverrideConfirmModal, 
 
   for (const file of [...broadenedAdminViews, ...adminOnlyViews]) {
     const src = fs.readFileSync(path.join(viewsDir, file), "utf8");
+    const modalTag = file === "portal/PortalNBToFindView.jsx" ? "<NBFormulaOverrideModal" : "<FormulaOverrideConfirmModal";
+    const expectedImport = file === "portal/PortalNBToFindView.jsx"
+      ? "NBFormulaOverrideModal"
+      : file.includes("/")
+        ? "import FormulaOverrideConfirmModal from \"../FormulaOverrideConfirmModal\""
+        : "import FormulaOverrideConfirmModal from \"./FormulaOverrideConfirmModal\"";
     assert.ok(
-      src.includes("import FormulaOverrideConfirmModal from \"./FormulaOverrideConfirmModal\""),
-      `${file} imports FormulaOverrideConfirmModal`
+      src.includes(expectedImport),
+      `${file} imports ${file === "portal/PortalNBToFindView.jsx" ? "NBFormulaOverrideModal" : "FormulaOverrideConfirmModal"}`
     );
     assert.ok(
       src.includes("requiresFormulaOverride"),
@@ -819,16 +825,16 @@ test("Cat20.6: All 8 non-job PMA editor views wire FormulaOverrideConfirmModal, 
       `${file} sends confirmFormulaOverride: true on confirmation`
     );
     assert.ok(
-      src.includes("<FormulaOverrideConfirmModal"),
-      `${file} renders <FormulaOverrideConfirmModal>`
+      src.includes(modalTag),
+      `${file} renders ${modalTag}>`
     );
   }
 
   for (const file of broadenedAdminViews) {
     const src = fs.readFileSync(path.join(viewsDir, file), "utf8");
     assert.ok(
-      src.includes("isAdmin={isSysAdmin}"),
-      `${file} gates FormulaOverrideConfirmModal spreadsheet details behind isAdmin={isSysAdmin} (Rule 13)`
+      src.includes("isAdmin={isSysAdmin}") || src.includes("isSysAdmin={isSysAdmin}"),
+      `${file} gates override modal spreadsheet details behind isSysAdmin (Rule 13)`
     );
   }
 });

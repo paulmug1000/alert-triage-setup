@@ -517,6 +517,7 @@ test("Cat121-3: API gateways enforce Rule 15 auth/origin/RO/Senior/batch-limit g
 });
 
 test("Cat121-4: UI files satisfy Rule 11 sentence case, Rule 13 Portal zero-sheet hygiene, and cat55/106/114 invariants", () => {
+  const pmaExpHelpersSrc = readRel("components/expenses/expensesCopyHelpers.js");
   const pmaExpSrc = readRel("components/ExpensesView.jsx");
   const pmaOutSrc = readRel("components/OutgoingsView.jsx");
   const pmaNewVendorSrc = readRel("components/OutgoingsNewVendorModal.jsx");
@@ -525,17 +526,17 @@ test("Cat121-4: UI files satisfy Rule 11 sentence case, Rule 13 Portal zero-shee
   const portalAddExpSrc = readRel("components/portal/AddExpenseModal.jsx");
 
   // cat55/cat58 guard: evaluatePmaExpenseFyRelevance must NOT appear inside top-level computeBulkCopyPlan slice
-  const parseNumIdx = pmaExpSrc.indexOf("const parseNum =");
-  const defaultExportIdx = pmaExpSrc.indexOf("export default function ExpensesView");
-  const helperSlice = pmaExpSrc.slice(parseNumIdx, defaultExportIdx);
+  const parseNumIdx = pmaExpHelpersSrc.indexOf("export const parseNum =");
+  const adapterExportIdx = pmaExpHelpersSrc.indexOf("export function adaptPortalOutgoingsToExpensesData");
+  const helperSlice = pmaExpHelpersSrc.slice(parseNumIdx, adapterExportIdx);
   assert.equal(helperSlice.includes("evaluatePmaExpenseFyRelevance"), false);
   assert.equal(helperSlice.includes("normalizeOutgoingMatchName"), false);
 
   // Rule 11 sentence case checks
   assert.equal(portalAddExpSrc.includes("Add New Expense"), false);
   assert.ok(portalAddExpSrc.includes("Add new expense"));
-  assert.ok(pmaExpSrc.includes("Show unused"));
-  assert.ok(pmaOutSrc.includes("Show unused"));
+  assert.ok(pmaExpSrc.includes("<PortalOutgoingsView"));
+  assert.ok(pmaOutSrc.includes("<PortalOutgoingsView") && pmaOutSrc.includes("<PortalDirectCostsView"));
   assert.ok(portalOutSrc.includes("Show unused"));
 
   // cat106 guard: KPIs still inspect unfiltered master itemsList

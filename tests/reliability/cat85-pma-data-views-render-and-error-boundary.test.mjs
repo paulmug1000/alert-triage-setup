@@ -219,7 +219,6 @@ test("Cat85: all 10 PMA Data screens and ViewsScreen render without TDZ or Refer
       ["OutgoingsView (contractors)", "components/OutgoingsView.jsx", { screenMode: "contractors", isAdmin: true, withModal: (x) => x }],
       ["OutgoingsView (passthrough)", "components/OutgoingsView.jsx", { screenMode: "passthrough", isAdmin: true, withModal: (x) => x }],
       ["InvoicesView", "components/InvoicesView.jsx", { isAdmin: true }],
-      ["RetainersView", "components/RetainersView.jsx", { isAdmin: true, withModal: (x) => x }],
       ["SalariesView", "components/SalariesView.jsx", {}],
       ["ExpensesView", "components/ExpensesView.jsx", {}],
       ["NBToFindView", "components/NBToFindView.jsx", {}],

@@ -1,13 +1,36 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
+import CellNoteIndicator from "../CellNoteIndicator";
+import PmaQuickSumBar from "../PmaQuickSumBar";
 import { PortalTableSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
 import PulseNoteTrigger from "./PulseNoteTrigger";
+import {
+  NBSetForYearModal,
+  NBEntryEditModal,
+  NBDirectCostPctModal,
+  NBFormulaOverrideModal,
+} from "../nbtofind/NBToFindModals";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
-import { downloadCsv } from "../../utils/helpers";
+import { downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { computeNbToFindKpis } from "../../utils/portalKeyDataKpis";
+import {
+  getNbMonthKey,
+  parseNbAmount,
+  formatNbCurrency,
+  normalizeNbDragSourceValue,
+  buildSetForYearPlan,
+  buildDragFillPlan,
+  applyOptimisticNbRowUpdate,
+} from "../../utils/nbToFindFillHelpers";
+import {
+  resolveSpreadsheetKeyAction,
+  findNextGridCoordinate,
+  scrollGridCellIntoView,
+} from "../../utils/spreadsheetNav";
 import {
   readPortalSearchParams,
   syncPortalViewParams,
@@ -15,300 +38,1459 @@ import {
   findYearNumberByParam,
 } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
+import { toast } from "../../utils/toastManager";
+
+const NB_ROW_KEY_TO_FIELD = {
+  3: "manual_revenue_targets",
+  5: "manual_direct_costs",
+  10: "total_income_targets",
+  25: "use_nb_flags",
+};
+
+function getCurrentLocalYm() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function getMonthHeaderNameMatches(hdr, currentYm) {
+  if (!hdr || !currentYm) return false;
+  const s = String(hdr).trim().toLowerCase();
+  const [yrStr, moStr] = currentYm.split("-");
+  const mNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  const mIdx = parseInt(moStr, 10) - 1;
+  if (mIdx < 0 || mIdx > 11) return false;
+  const expectedShort = mNames[mIdx];
+  return s.includes(expectedShort) && (s.includes(yrStr) || s.includes(yrStr.slice(-2)));
+}
 
 export default function PortalNBToFindView({
   clientName,
   clientId,
   data,
   performanceData = null,
+  detailData: propDetailData = null,
+  detailLoading: propDetailLoading = false,
+  onRefreshDetail = null,
   currencySymbol: propCurrencySymbol,
   thousandsSeparator: propThousandsSeparator,
   isLoading,
   error,
   onRefresh,
+  onMutated = null,
   isReadOnly = true,
+  user = null,
+  isAdmin = false,
   showKpis = true,
+  showQuickSumBar = true,
+  syncUrl = true,
+  surface = "portal",
+  pmaHeaderActionsEl = null,
 }) {
   const { openNotes, getEntitySummary } = usePulseNotes();
-  const nbData = data?.nbtofind;
-  const defaultYear = nbData?.currentYear || 1;
-  const [userSelectedYear, setUserSelectedYear] = useState(null);
-  const selectedYear = userSelectedYear !== null ? userSelectedYear : defaultYear;
-  const setSelectedYear = useCallback((next) => {
-    setUserSelectedYear((prev) => {
-      const base = prev !== null ? prev : defaultYear;
-      return typeof next === "function" ? next(base) : next;
-    });
-  }, [defaultYear]);
+  const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin" || isAdmin));
+  const canEditNbToFind = Boolean(!isReadOnly && (isSysAdmin || user?.role === "ClientManager"));
 
-  const mode = nbData?.mode || data?.mode || data?.outgoingsMeta?.mode || "Revenue";
+  const [fetchedDetailData, setFetchedDetailData] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const detailReqSeqRef = useRef(0);
+  const activeClientIdRef = useRef(clientId || "");
+  activeClientIdRef.current = clientId || "";
+
+  // Use detail payload passed by PMA container when supplied; otherwise fetch cleanly from /api/portal/nbtofind
+  const [optimisticDetailData, setOptimisticDetailData] = useState(null);
+  const rawDetail = propDetailData || fetchedDetailData || null;
+  const activeDetail = optimisticDetailData || rawDetail;
+
+  useEffect(() => {
+    setOptimisticDetailData(null);
+  }, [rawDetail]);
+
+  useEffect(() => {
+    setFetchedDetailData(null);
+    setOptimisticDetailData(null);
+    setActiveEntry(null);
+    setInlineEditEntry(null);
+    setPendingEntries(new Set());
+    setRecentlySavedEntries(new Set());
+  }, [clientId, clientName]);
+
+  const loadPortalNbDetail = useCallback(
+    async (silent = false, bypass = false) => {
+      if (!clientId && !clientName) return;
+      const cid = clientId || "";
+      const reqSeq = ++detailReqSeqRef.current;
+      if (!silent) setDetailLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (cid) params.set("clientId", cid);
+        if (clientName) params.set("clientName", clientName);
+        if (bypass && !isReadOnly) params.set("bypassCache", "true");
+        const res = await fetch(`/api/portal/nbtofind?${params.toString()}`);
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || json?.success === false) {
+          throw new Error(json?.error || "Failed to load new business targets.");
+        }
+        if (activeClientIdRef.current === cid && reqSeq === detailReqSeqRef.current) {
+          setFetchedDetailData(json);
+          setOptimisticDetailData(null);
+        }
+      } catch (err) {
+        if (!silent) {
+          console.warn("Portal NBToFind detail fetch failed:", err?.message || err);
+        }
+      } finally {
+        if (activeClientIdRef.current === cid && reqSeq === detailReqSeqRef.current) {
+          setDetailLoading(false);
+        }
+      }
+    },
+    [clientId, clientName, isReadOnly]
+  );
+
+  useEffect(() => {
+    if (propDetailData) return;
+    if (!clientId && !clientName) return;
+    loadPortalNbDetail(false, false);
+  }, [propDetailData, clientId, clientName, loadPortalNbDetail]);
+
+  const activeDetailRef = useRef(activeDetail);
+  activeDetailRef.current = activeDetail;
+
+  const nbData = data?.nbtofind;
+  const fallbackDefaultYear = nbData?.currentYear || (activeDetail?.defaultFyIndex !== undefined ? activeDetail.defaultFyIndex + 1 : 1);
+  const [userSelectedYear, setUserSelectedYear] = useState(null);
+  const selectedYear = userSelectedYear !== null ? userSelectedYear : fallbackDefaultYear;
+  const setSelectedYear = useCallback(
+    (next) => {
+      setUserSelectedYear((prev) => {
+        const base = prev !== null ? prev : fallbackDefaultYear;
+        return typeof next === "function" ? next(base) : next;
+      });
+    },
+    [fallbackDefaultYear]
+  );
+
+  const mode = activeDetail?.revenueFocus || nbData?.mode || data?.mode || data?.outgoingsMeta?.mode || "Revenue";
   const isRevenueMode = String(mode).toLowerCase() === "revenue";
   const modeTermLower = isRevenueMode ? "revenue" : "income";
-  const directCostsMode =
-    nbData?.directCostsMode ||
-    data?.directCostsMode ||
-    data?.outgoingsMeta?.directCostsMode ||
-    (isRevenueMode ? "Contractors" : "Pass-through");
-  const dcTerm = directCostsMode === "Pass-through" ? "pass-through costs" : "direct costs";
+  const directCostsMode = activeDetail?.directCostsMode || nbData?.directCostsMode || data?.directCostsMode || "Contractors";
+  const isPassThroughCosts = String(directCostsMode).toLowerCase().includes("pass");
+  const dcTerm = isPassThroughCosts ? "pass-through costs" : "direct costs";
+
+  const fyConfigs = useMemo(() => {
+    if (Array.isArray(activeDetail?.fyConfigs) && activeDetail.fyConfigs.length > 0) {
+      return activeDetail.fyConfigs;
+    }
+    return [1, 2, 3].map((yr) => ({
+      index: yr - 1,
+      id: `fy${yr}`,
+      label: nbData?.fyLabels?.[yr] || data?.fyLabels?.[yr] || `FY${yr}`,
+      fyStartYm: nbData?.monthYms?.[yr]?.[0] || "",
+      monthCols: (nbData?.headers?.[yr] || data?.headers?.[yr] || []).map((lbl, idx) => ({
+        label: lbl,
+        isoMonth: nbData?.monthYms?.[yr]?.[idx] || data?.monthYms?.[yr]?.[idx] || null,
+      })),
+    }));
+  }, [activeDetail, nbData, data]);
+
+  const currentFy = fyConfigs[selectedYear - 1] || fyConfigs[0] || null;
+  const fyId = currentFy?.id || `fy${selectedYear}`;
 
   const fyLabels = useMemo(() => {
-    if (data?.outgoings?.fyLabels) return data.outgoings.fyLabels;
-    const hdrKeys = Object.keys(nbData?.headers || {})
-      .map(Number)
-      .filter((n) => Number.isInteger(n) && n >= 1)
-      .sort((a, b) => a - b);
-    const years = hdrKeys.length > 0 ? hdrKeys : [1, 2, 3];
     const out = {};
-    years.forEach((yr) => {
-      const hdrs = nbData?.headers?.[yr] || [];
-      const last = hdrs[hdrs.length - 1] || hdrs[0];
-      const m = String(last).match(/(\d{2,4})/);
-      out[yr] = m ? `FY${m[1].slice(-2)}` : `FY${25 + yr}`;
+    fyConfigs.forEach((fy, idx) => {
+      out[idx + 1] = fy?.label || `FY${idx + 1}`;
     });
     return out;
-  }, [data, nbData]);
+  }, [fyConfigs]);
+  const maxNbYear = fyConfigs.length || 3;
 
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
+  const [fyUrlHydratedKey, setFyUrlHydratedKey] = useState("");
   const [urlHydratedKey, setUrlHydratedKey] = useState("");
-  const dataReady = Boolean(nbData && Object.keys(fyLabels || {}).length > 0);
+  const fyReady = Object.keys(fyLabels || {}).length > 0;
+  const hasRealFyLabels = Boolean(
+    (Array.isArray(activeDetail?.fyConfigs) && activeDetail.fyConfigs.length > 0) ||
+    nbData?.fyLabels?.[1] ||
+    data?.fyLabels?.[1]
+  );
 
   useEffect(() => {
-    if (!dataReady || urlHydratedKey === hydrateKey) return;
+    if (!syncUrl || surface !== "portal") {
+      setUrlHydratedKey(hydrateKey);
+      return;
+    }
+    setUrlHydratedKey(hydrateKey);
+  }, [syncUrl, surface, hydrateKey]);
+
+  useEffect(() => {
+    if (!syncUrl || surface !== "portal") {
+      setFyUrlHydratedKey(hydrateKey);
+      return;
+    }
+    if (!fyReady || !hasRealFyLabels || fyUrlHydratedKey === hydrateKey) return;
     const sp = readPortalSearchParams();
     const rawFy = sp.get("fy");
     if (rawFy) {
-      const yrNum = findYearNumberByParam(fyLabels, rawFy);
-      if (yrNum !== null) {
-        setUserSelectedYear(yrNum);
+      const matchedYr = findYearNumberByParam(fyLabels, rawFy);
+      if (matchedYr) {
+        setUserSelectedYear(matchedYr);
       }
     } else if (popstateTick > 0) {
       setUserSelectedYear(null);
     }
-    setUrlHydratedKey(hydrateKey);
-  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, fyLabels]);
+    setFyUrlHydratedKey(hydrateKey);
+  }, [syncUrl, surface, fyReady, hasRealFyLabels, fyUrlHydratedKey, fyLabels, hydrateKey, popstateTick]);
 
   useEffect(() => {
-    if (!dataReady || urlHydratedKey !== hydrateKey) return;
-    syncPortalViewParams("nbtofind", {
-      fy: formatFyParam(fyLabels?.[selectedYear] || ""),
-    });
-  }, [dataReady, urlHydratedKey, hydrateKey, fyLabels, selectedYear]);
-
-  const maxNbYear = useMemo(() => {
-    const k1 = Object.keys(nbData?.headers || {}).length;
-    const k2 = Object.keys(fyLabels || {}).length;
-    return Math.max(3, k1, k2);
-  }, [nbData?.headers, fyLabels]);
+    if (!syncUrl || surface !== "portal") return;
+    if (!hasRealFyLabels || fyUrlHydratedKey !== hydrateKey || urlHydratedKey !== hydrateKey) return;
+    const currentFyStr = formatFyParam(fyLabels[selectedYear]);
+    syncPortalViewParams("nbtofind", { fy: currentFyStr });
+  }, [syncUrl, surface, hasRealFyLabels, fyUrlHydratedKey, urlHydratedKey, hydrateKey, selectedYear, fyLabels]);
 
   const monthHeaders = useMemo(() => {
-    return nbData?.headers?.[selectedYear] || nbData?.headers?.[1] || [];
-  }, [nbData, selectedYear]);
+    if (Array.isArray(currentFy?.monthCols) && currentFy.monthCols.length > 0) {
+      return currentFy.monthCols.map((m) => m.label || m.monthLabel || "");
+    }
+    return nbData?.headers?.[selectedYear] || data?.headers?.[selectedYear] || nbData?.monthHeaders || data?.monthHeaders || [];
+  }, [currentFy, nbData, data, selectedYear]);
 
-  const rawSymbol =
-    (propCurrencySymbol && propCurrencySymbol !== "£" ? propCurrencySymbol : null) ||
-    data?.currencySymbol ||
-    data?.clientInfo?.currencySymbol ||
-    propCurrencySymbol ||
-    "£";
+  const rawSymbol = propCurrencySymbol || activeDetail?.currencySymbol || data?.currencySymbol || data?.clientInfo?.currencySymbol || "£";
   const currencySymbol =
     rawSymbol === "EUR" ? "€" : rawSymbol === "GBP" ? "£" : rawSymbol === "USD" ? "$" : rawSymbol;
   const thousandsSeparator =
     (propThousandsSeparator && propThousandsSeparator !== "," ? propThousandsSeparator : null) ||
+    activeDetail?.thousandsSeparator ||
     data?.thousandsSeparator ||
     data?.clientInfo?.thousandsSeparator ||
     propThousandsSeparator ||
     (currencySymbol === "€" ? "." : ",");
 
-  // Row 18: "New business to find" figures from NBtoFind tab
-  const monthlyAllocations = useMemo(() => {
+  const formatGBP = useCallback(
+    (val) => formatMoney(val, 0, currencySymbol, thousandsSeparator),
+    [currencySymbol, thousandsSeparator]
+  );
+
+  // Settings resolution
+  const activeFyStartYm = currentFy?.fyStartYm || currentFy?.monthCols?.[0]?.isoMonth || "";
+  const useTargetsSetting = String(activeDetail?.settings?.useTargets || "No").trim().toLowerCase() === "yes" ? "Yes" : "No";
+  const activeFyBudgetSetting = (() => {
+    const byFy = activeDetail?.settings?.useBudgetByFy;
+    if (activeFyStartYm && byFy && byFy[activeFyStartYm]) {
+      return String(byFy[activeFyStartYm]).trim().toLowerCase() === "yes" ? "Yes" : "No";
+    }
+    return String(activeDetail?.settings?.useBudgetForIncomeTargets || "No").trim().toLowerCase() === "yes" ? "Yes" : "No";
+  })();
+
+  const activeMode = useMemo(() => {
+    if (useTargetsSetting === "No") return "manual";
+    return activeFyBudgetSetting === "Yes" ? "budget" : "custom";
+  }, [useTargetsSetting, activeFyBudgetSetting]);
+
+  const directCostsPctStr = activeDetail?.settings?.directCostsPercentage || "0%";
+  const parsedDirectCostsPct = useMemo(() => {
+    const n = parseFloat(String(directCostsPctStr || "0").replace(/[^0-9.]/g, ""));
+    return Number.isFinite(n) ? n : 0;
+  }, [directCostsPctStr]);
+  const isDcManualMode = parsedDirectCostsPct === 0;
+
+  // Waterfall rows from detail payload (with clean fallback to key-data + performanceData while detail hydrates)
+  const fyRow3 = activeDetail?.sections?.row3?.fyData?.[fyId] || null;
+  const fyRow5 = activeDetail?.sections?.row5?.fyData?.[fyId] || null;
+  const fyRow10 = activeDetail?.sections?.row10?.fyData?.[fyId] || null;
+  const fyRow12 = activeDetail?.sections?.row12?.fyData?.[fyId] || null;
+  const fyRow18 = activeDetail?.sections?.row18?.fyData?.[fyId] || null;
+  const fyRow23 = activeDetail?.sections?.row23?.fyData?.[fyId] || null;
+  const fyRow25 = activeDetail?.sections?.row25?.fyData?.[fyId] || null;
+  const fyConfirmedPipe = activeDetail?.sections?.confirmedAndPipeline?.fyData?.[fyId] || null;
+
+  const fallbackAllocations = useMemo(() => {
     return nbData?.allocations?.[selectedYear] || nbData?.monthlyAllocations || [];
   }, [nbData, selectedYear]);
-
-  const numAllocations = useMemo(() => {
-    return monthlyAllocations.map((v) => parseMoney(v, thousandsSeparator));
-  }, [monthlyAllocations, thousandsSeparator]);
-
-  const totalTarget = useMemo(() => {
-    return numAllocations.reduce((acc, v) => acc + v, 0);
-  }, [numAllocations]);
-
-  // Row 23: "NB to find direct costs" figures from NBtoFind tab (only in Revenue mode)
-  const monthlyDirectCosts = useMemo(() => {
+  const fallbackDirectCosts = useMemo(() => {
     return nbData?.directCosts?.[selectedYear] || nbData?.monthlyDirectCosts || [];
   }, [nbData, selectedYear]);
 
-  const numDirectCosts = useMemo(() => {
-    return monthlyDirectCosts.map((v) => parseMoney(v, thousandsSeparator));
-  }, [monthlyDirectCosts, thousandsSeparator]);
+  const perfConfirmedAndPipelineFallback = useMemo(() => {
+    const perfFy = performanceData?.years?.[selectedYear];
+    if (!perfFy || !Array.isArray(perfFy.rows)) return null;
+    const findRow = (substr) =>
+      perfFy.rows.find((r) => String(r?.label || "").toLowerCase().includes(substr)) || null;
+    const confRow = findRow(isRevenueMode ? "confirmed revenue" : "confirmed income") || findRow("confirmed");
+    const pipeRow = findRow(isRevenueMode ? "pipeline revenue" : "pipeline income") || findRow("pipeline");
+    if (!confRow && !pipeRow) return null;
+    let sum = 0;
+    const months = monthHeaders.map((_, idx) => {
+      const cVal = parseMoney(confRow?.values?.[idx], thousandsSeparator);
+      const pVal = parseMoney(pipeRow?.values?.[idx], thousandsSeparator);
+      const tot = (Number.isFinite(cVal) ? cVal : 0) + (Number.isFinite(pVal) ? pVal : 0);
+      sum += tot;
+      return { value: formatGBP(tot), numericValue: tot };
+    });
+    return { months, total: formatGBP(sum), hasData: true };
+  }, [performanceData, selectedYear, isRevenueMode, monthHeaders, thousandsSeparator, formatGBP]);
 
-  const totalDirectCosts = useMemo(() => {
-    return numDirectCosts.reduce((acc, v) => acc + v, 0);
-  }, [numDirectCosts]);
+  const confirmedPipelineRow = fyConfirmedPipe?.hasData ? fyConfirmedPipe : perfConfirmedAndPipelineFallback;
+
+  const currentYm = getCurrentLocalYm();
+  const currentMonthIdx = useMemo(() => {
+    const cols = currentFy?.monthCols || [];
+    const byIso = cols.findIndex((m) => m?.isoMonth === currentYm);
+    if (byIso >= 0) return byIso;
+    return monthHeaders.findIndex((lbl) => getMonthHeaderNameMatches(lbl, currentYm));
+  }, [currentFy, monthHeaders, currentYm]);
+
+  // Month inclusion lookup for display and Set for year active_only calculation
+  const monthActiveFlags = useMemo(() => {
+    if (Array.isArray(fyRow25?.months) && fyRow25.months.length > 0) {
+      return fyRow25.months;
+    }
+    return monthHeaders.map(() => ({ value: "Yes" }));
+  }, [fyRow25, monthHeaders]);
+
+  // Save & Edit State
+  const [saving, setSaving] = useState(false);
+  const [pendingEntries, setPendingEntries] = useState(() => new Set());
+  const [recentlySavedEntries, setRecentlySavedEntries] = useState(() => new Set());
+  const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
+  const [dcPctModalOpen, setDcPctModalOpen] = useState(false);
+  const [entryModalData, setEntryModalData] = useState(null);
+  const [entryModalValue, setEntryModalValue] = useState("");
+  const [entryModalNote, setEntryModalNote] = useState("");
+  const [setYearModal, setSetYearModal] = useState({
+    isOpen: false,
+    rowNum: 10,
+    rowLabel: "",
+    mode: "monthly",
+    amount: "",
+    scope: "all",
+  });
+
+  // Grid interaction state
+  const [activeEntry, setActiveEntry] = useState(null); // { rowNum, colIdx }
+  const [inlineEditEntry, setInlineEditEntry] = useState(null);
+  const [hoveredHandleEntry, setHoveredHandleEntry] = useState(null);
+  const [dragState, setDragState] = useState(null);
+  const inlineInputRef = useRef(null);
+  const committedByKeyRef = useRef(false);
+  const rowRefs = useRef(new Map());
+  const recentlySavedTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (recentlySavedTimerRef.current) clearTimeout(recentlySavedTimerRef.current);
+    };
+  }, []);
+
+  const flashSavedKeys = useCallback((keys = []) => {
+    if (!Array.isArray(keys) || keys.length === 0) return;
+    setRecentlySavedEntries(new Set(keys));
+    if (recentlySavedTimerRef.current) clearTimeout(recentlySavedTimerRef.current);
+    recentlySavedTimerRef.current = setTimeout(() => {
+      setRecentlySavedEntries(new Set());
+    }, 1200);
+  }, []);
+
+  const notifyParentRefresh = useCallback(
+    async (forceDetail = true) => {
+      if (typeof onMutated === "function") {
+        onMutated();
+      } else {
+        onRefresh?.();
+      }
+      if (typeof onRefreshDetail === "function") {
+        await onRefreshDetail();
+      } else if (forceDetail && !propDetailData) {
+        await loadPortalNbDetail(true, true);
+      }
+    },
+    [onMutated, onRefresh, onRefreshDetail, propDetailData, loadPortalNbDetail]
+  );
+
+  const normalizeCurrency = useCallback(
+    (val) => {
+      if (val === null || val === undefined || val === "") return "";
+      const s = String(val).trim();
+      if (!s || s === "—" || s === "-" || s === "–") return "";
+      const num = parseNbAmount(s, thousandsSeparator);
+      if (!Number.isFinite(num)) return s;
+      return formatNbCurrency(num, currencySymbol, thousandsSeparator);
+    },
+    [currencySymbol, thousandsSeparator]
+  );
+
+  const getMonthObjectsForRow = useCallback(
+    (rowNum) => {
+      const targetRow = rowNum === 3 ? fyRow3 : rowNum === 5 ? fyRow5 : rowNum === 10 ? fyRow10 : null;
+      if (Array.isArray(targetRow?.months) && targetRow.months.length > 0) return targetRow.months;
+      return (currentFy?.monthCols || []).map((m) => ({
+        monthLabel: m.label,
+        isoMonth: m.isoMonth || null,
+        value: "",
+        note: "",
+      }));
+    },
+    [fyRow3, fyRow5, fyRow10, currentFy]
+  );
+
+  // Save settings: 3-mode switch or direct cost %
+  const handleSaveSettings = useCallback(
+    async (newTargets, newBudget, newDirectPct) => {
+      if (!canEditNbToFind || (!clientId && !clientName)) return;
+      setSaving(true);
+      try {
+        const res = await fetch("/api/portal/nbtofind", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_settings",
+            clientId,
+            clientName,
+            ...(newTargets !== undefined ? { useTargets: newTargets } : {}),
+            ...(newBudget !== undefined ? { useBudgetForIncomeTargets: newBudget } : {}),
+            ...(newBudget !== undefined && activeFyStartYm ? { fyStartYm: activeFyStartYm } : {}),
+            ...(newDirectPct !== undefined ? { directCostsPercentage: newDirectPct } : {}),
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.success) {
+          throw new Error(json?.error || "Failed to update settings.");
+        }
+        toast.success("Settings updated", { id: "portal-nb-save", duration: 2500 });
+        await notifyParentRefresh(true);
+      } catch (err) {
+        const msg = err?.message || "Failed to update settings.";
+        toast.error(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "portal-nb-error" });
+      } finally {
+        setSaving(false);
+      }
+    },
+    [canEditNbToFind, clientId, clientName, activeFyStartYm, isSysAdmin, notifyParentRefresh]
+  );
+
+  const handleSelectMode = useCallback(
+    (targetMode) => {
+      if (!canEditNbToFind || saving || targetMode === activeMode) return;
+      if (targetMode === "budget") {
+        handleSaveSettings("Yes", "Yes", undefined);
+      } else if (targetMode === "custom") {
+        handleSaveSettings("Yes", "No", undefined);
+      } else if (targetMode === "manual") {
+        handleSaveSettings("No", undefined, undefined);
+      }
+    },
+    [canEditNbToFind, saving, activeMode, handleSaveSettings]
+  );
+
+  // Toggle month inclusion (Row 25 / use_nb_flags)
+  const handleToggleMonthActive = useCallback(
+    async (monthKey, explicitIdx = null) => {
+      if (!canEditNbToFind || !fyRow25 || saving) return;
+      const targetIdx =
+        explicitIdx !== null
+          ? explicitIdx
+          : fyRow25.months.findIndex((m, idx) => getNbMonthKey(m, idx) === monthKey);
+      const targetMonthObj = targetIdx >= 0 ? fyRow25.months[targetIdx] : null;
+      if (!targetMonthObj) return;
+
+      const effectiveKey = targetMonthObj.isoMonth || getNbMonthKey(targetMonthObj, targetIdx);
+      const currentVal = String(targetMonthObj.value || "Yes").trim();
+      const nextVal = currentVal.toLowerCase() === "no" ? "Yes" : "No";
+
+      setSaving(true);
+      try {
+        const res = await fetch("/api/portal/nbtofind", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_monthly_values",
+            clientId,
+            clientName,
+            fieldKey: "use_nb_flags",
+            monthlyValues: { [effectiveKey]: nextVal },
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.success) {
+          throw new Error(json?.error || "Failed to toggle month inclusion.");
+        }
+        toast.success(
+          nextVal === "Yes"
+            ? `Included ${targetMonthObj.monthLabel || "month"} in calculations`
+            : `Closed ${targetMonthObj.monthLabel || "month"} (set to zero)`,
+          { id: "portal-nb-save", duration: 2500 }
+        );
+        await notifyParentRefresh(true);
+      } catch (err) {
+        const msg = err?.message || "Failed to toggle month.";
+        toast.error(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "portal-nb-error" });
+      } finally {
+        setSaving(false);
+      }
+    },
+    [canEditNbToFind, fyRow25, saving, clientId, clientName, isSysAdmin, notifyParentRefresh]
+  );
+
+  // Batch save monthly values (inline, drag-fill, set for year)
+  const saveRowMonthlyBatch = useCallback(
+    async ({ rowNum, updates, successMessage, confirmFormulaOverride = false, closeSetYearModal = false }) => {
+      if (!canEditNbToFind || !Array.isArray(updates) || updates.length === 0) return;
+      const fieldKey = NB_ROW_KEY_TO_FIELD[rowNum];
+      if (!fieldKey) return;
+
+      const monthlyValues = {};
+      for (const u of updates) {
+        const key = u.isoMonth || u.monthKey;
+        if (key) monthlyValues[key] = u.sendValue;
+      }
+      if (Object.keys(monthlyValues).length === 0) return;
+
+      const entryKeys = updates.map((u) => `${rowNum}:${u.monthKey}`);
+      setPendingEntries((prev) => {
+        const next = new Set(prev);
+        entryKeys.forEach((k) => next.add(k));
+        return next;
+      });
+      if (closeSetYearModal) setSaving(true);
+
+      const prevSnapshot = activeDetailRef.current;
+      if (prevSnapshot) {
+        const optimistic = applyOptimisticNbRowUpdate(prevSnapshot, {
+          rowNum,
+          fyId,
+          updates,
+          currencySymbol,
+          thousandsSeparator,
+        });
+        setOptimisticDetailData(optimistic);
+      }
+      if (closeSetYearModal) {
+        setSetYearModal((prev) => ({ ...prev, isOpen: false }));
+      }
+
+      try {
+        const res = await fetch("/api/portal/nbtofind", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_monthly_values",
+            clientId,
+            clientName,
+            fieldKey,
+            monthlyValues,
+            ...(confirmFormulaOverride === true ? { confirmFormulaOverride: true } : {}),
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (json?.requiresFormulaOverride) {
+          if (prevSnapshot) setOptimisticDetailData(prevSnapshot);
+          setFormulaOverridePrompt({
+            conflicts: json.formulaConflicts || [],
+            message: json.error || "",
+            onConfirmAction: () =>
+              saveRowMonthlyBatch({
+                rowNum,
+                updates,
+                successMessage,
+                confirmFormulaOverride: true,
+                closeSetYearModal: false,
+              }),
+          });
+          return;
+        }
+        if (!res.ok || !json.success) {
+          throw new Error(json?.error || "Failed to save monthly amounts.");
+        }
+        flashSavedKeys(entryKeys);
+        if (successMessage) {
+          toast.success(successMessage, { id: "portal-nb-save", duration: 2500 });
+        }
+        await notifyParentRefresh(true);
+      } catch (err) {
+        if (prevSnapshot) setOptimisticDetailData(prevSnapshot);
+        const msg = err?.message || "Failed to save monthly amounts.";
+        toast.error(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "portal-nb-error" });
+      } finally {
+        setPendingEntries((prev) => {
+          const next = new Set(prev);
+          entryKeys.forEach((k) => next.delete(k));
+          return next;
+        });
+        if (closeSetYearModal) setSaving(false);
+      }
+    },
+    [
+      canEditNbToFind,
+      fyId,
+      currencySymbol,
+      thousandsSeparator,
+      clientId,
+      clientName,
+      flashSavedKeys,
+      notifyParentRefresh,
+      isSysAdmin,
+    ]
+  );
+
+  // Single entry edit modal save (with note)
+  const handleSaveEntryModal = useCallback(
+    async (confirmFormulaOverride = false) => {
+      if (!entryModalData || !canEditNbToFind) return;
+      const fieldKey = NB_ROW_KEY_TO_FIELD[entryModalData.rowNum];
+      const semanticKey = entryModalData.isoMonth || entryModalData.monthKey;
+      if (!fieldKey || !semanticKey) return;
+
+      setSaving(true);
+      try {
+        const res = await fetch("/api/portal/nbtofind", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_monthly_values",
+            clientId,
+            clientName,
+            fieldKey,
+            monthlyValues: { [semanticKey]: entryModalValue },
+            cellNotes: { [semanticKey]: entryModalNote },
+            ...(confirmFormulaOverride === true ? { confirmFormulaOverride: true } : {}),
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (json?.requiresFormulaOverride) {
+          setFormulaOverridePrompt({
+            conflicts: json.formulaConflicts || [],
+            message: json.error || "",
+            onConfirmAction: () => handleSaveEntryModal(true),
+          });
+          return;
+        }
+        if (!res.ok || !json.success) {
+          throw new Error(json?.error || "Failed to update value.");
+        }
+        flashSavedKeys([`${entryModalData.rowNum}:${entryModalData.monthKey}`]);
+        setEntryModalData(null);
+        toast.success(`Updated ${entryModalData.label || "month"}`, { id: "portal-nb-save", duration: 2500 });
+        await notifyParentRefresh(true);
+      } catch (err) {
+        const msg = err?.message || "Failed to update value.";
+        toast.error(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "portal-nb-error" });
+      } finally {
+        setSaving(false);
+      }
+    },
+    [entryModalData, canEditNbToFind, clientId, clientName, entryModalValue, entryModalNote, flashSavedKeys, notifyParentRefresh, isSysAdmin]
+  );
+
+  // Set for year plan + submit
+  const setYearPlan = useMemo(() => {
+    const targetMonths = getMonthObjectsForRow(setYearModal.rowNum);
+    return buildSetForYearPlan({
+      months: targetMonths,
+      activeFlags: monthActiveFlags,
+      mode: setYearModal.mode,
+      amountRaw: setYearModal.amount,
+      scope: setYearModal.scope,
+      currencySymbol,
+      thousandsSeparator,
+    });
+  }, [getMonthObjectsForRow, setYearModal, monthActiveFlags, currencySymbol, thousandsSeparator]);
+
+  const handleApplySetForYear = useCallback(() => {
+    if (!setYearPlan.valid || setYearPlan.updates.length === 0) return;
+    const isDcRow = setYearModal.rowNum === 5;
+    saveRowMonthlyBatch({
+      rowNum: setYearModal.rowNum,
+      updates: setYearPlan.updates,
+      successMessage: isDcRow
+        ? `Updated ${setYearPlan.targetCount} monthly ${dcTerm} amounts`
+        : `Updated ${setYearPlan.targetCount} monthly targets`,
+      closeSetYearModal: true,
+    });
+  }, [setYearPlan, setYearModal.rowNum, saveRowMonthlyBatch, dcTerm]);
+
+  // Visible editable rows for keyboard navigation
+  const visibleEditableRowNums = useMemo(() => {
+    if (!canEditNbToFind) return [];
+    const rows = [];
+    if (activeMode === "custom" && fyRow10) rows.push(10);
+    if (activeMode === "manual" && fyRow3) rows.push(3);
+    if (isRevenueMode && isDcManualMode && fyRow5) rows.push(5);
+    return rows;
+  }, [canEditNbToFind, activeMode, fyRow10, fyRow3, isRevenueMode, isDcManualMode, fyRow5]);
+
+  const startInlineNbCellEdit = useCallback(
+    (rowNum, colIdx, { initialValue = null, quickEntry = false, selectAllOnOpen = true, caretAtEnd = false } = {}) => {
+      if (!canEditNbToFind || !visibleEditableRowNums.includes(rowNum)) return;
+      const months = getMonthObjectsForRow(rowNum);
+      const m = months[colIdx];
+      if (!m) return;
+      const monthKey = getNbMonthKey(m, colIdx);
+      const origNorm = normalizeCurrency(m.value);
+      committedByKeyRef.current = false;
+      setActiveEntry({ rowNum, colIdx });
+      setInlineEditEntry({
+        rowNum,
+        colIdx,
+        monthKey,
+        isoMonth: m.isoMonth || null,
+        label: m.monthLabel || monthHeaders[colIdx] || "",
+        editValue: initialValue !== null ? initialValue : origNorm,
+        originalValue: origNorm,
+        quickEntry,
+        selectAllOnOpen,
+        caretAtEnd,
+      });
+    },
+    [canEditNbToFind, visibleEditableRowNums, getMonthObjectsForRow, normalizeCurrency, monthHeaders]
+  );
+
+  useEffect(() => {
+    if (!inlineEditEntry || !inlineInputRef.current) return;
+    const el = inlineInputRef.current;
+    el.focus();
+    const len = el.value.length;
+    if (inlineEditEntry.selectAllOnOpen && !inlineEditEntry.caretAtEnd) {
+      el.select();
+    } else if (inlineEditEntry.caretAtEnd) {
+      el.setSelectionRange(len, len);
+    }
+  }, [inlineEditEntry]);
+
+  useEffect(() => {
+    scrollGridCellIntoView('[data-nb-active="true"]');
+  }, [activeEntry]);
+
+  const commitInlineNbEditAndMove = useCallback(
+    (coordDeltaRow = 0, coordDeltaCol = 0, stayActive = true) => {
+      const ed = inlineEditEntry;
+      if (!ed) return;
+      committedByKeyRef.current = true;
+      setInlineEditEntry(null);
+
+      const months = getMonthObjectsForRow(ed.rowNum);
+      const origNorm = ed.originalValue || "";
+      const newStr = String(ed.editValue ?? "").trim();
+      const normalizedNew = normalizeCurrency(newStr);
+      const isFormulaVal = newStr.startsWith("=");
+      const sendValue = isFormulaVal
+        ? isSysAdmin
+          ? newStr
+          : ""
+        : (() => {
+            const p = parseNbAmount(newStr, thousandsSeparator);
+            return Number.isFinite(p) ? String(Math.round(p)) : newStr;
+          })();
+      const displayValue = isFormulaVal ? newStr : normalizedNew || `${currencySymbol}0`;
+
+      if (normalizedNew !== origNorm || (isFormulaVal && isSysAdmin)) {
+        saveRowMonthlyBatch({
+          rowNum: ed.rowNum,
+          updates: [
+            {
+              idx: ed.colIdx,
+              monthKey: ed.monthKey,
+              isoMonth: ed.isoMonth,
+              monthLabel: ed.label,
+              sendValue,
+              displayValue,
+            },
+          ],
+          successMessage: null,
+        });
+      }
+
+      if (!stayActive) {
+        setActiveEntry(null);
+      } else if (coordDeltaRow !== 0 || coordDeltaCol !== 0) {
+        const nextCoord = findNextGridCoordinate(
+          { rowKey: ed.rowNum, colIdx: ed.colIdx },
+          visibleEditableRowNums,
+          months.length || 12,
+          coordDeltaRow,
+          coordDeltaCol
+        );
+        if (nextCoord) {
+          setActiveEntry({ rowNum: nextCoord.rowKey, colIdx: nextCoord.colIdx });
+        }
+      }
+    },
+    [
+      inlineEditEntry,
+      getMonthObjectsForRow,
+      normalizeCurrency,
+      isSysAdmin,
+      thousandsSeparator,
+      currencySymbol,
+      saveRowMonthlyBatch,
+      visibleEditableRowNums,
+    ]
+  );
+
+  // Keyboard navigation handler across editable waterfall rows
+  useEffect(() => {
+    const anyModalOpen = Boolean(entryModalData || setYearModal.isOpen || dcPctModalOpen || formulaOverridePrompt);
+    const isTypingInFormControl = () => {
+      const ae = document.activeElement;
+      if (!ae) return false;
+      const tag = ae.tagName;
+      if (tag === "TEXTAREA" || tag === "SELECT") return true;
+      if (tag === "INPUT" && ae !== inlineInputRef.current) return true;
+      return Boolean(ae.isContentEditable);
+    };
+
+    const handleKeyDown = (e) => {
+      if (anyModalOpen || isTypingInFormControl()) return;
+      if (!canEditNbToFind || !activeEntry || visibleEditableRowNums.length === 0) return;
+
+      if (inlineEditEntry) {
+        const action = resolveSpreadsheetKeyAction(e, {
+          isEditing: true,
+          quickEntry: inlineEditEntry.quickEntry,
+        });
+        if (action.type === "cancel_edit") {
+          e.preventDefault();
+          committedByKeyRef.current = true;
+          setInlineEditEntry(null);
+        } else if (action.type === "commit_move") {
+          e.preventDefault();
+          commitInlineNbEditAndMove(action.deltaRow, action.deltaCol, true);
+        } else if (action.type === "commit_stay") {
+          e.preventDefault();
+          commitInlineNbEditAndMove(0, 0, true);
+        }
+        return;
+      }
+
+      const action = resolveSpreadsheetKeyAction(e, {
+        isEditing: false,
+        allowFormula: isSysAdmin,
+        currencySymbol,
+      });
+      if (action.type === "move") {
+        e.preventDefault();
+        const months = getMonthObjectsForRow(activeEntry.rowNum);
+        const next = findNextGridCoordinate(
+          { rowKey: activeEntry.rowNum, colIdx: activeEntry.colIdx },
+          visibleEditableRowNums,
+          months.length || 12,
+          action.deltaRow,
+          action.deltaCol
+        );
+        if (next) setActiveEntry({ rowNum: next.rowKey, colIdx: next.colIdx });
+      } else if (action.type === "start_edit") {
+        e.preventDefault();
+        startInlineNbCellEdit(activeEntry.rowNum, activeEntry.colIdx, {
+          initialValue: action.initialValue ?? null,
+          quickEntry: Boolean(action.quickEntry),
+          selectAllOnOpen: action.initialValue == null,
+          caretAtEnd: action.initialValue != null,
+        });
+      } else if (action.type === "clear_cell") {
+        e.preventDefault();
+        const months = getMonthObjectsForRow(activeEntry.rowNum);
+        const m = months[activeEntry.colIdx];
+        if (!m) return;
+        saveRowMonthlyBatch({
+          rowNum: activeEntry.rowNum,
+          updates: [
+            {
+              idx: activeEntry.colIdx,
+              monthKey: getNbMonthKey(m, activeEntry.colIdx),
+              isoMonth: m.isoMonth || null,
+              monthLabel: m.monthLabel || "",
+              sendValue: "0",
+              displayValue: formatNbCurrency(0, currencySymbol, thousandsSeparator),
+            },
+          ],
+          successMessage: null,
+        });
+      } else if (action.type === "escape") {
+        e.preventDefault();
+        setActiveEntry(null);
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    entryModalData,
+    setYearModal.isOpen,
+    dcPctModalOpen,
+    formulaOverridePrompt,
+    canEditNbToFind,
+    activeEntry,
+    inlineEditEntry,
+    visibleEditableRowNums,
+    isSysAdmin,
+    currencySymbol,
+    thousandsSeparator,
+    getMonthObjectsForRow,
+    startInlineNbCellEdit,
+    commitInlineNbEditAndMove,
+    saveRowMonthlyBatch,
+  ]);
+
+  // Horizontal drag-to-fill handle
+  const handleStartDragFill = useCallback(
+    (e, rowNum, colIdx) => {
+      if (!canEditNbToFind) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const months = getMonthObjectsForRow(rowNum);
+      const src = months[colIdx];
+      if (!src) return;
+      const { displayValue } = normalizeNbDragSourceValue(src.value, currencySymbol, thousandsSeparator);
+      const startState = {
+        rowNum,
+        startIdx: colIdx,
+        endIdx: colIdx,
+        sourceValue: src.value,
+        previewValue: displayValue || formatGBP(0),
+      };
+      setDragState(startState);
+
+      let latestEndIdx = colIdx;
+
+      const onMouseMove = (moveEv) => {
+        const trEl = rowRefs.current.get(rowNum);
+        if (!trEl) return;
+        const children = Array.from(trEl.children || []);
+        for (let i = 0; i < months.length; i++) {
+          const tdEl = children[i + 1];
+          if (!tdEl) continue;
+          const rect = tdEl.getBoundingClientRect();
+          if (moveEv.clientX >= rect.left && moveEv.clientX <= rect.right) {
+            latestEndIdx = i;
+            setDragState((prev) => (prev ? { ...prev, endIdx: i } : null));
+            break;
+          }
+        }
+      };
+
+      const onCancelKey = (ke) => {
+        if (ke.key === "Escape") cleanup();
+      };
+
+      const onMouseUp = () => {
+        cleanup();
+        if (latestEndIdx !== colIdx) {
+          const plan = buildDragFillPlan({
+            months,
+            startIdx: colIdx,
+            endIdx: latestEndIdx,
+            sourceValue: src.value,
+            currencySymbol,
+            thousandsSeparator,
+          });
+          if (plan.updates.length > 0) {
+            saveRowMonthlyBatch({
+              rowNum,
+              updates: plan.updates,
+              successMessage: `Filled ${plan.updates.length} ${plan.updates.length === 1 ? "month" : "months"}`,
+            });
+          }
+        }
+      };
+
+      const cleanup = () => {
+        setDragState(null);
+        window.removeEventListener("mousemove", onMouseMove);
+        window.removeEventListener("mouseup", onMouseUp);
+        window.removeEventListener("keydown", onCancelKey);
+      };
+
+      window.addEventListener("mousemove", onMouseMove);
+      window.addEventListener("mouseup", onMouseUp);
+      window.addEventListener("keydown", onCancelKey);
+    },
+    [canEditNbToFind, getMonthObjectsForRow, currencySymbol, thousandsSeparator, formatGBP, saveRowMonthlyBatch]
+  );
+
+  // Resolved row arrays for display and CSV export
+  const targetRowMonths = useMemo(() => {
+    if (activeMode === "budget" && Array.isArray(fyRow12?.months)) return fyRow12.months;
+    if (activeMode === "custom" && Array.isArray(fyRow10?.months)) return fyRow10.months;
+    return null;
+  }, [activeMode, fyRow12, fyRow10]);
+
+  const targetRowTotal = useMemo(() => {
+    if (activeMode === "budget") return fyRow12?.total || formatGBP(0);
+    if (activeMode === "custom") return fyRow10?.total || formatGBP(0);
+    return formatGBP(0);
+  }, [activeMode, fyRow12, fyRow10, formatGBP]);
+
+  const nbOutputMonths = useMemo(() => {
+    if (activeMode === "manual") {
+      if (canEditNbToFind && Array.isArray(fyRow3?.months)) {
+        return fyRow3.months.map((m, idx) => {
+          const isClosed = String(monthActiveFlags[idx]?.value || "Yes").toLowerCase() === "no";
+          return isClosed ? { ...m, displayOverride: formatGBP(0), isClosed: true } : m;
+        });
+      }
+      if (Array.isArray(fyRow18?.months)) return fyRow18.months;
+      return fallbackAllocations.map((v) => ({ value: v }));
+    }
+    if (Array.isArray(fyRow18?.months)) return fyRow18.months;
+    return fallbackAllocations.map((v) => ({ value: v }));
+  }, [activeMode, canEditNbToFind, fyRow3, fyRow18, fallbackAllocations, monthActiveFlags, formatGBP]);
+
+  const nbOutputTotal = useMemo(() => {
+    if (fyRow18?.total) return fyRow18.total;
+    const sum = fallbackAllocations.reduce((acc, v) => acc + (parseMoney(v, thousandsSeparator) || 0), 0);
+    return formatGBP(sum);
+  }, [fyRow18, fallbackAllocations, thousandsSeparator, formatGBP]);
+
+  const directCostMonths = useMemo(() => {
+    if (isDcManualMode && Array.isArray(fyRow5?.months)) {
+      return fyRow5.months.map((m, idx) => {
+        const isClosed = String(monthActiveFlags[idx]?.value || "Yes").toLowerCase() === "no";
+        return isClosed ? { ...m, displayOverride: formatGBP(0), isClosed: true } : m;
+      });
+    }
+    if (Array.isArray(fyRow23?.months)) return fyRow23.months;
+    return fallbackDirectCosts.map((v) => ({ value: v }));
+  }, [isDcManualMode, fyRow5, fyRow23, fallbackDirectCosts, monthActiveFlags, formatGBP]);
+
+  const directCostTotal = useMemo(() => {
+    if (isDcManualMode) {
+      let sum = 0;
+      directCostMonths.forEach((m, idx) => {
+        if (String(monthActiveFlags[idx]?.value || "Yes").toLowerCase() === "no") return;
+        const n = parseNbAmount(m?.value, thousandsSeparator);
+        if (Number.isFinite(n)) sum += n;
+      });
+      return formatGBP(sum);
+    }
+    if (fyRow23?.total) return fyRow23.total;
+    const sum = fallbackDirectCosts.reduce((acc, v) => acc + (parseMoney(v, thousandsSeparator) || 0), 0);
+    return formatGBP(sum);
+  }, [isDcManualMode, directCostMonths, monthActiveFlags, thousandsSeparator, formatGBP, fyRow23, fallbackDirectCosts]);
 
   const nbKpis = useMemo(() => {
     if (!showKpis) return null;
     if (!nbData) return null;
+    const exactMonthAmounts = Array.isArray(nbOutputMonths) && nbOutputMonths.length > 0
+      ? nbOutputMonths.map((m) => {
+          if (m?.isClosed && m?.displayOverride !== undefined) {
+            return parseMoney(m.displayOverride, thousandsSeparator) || 0;
+          }
+          if (m?.numericValue !== undefined && Number.isFinite(Number(m.numericValue))) {
+            return Number(m.numericValue);
+          }
+          return parseMoney(m?.displayOverride ?? m?.value, thousandsSeparator) || 0;
+        })
+      : undefined;
+    const exactDirectCostAmounts = Array.isArray(directCostMonths) && directCostMonths.length > 0
+      ? directCostMonths.map((m) => {
+          if (m?.isClosed && m?.displayOverride !== undefined) {
+            return parseMoney(m.displayOverride, thousandsSeparator) || 0;
+          }
+          if (m?.numericValue !== undefined && Number.isFinite(Number(m.numericValue))) {
+            return Number(m.numericValue);
+          }
+          return parseMoney(m?.displayOverride ?? m?.value, thousandsSeparator) || 0;
+        })
+      : undefined;
+    const exactFyTotal = activeDetail ? parseMoney(nbOutputTotal, thousandsSeparator) : undefined;
+    const exactDcTotal = activeDetail ? parseMoney(directCostTotal, thousandsSeparator) : undefined;
     return computeNbToFindKpis({
       nbData,
       performanceData,
       selectedYear,
       fyLabel: fyLabels?.[selectedYear] || `FY${selectedYear}`,
       thousandsSeparator,
+      exactMonthAmounts,
+      exactDirectCostAmounts,
+      exactFyTotal: Number.isFinite(exactFyTotal) ? exactFyTotal : undefined,
+      exactDcTotal: Number.isFinite(exactDcTotal) ? exactDcTotal : undefined,
     });
-  }, [showKpis, nbData, performanceData, selectedYear, fyLabels, thousandsSeparator]);
+  }, [
+    showKpis,
+    nbData,
+    performanceData,
+    selectedYear,
+    fyLabels,
+    thousandsSeparator,
+    activeDetail,
+    nbOutputMonths,
+    directCostMonths,
+    nbOutputTotal,
+    directCostTotal,
+  ]);
 
-  const formatGBP = (val) => {
-    return formatMoney(val, 0, currencySymbol, thousandsSeparator);
-  };
-
-  const handleDownloadCSV = () => {
-    if (!monthlyAllocations) return;
+  const handleDownloadCSV = useCallback(() => {
     const dateStr = new Date().toISOString().split("T")[0];
+    const header = ["", ...(monthHeaders || []), "FY total"];
+    const rows = [];
 
-    const header = ["", ...(monthHeaders || []), "Total target"];
-    const rows = [
-      [
-        `New business to find ${modeTermLower}`,
-        ...monthHeaders.map((_, mIdx) => monthlyAllocations[mIdx] || `${currencySymbol}0`),
-        formatGBP(totalTarget),
-      ],
-    ];
-
-    if (isRevenueMode && monthlyDirectCosts.length > 0) {
+    if (activeMode !== "manual" && targetRowMonths) {
       rows.push([
-        `NB to find ${dcTerm}`,
-        ...monthHeaders.map((_, mIdx) => monthlyDirectCosts[mIdx] || `${currencySymbol}0`),
-        formatGBP(totalDirectCosts),
+        activeMode === "budget" ? "Monthly target (from budget)" : "Monthly target",
+        ...monthHeaders.map((_, i) => targetRowMonths[i]?.value || formatGBP(0)),
+        targetRowTotal,
+      ]);
+    }
+    if (activeMode !== "manual" && confirmedPipelineRow) {
+      rows.push([
+        "Less: Confirmed & weighted pipeline",
+        ...monthHeaders.map((_, i) => confirmedPipelineRow.months?.[i]?.value || formatGBP(0)),
+        confirmedPipelineRow.total || formatGBP(0),
+      ]);
+    }
+    rows.push([
+      activeMode === "manual" ? `New business to find (${modeTermLower})` : `New business still to find (${modeTermLower})`,
+      ...monthHeaders.map((_, i) => nbOutputMonths[i]?.displayOverride || nbOutputMonths[i]?.value || formatGBP(0)),
+      nbOutputTotal,
+    ]);
+    if (isRevenueMode) {
+      rows.push([
+        `Estimated ${dcTerm} on new business`,
+        ...monthHeaders.map((_, i) => directCostMonths[i]?.displayOverride || directCostMonths[i]?.value || formatGBP(0)),
+        directCostTotal,
       ]);
     }
 
     downloadCsv(`Pulse_NB_To_Find_Year_${selectedYear}_${dateStr}.csv`, [header, ...rows]);
-  };
+  }, [
+    monthHeaders,
+    activeMode,
+    targetRowMonths,
+    targetRowTotal,
+    confirmedPipelineRow,
+    modeTermLower,
+    nbOutputMonths,
+    nbOutputTotal,
+    isRevenueMode,
+    dcTerm,
+    directCostMonths,
+    directCostTotal,
+    selectedYear,
+    formatGBP,
+  ]);
 
-  if (error && !nbData) {
+  if (error && !nbData && !activeDetail) {
     return <PortalErrorCard title="Unable to load new business data" error={error} onRetry={onRefresh} />;
   }
 
-  if (!nbData) {
+  if (!nbData && !activeDetail) {
     return <PortalTableSkeleton title="New business to find" columns={6} />;
   }
 
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
-      {/* Action Bar */}
-      <div
-        className="portal-page-header"
+  const renderNoteControl = () => {
+    const fyStr = fyLabels[selectedYear] || `Year ${selectedYear}`;
+    const noteKey = buildScreenNoteKey("performance", fyStr);
+    const noteSum = getEntitySummary(noteKey);
+    return (
+      <PulseNoteTrigger
+        variant="toolbar"
+        count={noteSum?.count || 0}
+        openNotifyCount={noteSum?.openNotifyCount || 0}
+        unreadReplyCount={noteSum?.unreadReplyCount || 0}
+        latestSnippet={noteSum?.latestSnippet || ""}
+        onClick={() =>
+          openNotes({
+            scopeType: "screen",
+            entityType: "performance",
+            entityKey: noteKey,
+            entityLabel: `New business to find — ${fyStr}`,
+            drawerTitle: "Notes",
+            contextMeta: { fyLabel: fyStr, subView: "nbtofind" },
+          })
+        }
+      />
+    );
+  };
+
+  const renderCsvButton = () => (
+    <button
+      type="button"
+      onClick={handleDownloadCSV}
+      title="Download CSV"
+      aria-label="Download CSV"
+      style={{
+        background: "transparent",
+        border: "none",
+        cursor: "pointer",
+        padding: "6px",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        color: "#0047AB",
+        borderRadius: "50%",
+      }}
+    >
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+        <polyline points="7 10 12 15 17 10" />
+        <line x1="12" y1="15" x2="12" y2="3" />
+      </svg>
+    </button>
+  );
+
+  const renderEditableDataTd = (rowNum, mObj, idx, { isClosed = false, isHero = false, textColor = "#1e293b", title = "" } = {}) => {
+    const mKey = getNbMonthKey(mObj, idx);
+    const cellKey = `${rowNum}:${mKey}`;
+    const isPending = pendingEntries.has(cellKey);
+    const isJustSaved = recentlySavedEntries.has(cellKey);
+    const isActive = Boolean(activeEntry && activeEntry.rowNum === rowNum && activeEntry.colIdx === idx);
+    const isEditingThis = Boolean(inlineEditEntry && inlineEditEntry.rowNum === rowNum && inlineEditEntry.colIdx === idx);
+    const inDragPreview = Boolean(
+      dragState &&
+        dragState.rowNum === rowNum &&
+        idx !== dragState.startIdx &&
+        idx >= Math.min(dragState.startIdx, dragState.endIdx) &&
+        idx <= Math.max(dragState.startIdx, dragState.endIdx)
+    );
+    const isEditableCell = Boolean(canEditNbToFind && visibleEditableRowNums.includes(rowNum));
+    const displayStr = isClosed
+      ? formatGBP(0)
+      : mObj?.value !== undefined && mObj?.value !== ""
+        ? formatGBP(parseNbAmount(mObj.value, thousandsSeparator) || 0)
+        : formatGBP(0);
+    const parsedNum = parseNbAmount(isClosed ? 0 : mObj?.value ?? 0, thousandsSeparator);
+
+    return (
+      <td
+        key={mKey}
+        data-nb-active={isActive ? "true" : undefined}
+        data-sum-key={!isEditingThis && !isNaN(parsedNum) ? `nb:${fyId}:${rowNum}:${mKey}` : undefined}
+        data-sum-value={!isEditingThis && !isNaN(parsedNum) ? parsedNum : undefined}
+        onMouseEnter={() => {
+          if (isEditableCell) setHoveredHandleEntry({ rowNum, colIdx: idx });
+        }}
+        onMouseLeave={() => {
+          if (hoveredHandleEntry?.rowNum === rowNum && hoveredHandleEntry?.colIdx === idx) {
+            setHoveredHandleEntry(null);
+          }
+        }}
+        onClick={() => {
+          if (!isEditableCell) return;
+          if (isActive && !isEditingThis) {
+            startInlineNbCellEdit(rowNum, idx, { selectAllOnOpen: true });
+          } else if (!isEditingThis) {
+            setActiveEntry({ rowNum, colIdx: idx });
+          }
+        }}
+        onDoubleClick={() => {
+          if (isEditableCell && !isEditingThis) {
+            startInlineNbCellEdit(rowNum, idx, { selectAllOnOpen: true });
+          }
+        }}
+        onContextMenu={(e) => {
+          if (!isEditableCell) return;
+          e.preventDefault();
+          setEntryModalData({
+            rowNum,
+            monthKey: mKey,
+            isoMonth: mObj?.isoMonth || null,
+            label: mObj?.monthLabel || monthHeaders[idx] || "",
+            title: title || "monthly amount",
+            amountLabel: rowNum === 5 ? `${dcTerm.charAt(0).toUpperCase() + dcTerm.slice(1)} amount (${currencySymbol})` : `Amount (${currencySymbol})`,
+          });
+          setEntryModalValue(normalizeCurrency(mObj?.value) || "");
+          setEntryModalNote(mObj?.note || "");
+        }}
         style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: "8px",
-          padding: "0.25rem 0",
+          position: "relative",
+          padding: isEditingThis ? "3px 4px" : "8px 6px",
+          textAlign: "right",
+          fontSize: isHero ? "12px" : "11.5px",
+          fontWeight: isHero ? 700 : 600,
+          color: isClosed ? "#94a3b8" : inDragPreview ? "#1d4ed8" : textColor,
+          cursor: isEditableCell ? "pointer" : "default",
+          background: isPending
+            ? "#eff6ff"
+            : isJustSaved
+              ? "#dcfce7"
+              : inDragPreview
+                ? "#dbeafe"
+                : isClosed
+                  ? "#f8fafc"
+                  : isHero
+                    ? "#f8fbff"
+                    : "transparent",
+          outline: isActive && !isEditingThis ? "2px solid #0047AB" : undefined,
+          outlineOffset: isActive && !isEditingThis ? "-2px" : undefined,
+          transition: "background 0.2s ease",
+          opacity: isClosed ? 0.72 : 1,
+        }}
+        title={
+          isClosed
+            ? "Month closed (set to zero)"
+            : isEditableCell
+              ? "Click to select, double-click or type to edit, right-click to add a note"
+              : undefined
+        }
+      >
+        {mObj?.note && !isEditingThis && (
+          <div data-pma-sum-ignore="true" style={{ position: "absolute", top: 2, right: 2 }}>
+            <CellNoteIndicator note={mObj.note} />
+          </div>
+        )}
+        {isEditingThis ? (
+          <input
+            ref={inlineInputRef}
+            data-pma-sum-ignore="true"
+            type="text"
+            value={inlineEditEntry.editValue}
+            onChange={(e) => setInlineEditEntry((prev) => (prev ? { ...prev, editValue: e.target.value } : null))}
+            onBlur={() => {
+              if (!committedByKeyRef.current) commitInlineNbEditAndMove(0, 0, false);
+            }}
+            style={{
+              width: "100%",
+              padding: "4px 6px",
+              fontSize: "12px",
+              fontWeight: 600,
+              textAlign: "right",
+              border: "1.5px solid #0047AB",
+              borderRadius: "4px",
+              outline: "none",
+              boxSizing: "border-box",
+              background: "#ffffff",
+            }}
+          />
+        ) : (
+          <span>{inDragPreview ? dragState.previewValue : displayStr}</span>
+        )}
+        {isEditableCell &&
+          !isEditingThis &&
+          (isActive || (hoveredHandleEntry?.rowNum === rowNum && hoveredHandleEntry?.colIdx === idx)) && (
+            <div
+              data-pma-sum-ignore="true"
+              onMouseDown={(e) => handleStartDragFill(e, rowNum, idx)}
+              title="Drag across months to fill"
+              style={{
+                position: "absolute",
+                right: 0,
+                bottom: 0,
+                width: "8px",
+                height: "8px",
+                background: "#0047AB",
+                border: "1px solid #ffffff",
+                borderRadius: "1px",
+                cursor: "crosshair",
+                zIndex: 3,
+              }}
+            />
+          )}
+      </td>
+    );
+  };
+
+  const renderReadOnlyDataTd = (key, displayVal, numericVal, { isHero = false, isClosed = false, textColor = "#1e293b", bgColor = "transparent" } = {}) => {
+    const parsedNum = Number.isFinite(numericVal) ? numericVal : parseNbAmount(displayVal, thousandsSeparator);
+    return (
+      <td
+        key={key}
+        data-sum-key={!isNaN(parsedNum) ? `nb:${fyId}:${key}` : undefined}
+        data-sum-value={!isNaN(parsedNum) ? parsedNum : undefined}
+        style={{
+          padding: "8px 6px",
+          textAlign: "right",
+          fontSize: isHero ? "12px" : "11.5px",
+          fontWeight: isHero ? 800 : 600,
+          color: isClosed ? "#94a3b8" : textColor,
+          background: isClosed ? "#f8fafc" : bgColor,
+          opacity: isClosed ? 0.72 : 1,
         }}
       >
-        <div
-          className="portal-title-row"
+        {isClosed ? formatGBP(0) : displayVal}
+      </td>
+    );
+  };
+
+  const modeLabelMap = {
+    budget: "Gap to budget",
+    custom: "Gap to custom targets",
+    manual: "Manual monthly amounts",
+  };
+
+  const toolbarActionsJsx = (
+    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+      {renderNoteControl()}
+      <button
+        type="button"
+        className="refresh-btn no-click-spinner"
+        onClick={() => {
+          onRefresh?.();
+          if (!propDetailData) loadPortalNbDetail(false, true);
+        }}
+        disabled={isLoading || detailLoading || propDetailLoading}
+        title="Refresh data"
+        style={{
+          background: "transparent",
+          border: "none",
+          cursor: "pointer",
+          padding: "6px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          color: "#0047AB",
+          borderRadius: "50%",
+        }}
+      >
+        <svg
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
           style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "8px 12px",
-            width: "100%",
+            animation: isLoading || detailLoading || propDetailLoading ? "spin 1s linear infinite" : "none",
           }}
         >
-          <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
-            New business to find
-          </h2>
+          <path d="M23 4v6h-6" />
+          <path d="M1 20v-6h6" />
+          <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+        </svg>
+      </button>
+      {renderCsvButton()}
+    </div>
+  );
 
-          {/* Controls (Notes | Refresh | CSV) */}
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            {(() => {
-              const fyStr = fyLabels[selectedYear] || `Year ${selectedYear}`;
-              const noteKey = buildScreenNoteKey("performance", fyStr);
-              const noteSum = getEntitySummary(noteKey);
-              return (
-                <PulseNoteTrigger
-                  variant="toolbar"
-                  count={noteSum?.count || 0}
-                  openNotifyCount={noteSum?.openNotifyCount || 0}
-                  unreadReplyCount={noteSum?.unreadReplyCount || 0}
-                  latestSnippet={noteSum?.latestSnippet || ""}
-                  onClick={() =>
-                    openNotes({
-                      scopeType: "screen",
-                      entityType: "performance",
-                      entityKey: noteKey,
-                      entityLabel: `New business to find — ${fyStr}`,
-                      drawerTitle: "Notes",
-                      contextMeta: { fyLabel: fyStr, subView: "nbtofind" },
-                    })
-                  }
-                />
-              );
-            })()}
-            <button
-              type="button"
-              className="refresh-btn no-click-spinner"
-              onClick={onRefresh}
-              disabled={isLoading}
-              title="Refresh data"
-              style={{
-                background: "transparent",
-                border: "none",
-                cursor: "pointer",
-                padding: "6px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "#0047AB",
-                borderRadius: "50%",
-              }}
-            >
-              <svg
-                width="22"
-                height="22"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                style={{
-                  animation: isLoading ? "spin 1s linear infinite" : "none",
-                }}
-              >
-                <path d="M23 4v6h-6" />
-                <path d="M1 20v-6h6" />
-                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-              </svg>
-            </button>
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
+      {pmaHeaderActionsEl ? createPortal(toolbarActionsJsx, pmaHeaderActionsEl) : null}
+      {/* Action Bar */}
+      {surface !== "pma" && !pmaHeaderActionsEl && (
+        <div
+          className="portal-page-header"
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: "8px",
+            padding: "0.25rem 0",
+          }}
+        >
+          <div
+            className="portal-title-row"
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "8px 12px",
+              width: "100%",
+            }}
+          >
+            {surface === "pma" ? (
+              <div />
+            ) : (
+              <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
+                New business to find
+              </h2>
+            )}
 
-            <button
-              type="button"
-              onClick={handleDownloadCSV}
-              title="Download CSV"
-              style={{
-                background: "transparent",
-                border: "none",
-                cursor: "pointer",
-                padding: "6px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "#0047AB",
-                borderRadius: "50%",
-              }}
-            >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-            </button>
+            {toolbarActionsJsx}
           </div>
         </div>
-      </div>
+      )}
 
       {/* 4 Summary KPI Cards */}
       {nbKpis && (
@@ -328,34 +1510,34 @@ export default function PortalNBToFindView({
               border: "1px solid #e2e8f0",
               borderRadius: "10px",
               padding: "10px 14px",
-              minHeight: "96px",
               boxSizing: "border-box",
               boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
               display: "flex",
               flexDirection: "column",
               gap: "2px",
+              minWidth: 0,
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
-                Total to find
-              </span>
-              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
-                {nbKpis.totalToFind.fyLabel}
-              </span>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Total to find</span>
+              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>{nbKpis.totalToFind.fyLabel}</span>
             </div>
-            <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15 }}>
+            <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {formatGBP(nbKpis.totalToFind.amount)}
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b" }}>
+            <div
+              title={
+                nbKpis.totalToFind.isRevenueMode && nbKpis.totalToFind.directCosts > 0
+                  ? `${formatGBP(nbKpis.totalToFind.netContribution)} net after ${dcTerm} · Avg ${formatGBP(nbKpis.totalToFind.avgMonthly)} / mo`
+                  : `${nbKpis.totalToFind.activeMonthCount} active months · Avg ${formatGBP(nbKpis.totalToFind.avgMonthly)} / month across FY`
+              }
+              style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+            >
               {nbKpis.totalToFind.activeMonthCount > 0
-                ? `${nbKpis.totalToFind.activeMonthCount} ${nbKpis.totalToFind.activeMonthCount === 1 ? "month" : "months"} with target · Avg ${formatGBP(nbKpis.totalToFind.avgPerActiveMonth)} / active mo`
+                ? nbKpis.totalToFind.isRevenueMode && nbKpis.totalToFind.directCosts > 0
+                  ? `${formatGBP(nbKpis.totalToFind.netContribution)} net · Avg ${formatGBP(nbKpis.totalToFind.avgMonthly)} / mo`
+                  : `${nbKpis.totalToFind.activeMonthCount} active mo · Avg ${formatGBP(nbKpis.totalToFind.avgMonthly)} / mo`
                 : "No new business gap set"}
-            </div>
-            <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
-              {nbKpis.totalToFind.isRevenueMode && nbKpis.totalToFind.directCosts > 0
-                ? `${formatGBP(nbKpis.totalToFind.netContribution)} net after ${dcTerm}`
-                : `Avg ${formatGBP(nbKpis.totalToFind.avgMonthly)} / month across FY`}
             </div>
           </div>
 
@@ -367,41 +1549,35 @@ export default function PortalNBToFindView({
               border: "1px solid #e2e8f0",
               borderRadius: "10px",
               padding: "10px 14px",
-              minHeight: "96px",
               boxSizing: "border-box",
               boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
               display: "flex",
               flexDirection: "column",
               gap: "2px",
+              minWidth: 0,
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
-                Remaining to find
-              </span>
-              <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600 }}>
-                {nbKpis.remaining.windowBadge}
-              </span>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Remaining to find</span>
+              <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>{nbKpis.remaining.windowBadge}</span>
             </div>
-            <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
+            <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {formatGBP(nbKpis.remaining.amount)}
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b" }}>
+            <div
+              title={
+                !nbKpis.remaining.isPastFy
+                  ? `${nbKpis.remaining.remainingMonthCount} ${nbKpis.remaining.remainingMonthCount === 1 ? "month" : "months"} remaining`
+                  : "Financial year closed"
+              }
+              style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+            >
               {nbKpis.remaining.isCurrentFy
-                ? `This month: ${formatGBP(nbKpis.remaining.thisMonthAmount)} · Next month: ${formatGBP(nbKpis.remaining.nextMonthAmount)}`
+                ? `This mo: ${formatGBP(nbKpis.remaining.thisMonthAmount)} · Next: ${formatGBP(nbKpis.remaining.nextMonthAmount)}`
                 : nbKpis.remaining.isFutureFy
-                  ? `Full year ahead · Avg ${formatGBP(nbKpis.totalToFind.avgMonthly)} / mo`
+                  ? `${nbKpis.remaining.remainingMonthCount} months · Avg ${formatGBP(nbKpis.totalToFind.avgMonthly)} / mo`
                   : "Financial year closed"}
             </div>
-            {!nbKpis.remaining.isPastFy && (
-              <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
-                {`${nbKpis.remaining.remainingMonthCount} ${nbKpis.remaining.remainingMonthCount === 1 ? "month" : "months"} remaining`}
-                {nbKpis.remaining.remainingWithTargetCount !== nbKpis.remaining.remainingMonthCount &&
-                nbKpis.remaining.remainingWithTargetCount > 0
-                  ? ` · ${nbKpis.remaining.remainingWithTargetCount} with target`
-                  : ""}
-              </div>
-            )}
           </div>
 
           {/* Card 3: Share of FY plan */}
@@ -412,23 +1588,19 @@ export default function PortalNBToFindView({
               border: "1px solid #e2e8f0",
               borderRadius: "10px",
               padding: "10px 14px",
-              minHeight: "96px",
               boxSizing: "border-box",
               boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
               display: "flex",
               flexDirection: "column",
               gap: "2px",
+              minWidth: 0,
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
-                Share of FY plan
-              </span>
-              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
-                {nbKpis.shareOfPlan.fyLabel}
-              </span>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Share of FY plan</span>
+              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>{nbKpis.shareOfPlan.fyLabel}</span>
             </div>
-            <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15 }}>
+            <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {nbKpis.shareOfPlan.hasPlanData ? `${nbKpis.shareOfPlan.sharePct}%` : "—"}
               {nbKpis.shareOfPlan.hasPlanData && (
                 <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
@@ -436,16 +1608,18 @@ export default function PortalNBToFindView({
                 </span>
               )}
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b" }}>
+            <div
+              title={
+                nbKpis.shareOfPlan.hasPlanData
+                  ? `${formatGBP(nbKpis.shareOfPlan.securedAndPipeline)} confirmed & weighted pipeline of ${formatGBP(nbKpis.shareOfPlan.totalPlanRevenue)} total FY ${modeTermLower}`
+                  : undefined
+              }
+              style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+            >
               {nbKpis.shareOfPlan.hasPlanData
-                ? `${formatGBP(nbKpis.shareOfPlan.securedAndPipeline)} confirmed & weighted pipeline`
+                ? `${formatGBP(nbKpis.shareOfPlan.securedAndPipeline)} of ${formatGBP(nbKpis.shareOfPlan.totalPlanRevenue)} FY ${modeTermLower}`
                 : "FY forecast loading"}
             </div>
-            {nbKpis.shareOfPlan.hasPlanData && (
-              <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
-                {`${formatGBP(nbKpis.shareOfPlan.totalPlanRevenue)} total FY ${modeTermLower}`}
-              </div>
-            )}
           </div>
 
           {/* Card 4: Peak month gap */}
@@ -456,76 +1630,190 @@ export default function PortalNBToFindView({
               border: "1px solid #e2e8f0",
               borderRadius: "10px",
               padding: "10px 14px",
-              minHeight: "96px",
               boxSizing: "border-box",
               boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
               display: "flex",
               flexDirection: "column",
               gap: "2px",
+              minWidth: 0,
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
-                Peak month gap
-              </span>
-              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Peak month gap</span>
+              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                 {nbKpis.peakMonth.monthLabel || nbKpis.totalToFind.fyLabel}
               </span>
             </div>
-            <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
+            <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {formatGBP(nbKpis.peakMonth.amount)}
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b" }}>
+            <div
+              title={`Monthly avg: ${formatGBP(nbKpis.peakMonth.avgMonthly)}`}
+              style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+            >
               {nbKpis.remaining.isCurrentFy
-                ? `Next 3 months: ${formatGBP(nbKpis.peakMonth.next3MonthsTotal)}`
+                ? `Next 3 mo: ${formatGBP(nbKpis.peakMonth.next3MonthsTotal)} · Avg ${formatGBP(nbKpis.peakMonth.avgMonthly)} / mo`
                 : nbKpis.peakMonth.hasGap
-                  ? `${nbKpis.peakMonth.peakSharePct}% of selected FY gap`
+                  ? `${nbKpis.peakMonth.peakSharePct}% of FY gap · Avg ${formatGBP(nbKpis.peakMonth.avgMonthly)} / mo`
                   : "No remaining monthly gap"}
-            </div>
-            <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
-              {`Monthly avg: ${formatGBP(nbKpis.peakMonth.avgMonthly)}`}
             </div>
           </div>
         </div>
       )}
 
       <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", width: "100%" }}>
-        {/* Financial Year Selector (directly above table) */}
+        {/* Subbar: FY Selector + 3-mode selector + current-month inclusion + PMA utilities */}
         <div
           className="portal-subbar-row"
           style={{
             display: "flex",
             alignItems: "center",
+            justifyContent: "space-between",
             flexWrap: "wrap",
-            gap: "8px 10px",
+            gap: "10px 12px",
             width: "100%",
           }}
         >
-          <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
-            <button
-              type="button"
-              onClick={() => setSelectedYear((prev) => Math.max(1, prev - 1))}
-              disabled={selectedYear <= 1}
-              aria-label="Previous year"
-              title="Previous year"
-              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear > 1 ? "#0047AB" : "#94a3b8", cursor: selectedYear > 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
-            </button>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
-              {fyLabels[selectedYear]}
-            </span>
-            <button
-              type="button"
-              onClick={() => setSelectedYear((prev) => Math.min(maxNbYear, prev + 1))}
-              disabled={selectedYear >= maxNbYear}
-              aria-label="Next year"
-              title="Next year"
-              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < maxNbYear ? "#0047AB" : "#94a3b8", cursor: selectedYear < maxNbYear ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
-            </button>
+          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "10px 12px" }}>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
+              <button
+                type="button"
+                onClick={() => setSelectedYear((prev) => Math.max(1, prev - 1))}
+                disabled={selectedYear <= 1}
+                aria-label="Previous year"
+                title="Previous year"
+                style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear > 1 ? "#0047AB" : "#94a3b8", cursor: selectedYear > 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
+              </button>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+                {fyLabels[selectedYear]}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedYear((prev) => Math.min(maxNbYear, prev + 1))}
+                disabled={selectedYear >= maxNbYear}
+                aria-label="Next year"
+                title="Next year"
+                style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < maxNbYear ? "#0047AB" : "#94a3b8", cursor: selectedYear < maxNbYear ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+              </button>
+            </div>
+
+            {activeDetail && (
+              canEditNbToFind ? (
+                <div
+                  role="group"
+                  aria-label="Target calculation mode"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    background: "#f1f5f9",
+                    border: "1px solid #cbd5e1",
+                    borderRadius: "7px",
+                    padding: "2px",
+                    gap: "2px",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  {[
+                    { id: "budget", label: "Gap to budget" },
+                    { id: "custom", label: "Gap to custom targets" },
+                    { id: "manual", label: "Manual monthly amounts" },
+                  ].map((opt) => {
+                    const active = activeMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={saving}
+                        onClick={() => handleSelectMode(opt.id)}
+                        style={{
+                          padding: "5px 10px",
+                          fontSize: "12px",
+                          fontWeight: active ? 700 : 600,
+                          borderRadius: "5px",
+                          border: "none",
+                          background: active ? "#0047AB" : "transparent",
+                          color: active ? "#ffffff" : "#475569",
+                          cursor: saving ? "not-allowed" : "pointer",
+                          whiteSpace: "nowrap",
+                          transition: "all 0.15s ease",
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <span
+                  style={{
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    color: "#334155",
+                    background: "#f8fafc",
+                    border: "1px solid #e2e8f0",
+                    borderRadius: "6px",
+                    padding: "5px 10px",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  Mode: {modeLabelMap[activeMode]}
+                </span>
+              )
+            )}
+
+            {canEditNbToFind && currentMonthIdx >= 0 && fyRow25?.months?.[currentMonthIdx] && (
+              (() => {
+                const curMonthObj = fyRow25.months[currentMonthIdx];
+                const isIncluded = String(curMonthObj.value || "Yes").toLowerCase() !== "no";
+                const monthLbl = curMonthObj.monthLabel || monthHeaders[currentMonthIdx] || "this month";
+                return (
+                  <label
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      color: isIncluded ? "#0f172a" : "#64748b",
+                      background: isIncluded ? "#eff6ff" : "#f8fafc",
+                      border: `1px solid ${isIncluded ? "#bfdbfe" : "#cbd5e1"}`,
+                      borderRadius: "6px",
+                      padding: "4px 10px",
+                      cursor: saving ? "not-allowed" : "pointer",
+                      userSelect: "none",
+                    }}
+                    title="Include new business to find in the current month"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isIncluded}
+                      disabled={saving}
+                      onChange={() => handleToggleMonthActive(getNbMonthKey(curMonthObj, currentMonthIdx), currentMonthIdx)}
+                      style={{ margin: 0, cursor: saving ? "not-allowed" : "pointer" }}
+                    />
+                    <span>Include {monthLbl}</span>
+                  </label>
+                );
+              })()
+            )}
+
+            {saving && (
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#0047AB", fontWeight: 600 }}>
+                <Spinner size={12} color="#0047AB" /> Saving...
+              </span>
+            )}
           </div>
+
+          {surface === "pma" && !pmaHeaderActionsEl && (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+              {renderCsvButton()}
+              {renderNoteControl()}
+            </div>
+          )}
         </div>
 
         {/* Mobile horizontal scroll hint */}
@@ -533,177 +1821,520 @@ export default function PortalNBToFindView({
 
         {/* Target Breakdown Table */}
         <div style={{ position: "relative", width: "100%", display: "flex", alignItems: "center" }}>
-
-        <div
-          className="fy-table-scroll-wrapper"
-          style={{
-            background: "#ffffff",
-            borderRadius: "8px",
-            boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
-            border: "1px solid #e2e8f0",
-            overflow: "hidden",
-            width: "100%",
-          }}
-        >
-          <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
-            <table
-              style={{
-                width: "100%",
-                minWidth: "860px",
-                borderCollapse: "separate",
-                borderSpacing: 0,
-                fontSize: "12px",
-                tableLayout: "fixed",
-              }}
-            >
-              <thead>
-                <tr style={{ background: "#0047AB", color: "#ffffff" }}>
-                  <th
-                    style={{
-                      padding: "6px 8px",
-                      textAlign: "left",
-                      fontWeight: 700,
-                      width: "18.8%",
-                      position: "sticky",
-                      left: 0,
-                      background: "#0047AB",
-                      zIndex: 6,
-                    }}
-                  />
-                  {monthHeaders.map((m, idx) => (
+          <div
+            className="fy-table-scroll-wrapper"
+            style={{
+              background: "#ffffff",
+              borderRadius: "8px",
+              boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
+              border: "1px solid #e2e8f0",
+              overflow: "hidden",
+              width: "100%",
+            }}
+          >
+            <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
+              <table
+                data-sum-currency={currencySymbol}
+                data-sum-thousands={thousandsSeparator}
+                style={{
+                  width: "100%",
+                  minWidth: "900px",
+                  borderCollapse: "separate",
+                  borderSpacing: 0,
+                  fontSize: "12px",
+                  tableLayout: "fixed",
+                }}
+              >
+                <thead>
+                  <tr style={{ background: "#0047AB", color: "#ffffff" }}>
                     <th
-                      key={idx}
                       style={{
-                        padding: "6px 4px",
-                        textAlign: "right",
+                        padding: "8px 10px",
+                        textAlign: "left",
                         fontWeight: 700,
-                        fontSize: "11px",
-                        width: "6.1%",
-                      }}
-                    >
-                      {m}
-                    </th>
-                  ))}
-                  <th
-                    style={{
-                      padding: "6px 8px",
-                      textAlign: "right",
-                      fontWeight: 800,
-                      width: "8.0%",
-                      background: "#0047AB",
-                    }}
-                  >
-                    Total target
-                  </th>
-                </tr>
-              </thead>
-
-              <tbody>
-                {/* Row 18: New Business to Find */}
-                <tr style={{ background: "#ffffff", borderBottom: isRevenueMode ? "1px solid #e2e8f0" : "none" }}>
-                  <td
-                    style={{
-                      padding: "8px 8px",
-                      fontWeight: 700,
-                      color: "#0f172a",
-                      position: "sticky",
-                      left: 0,
-                      background: "#ffffff",
-                      zIndex: 5,
-                      borderRight: "1px solid #e2e8f0",
-                    }}
-                  >
-                    New business to find {modeTermLower}
-                  </td>
-
-                  {monthHeaders.map((_, mIdx) => {
-                    const val = monthlyAllocations[mIdx] !== undefined ? monthlyAllocations[mIdx] : `${currencySymbol}0`;
-                    return (
-                      <td
-                        key={mIdx}
-                        style={{
-                          padding: "8px 4px",
-                          textAlign: "right",
-                          fontSize: "11px",
-                          fontWeight: 600,
-                          color: "#1e293b",
-                        }}
-                      >
-                        {formatGBP(val)}
-                      </td>
-                    );
-                  })}
-
-                  <td
-                    style={{
-                      padding: "8px 8px",
-                      textAlign: "right",
-                      fontWeight: 800,
-                      color: "#0047AB",
-                      fontSize: "12px",
-                      background: "#ffffff",
-                    }}
-                  >
-                    {formatGBP(totalTarget)}
-                  </td>
-                </tr>
-
-                {/* Row 23: NB to Find Direct / Pass-through Costs (Shown in Revenue mode only) */}
-                {isRevenueMode && (
-                  <tr style={{ background: "#f8fafc" }}>
-                    <td
-                      style={{
-                        padding: "8px 8px",
-                        fontWeight: 700,
-                        color: "#991b1b",
+                        width: "21%",
                         position: "sticky",
                         left: 0,
-                        background: "#f8fafc",
-                        zIndex: 5,
-                        borderRight: "1px solid #e2e8f0",
+                        background: "#0047AB",
+                        zIndex: 6,
+                      }}
+                    />
+                    {monthHeaders.map((m, idx) => {
+                      const flagObj = fyRow25?.months?.[idx] || null;
+                      const isClosed = String(flagObj?.value || "Yes").toLowerCase() === "no";
+                      return (
+                        <th
+                          key={idx}
+                          style={{
+                            padding: "6px 4px",
+                            textAlign: "right",
+                            fontWeight: 700,
+                            fontSize: "11px",
+                            width: "5.85%",
+                            background: isClosed ? "#00398a" : "#0047AB",
+                            color: isClosed ? "#cbd5e1" : "#ffffff",
+                          }}
+                        >
+                          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "2px" }}>
+                            <span>{m}</span>
+                            {isClosed && (
+                              canEditNbToFind && flagObj ? (
+                                <button
+                                  type="button"
+                                  disabled={saving}
+                                  onClick={() => handleToggleMonthActive(getNbMonthKey(flagObj, idx), idx)}
+                                  title="Month closed — click to reopen"
+                                  style={{
+                                    fontSize: "9.5px",
+                                    fontWeight: 700,
+                                    padding: "1px 4px",
+                                    borderRadius: "3px",
+                                    border: "1px solid rgba(255,255,255,0.35)",
+                                    background: "rgba(255,255,255,0.14)",
+                                    color: "#e2e8f0",
+                                    cursor: saving ? "not-allowed" : "pointer",
+                                    lineHeight: 1.1,
+                                  }}
+                                >
+                                  Closed
+                                </button>
+                              ) : (
+                                <span
+                                  style={{
+                                    fontSize: "9.5px",
+                                    fontWeight: 700,
+                                    padding: "1px 4px",
+                                    borderRadius: "3px",
+                                    background: "rgba(255,255,255,0.14)",
+                                    color: "#cbd5e1",
+                                    lineHeight: 1.1,
+                                  }}
+                                >
+                                  Closed
+                                </span>
+                              )
+                            )}
+                          </div>
+                        </th>
+                      );
+                    })}
+                    <th
+                      style={{
+                        padding: "8px 10px",
+                        textAlign: "right",
+                        fontWeight: 800,
+                        width: "8.8%",
+                        background: "#0047AB",
                       }}
                     >
-                      NB to find {dcTerm}
+                      FY total
+                    </th>
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {/* Waterfall Row A: Monthly target (Gap to budget or Gap to custom targets) */}
+                  {activeMode !== "manual" && targetRowMonths && (
+                    <tr
+                      ref={(el) => {
+                        if (activeMode === "custom") rowRefs.current.set(10, el);
+                      }}
+                      style={{ background: "#ffffff", borderBottom: "1px solid #e2e8f0" }}
+                    >
+                      <td
+                        style={{
+                          padding: "8px 10px",
+                          fontWeight: 600,
+                          color: "#1e293b",
+                          position: "sticky",
+                          left: 0,
+                          background: "#ffffff",
+                          zIndex: 5,
+                          borderRight: "1px solid #e2e8f0",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", flexWrap: "wrap" }}>
+                          <span>
+                            Monthly target
+                            {activeMode === "budget" && (
+                              <span style={{ display: "block", fontSize: "10.5px", fontWeight: 500, color: "#64748b" }}>
+                                From budget
+                              </span>
+                            )}
+                          </span>
+                          {activeMode === "custom" && canEditNbToFind && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSetYearModal({
+                                  isOpen: true,
+                                  rowNum: 10,
+                                  rowLabel: `Monthly ${modeTermLower} targets`,
+                                  mode: "monthly",
+                                  amount: "",
+                                  scope: "all",
+                                })
+                              }
+                              style={{
+                                fontSize: "10.5px",
+                                fontWeight: 700,
+                                padding: "2px 6px",
+                                borderRadius: "4px",
+                                border: "1px solid #cbd5e1",
+                                background: "#f8fafc",
+                                color: "#0047AB",
+                                cursor: "pointer",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              Set for year
+                            </button>
+                          )}
+                        </div>
+                      </td>
+
+                      {monthHeaders.map((_, mIdx) => {
+                        const mObj = targetRowMonths[mIdx] || {};
+                        if (activeMode === "custom" && canEditNbToFind) {
+                          return renderEditableDataTd(10, mObj, mIdx, { title: "monthly target" });
+                        }
+                        const disp = mObj?.value ? formatGBP(parseNbAmount(mObj.value, thousandsSeparator) || 0) : formatGBP(0);
+                        return renderReadOnlyDataTd(`target-${mIdx}`, disp, parseNbAmount(mObj?.value ?? 0, thousandsSeparator), { textColor: "#334155" });
+                      })}
+
+                      <td
+                        style={{
+                          padding: "8px 10px",
+                          textAlign: "right",
+                          fontWeight: 700,
+                          color: "#1e293b",
+                          fontSize: "12px",
+                          background: "#ffffff",
+                        }}
+                      >
+                        {targetRowTotal}
+                      </td>
+                    </tr>
+                  )}
+
+                  {/* Waterfall Row B: Less: Confirmed & weighted pipeline */}
+                  {activeMode !== "manual" && confirmedPipelineRow && (
+                    <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                      <td
+                        style={{
+                          padding: "8px 10px",
+                          fontWeight: 500,
+                          color: "#475569",
+                          position: "sticky",
+                          left: 0,
+                          background: "#f8fafc",
+                          zIndex: 5,
+                          borderRight: "1px solid #e2e8f0",
+                        }}
+                      >
+                        Less: Confirmed &amp; weighted pipeline
+                      </td>
+
+                      {monthHeaders.map((_, mIdx) => {
+                        const mObj = confirmedPipelineRow.months?.[mIdx] || {};
+                        const n = Number.isFinite(mObj.numericValue) ? mObj.numericValue : parseNbAmount(mObj.value, thousandsSeparator);
+                        const disp = Number.isFinite(n) ? formatGBP(n) : formatGBP(0);
+                        return renderReadOnlyDataTd(`cp-${mIdx}`, disp, Number.isFinite(n) ? n : 0, { textColor: "#475569", bgColor: "#f8fafc" });
+                      })}
+
+                      <td
+                        style={{
+                          padding: "8px 10px",
+                          textAlign: "right",
+                          fontWeight: 700,
+                          color: "#475569",
+                          fontSize: "12px",
+                          background: "#f8fafc",
+                        }}
+                      >
+                        {confirmedPipelineRow.total || formatGBP(0)}
+                      </td>
+                    </tr>
+                  )}
+
+                  {/* Waterfall Row C: Hero New business (still) to find */}
+                  <tr
+                    ref={(el) => {
+                      if (activeMode === "manual") rowRefs.current.set(3, el);
+                    }}
+                    style={{
+                      background: "#eff6ff",
+                      borderBottom: isRevenueMode ? "1px solid #bfdbfe" : "none",
+                    }}
+                  >
+                    <td
+                      style={{
+                        padding: "9px 10px",
+                        fontWeight: 800,
+                        color: "#0047AB",
+                        position: "sticky",
+                        left: 0,
+                        background: "#eff6ff",
+                        zIndex: 5,
+                        borderRight: "1px solid #bfdbfe",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", flexWrap: "wrap" }}>
+                        <span>
+                          {activeMode === "manual"
+                            ? `New business to find (${modeTermLower})`
+                            : `New business still to find (${modeTermLower})`}
+                        </span>
+                        {activeMode === "manual" && canEditNbToFind && fyRow3 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSetYearModal({
+                                isOpen: true,
+                                rowNum: 3,
+                                rowLabel: `New business to find (${modeTermLower})`,
+                                mode: "monthly",
+                                amount: "",
+                                scope: "all",
+                              })
+                            }
+                            style={{
+                              fontSize: "10.5px",
+                              fontWeight: 700,
+                              padding: "2px 6px",
+                              borderRadius: "4px",
+                              border: "1px solid #93c5fd",
+                              background: "#ffffff",
+                              color: "#0047AB",
+                              cursor: "pointer",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            Set for year
+                          </button>
+                        )}
+                      </div>
                     </td>
 
                     {monthHeaders.map((_, mIdx) => {
-                      const val = monthlyDirectCosts[mIdx] !== undefined ? monthlyDirectCosts[mIdx] : `${currencySymbol}0`;
-                      return (
-                        <td
-                          key={mIdx}
-                          style={{
-                            padding: "8px 4px",
-                            textAlign: "right",
-                            fontSize: "11px",
-                            fontWeight: 600,
-                            color: "#991b1b",
-                          }}
-                        >
-                          {formatGBP(val)}
-                        </td>
-                      );
+                      const mObj = nbOutputMonths[mIdx] || {};
+                      const isClosed = String(monthActiveFlags[mIdx]?.value || "Yes").toLowerCase() === "no";
+                      if (activeMode === "manual" && canEditNbToFind && fyRow3) {
+                        return renderEditableDataTd(3, mObj, mIdx, {
+                          isClosed,
+                          isHero: true,
+                          textColor: "#0047AB",
+                          title: `new business to find ${modeTermLower}`,
+                        });
+                      }
+                      const rawV = mObj?.value !== undefined ? mObj.value : `${currencySymbol}0`;
+                      const disp = formatGBP(rawV);
+                      return renderReadOnlyDataTd(`nb-${mIdx}`, disp, parseNbAmount(rawV, thousandsSeparator), {
+                        isHero: true,
+                        isClosed,
+                        textColor: "#0047AB",
+                        bgColor: "#eff6ff",
+                      });
                     })}
 
                     <td
                       style={{
-                        padding: "8px 8px",
+                        padding: "9px 10px",
                         textAlign: "right",
                         fontWeight: 800,
-                        color: "#991b1b",
-                        fontSize: "12px",
-                        background: "#f8fafc",
+                        color: "#0047AB",
+                        fontSize: "12.5px",
+                        background: "#eff6ff",
                       }}
                     >
-                      {formatGBP(totalDirectCosts)}
+                      {nbOutputTotal}
                     </td>
                   </tr>
-                )}
-              </tbody>
-            </table>
+
+                  {/* Waterfall Row D: Estimated direct / pass-through costs (Revenue mode only) */}
+                  {isRevenueMode && (
+                    <tr
+                      ref={(el) => {
+                        if (isDcManualMode) rowRefs.current.set(5, el);
+                      }}
+                      style={{ background: "#fff8f8" }}
+                    >
+                      <td
+                        style={{
+                          padding: "8px 10px",
+                          fontWeight: 700,
+                          color: "#991b1b",
+                          position: "sticky",
+                          left: 0,
+                          background: "#fff8f8",
+                          zIndex: 5,
+                          borderRight: "1px solid #fecaca",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", flexWrap: "wrap" }}>
+                          <div>
+                            <div>Estimated {dcTerm} on new business</div>
+                            <div style={{ marginTop: "3px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                              {canEditNbToFind ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setDcPctModalOpen(true)}
+                                  style={{
+                                    fontSize: "10.5px",
+                                    fontWeight: 700,
+                                    padding: "2px 7px",
+                                    borderRadius: "999px",
+                                    border: "1px solid #fecaca",
+                                    background: "#ffffff",
+                                    color: "#991b1b",
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  {isDcManualMode ? "Manual amounts (0%) · Edit" : `${directCostsPctStr} of revenue · Edit`}
+                                </button>
+                              ) : (
+                                <span
+                                  style={{
+                                    fontSize: "10.5px",
+                                    fontWeight: 600,
+                                    padding: "1px 6px",
+                                    borderRadius: "999px",
+                                    border: "1px solid #fecaca",
+                                    background: "#ffffff",
+                                    color: "#991b1b",
+                                  }}
+                                >
+                                  {isDcManualMode ? "Manual amounts" : `${directCostsPctStr} of revenue`}
+                                </span>
+                              )}
+                              {isDcManualMode && canEditNbToFind && fyRow5 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSetYearModal({
+                                      isOpen: true,
+                                      rowNum: 5,
+                                      rowLabel: `New business ${dcTerm}`,
+                                      mode: "monthly",
+                                      amount: "",
+                                      scope: "all",
+                                    })
+                                  }
+                                  style={{
+                                    fontSize: "10.5px",
+                                    fontWeight: 700,
+                                    padding: "2px 6px",
+                                    borderRadius: "4px",
+                                    border: "1px solid #cbd5e1",
+                                    background: "#ffffff",
+                                    color: "#0047AB",
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  Set for year
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+
+                      {monthHeaders.map((_, mIdx) => {
+                        const mObj = directCostMonths[mIdx] || {};
+                        const isClosed = String(monthActiveFlags[mIdx]?.value || "Yes").toLowerCase() === "no";
+                        if (isDcManualMode && canEditNbToFind && fyRow5) {
+                          return renderEditableDataTd(5, mObj, mIdx, {
+                            isClosed,
+                            textColor: "#991b1b",
+                            title: dcTerm,
+                          });
+                        }
+                        const rawV = mObj?.value !== undefined ? mObj.value : `${currencySymbol}0`;
+                        const disp = formatGBP(rawV);
+                        return renderReadOnlyDataTd(`dc-${mIdx}`, disp, parseNbAmount(rawV, thousandsSeparator), {
+                          isClosed,
+                          textColor: "#991b1b",
+                          bgColor: "#fff8f8",
+                        });
+                      })}
+
+                      <td
+                        style={{
+                          padding: "8px 10px",
+                          textAlign: "right",
+                          fontWeight: 800,
+                          color: "#991b1b",
+                          fontSize: "12px",
+                          background: "#fff8f8",
+                        }}
+                      >
+                        {directCostTotal}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>
-      </div>
+
+      {showQuickSumBar && (
+        <PmaQuickSumBar currencySymbol={currencySymbol} thousandsSeparator={thousandsSeparator} />
+      )}
+
+      <NBSetForYearModal
+        isOpen={setYearModal.isOpen}
+        fyLabel={fyLabels[selectedYear] || ""}
+        rowLabel={setYearModal.rowLabel}
+        mode={setYearModal.mode}
+        amount={setYearModal.amount}
+        scope={setYearModal.scope}
+        plan={setYearPlan}
+        currencySymbol={currencySymbol}
+        saving={saving}
+        onChangeMode={(m) => setSetYearModal((prev) => ({ ...prev, mode: m }))}
+        onChangeAmount={(a) => setSetYearModal((prev) => ({ ...prev, amount: a }))}
+        onChangeScope={(s) => setSetYearModal((prev) => ({ ...prev, scope: s }))}
+        onApply={handleApplySetForYear}
+        onClose={() => setSetYearModal((prev) => ({ ...prev, isOpen: false }))}
+      />
+
+      <NBEntryEditModal
+        entry={entryModalData}
+        value={entryModalValue}
+        note={entryModalNote}
+        currencySymbol={currencySymbol}
+        saving={saving}
+        onChangeValue={setEntryModalValue}
+        onChangeNote={setEntryModalNote}
+        onSave={() => handleSaveEntryModal(false)}
+        onClose={() => setEntryModalData(null)}
+      />
+
+      <NBDirectCostPctModal
+        isOpen={dcPctModalOpen}
+        currentPct={directCostsPctStr}
+        dcTerm={dcTerm}
+        saving={saving}
+        onSave={async (pctStr) => {
+          setDcPctModalOpen(false);
+          await handleSaveSettings(undefined, undefined, pctStr);
+        }}
+        onClose={() => setDcPctModalOpen(false)}
+      />
+
+      <NBFormulaOverrideModal
+        prompt={formulaOverridePrompt}
+        isSysAdmin={isSysAdmin}
+        saving={saving}
+        onCancel={() => setFormulaOverridePrompt(null)}
+        onConfirm={() => {
+          const actionFn = formulaOverridePrompt?.onConfirmAction;
+          setFormulaOverridePrompt(null);
+          if (typeof actionFn === "function") actionFn();
+        }}
+      />
 
       <style jsx>{`
         .portal-table-scroll-hint {

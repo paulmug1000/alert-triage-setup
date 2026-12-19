@@ -14,24 +14,30 @@ export default function AddContractorModal({
   fyStartYm = "",
   fyLabel = "",
   unusedItems = [],
+  initialName = "",
+  initialVat = "",
   onClose,
   onSuccess,
 }) {
-  const [name, setName] = useState("");
+  const defaultVat = initialVat
+    ? (String(initialVat).trim().toLowerCase().startsWith("n") ? "No" : "Yes")
+    : "Yes";
+  const [name, setName] = useState(String(initialName || ""));
   const [categoryName, setCategoryName] = useState(defaultCategoryName || "");
-  const [vat, setVat] = useState("Yes");
+  const [vat, setVat] = useState(defaultVat);
   const [invoiceTiming, setInvoiceTiming] = useState("Curr"); // 'Curr' | 'Next'
   const [paymentTiming, setPaymentTiming] = useState("Next"); // 'Curr' | 'Next'
-  const [workType, setWorkType] = useState("delivery"); // 'delivery' | 'non-delivery'
+  const [workType, setWorkType] = useState("delivery"); // 'delivery' | 'non-delivery' | 'custom'
+  const [customDeliveryPct, setCustomDeliveryPct] = useState("50");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState(null);
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
 
   const hasUnsavedChanges =
-    name !== "" ||
+    name !== String(initialName || "") ||
     categoryName !== (defaultCategoryName || "") ||
-    vat !== "Yes" ||
+    vat !== defaultVat ||
     invoiceTiming !== "Curr" ||
     paymentTiming !== "Next" ||
     workType !== "delivery";
@@ -40,6 +46,14 @@ export default function AddContractorModal({
     isSaving: isSubmitting,
     hasUnsavedChanges,
   });
+
+  const resolvedDeliveryPct = (() => {
+    if (workType === "delivery") return 100;
+    if (workType === "non-delivery") return 0;
+    const parsed = parseFloat(String(customDeliveryPct || "0").replace(/[^0-9.]/g, ""));
+    if (!Number.isFinite(parsed)) return 0;
+    return Math.max(0, Math.min(100, Math.round(parsed * 100) / 100));
+  })();
 
   const handleSubmit = async (e) => {
     e?.preventDefault();
@@ -63,8 +77,8 @@ export default function AddContractorModal({
           vat,
           invoiceTiming,
           paymentTiming,
-          deliveryPct: workType === "delivery" ? "100%" : "0%",
-          isDelivery: workType === "delivery",
+          deliveryPct: `${resolvedDeliveryPct}%`,
+          isDelivery: resolvedDeliveryPct > 0,
           ...(categories.length > 0 ? { categoryName: categoryName || "" } : {}),
           ...(fyStartYm ? { fyStartYm } : {}),
         }),
@@ -303,10 +317,42 @@ export default function AddContractorModal({
 
               <div>
                 <label style={labelStyle}>Work type</label>
-                <select value={workType} onChange={(e) => setWorkType(e.target.value)} style={selectStyle}>
-                  <option value="delivery">Delivery (100%)</option>
-                  <option value="non-delivery">Non-delivery (0%)</option>
-                </select>
+                <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                  <select value={workType} onChange={(e) => setWorkType(e.target.value)} style={{ ...selectStyle, flex: 1 }}>
+                    <option value="delivery">Delivery (100%)</option>
+                    <option value="non-delivery">Non-delivery (0%)</option>
+                    <option value="custom">Custom %</option>
+                  </select>
+                  {workType === "custom" && (
+                    <div style={{ position: "relative", width: "78px", flexShrink: 0 }}>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="1"
+                        aria-label="Custom delivery percentage"
+                        value={customDeliveryPct}
+                        onChange={(e) => setCustomDeliveryPct(e.target.value)}
+                        onFocus={(e) => scrollFieldIntoViewOnMobile(e.target)}
+                        style={{ ...inputStyle, paddingRight: "22px", textAlign: "right" }}
+                      />
+                      <span
+                        style={{
+                          position: "absolute",
+                          right: "8px",
+                          top: "50%",
+                          transform: "translateY(-50%)",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          color: "#64748b",
+                          pointerEvents: "none",
+                        }}
+                      >
+                        %
+                      </span>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 

@@ -267,10 +267,10 @@ test("Quick-Sum is mounted strictly in PMA (not Pulse Portal) and core grids + i
   for (const coreGridRel of [
     "components/CashEditView.jsx",
     "components/VATView.jsx",
-    "components/ExpensesView.jsx",
-    "components/SalariesView.jsx",
+    "components/portal/PortalOutgoingsView.jsx",
+    "components/salaries/SalariesMonthlyMatrix.jsx",
     "components/BudgetView.jsx",
-    "components/NBToFindView.jsx",
+    "components/portal/PortalNBToFindView.jsx",
     "components/Year0EditView.jsx",
     "components/CashflowReconTab.jsx",
   ]) {
@@ -284,12 +284,11 @@ test("Quick-Sum is mounted strictly in PMA (not Pulse Portal) and core grids + i
     "components/EditableSheetEditor.jsx",
     "components/ReportStyleEditorModal.jsx",
     "components/MasterComparisonSheetModal.jsx",
-    "components/OutgoingsView.jsx",
     "components/CashEditView.jsx",
-    "components/ExpensesView.jsx",
-    "components/SalariesView.jsx",
+    "components/portal/PortalOutgoingsView.jsx",
+    "components/salaries/SalariesMonthlyMatrix.jsx",
     "components/BudgetView.jsx",
-    "components/NBToFindView.jsx",
+    "components/portal/PortalNBToFindView.jsx",
   ]) {
     const src = fs.readFileSync(path.join(ROOT, ignoreRel), "utf8");
     assert.equal(src.includes("data-pma-sum-ignore"), true, `${ignoreRel} must expose data-pma-sum-ignore`);

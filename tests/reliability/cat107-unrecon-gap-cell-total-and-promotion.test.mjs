@@ -351,8 +351,8 @@ test("Cat107.4: Source-contract checks ensure UI modals and legacy note writers 
     /cellTotal\s*=\s*round2_\(\s*remainingBlocks\s*\.filter\([^)]*UNRECON-GAP/
   );
 
-  const pmaView = readRel("components/OutgoingsView.jsx");
-  const optimisticFnMatch = pmaView.match(/function buildOptimisticContractorCellState[\s\S]*?return \{/);
-  assert.ok(optimisticFnMatch, "buildOptimisticContractorCellState exists");
-  assert.doesNotMatch(optimisticFnMatch[0], /UNRECON-GAP/);
+  const portalOut = readRel("components/portal/PortalOutgoingsView.jsx");
+  const buildBlocksMatch = portalOut.match(/function buildInlineContractorBlocks[\s\S]*?return /);
+  assert.ok(buildBlocksMatch, "buildInlineContractorBlocks exists in PortalOutgoingsView");
+  assert.match(buildBlocksMatch[0], /!String\(b\?\.appId \|\| ""\)\.startsWith\("UNRECON-GAP"\)/);
 });

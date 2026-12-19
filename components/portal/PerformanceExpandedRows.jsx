@@ -347,7 +347,7 @@ export function PerformanceExpandedRows({
                   ? universalFormatMoney(rawVal, 2, currencySymbol, thousandsSeparator)
                   : undefined;
               const canClick = Boolean(
-                !hideCellNumbers && onCellPopoverClick && isNonZero && hasNodeCellPopoverBreakdown(node, mIdx)
+                !hideCellNumbers && onCellPopoverClick && hasNodeCellPopoverBreakdown(node, mIdx)
               );
               const subSnapshot =
                 !hideCellNumbers && compareApi && buildSubCompareSnapshot
@@ -415,7 +415,6 @@ export function PerformanceExpandedRows({
               const canClickTotal = Boolean(
                 !hideCellNumbers &&
                   onCellPopoverClick &&
-                  Math.abs(Number(node.totalValue) || 0) >= 0.005 &&
                   hasNodeCellPopoverBreakdown(node, -1)
               );
               const totalSubSnapshot =

@@ -78,14 +78,15 @@ test("Cat114.3: DeferredSearchInput supports resetKey and cancels pending deboun
 
 test("Cat114.4: All PMA edit, alert, tool, setup, settings, and shell views reset search/filter state on client switch", () => {
   const contracts = [
-    ["components/OutgoingsView.jsx", ["setContractorSearch(\"\")", "setDirectCostsJobSearch(\"\")", "setDirectCostsShowAll(false)", "setExpandedRetainerKeys(new Set())", "setSelectedInboxAppIds(new Set())", "setOutgoingsPlacing(null)", "resetKey={outgoingsClient?.clientId || outgoingsClient?.clientName || \"\"}"]],
+    ["components/portal/PortalOutgoingsView.jsx", ["setSelectedContractorBillKeys(new Set())", "setTrayDetailItemId(null)", "setJobAssignModalState(null)"]],
     ["hooks/useOutgoings.js", ["setDirectCostsShowAll(false)"]],
-    ["components/InvoicesView.jsx", ["setJobsSearchTerm(\"\")", "setInvoicesShowAll(false)", "setExpandedRetainerKeys(new Set())", "resetKey={invoicesClient?.clientId || invoicesClient?.clientName || \"\"}"]],
+    ["components/portal/PortalInvoicesView.jsx", ["setUnassignedModalOpen(false)", "setAssignModalCtx(null)"]],
+    ["components/OutgoingsView.jsx", ["keyFetchSeqRef", "dcFetchSeqRef", "setKeyDataState({ cid: \"\", data: null })"]],
+    ["components/InvoicesView.jsx", ["lastFetchedKeyRef", "setPortalInvoicesData(null)", "setPortalInvoicesError(null)"]],
     ["components/JobsView.jsx", ["key={jobsClient.clientId}", "setJobsClient(null)", "setJobsData(null)", "setJobsKeyData(null)"]],
-    ["components/RetainersView.jsx", ["retainersClient?.clientId || retainersClient?.clientName || \"none\""]],
-    ["components/SalariesView.jsx", ["setEmployeeSearch(\"\")", "setEmployeeTab(\"all\")", "resetKey={selectedClient?.clientId || selectedClient?.clientName || \"\"}"]],
-    ["components/CommissionsView.jsx", ["setSearchQuery(\"\")", "setPayeeFilter(\"all\")", "setStatusFilter(\"all\")", "setMonthFilter(\"all\")", "setSortCol(\"scheduledYm\")", "setSortDir(\"asc\")", "onChange={(e) => setSearchQuery(e.target.value)}", "resetKey={selectedClient?.clientId || selectedClient?.clientName || \"\"}", "key={selectedClient?.clientId || selectedClient?.clientName || \"none\"}"]],
-    ["components/ExpensesView.jsx", ["setSearchTerm(\"\")", "setActiveTab(\"all\")", "resetKey={selectedClient?.clientId || selectedClient?.clientName || \"\"}"]],
+    ["components/SalariesView.jsx", ["key={`${activeClientId || selectedClient.clientName}_salaries`}", "setSelectedClient(null)", "setKeyData(null)", "setSalariesData(null)"]],
+    ["components/CommissionsView.jsx", ["key={selectedClient?.clientId || selectedClient?.clientName || \"none\"}", "setViewingJobTarget(null)"]],
+    ["components/ExpensesView.jsx", ["key={`${activeClientId || selectedClient.clientName}_expenses`}", "setSelectedClient(null)", "setKeyData(null)"]],
     ["components/BudgetView.jsx", ["setSalariesSearch(\"\")", "setContractorsSearch(\"\")", "setExpensesSearch(\"\")", "setExpensesFilter(\"all\")", "resetKey={selectedClient?.clientId || selectedClient?.clientName || \"\"}"]],
     ["components/budget/BudgetSalaryModals.jsx", ["setIncludeLeavers(false)"]],
     ["components/VATView.jsx", ["setShowAllVatBillFys(false)", "setShowOtherVatScheme(false)"]],
@@ -127,14 +128,20 @@ test("Cat114.5: Outgoings/Invoices placing setters are memoized and OutgoingsVie
     "useInvoices.js must memoize setInvoicesPlacing with an empty dependency array"
   );
 
-  const outgoingsViewSrc = readRel("components/OutgoingsView.jsx");
+  const portalOutSrc = readRel("components/portal/PortalOutgoingsView.jsx");
   assert.ok(
-    outgoingsViewSrc.includes("prevResetClientKeyRef"),
-    "OutgoingsView.jsx must track prevResetClientKeyRef for client-switch reset"
+    portalOutSrc.includes("contractorsSubModeExplicitRef"),
+    "PortalOutgoingsView.jsx must track contractorsSubModeExplicitRef for client-switch & mode reset"
   );
   assert.match(
-    outgoingsViewSrc,
-    /if \(prevResetClientKeyRef\.current === nextClientKey\) return;[\s\S]*?setSelectedInboxAppIds\(new Set\(\)\);[\s\S]*?setOutgoingsPlacing\(null\);/,
-    "OutgoingsView.jsx client-switch reset effect must early-return when client has not changed before clearing inbox selection"
+    portalOutSrc,
+    /useEffect\(\(\) => \{\s*setShowUnusedItems\(false\);[\s\S]*?setSelectedContractorBillKeys\(new Set\(\)\);[\s\S]*?\}, \[clientId, category/,
+    "PortalOutgoingsView.jsx client-switch reset effect must clear selection and drawer state on client switch"
+  );
+
+  const invoicesViewSrc = readRel("components/InvoicesView.jsx");
+  assert.ok(
+    invoicesViewSrc.includes("prevClientKeyRef"),
+    "InvoicesView.jsx must track prevClientKeyRef for client-switch reset"
   );
 });

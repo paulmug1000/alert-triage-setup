@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import EditClientSelector from "./EditClientSelector";
 import PortalJobsView from "./portal/PortalJobsView";
 import { PulseNotesProvider } from "../contexts/PulseNotesContext";
@@ -36,6 +36,8 @@ export default function JobsView({
   onSelectClient,
   isAdmin: propIsAdmin,
   initialFilter = "",
+  initialType = "",
+  initialMode = "",
   initialFilterSeq = 0,
   onFilterChange = null,
   onNavigateToInvoice = null,
@@ -47,6 +49,7 @@ export default function JobsView({
       ? Boolean(propIsAdmin)
       : Boolean(!auth?.user?.isReadOnly && (auth?.user?.isAdmin || auth?.user?.role === "Admin"));
   const { invalidateCachedClientData } = useAppGlobals();
+  const [headerActionsEl, setHeaderActionsEl] = useState(null);
 
   const {
     jobsClient,
@@ -270,11 +273,26 @@ export default function JobsView({
           </div>
         </div>
 
-        {jobsClient && jobsLastUpdatedAt && (
-          <span style={{ fontSize: "12px", color: "#64748b", whiteSpace: "nowrap" }}>
-            Updated {new Date(jobsLastUpdatedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}
-          </span>
-        )}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "10px",
+            flexWrap: "wrap",
+            marginLeft: "auto",
+          }}
+        >
+          {jobsClient && jobsLastUpdatedAt && (
+            <span style={{ fontSize: "12px", color: "#64748b", whiteSpace: "nowrap" }}>
+              Updated {new Date(jobsLastUpdatedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}
+            </span>
+          )}
+          <div
+            ref={setHeaderActionsEl}
+            data-pma-header-actions="true"
+            style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}
+          />
+        </div>
       </div>
 
       {/* Client Selection Screen (when no client chosen) */}
@@ -329,10 +347,13 @@ export default function JobsView({
             onRefresh={handleRefresh}
             onAfterCrmSync={handleRefresh}
             initialFilter={initialFilter}
+            initialType={initialType}
+            initialMode={initialMode}
             initialFilterSeq={initialFilterSeq}
             onFilterChange={onFilterChange}
             onNavigateToInvoice={onNavigateToInvoice}
             onNavigateToDirectCost={onNavigateToDirectCost}
+            pmaHeaderActionsEl={headerActionsEl}
           />
         </PulseNotesProvider>
       )}

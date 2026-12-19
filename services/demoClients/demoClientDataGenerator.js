@@ -328,7 +328,8 @@ export function formatDMonYy(ym, day = 1) {
   const mo = Number(m[2]);
   const maxD = daysInMonthYm(ym);
   const clampedD = Math.max(1, Math.min(maxD, Math.trunc(Number(day) || 1)));
-  return `${clampedD}-${MONTHS_SHORT[mo - 1]}-${String(y).slice(-2)}`;
+  const yearStr = y >= 2000 && y <= 2029 ? String(y).slice(-2) : String(y).padStart(4, "0");
+  return `${clampedD}-${MONTHS_SHORT[mo - 1]}-${yearStr}`;
 }
 
 export function parseYmFromDateStr(dateStr) {
@@ -1284,6 +1285,7 @@ export function buildDemoJobsAndInvoices({
   tenantKeyInfo = {},
   fyCalendar,
   currentYm,
+  currentDay = 15,
   currentMonthIdx,
   currentFy0,
   nextFy0,
@@ -1294,6 +1296,8 @@ export function buildDemoJobsAndInvoices({
 }) {
   const months = fyCalendar?.months || [];
   const totalMonths = months.length || 36;
+  const windowStartYm = months[0]?.ym || "2020-01";
+  const jobHorizonMonths = Math.min(totalMonths, (nextFy0 + 1) * 12);
   const customers = AGENCY_CUSTOMERS_BY_CLIENT[clientName] || AGENCY_CUSTOMERS_BY_CLIENT.APPTEST;
   const productLines = ["PL1 - Strategy", "PL2 - Execution", "PL3 - AI Delivery"];
 
@@ -1336,7 +1340,7 @@ export function buildDemoJobsAndInvoices({
   for (const j of existingJobs || []) {
     if (String(j?.tab_type || "").toLowerCase() !== "confirmed") continue;
     const endYm = parseYmFromDateStr(j.end_date) || parseYmFromDateStr(j.start_date);
-    if (endYm && endYm < currentFyStartYm) {
+    if (endYm && endYm >= windowStartYm && endYm < currentFyStartYm) {
       priorFyConfirmedJobs.push(
         omitAuditTimestamps_({
           ...j,
@@ -1543,8 +1547,8 @@ export function buildDemoJobsAndInvoices({
 
   for (const rt of retainerTemplates) {
     const mStart = startMonthAbs + rt.startOffset;
-    const mEnd = Math.min(totalMonths - 1, mStart + rt.lenMonths - 1);
-    if (mStart >= totalMonths || mEnd < mStart) continue;
+    const mEnd = Math.min(jobHorizonMonths - 1, mStart + rt.lenMonths - 1);
+    if (mStart >= jobHorizonMonths || mEnd < mStart) continue;
     const startYm = months[mStart].ym;
     const endYm = months[mEnd].ym;
     const confirmYm = addMonthsYm(startYm, -1);
@@ -1601,30 +1605,78 @@ export function buildDemoJobsAndInvoices({
       semantic_formulas: {},
     };
 
-    for (let mi = mStart; mi <= mEnd; mi++) {
+    const periodCount = mEnd - mStart + 1;
+    job.sheet_child_row_count = periodCount;
+    for (let pIdx = 0; pIdx < periodCount; pIdx++) {
+      const mi = mStart + pIdx;
+      const pYm = months[mi].ym;
+      const off = pIdx + 1;
       confAllocatedByM[mi] += rt.monthlyRev;
-    }
-    const firstSendDay = Math.min(28, daysInMonthYm(startYm));
-    const isPastStart = startYm < currentYm;
-    const isCurrentStart = startYm === currentYm;
-    attachJobChildren(job, {
-      invList: [
-        {
-          amount: rt.monthlyRev,
-          invoice_ref: isPastStart || isCurrentStart ? `INV-${invSeq++}` : "PLACEHOLDER",
-          send_date: formatDMonYy(startYm, firstSendDay),
-          days_to_pay: 28,
-          status: isPastStart ? "Paid" : isCurrentStart ? "Sent" : "",
-          of_which_recharged: 0,
-          is_placeholder: !(isPastStart || isCurrentStart),
+      const periodId = deterministicUuid(`${clientId}:retp:${jobId}:${pIdx}`);
+      retainerPeriods.push({
+        id: periodId,
+        client_id: clientId,
+        client_name: clientName,
+        tab_type: "confirmed",
+        retainer_series_id: null,
+        job_id: jobId,
+        period_index: pIdx,
+        period_ym: pYm,
+        customer_name: cust,
+        job_name: job.job_name,
+        project_code: "",
+        start_date: formatDMonYy(pYm, 1),
+        end_date: formatDMonYy(pYm, daysInMonthYm(pYm)),
+        revenue: rt.monthlyRev,
+        direct_costs: 0,
+        vat_applicable: "Yes",
+        job_type: "Retainer",
+        product_line: productLines[rt.plIdx % productLines.length],
+        likelihood_pct: null,
+        field_formulas: {},
+        field_notes: {},
+        metadata: {
+          childCols: { 0: cust, 1: job.job_name, 34: "Yes" },
+          sourceRowOffset: off,
         },
-      ],
-    });
+      });
+      const isPast = pYm < currentYm;
+      const isCurrent = pYm === currentYm;
+      const sendDay = isCurrent
+        ? Math.max(1, Math.min(15, Math.trunc(Number(currentDay) || 15)))
+        : Math.min(28, daysInMonthYm(pYm));
+      invoices.push({
+        id: deterministicUuid(`${clientId}:inv:${jobId}:rp:${pIdx}`),
+        client_id: clientId,
+        client_name: clientName,
+        job_id: jobId,
+        accounting_invoice_id: null,
+        slot_order: pIdx,
+        row_offset: off,
+        slot_index: 0,
+        amount: round2(rt.monthlyRev),
+        invoice_ref: isPast || isCurrent ? `INV-${invSeq++}` : "PLACEHOLDER",
+        send_date: formatDMonYy(pYm, sendDay),
+        days_to_pay: 28,
+        status: isPast ? "Paid" : isCurrent ? "Sent" : "",
+        of_which_recharged: 0,
+        cost_month: "",
+        description: "",
+        is_placeholder: !(isPast || isCurrent),
+        raw_cells: [],
+        custom_formulas: {},
+        cell_notes: {},
+        retainer_period_id: periodId,
+        field_formulas: {},
+        field_notes: {},
+        semantic_formulas: {},
+      });
+    }
     jobs.push(job);
   }
 
   // B. Confirmed Projects filling remaining Confirmed target per month across Current FY & Next FY
-  for (let m = startMonthAbs; m < totalMonths; m++) {
+  for (let m = startMonthAbs; m < jobHorizonMonths; m++) {
     const mInfo = months[m];
     if (!mInfo?.ym) continue;
     const confTarget = round2(targetMonthlyTotalByM[m] * confirmedShareForMonth(m));
@@ -1634,8 +1686,8 @@ export function buildDemoJobsAndInvoices({
     // Create 1-2 projects spanning 1-3 months starting at m
     const numProjects = remaining > 24000 ? 2 : 1;
     for (let p = 0; p < numProjects; p++) {
-      const spanMonths = m >= totalMonths - 2 ? 1 : p === 0 && m + 1 < totalMonths && remaining > 12000 ? 2 : 1;
-      const endM = Math.min(totalMonths - 1, m + spanMonths - 1);
+      const spanMonths = m >= jobHorizonMonths - 2 ? 1 : p === 0 && m + 1 < jobHorizonMonths && remaining > 12000 ? 2 : 1;
+      const endM = Math.min(jobHorizonMonths - 1, m + spanMonths - 1);
       const monthlySlice = p === numProjects - 1 ? remaining : roundToNearest(remaining * 0.55, 250);
       const totalProjRev = roundToNearest(monthlySlice * spanMonths * (spanMonths > 1 ? 0.85 : 1), 250);
       if (totalProjRev < 1500) continue;
@@ -1754,7 +1806,7 @@ export function buildDemoJobsAndInvoices({
   //    - Small late-stage high-likelihood deal(s) in currentMonthIdx
   //    - Growing, varied pipeline in future months (> currentMonthIdx) through end of Next FY
   // Include 2 forward pipeline retainers in Next FY + Projects across currentYm..endOfNextFy
-  const pipeRetainerStartM = Math.min(totalMonths - 4, currentMonthIdx + 4);
+  const pipeRetainerStartM = Math.min(jobHorizonMonths - 4, currentMonthIdx + 4);
   if (pipeRetainerStartM >= currentMonthIdx + 1) {
     const pipeRetConfigs = [
       { mOffset: 0, dur: 6, monthlyRev: isAyefour ? 8000 : 9000, lik: 0.75, plIdx: 2 },
@@ -1762,8 +1814,8 @@ export function buildDemoJobsAndInvoices({
     ];
     for (const prc of pipeRetConfigs) {
       const mS = pipeRetainerStartM + prc.mOffset;
-      const mE = Math.min(totalMonths - 1, mS + prc.dur - 1);
-      if (mS >= totalMonths || mE < mS) continue;
+      const mE = Math.min(jobHorizonMonths - 1, mS + prc.dur - 1);
+      if (mS >= jobHorizonMonths || mE < mS) continue;
       const startYm = months[mS].ym;
       const endYm = months[mE].ym;
       const addedMonthsBack = 1 + (jobCounter % 3);
@@ -1841,7 +1893,7 @@ export function buildDemoJobsAndInvoices({
   }
 
   // Pipeline Projects filling currentMonthIdx (small late-stage) & future months
-  for (let m = currentMonthIdx; m < totalMonths; m++) {
+  for (let m = currentMonthIdx; m < jobHorizonMonths; m++) {
     const mInfo = months[m];
     if (!mInfo?.ym) continue;
     const isCurrentM = m === currentMonthIdx;
@@ -1858,8 +1910,8 @@ export function buildDemoJobsAndInvoices({
       const remNow = round2(pipeWeightedTarget - pipeWeightedAllocatedByM[m]);
       if (remNow < 2000) break;
       const lik = isCurrentM ? 0.8 : [0.75, 0.5, 0.6, 0.25][(m + d) % 4];
-      const span = isCurrentM || m >= totalMonths - 2 ? 1 : (d === 0 && remNow > 14000 ? 2 : 1);
-      const endM = Math.min(totalMonths - 1, m + span - 1);
+      const span = isCurrentM || m >= jobHorizonMonths - 2 ? 1 : (d === 0 && remNow > 14000 ? 2 : 1);
+      const endM = Math.min(jobHorizonMonths - 1, m + span - 1);
       const share = d === dealsInM - 1 ? 1.0 : 0.55;
       const targetWeightedTotal = remNow * share * span * (span > 1 ? 0.82 : 1);
       const unweightedRev = Math.max(2500, roundToNearest(targetWeightedTotal / lik, 250));
@@ -1990,7 +2042,6 @@ export function buildDemoJobsAndInvoices({
 
   void existingJobs;
   void tenantKeyInfo;
-  void nextFy0;
   return {
     jobs,
     retainerPeriods,
@@ -2601,6 +2652,7 @@ function coeffOfVariation(arr) {
 export function simulateDemoDatasetInMemory({
   tenantKeyInfo,
   jobs,
+  retainerPeriods = [],
   invoices,
   jobExpenses,
   employees,
@@ -2631,7 +2683,7 @@ export function simulateDemoDatasetInMemory({
     jobs,
     invoices,
     expenses: jobExpenses,
-    retainerPeriods: [],
+    retainerPeriods,
     tenantKeyInfo,
     tabType: "confirmed",
   });
@@ -2639,7 +2691,7 @@ export function simulateDemoDatasetInMemory({
     jobs,
     invoices,
     expenses: jobExpenses,
-    retainerPeriods: [],
+    retainerPeriods,
     tenantKeyInfo,
     tabType: "pipeline",
     asOfDate: refDateIso,
@@ -2969,6 +3021,7 @@ export function generateDemoClientDataset({
     tenantKeyInfo,
     fyCalendar,
     currentYm,
+    currentDay: london.day,
     currentMonthIdx,
     currentFy0,
     nextFy0,
@@ -3021,7 +3074,6 @@ export function generateDemoClientDataset({
     retainerPeriods: jobsBundle.retainerPeriods,
     invoices: jobsBundle.invoices,
     expenses: jobsBundle.jobExpenses,
-    retainerPeriods: [],
     tenantKeyInfo,
     tabType: "confirmed",
   });
@@ -3030,7 +3082,6 @@ export function generateDemoClientDataset({
     retainerPeriods: jobsBundle.retainerPeriods,
     invoices: jobsBundle.invoices,
     expenses: jobsBundle.jobExpenses,
-    retainerPeriods: [],
     tenantKeyInfo,
     tabType: "pipeline",
     asOfDate: refDateIso,

@@ -302,8 +302,8 @@ test("Cat56-4: Direct expense writes and pureRelationalCalcEngine persist accura
   assert.equal(pass2.counts.outgoingItemTotalsUpdated, 0, "Second pass must be 100% idempotent with 0 fy_totals diffs");
 });
 
-test("Cat56-5: ExpensesView applyCellChanges sums fyEntry.months directly rather than accumulating delta on stale total", () => {
-  const src = readRel("components/ExpensesView.jsx");
-  assert.match(src, /fyEntry\.months \|\| \[\]\)\.reduce\(/);
+test("Cat56-5: Expenses totals sum live monthly allocations rather than accumulating deltas on stale cached total", () => {
+  const src = readRel("components/portal/PortalOutgoingsView.jsx");
+  assert.match(src, /currentAllocs\.reduce\(\(sum,\s*v\)\s*=>\s*sum\s*\+\s*parseMoney/);
   assert.doesNotMatch(src, /parseNum\(fyEntry\.total\)\s*\+\s*delta/);
 });

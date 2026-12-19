@@ -86,7 +86,7 @@ test("Cat141.3: PortalOutgoingsView Contractors places switcher, FY selector, Sh
 
   // Monthly contractors toolbar sits below monthlyKpis and above the contractors table
   const monthlyBranchIdx = outSrc.indexOf("showMonthlyContractorsSection ? (");
-  const monthlyKpisIdx = outSrc.indexOf("{monthlyKpis && (", monthlyBranchIdx);
+  const monthlyKpisIdx = outSrc.indexOf("{showKpis && monthlyKpis && (", monthlyBranchIdx);
   const monthlyTableIdx = outSrc.indexOf('{renderTableSection(visibleItemsList, "Contractors"', monthlyBranchIdx);
   assert.ok(
     monthlyBranchIdx !== -1 && monthlyKpisIdx > monthlyBranchIdx && monthlyTableIdx > monthlyKpisIdx,

@@ -51,6 +51,8 @@ export default function BudgetVarianceView({
   onRefresh,
   isSenior = false,
   showExpansionBreakdowns = true,
+  showKpis = true,
+  surface = "portal",
 }) {
   const expansionsEnabled = Boolean(
     showExpansionBreakdowns &&
@@ -603,6 +605,7 @@ export default function BudgetVarianceView({
     return formatted;
   };
 
+  const HIDDEN_VARIANCE_TOOLTIP = "Variance is measured on the section total as pipeline and new business convert into confirmed work over the year";
   const getVarCells = (actVal, budVal, isCost, isMargin, hideVariance, rowBg) => {
     if (isMargin || hideVariance) {
       return [
@@ -1233,7 +1236,7 @@ export default function BudgetVarianceView({
   };
 
   return (
-    <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: "1rem", padding: "0.5rem 0 3rem 0" }}>
+    <div data-show-kpis={showKpis ? undefined : "false"} style={{ width: "100%", display: "flex", flexDirection: "column", gap: "1rem", padding: "0.5rem 0 3rem 0" }}>
       {/* Action Bar Header */}
       <div
         className="portal-page-header"
@@ -1255,9 +1258,13 @@ export default function BudgetVarianceView({
             width: "100%",
           }}
         >
-          <h2 style={{ fontSize: "1.4rem", fontWeight: 700, color: "#0047AB", margin: 0, fontFamily: "var(--font-pulse-sans)" }}>
-            Budget variance analysis
-          </h2>
+          {surface === "pma" ? (
+            <div />
+          ) : (
+            <h2 style={{ fontSize: "1.4rem", fontWeight: 700, color: "#0047AB", margin: 0, fontFamily: "var(--font-pulse-sans)" }}>
+              Budget variance analysis
+            </h2>
+          )}
 
           {/* Actions */}
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
@@ -2226,7 +2233,7 @@ export default function BudgetVarianceView({
                         {/* Var (£) */}
                         <td
                           onClick={(e) => !isMargin && varCells[0]?.v && handleExplainVariance(e, r)}
-                          title={!isMargin && varCells[0]?.v ? (hasPeriodCosNote ? `Explain variance — ${periodCosNoteText}` : "Explain variance") : undefined}
+                          title={!isMargin && varCells[0]?.v ? (hasPeriodCosNote ? `Explain variance — ${periodCosNoteText}` : "Explain variance") : (!isMargin && !r.isRedacted && r.hideVariance ? HIDDEN_VARIANCE_TOOLTIP : undefined)}
                           style={{
                             padding: isBigTotal || isMargin ? "2px 4px" : "2px 4px",
                             textAlign: "right",
@@ -2253,13 +2260,15 @@ export default function BudgetVarianceView({
                             >
                               {varCells[0].v}
                             </div>
-                          ) : null}
+                          ) : (!isMargin && !r.isRedacted && r.hideVariance ? (
+                            <span style={{ color: "#94a3b8", fontWeight: 500, paddingRight: "4px" }}>—</span>
+                          ) : null)}
                         </td>
 
                         {/* Var (%) */}
                         <td
                           onClick={(e) => !isMargin && varCells[1]?.v && handleExplainVariance(e, r)}
-                          title={!isMargin && varCells[1]?.v ? (hasPeriodCosNote ? `Explain variance — ${periodCosNoteText}` : "Explain variance") : undefined}
+                          title={!isMargin && varCells[1]?.v ? (hasPeriodCosNote ? `Explain variance — ${periodCosNoteText}` : "Explain variance") : (!isMargin && !r.isRedacted && r.hideVariance ? HIDDEN_VARIANCE_TOOLTIP : undefined)}
                           style={{
                             padding: isBigTotal || isMargin ? "2px 4px" : "2px 4px",
                             textAlign: "right",
@@ -2286,7 +2295,9 @@ export default function BudgetVarianceView({
                             >
                                 {varCells[1].v}
                               </div>
-                            ) : null}
+                            ) : (!isMargin && !r.isRedacted && r.hideVariance ? (
+                              <span style={{ color: "#94a3b8", fontWeight: 500, paddingRight: "4px" }}>—</span>
+                            ) : null)}
                           </td>
                         </tr>
                         {isRowExpanded && (
@@ -2876,7 +2887,7 @@ export default function BudgetVarianceView({
                       {/* Var (£) */}
                       <td
                         onClick={(e) => !isMargin && varCells[0]?.v && handleExplainVariance(e, r)}
-                        title={!isMargin && varCells[0]?.v ? (hasPeriodCosNote ? `Explain variance — ${periodCosNoteText}` : "Explain variance") : undefined}
+                        title={!isMargin && varCells[0]?.v ? (hasPeriodCosNote ? `Explain variance — ${periodCosNoteText}` : "Explain variance") : (!isMargin && !r.isRedacted && r.hideVariance ? HIDDEN_VARIANCE_TOOLTIP : undefined)}
                         style={{
                           padding: isBigTotal || isMargin ? "2px 3px" : "2px 3px",
                           textAlign: "right",
@@ -2903,13 +2914,15 @@ export default function BudgetVarianceView({
                           >
                             {varCells[0].v}
                           </div>
-                        ) : null}
+                        ) : (!isMargin && !r.isRedacted && r.hideVariance ? (
+                          <span style={{ color: "#94a3b8", fontWeight: 500, paddingRight: "4px" }}>—</span>
+                        ) : null)}
                       </td>
 
                       {/* Var (%) */}
                       <td
                         onClick={(e) => !isMargin && varCells[1]?.v && handleExplainVariance(e, r)}
-                        title={!isMargin && varCells[1]?.v ? (hasPeriodCosNote ? `Explain variance — ${periodCosNoteText}` : "Explain variance") : undefined}
+                        title={!isMargin && varCells[1]?.v ? (hasPeriodCosNote ? `Explain variance — ${periodCosNoteText}` : "Explain variance") : (!isMargin && !r.isRedacted && r.hideVariance ? HIDDEN_VARIANCE_TOOLTIP : undefined)}
                         style={{
                           padding: isBigTotal || isMargin ? "2px 3px" : "2px 3px",
                           textAlign: "right",
@@ -2936,7 +2949,9 @@ export default function BudgetVarianceView({
                           >
                               {varCells[1].v}
                             </div>
-                          ) : null}
+                          ) : (!isMargin && !r.isRedacted && r.hideVariance ? (
+                            <span style={{ color: "#94a3b8", fontWeight: 500, paddingRight: "4px" }}>—</span>
+                          ) : null)}
                         </td>
                       </tr>
                       {isRowExpanded && (

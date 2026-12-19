@@ -638,7 +638,7 @@ export default function DemoClientsView({ isAdmin = false }) {
                   ]}
                 />
                 <MiniMultiSeriesChart
-                  title="Cashflow trajectory (from current month)"
+                  title="Cashflow trajectory (through next FY)"
                   labels={charts.cashLabels}
                   seriesList={[
                     { label: "Including pipeline", data: charts.cashInclSeries, color: "#059669" },

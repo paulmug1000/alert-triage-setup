@@ -526,6 +526,21 @@ export function AppGlobalsProvider({ children }) {
     }, delayMs);
   }, [runNextQueueTask]);
 
+  const pauseBackgroundPreload = useCallback(() => {
+    foregroundActiveCountRef.current += 1;
+    if (queueTimerRef.current) {
+      clearTimeout(queueTimerRef.current);
+      queueTimerRef.current = null;
+    }
+  }, []);
+
+  const resumeBackgroundPreload = useCallback(() => {
+    foregroundActiveCountRef.current = Math.max(0, foregroundActiveCountRef.current - 1);
+    if (foregroundActiveCountRef.current === 0 && queueRef.current.length > 0 && activeClientIdRef.current) {
+      scheduleNextQueueTask(250);
+    }
+  }, [scheduleNextQueueTask]);
+
   // ── INSTANT USER PRIORITY PROMOTION ────────────────────────────────────────
   // When a user navigates to ANY screen, this immediately promotes any queued task
   // to run INSTANTLY with maximum priority while pausing the background runner.
@@ -738,18 +753,6 @@ export function AppGlobalsProvider({ children }) {
       return d;
     });
 
-    enqueue(`retainer_jobs_${cid}`, 2, "retainer_jobs", async () => {
-      const fetchEpoch = getCacheEpoch();
-      const res = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_retainer_jobs", clientId: cid, clientName })
-      });
-      const d = await res.json();
-      if (d.success) setCachedClientData(cid, "retainer_jobs", d, fetchEpoch);
-      return d;
-    });
-
     // ── PRIORITY 3: Pulse Views (Payload, Performance, Key Data, Cashflow, Budget Overview)
     enqueue(`portal_payload_${cid}`, 3, "portal_payload", async () => {
       const fetchEpoch = getCacheEpoch();
@@ -930,6 +933,8 @@ export function AppGlobalsProvider({ children }) {
     getInFlightPrefetch,
     safeFetchOnce,
     prioritizeFetch,
+    pauseBackgroundPreload,
+    resumeBackgroundPreload,
     resolveClientCacheKey
   };
 

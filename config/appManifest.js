@@ -71,14 +71,7 @@ export const APP_MANIFEST = {
           name: "Jobs",
           path: "/pma",
           query: { nav: "jobs" },
-          description: "Project management, delivery budget oversight, and revenue attribution.",
-        },
-        {
-          id: "retainers",
-          name: "Retainers",
-          path: "/pma",
-          query: { nav: "retainers" },
-          description: "Recurring revenue retainers and contract billing renewal tracking.",
+          description: "Project management, retainers, delivery budget oversight, and revenue attribution.",
         },
         {
           id: "tools",

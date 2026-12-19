@@ -385,7 +385,7 @@ test("Cat88.5: static security, onboarding, Bridge, and Rule 11/13 contracts", (
   assert.match(adminSvc, /use_budget_for_targets:\s*"Yes"/);
   assert.match(adminSvc, /defaultUseBudget:\s*true/);
 
-  const nbView = read("components/NBToFindView.jsx");
+  const nbView = read("components/portal/PortalNBToFindView.jsx");
   assert.match(nbView, /\.\.\.\(newBudget !== undefined \? \{ useBudgetForIncomeTargets: newBudget \} : \{\}\)/);
 
   const budgetView = read("components/BudgetView.jsx");

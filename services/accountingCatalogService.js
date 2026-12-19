@@ -1508,12 +1508,13 @@ export function buildUpdatedJobArraysFromRows_(allRows = [], rowNums = [], isRet
   return { invoices, directExpenses, isRetainer };
 }
 
-export function findAvailableSlotInGroup_(group, kind, targetMonthKey = "") {
+export function findAvailableSlotInGroup_(group, kind, targetMonthKey = "", options = {}) {
   const isInv = kind === "invoice";
   const slotCols = isInv ? INV_SLOT_COLS : EXP_SLOT_COLS;
   const parentRow = group.parentRow || group.allRows[group.parentRowNum - 1] || [];
   const isRetainer = isFixedScheduleRetainer(parentRow);
   const isMultiRowFixedRetainer = isRetainer && group.allRowNums.length > 1;
+  const keepManualPlaceholders = Boolean(options?.keepManualPlaceholders);
 
   const candidates = [];
   for (const rNum of group.allRowNums) {
@@ -1525,16 +1526,17 @@ export function findAvailableSlotInGroup_(group, kind, targetMonthKey = "") {
         const amt = parseMoney_(rowArr[sc.base]);
         const ref = normalizeStr_(rowArr[sc.base + 1]);
         const sent = normalizeStr_(rowArr[sc.base + 2]);
+        const st = normalizeStr_(rowArr[sc.base + 4]);
         const isAuto = isAutoInvoicePlaceholderRef_(ref);
-        const isManual = !ref && Math.abs(amt) >= 0.005;
+        const isManualPh = !isAuto && ((!ref && Math.abs(amt) >= 0.005) || (Boolean(ref) && isPlaceholderInvoice(ref, st)));
         const isEmpty = !ref && Math.abs(amt) < 0.005;
-        const isReal = Boolean(ref && !isAuto);
+        const isReal = Boolean(ref && !isAuto && !isManualPh);
         candidates.push({
           rowNum: rNum,
           slotNum: s,
           isReal,
           isAuto,
-          isManual,
+          isManual: isManualPh,
           isEmpty,
           monthKey: toMonthKey_(sent),
           isParentRow: rNum === group.parentRowNum,
@@ -1543,17 +1545,18 @@ export function findAvailableSlotInGroup_(group, kind, targetMonthKey = "") {
         const desc = normalizeStr_(rowArr[sc.base]);
         const amt = parseMoney_(rowArr[sc.base + 1]);
         const rec = normalizeStr_(rowArr[sc.base + 3]);
+        const st = normalizeStr_(rowArr[sc.base + 5]);
         const id = normalizeStr_(rowArr[sc.base + 6]);
         const isAuto = isAutoExpensePlaceholderId_(id) || (!id && /^placeholder/i.test(desc));
-        const isManual = !id && !isAuto && Math.abs(amt) >= 0.005;
+        const isManualPh = !isAuto && ((!id && Math.abs(amt) >= 0.005) || isPlaceholderExpense(id, desc, st));
         const isEmpty = !desc && !id && Math.abs(amt) < 0.005;
-        const isReal = Boolean(id && !isAuto);
+        const isReal = Boolean(id && !isAuto && !isManualPh);
         candidates.push({
           rowNum: rNum,
           slotNum: s,
           isReal,
           isAuto,
-          isManual,
+          isManual: isManualPh,
           isEmpty,
           monthKey: childInvMonthKey || toMonthKey_(rec),
           isParentRow: rNum === group.parentRowNum,
@@ -1563,6 +1566,9 @@ export function findAvailableSlotInGroup_(group, kind, targetMonthKey = "") {
   }
 
   let free = candidates.filter((c) => !c.isReal);
+  if (keepManualPlaceholders) {
+    free = free.filter((c) => !c.isManual);
+  }
   if (isMultiRowFixedRetainer) {
     free = free.filter((c) => !c.isParentRow);
     if (isInv) {
@@ -1595,8 +1601,83 @@ export function findAvailableSlotInGroup_(group, kind, targetMonthKey = "") {
   );
 }
 
-async function allocateSlotWithSpill_(sheets, sheetIdClean, group, kind, targetMonthKey = "") {
-  const existing = findAvailableSlotInGroup_(group, kind, targetMonthKey);
+export function resolveExplicitPlaceholderSlotInGroup_(group, kind, replacePlaceholderSlot) {
+  if (!group || !replacePlaceholderSlot || typeof replacePlaceholderSlot !== "object") return null;
+  const isInv = kind === "invoice";
+  const slotCols = isInv ? INV_SLOT_COLS : EXP_SLOT_COLS;
+  const targetSlot = Number(replacePlaceholderSlot.slotNum || replacePlaceholderSlot.slotNumber || 0);
+  const hasOffset = replacePlaceholderSlot.rowOffset !== undefined && replacePlaceholderSlot.rowOffset !== null && Number.isFinite(Number(replacePlaceholderSlot.rowOffset));
+  const preferredRowNum = hasOffset
+    ? group.parentRowNum + Number(replacePlaceholderSlot.rowOffset)
+    : Number(replacePlaceholderSlot.rowNum || replacePlaceholderSlot.rowNumber || 0);
+  const allowBlankRef = Boolean(replacePlaceholderSlot.allowReplaceBlankStatusRef);
+  const wantRef = normalizeStr_(replacePlaceholderSlot.ref).toLowerCase();
+  const wantAppId = normalizeStr_(replacePlaceholderSlot.appId).toLowerCase();
+  const wantDesc = normalizeStr_(replacePlaceholderSlot.desc || replacePlaceholderSlot.description).toLowerCase();
+  const wantAmt = parseMoney_(replacePlaceholderSlot.amount);
+
+  const rowOrder = [];
+  if (preferredRowNum > 0 && group.allRowNums.includes(preferredRowNum)) {
+    rowOrder.push(preferredRowNum);
+  }
+  for (const rn of group.allRowNums) {
+    if (!rowOrder.includes(rn)) rowOrder.push(rn);
+  }
+
+  const slotEligible = (rowArr, s) => {
+    const sc = slotCols[s];
+    if (!sc) return false;
+    if (isInv) {
+      const ref = normalizeStr_(rowArr[sc.base + 1]);
+      const st = normalizeStr_(rowArr[sc.base + 4]);
+      const isAuto = isAutoInvoicePlaceholderRef_(ref);
+      const isReal = Boolean(ref && !isAuto && !isPlaceholderInvoice(ref, st) && !(allowBlankRef && !st));
+      return !isReal;
+    }
+    const desc = normalizeStr_(rowArr[sc.base]);
+    const st = normalizeStr_(rowArr[sc.base + 5]);
+    const id = normalizeStr_(rowArr[sc.base + 6]);
+    const isAuto = isAutoExpensePlaceholderId_(id) || (!id && /^placeholder/i.test(desc));
+    const isReal = Boolean(id && !isAuto && !isPlaceholderExpense(id, desc, st));
+    return !isReal;
+  };
+
+  // First try preferred row + preferred slot
+  if (preferredRowNum > 0 && group.allRowNums.includes(preferredRowNum) && targetSlot >= 1 && targetSlot <= 3) {
+    const rowArr = group.allRows[preferredRowNum - 1] || [];
+    if (slotEligible(rowArr, targetSlot)) {
+      return { rowNum: preferredRowNum, slotNum: targetSlot };
+    }
+  }
+
+  // Fallback: match by slot signature (ref / appId / desc / amount) across group rows
+  for (const rn of rowOrder) {
+    const rowArr = group.allRows[rn - 1] || [];
+    const slotsToCheck = targetSlot >= 1 && targetSlot <= 3 ? [targetSlot, 1, 2, 3].filter((v, i, a) => a.indexOf(v) === i) : [1, 2, 3];
+    for (const s of slotsToCheck) {
+      if (!slotEligible(rowArr, s)) continue;
+      const sc = slotCols[s];
+      if (isInv) {
+        const ref = normalizeStr_(rowArr[sc.base + 1]).toLowerCase();
+        const amt = parseMoney_(rowArr[sc.base]);
+        if ((wantRef && ref === wantRef) || (Math.abs(wantAmt) >= 0.005 && Math.abs(amt - wantAmt) < 0.01 && (!targetSlot || s === targetSlot))) {
+          return { rowNum: rn, slotNum: s };
+        }
+      } else {
+        const desc = normalizeStr_(rowArr[sc.base]).toLowerCase();
+        const amt = parseMoney_(rowArr[sc.base + 1]);
+        const id = normalizeStr_(rowArr[sc.base + 6]).toLowerCase();
+        if ((wantAppId && id === wantAppId) || (wantDesc && desc === wantDesc) || (Math.abs(wantAmt) >= 0.005 && Math.abs(amt - wantAmt) < 0.01 && (!targetSlot || s === targetSlot))) {
+          return { rowNum: rn, slotNum: s };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+async function allocateSlotWithSpill_(sheets, sheetIdClean, group, kind, targetMonthKey = "", options = {}) {
+  const existing = findAvailableSlotInGroup_(group, kind, targetMonthKey, options);
   if (existing) {
     return { rowNum: existing.rowNum, slotNum: existing.slotNum, deferredWrites: [], insertedRowNum: null };
   }
@@ -1768,6 +1849,8 @@ export async function batchAssignOrUnassignJobItems({
   newJobRevenue,
   updateJobBudget = false,
   newJobBudget,
+  replacePlaceholderSlot = null,
+  keepManualPlaceholders = false,
   userEmail = "User",
   automationCommanderSheetId,
   sessionId = null,
@@ -1807,6 +1890,8 @@ export async function batchAssignOrUnassignJobItems({
     newJobRevenue,
     updateJobBudget,
     newJobBudget,
+    replacePlaceholderSlot,
+    keepManualPlaceholders,
     isSysAdmin,
   });
   if (directBatchRes?.handled) {
@@ -2002,6 +2087,7 @@ export async function batchAssignOrUnassignJobItems({
   }
 
   // Step B: Assign selected accounting items into available slots on this job
+  let usedExplicitPlaceholderSlot = false;
   for (const reqItem of assignList) {
     const rawKey = typeof reqItem === "string" ? reqItem : (reqItem?.key || reqItem?.invoiceNo || reqItem?.appId);
     const key = normalizeKey_(rawKey);
@@ -2029,7 +2115,19 @@ export async function batchAssignOrUnassignJobItems({
     }
 
     const targetMonthKey = (typeof reqItem === "object" && reqItem?.monthKey) || authItem.monthKey || "";
-    const allocated = await allocateSlotWithSpill_(sheets, cleanClientSheetId, group, itemType, targetMonthKey);
+    let allocated = null;
+    if (!usedExplicitPlaceholderSlot && replacePlaceholderSlot) {
+      const explicitSlot = resolveExplicitPlaceholderSlotInGroup_(group, itemType, replacePlaceholderSlot);
+      if (explicitSlot) {
+        allocated = { ...explicitSlot, deferredWrites: [], insertedRowNum: null };
+        usedExplicitPlaceholderSlot = true;
+      }
+    }
+    if (!allocated) {
+      allocated = await allocateSlotWithSpill_(sheets, cleanClientSheetId, group, itemType, targetMonthKey, {
+        keepManualPlaceholders: Boolean(keepManualPlaceholders || replacePlaceholderSlot),
+      });
+    }
     if (allocated.deferredWrites.length > 0) {
       writeData.push(...allocated.deferredWrites);
     }
@@ -2251,6 +2349,8 @@ export async function moveAccountingItemToJob({
   newJobRevenue,
   updateJobBudget = false,
   newJobBudget,
+  replacePlaceholderSlot = null,
+  keepManualPlaceholders = false,
   userEmail = "User",
   automationCommanderSheetId,
   sessionId = null,
@@ -2286,6 +2386,8 @@ export async function moveAccountingItemToJob({
     newJobRevenue,
     updateJobBudget,
     newJobBudget,
+    replacePlaceholderSlot,
+    keepManualPlaceholders,
     isSysAdmin,
   });
   if (directMoveCat?.handled) {

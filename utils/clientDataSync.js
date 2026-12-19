@@ -9,6 +9,7 @@ const ALL_PORTAL_CACHE_KEYS = [
   "portal_cash",
   "portal_key_data",
   "portal_budget",
+  "portal_lead_source",
 ];
 
 const BROAD_PORTAL_INVALIDATION_TRIGGERS = new Set([

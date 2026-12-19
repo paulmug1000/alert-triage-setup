@@ -1,15 +1,18 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import { PortalTableSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
 import PortalErrorCard from "./PortalErrorCard";
 import { formatMoney, parseMoney, buildExpenseCategoryDeepDiveData } from "../../services/deepDiveHelper";
+import { buildPortalExpensesCommissionViewModel } from "../../utils/commissionExpenseFolding";
 import { downloadCsv, isPlaceholderExpense, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { toast, dismissToast } from "../../utils/toastManager";
 import { computeMonthlyContractorsKpis, computePortalMakingUpCosRow } from "../../utils/portalDirectCostsHelpers";
 import { computeExpensesOverheadsKpis } from "../../utils/portalKeyDataKpis";
 import {
   groupContractorsWithCategories,
+  hasMonthlyContractorsInOutgoings,
   computeCategoryMonthlySubtotals,
   isContractorCategoryHeader,
   resolveContractorCategoryName,
@@ -18,10 +21,39 @@ import {
 } from "../../utils/contractorCategoriesHelpers";
 import AddContractorModal from "./AddContractorModal";
 import AddExpenseModal from "./AddExpenseModal";
+import FormulaOverrideConfirmModal from "../FormulaOverrideConfirmModal";
+import ImportExpensesSpreadsheetModal from "../expenses/ImportExpensesSpreadsheetModal";
+import {
+  ExpensesPowerToolbarButtons,
+  ExpensesEmptyFyQuickBanner,
+  CopyExpensesModal,
+  EditExpenseCategoryModal,
+} from "../expenses/ExpensesRoleExtensions";
+import {
+  normalizeExpensesPayload,
+  adaptPortalOutgoingsToExpensesData,
+  computeBulkCopyPlan,
+  buildExpenseCopyBatchPayload,
+} from "../expenses/expensesCopyHelpers";
 import ContractorExpenseModal from "./ContractorExpenseModal";
 import PortalDirectCostsView from "./PortalDirectCostsView";
+import PortalDirectCostDetailModal from "./PortalDirectCostDetailModal";
 import OutgoingsEditVendorModal from "../OutgoingsEditVendorModal";
 import ContractorCategoriesModal from "../ContractorCategoriesModal";
+import UnassignedItemsModal, { UnassignedAssignButton } from "../inbox/UnassignedItemsModal";
+import OptionAJobAssignModal from "../inbox/OptionAJobAssignModal";
+import {
+  doesContractorMatchSelectedBills,
+  checkVendorMismatchForPlacement,
+  executeMonthlyContractorBillPlacement,
+  VendorMismatchConfirmModal,
+  ContractorPlaceholderReplaceModal,
+  MakingUpCosAdminBar,
+  MakingUpCosInlineTargetEditor,
+  MakingUpCosZeroMonthsTableRow,
+} from "../outgoings/ContractorsRoleExtensions";
+import { useOptionalAppGlobals } from "../../hooks/useAppGlobals";
+import { useTriage } from "../../contexts/TriageContext";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import {
@@ -229,7 +261,7 @@ export default function PortalOutgoingsView({
   clientName,
   clientId,
   category = "contractors", // 'contractors' | 'expenses' | 'dividends'
-  data,
+  data: rawDataProp,
   currencySymbol: propCurrencySymbol,
   thousandsSeparator: propThousandsSeparator,
   isLoading,
@@ -252,7 +284,30 @@ export default function PortalOutgoingsView({
   sectionTitle = null,
   onToggleCollapse = null,
   showKpis = true,
+  showQuickSumBar = undefined,
+  user = null,
+  surface = "portal",
+  isModalOverlay = false,
+  initialSubMode = "",
+  initialSubModeSeq = 0,
+  pmaHeaderActionsEl = null,
 }) {
+  const data =
+    rawDataProp &&
+    typeof rawDataProp === "object" &&
+    rawDataProp.data &&
+    typeof rawDataProp.data === "object" &&
+    !rawDataProp.outgoings &&
+    !rawDataProp.salaries
+      ? rawDataProp.data
+      : rawDataProp;
+  const isSysAdmin = Boolean(!isReadOnly && (isAdmin || user?.isAdmin || user?.role === "Admin"));
+  const canManageExpenses = Boolean(!isReadOnly && (isSysAdmin || user?.role === "ClientManager"));
+  const canManageContractors = canManageExpenses;
+  const appGlobals = useOptionalAppGlobals();
+  const triageCtx = useTriage();
+  const shouldRenderQuickSumBar = showQuickSumBar !== undefined ? Boolean(showQuickSumBar) : !embedded;
+  const disableUrlSync = Boolean(embedded || surface === "pma");
   const outgoingsData = data?.outgoings;
   const defaultYear = outgoingsData?.currentYear || 1;
   const [userSelectedYear, setUserSelectedYear] = useState(null); // 1, 2, 3...
@@ -346,6 +401,17 @@ export default function PortalOutgoingsView({
   const [recentlyMovedId, setRecentlyMovedId] = useState(null);
   const recentlyMovedTimerRef = useRef(null);
   const [showAddExpenseModal, setShowAddExpenseModal] = useState(false);
+  const [editingExpenseCategory, setEditingExpenseCategory] = useState(null);
+  const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
+  const [pmaExpensesData, setPmaExpensesData] = useState(null);
+  const [budgetExpensesData, setBudgetExpensesData] = useState(null);
+  const [budgetLoading, setBudgetLoading] = useState(false);
+  const [budgetError, setBudgetError] = useState(null);
+  const [copyModalState, setCopyModalState] = useState({ isOpen: false, initialOverrides: null });
+  const [importSpreadsheetOpen, setImportSpreadsheetOpen] = useState(false);
+  const [bulkCopySaving, setBulkCopySaving] = useState(false);
+  const pmaExpFetchedForClientRef = useRef("");
+  const budgetExpFetchedForClientRef = useRef("");
 
   useEffect(() => {
     const clearDragArm = () => {
@@ -382,7 +448,21 @@ export default function PortalOutgoingsView({
   const [showUnusedItems, setShowUnusedItems] = useState(false);
   const [optimisticFyVis, setOptimisticFyVis] = useState({});
   const [togglingVisKey, setTogglingVisKey] = useState(null);
-  const [contractorsSubMode, setContractorsSubMode] = useState("monthly"); // "monthly" | "jobs"
+  const [contractorsSubMode, setContractorsSubMode] = useState(() =>
+    initialSubMode === "jobs" || initialSubMode === "monthly" ? initialSubMode : "monthly"
+  ); // "monthly" | "jobs"
+  const [contractorsSubModeExplicit, setContractorsSubModeExplicit] = useState(() =>
+    Boolean(initialSubMode === "jobs" || initialSubMode === "monthly")
+  );
+  const contractorsSubModeExplicitRef = useRef(Boolean(initialSubMode === "jobs" || initialSubMode === "monthly"));
+  const [selectedContractorBillKeys, setSelectedContractorBillKeys] = useState(() => new Set());
+  const [unassignedContractorModalOpen, setUnassignedContractorModalOpen] = useState(false);
+  const [trayDetailItemId, setTrayDetailItemId] = useState(null);
+  const [jobAssignModalState, setJobAssignModalState] = useState(null);
+  const [addContractorSeed, setAddContractorSeed] = useState(null); // { name, vat }
+  const [vendorMismatchPrompt, setVendorMismatchPrompt] = useState(null);
+  const [contractorReplacePrompt, setContractorReplacePrompt] = useState(null);
+  const [isPlacingBill, setIsPlacingBill] = useState(false);
   const jobCsvExportRef = useRef(null);
   const { openNotes, openAllNotes, getEntitySummary } = usePulseNotes();
 
@@ -410,7 +490,20 @@ export default function PortalOutgoingsView({
     setShowUnusedItems(false);
     setOptimisticFyVis({});
     setTogglingVisKey(null);
-  }, [clientId, category]);
+    setSelectedContractorBillKeys(new Set());
+    setUnassignedContractorModalOpen(false);
+    setTrayDetailItemId(null);
+    setJobAssignModalState(null);
+    setAddContractorSeed(null);
+    setVendorMismatchPrompt(null);
+    setContractorReplacePrompt(null);
+    const nextExplicit = Boolean(initialSubMode === "jobs" || initialSubMode === "monthly");
+    contractorsSubModeExplicitRef.current = nextExplicit;
+    setContractorsSubModeExplicit(nextExplicit);
+    if (nextExplicit) {
+      setContractorsSubMode(initialSubMode);
+    }
+  }, [clientId, category, initialSubMode, initialSubModeSeq]);
 
   // Clear optimistic allocations and local new items when fresh server data arrives,
   // without wiping active inline edits, in-flight direct saves, or bulk edit mode mid-typing.
@@ -446,6 +539,7 @@ export default function PortalOutgoingsView({
         yearIndex: p.selectedYear,
         cellValue: p.val,
         outgoingsData,
+        commissionBreakdown: p.commissionBreakdown || null,
       });
       setActivePopover((prev) =>
         prev
@@ -455,7 +549,7 @@ export default function PortalOutgoingsView({
             period: ddData.period,
             total: ddData.total,
             items: ddData.items || [],
-            sections: null,
+            sections: ddData.sections || null,
             isLoading: false,
           }
           : null
@@ -494,7 +588,7 @@ export default function PortalOutgoingsView({
   const dataReady = Boolean(outgoingsData && Object.keys(fyLabels || {}).length > 0);
 
   useEffect(() => {
-    if (embedded || !dataReady || urlHydratedKey === hydrateKey) return;
+    if (disableUrlSync || !dataReady || urlHydratedKey === hydrateKey) return;
     const sp = readPortalSearchParams();
     const rawFy = sp.get("fy");
     if (rawFy) {
@@ -508,13 +602,18 @@ export default function PortalOutgoingsView({
     if (category === "contractors") {
       const rawMode = String(sp.get("mode") || sp.get("tab") || "").trim().toLowerCase();
       if (rawMode === "jobs") {
+        contractorsSubModeExplicitRef.current = true;
+        setContractorsSubModeExplicit(true);
         setContractorsSubMode("jobs");
       } else if (rawMode === "monthly" || popstateTick > 0) {
+        const exp = Boolean(rawMode === "monthly");
+        contractorsSubModeExplicitRef.current = exp;
+        setContractorsSubModeExplicit(exp);
         setContractorsSubMode("monthly");
       }
     }
     setUrlHydratedKey(hydrateKey);
-  }, [embedded, dataReady, urlHydratedKey, hydrateKey, popstateTick, fyLabels, category]);
+  }, [disableUrlSync, dataReady, urlHydratedKey, hydrateKey, popstateTick, fyLabels, category]);
 
   const maxOutgoingsYear = useMemo(() => {
     const k1 = Object.keys(outgoingsData?.headers || {}).length;
@@ -585,6 +684,7 @@ export default function PortalOutgoingsView({
           invoiceTiming: update.invTiming || update.invoiceTiming || it.invoiceTiming,
           paymentTiming: update.payTiming || update.paymentTiming || it.paymentTiming,
           deliveryPct: update.deliveryPct || it.deliveryPct,
+          ...(update.isDelivery !== undefined ? { isDelivery: Boolean(update.isDelivery) } : {}),
         };
       }
       return it;
@@ -664,11 +764,33 @@ export default function PortalOutgoingsView({
     return set;
   }, [category, outgoingsData?.transactionsByMonth, selectedYear]);
 
+  const unassignedContractorBills = useMemo(() => {
+    if (category !== "contractors" || !canManageContractors) return [];
+    if (isPassThroughMode || directCostsData?.isPassThroughMode) {
+      return Array.isArray(directCostsData?.unassignedContractorItems)
+        ? directCostsData.unassignedContractorItems
+        : [];
+    }
+    const dcItems = Array.isArray(directCostsData?.items) ? directCostsData.items : [];
+    return dcItems.filter((it) => it?.isUnassigned && !it?.isPrePulse);
+  }, [category, canManageContractors, isPassThroughMode, directCostsData]);
+
+  const unassignedContractorBillsNetTotal = useMemo(
+    () => unassignedContractorBills.reduce((sum, b) => sum + (Number(b.netAmount ?? b.amount) || 0), 0),
+    [unassignedContractorBills]
+  );
+
+  const selectedContractorBills = useMemo(
+    () => unassignedContractorBills.filter((b) => selectedContractorBillKeys.has(b.id)),
+    [unassignedContractorBills, selectedContractorBillKeys]
+  );
+
   const portalRelevanceInfo = useMemo(() => {
     const byKey = new Map();
     const unusedItems = [];
+    const matchedSelectedKeys = new Set();
     if (category !== "contractors" && category !== "expenses") {
-      return { byKey, unusedItems, visibleItemsList: itemsList };
+      return { byKey, unusedItems, visibleItemsList: itemsList, matchedSelectedKeys };
     }
 
     const visible = [];
@@ -699,11 +821,19 @@ export default function PortalOutgoingsView({
         thousandsSeparator,
       });
 
+      const matchesSelectedBill =
+        category === "contractors" &&
+        selectedContractorBills.length > 0 &&
+        doesContractorMatchSelectedBills(item, selectedContractorBills);
+      if (matchesSelectedBill) {
+        matchedSelectedKeys.add(itemKey);
+      }
+
       byKey.set(itemKey, rel);
       if (!rel.isRelevant) {
         unusedItems.push(item);
       }
-      if (showUnusedItems || rel.isRelevant) {
+      if (showUnusedItems || rel.isRelevant || matchesSelectedBill) {
         visible.push(item);
       }
     });
@@ -712,6 +842,7 @@ export default function PortalOutgoingsView({
       byKey,
       unusedItems,
       visibleItemsList: visible,
+      matchedSelectedKeys,
     };
   }, [
     category,
@@ -731,10 +862,62 @@ export default function PortalOutgoingsView({
     optimisticFyVis,
     thousandsSeparator,
     showUnusedItems,
+    selectedContractorBills,
   ]);
 
   const visibleItemsList = portalRelevanceInfo.visibleItemsList;
-  const unusedMasterItems = portalRelevanceInfo.unusedItems;
+
+  const expenseCommissionViewModel = useMemo(() => {
+    if (category !== "expenses" || !outgoingsData) return null;
+    return buildPortalExpensesCommissionViewModel({
+      allExpenses: outgoingsData.expenses || [],
+      userItems: itemsList,
+      commissionsMeta: outgoingsData.commissionsMeta || null,
+      selectedYear,
+      monthHeaders,
+      monthYms:
+        outgoingsData.monthYms?.[selectedYear]?.length > 0
+          ? outgoingsData.monthYms[selectedYear]
+          : monthHeaders.map((h) => resolvePortalHeaderYm(h) || ""),
+      transactionsByMonthForYear: outgoingsData.transactionsByMonth?.[selectedYear] || [],
+      commissionExpenseDetails: outgoingsData.commissionExpenseDetails || null,
+      optimisticAllocs,
+      isEditing,
+      showUnusedItems,
+      relevanceByKey: portalRelevanceInfo.byKey,
+      getItemKey: getOutgoingItemKey,
+      parseMoney,
+      formatGBP,
+      thousandsSeparator,
+    });
+  }, [
+    category,
+    outgoingsData,
+    itemsList,
+    selectedYear,
+    monthHeaders,
+    optimisticAllocs,
+    isEditing,
+    showUnusedItems,
+    portalRelevanceInfo.byKey,
+    formatGBP,
+    thousandsSeparator,
+  ]);
+
+  const phasedExpenseItemKeySet = useMemo(() => {
+    const s = new Set();
+    if (!expenseCommissionViewModel) return s;
+    for (const k of expenseCommissionViewModel.delivery.phasedOriginalItemKeys) s.add(k);
+    for (const k of expenseCommissionViewModel.nonDelivery.phasedOriginalItemKeys) s.add(k);
+    return s;
+  }, [expenseCommissionViewModel]);
+
+  const unusedMasterItems = useMemo(() => {
+    if (category !== "expenses" || phasedExpenseItemKeySet.size === 0) {
+      return portalRelevanceInfo.unusedItems;
+    }
+    return portalRelevanceInfo.unusedItems.filter((it) => !phasedExpenseItemKeySet.has(resolveItemKey(it)));
+  }, [category, phasedExpenseItemKeySet, portalRelevanceInfo.unusedItems, resolveItemKey]);
 
   const categoryHeaderByName = useMemo(() => {
     const map = new Map();
@@ -830,13 +1013,51 @@ export default function PortalOutgoingsView({
 
   const deliveryExpenses = useMemo(() => {
     if (category !== "expenses") return [];
-    return visibleItemsList.filter((item) => item.isDelivery);
-  }, [category, visibleItemsList]);
+    return expenseCommissionViewModel
+      ? expenseCommissionViewModel.delivery.displayRows
+      : visibleItemsList.filter((item) => item.isDelivery);
+  }, [category, expenseCommissionViewModel, visibleItemsList]);
 
   const nonDeliveryExpenses = useMemo(() => {
     if (category !== "expenses") return [];
-    return visibleItemsList.filter((item) => !item.isDelivery);
-  }, [category, visibleItemsList]);
+    return expenseCommissionViewModel
+      ? expenseCommissionViewModel.nonDelivery.displayRows
+      : visibleItemsList.filter((item) => !item.isDelivery);
+  }, [category, expenseCommissionViewModel, visibleItemsList]);
+
+  const buildExpenseCellCommissionBreakdown = useCallback((item, mIdx) => {
+    if (!item || mIdx < 0) return null;
+    if (item._commissionMode === "single_external") {
+      return {
+        baselineAmount: Number(item._unphasedBaselineNums?.[mIdx]) || 0,
+        phasingAmount: Number(item._phasingNums?.[mIdx]) || 0,
+        ...(item._commissionTopBreakdownByMonth?.[mIdx]
+          ? { topBreakdown: item._commissionTopBreakdownByMonth[mIdx] }
+          : {}),
+      };
+    }
+    if (item._commissionMode === "unified_commissions") {
+      return {
+        externalItems: (item._externalSubItems || []).map((ext) => ({
+          name: ext.name,
+          baselineAmount: Number(ext.baseline?.[mIdx]) || 0,
+        })),
+        employeeCommAmount: Number(item._empCommNums?.[mIdx]) || 0,
+        phasingAmount: Number(item._phasingNums?.[mIdx]) || 0,
+        ...(item._commissionTopBreakdownByMonth?.[mIdx]
+          ? { topBreakdown: item._commissionTopBreakdownByMonth[mIdx] }
+          : {}),
+      };
+    }
+    if (item._commissionMode === "employee_only") {
+      return {
+        externalItems: [],
+        employeeCommAmount: Number(item._empCommNums?.[mIdx]) || 0,
+        phasingAmount: 0,
+      };
+    }
+    return null;
+  }, []);
 
   const makingUpCosRow = useMemo(() => {
     if (category !== "contractors") return null;
@@ -885,6 +1106,9 @@ export default function PortalOutgoingsView({
     const mIdx = colIdxToMonthIdx(colIdx);
     if (mIdx < 0 || mIdx >= monthHeaders.length) return true;
     if (category === "expenses") {
+      if (Boolean(item._isReadOnlyCommissionRow || item._isPhasedCommissionRow || item.commissionExclusiveRow)) {
+        return true;
+      }
       return Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]);
     }
     if (category === "contractors") {
@@ -919,6 +1143,233 @@ export default function PortalOutgoingsView({
     return origAllocs[mIdx] !== undefined ? origAllocs[mIdx] : `${currencySymbol}0`;
   }, [hasDeliveryPctCol, isEditing, editDeliveryPcts, optimisticDeliveryPcts, colIdxToMonthIdx, optimisticAllocs, selectedYear, editValues, currencySymbol, thousandsSeparator]);
 
+  const effectiveExpensesPayload = useMemo(() => {
+    if (category !== "expenses") return null;
+    return pmaExpensesData || adaptPortalOutgoingsToExpensesData(outgoingsData, { currencySymbol });
+  }, [category, pmaExpensesData, outgoingsData, currencySymbol]);
+
+  const loadPmaExpenses = useCallback(
+    async (bypass = false) => {
+      if (!canManageExpenses || category !== "expenses" || (!clientId && !clientName)) return null;
+      const cidKey = String(clientId || clientName || "").trim();
+      if (!bypass && pmaExpFetchedForClientRef.current === cidKey && pmaExpensesData) {
+        return pmaExpensesData;
+      }
+      pmaExpFetchedForClientRef.current = cidKey;
+      try {
+        const params = new URLSearchParams();
+        if (clientId) params.set("clientId", clientId);
+        if (clientName) params.set("clientName", clientName);
+        if (bypass) params.set("bypassCache", "true");
+        const res = await fetch(`/api/pma/expenses?${params.toString()}`);
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json?.success) return null;
+        const normalized = normalizeExpensesPayload(json);
+        setPmaExpensesData(normalized);
+        return normalized;
+      } catch (err) {
+        console.warn("Lazy load PMA expenses error:", err);
+        return null;
+      }
+    },
+    [canManageExpenses, category, clientId, clientName, pmaExpensesData]
+  );
+
+  const loadBudgetExpensesForCopy = useCallback(
+    async (bypass = false) => {
+      if (!canManageExpenses || category !== "expenses" || (!clientId && !clientName)) return null;
+      const cidKey = String(clientId || clientName || "").trim();
+      if (!bypass && budgetExpFetchedForClientRef.current === cidKey && budgetExpensesData) {
+        return budgetExpensesData;
+      }
+      budgetExpFetchedForClientRef.current = cidKey;
+      setBudgetLoading(true);
+      setBudgetError(null);
+      try {
+        const params = new URLSearchParams({ mode: "budget" });
+        if (clientId) params.set("clientId", clientId);
+        if (clientName) params.set("clientName", clientName);
+        if (bypass) params.set("bypassCache", "true");
+        const res = await fetch(`/api/pma/expenses?${params.toString()}`);
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json?.success) {
+          throw new Error(json?.error || "Failed to load budget expenses.");
+        }
+        setBudgetExpensesData(json);
+        return json;
+      } catch (err) {
+        const msg = err?.message || "Failed to load budget expenses.";
+        setBudgetError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+        return null;
+      } finally {
+        setBudgetLoading(false);
+      }
+    },
+    [canManageExpenses, category, clientId, clientName, budgetExpensesData, isSysAdmin]
+  );
+
+  useEffect(() => {
+    setPmaExpensesData(null);
+    setBudgetExpensesData(null);
+    setBudgetError(null);
+    pmaExpFetchedForClientRef.current = "";
+    budgetExpFetchedForClientRef.current = "";
+  }, [clientId, clientName, category]);
+
+  useEffect(() => {
+    if (canManageExpenses && category === "expenses" && (clientId || clientName)) {
+      loadPmaExpenses(false);
+    }
+  }, [canManageExpenses, category, clientId, clientName, loadPmaExpenses]);
+
+  useEffect(() => {
+    if (!canManageExpenses || category !== "expenses" || !effectiveExpensesPayload) return;
+    const fyIdx = Math.max(0, selectedYear - 1);
+    const fy = effectiveExpensesPayload.fyConfigs?.[fyIdx];
+    const unlocked = (fy?.monthCols || []).map((m, i) => (!m.isReconciled ? i : -1)).filter((i) => i >= 0);
+    const editable = (effectiveExpensesPayload.expenses || []).filter((e) => e.isPopulated && !e.isSystemRow);
+    const isEmpty =
+      fy &&
+      unlocked.length > 0 &&
+      editable.length > 0 &&
+      editable.every((exp) => unlocked.every((mi) => parseMoney(exp.fyData?.[fy.id]?.months?.[mi]?.value || 0, thousandsSeparator) === 0));
+    const cidKey = String(clientId || clientName || "").trim();
+    if (isEmpty && cidKey && budgetExpFetchedForClientRef.current !== cidKey) {
+      loadBudgetExpensesForCopy(false);
+    }
+  }, [canManageExpenses, category, effectiveExpensesPayload, selectedYear, thousandsSeparator, clientId, clientName, loadBudgetExpensesForCopy]);
+
+  const openCopyModalWithOverrides = useCallback(
+    (overrides = null) => {
+      if (!canManageExpenses) return;
+      loadPmaExpenses(false);
+      setCopyModalState({ isOpen: true, initialOverrides: overrides });
+    },
+    [canManageExpenses, loadPmaExpenses]
+  );
+
+  const executeBulkCopyBatch = useCallback(
+    async (plan, summaryLabel, switchToFyIdx = null, confirmFormulaOverride = false) => {
+      if (!canManageExpenses || !plan?.changes?.length) {
+        if (plan && !plan.changes?.length) {
+          setSaveError("No unlocked expense amounts matched to update.");
+        }
+        return false;
+      }
+      const expPayload = effectiveExpensesPayload;
+      const targetFy = expPayload?.fyConfigs?.[switchToFyIdx ?? Math.max(0, selectedYear - 1)];
+      const { fyStartYm, updates } = buildExpenseCopyBatchPayload(targetFy, plan);
+
+      setBulkCopySaving(true);
+      setSaveError(null);
+      try {
+        const res = await fetch("/api/pma/expenses", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_batch",
+            clientId,
+            clientName,
+            ...(fyStartYm ? { fyStartYm } : {}),
+            updates,
+            cellNotes: [],
+            ...(confirmFormulaOverride ? { confirmFormulaOverride: true } : {}),
+          }),
+        });
+        const dataRes = await res.json().catch(() => ({}));
+        if (dataRes?.requiresFormulaOverride && !confirmFormulaOverride) {
+          setCopyModalState((prev) => ({ ...prev, isOpen: false }));
+          setFormulaOverridePrompt({
+            conflicts: dataRes.formulaConflicts || [],
+            message: isSysAdmin ? (dataRes.error || "") : sanitizeSpreadsheetTerms(dataRes.error || ""),
+            onConfirmAction: () => executeBulkCopyBatch(plan, summaryLabel, switchToFyIdx, true),
+            onCancelAction: () => {},
+          });
+          return false;
+        }
+        if (!res.ok || !dataRes?.success) {
+          throw new Error(dataRes?.error || "Failed to apply copied expenses.");
+        }
+        if (switchToFyIdx !== null && Number.isInteger(switchToFyIdx) && switchToFyIdx + 1 !== selectedYear) {
+          setSelectedYear(switchToFyIdx + 1);
+        }
+        const extraParts = [];
+        if (plan.unmatchedExpenseNames?.length > 0) extraParts.push(`${plan.unmatchedExpenseNames.length} unmatched left as-is`);
+        if (plan.skippedBudgetOnlyItems?.length > 0) extraParts.push(`${plan.skippedBudgetOnlyItems.length} budget-only skipped`);
+        const suffix = extraParts.length > 0 ? ` (${extraParts.join(", ")})` : "";
+        toast(`${summaryLabel}${suffix}.`, "success", 3600);
+        await loadPmaExpenses(true);
+        if (onRefresh) onRefresh();
+        return true;
+      } catch (err) {
+        const msg = err?.message || "Failed to apply copied expenses.";
+        setSaveError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+        return false;
+      } finally {
+        setBulkCopySaving(false);
+      }
+    },
+    [canManageExpenses, effectiveExpensesPayload, selectedYear, setSelectedYear, clientId, clientName, isSysAdmin, loadPmaExpenses, onRefresh, setSaveError]
+  );
+
+  const executeBudgetCopyWithNewCategories = useCallback(
+    async (plan, { targetFyIdx, targetFyLabel, confirmFormulaOverride = false } = {}) => {
+      if (!canManageExpenses || !plan) return false;
+      const expPayload = effectiveExpensesPayload;
+      const targetFy = expPayload?.fyConfigs?.[targetFyIdx ?? Math.max(0, selectedYear - 1)];
+      const { fyStartYm, updates, newCategories } = buildExpenseCopyBatchPayload(targetFy, plan);
+
+      setBulkCopySaving(true);
+      setSaveError(null);
+      try {
+        const res = await fetch("/api/pma/expenses", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_batch",
+            clientId,
+            clientName,
+            ...(fyStartYm ? { fyStartYm } : {}),
+            updates,
+            cellNotes: [],
+            newCategories,
+            ...(confirmFormulaOverride ? { confirmFormulaOverride: true } : {}),
+          }),
+        });
+        const dataRes = await res.json().catch(() => ({}));
+        if (dataRes?.requiresFormulaOverride && !confirmFormulaOverride) {
+          setCopyModalState((prev) => ({ ...prev, isOpen: false }));
+          setFormulaOverridePrompt({
+            conflicts: dataRes.formulaConflicts || [],
+            message: isSysAdmin ? (dataRes.error || "") : sanitizeSpreadsheetTerms(dataRes.error || ""),
+            onConfirmAction: () => executeBudgetCopyWithNewCategories(plan, { targetFyIdx, targetFyLabel, confirmFormulaOverride: true }),
+            onCancelAction: () => {},
+          });
+          return false;
+        }
+        if (!res.ok || !dataRes?.success) {
+          throw new Error(dataRes?.error || "Failed to apply budget copy.");
+        }
+        if (targetFyIdx !== undefined && targetFyIdx !== null && targetFyIdx + 1 !== selectedYear) {
+          setSelectedYear(targetFyIdx + 1);
+        }
+        setCopyModalState({ isOpen: false, initialOverrides: null });
+        const createdCount = Number(dataRes.createdCategoriesCount ?? newCategories.length);
+        toast(`Created ${createdCount} budget ${createdCount === 1 ? "category" : "categories"} in ${targetFyLabel || "selected financial year"}.`, "success", 3600);
+        await loadPmaExpenses(true);
+        if (onRefresh) onRefresh();
+        return true;
+      } catch (err) {
+        const msg = err?.message || "Failed to apply budget copy.";
+        setSaveError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+        return false;
+      } finally {
+        setBulkCopySaving(false);
+      }
+    },
+    [canManageExpenses, effectiveExpensesPayload, selectedYear, setSelectedYear, clientId, clientName, isSysAdmin, loadPmaExpenses, onRefresh, setSaveError]
+  );
+
   const handleStartEdit = () => {
     if (isReadOnly) return;
     const initial = {};
@@ -937,7 +1388,7 @@ export default function PortalOutgoingsView({
       }
     });
 
-    if (category === "contractors") {
+    if (category === "contractors" || category === "expenses") {
       setExpandedRows(new Set());
     }
 
@@ -969,10 +1420,10 @@ export default function PortalOutgoingsView({
 
   const handleCellChange = (itemKey, mIdx, val) => {
     if (isReadOnly) return;
-    if (category === "expenses" && outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]) {
+    const targetItem = itemsList.find((it, idx) => getOutgoingItemKey(it, idx) === itemKey);
+    if (category === "expenses" && (outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx] || targetItem?.commissionExclusiveRow)) {
       return;
     }
-    const targetItem = itemsList.find((it, idx) => getOutgoingItemKey(it, idx) === itemKey);
     if (
       category === "contractors" &&
       (targetItem?.lockedCells?.[selectedYear]?.[mIdx] || (!isAdmin && outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]))
@@ -1294,15 +1745,18 @@ export default function PortalOutgoingsView({
             resData?.error ||
             resData?.formulaOverrideWarning ||
             "This change will overwrite an automatically linked value. Do you want to continue?";
-          const promptMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
-          if (typeof window !== "undefined" && window.confirm(promptMsg)) {
-            return await applyDirectChanges(rawChanges, {
-              recordUndo,
-              confirmFormulaOverride: true,
-              prebuiltEntries: entries,
-            });
-          }
-          applyOptimisticEntries(entries, true);
+          const promptMsg = isSysAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
+          setFormulaOverridePrompt({
+            conflicts: Array.isArray(resData?.formulaConflicts) ? resData.formulaConflicts : [],
+            message: promptMsg,
+            onConfirmAction: () =>
+              applyDirectChanges(rawChanges, {
+                recordUndo,
+                confirmFormulaOverride: true,
+                prebuiltEntries: entries,
+              }),
+            onCancelAction: () => applyOptimisticEntries(entries, true),
+          });
           return false;
         }
         if (!res.ok || !resData?.success) {
@@ -1345,6 +1799,7 @@ export default function PortalOutgoingsView({
     thousandsSeparator,
     category,
     isAdmin,
+    isSysAdmin,
     monthHeaders,
     optimisticBlocks,
     selectedYear,
@@ -2099,10 +2554,13 @@ export default function PortalOutgoingsView({
             resData?.error ||
             resData?.formulaOverrideWarning ||
             "This change will overwrite an automatically linked value. Do you want to continue?";
-          const promptMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
-          if (typeof window !== "undefined" && window.confirm(promptMsg)) {
-            return await handleSaveData(true);
-          }
+          const promptMsg = isSysAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
+          setFormulaOverridePrompt({
+            conflicts: Array.isArray(resData?.formulaConflicts) ? resData.formulaConflicts : [],
+            message: promptMsg,
+            onConfirmAction: () => handleSaveData(true),
+            onCancelAction: () => {},
+          });
           setIsSaving(false);
           return;
         }
@@ -2349,36 +2807,61 @@ export default function PortalOutgoingsView({
     if (category === "expenses") {
       // Export Delivery expenses and Non-delivery expenses sections
       const header = ["Category", ...(monthHeaders || []), "Total"];
-      const buildSectionRows = (list, sectionName) => {
-        const rows = list.map((item, idx) => {
+      const buildSectionRows = (list, sectionName, isDeliverySec) => {
+        const sysSummaryRows =
+          isEditing && expenseCommissionViewModel
+            ? (isDeliverySec
+                ? expenseCommissionViewModel.delivery.editSystemSummaryRows
+                : expenseCommissionViewModel.nonDelivery.editSystemSummaryRows)
+            : [];
+        const rows = [];
+        list.forEach((item, idx) => {
           const itemKey = getOutgoingItemKey(item, idx);
           const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
           const currentAllocs = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
           const liveTotal = currentAllocs.reduce((sum, v) => sum + parseMoney(v, thousandsSeparator), 0);
-          return [
+          rows.push([
             item.name || "",
             ...monthHeaders.map((_, mIdx) => currentAllocs[mIdx] || `${currencySymbol}0`),
             formatGBP(liveTotal),
-          ];
+          ]);
+          if (!isEditing && expandedRows.has(itemKey) && Array.isArray(item._subRows) && item._subRows.length > 0) {
+            item._subRows.forEach((sub) => {
+              rows.push([
+                `  - ${sub.label}`,
+                ...monthHeaders.map((_, mIdx) => formatGBP(sub.monthlyNums?.[mIdx] || 0)),
+                formatGBP(sub.total || 0),
+              ]);
+            });
+          }
+        });
+        sysSummaryRows.forEach((sr) => {
+          rows.push([
+            sr.label,
+            ...monthHeaders.map((_, mIdx) => formatGBP(sr.monthlyNums?.[mIdx] || 0)),
+            formatGBP(sr.total || 0),
+          ]);
         });
 
         // Add section Total row
         const totalCols = monthHeaders.map((_, mIdx) => {
-          const colSum = list.reduce((sum, item, idx) => {
-            const itemKey = getOutgoingItemKey(item, idx);
-            const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
-            const val = isEditing ? (editValues[itemKey]?.[mIdx] ?? origAllocs[mIdx]) : origAllocs[mIdx];
-            return sum + parseMoney(val, thousandsSeparator);
-          }, 0);
+          const colSum =
+            list.reduce((sum, item, idx) => {
+              const itemKey = getOutgoingItemKey(item, idx);
+              const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
+              const val = isEditing ? (editValues[itemKey]?.[mIdx] ?? origAllocs[mIdx]) : origAllocs[mIdx];
+              return sum + parseMoney(val, thousandsSeparator);
+            }, 0) + sysSummaryRows.reduce((s, sr) => s + (Number(sr.monthlyNums?.[mIdx]) || 0), 0);
           return formatGBP(colSum);
         });
 
-        const sectionGrandTotal = list.reduce((sum, item, idx) => {
-          const itemKey = getOutgoingItemKey(item, idx);
-          const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
-          const cur = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
-          return sum + cur.reduce((rSum, v) => rSum + parseMoney(v, thousandsSeparator), 0);
-        }, 0);
+        const sectionGrandTotal =
+          list.reduce((sum, item, idx) => {
+            const itemKey = getOutgoingItemKey(item, idx);
+            const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
+            const cur = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
+            return sum + cur.reduce((rSum, v) => rSum + parseMoney(v, thousandsSeparator), 0);
+          }, 0) + sysSummaryRows.reduce((s, sr) => s + (Number(sr.total) || 0), 0);
 
         return [
           [`--- ${sectionName} ---`, ...monthHeaders.map(() => ""), ""],
@@ -2387,8 +2870,8 @@ export default function PortalOutgoingsView({
         ];
       };
 
-      const delRows = buildSectionRows(deliveryExpenses, "Delivery expenses");
-      const nonDelRows = buildSectionRows(nonDeliveryExpenses, "Non-delivery expenses");
+      const delRows = buildSectionRows(deliveryExpenses, "Delivery expenses", true);
+      const nonDelRows = buildSectionRows(nonDeliveryExpenses, "Non-delivery expenses", false);
 
       downloadCsv(`Pulse_${pageTitle}_${fyName}_${dateStr}.csv`, [
         header,
@@ -2466,6 +2949,7 @@ export default function PortalOutgoingsView({
 
   const isContractorsStackedEligible = category === "contractors" && !isPassThroughMode;
   const hasNamedMonthlyContractors = itemsList.length > 0 || Boolean(contractorGrouping?.hasCategories);
+  const hasRealMonthlyContractors = hasMonthlyContractorsInOutgoings(outgoingsData) || Boolean(makingUpCosRow?.hasAnyActiveMakingUpCos);
   const hasMonthlyContractors = hasNamedMonthlyContractors || Boolean(makingUpCosRow?.hasAnyActiveMakingUpCos);
   const hasJobBasedContractors = Boolean(
     isContractorsStackedEligible && Number(directCostsData?.jobEntriesCount || 0) > 0
@@ -2477,24 +2961,237 @@ export default function PortalOutgoingsView({
     isContractorsStackedEligible && !hasMonthlyContractors && !directCostsData && loadingDirectCosts && !directCostsError
   );
   const showContractorsSwitcher = Boolean(
-    isContractorsStackedEligible && hasMonthlyContractors && hasJobBasedContractors
+    isContractorsStackedEligible && (canManageContractors || (hasMonthlyContractors && hasJobBasedContractors))
   );
+  useEffect(() => {
+    if (!isContractorsStackedEligible || !dataReady || contractorsSubModeExplicitRef.current) return;
+    if (waitingForInitialDirectCostsCheck) return;
+    setContractorsSubMode(hasRealMonthlyContractors ? "monthly" : "jobs");
+  }, [isContractorsStackedEligible, dataReady, waitingForInitialDirectCostsCheck, hasRealMonthlyContractors]);
   const effectiveContractorsSubMode = useMemo(() => {
     if (!isContractorsStackedEligible) return "monthly";
+    if (!contractorsSubModeExplicit && dataReady && !waitingForInitialDirectCostsCheck) {
+      return hasRealMonthlyContractors ? "monthly" : "jobs";
+    }
     if (showContractorsSwitcher) return contractorsSubMode;
     if (hasJobBasedContractors && !hasMonthlyContractors) return "jobs";
     if (contractorsSubMode === "jobs" && waitingForInitialDirectCostsCheck) return "jobs";
     return "monthly";
   }, [
     isContractorsStackedEligible,
+    contractorsSubModeExplicit,
+    dataReady,
+    waitingForInitialDirectCostsCheck,
+    hasRealMonthlyContractors,
     showContractorsSwitcher,
     contractorsSubMode,
     hasJobBasedContractors,
     hasMonthlyContractors,
-    waitingForInitialDirectCostsCheck,
   ]);
   const showMonthlyContractorsSection =
     category !== "contractors" || (hasMonthlyContractors && effectiveContractorsSubMode === "monthly");
+
+  const availableContractorMonthsForModal = useMemo(() => {
+    if (category !== "contractors" || !outgoingsData) return [];
+    const yms = outgoingsData?.monthYms?.[selectedYear] || [];
+    const hdrs = monthHeaders || [];
+    const recs = outgoingsData?.reconciledMonths?.[selectedYear] || [];
+    return yms
+      .map((ym, idx) => ({
+        periodYm: ym,
+        ym,
+        monthLabel: hdrs[idx] || ym,
+        label: hdrs[idx] || ym,
+        isReconciled: Boolean(recs[idx]),
+      }))
+      .filter((m) => m.periodYm);
+  }, [category, outgoingsData, selectedYear, monthHeaders]);
+
+  const executePlacementWithMode = useCallback(
+    async ({ contractor, periodYm, monthLabel, existingBlocks, bills, mode = "add" }) => {
+      if (isPlacingBill) return;
+      setIsPlacingBill(true);
+      const res = await executeMonthlyContractorBillPlacement({
+        clientId,
+        clientName,
+        contractor,
+        periodYm,
+        existingBlocks,
+        bills,
+        mode,
+        appGlobals,
+        triageCtx,
+        isSysAdmin,
+      });
+      setIsPlacingBill(false);
+      if (res?.success) {
+        setVendorMismatchPrompt(null);
+        setContractorReplacePrompt(null);
+        const placedIds = new Set(bills.map((b) => b.id));
+        setSelectedContractorBillKeys((prev) => {
+          const next = new Set(prev);
+          for (const id of placedIds) next.delete(id);
+          return next;
+        });
+        await Promise.all([onRefresh?.(), onRefreshDirectCosts?.()]);
+      }
+    },
+    [isPlacingBill, clientId, clientName, appGlobals, triageCtx, isSysAdmin, onRefresh, onRefreshDirectCosts]
+  );
+
+  const checkPlaceholderAndExecutePlacement = useCallback(
+    ({ contractor, periodYm, monthLabel, existingBlocks, bills }) => {
+      const isComm = (b) => String(b?.appId || "").trim().toUpperCase().startsWith("PLACE-COMM-");
+      const phBlocks = (existingBlocks || []).filter(
+        (b) => b && !isComm(b) && isPlaceholderExpense(b?.appId, b?.description, b?.status)
+      );
+      const placeholderTotal = phBlocks.reduce((s, b) => s + (parseMoney(b?.amount, thousandsSeparator) || 0), 0);
+      if (phBlocks.length > 0 || placeholderTotal > 0.004) {
+        setContractorReplacePrompt({
+          contractor,
+          periodYm,
+          monthLabel,
+          existingBlocks: existingBlocks || [],
+          bills,
+          placeholderTotal,
+        });
+        return;
+      }
+      executePlacementWithMode({ contractor, periodYm, monthLabel, existingBlocks, bills, mode: "add" });
+    },
+    [thousandsSeparator, executePlacementWithMode]
+  );
+
+  const initiateMonthlyCellPlacement = useCallback(
+    (contractor, periodYm, monthLabel, existingBlocks, bills) => {
+      if (!canManageContractors || !contractor || !periodYm || !Array.isArray(bills) || bills.length === 0) return;
+      const mismatchedBills = checkVendorMismatchForPlacement(contractor.name, bills);
+      if (mismatchedBills.length > 0) {
+        setVendorMismatchPrompt({
+          contractor,
+          periodYm,
+          monthLabel,
+          existingBlocks: existingBlocks || [],
+          bills,
+          mismatchedBills,
+        });
+        return;
+      }
+      checkPlaceholderAndExecutePlacement({
+        contractor,
+        periodYm,
+        monthLabel,
+        existingBlocks: existingBlocks || [],
+        bills,
+      });
+    },
+    [canManageContractors, checkPlaceholderAndExecutePlacement]
+  );
+
+  const handleReturnContractorBillToInbox = useCallback(
+    async ({ contractor, item: billBlock, periodYm, updatedBlocks }) => {
+      if (!contractor?.outgoingItemUuid || !periodYm) {
+        throw new Error("Missing contractor period details.");
+      }
+      const res = await fetch("/api/portal/update-outgoing-note", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId,
+          clientName,
+          contractorName: contractor.name,
+          outgoingItemUuid: contractor.outgoingItemUuid,
+          periodYm,
+          blocks: updatedBlocks,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || "Failed to return bill to unassigned.");
+      }
+      if (billBlock?.appId) {
+        appGlobals?.removeAssignedAppId?.(billBlock.appId, clientName);
+      }
+      appGlobals?.invalidateCachedClientData?.(clientId);
+      if (triageCtx?.outgoingsPullPendingRef) {
+        triageCtx.outgoingsPullPendingRef.current = { clientId, clientName };
+      }
+      toast.success("Returned bill to unassigned inbox", { duration: 2400 });
+      await Promise.all([onRefresh?.(), onRefreshDirectCosts?.()]);
+    },
+    [clientId, clientName, appGlobals, triageCtx, onRefresh, onRefreshDirectCosts]
+  );
+
+  const handleMoveContractorBillMonth = useCallback(
+    async ({ contractor, item: billBlock, fromPeriodYm, toPeriodYm, remainingBlocks }) => {
+      if (!contractor?.outgoingItemUuid || !fromPeriodYm || !toPeriodYm || !billBlock) {
+        throw new Error("Missing target month details.");
+      }
+      const ymIdx = (outgoingsData?.monthYms?.[selectedYear] || []).findIndex((ym) => ym === toPeriodYm);
+      const itemKey = getOutgoingItemKey(contractor);
+      const destExisting =
+        ymIdx >= 0
+          ? optimisticBlocks[selectedYear]?.[itemKey]?.[ymIdx] ?? contractor.monthlyBlocks?.[selectedYear]?.[ymIdx] ?? []
+          : [];
+      const destBlocks = [...(Array.isArray(destExisting) ? destExisting : []), billBlock];
+
+      const resDest = await fetch("/api/portal/update-outgoing-note", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId,
+          clientName,
+          contractorName: contractor.name,
+          outgoingItemUuid: contractor.outgoingItemUuid,
+          periodYm: toPeriodYm,
+          blocks: destBlocks,
+        }),
+      });
+      const destJson = await resDest.json().catch(() => ({}));
+      if (!resDest.ok || !destJson?.success) {
+        throw new Error(destJson?.error || "Failed to add bill to target month.");
+      }
+
+      const resSrc = await fetch("/api/portal/update-outgoing-note", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId,
+          clientName,
+          contractorName: contractor.name,
+          outgoingItemUuid: contractor.outgoingItemUuid,
+          periodYm: fromPeriodYm,
+          blocks: remainingBlocks,
+        }),
+      });
+      const srcJson = await resSrc.json().catch(() => ({}));
+      if (!resSrc.ok || !srcJson?.success) {
+        throw new Error(srcJson?.error || "Added bill to target month, but failed removing from source month.");
+      }
+
+      toast.success("Moved bill to target month", { duration: 2400 });
+      await Promise.all([onRefresh?.(), onRefreshDirectCosts?.()]);
+    },
+    [outgoingsData, selectedYear, optimisticBlocks, clientId, clientName, onRefresh, onRefreshDirectCosts]
+  );
+
+  const trayDetailItem = useMemo(() => {
+    if (!trayDetailItemId) return null;
+    return unassignedContractorBills.find((b) => b.id === trayDetailItemId) || null;
+  }, [trayDetailItemId, unassignedContractorBills]);
+
+  const directCostsJobsById = useMemo(() => directCostsData?.jobsById || {}, [directCostsData?.jobsById]);
+
+  const allDirectCostsById = useMemo(() => {
+    const map = new Map();
+    for (const it of directCostsData?.items || []) {
+      if (it?.id) map.set(it.id, it);
+    }
+    for (const it of unassignedContractorBills) {
+      if (it?.id) map.set(it.id, it);
+    }
+    return map;
+  }, [directCostsData?.items, unassignedContractorBills]);
 
   useEffect(() => {
     setActiveCell(null);
@@ -2771,7 +3468,7 @@ export default function PortalOutgoingsView({
   ]);
 
   useEffect(() => {
-    if (embedded || !dataReady || urlHydratedKey !== hydrateKey) return;
+    if (disableUrlSync || !dataReady || urlHydratedKey !== hydrateKey) return;
     if (category === "contractors") {
       if (effectiveContractorsSubMode === "jobs") {
         // PortalDirectCostsView owns the jobs URL parameters when mounted
@@ -2789,7 +3486,7 @@ export default function PortalOutgoingsView({
       fy: formatFyParam(fyLabels?.[selectedYear] || ""),
     });
   }, [
-    embedded,
+    disableUrlSync,
     dataReady,
     urlHydratedKey,
     hydrateKey,
@@ -2809,6 +3506,8 @@ export default function PortalOutgoingsView({
     if (!outgoingsData || category !== "expenses") return null;
     return computeExpensesOverheadsKpis({
       expenses: itemsList,
+      allExpenses: outgoingsData?.expenses || [],
+      commissionsMeta: outgoingsData?.commissionsMeta || null,
       monthYms: outgoingsData?.monthYms || {},
       headers: outgoingsData?.headers || {},
       reconciledMonths: outgoingsData?.reconciledMonths || {},
@@ -3090,6 +3789,12 @@ export default function PortalOutgoingsView({
   const renderTableSection = (tableItems, topLeftLabel = "", showTotalRow = false, showDeliveryPct = false) => {
     const isGroupedContractors = category === "contractors" && Boolean(contractorGrouping?.hasCategories);
     const showMakingUpCosInTable = category === "contractors" && Boolean(makingUpCosRow?.shouldShow);
+    const editSystemSummaryRows =
+      category === "expenses" && isEditing && expenseCommissionViewModel
+        ? (topLeftLabel === "Delivery expenses"
+            ? expenseCommissionViewModel.delivery.editSystemSummaryRows
+            : expenseCommissionViewModel.nonDelivery.editSystemSummaryRows)
+        : [];
     const totalColSpan = showDeliveryPct ? 15 : 14;
 
     // Grand total across all rows in this table (always excludes header rows because tableItems is real items)
@@ -3101,7 +3806,9 @@ export default function PortalOutgoingsView({
         const currentAllocs = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
         const rowSum = currentAllocs.reduce((rSum, v) => rSum + parseMoney(v, thousandsSeparator), 0);
         return sum + rowSum;
-      }, 0) + (showMakingUpCosInTable ? makingUpCosRow.fyTotal : 0);
+      }, 0) +
+      (showMakingUpCosInTable ? makingUpCosRow.fyTotal : 0) +
+      editSystemSummaryRows.reduce((sum, sr) => sum + (Number(sr.total) || 0), 0);
 
     return (
       <div
@@ -3259,10 +3966,17 @@ export default function PortalOutgoingsView({
                         ? "#ffffff"
                         : "#fbfcfe";
 
+                  const isRowPhasedExpanded =
+                    category === "expenses" &&
+                    !isEditing &&
+                    Array.isArray(item._subRows) &&
+                    item._subRows.length > 0 &&
+                    expandedRows.has(itemKey || idx);
+
                   return (
-                    <tr
-                      key={itemKey || idx}
-                      className="pulse-note-row"
+                    <React.Fragment key={itemKey || idx}>
+                      <tr
+                        className="pulse-note-row"
                       draggable={canDragThisItem}
                       onDragStart={(e) => {
                         if (!canDragThisItem || dragArmedKeyRef.current !== `item:${itemUuid}`) {
@@ -3378,7 +4092,7 @@ export default function PortalOutgoingsView({
                               <DragGripIcon size={11} />
                             </span>
                           )}
-                          {category === "contractors" && (
+                          {(category === "contractors" || (category === "expenses" && !isEditing && Array.isArray(item._subRows) && item._subRows.length > 0)) && (
                             <button
                               type="button"
                               onClick={() => toggleRowExpand(itemKey || idx)}
@@ -3427,8 +4141,63 @@ export default function PortalOutgoingsView({
                             >
                               {item.name}
                             </span>
+                          ) : category === "expenses" && !isReadOnly && !item.isSystemRow && !item._isReadOnlyCommissionRow ? (
+                            <span
+                              onClick={() => setEditingExpenseCategory(item)}
+                              style={{
+                                cursor: "pointer",
+                                textDecoration: "underline",
+                                textDecorationStyle: "dotted",
+                                textDecorationColor: "#94a3b8",
+                                textUnderlineOffset: "3px",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                color: isUnusedRow ? "#64748b" : undefined,
+                              }}
+                              title="Click to edit category details"
+                            >
+                              {item.name}
+                            </span>
                           ) : (
                             <span style={{ overflow: "hidden", textOverflow: "ellipsis", color: isUnusedRow ? "#64748b" : undefined }}>{item.name}</span>
+                          )}
+                          {category === "expenses" && !isEditing && item._commissionBadgeLabel && (
+                            <span
+                              title={
+                                item._isReadOnlyCommissionRow
+                                  ? "Managed automatically in Commissions"
+                                  : "Net phased recognition from Commissions — expand row or click a cell to inspect breakdown"
+                              }
+                              style={{
+                                fontSize: "9.5px",
+                                fontWeight: 700,
+                                color: "#3730a3",
+                                background: "#eef2ff",
+                                border: "1px solid #c7d2fe",
+                                borderRadius: "999px",
+                                padding: "0px 6px",
+                                flexShrink: 0,
+                              }}
+                            >
+                              {item._commissionBadgeLabel}
+                            </span>
+                          )}
+                          {category === "expenses" && isEditing && !item.commissionExclusiveRow && phasedExpenseItemKeySet.has(itemKey) && (
+                            <span
+                              title="Editing unphased forecast amounts — commission phasing updates automatically"
+                              style={{
+                                fontSize: "9.5px",
+                                fontWeight: 600,
+                                color: "#475569",
+                                background: "#f1f5f9",
+                                border: "1px solid #cbd5e1",
+                                borderRadius: "999px",
+                                padding: "0px 6px",
+                                flexShrink: 0,
+                              }}
+                            >
+                              Unphased forecast
+                            </span>
                           )}
                           {(() => {
                             const rKey = buildRowNoteKey(item.name);
@@ -3469,7 +4238,7 @@ export default function PortalOutgoingsView({
                               Unused
                             </span>
                           )}
-                          {(category === "contractors" || category === "expenses") && !isReadOnly && !isEditing && rel?.canPin && activeFyStartYm && (
+                          {(category === "contractors" || category === "expenses") && !isReadOnly && !isEditing && !item._isReadOnlyCommissionRow && !item.isSystemRow && rel?.canPin && activeFyStartYm && (
                             <button
                               type="button"
                               disabled={Boolean(togglingVisKey)}
@@ -3490,7 +4259,7 @@ export default function PortalOutgoingsView({
                               {isTogglingThis ? "..." : "Pin"}
                             </button>
                           )}
-                          {(category === "contractors" || category === "expenses") && !isReadOnly && !isEditing && rel?.canHide && activeFyStartYm && (
+                          {(category === "contractors" || category === "expenses") && !isReadOnly && !isEditing && !item._isReadOnlyCommissionRow && !item.isSystemRow && rel?.canHide && activeFyStartYm && (
                             <button
                               type="button"
                               disabled={Boolean(togglingVisKey)}
@@ -3711,8 +4480,11 @@ export default function PortalOutgoingsView({
                         const colIdx = hasDeliveryPctCol ? mIdx + 1 : mIdx;
                         const isRowExpanded = category === "contractors" && !isEditing && expandedRows.has(itemKey || idx);
                         const isMonthLockedForNonAdmin = !isAdmin && Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]);
+                        const isCommissionLocked =
+                          category === "expenses" &&
+                          Boolean(item._isReadOnlyCommissionRow || item._isPhasedCommissionRow || item.commissionExclusiveRow);
                         const isCellLocked = category === "expenses"
-                          ? Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx])
+                          ? (isCommissionLocked || Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]))
                           : category === "contractors"
                             ? (Boolean(item.lockedCells?.[selectedYear]?.[mIdx]) || isMonthLockedForNonAdmin)
                             : false;
@@ -3722,9 +4494,15 @@ export default function PortalOutgoingsView({
                           ? formatMoney(parseMoney(rawCell, thousandsSeparator), 0, currencySymbol, thousandsSeparator)
                           : rawCell;
 
-                        const lockTooltip = category === "expenses" || isMonthLockedForNonAdmin
-                          ? "This month contains actuals and is locked."
-                          : "Contains synced or paid expenses. Only placeholder entries can be edited directly.";
+                        const lockTooltip = category === "expenses"
+                          ? (item._isReadOnlyCommissionRow || item.commissionExclusiveRow)
+                            ? "Managed automatically in Commissions"
+                            : item._isPhasedCommissionRow
+                              ? "Click Edit above to modify unphased forecast amounts, or click to view breakdown"
+                              : "This month contains actuals and is locked."
+                          : isMonthLockedForNonAdmin
+                            ? "This month contains actuals and is locked."
+                            : "Contains synced or paid expenses. Only placeholder entries can be edited directly.";
 
                         const isActiveCell = !isEditing && activeCell?.itemKey === itemKey && activeCell?.colIdx === colIdx;
                         const isInlineEditingCell = !isEditing && inlineContractorEdit?.itemKey === itemKey && inlineContractorEdit?.colIdx === colIdx;
@@ -3742,6 +4520,7 @@ export default function PortalOutgoingsView({
                           const periodYm = outgoingsData?.monthYms?.[selectedYear]?.[mIdx] || resolveContractorPeriodYm(mLabel);
                           const cCellKey = buildCellNoteKey(item.name, mLabel);
                           const cCellSum = getEntitySummary(cCellKey);
+                          const hasPendingSelectedBills = canManageContractors && selectedContractorBills.length > 0;
 
                           return (
                             <td
@@ -3752,14 +4531,26 @@ export default function PortalOutgoingsView({
                               data-sum-currency={currencySymbol}
                               data-sum-thousands={thousandsSeparator}
                               data-sum-decimals="0"
+                              onClick={(e) => {
+                                if (hasPendingSelectedBills) {
+                                  e.stopPropagation();
+                                  initiateMonthlyCellPlacement(item, periodYm, mLabel, monthBlocks, selectedContractorBills);
+                                }
+                              }}
+                              title={
+                                hasPendingSelectedBills
+                                  ? `Click to place ${selectedContractorBills.length} selected bill(s) into ${item.name} (${mLabel})`
+                                  : undefined
+                              }
                               style={{
                                 position: "relative",
                                 padding: "6px 4px",
                                 verticalAlign: "top",
                                 textAlign: "right",
                                 fontSize: "11px",
-                                background: isCellLocked ? "#f8fafc" : "#ffffff",
+                                background: hasPendingSelectedBills ? "#eff6ff" : isCellLocked ? "#f8fafc" : "#ffffff",
                                 borderRight: "1px solid #f1f5f9",
+                                cursor: hasPendingSelectedBills ? "copy" : undefined,
                               }}
                             >
                               <PulseNoteTrigger
@@ -3907,6 +4698,9 @@ export default function PortalOutgoingsView({
                           const cCellKey = buildCellNoteKey(item.name, mLabel);
                           const cCellSum = getEntitySummary(cCellKey);
                           const showFillHandle = !isReadOnly && !isInlineEditingCell && (isActiveCell || isFocusedEdit);
+                          const periodYm = outgoingsData?.monthYms?.[selectedYear]?.[mIdx] || resolveContractorPeriodYm(mLabel);
+                          const monthBlocks = optimisticBlocks[selectedYear]?.[itemKey]?.[mIdx] ?? item.monthlyBlocks?.[selectedYear]?.[mIdx] ?? [];
+                          const hasPendingSelectedBills = canManageContractors && selectedContractorBills.length > 0;
 
                           return (
                             <td
@@ -3920,8 +4714,13 @@ export default function PortalOutgoingsView({
                               data-sum-currency={currencySymbol}
                               data-sum-thousands={thousandsSeparator}
                               data-sum-decimals="0"
-                              onClick={() => {
+                              onClick={(e) => {
                                 if (isEditing || isInlineEditingCell) return;
+                                if (hasPendingSelectedBills) {
+                                  e.stopPropagation();
+                                  initiateMonthlyCellPlacement(item, periodYm, mLabel, monthBlocks, selectedContractorBills);
+                                  return;
+                                }
                                 const wasActive = isActiveCell;
                                 setActiveCell({ itemKey, colIdx });
                                 if (isReadOnly) {
@@ -3933,7 +4732,7 @@ export default function PortalOutgoingsView({
                                 }
                               }}
                               onDoubleClick={() => {
-                                if (isEditing) return;
+                                if (isEditing || hasPendingSelectedBills) return;
                                 if (isReadOnly || isCellLocked) {
                                   toggleRowExpand(itemKey || idx);
                                   return;
@@ -3949,13 +4748,15 @@ export default function PortalOutgoingsView({
                                 fontWeight: isDragTarget ? 700 : 400,
                                 background: isDragTarget
                                   ? "#dbeafe"
-                                  : isCellLocked
-                                    ? isActiveCell
-                                      ? "#e2e8f0"
-                                      : "#f8fafc"
-                                    : isActiveCell
-                                      ? "#eff6ff"
-                                      : "transparent",
+                                  : hasPendingSelectedBills
+                                    ? "#eff6ff"
+                                    : isCellLocked
+                                      ? isActiveCell
+                                        ? "#e2e8f0"
+                                        : "#f8fafc"
+                                      : isActiveCell
+                                        ? "#eff6ff"
+                                        : "transparent",
                                 boxShadow: isDragTarget
                                   ? "inset 0 0 0 1.5px #2563eb"
                                   : isActiveCell
@@ -3964,13 +4765,15 @@ export default function PortalOutgoingsView({
                                 outline: isCopiedBox && !isActiveCell ? "1.5px dashed #0047AB" : "none",
                                 outlineOffset: "-2px",
                                 color: isDragTarget ? "#1d4ed8" : isCellLocked ? "#64748b" : "#0f172a",
-                                cursor: isEditing && isCellLocked ? "not-allowed" : "pointer",
+                                cursor: hasPendingSelectedBills ? "copy" : (isEditing && isCellLocked ? "not-allowed" : "pointer"),
                                 verticalAlign: "top",
                                 whiteSpace: "nowrap",
                                 fontVariantNumeric: "tabular-nums",
                               }}
                               title={
-                                isEditing && isCellLocked
+                                hasPendingSelectedBills
+                                  ? `Click to place ${selectedContractorBills.length} selected bill(s) into ${item.name} (${mLabel})`
+                                  : isEditing && isCellLocked
                                   ? lockTooltip
                                   : isCellLocked
                                     ? isMonthLockedForNonAdmin
@@ -4171,14 +4974,23 @@ export default function PortalOutgoingsView({
                           contextMeta: { category, itemName: item.name, monthLabel: mLabel },
                         };
 
+                        const cellCommissionBreakdown = category === "expenses" && !isEditing
+                          ? buildExpenseCellCommissionBreakdown(item, mIdx)
+                          : null;
+                        const hasCommBreakdownInMonth = Boolean(
+                          cellCommissionBreakdown &&
+                          (
+                            (item._isPhasedCommissionRow && item._hasZeroNetActivityByMonth?.[mIdx]) ||
+                            (item._isEmployeeCommDisplayRow && Math.abs(cellNum) >= 0.005)
+                          )
+                        );
                         const isClickable = Boolean(
                           category === "expenses" &&
                           !isEditing &&
-                          isCellLocked &&
-                          val &&
-                          val !== "—" &&
-                          val !== "" &&
-                          Math.abs(parseMoney(val, thousandsSeparator)) >= 0.001
+                          (
+                            hasCommBreakdownInMonth ||
+                            (isCellLocked && val && val !== "—" && val !== "")
+                          )
                         );
                         const showFillHandle = !isReadOnly && !isInlineEditingCell && (isActiveCell || isFocusedEdit);
 
@@ -4207,6 +5019,7 @@ export default function PortalOutgoingsView({
                                   yearIndex: selectedYear,
                                   cellValue: val,
                                   outgoingsData,
+                                  commissionBreakdown: cellCommissionBreakdown,
                                 });
                                 setActivePopover({
                                   isOpen: true,
@@ -4215,7 +5028,7 @@ export default function PortalOutgoingsView({
                                   period: ddData.period,
                                   total: ddData.total,
                                   items: ddData.items || [],
-                                  sections: null,
+                                  sections: ddData.sections || null,
                                   isLoading: Boolean(isLoading),
                                   noteTarget: cellNoteTarget,
                                   _clickParams: {
@@ -4225,6 +5038,7 @@ export default function PortalOutgoingsView({
                                     selectedYear,
                                     val,
                                     rect,
+                                    commissionBreakdown: cellCommissionBreakdown,
                                   },
                                 });
                               } else if (wasActive && !isReadOnly && !isCellLocked) {
@@ -4450,7 +5264,167 @@ export default function PortalOutgoingsView({
                         {formatGBP(liveTotal)}
                       </td>
                     </tr>
-                  );
+                    {isRowPhasedExpanded &&
+                      item._subRows.map((sub, subIdx) => {
+                        const subBg = subIdx % 2 === 0 ? "#f8fafc" : "#fafcff";
+                        return (
+                          <tr
+                            key={`${itemKey}:comm_sub:${sub.id}`}
+                            data-testid={`expense-comm-subrow-${sub.id}`}
+                            style={{
+                              background: subBg,
+                              borderBottom: "1px solid #f1f5f9",
+                            }}
+                          >
+                            <td
+                              style={{
+                                padding: "4px 8px",
+                                paddingLeft: "26px",
+                                position: "sticky",
+                                left: 0,
+                                background: subBg,
+                                zIndex: 5,
+                                borderRight: "1px solid #e2e8f0",
+                                fontSize: "11px",
+                                color: "#0047AB",
+                                fontStyle: sub.isAdjustment ? "italic" : "normal",
+                                fontWeight: sub.isAdjustment ? 400 : 500,
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                              }}
+                              title={sub.label}
+                            >
+                              {sub.label}
+                            </td>
+                            {showDeliveryPct && <td />}
+                            {monthHeaders.map((subMonthLabel, mIdx) => {
+                              const subVal = Number(sub.monthlyNums?.[mIdx]) || 0;
+                              const isZeroSub = Math.abs(subVal) < 0.005;
+                              const subPopItems = Array.isArray(sub.monthlyPopoverItems?.[mIdx])
+                                ? sub.monthlyPopoverItems[mIdx]
+                                : [];
+                              const canClickSub = subPopItems.length > 0;
+                              return (
+                                <td
+                                  key={mIdx}
+                                  onClick={
+                                    canClickSub
+                                      ? (e) => {
+                                          const rect = e.currentTarget.getBoundingClientRect();
+                                          setActivePopover({
+                                            isOpen: true,
+                                            targetRect: rect,
+                                            title: `${item.name} — ${sub.label}`,
+                                            period: subMonthLabel,
+                                            total: subVal,
+                                            items: subPopItems,
+                                            sections: null,
+                                            isLoading: false,
+                                            noteTarget: null,
+                                            _clickParams: null,
+                                          });
+                                        }
+                                      : undefined
+                                  }
+                                  title={canClickSub ? `${subMonthLabel} — click to view breakdown` : undefined}
+                                  onMouseEnter={
+                                    canClickSub
+                                      ? (e) => {
+                                          e.currentTarget.style.filter = "brightness(0.92)";
+                                        }
+                                      : undefined
+                                  }
+                                  onMouseLeave={
+                                    canClickSub
+                                      ? (e) => {
+                                          e.currentTarget.style.filter = "none";
+                                        }
+                                      : undefined
+                                  }
+                                  style={{
+                                    padding: "4px 4px",
+                                    textAlign: "right",
+                                    fontSize: "10.5px",
+                                    fontStyle: sub.isAdjustment ? "italic" : "normal",
+                                    color: isZeroSub ? "rgba(0, 71, 171, 0.45)" : "#0047AB",
+                                    cursor: canClickSub ? "pointer" : "default",
+                                    textDecoration: canClickSub ? "underline dashed #94a3b8 1px" : "none",
+                                    textUnderlineOffset: "2px",
+                                    fontVariantNumeric: "tabular-nums",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  {formatGBP(subVal)}
+                                </td>
+                              );
+                            })}
+                            {(() => {
+                              const subTotPopItems = Array.isArray(sub.totalPopoverItems)
+                                ? sub.totalPopoverItems
+                                : [];
+                              const canClickSubTot = subTotPopItems.length > 0;
+                              const activeFyLabel = fyLabels?.[selectedYear] || `FY${selectedYear}`;
+                              return (
+                                <td
+                                  onClick={
+                                    canClickSubTot
+                                      ? (e) => {
+                                          const rect = e.currentTarget.getBoundingClientRect();
+                                          setActivePopover({
+                                            isOpen: true,
+                                            targetRect: rect,
+                                            title: `${item.name} — ${sub.label}`,
+                                            period: activeFyLabel,
+                                            total: sub.total || 0,
+                                            items: subTotPopItems,
+                                            sections: null,
+                                            isLoading: false,
+                                            noteTarget: null,
+                                            _clickParams: null,
+                                          });
+                                        }
+                                      : undefined
+                                  }
+                                  title={canClickSubTot ? `${activeFyLabel} — click to view breakdown` : undefined}
+                                  onMouseEnter={
+                                    canClickSubTot
+                                      ? (e) => {
+                                          e.currentTarget.style.filter = "brightness(0.92)";
+                                        }
+                                      : undefined
+                                  }
+                                  onMouseLeave={
+                                    canClickSubTot
+                                      ? (e) => {
+                                          e.currentTarget.style.filter = "none";
+                                        }
+                                      : undefined
+                                  }
+                                  style={{
+                                    padding: "4px 8px",
+                                    textAlign: "right",
+                                    fontSize: "10.5px",
+                                    fontWeight: 600,
+                                    fontStyle: sub.isAdjustment ? "italic" : "normal",
+                                    color: "#0047AB",
+                                    background: subBg,
+                                    cursor: canClickSubTot ? "pointer" : "default",
+                                    textDecoration: canClickSubTot ? "underline dashed #94a3b8 1px" : "none",
+                                    textUnderlineOffset: "2px",
+                                    fontVariantNumeric: "tabular-nums",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  {formatGBP(sub.total || 0)}
+                                </td>
+                              );
+                            })()}
+                          </tr>
+                        );
+                      })}
+                  </React.Fragment>
+                );
                 };
 
                 if (isGroupedContractors) {
@@ -4808,7 +5782,7 @@ export default function PortalOutgoingsView({
                   });
                 }
 
-                if (tableItems.length === 0 && !showMakingUpCosInTable) {
+                if (tableItems.length === 0 && !showMakingUpCosInTable && editSystemSummaryRows.length === 0) {
                   return (
                     <tr>
                       <td
@@ -4828,17 +5802,155 @@ export default function PortalOutgoingsView({
 
               {/* Making up CoS Row (non-editable, above Total) */}
               {showMakingUpCosInTable && (
+                <>
+                  <tr
+                    data-testid="portal-making-up-cos-row"
+                    style={{
+                      background: "#f8fafc",
+                      borderTop: "1.5px solid #cbd5e1",
+                      borderBottom: "1px solid #e2e8f0",
+                    }}
+                  >
+                    <td
+                      style={{
+                        padding: "7px 8px",
+                        position: "sticky",
+                        left: 0,
+                        background: "#f8fafc",
+                        zIndex: 5,
+                        borderRight: "1px solid #e2e8f0",
+                      }}
+                    >
+                      <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                        <span
+                          style={{
+                            fontWeight: 700,
+                            color: "#1e293b",
+                            fontSize: "11.5px",
+                            lineHeight: 1.25,
+                          }}
+                        >
+                          Making up CoS
+                        </span>
+                        <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                          <span style={{ fontSize: "10.5px", color: "#64748b", fontWeight: 500 }}>
+                            Target:
+                          </span>
+                          {canManageContractors ? (
+                            <MakingUpCosInlineTargetEditor
+                              clientId={clientId}
+                              clientName={clientName}
+                              targetPctLabel={makingUpCosRow.targetPctLabel}
+                              isReadOnly={isReadOnly}
+                              isSysAdmin={isSysAdmin}
+                              onUpdated={() => onRefresh?.()}
+                            />
+                          ) : (
+                            <span
+                              data-testid="making-up-cos-target-pct"
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                background: "#eff6ff",
+                                border: "1px solid #bfdbfe",
+                                borderRadius: "4px",
+                                padding: "0px 5px",
+                                fontSize: "10.5px",
+                                fontWeight: 700,
+                                color: "#1d4ed8",
+                                lineHeight: 1.4,
+                              }}
+                            >
+                              {makingUpCosRow.targetPctLabel}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </td>
+
+                    {showDeliveryPct && <td></td>}
+
+                    {monthHeaders.map((_, mIdx) => {
+                      const amt = makingUpCosRow.monthlyAmounts[mIdx] || 0;
+                      const isHardZero = Boolean(makingUpCosRow.hardZeroMonths[mIdx]);
+                      const isZeroAmt = Math.abs(amt) < 0.005;
+
+                      return (
+                        <td
+                          key={mIdx}
+                          data-sum-key={`out_making_up_cos:${selectedYear}:${mIdx}`}
+                          data-sum-value={amt}
+                          data-sum-currency={currencySymbol}
+                          data-sum-thousands={thousandsSeparator}
+                          data-sum-decimals="0"
+                          title={isHardZero ? "Set to zero for this month" : undefined}
+                          style={{
+                            padding: "7px 4px",
+                            textAlign: "right",
+                            fontSize: "11px",
+                            fontWeight: isZeroAmt ? 500 : 600,
+                            color: isHardZero || isZeroAmt ? "#94a3b8" : "#334155",
+                            fontVariantNumeric: "tabular-nums",
+                            cursor: "default",
+                          }}
+                        >
+                          {formatGBP(amt)}
+                        </td>
+                      );
+                    })}
+
+                    <td
+                      data-sum-key={`out_making_up_cos_tot:${selectedYear}`}
+                      data-sum-value={makingUpCosRow.fyTotal}
+                      data-sum-currency={currencySymbol}
+                      data-sum-thousands={thousandsSeparator}
+                      data-sum-decimals="0"
+                      style={{
+                        padding: "7px 8px",
+                        textAlign: "right",
+                        fontWeight: 700,
+                        fontSize: "11px",
+                        color: Math.abs(makingUpCosRow.fyTotal) < 0.005 ? "#94a3b8" : "#1e293b",
+                        background: "#f8fafc",
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {formatGBP(makingUpCosRow.fyTotal)}
+                    </td>
+                  </tr>
+                  {canManageContractors && makingUpCosRow.targetPct > 0 && (
+                    <MakingUpCosZeroMonthsTableRow
+                      clientId={clientId}
+                      clientName={clientName}
+                      showDeliveryPct={showDeliveryPct}
+                      months={monthHeaders.map((mLbl, mIdx) => ({
+                        label: mLbl,
+                        periodYm: outgoingsData?.monthYms?.[selectedYear]?.[mIdx] || resolveContractorPeriodYm(mLbl),
+                        isZeroed: Boolean(makingUpCosRow?.hardZeroMonths?.[mIdx]),
+                        isReconciled: Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]),
+                      }))}
+                      isReadOnly={isReadOnly}
+                      isSysAdmin={isSysAdmin}
+                      onUpdated={() => onRefresh?.()}
+                    />
+                  )}
+                </>
+              )}
+
+              {/* Read-only commission system summary rows in Edit mode (invariant Total) */}
+              {editSystemSummaryRows.map((sr) => (
                 <tr
-                  data-testid="portal-making-up-cos-row"
+                  key={sr.id}
+                  data-testid={`expense-edit-sys-row-${sr.id}`}
                   style={{
                     background: "#f8fafc",
-                    borderTop: "1.5px solid #cbd5e1",
+                    borderTop: "1px solid #cbd5e1",
                     borderBottom: "1px solid #e2e8f0",
                   }}
                 >
                   <td
                     style={{
-                      padding: "7px 8px",
+                      padding: "6px 8px",
                       position: "sticky",
                       left: 0,
                       background: "#f8fafc",
@@ -4846,96 +5958,82 @@ export default function PortalOutgoingsView({
                       borderRight: "1px solid #e2e8f0",
                     }}
                   >
-                    <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                       <span
                         style={{
-                          fontWeight: 700,
-                          color: "#1e293b",
+                          fontWeight: 600,
+                          color: "#334155",
                           fontSize: "11.5px",
-                          lineHeight: 1.25,
+                          fontStyle: sr.isAdjustment ? "italic" : "normal",
                         }}
                       >
-                        Making up CoS
+                        {sr.label}
                       </span>
-                      <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                        <span style={{ fontSize: "10.5px", color: "#64748b", fontWeight: 500 }}>
-                          Target:
-                        </span>
-                        <span
-                          data-testid="making-up-cos-target-pct"
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            background: "#eff6ff",
-                            border: "1px solid #bfdbfe",
-                            borderRadius: "4px",
-                            padding: "0px 5px",
-                            fontSize: "10.5px",
-                            fontWeight: 700,
-                            color: "#1d4ed8",
-                            lineHeight: 1.4,
-                          }}
-                        >
-                          {makingUpCosRow.targetPctLabel}
-                        </span>
-                      </div>
+                      <span
+                        style={{
+                          fontSize: "9.5px",
+                          fontWeight: 600,
+                          color: "#3730a3",
+                          background: "#eef2ff",
+                          border: "1px solid #c7d2fe",
+                          borderRadius: "999px",
+                          padding: "0px 6px",
+                        }}
+                      >
+                        From commissions
+                      </span>
                     </div>
                   </td>
-
-                  {showDeliveryPct && <td></td>}
-
+                  {showDeliveryPct && <td />}
                   {monthHeaders.map((_, mIdx) => {
-                    const amt = makingUpCosRow.monthlyAmounts[mIdx] || 0;
-                    const isHardZero = Boolean(makingUpCosRow.hardZeroMonths[mIdx]);
+                    const amt = Number(sr.monthlyNums?.[mIdx]) || 0;
                     const isZeroAmt = Math.abs(amt) < 0.005;
-
                     return (
                       <td
                         key={mIdx}
-                        data-sum-key={`out_making_up_cos:${selectedYear}:${mIdx}`}
+                        data-sum-key={`out_edit_sys:${sr.id}:${selectedYear}:${mIdx}`}
                         data-sum-value={amt}
                         data-sum-currency={currencySymbol}
                         data-sum-thousands={thousandsSeparator}
                         data-sum-decimals="0"
-                        title={isHardZero ? "Set to zero for this month" : undefined}
                         style={{
-                          padding: "7px 4px",
+                          padding: "6px 4px",
                           textAlign: "right",
                           fontSize: "11px",
-                          fontWeight: isZeroAmt ? 500 : 600,
-                          color: isHardZero || isZeroAmt ? "#94a3b8" : "#334155",
+                          fontWeight: isZeroAmt ? 400 : 600,
+                          fontStyle: sr.isAdjustment ? "italic" : "normal",
+                          color: isZeroAmt ? "#94a3b8" : "#334155",
                           fontVariantNumeric: "tabular-nums",
-                          cursor: "default",
                         }}
                       >
                         {formatGBP(amt)}
                       </td>
                     );
                   })}
-
                   <td
-                    data-sum-key={`out_making_up_cos_tot:${selectedYear}`}
-                    data-sum-value={makingUpCosRow.fyTotal}
+                    data-sum-key={`out_edit_sys_tot:${sr.id}:${selectedYear}`}
+                    data-sum-value={sr.total || 0}
                     data-sum-currency={currencySymbol}
                     data-sum-thousands={thousandsSeparator}
                     data-sum-decimals="0"
                     style={{
-                      padding: "7px 8px",
+                      padding: "6px 8px",
                       textAlign: "right",
                       fontWeight: 700,
                       fontSize: "11px",
-                      color: Math.abs(makingUpCosRow.fyTotal) < 0.005 ? "#94a3b8" : "#1e293b",
+                      fontStyle: sr.isAdjustment ? "italic" : "normal",
+                      color: Math.abs(sr.total || 0) < 0.005 ? "#94a3b8" : "#1e293b",
                       background: "#f8fafc",
                       fontVariantNumeric: "tabular-nums",
                     }}
                   >
-                    {formatGBP(makingUpCosRow.fyTotal)}
+                    {formatGBP(sr.total || 0)}
                   </td>
                 </tr>
-              )}
+              ))}
 
               {/* Total Row */}
-              {showTotalRow && (tableItems.length > 0 || showMakingUpCosInTable) && (
+              {showTotalRow && (tableItems.length > 0 || showMakingUpCosInTable || editSystemSummaryRows.length > 0) && (
                 <tr
                   style={{
                     background: "#f8fafc",
@@ -4961,7 +6059,7 @@ export default function PortalOutgoingsView({
 
                   {showDeliveryPct && <td></td>}
 
-                  {monthHeaders.map((_, mIdx) => {
+                  {monthHeaders.map((mLabel, mIdx) => {
                     const colTotal =
                       tableItems.reduce((sum, item, idx) => {
                         const itemKey = getOutgoingItemKey(item, idx);
@@ -4969,7 +6067,17 @@ export default function PortalOutgoingsView({
                         const origAllocs = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
                         const val = isEditing ? (editValues[itemKey]?.[mIdx] ?? origAllocs[mIdx]) : origAllocs[mIdx];
                         return sum + parseMoney(val, thousandsSeparator);
-                      }, 0) + (showMakingUpCosInTable ? (makingUpCosRow.monthlyAmounts[mIdx] || 0) : 0);
+                      }, 0) +
+                      (showMakingUpCosInTable ? (makingUpCosRow.monthlyAmounts[mIdx] || 0) : 0) +
+                      editSystemSummaryRows.reduce((s, sr) => s + (Number(sr.monthlyNums?.[mIdx]) || 0), 0);
+
+                    const isSectionTotalClickable = Boolean(
+                      category === "expenses" &&
+                      !isEditing &&
+                      tableItems.length > 0 &&
+                      (outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx] ||
+                        tableItems.some((it) => it._isPhasedCommissionRow || it._isEmployeeCommDisplayRow))
+                    );
 
                     return (
                       <td
@@ -4979,12 +6087,54 @@ export default function PortalOutgoingsView({
                         data-sum-currency={currencySymbol}
                         data-sum-thousands={thousandsSeparator}
                         data-sum-decimals="0"
+                        onClick={(e) => {
+                          if (!isSectionTotalClickable) return;
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const combinedItems = [];
+                          tableItems.forEach((it, idx) => {
+                            const itemKey = getOutgoingItemKey(it, idx);
+                            const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
+                            const origAllocs = optAllocs || it.allocations?.[selectedYear] || it.monthlyAllocations || [];
+                            const cVal = origAllocs[mIdx] ?? `${currencySymbol}0`;
+                            const dd = buildExpenseCategoryDeepDiveData({
+                              categoryName: it.name,
+                              periodLabel: mLabel,
+                              monthIndex: mIdx,
+                              yearIndex: selectedYear,
+                              cellValue: cVal,
+                              outgoingsData,
+                              commissionBreakdown: buildExpenseCellCommissionBreakdown(it, mIdx),
+                            });
+                            (dd?.items || []).forEach((tx) => {
+                              combinedItems.push({
+                                ...tx,
+                                category: it.name,
+                                supplier: tx.supplier ? `${it.name} · ${tx.supplier}` : it.name,
+                              });
+                            });
+                          });
+                          setActivePopover({
+                            isOpen: true,
+                            targetRect: rect,
+                            title: `${topLeftLabel || "Expenses"} total`,
+                            period: mLabel,
+                            total: colTotal,
+                            items: combinedItems,
+                            sections: null,
+                            isLoading: Boolean(isLoading),
+                            noteTarget: null,
+                          });
+                        }}
+                        title={isSectionTotalClickable ? `${mLabel} — click to view all ${String(topLeftLabel || "section").toLowerCase()} transactions` : undefined}
                         style={{
                           padding: "8px 4px",
                           textAlign: "right",
                           color: "#0047AB",
                           fontWeight: 700,
                           fontSize: "11px",
+                          cursor: isSectionTotalClickable ? "pointer" : "default",
+                          textDecoration: isSectionTotalClickable ? "underline dashed #94a3b8 1px" : "none",
+                          textUnderlineOffset: "2px",
                         }}
                       >
                         {formatGBP(colTotal)}
@@ -5020,56 +6170,100 @@ export default function PortalOutgoingsView({
 
   const renderContractorsSwitcher = () => (
     <div
-      className="portal-contractors-switcher"
-      role="tablist"
-      aria-label="Contractors view"
       style={{
-        display: "inline-flex",
+        display: "flex",
         alignItems: "center",
-        gap: "4px",
-        background: "#f1f5f9",
-        border: "1px solid #cbd5e1",
-        borderRadius: "8px",
-        padding: "3px",
+        justifyContent: "space-between",
+        flexWrap: "wrap",
+        gap: "10px",
+        width: "100%",
       }}
     >
-      {[
-        { id: "monthly", label: "Monthly contractors" },
-        { id: "jobs", label: "Job-based contractors" },
-      ].map((opt) => {
-        const active = effectiveContractorsSubMode === opt.id;
-        return (
-          <button
-            key={opt.id}
-            type="button"
-            role="tab"
-            aria-selected={active}
-            onClick={() => {
-              if (opt.id === "jobs" && isEditing) {
-                handleCancelEdit();
-              }
-              setContractorsSubMode(opt.id);
-            }}
-            style={{
-              border: "none",
-              borderRadius: "6px",
-              padding: "5px 12px",
-              fontSize: "12.5px",
-              fontWeight: active ? 700 : 600,
-              color: active ? "#ffffff" : "#475569",
-              background: active ? "#0047AB" : "transparent",
-              cursor: "pointer",
-              boxShadow: active ? "0 1px 2px rgba(0, 71, 171, 0.18)" : "none",
-              whiteSpace: "nowrap",
-              fontFamily: "inherit",
-            }}
-          >
-            {opt.label}
-          </button>
-        );
-      })}
+      <div
+        className="portal-contractors-switcher"
+        role="tablist"
+        aria-label="Contractors view"
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "4px",
+          background: "#f1f5f9",
+          border: "1px solid #cbd5e1",
+          borderRadius: "9px",
+          padding: "4px",
+        }}
+      >
+        {[
+          { id: "monthly", label: "Monthly contractors" },
+          { id: "jobs", label: "Job-based contractors" },
+        ].map((opt) => {
+          const active = effectiveContractorsSubMode === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => {
+                if (opt.id === "jobs" && isEditing) {
+                  handleCancelEdit();
+                }
+                contractorsSubModeExplicitRef.current = true;
+                setContractorsSubModeExplicit(true);
+                setContractorsSubMode(opt.id);
+              }}
+              style={{
+                border: "none",
+                borderRadius: "6px",
+                padding: "7px 16px",
+                fontSize: "14px",
+                lineHeight: 1.25,
+                fontWeight: active ? 700 : 600,
+                color: active ? "#ffffff" : "#475569",
+                background: active ? "#0047AB" : "transparent",
+                cursor: "pointer",
+                boxShadow: active ? "0 1px 2px rgba(0, 71, 171, 0.18)" : "none",
+                whiteSpace: "nowrap",
+                fontFamily: "inherit",
+              }}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {canManageContractors && unassignedContractorBills.length > 0 && (
+        <UnassignedAssignButton
+          domain="contractors"
+          count={unassignedContractorBills.length}
+          netTotal={unassignedContractorBillsNetTotal}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+          onClick={() => setUnassignedContractorModalOpen(true)}
+        />
+      )}
     </div>
   );
+
+  const renderDirectCostsSwitcherSlot = () =>
+    showContractorsSwitcher
+      ? renderContractorsSwitcher()
+      : canManageContractors && unassignedContractorBills.length > 0
+        ? (
+          <div style={{ display: "flex", justifyContent: "flex-end", width: "100%" }}>
+            <UnassignedAssignButton
+              domain="contractors"
+              count={unassignedContractorBills.length}
+              netTotal={unassignedContractorBillsNetTotal}
+              currencySymbol={currencySymbol}
+              thousandsSeparator={thousandsSeparator}
+              onClick={() => setUnassignedContractorModalOpen(true)}
+            />
+          </div>
+        )
+        : null;
 
   const renderFySelector = () => (
     <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
@@ -5191,81 +6385,9 @@ export default function PortalOutgoingsView({
       )}
 
       {/* Action Bar */}
-      <div
-        className="portal-page-header"
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: "8px",
-          padding: embedded ? "0.25rem 0 0" : "0.25rem 0",
-          ...(embedded ? { borderTop: "1px solid #e2e8f0", paddingTop: "1rem" } : {}),
-        }}
-      >
-        <div
-          className="portal-title-row"
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "8px 12px",
-            width: "100%",
-          }}
-        >
-          {embedded ? (
-            <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-              <h3 style={{ margin: 0, fontSize: "1.15rem", fontWeight: 700, color: "#0047AB" }}>
-                {sectionTitle || pageTitle}
-              </h3>
-              <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedYear((prev) => Math.max(1, prev - 1));
-                    setIsEditing(false);
-                    setActiveCell(null);
-                    setCopiedCell(null);
-                    setDragRange(null);
-                    inlineContractorEditRef.current = null;
-                    setInlineContractorEdit(null);
-                  }}
-                  disabled={selectedYear <= 1}
-                  aria-label="Previous year"
-                  title="Previous year"
-                  style={{ width: "24px", height: "24px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear > 1 ? "#0047AB" : "#94a3b8", cursor: selectedYear > 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-                >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
-                </button>
-                <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
-                  {fyLabels[selectedYear]}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedYear((prev) => Math.min(maxOutgoingsYear, prev + 1));
-                    setIsEditing(false);
-                    setActiveCell(null);
-                    setCopiedCell(null);
-                    setDragRange(null);
-                    inlineContractorEditRef.current = null;
-                    setInlineContractorEdit(null);
-                  }}
-                  disabled={selectedYear >= maxOutgoingsYear}
-                  aria-label="Next year"
-                  title="Next year"
-                  style={{ width: "24px", height: "24px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < maxOutgoingsYear ? "#0047AB" : "#94a3b8", cursor: selectedYear < maxOutgoingsYear ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-                >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
-                </button>
-              </div>
-            </div>
-          ) : (
-            <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
-              {pageTitle}
-            </h2>
-          )}
-
-          {/* Controls */}
+      {(() => {
+        if (isModalOverlay) return null;
+        const toolbarControlsJsx = (
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
             {!isReadOnly && showMonthlyContractorsSection && pendingDirectSavesCount > 0 && (
               <span
@@ -5536,8 +6658,97 @@ export default function PortalOutgoingsView({
               </button>
             )}
           </div>
+        );
+
+        if (!embedded && pmaHeaderActionsEl) {
+          return createPortal(toolbarControlsJsx, pmaHeaderActionsEl);
+        }
+
+        return (
+      <div
+        className="portal-page-header"
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: "8px",
+          padding: embedded ? "0.25rem 0 0" : "0.25rem 0",
+          ...(embedded ? { borderTop: "1px solid #e2e8f0", paddingTop: "1rem" } : {}),
+        }}
+      >
+        <div
+          className="portal-title-row"
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px 12px",
+            width: "100%",
+          }}
+        >
+          {embedded ? (
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+              <h3 style={{ margin: 0, fontSize: "1.15rem", fontWeight: 700, color: "#0047AB" }}>
+                {sectionTitle || pageTitle}
+              </h3>
+              {controlledSelectedYear === null || controlledSelectedYear === undefined ? (
+                <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedYear((prev) => Math.max(1, prev - 1));
+                      setIsEditing(false);
+                      setActiveCell(null);
+                      setCopiedCell(null);
+                      setDragRange(null);
+                      inlineContractorEditRef.current = null;
+                      setInlineContractorEdit(null);
+                    }}
+                    disabled={selectedYear <= 1}
+                    aria-label="Previous year"
+                    title="Previous year"
+                    style={{ width: "24px", height: "24px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear > 1 ? "#0047AB" : "#94a3b8", cursor: selectedYear > 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
+                  </button>
+                  <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+                    {fyLabels[selectedYear]}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedYear((prev) => Math.min(maxOutgoingsYear, prev + 1));
+                      setIsEditing(false);
+                      setActiveCell(null);
+                      setCopiedCell(null);
+                      setDragRange(null);
+                      inlineContractorEditRef.current = null;
+                      setInlineContractorEdit(null);
+                    }}
+                    disabled={selectedYear >= maxOutgoingsYear}
+                    aria-label="Next year"
+                    title="Next year"
+                    style={{ width: "24px", height: "24px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < maxOutgoingsYear ? "#0047AB" : "#94a3b8", cursor: selectedYear < maxOutgoingsYear ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : surface === "pma" ? (
+            <div />
+          ) : (
+            <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
+              {pageTitle}
+            </h2>
+          )}
+
+          {/* Controls */}
+          {toolbarControlsJsx}
         </div>
       </div>
+        );
+      })()}
 
       {/* Main Table(s) */}
       <div style={{ position: "relative", width: "100%", display: "flex", alignItems: "center" }}>
@@ -5545,7 +6756,9 @@ export default function PortalOutgoingsView({
         <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem", width: "100%" }}>
           {category === "expenses" ? (
             <>
-              {expensesKpis && (
+              {showKpis && (
+                <>
+                  {expensesKpis && (
                 <div
                   className="portal-kpi-grid"
                   style={{
@@ -5562,29 +6775,29 @@ export default function PortalOutgoingsView({
                       border: "1px solid #e2e8f0",
                       borderRadius: "10px",
                       padding: "10px 14px",
-                      minHeight: "96px",
                       boxSizing: "border-box",
                       boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
                       display: "flex",
                       flexDirection: "column",
                       gap: "2px",
+                      minWidth: 0,
                     }}
                   >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         Overheads this month
                       </span>
-                      <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                      <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                         {expensesKpis.thisMonth.label || "Current month"}
                       </span>
                     </div>
-                    <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15 }}>
+                    <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {formatGBP(expensesKpis.thisMonth.netAmount)}
                       <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                         excl. VAT
                       </span>
                     </div>
-                    <div style={{ fontSize: "12px", color: "#64748b" }}>
+                    <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {expensesKpis.thisMonth.inWindow ? (
                         <>
                           {expensesKpis.thisMonth.activeCount}{" "}
@@ -5595,29 +6808,6 @@ export default function PortalOutgoingsView({
                         "Outside schedule window"
                       )}
                     </div>
-                    {expensesKpis.thisMonth.inWindow && expensesKpis.thisMonth.prevMonthInWindow && (
-                      <div
-                        style={{
-                          fontSize: "11.5px",
-                          marginTop: "2px",
-                          fontWeight: 600,
-                          color:
-                            Math.abs(expensesKpis.thisMonth.deltaVsPrevNet) < 0.5
-                              ? "#64748b"
-                              : expensesKpis.thisMonth.deltaVsPrevNet > 0
-                                ? "#b91c1c"
-                                : "#15803d",
-                        }}
-                      >
-                        {Math.abs(expensesKpis.thisMonth.deltaVsPrevNet) < 0.5
-                          ? `Flat vs ${expensesKpis.thisMonth.prevMonthLabel || "last month"}`
-                          : `${expensesKpis.thisMonth.deltaVsPrevNet > 0 ? "+" : "-"}${formatGBP(Math.abs(expensesKpis.thisMonth.deltaVsPrevNet))}${
-                            expensesKpis.thisMonth.deltaVsPrevPct !== null
-                              ? ` (${expensesKpis.thisMonth.deltaVsPrevPct > 0 ? "+" : ""}${expensesKpis.thisMonth.deltaVsPrevPct}%)`
-                              : ""
-                          } vs ${expensesKpis.thisMonth.prevMonthLabel || "last month"}`}
-                      </div>
-                    )}
                   </div>
 
                   {/* Card 2: Next month overheads */}
@@ -5628,29 +6818,29 @@ export default function PortalOutgoingsView({
                       border: "1px solid #e2e8f0",
                       borderRadius: "10px",
                       padding: "10px 14px",
-                      minHeight: "96px",
                       boxSizing: "border-box",
                       boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
                       display: "flex",
                       flexDirection: "column",
                       gap: "2px",
+                      minWidth: 0,
                     }}
                   >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         Next month overheads
                       </span>
-                      <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                      <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                         {expensesKpis.nextMonth.label || "Next month"}
                       </span>
                     </div>
-                    <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
+                    <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {formatGBP(expensesKpis.nextMonth.netAmount)}
                       <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                         excl. VAT
                       </span>
                     </div>
-                    <div style={{ fontSize: "12px", color: "#64748b" }}>
+                    <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {expensesKpis.nextMonth.inWindow ? (
                         <>
                           {expensesKpis.nextMonth.activeCount}{" "}
@@ -5661,29 +6851,6 @@ export default function PortalOutgoingsView({
                         "Outside schedule window"
                       )}
                     </div>
-                    {expensesKpis.thisMonth.inWindow && expensesKpis.nextMonth.inWindow && (
-                      <div
-                        style={{
-                          fontSize: "11.5px",
-                          marginTop: "2px",
-                          fontWeight: 600,
-                          color:
-                            Math.abs(expensesKpis.nextMonth.deltaNet) < 0.5
-                              ? "#64748b"
-                              : expensesKpis.nextMonth.deltaNet > 0
-                                ? "#b91c1c"
-                                : "#15803d",
-                        }}
-                      >
-                        {Math.abs(expensesKpis.nextMonth.deltaNet) < 0.5
-                          ? `Flat vs ${expensesKpis.thisMonth.label || "this month"}`
-                          : `${expensesKpis.nextMonth.deltaNet > 0 ? "+" : "-"}${formatGBP(Math.abs(expensesKpis.nextMonth.deltaNet))}${
-                            expensesKpis.nextMonth.deltaPct !== null
-                              ? ` (${expensesKpis.nextMonth.deltaPct > 0 ? "+" : ""}${expensesKpis.nextMonth.deltaPct}%)`
-                              : ""
-                          } vs ${expensesKpis.thisMonth.label || "this month"}`}
-                      </div>
-                    )}
                   </div>
 
                   {/* Card 3: Selected FY overheads */}
@@ -5694,35 +6861,34 @@ export default function PortalOutgoingsView({
                       border: "1px solid #e2e8f0",
                       borderRadius: "10px",
                       padding: "10px 14px",
-                      minHeight: "96px",
                       boxSizing: "border-box",
                       boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
                       display: "flex",
                       flexDirection: "column",
                       gap: "2px",
+                      minWidth: 0,
                     }}
                   >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         Selected FY overheads
                       </span>
-                      <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600 }}>
+                      <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
                         {expensesKpis.selectedFy.fyLabel}
                       </span>
                     </div>
-                    <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
+                    <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {formatGBP(expensesKpis.selectedFy.netAmount)}
                       <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                         excl. VAT
                       </span>
                     </div>
-                    <div style={{ fontSize: "12px", color: "#64748b" }}>
+                    <div
+                      title={`${formatGBP(expensesKpis.selectedFy.actualsNet)} actuals · ${formatGBP(expensesKpis.selectedFy.forecastNet)} forecast remaining`}
+                      style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+                    >
                       Avg {formatGBP(expensesKpis.selectedFy.avgMonthlyNet)} / month ·{" "}
                       {formatGBP(expensesKpis.selectedFy.grossAmount)} incl. VAT
-                    </div>
-                    <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
-                      {formatGBP(expensesKpis.selectedFy.actualsNet)} actuals ·{" "}
-                      {formatGBP(expensesKpis.selectedFy.forecastNet)} forecast remaining
                     </div>
                   </div>
 
@@ -5734,7 +6900,6 @@ export default function PortalOutgoingsView({
                       border: "1px solid #e2e8f0",
                       borderRadius: "10px",
                       padding: "10px 14px",
-                      minHeight: "96px",
                       boxSizing: "border-box",
                       boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
                       display: "flex",
@@ -5743,15 +6908,15 @@ export default function PortalOutgoingsView({
                       minWidth: 0,
                     }}
                   >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         Largest overhead category
                       </span>
-                      <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                      <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                         {expensesKpis.largestCategory.fyLabel}
                       </span>
                     </div>
-                    <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15 }}>
+                    <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {formatGBP(expensesKpis.largestCategory.netAmount)}
                       {expensesKpis.largestCategory.hasData && (
                         <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
@@ -5760,11 +6925,16 @@ export default function PortalOutgoingsView({
                       )}
                     </div>
                     <div
-                      title={expensesKpis.largestCategory.name || undefined}
+                      title={
+                        expensesKpis.largestCategory.hasData
+                          ? `${expensesKpis.largestCategory.name} · Avg ${formatGBP(expensesKpis.largestCategory.avgMonthlyNet)} / month · ${expensesKpis.largestCategory.activeCategoryCount} active`
+                          : undefined
+                      }
                       style={{
                         fontSize: "12px",
-                        fontWeight: 700,
+                        fontWeight: 600,
                         color: expensesKpis.largestCategory.hasData ? "#0f172a" : "#64748b",
+                        lineHeight: "16px",
                         whiteSpace: "nowrap",
                         overflow: "hidden",
                         textOverflow: "ellipsis",
@@ -5774,13 +6944,10 @@ export default function PortalOutgoingsView({
                         ? expensesKpis.largestCategory.name
                         : "No overheads recorded"}
                     </div>
-                    <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
-                      {expensesKpis.largestCategory.hasData
-                        ? `Avg ${formatGBP(expensesKpis.largestCategory.avgMonthlyNet)} / month · ${expensesKpis.largestCategory.activeCategoryCount} active ${expensesKpis.largestCategory.activeCategoryCount === 1 ? "category" : "categories"}`
-                        : "0 active categories"}
-                    </div>
                   </div>
                 </div>
+                  )}
+                </>
               )}
               <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", width: "100%" }}>
                 {/* Row directly above expenses table: FY selector + Show unused (left) & Add new expense category (right) */}
@@ -5802,6 +6969,15 @@ export default function PortalOutgoingsView({
 
                   {!isReadOnly && (
                     <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      <ExpensesPowerToolbarButtons
+                        canManageExpenses={canManageExpenses}
+                        isSaving={isSaving || bulkCopySaving}
+                        onOpenCopyModal={() => openCopyModalWithOverrides()}
+                        onOpenImportModal={() => {
+                          loadPmaExpenses(false);
+                          setImportSpreadsheetOpen(true);
+                        }}
+                      />
                       <button
                         type="button"
                         onClick={() => setShowAddExpenseModal(true)}
@@ -5829,7 +7005,35 @@ export default function PortalOutgoingsView({
                   )}
                 </div>
 
-                {visibleItemsList.length === 0 && unusedMasterItems.length > 0 && !showUnusedItems && (
+                {canManageExpenses && effectiveExpensesPayload && (
+                  <ExpensesEmptyFyQuickBanner
+                    canManageExpenses={canManageExpenses}
+                    expensesData={effectiveExpensesPayload}
+                    budgetExpensesData={budgetExpensesData}
+                    selectedFyIdx={Math.max(0, selectedYear - 1)}
+                    clientId={clientId}
+                    clientName={clientName}
+                    currencySymbol={currencySymbol}
+                    thousandsSeparator={thousandsSeparator}
+                    optimisticFyVis={optimisticFyVis}
+                    togglingVisKey={togglingVisKey}
+                    saving={isSaving || bulkCopySaving}
+                    onSetFyVisibility={(itemsToPin, vis) => {
+                      const mapped = (itemsToPin || []).map((it) => ({
+                        outgoingItemUuid: it.outgoingItemUuid || null,
+                        name: it.category || it.name || "",
+                      }));
+                      return handleSetPortalFyVisibility(mapped, vis);
+                    }}
+                    onOpenCopyModal={(overrides) => openCopyModalWithOverrides(overrides)}
+                    onExecuteBulkCopy={(plan, label, fyIdx) => executeBulkCopyBatch(plan, label, fyIdx)}
+                    onOpenImportModal={() => {
+                      loadPmaExpenses(false);
+                      setImportSpreadsheetOpen(true);
+                    }}
+                  />
+                )}
+                {visibleItemsList.length === 0 && deliveryExpenses.length === 0 && nonDeliveryExpenses.length === 0 && unusedMasterItems.length > 0 && !showUnusedItems && (
                   <div
                     style={{
                       background: "#eff6ff",
@@ -5914,7 +7118,29 @@ export default function PortalOutgoingsView({
               </div>
             </>
           ) : category === "contractors" ? (
-            effectiveContractorsSubMode === "jobs" ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%" }}>
+              {canManageContractors && (
+                <UnassignedItemsModal
+                  isOpen={unassignedContractorModalOpen}
+                  domain="contractors"
+                  items={unassignedContractorBills}
+                  jobsById={directCostsJobsById}
+                  monthlyContractors={directCostsData?.monthlyContractors || itemsList.filter((c) => !isContractorCategoryHeader(c))}
+                  availableContractorMonths={directCostsData?.availableContractorMonths || availableContractorMonthsForModal}
+                  clientId={clientId}
+                  clientName={clientName}
+                  currencySymbol={currencySymbol}
+                  thousandsSeparator={thousandsSeparator}
+                  isLoading={loadingDirectCosts}
+                  isSysAdmin={isSysAdmin}
+                  onClose={() => setUnassignedContractorModalOpen(false)}
+                  onOpenItemDetails={(bill) => setTrayDetailItemId(bill.id)}
+                  onMutated={async () => {
+                    await Promise.all([onRefresh?.(), onRefreshDirectCosts?.()]);
+                  }}
+                />
+              )}
+            {effectiveContractorsSubMode === "jobs" ? (
               waitingForInitialDirectCostsCheck && !directCostsData ? (
                 <PortalTableSkeleton title="Job-based contractors" columns={8} />
               ) : (
@@ -5923,8 +7149,9 @@ export default function PortalOutgoingsView({
                   isStackedBelowMonthly={false}
                   hideHeaderActions={true}
                   hideTitleBar={true}
+                  hideEmbeddedInboxTray={true}
                   preserveContractorsModeParam={showContractorsSwitcher}
-                  switcherSlot={showContractorsSwitcher ? renderContractorsSwitcher() : null}
+                  switcherSlot={renderDirectCostsSwitcherSlot()}
                   rightActionsSlot={!isReadOnly ? renderAddContractorButton() : null}
                   csvExportRef={jobCsvExportRef}
                   clientName={clientName}
@@ -5939,12 +7166,16 @@ export default function PortalOutgoingsView({
                   onNavigateToJob={onNavigateToJob}
                   isReadOnly={isReadOnly}
                   isAdmin={isAdmin}
+                  user={user}
+                  syncUrl={surface === "portal"}
+                  useViewportTop={surface === "pma"}
+                  viewInJobsLabel={surface === "pma" ? "Open job" : "View in jobs →"}
                   showKpis={showKpis}
                 />
               )
             ) : showMonthlyContractorsSection ? (
               <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-                {monthlyKpis && (
+                {showKpis && monthlyKpis && (
                   <div
                     className="portal-kpi-grid"
                     style={{
@@ -5961,29 +7192,36 @@ export default function PortalOutgoingsView({
                         border: "1px solid #e2e8f0",
                         borderRadius: "10px",
                         padding: "10px 14px",
-                        minHeight: "96px",
                         boxSizing: "border-box",
                         boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
                         display: "flex",
                         flexDirection: "column",
                         gap: "2px",
+                        minWidth: 0,
                       }}
                     >
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                           Costs this month
                         </span>
-                        <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                        <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                           {monthlyKpis.thisMonth.label || "Current month"}
                         </span>
                       </div>
-                      <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15 }}>
+                      <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         {formatGBP(monthlyKpis.thisMonth.netAmount)}
                         <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                           excl. VAT
                         </span>
                       </div>
-                      <div style={{ fontSize: "12px", color: "#64748b" }}>
+                      <div
+                        title={
+                          monthlyKpis.thisMonth.inWindow
+                            ? `${formatGBP(monthlyKpis.thisMonth.billedNet)} billed · ${formatGBP(monthlyKpis.thisMonth.placeholderNet)} placeholder · ${formatGBP(monthlyKpis.thisMonth.grossAmount)} incl. VAT`
+                            : undefined
+                        }
+                        style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+                      >
                         {monthlyKpis.thisMonth.inWindow ? (
                           <>
                             {monthlyKpis.thisMonth.activeCount}{" "}
@@ -5994,12 +7232,6 @@ export default function PortalOutgoingsView({
                           "Outside schedule window"
                         )}
                       </div>
-                      {monthlyKpis.thisMonth.inWindow && (
-                        <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
-                          {formatGBP(monthlyKpis.thisMonth.billedNet)} billed ·{" "}
-                          {formatGBP(monthlyKpis.thisMonth.placeholderNet)} placeholder
-                        </div>
-                      )}
                     </div>
 
                     {/* Card 2: Next month forecast */}
@@ -6010,29 +7242,29 @@ export default function PortalOutgoingsView({
                         border: "1px solid #e2e8f0",
                         borderRadius: "10px",
                         padding: "10px 14px",
-                        minHeight: "96px",
                         boxSizing: "border-box",
                         boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
                         display: "flex",
                         flexDirection: "column",
                         gap: "2px",
+                        minWidth: 0,
                       }}
                     >
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                           Next month forecast
                         </span>
-                        <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                        <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                           {monthlyKpis.nextMonth.label || "Next month"}
                         </span>
                       </div>
-                      <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
+                      <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         {formatGBP(monthlyKpis.nextMonth.netAmount)}
                         <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                           excl. VAT
                         </span>
                       </div>
-                      <div style={{ fontSize: "12px", color: "#64748b" }}>
+                      <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         {monthlyKpis.nextMonth.inWindow ? (
                           <>
                             {monthlyKpis.nextMonth.activeCount}{" "}
@@ -6043,29 +7275,6 @@ export default function PortalOutgoingsView({
                           "Outside schedule window"
                         )}
                       </div>
-                      {monthlyKpis.thisMonth.inWindow && monthlyKpis.nextMonth.inWindow && (
-                        <div
-                          style={{
-                            fontSize: "11.5px",
-                            marginTop: "2px",
-                            fontWeight: 600,
-                            color:
-                              Math.abs(monthlyKpis.nextMonth.deltaNet) < 0.5
-                                ? "#64748b"
-                                : monthlyKpis.nextMonth.deltaNet > 0
-                                  ? "#b91c1c"
-                                  : "#15803d",
-                          }}
-                        >
-                          {Math.abs(monthlyKpis.nextMonth.deltaNet) < 0.5
-                            ? `Flat vs ${monthlyKpis.thisMonth.label || "this month"}`
-                            : `${monthlyKpis.nextMonth.deltaNet > 0 ? "+" : "-"}${formatGBP(Math.abs(monthlyKpis.nextMonth.deltaNet))}${
-                              monthlyKpis.nextMonth.deltaPct !== null
-                                ? ` (${monthlyKpis.nextMonth.deltaPct > 0 ? "+" : ""}${monthlyKpis.nextMonth.deltaPct}%)`
-                                : ""
-                            } vs ${monthlyKpis.thisMonth.label || "this month"}`}
-                        </div>
-                      )}
                     </div>
 
                     {/* Card 3: Selected FY total */}
@@ -6076,35 +7285,34 @@ export default function PortalOutgoingsView({
                         border: "1px solid #e2e8f0",
                         borderRadius: "10px",
                         padding: "10px 14px",
-                        minHeight: "96px",
                         boxSizing: "border-box",
                         boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
                         display: "flex",
                         flexDirection: "column",
                         gap: "2px",
+                        minWidth: 0,
                       }}
                     >
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                           Selected FY total
                         </span>
-                        <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600 }}>
+                        <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
                           {monthlyKpis.selectedFy.fyLabel}
                         </span>
                       </div>
-                      <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
+                      <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         {formatGBP(monthlyKpis.selectedFy.netAmount)}
                         <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                           excl. VAT
                         </span>
                       </div>
-                      <div style={{ fontSize: "12px", color: "#64748b" }}>
+                      <div
+                        title={`${formatGBP(monthlyKpis.selectedFy.actualsNet)} actuals · ${formatGBP(monthlyKpis.selectedFy.forecastNet)} forecast remaining`}
+                        style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+                      >
                         Avg {formatGBP(monthlyKpis.selectedFy.avgMonthlyNet)} / month ·{" "}
                         {formatGBP(monthlyKpis.selectedFy.grossAmount)} incl. VAT
-                      </div>
-                      <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
-                        {formatGBP(monthlyKpis.selectedFy.actualsNet)} actuals ·{" "}
-                        {formatGBP(monthlyKpis.selectedFy.forecastNet)} forecast remaining
                       </div>
                     </div>
 
@@ -6116,40 +7324,47 @@ export default function PortalOutgoingsView({
                         border: "1px solid #e2e8f0",
                         borderRadius: "10px",
                         padding: "10px 14px",
-                        minHeight: "96px",
                         boxSizing: "border-box",
                         boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
                         display: "flex",
                         flexDirection: "column",
                         gap: "2px",
+                        minWidth: 0,
                       }}
                     >
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                           Delivery vs non-delivery
                         </span>
-                        <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                        <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                           {monthlyKpis.deliverySplit.fyLabel}
                         </span>
                       </div>
-                      <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15 }}>
+                      <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         {formatGBP(monthlyKpis.deliverySplit.deliveryNet)}
                         <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                           delivery ({monthlyKpis.deliverySplit.deliverySharePct}%)
                         </span>
                       </div>
-                      <div style={{ fontSize: "12px", color: "#64748b" }}>
+                      <div
+                        title={`${monthlyKpis.deliverySplit.deliveryCount} delivery · ${monthlyKpis.deliverySplit.nonDeliveryCount} non-delivery`}
+                        style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+                      >
                         {formatGBP(monthlyKpis.deliverySplit.nonDeliveryNet)} non-delivery
-                      </div>
-                      <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
-                        {monthlyKpis.deliverySplit.deliveryCount} delivery ·{" "}
-                        {monthlyKpis.deliverySplit.nonDeliveryCount} non-delivery
                       </div>
                     </div>
                   </div>
                 )}
                 <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", width: "100%" }}>
-                  {/* Row directly above contractors table: switcher + FY + Show unused (left) & actions (right) */}
+                  {showContractorsSwitcher && (
+                    <div
+                      className="portal-contractors-switcher-row"
+                      style={{ display: "flex", alignItems: "center", width: "100%" }}
+                    >
+                      {renderContractorsSwitcher()}
+                    </div>
+                  )}
+                  {/* Row directly above contractors table: FY + Show unused (left) & actions (right) */}
                   <div
                     className="portal-subbar-row"
                     style={{
@@ -6162,7 +7377,6 @@ export default function PortalOutgoingsView({
                     }}
                   >
                     <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                      {showContractorsSwitcher && renderContractorsSwitcher()}
                       {renderFySelector()}
                       {renderShowUnusedPill()}
                     </div>
@@ -6219,7 +7433,35 @@ export default function PortalOutgoingsView({
                     </div>
                   </div>
 
-                  {visibleItemsList.length === 0 && unusedMasterItems.length > 0 && !showUnusedItems && (
+                  {canManageExpenses && effectiveExpensesPayload && (
+                  <ExpensesEmptyFyQuickBanner
+                    canManageExpenses={canManageExpenses}
+                    expensesData={effectiveExpensesPayload}
+                    budgetExpensesData={budgetExpensesData}
+                    selectedFyIdx={Math.max(0, selectedYear - 1)}
+                    clientId={clientId}
+                    clientName={clientName}
+                    currencySymbol={currencySymbol}
+                    thousandsSeparator={thousandsSeparator}
+                    optimisticFyVis={optimisticFyVis}
+                    togglingVisKey={togglingVisKey}
+                    saving={isSaving || bulkCopySaving}
+                    onSetFyVisibility={(itemsToPin, vis) => {
+                      const mapped = (itemsToPin || []).map((it) => ({
+                        outgoingItemUuid: it.outgoingItemUuid || null,
+                        name: it.category || it.name || "",
+                      }));
+                      return handleSetPortalFyVisibility(mapped, vis);
+                    }}
+                    onOpenCopyModal={(overrides) => openCopyModalWithOverrides(overrides)}
+                    onExecuteBulkCopy={(plan, label, fyIdx) => executeBulkCopyBatch(plan, label, fyIdx)}
+                    onOpenImportModal={() => {
+                      loadPmaExpenses(false);
+                      setImportSpreadsheetOpen(true);
+                    }}
+                  />
+                )}
+                {visibleItemsList.length === 0 && deliveryExpenses.length === 0 && nonDeliveryExpenses.length === 0 && unusedMasterItems.length > 0 && !showUnusedItems && (
                     <div
                       style={{
                         background: "#eff6ff",
@@ -6298,11 +7540,35 @@ export default function PortalOutgoingsView({
                   )}
                   <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
                   {renderTableSection(visibleItemsList, "Contractors", true, false)}
+                  {canManageContractors && !(makingUpCosRow?.targetPct > 0) && (
+                    <MakingUpCosAdminBar
+                      clientId={clientId}
+                      clientName={clientName}
+                      targetPct={makingUpCosRow?.targetPctLabel || "0%"}
+                      isSysAdmin={isSysAdmin}
+                      onUpdated={() => onRefresh?.()}
+                    />
+                  )}
                 </div>
               </div>
             ) : isWaitingForInitialDirectCostsCheck ? (
               <PortalTableSkeleton title="Contractors" columns={7} />
             ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+                {showContractorsSwitcher && (
+                  <div className="portal-contractors-switcher-row" style={{ display: "flex", alignItems: "center", width: "100%" }}>
+                    {renderContractorsSwitcher()}
+                  </div>
+                )}
+                {canManageContractors && !(makingUpCosRow?.targetPct > 0) && (
+                  <MakingUpCosAdminBar
+                    clientId={clientId}
+                    clientName={clientName}
+                    targetPct={makingUpCosRow?.targetPctLabel || "0%"}
+                    isSysAdmin={isSysAdmin}
+                    onUpdated={() => onRefresh?.()}
+                  />
+                )}
               <div
                 style={{
                   background: "#ffffff",
@@ -6346,7 +7612,9 @@ export default function PortalOutgoingsView({
                   </button>
                 )}
               </div>
-            )
+              </div>
+            )}
+            </div>
           ) : (
             // Dividends
             <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", width: "100%" }}>
@@ -6381,11 +7649,17 @@ export default function PortalOutgoingsView({
           fyStartYm={activeFyStartYm}
           fyLabel={fyLabels[selectedYear] || ""}
           unusedItems={unusedMasterItems}
+          initialName={addContractorSeed?.name || ""}
+          initialVat={addContractorSeed?.vat || ""}
           onClose={() => {
             setShowAddContractorModal(false);
             setAddContractorDefaultCategory("");
+            setAddContractorSeed(null);
           }}
-          onSuccess={handleContractorCreated}
+          onSuccess={(newItem) => {
+            setAddContractorSeed(null);
+            handleContractorCreated(newItem);
+          }}
         />
       )}
 
@@ -6432,6 +7706,10 @@ export default function PortalOutgoingsView({
           clientName={clientName}
           isReadOnly={isReadOnly}
           isMonthLocked={Boolean(contractorModalConfig.isMonthLocked)}
+          canManageBills={canManageContractors}
+          availableMonths={availableContractorMonthsForModal}
+          onReturnToInbox={canManageContractors ? handleReturnContractorBillToInbox : null}
+          onMoveMonth={canManageContractors ? handleMoveContractorBillMonth : null}
           thousandsSeparator={thousandsSeparator}
           currencySymbol={currencySymbol}
           onClose={() => setContractorModalConfig(null)}
@@ -6471,6 +7749,90 @@ export default function PortalOutgoingsView({
         />
       )}
 
+      {canManageContractors && category === "contractors" && jobAssignModalState?.items?.length > 0 && (
+        <OptionAJobAssignModal
+          isOpen={true}
+          itemType="directCost"
+          items={jobAssignModalState.items}
+          jobsById={directCostsJobsById}
+          initialTargetJob={jobAssignModalState.initialTargetJob || null}
+          clientId={clientId}
+          clientName={clientName}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+          isSysAdmin={isSysAdmin}
+          onClose={() => setJobAssignModalState(null)}
+          onSuccess={async (assignedIds) => {
+            setSelectedContractorBillKeys((prev) => {
+              const next = new Set(prev);
+              for (const id of assignedIds || []) next.delete(id);
+              return next;
+            });
+            setJobAssignModalState(null);
+            await Promise.all([onRefresh?.(), onRefreshDirectCosts?.()]);
+          }}
+        />
+      )}
+
+      {canManageContractors && category === "contractors" && trayDetailItem && (
+        <PortalDirectCostDetailModal
+          isOpen={true}
+          item={trayDetailItem}
+          allItemsById={allDirectCostsById}
+          jobsById={directCostsJobsById}
+          monthlyContractors={directCostsData?.monthlyContractors || itemsList.filter((c) => !isContractorCategoryHeader(c))}
+          availableContractorMonths={directCostsData?.availableContractorMonths || availableContractorMonthsForModal}
+          directCostsMode={directCostsData?.directCostsMode || "Contractors"}
+          clientId={clientId}
+          clientName={clientName}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+          hasAccountingIntegration={Boolean(directCostsData?.hasAccountingIntegration)}
+          isReadOnly={isReadOnly}
+          isAdmin={isAdmin}
+          canAssign={canManageContractors}
+          isSysAdmin={isSysAdmin}
+          onClose={() => setTrayDetailItemId(null)}
+          onSelectItem={(sib) => setTrayDetailItemId(sib.id)}
+          viewInJobsLabel={surface === "pma" ? "Open job" : "View in jobs →"}
+          onViewInJobs={
+            onNavigateToJob
+              ? (attJob) => {
+                setTrayDetailItemId(null);
+                onNavigateToJob(attJob.displayJobName || attJob.jobName || attJob.client || "", attJob);
+              }
+              : undefined
+          }
+          onMutated={async () => {
+            await Promise.all([onRefresh?.(), onRefreshDirectCosts?.()]);
+          }}
+        />
+      )}
+
+      <VendorMismatchConfirmModal
+        prompt={vendorMismatchPrompt}
+        saving={isPlacingBill}
+        onCancel={() => setVendorMismatchPrompt(null)}
+        onConfirm={() => {
+          if (!vendorMismatchPrompt) return;
+          const ctx = vendorMismatchPrompt;
+          setVendorMismatchPrompt(null);
+          checkPlaceholderAndExecutePlacement(ctx);
+        }}
+      />
+
+      <ContractorPlaceholderReplaceModal
+        prompt={contractorReplacePrompt}
+        currencySymbol={currencySymbol}
+        thousandsSeparator={thousandsSeparator}
+        saving={isPlacingBill}
+        onCancel={() => setContractorReplacePrompt(null)}
+        onSelectMode={(mode) => {
+          if (!contractorReplacePrompt) return;
+          executePlacementWithMode({ ...contractorReplacePrompt, mode });
+        }}
+      />
+
       {editingContractor && !isReadOnly && (
         <OutgoingsEditVendorModal
           contractor={editingContractor}
@@ -6498,12 +7860,113 @@ export default function PortalOutgoingsView({
         />
       )}
 
-      {!embedded && (
+      {!embedded && shouldRenderQuickSumBar && (
         <PmaQuickSumBar
           scopeRef={quickSumScopeRef}
           resetKey={`${clientId || ""}_${category}_${selectedYear}_${isEditing}_${effectiveContractorsSubMode}`}
         />
       )}
+      {embedded && shouldRenderQuickSumBar && showQuickSumBar === true && (
+        <PmaQuickSumBar
+          scopeRef={quickSumScopeRef}
+          resetKey={`${clientId || ""}_${category}_${selectedYear}_${isEditing}_${effectiveContractorsSubMode}`}
+        />
+      )}
+
+      {editingExpenseCategory && !isReadOnly && (
+        <EditExpenseCategoryModal
+          isOpen={true}
+          item={editingExpenseCategory}
+          clientId={clientId}
+          clientName={clientName}
+          isSysAdmin={isSysAdmin}
+          onClose={() => setEditingExpenseCategory(null)}
+          onSaved={(updated) => {
+            if (updated) {
+              const updKey = getOutgoingItemKey(updated) || getOutgoingItemKey(editingExpenseCategory);
+              if (updKey) {
+                setLocalContractorUpdates((prev) => ({
+                  ...prev,
+                  [updKey]: {
+                    ...(prev[updKey] || {}),
+                    name: updated.name,
+                    vatFlag: updated.vat,
+                    vat: updated.vat,
+                    deliveryPct: updated.deliveryPct,
+                    isDelivery: updated.isDelivery,
+                  },
+                }));
+              }
+            }
+            if (canManageExpenses) loadPmaExpenses(true);
+            if (onRefresh) onRefresh();
+          }}
+        />
+      )}
+
+      {canManageExpenses && category === "expenses" && (
+        <>
+          <CopyExpensesModal
+            isOpen={Boolean(copyModalState.isOpen)}
+            initialOverrides={copyModalState.initialOverrides}
+            expensesData={effectiveExpensesPayload}
+            budgetExpensesData={budgetExpensesData}
+            budgetLoading={budgetLoading}
+            budgetError={budgetError}
+            onLoadBudgetExpenses={loadBudgetExpensesForCopy}
+            selectedFyIdx={Math.max(0, selectedYear - 1)}
+            currencySymbol={currencySymbol}
+            isSysAdmin={isSysAdmin}
+            saving={bulkCopySaving}
+            onClose={() => setCopyModalState({ isOpen: false, initialOverrides: null })}
+            onExecuteBulkCopy={executeBulkCopyBatch}
+            onExecuteBudgetCopyWithNewCategories={executeBudgetCopyWithNewCategories}
+          />
+
+          <ImportExpensesSpreadsheetModal
+            isOpen={Boolean(importSpreadsheetOpen)}
+            onClose={() => setImportSpreadsheetOpen(false)}
+            selectedClient={{ clientId, clientName }}
+            clientId={clientId}
+            selectedFyIdx={Math.max(0, selectedYear - 1)}
+            activeFyLabel={fyLabels[selectedYear] || ""}
+            fyMonthCols={effectiveExpensesPayload?.fyConfigs?.[Math.max(0, selectedYear - 1)]?.monthCols || []}
+            existingExpenses={(effectiveExpensesPayload?.expenses || []).filter((e) => e.isPopulated && !e.isSystemRow)}
+            formatMoney={(n) => formatGBP(n)}
+            isSysAdmin={isSysAdmin}
+            onImported={(impData) => {
+              const sum = impData?.importSummary || {};
+              const parts = [];
+              if (sum.updatedCategories > 0) parts.push(`${sum.updatedCategories} updated`);
+              if (sum.createdCategories > 0) parts.push(`${sum.createdCategories} new ${sum.createdCategories === 1 ? "category" : "categories"}`);
+              if (sum.metadataUpdated > 0) parts.push(`${sum.metadataUpdated} VAT/delivery updated`);
+              if (sum.clearedUnlisted > 0) parts.push(`${sum.clearedUnlisted} unlisted zeroed`);
+              const detailText = parts.length > 0 ? parts.join(", ") : "expenses saved";
+              toast(`Imported into ${fyLabels[selectedYear] || "selected financial year"}: ${detailText}.`, "success", 3600);
+              loadPmaExpenses(true);
+              if (onRefresh) onRefresh();
+            }}
+          />
+        </>
+      )}
+
+      <FormulaOverrideConfirmModal
+        isOpen={Boolean(formulaOverridePrompt)}
+        conflicts={formulaOverridePrompt?.conflicts || []}
+        message={formulaOverridePrompt?.message || ""}
+        isAdmin={isSysAdmin}
+        saving={isSaving || bulkCopySaving}
+        onCancel={() => {
+          const cancelFn = formulaOverridePrompt?.onCancelAction;
+          setFormulaOverridePrompt(null);
+          if (typeof cancelFn === "function") cancelFn();
+        }}
+        onConfirm={() => {
+          const confirmFn = formulaOverridePrompt?.onConfirmAction;
+          setFormulaOverridePrompt(null);
+          if (typeof confirmFn === "function") confirmFn();
+        }}
+      />
 
       <style jsx global>{`
         body.pma-quick-sum-dragging,

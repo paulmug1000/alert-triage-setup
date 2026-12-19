@@ -11,6 +11,15 @@ import {
 } from "../utils/outgoingFyVisibilityHelpers.js";
 import { evaluateScenarioCommissionsDeltas, normalizeHeaderMonthToYm } from "./scenarioCommissionsHelper.js";
 import { recomputeScenarioBelowOperatingProfit } from "../utils/corpTaxCalcHelper.js";
+import {
+  foldCommissionExpenseScope,
+  isCommissionPhasingItem,
+  isEmployeeCommissionItem,
+  resolveUnifiedExternalChildLabel,
+  resolveCommissionJobSeriesForScope,
+  formatCommissionRecognisedDetail,
+  buildCommissionTopPopoverSections,
+} from "../utils/commissionExpenseFolding.js";
 
 /**
  * Normalizes float/formatting artifacts in auto-generated Making up CoS labels
@@ -2555,6 +2564,7 @@ export function buildDeepDiveData({
       ? Boolean(keyData.splitEnabled)
       : (keyData?.formOptions?.splitEnabled !== undefined ? Boolean(keyData.formOptions.splitEnabled) : true);
   const ccySep = keyData?.thousandsSeparator || null;
+  const ccySymbol = keyData?.currencySymbol || keyData?.clientInfo?.currencySymbol || scenariosConfig?.currencySymbol || getCurrencySymbol();
   const effectiveSpreadMethod =
     scenariosConfig?.revenueSpreadMethod ||
     keyData?.revenueSpreadMethod ||
@@ -3355,6 +3365,14 @@ export function buildDeepDiveData({
 
     const txnsByMonth = keyData.outgoings?.transactionsByMonth || {};
     const normCategory = (s) => String(s || "").replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
+    const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const sumVec = (arr) => r2((arr || []).reduce((s, v) => s + (Number(v) || 0), 0));
+    const monthDates = Array.from({ length: monthCount }, (_, i) => new Date(targetYear, targetMonth + i, 1));
+    const periodYms = monthDates.map((d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
+    const lastDayLabel = (idx) => {
+      const d = monthDates[idx] || new Date(targetYear, targetMonth + idx, 1);
+      return DeepDiveEngine.formatShortDate(new Date(d.getFullYear(), d.getMonth() + 1, 0));
+    };
 
     // Map all outgoings categories by normCategory to quickly look up isDelivery status
     const allExpMap = new Map();
@@ -3362,13 +3380,15 @@ export function buildDeepDiveData({
       allExpMap.set(normCategory(e.name), e);
     });
 
-    const items = expenses.map((e) => {
-      let amt = 0;
-      const categoryTxns = [];
+    const rawRecords = expenses.map((e) => {
       const eNorm = normCategory(e.name);
+      const monthlyBaseline = new Array(monthCount).fill(0);
+      const monthlyTxnSum = new Array(monthCount).fill(0);
+      const monthlyMatched = new Array(monthCount).fill(false);
+      const categoryTxns = [];
 
       for (let i = 0; i < monthCount; i++) {
-        const currDate = new Date(targetYear, targetMonth + i, 1);
+        const currDate = monthDates[i];
         let foundY = yearIndex;
         let foundC = (mIdx + i) % 12;
         const eHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
@@ -3384,7 +3404,8 @@ export function buildDeepDiveData({
           if (normCategory(t.c) === eNorm) {
             matchedInMonth = true;
             const tAmt = t.n !== undefined ? Number(t.n) : Number(t.g || 0);
-            txnMonthSum += isNaN(tAmt) ? 0 : tAmt;
+            const cleanAmt = isNaN(tAmt) ? 0 : tAmt;
+            txnMonthSum += cleanAmt;
             categoryTxns.push({
               date: t.d || "",
               supplier: t.s || "",
@@ -3406,32 +3427,28 @@ export function buildDeepDiveData({
           Math.abs(txnMonthSum - monthAllocAmt) <= 1 &&
           Math.abs(txnMonthSum - Math.round(txnMonthSum)) >= 0.001
         ) {
-          monthAllocAmt = Math.round(txnMonthSum * 100) / 100;
+          monthAllocAmt = r2(txnMonthSum);
         }
-        amt += monthAllocAmt;
+
+        monthlyBaseline[i] = r2(monthAllocAmt);
+        monthlyTxnSum[i] = r2(txnMonthSum);
+        monthlyMatched[i] = matchedInMonth;
 
         // Synthesize a transaction entry for depreciation or recharged expenses system rows when no P&L txn exists
         const isMonthReconciled =
           Boolean(keyData.outgoings?.reconciledMonths?.[foundY]?.[foundC]) || mList.length > 0;
         const isRechForecast = eNorm === "recharged expenses (forecast)";
         const isRechRecovery = eNorm === "recharged expenses recovery";
-        const isCommPhasing = isCommissionPhasingExpenseLabel(eNorm);
-        const isEmpCommExp = isEmployeeCommissionExpenseLabel(eNorm);
-        if (!matchedInMonth && Math.abs(monthAllocAmt) >= 0.01 && ((eNorm.includes("depreciation") && isMonthReconciled) || isRechForecast || isRechRecovery || isCommPhasing || isEmpCommExp)) {
-          const lastDayOfMonth = new Date(currDate.getFullYear(), currDate.getMonth() + 1, 0);
+        if (!matchedInMonth && Math.abs(monthAllocAmt) >= 0.01 && ((eNorm.includes("depreciation") && isMonthReconciled) || isRechForecast || isRechRecovery)) {
           const synthSupplier = isRechForecast
             ? "Recharged expenses forecast (from Confirmed jobs)"
             : isRechRecovery
               ? "Recharged expenses offset (contra recovery)"
-              : isCommPhasing
-                ? "Commission phasing (from Commissions)"
-                : isEmpCommExp
-                  ? "Employee commissions (from Commissions)"
-                  : "Depreciation (from P&L)";
+              : "Depreciation (from P&L)";
           categoryTxns.push({
-            date: DeepDiveEngine.formatShortDate(lastDayOfMonth),
+            date: lastDayLabel(i),
             supplier: synthSupplier,
-            ref: (isRechForecast || isRechRecovery || isCommPhasing || isEmpCommExp) ? "System" : "P&L",
+            ref: (isRechForecast || isRechRecovery) ? "System" : "P&L",
             net: monthAllocAmt,
             vat: 0,
             gross: monthAllocAmt,
@@ -3439,23 +3456,33 @@ export function buildDeepDiveData({
             datePaid: "",
             isUnreconciled: false,
           });
+          monthlyTxnSum[i] = r2(monthlyTxnSum[i] + monthAllocAmt);
         }
       }
 
       return {
+        rawExpense: e,
+        outgoingItemUuid: e.outgoingItemUuid || e.id || null,
         name: e.name,
-        detail: "", // No VAT or timing info per instruction
-        amount: Math.round(amt * 100) / 100,
-        transactions: categoryTxns,
+        isCommissionPhasingRow: Boolean(e.isCommissionPhasingRow || isCommissionPhasingItem(e)),
+        isEmployeeCommissionRow: Boolean(e.isEmployeeCommissionRow || isEmployeeCommissionItem(e)),
+        commissionExclusiveRow: Boolean(e.commissionExclusiveRow),
+        hasCommissionProjected: Boolean(e.hasCommissionProjected),
+        commissionPhasingByTarget: e.commissionPhasingByTarget || e.raw_scalars?._commissionPhasingByTarget || null,
+        monthlyBaseline,
+        monthlyTxnSum,
+        monthlyMatched,
+        scenarioDeltas: new Array(monthCount).fill(0),
+        categoryTxns,
       };
-    }).filter((item) => Math.abs(item.amount) >= 0.01 || (item.transactions && item.transactions.length > 0));
+    });
 
     // For any category in transactionsByMonth that is NOT on Outgoings at all,
     // only include it if its category delivery classification matches isDel!
-    const unmappedCatMap = new Map(); // normCat -> { name, txns }
+    const unmappedCatMap = new Map(); // normCat -> { name, txns, monthlyBaseline, monthlyTxnSum }
 
     for (let i = 0; i < monthCount; i++) {
-      const currDate = new Date(targetYear, targetMonth + i, 1);
+      const currDate = monthDates[i];
       let foundY = yearIndex;
       let foundC = (mIdx + i) % 12;
       const uHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
@@ -3489,9 +3516,18 @@ export function buildDeepDiveData({
           const isCategoryDelivery = norm.includes("cost of sale") || norm.includes("direct expense") || norm.includes("direct cost");
           if (includeAllExp || isCategoryDelivery === isDel) {
             if (!unmappedCatMap.has(norm)) {
-              unmappedCatMap.set(norm, { name: t.c, txns: [] });
+              unmappedCatMap.set(norm, {
+                name: t.c,
+                txns: [],
+                monthlyBaseline: new Array(monthCount).fill(0),
+                monthlyTxnSum: new Array(monthCount).fill(0),
+              });
             }
-            unmappedCatMap.get(norm).txns.push({
+            const entry = unmappedCatMap.get(norm);
+            const tVal = Number(t.n !== undefined ? t.n : (t.g || 0)) || 0;
+            entry.monthlyBaseline[i] = r2(entry.monthlyBaseline[i] + tVal);
+            entry.monthlyTxnSum[i] = r2(entry.monthlyTxnSum[i] + tVal);
+            entry.txns.push({
               date: t.d || "",
               supplier: t.s || "",
               ref: t.r || "",
@@ -3507,25 +3543,33 @@ export function buildDeepDiveData({
       });
     }
 
-    unmappedCatMap.forEach(({ name, txns }) => {
-      const sumAmt = txns.reduce((s, t) => s + (t.net !== undefined ? t.net : (t.amount || 0)), 0);
-      items.push({
+    unmappedCatMap.forEach(({ name, txns, monthlyBaseline, monthlyTxnSum }) => {
+      rawRecords.push({
+        rawExpense: null,
+        outgoingItemUuid: null,
         name,
-        detail: "",
-        amount: Math.round(sumAmt * 100) / 100,
-        transactions: txns,
+        isCommissionPhasingRow: isCommissionPhasingItem({ name }),
+        isEmployeeCommissionRow: isEmployeeCommissionItem({ name }),
+        commissionExclusiveRow: false,
+        hasCommissionProjected: false,
+        commissionPhasingByTarget: null,
+        monthlyBaseline,
+        monthlyTxnSum,
+        monthlyMatched: monthlyBaseline.map(() => true),
+        scenarioDeltas: new Array(monthCount).fill(0),
+        categoryTxns: txns,
       });
     });
 
     if (isScenarioView && scenariosConfig?.scenarioMeta) {
       const sm = scenariosConfig.scenarioMeta;
-      const expCatByNorm = new Map();
       const mapArrs = includeAllExp
         ? [sm.commExpByCategoryDel, sm.commExpByCategoryNonDel]
         : [isDel ? sm.commExpByCategoryDel : sm.commExpByCategoryNonDel];
-      const scenExpMonthIndices = [];
+      const deltaByCatNorm = new Map();
+
       for (let i = 0; i < monthCount; i++) {
-        const currDate = new Date(targetYear, targetMonth + i, 1);
+        const currDate = monthDates[i];
         let foundY = yearIndex;
         let foundC = (mIdx + i) % 12;
         if (keyData.outgoings?.headers && outgHeaderYmMap.size > 0) {
@@ -3535,59 +3579,360 @@ export function buildDeepDiveData({
             foundC = eHit.c;
           }
         }
-        if (foundY === yearIndex && foundC >= 0 && foundC < 12) {
-          scenExpMonthIndices.push(foundC);
-        }
-      }
-      for (const mapArr of mapArrs) {
-        if (!Array.isArray(mapArr)) continue;
-        for (const smM of scenExpMonthIndices) {
-          const monthMap = mapArr[smM];
+        if (foundY !== yearIndex || foundC < 0 || foundC >= 12) continue;
+        for (const mapArr of mapArrs) {
+          if (!Array.isArray(mapArr)) continue;
+          const monthMap = mapArr[foundC];
           if (!monthMap || typeof monthMap !== "object") continue;
           for (const [catName, dVal] of Object.entries(monthMap)) {
-            const dNum = Number(dVal) || 0;
+            const dNum = r2(Number(dVal) || 0);
             if (Math.abs(dNum) < 0.005) continue;
             const nKey = normCategory(catName);
-            const cur = expCatByNorm.get(nKey) || { name: catName, delta: 0 };
-            cur.delta = Math.round((cur.delta + dNum) * 100) / 100;
-            expCatByNorm.set(nKey, cur);
+            let cur = deltaByCatNorm.get(nKey);
+            if (!cur) {
+              cur = { name: catName, monthly: new Array(monthCount).fill(0) };
+              deltaByCatNorm.set(nKey, cur);
+            }
+            cur.monthly[i] = r2(cur.monthly[i] + dNum);
           }
         }
       }
-      expCatByNorm.forEach(({ name: catName, delta }, nKey) => {
-        if (Math.abs(delta) < 0.01) return;
-        const idx = items.findIndex((it) => normCategory(it.name) === nKey);
-        const roundedDelta = Math.round(delta * 100) / 100;
-        const synthTxn = {
-          date: "",
-          supplier: "Scenario pipeline commission adjustment",
-          ref: "Scenario",
-          net: roundedDelta,
-          vat: 0,
-          gross: roundedDelta,
-          amount: roundedDelta,
-          datePaid: "",
-          isUnreconciled: false,
-        };
-        if (idx !== -1) {
-          const nextAmt = Math.round((items[idx].amount + roundedDelta) * 100) / 100;
-          if (Math.abs(nextAmt) < 0.01) {
-            items.splice(idx, 1);
-          } else {
-            items[idx].amount = nextAmt;
-            if (Array.isArray(items[idx].transactions) && items[idx].transactions.length > 0) {
-              items[idx].transactions.push(synthTxn);
-            }
+
+      deltaByCatNorm.forEach(({ name: catName, monthly }, nKey) => {
+        if (!monthly.some((v) => Math.abs(v) >= 0.005)) return;
+        const existingRec = rawRecords.find((r) => normCategory(r.name) === nKey);
+        if (existingRec) {
+          for (let i = 0; i < monthCount; i++) {
+            existingRec.monthlyBaseline[i] = r2(existingRec.monthlyBaseline[i] + monthly[i]);
+            existingRec.scenarioDeltas[i] = r2(existingRec.scenarioDeltas[i] + monthly[i]);
           }
         } else {
-          items.push({
+          rawRecords.push({
+            rawExpense: null,
+            outgoingItemUuid: null,
             name: catName,
-            detail: "",
-            amount: roundedDelta,
-            transactions: isSystemManagedCommissionExpenseLabel(nKey) ? [synthTxn] : [],
+            isCommissionPhasingRow: isCommissionPhasingItem({ name: catName }),
+            isEmployeeCommissionRow: isEmployeeCommissionItem({ name: catName }),
+            commissionExclusiveRow: false,
+            hasCommissionProjected: false,
+            commissionPhasingByTarget: null,
+            monthlyBaseline: [...monthly],
+            monthlyTxnSum: new Array(monthCount).fill(0),
+            monthlyMatched: new Array(monthCount).fill(false),
+            scenarioDeltas: [...monthly],
+            categoryTxns: [],
           });
         }
       });
+    }
+
+    const folded = foldCommissionExpenseScope({
+      items: rawRecords,
+      periodCount: monthCount,
+      periodYms,
+      commissionsMeta: keyData.outgoings?.commissionsMeta || null,
+      getMonthlyBaseline: (rec) => rec.monthlyBaseline,
+      getPhasingByTarget: (rec) => rec.commissionPhasingByTarget || null,
+      hasItemTransactions: (rec) => rec.categoryTxns.length > 0,
+    });
+
+    const items = [];
+
+    const pushPlainRecord = (rec, valsVec) => {
+      const totalAmt = sumVec(valsVec);
+      const txns = [...rec.categoryTxns];
+      const totalScenDelta = sumVec(rec.scenarioDeltas);
+      if (txns.length > 0 && Math.abs(totalScenDelta) >= 0.01) {
+        txns.push({
+          date: "",
+          supplier: "Scenario pipeline commission adjustment",
+          ref: "Scenario",
+          net: totalScenDelta,
+          vat: 0,
+          gross: totalScenDelta,
+          amount: totalScenDelta,
+          datePaid: "",
+          isUnreconciled: false,
+        });
+      }
+      if (Math.abs(totalAmt) >= 0.01 || txns.length > 0) {
+        items.push({
+          name: rec.name,
+          detail: "",
+          amount: totalAmt,
+          transactions: txns,
+        });
+      }
+    };
+
+    for (const reg of folded.regularItems) {
+      pushPlainRecord(reg.item, reg.monthly);
+    }
+    for (const inact of folded.inactiveExt) {
+      if (inact.item.categoryTxns.length > 0) {
+        pushPlainRecord(inact.item, inact.baseline);
+      }
+    }
+
+    const buildSynthBaselineTxns = (rec, catDisplayName, baselineVec, { includeForecastSynth = true, prefixCat = false } = {}) => {
+      const txns = (rec.categoryTxns || []).map((t) =>
+        prefixCat && t.supplier
+          ? { ...t, supplier: `${catDisplayName} · ${t.supplier}` }
+          : { ...t }
+      );
+      for (let i = 0; i < monthCount; i++) {
+        const remBase = r2((baselineVec[i] || 0) - (rec.monthlyTxnSum[i] || 0) - (rec.scenarioDeltas[i] || 0));
+        if (includeForecastSynth && Math.abs(remBase) >= 0.01) {
+          txns.push({
+            date: lastDayLabel(i),
+            supplier: `${catDisplayName} (forecast)`,
+            ref: "Forecast",
+            net: remBase,
+            vat: 0,
+            gross: remBase,
+            amount: remBase,
+            datePaid: "",
+            isUnreconciled: false,
+          });
+        }
+        const sd = r2(rec.scenarioDeltas[i] || 0);
+        if (Math.abs(sd) >= 0.01 && (includeForecastSynth || rec.categoryTxns.length > 0)) {
+          txns.push({
+            date: lastDayLabel(i),
+            supplier: prefixCat
+              ? `${catDisplayName} — Scenario pipeline commission adjustment`
+              : "Scenario pipeline commission adjustment",
+            ref: "Scenario",
+            net: sd,
+            vat: 0,
+            gross: sd,
+            amount: sd,
+            datePaid: "",
+            isUnreconciled: false,
+          });
+        }
+      }
+      return txns;
+    };
+
+    const buildRecognisedJobTxns = (targetItems) => {
+      const commDetails = keyData.outgoings?.commissionExpenseDetails || null;
+      if (!commDetails) return null;
+      const jobSeries = resolveCommissionJobSeriesForScope(commDetails, {
+        targetItems,
+        periodYms,
+        isDel,
+        includeAll: includeAllExp,
+      });
+      if (jobSeries.length === 0) return null;
+      const out = [];
+      for (const js of jobSeries) {
+        const recTot = sumVec(js.monthlyRecognised);
+        if (Math.abs(recTot) < 0.01) continue;
+        const baseTot = sumVec(js.monthlyBaseline);
+        const phTot = sumVec(js.monthlyPhasing);
+        out.push({
+          date: "",
+          supplier: `${js.payee} · ${js.jobLabel}`,
+          ref: formatCommissionRecognisedDetail({
+            baseline: baseTot,
+            phasing: phTot,
+            spanLabel: js.spanLabel,
+            formatAmt: (n) => formatMoney(n, 0, ccySymbol, ccySep),
+          }),
+          net: recTot,
+          vat: 0,
+          gross: recTot,
+          amount: recTot,
+          datePaid: "",
+          isUnreconciled: false,
+          ...(js.jobTarget ? { jobTarget: js.jobTarget } : {}),
+        });
+      }
+      return out.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+    };
+
+    if (folded.mode === "employee_only") {
+      const empTxns = [];
+      for (let i = 0; i < monthCount; i++) {
+        const amt = r2(folded.empCommMonthly[i] || 0);
+        if (Math.abs(amt) >= 0.01) {
+          empTxns.push({
+            date: lastDayLabel(i),
+            supplier: "Employee commissions (from Commissions)",
+            ref: "System",
+            net: amt,
+            vat: 0,
+            gross: amt,
+            amount: amt,
+            datePaid: "",
+            isUnreconciled: false,
+          });
+        }
+      }
+      const empTot = sumVec(folded.empCommMonthly);
+      if (Math.abs(empTot) >= 0.01 || empTxns.length > 0) {
+        items.push({
+          name: "Employee commissions",
+          detail: "",
+          amount: empTot,
+          transactions: empTxns,
+        });
+      }
+    } else if (folded.mode === "multi_external_unphased") {
+      for (const ext of folded.activeExt) {
+        pushPlainRecord(ext.item, ext.baseline);
+      }
+    } else if (folded.mode === "single_external") {
+      const ext = folded.activeExt[0];
+      const rec = ext.item;
+      const netTot = sumVec(ext.netValues);
+      const recognisedTxns = ext.hasPhasing ? buildRecognisedJobTxns([rec]) : null;
+      let txns = [];
+      if (recognisedTxns && recognisedTxns.length > 0) {
+        txns = [...recognisedTxns];
+        const recSum = r2(txns.reduce((s, t) => s + (Number(t.amount) || 0), 0));
+        const rem = r2(netTot - recSum);
+        if (Math.abs(rem) >= 0.01) {
+          txns.push({
+            date: "",
+            supplier: "Other / manual expenses",
+            ref: "Unallocated",
+            net: rem,
+            vat: 0,
+            gross: rem,
+            amount: rem,
+            datePaid: "",
+            isUnreconciled: false,
+          });
+        }
+      } else {
+        txns = buildSynthBaselineTxns(rec, ext.name, ext.baseline, {
+          includeForecastSynth: ext.hasPhasing,
+          prefixCat: false,
+        });
+        if (ext.hasPhasing) {
+          for (let i = 0; i < monthCount; i++) {
+            const pAmt = r2(ext.attributedPhasing[i] || 0);
+            if (Math.abs(pAmt) >= 0.01) {
+              txns.push({
+                date: lastDayLabel(i),
+                supplier: "Commission phasing (from Commissions)",
+                ref: "System",
+                net: pAmt,
+                vat: 0,
+                gross: pAmt,
+                amount: pAmt,
+                datePaid: "",
+                isUnreconciled: false,
+              });
+            }
+          }
+        }
+      }
+      if (Math.abs(netTot) >= 0.01 || txns.length > 0) {
+        items.push({
+          name: ext.name,
+          detail: "",
+          amount: netTot,
+          transactions: txns,
+        });
+      }
+    } else if (folded.mode === "unified_commissions") {
+      const unifiedTot = sumVec(folded.unifiedNetValues);
+      const recognisedTxns = folded.hasPhasingTotal
+        ? buildRecognisedJobTxns(folded.activeExt.map((e) => e.item))
+        : null;
+      let commTxns = [];
+      if (recognisedTxns && recognisedTxns.length > 0) {
+        commTxns = [...recognisedTxns];
+        if (folded.hasEmpActivity) {
+          const empTot = sumVec(folded.empCommMonthly);
+          if (Math.abs(empTot) >= 0.01) {
+            commTxns.push({
+              date: "",
+              supplier: "Employee commissions",
+              ref: "Recognised employee commissions",
+              net: empTot,
+              vat: 0,
+              gross: empTot,
+              amount: empTot,
+              datePaid: "",
+              isUnreconciled: false,
+            });
+          }
+        }
+        const recSum = r2(commTxns.reduce((s, t) => s + (Number(t.amount) || 0), 0));
+        const rem = r2(unifiedTot - recSum);
+        if (Math.abs(rem) >= 0.01) {
+          commTxns.push({
+            date: "",
+            supplier: "Other / manual expenses",
+            ref: "Unallocated",
+            net: rem,
+            vat: 0,
+            gross: rem,
+            amount: rem,
+            datePaid: "",
+            isUnreconciled: false,
+          });
+        }
+      } else {
+        const prefixExt = folded.activeExt.length > 1;
+        for (const ext of folded.activeExt) {
+          const lbl = resolveUnifiedExternalChildLabel(ext.name);
+          commTxns.push(
+            ...buildSynthBaselineTxns(ext.item, lbl, ext.baseline, {
+              includeForecastSynth: true,
+              prefixCat: prefixExt,
+            })
+          );
+        }
+        if (folded.hasEmpActivity) {
+          for (let i = 0; i < monthCount; i++) {
+            const empAmt = r2(folded.empCommMonthly[i] || 0);
+            if (Math.abs(empAmt) >= 0.01) {
+              commTxns.push({
+                date: lastDayLabel(i),
+                supplier: "Employee commissions (from Commissions)",
+                ref: "System",
+                net: empAmt,
+                vat: 0,
+                gross: empAmt,
+                amount: empAmt,
+                datePaid: "",
+                isUnreconciled: false,
+              });
+            }
+          }
+        }
+        if (folded.hasPhasingTotal) {
+          for (let i = 0; i < monthCount; i++) {
+            const pAmt = r2(folded.totalPhasing[i] || 0);
+            if (Math.abs(pAmt) >= 0.01) {
+              commTxns.push({
+                date: lastDayLabel(i),
+                supplier: "Commission phasing (from Commissions)",
+                ref: "System",
+                net: pAmt,
+                vat: 0,
+                gross: pAmt,
+                amount: pAmt,
+                datePaid: "",
+                isUnreconciled: false,
+              });
+            }
+          }
+        }
+      }
+      if (Math.abs(unifiedTot) >= 0.01 || commTxns.length > 0) {
+        items.push({
+          name: "Commissions",
+          detail: "",
+          amount: unifiedTot,
+          transactions: commTxns,
+        });
+      }
     }
 
     if (includeAllExp && !effectiveIncomeMode && directCostsMode !== "Contractors") {
@@ -4092,6 +4437,7 @@ export function buildExpenseCategoryDeepDiveData({
   yearIndex = 2,
   cellValue,
   outgoingsData,
+  commissionBreakdown = null,
 }) {
   const parsedCellVal = parseMoney(cellValue);
   if (!outgoingsData || !categoryName) {
@@ -4108,55 +4454,167 @@ export function buildExpenseCategoryDeepDiveData({
   const targetNorm = normCategory(categoryName);
   const mList = outgoingsData.transactionsByMonth?.[yearIndex]?.[monthIndex] || [];
 
+  const hdrLabel = periodLabel || outgoingsData.headers?.[yearIndex]?.[monthIndex] || "";
+  const hd = DeepDiveEngine.parseHeaderDate(hdrLabel);
+  const monthEndStr = hd
+    ? DeepDiveEngine.formatShortDate(new Date(hd.getFullYear(), hd.getMonth() + 1, 0))
+    : hdrLabel || "—";
+
+  if (commissionBreakdown && typeof commissionBreakdown === "object" && commissionBreakdown.topBreakdown) {
+    const tb = commissionBreakdown.topBreakdown;
+    const netTotal = Math.round(((Number(tb.netTotal ?? parsedCellVal) || 0)) * 100) / 100;
+    const sections = buildCommissionTopPopoverSections({
+      recognisedItems: tb.recognisedItems || [],
+      payoutItems: tb.payoutItems || [],
+      phasingItems: tb.phasingItems || [],
+      employeeAmount: Number(tb.employeeAmount) || 0,
+      baselineTotal: Number(tb.baselineTotal) || 0,
+      phasingTotal: Number(tb.phasingTotal) || 0,
+      netTotal,
+      otherLabel: "Other / manual expenses",
+    });
+    const flatItems = (sections[0]?.items || []).map((it) => ({
+      isTransaction: true,
+      date: "",
+      supplier: it.jobLabel ? `${it.vendor} · ${it.jobLabel}` : (it.vendor || it.name || ""),
+      ref: it.detail || "",
+      net: Number(it.amount) || 0,
+      vat: 0,
+      gross: Number(it.amount) || 0,
+      amount: Number(it.amount) || 0,
+      isUnreconciled: false,
+      ...(it.jobTarget ? { jobTarget: it.jobTarget } : {}),
+    }));
+    return {
+      title: categoryName,
+      period: periodLabel,
+      total: netTotal,
+      items: flatItems,
+      sections,
+    };
+  }
+
   const items = [];
-  mList.forEach((t) => {
-    if (normCategory(t.c) === targetNorm) {
-      const netVal = t.n !== undefined ? Number(t.n) || 0 : (Number(t.g) || 0);
+  if (commissionBreakdown && typeof commissionBreakdown === "object") {
+    const extItems = Array.isArray(commissionBreakdown.externalItems)
+      ? commissionBreakdown.externalItems
+      : commissionBreakdown.baselineAmount !== undefined
+        ? [{ name: categoryName, baselineAmount: Number(commissionBreakdown.baselineAmount) || 0 }]
+        : [];
+    const prefixExt = extItems.length > 1;
+    for (const ext of extItems) {
+      const extNorm = normCategory(ext.name);
+      const extLabel = prefixExt ? resolveUnifiedExternalChildLabel(ext.name) : ext.name;
+      let extTxnSum = 0;
+      mList.forEach((t) => {
+        if (normCategory(t.c) === extNorm) {
+          const netVal = t.n !== undefined ? Number(t.n) || 0 : (Number(t.g) || 0);
+          extTxnSum += netVal;
+          items.push({
+            isTransaction: true,
+            date: t.d || "",
+            supplier: prefixExt && t.s ? `${extLabel} · ${t.s}` : (t.s || ""),
+            ref: t.r || "",
+            net: netVal,
+            vat: Number(t.v) || 0,
+            gross: Number(t.g) || 0,
+            amount: netVal,
+            datePaid: t.p || "",
+            isUnreconciled: Boolean(t.u),
+          });
+        }
+      });
+      const remBase = Math.round(((Number(ext.baselineAmount) || 0) - extTxnSum) * 100) / 100;
+      if (Math.abs(remBase) >= 0.01) {
+        items.push({
+          isTransaction: true,
+          date: monthEndStr,
+          supplier: `${extLabel} (forecast)`,
+          ref: "Forecast",
+          net: remBase,
+          vat: 0,
+          gross: remBase,
+          amount: remBase,
+          datePaid: "",
+          isUnreconciled: false,
+        });
+      }
+    }
+    const empAmt = Math.round((Number(commissionBreakdown.employeeCommAmount) || 0) * 100) / 100;
+    if (Math.abs(empAmt) >= 0.01) {
       items.push({
         isTransaction: true,
-        date: t.d || "",
-        supplier: t.s || "",
-        ref: t.r || "",
-        net: netVal,
-        vat: Number(t.v) || 0,
-        gross: Number(t.g) || 0,
-        amount: netVal,
-        datePaid: t.p || "",
-        isUnreconciled: Boolean(t.u),
+        date: monthEndStr,
+        supplier: "Employee commissions (from Commissions)",
+        ref: "System",
+        net: empAmt,
+        vat: 0,
+        gross: empAmt,
+        amount: empAmt,
+        datePaid: "",
+        isUnreconciled: false,
       });
     }
-  });
-
-  const isRechForecast = targetNorm === "recharged expenses (forecast)";
-  const isRechRecovery = targetNorm === "recharged expenses recovery";
-  const isCommPhasing = isCommissionPhasingExpenseLabel(targetNorm);
-  const isEmpCommExp = isEmployeeCommissionExpenseLabel(targetNorm);
-  if (items.length === 0 && (targetNorm.includes("depreciation") || isRechForecast || isRechRecovery || isCommPhasing || isEmpCommExp) && Math.abs(parsedCellVal) >= 0.01) {
-    const hdrLabel = periodLabel || outgoingsData.headers?.[yearIndex]?.[monthIndex] || "";
-    const hd = DeepDiveEngine.parseHeaderDate(hdrLabel);
-    const monthEndStr = hd
-      ? DeepDiveEngine.formatShortDate(new Date(hd.getFullYear(), hd.getMonth() + 1, 0))
-      : hdrLabel || "—";
-    items.push({
-      isTransaction: true,
-      date: monthEndStr,
-      supplier: isRechForecast
-        ? "Recharged expenses forecast (from Confirmed jobs)"
-        : isRechRecovery
-          ? "Recharged expenses offset (contra recovery)"
-          : isCommPhasing
-            ? "Commission phasing (from Commissions)"
-            : isEmpCommExp
-              ? "Employee commissions (from Commissions)"
-              : "Depreciation (from P&L)",
-      ref: (isRechForecast || isRechRecovery || isCommPhasing || isEmpCommExp) ? "System" : "P&L",
-      net: parsedCellVal,
-      vat: 0,
-      gross: parsedCellVal,
-      amount: parsedCellVal,
-      datePaid: "",
-      isUnreconciled: false,
+    const phAmt = Math.round((Number(commissionBreakdown.phasingAmount) || 0) * 100) / 100;
+    if (Math.abs(phAmt) >= 0.01) {
+      items.push({
+        isTransaction: true,
+        date: monthEndStr,
+        supplier: "Commission phasing (from Commissions)",
+        ref: "System",
+        net: phAmt,
+        vat: 0,
+        gross: phAmt,
+        amount: phAmt,
+        datePaid: "",
+        isUnreconciled: false,
+      });
+    }
+  } else {
+    mList.forEach((t) => {
+      if (normCategory(t.c) === targetNorm) {
+        const netVal = t.n !== undefined ? Number(t.n) || 0 : (Number(t.g) || 0);
+        items.push({
+          isTransaction: true,
+          date: t.d || "",
+          supplier: t.s || "",
+          ref: t.r || "",
+          net: netVal,
+          vat: Number(t.v) || 0,
+          gross: Number(t.g) || 0,
+          amount: netVal,
+          datePaid: t.p || "",
+          isUnreconciled: Boolean(t.u),
+        });
+      }
     });
+
+    const isRechForecast = targetNorm === "recharged expenses (forecast)";
+    const isRechRecovery = targetNorm === "recharged expenses recovery";
+    const isCommPhasing = isCommissionPhasingExpenseLabel(targetNorm);
+    const isEmpCommExp = isEmployeeCommissionExpenseLabel(targetNorm);
+    if (items.length === 0 && (targetNorm.includes("depreciation") || isRechForecast || isRechRecovery || isCommPhasing || isEmpCommExp) && Math.abs(parsedCellVal) >= 0.01) {
+      items.push({
+        isTransaction: true,
+        date: monthEndStr,
+        supplier: isRechForecast
+          ? "Recharged expenses forecast (from Confirmed jobs)"
+          : isRechRecovery
+            ? "Recharged expenses offset (contra recovery)"
+            : isCommPhasing
+              ? "Commission phasing (from Commissions)"
+              : isEmpCommExp
+                ? "Employee commissions (from Commissions)"
+                : "Depreciation (from P&L)",
+        ref: (isRechForecast || isRechRecovery || isCommPhasing || isEmpCommExp) ? "System" : "P&L",
+        net: parsedCellVal,
+        vat: 0,
+        gross: parsedCellVal,
+        amount: parsedCellVal,
+        datePaid: "",
+        isUnreconciled: false,
+      });
+    }
   }
 
   const txnsSum = Math.round(items.reduce((s, i) => s + (Number(i.amount) || 0), 0) * 100) / 100;
@@ -4215,9 +4673,15 @@ export function buildPmaExpensesOutgoingsAdapter(expensesData, thousandsSeparato
       }
       return {
         rowNumber: e.sheetRow,
+        outgoingItemUuid: e.outgoingItemUuid || null,
         name: e.category,
         isDelivery: Boolean(e.isDelivery),
         isSystemRow: Boolean(e.isSystemRow),
+        isCommissionPhasingRow: Boolean(e.isCommissionPhasingRow),
+        isEmployeeCommissionRow: Boolean(e.isEmployeeCommissionRow),
+        commissionExclusiveRow: Boolean(e.commissionExclusiveRow),
+        hasCommissionProjected: Boolean(e.hasCommissionProjected),
+        ...(e.commissionPhasingByTarget ? { commissionPhasingByTarget: e.commissionPhasingByTarget } : {}),
         allocations,
         rawAllocations,
       };

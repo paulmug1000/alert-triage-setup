@@ -808,7 +808,7 @@ export default function BudgetView({
   };
 
   const handleExpandedCellPopover = (e, node, mIdx, rawVal, periodLabel) => {
-    const ddData = buildNodeCellPopoverData({ node, mIdx, periodLabel, cellVal: rawVal });
+    const ddData = buildNodeCellPopoverData({ node, mIdx, periodLabel, cellVal: rawVal, currencySymbol, thousandsSeparator });
     if (!ddData) return;
     setActivePopover({
       isOpen: true,
@@ -817,7 +817,7 @@ export default function BudgetView({
       period: ddData.period,
       total: ddData.total,
       items: ddData.items || [],
-      sections: null,
+      sections: ddData.sections || null,
       isLoading: false,
       _clickParams: null,
     });

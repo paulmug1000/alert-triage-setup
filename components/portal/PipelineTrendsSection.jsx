@@ -83,29 +83,29 @@ export function PipelineTrendsKpiStrip({
   };
 
   return (
-    <div className="portal-kpi-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(195px, 1fr))", gap: "10px" }}>
+    <div className="portal-kpi-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "12px" }}>
       {/* Card 1: Current open pipeline */}
-      <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "7px 12px" }}>
-        <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+      <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           Current open pipeline (weighted)
         </div>
-        <div style={{ fontSize: "1.2rem", fontWeight: 700, color: "#0047AB", marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
+        <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           {fmtMoney(cur?.weightedTotal || 0)}
         </div>
-        <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px", fontVariantNumeric: "tabular-nums" }}>
+        <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           Unweighted: {fmtMoney(cur?.unweightedTotal || 0)} · {cur?.dealCount || 0} {(cur?.dealCount || 0) === 1 ? "deal" : "deals"}
           {cur && cur.unweightedTotal > 0 ? ` (${cur.avgLikelihoodPct.toFixed(0)}% avg)` : ""}
         </div>
       </div>
 
       {/* Card 2: Change vs last week */}
-      <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "7px 12px" }}>
-        <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+      <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           Change vs last snapshot
         </div>
         {vsLast ? (
           <>
-            <div style={{ fontSize: "1.2rem", fontWeight: 700, color: deltaColor(vsLast.weightedDelta), marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
+            <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: deltaColor(vsLast.weightedDelta), lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {formatSignedMoney_(vsLast.weightedDelta, fmtMoney)}
               {vsLast.weightedPct !== null ? (
                 <span style={{ fontSize: "0.85rem", fontWeight: 600, marginLeft: "5px" }}>
@@ -113,16 +113,16 @@ export function PipelineTrendsKpiStrip({
                 </span>
               ) : null}
             </div>
-            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px", fontVariantNumeric: "tabular-nums" }}>
+            <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Unweighted: {formatSignedMoney_(vsLast.unweightedDelta, fmtMoney)} · vs {vsLast.baseLabel}
             </div>
           </>
         ) : (
           <>
-            <div style={{ fontSize: "1.05rem", fontWeight: 700, color: "#0f172a", marginTop: "2px", lineHeight: 1.15 }}>
+            <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Baseline ready
             </div>
-            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
+            <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Weekly snapshots run Mondays 2am–4am
             </div>
           </>
@@ -130,13 +130,13 @@ export function PipelineTrendsKpiStrip({
       </div>
 
       {/* Card 3: Change over period */}
-      <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "7px 12px" }}>
-        <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+      <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           Change over period
         </div>
         {vsWin ? (
           <>
-            <div style={{ fontSize: "1.2rem", fontWeight: 700, color: deltaColor(vsWin.weightedDelta), marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
+            <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: deltaColor(vsWin.weightedDelta), lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {formatSignedMoney_(vsWin.weightedDelta, fmtMoney)}
               {vsWin.weightedPct !== null ? (
                 <span style={{ fontSize: "0.85rem", fontWeight: 600, marginLeft: "5px" }}>
@@ -144,16 +144,16 @@ export function PipelineTrendsKpiStrip({
                 </span>
               ) : null}
             </div>
-            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px", fontVariantNumeric: "tabular-nums" }}>
+            <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Unweighted: {formatSignedMoney_(vsWin.unweightedDelta, fmtMoney)} · since {vsWin.baseLabel}
             </div>
           </>
         ) : (
           <>
-            <div style={{ fontSize: "1.05rem", fontWeight: 700, color: "#0f172a", marginTop: "2px", lineHeight: 1.15 }}>
+            <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               —
             </div>
-            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
+            <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Trend builds as weekly snapshots accrue
             </div>
           </>
@@ -162,32 +162,32 @@ export function PipelineTrendsKpiStrip({
 
       {/* Card 4: New business to find coverage (or Top lead source if NB not used) */}
       {hasNb ? (
-        <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "7px 12px" }}>
-          <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+        <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+          <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             New business to find ({nb.fyLabel || "Current FY"})
           </div>
-          <div style={{ fontSize: "1.2rem", fontWeight: 700, color: "#0f172a", marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
+          <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {fmtMoney(nb.nbToFindFyRemaining || 0)}
             <span style={{ fontSize: "0.8rem", fontWeight: 600, color: "#64748b", marginLeft: "5px" }}>
               remaining
             </span>
           </div>
-          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px", fontVariantNumeric: "tabular-nums" }}>
+          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {nb.coveredPct !== null ? `${nb.coveredPct.toFixed(0)}% of ${fmtMoney(nb.unconfirmedFyTotal)} gap covered` : "FY pipeline coverage"}
             {isFiltered ? ` (client-wide ${nb.fyLabel})` : ""}
           </div>
         </div>
       ) : (
-        <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "7px 12px" }}>
-          <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+        <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+          <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             Top lead source
           </div>
           <div
+            className="portal-kpi-value"
             style={{
-              fontSize: "1rem",
-              fontWeight: 700,
+              fontSize: "1.3rem",
+              fontWeight: 800,
               color: "#0f172a",
-              marginTop: "2px",
               lineHeight: 1.15,
               whiteSpace: "nowrap",
               overflow: "hidden",
@@ -197,7 +197,7 @@ export function PipelineTrendsKpiStrip({
           >
             {topSource ? topSource.label : "—"}
           </div>
-          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px", fontVariantNumeric: "tabular-nums" }}>
+          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {topSource
               ? `${fmtMoney(topSource.value)} (${topSource.sharePct.toFixed(1)}%) · ${topSource.dealCount} ${topSource.dealCount === 1 ? "deal" : "deals"}`
               : "No open pipeline deals"}

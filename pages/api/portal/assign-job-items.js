@@ -4,6 +4,7 @@ import {
   resolveAuthorizedApiTenant,
   isReadOnlySession,
   isPulseOnlyUser,
+  canAccessPma,
   getCanonicalAcSheetId,
 } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
@@ -17,6 +18,8 @@ import {
 } from "../../../services/workspaces.js";
 import {
   assertTrustedOrigin,
+  isPlaceholderExpense,
+  isPlaceholderInvoice,
   sanitizeSpreadsheetTerms,
 } from "../../../utils/helpers.js";
 
@@ -77,7 +80,34 @@ export default async function handler(req, res) {
     moveAllSiblingTranches = false,
     createNewRow = true,
     targetSlotNum = 1,
+    replacePlaceholderSlot = null,
+    keepManualPlaceholders = false,
   } = req.body || {};
+
+  const canAssignAccountingItems = Boolean(!isReadOnlySession(sessionUser) && canAccessPma(sessionUser));
+  if ((action === "batch_assign" || action === "move") && !canAssignAccountingItems) {
+    return res.status(403).json({
+      success: false,
+      error: "Forbidden: Only Admins and Client Managers can assign or move accounting items.",
+    });
+  }
+  if (action === "move_slot" && !canAssignAccountingItems) {
+    const itemPayload = itemType === "invoice" ? invoice : expense;
+    const isManualPlaceholder =
+      itemType === "invoice"
+        ? isPlaceholderInvoice(itemPayload?.ref, itemPayload?.status)
+        : isPlaceholderExpense(
+            itemPayload?.appId,
+            itemPayload?.desc || itemPayload?.description,
+            itemPayload?.status
+          );
+    if (!isManualPlaceholder) {
+      return res.status(403).json({
+        success: false,
+        error: "Forbidden: Only Admins and Client Managers can move accounting items.",
+      });
+    }
+  }
 
   if (action !== "batch_assign" && action !== "move" && action !== "move_slot") {
     return res.status(400).json({ success: false, error: "Invalid action. Must be 'batch_assign', 'move', or 'move_slot'." });
@@ -219,6 +249,8 @@ export default async function handler(req, res) {
       newJobRevenue,
       updateJobBudget: Boolean(updateJobBudget),
       newJobBudget,
+      replacePlaceholderSlot: replacePlaceholderSlot && typeof replacePlaceholderSlot === "object" ? replacePlaceholderSlot : null,
+      keepManualPlaceholders: Boolean(keepManualPlaceholders),
       userEmail: sessionUser.email || "Portal User",
       automationCommanderSheetId,
       isSysAdmin,

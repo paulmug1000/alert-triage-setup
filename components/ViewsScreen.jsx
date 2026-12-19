@@ -6,10 +6,12 @@ import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import EditClientSelector from "./EditClientSelector";
 import PerformanceFYView from "./portal/PerformanceFYView";
 import CashflowView from "./portal/CashflowView";
-import PortalOutgoingsView from "./portal/PortalOutgoingsView";
-import PortalSalariesView from "./portal/PortalSalariesView";
-import PortalNBToFindView from "./portal/PortalNBToFindView";
+import ScenariosView from "./portal/ScenariosView";
+import LeadSourceAnalysisView from "./portal/LeadSourceAnalysisView";
 import BudgetView from "./portal/BudgetView";
+import BudgetVarianceView from "./portal/BudgetVarianceView";
+import { PulseNotesProvider } from "../contexts/PulseNotesContext";
+import { PulseCompareProvider } from "../contexts/PulseCompareContext";
 import { subscribeClientDataChanged, doesSyncEventMatchClient } from "../utils/clientDataSync";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
@@ -19,13 +21,12 @@ const SWR_FOLLOWUP_DELAY_MS = 1500;
 const TABS = [
   { id: "fyPerformance", label: "FY performance" },
   { id: "cashflow", label: "Cashflow forecast" },
-  { id: "contractors", label: "Contractors" },
-  { id: "expenses", label: "Expenses" },
-  { id: "salaries", label: "Salaries" },
-  { id: "dividends", label: "Dividends" },
-  { id: "nbToFind", label: "New business to find" },
+  { id: "scenarios", label: "Scenarios" },
+  { id: "leadSourceAnalysis", label: "Bookings & pipeline" },
   { id: "budgetOverview", label: "Budget overview" },
+  { id: "budgetVariance", label: "Budget variance analysis" },
 ];
+const VALID_TAB_IDS = new Set(TABS.map((t) => t.id));
 
 export default function ViewsScreen({
   allClients,
@@ -54,10 +55,12 @@ export default function ViewsScreen({
     return null;
   });
   const [internalActiveTab, setInternalActiveTab] = useState("fyPerformance");
-  const activeTab = propActiveTab || internalActiveTab;
+  const rawActiveTab = propActiveTab || internalActiveTab;
+  const activeTab = VALID_TAB_IDS.has(rawActiveTab) ? rawActiveTab : "fyPerformance";
   const setActiveTab = (tabId) => {
-    setInternalActiveTab(tabId);
-    onSelectTab?.(tabId);
+    const nextTab = VALID_TAB_IDS.has(tabId) ? tabId : "fyPerformance";
+    setInternalActiveTab(nextTab);
+    onSelectTab?.(nextTab);
   };
   const activeTabLabel = TABS.find((t) => t.id === activeTab)?.label || "Client views";
 
@@ -67,14 +70,14 @@ export default function ViewsScreen({
   const [cashCache, setCashCache] = useState({});
   const [keyDataCache, setKeyDataCache] = useState({});
   const [budgetCache, setBudgetCache] = useState({});
-  const [directCostsCache, setDirectCostsCache] = useState({});
+  const [leadSourceCache, setLeadSourceCache] = useState({});
   const cacheRef = useRef({
     payload: {},
     perf: {},
     cash: {},
     keyData: {},
     budget: {},
-    directCosts: {},
+    leadSource: {},
   });
   const cacheMetaRef = useRef({
     payload: {},
@@ -82,7 +85,7 @@ export default function ViewsScreen({
     cash: {},
     keyData: {},
     budget: {},
-    directCosts: {},
+    leadSource: {},
   });
   const pendingCrossTabSyncRef = useRef(false);
   const swrFollowUpTimersRef = useRef({});
@@ -124,7 +127,7 @@ export default function ViewsScreen({
   const [loadingCash, setLoadingCash] = useState(false);
   const [loadingKeyData, setLoadingKeyData] = useState(false);
   const [loadingBudget, setLoadingBudget] = useState(false);
-  const [loadingDirectCosts, setLoadingDirectCosts] = useState(false);
+  const [loadingLeadSource, setLoadingLeadSource] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   // Error States
@@ -133,7 +136,7 @@ export default function ViewsScreen({
   const [cashError, setCashError] = useState(null);
   const [keyDataError, setKeyDataError] = useState(null);
   const [budgetError, setBudgetError] = useState(null);
-  const [directCostsError, setDirectCostsError] = useState(null);
+  const [leadSourceError, setLeadSourceError] = useState(null);
 
   // Auto-select managedClient or initialClient when active
   useEffect(() => {
@@ -552,54 +555,66 @@ export default function ViewsScreen({
     }
   }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
 
-  const fetchDirectCosts = useCallback(async (client, bypassCache = false, silent = false, options = {}) => {
+  const fetchLeadSourceAnalysis = useCallback(async (client, bypassCache = false, silent = false, options = {}) => {
     const cid = getClientId(client);
     if (!cid) return;
 
     const forceNetwork = Boolean(options?.forceNetwork);
-    const localCached = !bypassCache ? cacheRef.current.directCosts[cid] : null;
-    const localTs = cacheMetaRef.current.directCosts[cid] || 0;
+    const localCached = !bypassCache ? cacheRef.current.leadSource[cid] : null;
+    const localTs = cacheMetaRef.current.leadSource[cid] || 0;
     const localFresh = Boolean(localCached && localTs > 0 && Date.now() - localTs < VIEWS_STALE_AFTER_MS);
     if (!forceNetwork && localFresh) {
-      setDirectCostsCache((prev) => (prev[cid] === localCached ? prev : { ...prev, [cid]: localCached }));
-      if (!silent) setLoadingDirectCosts(false);
+      setLeadSourceCache((prev) => (prev[cid] === localCached ? prev : { ...prev, [cid]: localCached }));
+      if (!silent) setLoadingLeadSource(false);
       return localCached;
     }
 
-    if (localCached) {
-      setDirectCostsCache((prev) => (prev[cid] === localCached ? prev : { ...prev, [cid]: localCached }));
+    const globalEntry = !bypassCache ? getCachedClientData(cid, "portal_lead_source", VIEWS_STALE_AFTER_MS) : null;
+    if (!forceNetwork && globalEntry && !globalEntry.isStale) {
+      cacheRef.current.leadSource[cid] = globalEntry.data;
+      cacheMetaRef.current.leadSource[cid] = globalEntry.timestamp || Date.now();
+      setLeadSourceCache((prev) => (prev[cid] === globalEntry.data ? prev : { ...prev, [cid]: globalEntry.data }));
+      if (!silent) setLoadingLeadSource(false);
+      return globalEntry.data;
     }
-    const effectiveSilent = Boolean(silent || localCached);
+
+    const staleSeed = localCached || globalEntry?.data || null;
+    if (staleSeed) {
+      cacheRef.current.leadSource[cid] = staleSeed;
+      setLeadSourceCache((prev) => (prev[cid] === staleSeed ? prev : { ...prev, [cid]: staleSeed }));
+    }
+    const effectiveSilent = Boolean(silent || staleSeed);
 
     if (!effectiveSilent) {
-      setLoadingDirectCosts(true);
-      setDirectCostsError(null);
+      setLoadingLeadSource(true);
+      setLeadSourceError(null);
     }
 
     try {
-      const url = `/api/portal/direct-costs?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/lead-source-analysis?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
       const res = await fetch(url);
       const data = await res.json();
       if (data.success && data.data) {
-        cacheRef.current.directCosts[cid] = data.data;
-        setDirectCostsCache((prev) => ({ ...prev, [cid]: data.data }));
+        cacheRef.current.leadSource[cid] = data.data;
+        setCachedClientData(cid, "portal_lead_source", data.data);
+        setLeadSourceCache((prev) => ({ ...prev, [cid]: data.data }));
         if (data.staleRevalidating && !bypassCache && !options?.isSwrFollowUp) {
-          cacheMetaRef.current.directCosts[cid] = 0;
-          scheduleViewsSwrFollowUp("directCosts", cid, client, fetchDirectCosts);
+          cacheMetaRef.current.leadSource[cid] = 0;
+          scheduleViewsSwrFollowUp("leadSource", cid, client, fetchLeadSourceAnalysis);
         } else {
-          cacheMetaRef.current.directCosts[cid] = Date.now();
+          cacheMetaRef.current.leadSource[cid] = Date.now();
         }
         return data.data;
       } else if (!effectiveSilent) {
-        throw new Error(data.error || "Failed to load direct costs");
+        throw new Error(data.error || "Failed to load bookings & pipeline analysis");
       }
     } catch (err) {
-      console.error("Direct costs fetch error:", err);
-      if (!effectiveSilent) setDirectCostsError(err.message || "Failed to load direct costs");
+      console.error("Lead source analysis fetch error:", err);
+      if (!effectiveSilent) setLeadSourceError(err.message || "Failed to load bookings & pipeline analysis");
     } finally {
-      if (!effectiveSilent) setLoadingDirectCosts(false);
+      if (!effectiveSilent) setLoadingLeadSource(false);
     }
-  }, [getClientId, scheduleViewsSwrFollowUp]);
+  }, [getClientId, getCachedClientData, setCachedClientData, scheduleViewsSwrFollowUp]);
 
   // Load needed data based on active tab and selected client
   useEffect(() => {
@@ -614,22 +629,18 @@ export default function ViewsScreen({
     } else if (activeTab === "cashflow") {
       fetchCashflow(selectedClient);
       fetchKeyData(selectedClient);
-    } else if (activeTab === "budgetOverview") {
+    } else if (activeTab === "scenarios") {
+      fetchPerformance(selectedClient);
+      fetchKeyData(selectedClient);
+      fetchCashflow(selectedClient);
+    } else if (activeTab === "leadSourceAnalysis") {
+      fetchLeadSourceAnalysis(selectedClient);
+    } else if (activeTab === "budgetOverview" || activeTab === "budgetVariance") {
       fetchBudget(selectedClient);
       fetchPerformance(selectedClient);
       fetchKeyData(selectedClient);
-    } else if (
-      ["contractors", "expenses", "salaries", "dividends", "nbToFind"].includes(activeTab)
-    ) {
-      fetchKeyData(selectedClient);
-      if (activeTab === "nbToFind") {
-        fetchPerformance(selectedClient);
-      }
-      if (activeTab === "contractors") {
-        fetchDirectCosts(selectedClient);
-      }
     }
-  }, [selectedClient, activeTab, getClientId, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget, fetchDirectCosts]);
+  }, [selectedClient, activeTab, getClientId, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget, fetchLeadSourceAnalysis]);
 
   const invalidateLocalClientMeta = useCallback((cid) => {
     if (!cid) return;
@@ -664,26 +675,26 @@ export default function ViewsScreen({
           fetchCashflow(client, serverBypass, silent, fetchOpts),
           fetchKeyData(client, serverBypass, silent, fetchOpts)
         );
-      } else if (tab === "budgetOverview") {
+      } else if (tab === "scenarios") {
+        tasks.push(
+          fetchPerformance(client, serverBypass, silent, fetchOpts),
+          fetchKeyData(client, serverBypass, silent, fetchOpts),
+          fetchCashflow(client, serverBypass, silent, fetchOpts)
+        );
+      } else if (tab === "leadSourceAnalysis") {
+        tasks.push(fetchLeadSourceAnalysis(client, serverBypass, silent, fetchOpts));
+      } else if (tab === "budgetOverview" || tab === "budgetVariance") {
         tasks.push(
           fetchBudget(client, serverBypass, silent, fetchOpts),
           fetchPerformance(client, serverBypass, silent, fetchOpts),
           fetchKeyData(client, serverBypass, silent, fetchOpts)
         );
-      } else if (["contractors", "expenses", "salaries", "dividends", "nbToFind"].includes(tab)) {
-        tasks.push(fetchKeyData(client, serverBypass, silent, fetchOpts));
-        if (tab === "nbToFind") {
-          tasks.push(fetchPerformance(client, serverBypass, silent, fetchOpts));
-        }
-        if (tab === "contractors") {
-          tasks.push(fetchDirectCosts(client, serverBypass, silent, fetchOpts));
-        }
       }
       await Promise.all(tasks);
     } finally {
       if (!silent) setIsRefreshing(false);
     }
-  }, [getClientId, invalidateLocalClientMeta, invalidateCachedClientData, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget, fetchDirectCosts]);
+  }, [getClientId, invalidateLocalClientMeta, invalidateCachedClientData, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget, fetchLeadSourceAnalysis]);
 
   useEffect(() => {
     let debounceTimer = null;
@@ -733,7 +744,7 @@ export default function ViewsScreen({
   useFocusRevalidate({
     enabled: Boolean(getClientId(selectedClient)),
     resetKey: `${getClientId(selectedClient)}_${activeTab}`,
-    canRevalidate: () => !isRefreshing && !loadingPayload && !loadingPerf && !loadingCash && !loadingKeyData && !loadingBudget && !loadingDirectCosts,
+    canRevalidate: () => !isRefreshing && !loadingPayload && !loadingPerf && !loadingCash && !loadingKeyData && !loadingBudget && !loadingLeadSource,
     onRevalidate: () => {
       pendingCrossTabSyncRef.current = false;
       handleRefreshCurrentView(activeTab, { silent: true, serverBypass: false });
@@ -746,18 +757,7 @@ export default function ViewsScreen({
   const cashData = cid ? (cashCache[cid] || getCachedClientData(cid, "portal_cash")?.data) : null;
   const keyData = cid ? (keyDataCache[cid] || getCachedClientData(cid, "portal_key_data")?.data) : null;
   const budgetData = cid ? (budgetCache[cid] || getCachedClientData(cid, "portal_budget")?.data) : null;
-  const directCostsData = cid ? (directCostsCache[cid] || null) : null;
-
-  const isPassThroughMode = Boolean(
-    payload?.clientInfo?.mode === "Income" ||
-    payload?.mode === "Income" ||
-    String(
-      payload?.clientInfo?.directCostsMode ||
-      payload?.directCostsMode ||
-      directCostsData?.directCostsMode ||
-      "Contractors"
-    ).toLowerCase().includes("pass")
-  );
+  const leadSourceData = cid ? (leadSourceCache[cid] || getCachedClientData(cid, "portal_lead_source")?.data) : null;
 
   const rawSymbol =
     payload?.clientInfo?.currencySymbol ||
@@ -776,15 +776,6 @@ export default function ViewsScreen({
     perfData?.thousandsSeparator ||
     selectedClient?.thousandsSeparator ||
     (currencySymbol === "€" ? "." : ",");
-
-  const isCurrentViewLoading =
-    activeTab === "fyPerformance"
-      ? (loadingPerf && !perfData) || (loadingPayload && !payload)
-      : activeTab === "cashflow"
-        ? (loadingCash && !cashData) || (loadingPayload && !payload)
-        : activeTab === "budgetOverview"
-          ? ((loadingBudget && !budgetData) || (loadingPerf && !perfData) || (loadingPayload && !payload))
-          : ((loadingKeyData && !keyData) || (loadingPayload && !payload));
 
   const showExpansionBreakdowns =
     (perfData?.showExpansionBreakdowns ??
@@ -869,216 +860,197 @@ export default function ViewsScreen({
 
       {/* Main Container Area */}
       {selectedClient && (
-        <div style={{ background: "#ffffff", borderRadius: "12px", border: "1px solid #e2e8f0", boxShadow: "0 2px 8px rgba(0,0,0,0.04)", overflow: "visible" }}>
-          {/* View Content Display */}
-          <div className="pma-views-content-inner">
-            {(() => {
-              const tabRefreshFailure = {
-                fyPerformance: { hasData: Boolean(perfData), isLoading: loadingPerf || loadingKeyData || isRefreshing, error: perfError || keyDataError },
-                cashflow: { hasData: Boolean(cashData), isLoading: loadingCash || loadingKeyData || isRefreshing, error: cashError || keyDataError },
-                budgetOverview: { hasData: Boolean(budgetData), isLoading: loadingBudget || loadingPerf || isRefreshing, error: budgetError || perfError },
-                contractors: { hasData: Boolean(keyData), isLoading: loadingKeyData || loadingDirectCosts || isRefreshing, error: keyDataError || directCostsError },
-                expenses: { hasData: Boolean(keyData), isLoading: loadingKeyData || isRefreshing, error: keyDataError },
-                salaries: { hasData: Boolean(keyData), isLoading: loadingKeyData || isRefreshing, error: keyDataError },
-                dividends: { hasData: Boolean(keyData), isLoading: loadingKeyData || isRefreshing, error: keyDataError },
-                nbToFind: { hasData: Boolean(keyData), isLoading: loadingKeyData || loadingPerf || isRefreshing, error: keyDataError || perfError },
-              }[activeTab];
-              if (!tabRefreshFailure || !tabRefreshFailure.hasData || !tabRefreshFailure.error || tabRefreshFailure.isLoading) {
-                return null;
-              }
-              const cleanErr = isAdmin ? String(tabRefreshFailure.error) : sanitizeSpreadsheetTerms(String(tabRefreshFailure.error));
-              return (
-                <div
-                  role="alert"
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: "12px",
-                    flexWrap: "wrap",
-                    padding: "10px 14px",
-                    marginBottom: "12px",
-                    borderRadius: "8px",
-                    background: "#fef2f2",
-                    border: "1px solid #fecaca",
-                    color: "#991b1b",
-                    fontSize: "0.875rem",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flex: "1 1 260px" }}>
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true">
-                      <circle cx="12" cy="12" r="10" />
-                      <line x1="12" y1="8" x2="12" y2="12" />
-                      <line x1="12" y1="16" x2="12.01" y2="16" />
-                    </svg>
-                    <span style={{ lineHeight: 1.4 }}>
-                      <strong>Unable to refresh latest figures</strong> — showing previously loaded data ({cleanErr}).
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleRefreshCurrentView(activeTab)}
-                    style={{
-                      background: "#ffffff",
-                      color: "#991b1b",
-                      border: "1px solid #fca5a5",
-                      borderRadius: "6px",
-                      padding: "5px 12px",
-                      fontSize: "0.8125rem",
-                      fontWeight: 600,
-                      cursor: "pointer",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    Try again
-                  </button>
-                </div>
-              );
-            })()}
-            {activeTab === "fyPerformance" && (
-              <PerformanceFYView
-                key={cid || "fyPerformance"}
-                clientName={selectedClient.clientName || "Client"}
-                data={perfData}
-                keyData={keyData}
-                currencySymbol={currencySymbol}
-                thousandsSeparator={thousandsSeparator}
-                isLoading={loadingPerf || loadingKeyData || isRefreshing}
-                error={perfError}
-                onRefresh={() => handleRefreshCurrentView("fyPerformance")}
-                isSenior={false}
-                showExpansionBreakdowns={showExpansionBreakdowns}
-                showKpis={false}
-              />
-            )}
+        <PulseNotesProvider
+          clientName={selectedClient.clientName || ""}
+          clientId={cid}
+          user={user}
+          isReadOnly={Boolean(user?.isReadOnly)}
+        >
+          <PulseCompareProvider
+            clientName={selectedClient.clientName || ""}
+            clientId={cid}
+            performanceData={perfData}
+            budgetData={budgetData}
+            cashflowData={cashData}
+            keyData={keyData}
+            hasBudget={Boolean(budgetData && budgetData.hasBudget !== false)}
+            currencySymbol={currencySymbol}
+            thousandsSeparator={thousandsSeparator}
+          >
+            <div style={{ background: "#ffffff", borderRadius: "12px", border: "1px solid #e2e8f0", boxShadow: "0 2px 8px rgba(0,0,0,0.04)", overflow: "visible" }}>
+              {/* View Content Display */}
+              <div className="pma-views-content-inner">
+                {(() => {
+                  const tabRefreshFailure = {
+                    fyPerformance: { hasData: Boolean(perfData), isLoading: loadingPerf || loadingKeyData || isRefreshing, error: perfError || keyDataError },
+                    cashflow: { hasData: Boolean(cashData), isLoading: loadingCash || loadingKeyData || isRefreshing, error: cashError || keyDataError },
+                    scenarios: { hasData: Boolean(perfData), isLoading: loadingPerf || loadingKeyData || isRefreshing, error: perfError || keyDataError || cashError },
+                    leadSourceAnalysis: { hasData: Boolean(leadSourceData), isLoading: loadingLeadSource || isRefreshing, error: leadSourceError },
+                    budgetOverview: { hasData: Boolean(budgetData), isLoading: loadingBudget || loadingPerf || isRefreshing, error: budgetError || perfError },
+                    budgetVariance: { hasData: Boolean(budgetData), isLoading: loadingBudget || loadingPerf || isRefreshing, error: budgetError || perfError },
+                  }[activeTab];
+                  if (!tabRefreshFailure || !tabRefreshFailure.hasData || !tabRefreshFailure.error || tabRefreshFailure.isLoading) {
+                    return null;
+                  }
+                  const cleanErr = isAdmin ? String(tabRefreshFailure.error) : sanitizeSpreadsheetTerms(String(tabRefreshFailure.error));
+                  return (
+                    <div
+                      role="alert"
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "12px",
+                        flexWrap: "wrap",
+                        padding: "10px 14px",
+                        marginBottom: "12px",
+                        borderRadius: "8px",
+                        background: "#fef2f2",
+                        border: "1px solid #fecaca",
+                        color: "#991b1b",
+                        fontSize: "0.875rem",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flex: "1 1 260px" }}>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true">
+                          <circle cx="12" cy="12" r="10" />
+                          <line x1="12" y1="8" x2="12" y2="12" />
+                          <line x1="12" y1="16" x2="12.01" y2="16" />
+                        </svg>
+                        <span style={{ lineHeight: 1.4 }}>
+                          <strong>Unable to refresh latest figures</strong> — showing previously loaded data ({cleanErr}).
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRefreshCurrentView(activeTab)}
+                        style={{
+                          background: "#ffffff",
+                          color: "#991b1b",
+                          border: "1px solid #fca5a5",
+                          borderRadius: "6px",
+                          padding: "5px 12px",
+                          fontSize: "0.8125rem",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        Try again
+                      </button>
+                    </div>
+                  );
+                })()}
+                {activeTab === "fyPerformance" && (
+                  <PerformanceFYView
+                    key={cid || "fyPerformance"}
+                    clientName={selectedClient.clientName || "Client"}
+                    data={perfData}
+                    keyData={keyData}
+                    currencySymbol={currencySymbol}
+                    thousandsSeparator={thousandsSeparator}
+                    isLoading={loadingPerf || loadingKeyData || isRefreshing}
+                    error={perfError}
+                    onRefresh={() => handleRefreshCurrentView("fyPerformance")}
+                    isSenior={false}
+                    showExpansionBreakdowns={showExpansionBreakdowns}
+                    showKpis={false}
+                  />
+                )}
 
-            {activeTab === "cashflow" && (
-              <CashflowView
-                key={cid || "cashflow"}
-                clientName={selectedClient.clientName || "Client"}
-                data={cashData}
-                keyData={keyData}
-                currencySymbol={currencySymbol}
-                thousandsSeparator={thousandsSeparator}
-                isLoading={loadingCash || loadingKeyData || isRefreshing}
-                error={cashError}
-                onRefresh={() => handleRefreshCurrentView("cashflow")}
-                isSenior={false}
-                showExpansionBreakdowns={showExpansionBreakdowns}
-                showKpis={false}
-              />
-            )}
+                {activeTab === "cashflow" && (
+                  <CashflowView
+                    key={cid || "cashflow"}
+                    clientName={selectedClient.clientName || "Client"}
+                    data={cashData}
+                    keyData={keyData}
+                    currencySymbol={currencySymbol}
+                    thousandsSeparator={thousandsSeparator}
+                    isLoading={loadingCash || loadingKeyData || isRefreshing}
+                    error={cashError}
+                    onRefresh={() => handleRefreshCurrentView("cashflow")}
+                    isSenior={false}
+                    showExpansionBreakdowns={showExpansionBreakdowns}
+                    showKpis={false}
+                  />
+                )}
 
-            {activeTab === "contractors" && (
-              <PortalOutgoingsView
-                key={`${cid}_contractors`}
-                category="contractors"
-                clientName={selectedClient.clientName || "Client"}
-                clientId={cid}
-                data={keyData}
-                currencySymbol={currencySymbol}
-                thousandsSeparator={thousandsSeparator}
-                isLoading={loadingKeyData || isRefreshing}
-                error={keyDataError}
-                onRefresh={() => handleRefreshCurrentView("contractors")}
-                directCostsData={directCostsData}
-                loadingDirectCosts={loadingDirectCosts || isRefreshing}
-                directCostsError={directCostsError}
-                onRefreshDirectCosts={() => fetchDirectCosts(selectedClient, true)}
-                isPassThroughMode={isPassThroughMode}
-                isReadOnly={Boolean(user?.isReadOnly)}
-                isAdmin={Boolean(isAdmin)}
-                showKpis={false}
-              />
-            )}
+                {activeTab === "scenarios" && (
+                  <ScenariosView
+                    key={cid || "scenarios"}
+                    clientName={selectedClient.clientName || "Client"}
+                    clientId={cid}
+                    performanceData={perfData}
+                    keyData={keyData}
+                    cashData={cashData}
+                    loadingCash={loadingCash || isRefreshing}
+                    currencySymbol={currencySymbol}
+                    thousandsSeparator={thousandsSeparator}
+                    isLoading={loadingPerf || loadingKeyData || isRefreshing}
+                    error={perfError || keyDataError}
+                    onRefresh={() => handleRefreshCurrentView("scenarios")}
+                    isSenior={false}
+                    canManagePrivacy={Boolean(!user?.isReadOnly)}
+                    currentUserEmail={user?.email || ""}
+                    showExpansionBreakdowns={showExpansionBreakdowns}
+                    showKpis={false}
+                  />
+                )}
 
-            {activeTab === "expenses" && (
-              <PortalOutgoingsView
-                key={`${cid}_expenses`}
-                category="expenses"
-                clientName={selectedClient.clientName || "Client"}
-                clientId={cid}
-                data={keyData}
-                currencySymbol={currencySymbol}
-                thousandsSeparator={thousandsSeparator}
-                isLoading={loadingKeyData || isRefreshing}
-                error={keyDataError}
-                onRefresh={() => handleRefreshCurrentView("expenses")}
-                isReadOnly={Boolean(user?.isReadOnly)}
-                isAdmin={Boolean(isAdmin)}
-                showKpis={false}
-              />
-            )}
+                {activeTab === "leadSourceAnalysis" && (
+                  <LeadSourceAnalysisView
+                    key={cid || "leadSourceAnalysis"}
+                    clientName={selectedClient.clientName || "Client"}
+                    data={leadSourceData}
+                    currencySymbol={currencySymbol}
+                    thousandsSeparator={thousandsSeparator}
+                    isLoading={loadingLeadSource || isRefreshing}
+                    error={leadSourceError}
+                    onRefresh={() => handleRefreshCurrentView("leadSourceAnalysis")}
+                    isAdmin={Boolean(isAdmin)}
+                    showKpis={false}
+                  />
+                )}
 
-            {activeTab === "budgetOverview" && (
-              <BudgetView
-                key={cid || "budgetOverview"}
-                clientName={selectedClient.clientName || "Client"}
-                data={budgetData}
-                allFYData={perfData}
-                keyData={keyData}
-                currencySymbol={currencySymbol}
-                thousandsSeparator={thousandsSeparator}
-                isLoading={loadingBudget || loadingPerf || loadingKeyData || isRefreshing}
-                error={budgetError || perfError}
-                onRefresh={() => handleRefreshCurrentView("budgetOverview")}
-                showExpansionBreakdowns={showExpansionBreakdowns}
-                showKpis={false}
-              />
-            )}
+                {activeTab === "budgetOverview" && (
+                  <BudgetView
+                    key={cid || "budgetOverview"}
+                    clientName={selectedClient.clientName || "Client"}
+                    data={budgetData}
+                    allFYData={perfData}
+                    keyData={keyData}
+                    currencySymbol={currencySymbol}
+                    thousandsSeparator={thousandsSeparator}
+                    isLoading={loadingBudget || loadingPerf || loadingKeyData || isRefreshing}
+                    error={budgetError || perfError}
+                    onRefresh={() => handleRefreshCurrentView("budgetOverview")}
+                    showExpansionBreakdowns={showExpansionBreakdowns}
+                    showKpis={false}
+                  />
+                )}
 
-            {activeTab === "salaries" && (
-              <PortalSalariesView
-                key={cid || "salaries"}
-                clientName={selectedClient.clientName || "Client"}
-                clientId={cid}
-                data={keyData}
-                currencySymbol={currencySymbol}
-                thousandsSeparator={thousandsSeparator}
-                isLoading={loadingKeyData || isRefreshing}
-                error={keyDataError}
-                onRefresh={() => handleRefreshCurrentView("salaries")}
-                isReadOnly={Boolean(user?.isReadOnly)}
-                showKpis={false}
-              />
-            )}
-
-            {activeTab === "dividends" && (
-              <PortalOutgoingsView
-                key={`${cid}_dividends`}
-                category="dividends"
-                clientName={selectedClient.clientName || "Client"}
-                clientId={cid}
-                data={keyData}
-                currencySymbol={currencySymbol}
-                thousandsSeparator={thousandsSeparator}
-                isLoading={loadingKeyData || isRefreshing}
-                error={keyDataError}
-                onRefresh={() => handleRefreshCurrentView("dividends")}
-                isReadOnly={Boolean(user?.isReadOnly)}
-                isAdmin={Boolean(isAdmin)}
-                showKpis={false}
-              />
-            )}
-
-            {activeTab === "nbToFind" && (
-              <PortalNBToFindView
-                key={cid || "nbToFind"}
-                clientName={selectedClient.clientName || "Client"}
-                clientId={cid}
-                data={keyData}
-                performanceData={perfData}
-                currencySymbol={currencySymbol}
-                thousandsSeparator={thousandsSeparator}
-                isLoading={loadingKeyData || loadingPerf || isRefreshing}
-                error={keyDataError || perfError}
-                onRefresh={() => handleRefreshCurrentView("nbToFind")}
-                isReadOnly={Boolean(user?.isReadOnly)}
-                showKpis={false}
-              />
-            )}
-          </div>
-        </div>
+                {activeTab === "budgetVariance" && (
+                  <BudgetVarianceView
+                    key={cid || "budgetVariance"}
+                    clientName={selectedClient.clientName || "Client"}
+                    data={budgetData}
+                    allFYData={perfData}
+                    keyData={keyData}
+                    currencySymbol={currencySymbol}
+                    thousandsSeparator={thousandsSeparator}
+                    isLoading={loadingBudget || loadingPerf || loadingKeyData || isRefreshing}
+                    error={budgetError || perfError}
+                    onRefresh={() => handleRefreshCurrentView("budgetVariance")}
+                    isSenior={false}
+                    showExpansionBreakdowns={showExpansionBreakdowns}
+                    showKpis={false}
+                    surface="pma"
+                  />
+                )}
+              </div>
+            </div>
+          </PulseCompareProvider>
+        </PulseNotesProvider>
       )}
 
       <style jsx>{`

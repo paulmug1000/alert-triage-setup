@@ -5,10 +5,13 @@ import {
   isUuidString,
   sanitizeFormulaInput,
   isReadOnlySession,
+  canAccessPma,
 } from "../../../services/userPermissions.js";
+import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { invalidatePmaClientCache } from "../../../services/cacheService.js";
 import {
+  getSalariesData,
   saveEmployeeData,
   deleteEmployeeData,
   saveLiveSalaryIncreaseRules,
@@ -54,33 +57,68 @@ function sanitizeInboundRulesForPortal(rules, isSysAdmin) {
   });
 }
 
-export default async function handler(req, res) {
-  if (req.method !== "POST") {
-    return res.status(405).json({ success: false, error: "Method not allowed. Use POST." });
+const STANDARD_PORTAL_HIDDEN_COORD_KEYS = new Set([
+  "masterSheetId",
+  "clientSheetId",
+  "inputsReadMode",
+  "sheetRow",
+  "sheet_row_num",
+  "colLetter",
+  "colStartLetter",
+  "colEndLetter",
+  "colStartIdx",
+  "totalColLetter",
+  "excludedSheetRows",
+]);
+
+function stripSheetCoordinatesDeep(value) {
+  if (Array.isArray(value)) {
+    return value.map(stripSheetCoordinatesDeep);
   }
-  if (!assertTrustedOrigin(req, res)) return;
+  if (!value || typeof value !== "object") return value;
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (STANDARD_PORTAL_HIDDEN_COORD_KEYS.has(k)) continue;
+    out[k] = v && typeof v === "object" ? stripSheetCoordinatesDeep(v) : v;
+  }
+  return out;
+}
+
+function redactSalariesPayloadForRole(payload, { isSysAdmin = false, hasPmaAccess = false } = {}) {
+  if (!payload || typeof payload !== "object" || isSysAdmin) return payload;
+  if (hasPmaAccess) {
+    const { masterSheetId: _ms, clientSheetId: _cs, ...rest } = payload;
+    return rest;
+  }
+  return {
+    ...stripSheetCoordinatesDeep(payload),
+    salaryIncreaseRules: sanitizeRulesForPortal(payload.salaryIncreaseRules, false),
+    temporaryAdjustments: sanitizeAdjustmentsForPortal(payload.temporaryAdjustments, false),
+  };
+}
+
+export default async function handler(req, res) {
+  if (req.method !== "GET" && req.method !== "POST") {
+    res.setHeader("Allow", ["GET", "POST"]);
+    return res.status(405).json({ success: false, error: "Method not allowed. Use GET or POST." });
+  }
+  if (req.method === "POST" && !assertTrustedOrigin(req, res)) return;
 
   const sessionUser = await resolveLiveSessionUser(req, res);
   if (!sessionUser) {
     return res.status(401).json({ success: false, error: "Unauthorized: Active session required." });
   }
 
-  const rl = await checkRateLimit("portal-salaries", sessionUser.email || getTrustedClientIp(req), 40, 60);
+  installSheetIdBoundary(req, res, sessionUser);
+
+  const rl = await checkRateLimit(
+    req.method === "GET" ? "portal-salaries-read" : "portal-salaries",
+    sessionUser.email || getTrustedClientIp(req),
+    req.method === "GET" ? 90 : 40,
+    60
+  );
   if (!rl.allowed) {
     return res.status(429).json({ success: false, error: "Too many requests. Please wait a moment and try again." });
-  }
-
-  const body = req.body || {};
-  const action = String(body.action || "").trim();
-  const isReadPreview =
-    action === "preview_pull_budget_salary_increase_rules" ||
-    action === "list_temporary_adjustments";
-
-  if (!isReadPreview && isReadOnlySession(sessionUser)) {
-    return res.status(403).json({
-      success: false,
-      error: "Pulse is read-only when logged in with a one-time password.",
-    });
   }
 
   const isSenior = Boolean(
@@ -92,6 +130,74 @@ export default async function handler(req, res) {
     return res.status(403).json({ success: false, error: "Forbidden: Senior users cannot access or modify salaries." });
   }
 
+  const isSysAdmin = Boolean(!sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"));
+  const hasPmaAccess = Boolean(!sessionUser.isReadOnly && canAccessPma(sessionUser));
+
+  if (req.method === "GET") {
+    const reqClientId = String(req.query?.clientId || "").trim();
+    const reqClientSheetId = String(req.query?.clientSheetId || "").trim();
+    const reqClientName = String(req.query?.clientName || "").trim();
+    const bypassRequested = req.query?.bypassCache === "true" || req.query?.bypassCache === true;
+
+    if (!reqClientId && !reqClientSheetId) {
+      return res.status(400).json({ success: false, error: "Missing required clientId." });
+    }
+
+    try {
+      const sheets = await getSheetsClient();
+      const auth = await resolveAuthorizedApiTenant(sessionUser, {
+        clientId: reqClientId,
+        clientSheetId: reqClientSheetId,
+        clientName: reqClientName,
+        sheets,
+      });
+      if (!auth.authorized) {
+        return res.status(auth.status || 403).json({
+          success: false,
+          error: isSysAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+        });
+      }
+      const verifiedClientName = auth.clientName || reqClientName || "Client";
+      const cleanClientSheetId = auth.clientSheetId;
+      const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
+      if (!liveGate.allowed) return;
+
+      const data = await getSalariesData({
+        clientName: verifiedClientName,
+        masterSheetId: auth.masterSheetId,
+        clientSheetId: cleanClientSheetId,
+        bypassCache: Boolean(bypassRequested && !isReadOnlySession(sessionUser)),
+        minBypassAgeMs: isSysAdmin ? 0 : 15000,
+      });
+
+      return res.status(200).json(
+        redactSalariesPayloadForRole(data, { isSysAdmin, hasPmaAccess })
+      );
+    } catch (err) {
+      console.error("❌ GET /api/portal/salaries error:", err);
+      const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
+      return res.status(status).json({
+        success: false,
+        error: isSysAdmin ? err.message || "Failed to load salaries data." : sanitizeSpreadsheetTerms(err.message || "Failed to load salaries data."),
+      });
+    }
+  }
+
+  const body = req.body || {};
+  const action = String(body.action || "").trim();
+  const isReadPreview =
+    action === "preview_pull_budget_salary_increase_rules" ||
+    action === "list_temporary_adjustments";
+
+  if (!isReadPreview && (isReadOnlySession(sessionUser) || !canAccessPma(sessionUser))) {
+    return res.status(403).json({
+      success: false,
+      error: isReadOnlySession(sessionUser)
+        ? "Pulse is read-only when logged in with a one-time password."
+        : "Forbidden: Only Admins and Client Managers can modify payroll.",
+    });
+  }
+
   const reqClientId = String(body.clientId || "").trim();
   const reqClientSheetId = String(body.clientSheetId || "").trim();
   const reqClientName = String(body.clientName || "").trim();
@@ -100,7 +206,6 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "Missing required clientId." });
   }
 
-  const isSysAdmin = Boolean(!sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"));
   let sheets = null;
   let verifiedClientName = "";
   let cleanClientSheetId = "";
@@ -355,6 +460,12 @@ export default async function handler(req, res) {
       }
 
       if (action === "save_statutory_recovery_actual") {
+        if (!canAccessPma(sessionUser)) {
+          return res.status(403).json({
+            success: false,
+            error: "Forbidden: Only admins and client managers can edit payroll actuals.",
+          });
+        }
         const result = await saveStatutoryRecoveryActualDirect({
           sbCtx,
           monthKey: body.monthKey,
@@ -377,7 +488,7 @@ export default async function handler(req, res) {
       error: isSysAdmin ? err.message || "Salaries request failed." : sanitizeSpreadsheetTerms(err.message || "Salaries request failed."),
     });
   } finally {
-    if (verifiedClientName) {
+    if (req.method === "POST" && verifiedClientName) {
       await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, verifiedClientName).catch(() => {});
     }
   }

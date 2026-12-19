@@ -3735,12 +3735,20 @@ export async function provisionRetainerChildRowsDirect({
       if (wroteFallbackStart) writeCell(1, 37, effectiveStartDate);
       if (wroteFallbackEnd) writeCell(1, 38, effectiveEndDate);
 
-      // Clear any previous child slots first cleanly, then apply plan.writeData mapped onto virtual rows 3..2+plan.rowsToCreate
-      for (let off = 1; off <= plan.rowsToCreate; off++) {
+      // Clear all previous child slots (including excess rows when switching Monthly -> Quarterly),
+      // then apply plan.writeData mapped onto virtual rows 3..2+plan.rowsToCreate
+      const maxChildToClear = Math.max(plan.rowsToCreate, proj.childRows.length);
+      for (let off = 1; off <= maxChildToClear; off++) {
         const r0 = 1 + off;
-        for (const base of [41, 48, 55, 75, 82, 89]) {
-          for (let k = 0; k < 7; k++) writeCell(r0, base + k, "");
+        if (valuesGrid[r0]) {
+          for (const base of [41, 48, 55, 75, 82, 89]) {
+            for (let k = 0; k < 7; k++) writeCell(r0, base + k, "");
+          }
         }
+      }
+      if (valuesGrid.length > 2 + plan.rowsToCreate) {
+        valuesGrid.length = 2 + plan.rowsToCreate;
+        formulasGrid.length = 2 + plan.rowsToCreate;
       }
       applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, plan.writeData, "Confirmed");
 

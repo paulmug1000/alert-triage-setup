@@ -1367,6 +1367,7 @@ export default function LeadSourceAnalysisView({
   error,
   onRefresh,
   isAdmin = false,
+  showKpis = true,
 }) {
   const [metric, setMetric] = useState("bookings"); // 'bookings' | 'pipeline' | 'trends'
   const [chartView, setChartView] = useState("both"); // 'monthly' | 'source' | 'both'
@@ -1861,48 +1862,48 @@ export default function LeadSourceAnalysisView({
       </div>
 
       {/* KPI Cards Strip */}
-      {metric === "trends" && trendsView ? (
+      {showKpis && (metric === "trends" && trendsView ? (
         <PipelineTrendsKpiStrip
           trendsView={trendsView}
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
         />
       ) : viewData ? (
-        <div className="portal-kpi-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px" }}>
-          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "7px 12px" }}>
-            <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+        <div className="portal-kpi-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "12px" }}>
+          <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+            <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Total {metric === "pipeline" ? "pipeline additions" : "bookings"}
             </div>
-            <div style={{ fontSize: "1.2rem", fontWeight: 700, color: "#0047AB", marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
+            <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {fmtMoney(viewData.grandTotal)}
             </div>
-            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
+            <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {viewData.totalJobCount} {viewData.totalJobCount === 1 ? "job" : "jobs"}
             </div>
           </div>
 
-          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "7px 12px" }}>
-            <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+          <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+            <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Monthly average
             </div>
-            <div style={{ fontSize: "1.2rem", fontWeight: 700, color: "#0f172a", marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
+            <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {fmtMoney(viewData.monthlyAverage)}
             </div>
-            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
+            <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Across {periodMonths} {periodMonths === 1 ? "month" : "months"}
             </div>
           </div>
 
-          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "7px 12px" }}>
-            <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+          <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+            <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Top lead source
             </div>
             <div
+              className="portal-kpi-value"
               style={{
-                fontSize: "1rem",
-                fontWeight: 700,
+                fontSize: "1.3rem",
+                fontWeight: 800,
                 color: "#0f172a",
-                marginTop: "2px",
                 lineHeight: 1.15,
                 whiteSpace: "nowrap",
                 overflow: "hidden",
@@ -1912,26 +1913,26 @@ export default function LeadSourceAnalysisView({
             >
               {viewData.topSource ? viewData.topSource.displayLabel : "—"}
             </div>
-            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px", fontVariantNumeric: "tabular-nums" }}>
+            <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {viewData.topSource
                 ? `${fmtMoney(viewData.topSource.total)} (${viewData.topSource.sharePct.toFixed(1)}%)`
                 : "No activity in period"}
             </div>
           </div>
 
-          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "7px 12px" }}>
-            <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+          <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+            <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Active lead sources
             </div>
-            <div style={{ fontSize: "1.2rem", fontWeight: 700, color: "#0f172a", marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
+            <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {viewData.activeSources.length}
             </div>
-            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
+            <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Click any bar, slice, or label for breakdown
             </div>
           </div>
         </div>
-      ) : null}
+      ) : null)}
 
       {/* Metric Toggle + Mode-Specific Controls (under KPI cards) */}
       <div

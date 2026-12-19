@@ -46,20 +46,24 @@ test("cat6-salaries-net-payment: formatSalaryTwoDecCurrency_ formats positives, 
   assert.equal(formatSalaryTwoDecCurrency_(-42.1, "€"), "-€42.10");
 });
 
-test("cat6-salaries-net-payment: SalariesView places Net payment after PAYE and before Type with totals", () => {
+test("cat6-salaries-net-payment: Unified Salaries UI places Net payment after PAYE and before Status with totals", () => {
   resetOfflineHarness();
-  const viewPath = path.resolve(process.cwd(), "components", "SalariesView.jsx");
-  const src = fs.readFileSync(viewPath, "utf8");
+  const modalsPath = path.resolve(process.cwd(), "components", "salaries", "SalariesPayrollModals.jsx");
+  const popoverPath = path.resolve(process.cwd(), "components", "salaries", "SalaryCellBreakdownPopover.jsx");
+  const src = fs.readFileSync(modalsPath, "utf8");
+  const popoverSrc = fs.readFileSync(popoverPath, "utf8");
 
-  const payeHeaderIdx = src.indexOf(">PAYE</th>");
+  assert.ok(src.includes('"PAYE"'), "Expected PAYE label in ACTUAL_FIELD_LABELS");
+  const fieldsMapIdx = src.indexOf("ACTUAL_FIELD_LABELS.map");
   const netHeaderIdx = src.indexOf(">Net payment</th>");
-  const typeHeaderIdx = src.indexOf(">Type</th>");
+  const statusHeaderIdx = src.indexOf(">Status</th>");
 
-  assert.ok(payeHeaderIdx > 0, "Expected PAYE header");
-  assert.ok(netHeaderIdx > payeHeaderIdx, "Expected Net payment header immediately after PAYE");
-  assert.ok(typeHeaderIdx > netHeaderIdx, "Expected Type header after Net payment");
-  assert.ok(src.includes("colSpan={10}"), "Expected empty-state colSpan updated to 10");
-  assert.ok(src.includes('getTotalNetPayment("all")'), "Expected Total (all) Net payment cell");
-  assert.ok(src.includes('getTotalNetPayment("delivery")'), "Expected Total (delivery) Net payment cell");
-  assert.ok(src.includes('getTotalNetPayment("nonDelivery")'), "Expected Total (non-delivery) Net payment cell");
+  assert.ok(fieldsMapIdx > 0, "Expected ACTUAL_FIELD_LABELS.map headers");
+  assert.ok(netHeaderIdx > fieldsMapIdx, "Expected Net payment header immediately after PAYE column");
+  assert.ok(statusHeaderIdx > netHeaderIdx, "Expected Status header after Net payment");
+  assert.ok(src.includes("colSpan={11}"), "Expected empty-state colSpan 11");
+  assert.ok(src.includes("Total (all)"), "Expected Total (all) footer row");
+  assert.ok(src.includes("totalNetPay"), "Expected totalNetPay footer calculation");
+  assert.ok(src.includes("Net payroll:"), "Expected Net payroll summary readout");
+  assert.ok(popoverSrc.includes("Net pay to employee"), "Expected Net pay to employee in cell breakdown popover");
 });

@@ -565,7 +565,12 @@ test("Cat94.4: PortalShell placement, API security guards, and Rule 11/13 struct
   assert.ok(viewSrc.includes("Blank status"), "PortalInvoicesView must label none filter pill as Blank status");
   assert.ok(viewSrc.includes("Show paid invoices"), "PortalInvoicesView must expose Show paid invoices toggle");
   assert.ok(viewSrc.includes("nextMonth"), "PortalInvoicesView must include Next month option");
-  assert.ok(/showUnassignedPill\s*=\s*Boolean\(\s*embedded\s*&&/.test(viewSrc), "PortalInvoicesView must gate Unassigned pill to embedded PMA view");
+  assert.ok(
+    /canAssignInvoices\s*=\s*Boolean\([\s\S]*role\s*===\s*"ClientManager"/.test(viewSrc) &&
+      /showUnassignedPill\s*=\s*Boolean\(\s*canAssignInvoices\s*&&/.test(viewSrc) &&
+      viewSrc.includes("return canAssignInvoices ? raw : raw.filter((inv) => !inv?.isUnassigned);"),
+    "PortalInvoicesView must gate Unassigned pill and unassigned items by Admin/ClientManager role rather than embedded URL"
+  );
   assert.ok(!/Needs attention[\s\S]{0,1600}Unassigned \(/.test(viewSrc), "PortalInvoicesView KPI Card 4 must not render Unassigned button");
   assert.ok(viewSrc.includes("data-month-start-anchor"), "PortalInvoicesView must wire month-start scroll anchor");
   assert.ok(viewSrc.includes("findAllTimeMonthStartAnchorIndex"), "PortalInvoicesView must use findAllTimeMonthStartAnchorIndex");

@@ -68,6 +68,7 @@ export default function ScenariosView({
   isSenior = false,
   canManagePrivacy = false,
   showExpansionBreakdowns = true,
+  showKpis = true,
 }) {
   const expansionsEnabled = Boolean(
     showExpansionBreakdowns &&
@@ -1194,7 +1195,7 @@ export default function ScenariosView({
   };
 
   const handleExpandedCellPopover = (e, node, mIdx, rawVal, periodLabel) => {
-    const ddData = buildNodeCellPopoverData({ node, mIdx, periodLabel, cellVal: rawVal });
+    const ddData = buildNodeCellPopoverData({ node, mIdx, periodLabel, cellVal: rawVal, currencySymbol, thousandsSeparator });
     if (!ddData) return;
     setActivePopover({
       isOpen: true,
@@ -1203,7 +1204,7 @@ export default function ScenariosView({
       period: ddData.period,
       total: ddData.total,
       items: ddData.items || [],
-      sections: null,
+      sections: ddData.sections || null,
       isLoading: false,
       _clickParams: null,
     });
@@ -1312,7 +1313,7 @@ export default function ScenariosView({
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
+    <div data-show-kpis={showKpis ? undefined : "false"} style={{ display: "flex", flexDirection: "column", gap: "1.5rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
       {/* Deep Dive Popover */}
       <DeepDivePopover
         isOpen={Boolean(activePopover?.isOpen)}

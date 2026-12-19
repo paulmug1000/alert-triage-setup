@@ -1806,31 +1806,37 @@ export async function handleUpdateOutgoingNotesBatch(req, res, sheets) {
 export async function handleSetMakingUpCosZero(req, res, sheets) {
   const { clientSheetId, colLetter, zero, clientName, automationCommanderSheetId, updates: rawUpdates } = req.body;
   const hasBatchUpdates = Array.isArray(rawUpdates) && rawUpdates.length > 0;
-  if (!clientSheetId || (!colLetter && !hasBatchUpdates)) {
-    return res.status(400).json({ success: false, error: "Missing required fields: clientSheetId, colLetter" });
+  const singleMonthKey = String(req.body?.monthKey || req.body?.periodYm || "").trim();
+  if (!clientSheetId || (!colLetter && !/^\d{4}-(0[1-9]|1[0-2])$/.test(singleMonthKey) && !hasBatchUpdates)) {
+    return res.status(400).json({ success: false, error: "Missing required fields: clientSheetId, periodYm" });
   }
   if (hasBatchUpdates && rawUpdates.length > 60) {
     return res.status(400).json({ success: false, error: "Too many Making up CoS updates in one batch." });
   }
 
+  const validateColOrYm = (rawCl, rawYm) => {
+    const cl = String(rawCl || "").trim().toUpperCase();
+    const ym = String(rawYm || "").trim();
+    const hasValidCol = /^[E-Z]$|^A[A-Z]$/.test(cl);
+    const hasValidYm = /^\d{4}-(0[1-9]|1[0-2])$/.test(ym);
+    if (!hasValidCol && !hasValidYm) {
+      throw Object.assign(new Error("Invalid month reference for Making up CoS."), { statusCode: 400 });
+    }
+    return { colLetter: hasValidCol ? cl : "", monthKey: hasValidYm ? ym : null };
+  };
+
   const normalizedUpdates = hasBatchUpdates
     ? rawUpdates.map((u) => {
-        const cl = String(u?.colLetter || "").trim().toUpperCase();
-        if (!/^[E-Z]$|^A[A-Z]$/.test(cl)) {
-          throw Object.assign(new Error("Invalid Outgoings monthly column"), { statusCode: 400 });
-        }
+        const parsed = validateColOrYm(u?.colLetter, u?.monthKey || u?.periodYm);
         return {
-          colLetter: cl,
-          monthKey: u?.monthKey || u?.periodYm || null,
+          colLetter: parsed.colLetter,
+          monthKey: parsed.monthKey,
           zero: Boolean(u?.zero),
         };
       })
     : (() => {
-        const cl = String(colLetter || "").trim().toUpperCase();
-        if (!/^[E-Z]$|^A[A-Z]$/.test(cl)) {
-          throw Object.assign(new Error("Invalid Outgoings monthly column"), { statusCode: 400 });
-        }
-        return [{ colLetter: cl, monthKey: req.body.monthKey || req.body.periodYm || null, zero: Boolean(zero) }];
+        const parsed = validateColOrYm(colLetter, singleMonthKey);
+        return [{ colLetter: parsed.colLetter, monthKey: parsed.monthKey, zero: Boolean(zero) }];
       })();
   const cleanColLetter = normalizedUpdates[normalizedUpdates.length - 1].colLetter;
   const lastZero = normalizedUpdates[normalizedUpdates.length - 1].zero;

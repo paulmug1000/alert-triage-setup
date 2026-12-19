@@ -443,7 +443,6 @@ test("cat145.14 migrated Portal and PMA views no longer declare removed inline b
   }
 
   assertNoUseState("components/portal/PulseNotesDrawer.jsx", ["toastMsg"]);
-  assertNoUseState("components/RetainersView.jsx", ["bannerState"]);
 
   for (const relPath of [
     "components/IntegrationsView.jsx",

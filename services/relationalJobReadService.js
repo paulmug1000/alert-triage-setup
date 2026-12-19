@@ -964,6 +964,7 @@ export function buildPortalJobsDirectFromBundle(
           ...exp,
           isChild: false,
           isParent: true,
+          rowOffset: 0,
           ...(relExp
             ? {
                 expenseUuid: relExp.id,
@@ -989,6 +990,7 @@ export function buildPortalJobsDirectFromBundle(
             ...exp,
             isChild: true,
             childRowNum: cr.rowNum,
+            rowOffset: childOffset,
             ...(relExp
               ? {
                   expenseUuid: relExp.id,

@@ -1448,6 +1448,18 @@ export async function savePortalJobDirect({
       };
 
   const inherited = sanitizeInheritedPlaceholderDefaults(workingJob?.inheritedPlaceholderDefaults);
+  const rawInvoiceFrequency = String(workingJob?.invoiceFrequency || "").trim().toLowerCase();
+  const hasQuarterlyPlaceholder = (Array.isArray(validInvoices) ? validInvoices : []).some((inv) =>
+    /^PLACE-INV-QTR/i.test(String(inv?.ref || "").trim())
+  );
+  const resolvedInvoiceFrequency =
+    rawInvoiceFrequency === "quarterly"
+      ? "quarterly"
+      : rawInvoiceFrequency === "monthly"
+        ? "monthly"
+        : hasQuarterlyPlaceholder
+          ? "quarterly"
+          : "monthly";
 
   if (!isRetainer) {
     const nonAutoInvoices = validInvoices.filter((inv) => !isAutoInvItem(inv));
@@ -1614,7 +1626,12 @@ export async function savePortalJobDirect({
       if (propDate < currentMonthStart) {
         propDate = new Date(now.getFullYear(), now.getMonth(), 5);
       }
-      const autoRef = prevAuto?.ref ? String(prevAuto.ref).trim() : wsMod.generateAutoPlaceholderRef_("PLACE-INV");
+      const prevAutoRef = prevAuto?.ref ? String(prevAuto.ref).trim() : "";
+      const isPrevAutoQtr = /^PLACE-INV-QTR/i.test(prevAutoRef);
+      const autoRef =
+        resolvedInvoiceFrequency === "quarterly"
+          ? (isPrevAutoQtr ? prevAutoRef : wsMod.generateAutoPlaceholderRef_("PLACE-INV-QTR"))
+          : (prevAutoRef && !isPrevAutoQtr ? prevAutoRef : wsMod.generateAutoPlaceholderRef_("PLACE-INV"));
       const parsedDays = parseInt(String(prevAuto?.days || "").replace(/[^\d-]/g, ""), 10);
       const effectiveDays = !isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365
         ? parsedDays
@@ -1715,10 +1732,43 @@ export async function savePortalJobDirect({
     String(sourceJob.job_type || "").trim().toLowerCase().includes("retainer") &&
     !existingAeTag;
   const existingChildCount = existingChildMixed.length;
+  const hasExplicitInvFreq = rawInvoiceFrequency === "quarterly" || rawInvoiceFrequency === "monthly";
+  let didFixedRetainerCadenceChange = false;
+  if (
+    isTargetConfirmed &&
+    isFixedRetainer &&
+    !isEffectiveNewTarget &&
+    wasPreviouslyFixedRetainer &&
+    existingChildCount > 0 &&
+    hasExplicitInvFreq
+  ) {
+    const retModFreq = await import("./retainers.js");
+    const existingRetDates = validInvoices
+      .map((inv) => (inv?.sendDate ? parseSheetDate(inv.sendDate) : null))
+      .filter(Boolean);
+    const currentRetInterval = retModFreq.retDetectIntervalMonths(existingRetDates, "") || 1;
+    const targetRetInterval = resolvedInvoiceFrequency === "quarterly" ? 3 : 1;
+    if (currentRetInterval !== targetRetInterval) {
+      const hasRealRetInv = validInvoices.some((inv) => {
+        const r = String(inv?.ref || "").trim();
+        const st = String(inv?.status || "").trim().toLowerCase();
+        return (r && !isPlaceholderInvoice(r, st)) || st.includes("sent") || st.includes("paid");
+      });
+      if (hasRealRetInv) {
+        return {
+          handled: true,
+          statusCode: 400,
+          success: false,
+          error: "Cannot change invoicing frequency after real invoices have been recorded on this retainer.",
+        };
+      }
+      didFixedRetainerCadenceChange = true;
+    }
+  }
   const shouldProvisionRetainerSchedule =
     isTargetConfirmed &&
     isFixedRetainer &&
-    (isEffectiveNewTarget || !wasPreviouslyFixedRetainer || existingChildCount === 0);
+    (isEffectiveNewTarget || !wasPreviouslyFixedRetainer || existingChildCount === 0 || didFixedRetainerCadenceChange);
 
   if (isTargetConfirmed && !shouldProvisionRetainerSchedule && validInvoices.length > 0) {
     const totalJobRechgd = parseMoneyVal_(workingJob.rechargedExpenses);
@@ -2132,7 +2182,8 @@ export async function savePortalJobDirect({
       vat: workingJob.vat || "Yes",
       startDate: toSheetDateFormat(workingJob.startDate),
       endDate: resolvedProvEnd,
-      ...(inherited?.invoiceSendDay ? { invoiceSendDay: inherited.invoiceSendDay } : {}),
+      invoiceFrequency: resolvedInvoiceFrequency,
+      ...(workingJob.invoiceSendDay ? { invoiceSendDay: workingJob.invoiceSendDay } : (inherited?.invoiceSendDay ? { invoiceSendDay: inherited.invoiceSendDay } : {})),
       ...(inherited?.invoiceDaysToPay !== undefined ? { defaultDaysToPay: inherited.invoiceDaysToPay } : {}),
       initialInvoices: validInvoices,
       initialExpenses: validExpenses,
@@ -2707,10 +2758,14 @@ export async function confirmPortalJobDirect({
   parentA_AM = sanitizeJobSlice(parentA_AM, { isJobCosting, isPrimaryRange: true });
 
   const initialRetainerInvoices = [];
+  let hasQuarterlyPlaceholderOnPipe = false;
   if (shouldProvisionRetainer) {
     for (const inv of pipeInvs) {
       const ref = String(inv.invoice_ref || "").trim();
       const st = String(inv.status || "").trim();
+      if (/^PLACE-INV-QTR/i.test(ref)) {
+        hasQuarterlyPlaceholderOnPipe = true;
+      }
       if (!inv.is_placeholder && ref && !isPlaceholderInvoice(ref, st)) {
         initialRetainerInvoices.push({
           amount: inv.amount,
@@ -2803,6 +2858,7 @@ export async function confirmPortalJobDirect({
         persistConf.savedJob.no_end_date
           ? NO_END_DATE_SHEET_VALUE
           : persistConf.savedJob.end_date || NO_END_DATE_SHEET_VALUE,
+      invoiceFrequency: hasQuarterlyPlaceholderOnPipe ? "quarterly" : "monthly",
       initialInvoices: initialRetainerInvoices,
       preserveParentPlaceholderExpenses: true,
       skipCommit: true,

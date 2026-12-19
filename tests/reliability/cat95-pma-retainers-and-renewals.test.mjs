@@ -233,33 +233,14 @@ test("Cat95.2: Retainers domain helpers handle billing health, cadence detection
   assert.ok(csv.includes("€4.500,00"), "CSV export must respect tenant currency and separator");
 });
 
-test("Cat95.3: Retainers UI components, modals, and backend endpoints enforce Rule 11/13 and schemaV=2 parity", () => {
-  const viewSrc = readRel("components/RetainersView.jsx");
-  assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(viewSrc), "RetainersView must not contain decorative emojis");
-  assert.ok(!viewSrc.includes("kpi") && !viewSrc.includes("KPI"), "RetainersView must NOT include KPI boxes");
-  assert.ok(viewSrc.includes("RetainerChangeSendDatesModal"), "RetainersView must wire RetainerChangeSendDatesModal");
-  assert.ok(viewSrc.includes("AssignAccountingItemsModal"), "RetainersView must wire AssignAccountingItemsModal");
-  assert.ok(viewSrc.includes("PmaJobModalHost"), "RetainersView must wire PmaJobModalHost");
-  assert.ok(viewSrc.includes("PulseNotesProvider"), "RetainersView must integrate PulseNotesProvider");
-  assert.ok(viewSrc.includes("Add renewal to pipeline"), "RetainersView must provide one-click 'Add renewal to pipeline' action");
-  assert.ok(viewSrc.includes('action: "add_new_job"') && viewSrc.includes('tabName: "Pipeline"'), "One-click renewal must call add_new_job on Pipeline");
-  assert.ok(viewSrc.includes("{isSysAdmin && <th"), "Row column header must be strictly gated behind isSysAdmin (Rule 13)");
-  assert.ok(!viewSrc.includes("RetainerExpandedPanel") === false, "RetainersView must render unified RetainerExpandedPanel");
-
-  const panelSrc = readRel("components/RetainerExpandedPanel.jsx");
-  assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(panelSrc), "RetainerExpandedPanel must not contain decorative emojis");
-  assert.ok(panelSrc.includes('data-current-month={isCurrentMonth ? "true" : undefined}'), "RetainerExpandedPanel must expose current-month scroll anchor");
-  assert.ok(panelSrc.includes("useIsomorphicLayoutEffect"), "RetainerExpandedPanel must use SSR-safe useIsomorphicLayoutEffect");
-
-  const editSrc = readRel("components/RetainersEditModal.jsx");
-  assert.ok(!editSrc.includes("window.confirm"), "RetainersEditModal must use inline delete confirmation instead of window.confirm");
-  assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(editSrc), "RetainersEditModal must not contain decorative emojis");
-  assert.ok(editSrc.includes('action: "update_job_fields"'), "RetainersEditModal must support updating direct costs / VAT / project code via update_job_fields");
-  assert.ok(editSrc.includes("onOpenChangeSendDates"), "RetainersEditModal must wire Change expected send dates trigger");
-
-  const createSrc = readRel("components/CreateRetainerModal.jsx");
-  assert.ok(createSrc.includes("existingClients"), "CreateRetainerModal must accept existingClients for autocomplete");
-  assert.ok(createSrc.includes("retainerMode === \"variable\" ? 28 : 31"), "CreateRetainerModal must enforce 1-28 send day for variable retainers");
+test("Cat95.3: Unified Jobs retainer UI and backend endpoints enforce Rule 11/13 and schemaV=2 parity", () => {
+  const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");
+  assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(portalJobsSrc), "PortalJobsView must not contain decorative emojis");
+  assert.ok(portalJobsSrc.includes("RetainerChangeSendDatesModal"), "PortalJobsView must wire RetainerChangeSendDatesModal");
+  assert.ok(portalJobsSrc.includes("Add renewal"), "PortalJobsView must provide one-click '+ Add renewal' action");
+  assert.ok(portalJobsSrc.includes("Split retainer from month"), "PortalJobsView must support mid-contract fixed retainer splits");
+  assert.ok(portalJobsSrc.includes('data-current-month={isCurMonthRow ? "true" : undefined}'), "PortalJobsView must expose current-month scroll anchor");
+  assert.ok(portalJobsSrc.includes("usePortalApi={true}"), "PortalJobsView must mount RetainerChangeSendDatesModal with usePortalApi");
 
   const coreSrc = readRel("services/retainersCore.js");
   const readSrc = readRel("services/relationalJobReadService.js");

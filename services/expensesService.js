@@ -21,6 +21,8 @@ import { sanitizeFormulaInput, formatTextForSheetUserEntered, stripSheetTextEsca
 import {
   extractOutgoingFyVisibility,
   ISO_FY_YM_RE,
+  isCommissionPhasingOutgoingRow,
+  isEmployeeCommissionOutgoingRow,
   isSystemManagedCommissionExpenseLabel,
   isSystemManagedCommissionOutgoingRow,
 } from "../utils/outgoingFyVisibilityHelpers.js";
@@ -506,6 +508,8 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
       });
 
       const relOut = relLookup?.outgoingsByRow?.get(sheetRow) || null;
+      const isCommPhasing = isCommissionPhasingOutgoingRow(relOut || { name: category });
+      const isEmpComm = isEmployeeCommissionOutgoingRow(relOut || { name: category });
       expenses.push({
         sheetRow,
         outgoingItemUuid: relOut?.id || null,
@@ -516,6 +520,16 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
         isDelivery,
         isPopulated,
         isSystemRow,
+        isCommissionPhasingRow: isCommPhasing,
+        isEmployeeCommissionRow: isEmpComm,
+        commissionExclusiveRow: Boolean(relOut?.raw_scalars?._commissionExclusiveRow),
+        hasCommissionProjected: Boolean(
+          relOut?.raw_scalars?._commissionProjectedByYm &&
+          Object.keys(relOut.raw_scalars._commissionProjectedByYm).length > 0
+        ),
+        ...(isCommPhasing && relOut?.raw_scalars?._commissionPhasingByTarget
+          ? { commissionPhasingByTarget: relOut.raw_scalars._commissionPhasingByTarget }
+          : {}),
         fyVisibility: extractOutgoingFyVisibility(relOut),
         fyData,
       });
@@ -554,6 +568,8 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
         });
         fyData[fy.id] = { months, total: `£${Math.round(fySum).toLocaleString("en-GB")}` };
       });
+      const isCommPhasingOe = isCommissionPhasingOutgoingRow(oe);
+      const isEmpCommOe = isEmployeeCommissionOutgoingRow(oe);
       expenses.push({
         sheetRow: null,
         outgoingItemUuid: oe.id || null,
@@ -564,6 +580,16 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
         isDelivery,
         isPopulated: category !== "" && !isHidden,
         isSystemRow: Boolean(oe.is_system_row) || isSystemManagedCommissionOutgoingRow(oe),
+        isCommissionPhasingRow: isCommPhasingOe,
+        isEmployeeCommissionRow: isEmpCommOe,
+        commissionExclusiveRow: Boolean(oe?.raw_scalars?._commissionExclusiveRow),
+        hasCommissionProjected: Boolean(
+          oe?.raw_scalars?._commissionProjectedByYm &&
+          Object.keys(oe.raw_scalars._commissionProjectedByYm).length > 0
+        ),
+        ...(isCommPhasingOe && oe?.raw_scalars?._commissionPhasingByTarget
+          ? { commissionPhasingByTarget: oe.raw_scalars._commissionPhasingByTarget }
+          : {}),
         fyVisibility: extractOutgoingFyVisibility(oe),
         fyData,
       });

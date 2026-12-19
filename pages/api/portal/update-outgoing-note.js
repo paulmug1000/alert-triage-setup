@@ -5,6 +5,7 @@ import {
   resolveAuthorizedApiTenant,
   isUuidString,
   isReadOnlySession,
+  canAccessPma,
   getCanonicalAcSheetId,
 } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
@@ -236,18 +237,36 @@ export default async function handler(req, res) {
         }
       }
 
+      const canManageAccountingBills = Boolean(!isReadOnlySession(sessionUser) && canAccessPma(sessionUser));
+
+      if (Array.isArray(blocks) && !canManageAccountingBills) {
+        for (const nb of blocks) {
+          const idStr = String(nb?.appId || "").trim();
+          if (!idStr || idStr.toUpperCase().startsWith("PLACE-COMM-")) continue;
+          const isPlIncoming = isPlaceholderExpense(idStr, nb?.description, nb?.status);
+          if (!isPlIncoming && !lockedExistingByAppId.has(idStr)) {
+            return res.status(403).json({
+              success: false,
+              error: "Forbidden: Only Admins and Client Managers can assign contractor bills.",
+            });
+          }
+        }
+      }
+
       if (lockedExistingByAppId.size > 0) {
         const incomingByAppId = new Map();
         for (const nb of blocks) {
           const idStr = String(nb?.appId || "").trim();
           if (idStr) incomingByAppId.set(idStr, nb);
         }
-        for (const [lockedId] of lockedExistingByAppId.entries()) {
-          if (!incomingByAppId.has(lockedId)) {
-            return res.status(403).json({
-              success: false,
-              error: "Forbidden: Synced or paid contractor bills cannot be deleted from Pulse.",
-            });
+        if (!canManageAccountingBills) {
+          for (const [lockedId] of lockedExistingByAppId.entries()) {
+            if (!incomingByAppId.has(lockedId)) {
+              return res.status(403).json({
+                success: false,
+                error: "Forbidden: Synced or paid contractor bills cannot be deleted from Pulse.",
+              });
+            }
           }
         }
         validatedBlocks = blocks.map((nb) => {

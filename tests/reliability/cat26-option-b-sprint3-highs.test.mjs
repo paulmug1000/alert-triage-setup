@@ -238,16 +238,16 @@ test("FE-W-H1..H5: JobsView move check, retry-loop guards, recon error card, Out
   const recon = readRel("components/CashflowReconTab.jsx");
   assert.ok(recon.includes(") : loading ? (") && recon.includes(") : !reconData ? ("), "CashflowReconTab separates error retry UI from spinner");
 
-  const outView = readRel("components/OutgoingsView.jsx");
-  assert.ok(outView.includes("const prevInbox = outgoingsInbox"), "OutgoingsView snapshots inbox for rollback");
-  assert.ok(outView.includes("setOutgoingsInbox(prevInbox)"), "OutgoingsView rolls back inbox on placement error");
-  assert.ok(!outView.includes("client.clientSheetId)") && (outView.includes("targetClientId") || outView.includes("targetClientSheetId")), "updateCellsBatch uses targetClientId instead of undefined client");
+  const outView = readRel("components/portal/PortalOutgoingsView.jsx");
+  const outExt = readRel("components/outgoings/ContractorsRoleExtensions.jsx");
+  assert.ok(outView.includes("setSelectedContractorBillKeys") && outView.includes("if (res?.success)"), "PortalOutgoingsView preserves selected inbox bills on placement error");
+  assert.ok(outExt.includes("new AbortController()") && !outExt.includes("client.clientSheetId)"), "ContractorsRoleExtensions guards placement timeout and uses semantic clientId");
 
   const triage = readRel("pages/triage.jsx");
   assert.ok(triage.includes("resolveFullClient({ clientName: clientName.trim() })"), "handleNavBudget resolves full client object");
   assert.ok(!triage.includes("setEditStickyClient(clientName.trim())"));
 
-  for (const p of ["components/RetainersView.jsx", "components/OutgoingsView.jsx", "components/InvoicesView.jsx"]) {
+  for (const p of ["components/OutgoingsView.jsx", "components/InvoicesView.jsx"]) {
     assert.ok(readRel(p).includes('typeof initialClient === "string"'), `${p} handles string initialClient safely`);
   }
 });

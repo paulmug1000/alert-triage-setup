@@ -315,6 +315,7 @@ test("Cat110.7: All Modal and Drawer components (except pure wrappers/host) use 
     "ModalEscapeHost.jsx",
     "SalariesBreakdownDrawer.jsx",
     "TaxTransferBreakdownDrawer.jsx",
+    "AlertUnassignedModalHost.jsx",
   ]);
   const componentsDir = path.join(ROOT, "components");
   const modalFiles = collectFiles(
@@ -353,10 +354,12 @@ test("Cat110.8: All inline-modal views, popovers, and pages/triage.jsx use useMo
     "components/CashflowReconTab.jsx",
     "components/CashflowWorkbenchView.jsx",
     "components/BudgetView.jsx",
-    "components/ExpensesView.jsx",
-    "components/NBToFindView.jsx",
-    "components/SalariesView.jsx",
-    "components/OutgoingsView.jsx",
+    "components/expenses/ExpensesRoleExtensions.jsx",
+    "components/nbtofind/NBToFindModals.jsx",
+    "components/salaries/SalariesPayrollModals.jsx",
+    "components/salaries/SalaryCellBreakdownPopover.jsx",
+    "components/outgoings/ContractorsRoleExtensions.jsx",
+    "components/inbox/OptionAJobAssignModal.jsx",
     "components/EditableSheetEditor.jsx",
     "components/HelpTooltip.jsx",
     "components/AdminSettingNoteTooltip.jsx",

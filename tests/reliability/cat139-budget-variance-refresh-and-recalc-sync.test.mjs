@@ -110,8 +110,12 @@ test("Cat139.2: PMA ViewsScreen and useFocusRevalidate support immediate cross-t
     "ViewsScreen cross-tab resume/sync must pass serverBypass: true"
   );
   assert.ok(
-    viewsSrc.includes('activeTab === "nbToFind"') && viewsSrc.includes("performanceData={perfData}"),
-    "ViewsScreen must load and pass performanceData to PortalNBToFindView"
+    viewsSrc.includes('activeTab === "scenarios"') && viewsSrc.includes("performanceData={perfData}"),
+    "ViewsScreen must load and pass performanceData to ScenariosView"
+  );
+  assert.ok(
+    viewsSrc.includes('activeTab === "budgetVariance"') && viewsSrc.includes("allFYData={perfData}"),
+    "ViewsScreen must load and pass allFYData to BudgetVarianceView"
   );
   assert.ok(
     viewsSrc.includes("Unable to refresh latest figures") && viewsSrc.includes("Try again"),

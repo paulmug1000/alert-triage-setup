@@ -722,6 +722,7 @@ test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", asyn
 
   const newUiFiles = [
     "components/CommissionsView.jsx",
+    "components/commissions/CommissionsSettingsPanel.jsx",
     "components/JobCommissionsModal.jsx",
     "components/portal/PortalCommissionsView.jsx",
   ];
@@ -763,9 +764,9 @@ test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", asyn
   assert.equal(gridPayload.clientInfo.hasCommissions, true);
   assert.equal(gridPayload.clientInfo.showCommissions, true);
 
-  // Verify PLACE-COMM- managed blocks are locked from accidental edit/delete in both Outgoings & Portal Outgoings
+  // Verify PLACE-COMM- managed blocks are locked from accidental edit/delete in Portal & Extension Contractors views
   for (const rel of [
-    "components/OutgoingsView.jsx",
+    "components/outgoings/ContractorsRoleExtensions.jsx",
     "components/OutgoingsEditModal.jsx",
     "components/OutgoingsDetailModal.jsx",
     "components/portal/PortalOutgoingsView.jsx",
@@ -779,7 +780,6 @@ test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", asyn
   for (const rel of [
     "components/portal/PortalJobsView.jsx",
     "components/JobsView.jsx",
-    "components/RetainersView.jsx",
   ]) {
     const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
     assert.equal(src.includes("After comm:"), false, `${rel} must not render "After comm:"`);
@@ -810,19 +810,22 @@ test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", asyn
   assert.ok(jobCommModalSrc.includes('WebkitOverflowScrolling: "touch"'), "JobCommissionsModal must enable touch scrolling");
 
   // Verify layout & responsiveness fixes across Portal & PMA Commissions
+  const settingsPanelSrc = fs.readFileSync(path.join(ROOT, "components/commissions/CommissionsSettingsPanel.jsx"), "utf8");
   assert.ok(
     portalCommissionSrc.includes('initialSection = "agreements"') &&
-      portalCommissionSrc.includes('useState(initialSection === "schedule" ? "schedule" : "agreements")'),
-    "PortalCommissionsView must default to Agreements by deal"
+      portalCommissionSrc.includes("resolveSection(initialSection)"),
+    "PortalCommissionsView must default to Agreements by deal and support schedule/settings initialSection"
   );
   assert.ok(portalCommissionSrc.includes(".portal-mobile-card-list {\n          display: none;"), "PortalCommissionsView must hide mobile card list on desktop");
   const pmaCommSrc = fs.readFileSync(path.join(ROOT, "components/CommissionsView.jsx"), "utf8");
   assert.ok(
     pmaCommSrc.includes('initialTab = "agreements"') &&
-      pmaCommSrc.includes('useState(\n    initialTab === "instalments" || initialTab === "settings" ? initialTab : "agreements"\n  )'),
-    "CommissionsView must default to Agreements by deal"
+      pmaCommSrc.includes('<PortalCommissionsView') &&
+      pmaCommSrc.includes('showKpis={false}') &&
+      pmaCommSrc.includes('surface="pma"'),
+    "CommissionsView must delegate to unified PortalCommissionsView with showKpis={false} and surface='pma'"
   );
-  assert.ok(pmaCommSrc.includes(".pma-comm-defaults-grid"), "CommissionsView must define responsive Defaults & aliases grid styles");
+  assert.ok(settingsPanelSrc.includes(".pma-comm-defaults-grid"), "CommissionsSettingsPanel must define responsive Defaults & aliases grid styles");
   assert.ok(pmaCommSrc.includes("<PmaJobModalHost"), "CommissionsView must support opening PmaJobModalHost directly");
   assert.ok(portalJobsSrc.includes("modalOnly = false"), "PortalJobsView must support modalOnly direct job modal rendering");
 

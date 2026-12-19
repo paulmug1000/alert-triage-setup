@@ -5,6 +5,7 @@ import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
 import PlaceholderPill, { generatePlaceholderInvoiceRef, isAutoPlaceholder } from "../PlaceholderPill";
+import PlaceholderChoiceModal from "../PlaceholderChoiceModal";
 import InvoicesNewJobModal from "../InvoicesNewJobModal";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
@@ -93,6 +94,8 @@ export default function PortalInvoiceDetailModal({
   thousandsSeparator = ",",
   hasAccountingIntegration = false,
   isReadOnly = false,
+  canAssign = false,
+  isSysAdmin = false,
   onClose,
   onSelectInvoice,
   onViewInJobs,
@@ -111,6 +114,7 @@ export default function PortalInvoiceDetailModal({
   const [pickerSourceJob, setPickerSourceJob] = useState(null);
   const [pickerSearch, setPickerSearch] = useState("");
   const [overrunPrompt, setOverrunPrompt] = useState(null);
+  const [placeholderChoicePrompt, setPlaceholderChoicePrompt] = useState(null);
   const [removeConfirmJob, setRemoveConfirmJob] = useState(null);
   const [showNewJobModal, setShowNewJobModal] = useState(false);
 
@@ -135,6 +139,7 @@ export default function PortalInvoiceDetailModal({
     setPickerSourceJob(null);
     setPickerSearch("");
     setOverrunPrompt(null);
+    setPlaceholderChoicePrompt(null);
     setRemoveConfirmJob(null);
     setShowNewJobModal(false);
     setIsEditingDaysToPay(false);
@@ -444,7 +449,10 @@ export default function PortalInvoiceDetailModal({
     }
   };
 
-  const executeAssignOrMoveToJob = async (targetJobObj, { updateJobRevenue = false, newJobRevenue = undefined } = {}) => {
+  const executeAssignOrMoveToJob = async (
+    targetJobObj,
+    { updateJobRevenue = false, newJobRevenue = undefined, replacePlaceholderSlot = null, keepManualPlaceholders = false } = {}
+  ) => {
     if (!targetJobObj || !invoice) return;
     setActionBusy(true);
     setActionError("");
@@ -496,6 +504,8 @@ export default function PortalInvoiceDetailModal({
                 ],
                 unassignKeys: [],
                 ...(updateJobRevenue && newJobRevenue !== undefined ? { updateJobRevenue: true, newJobRevenue } : {}),
+                ...(replacePlaceholderSlot ? { replacePlaceholderSlot } : {}),
+                ...(keepManualPlaceholders ? { keepManualPlaceholders: true } : {}),
               };
 
         const res = await fetch("/api/portal/assign-job-items", {
@@ -575,7 +585,10 @@ export default function PortalInvoiceDetailModal({
     }
   };
 
-  const handlePickJobForAssignOrMove = (candidate) => {
+  const proceedAfterPlaceholderCheck = (
+    candidate,
+    { replacePlaceholderSlot = null, keepManualPlaceholders = false } = {}
+  ) => {
     const targetJobObj = candidate.job;
     const isRetainer = String(targetJobObj.projectRetainer || "").toLowerCase().includes("retainer");
     const invNet = Number(invoice?.netAmount) || 0;
@@ -586,11 +599,57 @@ export default function PortalInvoiceDetailModal({
           candidate,
           projectedTotal: projected,
           currentBillable: candidate.billable,
+          replacePlaceholderSlot,
+          keepManualPlaceholders,
         });
         return;
       }
     }
-    executeAssignOrMoveToJob(targetJobObj, { updateJobRevenue: false });
+    executeAssignOrMoveToJob(targetJobObj, {
+      updateJobRevenue: false,
+      replacePlaceholderSlot,
+      keepManualPlaceholders,
+    });
+  };
+
+  const handlePickJobForAssignOrMove = (candidate) => {
+    const targetJobObj = candidate.job;
+    const isAccountingTarget = Boolean(
+      hasAccountingIntegration &&
+        !invoice.isPlaceholder &&
+        invoice.hasAccountingMatch &&
+        !invoice.isMultiJobSplit &&
+        invoice.invoiceNo
+    );
+    if (pickerMode === "assign" && isAccountingTarget && targetJobObj?.type === "Confirmed") {
+      const manualPhs = (Array.isArray(targetJobObj.invoices) ? targetJobObj.invoices : [])
+        .filter((s) => {
+          if (!s) return false;
+          const ref = String(s.ref || "").trim();
+          const st = String(s.status || "").trim();
+          const amt = parseMoney(s.amount, thousandsSeparator) || 0;
+          if (isAutoPlaceholder(ref)) return false;
+          const isManual =
+            isPlaceholderInvoice(ref, st) ||
+            ref.toUpperCase().startsWith("MANUAL") ||
+            (!ref && Math.abs(amt) >= 0.005);
+          const isBlankStatus = Boolean(ref && !st);
+          return isManual || isBlankStatus;
+        })
+        .map((s) => {
+          const ref = String(s.ref || "").trim();
+          const st = String(s.status || "").trim();
+          return { ...s, _isBlankStatusRef: Boolean(ref && !isAutoPlaceholder(ref) && !st) };
+        });
+      if (manualPhs.length > 0) {
+        setPlaceholderChoicePrompt({
+          candidate,
+          manualPlaceholders: manualPhs,
+        });
+        return;
+      }
+    }
+    proceedAfterPlaceholderCheck(candidate);
   };
 
   const handleRemoveFromJob = async (attJob) => {
@@ -1244,8 +1303,8 @@ export default function PortalInvoiceDetailModal({
             </div>
           )}
 
-          {/* Unassigned Action Banner */}
-          {invoice.isUnassigned && !isReadOnly && (
+          {/* Unassigned Action Banner (Admin & ClientManager only) */}
+          {invoice.isUnassigned && canAssign && (
             <div
               style={{
                 padding: "12px 14px",
@@ -1374,6 +1433,8 @@ export default function PortalInvoiceDetailModal({
                         executeAssignOrMoveToJob(overrunPrompt.candidate.job, {
                           updateJobRevenue: true,
                           newJobRevenue: overrunPrompt.projectedTotal,
+                          replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot || null,
+                          keepManualPlaceholders: Boolean(overrunPrompt.keepManualPlaceholders),
                         })
                       }
                       style={{
@@ -1392,7 +1453,13 @@ export default function PortalInvoiceDetailModal({
                     <button
                       type="button"
                       disabled={actionBusy}
-                      onClick={() => executeAssignOrMoveToJob(overrunPrompt.candidate.job, { updateJobRevenue: false })}
+                      onClick={() =>
+                        executeAssignOrMoveToJob(overrunPrompt.candidate.job, {
+                          updateJobRevenue: false,
+                          replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot || null,
+                          keepManualPlaceholders: Boolean(overrunPrompt.keepManualPlaceholders),
+                        })
+                      }
                       style={{
                         padding: "6px 12px",
                         borderRadius: "6px",
@@ -1780,7 +1847,7 @@ export default function PortalInvoiceDetailModal({
                             Edit invoice
                           </button>
                         )}
-                        {!isReadOnly && (
+                        {!isReadOnly && (invoice.isPlaceholder || canAssign) && (
                           <>
                             <button
                               type="button"
@@ -2279,7 +2346,7 @@ export default function PortalInvoiceDetailModal({
             clientName,
             defaultDaysToPay: 30,
           }}
-          surface="portal"
+          surface={isSysAdmin || canAssign ? "portal" : "portal"}
           currencySymbol={currencySymbol}
           onClose={() => setShowNewJobModal(false)}
           onMarkPullPending={() => {}}
@@ -2288,6 +2355,43 @@ export default function PortalInvoiceDetailModal({
             setActionSuccess("Job created and invoice assigned.");
             await onMutated?.();
           }}
+        />
+      )}
+
+      {placeholderChoicePrompt && (
+        <PlaceholderChoiceModal
+          isOpen={true}
+          type="invoice"
+          job={placeholderChoicePrompt.candidate.job}
+          itemToPlace={{
+            invoiceNo: invoice.rawAccountingInvoiceNo || invoice.invoiceNo || "",
+            amount: invoice.netAmount,
+            ref: invoice.invoiceNo || "",
+          }}
+          manualPlaceholders={placeholderChoicePrompt.manualPlaceholders}
+          onReplaceManual={(chosen) => {
+            const ctx = placeholderChoicePrompt;
+            setPlaceholderChoicePrompt(null);
+            proceedAfterPlaceholderCheck(ctx.candidate, {
+              replacePlaceholderSlot: {
+                slotNum: chosen.slotNumber || chosen.slotNum || 1,
+                rowNumber: chosen.rowNumber || chosen.rowNum || null,
+                ref: chosen.ref || "",
+                amount: chosen.amount,
+                allowReplaceBlankStatusRef: Boolean(chosen._isBlankStatusRef),
+              },
+              keepManualPlaceholders: true,
+            });
+          }}
+          onUseAuto={() => {
+            const ctx = placeholderChoicePrompt;
+            setPlaceholderChoicePrompt(null);
+            proceedAfterPlaceholderCheck(ctx.candidate, {
+              replacePlaceholderSlot: null,
+              keepManualPlaceholders: true,
+            });
+          }}
+          onClose={() => setPlaceholderChoicePrompt(null)}
         />
       )}
     </div>

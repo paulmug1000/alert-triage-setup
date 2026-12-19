@@ -215,14 +215,14 @@ function buildDirectCostLabels({
 
   let supplier = vendorInfo.hasVendor ? vendorInfo.vendor : "";
   if (isInternalAppIdText(supplier)) supplier = "";
+  if (isPlaceholder && /^placeholder(?:\s+entry)?$/i.test(supplier)) supplier = "";
 
   if (isPlaceholder) {
-    const meaningfulDesc =
-      cleanSlotDesc &&
-      !/^placeholder(?:\s*-\s*(?:auto|manual))?$/i.test(cleanSlotDesc) &&
-      !isInternalAppIdText(cleanSlotDesc)
-        ? cleanSlotDesc
-        : "";
+    const isGenericAutoPlaceholderDesc =
+      !cleanSlotDesc ||
+      /^placeholder(?:\s+entry)?(?:\s*-\s*(?:auto|manual|project\s+direct\s+cost|retainer\s+direct\s+cost))?$/i.test(cleanSlotDesc) ||
+      isInternalAppIdText(cleanSlotDesc);
+    const meaningfulDesc = isGenericAutoPlaceholderDesc ? "" : cleanSlotDesc;
     return {
       supplier,
       displayDescription: meaningfulDesc || "Placeholder cost",
@@ -460,6 +460,7 @@ export function assembleUnifiedPortalDirectCosts({
           vendor: String(exp.vendor || "").trim(),
           costType: String(exp.costType || "").trim(),
           isChild: Boolean(exp.isChild),
+          rowOffset: Number.isFinite(Number(exp.rowOffset)) ? Number(exp.rowOffset) : null,
           expenseUuid: exp.expenseUuid || null,
           accountingDirectCostId: exp.accountingDirectCostId || null,
         };
@@ -546,6 +547,7 @@ export function assembleUnifiedPortalDirectCosts({
   processJobList(pipelineJobs, true);
 
   const unifiedRows = [];
+  const contractorOnlyUnassignedRows = [];
   const seriesSiblingMap = new Map();
 
   const attachJobSummary = (je) => {
@@ -615,6 +617,7 @@ export function assembleUnifiedPortalDirectCosts({
     primaryExpenseUuid,
     slotDesc = "",
     slotVendor = "",
+    targetArr = null,
   }) => {
     const attachedJobs = (jobEntries || []).map(attachJobSummary);
     const isMultiJobSplit = attachedJobs.length > 1;
@@ -738,6 +741,14 @@ export function assembleUnifiedPortalDirectCosts({
 
     const recDate = acctRecYmd || slotRecDate || "";
     const isPrePulse = Boolean(cleanPulseStart && recDate && recDate < cleanPulseStart);
+    const isWithinPassThroughLookback = (() => {
+      if (!isPrePulse || !isPassThroughMode || !isUnassigned || !cleanPulseStart || !recDate) return false;
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(cleanPulseStart);
+      if (!m) return false;
+      const d = new Date(Date.UTC(parseInt(m[1], 10), parseInt(m[2], 10) - 4, parseInt(m[3], 10)));
+      const floorYmd = d.toISOString().slice(0, 10);
+      return recDate >= floorYmd;
+    })();
     const effectiveTermsDays = (() => {
       if (hasBalanceTranche && balanceDays !== null) return balanceDays;
       if (slotDays !== null && slotDays !== undefined) return slotDays;
@@ -838,6 +849,7 @@ export function assembleUnifiedPortalDirectCosts({
       isAutoPlaceholder: Boolean(isAutoPlaceholderFlag),
       isUnassigned: Boolean(isUnassigned),
       isPrePulse,
+      isWithinPassThroughLookback,
       isCreditNote,
       sourceType,
       isMultiJobSplit,
@@ -884,17 +896,20 @@ export function assembleUnifiedPortalDirectCosts({
       _searchText: rowSearchText,
     };
 
-    unifiedRows.push(rowObj);
+    const dest = Array.isArray(targetArr) ? targetArr : unifiedRows;
+    dest.push(rowObj);
 
-    for (const aj of attachedJobs) {
-      const stats = jobCostStatsMap.get(aj.statsKey);
-      if (stats && !stats.siblingIds.includes(rowObj.id)) {
-        stats.siblingIds.push(rowObj.id);
-      }
-      if (aj.seriesKey) {
-        if (!seriesSiblingMap.has(aj.seriesKey)) seriesSiblingMap.set(aj.seriesKey, []);
-        const list = seriesSiblingMap.get(aj.seriesKey);
-        if (!list.includes(rowObj.id)) list.push(rowObj.id);
+    if (dest === unifiedRows) {
+      for (const aj of attachedJobs) {
+        const stats = jobCostStatsMap.get(aj.statsKey);
+        if (stats && !stats.siblingIds.includes(rowObj.id)) {
+          stats.siblingIds.push(rowObj.id);
+        }
+        if (aj.seriesKey) {
+          if (!seriesSiblingMap.has(aj.seriesKey)) seriesSiblingMap.set(aj.seriesKey, []);
+          const list = seriesSiblingMap.get(aj.seriesKey);
+          if (!list.includes(rowObj.id)) list.push(rowObj.id);
+        }
       }
     }
   };
@@ -923,12 +938,57 @@ export function assembleUnifiedPortalDirectCosts({
     });
   }
 
+  // Disambiguate generic placeholder direct-cost rows on the same job without hiding or merging any slots
+  const SHORT_MONTHS_DC = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const isGenericPlaceholderSlotDesc_ = (d) => {
+    const clean = String(d || "").trim();
+    return (
+      !clean ||
+      /^placeholder(?:\s+entry)?(?:\s*-\s*(?:auto|manual|project\s+direct\s+cost|retainer\s+direct\s+cost))?$/i.test(clean) ||
+      isInternalAppIdText(clean)
+    );
+  };
+  const placeholderGroupsByJob = new Map();
+  for (let i = 0; i < placeholderItems.length; i++) {
+    const { job, slot } = placeholderItems[i];
+    if (!isGenericPlaceholderSlotDesc_(slot.desc)) continue;
+    const gKey = String(job.jobUuid || job.id || `${job.type}:${job.rowNumber}:${job.jobName}`);
+    if (!placeholderGroupsByJob.has(gKey)) placeholderGroupsByJob.set(gKey, []);
+    placeholderGroupsByJob.get(gKey).push({ idx: i, job, slot });
+  }
+  const placeholderLabelOverrides = new Map();
+  for (const entries of placeholderGroupsByJob.values()) {
+    if (entries.length < 2) continue;
+    const sampleJob = entries[0].job;
+    const isFixedRet =
+      String(sampleJob.projectRetainer || "").toLowerCase().includes("retainer") &&
+      !sampleJob.isVariableRetainer &&
+      !sampleJob.isVariableRetainerSeries;
+    const startYmd = isFixedRet ? parseInvoiceDateToYmd(sampleJob.startDate) : "";
+    const startMatch = startYmd ? /^(\d{4})-(\d{2})-/.exec(startYmd) : null;
+    if (isFixedRet && startMatch) {
+      const baseYm = parseInt(startMatch[1], 10) * 12 + (parseInt(startMatch[2], 10) - 1);
+      entries.forEach((entry, pos) => {
+        const off = entry.slot.rowOffset !== null && entry.slot.rowOffset >= 1 ? entry.slot.rowOffset - 1 : pos;
+        const ymVal = baseYm + off;
+        const yr = Math.floor(ymVal / 12);
+        const mo = ((ymVal % 12) + 12) % 12;
+        placeholderLabelOverrides.set(entry.idx, `Placeholder cost (${SHORT_MONTHS_DC[mo]} ${yr})`);
+      });
+    } else {
+      entries.forEach((entry, pos) => {
+        placeholderLabelOverrides.set(entry.idx, `Placeholder cost (tranche ${pos + 1} of ${entries.length})`);
+      });
+    }
+  }
+
   // Emit placeholder direct-cost slots from Confirmed jobs
   for (let i = 0; i < placeholderItems.length; i++) {
     const { job, slot } = placeholderItems[i];
     const jStatsKey = String(job.jobUuid || job.id || `${job.type}:${job.rowNumber}:${job.jobName}`);
     const phId = `ph:${slot.expenseUuid || `${jStatsKey}:${slot.slotIndex}`}:${i}`;
     const isAutoPh = isAutoPlaceholderExpenseId(slot.appId);
+    const labelOverride = placeholderLabelOverrides.get(i) || "";
 
     finalizeDirectCostRow({
       id: phId,
@@ -952,7 +1012,7 @@ export function assembleUnifiedPortalDirectCosts({
       slotDays: slot.days,
       balanceDays: null,
       primaryExpenseUuid: slot.expenseUuid,
-      slotDesc: slot.desc || "",
+      slotDesc: labelOverride || slot.desc || "",
       slotVendor: slot.vendor || "",
     });
   }
@@ -964,7 +1024,8 @@ export function assembleUnifiedPortalDirectCosts({
     // Exclude bills already assigned to Monthly contractor rows on Outgoings
     if (acct.appIdKey && outgoingsKeys.has(acct.appIdKey)) continue;
 
-    // In Pass-through mode, only surface pass-through category bills (keep monthly contractor category bills out)
+    // In Pass-through mode, route pass-through bills to main items and contractor-category bills to unassignedContractorItems
+    let targetArr = unifiedRows;
     if (isPassThroughMode) {
       const hasCategoryRules =
         (contractorCategories && contractorCategories.length > 0) ||
@@ -976,14 +1037,16 @@ export function assembleUnifiedPortalDirectCosts({
           passThroughCategories,
           "Pass-through"
         );
-        if (cls.expenseCategoryType !== "passthrough") continue;
+        if (cls.expenseCategoryType !== "passthrough") {
+          targetArr = contractorOnlyUnassignedRows;
+        }
       } else if (String(acct.costType || "").trim().toLowerCase() === "contractor") {
-        continue;
+        targetArr = contractorOnlyUnassignedRows;
       }
     }
 
     finalizeDirectCostRow({
-      id: `unassigned:${acct.id || acct.appIdKey || unifiedRows.length}`,
+      id: `unassigned:${acct.id || acct.appIdKey || (targetArr === unifiedRows ? unifiedRows.length : contractorOnlyUnassignedRows.length)}`,
       matchedAcct: acct,
       rawAppId: acct.externalId,
       isPlaceholder: false,
@@ -996,6 +1059,7 @@ export function assembleUnifiedPortalDirectCosts({
       slotDays: null,
       balanceDays: null,
       primaryExpenseUuid: null,
+      targetArr,
     });
   }
 
@@ -1013,6 +1077,9 @@ export function assembleUnifiedPortalDirectCosts({
 
   return {
     items: unifiedRows,
+    unassignedContractorItems: isPassThroughMode
+      ? contractorOnlyUnassignedRows
+      : unifiedRows.filter((r) => Boolean(r.isUnassigned)),
     jobEntriesCount,
     unassignedCount,
     hasPrePulseItems,

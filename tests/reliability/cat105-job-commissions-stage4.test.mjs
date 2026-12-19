@@ -1175,11 +1175,12 @@ test("Cat105.9: commission_payable_on_payment View job target & client-scoped Op
   );
 
   const commViewSrc = fs.readFileSync(path.join(ROOT, "components/CommissionsView.jsx"), "utf8");
+  const settingsPanelSrc = fs.readFileSync(path.join(ROOT, "components/commissions/CommissionsSettingsPanel.jsx"), "utf8");
   assert.ok(
     commViewSrc.includes("resolveCommissionsClient") && commViewSrc.includes("userClearedClientRef"),
     "CommissionsView must resolve initialClient by clientId/clientName and guard Back with userClearedClientRef"
   );
-  assert.ok(commViewSrc.includes("Default calculation basis"), "CommissionsView must expose client-level Default calculation basis");
+  assert.ok(settingsPanelSrc.includes("Default calculation basis"), "CommissionsSettingsPanel must expose client-level Default calculation basis");
 });
 
 test("Cat105.10: multi-payee CRM splitting, placeholders, known ampersand company preservation, default rate fallback, and jc_prop_succ_fee_pct > 0 skip", async () => {

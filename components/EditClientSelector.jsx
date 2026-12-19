@@ -12,6 +12,7 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 export default function EditClientSelector({
   clients = [],
   onSelectClient,
+  onSelect,
   loading = false,
   title = "Select a client:",
   renderExtra = null,
@@ -19,6 +20,7 @@ export default function EditClientSelector({
   searchPlaceholder = "Search clients...",
   emptyMessage = "No clients loaded yet - go to Home and refresh first.",
 }) {
+  const handleSelect = typeof onSelectClient === "function" ? onSelectClient : typeof onSelect === "function" ? onSelect : null;
   const { preloadClientData } = useAppGlobals();
   const [search, setSearch] = useState("");
 
@@ -100,7 +102,7 @@ export default function EditClientSelector({
                   key={c.clientName || c.name}
                   type="button"
                   className="edit-client-card-btn no-click-spinner"
-                  onClick={() => onSelectClient(c)}
+                  onClick={() => handleSelect?.(c)}
                   style={{
                     textAlign: "left",
                     padding: "13px 16px",

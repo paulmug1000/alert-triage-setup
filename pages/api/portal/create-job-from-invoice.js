@@ -4,6 +4,7 @@ import {
   verifyUserAuthorizedForSheet,
   resolveAuthorizedApiTenant,
   isReadOnlySession,
+  canAccessPma,
   getCanonicalAcSheetId,
   installSheetIdBoundary,
 } from "../../../services/userPermissions.js";
@@ -26,6 +27,12 @@ export default async function handler(req, res) {
     return res.status(403).json({
       success: false,
       error: "Pulse is read-only when logged in with a one-time password.",
+    });
+  }
+  if (!canAccessPma(sessionUser)) {
+    return res.status(403).json({
+      success: false,
+      error: "Forbidden: Only Admins and Client Managers can create jobs from accounting items.",
     });
   }
 
@@ -77,12 +84,14 @@ export default async function handler(req, res) {
 
     const resolvedClientSheetId = tenantAuth.clientSheetId;
     const verifiedClientName = tenantAuth.clientName || clientName || "";
-    const auth = await verifyUserAuthorizedForSheet(sessionUser, resolvedClientSheetId, verifiedClientName, sheets);
-    if (!auth.authorized) {
-      return res.status(auth.status || 403).json({
-        success: false,
-        error: isPortalAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
-      });
+    if (String(clientSheetId || "").trim()) {
+      const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, verifiedClientName, sheets);
+      if (!auth.authorized) {
+        return res.status(auth.status || 403).json({
+          success: false,
+          error: isPortalAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+        });
+      }
     }
 
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);

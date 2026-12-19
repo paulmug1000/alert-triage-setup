@@ -1,9 +1,12 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { createPortal } from "react-dom";
 import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
 import { PortalTableSkeleton } from "../Skeleton";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import PortalDirectCostDetailModal from "./PortalDirectCostDetailModal";
+import UnassignedItemsModal, { UnassignedAssignButton } from "../inbox/UnassignedItemsModal";
+import OptionAJobAssignModal from "../inbox/OptionAJobAssignModal";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { formatMoney as formatDeepMoney } from "../../services/deepDiveHelper";
 import { downloadCsv, getExpenseSourceTypeInfo, getStatusPill, sanitizeSpreadsheetTerms } from "../../utils/helpers";
@@ -96,17 +99,38 @@ export default function PortalDirectCostsView({
   useViewportTop = false,
   viewInJobsLabel = "View in jobs →",
   showKpis = true,
+  user = null,
+  embedded = false,
+  isModalOverlay = false,
+  hideEmbeddedInboxTray = false,
+  initialFilter = "",
+  initialFilterSeq = 0,
+  onFilterChange = null,
+  pmaHeaderActionsEl = null,
 }) {
   const isContractorsSection = mode === "contractors";
   const viewSlug = isContractorsSection ? "contractors" : "passthrough";
   const sectionTitle = isContractorsSection ? "Job-based contractors" : "Pass-through costs";
+  const isSysAdmin = Boolean(!isReadOnly && (isAdmin || user?.isAdmin || user?.role === "Admin"));
+  const canAssignDirectCosts = Boolean(!isReadOnly && (isSysAdmin || user?.role === "ClientManager"));
 
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
   const [urlHydratedKey, setUrlHydratedKey] = useState("");
   const { openNotes, openAllNotes, getEntitySummary } = usePulseNotes();
 
-  const [filterType, setFilterType] = useState("all");
+  const [filterType, setFilterTypeState] = useState(() =>
+    initialFilter && initialFilter !== "unassigned" && ALLOWED_DIRECT_COST_FILTERS.includes(initialFilter)
+      ? initialFilter
+      : "all"
+  );
+  const setFilterType = (nextOrUpdater) => {
+    setFilterTypeState((prev) => {
+      const next = typeof nextOrUpdater === "function" ? nextOrUpdater(prev) : nextOrUpdater;
+      onFilterChange?.(next);
+      return next;
+    });
+  };
   const [periodPreset, setPeriodPreset] = useState("thisMonth");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
@@ -116,6 +140,8 @@ export default function PortalDirectCostsView({
   const [currentPage, setCurrentPage] = useState(1);
 
   const [selectedModalRef, setSelectedModalRef] = useState(null); // { id, appIdKey }
+  const [unassignedModalOpen, setUnassignedModalOpen] = useState(() => Boolean(initialFilter === "unassigned" && canAssignDirectCosts));
+  const [assignModalState, setAssignModalState] = useState(null);
   const tableScrollRef = useRef(null);
   const pendingAllTimeScrollRef = useRef(false);
   const prevClientIdRef = useRef(clientId);
@@ -123,11 +149,26 @@ export default function PortalDirectCostsView({
   useEffect(() => {
     if (prevClientIdRef.current !== clientId) {
       prevClientIdRef.current = clientId;
+      setUnassignedModalOpen(false);
+      setAssignModalState(null);
       if (periodPreset === "all") {
         pendingAllTimeScrollRef.current = true;
       }
     }
   }, [clientId, periodPreset]);
+
+  useEffect(() => {
+    if (initialFilter && ALLOWED_DIRECT_COST_FILTERS.includes(initialFilter)) {
+      if (initialFilter === "unassigned") {
+        if (canAssignDirectCosts) setUnassignedModalOpen(true);
+        setFilterTypeState("all");
+        setCurrentPage(1);
+        return;
+      }
+      setFilterTypeState(initialFilter);
+      setCurrentPage(1);
+    }
+  }, [initialFilter, initialFilterSeq, canAssignDirectCosts]);
 
   // Hydrate filter/period/search/sort state from URL parameters on mount & Back/Forward
   useEffect(() => {
@@ -135,7 +176,8 @@ export default function PortalDirectCostsView({
     if (urlHydratedKey === hydrateKey) return;
     const p = readPortalSearchParams();
     const nextPeriod = matchCaseInsensitiveOption(p.get("period"), ALLOWED_PERIODS) || "thisMonth";
-    setFilterType(matchCaseInsensitiveOption(p.get("filter"), ALLOWED_DIRECT_COST_FILTERS) || "all");
+    const parsedFilter = matchCaseInsensitiveOption(p.get("filter"), ALLOWED_DIRECT_COST_FILTERS) || "all";
+    setFilterTypeState(parsedFilter === "unassigned" && !canAssignDirectCosts ? "all" : parsedFilter);
     if (nextPeriod === "all") {
       pendingAllTimeScrollRef.current = true;
     }
@@ -148,7 +190,7 @@ export default function PortalDirectCostsView({
     const n = parseInt(p.get("page") || "1", 10);
     setCurrentPage(Number.isFinite(n) && n >= 1 ? n : 1);
     setUrlHydratedKey(hydrateKey);
-  }, [syncUrl, urlHydratedKey, hydrateKey]);
+  }, [syncUrl, urlHydratedKey, hydrateKey, canAssignDirectCosts]);
 
   // Sync URL query params cleanly (preserving fy and contractors mode when inside Contractors view)
   useEffect(() => {
@@ -192,7 +234,25 @@ export default function PortalDirectCostsView({
   const todayYmd = data?.todayYmd || "";
   const effectiveMode = data?.directCostsMode || (isContractorsSection ? "Contractors" : "Pass-through");
 
-  const allItems = useMemo(() => (Array.isArray(data?.items) ? data.items : []), [data?.items]);
+  const rawItems = useMemo(() => (Array.isArray(data?.items) ? data.items : []), [data?.items]);
+  const allItems = useMemo(
+    () => (canAssignDirectCosts ? rawItems : rawItems.filter((it) => !it?.isUnassigned)),
+    [rawItems, canAssignDirectCosts]
+  );
+  const assignedTableItems = useMemo(
+    () => allItems.filter((it) => !it?.isUnassigned),
+    [allItems]
+  );
+  const unassignedTrayItems = useMemo(() => {
+    if (!canAssignDirectCosts || hideEmbeddedInboxTray) return [];
+    return allItems.filter(
+      (it) => it?.isUnassigned && (!it?.isPrePulse || (!isContractorsSection && Boolean(it?.isWithinPassThroughLookback)))
+    );
+  }, [canAssignDirectCosts, hideEmbeddedInboxTray, allItems, isContractorsSection]);
+  const unassignedTrayNetTotal = useMemo(
+    () => unassignedTrayItems.reduce((sum, it) => sum + (Number(it.netAmount ?? it.amount) || 0), 0),
+    [unassignedTrayItems]
+  );
   const hasPrePulseItems = useMemo(
     () => Boolean(data?.hasPrePulseItems || allItems.some((it) => Boolean(it?.isPrePulse))),
     [data?.hasPrePulseItems, allItems]
@@ -251,7 +311,7 @@ export default function PortalDirectCostsView({
 
   const filterCounts = useMemo(() => {
     const qLower = searchTerm.trim().toLowerCase();
-    const searchFiltered = allItems.filter((it) => {
+    const searchFiltered = assignedTableItems.filter((it) => {
       if (!showPrePulse && it?.isPrePulse) return false;
       if (qLower && !(it._searchText || "").includes(qLower)) return false;
       return true;
@@ -295,11 +355,11 @@ export default function PortalDirectCostsView({
     }
 
     return counts;
-  }, [allItems, searchTerm, periodPreset, customFrom, customTo, fyStartYmd, fyEndYmd, todayYmd, showPrePulse]);
+  }, [assignedTableItems, searchTerm, periodPreset, customFrom, customTo, fyStartYmd, fyEndYmd, todayYmd, showPrePulse]);
 
   const filteredItems = useMemo(
     () =>
-      filterAndSortPortalDirectCosts(allItems, {
+      filterAndSortPortalDirectCosts(assignedTableItems, {
         filter: filterType,
         period: periodPreset,
         from: customFrom,
@@ -311,7 +371,7 @@ export default function PortalDirectCostsView({
         todayYmd,
         includePrePulse: showPrePulse,
       }),
-    [allItems, filterType, periodPreset, customFrom, customTo, searchTerm, sortBy, fyStartYmd, fyEndYmd, todayYmd, showPrePulse]
+    [assignedTableItems, filterType, periodPreset, customFrom, customTo, searchTerm, sortBy, fyStartYmd, fyEndYmd, todayYmd, showPrePulse]
   );
 
   const filteredSummary = useMemo(() => {
@@ -509,7 +569,8 @@ export default function PortalDirectCostsView({
     todayYmd,
   });
 
-  const showUnassignedPill = hasAccountingIntegration || filterCounts.unassigned > 0 || filterType === "unassigned";
+  const showUnassignedPill =
+    canAssignDirectCosts && (hasAccountingIntegration || filterCounts.unassigned > 0 || filterType === "unassigned");
   const showPrePulseToggle =
     hasPrePulseItems &&
     (periodPreset === "all" ||
@@ -517,6 +578,79 @@ export default function PortalDirectCostsView({
       Boolean(pulseStartYmd && windowBounds.fromYmd && windowBounds.fromYmd < pulseStartYmd));
 
   const notesDrawerTitle = isContractorsSection ? "Job-based contractor notes" : "Pass-through cost notes";
+
+  const toolbarActionsJsx = (
+    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+      {!hideHeaderActions && onRefresh && (
+        <button
+          type="button"
+          className="refresh-btn no-click-spinner"
+          onClick={onRefresh}
+          disabled={isLoading}
+          title="Refresh data"
+          style={{
+            background: "transparent",
+            border: "none",
+            cursor: "pointer",
+            padding: "6px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            color: "#0047AB",
+            borderRadius: "50%",
+          }}
+        >
+          <svg
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            style={{
+              animation: isLoading ? "spin 1s linear infinite" : "none",
+            }}
+          >
+            <path d="M23 4v6h-6" />
+            <path d="M1 20v-6h6" />
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+          </svg>
+        </button>
+      )}
+
+      <button
+        type="button"
+        onClick={handleDownloadCsv}
+        disabled={filteredItems.length === 0}
+        title="Download CSV"
+        style={{
+          background: "transparent",
+          border: "none",
+          cursor: filteredItems.length === 0 ? "not-allowed" : "pointer",
+          padding: "6px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          color: filteredItems.length === 0 ? "#94a3b8" : "#0047AB",
+          borderRadius: "50%",
+        }}
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="7 10 12 15 17 10" />
+          <line x1="12" y1="15" x2="12" y2="3" />
+        </svg>
+      </button>
+
+      <PulseNoteTrigger
+        variant="toolbar"
+        title={notesDrawerTitle}
+        onClick={() => openAllNotes({ entityType: "job_expense" })}
+      />
+    </div>
+  );
 
   return (
     <div
@@ -528,8 +662,9 @@ export default function PortalDirectCostsView({
         fontFamily: "var(--font-pulse-sans)",
       }}
     >
+      {!isModalOverlay && pmaHeaderActionsEl ? createPortal(toolbarActionsJsx, pmaHeaderActionsEl) : null}
       {/* Header / Action Bar */}
-      {!hideTitleBar && (
+      {!hideTitleBar && !isModalOverlay && !pmaHeaderActionsEl && (
         <div
           className="portal-action-bar"
           style={{
@@ -559,77 +694,33 @@ export default function PortalDirectCostsView({
             )}
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            {!hideHeaderActions && onRefresh && (
-              <button
-                type="button"
-                className="refresh-btn no-click-spinner"
-                onClick={onRefresh}
-                disabled={isLoading}
-                title="Refresh data"
-                style={{
-                  background: "transparent",
-                  border: "none",
-                  cursor: "pointer",
-                  padding: "6px",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  color: "#0047AB",
-                  borderRadius: "50%",
-                }}
-              >
-                <svg
-                  width="22"
-                  height="22"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  style={{
-                    animation: isLoading ? "spin 1s linear infinite" : "none",
-                  }}
-                >
-                  <path d="M23 4v6h-6" />
-                  <path d="M1 20v-6h6" />
-                  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-                </svg>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleDownloadCsv}
-              disabled={filteredItems.length === 0}
-              title="Download CSV"
-              style={{
-                background: "transparent",
-                border: "none",
-                cursor: filteredItems.length === 0 ? "not-allowed" : "pointer",
-                padding: "6px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: filteredItems.length === 0 ? "#94a3b8" : "#0047AB",
-                borderRadius: "50%",
-              }}
-            >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-            </button>
-
-            <PulseNoteTrigger
-              variant="toolbar"
-              title={notesDrawerTitle}
-              onClick={() => openAllNotes({ entityType: "job_expense" })}
-            />
-          </div>
+          {toolbarActionsJsx}
         </div>
+      )}
+
+      {/* Unassigned Direct Costs Modal (Admins & Client Managers only) */}
+      {canAssignDirectCosts && !hideEmbeddedInboxTray && (
+        <UnassignedItemsModal
+          isOpen={unassignedModalOpen}
+          domain={isContractorsSection ? "contractors" : "passthrough"}
+          items={unassignedTrayItems}
+          jobsById={jobsById}
+          monthlyContractors={monthlyContractors}
+          availableContractorMonths={availableContractorMonths}
+          clientId={clientId}
+          clientName={clientName}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+          isLoading={isLoading}
+          isSysAdmin={isSysAdmin}
+          onClose={() => setUnassignedModalOpen(false)}
+          onOpenItemDetails={(it) =>
+            setSelectedModalRef({ id: it.id, appIdKey: normalizeDirectCostAppIdKey(it.appId) })
+          }
+          onMutated={async () => {
+            await Promise.all([onRefresh?.(), onRefreshKeyData?.()]);
+          }}
+        />
       )}
 
       {/* 4 Actionable Summary KPI Cards */}
@@ -650,33 +741,33 @@ export default function PortalDirectCostsView({
             border: "1px solid #e2e8f0",
             borderRadius: "10px",
             padding: "10px 14px",
-            minHeight: "96px",
             boxSizing: "border-box",
             boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
             display: "flex",
             flexDirection: "column",
             gap: "2px",
+            minWidth: 0,
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {kpis.periodSpend.title}
             </span>
-            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
               {kpis.periodSpend.subtitle}
             </span>
           </div>
-          <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15 }}>
+          <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {fmtMoney(kpis.periodSpend.netAmount, currencySymbol, thousandsSeparator, 0)}
             <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b" }}>
+          <div
+            title={`${kpis.periodSpend.totalCount} ${kpis.periodSpend.totalCount === 1 ? "entry" : "entries"} · ${fmtMoney(kpis.periodSpend.grossAmount, currencySymbol, thousandsSeparator, 0)} incl. VAT`}
+            style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+          >
             {kpis.periodSpend.totalCount} {kpis.periodSpend.totalCount === 1 ? "entry" : "entries"} ·{" "}
-            {fmtMoney(kpis.periodSpend.grossAmount, currencySymbol, thousandsSeparator, 0)} incl. VAT
-          </div>
-          <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
             {fmtMoney(kpis.periodSpend.billedNet, currencySymbol, thousandsSeparator, 0)} billed ·{" "}
             {fmtMoney(kpis.periodSpend.placeholderNet, currencySymbol, thousandsSeparator, 0)} placeholder
           </div>
@@ -696,31 +787,31 @@ export default function PortalDirectCostsView({
             border: filterType === "awaiting" ? "1px solid #0047AB" : "1px solid #e2e8f0",
             borderRadius: "10px",
             padding: "10px 14px",
-            minHeight: "96px",
             boxSizing: "border-box",
             boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
             display: "flex",
             flexDirection: "column",
             gap: "2px",
+            minWidth: 0,
             cursor: "pointer",
             fontFamily: "inherit",
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Awaiting payment
             </span>
-            <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600 }}>
+            <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
               All time
             </span>
           </div>
-          <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
+          <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {fmtMoney(kpis.awaitingPayment.netAmount, currencySymbol, thousandsSeparator, 0)}
             <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b" }}>
+          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {kpis.awaitingPayment.count} unpaid {kpis.awaitingPayment.count === 1 ? "bill" : "bills"} ·{" "}
             {fmtMoney(kpis.awaitingPayment.grossAmount, currencySymbol, thousandsSeparator, 0)} incl. VAT
           </div>
@@ -744,31 +835,34 @@ export default function PortalDirectCostsView({
                 : "1px solid #e2e8f0",
             borderRadius: "10px",
             padding: "10px 14px",
-            minHeight: "96px",
             boxSizing: "border-box",
             boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
             display: "flex",
             flexDirection: "column",
             gap: "2px",
+            minWidth: 0,
             cursor: "pointer",
             fontFamily: "inherit",
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: kpis.overdue.count > 0 ? "#991b1b" : "#475569" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+            <span style={{ fontSize: "12px", fontWeight: 700, color: kpis.overdue.count > 0 ? "#991b1b" : "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Overdue
             </span>
-            <span style={{ fontSize: "11px", color: kpis.overdue.count > 0 ? "#b91c1c" : "#64748b", fontWeight: 600 }}>
+            <span style={{ fontSize: "11px", color: kpis.overdue.count > 0 ? "#b91c1c" : "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
               All time
             </span>
           </div>
           <div
             className="portal-kpi-value"
             style={{
-              fontSize: "1.35rem",
+              fontSize: "1.3rem",
               fontWeight: 800,
               color: kpis.overdue.count > 0 ? "#b91c1c" : "#15803d",
               lineHeight: 1.15,
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
             }}
           >
             {fmtMoney(kpis.overdue.netAmount, currencySymbol, thousandsSeparator, 0)}
@@ -776,7 +870,7 @@ export default function PortalDirectCostsView({
               excl. VAT
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b" }}>
+          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {kpis.overdue.count === 0
               ? "No overdue bills"
               : `${kpis.overdue.count} overdue · ${fmtMoney(kpis.overdue.grossAmount, currencySymbol, thousandsSeparator, 0)} incl. VAT`}
@@ -784,95 +878,80 @@ export default function PortalDirectCostsView({
         </button>
 
         {/* Card 4: Needs attention */}
-        <div
+        <button
+          type="button"
           className="portal-kpi-card"
+          onClick={() => {
+            setFilterType((prev) => (prev === "overdueToReceive" ? "all" : "overdueToReceive"));
+            setCurrentPage(1);
+          }}
           style={{
-            background: "#ffffff",
-            border: kpis.needsAttention.totalCount > 0 ? "1px solid #fde68a" : "1px solid #e2e8f0",
+            textAlign: "left",
+            background: filterType === "overdueToReceive" ? "#fef3c7" : "#ffffff",
+            border: filterType === "overdueToReceive"
+              ? "1px solid #d97706"
+              : kpis.needsAttention.overdueToReceiveCount > 0
+                ? "1px solid #fde68a"
+                : "1px solid #e2e8f0",
             borderRadius: "10px",
             padding: "10px 14px",
-            minHeight: "96px",
             boxSizing: "border-box",
             boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
             display: "flex",
             flexDirection: "column",
-            gap: "5px",
+            gap: "2px",
+            minWidth: 0,
+            cursor: "pointer",
+            fontFamily: "inherit",
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+            <span style={{ fontSize: "12px", fontWeight: 700, color: kpis.needsAttention.overdueToReceiveCount > 0 ? "#92400e" : "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Needs attention
             </span>
-            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
               All time
             </span>
           </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <button
-              type="button"
-              onClick={() => {
-                setFilterType((prev) => (prev === "overdueToReceive" ? "all" : "overdueToReceive"));
-                setCurrentPage(1);
-              }}
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                padding: "4px 8px",
-                borderRadius: "6px",
-                border: filterType === "overdueToReceive" ? "1px solid #d97706" : "1px solid #e2e8f0",
-                background: filterType === "overdueToReceive"
-                  ? "#fef3c7"
-                  : kpis.needsAttention.overdueToReceiveCount > 0
-                    ? "#fffbeb"
-                    : "#f8fafc",
-                color: kpis.needsAttention.overdueToReceiveCount > 0 ? "#92400e" : "#64748b",
-                fontSize: "12px",
-                fontWeight: 600,
-                cursor: "pointer",
-                fontFamily: "inherit",
-              }}
-            >
-              <span>Overdue to receive ({kpis.needsAttention.overdueToReceiveCount})</span>
-              <span>{fmtMoney(kpis.needsAttention.overdueToReceiveNet, currencySymbol, thousandsSeparator, 0)}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setFilterType((prev) => (prev === "unassigned" ? "all" : "unassigned"));
-                setCurrentPage(1);
-              }}
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                padding: "4px 8px",
-                borderRadius: "6px",
-                border: filterType === "unassigned" ? "1px solid #ea580c" : "1px solid #e2e8f0",
-                background: filterType === "unassigned"
-                  ? "#ffedd5"
-                  : kpis.needsAttention.unassignedCount > 0
-                    ? "#fff7ed"
-                    : "#f8fafc",
-                color: kpis.needsAttention.unassignedCount > 0 ? "#9a3412" : "#64748b",
-                fontSize: "12px",
-                fontWeight: 600,
-                cursor: "pointer",
-                fontFamily: "inherit",
-              }}
-            >
-              <span>Unassigned ({kpis.needsAttention.unassignedCount})</span>
-              <span>{fmtMoney(kpis.needsAttention.unassignedNet, currencySymbol, thousandsSeparator, 0)}</span>
-            </button>
+          <div
+            className="portal-kpi-value"
+            style={{
+              fontSize: "1.3rem",
+              fontWeight: 800,
+              color: kpis.needsAttention.overdueToReceiveCount > 0 ? "#92400e" : "#0f172a",
+              lineHeight: 1.15,
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+          >
+            {fmtMoney(kpis.needsAttention.overdueToReceiveNet, currencySymbol, thousandsSeparator, 0)}
+            <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+              excl. VAT
+            </span>
           </div>
-        </div>
+          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            {kpis.needsAttention.overdueToReceiveCount > 0
+              ? `${kpis.needsAttention.overdueToReceiveCount} overdue to receive`
+              : "No overdue placeholders"}
+          </div>
+        </button>
       </div>
+      )}
+
+      {/* Contractors Mode Switcher (own row above Time Period bar) */}
+      {switcherSlot && (
+        <div
+          className="portal-contractors-switcher-row"
+          style={{ display: "flex", alignItems: "center", width: "100%" }}
+        >
+          {switcherSlot}
+        </div>
       )}
 
       {/* Time Period Selector Bar */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
         <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
-          {switcherSlot}
           <div
             className="portal-dc-period-bar"
             style={{
@@ -1024,11 +1103,50 @@ export default function PortalDirectCostsView({
             </label>
           )}
         </div>
-        {rightActionsSlot && (
-          <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            {rightActionsSlot}
-          </div>
-        )}
+        <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginLeft: "auto" }}>
+          {canAssignDirectCosts && !hideEmbeddedInboxTray && unassignedTrayItems.length > 0 && (
+            <UnassignedAssignButton
+              domain={isContractorsSection ? "contractors" : "passthrough"}
+              count={unassignedTrayItems.length}
+              netTotal={unassignedTrayNetTotal}
+              currencySymbol={currencySymbol}
+              thousandsSeparator={thousandsSeparator}
+              onClick={() => setUnassignedModalOpen(true)}
+            />
+          )}
+          {rightActionsSlot ? (
+            rightActionsSlot
+          ) : embedded && hideTitleBar && !pmaHeaderActionsEl ? (
+            <>
+              <button
+                type="button"
+                onClick={handleDownloadCsv}
+                disabled={filteredItems.length === 0}
+                title="Download CSV"
+                style={{
+                  background: "#ffffff",
+                  border: "1px solid #cbd5e1",
+                  cursor: filteredItems.length === 0 ? "not-allowed" : "pointer",
+                  padding: "5px 10px",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "5px",
+                  color: filteredItems.length === 0 ? "#94a3b8" : "#0047AB",
+                  borderRadius: "6px",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                }}
+              >
+                <span>Export CSV</span>
+              </button>
+              <PulseNoteTrigger
+                variant="toolbar"
+                title={notesDrawerTitle}
+                onClick={() => openAllNotes({ entityType: "job_expense" })}
+              />
+            </>
+          ) : null}
+        </div>
       </div>
 
       {/* Filter Bar */}
@@ -1120,28 +1238,6 @@ export default function PortalDirectCostsView({
           >
             Overdue to receive ({filterCounts.overdueToReceive})
           </button>
-
-          {showUnassignedPill && (
-            <button
-              type="button"
-              onClick={() => {
-                setFilterType((prev) => (prev === "unassigned" ? "all" : "unassigned"));
-                setCurrentPage(1);
-              }}
-              style={{
-                padding: "3px 10px",
-                borderRadius: "14px",
-                fontSize: "12px",
-                fontWeight: 700,
-                cursor: "pointer",
-                border: filterType === "unassigned" ? "1px solid #c2410c" : "1px solid #fed7aa",
-                background: filterType === "unassigned" ? "#ea580c" : "#fff7ed",
-                color: filterType === "unassigned" ? "#ffffff" : "#9a3412",
-              }}
-            >
-              Unassigned ({filterCounts.unassigned})
-            </button>
-          )}
         </div>
       </div>
 
@@ -1524,24 +1620,47 @@ export default function PortalDirectCostsView({
                       <td style={{ padding: "10px 10px", verticalAlign: "middle", position: "relative", wordBreak: "normal", overflowWrap: "break-word" }}>
                         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", width: "100%" }}>
                           {it.isUnassigned ? (
-                            <span
-                              style={{
-                                padding: "2px 8px",
-                                borderRadius: "10px",
-                                fontSize: "11px",
-                                fontWeight: 700,
-                                background: it.isPrePulse ? "#f1f5f9" : "#fff7ed",
-                                color: it.isPrePulse ? "#475569" : "#c2410c",
-                                border: it.isPrePulse ? "1px solid #cbd5e1" : "1px solid #fed7aa",
-                              }}
-                              title={
-                                it.isPrePulse
-                                  ? "Dated before Pulse started (historical accounting record)"
-                                  : undefined
-                              }
-                            >
-                              {it.isPrePulse ? "Pre-Pulse" : "Unassigned"}
-                            </span>
+                            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                              <span
+                                style={{
+                                  padding: "2px 8px",
+                                  borderRadius: "10px",
+                                  fontSize: "11px",
+                                  fontWeight: 700,
+                                  background: it.isPrePulse ? "#f1f5f9" : "#fff7ed",
+                                  color: it.isPrePulse ? "#475569" : "#c2410c",
+                                  border: it.isPrePulse ? "1px solid #cbd5e1" : "1px solid #fed7aa",
+                                }}
+                                title={
+                                  it.isPrePulse
+                                    ? "Dated before Pulse started (historical accounting record)"
+                                    : undefined
+                                }
+                              >
+                                {it.isPrePulse ? "Pre-Pulse" : "Unassigned"}
+                              </span>
+                              {canAssignDirectCosts && !it.isPrePulse && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setAssignModalState({ items: [it], initialTargetJob: null });
+                                  }}
+                                  style={{
+                                    padding: "2px 8px",
+                                    borderRadius: "6px",
+                                    border: "1px solid #93c5fd",
+                                    background: "#eff6ff",
+                                    color: "#0047AB",
+                                    fontSize: "11px",
+                                    fontWeight: 700,
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  Assign to job
+                                </button>
+                              )}
+                            </div>
                           ) : (
                             <div style={{ display: "flex", flexDirection: "column", gap: "6px", flex: "1 1 auto", minWidth: 0, width: "100%" }}>
                               {it.attachedJobs.map((aj) => {
@@ -1994,20 +2113,43 @@ export default function PortalDirectCostsView({
 
                     <div>
                       {it.isUnassigned ? (
-                        <span
-                          style={{
-                            display: "inline-block",
-                            padding: "2px 8px",
-                            borderRadius: "10px",
-                            fontSize: "11px",
-                            fontWeight: 700,
-                            background: it.isPrePulse ? "#f1f5f9" : "#fff7ed",
-                            color: it.isPrePulse ? "#475569" : "#c2410c",
-                            border: it.isPrePulse ? "1px solid #cbd5e1" : "1px solid #fed7aa",
-                          }}
-                        >
-                          {it.isPrePulse ? "Pre-Pulse" : "Unassigned"}
-                        </span>
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                          <span
+                            style={{
+                              display: "inline-block",
+                              padding: "2px 8px",
+                              borderRadius: "10px",
+                              fontSize: "11px",
+                              fontWeight: 700,
+                              background: it.isPrePulse ? "#f1f5f9" : "#fff7ed",
+                              color: it.isPrePulse ? "#475569" : "#c2410c",
+                              border: it.isPrePulse ? "1px solid #cbd5e1" : "1px solid #fed7aa",
+                            }}
+                          >
+                            {it.isPrePulse ? "Pre-Pulse" : "Unassigned"}
+                          </span>
+                          {canAssignDirectCosts && !it.isPrePulse && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setAssignModalState({ items: [it], initialTargetJob: null });
+                              }}
+                              style={{
+                                padding: "2px 8px",
+                                borderRadius: "6px",
+                                border: "1px solid #93c5fd",
+                                background: "#eff6ff",
+                                color: "#0047AB",
+                                fontSize: "11px",
+                                fontWeight: 700,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Assign to job
+                            </button>
+                          )}
+                        </div>
                       ) : (
                         <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                           {it.attachedJobs.map((aj) => {
@@ -2194,6 +2336,8 @@ export default function PortalDirectCostsView({
           hasAccountingIntegration={hasAccountingIntegration}
           isReadOnly={isReadOnly}
           isAdmin={isAdmin}
+          canAssign={canAssignDirectCosts}
+          isSysAdmin={isSysAdmin}
           onClose={() => setSelectedModalRef(null)}
           onSelectItem={(sib) => setSelectedModalRef({ id: sib.id, appIdKey: sib.appIdKey })}
           viewInJobsLabel={viewInJobsLabel}
@@ -2210,6 +2354,26 @@ export default function PortalDirectCostsView({
             if (opts?.alsoRefreshKeyData) {
               await onRefreshKeyData?.();
             }
+          }}
+        />
+      )}
+
+      {canAssignDirectCosts && !hideEmbeddedInboxTray && assignModalState?.items?.length > 0 && (
+        <OptionAJobAssignModal
+          isOpen={true}
+          itemType="directCost"
+          items={assignModalState.items}
+          jobsById={jobsById}
+          initialTargetJob={assignModalState.initialTargetJob || null}
+          clientId={clientId}
+          clientName={clientName}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+          isSysAdmin={isSysAdmin}
+          onClose={() => setAssignModalState(null)}
+          onSuccess={async () => {
+            setAssignModalState(null);
+            await Promise.all([onRefresh?.(), onRefreshKeyData?.()]);
           }}
         />
       )}

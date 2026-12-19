@@ -119,7 +119,7 @@ export default async function handler(req, res) {
     }
 
     const reconciledColLetters =
-      canonicalSheetName === "Outgoings" && !sessionUser.isAdmin
+      canonicalSheetName === "Outgoings"
         ? await fetchOutgoingsReconciledColLetters(verifiedClientName, cleanClientSheetId)
         : new Set();
 
@@ -260,7 +260,7 @@ export default async function handler(req, res) {
               error: sessionUser?.isAdmin ? "Formula and total columns cannot be modified." : "Calculated totals cannot be modified.",
             });
           }
-          if (!sessionUser.isAdmin && maxRow >= 126 && minRow <= 224 && reconciledColLetters.has(colIdxToLetter_(cIdx))) {
+          if (maxRow >= 126 && minRow <= 224 && reconciledColLetters.has(colIdxToLetter_(cIdx))) {
             return res.status(403).json({ success: false, error: "Cannot modify expenses for a reconciled month." });
           }
         }
@@ -390,11 +390,12 @@ export default async function handler(req, res) {
         }
         for (const ew of entityWrites) {
           const cleanUuid = String(ew?.outgoingItemUuid || "").trim();
+          const isDividendOrDelPctWrite = Boolean(ew?.isDividend || ew?.deliveryPct !== undefined);
           const safeMonthly = {};
           for (const [k, rawV] of Object.entries(ew?.monthlyYmValues || ew?.monthlyValues || {})) {
             const cleanKey = String(k || "").trim();
             if (!/^\d{4}-\d{2}$/.test(cleanKey)) continue;
-            if (!sessionUser.isAdmin && reconciledYms.has(cleanKey)) {
+            if ((!sessionUser.isAdmin || !isDividendOrDelPctWrite) && reconciledYms.has(cleanKey)) {
               return res.status(403).json({ success: false, error: "Cannot modify expenses for a reconciled month." });
             }
             safeMonthly[cleanKey] = normalizeCellForSave(rawV);

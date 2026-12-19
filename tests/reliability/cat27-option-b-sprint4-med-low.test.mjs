@@ -181,14 +181,13 @@ test("FE-W-M1..M6 & FE-W-L1..L3: Wave 4 PMA Core Views & Hooks contracts hold", 
   assert.match(pmaJobHost, /isReadOnly=\{isReadOnly\}/);
 
   assert.match(readRel("components/BudgetView.jsx"), /invalidateCachedClientData\(targetKey,\s*"budget"\)/);
-  assert.match(readRel("components/OutgoingsView.jsx"), /invalidateCachedClientData\(.*?"outgoings"\)/);
+  assert.match(readRel("components/OutgoingsView.jsx"), /invalidateCachedClientData\?\.\(activeCid,\s*\["portal_key_data",\s*"portal_direct_costs"\]\)/);
   assert.match(readRel("components/CashEditView.jsx"), /invalidateCachedClientData\(targetCleanId,\s*"cash"\)/);
   assert.doesNotMatch(readRel("components/CashEditView.jsx"), /£0/);
 
   assert.match(readRel("hooks/useActivity.js"), /activityDataRef\.current/);
   assert.match(readRel("hooks/useTriageEngine.js"), /if \(!user\) return \[\];/);
   assert.match(readRel("hooks/useTriageEngine.js"), /if \(!user\.isReadOnly && \(user\.isAdmin \|\| user\.role === "Admin"\)\)/);
-  assert.match(readRel("components/RetainersView.jsx"), /!directCostsEditSlot/);
   assert.match(readRel("components/SalariesView.jsx"), /reqSeq === fetchSalariesSeqRef\.current/);
   assert.match(readRel("pages/triage.jsx"), /useEffect\(/);
 });
@@ -212,10 +211,6 @@ test("FE-M-M1..M8 & FE-M-L1..L5: Wave 5 PMA Modals & Triage contracts hold", () 
   const pmaJobHostDetail = readRel("components/jobs/PmaJobModalHost.jsx");
   assert.match(pmaJobHostDetail, /if \(isReadOnly\) return;/);
   assert.match(pmaJobHostDetail, /sanitizeSpreadsheetTerms/);
-
-  const retEdit = readRel("components/RetainersEditModal.jsx");
-  assert.match(retEdit, /currentJobNameRef/);
-  assert.match(retEdit, /fmtErr\(/);
 
   const invEdit = readRel("components/InvoicesEditModal.jsx");
   assert.match(invEdit, /update_invoice_slot save error/);

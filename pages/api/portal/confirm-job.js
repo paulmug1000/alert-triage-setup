@@ -451,6 +451,7 @@ export default async function handler(req, res) {
 
     // Extract any real invoices from Pipeline parent row if promoting a Retainer
     const initialRetainerInvoices = [];
+    let hasQuarterlyPlaceholderOnPipe = false;
     if (shouldProvisionRetainer) {
       const slotBases = [41, 48, 55];
       for (const base of slotBases) {
@@ -461,6 +462,9 @@ export default async function handler(req, res) {
         const st = String(parentData[base + 4] || "").trim();
         const rechgd = parentData[base + 5];
         const costMonth = parentData[base + 6];
+        if (/^PLACE-INV-QTR/i.test(ref)) {
+          hasQuarterlyPlaceholderOnPipe = true;
+        }
         if (ref && !isPlaceholderInvoice(ref, st)) {
           initialRetainerInvoices.push({ amount: amt, ref, sendDate: sent, days, status: st, ofWhichRechgd: rechgd, costMonth });
         }
@@ -565,6 +569,7 @@ export default async function handler(req, res) {
         vat: parentData[34] || "No",
         startDate: parentData[37] || (isJobCosting ? parentData[5] : ""),
         endDate: (parentA_AM[38] || (isJobCosting ? parentA_AM[6] : "")) || NO_END_DATE_SHEET_VALUE,
+        invoiceFrequency: hasQuarterlyPlaceholderOnPipe ? "quarterly" : "monthly",
         b51TargetDay: tolerance?.retainerInvoiceDay || 28,
         defaultDaysToPay: tolerance?.defaultDaysToPay || 30,
         initialInvoices: initialRetainerInvoices,

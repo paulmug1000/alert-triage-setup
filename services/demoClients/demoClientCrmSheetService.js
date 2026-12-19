@@ -20,6 +20,7 @@ import { resolveBrokerTokenInProcess } from "../brokerTokenService.js";
 import { pullNativeCrmDeals } from "../nativeCrmPullService.js";
 import { computeAndPersistNativeMasterComparisons } from "../nativeMasterComparisonService.js";
 import { sanitizeFormulaInput } from "../../utils/helpers.js";
+import { expandTwoDigitYearDateForUserEntered_ } from "../clientSheetBridgeService.js";
 import { isAllowedDemoClientName, getCanonicalDemoClientName } from "./demoClientDataGenerator.js";
 
 if (typeof window !== "undefined") {
@@ -83,13 +84,13 @@ export function buildApptestCrmSheetRows(pipelineJobs = []) {
       safeCellStr(j.job_name || ""),
       safeCellStr(j.job_type || "Project"),
       rev,
-      dc,
-      safeCellStr(j.start_date || ""),
-      safeCellStr(j.end_date || ""),
+      dc !== 0 ? dc : "",
+      expandTwoDigitYearDateForUserEntered_(safeCellStr(j.start_date || "")),
+      expandTwoDigitYearDateForUserEntered_(safeCellStr(j.end_date || "")),
       safeCellStr(likStr),
       safeCellStr(resolveStageLabel(lik)),
       safeCellStr(j.lead_source || ""),
-      safeCellStr(j.date_confirmed || ""),
+      expandTwoDigitYearDateForUserEntered_(safeCellStr(j.date_confirmed || "")),
       safeCellStr(j.product_line || ""),
     ];
   });

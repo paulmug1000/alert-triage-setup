@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
@@ -10,7 +11,7 @@ import { computeSalariesAndDividendsKpis, hasAnyDividendsData } from "../../util
 import PortalOutgoingsView from "./PortalOutgoingsView";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
-import { buildEmployeeNoteKey } from "../../utils/pulseNotesKeys";
+import { buildEmployeeNoteKey, monthLabelToYearMonth } from "../../utils/pulseNotesKeys";
 import {
   readPortalSearchParams,
   syncPortalViewParams,
@@ -24,6 +25,11 @@ import { useClientCommissions } from "../../hooks/useClientCommissions";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
 import { SalaryIncreasesModal } from "../budget/BudgetSalaryModals";
 import TemporaryAdjustmentsModal from "../salaries/TemporaryAdjustmentsModal";
+import OneOffBonusesModal from "../salaries/OneOffBonusesModal";
+import SalariesMonthlyMatrix from "../salaries/SalariesMonthlyMatrix";
+import SalariesPayrollBreakdownTable from "../salaries/SalariesPayrollBreakdownTable";
+import SalaryCellBreakdownPopover from "../salaries/SalaryCellBreakdownPopover";
+import SalariesPayrollModals, { resetSalaryForecastOverrideRequest } from "../salaries/SalariesPayrollModals";
 import { parseBudgetDateToSerial } from "../../utils/budgetCalcHelper";
 import {
   resolveSpreadsheetKeyAction,
@@ -196,19 +202,39 @@ function isDelPctValid(val) {
 export default function PortalSalariesView({
   clientName,
   clientId,
-  data,
+  data: rawDataProp,
   currencySymbol: propCurrencySymbol,
   thousandsSeparator: propThousandsSeparator,
   isLoading,
   error,
   onRefresh,
   isReadOnly = false,
+  user = null,
   isAdmin = false,
   isSeniorRestricted = false,
   initialExpandDividends = false,
   initialExpandDividendsNonce = 0,
   showKpis = true,
+  showQuickSumBar = true,
+  surface = "portal",
+  matrixData: propMatrixData = null,
+  matrixLoading: propMatrixLoading = false,
+  onRefreshMatrix = null,
+  pmaHeaderActionsEl = null,
 }) {
+  const data =
+    rawDataProp &&
+    typeof rawDataProp === "object" &&
+    rawDataProp.data &&
+    typeof rawDataProp.data === "object" &&
+    !rawDataProp.salaries &&
+    !rawDataProp.outgoings
+      ? rawDataProp.data
+      : rawDataProp;
+  const userRole = String(user?.role || "").trim();
+  const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || userRole === "Admin" || isAdmin));
+  const isClientManager = Boolean(!isReadOnly && userRole === "ClientManager");
+  const canManagePayroll = Boolean(!isReadOnly && (isSysAdmin || isClientManager));
   const salariesData = data?.salaries;
   const outgoingsData = data?.outgoings;
 
@@ -272,12 +298,133 @@ export default function PortalSalariesView({
   const [fyUrlHydratedKey, setFyUrlHydratedKey] = useState("");
   const fyReady = Object.keys(fyLabels || {}).length > 0;
 
+  const [salariesViewMode, setSalariesViewMode] = useState("monthly");
+  const [breakdownMonthKey, setBreakdownMonthKey] = useState("");
+  const breakdownExportRef = useRef(null);
+  const [monthlyMetric, setMonthlyMetric] = useState("total");
+  const [fetchedMatrixData, setFetchedMatrixData] = useState(null);
+  const [fetchingMatrix, setFetchingMatrix] = useState(false);
+  const [matrixFetchError, setMatrixFetchError] = useState("");
+  const [cellBreakdown, setCellBreakdown] = useState(null);
+  const [actualsConfig, setActualsConfig] = useState(null);
+  const [forecastConfig, setForecastConfig] = useState(null);
+  const [copyMonthOpen, setCopyMonthOpen] = useState(false);
+  const [monthSummaryConfig, setMonthSummaryConfig] = useState(null);
+  const [oneOffBonusesOpen, setOneOffBonusesOpen] = useState(false);
+
+  const effectiveMatrixData = propMatrixData || fetchedMatrixData;
+  const effectiveMatrixLoading = propMatrixData ? Boolean(propMatrixLoading) : fetchingMatrix;
+
+  const fetchMonthlyMatrix = useCallback(async () => {
+    if (!clientId || isSeniorRestricted) return;
+    setFetchingMatrix(true);
+    setMatrixFetchError("");
+    try {
+      const qs = new URLSearchParams({
+        clientId: String(clientId),
+        ...(clientName ? { clientName: String(clientName) } : {}),
+      });
+      const res = await fetch(`/api/portal/salaries?${qs.toString()}`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || "Failed to load monthly payroll data.");
+      setFetchedMatrixData(json?.data || json);
+    } catch (err) {
+      const msg = err?.message || "Failed to load monthly payroll data.";
+      setMatrixFetchError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+    } finally {
+      setFetchingMatrix(false);
+    }
+  }, [clientId, clientName, isSeniorRestricted, isSysAdmin]);
+
+  const refreshAllSalaryData = useCallback(() => {
+    onRefresh?.();
+    if (onRefreshMatrix) {
+      onRefreshMatrix();
+    } else if (clientId && !isSeniorRestricted) {
+      fetchMonthlyMatrix();
+    }
+  }, [onRefresh, onRefreshMatrix, clientId, isSeniorRestricted, fetchMonthlyMatrix]);
+
+  const handleResetForecastOverrideFromPopover = useCallback(
+    async (ea, month) => {
+      if (!canManagePayroll || !ea || !month?.isoMonth || !clientId) return;
+      try {
+        await resetSalaryForecastOverrideRequest({
+          clientId,
+          clientName,
+          employeeAmount: ea,
+          month,
+        });
+        toast(`Reverted ${ea.name} (${month.label}) to automatic salary calculation.`, "success");
+        setCellBreakdown(null);
+        refreshAllSalaryData();
+      } catch (err) {
+        const msg = err?.message || "Failed to reset forecast override.";
+        toast.error(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+      }
+    },
+    [canManagePayroll, clientId, clientName, isSysAdmin, refreshAllSalaryData]
+  );
+
+  useEffect(() => {
+    setFetchedMatrixData(null);
+    setMatrixFetchError("");
+    setCellBreakdown(null);
+    setActualsConfig(null);
+    setForecastConfig(null);
+    setCopyMonthOpen(false);
+    setMonthSummaryConfig(null);
+    setBreakdownMonthKey("");
+  }, [clientId]);
+
+  useEffect(() => {
+    if (
+      (salariesViewMode === "monthly" || salariesViewMode === "breakdown") &&
+      !propMatrixData &&
+      !propMatrixLoading &&
+      !fetchedMatrixData &&
+      !fetchingMatrix &&
+      !matrixFetchError &&
+      clientId &&
+      !isSeniorRestricted
+    ) {
+      fetchMonthlyMatrix();
+    }
+  }, [
+    salariesViewMode,
+    propMatrixData,
+    propMatrixLoading,
+    fetchedMatrixData,
+    fetchingMatrix,
+    matrixFetchError,
+    clientId,
+    isSeniorRestricted,
+    fetchMonthlyMatrix,
+  ]);
+
+  const buildSalaryCellNoteKey = useCallback(
+    (name, monthLabel) => `${buildEmployeeNoteKey(name)}:${monthLabelToYearMonth(monthLabel)}`,
+    []
+  );
+
   useEffect(() => {
     if (urlHydratedKey === hydrateKey) return;
     const sp = readPortalSearchParams();
     setShowFormer(parseBoolParam(sp.get("showFormer")));
     setSearchTerm(sp.get("q") || "");
     setDeliveryFilter(matchCaseInsensitiveOption(sp.get("filter"), ALLOWED_SALARY_FILTERS) || "all");
+    const rawTab = String(sp.get("tab") || "").trim().toLowerCase();
+    if (rawTab === "roster" || rawTab === "monthly" || rawTab === "breakdown") {
+      setSalariesViewMode(rawTab);
+    }
+    const rawMonth = String(sp.get("month") || "").trim();
+    if (rawMonth) {
+      setBreakdownMonthKey(rawMonth);
+    }
+    const rawMetric = String(sp.get("metric") || "").trim().toLowerCase();
+    if (rawMetric === "total" || rawMetric === "gross") {
+      setMonthlyMetric(rawMetric);
+    }
     const rawSection = String(sp.get("section") || "").trim().toLowerCase();
     if (rawSection === "dividends") {
       setDividendsUserToggle(true);
@@ -310,6 +457,9 @@ export default function PortalSalariesView({
       showFormer: showFormer ? "1" : null,
       q: searchTerm.trim() ? searchTerm.trim() : null,
       filter: deliveryFilter !== "all" ? deliveryFilter : null,
+      tab: salariesViewMode === "roster" ? "roster" : salariesViewMode === "breakdown" ? "breakdown" : null,
+      month: salariesViewMode === "breakdown" && breakdownMonthKey ? breakdownMonthKey : null,
+      metric: salariesViewMode === "monthly" && monthlyMetric === "gross" ? "gross" : null,
       section: dividendsDeepLinkActive ? "dividends" : null,
     };
     if (fyReady && fyUrlHydratedKey === hydrateKey) {
@@ -323,6 +473,9 @@ export default function PortalSalariesView({
     showFormer,
     searchTerm,
     deliveryFilter,
+    salariesViewMode,
+    breakdownMonthKey,
+    monthlyMetric,
     dividendsDeepLinkActive,
     fyReady,
     fyLabels,
@@ -661,7 +814,9 @@ export default function PortalSalariesView({
 
   const activeSalaryIncreaseRuleCount = Array.isArray(salariesData?.salaryIncreaseRules)
     ? salariesData.salaryIncreaseRules.length
-    : 0;
+    : Array.isArray(effectiveMatrixData?.salaryIncreaseRules)
+      ? effectiveMatrixData.salaryIncreaseRules.length
+      : 0;
 
   const tempAdjustmentEmployees = useMemo(() => {
     return allEmployees
@@ -693,9 +848,16 @@ export default function PortalSalariesView({
 
   const activeTempAdjustmentCount = Number(
     salariesData?.temporaryAdjustmentsActiveCount ??
+      effectiveMatrixData?.temporaryAdjustmentsActiveCount ??
       (Array.isArray(salariesData?.temporaryAdjustments)
         ? salariesData.temporaryAdjustments.filter((a) => a && a.enabled !== false).length
-        : 0)
+        : Array.isArray(effectiveMatrixData?.temporaryAdjustments)
+          ? effectiveMatrixData.temporaryAdjustments.filter((a) => a && a.enabled !== false).length
+          : 0)
+  );
+
+  const activeOneOffBonusCount = Number(
+    effectiveMatrixData?.oneOffBonusesActiveCount ?? salariesData?.oneOffBonusesActiveCount ?? 0
   );
 
   const formatMoney0 = useCallback(
@@ -1905,6 +2067,13 @@ export default function PortalSalariesView({
   };
 
   const handleDownloadCSV = () => {
+    if (salariesViewMode === "breakdown" && breakdownExportRef.current?.getCsvData) {
+      const { filename, rows } = breakdownExportRef.current.getCsvData();
+      if (rows && rows.length > 0) {
+        downloadCsv(filename, rows);
+        return;
+      }
+    }
     if (!displayedEmployees || displayedEmployees.length === 0) return;
     const dateStr = new Date().toISOString().split("T")[0];
 
@@ -1947,9 +2116,228 @@ export default function PortalSalariesView({
   // Column width configuration for the 9 columns
   const colWidths = ["18%", "18%", "11%", "7%", "11%", "11%", "8%", "8%", "8%"];
 
+  const toolbarActionsJsx = (
+    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+      {!isReadOnly && salariesViewMode === "roster" && pendingDirectSavesCount > 0 && (
+        <span
+          style={{
+            fontSize: "11.5px",
+            fontWeight: 600,
+            color: "#0047AB",
+            background: "#eff6ff",
+            border: "1px solid #bfdbfe",
+            borderRadius: "999px",
+            padding: "3px 9px",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "5px",
+          }}
+        >
+          <Spinner size={11} color="#0047AB" />
+          <span>Saving...</span>
+        </span>
+      )}
+
+      {!isReadOnly && salariesViewMode === "roster" && (
+        isEditing ? (editUndoStack.length > 0 || editRedoStack.length > 0) : (undoStack.length > 0 || redoStack.length > 0)
+      ) && (
+        <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+          <button
+            type="button"
+            onClick={isEditing ? handleBatchEditUndo : handleDirectUndo}
+            disabled={isEditing ? editUndoStack.length === 0 : undoStack.length === 0}
+            title="Undo (Ctrl+Z)"
+            aria-label="Undo"
+            style={{
+              background: "#ffffff",
+              border: "1px solid #cbd5e1",
+              color: (isEditing ? editUndoStack.length === 0 : undoStack.length === 0) ? "#94a3b8" : "#334155",
+              padding: "4px 8px",
+              borderRadius: "6px",
+              fontSize: "12px",
+              fontWeight: 600,
+              cursor: (isEditing ? editUndoStack.length === 0 : undoStack.length === 0) ? "default" : "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
+            }}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 7v6h6" />
+              <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
+            </svg>
+            <span>Undo</span>
+          </button>
+          <button
+            type="button"
+            onClick={isEditing ? handleBatchEditRedo : handleDirectRedo}
+            disabled={isEditing ? editRedoStack.length === 0 : redoStack.length === 0}
+            title="Redo (Ctrl+Y)"
+            aria-label="Redo"
+            style={{
+              background: "#ffffff",
+              border: "1px solid #cbd5e1",
+              color: (isEditing ? editRedoStack.length === 0 : redoStack.length === 0) ? "#94a3b8" : "#334155",
+              padding: "4px 8px",
+              borderRadius: "6px",
+              fontSize: "12px",
+              fontWeight: 600,
+              cursor: (isEditing ? editRedoStack.length === 0 : redoStack.length === 0) ? "default" : "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
+            }}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M21 7v6h-6" />
+              <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13" />
+            </svg>
+            <span>Redo</span>
+          </button>
+        </div>
+      )}
+      {salariesViewMode === "roster" && isEditing ? (
+        <>
+          <button
+            type="button"
+            onClick={handleCancelEdit}
+            disabled={isSaving}
+            style={{
+              background: "#f1f5f9",
+              border: "1px solid #cbd5e1",
+              color: "#475569",
+              padding: "5px 12px",
+              borderRadius: "6px",
+              fontSize: "12.5px",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Cancel
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSaveData(false)}
+            disabled={isSaving}
+            style={{
+              background: "#16a34a",
+              border: "none",
+              color: "#ffffff",
+              padding: "5px 16px",
+              borderRadius: "6px",
+              fontSize: "12.5px",
+              fontWeight: 700,
+              cursor: isSaving ? "wait" : "pointer",
+              display: "flex",
+              alignItems: "center",
+              gap: "6px",
+            }}
+          >
+            {isSaving ? <Spinner size={14} color="#ffffff" /> : <span>✓</span>}
+            <span>{isSaving ? "Saving..." : "Save"}</span>
+          </button>
+        </>
+      ) : (
+        !isReadOnly && salariesViewMode === "roster" && (
+          <button
+            type="button"
+            onClick={handleStartEdit}
+            title="Edit salaries"
+            aria-label="Edit salaries"
+            style={{
+              background: "transparent",
+              border: "none",
+              cursor: "pointer",
+              padding: "6px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              color: "#0047AB",
+              borderRadius: "50%",
+            }}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+              <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+            </svg>
+          </button>
+        )
+      )}
+
+      <PulseNoteTrigger
+        variant="toolbar"
+        title="Employee notes"
+        onClick={() => openAllNotes({ entityType: "employee" })}
+      />
+
+      <button
+        type="button"
+        className="refresh-btn no-click-spinner"
+        onClick={refreshAllSalaryData}
+        disabled={isLoading || isSaving || effectiveMatrixLoading}
+        title="Refresh data"
+        style={{
+          background: "transparent",
+          border: "none",
+          cursor: "pointer",
+          padding: "6px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          color: "#0047AB",
+          borderRadius: "50%",
+        }}
+      >
+        <svg
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          style={{
+            animation: isLoading ? "spin 1s linear infinite" : "none",
+          }}
+        >
+          <path d="M23 4v6h-6" />
+          <path d="M1 20v-6h6" />
+          <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+        </svg>
+      </button>
+
+      <button
+        type="button"
+        onClick={handleDownloadCSV}
+        title="Download CSV"
+        style={{
+          background: "transparent",
+          border: "none",
+          cursor: "pointer",
+          padding: "6px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          color: "#0047AB",
+          borderRadius: "50%",
+        }}
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="7 10 12 15 17 10" />
+          <line x1="12" y1="15" x2="12" y2="3" />
+        </svg>
+      </button>
+    </div>
+  );
+
   return (
     <div ref={quickSumScopeRef} style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
+      {pmaHeaderActionsEl ? createPortal(toolbarActionsJsx, pmaHeaderActionsEl) : null}
       {/* Action Bar */}
+      {!pmaHeaderActionsEl && (
       <div
         className="portal-page-header"
         style={{
@@ -1970,227 +2358,19 @@ export default function PortalSalariesView({
             width: "100%",
           }}
         >
-          <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
-            Salaries
-          </h2>
+          {surface === "pma" ? (
+            <div />
+          ) : (
+            <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
+              Salaries
+            </h2>
+          )}
 
           {/* Actions */}
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            {!isReadOnly && pendingDirectSavesCount > 0 && (
-              <span
-                style={{
-                  fontSize: "11.5px",
-                  fontWeight: 600,
-                  color: "#0047AB",
-                  background: "#eff6ff",
-                  border: "1px solid #bfdbfe",
-                  borderRadius: "999px",
-                  padding: "3px 9px",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "5px",
-                }}
-              >
-                <Spinner size={11} color="#0047AB" />
-                <span>Saving...</span>
-              </span>
-            )}
-
-            {!isReadOnly && (
-              isEditing ? (editUndoStack.length > 0 || editRedoStack.length > 0) : (undoStack.length > 0 || redoStack.length > 0)
-            ) && (
-              <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                <button
-                  type="button"
-                  onClick={isEditing ? handleBatchEditUndo : handleDirectUndo}
-                  disabled={isEditing ? editUndoStack.length === 0 : undoStack.length === 0}
-                  title="Undo (Ctrl+Z)"
-                  aria-label="Undo"
-                  style={{
-                    background: "#ffffff",
-                    border: "1px solid #cbd5e1",
-                    color: (isEditing ? editUndoStack.length === 0 : undoStack.length === 0) ? "#94a3b8" : "#334155",
-                    padding: "4px 8px",
-                    borderRadius: "6px",
-                    fontSize: "12px",
-                    fontWeight: 600,
-                    cursor: (isEditing ? editUndoStack.length === 0 : undoStack.length === 0) ? "default" : "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "4px",
-                  }}
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M3 7v6h6" />
-                    <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
-                  </svg>
-                  <span>Undo</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={isEditing ? handleBatchEditRedo : handleDirectRedo}
-                  disabled={isEditing ? editRedoStack.length === 0 : redoStack.length === 0}
-                  title="Redo (Ctrl+Y)"
-                  aria-label="Redo"
-                  style={{
-                    background: "#ffffff",
-                    border: "1px solid #cbd5e1",
-                    color: (isEditing ? editRedoStack.length === 0 : redoStack.length === 0) ? "#94a3b8" : "#334155",
-                    padding: "4px 8px",
-                    borderRadius: "6px",
-                    fontSize: "12px",
-                    fontWeight: 600,
-                    cursor: (isEditing ? editRedoStack.length === 0 : redoStack.length === 0) ? "default" : "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "4px",
-                  }}
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M21 7v6h-6" />
-                    <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13" />
-                  </svg>
-                  <span>Redo</span>
-                </button>
-              </div>
-            )}
-            {isEditing ? (
-              <>
-                <button
-                  type="button"
-                  onClick={handleCancelEdit}
-                  disabled={isSaving}
-                  style={{
-                    background: "#f1f5f9",
-                    border: "1px solid #cbd5e1",
-                    color: "#475569",
-                    padding: "5px 12px",
-                    borderRadius: "6px",
-                    fontSize: "12.5px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
-                >
-                  Cancel
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleSaveData(false)}
-                  disabled={isSaving}
-                  style={{
-                    background: "#16a34a",
-                    border: "none",
-                    color: "#ffffff",
-                    padding: "5px 16px",
-                    borderRadius: "6px",
-                    fontSize: "12.5px",
-                    fontWeight: 700,
-                    cursor: isSaving ? "wait" : "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px",
-                  }}
-                >
-                  {isSaving ? <Spinner size={14} color="#ffffff" /> : <span>✓</span>}
-                  <span>{isSaving ? "Saving..." : "Save"}</span>
-                </button>
-              </>
-            ) : (
-              !isReadOnly && (
-                <button
-                  type="button"
-                  onClick={handleStartEdit}
-                  title="Edit salaries"
-                  aria-label="Edit salaries"
-                  style={{
-                    background: "transparent",
-                    border: "none",
-                    cursor: "pointer",
-                    padding: "6px",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    color: "#0047AB",
-                    borderRadius: "50%",
-                  }}
-                >
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                  </svg>
-                </button>
-              )
-            )}
-
-            <PulseNoteTrigger
-              variant="toolbar"
-              title="Employee notes"
-              onClick={() => openAllNotes({ entityType: "employee" })}
-            />
-
-            <button
-              type="button"
-              className="refresh-btn no-click-spinner"
-              onClick={onRefresh}
-              disabled={isLoading || isSaving}
-              title="Refresh data"
-              style={{
-                background: "transparent",
-                border: "none",
-                cursor: "pointer",
-                padding: "6px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "#0047AB",
-                borderRadius: "50%",
-              }}
-            >
-              <svg
-                width="22"
-                height="22"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                style={{
-                  animation: isLoading ? "spin 1s linear infinite" : "none",
-                }}
-              >
-                <path d="M23 4v6h-6" />
-                <path d="M1 20v-6h6" />
-                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-              </svg>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleDownloadCSV}
-              title="Download CSV"
-              style={{
-                background: "transparent",
-                border: "none",
-                cursor: "pointer",
-                padding: "6px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "#0047AB",
-                borderRadius: "50%",
-              }}
-            >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-            </button>
-          </div>
+          {toolbarActionsJsx}
         </div>
       </div>
+      )}
 
       {/* 4 Summary KPI Cards */}
       {showKpis && salariesKpis && (
@@ -2213,54 +2393,46 @@ export default function PortalSalariesView({
               border: "1px solid #e2e8f0",
               borderRadius: "10px",
               padding: "10px 14px",
-              minHeight: "96px",
               boxSizing: "border-box",
               boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
               display: "flex",
               flexDirection: "column",
               gap: "2px",
+              minWidth: 0,
               cursor: "pointer",
               fontFamily: "inherit",
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 Active team
               </span>
-              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                 Current
               </span>
             </div>
-            <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15 }}>
+            <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {salariesKpis.activeTeam.activeCount}{" "}
               {salariesKpis.activeTeam.activeCount === 1 ? "employee" : "employees"}
               <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                 {salariesKpis.activeTeam.totalFte} FTE
               </span>
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b" }}>
+            <div
+              title={
+                salariesKpis.activeTeam.formerCount > 0
+                  ? `${salariesKpis.activeTeam.formerCount} former ${salariesKpis.activeTeam.formerCount === 1 ? "employee" : "employees"}`
+                  : undefined
+              }
+              style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+            >
               {salariesKpis.activeTeam.deliveryCount} delivery ·{" "}
               {salariesKpis.activeTeam.nonDeliveryCount} non-delivery
-            </div>
-            <div style={{ fontSize: "11.5px", color: "#475569", marginTop: 2, fontWeight: 600 }}>
-              {(() => {
-                const parts = [];
-                if (salariesKpis.activeTeam.upcomingStarterCount > 0) {
-                  parts.push(
-                    `${salariesKpis.activeTeam.upcomingStarterCount} upcoming ${salariesKpis.activeTeam.upcomingStarterCount === 1 ? "starter" : "starters"}`
-                  );
-                }
-                if (salariesKpis.activeTeam.upcomingLeaverCount > 0) {
-                  parts.push(
-                    `${salariesKpis.activeTeam.upcomingLeaverCount} upcoming ${salariesKpis.activeTeam.upcomingLeaverCount === 1 ? "leaver" : "leavers"}`
-                  );
-                }
-                if (parts.length > 0) return parts.join(" · ");
-                if (salariesKpis.activeTeam.formerCount > 0) {
-                  return `${salariesKpis.activeTeam.formerCount} former ${salariesKpis.activeTeam.formerCount === 1 ? "employee" : "employees"}`;
-                }
-                return "All team active";
-              })()}
+              {salariesKpis.activeTeam.upcomingStarterCount > 0
+                ? ` · ${salariesKpis.activeTeam.upcomingStarterCount} starter${salariesKpis.activeTeam.upcomingStarterCount === 1 ? "" : "s"}`
+                : salariesKpis.activeTeam.upcomingLeaverCount > 0
+                  ? ` · ${salariesKpis.activeTeam.upcomingLeaverCount} leaver${salariesKpis.activeTeam.upcomingLeaverCount === 1 ? "" : "s"}`
+                  : ""}
             </div>
           </button>
 
@@ -2272,56 +2444,41 @@ export default function PortalSalariesView({
               border: "1px solid #e2e8f0",
               borderRadius: "10px",
               padding: "10px 14px",
-              minHeight: "96px",
               boxSizing: "border-box",
               boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
               display: "flex",
               flexDirection: "column",
               gap: "2px",
+              minWidth: 0,
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 This month&apos;s people cost
               </span>
-              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                 {salariesKpis.thisMonth.label || "Current month"}
               </span>
             </div>
-            <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
+            <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {formatMoney0(salariesKpis.thisMonth.total)}
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b" }}>
+            <div
+              title={
+                salariesKpis.thisMonth.inWindow && salariesKpis.thisMonth.nextMonthInWindow
+                  ? `Next month: ${formatMoney0(salariesKpis.thisMonth.nextMonthTotal)}`
+                  : undefined
+              }
+              style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+            >
               {!salariesKpis.thisMonth.inWindow
                 ? "Outside schedule window"
                 : Math.abs(salariesKpis.thisMonth.dividendsTotal) >= 0.005
-                  ? `${formatMoney0(salariesKpis.thisMonth.salariesTotal)} salaries & on-costs · ${formatMoney0(salariesKpis.thisMonth.dividendsTotal)} dividends`
-                  : "Incl. employer NI & pension"}
+                  ? `${formatMoney0(salariesKpis.thisMonth.salariesTotal)} salaries · ${formatMoney0(salariesKpis.thisMonth.dividendsTotal)} dividends`
+                  : salariesKpis.thisMonth.nextMonthInWindow
+                    ? `Incl. NI & pension · Next: ${formatMoney0(salariesKpis.thisMonth.nextMonthTotal)}`
+                    : "Incl. employer NI & pension"}
             </div>
-            {salariesKpis.thisMonth.inWindow && salariesKpis.thisMonth.nextMonthInWindow && (
-              <div
-                style={{
-                  fontSize: "11.5px",
-                  marginTop: 2,
-                  fontWeight: 600,
-                  color:
-                    Math.abs(salariesKpis.thisMonth.deltaToNext) < 0.5
-                      ? "#64748b"
-                      : salariesKpis.thisMonth.deltaToNext > 0
-                        ? "#b91c1c"
-                        : "#15803d",
-                }}
-              >
-                {`Next month: ${formatMoney0(salariesKpis.thisMonth.nextMonthTotal)} `}
-                {Math.abs(salariesKpis.thisMonth.deltaToNext) < 0.5
-                  ? "(flat)"
-                  : `(${salariesKpis.thisMonth.deltaToNext > 0 ? "+" : "-"}${formatMoney0(Math.abs(salariesKpis.thisMonth.deltaToNext))}${
-                    salariesKpis.thisMonth.deltaToNextPct !== null
-                      ? `, ${salariesKpis.thisMonth.deltaToNextPct > 0 ? "+" : ""}${salariesKpis.thisMonth.deltaToNextPct}%`
-                      : ""
-                  })`}
-              </div>
-            )}
           </div>
 
           {/* Card 3: Current FY people cost */}
@@ -2332,49 +2489,32 @@ export default function PortalSalariesView({
               border: "1px solid #e2e8f0",
               borderRadius: "10px",
               padding: "10px 14px",
-              minHeight: "96px",
               boxSizing: "border-box",
               boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
               display: "flex",
               flexDirection: "column",
               gap: "2px",
+              minWidth: 0,
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 Current FY people cost
               </span>
-              <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600 }}>
+              <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
                 {salariesKpis.selectedFy.fyLabel}
               </span>
             </div>
-            <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15 }}>
+            <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {formatMoney0(salariesKpis.selectedFy.total)}
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b" }}>
+            <div
+              title={`Base annual roll: ${formatMoney0(salariesKpis.selectedFy.annualBasePayroll)}`}
+              style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+            >
               {Math.abs(salariesKpis.selectedFy.dividendsTotal) >= 0.005
-                ? `${formatMoney0(salariesKpis.selectedFy.salariesTotal)} salaries & on-costs · ${formatMoney0(salariesKpis.selectedFy.dividendsTotal)} dividends`
+                ? `${formatMoney0(salariesKpis.selectedFy.salariesTotal)} salaries · ${formatMoney0(salariesKpis.selectedFy.dividendsTotal)} dividends`
                 : `Avg ${formatMoney0(salariesKpis.selectedFy.avgMonthly)} / month · Incl. NI & pension`}
-            </div>
-            <div style={{ fontSize: "11.5px", color: "#475569", marginTop: 2, fontWeight: 600 }}>
-              {(() => {
-                const modParts = [];
-                if (salariesKpis.selectedFy.salaryIncreaseRuleCount > 0) {
-                  modParts.push(
-                    `${salariesKpis.selectedFy.salaryIncreaseRuleCount} salary ${salariesKpis.selectedFy.salaryIncreaseRuleCount === 1 ? "increase" : "increases"}`
-                  );
-                }
-                if (salariesKpis.selectedFy.tempAdjustmentCount > 0) {
-                  modParts.push(`${salariesKpis.selectedFy.tempAdjustmentCount} temp. adj.`);
-                }
-                if (Math.abs(salariesKpis.selectedFy.dividendsTotal) >= 0.005) {
-                  return `Avg ${formatMoney0(salariesKpis.selectedFy.avgMonthly)} / month${modParts.length > 0 ? ` · ${modParts.join(" · ")}` : ""}`;
-                }
-                if (modParts.length > 0) {
-                  return modParts.join(" · ");
-                }
-                return `Base annual roll: ${formatMoney0(salariesKpis.selectedFy.annualBasePayroll)}`;
-              })()}
             </div>
           </div>
 
@@ -2386,35 +2526,33 @@ export default function PortalSalariesView({
               border: "1px solid #e2e8f0",
               borderRadius: "10px",
               padding: "10px 14px",
-              minHeight: "96px",
               boxSizing: "border-box",
               boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
               display: "flex",
               flexDirection: "column",
               gap: "2px",
+              minWidth: 0,
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 Delivery vs non-delivery
               </span>
-              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                 {salariesKpis.deliverySplit.fyLabel}
               </span>
             </div>
-            <div className="portal-kpi-value" style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15 }}>
+            <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {formatMoney0(salariesKpis.deliverySplit.deliveryTotal)}
               <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                 delivery ({salariesKpis.deliverySplit.deliverySharePct}%)
               </span>
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b" }}>
-              {formatMoney0(salariesKpis.deliverySplit.nonDeliveryTotal)} non-delivery (
-              {salariesKpis.deliverySplit.nonDeliverySharePct}%)
-            </div>
-            <div style={{ fontSize: "11.5px", color: "#475569", marginTop: 2, fontWeight: 600 }}>
-              {salariesKpis.deliverySplit.deliveryFte} delivery FTE ·{" "}
-              {salariesKpis.deliverySplit.nonDeliveryFte} non-delivery FTE
+            <div
+              title={`${salariesKpis.deliverySplit.deliveryFte} delivery FTE · ${salariesKpis.deliverySplit.nonDeliveryFte} non-delivery FTE`}
+              style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+            >
+              {formatMoney0(salariesKpis.deliverySplit.nonDeliveryTotal)} non-delivery ({salariesKpis.deliverySplit.nonDeliverySharePct}%)
             </div>
           </div>
         </div>
@@ -2450,6 +2588,48 @@ export default function PortalSalariesView({
               minWidth: 0,
             }}
           >
+            <div
+              role="group"
+              aria-label="Salaries view mode"
+              style={{
+                display: "inline-flex",
+                background: "#f1f5f9",
+                borderRadius: "8px",
+                padding: "3px",
+                border: "1px solid #e2e8f0",
+              }}
+            >
+              {[
+                { key: "monthly", label: "Monthly costs" },
+                { key: "breakdown", label: "Payroll breakdown" },
+                { key: "roster", label: "Team roster" },
+              ].map((opt) => {
+                const active = salariesViewMode === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setSalariesViewMode(opt.key)}
+                    style={{
+                      border: "none",
+                      borderRadius: "6px",
+                      padding: "5px 12px",
+                      fontSize: "12.5px",
+                      fontWeight: active ? 700 : 600,
+                      background: active ? "#ffffff" : "transparent",
+                      color: active ? "#0047AB" : "#475569",
+                      boxShadow: active ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                      cursor: "pointer",
+                      fontFamily: "inherit",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
             <DeferredSearchInput
               type="text"
               value={searchTerm}
@@ -2665,10 +2845,118 @@ export default function PortalSalariesView({
                   </span>
                 )}
               </button>
+              {canManagePayroll && (
+                <button
+                  type="button"
+                  onClick={() => setOneOffBonusesOpen(true)}
+                  style={{
+                    background: activeOneOffBonusCount > 0 ? "#0f766e" : "#ffffff",
+                    border: "1px solid #0d9488",
+                    color: activeOneOffBonusCount > 0 ? "#ffffff" : "#0f766e",
+                    padding: "6px 12px",
+                    borderRadius: "6px",
+                    fontSize: "12.5px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px",
+                    whiteSpace: "nowrap",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  <span>Bonuses</span>
+                  {activeOneOffBonusCount > 0 && (
+                    <span
+                      style={{
+                        background: "#99f6e4",
+                        color: "#115e59",
+                        borderRadius: "10px",
+                        padding: "0 6px",
+                        fontSize: "10.5px",
+                        fontWeight: 700,
+                      }}
+                    >
+                      {activeOneOffBonusCount}
+                    </span>
+                  )}
+                </button>
+              )}
             </div>
           )}
         </div>
 
+        {salariesViewMode === "monthly" ? (
+          matrixFetchError && !effectiveMatrixData ? (
+            <PortalErrorCard
+              title="Unable to load monthly payroll breakdown"
+              error={isSysAdmin ? matrixFetchError : sanitizeSpreadsheetTerms(matrixFetchError)}
+              onRetry={fetchMonthlyMatrix}
+            />
+          ) : effectiveMatrixLoading && !effectiveMatrixData ? (
+            <PortalTableSkeleton title="Monthly payroll costs" columns={8} />
+          ) : (
+            <SalariesMonthlyMatrix
+              salariesData={effectiveMatrixData}
+              outgoingsData={outgoingsData}
+              employees={allEmployees}
+              currencySymbol={currencySymbol}
+              searchTerm={searchTerm}
+              deliveryFilter={deliveryFilter}
+              showFormer={showFormer}
+              canManagePayroll={canManagePayroll}
+              isReadOnly={isReadOnly}
+              metric={monthlyMetric}
+              onChangeMetric={setMonthlyMetric}
+              onClickEmployee={(meta) => {
+                setSalariesViewMode("roster");
+                if (meta?.cells?.[0]) setSearchTerm(meta.cells[0]);
+              }}
+              onClickCell={(payload) => setCellBreakdown(payload)}
+              onClickMonthHeader={(month) => setMonthSummaryConfig({ month })}
+              onOpenActuals={(month, focusEmployee) => {
+                if (canManagePayroll) setActualsConfig({ month, focusEmployee });
+              }}
+              onOpenCopyMonth={() => {
+                if (canManagePayroll) setCopyMonthOpen(true);
+              }}
+              buildRowNoteKey={buildEmployeeNoteKey}
+              buildCellNoteKey={buildSalaryCellNoteKey}
+              getEntitySummary={getEntitySummary}
+              openNotes={openNotes}
+            />
+          )
+        ) : salariesViewMode === "breakdown" ? (
+          matrixFetchError && !effectiveMatrixData ? (
+            <PortalErrorCard
+              title="Unable to load payroll breakdown"
+              error={isSysAdmin ? matrixFetchError : sanitizeSpreadsheetTerms(matrixFetchError)}
+              onRetry={fetchMonthlyMatrix}
+            />
+          ) : effectiveMatrixLoading && !effectiveMatrixData ? (
+            <PortalTableSkeleton title="Payroll breakdown" columns={10} />
+          ) : (
+            <SalariesPayrollBreakdownTable
+              salariesData={effectiveMatrixData}
+              outgoingsData={outgoingsData}
+              employees={allEmployees}
+              currencySymbol={currencySymbol}
+              searchTerm={searchTerm}
+              deliveryFilter={deliveryFilter}
+              showFormer={showFormer}
+              canManagePayroll={canManagePayroll}
+              isReadOnly={isReadOnly}
+              selectedMonthKey={breakdownMonthKey}
+              onChangeMonthKey={setBreakdownMonthKey}
+              onClickEmployeeCell={(payload) => setCellBreakdown(payload)}
+              onOpenActuals={(month, focusEmployee) => {
+                if (canManagePayroll) setActualsConfig({ month, focusEmployee });
+              }}
+              onExportRef={breakdownExportRef}
+            />
+          )
+        ) : (
+          <>
         {/* Mobile horizontal scroll hint */}
         <div className="portal-table-scroll-hint">Scroll sideways to view all columns →</div>
 
@@ -3424,6 +3712,8 @@ export default function PortalSalariesView({
           </table>
         </div>
         </div>
+          </>
+        )}
       </div>
 
       {/* Dividends Section (below employee list; collapsed by default if client has no dividends) */}
@@ -3518,17 +3808,21 @@ export default function PortalSalariesView({
               error={error}
               onRefresh={onRefresh}
               isReadOnly={isReadOnly}
-              isAdmin={isAdmin}
+              user={user}
+              isAdmin={isSysAdmin}
               showKpis={showKpis}
+              showQuickSumBar={false}
             />
           )}
         </div>
       )}
 
-      <PmaQuickSumBar
-        scopeRef={quickSumScopeRef}
-        resetKey={`${clientId || ""}_salaries_${selectedYear}_${dividendsExpanded}_${showFormer}_${deliveryFilter}_${searchTerm}_${isEditing}`}
-      />
+      {showQuickSumBar && (
+        <PmaQuickSumBar
+          scopeRef={quickSumScopeRef}
+          resetKey={`${clientId || ""}_salaries_${selectedYear}_${salariesViewMode}_${monthlyMetric}_${dividendsExpanded}_${showFormer}_${deliveryFilter}_${searchTerm}_${isEditing}`}
+        />
+      )}
 
       {/* Add Employee Modal */}
       {addEmployeeOpen && (
@@ -3841,14 +4135,15 @@ export default function PortalSalariesView({
           onClose={() => setSalaryIncreasesOpen(false)}
           selectedClient={{ clientId, clientName }}
           employees={salaryIncreaseEmployees}
-          rules={salariesData?.salaryIncreaseRules || []}
-          payrollTaxTable={salariesData?.payrollTaxTable}
+          rules={salariesData?.salaryIncreaseRules || effectiveMatrixData?.salaryIncreaseRules || []}
+          payrollTaxTable={salariesData?.payrollTaxTable || effectiveMatrixData?.payrollTaxTable}
           currencySymbol={currencySymbol}
           formatMoney2={formatMoney2}
-          onSaved={() => onRefresh?.()}
-          isSysAdmin={false}
+          onSaved={refreshAllSalaryData}
+          isSysAdmin={isSysAdmin}
           mode="live"
-          surface="portal"
+          surface={canManagePayroll ? "pma" : "portal"}
+          budgetSyncMeta={effectiveMatrixData?.budgetSyncMeta || null}
         />
       )}
 
@@ -3859,17 +4154,96 @@ export default function PortalSalariesView({
           onClose={() => setTempAdjustmentsOpen(null)}
           selectedClient={{ clientId, clientName }}
           employees={tempAdjustmentEmployees}
-          salaryIncreaseRules={salariesData?.salaryIncreaseRules || []}
-          payrollTaxTables={salariesData?.payrollTaxTables || null}
+          salaryIncreaseRules={salariesData?.salaryIncreaseRules || effectiveMatrixData?.salaryIncreaseRules || []}
+          payrollTaxTables={salariesData?.payrollTaxTables || effectiveMatrixData?.payrollTaxTables || null}
           currencySymbol={currencySymbol}
-          isSysAdmin={false}
+          isSysAdmin={isSysAdmin}
           mode="live"
-          surface="portal"
+          surface={canManagePayroll ? "pma" : "portal"}
+          budgetSyncMeta={effectiveMatrixData?.budgetSyncMeta || null}
           initialTab={tempAdjustmentsOpen?.initialTab || "list"}
           initialEmployeeId={tempAdjustmentsOpen?.initialEmployeeId || ""}
-          onSaved={() => onRefresh?.()}
+          onSaved={refreshAllSalaryData}
         />
       )}
+
+      {/* One-Off Payroll Bonuses Modal (Admin & ClientManager) */}
+      {canManagePayroll && (
+        <OneOffBonusesModal
+          isOpen={oneOffBonusesOpen}
+          onClose={() => setOneOffBonusesOpen(false)}
+          selectedClient={{ clientId, clientName }}
+          clientId={clientId}
+          months={effectiveMatrixData?.months || []}
+          currencySymbol={currencySymbol}
+          isSysAdmin={isSysAdmin}
+          onSaved={refreshAllSalaryData}
+        />
+      )}
+
+      {/* Click-to-inspect Payroll Cell Breakdown Popover (All non-Senior users) */}
+      <SalaryCellBreakdownPopover
+        isOpen={Boolean(cellBreakdown)}
+        employeeAmount={cellBreakdown?.employeeAmount || null}
+        employeeMeta={cellBreakdown?.employeeMeta || null}
+        month={cellBreakdown?.month || null}
+        currencySymbol={currencySymbol}
+        canManagePayroll={canManagePayroll}
+        onClose={() => setCellBreakdown(null)}
+        onEditActuals={(ea) => {
+          const m = cellBreakdown?.month;
+          setCellBreakdown(null);
+          if (m && canManagePayroll) setActualsConfig({ month: m, focusEmployee: ea });
+        }}
+        onEditForecast={(ea) => {
+          const m = cellBreakdown?.month;
+          setCellBreakdown(null);
+          if (m && canManagePayroll) setForecastConfig({ month: m, employee: ea });
+        }}
+        onResetForecastOverride={(ea) => handleResetForecastOverrideFromPopover(ea, cellBreakdown?.month)}
+      />
+
+      {/* Month Summary Popover + Payroll Actuals / Forecast Override / Copy Month Modals */}
+      <SalariesPayrollModals
+        clientId={clientId}
+        clientName={clientName}
+        salariesData={effectiveMatrixData}
+        currencySymbol={currencySymbol}
+        isSysAdmin={isSysAdmin}
+        canManagePayroll={canManagePayroll}
+        actualsConfig={canManagePayroll ? actualsConfig : null}
+        forecastConfig={canManagePayroll ? forecastConfig : null}
+        copyMonthOpen={Boolean(canManagePayroll && copyMonthOpen)}
+        monthSummaryConfig={monthSummaryConfig}
+        onCloseActuals={() => setActualsConfig(null)}
+        onCloseForecast={() => setForecastConfig(null)}
+        onCloseCopyMonth={() => setCopyMonthOpen(false)}
+        onCloseMonthSummary={() => setMonthSummaryConfig(null)}
+        onOpenActualsFromSummary={(m) => {
+          if (!canManagePayroll) return;
+          setMonthSummaryConfig(null);
+          setActualsConfig({ month: m, focusEmployee: null });
+        }}
+        onOpenCopyMonthFromSummary={() => {
+          if (!canManagePayroll) return;
+          setMonthSummaryConfig(null);
+          setCopyMonthOpen(true);
+        }}
+        onOpenTempAdjustments={(opts) => {
+          if (!canManagePayroll) return;
+          setMonthSummaryConfig(null);
+          setTempAdjustmentsOpen({
+            initialTab: opts?.initialTab || "list",
+            initialEmployeeId: opts?.initialEmployeeId || "",
+          });
+        }}
+        onOpenOneOffBonuses={() => {
+          if (!canManagePayroll) return;
+          setMonthSummaryConfig(null);
+          setOneOffBonusesOpen(true);
+        }}
+        onSaved={refreshAllSalaryData}
+      />
 
       <style jsx global>{`
         body.pma-quick-sum-dragging,

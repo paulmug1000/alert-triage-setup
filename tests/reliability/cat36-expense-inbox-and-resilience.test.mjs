@@ -391,10 +391,12 @@ test("Cat36 (5): reconcileJobPureEntityAdapter_ shifts row-anchored formulas (=A
 });
 
 test("Cat36 (6): Frontend & backend source contracts prevent premature markClientCleared, hung fetches, and stale return-to-inbox suppression", () => {
-  const outgoingsView = fs.readFileSync(path.join(ROOT, "components/OutgoingsView.jsx"), "utf8");
-  assert.match(outgoingsView, /!directCostsSavingCell\s*&&\s*!savingContractorCellKey\s*&&\s*!replacingCellAction/, "markClientCleared effect must wait for saves to settle");
-  assert.match(outgoingsView, /new AbortController\(\)/, "executeExpensePlacement must enforce a client timeout");
-  assert.match(outgoingsView, /onReturnToInbox[\s\S]{0,250}removeAssignedAppId/, "Returning expense to inbox must clear assigned IDs");
+  const outgoingsExt = fs.readFileSync(path.join(ROOT, "components/outgoings/ContractorsRoleExtensions.jsx"), "utf8");
+  const portalOutView = fs.readFileSync(path.join(ROOT, "components/portal/PortalOutgoingsView.jsx"), "utf8");
+  assert.match(portalOutView, /if \(isPlacingBill\) return;/, "Placement runner must guard against overlapping bill placements");
+  assert.match(outgoingsExt, /new AbortController\(\)/, "executeMonthlyContractorBillPlacement must enforce a client timeout");
+  assert.match(portalOutView, /onReturnToInbox[\s\S]{0,600}handleReturnContractorBillToInbox/, "Returning expense to inbox must clear assigned IDs");
+  assert.match(portalOutView, /removeAssignedAppId/, "handleReturnContractorBillToInbox must call removeAssignedAppId");
 
   const useOutgoingsSrc = fs.readFileSync(path.join(ROOT, "hooks/useOutgoings.js"), "utf8");
   assert.match(useOutgoingsSrc, /isExpAssignedInSet/, "Cached inbox initialization must filter consistently against assigned IDs");

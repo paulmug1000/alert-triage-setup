@@ -15,12 +15,9 @@ function readRel(relPath) {
 }
 
 function loadExpensesViewHelpers() {
-  const src = readRel("components/ExpensesView.jsx");
-  const startIdx = src.indexOf("const parseNum =");
-  const endIdx = src.indexOf("export default function ExpensesView");
-  assert.ok(startIdx > 0 && endIdx > startIdx, "Expected ExpensesView helper block");
+  const src = readRel("components/expenses/expensesCopyHelpers.js");
   const helperCode =
-    src.slice(startIdx, endIdx).replace(/export\s+/g, "") +
+    src.replace(/export\s+/g, "") +
     "\nreturn { computeBulkCopyPlan, formatCurrency, formatMoneyRounded, parseNum, detectCurrencySymbol, normalizeExpenseCategoryName };";
   return new Function(helperCode)();
 }
@@ -635,6 +632,6 @@ test("Cat58-5: UI modal source guards default Copy-to-Budget to overwrite all an
   assert.ok(modalsSrc.includes("removeUnusedUnlistedCategories: overwriteMode === \"overwrite\" && clearUnlisted"), "PullCurrentExpensesModal must pass removeUnusedUnlistedCategories when overwriting");
   assert.ok(modalsSrc.includes("unnamedWithBudget"), "Modals must surface unnamedWithBudget warning");
 
-  const expViewSrc = readRel("components/ExpensesView.jsx");
-  assert.ok(expViewSrc.includes("unnamedBudgetRowCount > 0"), "ExpensesView copy modal must surface unnamed Budget lines warning");
+  const expExtSrc = readRel("components/expenses/ExpensesRoleExtensions.jsx");
+  assert.ok(expExtSrc.includes("unnamedBudgetRowCount > 0"), "CopyExpensesModal must surface unnamed Budget lines warning");
 });

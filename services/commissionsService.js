@@ -2477,10 +2477,16 @@ async function syncExternalCommissionPhasingRows_({
     delivery: new Map(),
     non_delivery: new Map(),
   };
+  const phasingByTargetByBucket = {
+    delivery: null,
+    non_delivery: null,
+  };
 
   if (isJobDurationMode) {
     const spreadByBucketYm = { delivery: new Map(), non_delivery: new Map() };
     const baselineByBucketYm = { delivery: new Map(), non_delivery: new Map() };
+    const spreadByBucketTargetYm = { delivery: new Map(), non_delivery: new Map() };
+    const baselineByBucketTargetYm = { delivery: new Map(), non_delivery: new Map() };
     const instByCommId = new Map();
     for (const inst of instalments || []) {
       if (!inst || inst.status === "cancelled") continue;
@@ -2494,17 +2500,35 @@ async function syncExternalCommissionPhasingRows_({
       m.set(ym, round2((m.get(ym) || 0) + amt));
     };
 
-    const splitByItemDelFrac = (bucketMap, delFrac, ym, amt) => {
+    const addBucketTargetAmt = (bucketTargetMap, bucketKey, targetId, ym, amt) => {
+      const tid = String(targetId || "").trim();
+      if (!tid || !ISO_YM_RE.test(String(ym || "")) || Math.abs(amt) < 0.005) return;
+      const bMap = bucketTargetMap[bucketKey];
+      let tMap = bMap.get(tid);
+      if (!tMap) {
+        tMap = new Map();
+        bMap.set(tid, tMap);
+      }
+      tMap.set(ym, round2((tMap.get(ym) || 0) + amt));
+    };
+
+    const splitByItemDelFrac = (bucketMap, bucketTargetMap, targetId, delFrac, ym, amt) => {
       if (Math.abs(amt) < 0.005) return;
       if (delFrac >= 0.9999) {
         addBucketAmt(bucketMap, "delivery", ym, amt);
+        if (bucketTargetMap) addBucketTargetAmt(bucketTargetMap, "delivery", targetId, ym, amt);
       } else if (delFrac <= 0.0001) {
         addBucketAmt(bucketMap, "non_delivery", ym, amt);
+        if (bucketTargetMap) addBucketTargetAmt(bucketTargetMap, "non_delivery", targetId, ym, amt);
       } else {
         const delPart = round2(amt * delFrac);
         const nonDelPart = round2(amt - delPart);
         addBucketAmt(bucketMap, "delivery", ym, delPart);
         addBucketAmt(bucketMap, "non_delivery", ym, nonDelPart);
+        if (bucketTargetMap) {
+          addBucketTargetAmt(bucketTargetMap, "delivery", targetId, ym, delPart);
+          addBucketTargetAmt(bucketTargetMap, "non_delivery", targetId, ym, nonDelPart);
+        }
       }
     };
 
@@ -2516,6 +2540,10 @@ async function syncExternalCommissionPhasingRows_({
       if (agrInsts.length === 0) continue;
 
       const delFrac = Math.max(0, Math.min(1, toNum(item.delivery_pct, 1)));
+      const isExpenseRow =
+        item.section === "expense" ||
+        (Number(item.sheet_row_num) >= 126 && Number(item.sheet_row_num) <= 223);
+      const targetKey = isExpenseRow ? String(item.id) : "";
       const job = agr.job_id ? jobsById.get(agr.job_id) || null : null;
       const series = agr.retainer_series_id
         ? seriesById.get(agr.retainer_series_id) || null
@@ -2537,14 +2565,11 @@ async function syncExternalCommissionPhasingRows_({
       });
 
       for (const [ym, amt] of spreadRes.byYm.entries()) {
-        splitByItemDelFrac(spreadByBucketYm, delFrac, ym, amt);
+        splitByItemDelFrac(spreadByBucketYm, isExpenseRow ? spreadByBucketTargetYm : null, targetKey, delFrac, ym, amt);
       }
 
       // Include closed-month (and direct-cost-linked contractor) actual bills in baseline so
       // `Commission phasing` offsets actuals cleanly in closed months and avoids spikes on late bills.
-      const isExpenseRow =
-        item.section === "expense" ||
-        (Number(item.sheet_row_num) >= 126 && Number(item.sheet_row_num) <= 223);
       for (const inst of agrInsts) {
         if (inst.status !== "invoiced" && inst.status !== "paid") continue;
         const amt = round2(toNum(inst.effective_amount, 0));
@@ -2560,7 +2585,7 @@ async function syncExternalCommissionPhasingRows_({
           ? closedActualYms.has(billYm)
           : Boolean(inst.accounting_direct_cost_id);
         if (belongsToBaselineActual) {
-          splitByItemDelFrac(baselineByBucketYm, delFrac, billYm, amt);
+          splitByItemDelFrac(baselineByBucketYm, isExpenseRow ? baselineByBucketTargetYm : null, targetKey, delFrac, billYm, amt);
         }
       }
     }
@@ -2570,12 +2595,47 @@ async function syncExternalCommissionPhasingRows_({
       const item = outById.get(itemKey) || null;
       if (!item || isAnySystemCommissionExpenseRow_(item)) continue;
       const delFrac = Math.max(0, Math.min(1, toNum(item.delivery_pct, 1)));
+      const isExpenseRow =
+        item.section === "expense" ||
+        (Number(item.sheet_row_num) >= 126 && Number(item.sheet_row_num) <= 223);
+      const targetKey = isExpenseRow ? String(item.id) : "";
       for (const [ym, openAmt] of ymMap.entries()) {
-        splitByItemDelFrac(baselineByBucketYm, delFrac, ym, openAmt);
+        splitByItemDelFrac(baselineByBucketYm, isExpenseRow ? baselineByBucketTargetYm : null, targetKey, delFrac, ym, openAmt);
       }
     }
 
     for (const bucketKey of ["delivery", "non_delivery"]) {
+      const targetIds = Array.from(
+        new Set([
+          ...spreadByBucketTargetYm[bucketKey].keys(),
+          ...baselineByBucketTargetYm[bucketKey].keys(),
+        ])
+      ).sort();
+      const targetObj = {};
+      for (const tid of targetIds) {
+        const spMap = spreadByBucketTargetYm[bucketKey].get(tid);
+        const bsMap = baselineByBucketTargetYm[bucketKey].get(tid);
+        const tYms = Array.from(
+          new Set([
+            ...(spMap ? spMap.keys() : []),
+            ...(bsMap ? bsMap.keys() : []),
+          ])
+        ).sort();
+        const ymDiffs = {};
+        for (const ym of tYms) {
+          const spAmt = round2(spMap?.get(ym) || 0);
+          const bsAmt = round2(bsMap?.get(ym) || 0);
+          const d = round2(spAmt - bsAmt);
+          if (Math.abs(d) >= 0.005) {
+            ymDiffs[ym] = d;
+          }
+        }
+        if (Object.keys(ymDiffs).length > 0) {
+          targetObj[tid] = ymDiffs;
+        }
+      }
+      phasingByTargetByBucket[bucketKey] = Object.keys(targetObj).length > 0 ? targetObj : null;
+
       const allYms = new Set([
         ...spreadByBucketYm[bucketKey].keys(),
         ...baselineByBucketYm[bucketKey].keys(),
@@ -2594,6 +2654,7 @@ async function syncExternalCommissionPhasingRows_({
 
   for (const bucketKey of ["delivery", "non_delivery"]) {
     const desiredMap = desiredByBucketYm[bucketKey];
+    const desiredPhasingByTarget = phasingByTargetByBucket[bucketKey] || null;
     let phasingRow = existingPhasingByBucket[bucketKey];
 
     if (desiredMap.size === 0) {
@@ -2638,6 +2699,7 @@ async function syncExternalCommissionPhasingRows_({
           _isCommissionPhasingRow: true,
           _commissionPhasingBucket: bucketKey,
           _commissionExclusiveRow: true,
+          ...(desiredPhasingByTarget ? { _commissionPhasingByTarget: desiredPhasingByTarget } : {}),
         };
         const customFormulas = {};
         const r0 = newRow !== null ? newRow - 1 : 125;
@@ -2688,6 +2750,11 @@ async function syncExternalCommissionPhasingRows_({
     rawScalars._isCommissionPhasingRow = true;
     rawScalars._commissionPhasingBucket = bucketKey;
     rawScalars._commissionExclusiveRow = true;
+    if (desiredPhasingByTarget) {
+      rawScalars._commissionPhasingByTarget = desiredPhasingByTarget;
+    } else {
+      delete rawScalars._commissionPhasingByTarget;
+    }
     const prevProjectedMap = readCommissionProjectedByYmMap(rawScalars);
     const monthlyYmAmounts =
       phasingRow.monthly_ym_amounts && typeof phasingRow.monthly_ym_amounts === "object"
@@ -2727,7 +2794,8 @@ async function syncExternalCommissionPhasingRows_({
       delColNeedsWrite ||
       !phasingRow.raw_scalars?._isCommissionPhasingRow ||
       phasingRow.raw_scalars?._commissionPhasingBucket !== bucketKey ||
-      !phasingRow.raw_scalars?._commissionExclusiveRow
+      !phasingRow.raw_scalars?._commissionExclusiveRow ||
+      JSON.stringify(phasingRow.raw_scalars?._commissionPhasingByTarget || null) !== JSON.stringify(desiredPhasingByTarget)
     ) {
       applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", r0Ph, 0, sanitizeFormulaInput(rowName));
       applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Outgoings", r0Ph, 1, "No");
@@ -9079,4 +9147,549 @@ export async function buildPortalScenarioCommissionsModel({
   }
 
   return scenarioModel;
+}
+
+const COMM_SHORT_MONTHS_ = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function formatCommissionYmShort_(ym) {
+  const m = String(ym || "").trim().match(/^(\d{4})-(\d{2})$/);
+  if (!m) return String(ym || "");
+  const mi = Number(m[2]) - 1;
+  if (mi < 0 || mi > 11) return String(ym || "");
+  return `${COMM_SHORT_MONTHS_[mi]} ${m[1].slice(2)}`;
+}
+
+function formatCommissionSpanLabel_(isRetainer, startDate, endDate, noEndDate) {
+  if (isRetainer) return "Retainer";
+  const sIso = toIsoYmdFromAny(startDate, "");
+  const eIso = toIsoYmdFromAny(endDate, "");
+  const sYm = ISO_YM_RE.test(sIso.slice(0, 7)) ? sIso.slice(0, 7) : "";
+  const eYm = ISO_YM_RE.test(eIso.slice(0, 7)) ? eIso.slice(0, 7) : "";
+  if (noEndDate) {
+    return sYm ? `${formatCommissionYmShort_(sYm)} – Ongoing` : "Ongoing";
+  }
+  if (!sYm && !eYm) return "";
+  if (sYm && (!eYm || sYm === eYm)) return formatCommissionYmShort_(sYm);
+  if (!sYm && eYm) return formatCommissionYmShort_(eYm);
+  return `${formatCommissionYmShort_(sYm)} – ${formatCommissionYmShort_(eYm)}`;
+}
+
+function stripInstalmentDescSuffix_(raw) {
+  return String(raw || "")
+    .replace(/\s*\((?:Inv|On confirmation|Pipeline|Retainer|\d{4}-\d{2})[^)]*\)\s*$/i, "")
+    .replace(/\s*\(\d{4}-\d{2}\)\s*$/i, "")
+    .trim();
+}
+
+/**
+ * Builds read-only per-payee, per-job commission payout, phasing, and recognised P&L
+ * breakdown metadata for Portal Performance & Expenses drill-downs.
+ */
+export async function buildPortalCommissionExpenseBreakdown({
+  supabase = null,
+  clientId,
+  clientName = "",
+  tenantKeyInfo = null,
+  relBundle = null,
+  relInputsBundle = null,
+  series = null,
+  todayYmd = "",
+} = {}) {
+  if (!clientId || !UUID_RE.test(String(clientId))) return null;
+
+  const sb = supabase || (isSupabaseConfigured() ? getSupabaseAdmin() : null);
+  if (!sb) return null;
+
+  const schema = await checkCommissionsSchemaStatus(sb);
+  if (!schema.schemaReady) return null;
+
+  const { data: agrRows, error: agrErr } = await sb
+    .from("pulse_job_commissions")
+    .select(
+      "id, client_id, job_id, retainer_series_id, tab_type, payee_type, employee_id, outgoing_item_id, payee_display_name, calc_basis, rate_pct, fixed_amount, payment_trigger, spread_months, spread_anchor, retainer_duration_mode, retainer_duration_months, timing_override_mode, timing_cutoff_day, timing_lag_days, sort_order"
+    )
+    .eq("client_id", clientId)
+    .order("sort_order", { ascending: true });
+  if (agrErr) {
+    if (isMissingCommissionsSchemaError(agrErr)) return null;
+    throw new Error(`Failed loading commissions for expense breakdown: ${agrErr.message}`);
+  }
+  const allAgreements = Array.isArray(agrRows) ? agrRows : [];
+  if (allAgreements.length === 0) return null;
+
+  const hasJobFields_ = (arr) =>
+    Array.isArray(arr) &&
+    arr.length > 0 &&
+    Object.prototype.hasOwnProperty.call(arr[0], "start_date") &&
+    Object.prototype.hasOwnProperty.call(arr[0], "end_date");
+  const hasFullOut_ = (arr) =>
+    Array.isArray(arr) &&
+    arr.length > 0 &&
+    Object.prototype.hasOwnProperty.call(arr[0], "delivery_pct") &&
+    Object.prototype.hasOwnProperty.call(arr[0], "section");
+  const hasFullEmp_ = (arr) =>
+    Array.isArray(arr) &&
+    arr.length > 0 &&
+    Object.prototype.hasOwnProperty.call(arr[0], "employee_name") &&
+    Object.prototype.hasOwnProperty.call(arr[0], "delivery_pct");
+
+  const preloadedDbJobs = relBundle?.jobsByTab
+    ? [...(relBundle.jobsByTab.Confirmed || []), ...(relBundle.jobsByTab.Pipeline || [])]
+    : null;
+  const preloadedOut = hasFullOut_(relInputsBundle?.outgoingItems)
+    ? relInputsBundle.outgoingItems
+    : hasFullOut_(series?.inputs?.outgoingItems)
+      ? series.inputs.outgoingItems
+      : null;
+  const preloadedEmp = hasFullEmp_(relInputsBundle?.employees)
+    ? relInputsBundle.employees
+    : hasFullEmp_(series?.inputs?.employees)
+      ? series.inputs.employees
+      : null;
+
+  const [
+    instRes,
+    loadedTki,
+    dbJobsData,
+    seriesData,
+    periodsData,
+    outData,
+    empData,
+    vatActData,
+    outTxnData,
+    accCostsRes,
+  ] = await Promise.all([
+    fetchAllPagedRows(() =>
+      sb
+        .from("pulse_job_commission_instalments")
+        .select(
+          "id, commission_id, job_id, retainer_period_id, job_invoice_id, accounting_direct_cost_id, instalment_index, status, trigger_date, scheduled_ym, payment_date, unweighted_amount, likelihood_pct, effective_amount, paid_month_ym, external_bill_id, description"
+        )
+        .eq("client_id", clientId)
+        .order("instalment_index", { ascending: true })
+    ),
+    tenantKeyInfo || series?.tenantKeyInfo || relBundle?.tenantKeyInfo
+      ? Promise.resolve(tenantKeyInfo || series?.tenantKeyInfo || relBundle?.tenantKeyInfo)
+      : loadTenantKeyInfo(clientId, { supabase: sb }).catch(() => null),
+    hasJobFields_(preloadedDbJobs)
+      ? Promise.resolve(preloadedDbJobs)
+      : fetchAllPagedRows(() =>
+          sb
+            .from("pulse_jobs")
+            .select(
+              "id, tab_type, job_type, customer_name, job_name, project_code, retainer_series_id, start_date, end_date, no_end_date, likelihood_pct, copied_to_confirmed, uneven_split"
+            )
+            .eq("client_id", clientId)
+        ).then((r) => r.data || []),
+    relBundle?.relLookup?.seriesById instanceof Map
+      ? Promise.resolve([...relBundle.relLookup.seriesById.values()])
+      : sb
+          .from("pulse_retainer_series")
+          .select("id, tab_type, series_type, customer_name, series_name, project_code, start_date, end_date, no_end_date, metadata")
+          .eq("client_id", clientId)
+          .then((r) => r.data || []),
+    relBundle?.retainerPeriodsByJobId instanceof Map
+      ? Promise.resolve(
+          [...relBundle.retainerPeriodsByJobId.values()].flat().filter((p, idx, arr) =>
+            p?.id ? arr.findIndex((x) => x?.id === p.id) === idx : true
+          )
+        )
+      : fetchAllPagedRows(() =>
+          sb
+            .from("pulse_retainer_periods")
+            .select("id, retainer_series_id, job_id, period_index, period_ym, start_date")
+            .eq("client_id", clientId)
+        ).then((r) => r.data || []),
+    preloadedOut
+      ? Promise.resolve(preloadedOut)
+      : sb
+          .from("pulse_outgoing_items")
+          .select(
+            "id, sheet_row_num, section, row_type, name, vat_applicable, invoice_timing, payment_timing, delivery_pct, raw_scalars"
+          )
+          .eq("client_id", clientId)
+          .then((r) => r.data || []),
+    preloadedEmp
+      ? Promise.resolve(preloadedEmp)
+      : sb
+          .from("pulse_employees")
+          .select("id, employee_name, delivery_pct")
+          .eq("client_id", clientId)
+          .then((r) => r.data || []),
+    series?.inputs?.vatPeriodActuals || relInputsBundle?.vatPeriodActuals
+      ? Promise.resolve(series?.inputs?.vatPeriodActuals || relInputsBundle?.vatPeriodActuals)
+      : sb
+          .from("pulse_vat_period_actuals")
+          .select("period_ym, is_reconciled")
+          .eq("client_id", clientId)
+          .then((r) => r.data || [], () => []),
+    series?.inputs?.outgoingPeriodTransactions || relInputsBundle?.outgoingPeriodTransactions
+      ? Promise.resolve(series?.inputs?.outgoingPeriodTransactions || relInputsBundle?.outgoingPeriodTransactions)
+      : fetchAllPagedRows(() =>
+          sb.from("pulse_outgoing_period_transactions").select("period_ym").eq("client_id", clientId)
+        ).then((r) => r.data || [], () => []),
+    (async () => {
+      try {
+        return await fetchAllPagedRows(() =>
+          sb.from("accounting_direct_costs").select("id, txn_date").eq("client_id", clientId)
+        );
+      } catch {
+        return { data: [] };
+      }
+    })(),
+  ]);
+
+  if (instRes.error) {
+    if (isMissingCommissionsSchemaError(instRes.error)) return null;
+    throw new Error(`Failed loading commission instalments for expense breakdown: ${instRes.error.message}`);
+  }
+
+  const instalments = Array.isArray(instRes.data) ? instRes.data : [];
+  const tki = loadedTki || {};
+  const clientConfig = normalizeClientCommissionsConfig(tki?.key_info_extra?.commissions);
+  const isJobDurationMode = String(clientConfig?.pnlRecognitionMode || "job_duration") === "job_duration";
+  const resolvedTodayYmd = todayYmd || getTodayLondonYmd();
+
+  const closedActualYms = buildClosedActualMonthsSet(vatActData || [], outTxnData || []);
+  const firstOpenForecastYm = resolveFirstOpenForecastYm(closedActualYms);
+
+  const jobsById = new Map((dbJobsData || []).filter((j) => j?.id).map((j) => [String(j.id), j]));
+  const seriesById = new Map((seriesData || []).filter((s) => s?.id).map((s) => [String(s.id), s]));
+  const outById = new Map((outData || []).filter((o) => o?.id).map((o) => [String(o.id), o]));
+  const empById = new Map((empData || []).filter((e) => e?.id).map((e) => [String(e.id), e]));
+  const accCostsById = new Map((accCostsRes?.data || []).filter((c) => c?.id).map((c) => [String(c.id), c]));
+
+  const periodsBySeriesId = new Map();
+  for (const p of periodsData || []) {
+    if (!p?.retainer_series_id) continue;
+    const sid = String(p.retainer_series_id);
+    if (!periodsBySeriesId.has(sid)) periodsBySeriesId.set(sid, []);
+    periodsBySeriesId.get(sid).push(p);
+  }
+  const jobsBySeriesId = new Map();
+  for (const j of dbJobsData || []) {
+    if (!j?.retainer_series_id) continue;
+    const sid = String(j.retainer_series_id);
+    if (!jobsBySeriesId.has(sid)) jobsBySeriesId.set(sid, []);
+    jobsBySeriesId.get(sid).push(j);
+  }
+
+  const instByCommId = new Map();
+  for (const inst of instalments) {
+    if (!inst || inst.status === "cancelled") continue;
+    const cid = String(inst.commission_id || "");
+    if (!cid) continue;
+    if (!instByCommId.has(cid)) instByCommId.set(cid, []);
+    instByCommId.get(cid).push(inst);
+  }
+
+  const addToObjMap = (obj, ym, amt) => {
+    if (!ISO_YM_RE.test(String(ym || "")) || Math.abs(amt) < 0.005) return;
+    obj[ym] = round2((Number(obj[ym]) || 0) + amt);
+  };
+
+  const resolveAgreementMeta_ = (agr, agrInsts) => {
+    const job = agr.job_id ? jobsById.get(String(agr.job_id)) || null : null;
+    const retainerSeries = agr.retainer_series_id
+      ? seriesById.get(String(agr.retainer_series_id)) || null
+      : job?.retainer_series_id
+        ? seriesById.get(String(job.retainer_series_id)) || null
+        : null;
+    const customerName = String(job?.customer_name || retainerSeries?.customer_name || "").trim();
+    const jobName = String(retainerSeries?.series_name || job?.job_name || "").trim();
+    const fallbackDesc = stripInstalmentDescSuffix_(agrInsts?.[0]?.description || "");
+    const jobLabel =
+      [customerName, jobName].filter(Boolean).join(" · ") ||
+      fallbackDesc ||
+      "Commission";
+    const isRetainer = Boolean(
+      agr.retainer_series_id ||
+        retainerSeries ||
+        /retainer/i.test(String(job?.job_type || ""))
+    );
+    const spanLabel = formatCommissionSpanLabel_(
+      isRetainer,
+      job?.start_date || retainerSeries?.start_date || "",
+      job?.end_date || retainerSeries?.end_date || "",
+      Boolean(job?.no_end_date || retainerSeries?.no_end_date)
+    );
+    const resolvedSeriesId = retainerSeries?.id || job?.retainer_series_id || null;
+    const jobTarget =
+      job?.id || resolvedSeriesId || customerName || jobName
+        ? {
+            jobId: job?.id ? String(job.id) : null,
+            retainerSeriesId: resolvedSeriesId ? String(resolvedSeriesId) : null,
+            projectCode: String(job?.project_code || retainerSeries?.project_code || ""),
+            customerName,
+            jobName,
+            rawJobName: String(job?.job_name || jobName),
+            stage: String(job?.tab_type || retainerSeries?.tab_type || agr.tab_type || "confirmed")
+              .toLowerCase()
+              .includes("pipe")
+              ? "pipeline"
+              : "confirmed",
+            isVariableRetainer: retainerSeries?.series_type === "variable",
+            isZeroPercent: false,
+          }
+        : null;
+    return { job, retainerSeries, customerName, jobName, jobLabel, isRetainer, spanLabel, jobTarget };
+  };
+
+  const targetItemMeta = {};
+  const openPayoutsByTargetYm = {};
+  const ledgerMap = new Map();
+  const empEntryMap = new Map();
+
+  for (const agr of allAgreements) {
+    if (!agr) continue;
+    const agrInsts = (instByCommId.get(String(agr.id)) || []).filter(
+      (i) => Math.abs(round2(toNum(i.effective_amount, 0))) >= 0.005
+    );
+    if (agrInsts.length === 0) continue;
+
+    const meta = resolveAgreementMeta_(agr, agrInsts);
+    const retainerPeriods = meta.retainerSeries ? periodsBySeriesId.get(String(meta.retainerSeries.id)) || [] : [];
+    const seriesJobs = meta.retainerSeries ? jobsBySeriesId.get(String(meta.retainerSeries.id)) || [] : [];
+
+    if (agr.payee_type === "contractor" && agr.outgoing_item_id) {
+      const targetItemId = String(agr.outgoing_item_id);
+      const item = outById.get(targetItemId) || null;
+      if (!item || isAnySystemCommissionExpenseRow_(item)) continue;
+
+      const delFrac = Math.max(0, Math.min(1, toNum(item.delivery_pct, 1)));
+      const isExpenseRow =
+        item.section === "expense" ||
+        (Number(item.sheet_row_num) >= 126 && Number(item.sheet_row_num) <= 223);
+      const payee = String(agr.payee_display_name || "External payee").trim() || "External payee";
+
+      if (!Object.prototype.hasOwnProperty.call(targetItemMeta, targetItemId)) {
+        targetItemMeta[targetItemId] = {
+          name: String(item.name || "").trim(),
+          delFrac,
+          isExpenseRow,
+        };
+      }
+
+      const groupKey = `${targetItemId}|${payee.toLowerCase()}|${meta.job?.id || meta.retainerSeries?.id || agr.id}`;
+      let ledgerEntry = ledgerMap.get(groupKey);
+      if (!ledgerEntry) {
+        ledgerEntry = {
+          key: groupKey,
+          targetItemId,
+          targetCategoryName: String(item.name || "").trim(),
+          isExpenseRow,
+          delFrac,
+          payee,
+          jobLabel: meta.jobLabel,
+          spanLabel: meta.spanLabel,
+          ...(meta.jobTarget ? { jobTarget: meta.jobTarget } : {}),
+          recognisedByYm: {},
+          baselineByYm: {},
+          phasingByYm: {},
+        };
+        ledgerMap.set(groupKey, ledgerEntry);
+      }
+
+      // 1. Open projected payouts (exact verbatim mirror of projectExternalCommissionsToExpenses_)
+      const openByYmForAgr = {};
+      for (const inst of agrInsts) {
+        const amt = round2(toNum(inst.effective_amount, 0));
+        if (amt <= 0) continue;
+        if (!isExpenseRow && inst.accounting_direct_cost_id) continue;
+        const scheduledYm = String(inst.scheduled_ym || "").trim();
+        if (!ISO_YM_RE.test(scheduledYm)) continue;
+
+        let projectedYm = scheduledYm;
+        let isCarryForward = false;
+        if (isExpenseRow && closedActualYms.has(scheduledYm)) {
+          if (inst.status === "invoiced" || inst.status === "paid") continue;
+          if (!firstOpenForecastYm) continue;
+          projectedYm = firstOpenForecastYm;
+          isCarryForward = true;
+        }
+        if (isExpenseRow && closedActualYms.has(projectedYm)) continue;
+
+        const billRef = String(inst.external_bill_id || "").trim();
+        const stRaw = String(inst.status || "scheduled").trim().toLowerCase();
+        const likPct = Math.round(toNum(inst.likelihood_pct, 1) * 100);
+        const cfSuffix = isCarryForward ? ` · carry-forward from ${formatCommissionYmShort_(scheduledYm)}` : "";
+        let statusLabel = "";
+        if (stRaw === "paid") {
+          statusLabel = billRef ? `Paid · ${billRef}` : "Paid";
+        } else if (stRaw === "invoiced") {
+          statusLabel = billRef ? `Bill ${billRef}` : "Billed";
+        } else if (stRaw === "payable") {
+          statusLabel = `Payable${cfSuffix}`;
+        } else if (stRaw === "pipeline") {
+          statusLabel = `Pipeline ${likPct}%${cfSuffix}`;
+        } else {
+          statusLabel = `Scheduled${cfSuffix}`;
+        }
+
+        if (!openPayoutsByTargetYm[targetItemId]) openPayoutsByTargetYm[targetItemId] = {};
+        if (!openPayoutsByTargetYm[targetItemId][projectedYm]) openPayoutsByTargetYm[targetItemId][projectedYm] = [];
+        openPayoutsByTargetYm[targetItemId][projectedYm].push({
+          instalmentId: String(inst.id || ""),
+          agreementId: String(agr.id),
+          payee,
+          jobLabel: meta.jobLabel,
+          amount: amt,
+          status: stRaw,
+          statusLabel,
+          isCarryForward,
+          origYm: isCarryForward ? scheduledYm : "",
+          spanLabel: meta.spanLabel,
+          ...(meta.jobTarget ? { jobTarget: meta.jobTarget } : {}),
+        });
+
+        addToObjMap(openByYmForAgr, projectedYm, amt);
+        addToObjMap(ledgerEntry.baselineByYm, projectedYm, amt);
+      }
+
+      // 2. Closed actual bills in baseline (exact verbatim mirror of syncExternalCommissionPhasingRows_)
+      for (const inst of agrInsts) {
+        if (inst.status !== "invoiced" && inst.status !== "paid") continue;
+        const amt = round2(toNum(inst.effective_amount, 0));
+        if (Math.abs(amt) < 0.005) continue;
+        const accCost = inst.accounting_direct_cost_id
+          ? accCostsById.get(String(inst.accounting_direct_cost_id)) || null
+          : null;
+        const accTxnYm = accCost?.txn_date ? toIsoYmdFromAny(accCost.txn_date, "").slice(0, 7) : "";
+        const billYm = ISO_YM_RE.test(accTxnYm) ? accTxnYm : String(inst.scheduled_ym || "").trim();
+        if (!ISO_YM_RE.test(billYm)) continue;
+
+        const belongsToBaselineActual = isExpenseRow
+          ? closedActualYms.has(billYm)
+          : Boolean(inst.accounting_direct_cost_id);
+        if (belongsToBaselineActual) {
+          addToObjMap(ledgerEntry.baselineByYm, billYm, amt);
+        }
+      }
+
+      // 3. Recognised P&L spread by month
+      if (isJobDurationMode) {
+        const spreadRes = computeAgreementJobDurationPnlSpread({
+          agreement: agr,
+          instalments: agrInsts,
+          job: meta.job,
+          retainerSeries: meta.retainerSeries,
+          retainerPeriods,
+          seriesJobs,
+          tenantKeyInfo: tki,
+          todayYmd: resolvedTodayYmd,
+        });
+        for (const [ym, amt] of spreadRes.byYm.entries()) {
+          addToObjMap(ledgerEntry.recognisedByYm, ym, amt);
+        }
+      } else {
+        for (const [ym, amt] of Object.entries(openByYmForAgr)) {
+          addToObjMap(ledgerEntry.recognisedByYm, ym, amt);
+        }
+        for (const inst of agrInsts) {
+          if (inst.status !== "invoiced" && inst.status !== "paid") continue;
+          const amt = round2(toNum(inst.effective_amount, 0));
+          if (Math.abs(amt) < 0.005) continue;
+          const accCost = inst.accounting_direct_cost_id
+            ? accCostsById.get(String(inst.accounting_direct_cost_id)) || null
+            : null;
+          const accTxnYm = accCost?.txn_date ? toIsoYmdFromAny(accCost.txn_date, "").slice(0, 7) : "";
+          const billYm = ISO_YM_RE.test(accTxnYm) ? accTxnYm : String(inst.scheduled_ym || "").trim();
+          const belongsToBaselineActual = isExpenseRow
+            ? closedActualYms.has(billYm)
+            : Boolean(inst.accounting_direct_cost_id);
+          if (belongsToBaselineActual) {
+            addToObjMap(ledgerEntry.recognisedByYm, billYm, amt);
+          }
+        }
+      }
+      continue;
+    }
+
+    if (agr.payee_type === "employee" && agr.employee_id) {
+      const emp = empById.get(String(agr.employee_id)) || null;
+      const empName = String(emp?.employee_name || agr.payee_display_name || "Employee").trim() || "Employee";
+      const delFrac = Math.max(0, Math.min(1, toNum(emp?.delivery_pct, 1)));
+      const empKey = `emp|${agr.employee_id}|${meta.job?.id || meta.retainerSeries?.id || agr.id}`;
+      let empEntry = empEntryMap.get(empKey);
+      if (!empEntry) {
+        empEntry = {
+          key: empKey,
+          payee: empName,
+          jobLabel: meta.jobLabel,
+          spanLabel: meta.spanLabel,
+          delFrac,
+          isEmployee: true,
+          ...(meta.jobTarget ? { jobTarget: meta.jobTarget } : {}),
+          baseRecognisedByYm: {},
+        };
+        empEntryMap.set(empKey, empEntry);
+      }
+      if (isJobDurationMode) {
+        const spreadRes = computeAgreementJobDurationPnlSpread({
+          agreement: agr,
+          instalments: agrInsts,
+          job: meta.job,
+          retainerSeries: meta.retainerSeries,
+          retainerPeriods,
+          seriesJobs,
+          tenantKeyInfo: tki,
+          todayYmd: resolvedTodayYmd,
+        });
+        for (const [ym, amt] of spreadRes.byYm.entries()) {
+          addToObjMap(empEntry.baseRecognisedByYm, ym, amt);
+        }
+      } else {
+        for (const inst of agrInsts) {
+          const ym = String(inst.scheduled_ym || "").trim();
+          const amt = round2(toNum(inst.effective_amount, 0));
+          addToObjMap(empEntry.baseRecognisedByYm, ym, amt);
+        }
+      }
+    }
+  }
+
+  const jobLedger = [];
+  for (const entry of ledgerMap.values()) {
+    const allYms = new Set([
+      ...Object.keys(entry.recognisedByYm),
+      ...Object.keys(entry.baselineByYm),
+    ]);
+    for (const ym of [...allYms].sort()) {
+      const rec = round2(Number(entry.recognisedByYm[ym]) || 0);
+      const base = round2(Number(entry.baselineByYm[ym]) || 0);
+      const diff = round2(rec - base);
+      if (Math.abs(diff) >= 0.005) {
+        entry.phasingByYm[ym] = diff;
+      }
+    }
+    if (
+      Object.keys(entry.recognisedByYm).length > 0 ||
+      Object.keys(entry.baselineByYm).length > 0 ||
+      Object.keys(entry.phasingByYm).length > 0
+    ) {
+      jobLedger.push(entry);
+    }
+  }
+
+  const employeeJobEntries = Array.from(empEntryMap.values()).filter(
+    (e) => Object.keys(e.baseRecognisedByYm).length > 0
+  );
+
+  if (
+    Object.keys(openPayoutsByTargetYm).length === 0 &&
+    jobLedger.length === 0 &&
+    employeeJobEntries.length === 0
+  ) {
+    return null;
+  }
+
+  return {
+    pnlRecognitionMode: isJobDurationMode ? "job_duration" : "payout_month",
+    closedActualYms: [...closedActualYms].sort(),
+    firstOpenForecastYm: firstOpenForecastYm || "",
+    targetItemMeta,
+    openPayoutsByTargetYm,
+    jobLedger,
+    employeeJobEntries,
+  };
 }

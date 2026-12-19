@@ -687,27 +687,27 @@ test("Cat6.5: Proactive checks ignore _forecastOverrideMonths + Sheet Bridge rec
   );
 });
 
-test("Cat6.6: SalariesView preserves table structure, sentence case, and Rule 13 non-admin safety", () => {
+test("Cat6.6: SalariesPayrollModals preserves table structure, sentence case, and Rule 13 non-admin safety", () => {
   resetOfflineHarness();
-  const viewPath = path.resolve(process.cwd(), "components", "SalariesView.jsx");
-  const src = fs.readFileSync(viewPath, "utf8");
+  const modalsPath = path.resolve(process.cwd(), "components", "salaries", "SalariesPayrollModals.jsx");
+  const src = fs.readFileSync(modalsPath, "utf8");
 
-  assert.ok(src.includes(">PAYE</th>"));
+  assert.ok(src.includes('"PAYE"'));
   assert.ok(src.includes(">Net payment</th>"));
-  assert.ok(src.includes(">Type</th>"));
-  assert.ok(src.includes("colSpan={10}"));
+  assert.ok(src.includes(">Status</th>"));
+  assert.ok(src.includes("colSpan={11}"));
 
   assert.ok(src.includes("Edit salary forecast"));
-  assert.ok(src.includes("Edited forecast"));
   assert.ok(src.includes("Save forecast"));
   assert.ok(src.includes("Reset to default"));
   assert.ok(src.includes("This month only"));
   assert.ok(src.includes("Date range"));
   assert.ok(src.includes("This month onwards"));
 
-  // Ensure the new modal copy contains zero spreadsheet terms
+  // Ensure the Edit salary forecast modal copy contains zero spreadsheet terms
   const modalIdx = src.indexOf("MODAL: EDIT SALARY FORECAST");
-  assert.ok(modalIdx > 0, "Expected Edit salary forecast modal block");
-  const modalBlock = src.slice(modalIdx, src.indexOf("MODAL: EDIT DIVIDEND MONTHLY AMOUNT"));
+  const nextModalIdx = src.indexOf("MODAL: COPY SALARY MONTH");
+  assert.ok(modalIdx > 0 && nextModalIdx > modalIdx, "Expected Edit salary forecast modal block");
+  const modalBlock = src.slice(modalIdx, nextModalIdx);
   assert.equal(/\b(sheet|spreadsheet|tab|cell|workbook|row\s*\d|col\s*[a-z])\b/i.test(modalBlock), false);
 });

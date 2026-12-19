@@ -282,8 +282,8 @@ test("Cat136.5: Shared PMA views hide 4 KPI cards and PortalJobsView places Sync
   const viewsKpiFalseCount = (viewsScreenSrc.match(/showKpis=\{false\}/g) || []).length;
   assert.equal(
     viewsKpiFalseCount,
-    8,
-    `ViewsScreen.jsx must pass showKpis={false} to all 8 embedded Pulse tabs (got ${viewsKpiFalseCount})`
+    6,
+    `ViewsScreen.jsx must pass showKpis={false} to all 6 embedded Pulse views (got ${viewsKpiFalseCount})`
   );
 
   const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");
@@ -344,7 +344,6 @@ test("Cat136.7: All 6 non-Jobs PMA screens use PmaJobModalHost and retired legac
     "components/TriageAnalysisView.jsx",
     "components/InvoicesView.jsx",
     "components/OutgoingsView.jsx",
-    "components/RetainersView.jsx",
     "components/CommissionsView.jsx",
   ]) {
     const src = readRel(pmaScreen);

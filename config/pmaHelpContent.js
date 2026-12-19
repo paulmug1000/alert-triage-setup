@@ -1863,19 +1863,15 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-data-jobs-retainers",
     category: "data-views",
-    title: "Managing Jobs & Retainers",
+    title: "Managing jobs and retainers",
     summary: "Adding, editing, splitting, confirming, and renewing client jobs and monthly retainers.",
-    screens: ["jobs", "retainers"],
-    keywords: ["jobs", "retainers", "confirmed", "pipeline", "split", "renewal", "edit"],
+    screens: ["jobs"],
+    keywords: ["jobs", "retainers", "confirmed", "pipeline", "split", "renewal", "edit", "quarterly"],
     adminOnly: false,
     sections: [
       {
-        heading: "Jobs",
-        body: "Shows both Confirmed and Pipeline jobs for the selected client. Edit revenue, direct costs, dates, likelihoods, product lines, lead sources, or monthly uneven splits directly.",
-      },
-      {
-        heading: "Retainers",
-        body: "Dedicated management view for multi-month retainers, child monthly rows, and upcoming contract renewals. Keep retainer end dates and monthly values current so invoice placeholders and revenue forecasting stay aligned.",
+        heading: "Jobs and retainers",
+        body: "Shows both Confirmed and Pipeline jobs and retainers for the selected client. Filter by type and use retainer sub-filters (Fixed, Variable, No end date, Ending soon, No renewal, Needs attention) to manage multi-month contracts, quarterly invoicing, mid-contract splits, send dates, and renewals in one place.",
       },
     ],
     relatedSettings: ["jobs.dateAdjustment", "jobs.productLines", "jobs.leadSources"],
@@ -2471,7 +2467,6 @@ const NAV_LABELS = new Map([
   ["outgoings", "Contractors"],
   ["passthrough", "Pass-through costs"],
   ["invoices", "Invoices"],
-  ["retainers", "Retainers"],
   ["salaries", "Salaries"],
   ["commissions", "Commissions"],
   ["expenses", "Expenses"],

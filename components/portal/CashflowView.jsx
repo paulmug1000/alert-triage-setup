@@ -1143,56 +1143,60 @@ export default function CashflowView({
         const maxBalance = cashKpis.peakProjected.amount;
 
         return (
-          <div className="cashflow-kpi-strip" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "12px" }}>
-            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
-              <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+          <div className="cashflow-kpi-strip" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "12px" }}>
+            <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {hasActualClosingForLatest ? "Latest closing" : "Latest closing (forecast)"}
               </div>
-              <div style={{ fontSize: "1.18rem", fontWeight: 700, color: currVal < 0 ? "#dc2626" : "#0047AB", marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
+              <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: currVal < 0 ? "#dc2626" : "#0047AB", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {formatMoney(currVal)}
               </div>
-              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
+              <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {cashKpis.latestClosing.monthLabel}
               </div>
             </div>
 
-            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
-              <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+            <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {"This month's net movement"}
               </div>
-              <div style={{ fontSize: "1.18rem", fontWeight: 700, color: netColor, marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
+              <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: netColor, lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {formatSignedMoney(cashKpis.thisMonthNet.amount)}
               </div>
-              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
-                {cashKpis.thisMonthNet.monthLabel} ({cashKpis.basisLabel})
+              <div
+                title={
+                  cashKpis.thisMonthNet.hasInflowOutflow
+                    ? `${cashKpis.thisMonthNet.monthLabel} (${cashKpis.basisLabel}) · ${formatMoney(cashKpis.thisMonthNet.inflows)} in · ${formatMoney(cashKpis.thisMonthNet.outflows)} out`
+                    : `${cashKpis.thisMonthNet.monthLabel} (${cashKpis.basisLabel})`
+                }
+                style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+              >
+                {cashKpis.thisMonthNet.hasInflowOutflow
+                  ? `${cashKpis.thisMonthNet.monthLabel} · ${formatMoney(cashKpis.thisMonthNet.inflows)} in · ${formatMoney(cashKpis.thisMonthNet.outflows)} out`
+                  : `${cashKpis.thisMonthNet.monthLabel} (${cashKpis.basisLabel})`}
               </div>
-              {cashKpis.thisMonthNet.hasInflowOutflow && (
-                <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px", fontVariantNumeric: "tabular-nums" }}>
-                  {formatMoney(cashKpis.thisMonthNet.inflows)} in · {formatMoney(cashKpis.thisMonthNet.outflows)} out
-                </div>
-              )}
             </div>
 
-            <div style={{ background: "#ffffff", border: minBalance < 0 ? "1px solid #fecaca" : "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
-              <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+            <div className="portal-kpi-card" style={{ background: "#ffffff", border: minBalance < 0 ? "1px solid #fecaca" : "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 Lowest projected balance
               </div>
-              <div style={{ fontSize: "1.18rem", fontWeight: 700, color: minBalance < 0 ? "#dc2626" : "#0f172a", marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
+              <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: minBalance < 0 ? "#dc2626" : "#0f172a", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {formatMoney(minBalance)}
               </div>
-              <div style={{ fontSize: "11px", color: minBalance < 0 ? "#b91c1c" : "#64748b", marginTop: "1px" }}>
+              <div style={{ fontSize: "12px", color: minBalance < 0 ? "#b91c1c" : "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {cashKpis.lowestProjected.monthLabel} ({cashKpis.basisLabel})
               </div>
             </div>
 
-            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
-              <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+            <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 Peak projected balance
               </div>
-              <div style={{ fontSize: "1.18rem", fontWeight: 700, color: maxBalance < 0 ? "#dc2626" : "#15803d", marginTop: "2px", lineHeight: 1.15, fontVariantNumeric: "tabular-nums" }}>
+              <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: maxBalance < 0 ? "#dc2626" : "#15803d", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {formatMoney(maxBalance)}
               </div>
-              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
+              <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {cashKpis.peakProjected.monthLabel} ({cashKpis.basisLabel})
               </div>
             </div>

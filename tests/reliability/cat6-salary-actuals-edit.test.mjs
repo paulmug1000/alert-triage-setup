@@ -488,11 +488,14 @@ test("Cat6.9: Validation, read-only guard, and formula conflict confirmation for
   assert.equal(aliceConfirmed.custom_formulas?.["11"], undefined, "Confirmed override should clear replaced formula");
 });
 
-test("Cat6.10: SalariesView Edit actuals UI uses sentence case and zero spreadsheet terms", () => {
+test("Cat6.10: Salaries Edit actuals UI uses sentence case and zero spreadsheet terms", () => {
   resetOfflineHarness();
-  const viewPath = path.resolve(process.cwd(), "components", "SalariesView.jsx");
-  const src = fs.readFileSync(viewPath, "utf8");
+  const matrixPath = path.resolve(process.cwd(), "components", "salaries", "SalariesMonthlyMatrix.jsx");
+  const modalsPath = path.resolve(process.cwd(), "components", "salaries", "SalariesPayrollModals.jsx");
+  const matrixSrc = fs.readFileSync(matrixPath, "utf8");
+  const src = fs.readFileSync(modalsPath, "utf8");
 
+  assert.ok(matrixSrc.includes("Edit actuals"));
   assert.ok(src.includes("Edit actuals"));
   assert.ok(src.includes("Save actuals"));
   assert.ok(src.includes("Use forecast"));
@@ -504,7 +507,7 @@ test("Cat6.10: SalariesView Edit actuals UI uses sentence case and zero spreadsh
   assert.ok(src.includes("Net payroll:"));
 
   const modalStart = src.indexOf("MODAL: EDIT MONTHLY ACTUALS");
-  const modalEnd = src.indexOf("MODAL: EDIT DIVIDEND MONTHLY AMOUNT");
+  const modalEnd = src.indexOf("MODAL: EDIT SALARY FORECAST");
   assert.ok(modalStart > 0 && modalEnd > modalStart, "Expected Edit monthly actuals modal block");
   const modalBlock = src.slice(modalStart, modalEnd);
   assert.equal(/\b(sheet|spreadsheet|tab|cell|workbook|row\s*\d|col\s*[a-z])\b/i.test(modalBlock), false);
@@ -567,17 +570,15 @@ test("Cat6.11: Batch clearing all employee actuals reverts month to forecast and
   assert.equal(apr.isActualMonth, false);
 
   const viewPath = path.resolve(process.cwd(), "components", "SalariesView.jsx");
-  const src = fs.readFileSync(viewPath, "utf8");
-  for (const cls of [
-    "pma-salaries-page-container",
-    "pma-salaries-split",
-    "pma-salaries-left-pane",
-    "pma-salaries-right-pane",
-    "pma-salaries-amounts-table",
-  ]) {
-    assert.ok(src.includes(cls), `Expected SalariesView to include ${cls}`);
-  }
-  assert.ok(src.includes("max-width: 39%;"));
-  assert.ok(src.includes("max-width: 37%;"));
-  assert.ok(src.includes('flexDirection: "column", alignItems: "flex-end"'));
+  const matrixPath = path.resolve(process.cwd(), "components", "salaries", "SalariesMonthlyMatrix.jsx");
+  const viewSrc = fs.readFileSync(viewPath, "utf8");
+  const matrixSrc = fs.readFileSync(matrixPath, "utf8");
+  assert.ok(viewSrc.includes("pma-salaries-page-container"));
+  assert.ok(viewSrc.includes("<PortalSalariesView"));
+  assert.ok(viewSrc.includes("showKpis={false}"));
+  assert.ok(viewSrc.includes('surface="pma"'));
+  assert.ok(matrixSrc.includes("Total cost"));
+  assert.ok(matrixSrc.includes("Gross pay"));
+  assert.ok(matrixSrc.includes("hasOneOffBonus"));
+  assert.ok(matrixSrc.includes("isForecastOverride"));
 });

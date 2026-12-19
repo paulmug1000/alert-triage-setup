@@ -2229,16 +2229,17 @@ export default function PortalPage({
   const hasCommissions = payload
     ? Boolean(
         !isSeniorRestricted &&
-          commissionsEnabled &&
-          (parsePortalFlag(
-            payload.clientInfo?.hasCommissions ??
-              payload.hasCommissions ??
-              payload.featureFlags?.showCommissions ??
-              payload.clientInfo?.showCommissions ??
-              payload.showCommissions,
-            false
-          ) ||
-            commissionsActivatedLocal)
+          (isAdminOrManager ||
+            (commissionsEnabled &&
+              (parsePortalFlag(
+                payload.clientInfo?.hasCommissions ??
+                  payload.hasCommissions ??
+                  payload.featureFlags?.showCommissions ??
+                  payload.clientInfo?.showCommissions ??
+                  payload.showCommissions,
+                false
+              ) ||
+                commissionsActivatedLocal)))
       )
     : false;
   const rawMode = payload?.clientInfo?.mode || payload?.mode || keyData?.mode || "Revenue";
@@ -2932,6 +2933,7 @@ export default function PortalPage({
                     setActiveView(targetView);
                   }}
                   isReadOnly={isReadOnly}
+                  isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
                   isSeniorRestricted={isSeniorRestricted}
                   commissionsEnabled={commissionsEnabled}
                   onCommissionsChanged={() => {
@@ -2972,6 +2974,8 @@ export default function PortalPage({
                     setActiveView("jobs");
                   }}
                   isReadOnly={isReadOnly}
+                  isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
+                  user={user}
                   isSeniorRestricted={isSeniorRestricted}
                   commissionsEnabled={commissionsEnabled}
                   onCommissionsChanged={() => {
@@ -3015,6 +3019,7 @@ export default function PortalPage({
                   }}
                   isReadOnly={isReadOnly}
                   isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
+                  user={user}
                 />
               )}
 
@@ -3053,6 +3058,7 @@ export default function PortalPage({
                   }}
                   isPassThroughMode={isPassThroughMode}
                   isReadOnly={isReadOnly}
+                  user={user}
                   isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
                 />
               )}
@@ -3070,6 +3076,7 @@ export default function PortalPage({
                   error={keyDataError}
                   onRefresh={handleRefreshKeyData}
                   isReadOnly={isReadOnly}
+                  user={user}
                   isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
                 />
               )}
@@ -3086,6 +3093,7 @@ export default function PortalPage({
                   error={keyDataError}
                   onRefresh={handleRefreshKeyData}
                   isReadOnly={isReadOnly}
+                  user={user}
                   isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
                   isSeniorRestricted={isSeniorRestricted}
                   initialExpandDividends={salariesExpandDividendsNonce > 0}
@@ -3100,7 +3108,9 @@ export default function PortalPage({
                   clientId={selectedClient?.clientId}
                   currencySymbol={currencySymbol}
                   thousandsSeparator={thousandsSeparator}
+                  user={user}
                   isReadOnly={isReadOnly}
+                  isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
                   isSeniorRestricted={isSeniorRestricted}
                   isSysAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
                   externalReloadTick={commissionsReloadTick}
@@ -3126,7 +3136,17 @@ export default function PortalPage({
                   isLoading={loadingKeyData}
                   error={keyDataError}
                   onRefresh={handleRefreshKeyData}
+                  onMutated={() => {
+                    const activeClient = selectedClientRef.current || selectedClient;
+                    handleRefreshKeyData();
+                    if (activeClient && dataStateRef.current?.performanceData) {
+                      fetchPerformance(activeClient, true, true);
+                    }
+                    emitPortalClientSync(selectedClient, ["all"]);
+                  }}
                   isReadOnly={isReadOnly}
+                  user={user}
+                  isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
                   isSeniorRestricted={isSeniorRestricted}
                   commissionsEnabled={commissionsEnabled}
                   onCommissionsChanged={() => {

@@ -44,7 +44,7 @@ export default function PlaceholderChoiceModal({
         inset: 0,
         background: "rgba(15, 23, 42, 0.6)",
         backdropFilter: "blur(2px)",
-        zIndex: 1300,
+        zIndex: 10080,
         display: "flex",
         alignItems: "flex-start",
         justifyContent: "center",

@@ -1,7 +1,7 @@
 import React, { useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
-import { useAppGlobals } from "../hooks/useAppGlobals";
+import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
@@ -10,10 +10,14 @@ export default function RetainerChangeSendDatesModal({
   isOpen,
   target,
   clientId = "",
+  user: userProp = null,
+  usePortalApi = false,
   onClose,
   onUpdated
 }) {
-  const { allClientsMap, user } = useAppGlobals();
+  const globals = useOptionalAppGlobals() || {};
+  const allClientsMap = globals.allClientsMap || {};
+  const user = userProp || globals.user || null;
   const isAdmin = Boolean(user?.isAdmin || user?.role === "Admin");
 
   const [sendDay, setSendDay] = useState("28");
@@ -43,7 +47,7 @@ export default function RetainerChangeSendDatesModal({
 
   const jobName = target.jobName || target.alert?.jobName || target.alert?.metadata?.jobName || "";
   const endClientName = target.endClientName || target.client || target.alert?.endClientName || target.alert?.metadata?.endClientName || "";
-  const parentRowNum = target.confirmedRow || target.rowNum || target.alert?.confirmedRow || target.alert?.metadata?.confirmedRow;
+  const parentRowNum = target.confirmedRow || target.rowNumber || target.rowNum || target.alert?.confirmedRow || target.alert?.metadata?.confirmedRow;
   const expectedByDate = target.alertMeta?.expectedByDate || target.alert?.expectedByDate || target.alert?.metadata?.expectedByDate || "";
 
   const handlePresetChange = (preset) => {
@@ -66,10 +70,23 @@ export default function RetainerChangeSendDatesModal({
     setError("");
 
     try {
-      const res = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const endpoint = usePortalApi ? "/api/portal/save-job" : "/api/triage";
+      const payload = usePortalApi
+        ? {
+          action: "change_retainer_send_dates",
+          clientId: resolvedClientId,
+          clientName: effectiveClientName,
+          client: endClientName,
+          jobName,
+          rowNumber: parentRowNum,
+          ...(target.jobUuid ? { jobUuid: target.jobUuid } : {}),
+          ...(target.retainerSeriesId ? { retainerSeriesId: target.retainerSeriesId } : {}),
+          ...(target.retainerPeriodId ? { retainerPeriodId: target.retainerPeriodId } : {}),
+          newSendDay: finalDay,
+          applyTo,
+          expectedByDate
+        }
+        : {
           action: "change_retainer_send_dates",
           clientId: resolvedClientId,
           clientName: effectiveClientName,
@@ -82,7 +99,11 @@ export default function RetainerChangeSendDatesModal({
           newSendDay: finalDay,
           applyTo,
           expectedByDate
-        })
+        };
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
       });
 
       const data = await res.json().catch(() => ({}));

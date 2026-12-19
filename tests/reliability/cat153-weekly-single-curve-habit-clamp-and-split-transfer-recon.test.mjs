@@ -152,3 +152,11 @@ test("Cat153.3: computeSplitTaxTransferAllocation splits missed, corp_first, pro
   assert.equal(custom.vatActual, -4000);
   assert.equal(custom.unallocatedDiff, 0);
 });
+
+test("Cat153.4: CashWhatIfSandboxBar collapses upcoming invoices by default and reserves fixed status-row height", () => {
+  const src = fs.readFileSync(path.join(ROOT, "components/cash/CashWhatIfSandboxBar.jsx"), "utf8");
+  assert.ok(src.includes("useState(false)"), "invoicesExpanded starts collapsed by default");
+  assert.ok(src.includes("aria-expanded={invoicesExpanded}"), "expansion toggle exposes aria-expanded");
+  assert.ok(src.includes('minHeight: "30px"'), "planner header reserves height to prevent jump");
+  assert.ok(src.includes('height: "18px"') && src.includes("\\u00A0"), "status row always reserves fixed height");
+});

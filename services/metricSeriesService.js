@@ -1518,6 +1518,7 @@ export function buildPortalCashPayloadFromSeries({
   kiCtx = {},
   fallbackCashTab = null,
   taxBillMetaByMonth = null,
+  adjustmentItemsByMonth = null,
   now = new Date(),
 } = {}) {
   if (!series?.scopes?.cashflow || !series?.fyCalendar?.months?.length) return null;
@@ -1673,6 +1674,7 @@ export function buildPortalCashPayloadFromSeries({
     mode,
     directCostsMode,
     taxBillMetaByMonth: taxBillMetaByMonth || {},
+    adjustmentItemsByMonth: adjustmentItemsByMonth || {},
   };
 }
 

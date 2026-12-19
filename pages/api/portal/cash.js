@@ -13,6 +13,7 @@ import {
   buildPortalCashPayloadFromSeries,
 } from "../../../services/metricSeriesService.js";
 import { buildPortalTaxBillMetaByMonth } from "../../../services/taxBillsService.js";
+import { buildPortalAdjustmentItemsByMonth } from "../../../services/cashAdjustmentsService.js";
 import {
   buildFinancialSheetRowData,
   canUseRelationalFinancialViewReads,
@@ -127,10 +128,29 @@ export function sanitizeCashForUser(payload, isSeniorUser) {
     });
   };
 
+  let redactedAdjItemsByMonth = payload.adjustmentItemsByMonth;
+  if (payload.adjustmentItemsByMonth && typeof payload.adjustmentItemsByMonth === "object") {
+    redactedAdjItemsByMonth = Object.create(null);
+    for (const [ym, byCat] of Object.entries(payload.adjustmentItemsByMonth)) {
+      if (!byCat || typeof byCat !== "object") continue;
+      const nextByCat = Object.create(null);
+      for (const [catKey, list] of Object.entries(byCat)) {
+        if (catKey === "cashSalaries" || catKey === "dividends") continue;
+        if (Array.isArray(list)) {
+          nextByCat[catKey] = list.map((it) => (it && typeof it === "object" ? { ...it } : it));
+        }
+      }
+      if (Object.keys(nextByCat).length > 0) {
+        redactedAdjItemsByMonth[ym] = nextByCat;
+      }
+    }
+  }
+
   return {
     ...payload,
     excludingPipeline: mergeAndRedactSection(payload.excludingPipeline),
     includingPipeline: mergeAndRedactSection(payload.includingPipeline),
+    ...(payload.adjustmentItemsByMonth ? { adjustmentItemsByMonth: redactedAdjItemsByMonth } : {}),
   };
 }
 
@@ -165,8 +185,15 @@ export async function buildPortalCashPayload({
   const horizonFyCount = 3;
 
   let taxBillMetaByMonth = {};
+  let adjustmentItemsByMonth = {};
   if (sbCtx?.clientId && isSupabaseConfigured()) {
-    taxBillMetaByMonth = await buildPortalTaxBillMetaByMonth(getSupabaseAdmin(), sbCtx.clientId).catch(() => ({}));
+    const sbAdmin = getSupabaseAdmin();
+    const [tbMeta, adjItems] = await Promise.all([
+      buildPortalTaxBillMetaByMonth(sbAdmin, sbCtx.clientId).catch(() => ({})),
+      buildPortalAdjustmentItemsByMonth(sbAdmin, sbCtx.clientId).catch(() => ({})),
+    ]);
+    taxBillMetaByMonth = tbMeta || {};
+    adjustmentItemsByMonth = adjItems || {};
   }
 
   if (useRel && sbCtx?.clientId) {
@@ -186,6 +213,7 @@ export async function buildPortalCashPayload({
           kiCtx,
           fallbackCashTab: tabs.Cash || null,
           taxBillMetaByMonth,
+          adjustmentItemsByMonth,
         });
       }
       usedRel = true;
@@ -413,6 +441,7 @@ export async function buildPortalCashPayload({
     mode,
     directCostsMode,
     taxBillMetaByMonth,
+    adjustmentItemsByMonth,
   };
 }
 

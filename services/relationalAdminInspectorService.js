@@ -215,6 +215,22 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     orderBy: [{ col: "updated_at", ascending: false }],
     searchCols: ["client_name"],
   }),
+  pulse_cash_adjustment_schedules: Object.freeze({
+    group: "Operating inputs & cash",
+    scope: "client_id",
+    label: "Cash adjustment schedules",
+    cols: "id, client_id, schedule_type, target_row_key, title, pipeline_scope, frequency, start_ym, end_ym, default_amount, total_amount, is_active, updated_at",
+    orderBy: [{ col: "start_ym", ascending: true }],
+    searchCols: ["title", "target_row_key", "schedule_type"],
+  }),
+  pulse_cash_adjustment_items: Object.freeze({
+    group: "Operating inputs & cash",
+    scope: "client_id",
+    label: "Cash adjustment items",
+    cols: "id, client_id, schedule_id, target_row_key, period_ym, pipeline_scope, effect_mode, source_kind, leg_role, amount, title, client_note, is_active, updated_at",
+    orderBy: [{ col: "period_ym", ascending: true }, { col: "sort_order", ascending: true }],
+    searchCols: ["title", "target_row_key", "period_ym", "source_kind"],
+  }),
   pulse_cash_adjustments: Object.freeze({
     group: "Operating inputs & cash",
     scope: "client_id",

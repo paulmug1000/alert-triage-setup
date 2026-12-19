@@ -2850,6 +2850,8 @@ export default function PortalPage({
               {activeView === "cash" && hasCash && (
                 <CashflowView
                   key={selectedClient?.clientId || "cash"}
+                  user={user}
+                  clientId={selectedClient?.clientId || ""}
                   clientName={selectedClient?.clientName || "Client"}
                   data={cashflowData}
                   keyData={keyData}
@@ -2860,6 +2862,7 @@ export default function PortalPage({
                   onRefresh={handleRefreshCashflow}
                   isSenior={isSeniorRestricted}
                   showExpansionBreakdowns={showExpansionBreakdowns}
+                  surface="portal"
                 />
               )}
 

@@ -16,6 +16,8 @@
 
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { checkTaxBillsSchemaStatus } from "./taxBillsSchemaStatus.js";
+import { checkCashAdjustmentsSchemaStatus } from "./cashAdjustmentsSchemaStatus.js";
+import { compileCategoryMonthProjection } from "./cashAdjustmentsCompiler.js";
 import { loadTenantKeyInfo, computeDualFyCalendars, monthYmToCashColIdx } from "./tenantKeyInfoService.js";
 import {
   loadRelationalFinancialGrids,
@@ -378,6 +380,7 @@ export function buildClientTaxObligationPeriods({
   perfValues = [],
   cashValues = [],
   cashAdjustments = [],
+  composableItems = [],
   taxBills = [],
   unifiedCorpTaxByFy = null,
 } = {}) {
@@ -483,6 +486,21 @@ export function buildClientTaxObligationPeriods({
     initialVatPlaceholderYms,
   });
 
+  const composableDeltaByRowYm = new Map();
+  for (const ci of composableItems || []) {
+    if (!ci || ci.is_active === false || ci.isActive === false) continue;
+    const trk = String(ci.target_row_key || ci.targetRowKey || "").trim();
+    const ym = String(ci.period_ym || ci.periodYm || "").trim();
+    const mode = String(ci.effect_mode || ci.effectMode || "delta");
+    if (!YM_RE.test(ym) || mode !== "delta") continue;
+    const scope = String(ci.pipeline_scope || ci.pipelineScope || "both");
+    if (scope === "incl_only") continue;
+    const rn = trk === "vat_adjustment" ? 22 : trk === "corporation_tax_adjustment" ? 20 : 0;
+    if (!rn) continue;
+    const k = `${rn}:${ym}`;
+    composableDeltaByRowYm.set(k, round2((composableDeltaByRowYm.get(k) || 0) + (Number(ci.amount) || 0)));
+  }
+
   const computeBillSyncStatus = (bill, plan, { modelledAmount = null, isStaticBasePeriod = false } = {}) => {
     if (!bill) return "unconfirmed";
     if (bill.cashflowMode === "transfers_pot_only") return "synced";
@@ -513,8 +531,12 @@ export function buildClientTaxObligationPeriods({
         if (matchesStaticBase) continue;
         return "out_of_sync";
       }
+      const extraDelta = composableDeltaByRowYm.get(`${plan.adjRowNum}:${ym}`) || 0;
       if (existing.managed_by_tax_bills === false && hasNonEmptyManualAdjustment_(existing)) {
         hasReconciledOverride = true;
+      } else if (Math.abs(extraDelta) > 0.004) {
+        // Composable delta items are layered cleanly onto the tax bill projection
+        continue;
       } else if (
         desired.formula
           ? String(existing.formula || "").trim() !== desired.formula &&
@@ -843,13 +865,25 @@ export async function loadClientTaxBillsSchedule({
   }
 
   const supabase = getSupabaseAdmin();
-  const [tki, finRes, billsWrap, adjRows, series] = await Promise.all([
+  const [tki, finRes, billsWrap, adjRows, series, compSchema] = await Promise.all([
     loadTenantKeyInfo(sbCtx.clientId, { supabase, bypassCache: Boolean(bypassSeriesCache) }).catch(() => null),
     loadRelationalFinancialGrids(sbCtx, ["VAT", "Performance", "Cash"], { includeCashAdjustments: false }).catch(() => ({ bundle: null, tabs: {} })),
     fetchClientTaxBillsRows_(supabase, sbCtx.clientId),
     fetchClientCashAdjustmentsRows_(supabase, sbCtx.clientId).catch(() => []),
     loadClientContinuousMetricSeries(sbCtx, { bypassCache: Boolean(bypassSeriesCache) }).catch(() => null),
+    checkCashAdjustmentsSchemaStatus(supabase).catch(() => ({ itemsTableReady: false })),
   ]);
+  let composableItems = [];
+  if (compSchema?.itemsTableReady) {
+    const { data: compRows } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .select("id, target_row_key, period_ym, pipeline_scope, effect_mode, amount, is_active")
+      .eq("client_id", sbCtx.clientId)
+      .in("target_row_key", ["vat_adjustment", "corporation_tax_adjustment"])
+      .eq("is_active", true)
+      .limit(2000);
+    if (Array.isArray(compRows)) composableItems = compRows;
+  }
 
   const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: finRes?.bundle }).catch(() => null);
   const dual = tki ? computeDualFyCalendars(tki) : null;
@@ -882,6 +916,7 @@ export async function loadClientTaxBillsSchedule({
     perfValues,
     cashValues,
     cashAdjustments: adjRows,
+    composableItems,
     taxBills: billsWrap.rows,
     unifiedCorpTaxByFy: unifiedRes.byKey,
   });
@@ -1102,8 +1137,76 @@ async function syncTaxBillsToCashAdjustments_(
   const toDeleteIds = [];
   const skippedMonths = [];
 
+  // Preserve composable cash adjustment items (0056) layered on top of confirmed tax bills
+  const targetRowKeyForTax = taxType === "vat" ? "vat_adjustment" : "corporation_tax_adjustment";
+  const compSchema = await checkCashAdjustmentsSchemaStatus(supabase);
+  const compItemsByYm = new Map();
+  if (compSchema.itemsTableReady) {
+    const { data: compRows } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("target_row_key", targetRowKeyForTax)
+      .eq("is_active", true)
+      .limit(2000);
+    for (const cr of compRows || []) {
+      const cYm = String(cr.period_ym || "").trim();
+      if (!YM_RE.test(cYm)) continue;
+      if (!compItemsByYm.has(cYm)) compItemsByYm.set(cYm, []);
+      compItemsByYm.get(cYm).push(cr);
+    }
+  }
+  const currencySymbol = String(resolvedTki?.currency_symbol || tki?.currency_symbol || "£").trim() || "£";
+  const bridgeYmToColIdx = new Map();
+  const bMonths = Array.isArray(bridgeFyCalendar?.months) ? bridgeFyCalendar.months : (fyCalendar?.months || []).slice(0, 36);
+  for (let i = 0; i < Math.min(36, bMonths.length); i++) {
+    if (bMonths[i]?.ym) bridgeYmToColIdx.set(bMonths[i].ym, i + 1);
+  }
+  const pulseYmToColIdx = new Map();
+  const pMonths = Array.isArray(fyCalendar?.months) ? fyCalendar.months : [];
+  for (let i = 0; i < Math.min(240, pMonths.length); i++) {
+    if (pMonths[i]?.ym) pulseYmToColIdx.set(pMonths[i].ym, i + 1);
+  }
+
   for (const [ym, desired] of plan.desiredByYm.entries()) {
     const ex = plan.existingAdjByYm.get(ym);
+    const activeCompItems = compItemsByYm.get(ym) || [];
+    if (activeCompItems.length > 0) {
+      const compiled = compileCategoryMonthProjection({
+        targetRowKey: targetRowKeyForTax,
+        periodYm: ym,
+        activeItems: activeCompItems,
+        taxBillDesired: desired,
+        bridgeColIdx: bridgeYmToColIdx.get(ym) ?? null,
+        pulseColIdx: pulseYmToColIdx.get(ym) ?? null,
+        currencySymbol,
+      });
+      if (compiled.primary) {
+        const lineKey = ex?.line_key || compiled.primary.line_key;
+        const rec = {
+          client_id: sbCtx.clientId,
+          client_name: sbCtx.clientName || "",
+          sheet_row_num: compiled.primary.sheet_row_num,
+          sheet_col_idx: compiled.primary.sheet_col_idx ?? (ex?.sheet_col_idx ?? null),
+          period_ym: ym,
+          line_key: lineKey,
+          ...(schema8ef?.cashReady
+            ? { section_key: "primary", semantic_line_key: ex?.semantic_line_key || compiled.primary.semantic_line_key }
+            : {}),
+          formula: compiled.primary.formula,
+          ...(schema9?.cashSemanticFormulaReady ? { semantic_formula: compiled.primary.semantic_formula } : {}),
+          numeric_value: compiled.primary.numeric_value,
+          raw_value: compiled.primary.raw_value,
+          cell_note: compiled.primary.cell_note,
+          ...(schemaStatus.cashManagedColsReady
+            ? { managed_by_tax_bills: true, managed_tax_bill_ids: desired.billIds }
+            : {}),
+        };
+        if (ex?.id) toUpsert.push({ id: ex.id, ...rec });
+        else toInsert.push(rec);
+      }
+      continue;
+    }
     if (ex && schemaStatus.cashManagedColsReady && ex.managed_by_tax_bills === false && hasNonEmptyManualAdjustment_(ex) && !forceReapply) {
       skippedMonths.push(ym);
       continue;
@@ -1138,6 +1241,44 @@ async function syncTaxBillsToCashAdjustments_(
 
   for (const obsYm of plan.obsoleteManagedYms) {
     const ex = plan.existingAdjByYm.get(obsYm);
+    const activeCompItems = compItemsByYm.get(obsYm) || [];
+    if (activeCompItems.length > 0 && ex?.id) {
+      // Tax bill removed, but keep composable adjustments active!
+      const compiled = compileCategoryMonthProjection({
+        targetRowKey: targetRowKeyForTax,
+        periodYm: obsYm,
+        activeItems: activeCompItems,
+        taxBillDesired: null,
+        bridgeColIdx: bridgeYmToColIdx.get(obsYm) ?? null,
+        pulseColIdx: pulseYmToColIdx.get(obsYm) ?? null,
+        currencySymbol,
+      });
+      if (compiled.primary) {
+        toUpsert.push({
+          id: ex.id,
+          client_id: sbCtx.clientId,
+          client_name: sbCtx.clientName || "",
+          sheet_row_num: compiled.primary.sheet_row_num,
+          sheet_col_idx: compiled.primary.sheet_col_idx ?? (ex.sheet_col_idx ?? null),
+          period_ym: obsYm,
+          line_key: ex.line_key || compiled.primary.line_key,
+          ...(schema8ef?.cashReady
+            ? { section_key: "primary", semantic_line_key: ex.semantic_line_key || compiled.primary.semantic_line_key }
+            : {}),
+          formula: compiled.primary.formula,
+          ...(schema9?.cashSemanticFormulaReady ? { semantic_formula: compiled.primary.semantic_formula } : {}),
+          numeric_value: compiled.primary.numeric_value,
+          raw_value: compiled.primary.raw_value,
+          cell_note: compiled.primary.cell_note,
+          ...(schemaStatus.cashManagedColsReady
+            ? { managed_by_tax_bills: false, managed_tax_bill_ids: [] }
+            : {}),
+        });
+      } else {
+        toDeleteIds.push(ex.id);
+      }
+      continue;
+    }
     if (ex?.id) toDeleteIds.push(ex.id);
   }
 

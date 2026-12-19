@@ -2869,7 +2869,7 @@ test("Cat17.14: pure_relational inbound Sheet Bridge round-trips all tabs withou
   clearAllCaches();
 
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
-  const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "Budget", "KeyInfo", "OutgNotes"];
+  const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "Budget", "Cash", "KeyInfo", "OutgNotes"];
   const initialRecs = await projectRelationalTabsForBridge(ctx, initialTabs, {
     includeNotes: true,
   });
@@ -3025,8 +3025,8 @@ test("Cat17.14: pure_relational inbound Sheet Bridge round-trips all tabs withou
 
   const cashAdjAfter = h.supabase.__getRows("pulse_cash_adjustments");
   const adj7 = cashAdjAfter.find((a) => Number(a.sheet_row_num) === 7 && Number(a.sheet_col_idx) === 6);
-  assert.equal(adj7?.numeric_value, 750);
-  assert.equal(adj7?.cell_note, "Manual cash boost");
+  assert.equal(adj7?.numeric_value, undefined, "Outbound-only Cash ignores inbound Sheet edits");
+  assert.equal(adj7?.cell_note || "", "", "Outbound-only Cash ignores inbound Sheet notes");
   const ah19Adj = cashAdjAfter.find((a) => Number(a.sheet_row_num) === 19 && Number(a.sheet_col_idx) === 33);
   assert.notEqual(ah19Adj?.numeric_value, -1455, "Drifted Cash!AH19 recalculated value must not be saved as override");
 
@@ -3060,6 +3060,17 @@ test("Cat17.14: pure_relational inbound Sheet Bridge round-trips all tabs withou
     finalBudSheet?.values?.[149]?.[6] ?? "",
     "",
     "Outbound-only Budget heals accidental Sheet edit back to Supabase"
+  );
+  const finalCashSheet = h.rawSheets.__getBook(f.clientSheetId)?.sheets?.find((s) => s.properties.title === "Cash");
+  assert.notEqual(
+    finalCashSheet?.values?.[6]?.[6],
+    750,
+    "Outbound-only Cash heals accidental Sheet edit back to Supabase"
+  );
+  assert.equal(
+    finalCashSheet?.notes?.["6:6"] || "",
+    "",
+    "Outbound-only Cash heals accidental Sheet note back to Supabase"
   );
 });
 
@@ -3117,7 +3128,7 @@ test("Cat17.15: checkAndSyncClientSheetBridge read-after-write baseline guard ab
   clearAllCaches();
 
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
-  const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "Budget", "KeyInfo", "OutgNotes"];
+  const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "Budget", "Cash", "KeyInfo", "OutgNotes"];
   const initialRecs = await projectRelationalTabsForBridge(ctx, initialTabs, {
     includeNotes: true,
   });

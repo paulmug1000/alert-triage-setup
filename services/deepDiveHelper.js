@@ -2520,6 +2520,7 @@ export function buildDeepDiveData({
   scenariosConfig = null,
   cellNote = "",
   flatBreakdown = null,
+  adjustmentItems = null,
 }) {
   if (!keyData || yearIndex === 0) {
     return {
@@ -4039,6 +4040,82 @@ export function buildDeepDiveData({
     };
   }
 
+  const appendItemizedOrFallbackCashAdjustment_ = (targetList, driftVal, { asSection = false, tolerance = 2 } = {}) => {
+    const list = Array.isArray(adjustmentItems) ? adjustmentItems.filter((it) => it && typeof it === "object") : [];
+    const driftRounded = Math.round((Number(driftVal) || 0) * 100) / 100;
+    if (list.length > 0) {
+      let sumNonPinDeltas = 0;
+      for (const it of list) {
+        if ((it.effectMode || "delta") !== "pin_total" && (it.effectMode || "delta") !== "recon_pin") {
+          sumNonPinDeltas += Number(it.amount) || 0;
+        }
+      }
+      let displayedSum = 0;
+      for (const it of list) {
+        const mode = it.effectMode || "delta";
+        const isPin = mode === "pin_total" || mode === "recon_pin";
+        const amt = isPin
+          ? Math.round((driftRounded - sumNonPinDeltas) * 100) / 100
+          : Math.round((Number(it.amount) || 0) * 100) / 100;
+        displayedSum += amt;
+        const cleanTitle = String(it.title || "Forecast adjustment").trim();
+        const cleanNote = String(it.clientNote || "").trim();
+        const fullLabel = cleanNote ? `${cleanTitle} — ${cleanNote}` : cleanTitle;
+        if (asSection) {
+          targetList.push({
+            id: it.id,
+            title: fullLabel,
+            amount: amt,
+            isAdjustment: true,
+            adjustmentItem: it,
+          });
+        } else {
+          targetList.push({
+            id: it.id,
+            name: fullLabel,
+            amount: amt,
+            isAdjustment: true,
+            adjustmentItem: it,
+          });
+        }
+      }
+      const residual = Math.round((driftRounded - displayedSum) * 100) / 100;
+      if (Math.abs(residual) > Math.max(tolerance, 1)) {
+        if (asSection) {
+          targetList.push({
+            title: "Forecast adjustment",
+            amount: residual,
+            isAdjustment: true,
+          });
+        } else {
+          targetList.push({
+            name: "Forecast adjustment",
+            amount: residual,
+            isAdjustment: true,
+          });
+        }
+      }
+      return true;
+    }
+    if (Math.abs(driftRounded) > tolerance) {
+      if (asSection) {
+        targetList.push({
+          title: formatAdjustmentLabel("Manual adjustment", cellNote),
+          amount: driftRounded,
+          isAdjustment: true,
+        });
+      } else {
+        targetList.push({
+          name: formatAdjustmentLabel("Manual adjustment", cellNote),
+          amount: driftRounded,
+          isAdjustment: true,
+        });
+      }
+      return true;
+    }
+    return false;
+  };
+
   // 8. Confirmed Cash Incoming (Matching WebApp.html lines 17118-17131)
   if (ddType === "cashConfInflow" || ddType === "cashConfInc" || ddType === "confCash") {
     const allJobs = keyData.jobs?.all || [...(keyData.jobs?.confirmed || []), ...(keyData.jobs?.pipeline || [])];
@@ -4060,13 +4137,7 @@ export function buildDeepDiveData({
       ...(j.jobTarget ? { jobTarget: j.jobTarget } : {}),
     }));
 
-    const hasDriftAdj = Math.abs(drift) > 2;
-    if (hasDriftAdj) {
-      items.push({
-        name: formatAdjustmentLabel("Manual adjustment", cellNote),
-        amount: drift,
-      });
-    }
+    const hasDriftAdj = appendItemizedOrFallbackCashAdjustment_(items, drift, { tolerance: 2 });
 
     return {
       title: "Confirmed cash incoming",
@@ -4097,13 +4168,7 @@ export function buildDeepDiveData({
       ...(j.jobTarget ? { jobTarget: j.jobTarget } : {}),
     }));
 
-    const hasDriftAdj = Math.abs(drift) > 2;
-    if (hasDriftAdj) {
-      items.push({
-        name: formatAdjustmentLabel("Manual adjustment", cellNote),
-        amount: drift,
-      });
-    }
+    const hasDriftAdj = appendItemizedOrFallbackCashAdjustment_(items, drift, { tolerance: 2 });
 
     return {
       title: "Pipeline cash incoming",
@@ -4137,13 +4202,7 @@ export function buildDeepDiveData({
 
     const targetCellVal = parseMoney(cellValue);
     const drift = Math.round((targetCellVal - total) * 100) / 100;
-    const hasDriftAdj = Math.abs(drift) > 2;
-    if (hasDriftAdj) {
-      items.push({
-        name: formatAdjustmentLabel("Manual adjustment", cellNote),
-        amount: drift,
-      });
-    }
+    const hasDriftAdj = appendItemizedOrFallbackCashAdjustment_(items, drift, { tolerance: 2 });
 
     return {
       title: "Salaries outgoing",
@@ -4276,13 +4335,7 @@ export function buildDeepDiveData({
     const total = list.reduce((sum, item) => sum + item.amount, 0);
     const drift = Math.round((targetCellVal - total) * 100) / 100;
 
-    const hasDriftAdj = Math.abs(drift) > 2;
-    if (hasDriftAdj) {
-      list.push({
-        name: formatAdjustmentLabel("Manual adjustment", cellNote),
-        amount: drift,
-      });
-    }
+    const hasDriftAdj = appendItemizedOrFallbackCashAdjustment_(list, drift, { tolerance: 2 });
 
     return {
       title: "Contractors outgoing",
@@ -4323,13 +4376,7 @@ export function buildDeepDiveData({
       ...(j.jobTarget ? { jobTarget: j.jobTarget } : {}),
     }));
 
-    const hasDriftAdj = Math.abs(drift) > 2;
-    if (hasDriftAdj) {
-      items.push({
-        name: formatAdjustmentLabel("Manual adjustment", cellNote),
-        amount: drift,
-      });
-    }
+    const hasDriftAdj = appendItemizedOrFallbackCashAdjustment_(items, drift, { tolerance: 2 });
 
     return {
       title: isPassThroughCash ? "Pass-through cost payments" : "Direct cost payments",
@@ -4347,13 +4394,7 @@ export function buildDeepDiveData({
     const total = list.reduce((sum, item) => sum + (item.amount || 0), 0);
     const drift = Math.round((targetCellVal - total) * 100) / 100;
 
-    const hasDriftAdj = Math.abs(drift) > 0.05;
-    if (hasDriftAdj) {
-      list.push({
-        name: formatAdjustmentLabel("Manual adjustment", cellNote),
-        amount: drift,
-      });
-    }
+    const hasDriftAdj = appendItemizedOrFallbackCashAdjustment_(list, drift, { tolerance: 0.05 });
 
     return {
       title: "Other expenses",
@@ -4392,13 +4433,7 @@ export function buildDeepDiveData({
         }
       });
       const adjVal = Number(flatBreakdown.adjTotal) || 0;
-      if (Math.abs(adjVal) > 0.01) {
-        sections.push({
-          title: formatAdjustmentLabel("Manual adjustment", cellNote),
-          amount: adjVal,
-          isAdjustment: true,
-        });
-      }
+      appendItemizedOrFallbackCashAdjustment_(sections, adjVal, { asSection: true, tolerance: 0.01 });
     }
 
     if (sections.length === 0) {

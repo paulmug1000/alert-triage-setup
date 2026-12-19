@@ -223,6 +223,7 @@ test("Cat85: all 10 PMA Data screens and ViewsScreen render without TDZ or Refer
       ["ExpensesView", "components/ExpensesView.jsx", {}],
       ["NBToFindView", "components/NBToFindView.jsx", {}],
       ["BudgetView", "components/BudgetView.jsx", {}],
+      ["CashView", "components/CashView.jsx", {}],
       ["CashEditView", "components/CashEditView.jsx", {}],
       ["VATView", "components/VATView.jsx", {}],
       ["ViewsScreen", "components/ViewsScreen.jsx", { allClients: mockClients, isAdmin: true, activeTab: "fyPerformance" }],

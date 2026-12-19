@@ -121,10 +121,9 @@ export const BRIDGE_BIDIRECTIONAL_TABS = [
   "Outgoings",
   "Salaries",
   "NBtoFind",
-  "Cash",
   "Performance",
 ];
-export const BRIDGE_OUTBOUND_ONLY_TABS = ["KeyInfo", "Delivered", "Budget"];
+export const BRIDGE_OUTBOUND_ONLY_TABS = ["KeyInfo", "Delivered", "Budget", "Cash"];
 export const BRIDGE_ALL_SYNCED_TABS = [...BRIDGE_BIDIRECTIONAL_TABS, ...BRIDGE_OUTBOUND_ONLY_TABS];
 export const BRIDGE_NOTE_TABS = new Set([
   "Confirmed",
@@ -184,6 +183,7 @@ export async function getLatestBridgeSourceUpdatedAtMs_(supabase, ctx) {
 
 const BRIDGE_BIDIRECTIONAL_TAB_SET = new Set(BRIDGE_BIDIRECTIONAL_TABS);
 const BRIDGE_OUTBOUND_ONLY_SET = new Set(BRIDGE_OUTBOUND_ONLY_TABS);
+const CASH_FORMULA_CORE_EDITABLE_ROWS_ = new Set([4, 6, 8, 12, 14, 16, 19, 21, 45, 54, 61, 63]);
 const BASELINE_TAB_NAME = "SheetBridgeBaseline";
 const OUTBOUND_DEBOUNCE_MS = 1200;
 const READ_CHECK_THROTTLE_MS = 15000;
@@ -1019,7 +1019,7 @@ export function isCellInEditableBridgePosition(tabName, row0, col0, options = {}
     return false;
   }
 
-  if ((BRIDGE_BIDIRECTIONAL_TAB_SET.has(tabName) || tabName === "Budget") && row0 <= 0) {
+  if ((BRIDGE_BIDIRECTIONAL_TAB_SET.has(tabName) || tabName === "Budget" || tabName === "Cash") && row0 <= 0) {
     return false;
   }
 
@@ -1813,6 +1813,13 @@ export function computeThreeWayTabMerge({
         supaNotes?.__cashStaticOverrideCells &&
         supaNotes.__cashStaticOverrideCells[`${r}:${c}`]
       );
+      const isUnoverriddenCashCoreFormulaRow = Boolean(
+        directRelationalProjection &&
+        tabName === "Cash" &&
+        CASH_FORMULA_CORE_EDITABLE_ROWS_.has(r + 1) &&
+        !isSupaFormula &&
+        !hasExplicitCashStaticOverride
+      );
       const isCanonicalCashTemplateFormula =
         tabName === "Cash" &&
         isSheetFormula &&
@@ -2032,13 +2039,21 @@ export function computeThreeWayTabMerge({
       );
 
       const isOutboundBudgetDriftHeal =
-        tabName === "Budget" &&
-        (isEditablePos || isBudgetEaRowWriteCandidate) &&
-        !isPureFormulaRecalcDrift &&
-        !isIdenticalFormulaNoOp &&
-        !isHarmlessBudgetSalaryTemplateFormula &&
-        !areBridgeCellsEquivalent(supaVal, sheetVal, eqOpts) &&
-        (!isSheetFormula || isSupaFormula || isAuthorizedFormulaOverride);
+        (tabName === "Budget" &&
+          (isEditablePos || isBudgetEaRowWriteCandidate) &&
+          !isPureFormulaRecalcDrift &&
+          !isIdenticalFormulaNoOp &&
+          !isHarmlessBudgetSalaryTemplateFormula &&
+          !areBridgeCellsEquivalent(supaVal, sheetVal, eqOpts) &&
+          (!isSheetFormula || isSupaFormula || isAuthorizedFormulaOverride)) ||
+        (tabName === "Cash" &&
+          isEditablePos &&
+          !isUnoverriddenCashCoreFormulaRow &&
+          !isCanonicalCashTemplateFormula &&
+          !isPureFormulaRecalcDrift &&
+          !isIdenticalFormulaNoOp &&
+          !areBridgeCellsEquivalent(supaVal, sheetVal, eqOpts) &&
+          (!isSheetFormula || isSupaFormula));
 
       const outChanged =
         isCoercedSheetArtifact ||
@@ -2050,7 +2065,8 @@ export function computeThreeWayTabMerge({
         isAuthorizedFormulaOverride ||
         isAuthorizedReorderEditableFormulaCell ||
         isEomonthInvoiceDateReplacement ||
-        (!isPureFormulaRecalcDrift &&
+        (!isUnoverriddenCashCoreFormulaRow &&
+          !isPureFormulaRecalcDrift &&
           !isIdenticalFormulaNoOp &&
           !unpulledHumanSheetEdit &&
           !isHarmlessJobCostingTailDefault &&
@@ -2235,7 +2251,7 @@ export function computeThreeWayTabMerge({
       const inNoteChanged = !isOutboundOnly && sN !== bN;
       const outNoteChanged =
         !unpulledNoteEdit &&
-        (effectiveForceHeal || tabName === "Budget" ? uN !== bN || uN !== sN : uN !== bN);
+        (effectiveForceHeal || tabName === "Budget" || tabName === "Cash" ? uN !== bN || uN !== sN : uN !== bN);
       const cellA1 = `${colIdx0ToLetter(coords.c0)}${coords.r0 + 1}`;
 
       if (inNoteChanged && outNoteChanged) {

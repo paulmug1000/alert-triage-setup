@@ -39,6 +39,8 @@ export const BRIDGE_RELATIONAL_SYNC_TABLES = Object.freeze([
   "pulse_vat_period_actuals",
   "pulse_outgoing_period_transactions",
   "pulse_tax_bills",
+  "pulse_cash_adjustment_schedules",
+  "pulse_cash_adjustment_items",
   "pulse_cash_adjustments",
   "pulse_cash_bank_balances",
   "pulse_financial_statements",

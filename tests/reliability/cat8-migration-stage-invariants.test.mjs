@@ -419,15 +419,16 @@ test("Cat8.4: Unit, percentage, date-serial & Google Sheets USER_ENTERED coercio
 
 test("Cat8.5: Cross-surface invariants & strictSchema SQL enforcement (unknown column & mixed-PK rejection)", async () => {
   // Every interactive user-editable Client Sheet tab must stay in BRIDGE_BIDIRECTIONAL_TABS;
-  // Budget, KeyInfo, and Delivered are outbound-only.
-  for (const requiredTab of ["Confirmed", "Pipeline", "Outgoings", "Salaries", "NBtoFind", "Cash", "Performance"]) {
+  // KeyInfo, Delivered, Budget, and Cash are outbound-only.
+  for (const requiredTab of ["Confirmed", "Pipeline", "Outgoings", "Salaries", "NBtoFind", "Performance"]) {
     assert.ok(
       BRIDGE_BIDIRECTIONAL_TABS.includes(requiredTab),
       `Editable tab "${requiredTab}" missing from BRIDGE_BIDIRECTIONAL_TABS`
     );
   }
   assert.ok(!BRIDGE_BIDIRECTIONAL_TABS.includes("Budget"), "Budget must no longer be bidirectional");
-  for (const outboundTab of ["KeyInfo", "Delivered", "Budget"]) {
+  assert.ok(!BRIDGE_BIDIRECTIONAL_TABS.includes("Cash"), "Cash must no longer be bidirectional");
+  for (const outboundTab of ["KeyInfo", "Delivered", "Budget", "Cash"]) {
     assert.ok(
       BRIDGE_OUTBOUND_ONLY_TABS.includes(outboundTab),
       `Outbound-only tab "${outboundTab}" missing from BRIDGE_OUTBOUND_ONLY_TABS`

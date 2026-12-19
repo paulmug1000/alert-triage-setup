@@ -2,7 +2,7 @@
  * ============================================================================
  * GOOGLE SHEET BRIDGE OUTBOUND-ONLY TAB PROTECTION SERVICE
  * ============================================================================
- * Ensures all outbound-only Bridge tabs (`KeyInfo`, `Budget`, `Delivered`)
+ * Ensures all outbound-only Bridge tabs (`KeyInfo`, `Budget`, `Delivered`, `Cash`)
  * carry non-destructive Google Sheets protections:
  *   1) Hard restriction (`warningOnly: false`) limiting writes on those tabs to
  *      Pulse service/owner accounts (preserving `Delivered!A5` editable so users
@@ -182,6 +182,39 @@ export function planOutboundTabProtectionRequests_(sheetsMeta = [], options = {}
                 endColumnIndex: Math.min(50, Math.max(1, colCount - 1)),
               },
               description: `${PULSE_OUTBOUND_PROTECTION_PREFIX} tab (KeyInfo) — managed in Pulse; edits here are not synced back`,
+              warningOnly: true,
+            },
+          },
+        });
+        added.push("warning_overlay");
+      }
+    } else if (title === "Cash") {
+      // Cash remains VISIBLE (`hidden` untouched) with hard service-account protection + warning overlay
+      if (!hasHardWholeSheet) {
+        requests.push({
+          addProtectedRange: {
+            protectedRange: {
+              range: { sheetId },
+              description: `${PULSE_OUTBOUND_PROTECTION_PREFIX} tab (Cash) — outbound from Pulse`,
+              warningOnly: false,
+              editors: { users: editors },
+            },
+          },
+        });
+        added.push("hard_whole_sheet");
+      }
+      if (!hasWarn) {
+        requests.push({
+          addProtectedRange: {
+            protectedRange: {
+              range: {
+                sheetId,
+                startRowIndex: 0,
+                endRowIndex: Math.min(80, Math.max(1, rowCount - 1)),
+                startColumnIndex: 0,
+                endColumnIndex: Math.min(54, Math.max(1, colCount - 1)),
+              },
+              description: `${PULSE_OUTBOUND_PROTECTION_PREFIX} tab (Cash) — managed in Pulse; edits here are not synced back`,
               warningOnly: true,
             },
           },

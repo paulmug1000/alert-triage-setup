@@ -1,0 +1,1479 @@
+/**
+ * ============================================================================
+ * COMPOSABLE CASH ADJUSTMENTS SERVICE (`services/cashAdjustmentsService.js`)
+ * ============================================================================
+ * Full lifecycle CRUD, legacy cell auto-promotion, deterministic compilation
+ * into `pulse_cash_adjustments` (coexisting with `pulse_tax_bills`), and
+ * client-safe projection for `/api/portal/cash`.
+ *
+ * Pre-`0056` cutover safe: when Migration 0056 has not yet been applied in
+ * Supabase, read paths degrade cleanly to synthesizing legacy
+ * `pulse_cash_adjustments` and `pulse_tax_bills` rows with zero errors.
+ *
+ * Strictly zero `sheetsClient` / `googleapis` imports and strictly server-only.
+ * ============================================================================
+ */
+
+import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { memoryCache, invalidatePmaClientCache } from "./cacheService.js";
+import { redisClient } from "./redisClient.js";
+import { logPmaActivity } from "./pmaLogger.js";
+import {
+  resolveSupabaseSheetContext,
+  commitDirectRelationalProjectionToEngine_,
+} from "./masterEngineService.js";
+import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
+import { checkTaxBillsSchemaStatus } from "./taxBillsSchemaStatus.js";
+import { checkPhase8efSchemaStatus } from "./phase8BridgeLayoutService.js";
+import { checkPhase9FoundationSchemaStatus } from "./tenantKeyInfoService.js";
+import { computeExpectedCashAdjustmentsForTaxType } from "./taxBillsService.js";
+import { extractSheetIdFromUrl } from "./sheetUtils.js";
+import { unwrapSheetId } from "./sheetTokenService.js";
+import {
+  checkCashAdjustmentsSchemaStatus,
+  isMissingCashAdjustmentsSchemaError,
+} from "./cashAdjustmentsSchemaStatus.js";
+import {
+  CASH_COMPOSABLE_CATEGORIES,
+  YM_RE,
+  round2,
+  resolveComposableCategoryMeta,
+  compileCategoryMonthProjection,
+  generateScheduleMonths,
+  parseLegacyCashAdjustmentRowToVirtualItem,
+  normalizePortalAdjustmentItem_,
+  sanitizeNoteLineText_,
+  isPrototypeKey_,
+} from "./cashAdjustmentsCompiler.js";
+
+if (typeof window !== "undefined") {
+  throw new Error(
+    "SECURITY VIOLATION: services/cashAdjustmentsService.js must never run in browser code."
+  );
+}
+
+const MAX_ABS_AMOUNT = 100_000_000_000;
+const VALID_SCOPES = new Set(["both", "excl_only", "incl_only"]);
+const VALID_EFFECT_MODES = new Set(["delta", "pin_total", "recon_pin", "formula"]);
+const VALID_FREQUENCIES = new Set(["once", "monthly", "quarterly", "annual"]);
+
+const COMPOSABLE_ROW_NUMS = CASH_COMPOSABLE_CATEGORIES.flatMap((c) => [
+  c.primaryAdjRow,
+  c.secondaryAdjRow,
+]);
+
+function assertFiniteBoundedAmount_(val, fieldLabel = "Amount") {
+  if (val === null || val === undefined || val === "") {
+    throw new Error(`${fieldLabel} must be a valid finite number.`);
+  }
+  const n = typeof val === "number" ? val : parseFloat(String(val).replace(/[£$€,\s]/g, ""));
+  if (!Number.isFinite(n) || Math.abs(n) > MAX_ABS_AMOUNT) {
+    throw new Error(`${fieldLabel} must be a valid finite number within allowed bounds.`);
+  }
+  return round2(n);
+}
+
+function assertValidYm_(ym, fieldLabel = "Month") {
+  const clean = String(ym || "").trim();
+  if (!YM_RE.test(clean)) {
+    throw new Error(`${fieldLabel} must be in YYYY-MM format.`);
+  }
+  const m = Number(clean.slice(5, 7));
+  if (m < 1 || m > 12) {
+    throw new Error(`${fieldLabel} must be a valid calendar month.`);
+  }
+  return clean;
+}
+
+function assertValidCategory_(targetRowKeyOrAlias) {
+  const meta = resolveComposableCategoryMeta(targetRowKeyOrAlias);
+  if (!meta) {
+    throw new Error("Invalid cashflow category.");
+  }
+  return meta;
+}
+
+function normalizeScope_(scope) {
+  const clean = String(scope || "both").trim().toLowerCase();
+  return VALID_SCOPES.has(clean) ? clean : "both";
+}
+
+function sanitizeTitle_(raw, fallback = "Forecast adjustment") {
+  const s = sanitizeNoteLineText_(raw || "", 120);
+  return s || fallback;
+}
+
+function sanitizeClientNote_(raw) {
+  return sanitizeNoteLineText_(raw || "", 500);
+}
+
+function sanitizeInternalNote_(raw) {
+  const s = String(raw ?? "").replace(/\r\n/g, "\n").trim();
+  return s.slice(0, 1000);
+}
+
+async function resolveContextStrict_({ clientId = "", clientName = "", clientSheetId = "" }) {
+  const cleanSheetId = clientSheetId
+    ? unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || String(clientSheetId).trim())
+    : "";
+  const sbCtx = await resolveSupabaseSheetContext({
+    clientId: String(clientId || "").trim(),
+    spreadsheetId: cleanSheetId,
+    clientName: String(clientName || "").trim(),
+  }).catch(() => null);
+  if (!sbCtx?.clientId) {
+    throw new Error("Client could not be resolved.");
+  }
+  return sbCtx;
+}
+
+async function loadFyCalendars_(supabase, clientId) {
+  const tki = await loadTenantKeyInfo(clientId, { supabase }).catch(() => null);
+  let fyCalendar = tki?.fyCalendar || null;
+  let bridgeFyCalendar = tki?.bridgeFyCalendar || null;
+  if (!fyCalendar && tki?.fy_start_date) {
+    try {
+      fyCalendar = computeFyCalendar(tki.fy_start_date);
+    } catch {
+      fyCalendar = null;
+    }
+  }
+  if (!bridgeFyCalendar && fyCalendar) {
+    bridgeFyCalendar = fyCalendar;
+  }
+  return { tki, fyCalendar, bridgeFyCalendar };
+}
+
+function buildYmColLookups_(fyCalendar, bridgeFyCalendar) {
+  const pulseMonths = Array.isArray(fyCalendar?.months) ? fyCalendar.months : [];
+  const bridgeMonths = Array.isArray(bridgeFyCalendar?.months)
+    ? bridgeFyCalendar.months
+    : pulseMonths.slice(0, 36);
+  const bridgeYmToColIdx = new Map();
+  for (let i = 0; i < Math.min(36, bridgeMonths.length); i++) {
+    if (bridgeMonths[i]?.ym) bridgeYmToColIdx.set(bridgeMonths[i].ym, i + 1);
+  }
+  const pulseYmToColIdx = new Map();
+  for (let i = 0; i < Math.min(240, pulseMonths.length); i++) {
+    if (pulseMonths[i]?.ym) pulseYmToColIdx.set(pulseMonths[i].ym, i + 1);
+  }
+  return { bridgeYmToColIdx, pulseYmToColIdx };
+}
+
+async function fetchRawCashAdjustmentsRows_(supabase, clientId, { includeTaxCols = false } = {}) {
+  const cols = includeTaxCols
+    ? "id, client_id, client_name, sheet_row_num, sheet_col_idx, section_key, semantic_line_key, period_ym, line_key, numeric_value, raw_value, formula, semantic_formula, cell_note, managed_by_tax_bills, managed_tax_bill_ids"
+    : "id, client_id, client_name, sheet_row_num, sheet_col_idx, period_ym, line_key, numeric_value, raw_value, formula, cell_note";
+  const { data, error } = await supabase
+    .from("pulse_cash_adjustments")
+    .select(cols)
+    .eq("client_id", clientId)
+    .in("sheet_row_num", COMPOSABLE_ROW_NUMS)
+    .limit(5000);
+  if (error) throw new Error(`Failed loading cash adjustments: ${error.message}`);
+  return Array.isArray(data) ? data : [];
+}
+
+async function fetchTaxBillRowsSafe_(supabase, clientId) {
+  const tbStatus = await checkTaxBillsSchemaStatus(supabase);
+  if (!tbStatus.taxBillsTableReady) return { tbStatus, rows: [] };
+  const { data, error } = await supabase
+    .from("pulse_tax_bills")
+    .select("*")
+    .eq("client_id", clientId)
+    .limit(500);
+  if (error) return { tbStatus, rows: [] };
+  return { tbStatus, rows: Array.isArray(data) ? data : [] };
+}
+
+function normalizeDbItem_(row) {
+  const meta = resolveComposableCategoryMeta(row.target_row_key);
+  return {
+    id: row.id,
+    clientId: row.client_id,
+    scheduleId: row.schedule_id || null,
+    targetRowKey: row.target_row_key,
+    target_row_key: row.target_row_key,
+    categoryKey: meta?.categoryKey || "",
+    categoryLabel: meta?.label || row.target_row_key,
+    periodYm: row.period_ym,
+    period_ym: row.period_ym,
+    pipelineScope: row.pipeline_scope || "both",
+    pipeline_scope: row.pipeline_scope || "both",
+    effectMode: row.effect_mode || "delta",
+    effect_mode: row.effect_mode || "delta",
+    sourceKind: row.source_kind || "manual",
+    source_kind: row.source_kind || "manual",
+    legRole: row.leg_role || null,
+    leg_role: row.leg_role || null,
+    amount: round2(row.amount ?? 0),
+    formulaExpr: row.formula_expr || "",
+    formula_expr: row.formula_expr || "",
+    semanticFormula: row.semantic_formula || "",
+    semantic_formula: row.semantic_formula || "",
+    title: row.title || "Forecast adjustment",
+    clientNote: row.client_note || "",
+    client_note: row.client_note || "",
+    internalNote: row.internal_note || "",
+    internal_note: row.internal_note || "",
+    isActive: row.is_active !== false,
+    is_active: row.is_active !== false,
+    sortOrder: Number(row.sort_order) || 0,
+    sort_order: Number(row.sort_order) || 0,
+    createdBy: row.created_by || "",
+    updatedBy: row.updated_by || "",
+    createdAt: row.created_at || null,
+    updatedAt: row.updated_at || null,
+  };
+}
+
+function normalizeDbSchedule_(row) {
+  const meta = resolveComposableCategoryMeta(row.target_row_key);
+  return {
+    id: row.id,
+    clientId: row.client_id,
+    scheduleType: row.schedule_type,
+    targetRowKey: row.target_row_key,
+    categoryKey: meta?.categoryKey || "",
+    categoryLabel: meta?.label || row.target_row_key,
+    title: row.title || "Adjustment schedule",
+    pipelineScope: row.pipeline_scope || "both",
+    frequency: row.frequency || "monthly",
+    startYm: row.start_ym,
+    endYm: row.end_ym || "",
+    defaultAmount: round2(row.default_amount ?? 0),
+    totalAmount: row.total_amount !== null && row.total_amount !== undefined ? round2(row.total_amount) : null,
+    clientNote: row.client_note || "",
+    internalNote: row.internal_note || "",
+    isActive: row.is_active !== false,
+    metadata: row.metadata && typeof row.metadata === "object" ? row.metadata : {},
+    createdBy: row.created_by || "",
+    updatedBy: row.updated_by || "",
+    createdAt: row.created_at || null,
+    updatedAt: row.updated_at || null,
+  };
+}
+
+function synthesizeTaxBillItems_(taxBillRows = []) {
+  const out = [];
+  for (const b of taxBillRows) {
+    if (!b || b.cashflow_mode === "transfers_pot_only") continue;
+    const isVat = b.tax_type === "vat";
+    const targetRowKey = isVat ? "vat_adjustment" : "corporation_tax_adjustment";
+    const categoryKey = isVat ? "vatCash" : "taxCash";
+    const typeLabel = isVat ? "VAT" : "Corporation tax";
+    const sched =
+      b.cashflow_mode === "transfers_rebalance"
+        ? Array.isArray(b.rebalance_schedule)
+          ? b.rebalance_schedule
+          : []
+        : Array.isArray(b.payment_schedule) && b.payment_schedule.length > 0
+          ? b.payment_schedule
+          : [{ payment_ym: b.default_due_ym, amount: Number(b.actual_amount) || 0 }];
+    for (let i = 0; i < sched.length; i++) {
+      const entry = sched[i];
+      const ym = String(entry?.payment_ym || "").trim();
+      if (!YM_RE.test(ym)) continue;
+      // Cash convention: positive tax payable => negative cash impact
+      const cashImpact = round2(-(Number(entry?.amount) || 0));
+      const periodLbl = b.period_label || b.period_key || "";
+      const title =
+        b.cashflow_mode === "transfers_rebalance"
+          ? `Tax pot rebalance (${typeLabel}, ${periodLbl})`
+          : sched.length > 1
+            ? `Confirmed ${typeLabel} instalment ${i + 1} of ${sched.length} (${periodLbl})`
+            : `Confirmed ${typeLabel} bill (${periodLbl})`;
+      out.push({
+        id: `taxbill_${b.id}_${i}`,
+        taxBillId: b.id,
+        taxType: b.tax_type,
+        periodKey: b.period_key,
+        targetRowKey,
+        categoryKey,
+        categoryLabel: typeLabel,
+        periodYm: ym,
+        pipelineScope: "both",
+        effectMode: b.cashflow_mode === "transfers_rebalance" ? "delta" : "pin_total",
+        sourceKind: "tax_bill",
+        legRole: sched.length > 1 ? "instalment" : null,
+        amount: cashImpact,
+        title,
+        clientNote: String(entry?.note || b.notes || "").trim(),
+        internalNote: [b.source ? `Source: ${b.source}` : "", b.reference ? `Ref: ${b.reference}` : ""]
+          .filter(Boolean)
+          .join(" • "),
+        isActive: true,
+        readOnlyInAdjustments: true,
+        sortOrder: -100 + i,
+      });
+    }
+  }
+  return out;
+}
+
+function synthesizeLegacyRows_(rawCashAdjs = [], coveredPrimaryPairs = new Set()) {
+  const out = [];
+  const primByKey = new Map();
+  const secByKey = new Map();
+
+  for (const adj of rawCashAdjs) {
+    if (!adj || adj.managed_by_tax_bills === true) continue;
+    const rn = Number(adj.sheet_row_num);
+    const meta = resolveComposableCategoryMeta(rn);
+    if (!meta) continue;
+    const ym = String(adj.period_ym || "").trim();
+    if (!YM_RE.test(ym)) continue;
+    const pairKey = `${meta.targetRowKey}::${ym}`;
+    if (coveredPrimaryPairs.has(pairKey)) continue;
+    if (rn === meta.primaryAdjRow) {
+      primByKey.set(pairKey, adj);
+    } else if (rn === meta.secondaryAdjRow) {
+      secByKey.set(pairKey, adj);
+    }
+  }
+
+  for (const [pairKey, pAdj] of primByKey.entries()) {
+    const sAdj = secByKey.get(pairKey);
+    const pVirt = parseLegacyCashAdjustmentRowToVirtualItem(pAdj, {
+      pipelineScope: sAdj ? "excl_only" : "both",
+    });
+    if (pVirt) out.push(pVirt);
+    if (sAdj) {
+      const sVirt = parseLegacyCashAdjustmentRowToVirtualItem(sAdj, { pipelineScope: "incl_only" });
+      if (sVirt) out.push(sVirt);
+      secByKey.delete(pairKey);
+    }
+  }
+
+  for (const sAdj of secByKey.values()) {
+    const sVirt = parseLegacyCashAdjustmentRowToVirtualItem(sAdj, { pipelineScope: "incl_only" });
+    if (sVirt) out.push(sVirt);
+  }
+
+  return out;
+}
+
+/**
+ * Loads all composable cashflow adjustment items, schedules, legacy cell
+ * syntheses, and confirmed tax-bill entries for a client.
+ */
+export async function listClientCashAdjustments({
+  supabase = null,
+  clientId = "",
+  clientName = "",
+  clientSheetId = "",
+} = {}) {
+  if (!isSupabaseConfigured()) {
+    return {
+      schemaReady: false,
+      clientId: "",
+      clientName: "",
+      items: [],
+      schedules: [],
+      categories: CASH_COMPOSABLE_CATEGORIES,
+    };
+  }
+  const sb = supabase || getSupabaseAdmin();
+  const sbCtx = clientId
+    ? { clientId, clientName }
+    : await resolveContextStrict_({ clientId, clientName, clientSheetId });
+
+  const [schemaStatus, { tbStatus, rows: taxBillRows }] = await Promise.all([
+    checkCashAdjustmentsSchemaStatus(sb),
+    fetchTaxBillRowsSafe_(sb, sbCtx.clientId),
+  ]);
+
+  let dbSchedules = [];
+  let dbItems = [];
+  let rawCashAdjs = [];
+
+  const fetches = [
+    fetchRawCashAdjustmentsRows_(sb, sbCtx.clientId, { includeTaxCols: tbStatus.cashManagedColsReady }),
+  ];
+  if (schemaStatus.schedulesTableReady) {
+    fetches.push(
+      sb
+        .from("pulse_cash_adjustment_schedules")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .order("created_at", { ascending: false })
+        .limit(1000)
+    );
+  }
+  if (schemaStatus.itemsTableReady) {
+    fetches.push(
+      sb
+        .from("pulse_cash_adjustment_items")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .order("period_ym", { ascending: true })
+        .order("sort_order", { ascending: true })
+        .order("created_at", { ascending: true })
+        .limit(5000)
+    );
+  }
+
+  const results = await Promise.all(fetches);
+  rawCashAdjs = results[0] || [];
+  let idx = 1;
+  if (schemaStatus.schedulesTableReady) {
+    const sRes = results[idx++];
+    if (!sRes?.error && Array.isArray(sRes?.data)) {
+      dbSchedules = sRes.data.map(normalizeDbSchedule_);
+    } else if (sRes?.error && !isMissingCashAdjustmentsSchemaError(sRes.error)) {
+      throw new Error(`Failed loading cash adjustment schedules: ${sRes.error.message}`);
+    }
+  }
+  if (schemaStatus.itemsTableReady) {
+    const iRes = results[idx++];
+    if (!iRes?.error && Array.isArray(iRes?.data)) {
+      dbItems = iRes.data.map(normalizeDbItem_);
+    } else if (iRes?.error && !isMissingCashAdjustmentsSchemaError(iRes.error)) {
+      throw new Error(`Failed loading cash adjustment items: ${iRes.error.message}`);
+    }
+  }
+
+  const coveredPairs = new Set();
+  for (const it of dbItems) {
+    coveredPairs.add(`${it.targetRowKey}::${it.periodYm}`);
+  }
+
+  const virtualLegacy = synthesizeLegacyRows_(rawCashAdjs, coveredPairs);
+  const virtualTaxBills = synthesizeTaxBillItems_(taxBillRows);
+
+  const items = [...virtualTaxBills, ...dbItems, ...virtualLegacy].sort((a, b) => {
+    const ymCmp = String(a.periodYm || "").localeCompare(String(b.periodYm || ""));
+    if (ymCmp !== 0) return ymCmp;
+    const catCmp = String(a.categoryLabel || "").localeCompare(String(b.categoryLabel || ""));
+    if (catCmp !== 0) return catCmp;
+    return (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0);
+  });
+
+  return {
+    schemaReady: schemaStatus.schemaReady,
+    clientId: sbCtx.clientId,
+    clientName: sbCtx.clientName || clientName || "",
+    items,
+    schedules: dbSchedules,
+    categories: CASH_COMPOSABLE_CATEGORIES,
+  };
+}
+
+/**
+ * Builds the coordinate-free, client-safe itemized adjustment map attached to
+ * `/api/portal/cash`:
+ *   `{ [periodYm]: { [categoryKey]: [ { id, title, amount, effectMode, sourceKind, pipelineScope, legRole, scheduleId, targetRowKey, categoryKey, clientNote } ] } }`
+ *
+ * Excludes `internalNote`, `formulaExpr`, `sheetRow`, and `colLetter` so this
+ * payload is completely safe for shared `portal_cash_*` caching.
+ */
+export async function buildPortalAdjustmentItemsByMonth(supabase, clientId) {
+  const empty = Object.create(null);
+  if (!supabase || !clientId) return empty;
+  try {
+    const { items } = await listClientCashAdjustments({ supabase, clientId });
+    const byYm = Object.create(null);
+    for (const it of items || []) {
+      if (!it || it.isActive === false) continue;
+      const ym = String(it.periodYm || "").trim();
+      const catKey = String(it.categoryKey || "").trim();
+      if (!YM_RE.test(ym) || !catKey || isPrototypeKey_(ym) || isPrototypeKey_(catKey)) continue;
+      const safeItem = normalizePortalAdjustmentItem_(it);
+      if (!safeItem) continue;
+      if (!byYm[ym]) byYm[ym] = Object.create(null);
+      if (!byYm[ym][catKey]) byYm[ym][catKey] = [];
+      byYm[ym][catKey].push(safeItem);
+    }
+    return byYm;
+  } catch {
+    return empty;
+  }
+}
+
+/**
+ * Promotes any unmigrated legacy `pulse_cash_adjustments` row on
+ * `(targetRowKey, periodYm)` into real `pulse_cash_adjustment_items` row(s)
+ * before adding/editing items on that cell, ensuring zero silent clobbering.
+ */
+async function ensureLegacyCellPromoted_(supabase, sbCtx, targetRowKey, periodYm, userEmail = "") {
+  const meta = resolveComposableCategoryMeta(targetRowKey);
+  if (!meta) return;
+
+  const { data: existingItems, error: exErr } = await supabase
+    .from("pulse_cash_adjustment_items")
+    .select("id")
+    .eq("client_id", sbCtx.clientId)
+    .eq("target_row_key", meta.targetRowKey)
+    .eq("period_ym", periodYm)
+    .limit(1);
+  if (exErr) throw new Error(`Failed checking existing cash adjustment items: ${exErr.message}`);
+  if (Array.isArray(existingItems) && existingItems.length > 0) return;
+
+  const tbStatus = await checkTaxBillsSchemaStatus(supabase);
+  const cols = tbStatus.cashManagedColsReady
+    ? "id, sheet_row_num, sheet_col_idx, period_ym, numeric_value, raw_value, formula, semantic_formula, cell_note, managed_by_tax_bills"
+    : "id, sheet_row_num, sheet_col_idx, period_ym, numeric_value, raw_value, formula, cell_note";
+  const { data: rawRows, error: rErr } = await supabase
+    .from("pulse_cash_adjustments")
+    .select(cols)
+    .eq("client_id", sbCtx.clientId)
+    .eq("period_ym", periodYm)
+    .in("sheet_row_num", [meta.primaryAdjRow, meta.secondaryAdjRow])
+    .limit(10);
+  if (rErr) throw new Error(`Failed checking legacy cash adjustments: ${rErr.message}`);
+
+  const legacyVirt = synthesizeLegacyRows_(rawRows || [], new Set());
+  if (legacyVirt.length === 0) return;
+
+  const toInsert = legacyVirt.map((v, idx) => ({
+    client_id: sbCtx.clientId,
+    client_name: sbCtx.clientName || "",
+    schedule_id: null,
+    target_row_key: meta.targetRowKey,
+    period_ym: periodYm,
+    pipeline_scope: v.pipelineScope || "both",
+    effect_mode: v.effectMode || "delta",
+    source_kind: "legacy_backfill",
+    leg_role: null,
+    amount: round2(v.amount ?? 0),
+    formula_expr: v.formulaExpr || "",
+    semantic_formula: v.semanticFormula || "",
+    title: sanitizeTitle_(v.title, "Existing forecast adjustment"),
+    client_note: sanitizeClientNote_(v.clientNote || ""),
+    internal_note: "",
+    is_active: true,
+    sort_order: idx,
+    created_by: userEmail || "system",
+    updated_by: userEmail || "system",
+  }));
+
+  const { error: insErr } = await supabase.from("pulse_cash_adjustment_items").insert(toInsert);
+  if (insErr) throw new Error(`Failed promoting existing cash adjustment: ${insErr.message}`);
+}
+
+/**
+ * Recompiles one or more `(targetRowKey, periodYm)` pairs from
+ * `pulse_cash_adjustment_items` + `pulse_tax_bills` into `pulse_cash_adjustments`,
+ * commits the pure-relational recalculation + outbound Sheet Bridge sync, and
+ * invalidates PMA + Portal caches.
+ */
+export async function recompileClientCashCells({
+  supabase,
+  sbCtx,
+  pairs = [],
+  commitEngine = true,
+} = {}) {
+  const uniquePairs = [];
+  const seen = new Set();
+  for (const p of pairs || []) {
+    const meta = resolveComposableCategoryMeta(p?.targetRowKey);
+    const ym = String(p?.periodYm || "").trim();
+    if (!meta || !YM_RE.test(ym)) continue;
+    const k = `${meta.targetRowKey}::${ym}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    uniquePairs.push({ targetRowKey: meta.targetRowKey, periodYm: ym, meta });
+  }
+  if (uniquePairs.length === 0) return { changedCount: 0 };
+
+  const [
+    { tki, fyCalendar, bridgeFyCalendar },
+    { tbStatus, rows: taxBillRows },
+    schema8ef,
+    schema9,
+  ] = await Promise.all([
+    loadFyCalendars_(supabase, sbCtx.clientId),
+    fetchTaxBillRowsSafe_(supabase, sbCtx.clientId),
+    checkPhase8efSchemaStatus(),
+    checkPhase9FoundationSchemaStatus({ supabase }),
+  ]);
+
+  const { bridgeYmToColIdx, pulseYmToColIdx } = buildYmColLookups_(fyCalendar, bridgeFyCalendar);
+  const currencySymbol = String(tki?.currency_symbol || "£").trim() || "£";
+  const isTransfersMode = String(tki?.tax_payment_method || "Standard")
+    .trim()
+    .toLowerCase()
+    .startsWith("transfer");
+
+  const affectedRowNums = [
+    ...new Set(uniquePairs.flatMap((p) => [p.meta.primaryAdjRow, p.meta.secondaryAdjRow])),
+  ];
+  const affectedYms = [...new Set(uniquePairs.map((p) => p.periodYm))];
+  const affectedTargetKeys = [...new Set(uniquePairs.map((p) => p.targetRowKey))];
+
+  const [itemsRes, existingAdjRes] = await Promise.all([
+    supabase
+      .from("pulse_cash_adjustment_items")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .in("target_row_key", affectedTargetKeys)
+      .in("period_ym", affectedYms)
+      .limit(5000),
+    supabase
+      .from("pulse_cash_adjustments")
+      .select(
+        tbStatus.cashManagedColsReady
+          ? "id, sheet_row_num, sheet_col_idx, period_ym, line_key, semantic_line_key, section_key, managed_by_tax_bills, managed_tax_bill_ids"
+          : "id, sheet_row_num, sheet_col_idx, period_ym, line_key"
+      )
+      .eq("client_id", sbCtx.clientId)
+      .in("sheet_row_num", affectedRowNums)
+      .in("period_ym", affectedYms)
+      .limit(2000),
+  ]);
+
+  if (itemsRes.error) throw new Error(`Failed loading items for compile: ${itemsRes.error.message}`);
+  if (existingAdjRes.error) throw new Error(`Failed loading cash adjustments for compile: ${existingAdjRes.error.message}`);
+
+  const allItems = itemsRes.data || [];
+  const existingAdjs = existingAdjRes.data || [];
+
+  const itemsByPair = new Map();
+  for (const it of allItems) {
+    const k = `${it.target_row_key}::${it.period_ym}`;
+    if (!itemsByPair.has(k)) itemsByPair.set(k, []);
+    itemsByPair.get(k).push(it);
+  }
+  const adjByRowYm = new Map();
+  for (const ex of existingAdjs) {
+    adjByRowYm.set(`${Number(ex.sheet_row_num)}::${String(ex.period_ym || "").trim()}`, ex);
+  }
+
+  // Compute tax bill plans only if VAT or Corp Tax rows are touched
+  const needsVatPlan = affectedTargetKeys.includes("vat_adjustment") && taxBillRows.length > 0;
+  const needsCtPlan = affectedTargetKeys.includes("corporation_tax_adjustment") && taxBillRows.length > 0;
+  const vatPlan = needsVatPlan
+    ? computeExpectedCashAdjustmentsForTaxType({
+        taxType: "vat",
+        bills: taxBillRows,
+        isTransfersMode,
+        fyCalendar,
+        bridgeFyCalendar,
+        existingAdjustments: existingAdjs,
+      })
+    : null;
+  const ctPlan = needsCtPlan
+    ? computeExpectedCashAdjustmentsForTaxType({
+        taxType: "corp_tax",
+        bills: taxBillRows,
+        isTransfersMode,
+        fyCalendar,
+        bridgeFyCalendar,
+        existingAdjustments: existingAdjs,
+      })
+    : null;
+
+  const toUpsert = [];
+  const toInsert = [];
+  const toDeleteIds = [];
+
+  const queueProjection = (rowNum, periodYm, proj) => {
+    const ex = adjByRowYm.get(`${rowNum}::${periodYm}`);
+    if (!proj) {
+      if (ex?.id) toDeleteIds.push(ex.id);
+      return;
+    }
+    const rec = {
+      client_id: sbCtx.clientId,
+      client_name: sbCtx.clientName || "",
+      sheet_row_num: proj.sheet_row_num,
+      sheet_col_idx: proj.sheet_col_idx,
+      period_ym: proj.period_ym,
+      line_key: ex?.line_key || proj.line_key,
+      ...(schema8ef?.cashReady
+        ? { section_key: proj.section_key, semantic_line_key: ex?.semantic_line_key || proj.semantic_line_key }
+        : {}),
+      formula: proj.formula,
+      ...(schema9?.cashSemanticFormulaReady ? { semantic_formula: proj.semantic_formula } : {}),
+      numeric_value: proj.numeric_value,
+      raw_value: proj.raw_value,
+      cell_note: proj.cell_note,
+      ...(tbStatus.cashManagedColsReady
+        ? {
+            managed_by_tax_bills: Boolean(proj.managed_by_tax_bills),
+            managed_tax_bill_ids: Array.isArray(proj.managed_tax_bill_ids)
+              ? proj.managed_tax_bill_ids
+              : [],
+          }
+        : {}),
+    };
+    if (ex?.id) toUpsert.push({ id: ex.id, ...rec });
+    else toInsert.push(rec);
+  };
+
+  for (const { targetRowKey, periodYm, meta } of uniquePairs) {
+    const pairItems = itemsByPair.get(`${targetRowKey}::${periodYm}`) || [];
+    const taxBillDesired =
+      targetRowKey === "vat_adjustment"
+        ? vatPlan?.desiredByYm?.get(periodYm) || null
+        : targetRowKey === "corporation_tax_adjustment"
+          ? ctPlan?.desiredByYm?.get(periodYm) || null
+          : null;
+
+    const compiled = compileCategoryMonthProjection({
+      targetRowKey,
+      periodYm,
+      activeItems: pairItems,
+      taxBillDesired,
+      bridgeColIdx: bridgeYmToColIdx.get(periodYm) ?? null,
+      pulseColIdx: pulseYmToColIdx.get(periodYm) ?? null,
+      currencySymbol,
+    });
+
+    queueProjection(meta.primaryAdjRow, periodYm, compiled.primary);
+    queueProjection(meta.secondaryAdjRow, periodYm, compiled.secondary);
+  }
+
+  if (toDeleteIds.length > 0) {
+    const { error } = await supabase
+      .from("pulse_cash_adjustments")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .in("id", toDeleteIds);
+    if (error) throw new Error(`Failed clearing compiled cash adjustments: ${error.message}`);
+  }
+  if (toUpsert.length > 0) {
+    const { error } = await supabase
+      .from("pulse_cash_adjustments")
+      .upsert(toUpsert, { onConflict: "id" });
+    if (error) throw new Error(`Failed updating compiled cash adjustments: ${error.message}`);
+  }
+  if (toInsert.length > 0) {
+    const { error } = await supabase.from("pulse_cash_adjustments").insert(toInsert);
+    if (error) throw new Error(`Failed inserting compiled cash adjustments: ${error.message}`);
+  }
+
+  if (commitEngine) {
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Cash"], {
+      notesChangedTabs: ["Cash"],
+      allowClearAllNotesTabs: ["Cash"],
+      skipPrimaryRelationalInputsSync: true,
+      deferComparisonRecompute: true,
+    });
+
+    const resolvedCleanId = unwrapSheetId(sbCtx.clientSheetId || "");
+    if (resolvedCleanId) {
+      const cacheKey = `pma_cash_${resolvedCleanId}`;
+      memoryCache.del(cacheKey);
+      if (redisClient?.isOpen) await redisClient.del(cacheKey).catch(() => {});
+    }
+    await invalidatePmaClientCache(resolvedCleanId || sbCtx.clientId, sbCtx.masterSheetId, [
+      "cash",
+      "views",
+      "dashboard",
+    ]).catch(() => {});
+  }
+
+  return {
+    changedCount: toDeleteIds.length + toUpsert.length + toInsert.length,
+  };
+}
+
+async function assertSchemaReady_(supabase) {
+  const status = await checkCashAdjustmentsSchemaStatus(supabase);
+  if (!status.schemaReady) {
+    throw new Error(
+      "Composable cash adjustments database migration (0056) has not been applied yet."
+    );
+  }
+}
+
+async function ensureSingleActivePinConstraint_(
+  supabase,
+  clientId,
+  targetRowKey,
+  periodYm,
+  excludeItemId = null
+) {
+  let q = supabase
+    .from("pulse_cash_adjustment_items")
+    .select("id, title, effect_mode")
+    .eq("client_id", clientId)
+    .eq("target_row_key", targetRowKey)
+    .eq("period_ym", periodYm)
+    .eq("is_active", true)
+    .in("effect_mode", ["pin_total", "recon_pin"])
+    .limit(5);
+  if (excludeItemId) {
+    q = q.neq("id", excludeItemId);
+  }
+  const { data } = await q;
+  if (Array.isArray(data) && data.length > 0) {
+    throw new Error(
+      `Only one active pinned total is allowed per category and month. Edit or disable "${data[0].title}" first.`
+    );
+  }
+}
+
+function logCashAdjActivity_(sbCtx, userEmail, action, summary, details = {}) {
+  logPmaActivity(null, {
+    clientName: sbCtx.clientName || "Client",
+    category: "CASHFLOW",
+    action,
+    summary,
+    details,
+    userEmail: userEmail || "PMA User",
+  }).catch(() => {});
+}
+
+// ============================================================================
+// MUTATIONS
+// ============================================================================
+
+export async function saveOneOffCashAdjustment({
+  clientId = "",
+  clientName = "",
+  clientSheetId = "",
+  payload = {},
+  userEmail = "",
+} = {}) {
+  if (!isSupabaseConfigured()) throw new Error("Database is not configured.");
+  const supabase = getSupabaseAdmin();
+  await assertSchemaReady_(supabase);
+  const sbCtx = await resolveContextStrict_({ clientId, clientName, clientSheetId });
+
+  const meta = assertValidCategory_(payload.targetRowKey || payload.categoryKey);
+  const periodYm = assertValidYm_(payload.periodYm || payload.monthKey, "Month");
+  const effectMode = VALID_EFFECT_MODES.has(String(payload.effectMode || "delta"))
+    ? String(payload.effectMode || "delta")
+    : "delta";
+  const amount = assertFiniteBoundedAmount_(payload.amount, "Amount");
+  const pipelineScope = normalizeScope_(payload.pipelineScope);
+  const title = sanitizeTitle_(payload.title, `${meta.label} adjustment`);
+  const clientNote = sanitizeClientNote_(payload.clientNote);
+  const internalNote = sanitizeInternalNote_(payload.internalNote);
+  const isActive = payload.isActive !== false;
+  const rawId = String(payload.id || "").trim();
+  const isLegacyId = rawId.startsWith("legacy_");
+  const existingDbId = rawId && !isLegacyId ? rawId : "";
+
+  const affectedPairs = [{ targetRowKey: meta.targetRowKey, periodYm }];
+
+  // Promote any unmigrated legacy cell before inserting a new item
+  if (!existingDbId && !isLegacyId) {
+    await ensureLegacyCellPromoted_(supabase, sbCtx, meta.targetRowKey, periodYm, userEmail);
+  }
+
+  let savedRow = null;
+  if (existingDbId) {
+    const { data: prev, error: prevErr } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", existingDbId)
+      .maybeSingle();
+    if (prevErr) throw new Error(`Failed loading adjustment: ${prevErr.message}`);
+    if (!prev?.id) throw new Error("Adjustment not found.");
+
+    if (isActive && (effectMode === "pin_total" || effectMode === "recon_pin")) {
+      await ensureSingleActivePinConstraint_(
+        supabase,
+        sbCtx.clientId,
+        meta.targetRowKey,
+        periodYm,
+        prev.id
+      );
+    }
+
+    affectedPairs.push({ targetRowKey: prev.target_row_key, periodYm: prev.period_ym });
+
+    const { data: upd, error: updErr } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .update({
+        target_row_key: meta.targetRowKey,
+        period_ym: periodYm,
+        pipeline_scope: pipelineScope,
+        effect_mode: effectMode,
+        amount,
+        title,
+        client_note: clientNote,
+        internal_note: internalNote,
+        is_active: isActive,
+        updated_by: userEmail || "PMA User",
+      })
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", prev.id)
+      .select("*")
+      .single();
+    if (updErr) throw new Error(`Failed updating adjustment: ${updErr.message}`);
+    savedRow = upd;
+  } else {
+    if (isActive && (effectMode === "pin_total" || effectMode === "recon_pin")) {
+      await ensureSingleActivePinConstraint_(supabase, sbCtx.clientId, meta.targetRowKey, periodYm);
+    }
+    const { data: ins, error: insErr } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .insert({
+        client_id: sbCtx.clientId,
+        client_name: sbCtx.clientName || "",
+        schedule_id: null,
+        target_row_key: meta.targetRowKey,
+        period_ym: periodYm,
+        pipeline_scope: pipelineScope,
+        effect_mode: effectMode,
+        source_kind: "manual",
+        leg_role: null,
+        amount,
+        formula_expr: "",
+        semantic_formula: "",
+        title,
+        client_note: clientNote,
+        internal_note: internalNote,
+        is_active: isActive,
+        sort_order: 10,
+        created_by: userEmail || "PMA User",
+        updated_by: userEmail || "PMA User",
+      })
+      .select("*")
+      .single();
+    if (insErr) throw new Error(`Failed creating adjustment: ${insErr.message}`);
+    savedRow = ins;
+  }
+
+  await recompileClientCashCells({ supabase, sbCtx, pairs: affectedPairs });
+  logCashAdjActivity_(
+    sbCtx,
+    userEmail,
+    existingDbId ? "CASH_ADJUSTMENT_UPDATED" : "CASH_ADJUSTMENT_CREATED",
+    `${existingDbId ? "Updated" : "Added"} cashflow adjustment "${title}" (${meta.label}, ${periodYm})`,
+    { targetRowKey: meta.targetRowKey, periodYm, amount, effectMode }
+  );
+
+  return {
+    success: true,
+    item: normalizeDbItem_(savedRow),
+    ...(await listClientCashAdjustments({ supabase, clientId: sbCtx.clientId, clientName: sbCtx.clientName })),
+  };
+}
+
+export async function saveTimingShiftCashAdjustment({
+  clientId = "",
+  clientName = "",
+  clientSheetId = "",
+  payload = {},
+  userEmail = "",
+} = {}) {
+  if (!isSupabaseConfigured()) throw new Error("Database is not configured.");
+  const supabase = getSupabaseAdmin();
+  await assertSchemaReady_(supabase);
+  const sbCtx = await resolveContextStrict_({ clientId, clientName, clientSheetId });
+
+  const meta = assertValidCategory_(payload.targetRowKey || payload.categoryKey);
+  const fromYm = assertValidYm_(payload.fromYm, "Move from month");
+  const toYm = assertValidYm_(payload.toYm, "Move to month");
+  if (fromYm === toYm) {
+    throw new Error("Move from month and move to month must be different.");
+  }
+  const absAmount = Math.abs(assertFiniteBoundedAmount_(payload.amount, "Shift amount"));
+  if (absAmount < 0.01) {
+    throw new Error("Shift amount must be greater than zero.");
+  }
+  // `shiftDirection`: 'inflow' delays/moves cash receipt (from: -amt, to: +amt)
+  // `outflow` delays/moves cash payment (from: +amt, to: -amt)
+  const shiftDirection = String(payload.shiftDirection || meta.defaultDirection || "inflow").toLowerCase();
+  const fromAmount = shiftDirection === "outflow" ? round2(absAmount) : round2(-absAmount);
+  const toAmount = round2(-fromAmount);
+  const pipelineScope = normalizeScope_(payload.pipelineScope);
+  const title = sanitizeTitle_(payload.title, `${meta.label} timing shift`);
+  const clientNote = sanitizeClientNote_(payload.clientNote);
+  const internalNote = sanitizeInternalNote_(payload.internalNote);
+  const isActive = payload.isActive !== false;
+  const existingScheduleId = String(payload.scheduleId || "").trim();
+
+  const affectedPairs = [
+    { targetRowKey: meta.targetRowKey, periodYm: fromYm },
+    { targetRowKey: meta.targetRowKey, periodYm: toYm },
+  ];
+
+  // Auto-promote unmigrated legacy cells on both legs so nothing is overwritten
+  await ensureLegacyCellPromoted_(supabase, sbCtx, meta.targetRowKey, fromYm, userEmail);
+  await ensureLegacyCellPromoted_(supabase, sbCtx, meta.targetRowKey, toYm, userEmail);
+
+  let scheduleRow = null;
+  if (existingScheduleId) {
+    const { data: oldItems } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .select("id, target_row_key, period_ym")
+      .eq("client_id", sbCtx.clientId)
+      .eq("schedule_id", existingScheduleId);
+    for (const oi of oldItems || []) {
+      affectedPairs.push({ targetRowKey: oi.target_row_key, periodYm: oi.period_ym });
+    }
+    const { data: updSched, error: uErr } = await supabase
+      .from("pulse_cash_adjustment_schedules")
+      .update({
+        target_row_key: meta.targetRowKey,
+        title,
+        pipeline_scope: pipelineScope,
+        start_ym: fromYm,
+        end_ym: toYm,
+        default_amount: absAmount,
+        total_amount: 0,
+        client_note: clientNote,
+        internal_note: internalNote,
+        is_active: isActive,
+        metadata: { shiftDirection },
+        updated_by: userEmail || "PMA User",
+      })
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", existingScheduleId)
+      .select("*")
+      .single();
+    if (uErr) throw new Error(`Failed updating timing shift: ${uErr.message}`);
+    scheduleRow = updSched;
+
+    await supabase
+      .from("pulse_cash_adjustment_items")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("schedule_id", existingScheduleId);
+  } else {
+    const { data: insSched, error: sErr } = await supabase
+      .from("pulse_cash_adjustment_schedules")
+      .insert({
+        client_id: sbCtx.clientId,
+        client_name: sbCtx.clientName || "",
+        schedule_type: "timing_shift",
+        target_row_key: meta.targetRowKey,
+        title,
+        pipeline_scope: pipelineScope,
+        frequency: "once",
+        start_ym: fromYm,
+        end_ym: toYm,
+        default_amount: absAmount,
+        total_amount: 0,
+        client_note: clientNote,
+        internal_note: internalNote,
+        is_active: isActive,
+        metadata: { shiftDirection },
+        created_by: userEmail || "PMA User",
+        updated_by: userEmail || "PMA User",
+      })
+      .select("*")
+      .single();
+    if (sErr) throw new Error(`Failed creating timing shift: ${sErr.message}`);
+    scheduleRow = insSched;
+  }
+
+  const legRows = [
+    {
+      client_id: sbCtx.clientId,
+      client_name: sbCtx.clientName || "",
+      schedule_id: scheduleRow.id,
+      target_row_key: meta.targetRowKey,
+      period_ym: fromYm,
+      pipeline_scope: pipelineScope,
+      effect_mode: "delta",
+      source_kind: "timing_shift",
+      leg_role: "shift_from",
+      amount: fromAmount,
+      formula_expr: "",
+      semantic_formula: "",
+      title: `${title} (shifted to ${toYm})`,
+      client_note: clientNote,
+      internal_note: internalNote,
+      is_active: isActive,
+      sort_order: 20,
+      created_by: userEmail || "PMA User",
+      updated_by: userEmail || "PMA User",
+    },
+    {
+      client_id: sbCtx.clientId,
+      client_name: sbCtx.clientName || "",
+      schedule_id: scheduleRow.id,
+      target_row_key: meta.targetRowKey,
+      period_ym: toYm,
+      pipeline_scope: pipelineScope,
+      effect_mode: "delta",
+      source_kind: "timing_shift",
+      leg_role: "shift_to",
+      amount: toAmount,
+      formula_expr: "",
+      semantic_formula: "",
+      title: `${title} (shifted from ${fromYm})`,
+      client_note: clientNote,
+      internal_note: internalNote,
+      is_active: isActive,
+      sort_order: 21,
+      created_by: userEmail || "PMA User",
+      updated_by: userEmail || "PMA User",
+    },
+  ];
+
+  const { error: legsErr } = await supabase.from("pulse_cash_adjustment_items").insert(legRows);
+  if (legsErr) throw new Error(`Failed inserting timing shift legs: ${legsErr.message}`);
+
+  await recompileClientCashCells({ supabase, sbCtx, pairs: affectedPairs });
+  logCashAdjActivity_(
+    sbCtx,
+    userEmail,
+    "CASH_TIMING_SHIFT_SAVED",
+    `Saved timing shift "${title}" (${meta.label}: ${fromYm} -> ${toYm}, ${absAmount})`,
+    { scheduleId: scheduleRow.id, fromYm, toYm, absAmount, shiftDirection }
+  );
+
+  return {
+    success: true,
+    schedule: normalizeDbSchedule_(scheduleRow),
+    ...(await listClientCashAdjustments({ supabase, clientId: sbCtx.clientId, clientName: sbCtx.clientName })),
+  };
+}
+
+export async function saveRecurringCashAdjustment({
+  clientId = "",
+  clientName = "",
+  clientSheetId = "",
+  payload = {},
+  userEmail = "",
+} = {}) {
+  if (!isSupabaseConfigured()) throw new Error("Database is not configured.");
+  const supabase = getSupabaseAdmin();
+  await assertSchemaReady_(supabase);
+  const sbCtx = await resolveContextStrict_({ clientId, clientName, clientSheetId });
+
+  const meta = assertValidCategory_(payload.targetRowKey || payload.categoryKey);
+  const frequency = VALID_FREQUENCIES.has(String(payload.frequency || "monthly"))
+    ? String(payload.frequency || "monthly")
+    : "monthly";
+  const startYm = assertValidYm_(payload.startYm, "Start month");
+  const endYm = assertValidYm_(payload.endYm || payload.startYm, "End month");
+  const defaultAmount = assertFiniteBoundedAmount_(payload.amount ?? payload.defaultAmount, "Amount");
+  const pipelineScope = normalizeScope_(payload.pipelineScope);
+  const title = sanitizeTitle_(payload.title, `${meta.label} recurring adjustment`);
+  const clientNote = sanitizeClientNote_(payload.clientNote);
+  const internalNote = sanitizeInternalNote_(payload.internalNote);
+  const isActive = payload.isActive !== false;
+  const existingScheduleId = String(payload.scheduleId || "").trim();
+
+  const months = generateScheduleMonths({ startYm, endYm, frequency, maxOccurrences: 60 });
+  if (months.length === 0) {
+    throw new Error("End month must be on or after start month.");
+  }
+
+  const affectedPairs = months.map((ym) => ({ targetRowKey: meta.targetRowKey, periodYm: ym }));
+  for (const ym of months) {
+    await ensureLegacyCellPromoted_(supabase, sbCtx, meta.targetRowKey, ym, userEmail);
+  }
+
+  const totalAmount = round2(defaultAmount * months.length);
+  let scheduleRow = null;
+
+  if (existingScheduleId) {
+    const { data: oldItems } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .select("id, target_row_key, period_ym")
+      .eq("client_id", sbCtx.clientId)
+      .eq("schedule_id", existingScheduleId);
+    for (const oi of oldItems || []) {
+      affectedPairs.push({ targetRowKey: oi.target_row_key, periodYm: oi.period_ym });
+    }
+    const { data: updSched, error: uErr } = await supabase
+      .from("pulse_cash_adjustment_schedules")
+      .update({
+        target_row_key: meta.targetRowKey,
+        title,
+        pipeline_scope: pipelineScope,
+        frequency,
+        start_ym: startYm,
+        end_ym: endYm,
+        default_amount: defaultAmount,
+        total_amount: totalAmount,
+        client_note: clientNote,
+        internal_note: internalNote,
+        is_active: isActive,
+        updated_by: userEmail || "PMA User",
+      })
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", existingScheduleId)
+      .select("*")
+      .single();
+    if (uErr) throw new Error(`Failed updating recurring adjustment: ${uErr.message}`);
+    scheduleRow = updSched;
+
+    await supabase
+      .from("pulse_cash_adjustment_items")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("schedule_id", existingScheduleId);
+  } else {
+    const { data: insSched, error: sErr } = await supabase
+      .from("pulse_cash_adjustment_schedules")
+      .insert({
+        client_id: sbCtx.clientId,
+        client_name: sbCtx.clientName || "",
+        schedule_type: "recurring",
+        target_row_key: meta.targetRowKey,
+        title,
+        pipeline_scope: pipelineScope,
+        frequency,
+        start_ym: startYm,
+        end_ym: endYm,
+        default_amount: defaultAmount,
+        total_amount: totalAmount,
+        client_note: clientNote,
+        internal_note: internalNote,
+        is_active: isActive,
+        metadata: {},
+        created_by: userEmail || "PMA User",
+        updated_by: userEmail || "PMA User",
+      })
+      .select("*")
+      .single();
+    if (sErr) throw new Error(`Failed creating recurring adjustment: ${sErr.message}`);
+    scheduleRow = insSched;
+  }
+
+  const itemRows = months.map((ym, idx) => ({
+    client_id: sbCtx.clientId,
+    client_name: sbCtx.clientName || "",
+    schedule_id: scheduleRow.id,
+    target_row_key: meta.targetRowKey,
+    period_ym: ym,
+    pipeline_scope: pipelineScope,
+    effect_mode: "delta",
+    source_kind: "recurring",
+    leg_role: "instalment",
+    amount: defaultAmount,
+    formula_expr: "",
+    semantic_formula: "",
+    title,
+    client_note: clientNote,
+    internal_note: internalNote,
+    is_active: isActive,
+    sort_order: 30 + idx,
+    created_by: userEmail || "PMA User",
+    updated_by: userEmail || "PMA User",
+  }));
+
+  const { error: insErr } = await supabase.from("pulse_cash_adjustment_items").insert(itemRows);
+  if (insErr) throw new Error(`Failed creating recurring occurrences: ${insErr.message}`);
+
+  await recompileClientCashCells({ supabase, sbCtx, pairs: affectedPairs });
+  logCashAdjActivity_(
+    sbCtx,
+    userEmail,
+    "CASH_RECURRING_SAVED",
+    `Saved recurring adjustment "${title}" (${meta.label}, ${frequency}, ${months.length} months)`,
+    { scheduleId: scheduleRow.id, startYm, endYm, frequency, defaultAmount }
+  );
+
+  return {
+    success: true,
+    schedule: normalizeDbSchedule_(scheduleRow),
+    ...(await listClientCashAdjustments({ supabase, clientId: sbCtx.clientId, clientName: sbCtx.clientName })),
+  };
+}
+
+export async function toggleCashAdjustmentActive({
+  clientId = "",
+  clientName = "",
+  clientSheetId = "",
+  id = "",
+  scheduleId = "",
+  isActive = true,
+  userEmail = "",
+} = {}) {
+  if (!isSupabaseConfigured()) throw new Error("Database is not configured.");
+  const supabase = getSupabaseAdmin();
+  await assertSchemaReady_(supabase);
+  const sbCtx = await resolveContextStrict_({ clientId, clientName, clientSheetId });
+  const nextActive = Boolean(isActive);
+  const affectedPairs = [];
+
+  if (scheduleId) {
+    const { data: items } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .select("id, target_row_key, period_ym")
+      .eq("client_id", sbCtx.clientId)
+      .eq("schedule_id", scheduleId);
+    for (const it of items || []) {
+      affectedPairs.push({ targetRowKey: it.target_row_key, periodYm: it.period_ym });
+    }
+    await supabase
+      .from("pulse_cash_adjustment_schedules")
+      .update({ is_active: nextActive, updated_by: userEmail || "PMA User" })
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", scheduleId);
+    await supabase
+      .from("pulse_cash_adjustment_items")
+      .update({ is_active: nextActive, updated_by: userEmail || "PMA User" })
+      .eq("client_id", sbCtx.clientId)
+      .eq("schedule_id", scheduleId);
+  } else if (id && !String(id).startsWith("legacy_")) {
+    const { data: target, error: fErr } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", id)
+      .maybeSingle();
+    if (fErr) throw new Error(`Failed loading adjustment: ${fErr.message}`);
+    if (!target?.id) throw new Error("Adjustment not found.");
+
+    if (nextActive && (target.effect_mode === "pin_total" || target.effect_mode === "recon_pin")) {
+      await ensureSingleActivePinConstraint_(
+        supabase,
+        sbCtx.clientId,
+        target.target_row_key,
+        target.period_ym,
+        target.id
+      );
+    }
+
+    // Toggle both legs together for timing shifts so they stay balanced
+    if (target.source_kind === "timing_shift" && target.schedule_id) {
+      return await toggleCashAdjustmentActive({
+        clientId: sbCtx.clientId,
+        clientName: sbCtx.clientName,
+        scheduleId: target.schedule_id,
+        isActive: nextActive,
+        userEmail,
+      });
+    }
+
+    affectedPairs.push({ targetRowKey: target.target_row_key, periodYm: target.period_ym });
+    const { error: uErr } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .update({ is_active: nextActive, updated_by: userEmail || "PMA User" })
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", target.id);
+    if (uErr) throw new Error(`Failed toggling adjustment: ${uErr.message}`);
+  } else {
+    throw new Error("Adjustment id or scheduleId is required.");
+  }
+
+  await recompileClientCashCells({ supabase, sbCtx, pairs: affectedPairs });
+  logCashAdjActivity_(
+    sbCtx,
+    userEmail,
+    "CASH_ADJUSTMENT_TOGGLED",
+    `${nextActive ? "Enabled" : "Paused"} cashflow adjustment`,
+    { id, scheduleId, isActive: nextActive }
+  );
+
+  return {
+    success: true,
+    ...(await listClientCashAdjustments({ supabase, clientId: sbCtx.clientId, clientName: sbCtx.clientName })),
+  };
+}
+
+export async function deleteCashAdjustment({
+  clientId = "",
+  clientName = "",
+  clientSheetId = "",
+  id = "",
+  scheduleId = "",
+  deleteScope = "item",
+  userEmail = "",
+} = {}) {
+  if (!isSupabaseConfigured()) throw new Error("Database is not configured.");
+  const supabase = getSupabaseAdmin();
+  const sbCtx = await resolveContextStrict_({ clientId, clientName, clientSheetId });
+  const rawId = String(id || "").trim();
+  const affectedPairs = [];
+
+  // Allow deleting an unmigrated legacy pulse_cash_adjustments row cleanly
+  if (rawId.startsWith("legacy_")) {
+    const legacyId = rawId.slice("legacy_".length);
+    const { data: legacyRow, error: lErr } = await supabase
+      .from("pulse_cash_adjustments")
+      .select("id, sheet_row_num, period_ym")
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", legacyId)
+      .maybeSingle();
+    if (lErr) throw new Error(`Failed locating legacy adjustment: ${lErr.message}`);
+    if (!legacyRow?.id) throw new Error("Adjustment not found.");
+    const meta = resolveComposableCategoryMeta(Number(legacyRow.sheet_row_num));
+    const { error: dErr } = await supabase
+      .from("pulse_cash_adjustments")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", legacyRow.id);
+    if (dErr) throw new Error(`Failed deleting legacy adjustment: ${dErr.message}`);
+    if (meta && YM_RE.test(String(legacyRow.period_ym || ""))) {
+      await recompileClientCashCells({
+        supabase,
+        sbCtx,
+        pairs: [{ targetRowKey: meta.targetRowKey, periodYm: legacyRow.period_ym }],
+      });
+    } else {
+      await commitDirectRelationalProjectionToEngine_(sbCtx, ["Cash"], {
+        notesChangedTabs: ["Cash"],
+        allowClearAllNotesTabs: ["Cash"],
+        skipPrimaryRelationalInputsSync: true,
+        deferComparisonRecompute: true,
+      });
+    }
+    return {
+      success: true,
+      ...(await listClientCashAdjustments({ supabase, clientId: sbCtx.clientId, clientName: sbCtx.clientName })),
+    };
+  }
+
+  await assertSchemaReady_(supabase);
+
+  if (scheduleId || deleteScope === "schedule") {
+    const targetSchedId = String(scheduleId || "").trim();
+    if (!targetSchedId) throw new Error("scheduleId is required.");
+    const { data: items } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .select("id, target_row_key, period_ym")
+      .eq("client_id", sbCtx.clientId)
+      .eq("schedule_id", targetSchedId);
+    for (const it of items || []) {
+      affectedPairs.push({ targetRowKey: it.target_row_key, periodYm: it.period_ym });
+    }
+    const { error: childDelErr } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("schedule_id", targetSchedId);
+    if (childDelErr) throw new Error(`Failed deleting adjustment items: ${childDelErr.message}`);
+    const { error: dErr } = await supabase
+      .from("pulse_cash_adjustment_schedules")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", targetSchedId);
+    if (dErr) throw new Error(`Failed deleting adjustment schedule: ${dErr.message}`);
+  } else if (rawId) {
+    const { data: target, error: fErr } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", rawId)
+      .maybeSingle();
+    if (fErr) throw new Error(`Failed locating adjustment: ${fErr.message}`);
+    if (!target?.id) throw new Error("Adjustment not found.");
+
+    // Always delete both legs of a timing shift together so shifts stay zero-sum
+    if (target.source_kind === "timing_shift" && target.schedule_id) {
+      return await deleteCashAdjustment({
+        clientId: sbCtx.clientId,
+        clientName: sbCtx.clientName,
+        scheduleId: target.schedule_id,
+        deleteScope: "schedule",
+        userEmail,
+      });
+    }
+
+    affectedPairs.push({ targetRowKey: target.target_row_key, periodYm: target.period_ym });
+    const { error: dErr } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", target.id);
+    if (dErr) throw new Error(`Failed deleting adjustment: ${dErr.message}`);
+  } else {
+    throw new Error("Adjustment id or scheduleId is required.");
+  }
+
+  await recompileClientCashCells({ supabase, sbCtx, pairs: affectedPairs });
+  logCashAdjActivity_(sbCtx, userEmail, "CASH_ADJUSTMENT_DELETED", "Deleted cashflow adjustment", {
+    id: rawId,
+    scheduleId,
+  });
+
+  return {
+    success: true,
+    ...(await listClientCashAdjustments({ supabase, clientId: sbCtx.clientId, clientName: sbCtx.clientName })),
+  };
+}

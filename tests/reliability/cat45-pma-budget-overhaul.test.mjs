@@ -646,8 +646,8 @@ test("Cat45-8: Budget tab is outbound-only on Bridge, heals sheet drift outbound
   assert.ok(!BRIDGE_BIDIRECTIONAL_TABS.includes("Budget"), "Budget must not be bidirectional");
   assert.deepEqual(
     [...BRIDGE_OUTBOUND_ONLY_TABS].sort(),
-    ["Budget", "Delivered", "KeyInfo"],
-    "Outbound-only Bridge tabs must cover KeyInfo, Delivered, and Budget"
+    ["Budget", "Cash", "Delivered", "KeyInfo"],
+    "Outbound-only Bridge tabs must cover KeyInfo, Delivered, Budget, and Cash"
   );
 
   // 1) Accidental Sheet edit + note edit on Budget must NEVER sync inbound and must heal outbound to Supabase value

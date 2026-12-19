@@ -31,8 +31,11 @@ import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { readPortalSearchParams, syncPortalViewParams, parseBoolParam } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 import { computePortalCashflowKpis } from "../../utils/portalKeyDataKpis";
+import CashRoleExtensions from "../cash/CashRoleExtensions";
 
 export default function CashflowView({
+  user = null,
+  clientId = "",
   clientName,
   data,
   keyData,
@@ -44,7 +47,31 @@ export default function CashflowView({
   isSenior = false,
   showExpansionBreakdowns = true,
   showKpis = true,
+  surface = "portal",
 }) {
+  const canManageCash = Boolean(
+    user &&
+      !user.isReadOnly &&
+      (user.isAdmin || user.role === "Admin" || user.role === "ClientManager")
+  );
+  const roleExtRef = useRef(null);
+  const [managerMeta, setManagerMeta] = useState(null);
+  const activeAdjCount = managerMeta?.items
+    ? managerMeta.items.filter((i) => i.isActive !== false).length
+    : 0;
+
+  const resolveAdjustmentItems = (mIdx, ddType, sectionKey) => {
+    const mk = data?.rollingMonthKeys?.[mIdx] || data?.allMonthKeys?.[mIdx] || "";
+    if (!mk || !ddType) return null;
+    const rawList = data?.adjustmentItemsByMonth?.[mk]?.[ddType];
+    if (!Array.isArray(rawList) || rawList.length === 0) return null;
+    const isIncl = sectionKey === "incl";
+    return rawList.filter((it) => {
+      if (!it) return false;
+      const scope = it.pipelineScope || "both";
+      return isIncl ? scope === "both" || scope === "incl_only" : scope === "both" || scope === "excl_only";
+    });
+  };
   const expansionsEnabled = Boolean(
     showExpansionBreakdowns &&
       data?.showExpansionBreakdowns !== false &&
@@ -122,6 +149,7 @@ export default function CashflowView({
         isRestricted: isSenior,
         cellNote: freshNote,
         flatBreakdown: freshFlatBreakdown,
+        adjustmentItems: resolveAdjustmentItems(p.mIdx, p.ddType, p.sectionKey),
       });
       setActivePopover((prev) => prev ? {
         ...prev,
@@ -767,6 +795,7 @@ export default function CashflowView({
         isRestricted: isSenior,
         cellNote,
         flatBreakdown,
+        adjustmentItems: resolveAdjustmentItems(mIdx, ddType, sectionKey),
       });
     }
 
@@ -883,6 +912,7 @@ export default function CashflowView({
       isRestricted: isSenior,
       cellNote,
       flatBreakdown,
+      adjustmentItems: resolveAdjustmentItems(mIdx, ddType, sectionKey),
     });
 
     const compareSnapshot = buildCashCompareSnapshot({
@@ -995,7 +1025,7 @@ export default function CashflowView({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
+    <div data-surface={surface} style={{ display: "flex", flexDirection: "column", gap: "1.5rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
       {/* Deep Dive Popover */}
       <DeepDivePopover
         isOpen={Boolean(activePopover?.isOpen)}
@@ -1010,7 +1040,120 @@ export default function CashflowView({
         onClose={() => setActivePopover(null)}
         isLoading={Boolean(!keyData || isLoading || activePopover?.isLoading)}
         compareSnapshot={activePopover?.compareSnapshot || null}
+        footerContent={
+          canManageCash && activePopover?._clickParams?.ddType && roleExtRef.current ? (
+            (() => {
+              const p = activePopover._clickParams;
+              const mk = data?.rollingMonthKeys?.[p.mIdx] || data?.allMonthKeys?.[p.mIdx] || "";
+              const mgrItems = (managerMeta?.items || []).filter(
+                (it) => it.periodYm === mk && it.categoryKey === p.ddType && it.internalNote
+              );
+              const isTaxCat = p.ddType === "vatCash" || p.ddType === "taxCash";
+              return (
+                <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                  {mgrItems.length > 0 && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                      {mgrItems.map((it) => (
+                        <div
+                          key={it.id}
+                          style={{
+                            fontSize: "11px",
+                            color: "#92400e",
+                            background: "#fffbeb",
+                            border: "1px solid #fde68a",
+                            borderRadius: "5px",
+                            padding: "4px 8px",
+                          }}
+                        >
+                          Internal note ({it.title}): {it.internalNote}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActivePopover(null);
+                        roleExtRef.current?.openAddAdjustment({
+                          categoryKey: p.ddType,
+                          monthKey: mk,
+                          mode: "one_off",
+                        });
+                      }}
+                      style={{
+                        padding: "5px 10px",
+                        borderRadius: "6px",
+                        border: "none",
+                        background: "#0047AB",
+                        color: "#fff",
+                        fontSize: "11.5px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Add adjustment
+                    </button>
+                    {isTaxCat && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActivePopover(null);
+                          roleExtRef.current?.openTaxBillForMonth(p.ddType, mk);
+                        }}
+                        style={{
+                          padding: "5px 10px",
+                          borderRadius: "6px",
+                          border: "1px solid #bfdbfe",
+                          background: "#eff6ff",
+                          color: "#1d4ed8",
+                          fontSize: "11.5px",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Manage tax bill
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActivePopover(null);
+                        roleExtRef.current?.openDrawer();
+                      }}
+                      style={{
+                        padding: "5px 10px",
+                        borderRadius: "6px",
+                        border: "1px solid #cbd5e1",
+                        background: "#fff",
+                        color: "#334155",
+                        fontSize: "11.5px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      View all
+                    </button>
+                  </div>
+                </div>
+              );
+            })()
+          ) : null
+        }
       />
+
+      {canManageCash && (clientId || clientName) && (
+        <CashRoleExtensions
+          ref={roleExtRef}
+          user={user}
+          clientId={clientId}
+          clientName={clientName}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+          onRefresh={onRefresh}
+          onMetaLoaded={setManagerMeta}
+        />
+      )}
 
       {/* Action Bar */}
       <div
@@ -1027,7 +1170,62 @@ export default function CashflowView({
           Cashflow forecast
         </h2>
 
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          {canManageCash && (clientId || clientName) && (
+            <>
+              <button
+                type="button"
+                onClick={() => roleExtRef.current?.openDrawer()}
+                style={{
+                  padding: "6px 11px",
+                  borderRadius: "7px",
+                  border: "1px solid #cbd5e1",
+                  background: "#fff",
+                  color: "#0f172a",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Adjustments{activeAdjCount > 0 ? ` (${activeAdjCount})` : ""}
+              </button>
+              <button
+                type="button"
+                onClick={() => roleExtRef.current?.openBankBreakdown()}
+                style={{
+                  padding: "6px 11px",
+                  borderRadius: "7px",
+                  border: "1px solid #cbd5e1",
+                  background: "#fff",
+                  color: "#334155",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Bank balances
+              </button>
+              <button
+                type="button"
+                onClick={() => roleExtRef.current?.openAddAdjustment()}
+                style={{
+                  padding: "6px 12px",
+                  borderRadius: "7px",
+                  border: "none",
+                  background: "#0047AB",
+                  color: "#fff",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Add adjustment
+              </button>
+            </>
+          )}
           <PulseCompareTrigger variant="toolbar" />
           {(() => {
             const noteKey = buildScreenNoteKey("cash");

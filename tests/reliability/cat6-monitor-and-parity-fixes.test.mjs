@@ -1752,7 +1752,7 @@ test("25. Cash formula-to-formula bridge push succeeds when Drive is unchanged d
   assert.equal(x22Out.to, "=1522.84-SUM(X19:X21)");
   assert.equal(outMerge.nextBaselineValues[21][23], 2452.54);
 
-  // If Google Sheet WAS modified (sheetUnchanged: false, allowInbound: true) to a different value -> conflict/human wins
+  // Cash is outbound-only on Google Sheet Bridge: accidental direct Sheet edits never come inbound and Supabase heals outbound
   const conflictMerge = computeThreeWayTabMerge({
     tabName: "Cash",
     baselineValues: baseVals,
@@ -1764,16 +1764,11 @@ test("25. Cash formula-to-formula bridge push succeeds when Drive is unchanged d
     sheetUnchanged: false,
     directRelationalProjection: true,
   });
-  assert.equal(
-    conflictMerge.outboundCellChanges.find((c) => c.cellA1 === "X22"),
-    undefined,
-    "Part A2: when Sheet changed vs baseline, Supabase must not silently overwrite Sheet"
-  );
-  assert.ok(
-    conflictMerge.inboundCellChanges.some((c) => c.cellA1 === "X22") ||
-      conflictMerge.conflicts.some((c) => c.cellA1 === "X22"),
-    "Part A2: human Sheet wins when sheetUnchanged is false"
-  );
+  const x22Heal = conflictMerge.outboundCellChanges.find((c) => c.cellA1 === "X22");
+  assert.ok(x22Heal, "Part A2: outbound-only Cash must heal direct Sheet drift outbound to Supabase value/formula");
+  assert.equal(x22Heal.to, "=1522.84-SUM(X19:X21)");
+  assert.equal(conflictMerge.inboundCellChanges.length, 0, "Part A2: outbound-only Cash must never import Sheet edits inbound");
+  assert.equal(conflictMerge.conflicts.length, 0, "Part A2: outbound-only Cash must not raise bidirectional conflicts");
 
   // Pure formula recalculation advances baseline without emitting inbound/outbound churn
   const supaValsRecalc = makeCashGrid(929.7);

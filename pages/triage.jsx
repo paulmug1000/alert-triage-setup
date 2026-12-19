@@ -31,6 +31,7 @@ const ExpensesView = dynamic(() => import("../components/ExpensesView"), { ssr: 
 const NBToFindView = dynamic(() => import("../components/NBToFindView"), { ssr: false, loading: () => <PmaNBToFindSkeleton /> });
 const BudgetView = dynamic(() => import("../components/BudgetView"), { ssr: false, loading: () => <BudgetSkeleton /> });
 const CashEditView = dynamic(() => import("../components/CashEditView"), { ssr: false, loading: () => <MonthViewSkeleton /> });
+const CashView = dynamic(() => import("../components/CashView"), { ssr: false, loading: () => <MonthViewSkeleton /> });
 const VATView = dynamic(() => import("../components/VATView"), { ssr: false, loading: () => <PmaVatSkeleton /> });
 const Year0EditView = dynamic(() => import("../components/Year0EditView"), { ssr: false, loading: () => <BudgetSkeleton /> });
 const ViewsScreen = dynamic(() => import("../components/ViewsScreen"), { ssr: false, loading: () => <MonthViewSkeleton /> });
@@ -2340,7 +2341,7 @@ function TriageSystemContent({
     // ── CASH SCREEN ─────────────────────────────────────────────────────────────
     if (activeNav === "cash") {
       return (
-        <CashEditView
+        <CashView
           allOutgoingsClients={allOutgoingsClients}
           styles={styles}
           managedClient={managedClient}

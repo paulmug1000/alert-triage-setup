@@ -770,6 +770,30 @@ export default function CashflowBreakdownView({
     return "Manual adjustment";
   }, [data, activeCategory, selectedMonthIdx, isPassThrough]);
 
+  const activeAdjustmentItems = useMemo(() => {
+    const mk = data?.allMonthKeys?.[selectedMonthIdx] || data?.rollingMonthKeys?.[selectedMonthIdx] || "";
+    const byCat = mk ? data?.adjustmentItemsByMonth?.[mk] : null;
+    if (!byCat || typeof byCat !== "object") return [];
+    const catKeyMap = {
+      cashConfInc: ["cashConfInflow"],
+      cashPipeInc: ["cashPipeInflow"],
+      cashSalaries: isSenior ? [] : ["cashSalaries", "dividends"],
+      cashContractors: isPassThrough ? ["cashContractors"] : ["cashContractors", "dirCosts"],
+      cashDirCosts: ["dirCosts"],
+      cashOutgoings: ["cashOutgoings"],
+      cashTaxes: ["taxCash", "vatCash"],
+      cashOther: ["nonOpIncCash", "nonOpExpCash", "otherMoveCash"],
+    };
+    const keys = catKeyMap[activeCategory] || [];
+    const collected = [];
+    for (const k of keys) {
+      if (Array.isArray(byCat[k])) {
+        collected.push(...byCat[k]);
+      }
+    }
+    return collected;
+  }, [data, activeCategory, selectedMonthIdx, isPassThrough, isSenior]);
+
   const isTableLayout = ["cashConfInc", "cashPipeInc", "cashDirCosts"].includes(activeCategory);
 
   // CSV Downloader
@@ -1447,8 +1471,21 @@ export default function CashflowBreakdownView({
                     );
                   })
                 )}
-                {/* Manual Adjustment Row if applicable */}
-                {Math.abs(manualAdjustment) > 2 && (
+                {/* Manual Adjustment Row(s) if applicable */}
+                {activeAdjustmentItems.length > 0 ? (
+                  activeAdjustmentItems.map((adj) => (
+                    <tr key={adj.id} style={{ borderTop: "1px dashed #e2e8f0", background: "#fafafa" }}>
+                      <td colSpan={5} style={{ padding: "10px 10px 10px 0", color: "#475569" }}>
+                        <span style={{ fontWeight: 600 }}>{adj.title}</span>
+                        {adj.clientNote ? <span style={{ color: "#64748b" }}> — {adj.clientNote}</span> : null}
+                      </td>
+                      <td style={{ padding: "10px 10px", textAlign: "right", fontWeight: 700, color: "#0047AB" }}>
+                        {formatMoney(adj.amount)}
+                      </td>
+                      <td colSpan={2}></td>
+                    </tr>
+                  ))
+                ) : Math.abs(manualAdjustment) > 2 && (
                   <tr style={{ borderTop: "1px dashed #e2e8f0", background: "#fafafa" }}>
                     <td colSpan={5} style={{ padding: "12px 10px 12px 0", color: "#64748b" }}>
                       <em>{manualAdjustmentLabel}</em>
@@ -1820,8 +1857,33 @@ export default function CashflowBreakdownView({
               })
             )}
 
-            {/* Manual adjustment row if sheet target differs from transaction sum and not already in listData */}
-            {Math.abs(manualAdjustment) > 2 && !listData.some(i => (i.name || "").toLowerCase().includes("adjustment")) && (
+            {/* Itemized adjustments or legacy fallback row */}
+            {activeAdjustmentItems.length > 0 ? (
+              activeAdjustmentItems.map((adj) => (
+                <div
+                  key={adj.id}
+                  style={{
+                    border: "1px dashed #cbd5e1",
+                    borderRadius: "8px",
+                    background: "#f8fafc",
+                    marginBottom: "8px",
+                    padding: "10px 16px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    fontSize: "13.3px",
+                  }}
+                >
+                  <span style={{ color: "#475569", fontSize: "12.3px" }}>
+                    <strong>{adj.title}</strong>
+                    {adj.clientNote ? <span style={{ color: "#64748b" }}> — {adj.clientNote}</span> : null}
+                  </span>
+                  <span style={{ fontWeight: 700, color: "#0047AB" }}>
+                    {formatMoney(adj.amount)}
+                  </span>
+                </div>
+              ))
+            ) : Math.abs(manualAdjustment) > 2 && !listData.some(i => (i.name || "").toLowerCase().includes("adjustment")) && (
               <div
                 style={{
                   border: "1px dashed #cbd5e1",

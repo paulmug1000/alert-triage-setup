@@ -38,6 +38,7 @@ export default function DeepDivePopover({
   noteTarget = null,
   compareSnapshot = null,
   disableJobLinks = false,
+  footerContent = null,
 }) {
   const { openNotes, getEntitySummary } = usePulseNotes();
   const { openJobModal } = usePortalJobModal();
@@ -1057,6 +1058,18 @@ export default function DeepDivePopover({
             </div>
           )}
         </div>
+        {footerContent ? (
+          <div
+            style={{
+              borderTop: "1px solid #e2e8f0",
+              background: "#f8fafc",
+              padding: "10px 14px",
+              flexShrink: 0,
+            }}
+          >
+            {footerContent}
+          </div>
+        ) : null}
       </div>
     </div>
   );

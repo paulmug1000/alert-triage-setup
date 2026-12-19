@@ -961,6 +961,8 @@ export default function ViewsScreen({
                 {activeTab === "cashflow" && (
                   <CashflowView
                     key={cid || "cashflow"}
+                    user={user}
+                    clientId={cid}
                     clientName={selectedClient.clientName || "Client"}
                     data={cashData}
                     keyData={keyData}
@@ -972,6 +974,7 @@ export default function ViewsScreen({
                     isSenior={false}
                     showExpansionBreakdowns={showExpansionBreakdowns}
                     showKpis={false}
+                    surface="pma"
                   />
                 )}
 

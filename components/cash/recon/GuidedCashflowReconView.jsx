@@ -65,6 +65,25 @@ export default function GuidedCashflowReconView({
 
   const cashExtRef = useRef(null);
   const reqSeqRef = useRef(0);
+  const moreMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return undefined;
+    const handleOutside = (e) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const handleEsc = (e) => {
+      if (e.key === "Escape") setMoreMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEsc);
+    };
+  }, [moreMenuOpen]);
 
   useEffect(() => {
     if (initialClient && initialClient !== selectedClient) {
@@ -119,7 +138,13 @@ export default function GuidedCashflowReconView({
       (c) => c.clientName?.toLowerCase() === clientNameToLoad.toLowerCase()
     );
     const seq = ++reqSeqRef.current;
-    if (!silent) setLoading(true);
+    if (!silent) {
+      setLoading(true);
+      setReconData(null);
+      setBankTxns([]);
+      setUnreconItems([]);
+      setTimingDrawerEl(null);
+    }
     setError("");
     try {
       const resp = await fetch("/api/triage", {
@@ -270,31 +295,40 @@ export default function GuidedCashflowReconView({
     [reconData, targetCol, nextCol, liveActuals, combinedTransferActual, isTransfersMode, liveSettlementVariances]
   );
 
+  const isCurrentEoMMonth = effectiveMonthKey === baseTargetMonthKey;
+
   const linkedTask = useMemo(() => {
-    if (!selectedClient || !Array.isArray(eomAllTasks)) return null;
+    if (!selectedClient || !isCurrentEoMMonth || !Array.isArray(eomAllTasks)) return null;
     return (
       eomAllTasks.find(
         (t) =>
+          t.active !== false &&
           t.clientName?.toLowerCase() === selectedClient.toLowerCase() &&
           t.linkedFunction === "cashflow_recon"
       ) || null
     );
-  }, [selectedClient, eomAllTasks]);
+  }, [selectedClient, isCurrentEoMMonth, eomAllTasks]);
 
   const payrollTask = useMemo(() => {
-    if (!selectedClient || !Array.isArray(eomAllTasks)) return null;
+    if (!selectedClient || !isCurrentEoMMonth || !Array.isArray(eomAllTasks)) return null;
     return (
       eomAllTasks.find(
         (t) =>
+          t.active !== false &&
           t.clientName?.toLowerCase() === selectedClient.toLowerCase() &&
           /payroll/i.test(String(t.linkedFunction || t.taskName || ""))
       ) || null
     );
-  }, [selectedClient, eomAllTasks]);
+  }, [selectedClient, isCurrentEoMMonth, eomAllTasks]);
 
   const isTaskDone = (task) => {
     if (!task) return false;
-    const ov = (eomStatusOverrides || []).find((o) => o.taskId === task.taskId);
+    const taskClientLower = String(task.clientName || selectedClient || "").toLowerCase();
+    const ov = (eomStatusOverrides || []).find(
+      (o) =>
+        o.taskId === task.taskId &&
+        (!o.clientName || o.clientName.toLowerCase() === taskClientLower)
+    );
     const st = ov ? ov.status : task.status;
     return String(st || "").toLowerCase() === "done";
   };
@@ -330,6 +364,14 @@ export default function GuidedCashflowReconView({
 
   const handleResetMonth = async () => {
     if (isReadOnly || !currentClientInfo?.clientId || !reconData?.reconTabName) return;
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm(
+        `Clear all imported and unreconciled transactions for ${reconData?.targetMonthLabel || effectiveMonthKey}?`
+      )
+    ) {
+      return;
+    }
     setMoreMenuOpen(false);
     setResettingMonth(true);
     try {
@@ -342,8 +384,10 @@ export default function GuidedCashflowReconView({
           clientName: selectedClient,
           tabName: reconData.reconTabName,
           transactions: [],
+          allowEmpty: true,
         }),
       });
+      const json1 = await resp1.json().catch(() => ({}));
       const resp2 = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -355,8 +399,9 @@ export default function GuidedCashflowReconView({
           unreconciledItems: [],
         }),
       });
-      if (!resp1.ok || !resp2.ok) {
-        throw new Error("Could not reset month transactions.");
+      const json2 = await resp2.json().catch(() => ({}));
+      if (!resp1.ok || !json1?.success || !resp2.ok || !json2?.success) {
+        throw new Error(json1?.error || json2?.error || "Could not reset month transactions.");
       }
       setBankTxns([]);
       setUnreconItems([]);
@@ -553,7 +598,7 @@ export default function GuidedCashflowReconView({
               Refresh
             </button>
             {!isReadOnly && (
-              <div style={{ position: "relative" }}>
+              <div ref={moreMenuRef} style={{ position: "relative" }}>
                 <button
                   type="button"
                   onClick={() => setMoreMenuOpen((p) => !p)}

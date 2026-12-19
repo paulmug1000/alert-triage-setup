@@ -63,6 +63,16 @@ export default function ReconStep4CloseAndPush({
   const tabName = reconData?.reconTabName || "";
   const isMonthReady = Boolean(reconData?.isReconciledComplete);
 
+  const effectiveWorkMonthKey = useMemo(() => {
+    const tmk = String(reconData?.targetMonthKey || "").trim();
+    const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(tmk);
+    if (m) {
+      const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]), 1));
+      return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+    }
+    return String(eomMonthKey || "").trim();
+  }, [reconData?.targetMonthKey, eomMonthKey]);
+
   const runExpenseBreakdownSync = async () => {
     const resp = await fetch("/api/triage", {
       method: "POST",
@@ -99,7 +109,7 @@ export default function ReconStep4CloseAndPush({
           clientId,
           clientName,
           tabName,
-          isReady: true,
+          isComplete: true,
         }),
       });
       const readyJson = await readyResp.json().catch(() => ({}));
@@ -108,7 +118,7 @@ export default function ReconStep4CloseAndPush({
       }
 
       setFinaliseProgress("Syncing actual P&L expenses to Outgoings...");
-      await runExpenseBreakdownSync();
+      const syncRes = await runExpenseBreakdownSync();
 
       if (linkedTask && !isLinkedTaskDone && onTaskMarkedDone) {
         setFinaliseProgress("Completing end-of-month task...");
@@ -122,7 +132,16 @@ export default function ReconStep4CloseAndPush({
         source: "guided_recon_finalise",
       });
       setFinaliseProgress("");
-      toast.success(`${targetLabel} cashflow reconciliation finalised and P&L actuals synced.`);
+      const qCount =
+        Number(syncRes?.newlyQuarantinedCount || 0) ||
+        (Array.isArray(syncRes?.quarantinedCategories) ? syncRes.quarantinedCategories.length : 0);
+      if (qCount > 0) {
+        toast.info(
+          `${targetLabel} finalised, with ${qCount} unmapped P&L categor${qCount === 1 ? "y" : "ies"} ready to classify above.`
+        );
+      } else {
+        toast.success(`${targetLabel} cashflow reconciliation finalised and P&L actuals synced.`);
+      }
       await onReconRefresh?.();
     } catch (err) {
       setFinaliseProgress("");
@@ -137,14 +156,23 @@ export default function ReconStep4CloseAndPush({
     setSyncingPlOnly(true);
     setError("");
     try {
-      await runExpenseBreakdownSync();
+      const syncRes = await runExpenseBreakdownSync();
       broadcastClientDataChanged({
         clientId,
         clientName,
         scopes: ["outgoings", "expenses"],
         source: "guided_recon_pl_sync",
       });
-      toast.success("Synced P&L actuals to Outgoings.");
+      const qCount =
+        Number(syncRes?.newlyQuarantinedCount || 0) ||
+        (Array.isArray(syncRes?.quarantinedCategories) ? syncRes.quarantinedCategories.length : 0);
+      if (qCount > 0) {
+        toast.info(
+          `Synced P&L actuals. ${qCount} unmapped P&L categor${qCount === 1 ? "y" : "ies"} ready to classify above.`
+        );
+      } else {
+        toast.success("Synced P&L actuals to Outgoings.");
+      }
       await onReconRefresh?.();
     } catch (err) {
       setError(fmtErr(err?.message, "Failed to sync P&L actuals."));
@@ -166,7 +194,7 @@ export default function ReconStep4CloseAndPush({
           clientId,
           clientName,
           tabName,
-          isReady: false,
+          isComplete: false,
         }),
       });
       const json = await resp.json().catch(() => ({}));
@@ -183,7 +211,7 @@ export default function ReconStep4CloseAndPush({
   };
 
   const handleMarkMonthActual = async (confirmedOverride = false) => {
-    if (isReadOnly || !clientName || !eomMonthKey) return;
+    if (isReadOnly || !clientName || !effectiveWorkMonthKey) return;
     setMarkingActual(true);
     setError("");
     try {
@@ -194,12 +222,12 @@ export default function ReconStep4CloseAndPush({
           action: "eom_mark_month_actual",
           ...(clientId ? { clientId } : {}),
           clientName,
-          workMonthKey: eomMonthKey,
+          workMonthKey: effectiveWorkMonthKey,
           ...(confirmedOverride ? { confirmFormulaOverride: true } : {}),
         }),
       });
       const json = await resp.json().catch(() => ({}));
-      if (json?.requiresConfirmation) {
+      if (json?.requiresFormulaOverride || json?.requiresConfirmation) {
         setConfirmFormulaOverride(json.message || "Some figures have custom overrides. Confirm to mark this month as actual.");
         return;
       }
@@ -402,7 +430,7 @@ export default function ReconStep4CloseAndPush({
             <span>Re-sync Outgoings P&amp;L</span>
           </button>
 
-          {eomMonthKey && (
+          {effectiveWorkMonthKey && (
             <button
               type="button"
               disabled={markingActual || isReadOnly}

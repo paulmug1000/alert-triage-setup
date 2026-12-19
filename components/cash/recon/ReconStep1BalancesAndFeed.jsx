@@ -478,17 +478,20 @@ export default function ReconStep1BalancesAndFeed({
       }
 
       const incomingTxns = Array.isArray(data.transactions) ? data.transactions : [];
+      const defaultCashAcct = String(
+        cashAccounts[0]?.name || cashAccounts[0] || configuredAccounts[0]?.name || ""
+      ).trim();
       let nextBank = [];
       let nextUnrecon = unreconItems || [];
       let summaryText = "";
+      let didMergeRun = false;
 
       if ((bankTxns || []).length === 0 && (unreconItems || []).length === 0) {
-        const defaultAcct = allImportAccounts[0] || "";
         nextBank = assignReconciledRowNums(
           incomingTxns.map((tx, idx) => ({
             ...tx,
             id: tx.id || `api_${Date.now()}_${idx}`,
-            accountName: tx.accountName || defaultAcct,
+            accountName: tx.accountName || defaultCashAcct,
             category:
               tx.category ||
               tx.suggestedCategory ||
@@ -502,6 +505,7 @@ export default function ReconStep1BalancesAndFeed({
         );
         summaryText = `Imported ${nextBank.length} reconciled transactions from ${detectedTool}.`;
       } else {
+        didMergeRun = true;
         const merged = performTransactionsUpdate({
           currentBankTxns: bankTxns || [],
           currentUnreconItems: unreconItems || [],
@@ -516,7 +520,7 @@ export default function ReconStep1BalancesAndFeed({
         nextBank = assignReconciledRowNums(merged.nextBankTxns || []);
         nextUnrecon = normalizeLoadedUnreconItems(merged.nextUnreconItems || [], {
           nonCashAccounts,
-          defaultAccount: allImportAccounts[0] || "",
+          defaultAccount: defaultCashAcct,
         });
         summaryText = `Checked ${detectedTool}: ${merged.newAddedCount || 0} new, ${merged.matchedFromUnreconCount || 0} unreconciled cleared, ${merged.updatedCount || 0} updated.`;
       }
@@ -540,7 +544,7 @@ export default function ReconStep1BalancesAndFeed({
         throw new Error(saveTxJson.error || "Failed to save synced transactions.");
       }
 
-      if (nextUnrecon !== (unreconItems || [])) {
+      if (didMergeRun && (nextUnrecon.length > 0 || (unreconItems || []).length > 0)) {
         await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -566,18 +570,21 @@ export default function ReconStep1BalancesAndFeed({
   };
 
   const getItemsForAccount = useCallback(
-    (accName, isNonCash = false) => {
+    (accName) => {
       const target = String(accName || "").trim().toLowerCase();
+      const firstCash = String(cashAccounts[0]?.name || cashAccounts[0] || configuredAccounts[0]?.name || "").trim().toLowerCase();
+      const firstNonCash = String(nonCashAccounts[0]?.name || nonCashAccounts[0] || "").trim().toLowerCase();
       return (unreconItems || [])
         .map((it, idx) => ({ it, idx }))
         .filter(({ it }) => {
           if (!it) return false;
-          const nm = String(it.accountName || (!it.isNonCash && cashAccounts[0] ? (cashAccounts[0]?.name || cashAccounts[0]) : "") || "").trim().toLowerCase();
-          if (nm) return nm === target;
-          return Boolean(it.isNonCash) === Boolean(isNonCash) && activeAccountIdx === 0;
+          const explicit = String(it.accountName || "").trim().toLowerCase();
+          if (explicit) return explicit === target;
+          const fallback = it.isNonCash ? firstNonCash : firstCash;
+          return Boolean(fallback && fallback === target);
         });
     },
-    [unreconItems, cashAccounts, activeAccountIdx]
+    [unreconItems, cashAccounts, nonCashAccounts, configuredAccounts]
   );
 
   const findNextUncheckedIdx = useCallback(

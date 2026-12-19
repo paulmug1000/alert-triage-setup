@@ -17,6 +17,8 @@ import {
   buildNextMonthIsoDate,
   txMatchesMappedType,
   getTxSignedAmount,
+  parseReconNoteParts,
+  formatReconCombinedNote,
 } from "./reconWorkflowUtils";
 
 function OverheadScheduleModal({
@@ -364,6 +366,11 @@ export default function ReconStep3CategoryReconciliation({
     if (!salEl?.adjRow || !noteText || isReadOnly) return;
     setApplyingSalariesNote(true);
     try {
+      const existingInternal =
+        salEl.compEntry?.primaryInternalNote ||
+        parseReconNoteParts(salEl.adjCell?.note || "").internalNote ||
+        "";
+      const combinedNote = formatReconCombinedNote(existingInternal, noteText);
       const resp = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -375,7 +382,7 @@ export default function ReconStep3CategoryReconciliation({
           rowKey: salEl.adjRow.rowKey || "",
           ...(salEl.adjRow.sheetRow ? { sheetRow: salEl.adjRow.sheetRow } : {}),
           colIdx: targetCol.colIdx,
-          note: `[Note: ${noteText}]`,
+          note: combinedNote,
         }),
       });
       const json = await resp.json().catch(() => ({}));
@@ -414,8 +421,8 @@ export default function ReconStep3CategoryReconciliation({
         vatCurrentTotal: vatBaseVal,
         mode,
       });
-      const corpCarry = deferToNextMonth ? round2(corpBaseVal - alloc.corpActual) : 0;
-      const vatCarry = deferToNextMonth ? round2(vatBaseVal - alloc.vatActual) : 0;
+      const corpCarry = deferToNextMonth ? alloc.corpSuggestedCarryOver : 0;
+      const vatCarry = deferToNextMonth ? alloc.vatSuggestedCarryOver : 0;
       const resp = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -430,9 +437,15 @@ export default function ReconStep3CategoryReconciliation({
           targetPeriodYm: targetCol.monthKey || "",
           nextPeriodYm: nextCol?.monthKey || "",
           corpBaseRowKey: el.corpBaseRow?.rowKey || "t1_corporation_tax",
+          ...(el.corpBaseRow?.sheetRow ? { corpBaseSheetRow: el.corpBaseRow.sheetRow } : {}),
           corpAdjRowKey: el.corpAdjRow?.rowKey || "t1_corporation_tax_adjustment",
+          ...(el.corpAdjRow?.sheetRow ? { corpAdjSheetRow: el.corpAdjRow.sheetRow } : {}),
           vatBaseRowKey: el.vatBaseRow?.rowKey || "t1_vat",
+          ...(el.vatBaseRow?.sheetRow ? { vatBaseSheetRow: el.vatBaseRow.sheetRow } : {}),
           vatAdjRowKey: el.vatAdjRow?.rowKey || "t1_vat_adjustment",
+          ...(el.vatAdjRow?.sheetRow ? { vatAdjSheetRow: el.vatAdjRow.sheetRow } : {}),
+          corpBaseSnapshot: corpBaseVal,
+          vatBaseSnapshot: vatBaseVal,
           corpActualAmount: alloc.corpActual,
           vatActualAmount: alloc.vatActual,
           deferToNextMonth: Boolean(deferToNextMonth && nextCol),

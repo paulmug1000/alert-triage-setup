@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import Spinner from "../../Spinner";
 import { sanitizeSpreadsheetTerms } from "../../../utils/helpers";
 import { toast } from "../../../utils/toastManager";
@@ -23,6 +23,25 @@ function SearchableOptionSelect({
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const containerRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const handleOutside = (e) => {
+      if (containerRef.current && !containerRef.current.contains(e.target)) {
+        setOpen(false);
+      }
+    };
+    const handleEsc = (e) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEsc);
+    };
+  }, [open]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -31,7 +50,7 @@ function SearchableOptionSelect({
   }, [options, query]);
 
   return (
-    <div style={{ position: "relative", minWidth }}>
+    <div ref={containerRef} style={{ position: "relative", minWidth }}>
       <button
         type="button"
         disabled={disabled}
@@ -273,6 +292,12 @@ export default function ReconStep2TransactionsTable({
     onTxnsUpdated?.(reconciledOnly, nextUnrecon || []);
   };
 
+  const applyCashflowCategoryToUnrecon = (u, nextCat) => {
+    if (!u || u.isNonCash) return u;
+    const keepPl = nextCat === "Outgoings" ? (u.plCategory || "") : "";
+    return { ...u, category: nextCat, cashflowCategory: nextCat, plCategory: keepPl };
+  };
+
   const handleUpdateSingleCategory = async (row, nextCategory) => {
     if (isReadOnly || !nextCategory) return;
     setSaving(true);
@@ -293,9 +318,13 @@ export default function ReconStep2TransactionsTable({
             category: nextCategory,
             expectedTx: {
               date: row.date || "",
+              accountName: row.accountName || "",
               payee: row.payee || "",
-              outAmount: row.outAmount || "",
-              inAmount: row.inAmount || "",
+              particulars: row.particulars || "",
+              reference: row.reference || "",
+              outAmount: row.outAmount ?? row.outAmt ?? "",
+              inAmount: row.inAmount ?? row.inAmt ?? "",
+              previousCategory: getResolvedTxCategory(row),
             },
           }),
         });
@@ -306,7 +335,7 @@ export default function ReconStep2TransactionsTable({
         onTxnsUpdated?.(nextBank, unreconItems || []);
       } else {
         const nextUnrecon = (unreconItems || []).map((u, idx) =>
-          idx === row._origIdx ? { ...u, category: nextCategory, cashflowCategory: nextCategory } : u
+          idx === row._origIdx ? applyCashflowCategoryToUnrecon(u, nextCategory) : u
         );
         const resp = await fetch("/api/triage", {
           method: "POST",
@@ -327,9 +356,13 @@ export default function ReconStep2TransactionsTable({
       }
 
       const normKey = normalizePayeeKey(row.payee);
-      if (normKey) {
+      if (normKey && row._kind !== "non_cash") {
         const peers = combinedRows.filter(
-          (r) => r._uid !== row._uid && normalizePayeeKey(r.payee) === normKey && getResolvedTxCategory(r) !== nextCategory
+          (r) =>
+            r._uid !== row._uid &&
+            r._kind !== "non_cash" &&
+            normalizePayeeKey(r.payee) === normKey &&
+            getResolvedTxCategory(r) !== nextCategory
         );
         if (peers.length > 0) {
           setPayeeSuggestion({
@@ -358,8 +391,8 @@ export default function ReconStep2TransactionsTable({
           : t
       );
       const nextUnrecon = (unreconItems || []).map((u) =>
-        normalizePayeeKey(u.payee) === normKey
-          ? { ...u, category, cashflowCategory: category }
+        !u?.isNonCash && normalizePayeeKey(u?.payee) === normKey
+          ? applyCashflowCategoryToUnrecon(u, category)
           : u
       );
       await persistLists(nextBank, nextUnrecon, { learnPayeeRule: true });
@@ -441,8 +474,8 @@ export default function ReconStep2TransactionsTable({
           : t
       );
       const nextUnrecon = (unreconItems || []).map((u, idx) =>
-        selectedUids.has(`unrec_${u.id ?? idx}`)
-          ? { ...u, category: bulkCategory, cashflowCategory: bulkCategory }
+        !u?.isNonCash && selectedUids.has(`unrec_${u.id ?? idx}`)
+          ? applyCashflowCategoryToUnrecon(u, bulkCategory)
           : u
       );
       await persistLists(nextBank, nextUnrecon);

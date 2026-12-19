@@ -468,3 +468,42 @@ test("Cat156.8 Guided recon closing balances, Pulse dates, default all-txns filt
   const step2Src = fs.readFileSync(path.join(reconDir, "ReconStep2TransactionsTable.jsx"), "utf8");
   assert.ok(step2Src.includes('useState("all")'), "Step 2 must default filterMode to 'all' so existing transactions are visible");
 });
+
+test("Cat156.9 Deep audit regression guards: earlier-than-anchor rejection, isComplete, allowEmpty, fingerprints, and split snapshots", async () => {
+  const { sb, clientName, clientSheetId, baseInvoiceId } = makeGuidedFixture();
+
+  await assert.rejects(
+    () =>
+      shiftReconJobItemExpectedPaymentDate({
+        clientSheetId,
+        clientName,
+        entityType: "invoice",
+        entityUuid: baseInvoiceId,
+        targetPaymentDate: "2026-06-15",
+        userEmail: "manager@pulse.test",
+      }),
+    /cannot be earlier than the invoice send date/i
+  );
+  const unchanged = sb.__getRows("pulse_job_invoices").find((r) => r.id === baseInvoiceId);
+  assert.equal(unchanged.days_to_pay, 14, "Rejected date shift must not mutate days_to_pay");
+
+  const step4Src = fs.readFileSync(path.join(ROOT, "components/cash/recon/ReconStep4CloseAndPush.jsx"), "utf8");
+  assert.ok(step4Src.includes("isComplete: true"), "Step 4 must send isComplete: true on finalise");
+  assert.ok(step4Src.includes("isComplete: false"), "Step 4 must send isComplete: false on unlock");
+  assert.ok(!step4Src.includes("isReady:"), "Step 4 must not send wrong isReady key");
+  assert.ok(step4Src.includes("requiresFormulaOverride"), "Step 4 must check requiresFormulaOverride");
+  assert.ok(step4Src.includes("effectiveWorkMonthKey"), "Step 4 must derive workMonthKey from reconData.targetMonthKey");
+
+  const guidedSrc = fs.readFileSync(path.join(ROOT, "components/cash/recon/GuidedCashflowReconView.jsx"), "utf8");
+  assert.ok(guidedSrc.includes("allowEmpty: true"), "GuidedCashflowReconView handleResetMonth must pass allowEmpty: true");
+  assert.ok(guidedSrc.includes("effectiveMonthKey === baseTargetMonthKey"), "GuidedCashflowReconView must scope linkedTask to current EoM month");
+
+  const triageSrc = fs.readFileSync(path.join(ROOT, "pages/api/triage.js"), "utf8");
+  assert.ok(triageSrc.includes("unreconciledFingerprints: Array.isArray(unreconciledFingerprints)"), "triage.js must forward unreconciledFingerprints");
+  assert.ok(triageSrc.includes("allowEmpty: Boolean(allowEmpty)"), "triage.js must forward allowEmpty to syncReconBankTransactions");
+
+  const step3Src = fs.readFileSync(path.join(ROOT, "components/cash/recon/ReconStep3CategoryReconciliation.jsx"), "utf8");
+  assert.ok(step3Src.includes("corpBaseSnapshot: corpBaseVal"), "Step 3 split transfer must include corpBaseSnapshot");
+  assert.ok(step3Src.includes("vatBaseSnapshot: vatBaseVal"), "Step 3 split transfer must include vatBaseSnapshot");
+  assert.ok(step3Src.includes("alloc.corpSuggestedCarryOver"), "Step 3 split transfer must use alloc.corpSuggestedCarryOver");
+});

@@ -85,18 +85,11 @@ export default function ReconTimingShiftDrawer({
         setMode("carry_selected");
         setCustomAmount(String(round2(existingCarry.amount)));
       }
-    } else if (nextCol && Math.abs(timingOnlyCarry) >= 0.05 && categoryUnrecon.length > 0) {
-      setMode("carry_selected");
-      const allIds = new Set(categoryUnrecon.map((u, idx) => String(u.id ?? `idx_${idx}`)));
-      setSelectedUnreconIds(allIds);
-      const sum = round2(categoryUnrecon.reduce((acc, u) => acc - getTxSignedAmount(u), 0));
-      setCustomAmount(String(sum));
-    } else if (nextCol && Math.abs(fullLinkedCarry) >= 0.05 && Math.abs(settlementImpact) < 0.05) {
-      setMode("pin_only");
-      setCustomAmount(String(fullLinkedCarry));
     } else {
       setMode("pin_only");
-      setCustomAmount(String(timingOnlyCarry));
+      setCustomAmount(
+        String(Math.abs(settlementImpact) >= 0.05 ? timingOnlyCarry : fullLinkedCarry)
+      );
     }
   }, [isOpen, element, nextCol, categoryUnrecon, fullLinkedCarry, timingOnlyCarry, settlementImpact]);
 

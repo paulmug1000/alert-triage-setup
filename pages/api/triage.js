@@ -1492,6 +1492,7 @@ export default async function handler(req, res) {
           offsetMode,
           modelledBaseSnapshot,
           permanentFxImpact,
+          unreconciledFingerprints,
           targetNote,
           nextNote,
           clientName,
@@ -1519,6 +1520,9 @@ export default async function handler(req, res) {
           offsetMode,
           modelledBaseSnapshot,
           permanentFxImpact,
+          unreconciledFingerprints: Array.isArray(unreconciledFingerprints)
+            ? unreconciledFingerprints.slice(0, 200)
+            : undefined,
           targetNote,
           nextNote,
           clientName,
@@ -1846,7 +1850,7 @@ export default async function handler(req, res) {
 
     } else if (action === "sync_recon_bank_transactions") {
       try {
-        const { reconSheetId, tabName, transactions, learnPayeeRule, clientName } = req.body;
+        const { reconSheetId, tabName, transactions, allowEmpty, learnPayeeRule, clientName } = req.body;
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [reconSheetId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
@@ -1854,6 +1858,7 @@ export default async function handler(req, res) {
           reconSheetId,
           tabName,
           transactions,
+          allowEmpty: Boolean(allowEmpty),
           learnPayeeRule: Boolean(learnPayeeRule),
           clientName
         });

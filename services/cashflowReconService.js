@@ -3689,10 +3689,16 @@ export async function shiftReconJobItemExpectedPaymentDate({
   const { parseConfirmedDate_ } = await import("./proactiveChecks.js");
   const anchorRaw = entityType === "invoice" ? itemRow.send_date : itemRow.received_date;
   const parsedAnchor = anchorRaw ? parseConfirmedDate_(anchorRaw) : null;
-  const anchorDateUtc =
-    parsedAnchor instanceof Date && !Number.isNaN(parsedAnchor.getTime())
-      ? new Date(Date.UTC(parsedAnchor.getFullYear(), parsedAnchor.getMonth(), parsedAnchor.getDate()))
-      : targetDateUtc;
+  const hasValidAnchor =
+    parsedAnchor instanceof Date && !Number.isNaN(parsedAnchor.getTime());
+  const anchorDateUtc = hasValidAnchor
+    ? new Date(Date.UTC(parsedAnchor.getFullYear(), parsedAnchor.getMonth(), parsedAnchor.getDate()))
+    : targetDateUtc;
+  if (hasValidAnchor && targetDateUtc.getTime() < anchorDateUtc.getTime()) {
+    throw new Error(
+      `Expected payment date cannot be earlier than the ${entityType === "invoice" ? "invoice send" : "bill received"} date.`
+    );
+  }
   const newDaysToPay = Math.max(
     0,
     Math.min(1095, Math.round((targetDateUtc.getTime() - anchorDateUtc.getTime()) / 86400000))

@@ -3,6 +3,7 @@ import dynamic from "next/dynamic";
 import Spinner from "./Spinner";
 import TaxTransferBreakdownDrawer from "./TaxTransferBreakdownDrawer";
 import SalariesBreakdownDrawer from "./SalariesBreakdownDrawer";
+import CashForecastAccuracyDrawer from "./cash/CashForecastAccuracyDrawer";
 import { useAuth } from "../hooks/useAuth";
 import { buildAlignedComparison, summarizeSettlementVariances, buildCombinedTaxBreakdown, formatTaxTotalTooltip } from "../utils/cashflowComparisonHelpers";
 import EditClientSelector from "./EditClientSelector";
@@ -43,6 +44,21 @@ const DEFAULT_RECON_ADJ_ROW_KEY_BY_TYPE = {
   non_operating_income: cashRowNumToKey(25),
   non_operating_expenses: cashRowNumToKey(27),
   other_cash_movements: cashRowNumToKey(30),
+};
+
+const RECON_TYPE_TO_COMPOSABLE_KEY = {
+  confirmed_cash: "cash_incoming_adjustment",
+  salaries: "salaries_adjustment",
+  dividends: "dividends_adjustment",
+  contractors: "contractors_adjustment",
+  direct_costs: "direct_costs_adjustment",
+  other_expenses: "other_expenses_adjustment",
+  corporation_tax: "corporation_tax_adjustment",
+  vat: "vat_adjustment",
+  tax_transfer: "vat_adjustment",
+  non_operating_income: "non_operating_income_adjustment",
+  non_operating_expenses: "non_operating_expenses_adjustment",
+  other_cash_movements: "other_adjustments",
 };
 
 const CashflowWorkbenchView = dynamic(() => import("./CashflowWorkbenchView"), { ssr: false });
@@ -154,6 +170,7 @@ export default function CashflowReconTab({
   // Future month offset modal
   const [offsetModal, setOffsetModal] = useState(null);
   const [savingOffset, setSavingOffset] = useState(false);
+  const [forecastAccuracyOpen, setForecastAccuracyOpen] = useState(false);
 
   // Note editor modal
   const [noteModal, setNoteModal] = useState(null);
@@ -2110,28 +2127,44 @@ export default function CashflowReconTab({
     const rawReversibleTargetAdj = Number((effectiveTargetAdjVal - permanentFxImpact).toFixed(2));
     const suggestedOffsetExclFx = Math.abs(rawReversibleTargetAdj) < 0.05 ? 0 : Number((-rawReversibleTargetAdj).toFixed(2));
 
-    // Detect if next month already has a linked formula or custom value
+    // Detect existing additive carry-over slice (Phase 2) vs raw combined next-month cell
+    const composableKey = RECON_TYPE_TO_COMPOSABLE_KEY[mappedItemType] || "";
+    const hasCarryoverMap = Boolean(reconData?.carryoverByPair && typeof reconData.carryoverByPair === "object");
+    const existingCarry =
+      hasCarryoverMap && composableKey && nextCol?.monthKey
+        ? reconData.carryoverByPair[`${composableKey}::${nextCol.monthKey}`] || null
+        : null;
+    const otherNextAdjustmentsCount = existingCarry ? Number(existingCarry.otherAdjustmentsCount) || 0 : 0;
+    const otherNextAdjustmentsTotal = existingCarry ? Number(existingCarry.otherAdjustmentsTotal) || 0 : 0;
+
     const nextRawStr = typeof nextAdjCell?.rawVal === "string" ? nextAdjCell.rawVal.replace(/^['’]/, "").trim() : "";
     const linkedFormulaStr = targetCol.colLetter && adjRow.sheetRow ? `=-${targetCol.colLetter}${adjRow.sheetRow}` : "";
-    const hasExistingNextOffset = Math.abs(currentNextAdjVal) >= 0.005 || Boolean(nextAdjCell?.hasFormula) || nextRawStr.startsWith("=");
-    const isLinkedFormulaAlready = Boolean(
-      nextAdjCell?.isLinkedNextOffset ||
-      (linkedFormulaStr && nextRawStr.toUpperCase() === linkedFormulaStr.toUpperCase())
-    );
+    const hasExistingNextOffset = existingCarry
+      ? true
+      : Math.abs(currentNextAdjVal) >= 0.005 || Boolean(nextAdjCell?.hasFormula) || nextRawStr.startsWith("=");
+    const isLinkedFormulaAlready = existingCarry
+      ? existingCarry.offsetMode === "linked"
+      : Boolean(
+          nextAdjCell?.isLinkedNextOffset ||
+            (linkedFormulaStr && nextRawStr.toUpperCase() === linkedFormulaStr.toUpperCase())
+        );
+    const effectiveExistingNextVal = existingCarry ? Number(existingCarry.amount) || 0 : currentNextAdjVal;
     const isExistingCustom = hasExistingNextOffset && !isLinkedFormulaAlready;
 
     const initialMode = isExistingCustom
       ? "custom"
       : (hasSettlementVariance && !hasExistingNextOffset ? "custom" : "linked");
     const defaultCustomAmt = isExistingCustom
-      ? currentNextAdjVal
+      ? effectiveExistingNextVal
       : (hasSettlementVariance ? suggestedOffsetExclFx : Number((-effectiveTargetAdjVal).toFixed(2)));
     const effectiveNextVal = initialMode === "linked"
       ? Number((-effectiveTargetAdjVal).toFixed(2))
       : defaultCustomAmt;
 
     const existingTargetNotes = parseNoteParts(targetAdjCell?.note || "");
-    const existingNextNotes = parseNoteParts(nextAdjCell?.note || "");
+    const existingNextNotes = existingCarry
+      ? { generalNote: existingCarry.clientNote || "", pulseNote: existingCarry.internalNote || "" }
+      : parseNoteParts(nextAdjCell?.note || "");
     const suggested = generateSuggestedNotesForRow({
       rowLabel: title || baseRow?.label || adjRow?.label,
       mappedItemType,
@@ -2145,6 +2178,7 @@ export default function CashflowReconTab({
     const nextOffsetPayload = {
       title: title || baseRow?.label || adjRow?.label,
       mappedItemType,
+      composableKey,
       baseRowKey: getReconRowKey(baseRow) || null,
       baseSheetRow: baseRow?.sheetRow || null,
       adjRowKey: getReconRowKey(adjRow),
@@ -2163,7 +2197,9 @@ export default function CashflowReconTab({
       permanentFxImpact,
       varianceItems,
       hasExistingNextOffset,
-      currentNextAdjVal,
+      currentNextAdjVal: effectiveExistingNextVal,
+      otherNextAdjustmentsCount,
+      otherNextAdjustmentsTotal,
       offsetMode: initialMode, // "linked" | "custom"
       customAmount: String(defaultCustomAmt),
       targetGeneralNote: existingTargetNotes.generalNote || suggested.targetGeneral,
@@ -2302,13 +2338,20 @@ export default function CashflowReconTab({
           ...(m.adjSheetRow ? { sheetRow: m.adjSheetRow } : {}),
           ...(targetCol.colLetter ? { targetColLetter: targetCol.colLetter } : {}),
           targetColIdx: targetCol.colIdx,
+          targetPeriodYm: targetCol?.monthKey || reconData?.targetMonthKey || "",
           ...(targetValueToWrite !== undefined ? { targetValue: targetValueToWrite } : {}),
           ...(applyTargetSpec ? { targetFormulaSpec: applyTargetSpec } : {}),
           targetNote: targetNoteCombined,
           ...(nextCol.colLetter ? { nextColLetter: nextCol.colLetter } : {}),
           nextColIdx: nextCol.colIdx,
+          nextPeriodYm: nextCol?.monthKey || "",
           nextValue: nextValueToWrite,
           ...(nextValueSpec ? { nextValueSpec } : {}),
+          carryOverAmount: expectedNextNum,
+          clearNextOnly: Boolean(clearNextOnly),
+          offsetMode: m.offsetMode,
+          modelledBaseSnapshot: m.baseVal,
+          permanentFxImpact: m.permanentFxImpact || 0,
           nextNote: nextNoteCombined,
           clientName: selectedClient
         })
@@ -2999,6 +3042,28 @@ export default function CashflowReconTab({
                         Add unreconciled items
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => setForecastAccuracyOpen(true)}
+                      title="Compare start-of-month forecast, pre-recon baseline, and actual bank figures"
+                      style={{
+                        padding: "5px 10px",
+                        background: "#eff6ff",
+                        color: "#1d4ed8",
+                        border: "1px solid #bfdbfe",
+                        borderRadius: "6px",
+                        fontSize: "11.5px",
+                        fontWeight: "600",
+                        cursor: "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                        transition: "all 0.15s ease"
+                      }}
+                    >
+                      Forecast accuracy
+                    </button>
 
                     <button
                       type="button"
@@ -5727,6 +5792,21 @@ export default function CashflowReconTab({
                 </button>
               </div>
 
+              {/* Existing separate forecast adjustments notice */}
+              {offsetModal.otherNextAdjustmentsCount > 0 && (
+                <div style={{
+                  background: "#eff6ff",
+                  border: "1px solid #bfdbfe",
+                  borderRadius: "8px",
+                  padding: "8px 12px",
+                  marginBottom: "12px",
+                  fontSize: "12px",
+                  color: "#1e3a8a"
+                }}>
+                  {nextCol.label} also has {formatGBP(offsetModal.otherNextAdjustmentsTotal)} in separate forecast adjustments that will remain untouched.
+                </div>
+              )}
+
               {/* Target Month Summary Box */}
               <div style={{
                 background: "#f8fafc",
@@ -6318,6 +6398,16 @@ export default function CashflowReconTab({
         result={bankReconStatus}
         loading={bankReconLoading}
         onRefresh={() => loadBankReconStatus({ forceRefresh: true })}
+      />
+      <CashForecastAccuracyDrawer
+        isOpen={forecastAccuracyOpen}
+        onClose={() => setForecastAccuracyOpen(false)}
+        clientId={currentClientInfo?.clientId || ""}
+        clientName={selectedClient}
+        periodYm={reconData?.targetMonthKey || reconTargetMonthKey || ""}
+        periodLabel={reconData?.targetMonthLabel || ""}
+        isAdmin={isAdmin}
+        isReadOnly={isReadOnly}
       />
     </div>
   );

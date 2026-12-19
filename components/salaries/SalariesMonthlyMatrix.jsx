@@ -44,6 +44,8 @@ export default function SalariesMonthlyMatrix({
   isReadOnly = false,
   metric = "total", // "total" | "gross"
   onChangeMetric,
+  controlledSelectedFyIdx = null,
+  onChangeSelectedFyIdx = null,
   onClickEmployee,
   onClickCell,
   onClickMonthHeader,
@@ -88,11 +90,29 @@ export default function SalariesMonthlyMatrix({
     return 0;
   }, [salariesData?.defaultMonthIndex, fyGroups.length]);
 
-  const [selectedFyIdx, setSelectedFyIdx] = useState(defaultFyIdx);
+  const [internalSelectedFyIdx, setInternalSelectedFyIdx] = useState(defaultFyIdx);
 
   useEffect(() => {
-    setSelectedFyIdx((prev) => (prev >= 0 && prev < fyGroups.length ? prev : defaultFyIdx));
+    setInternalSelectedFyIdx((prev) => (prev >= 0 && prev < fyGroups.length ? prev : defaultFyIdx));
   }, [fyGroups.length, defaultFyIdx]);
+
+  const isFyControlled = Number.isInteger(controlledSelectedFyIdx) && fyGroups.length > 0;
+  const selectedFyIdx = isFyControlled
+    ? Math.min(fyGroups.length - 1, Math.max(0, controlledSelectedFyIdx))
+    : internalSelectedFyIdx;
+
+  const setSelectedFyIdx = useCallback(
+    (next) => {
+      const nextIdx = typeof next === "function" ? next(selectedFyIdx) : next;
+      const clamped = fyGroups.length > 0 ? Math.min(fyGroups.length - 1, Math.max(0, nextIdx)) : 0;
+      if (typeof onChangeSelectedFyIdx === "function") {
+        onChangeSelectedFyIdx(clamped);
+      } else {
+        setInternalSelectedFyIdx(clamped);
+      }
+    },
+    [selectedFyIdx, fyGroups.length, onChangeSelectedFyIdx]
+  );
 
   const currentFy = fyGroups[selectedFyIdx] || fyGroups[0] || null;
   const fyMonths = useMemo(() => currentFy?.months || [], [currentFy?.months]);
@@ -293,43 +313,56 @@ export default function SalariesMonthlyMatrix({
       >
         <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
           {fyGroups.length > 0 && (
-            <div
-              role="tablist"
-              aria-label="Financial year"
-              style={{
-                display: "inline-flex",
-                background: "#f1f5f9",
-                border: "1px solid #cbd5e1",
-                borderRadius: "8px",
-                padding: "3px",
-                gap: "3px",
-              }}
-            >
-              {fyGroups.map((g, idx) => {
-                const active = idx === selectedFyIdx;
-                return (
-                  <button
-                    key={g.label + idx}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setSelectedFyIdx(idx)}
-                    style={{
-                      border: "none",
-                      borderRadius: "6px",
-                      padding: "4px 11px",
-                      fontSize: "12px",
-                      fontWeight: active ? 700 : 600,
-                      background: active ? "#0047AB" : "transparent",
-                      color: active ? "#ffffff" : "#475569",
-                      cursor: "pointer",
-                      fontFamily: "inherit",
-                    }}
-                  >
-                    {g.label}
-                  </button>
-                );
-              })}
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
+              <button
+                type="button"
+                onClick={() => setSelectedFyIdx((prev) => Math.max(0, prev - 1))}
+                disabled={selectedFyIdx <= 0}
+                aria-label="Previous year"
+                title="Previous year"
+                style={{
+                  width: "26px",
+                  height: "26px",
+                  border: "none",
+                  borderRadius: "4px",
+                  background: "transparent",
+                  color: selectedFyIdx > 0 ? "#0047AB" : "#94a3b8",
+                  cursor: selectedFyIdx > 0 ? "pointer" : "default",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="15 18 9 12 15 6" />
+                </svg>
+              </button>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+                {String(currentFy?.label || `FY${selectedFyIdx + 1}`).replace(/\s+total$/i, "").trim()}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedFyIdx((prev) => Math.min(fyGroups.length - 1, prev + 1))}
+                disabled={selectedFyIdx >= fyGroups.length - 1}
+                aria-label="Next year"
+                title="Next year"
+                style={{
+                  width: "26px",
+                  height: "26px",
+                  border: "none",
+                  borderRadius: "4px",
+                  background: "transparent",
+                  color: selectedFyIdx < fyGroups.length - 1 ? "#0047AB" : "#94a3b8",
+                  cursor: selectedFyIdx < fyGroups.length - 1 ? "pointer" : "default",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="9 18 15 12 9 6" />
+                </svg>
+              </button>
             </div>
           )}
 

@@ -189,19 +189,49 @@ export function planOutboundTabProtectionRequests_(sheetsMeta = [], options = {}
         added.push("warning_overlay");
       }
     } else if (title === "Cash") {
-      // Cash remains VISIBLE (`hidden` untouched) with hard service-account protection + warning overlay
+      // Cash keeps its existing visibility (`hidden` untouched) with hard service-account protection + warning overlay.
+      // Google Sheets permits only one whole-sheet protectedRange per tab, so upgrade any legacy protection that
+      // still has `unprotectedRanges` carving out old adjustment rows via `updateProtectedRange`.
+      const existingHardWholeSheetWithExceptions = existing.find(
+        (p) =>
+          !p?.warningOnly &&
+          isWholeSheetRange_(p?.range, sheetId) &&
+          Number.isInteger(p?.protectedRangeId) &&
+          Array.isArray(p?.unprotectedRanges) &&
+          p.unprotectedRanges.length > 0
+      );
       if (!hasHardWholeSheet) {
-        requests.push({
-          addProtectedRange: {
-            protectedRange: {
-              range: { sheetId },
-              description: `${PULSE_OUTBOUND_PROTECTION_PREFIX} tab (Cash) — outbound from Pulse`,
-              warningOnly: false,
-              editors: { users: editors },
+        if (existingHardWholeSheetWithExceptions) {
+          const alreadyHasSa = hasServiceAccountEditor_(existingHardWholeSheetWithExceptions);
+          requests.push({
+            updateProtectedRange: {
+              protectedRange: {
+                protectedRangeId: existingHardWholeSheetWithExceptions.protectedRangeId,
+                range: { sheetId },
+                unprotectedRanges: [],
+                description: `${PULSE_OUTBOUND_PROTECTION_PREFIX} tab (Cash) — outbound from Pulse`,
+                warningOnly: false,
+                ...(alreadyHasSa ? {} : { editors: { users: editors } }),
+              },
+              fields: alreadyHasSa
+                ? "unprotectedRanges,description,warningOnly"
+                : "unprotectedRanges,description,warningOnly,editors.users",
             },
-          },
-        });
-        added.push("hard_whole_sheet");
+          });
+          added.push("update_hard_whole_sheet");
+        } else {
+          requests.push({
+            addProtectedRange: {
+              protectedRange: {
+                range: { sheetId },
+                description: `${PULSE_OUTBOUND_PROTECTION_PREFIX} tab (Cash) — outbound from Pulse`,
+                warningOnly: false,
+                editors: { users: editors },
+              },
+            },
+          });
+          added.push("hard_whole_sheet");
+        }
       }
       if (!hasWarn) {
         requests.push({

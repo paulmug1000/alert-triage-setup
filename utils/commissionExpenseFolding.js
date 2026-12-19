@@ -451,6 +451,98 @@ export function isAnySystemCommissionCategoryName(name) {
   return isCommissionPhasingExpenseLabel(name) || isEmployeeCommissionExpenseLabel(name);
 }
 
+export const COMMISSION_PHASING_TOOLTIP = "Adjustments to align commission with recognised revenue";
+
+const LEGAL_OR_JURISDICTION_RE =
+  /^(?:uk|u\.k\.|us|u\.s\.|usa|eu|europe|ireland|scotland|ni|gb|au|aus|nz|ca|can|ltd|limited|inc|plc|llc|llp|holdings|group|global|international)$/i;
+
+/**
+ * Identifies synthetic/system breakdown labels that must never be split as
+ * "Supplier (Description)" and must always sort after regular A-Z items.
+ */
+export function isSystemExpenseBreakdownLabel(rawLabel) {
+  const s = String(rawLabel || "").trim();
+  if (!s) return false;
+  if (
+    /^(?:journal\s*\/\s*adjustment|depreciation|recharged expenses|commission phasing|scenario\b|manual\b|other\s*\/\s*manual|other phasing|forecast\s*\/\s*unallocated|billed\s*\/\s*forecast|rounding adjustment)/i.test(
+      s
+    )
+  ) {
+    return true;
+  }
+  if (/\(from (?:p&l|confirmed jobs|commissions)\)$/i.test(s)) return true;
+  if (/\(contra recovery\)$/i.test(s)) return true;
+  return false;
+}
+
+/**
+ * Splits Xero/QuickBooks expense descriptions formatted as "Supplier (Line description)"
+ * into the base supplier name and inner description, preserving nested parentheses
+ * (e.g. "(Ref: ELE-I002)"), legal suffixes (e.g. "Bodywise (UK) Ltd"), and system labels.
+ */
+export function splitAccountingSupplierAndDesc(rawSupplier) {
+  const s = String(rawSupplier || "").trim();
+  if (!s) {
+    return { supplier: "Unspecified supplier", lineDesc: "", isSystemSupplier: false };
+  }
+  if (isSystemExpenseBreakdownLabel(s)) {
+    return { supplier: s, lineDesc: "", isSystemSupplier: true };
+  }
+  if (s.endsWith(")")) {
+    let depth = 0;
+    let openIdx = -1;
+    for (let i = s.length - 1; i >= 0; i--) {
+      const ch = s[i];
+      if (ch === ")") {
+        depth += 1;
+      } else if (ch === "(") {
+        depth -= 1;
+        if (depth === 0) {
+          openIdx = i;
+          break;
+        }
+      }
+    }
+    if (openIdx > 0 && /\s/.test(s[openIdx - 1])) {
+      const candidateSupplier = s.slice(0, openIdx).trim();
+      const candidateDesc = s.slice(openIdx + 1, s.length - 1).trim();
+      if (candidateSupplier && candidateDesc && !LEGAL_OR_JURISDICTION_RE.test(candidateDesc)) {
+        return {
+          supplier: candidateSupplier,
+          lineDesc: /^no desc$/i.test(candidateDesc) ? "" : candidateDesc,
+          isSystemSupplier: false,
+        };
+      }
+    }
+  }
+  return { supplier: s, lineDesc: "", isSystemSupplier: false };
+}
+
+/**
+ * Alphabetical comparator (case-insensitive, numeric-aware) keeping system/adjustment
+ * lines anchored at the bottom and "Unassigned"/"Unspecified supplier" after named A-Z items.
+ */
+export function compareBreakdownLabelsAlphaWithSystemLast(
+  aLabel,
+  bLabel,
+  { aIsSystem = false, bIsSystem = false } = {}
+) {
+  const aSys = Boolean(aIsSystem || isSystemExpenseBreakdownLabel(aLabel));
+  const bSys = Boolean(bIsSystem || isSystemExpenseBreakdownLabel(bLabel));
+  if (aSys !== bSys) return aSys ? 1 : -1;
+
+  const aNorm = String(aLabel || "").trim().toLowerCase();
+  const bNorm = String(bLabel || "").trim().toLowerCase();
+  const aUn = aNorm === "unassigned" || aNorm === "unspecified supplier";
+  const bUn = bNorm === "unassigned" || bNorm === "unspecified supplier";
+  if (aUn !== bUn) return aUn ? 1 : -1;
+
+  return String(aLabel || "").localeCompare(String(bLabel || ""), undefined, {
+    sensitivity: "base",
+    numeric: true,
+  });
+}
+
 const DEFAULT_FMT_AMT = (n) => {
   const num = round2(Number(n) || 0);
   const abs = Math.abs(num);
@@ -927,23 +1019,27 @@ export function buildPortalExpensesCommissionViewModel({
             if (normCommissionExpenseCategory(t?.c) !== targetNorm) continue;
             matchedClosed = true;
             hasAnyPayeeSource = true;
-            const sup = String(t?.s || "").trim() || "Unspecified supplier";
+            const { supplier: baseSup, lineDesc, isSystemSupplier } = splitAccountingSupplierAndDesc(t?.s);
+            const supKey = baseSup.toLowerCase().replace(/\s+/g, " ");
             const amt = round2(t?.n !== undefined ? Number(t.n) || 0 : Number(t?.g) || 0);
-            let pRec = payeeMap.get(sup);
+            let pRec = payeeMap.get(supKey);
             if (!pRec) {
               pRec = {
-                payee: sup,
+                payee: baseSup,
+                isSystemSupplier: Boolean(isSystemSupplier),
                 monthlyNums: new Array(mCount).fill(0),
                 monthlyPopoverItems: Array.from({ length: mCount }, () => []),
               };
-              payeeMap.set(sup, pRec);
+              payeeMap.set(supKey, pRec);
+            } else if (isSystemSupplier) {
+              pRec.isSystemSupplier = true;
             }
             pRec.monthlyNums[m] = round2(pRec.monthlyNums[m] + amt);
             allocatedByMonth[m] = round2(allocatedByMonth[m] + amt);
             const txItem = {
               isTransaction: true,
               date: t?.d || "",
-              supplier: sup,
+              supplier: lineDesc || baseSup,
               ref: t?.r || "",
               net: amt,
               vat: Number(t?.v) || 0,
@@ -952,7 +1048,10 @@ export function buildPortalExpensesCommissionViewModel({
               isUnreconciled: Boolean(t?.u),
             };
             pRec.monthlyPopoverItems[m].push(txItem);
-            allPayoutItemsByMonth[m].push(txItem);
+            allPayoutItemsByMonth[m].push({
+              ...txItem,
+              supplier: lineDesc ? `${baseSup} · ${lineDesc}` : baseSup,
+            });
           }
 
           if (!matchedClosed && commissionExpenseDetails && periodYms[m]) {
@@ -965,16 +1064,18 @@ export function buildPortalExpensesCommissionViewModel({
             });
             for (const p of openPayouts) {
               hasAnyPayeeSource = true;
-              const sup = String(p.payee || "External payee");
+              const sup = String(p.payee || "External payee").trim() || "External payee";
+              const supKey = sup.toLowerCase().replace(/\s+/g, " ");
               const amt = round2(Number(p.amount) || 0);
-              let pRec = payeeMap.get(sup);
+              let pRec = payeeMap.get(supKey);
               if (!pRec) {
                 pRec = {
                   payee: sup,
+                  isSystemSupplier: false,
                   monthlyNums: new Array(mCount).fill(0),
                   monthlyPopoverItems: Array.from({ length: mCount }, () => []),
                 };
-                payeeMap.set(sup, pRec);
+                payeeMap.set(supKey, pRec);
               }
               pRec.monthlyNums[m] = round2(pRec.monthlyNums[m] + amt);
               allocatedByMonth[m] = round2(allocatedByMonth[m] + amt);
@@ -1029,17 +1130,35 @@ export function buildPortalExpensesCommissionViewModel({
             });
           }
         }
+        const comparePopItemAlpha = (a, b) =>
+          `${a?.vendor || a?.name || ""} · ${a?.jobLabel || ""}`.localeCompare(
+            `${b?.vendor || b?.name || ""} · ${b?.jobLabel || ""}`,
+            undefined,
+            { sensitivity: "base", numeric: true }
+          );
         for (let m = 0; m < mCount; m++) {
-          phasingPopoverItemsByMonth[m].sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+          phasingPopoverItemsByMonth[m].sort(comparePopItemAlpha);
+          allPayoutItemsByMonth[m].sort((a, b) =>
+            String(a?.supplier || `${a?.vendor || ""} · ${a?.jobLabel || ""}`).localeCompare(
+              String(b?.supplier || `${b?.vendor || ""} · ${b?.jobLabel || ""}`),
+              undefined,
+              { sensitivity: "base", numeric: true }
+            )
+          );
         }
-        phasingTotalPopoverItems.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+        phasingTotalPopoverItems.sort(comparePopItemAlpha);
 
         const subRows = [];
         if (hasAnyPayeeSource) {
           const sortedPayees = Array.from(payeeMap.values())
             .map((p) => ({ ...p, total: sumVector(p.monthlyNums) }))
             .filter((p) => hasNonZeroVector(p.monthlyNums))
-            .sort((a, b) => Math.abs(b.total) - Math.abs(a.total) || a.payee.localeCompare(b.payee));
+            .sort((a, b) =>
+              compareBreakdownLabelsAlphaWithSystemLast(a.payee, b.payee, {
+                aIsSystem: Boolean(a.isSystemSupplier),
+                bIsSystem: Boolean(b.isSystemSupplier),
+              })
+            );
 
           sortedPayees.forEach((p, pIdx) => {
             const totalItems = [];
@@ -1049,7 +1168,7 @@ export function buildPortalExpensesCommissionViewModel({
             subRows.push({
               id: `payee_${pIdx}_${normCommissionExpenseCategory(p.payee).replace(/\s+/g, "_")}`,
               label: p.payee,
-              isAdjustment: false,
+              isAdjustment: Boolean(p.isSystemSupplier),
               monthlyNums: p.monthlyNums,
               total: p.total,
               monthlyPopoverItems: p.monthlyPopoverItems,
@@ -1080,6 +1199,7 @@ export function buildPortalExpensesCommissionViewModel({
         subRows.push({
           id: "phasing",
           label: "Commission phasing",
+          tooltip: COMMISSION_PHASING_TOOLTIP,
           isAdjustment: true,
           monthlyNums: ext.attributedPhasing,
           total: sumVector(ext.attributedPhasing),
@@ -1104,7 +1224,7 @@ export function buildPortalExpensesCommissionViewModel({
                     amount: round2(js.monthlyRecognised[m]),
                     ...(js.jobTarget ? { jobTarget: js.jobTarget } : {}),
                   }))
-                  .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+                  .sort(comparePopItemAlpha);
                 return {
                   recognisedItems,
                   payoutItems: allPayoutItemsByMonth[m],
@@ -1162,11 +1282,12 @@ export function buildPortalExpensesCommissionViewModel({
           for (const t of mTxns) {
             if (normCommissionExpenseCategory(t?.c) !== extNorm) continue;
             matchedClosed = true;
+            const { supplier: baseSup, lineDesc } = splitAccountingSupplierAndDesc(t?.s);
             const amt = round2(t?.n !== undefined ? Number(t.n) || 0 : Number(t?.g) || 0);
             const txItem = {
               isTransaction: true,
               date: t?.d || "",
-              supplier: t?.s || "",
+              supplier: lineDesc ? `${baseSup} · ${lineDesc}` : baseSup,
               ref: t?.r || "",
               net: amt,
               vat: Number(t?.v) || 0,
@@ -1261,6 +1382,7 @@ export function buildPortalExpensesCommissionViewModel({
         subRows.push({
           id: "phasing",
           label: "Commission phasing",
+          tooltip: COMMISSION_PHASING_TOOLTIP,
           isAdjustment: true,
           isPhasingChild: true,
           monthlyNums: folded.totalPhasing,
@@ -1291,7 +1413,13 @@ export function buildPortalExpensesCommissionViewModel({
                   amount: round2(js.monthlyRecognised[m]),
                   ...(js.jobTarget ? { jobTarget: js.jobTarget } : {}),
                 }))
-                .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+                .sort((a, b) =>
+                  `${a?.vendor || a?.name || ""} · ${a?.jobLabel || ""}`.localeCompare(
+                    `${b?.vendor || b?.name || ""} · ${b?.jobLabel || ""}`,
+                    undefined,
+                    { sensitivity: "base", numeric: true }
+                  )
+                );
               return {
                 recognisedItems,
                 payoutItems: unifiedPayoutItemsByMonth[m],
@@ -1351,6 +1479,7 @@ export function buildPortalExpensesCommissionViewModel({
       editSystemSummaryRows.push({
         id: `sys_comm_phasing_${isDel ? "del" : "nondel"}`,
         label: "Commission phasing",
+        tooltip: COMMISSION_PHASING_TOOLTIP,
         isAdjustment: true,
         monthlyNums: folded.totalPhasing,
         total: sumVector(folded.totalPhasing),

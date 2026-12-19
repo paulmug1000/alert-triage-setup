@@ -1371,6 +1371,23 @@ export function buildDemoJobsAndInvoices({
   let invSeq = 4100;
   let expSeq = 7100;
   let jobCounter = 0;
+  const DEMO_PASS_THROUGH_SUPPLIERS = [
+    "Northstar Production Partners",
+    "Meridian Media & Print",
+    "Apex Digital Studio",
+    "Helios Event & Staging",
+    "Verge Technical Delivery",
+  ];
+  const DEMO_PASS_THROUGH_DESCRIPTIONS = [
+    "External production & media pass-through",
+    "Third-party production & asset licensing",
+    "Specialist technical & delivery support",
+  ];
+  const buildDemoPassThroughLabel = (seedIdx) => {
+    const supplier = DEMO_PASS_THROUGH_SUPPLIERS[seedIdx % DEMO_PASS_THROUGH_SUPPLIERS.length];
+    const workDesc = DEMO_PASS_THROUGH_DESCRIPTIONS[seedIdx % DEMO_PASS_THROUGH_DESCRIPTIONS.length];
+    return `${supplier} (${workDesc})`;
+  };
 
   // Helper to attach invoice slots & child rows to a job
   const attachJobChildren = (job, { invList = [], expList = [] }) => {
@@ -1531,13 +1548,13 @@ export function buildDemoJobsAndInvoices({
           },
         ],
         expList: priorDc > 0 ? [{
-          description: `External production pass-through (${cust})`,
+          description: buildDemoPassThroughLabel(expSeq),
           amount: priorDc,
           vat_applicable: "Yes",
           received_date: formatDMonYy(mInfo.ym, 15),
           days_to_pay: 30,
           status: "Paid",
-          external_app_id: `BILL-${expSeq++}`,
+          external_app_id: `BILL-${String(mInfo.ym || "").replace("-", "")}-${expSeq++}`,
           is_placeholder: false,
         }] : [],
       });
@@ -1786,13 +1803,15 @@ export function buildDemoJobsAndInvoices({
       if (dcAmt > 0) {
         const isPastExp = startYm < currentYm;
         expList.push({
-          description: `Production & third-party direct cost (${cust})`,
+          description: buildDemoPassThroughLabel(expSeq),
           amount: dcAmt,
           vat_applicable: "Yes",
           received_date: formatDMonYy(startYm, 18),
           days_to_pay: 30,
           status: isPastExp ? "Paid" : "",
-          external_app_id: isPastExp ? `BILL-${expSeq++}` : `PLACE-EXP-${expSeq++}`,
+          external_app_id: isPastExp
+            ? `BILL-${String(startYm || "").replace("-", "")}-${expSeq++}`
+            : `PLACE-EXP-${expSeq++}`,
           is_placeholder: !isPastExp,
         });
       }
@@ -2013,7 +2032,7 @@ export function buildDemoJobsAndInvoices({
       const expList = [];
       if (dcAmt > 0) {
         expList.push({
-          description: `External production pass-through (${cust})`,
+          description: buildDemoPassThroughLabel(expSeq),
           amount: dcAmt,
           vat_applicable: "Yes",
           received_date: formatDMonYy(startYm, 20),

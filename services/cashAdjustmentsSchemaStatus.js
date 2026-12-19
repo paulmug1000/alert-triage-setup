@@ -55,6 +55,7 @@ export async function checkCashAdjustmentsSchemaStatus(supabase, { forceRefresh 
       schemaReady: false,
       schedulesTableReady: false,
       itemsTableReady: false,
+      itemsMetadataReady: false,
     };
   }
   const now = Date.now();
@@ -64,11 +65,13 @@ export async function checkCashAdjustmentsSchemaStatus(supabase, { forceRefresh 
 
   let schedulesTableReady = false;
   let itemsTableReady = false;
+  let itemsMetadataReady = false;
 
   try {
-    const [schedRes, itemsRes] = await Promise.all([
+    const [schedRes, itemsRes, itemsMetaRes] = await Promise.all([
       supabase.from("pulse_cash_adjustment_schedules").select("id, schedule_type, target_row_key").limit(1),
       supabase.from("pulse_cash_adjustment_items").select("id, target_row_key, period_ym, effect_mode").limit(1),
+      supabase.from("pulse_cash_adjustment_items").select("id, metadata").limit(1),
     ]);
 
     if (!schedRes?.error) {
@@ -82,15 +85,23 @@ export async function checkCashAdjustmentsSchemaStatus(supabase, { forceRefresh 
     } else if (!isMissingCashAdjustmentsSchemaError(itemsRes.error)) {
       itemsTableReady = false;
     }
+
+    if (!itemsMetaRes?.error) {
+      itemsMetadataReady = true;
+    } else if (!isMissingCashAdjustmentsSchemaError(itemsMetaRes.error)) {
+      itemsMetadataReady = false;
+    }
   } catch {
     schedulesTableReady = false;
     itemsTableReady = false;
+    itemsMetadataReady = false;
   }
 
   const status = {
     schemaReady: Boolean(schedulesTableReady && itemsTableReady),
     schedulesTableReady,
     itemsTableReady,
+    itemsMetadataReady,
   };
   _cachedStatus = status;
   _cachedAt = now;

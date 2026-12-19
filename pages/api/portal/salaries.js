@@ -19,6 +19,7 @@ import {
 } from "../../../services/salariesService.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
+import { loadClientContinuousMetricSeries, extendSalariesDataFromSeries } from "../../../services/metricSeriesService.js";
 import {
   listClientEmployeeAdjustments,
   saveEmployeeAdjustment,
@@ -170,8 +171,33 @@ export default async function handler(req, res) {
         minBypassAgeMs: isSysAdmin ? 0 : 15000,
       });
 
+      let enriched = data;
+      try {
+        const sbCtx = await resolveSupabaseSheetContext({
+          spreadsheetId: cleanClientSheetId,
+          clientId: reqClientId || auth.clientId || "",
+          clientName: verifiedClientName,
+        }).catch(() => null);
+        if (
+          sbCtx?.clientId &&
+          (sbCtx.phase9CalcMode === "pure_relational" ||
+            sbCtx.gridStorageRetired === true ||
+            (sbCtx.inputsMode === "relational" && sbCtx.inputsReadMode === "relational"))
+        ) {
+          const series = await loadClientContinuousMetricSeries(sbCtx, {
+            includeInputs: true,
+            bypassCache: Boolean(bypassRequested && !isReadOnlySession(sessionUser)),
+          }).catch(() => null);
+          if (series) {
+            enriched = extendSalariesDataFromSeries(series, data);
+          }
+        }
+      } catch {
+        // Keep base 3-FY salaries payload if series extension is unavailable
+      }
+
       return res.status(200).json(
-        redactSalariesPayloadForRole(data, { isSysAdmin, hasPmaAccess })
+        redactSalariesPayloadForRole(enriched, { isSysAdmin, hasPmaAccess })
       );
     } catch (err) {
       console.error("❌ GET /api/portal/salaries error:", err);

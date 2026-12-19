@@ -218,6 +218,10 @@ function normalizeDbItem_(row) {
     internal_note: row.internal_note || "",
     isActive: row.is_active !== false,
     is_active: row.is_active !== false,
+    metadata:
+      row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
+        ? row.metadata
+        : {},
     sortOrder: Number(row.sort_order) || 0,
     sort_order: Number(row.sort_order) || 0,
     createdBy: row.created_by || "",
@@ -434,14 +438,27 @@ export async function listClientCashAdjustments({
   }
 
   const coveredPairs = new Set();
+  const reconPinnedPairs = new Set();
   for (const it of dbItems) {
-    coveredPairs.add(`${it.targetRowKey}::${it.periodYm}`);
+    const pk = `${it.targetRowKey}::${it.periodYm}`;
+    coveredPairs.add(pk);
+    if (it.isActive !== false && it.effectMode === "recon_pin") {
+      reconPinnedPairs.add(pk);
+    }
   }
 
   const virtualLegacy = synthesizeLegacyRows_(rawCashAdjs, coveredPairs);
   const virtualTaxBills = synthesizeTaxBillItems_(taxBillRows);
 
-  const items = [...virtualTaxBills, ...dbItems, ...virtualLegacy].sort((a, b) => {
+  const items = [...virtualTaxBills, ...dbItems, ...virtualLegacy]
+    .map((it) => {
+      const pk = `${it.targetRowKey}::${it.periodYm}`;
+      if (reconPinnedPairs.has(pk) && it.isActive !== false && it.effectMode !== "recon_pin") {
+        return { ...it, supersededByRecon: true };
+      }
+      return it;
+    })
+    .sort((a, b) => {
     const ymCmp = String(a.periodYm || "").localeCompare(String(b.periodYm || ""));
     if (ymCmp !== 0) return ymCmp;
     const catCmp = String(a.categoryLabel || "").localeCompare(String(b.categoryLabel || ""));
@@ -1476,4 +1493,685 @@ export async function deleteCashAdjustment({
     success: true,
     ...(await listClientCashAdjustments({ supabase, clientId: sbCtx.clientId, clientName: sbCtx.clientName })),
   };
+}
+
+// ============================================================================
+// PHASE 2: EOM RECON DECOUPLING (`recon_pin` & `recon_carryover`)
+// ============================================================================
+
+const SHORT_MONTH_NAMES_ = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function formatYmShortLabel_(ym) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(ym || "").trim());
+  if (!m) return String(ym || "");
+  const mo = Number(m[2]);
+  if (mo < 1 || mo > 12) return String(ym || "");
+  return `${SHORT_MONTH_NAMES_[mo - 1]} ${m[1].slice(-2)}`;
+}
+
+function addOneMonthYm_(ym) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(ym || "").trim());
+  if (!m) return "";
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1 + 1, 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+/**
+ * Splits a combined EoM recon note containing an optional `[Pulse internal]`
+ * or `[Internal]` marker so internal notes never leak into `client_note`.
+ */
+export function splitReconCombinedNote_(rawNote = "") {
+  const str = String(rawNote || "").replace(/\r\n/g, "\n").trim();
+  if (!str) return { clientNote: "", internalNote: "" };
+  const markerRe = /(?:^|\n)\s*\[(?:pulse\s+internal|internal(?:\s+note)?)\s*:?\s*\]\s*/i;
+  const match = markerRe.exec(str);
+  if (!match) {
+    return {
+      clientNote: sanitizeClientNote_(str),
+      internalNote: "",
+    };
+  }
+  const clientPart = str.slice(0, match.index).trim();
+  const internalPart = str.slice(match.index + match[0].length).trim();
+  return {
+    clientNote: sanitizeClientNote_(clientPart),
+    internalNote: sanitizeInternalNote_(internalPart),
+  };
+}
+
+function isCarryoverItem_(item) {
+  if (!item) return false;
+  if (item.source_kind === "recon_carryover" || item.sourceKind === "recon_carryover") return true;
+  if (
+    (item.source_kind === "recon_override" || item.sourceKind === "recon_override") &&
+    (item.effect_mode === "delta" || item.effectMode === "delta") &&
+    /^carry-?over from\b/i.test(String(item.title || "").trim())
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Builds a lightweight map of active EoM carry-over items keyed by
+ * `${targetRowKey}::${periodYm}` so CashflowReconTab can edit ONLY the
+ * carry-over delta without touching unrelated M+1 forecast adjustments.
+ */
+export async function listClientCarryoverMap(supabase, clientId) {
+  const map = Object.create(null);
+  if (!supabase || !clientId) return map;
+  try {
+    const schema = await checkCashAdjustmentsSchemaStatus(supabase);
+    if (!schema.itemsTableReady) return map;
+    const cols = schema.itemsMetadataReady
+      ? "id, target_row_key, period_ym, amount, source_kind, effect_mode, title, client_note, internal_note, is_active, metadata"
+      : "id, target_row_key, period_ym, amount, source_kind, effect_mode, title, client_note, internal_note, is_active";
+    const { data, error } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .select(cols)
+      .eq("client_id", clientId)
+      .eq("is_active", true)
+      .in("source_kind", ["recon_carryover", "recon_override"])
+      .limit(1000);
+    if (error || !Array.isArray(data)) return map;
+
+    const allRes = await supabase
+      .from("pulse_cash_adjustment_items")
+      .select("id, target_row_key, period_ym, amount, source_kind, effect_mode, title, is_active")
+      .eq("client_id", clientId)
+      .eq("is_active", true)
+      .limit(5000);
+    const otherCountByPair = new Map();
+    const otherSumByPair = new Map();
+    for (const row of allRes?.data || []) {
+      if (isCarryoverItem_(row)) continue;
+      const pk = `${row.target_row_key}::${row.period_ym}`;
+      otherCountByPair.set(pk, (otherCountByPair.get(pk) || 0) + 1);
+      otherSumByPair.set(pk, round2((otherSumByPair.get(pk) || 0) + (Number(row.amount) || 0)));
+    }
+
+    for (const row of data) {
+      if (!isCarryoverItem_(row)) continue;
+      const pk = `${row.target_row_key}::${row.period_ym}`;
+      if (isPrototypeKey_(row.target_row_key) || isPrototypeKey_(row.period_ym)) continue;
+      const meta = row.metadata && typeof row.metadata === "object" ? row.metadata : {};
+      map[pk] = {
+        id: row.id,
+        targetRowKey: row.target_row_key,
+        periodYm: row.period_ym,
+        amount: round2(row.amount ?? 0),
+        title: row.title || "",
+        clientNote: row.client_note || "",
+        internalNote: row.internal_note || "",
+        offsetMode: meta.offsetMode || "custom",
+        sourcePeriodYm: meta.sourcePeriodYm || "",
+        unreconciledCount: Array.isArray(meta.unreconciledFingerprints)
+          ? meta.unreconciledFingerprints.length
+          : 0,
+        otherAdjustmentsCount: otherCountByPair.get(pk) || 0,
+        otherAdjustmentsTotal: otherSumByPair.get(pk) || 0,
+      };
+    }
+  } catch {
+    return map;
+  }
+  return map;
+}
+
+/**
+ * Upserts a closed-month bank reconciliation pin (`effect_mode = 'recon_pin'`,
+ * `source_kind = 'recon_override'`), preserving pre-close forecast `delta` items
+ * intact for variance attribution (marked superseded in read/UI payloads).
+ *
+ * Also cascades updated amounts to any linked `M+1` `recon_carryover` item whose
+ * `metadata.sourcePeriodYm === periodYm && metadata.offsetMode === "linked"`.
+ */
+export async function upsertReconPinCashAdjustment({
+  supabase,
+  sbCtx,
+  targetRowKey,
+  periodYm,
+  actualAmount,
+  reconKind = "single_recon",
+  note = undefined,
+  metadata = {},
+  userEmail = "system",
+  commitEngine = true,
+} = {}) {
+  const schema = await checkCashAdjustmentsSchemaStatus(supabase);
+  if (!schema.schemaReady) return { handled: false };
+
+  const meta = assertValidCategory_(targetRowKey);
+  const ym = assertValidYm_(periodYm);
+  const amount = assertFiniteBoundedAmount_(actualAmount, "Reconciled amount");
+
+  await ensureLegacyCellPromoted_(supabase, sbCtx, meta.targetRowKey, ym, userEmail);
+
+  // Deactivate any forecast `pin_total` on this pair; keep all `delta` items intact!
+  await supabase
+    .from("pulse_cash_adjustment_items")
+    .update({ is_active: false, updated_by: userEmail || "system" })
+    .eq("client_id", sbCtx.clientId)
+    .eq("target_row_key", meta.targetRowKey)
+    .eq("period_ym", ym)
+    .eq("is_active", true)
+    .eq("effect_mode", "pin_total");
+
+  const { data: existingPins } = await supabase
+    .from("pulse_cash_adjustment_items")
+    .select("*")
+    .eq("client_id", sbCtx.clientId)
+    .eq("target_row_key", meta.targetRowKey)
+    .eq("period_ym", ym)
+    .eq("effect_mode", "recon_pin")
+    .limit(5);
+  const existingPin = Array.isArray(existingPins) && existingPins.length > 0 ? existingPins[0] : null;
+
+  const title =
+    reconKind === "transfer_recon"
+      ? "Bank reconciliation tax transfers"
+      : "Bank reconciliation actual";
+  const parsedNote = note !== undefined ? splitReconCombinedNote_(note) : null;
+  const nextMeta = {
+    ...(existingPin?.metadata && typeof existingPin.metadata === "object" ? existingPin.metadata : {}),
+    ...(metadata && typeof metadata === "object" ? metadata : {}),
+    reconKind,
+  };
+
+  let savedItem = null;
+  if (existingPin?.id) {
+    const patch = {
+      amount,
+      source_kind: "recon_override",
+      pipeline_scope: "both",
+      title,
+      is_active: true,
+      updated_by: userEmail || "system",
+      ...(parsedNote
+        ? { client_note: parsedNote.clientNote, internal_note: parsedNote.internalNote }
+        : {}),
+      ...(schema.itemsMetadataReady ? { metadata: nextMeta } : {}),
+    };
+    const { data: upd, error: uErr } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .update(patch)
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", existingPin.id)
+      .select("*")
+      .single();
+    if (uErr) throw new Error(`Failed updating recon pin adjustment: ${uErr.message}`);
+    savedItem = upd;
+  } else {
+    const insertRow = {
+      client_id: sbCtx.clientId,
+      client_name: sbCtx.clientName || "",
+      schedule_id: null,
+      target_row_key: meta.targetRowKey,
+      period_ym: ym,
+      pipeline_scope: "both",
+      effect_mode: "recon_pin",
+      source_kind: "recon_override",
+      leg_role: null,
+      amount,
+      formula_expr: "",
+      semantic_formula: "",
+      title,
+      client_note: parsedNote ? parsedNote.clientNote : "",
+      internal_note: parsedNote ? parsedNote.internalNote : "",
+      is_active: true,
+      sort_order: -50,
+      created_by: userEmail || "system",
+      updated_by: userEmail || "system",
+      ...(schema.itemsMetadataReady ? { metadata: nextMeta } : {}),
+    };
+    const { data: ins, error: iErr } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .insert(insertRow)
+      .select("*")
+      .single();
+    if (iErr) throw new Error(`Failed creating recon pin adjustment: ${iErr.message}`);
+    savedItem = ins;
+  }
+
+  const affectedPairs = [{ targetRowKey: meta.targetRowKey, periodYm: ym }];
+
+  // Cascade linked M+1 carry-over if present
+  const nextYm = addOneMonthYm_(ym);
+  if (nextYm && schema.itemsMetadataReady) {
+    const { data: nextItems } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("target_row_key", meta.targetRowKey)
+      .eq("period_ym", nextYm)
+      .eq("is_active", true)
+      .in("source_kind", ["recon_carryover", "recon_override"])
+      .limit(10);
+    for (const ni of nextItems || []) {
+      const m = ni?.metadata && typeof ni.metadata === "object" ? ni.metadata : {};
+      if (m.sourcePeriodYm === ym && m.offsetMode === "linked" && m.modelledBaseSnapshot !== undefined) {
+        const baseSnap = Number(m.modelledBaseSnapshot) || 0;
+        const permFx = Number(m.permanentFxImpact) || 0;
+        const nextCarryAmt = round2(-(amount - baseSnap - permFx));
+        await supabase
+          .from("pulse_cash_adjustment_items")
+          .update({
+            amount: Math.abs(nextCarryAmt) < 0.005 ? 0 : nextCarryAmt,
+            updated_by: userEmail || "system",
+          })
+          .eq("client_id", sbCtx.clientId)
+          .eq("id", ni.id);
+        affectedPairs.push({ targetRowKey: meta.targetRowKey, periodYm: nextYm });
+      }
+    }
+  }
+
+  await recompileClientCashCells({ supabase, sbCtx, pairs: affectedPairs, commitEngine });
+  return { handled: true, item: savedItem ? normalizeDbItem_(savedItem) : null, affectedPairs };
+}
+
+/**
+ * Creates, updates, or clears an additive `M+1` carry-over adjustment item
+ * (`source_kind = 'recon_carryover'`, `effect_mode = 'delta'`) without touching
+ * any unrelated operational/manual/timing adjustments in `M+1`.
+ */
+export async function applyReconCarryoverCashAdjustment({
+  supabase,
+  sbCtx,
+  targetRowKey,
+  targetPeriodYm,
+  nextPeriodYm,
+  carryOverAmount = 0,
+  clearOnly = false,
+  offsetMode = "custom",
+  nextNote = undefined,
+  metadata = {},
+  userEmail = "system",
+  commitEngine = true,
+} = {}) {
+  const schema = await checkCashAdjustmentsSchemaStatus(supabase);
+  if (!schema.schemaReady) return { handled: false };
+
+  const meta = assertValidCategory_(targetRowKey);
+  const cleanTargetYm = assertValidYm_(targetPeriodYm, "Target month");
+  const cleanNextYm = assertValidYm_(nextPeriodYm, "Next month");
+  const amount = clearOnly ? 0 : assertFiniteBoundedAmount_(carryOverAmount, "Carry-over amount");
+
+  await ensureLegacyCellPromoted_(supabase, sbCtx, meta.targetRowKey, cleanNextYm, userEmail);
+
+  const { data: existingRows } = await supabase
+    .from("pulse_cash_adjustment_items")
+    .select("*")
+    .eq("client_id", sbCtx.clientId)
+    .eq("target_row_key", meta.targetRowKey)
+    .eq("period_ym", cleanNextYm)
+    .in("source_kind", ["recon_carryover", "recon_override"])
+    .limit(20);
+  const existingCarry = (existingRows || []).find((r) => isCarryoverItem_(r)) || null;
+
+  if (clearOnly || Math.abs(amount) < 0.005) {
+    if (existingCarry?.id) {
+      await supabase
+        .from("pulse_cash_adjustment_items")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", existingCarry.id);
+    }
+    await recompileClientCashCells({
+      supabase,
+      sbCtx,
+      pairs: [{ targetRowKey: meta.targetRowKey, periodYm: cleanNextYm }],
+      commitEngine,
+    });
+    return { handled: true, cleared: true, item: null };
+  }
+
+  const parsedNote = nextNote !== undefined ? splitReconCombinedNote_(nextNote) : null;
+  const title = `Carry-over from ${formatYmShortLabel_(cleanTargetYm)} reconciliation`;
+  const nextMeta = {
+    ...(existingCarry?.metadata && typeof existingCarry.metadata === "object" ? existingCarry.metadata : {}),
+    ...(metadata && typeof metadata === "object" ? metadata : {}),
+    sourcePeriodYm: cleanTargetYm,
+    offsetMode: offsetMode === "linked" ? "linked" : "custom",
+  };
+  const sourceKind = schema.itemsMetadataReady ? "recon_carryover" : "recon_override";
+
+  let savedItem = null;
+  if (existingCarry?.id) {
+    const patch = {
+      amount,
+      source_kind: sourceKind,
+      effect_mode: "delta",
+      title,
+      is_active: true,
+      updated_by: userEmail || "system",
+      ...(parsedNote
+        ? { client_note: parsedNote.clientNote, internal_note: parsedNote.internalNote }
+        : {}),
+      ...(schema.itemsMetadataReady ? { metadata: nextMeta } : {}),
+    };
+    const { data: upd, error: uErr } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .update(patch)
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", existingCarry.id)
+      .select("*")
+      .single();
+    if (uErr) throw new Error(`Failed updating recon carry-over: ${uErr.message}`);
+    savedItem = upd;
+  } else {
+    const insertRow = {
+      client_id: sbCtx.clientId,
+      client_name: sbCtx.clientName || "",
+      schedule_id: null,
+      target_row_key: meta.targetRowKey,
+      period_ym: cleanNextYm,
+      pipeline_scope: "both",
+      effect_mode: "delta",
+      source_kind: sourceKind,
+      leg_role: null,
+      amount,
+      formula_expr: "",
+      semantic_formula: "",
+      title,
+      client_note: parsedNote ? parsedNote.clientNote : "",
+      internal_note: parsedNote ? parsedNote.internalNote : "",
+      is_active: true,
+      sort_order: 20,
+      created_by: userEmail || "system",
+      updated_by: userEmail || "system",
+      ...(schema.itemsMetadataReady ? { metadata: nextMeta } : {}),
+    };
+    const { data: ins, error: iErr } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .insert(insertRow)
+      .select("*")
+      .single();
+    if (iErr) throw new Error(`Failed creating recon carry-over: ${iErr.message}`);
+    savedItem = ins;
+  }
+
+  await recompileClientCashCells({
+    supabase,
+    sbCtx,
+    pairs: [{ targetRowKey: meta.targetRowKey, periodYm: cleanNextYm }],
+    commitEngine,
+  });
+  return { handled: true, cleared: false, item: savedItem ? normalizeDbItem_(savedItem) : null };
+}
+
+/**
+ * Retires (deactivates) or partially reduces a `recon_carryover` adjustment
+ * item — used by the one-click `stale_cash_recon_carryover` proactive alert action.
+ */
+export async function retireReconCarryoverAdjustment({
+  clientId = "",
+  clientName = "",
+  clientSheetId = "",
+  itemId = "",
+  newAmount = null,
+  userEmail = "",
+} = {}) {
+  if (!isSupabaseConfigured()) throw new Error("Database is not configured.");
+  const supabase = getSupabaseAdmin();
+  await assertSchemaReady_(supabase);
+  const sbCtx = await resolveContextStrict_({ clientId, clientName, clientSheetId });
+  const cleanId = String(itemId || "").trim();
+  if (!cleanId) throw new Error("Carry-over adjustment id is required.");
+
+  const { data: existing, error: fErr } = await supabase
+    .from("pulse_cash_adjustment_items")
+    .select("*")
+    .eq("client_id", sbCtx.clientId)
+    .eq("id", cleanId)
+    .maybeSingle();
+  if (fErr) throw new Error(`Failed loading carry-over adjustment: ${fErr.message}`);
+  if (!existing?.id) throw new Error("Carry-over adjustment not found.");
+  if (!isCarryoverItem_(existing)) {
+    throw new Error("Only reconciliation carry-over adjustments can be retired here.");
+  }
+
+  const isReducing = newAmount !== null && newAmount !== undefined && newAmount !== "";
+  const patch = isReducing
+    ? {
+        amount: assertFiniteBoundedAmount_(newAmount, "Remaining carry-over amount"),
+        updated_by: userEmail || "PMA User",
+      }
+    : {
+        is_active: false,
+        updated_by: userEmail || "PMA User",
+      };
+
+  const { error: uErr } = await supabase
+    .from("pulse_cash_adjustment_items")
+    .update(patch)
+    .eq("client_id", sbCtx.clientId)
+    .eq("id", existing.id);
+  if (uErr) throw new Error(`Failed updating carry-over adjustment: ${uErr.message}`);
+
+  await recompileClientCashCells({
+    supabase,
+    sbCtx,
+    pairs: [{ targetRowKey: existing.target_row_key, periodYm: existing.period_ym }],
+  });
+
+  logCashAdjActivity_(
+    sbCtx,
+    userEmail,
+    isReducing ? "CASH_CARRYOVER_REDUCED" : "CASH_CARRYOVER_RETIRED",
+    isReducing
+      ? `Reduced carry-over "${existing.title}" to ${round2(newAmount).toFixed(2)}`
+      : `Retired cleared carry-over "${existing.title}"`,
+    { itemId: existing.id, targetRowKey: existing.target_row_key, periodYm: existing.period_ym }
+  );
+
+  return {
+    success: true,
+    ...(await listClientCashAdjustments({ supabase, clientId: sbCtx.clientId, clientName: sbCtx.clientName })),
+  };
+}
+
+/**
+ * Mirrors a direct `saveCashflowReconCellsDirect` cell write on a composable
+ * Cash adjustment row into `pulse_cash_adjustment_items` so L10 compiler
+ * equivalence stays green across legacy & direct recon edits.
+ */
+export async function syncDirectReconCellToComposable_({
+  supabase,
+  sbCtx,
+  rowNum,
+  periodYm,
+  rawFormula = "",
+  compiledSemanticFormula = "",
+  numericValue = null,
+  cellNote = undefined,
+  formulaSpec = null,
+  userEmail = "eom_recon",
+} = {}) {
+  const schema = await checkCashAdjustmentsSchemaStatus(supabase);
+  if (!schema.schemaReady) return { handled: false };
+  const meta = resolveComposableCategoryMeta(Number(rowNum));
+  if (!meta || !YM_RE.test(String(periodYm || "").trim())) return { handled: false };
+
+  const ym = String(periodYm).trim();
+  const scope = Number(rowNum) === meta.secondaryAdjRow ? "incl_only" : "both";
+  const preserveExplicitSemantic_ = async () => {
+    const sem = String(compiledSemanticFormula || "").trim();
+    if (!sem.startsWith("=")) return;
+    await supabase
+      .from("pulse_cash_adjustments")
+      .update({ semantic_formula: sem })
+      .eq("client_id", sbCtx.clientId)
+      .eq("sheet_row_num", Number(rowNum))
+      .eq("period_ym", ym);
+  };
+
+  // Recon pin formulaSpec -> first-class recon_pin item preserving pre-close deltas
+  if (formulaSpec && (formulaSpec.kind === "single_recon" || formulaSpec.kind === "transfer_recon")) {
+    const r = await upsertReconPinCashAdjustment({
+      supabase,
+      sbCtx,
+      targetRowKey: meta.targetRowKey,
+      periodYm: ym,
+      actualAmount: Number(formulaSpec.actualAmount) || 0,
+      reconKind: formulaSpec.kind,
+      note: cellNote,
+      metadata: {
+        ...(formulaSpec.modelledBaseSnapshot !== undefined
+          ? { modelledBaseSnapshot: round2(formulaSpec.modelledBaseSnapshot) }
+          : {}),
+      },
+      userEmail,
+      commitEngine: false,
+    });
+    await preserveExplicitSemantic_();
+    return r;
+  }
+
+  // Raw recon formula pattern `=1234.56-ColRow` or `=1234.56-SUM(Col19:Col21)`
+  const trimmedF = String(rawFormula || "").trim();
+  const transferMatch = /^=\s*(-?\d+(?:\.\d+)?)\s*-\s*(?:SUM\(\$?[A-Z]{1,2}\$?(?:19|61):\$?[A-Z]{1,2}\$?(?:21|63)\)|\(\$?[A-Z]{1,2}\$?(?:19|61)\+\$?[A-Z]{1,2}\$?(?:20|62)\+\$?[A-Z]{1,2}\$?(?:21|63)\))$/i.exec(trimmedF);
+  if (transferMatch && meta.targetRowKey === "vat_adjustment") {
+    const r = await upsertReconPinCashAdjustment({
+      supabase,
+      sbCtx,
+      targetRowKey: meta.targetRowKey,
+      periodYm: ym,
+      actualAmount: round2(parseFloat(transferMatch[1])),
+      reconKind: "transfer_recon",
+      note: cellNote,
+      userEmail,
+      commitEngine: false,
+    });
+    await preserveExplicitSemantic_();
+    return r;
+  }
+  const singlePinMatch = /^=\s*(-?\d+(?:\.\d+)?)\s*-\s*\$?[A-Z]{1,2}\$?\d+$/i.exec(trimmedF);
+  const negPinMatch = /^=\s*-\s*\$?[A-Z]{1,2}\$?\d+$/i.exec(trimmedF);
+  if (singlePinMatch || (negPinMatch && meta.primaryBaseRow)) {
+    const targetAmt = singlePinMatch ? round2(parseFloat(singlePinMatch[1])) : 0;
+    const r = await upsertReconPinCashAdjustment({
+      supabase,
+      sbCtx,
+      targetRowKey: meta.targetRowKey,
+      periodYm: ym,
+      actualAmount: targetAmt,
+      reconKind: "single_recon",
+      note: cellNote,
+      userEmail,
+      commitEngine: false,
+    });
+    await preserveExplicitSemantic_();
+    return r;
+  }
+
+  // Otherwise sync manual value / note / clear onto pulse_cash_adjustment_items
+  const { data: existingItems } = await supabase
+    .from("pulse_cash_adjustment_items")
+    .select("*")
+    .eq("client_id", sbCtx.clientId)
+    .eq("target_row_key", meta.targetRowKey)
+    .eq("period_ym", ym)
+    .limit(50);
+
+  const isBlank =
+    !trimmedF &&
+    (numericValue === null || numericValue === undefined || numericValue === "" || Math.abs(Number(numericValue)) < 0.005);
+
+  if (isBlank) {
+    if (Array.isArray(existingItems) && existingItems.length > 0) {
+      await supabase
+        .from("pulse_cash_adjustment_items")
+        .update({ is_active: false, updated_by: userEmail || "eom_recon" })
+        .eq("client_id", sbCtx.clientId)
+        .eq("target_row_key", meta.targetRowKey)
+        .eq("period_ym", ym)
+        .eq("is_active", true);
+      await recompileClientCashCells({
+        supabase,
+        sbCtx,
+        pairs: [{ targetRowKey: meta.targetRowKey, periodYm: ym }],
+        commitEngine: false,
+      });
+    }
+    return { handled: true };
+  }
+
+  const activeItems = (existingItems || []).filter((it) => it.is_active !== false);
+  const parsedNote = cellNote !== undefined ? splitReconCombinedNote_(cellNote) : null;
+
+  // If only updating cellNote on existing items without changing numeric value, update first item note
+  if (activeItems.length > 0 && parsedNote && !trimmedF && numericValue === undefined) {
+    await supabase
+      .from("pulse_cash_adjustment_items")
+      .update({
+        client_note: parsedNote.clientNote,
+        internal_note: parsedNote.internalNote,
+        updated_by: userEmail || "eom_recon",
+      })
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", activeItems[0].id);
+    await recompileClientCashCells({
+      supabase,
+      sbCtx,
+      pairs: [{ targetRowKey: meta.targetRowKey, periodYm: ym }],
+      commitEngine: false,
+    });
+    return { handled: true };
+  }
+
+  // If editing a single active item directly, update it in place; otherwise replace active items with single manual item
+  const isFormula = trimmedF.startsWith("=");
+  const nextItemPayload = {
+    effect_mode: isFormula ? "formula" : "delta",
+    source_kind: "manual",
+    pipeline_scope: scope,
+    amount: isFormula ? 0 : round2(Number(numericValue) || 0),
+    formula_expr: isFormula ? trimmedF : "",
+    semantic_formula: "",
+    ...(parsedNote
+      ? { client_note: parsedNote.clientNote, internal_note: parsedNote.internalNote }
+      : {}),
+    updated_by: userEmail || "eom_recon",
+  };
+
+  if (activeItems.length === 1 && !activeItems[0].schedule_id) {
+    await supabase
+      .from("pulse_cash_adjustment_items")
+      .update(nextItemPayload)
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", activeItems[0].id);
+  } else {
+    if (activeItems.length > 0) {
+      await supabase
+        .from("pulse_cash_adjustment_items")
+        .update({ is_active: false, updated_by: userEmail || "eom_recon" })
+        .eq("client_id", sbCtx.clientId)
+        .eq("target_row_key", meta.targetRowKey)
+        .eq("period_ym", ym)
+        .eq("is_active", true);
+    }
+    await supabase.from("pulse_cash_adjustment_items").insert({
+      client_id: sbCtx.clientId,
+      client_name: sbCtx.clientName || "",
+      schedule_id: null,
+      target_row_key: meta.targetRowKey,
+      period_ym: ym,
+      leg_role: null,
+      title: "Forecast adjustment",
+      client_note: parsedNote ? parsedNote.clientNote : "",
+      internal_note: parsedNote ? parsedNote.internalNote : "",
+      is_active: true,
+      sort_order: 0,
+      created_by: userEmail || "eom_recon",
+      ...nextItemPayload,
+    });
+  }
+  await recompileClientCashCells({
+    supabase,
+    sbCtx,
+    pairs: [{ targetRowKey: meta.targetRowKey, periodYm: ym }],
+    commitEngine: false,
+  });
+  return { handled: true };
 }

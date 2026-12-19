@@ -296,35 +296,40 @@ export default function SalariesPayrollBreakdownTable({
     [fyGroups, salariesData?.defaultMonthIndex]
   );
 
-  const [selectedFyIdx, setSelectedFyIdx] = useState(defaultFyIdx);
   const [internalMonthKey, setInternalMonthKey] = useState("");
 
-  // Sync FY when controlled month belongs to another FY
-  useEffect(() => {
-    if (!controlledMonthKey || controlledMonthKey === "fy" || fyGroups.length === 0) return;
-    const ownerIdx = fyGroups.findIndex((g) =>
-      g.months.some((m) => (m.isoMonth || m.label) === controlledMonthKey)
-    );
-    if (ownerIdx >= 0 && ownerIdx !== selectedFyIdx) {
-      setSelectedFyIdx(ownerIdx);
+  const rawMonthCandidate = controlledMonthKey || internalMonthKey;
+
+  const resolvedFyIdx = useMemo(() => {
+    if (fyGroups.length === 0) return 0;
+    if (rawMonthCandidate === "fy") return defaultFyIdx;
+    const fyTotalMatch = String(rawMonthCandidate || "").match(/^fy:(\d+)$/);
+    if (fyTotalMatch) {
+      return Math.min(fyGroups.length - 1, Math.max(0, Number(fyTotalMatch[1])));
     }
-  }, [controlledMonthKey, fyGroups, selectedFyIdx]);
+    if (rawMonthCandidate) {
+      const ownerIdx = fyGroups.findIndex((g) =>
+        g.months.some((m) => (m.isoMonth || m.label) === rawMonthCandidate)
+      );
+      if (ownerIdx >= 0) return ownerIdx;
+    }
+    return defaultFyIdx;
+  }, [rawMonthCandidate, fyGroups, defaultFyIdx]);
 
-  useEffect(() => {
-    setSelectedFyIdx((prev) => (prev >= 0 && prev < fyGroups.length ? prev : defaultFyIdx));
-  }, [fyGroups.length, defaultFyIdx]);
-
-  const currentFy = fyGroups[selectedFyIdx] || fyGroups[0] || null;
+  const currentFy = fyGroups[resolvedFyIdx] || fyGroups[0] || null;
   const fyMonths = useMemo(() => currentFy?.months || [], [currentFy?.months]);
 
+  const isAnyFyTotalKey = rawMonthCandidate === "fy" || /^fy:\d+$/.test(String(rawMonthCandidate || ""));
   const effectiveMonthKey = useMemo(() => {
-    const candidate = controlledMonthKey || internalMonthKey;
-    if (candidate === "fy") return "fy";
-    if (candidate && fyMonths.some((m) => (m.isoMonth || m.label) === candidate)) {
-      return candidate;
+    if (rawMonthCandidate === "fy") return "fy";
+    if (/^fy:\d+$/.test(String(rawMonthCandidate || ""))) {
+      return resolvedFyIdx === defaultFyIdx ? "fy" : `fy:${resolvedFyIdx}`;
     }
-    return defaultMonthInFyKey(selectedFyIdx);
-  }, [controlledMonthKey, internalMonthKey, fyMonths, defaultMonthInFyKey, selectedFyIdx]);
+    if (rawMonthCandidate && fyMonths.some((m) => (m.isoMonth || m.label) === rawMonthCandidate)) {
+      return rawMonthCandidate;
+    }
+    return defaultMonthInFyKey(resolvedFyIdx);
+  }, [rawMonthCandidate, fyMonths, defaultMonthInFyKey, resolvedFyIdx, defaultFyIdx]);
 
   const setMonthKey = useCallback(
     (nextKey) => {
@@ -341,13 +346,13 @@ export default function SalariesPayrollBreakdownTable({
     () =>
       buildPayrollBreakdownViewModel({
         fyMonths,
-        selectedMonthKey: effectiveMonthKey,
+        selectedMonthKey: isAnyFyTotalKey ? "fy" : effectiveMonthKey,
         employees,
         searchTerm,
         deliveryFilter,
         showFormer,
       }),
-    [fyMonths, effectiveMonthKey, employees, searchTerm, deliveryFilter, showFormer]
+    [fyMonths, isAnyFyTotalKey, effectiveMonthKey, employees, searchTerm, deliveryFilter, showFormer]
   );
 
   const fmt = (n) => formatSignedCurrency(n, currencySymbol);
@@ -367,21 +372,19 @@ export default function SalariesPayrollBreakdownTable({
     if (nextIdx >= 0 && nextIdx < fyMonths.length) {
       const target = fyMonths[nextIdx];
       setMonthKey(target.isoMonth || target.label);
-    } else if (dir < 0 && selectedFyIdx > 0) {
-      const prevFy = fyGroups[selectedFyIdx - 1];
+    } else if (dir < 0 && resolvedFyIdx > 0) {
+      const prevFy = fyGroups[resolvedFyIdx - 1];
       const last = prevFy?.months?.[prevFy.months.length - 1];
-      setSelectedFyIdx(selectedFyIdx - 1);
       if (last) setMonthKey(last.isoMonth || last.label);
-    } else if (dir > 0 && selectedFyIdx < fyGroups.length - 1) {
-      const nextFy = fyGroups[selectedFyIdx + 1];
+    } else if (dir > 0 && resolvedFyIdx < fyGroups.length - 1) {
+      const nextFy = fyGroups[resolvedFyIdx + 1];
       const first = nextFy?.months?.[0];
-      setSelectedFyIdx(selectedFyIdx + 1);
       if (first) setMonthKey(first.isoMonth || first.label);
     }
   };
 
-  const canStepPrev = model.isFyTotal || activeMonthIdxInFy > 0 || selectedFyIdx > 0;
-  const canStepNext = model.isFyTotal || (activeMonthIdxInFy >= 0 && activeMonthIdxInFy < fyMonths.length - 1) || selectedFyIdx < fyGroups.length - 1;
+  const canStepPrev = model.isFyTotal || activeMonthIdxInFy > 0 || resolvedFyIdx > 0;
+  const canStepNext = model.isFyTotal || (activeMonthIdxInFy >= 0 && activeMonthIdxInFy < fyMonths.length - 1) || resolvedFyIdx < fyGroups.length - 1;
 
   const actualMonthCount = useMemo(
     () => fyMonths.filter((m) => Boolean(m.isActualMonth)).length,
@@ -457,7 +460,7 @@ export default function SalariesPayrollBreakdownTable({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "10px", width: "100%" }}>
-      {/* Compact FY + Month selector bar */}
+      {/* Compact Month selector bar */}
       <div
         style={{
           display: "flex",
@@ -468,55 +471,7 @@ export default function SalariesPayrollBreakdownTable({
         }}
       >
         <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          {fyGroups.length > 0 && (
-            <div
-              role="tablist"
-              aria-label="Financial year"
-              style={{
-                display: "inline-flex",
-                background: "#f1f5f9",
-                border: "1px solid #cbd5e1",
-                borderRadius: "8px",
-                padding: "3px",
-                gap: "3px",
-              }}
-            >
-              {fyGroups.map((g, idx) => {
-                const active = idx === selectedFyIdx;
-                return (
-                  <button
-                    key={g.label || idx}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => {
-                      setSelectedFyIdx(idx);
-                      if (effectiveMonthKey !== "fy") {
-                        setMonthKey(defaultMonthInFyKey(idx));
-                      }
-                    }}
-                    style={{
-                      border: "none",
-                      borderRadius: "6px",
-                      padding: "4px 10px",
-                      fontSize: "12px",
-                      fontWeight: active ? 700 : 600,
-                      background: active ? "#ffffff" : "transparent",
-                      color: active ? "#0047AB" : "#475569",
-                      boxShadow: active ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
-                      cursor: "pointer",
-                      fontFamily: "inherit",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {g.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Month selector with prev / next */}
+          {/* Month selector with prev / next across all FYs */}
           <div
             style={{
               display: "inline-flex",
@@ -568,16 +523,37 @@ export default function SalariesPayrollBreakdownTable({
                 fontFamily: "inherit",
               }}
             >
-              {fyMonths.map((m) => {
-                const key = m.isoMonth || m.label;
-                const tag = m.isActualMonth ? "Actual" : "Forecast";
-                return (
-                  <option key={key} value={key}>
-                    {`${m.label} (${tag})`}
-                  </option>
-                );
-              })}
-              <option value="fy">{`FY total (${currentFy?.label || "all 12 months"})`}</option>
+              {fyGroups.length > 1
+                ? fyGroups.map((g, idx) => (
+                    <optgroup key={g.label || idx} label={g.label}>
+                      {g.months.map((m) => {
+                        const key = m.isoMonth || m.label;
+                        const tag = m.isActualMonth ? "Actual" : "Forecast";
+                        return (
+                          <option key={key} value={key}>
+                            {`${m.label} (${tag})`}
+                          </option>
+                        );
+                      })}
+                      <option value={idx === defaultFyIdx ? "fy" : `fy:${idx}`}>
+                        {`${g.label} total (all 12 months)`}
+                      </option>
+                    </optgroup>
+                  ))
+                : (
+                    <>
+                      {fyMonths.map((m) => {
+                        const key = m.isoMonth || m.label;
+                        const tag = m.isActualMonth ? "Actual" : "Forecast";
+                        return (
+                          <option key={key} value={key}>
+                            {`${m.label} (${tag})`}
+                          </option>
+                        );
+                      })}
+                      <option value="fy">{`${currentFy?.label || "FY"} total (all 12 months)`}</option>
+                    </>
+                  )}
             </select>
 
             <button

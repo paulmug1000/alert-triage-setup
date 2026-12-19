@@ -3750,7 +3750,12 @@ export function buildDeepDiveData({
           ...(js.jobTarget ? { jobTarget: js.jobTarget } : {}),
         });
       }
-      return out.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+      return out.sort((a, b) =>
+        String(a.supplier || "").localeCompare(String(b.supplier || ""), undefined, {
+          sensitivity: "base",
+          numeric: true,
+        })
+      );
     };
 
     if (folded.mode === "employee_only") {
@@ -4041,7 +4046,8 @@ export function buildDeepDiveData({
   }
 
   const appendItemizedOrFallbackCashAdjustment_ = (targetList, driftVal, { asSection = false, tolerance = 2 } = {}) => {
-    const list = Array.isArray(adjustmentItems) ? adjustmentItems.filter((it) => it && typeof it === "object") : [];
+    const rawList = Array.isArray(adjustmentItems) ? adjustmentItems.filter((it) => it && typeof it === "object") : [];
+    const list = rawList.filter((it) => !it.supersededByRecon);
     const driftRounded = Math.round((Number(driftVal) || 0) * 100) / 100;
     if (list.length > 0) {
       let sumNonPinDeltas = 0;

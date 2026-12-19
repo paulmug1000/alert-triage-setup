@@ -231,6 +231,14 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     orderBy: [{ col: "period_ym", ascending: true }, { col: "sort_order", ascending: true }],
     searchCols: ["title", "target_row_key", "period_ym", "source_kind"],
   }),
+  pulse_cashflow_snapshots: Object.freeze({
+    group: "Operating inputs & cash",
+    scope: "client_id",
+    label: "Cashflow forecast snapshots",
+    cols: "id, client_id, period_ym, snapshot_kind, opening_balance_excl, net_movement_excl, closing_balance_excl, opening_balance_incl, net_movement_incl, closing_balance_incl, captured_by, captured_at, updated_at",
+    orderBy: [{ col: "period_ym", ascending: false }, { col: "snapshot_kind", ascending: true }],
+    searchCols: ["period_ym", "snapshot_kind", "captured_by"],
+  }),
   pulse_cash_adjustments: Object.freeze({
     group: "Operating inputs & cash",
     scope: "client_id",

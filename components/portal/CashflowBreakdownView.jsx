@@ -1474,12 +1474,50 @@ export default function CashflowBreakdownView({
                 {/* Manual Adjustment Row(s) if applicable */}
                 {activeAdjustmentItems.length > 0 ? (
                   activeAdjustmentItems.map((adj) => (
-                    <tr key={adj.id} style={{ borderTop: "1px dashed #e2e8f0", background: "#fafafa" }}>
+                    <tr key={adj.id} style={{ borderTop: "1px dashed #e2e8f0", background: "#fafafa", opacity: adj.supersededByRecon ? 0.68 : 1 }}>
                       <td colSpan={5} style={{ padding: "10px 10px 10px 0", color: "#475569" }}>
                         <span style={{ fontWeight: 600 }}>{adj.title}</span>
+                        {(adj.sourceKind === "recon_override" || adj.sourceKind === "recon_carryover") && (
+                          <span
+                            style={{
+                              marginLeft: "6px",
+                              padding: "1px 6px",
+                              borderRadius: "999px",
+                              background: adj.sourceKind === "recon_override" ? "#dcfce7" : "#ede9fe",
+                              color: adj.sourceKind === "recon_override" ? "#166534" : "#5b21b6",
+                              fontSize: "10px",
+                              fontWeight: 600,
+                            }}
+                          >
+                            {adj.sourceKind === "recon_override" ? "Bank reconciled" : "Recon carry-over"}
+                          </span>
+                        )}
+                        {adj.supersededByRecon && (
+                          <span
+                            style={{
+                              marginLeft: "6px",
+                              padding: "1px 6px",
+                              borderRadius: "999px",
+                              background: "#fef3c7",
+                              color: "#92400e",
+                              fontSize: "10px",
+                              fontWeight: 600,
+                            }}
+                          >
+                            Superseded by reconciliation
+                          </span>
+                        )}
                         {adj.clientNote ? <span style={{ color: "#64748b" }}> — {adj.clientNote}</span> : null}
                       </td>
-                      <td style={{ padding: "10px 10px", textAlign: "right", fontWeight: 700, color: "#0047AB" }}>
+                      <td
+                        style={{
+                          padding: "10px 10px",
+                          textAlign: "right",
+                          fontWeight: 700,
+                          color: adj.supersededByRecon ? "#94a3b8" : "#0047AB",
+                          textDecoration: adj.supersededByRecon ? "line-through" : "none",
+                        }}
+                      >
                         {formatMoney(adj.amount)}
                       </td>
                       <td colSpan={2}></td>
@@ -1866,6 +1904,7 @@ export default function CashflowBreakdownView({
                     border: "1px dashed #cbd5e1",
                     borderRadius: "8px",
                     background: "#f8fafc",
+                    opacity: adj.supersededByRecon ? 0.68 : 1,
                     marginBottom: "8px",
                     padding: "10px 16px",
                     display: "flex",
@@ -1876,9 +1915,45 @@ export default function CashflowBreakdownView({
                 >
                   <span style={{ color: "#475569", fontSize: "12.3px" }}>
                     <strong>{adj.title}</strong>
+                    {(adj.sourceKind === "recon_override" || adj.sourceKind === "recon_carryover") && (
+                      <span
+                        style={{
+                          marginLeft: "6px",
+                          padding: "1px 6px",
+                          borderRadius: "999px",
+                          background: adj.sourceKind === "recon_override" ? "#dcfce7" : "#ede9fe",
+                          color: adj.sourceKind === "recon_override" ? "#166534" : "#5b21b6",
+                          fontSize: "10px",
+                          fontWeight: 600,
+                        }}
+                      >
+                        {adj.sourceKind === "recon_override" ? "Bank reconciled" : "Recon carry-over"}
+                      </span>
+                    )}
+                    {adj.supersededByRecon && (
+                      <span
+                        style={{
+                          marginLeft: "6px",
+                          padding: "1px 6px",
+                          borderRadius: "999px",
+                          background: "#fef3c7",
+                          color: "#92400e",
+                          fontSize: "10px",
+                          fontWeight: 600,
+                        }}
+                      >
+                        Superseded by reconciliation
+                      </span>
+                    )}
                     {adj.clientNote ? <span style={{ color: "#64748b" }}> — {adj.clientNote}</span> : null}
                   </span>
-                  <span style={{ fontWeight: 700, color: "#0047AB" }}>
+                  <span
+                    style={{
+                      fontWeight: 700,
+                      color: adj.supersededByRecon ? "#94a3b8" : "#0047AB",
+                      textDecoration: adj.supersededByRecon ? "line-through" : "none",
+                    }}
+                  >
                     {formatMoney(adj.amount)}
                   </span>
                 </div>

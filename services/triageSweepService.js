@@ -44,6 +44,7 @@ import {
   checkUnallocatedCreditNotes_,
   checkUnlinkedCommissionPayees_,
   checkPayableCommissionsOnClientPayment_,
+  checkStaleCashReconCarryovers_,
   isAutoLogTimestampNewer_,
   parseAutoLogTimestampMs_,
   deduplicateProactiveJobAlerts_,
@@ -4168,7 +4169,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 checkExternalSheetSyncErrors_(sbCtx?.clientId || null, client.clientName, client.clientSheetId, client.masterSheetId),
                 hasInvoice ? checkUnallocatedCreditNotes_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
                 checkUnlinkedCommissionPayees_(sbCtx?.clientId || null, client.clientName),
-                checkPayableCommissionsOnClientPayment_(sbCtx?.clientId || null, client.clientName)
+                checkPayableCommissionsOnClientPayment_(sbCtx?.clientId || null, client.clientName),
+                checkStaleCashReconCarryovers_(sbCtx?.clientId || null, client.clientName)
               ];
 
               const proResults = await Promise.all(proChecks);
@@ -4205,7 +4207,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
               "stale_unrecon_gap", "retroactive_outgoings_update",
               "unmapped_pl_category", "part_paid_balance",
               "salary_forecast_in_actual_month", "external_sheet_sync_error",
-              "unallocated_credit_note", "unlinked_commission_payee", "commission_payable_on_payment"
+              "unallocated_credit_note", "unlinked_commission_payee", "commission_payable_on_payment",
+              "stale_cash_recon_carryover"
             ];
 
             const groupedProactive = {};

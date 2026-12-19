@@ -186,25 +186,16 @@ test("Cat96.5: Modified Portal views avoid decorative emojis and use sentence-ca
   }
 });
 
-test("Cat96.6: Portal Outgoings and Salaries toolbar Edit buttons are icon-only matching sibling toolbar icons", () => {
+test("Cat96.6: Portal Outgoings and Salaries retire toolbar Edit buttons now that inline editing is built in", () => {
   for (const rel of [
     "components/portal/PortalOutgoingsView.jsx",
     "components/portal/PortalSalariesView.jsx",
   ]) {
     const src = readRel(rel);
-    assert.ok(!src.includes("<span>Edit</span>"), `${rel} must not render text inside toolbar Edit button`);
-    const handlerIdx = src.indexOf("onClick={handleStartEdit}");
-    assert.ok(handlerIdx !== -1, `${rel} must contain a toolbar Edit button calling handleStartEdit`);
-    const btnStart = src.lastIndexOf("<button", handlerIdx);
-    const btnEnd = src.indexOf("</button>", handlerIdx);
-    assert.ok(btnStart !== -1 && btnEnd !== -1, `${rel} must wrap handleStartEdit in a <button> element`);
-    const btnBlock = src.slice(btnStart, btnEnd + "</button>".length);
-    assert.ok(btnBlock.includes("aria-label="), `${rel} toolbar Edit button must include aria-label`);
-    assert.ok(btnBlock.includes('background: "transparent"'), `${rel} toolbar Edit button must have transparent background`);
-    assert.ok(btnBlock.includes('border: "none"'), `${rel} toolbar Edit button must have no border`);
-    assert.ok(btnBlock.includes('borderRadius: "50%"'), `${rel} toolbar Edit button must use circular 50% radius`);
-    assert.ok(btnBlock.includes('width="20"'), `${rel} toolbar Edit icon must be 20px`);
-    assert.ok(!btnBlock.includes(">Edit<"), `${rel} toolbar Edit button must be icon-only`);
+    assert.ok(!src.includes("<span>Edit</span>"), `${rel} must not render a toolbar Edit button`);
+    assert.ok(!src.includes("onClick={handleStartEdit}"), `${rel} must not render a toolbar Edit button calling handleStartEdit`);
+    assert.ok(!src.includes("title=\"Edit salaries\""), `${rel} must not render Edit salaries toolbar button`);
+    assert.ok(!src.includes("Edit ${pageTitle.toLowerCase()}"), `${rel} must not render Edit outgoings toolbar button`);
   }
 });
 
@@ -317,6 +308,8 @@ test("Cat96.9: Top Pulse KPI grids (.portal-kpi-grid and .cashflow-kpi-strip) ar
   );
 
   const expectedCounts = [
+    ["components/portal/PerformanceFYView.jsx", 1],
+    ["components/portal/PerformanceYTDView.jsx", 1],
     ["components/portal/PortalJobsView.jsx", 1],
     ["components/portal/PortalInvoicesView.jsx", 1],
     ["components/portal/PortalDirectCostsView.jsx", 1],

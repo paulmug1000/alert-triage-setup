@@ -21,6 +21,8 @@ import {
 } from "../../services/performanceExpansionHelper";
 import { SubtleExpansionArrow, PerformanceExpandedRows } from "./PerformanceExpandedRows";
 import PerformanceTrajectoryChartRow from "./PerformanceTrajectoryChartRow";
+import PerformanceKpiCard from "./PerformanceKpiCard";
+import { computePerformanceYtdKpis } from "../../utils/performanceKpisHelper";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import PulseCompareTrigger, { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
@@ -54,6 +56,7 @@ export default function PerformanceYTDView({
   onRefresh,
   isSenior = false,
   showExpansionBreakdowns = true,
+  showKpis = true,
 }) {
   const expansionsEnabled = Boolean(
     showExpansionBreakdowns &&
@@ -319,7 +322,7 @@ export default function PerformanceYTDView({
 
   if (!activeYear) {
     if (isLoading || !data) {
-      return <PerformanceSkeleton isYtd={true} />;
+      return <PerformanceSkeleton isYtd={true} showKpis={showKpis} />;
     }
     return (
       <div style={{ background: "#ffffff", borderRadius: "8px", padding: "4rem", textAlign: "center" }}>
@@ -417,8 +420,18 @@ export default function PerformanceYTDView({
   const ytdOpMarginPct = ytdRevTotal > 0 ? ytdOpTotal / ytdRevTotal : 0;
   const ytdStaffRatioPct = ytdRevTotal > 0 ? ytdStaffTotal / ytdRevTotal : 0;
 
-  const fyRevTarget = parseNum(ytdRevRow?.totalVal) || (ytdRevTotal > 0 ? ytdRevTotal : 1);
-  const fyProgressPct = Math.min(100, Math.round((ytdRevTotal / fyRevTarget) * 100));
+  const ytdKpis = showKpis
+    ? computePerformanceYtdKpis({
+        years,
+        activeYearIdx,
+        endMonthIdx,
+        data,
+        keyData,
+        thresholds: data?.thresholds || [],
+        currencySymbol,
+        thousandsSeparator,
+      })
+    : null;
 
   const COMPOSITE_METRIC_KEYS = new Set([
     "total_revenue",
@@ -945,7 +958,35 @@ export default function PerformanceYTDView({
             </button>
           </div>
         </div>
+      </div>
 
+      {/* 4 Desktop Summary KPI Cards */}
+      {showKpis && ytdKpis?.cards?.length > 0 && (
+        <div
+          className="perf-kpi-section"
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: "6px",
+            width: "100%",
+          }}
+        >
+          <div
+            className="portal-kpi-grid"
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+              gap: "12px",
+            }}
+          >
+            {ytdKpis.cards.map((card) => (
+              <PerformanceKpiCard key={card.key} card={card} />
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", width: "100%" }}>
         {/* Row 2: Year Navigator, Period Badge & Cutoff Month Selector */}
         <div
           className="portal-subbar-row"
@@ -1026,13 +1067,12 @@ export default function PerformanceYTDView({
             </select>
           </div>
         </div>
-      </div>
 
-      {/* Mobile horizontal scroll hint */}
-      <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
+        {/* Mobile horizontal scroll hint */}
+        <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
 
-      {/* YTD Cumulative Table */}
-      <div style={{ position: "relative", width: "fit-content", maxWidth: "100%", display: "flex", flexDirection: "column", alignItems: "stretch" }}>
+        {/* YTD Cumulative Table */}
+        <div style={{ position: "relative", width: "fit-content", maxWidth: "100%", display: "flex", flexDirection: "column", alignItems: "stretch" }}>
 
         <div
           className="fy-table-scroll-wrapper"
@@ -1829,6 +1869,7 @@ export default function PerformanceYTDView({
         style={{ background: "transparent", borderTop: "none", padding: "4px 2px 0 0" }}
       />
     </div>
+    </div>
 
       {/* Performance Trajectory Chart sitting below the table with 3x white space */}
       <PerformanceTrajectoryChartRow
@@ -1848,6 +1889,11 @@ export default function PerformanceYTDView({
       <style jsx>{`
         .portal-table-scroll-hint {
           display: none;
+        }
+        @media (max-width: 768px), (orientation: landscape) and (max-height: 520px) and (max-width: 1024px) {
+          .perf-kpi-section {
+            display: none !important;
+          }
         }
         @media (max-width: 768px) {
           .portal-table-scroll-hint {
@@ -1899,39 +1945,4 @@ const selectStyle = {
   color: "#0f172a",
   background: "#ffffff",
   cursor: "pointer",
-};
-
-const kpiCardStyle = {
-  background: "#ffffff",
-  borderRadius: "8px",
-  padding: "0.7rem 1.1rem",
-  boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
-  border: "1px solid #e2e8f0",
-  display: "flex",
-  flexDirection: "column",
-  gap: "2px",
-};
-
-const kpiLabelStyle = {
-  fontSize: "11px",
-  fontWeight: 700,
-  color: "#64748b",
-  textTransform: "uppercase",
-  letterSpacing: "0.5px",
-};
-
-const badgeStyle = {
-  fontSize: "10px",
-  fontWeight: 700,
-  padding: "1px 6px",
-  borderRadius: "10px",
-};
-
-const kpiValueStyle = {
-  fontSize: "1.38rem",
-  fontWeight: 800,
-  color: "#0047AB",
-  letterSpacing: "-0.5px",
-  lineHeight: "1.15",
-  margin: "1px 0",
 };

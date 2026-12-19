@@ -277,7 +277,7 @@ export async function handleGetAlerts(req, res) {
       const allowSalaries = canViewSalariesAndDividends(sessionUser);
       const isAllowedAlert = (a) => {
         const aType = a.alertType || a.flagType || a.type;
-        if (!allowSalaries && (aType === "salary_forecast_in_actual_month" || aType === "unlinked_commission_payee" || aType === "commission_payable_on_payment")) return false;
+        if (!allowSalaries && (aType === "salary_forecast_in_actual_month" || aType === "unlinked_commission_payee" || aType === "commission_payable_on_payment" || (aType === "stale_cash_recon_carryover" && (a.isSensitiveCategory || a.metadata?.isSensitiveCategory || ["salaries_adjustment", "dividends_adjustment"].includes(a.metadata?.targetRowKey))))) return false;
         return assignedList.some(assigned => matchesClientName(assigned, a.clientName)) &&
           !ADMIN_ONLY_ALERT_TYPES.has(aType);
       };
@@ -2664,7 +2664,7 @@ export async function handleGetIgnoredAlerts(req, res, sheets) {
       ignoredAlerts = ignoredAlerts.filter(a =>
         assignedList.some(assigned => matchesClientName(assigned, a.clientName)) &&
         !ADMIN_ONLY_ALERT_TYPES.has(a.alertType) &&
-        (allowSalaries || (a.alertType !== "salary_forecast_in_actual_month" && a.alertType !== "unlinked_commission_payee" && a.alertType !== "commission_payable_on_payment"))
+        (allowSalaries || (a.alertType !== "salary_forecast_in_actual_month" && a.alertType !== "unlinked_commission_payee" && a.alertType !== "commission_payable_on_payment" && !(a.alertType === "stale_cash_recon_carryover" && (a.isSensitiveCategory || a.metadata?.isSensitiveCategory || ["salaries_adjustment", "dividends_adjustment"].includes(a.metadata?.targetRowKey)))))
       );
     }
 
@@ -2783,7 +2783,7 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
       const assignedList = Array.isArray(sessionUser.assignedClients) ? sessionUser.assignedClients : [];
       const allowSalaries = canViewSalariesAndDividends(sessionUser);
       active = active.filter(a => {
-        if (!allowSalaries && (a.alertType === "salary_forecast_in_actual_month" || a.alertType === "unlinked_commission_payee" || a.alertType === "commission_payable_on_payment")) return false;
+        if (!allowSalaries && (a.alertType === "salary_forecast_in_actual_month" || a.alertType === "unlinked_commission_payee" || a.alertType === "commission_payable_on_payment" || (a.alertType === "stale_cash_recon_carryover" && (a.isSensitiveCategory || a.metadata?.isSensitiveCategory || ["salaries_adjustment", "dividends_adjustment"].includes(a.metadata?.targetRowKey))))) return false;
         return assignedList.some(assigned => matchesClientName(assigned, a.clientName)) &&
           !ADMIN_ONLY_ALERT_TYPES.has(a.alertType);
       });

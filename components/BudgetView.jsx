@@ -4802,7 +4802,7 @@ export default function BudgetView({
         width: "100%",
         maxWidth: "100%",
         margin: "0 auto",
-        padding: "20px 32px 60px",
+        padding: "20px 32px 110px",
         boxSizing: "border-box",
         fontFamily: "var(--font-pulse-sans)",
       }}

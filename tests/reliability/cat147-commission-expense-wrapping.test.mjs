@@ -24,6 +24,8 @@ const {
 const {
   buildPortalExpensesCommissionViewModel,
   redactCommissionExpenseDetailsForRestrictedUser,
+  splitAccountingSupplierAndDesc,
+  COMMISSION_PHASING_TOOLTIP,
 } = await import("../../utils/commissionExpenseFolding.js");
 const {
   buildPortalCommissionExpenseBreakdown,
@@ -960,4 +962,191 @@ test("Cat147.9: redactCommissionExpenseDetailsForRestrictedUser strips employeeJ
   // Original cached object must remain unmutated
   assert.equal(raw.employeeJobEntries.length, 1);
   assert.equal(raw.openPayoutsByTargetYm.r1["2026-12"].length, 2);
+});
+
+test("Cat147.10: Supplier grouping collapses 'Contact (Desc)' under base supplier, sorts alphabetically with system rows last, and attaches Commission phasing tooltip", () => {
+  // 1. splitAccountingSupplierAndDesc edge cases
+  assert.deepEqual(
+    splitAccountingSupplierAndDesc("Noughts & Ones (Referral fee for Suzannah London (Ref: ELE-R002))"),
+    {
+      supplier: "Noughts & Ones",
+      lineDesc: "Referral fee for Suzannah London (Ref: ELE-R002)",
+      isSystemSupplier: false,
+    }
+  );
+  assert.deepEqual(
+    splitAccountingSupplierAndDesc("Xero (UK) Ltd (Standard Subscription)"),
+    {
+      supplier: "Xero (UK) Ltd",
+      lineDesc: "Standard Subscription",
+      isSystemSupplier: false,
+    }
+  );
+  assert.deepEqual(
+    splitAccountingSupplierAndDesc("Bodywise (UK) Ltd"),
+    {
+      supplier: "Bodywise (UK) Ltd",
+      lineDesc: "",
+      isSystemSupplier: false,
+    }
+  );
+  assert.deepEqual(
+    splitAccountingSupplierAndDesc("Journal / adjustment (from P&L)"),
+    {
+      supplier: "Journal / adjustment (from P&L)",
+      lineDesc: "",
+      isSystemSupplier: true,
+    }
+  );
+
+  // 2. End-to-end Performance, Budget vs Actual, and Expenses View grouping, sorting & tooltip
+  const refId = "14700010-0000-4000-8000-000000000010";
+  const octIdx = 6; // Oct 26
+  const decIdx = 8; // Dec 26
+  const refBaseline = Array(12).fill(0);
+  refBaseline[octIdx] = 2682.53;
+  refBaseline[decIdx] = 5431.98;
+  const phasingVals = Array(12).fill(0);
+  phasingVals[octIdx] = 609.37;
+  phasingVals[decIdx] = -1294.06;
+
+  const commDetails = {
+    pnlRecognitionMode: "job_duration",
+    closedActualYms: ["2026-10"],
+    firstOpenForecastYm: "2026-12",
+    targetItemMeta: { [refId]: { name: "Referral fees", delFrac: 1, isExpenseRow: true } },
+    openPayoutsByTargetYm: {
+      [refId]: {
+        "2026-12": [
+          { payee: "Noughts & Ones", jobLabel: "By Suzannah · Ecommerce", amount: 3569.48, status: "invoiced", statusLabel: "Bill INV-2234" },
+          { payee: "Michael Wilson", jobLabel: "Alive Publishing · Web build", amount: 1000, status: "payable", statusLabel: "Payable · carry-forward from Apr 26" },
+          { payee: "MNC", jobLabel: "Lousin Apparel · Retainer", amount: 862.50, status: "payable", statusLabel: "Payable" },
+        ],
+      },
+    },
+    jobLedger: [
+      { key: "k-suz", targetItemId: refId, targetCategoryName: "Referral fees", isExpenseRow: true, delFrac: 1, payee: "Noughts & Ones", jobLabel: "By Suzannah · Ecommerce", spanLabel: "Sep 26 – Feb 27", recognisedByYm: { "2026-12": 1218.75 }, baselineByYm: { "2026-12": 609.38 }, phasingByYm: { "2026-12": 609.37 } },
+      { key: "k-alive", targetItemId: refId, targetCategoryName: "Referral fees", isExpenseRow: true, delFrac: 1, payee: "Michael Wilson", jobLabel: "Alive Publishing · Web build", spanLabel: "Apr 26 – Jul 26", recognisedByYm: {}, baselineByYm: { "2026-12": 1000 }, phasingByYm: { "2026-12": -1000 } },
+    ],
+    employeeJobEntries: [],
+  };
+
+  const closedOctTxns = [
+    { c: "Referral fees", d: "1-Oct-26", s: "Noughts & Ones (Introduction fee for Primal Strength 4/6 (Ref: ELE-I002))", r: "INV-2199", n: 1008, v: 201.6, g: 1209.6 },
+    { c: "Referral fees", d: "1-Oct-26", s: "Noughts & Ones (Referral fee for Suzannah London 2/10 (Ref: ELE-R007))", r: "INV-2199", n: 609.38, v: 121.88, g: 731.26 },
+    { c: "Referral fees", d: "1-Oct-26", s: "Noughts & Ones (Introduction fee for FRAHM 4/6 (Ref: ELE-I006))", r: "INV-2199", n: 375, v: 75, g: 450 },
+    { c: "Referral fees", d: "1-Oct-26", s: "Noughts & Ones (Introduction fee for Furniture Online 3/6 (Ref: ELE-I004))", r: "INV-2199", n: 777.6, v: 155.52, g: 933.12 },
+    { c: "Referral fees", d: "31-Oct-26", s: "Journal / adjustment (from P&L)", r: "P&L", n: -87.45, v: 0, g: -87.45 },
+  ];
+
+  const refItem = {
+    outgoingItemUuid: refId,
+    name: "Referral fees",
+    isDelivery: true,
+    commissionExclusiveRow: true,
+    rawAllocations: { 1: refBaseline },
+    allocations: { 1: refBaseline.map((v) => `£${v}`) },
+  };
+  const phItem = {
+    outgoingItemUuid: "ph-del",
+    name: "Commission phasing",
+    isDelivery: true,
+    isCommissionPhasingRow: true,
+    rawAllocations: { 1: phasingVals },
+    allocations: { 1: phasingVals.map((v) => `£${v}`) },
+  };
+
+  const keyData = {
+    outgoings: {
+      headers: { 1: MONTHS_FY27 },
+      reconciledMonths: { 1: Array.from({ length: 12 }, (_, m) => m === octIdx) },
+      expenses: [refItem, phItem],
+      transactionsByMonth: { 1: { [octIdx]: closedOctTxns } },
+      commissionExpenseDetails: commDetails,
+    },
+  };
+
+  const nodes = buildPerformanceExpansionNodes({
+    expType: "expDel",
+    headerMonths: MONTHS_FY27,
+    parentMonthlyValues: refBaseline.map((v, m) => Math.round((v + phasingVals[m]) * 100) / 100),
+    yearIdx: 1,
+    keyData,
+  });
+
+  const refNode = nodes.find((n) => n.label === "Referral fees");
+  assert.ok(refNode);
+  assert.deepEqual(
+    refNode.children.map((c) => c.label),
+    ["Michael Wilson", "MNC", "Noughts & Ones", "Journal / adjustment (from P&L)", "Commission phasing"]
+  );
+
+  const noughts = refNode.children.find((c) => c.label === "Noughts & Ones");
+  assert.equal(noughts.monthlyValues[octIdx], 2769.98);
+  assert.equal(noughts.monthlyValues[decIdx], 3569.48);
+  // Individual line descriptions sit under Noughts & Ones, sorted alphabetically
+  assert.deepEqual(
+    noughts.children.map((c) => c.label),
+    [
+      "By Suzannah · Ecommerce",
+      "Introduction fee for FRAHM 4/6 (Ref: ELE-I006)",
+      "Introduction fee for Furniture Online 3/6 (Ref: ELE-I004)",
+      "Introduction fee for Primal Strength 4/6 (Ref: ELE-I002)",
+      "Referral fee for Suzannah London 2/10 (Ref: ELE-R007)",
+    ]
+  );
+
+  const jnl = refNode.children.find((c) => c.label === "Journal / adjustment (from P&L)");
+  assert.equal(jnl.isAdjustment, true);
+  assert.equal(jnl.monthlyValues[octIdx], -87.45);
+  assert.equal(jnl.children.length, 0);
+
+  const phNode = refNode.children.find((c) => c.label === "Commission phasing");
+  assert.equal(phNode.tooltip, COMMISSION_PHASING_TOOLTIP);
+  assert.equal(phNode.tooltip, "Adjustments to align commission with recognised revenue");
+
+  // Budget vs Actual forwards tooltip on Commission phasing
+  const bvaNodes = buildBudgetVarianceExpansionNodes({
+    metricKey: "expDel",
+    selectedYearIdx: 0,
+    keyData,
+    headerMonths: MONTHS_FY27,
+  });
+  const bvaRef = bvaNodes.find((n) => n.label === "Referral fees");
+  const bvaPh = bvaRef.children.find((c) => c.label === "Commission phasing");
+  assert.equal(bvaPh.tooltip, "Adjustments to align commission with recognised revenue");
+
+  // Expenses View model merges closed & open Noughts & Ones, sorts alphabetically with system rows last, and attaches tooltip
+  const vm = buildPortalExpensesCommissionViewModel({
+    allExpenses: [refItem, phItem],
+    userItems: [refItem],
+    selectedYear: 1,
+    monthHeaders: MONTHS_FY27,
+    monthYms: YMS_FY27,
+    transactionsByMonthForYear: Array.from({ length: 12 }, (_, m) => (m === octIdx ? closedOctTxns : [])),
+    commissionExpenseDetails: commDetails,
+    isEditing: false,
+  });
+  const viewRef = vm.delivery.viewRows.find((r) => r.name === "Referral fees");
+  assert.deepEqual(
+    viewRef._subRows.map((s) => s.label),
+    ["Michael Wilson", "MNC", "Noughts & Ones", "Journal / adjustment (from P&L)", "Commission phasing"]
+  );
+  assert.equal(
+    viewRef._subRows.find((s) => s.label === "Commission phasing").tooltip,
+    "Adjustments to align commission with recognised revenue"
+  );
+  assert.equal(
+    vm.delivery.editSystemSummaryRows.find((s) => s.label === "Commission phasing").tooltip,
+    "Adjustments to align commission with recognised revenue"
+  );
+
+  // Verify InlineRowTooltipBadge is wired into PerformanceExpandedRows & PortalOutgoingsView
+  const expRowsSrc = readRel("components/portal/PerformanceExpandedRows.jsx");
+  const outSrc = readRel("components/portal/PortalOutgoingsView.jsx");
+  assert.ok(expRowsSrc.includes("export function InlineRowTooltipBadge"));
+  assert.ok(expRowsSrc.includes("node.tooltip && <InlineRowTooltipBadge"));
+  assert.ok(outSrc.includes("InlineRowTooltipBadge"));
+  assert.ok(outSrc.includes("sub.tooltip && <InlineRowTooltipBadge"));
+  assert.ok(outSrc.includes("sr.tooltip && <InlineRowTooltipBadge"));
 });

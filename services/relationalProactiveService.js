@@ -67,6 +67,7 @@ import {
   checkUnallocatedCreditNotes_,
   checkUnlinkedCommissionPayees_,
   checkPayableCommissionsOnClientPayment_,
+  checkStaleCashReconCarryovers_,
   deduplicateProactiveJobAlerts_,
 } from "./proactiveChecks.js";
 import { hasActiveCrmIntegration, isActiveClientRow, isPlaceholderInvoice, isPlaceholderExpense } from "../utils/helpers.js";
@@ -1503,6 +1504,7 @@ export async function runRelationalProactiveChecksForClient(
     unallocCreditAlerts,
     unlinkedCommPayeeAlerts,
     payableCommAlerts,
+    staleCarryoverAlerts,
   ] = await Promise.all([
     checkAutoLogErrors_(clientName, masterSheetId, sharedData),
     checkAutoLogInfiniteLoops_(clientName, masterSheetId, sharedData),
@@ -1530,6 +1532,7 @@ export async function runRelationalProactiveChecksForClient(
     hasInvoice ? checkUnallocatedCreditNotes_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
     checkUnlinkedCommissionPayees_(ctx?.clientId, clientName),
     checkPayableCommissionsOnClientPayment_(ctx?.clientId, clientName),
+    checkStaleCashReconCarryovers_(ctx?.clientId, clientName),
   ]);
 
   const rawStandardAlerts = [
@@ -1555,6 +1558,7 @@ export async function runRelationalProactiveChecksForClient(
     ...unallocCreditAlerts,
     ...unlinkedCommPayeeAlerts,
     ...payableCommAlerts,
+    ...staleCarryoverAlerts,
   ];
 
   // Precedence rules: uninvoiced_revenue > uninvoiced_new_job and under-invoiced revenue_mismatch for the same job
@@ -1728,6 +1732,7 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
     hasInvoice ? checkUnallocatedCreditNotes_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
     checkUnlinkedCommissionPayees_(ctx?.clientId, clientName),
     checkPayableCommissionsOnClientPayment_(ctx?.clientId, clientName),
+    checkStaleCashReconCarryovers_(ctx?.clientId, clientName),
   ]);
 
   const filtered = deduplicateProactiveJobAlerts_(results.flat());

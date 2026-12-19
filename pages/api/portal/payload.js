@@ -107,7 +107,12 @@ export default async function handler(req, res) {
     // If payload came from cache, also attach cached performanceData so the Home Page renders in 1 round-trip
     if (!bundledPerformanceData) {
       const cachedPerf = await getCachedPortalHomeAndPerformance(cleanClientId, { perfOnly: true });
-      if (cachedPerf?.performanceData) {
+      if (
+        cachedPerf?.performanceData &&
+        (!Array.isArray(cachedPerf.performanceData.years) ||
+          cachedPerf.performanceData.years.length === 0 ||
+          cachedPerf.performanceData.years[0]?.nbToFindMeta !== undefined)
+      ) {
         bundledPerformanceData = cachedPerf.performanceData;
       }
     }

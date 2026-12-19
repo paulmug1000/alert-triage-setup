@@ -1530,7 +1530,7 @@ export default function PortalShell({
 
       {/* Main Content Area */}
       <main style={{ flex: 1, width: "100%", padding: 0 }}>
-        <div className="portal-main-content-wrapper" style={{ width: "100%", maxWidth: "1440px", margin: "0 auto", padding: "1.5rem 2rem", boxSizing: "border-box" }}>
+        <div className="portal-main-content-wrapper" style={{ width: "100%", maxWidth: "1440px", margin: "0 auto", padding: "1.5rem 2rem 6.5rem", boxSizing: "border-box" }}>
           {children}
         </div>
       </main>
@@ -1645,7 +1645,7 @@ export default function PortalShell({
             font-size: 0.8rem !important;
           }
           .portal-main-content-wrapper {
-            padding: 0.75rem 0.5rem !important;
+            padding: 0.75rem 0.5rem 4.5rem !important;
           }
         }
         @media (orientation: landscape) and (max-height: 600px) {

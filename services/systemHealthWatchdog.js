@@ -38,6 +38,7 @@ import {
 } from "./globalExecutionControlsService.js";
 import { buildJobContentSignature } from "./crmWriteCircuitBreaker.js";
 import { readApi500TelemetryState, evaluateApi500Events_ } from "./apiErrorTelemetryService.js";
+import { verifyClientCashflowInvariants } from "./cashflowInvariantsService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/systemHealthWatchdog.js must never run in browser code.");
@@ -1638,6 +1639,25 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
                     });
                   }
                 }
+              }
+            }
+
+            // L10: Cash compiler equivalence, zero-sum timing shifts & multi-FY roll-forward identities
+            if (cashRows.length > 0) {
+              const cfInvRes = await safeWatchdogQuery_(() =>
+                verifyClientCashflowInvariants({
+                  supabase: client,
+                  clientId: c.id,
+                  clientName: cName,
+                  cashflowLineRows: cashRows,
+                })
+              );
+              if (cfInvRes && !cfInvRes.error && cfInvRes.ok === false && Array.isArray(cfInvRes.violations) && cfInvRes.violations.length > 0) {
+                stage5HealthIssues.push({
+                  clientName: cName,
+                  kind: "cashflow_invariant_violation",
+                  detail: cfInvRes.violations[0],
+                });
               }
             }
 

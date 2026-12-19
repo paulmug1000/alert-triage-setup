@@ -13,6 +13,8 @@ import { logPmaActivity } from "./pmaLogger.js";
 import { getSupabaseAdmin, fetchAllPagedRows, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { checkCommissionsSchemaStatus } from "./commissionsSchemaStatus.js";
+import { checkCashAdjustmentsSchemaStatus } from "./cashAdjustmentsSchemaStatus.js";
+import { resolveComposableCategoryMeta, SENSITIVE_TARGET_ROW_KEYS } from "./cashAdjustmentsCompiler.js";
 import {
   extractDirectCostSupplierPayees,
   normalizeClientCommissionsConfig,
@@ -7905,6 +7907,154 @@ export async function checkPayableCommissionsOnClientPayment_(
     });
   } catch (err) {
     console.warn(`Error in checkPayableCommissionsOnClientPayment_ for ${clientName}:`, err?.message || err);
+  }
+
+  return alerts;
+}
+
+/**
+ * Detects active `recon_carryover` cashflow adjustments in `M+1` whose backing
+ * unreconciled bank items from `M` have subsequently been reconciled/cleared in
+ * Xero/QuickBooks (`stale_cash_recon_carryover`).
+ * Strictly pure-relational and pre-`0057` safe.
+ */
+export async function checkStaleCashReconCarryovers_(clientId, clientName = "") {
+  const alerts = [];
+  if (!clientId || !isSupabaseConfigured()) return alerts;
+
+  try {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) return alerts;
+    const schema = await checkCashAdjustmentsSchemaStatus(supabase);
+    if (!schema.itemsTableReady || !schema.itemsMetadataReady) return alerts;
+
+    const { data: carryRows, error: cErr } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .select("id, target_row_key, period_ym, amount, title, is_active, metadata")
+      .eq("client_id", clientId)
+      .eq("source_kind", "recon_carryover")
+      .eq("is_active", true)
+      .limit(500);
+    if (cErr || !Array.isArray(carryRows) || carryRows.length === 0) return alerts;
+
+    const candidates = carryRows.filter((row) => {
+      const m = row?.metadata && typeof row.metadata === "object" ? row.metadata : {};
+      return (
+        /^\d{4}-\d{2}$/.test(String(m.sourcePeriodYm || "").trim()) &&
+        Array.isArray(m.unreconciledFingerprints) &&
+        m.unreconciledFingerprints.length > 0
+      );
+    });
+    if (candidates.length === 0) return alerts;
+
+    const monthKeys = [
+      ...new Set(
+        candidates.map((c) => {
+          const srcYm = String(c.metadata.sourcePeriodYm).trim();
+          return `${srcYm.slice(2, 4)}${srcYm.slice(5, 7)}`;
+        })
+      ),
+    ];
+
+    const unrecRes = await fetchAllPagedRows(() =>
+      supabase
+        .from("bank_recon_items")
+        .select("id, month_key, txn_date, payee, out_amount, in_amount, category")
+        .eq("client_id", clientId)
+        .eq("item_type", "unreconciled")
+        .in("month_key", monthKeys)
+        .order("id", { ascending: true })
+    );
+    if (unrecRes.error) return alerts;
+
+    const liveByMonth = new Map();
+    for (const ur of unrecRes.data || []) {
+      const mk = String(ur.month_key || "").trim();
+      if (!liveByMonth.has(mk)) liveByMonth.set(mk, []);
+      liveByMonth.get(mk).push({
+        id: ur.id,
+        date: String(ur.txn_date || "").slice(0, 10),
+        payee: String(ur.payee || "").trim().toLowerCase(),
+        amount: round2(toNum(ur.in_amount, 0) - toNum(ur.out_amount, 0)),
+      });
+    }
+
+    for (const row of candidates) {
+      const srcYm = String(row.metadata.sourcePeriodYm).trim();
+      const mk4 = `${srcYm.slice(2, 4)}${srcYm.slice(5, 7)}`;
+      const liveItems = liveByMonth.get(mk4) || [];
+      const fps = row.metadata.unreconciledFingerprints;
+
+      let clearedCount = 0;
+      let clearedAbsSum = 0;
+      let totalAbsSum = 0;
+      for (const fp of fps) {
+        const fpAmt = round2(toNum(fp?.amount, 0));
+        totalAbsSum += Math.abs(fpAmt);
+        const fpId = String(fp?.id || "").trim();
+        const fpDate = String(fp?.date || "").slice(0, 10);
+        const fpPayee = String(fp?.payee || "").trim().toLowerCase();
+        const stillUnrec = liveItems.some(
+          (li) =>
+            (fpId && li.id === fpId) ||
+            (li.date === fpDate && li.payee === fpPayee && Math.abs(li.amount - fpAmt) < 0.02)
+        );
+        if (!stillUnrec) {
+          clearedCount++;
+          clearedAbsSum += Math.abs(fpAmt);
+        }
+      }
+
+      if (clearedCount === 0) continue;
+
+      const meta = resolveComposableCategoryMeta(row.target_row_key);
+      const categoryLabel = meta?.label || row.target_row_key;
+      const isSensitiveCategory = SENSITIVE_TARGET_ROW_KEYS.has(row.target_row_key);
+      const curAmt = round2(toNum(row.amount, 0));
+      const allCleared = clearedCount >= fps.length;
+      const remainingRatio = totalAbsSum > 0.01 ? Math.max(0, 1 - clearedAbsSum / totalAbsSum) : 0;
+      const recommendedRemainingAmount = allCleared ? 0 : round2(curAmt * remainingRatio);
+
+      const alertKey = `stale_cash_recon_carryover|${clientName}|${row.id}|${clearedCount}`;
+      alerts.push({
+        alertType: "stale_cash_recon_carryover",
+        alertKey,
+        clientId,
+        clientName,
+        carryoverItemId: row.id,
+        categoryLabel,
+        periodYm: row.period_ym,
+        sourcePeriodYm: srcYm,
+        currentAmount: curAmt,
+        clearedCount,
+        totalCount: fps.length,
+        allCleared,
+        recommendedRemainingAmount,
+        isSensitiveCategory,
+        heading: allCleared
+          ? `Reconciled carry-over ready to retire (${categoryLabel}, ${row.period_ym})`
+          : `Part-reconciled carry-over review (${categoryLabel}, ${row.period_ym})`,
+        detail: allCleared
+          ? `All ${fps.length} previously unreconciled bank item(s) from ${srcYm} backing the ${categoryLabel} carry-over of £${curAmt.toFixed(2)} in ${row.period_ym} have now cleared.`
+          : `${clearedCount} of ${fps.length} previously unreconciled bank item(s) from ${srcYm} backing the ${categoryLabel} carry-over of £${curAmt.toFixed(2)} in ${row.period_ym} have now cleared.`,
+        metadata: {
+          clientId,
+          carryoverItemId: row.id,
+          targetRowKey: row.target_row_key,
+          categoryLabel,
+          periodYm: row.period_ym,
+          sourcePeriodYm: srcYm,
+          currentAmount: curAmt,
+          clearedCount,
+          totalCount: fps.length,
+          allCleared,
+          recommendedRemainingAmount,
+          isSensitiveCategory,
+        },
+      });
+    }
+  } catch (err) {
+    console.warn(`Error in checkStaleCashReconCarryovers_ for ${clientName}:`, err?.message || err);
   }
 
   return alerts;

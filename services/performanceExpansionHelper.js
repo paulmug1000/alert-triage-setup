@@ -14,9 +14,13 @@ import {
 } from "./deepDiveHelper.js";
 import { isEmployeeCommissionOutgoingRow } from "../utils/outgoingFyVisibilityHelpers.js";
 import {
+  COMMISSION_PHASING_TOOLTIP,
   foldCommissionExpenseScope,
   isCommissionPhasingItem,
   isEmployeeCommissionItem,
+  isSystemExpenseBreakdownLabel,
+  splitAccountingSupplierAndDesc,
+  compareBreakdownLabelsAlphaWithSystemLast,
   resolveUnifiedExternalChildLabel,
   resolveOpenCommissionPayoutsForTargetYm,
   resolveCommissionJobSeriesForScope,
@@ -674,10 +678,19 @@ function buildExpenseCategoryAndSupplierNodes({
           const tAmt = t.n !== undefined ? Number(t.n) : Number(t.g || 0);
           const cleanAmt = Number.isFinite(tAmt) ? tAmt : 0;
           txnMonthSum += cleanAmt;
+          const { supplier: baseSup, lineDesc, isSystemSupplier } = splitAccountingSupplierAndDesc(t.s);
+          const cleanRef = String(t.r || "").trim();
           monthTxns.push({
             date: t.d || "",
-            supplier: String(t.s || "").trim() || "Unspecified supplier",
-            ref: String(t.r || "").trim(),
+            supplier: baseSup,
+            isSystemSupplier,
+            ref: cleanRef,
+            ...(lineDesc
+              ? {
+                  labelOverride: lineDesc,
+                  subLabelOverride: [t.d || "", cleanRef, t.u ? "Pending" : ""].filter(Boolean).join(" · ") || undefined,
+                }
+              : {}),
             amount: round2(cleanAmt),
             isUnreconciled: Boolean(t.u),
           });
@@ -742,14 +755,18 @@ function buildExpenseCategoryAndSupplierNodes({
       catMonthly[m] = round2(monthAllocAmt);
 
       for (const tx of monthTxns) {
-        let sup = supplierMap.get(tx.supplier);
+        const supKey = String(tx.supplier || "").trim().toLowerCase().replace(/\s+/g, " ") || "unspecified supplier";
+        let sup = supplierMap.get(supKey);
         if (!sup) {
           sup = {
-            supplier: tx.supplier,
+            supplier: String(tx.supplier || "").trim() || "Unspecified supplier",
+            isSystemSupplier: Boolean(tx.isSystemSupplier),
             monthlyValues: new Array(monthCount).fill(0),
             txns: [],
           };
-          supplierMap.set(tx.supplier, sup);
+          supplierMap.set(supKey, sup);
+        } else if (tx.isSystemSupplier) {
+          sup.isSystemSupplier = true;
         }
         sup.monthlyValues[m] = round2(sup.monthlyValues[m] + tx.amount);
         sup.txns.push({ ...tx, monthIdx: m });
@@ -817,16 +834,31 @@ function buildExpenseCategoryAndSupplierNodes({
           }
           const tAmt = round2(t.n !== undefined ? Number(t.n) : Number(t.g || 0));
           entry.monthlyValues[m] = round2(entry.monthlyValues[m] + tAmt);
-          const supName = String(t.s || "").trim() || "Unspecified supplier";
-          let sup = entry.supplierMap.get(supName);
+          const { supplier: baseSup, lineDesc, isSystemSupplier } = splitAccountingSupplierAndDesc(t.s);
+          const supKey = baseSup.toLowerCase().replace(/\s+/g, " ") || "unspecified supplier";
+          let sup = entry.supplierMap.get(supKey);
           if (!sup) {
-            sup = { supplier: supName, monthlyValues: new Array(monthCount).fill(0), txns: [] };
-            entry.supplierMap.set(supName, sup);
+            sup = {
+              supplier: baseSup,
+              isSystemSupplier: Boolean(isSystemSupplier),
+              monthlyValues: new Array(monthCount).fill(0),
+              txns: [],
+            };
+            entry.supplierMap.set(supKey, sup);
+          } else if (isSystemSupplier) {
+            sup.isSystemSupplier = true;
           }
+          const cleanRef = String(t.r || "").trim();
           sup.monthlyValues[m] = round2(sup.monthlyValues[m] + tAmt);
           sup.txns.push({
             date: t.d || "",
-            ref: String(t.r || "").trim(),
+            ref: cleanRef,
+            ...(lineDesc
+              ? {
+                  labelOverride: lineDesc,
+                  subLabelOverride: [t.d || "", cleanRef, t.u ? "Pending" : ""].filter(Boolean).join(" · ") || undefined,
+                }
+              : {}),
             amount: tAmt,
             isUnreconciled: Boolean(t.u),
             monthIdx: m,
@@ -921,29 +953,49 @@ function buildExpenseCategoryAndSupplierNodes({
       const sortedSups = Array.from(rec.supplierMap.values())
         .map((s) => ({ ...s, totalValue: round2(sumArr(s.monthlyValues)) }))
         .filter((s) => hasNonZero(s.monthlyValues) || s.txns.length > 0)
-        .sort((a, b) => Math.abs(b.totalValue) - Math.abs(a.totalValue) || a.supplier.localeCompare(b.supplier));
+        .sort((a, b) =>
+          compareBreakdownLabelsAlphaWithSystemLast(a.supplier, b.supplier, {
+            aIsSystem: Boolean(a.isSystemSupplier),
+            bIsSystem: Boolean(b.isSystemSupplier),
+          })
+        );
 
       sortedSups.forEach((s) => {
         for (let m = 0; m < monthCount; m++) {
           supSums[m] = round2(supSums[m] + s.monthlyValues[m]);
         }
-        const txnChildren = s.txns.map((tx, tIdx) => {
-          const mv = new Array(monthCount).fill(0);
-          mv[tx.monthIdx] = tx.amount;
-          const lbl = tx.labelOverride || (tx.ref ? `${tx.date || "Txn"} · ${tx.ref}` : (tx.date || "Transaction"));
-          const subLbl = tx.subLabelOverride !== undefined ? tx.subLabelOverride : (tx.isUnreconciled ? "Pending" : undefined);
-          return {
-            key: `${keyPrefixBase}:sup:${s.supplier}:txn:${tIdx}`,
-            label: lbl,
-            subLabel: subLbl,
-            depth: 3,
-            monthlyValues: mv,
-            totalValue: tx.amount,
-            isTransaction: true,
-            ...(tx.jobTarget ? { jobTarget: tx.jobTarget } : {}),
-            children: [],
-          };
-        });
+        const isSysSup = Boolean(s.isSystemSupplier || isSystemExpenseBreakdownLabel(s.supplier));
+        const allSynthRefs =
+          isSysSup &&
+          s.txns.length > 0 &&
+          s.txns.every((tx) => tx.ref === "P&L" || tx.ref === "System");
+        const txnChildren = allSynthRefs
+          ? []
+          : s.txns
+              .map((tx) => ({
+                tx,
+                lbl: tx.labelOverride || (tx.ref ? `${tx.date || "Txn"} · ${tx.ref}` : (tx.date || "Transaction")),
+              }))
+              .sort((a, b) =>
+                a.lbl.localeCompare(b.lbl, undefined, { sensitivity: "base", numeric: true }) ||
+                a.tx.monthIdx - b.tx.monthIdx
+              )
+              .map(({ tx, lbl }, tIdx) => {
+                const mv = new Array(monthCount).fill(0);
+                mv[tx.monthIdx] = tx.amount;
+                const subLbl = tx.subLabelOverride !== undefined ? tx.subLabelOverride : (tx.isUnreconciled ? "Pending" : undefined);
+                return {
+                  key: `${keyPrefixBase}:sup:${s.supplier}:txn:${tIdx}`,
+                  label: lbl,
+                  subLabel: subLbl,
+                  depth: 3,
+                  monthlyValues: mv,
+                  totalValue: tx.amount,
+                  isTransaction: true,
+                  ...(tx.jobTarget ? { jobTarget: tx.jobTarget } : {}),
+                  children: [],
+                };
+              });
 
         children.push({
           key: `${keyPrefixBase}:sup:${s.supplier}`,
@@ -951,6 +1003,7 @@ function buildExpenseCategoryAndSupplierNodes({
           depth: 2,
           monthlyValues: s.monthlyValues,
           totalValue: s.totalValue,
+          ...(isSysSup ? { isAdjustment: true } : {}),
           children: txnChildren,
         });
       });
@@ -1050,7 +1103,9 @@ function buildExpenseCategoryAndSupplierNodes({
         children: [],
       });
     }
-    phasingChildren.sort((a, b) => Math.abs(b.totalValue) - Math.abs(a.totalValue));
+    phasingChildren.sort((a, b) =>
+      a.label.localeCompare(b.label, undefined, { sensitivity: "base", numeric: true })
+    );
     if (phasingChildren.length > 0) {
       const residual = Array.from({ length: monthCount }, (_, m) =>
         round2((Number(parentPhasingVec?.[m]) || 0) - sumChildren[m])
@@ -1114,6 +1169,7 @@ function buildExpenseCategoryAndSupplierNodes({
       children.push({
         key: phasingKey,
         label: "Commission phasing",
+        tooltip: COMMISSION_PHASING_TOOLTIP,
         depth: 2,
         monthlyValues: ext.attributedPhasing,
         totalValue: round2(sumArr(ext.attributedPhasing)),
@@ -1217,6 +1273,7 @@ function buildExpenseCategoryAndSupplierNodes({
       commChildren.push({
         key: phasingKey,
         label: "Commission phasing",
+        tooltip: COMMISSION_PHASING_TOOLTIP,
         depth: 2,
         monthlyValues: folded.totalPhasing,
         totalValue: round2(sumArr(folded.totalPhasing)),
@@ -1259,7 +1316,12 @@ function buildExpenseCategoryAndSupplierNodes({
     }
   }
 
-  nodes.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
+  nodes.sort((a, b) =>
+    compareBreakdownLabelsAlphaWithSystemLast(a.label, b.label, {
+      aIsSystem: Boolean(a.isAdjustment),
+      bIsSystem: Boolean(b.isAdjustment),
+    })
+  );
 
   let manualAdjValues = null;
   if (isScenarioView && scenariosConfig?.scenarioMeta) {
@@ -2467,7 +2529,12 @@ export function buildBudgetExpansionNodes({
       });
     }
 
-    nodes.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
+    nodes.sort((a, b) =>
+    compareBreakdownLabelsAlphaWithSystemLast(a.label, b.label, {
+      aIsSystem: Boolean(a.isAdjustment),
+      bIsSystem: Boolean(b.isAdjustment),
+    })
+  );
     appendMonthlyAdjustmentNodes({
       nodes,
       prefix,
@@ -2670,6 +2737,7 @@ export function buildBudgetVarianceExpansionNodes({
           key: `${keyPrefix}:d${depth}:${nk}`,
           label: rawLabel,
           subLabel: undefined,
+          tooltip: undefined,
           depth,
           isAdjustment: isAdj,
           isMakingUpCos: Boolean(isMakingUpCos),
@@ -2692,6 +2760,7 @@ export function buildBudgetVarianceExpansionNodes({
       e.hasActualNode = true;
       if (a.isMakingUpCos) e.isMakingUpCos = true;
       if (a.subLabel) e.subLabel = a.subLabel;
+      if (a.tooltip && !e.tooltip) e.tooltip = a.tooltip;
       if (a.jobTarget && !e.jobTarget) e.jobTarget = a.jobTarget;
       if (a.commissionTopPopoverMeta && !e.commissionTopPopoverMeta) {
         e.commissionTopPopoverMeta = a.commissionTopPopoverMeta;
@@ -2727,6 +2796,7 @@ export function buildBudgetVarianceExpansionNodes({
           key: node.key,
           label: node.label,
           subLabel: node.subLabel,
+          ...(node.tooltip ? { tooltip: node.tooltip } : {}),
           depth: node.depth,
           isAdjustment: Boolean(node.isAdjustment),
           actMonthlyValues: toViewSlice(node.monthlyValues),
@@ -2766,6 +2836,7 @@ export function buildBudgetVarianceExpansionNodes({
         key: e.key,
         label: e.label,
         subLabel: e.subLabel,
+        ...(e.tooltip ? { tooltip: e.tooltip } : {}),
         depth,
         isAdjustment: e.isAdjustment,
         actMonthlyValues: actSlice,
@@ -3336,17 +3407,26 @@ export function buildCashflowExpansionNodes({
         cat.monthlyValues[m] = round2(cat.monthlyValues[m] + (Number(item.amount) || 0));
         if (Array.isArray(item.transactions)) {
           for (const tx of item.transactions) {
-            const supName = String(tx.supplier || "").trim() || "Unspecified supplier";
-            let sup = cat.supplierMap.get(supName);
+            const { supplier: baseSup, lineDesc, isSystemSupplier } = splitAccountingSupplierAndDesc(tx.supplier);
+            const supKey = baseSup.toLowerCase().replace(/\s+/g, " ") || "unspecified supplier";
+            let sup = cat.supplierMap.get(supKey);
             if (!sup) {
-              sup = { supplier: supName, monthlyValues: new Array(monthCount).fill(0), txns: [] };
-              cat.supplierMap.set(supName, sup);
+              sup = {
+                supplier: baseSup,
+                isSystemSupplier: Boolean(isSystemSupplier),
+                monthlyValues: new Array(monthCount).fill(0),
+                txns: [],
+              };
+              cat.supplierMap.set(supKey, sup);
+            } else if (isSystemSupplier) {
+              sup.isSystemSupplier = true;
             }
             const tAmt = round2(Number(tx.amount) || 0);
             sup.monthlyValues[m] = round2(sup.monthlyValues[m] + tAmt);
             sup.txns.push({
               date: tx.paidDate || tx.date || "",
               ref: String(tx.ref || "").trim(),
+              ...(lineDesc ? { labelOverride: lineDesc } : {}),
               amount: tAmt,
               isUnreconciled: Boolean(tx.isUnreconciled),
               monthIdx: m,
@@ -3365,7 +3445,12 @@ export function buildCashflowExpansionNodes({
           const supSums = new Array(monthCount).fill(0);
           Array.from(cat.supplierMap.values())
             .filter((s) => hasNonZero(s.monthlyValues) || s.txns.length > 0)
-            .sort((a, b) => Math.abs(sumArr(b.monthlyValues)) - Math.abs(sumArr(a.monthlyValues)))
+            .sort((a, b) =>
+              compareBreakdownLabelsAlphaWithSystemLast(a.supplier, b.supplier, {
+                aIsSystem: Boolean(a.isSystemSupplier),
+                bIsSystem: Boolean(b.isSystemSupplier),
+              })
+            )
             .forEach((sup, sIdx) => {
               for (let m = 0; m < monthCount; m++) supSums[m] = round2(supSums[m] + sup.monthlyValues[m]);
               children.push({
@@ -3374,13 +3459,18 @@ export function buildCashflowExpansionNodes({
                 depth: 2,
                 monthlyValues: sup.monthlyValues,
                 totalValue: round2(sumArr(sup.monthlyValues)),
+                ...(sup.isSystemSupplier ? { isAdjustment: true } : {}),
                 children: sup.txns.map((tx, tIdx) => {
                   const mv = new Array(monthCount).fill(0);
                   mv[tx.monthIdx] = tx.amount;
                   return {
                     key: `${prefix}:cat:${cIdx}:sup:${sIdx}:txn:${tIdx}`,
-                    label: tx.ref ? `${tx.date || "Txn"} · ${tx.ref}` : (tx.date || "Transaction"),
-                    subLabel: tx.isUnreconciled ? "Pending" : undefined,
+                    label: tx.labelOverride
+                      ? `${tx.date ? `${tx.date} · ` : ""}${tx.labelOverride}`
+                      : tx.ref
+                        ? `${tx.date || "Txn"} · ${tx.ref}`
+                        : tx.date || "Transaction",
+                    subLabel: tx.isUnreconciled ? "Pending" : (tx.labelOverride && tx.ref ? tx.ref : undefined),
                     depth: 3,
                     monthlyValues: mv,
                     totalValue: tx.amount,
@@ -3560,7 +3650,13 @@ export function buildNodeCellPopoverData({
         };
       })
       .filter(Boolean)
-      .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+      .sort((a, b) =>
+        `${a?.vendor || a?.name || ""} · ${a?.jobLabel || ""}`.localeCompare(
+          `${b?.vendor || b?.name || ""} · ${b?.jobLabel || ""}`,
+          undefined,
+          { sensitivity: "base", numeric: true }
+        )
+      );
 
     const payoutItems = [];
     const phasingItems = [];

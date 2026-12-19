@@ -11,6 +11,7 @@ import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
 import UnallocatedCreditNoteCard from "./alerts/UnallocatedCreditNoteCard";
 import UnlinkedCommissionPayeeCard from "./alerts/UnlinkedCommissionPayeeCard";
 import PayableCommissionAlertCard from "./alerts/PayableCommissionAlertCard";
+import StaleCarryoverAlertCard from "./cash/StaleCarryoverAlertCard";
 import { useAuth } from "../hooks/useAuth";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { ToastBottomOffsetReserve } from "./ToastHost";
@@ -2359,6 +2360,27 @@ export default function NonAdminAlertListView({
                                     ? () => setActiveNav("commissions")
                                     : null
                               }
+                            />
+                          );
+                        })()}
+
+                        {alert.alertType === "stale_cash_recon_carryover" && (() => {
+                          const cName = alert.clientName || selectedClient?.clientName || "";
+                          const cInfo = getClientInfoForAlert(alert, cName);
+                          const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                          return (
+                            <StaleCarryoverAlertCard
+                              alert={alert}
+                              user={user}
+                              clientId={tClientId}
+                              clientName={cName}
+                              onResolved={() => {
+                                if (typeof onRemoveResolvedProactiveAlert === "function") {
+                                  onRemoveResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
+                                } else if (typeof acknowledgeProactiveAlert === "function") {
+                                  acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex);
+                                }
+                              }}
                             />
                           );
                         })()}

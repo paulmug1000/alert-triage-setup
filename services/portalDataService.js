@@ -974,6 +974,7 @@ export function buildPortalPerformanceFromGrids({
       statusValues: monthStatuses,
       totalColHeader,
       rows,
+      nbToFindMeta: { mode: "none", usesTargets: false, hasActiveTargets: false },
     };
   });
 

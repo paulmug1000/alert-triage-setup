@@ -18,7 +18,8 @@ import { getClients } from "../../../services/workspaces.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
-import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
+import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
+import { loadClientContinuousMetricSeries, extendSalariesDataFromSeries } from "../../../services/metricSeriesService.js";
 
 export default async function handler(req, res) {
   // 1. Authenticate user
@@ -79,20 +80,46 @@ export default async function handler(req, res) {
     masterSheetId = masterSheetId || bindAuth.masterSheetId;
 
     try {
+      const shouldBypass = (bypassCache === "true" || bypassCache === true) && !isReadOnlySession(sessionUser);
       const data = await getSalariesData({
         clientName: clientName || "Client",
         masterSheetId,
         clientSheetId,
-        bypassCache: (bypassCache === "true" || bypassCache === true) && !isReadOnlySession(sessionUser),
+        bypassCache: shouldBypass,
         minBypassAgeMs: sessionUser.isAdmin ? 0 : 15000,
       });
 
-      if (!sessionUser.isAdmin && data) {
-        const { masterSheetId: _msId, clientSheetId: _csId, ...safeData } = data;
+      let enriched = data;
+      try {
+        const sbCtx = await resolveSupabaseSheetContext({
+          spreadsheetId: clientSheetId || masterSheetId,
+          clientId: clientId || bindAuth.clientId || "",
+          clientName: clientName || "",
+        }).catch(() => null);
+        if (
+          sbCtx?.clientId &&
+          (sbCtx.phase9CalcMode === "pure_relational" ||
+            sbCtx.gridStorageRetired === true ||
+            (sbCtx.inputsMode === "relational" && sbCtx.inputsReadMode === "relational"))
+        ) {
+          const series = await loadClientContinuousMetricSeries(sbCtx, {
+            includeInputs: true,
+            bypassCache: shouldBypass,
+          }).catch(() => null);
+          if (series) {
+            enriched = extendSalariesDataFromSeries(series, data);
+          }
+        }
+      } catch {
+        // Keep base 3-FY salaries payload if series extension is unavailable
+      }
+
+      if (!sessionUser.isAdmin && enriched) {
+        const { masterSheetId: _msId, clientSheetId: _csId, ...safeData } = enriched;
         return res.status(200).json(safeData);
       }
 
-      return res.status(200).json(data);
+      return res.status(200).json(enriched);
     } catch (err) {
       console.error("Error in GET /api/pma/salaries:", err);
       return res.status(500).json({

@@ -816,6 +816,7 @@ export const PROACTIVE_TYPE_LABELS = {
   unallocated_credit_note: "Unallocated credit note",
   unlinked_commission_payee: "Unlinked commission payee",
   commission_payable_on_payment: "Commission now payable",
+  stale_cash_recon_carryover: "Cleared cash recon carry-over",
 };
 
 export const KNOWN_PROACTIVE_ALERT_TYPES = new Set(Object.keys(PROACTIVE_TYPE_LABELS));
@@ -2835,6 +2836,14 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
       const invRef = String(m.clientInvoiceRef || alert.clientInvoiceRef || "").trim().replace(/^#/, "");
       const invPart = invRef ? ` (invoice #${invRef} paid)` : " (client invoice paid)";
       return `Commission payable to ${payee}${amtPart}${invPart}`;
+    }
+    case "stale_cash_recon_carryover": {
+      const catLbl = m.categoryLabel || alert.categoryLabel || "cashflow";
+      const ym = m.periodYm || alert.periodYm || "";
+      const allCleared = Boolean(m.allCleared ?? alert.allCleared);
+      return allCleared
+        ? `Reconciled carry-over ready to retire (${catLbl}${ym ? `, ${ym}` : ""})`
+        : `Part-reconciled carry-over review (${catLbl}${ym ? `, ${ym}` : ""})`;
     }
     default:
       return isAdmin ? (alert.heading || "Proactive alert") : sanitizeSpreadsheetTerms(alert.heading || "Proactive alert");
@@ -6263,6 +6272,7 @@ const FINANCIAL_CHECK_ALERT_TYPES = new Set([
   "part_paid_balance",
   "salary_forecast_in_actual_month",
   "stale_unrecon_gap",
+  "stale_cash_recon_carryover",
   "pipeline_confirmed_overlap",
   "unallocated_credit_note",
   "crm_override_conflict",

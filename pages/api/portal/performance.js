@@ -77,7 +77,13 @@ export default async function handler(req, res) {
       l1TtlSecs: PORTAL_L1_TTL_SECS,
       redisTtlSecs: PORTAL_REDIS_TTL_SECS,
       isValidPayload: (p) =>
-        Boolean(p && p._horizonV === 2 && Array.isArray(p.years) && p.years[0]?.belowOperatingProfit !== undefined),
+        Boolean(
+          p &&
+          p._horizonV === 2 &&
+          Array.isArray(p.years) &&
+          p.years[0]?.belowOperatingProfit !== undefined &&
+          (p.years.length === 0 || p.years[0]?.nbToFindMeta !== undefined)
+        ),
       fetchFreshFn: async () => {
         const freshSheets = sheets || (await getSheetsClient());
         const built = await fetchAndBuildPortalHomeAndPerformance(

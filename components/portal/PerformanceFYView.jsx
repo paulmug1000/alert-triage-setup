@@ -21,6 +21,8 @@ import {
 } from "../../services/performanceExpansionHelper";
 import { SubtleExpansionArrow, PerformanceExpandedRows } from "./PerformanceExpandedRows";
 import PerformanceTrajectoryChartRow from "./PerformanceTrajectoryChartRow";
+import PerformanceKpiCard from "./PerformanceKpiCard";
+import { computePerformanceFyKpis } from "../../utils/performanceKpisHelper";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import PulseCompareTrigger, { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
@@ -1668,6 +1670,18 @@ export default function PerformanceFYView({
     );
   };
 
+  const fyKpis = showKpis
+    ? computePerformanceFyKpis({
+        years,
+        activeYearIdx,
+        data,
+        keyData,
+        thresholds: data?.thresholds || [],
+        currencySymbol,
+        thousandsSeparator,
+      })
+    : null;
+
   return (
     <div
       style={{
@@ -1807,7 +1821,48 @@ export default function PerformanceFYView({
             </button>
           </div>
         </div>
+      </div>
 
+      {/* 4 Desktop Summary KPI Cards */}
+      {showKpis && fyKpis?.cards?.length > 0 && (
+        <div
+          className="perf-kpi-section"
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: "6px",
+            width: "100%",
+          }}
+        >
+          {fyKpis.contextNote ? (
+            <div
+              className="perf-kpi-context-note"
+              style={{
+                fontSize: "12px",
+                fontWeight: 500,
+                color: "#64748b",
+                lineHeight: "16px",
+              }}
+            >
+              {fyKpis.contextNote}
+            </div>
+          ) : null}
+          <div
+            className="portal-kpi-grid"
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+              gap: "12px",
+            }}
+          >
+            {fyKpis.cards.map((card) => (
+              <PerformanceKpiCard key={card.key} card={card} />
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", width: "100%" }}>
         {/* Row 2: Financial Year Selector */}
         <div
           className="portal-subbar-row"
@@ -1860,13 +1915,12 @@ export default function PerformanceFYView({
             </span>
           )}
         </div>
-      </div>
 
-      {/* Mobile horizontal scroll hint */}
-      <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
+        {/* Mobile horizontal scroll hint */}
+        <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
 
-      {/* Main 12-Month Performance Table */}
-      <div style={{ position: "relative", width: "100%", display: "flex", flexDirection: "column", alignItems: "stretch" }}>
+        {/* Main 12-Month Performance Table */}
+        <div style={{ position: "relative", width: "100%", display: "flex", flexDirection: "column", alignItems: "stretch" }}>
 
         {/* Scrollable Table Container */}
         <div
@@ -2642,6 +2696,7 @@ export default function PerformanceFYView({
           style={{ background: "transparent", borderTop: "none", padding: "4px 2px 0 0" }}
         />
       </div>
+      </div>
 
       {/* Performance Trajectory Chart sitting below the table with 3x white space */}
       <PerformanceTrajectoryChartRow
@@ -2681,6 +2736,11 @@ export default function PerformanceFYView({
         .portal-table-scroll-hint {
           display: none;
         }
+        @media (max-width: 768px), (orientation: landscape) and (max-height: 520px) and (max-width: 1024px) {
+          .perf-kpi-section {
+            display: none !important;
+          }
+        }
         @media (max-width: 768px) {
           .portal-table-scroll-hint {
             display: block;
@@ -2718,38 +2778,3 @@ export default function PerformanceFYView({
     </div>
   );
 }
-
-const kpiCardStyle = {
-  background: "#ffffff",
-  borderRadius: "8px",
-  padding: "0.7rem 1.1rem",
-  boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
-  border: "1px solid #e2e8f0",
-  display: "flex",
-  flexDirection: "column",
-  gap: "2px",
-};
-
-const kpiLabelStyle = {
-  fontSize: "11px",
-  fontWeight: 700,
-  color: "#64748b",
-  textTransform: "uppercase",
-  letterSpacing: "0.5px",
-};
-
-const badgeStyle = {
-  fontSize: "10px",
-  fontWeight: 700,
-  padding: "1px 6px",
-  borderRadius: "10px",
-};
-
-const kpiValueStyle = {
-  fontSize: "1.38rem",
-  fontWeight: 800,
-  color: "#0047AB",
-  letterSpacing: "-0.5px",
-  lineHeight: "1.15",
-  margin: "1px 0",
-};

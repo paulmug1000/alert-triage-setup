@@ -2304,6 +2304,7 @@ export async function saveCashflowReconCellsDirect({
   bgChanges = [],
   isAdmin = true,
   cashTabSheetId = 0,
+  skipComposableSync = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -2368,6 +2369,8 @@ export async function saveCashflowReconCellsDirect({
   });
 
   const resolvedUpdateCoords = [];
+  const reconSyncQueue = [];
+  const preReconSnapshotMonths = new Set();
   for (const u of updates || []) {
     const { rowNum, colIdx } = resolveReconTarget(u);
     if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > 80 || !Number.isInteger(colIdx) || colIdx < 1 || colIdx > 50) continue;
@@ -2420,16 +2423,91 @@ export async function saveCashflowReconCellsDirect({
       rec.managed_by_tax_bills = false;
       rec.managed_tax_bill_ids = [];
     }
+    const targetPeriodYm = String(rec?.period_ym || "").trim();
+    const isReconPinWrite = Boolean(
+      u?.formulaSpec?.kind === "single_recon" ||
+        u?.formulaSpec?.kind === "transfer_recon" ||
+        (rec.formula && /^=\s*-?\d+(?:\.\d+)?\s*-\s*(?:\$?[A-Z]{1,2}\$?\d+|SUM\(|\()/i.test(rec.formula)) ||
+        (rowNum === 36 && rec.numeric_value !== null)
+    );
+    if (isReconPinWrite && /^\d{4}-\d{2}$/.test(targetPeriodYm)) {
+      preReconSnapshotMonths.add(targetPeriodYm);
+    }
+    reconSyncQueue.push({
+      rowNum,
+      colIdx,
+      periodYm: targetPeriodYm,
+      rawFormula: rec.formula || "",
+      compiledSemanticFormula: cashSemanticReady ? (rec.semantic_formula || "") : "",
+      numericValue: rec.numeric_value,
+      formulaSpec: u?.formulaSpec || null,
+      note: undefined,
+    });
   }
 
   for (const n of notes || []) {
     const { rowNum, colIdx } = resolveReconTarget(n);
     if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > 80 || !Number.isInteger(colIdx) || colIdx < 1 || colIdx > 50) continue;
     const rec = getOrInitAdj(rowNum, colIdx);
-    rec.cell_note = String(n?.note ?? "");
+    const cleanNoteStr = String(n?.note ?? "");
+    rec.cell_note = cleanNoteStr;
+    const existingSync = reconSyncQueue.find((q) => q.rowNum === rowNum && q.colIdx === colIdx);
+    if (existingSync) {
+      existingSync.note = cleanNoteStr;
+    } else {
+      reconSyncQueue.push({
+        rowNum,
+        colIdx,
+        periodYm: String(rec?.period_ym || "").trim(),
+        rawFormula: rec.formula || "",
+        numericValue: undefined,
+        formulaSpec: null,
+        note: cleanNoteStr,
+      });
+    }
+  }
+
+  // Capture immutable pre_recon snapshot right before first EoM recon pin / Row 36 actual close
+  if (preReconSnapshotMonths.size > 0) {
+    try {
+      const { ensurePreReconCashflowSnapshot } = await import("./cashflowSnapshotsService.js");
+      for (const ymSnap of preReconSnapshotMonths) {
+        await ensurePreReconCashflowSnapshot({
+          supabase,
+          clientId: sbCtx.clientId,
+          clientName: sbCtx.clientName,
+          periodYm: ymSnap,
+          capturedBy: "eom_recon",
+        });
+      }
+    } catch { }
   }
 
   await flush();
+
+  // Keep composable `pulse_cash_adjustment_items` in sync with direct recon writes
+  if (!skipComposableSync && reconSyncQueue.length > 0) {
+    try {
+      const { syncDirectReconCellToComposable_ } = await import("./cashAdjustmentsService.js");
+      for (const sq of reconSyncQueue) {
+        if (!/^\d{4}-\d{2}$/.test(sq.periodYm)) continue;
+        await syncDirectReconCellToComposable_({
+          supabase,
+          sbCtx,
+          rowNum: sq.rowNum,
+          periodYm: sq.periodYm,
+          rawFormula: sq.rawFormula,
+          compiledSemanticFormula: sq.compiledSemanticFormula || "",
+          numericValue: sq.numericValue,
+          cellNote: sq.note,
+          formulaSpec: sq.formulaSpec,
+          userEmail: "eom_recon",
+        });
+      }
+    } catch (syncErr) {
+      console.warn("[saveCashflowReconCellsDirect] Non-fatal composable sync warning:", syncErr?.message || syncErr);
+    }
+  }
 
   // Best-effort: mark matching tax-bill instalments as paid when Recon reconciles Cash row 20 or 22
   const taxReconUpdates = resolvedUpdateCoords.filter((c) => c.rowNum === 20 || c.rowNum === 22);

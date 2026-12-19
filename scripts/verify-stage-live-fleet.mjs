@@ -118,11 +118,13 @@ async function run() {
     { parseSheetDate },
     { recalculateClientPureRelational, comparePureRelationalWithStored },
     { detectClientDuplicateJobsAndCrmBurst },
+    { verifyClientCashflowInvariants },
   ] = await Promise.all([
     import("../services/supabaseClient.js"),
     import("../utils/helpers.js"),
     import("../services/calcEngine/pureRelationalCalcEngine.js"),
     import("../services/systemHealthWatchdog.js"),
+    import("../services/cashflowInvariantsService.js"),
   ]);
 
   const sb = getSupabaseAdmin();
@@ -383,6 +385,7 @@ async function run() {
   }
 
   // 8. Pure-relational 2nd-pass recalculation idempotency across active pure_relational clients
+  const cachedCalcByClientId = new Map();
   {
     const pureClients = activeClients;
     const bad = [];
@@ -394,6 +397,7 @@ async function run() {
           persist: false,
           useStoredRollupDate: true,
         });
+        cachedCalcByClientId.set(c.id, { inputs, result });
         const cmp = comparePureRelationalWithStored({ inputs, result, tolerance: 0.01 });
         if (!cmp.ok) {
           const first = cmp.diffs[0];
@@ -430,6 +434,37 @@ async function run() {
       }
     }
     recordCheck("L9", `Zero multi-UUID (>=3) duplicate job signatures (${activeClients.length} client(s))`, bad);
+  }
+
+  // L10. Cash compiler equivalence, zero-sum timing shifts & multi-FY roll-forward identities
+  {
+    const cashRowsByClientId = new Map();
+    for (const r of cashRows) {
+      if (!r?.client_id) continue;
+      if (!cashRowsByClientId.has(r.client_id)) cashRowsByClientId.set(r.client_id, []);
+      cashRowsByClientId.get(r.client_id).push(r);
+    }
+    const bad = [];
+    for (const c of activeClients) {
+      try {
+        const cached = cachedCalcByClientId.get(c.id) || null;
+        const invRes = await verifyClientCashflowInvariants({
+          supabase: sb,
+          clientId: c.id,
+          clientName: c.client_name,
+          inputs: cached?.inputs || null,
+          calcResult: cached?.result || null,
+          cashflowLineRows: cashRowsByClientId.get(c.id) || [],
+          tolerance: 0.01,
+        });
+        if (!invRes.ok) {
+          for (const v of invRes.violations) bad.push(v);
+        }
+      } catch (err) {
+        bad.push(`${c.client_name}: L10 error: ${err?.message || String(err)}`);
+      }
+    }
+    recordCheck("L10", `Cash compiler equivalence, zero-sum shifts & multi-FY identities (${activeClients.length} client(s))`, bad);
   }
 
   console.table(

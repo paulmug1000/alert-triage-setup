@@ -11,6 +11,7 @@ import {
   NBEntryEditModal,
   NBDirectCostPctModal,
   NBFormulaOverrideModal,
+  NBModeSwitchConfirmModal,
 } from "../nbtofind/NBToFindModals";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
@@ -46,22 +47,6 @@ const NB_ROW_KEY_TO_FIELD = {
   10: "total_income_targets",
   25: "use_nb_flags",
 };
-
-function getCurrentLocalYm() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-}
-
-function getMonthHeaderNameMatches(hdr, currentYm) {
-  if (!hdr || !currentYm) return false;
-  const s = String(hdr).trim().toLowerCase();
-  const [yrStr, moStr] = currentYm.split("-");
-  const mNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-  const mIdx = parseInt(moStr, 10) - 1;
-  if (mIdx < 0 || mIdx > 11) return false;
-  const expectedShort = mNames[mIdx];
-  return s.includes(expectedShort) && (s.includes(yrStr) || s.includes(yrStr.slice(-2)));
-}
 
 export default function PortalNBToFindView({
   clientName,
@@ -112,6 +97,7 @@ export default function PortalNBToFindView({
     setInlineEditEntry(null);
     setPendingEntries(new Set());
     setRecentlySavedEntries(new Set());
+    setPendingModeSwitch(null);
   }, [clientId, clientName]);
 
   const loadPortalNbDetail = useCallback(
@@ -334,14 +320,6 @@ export default function PortalNBToFindView({
 
   const confirmedPipelineRow = fyConfirmedPipe?.hasData ? fyConfirmedPipe : perfConfirmedAndPipelineFallback;
 
-  const currentYm = getCurrentLocalYm();
-  const currentMonthIdx = useMemo(() => {
-    const cols = currentFy?.monthCols || [];
-    const byIso = cols.findIndex((m) => m?.isoMonth === currentYm);
-    if (byIso >= 0) return byIso;
-    return monthHeaders.findIndex((lbl) => getMonthHeaderNameMatches(lbl, currentYm));
-  }, [currentFy, monthHeaders, currentYm]);
-
   // Month inclusion lookup for display and Set for year active_only calculation
   const monthActiveFlags = useMemo(() => {
     if (Array.isArray(fyRow25?.months) && fyRow25.months.length > 0) {
@@ -355,6 +333,7 @@ export default function PortalNBToFindView({
   const [pendingEntries, setPendingEntries] = useState(() => new Set());
   const [recentlySavedEntries, setRecentlySavedEntries] = useState(() => new Set());
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
+  const [pendingModeSwitch, setPendingModeSwitch] = useState(null);
   const [dcPctModalOpen, setDcPctModalOpen] = useState(false);
   const [entryModalData, setEntryModalData] = useState(null);
   const [entryModalValue, setEntryModalValue] = useState("");
@@ -473,16 +452,23 @@ export default function PortalNBToFindView({
   const handleSelectMode = useCallback(
     (targetMode) => {
       if (!canEditNbToFind || saving || targetMode === activeMode) return;
-      if (targetMode === "budget") {
-        handleSaveSettings("Yes", "Yes", undefined);
-      } else if (targetMode === "custom") {
-        handleSaveSettings("Yes", "No", undefined);
-      } else if (targetMode === "manual") {
-        handleSaveSettings("No", undefined, undefined);
-      }
+      setPendingModeSwitch(targetMode);
     },
-    [canEditNbToFind, saving, activeMode, handleSaveSettings]
+    [canEditNbToFind, saving, activeMode]
   );
+
+  const handleConfirmModeSwitch = useCallback(async () => {
+    const targetMode = pendingModeSwitch;
+    if (!canEditNbToFind || saving || !targetMode) return;
+    if (targetMode === "budget") {
+      await handleSaveSettings("Yes", "Yes", undefined);
+    } else if (targetMode === "custom") {
+      await handleSaveSettings("Yes", "No", undefined);
+    } else if (targetMode === "manual") {
+      await handleSaveSettings("No", undefined, undefined);
+    }
+    setPendingModeSwitch(null);
+  }, [pendingModeSwitch, canEditNbToFind, saving, handleSaveSettings]);
 
   // Toggle month inclusion (Row 25 / use_nb_flags)
   const handleToggleMonthActive = useCallback(
@@ -498,6 +484,15 @@ export default function PortalNBToFindView({
       const effectiveKey = targetMonthObj.isoMonth || getNbMonthKey(targetMonthObj, targetIdx);
       const currentVal = String(targetMonthObj.value || "Yes").trim();
       const nextVal = currentVal.toLowerCase() === "no" ? "Yes" : "No";
+
+      const prevSnapshot = activeDetailRef.current;
+      if (prevSnapshot?.sections?.row25?.fyData?.[fyId]?.months) {
+        const cloned = JSON.parse(JSON.stringify(prevSnapshot));
+        if (cloned.sections.row25.fyData[fyId].months[targetIdx]) {
+          cloned.sections.row25.fyData[fyId].months[targetIdx].value = nextVal;
+          setOptimisticDetailData(cloned);
+        }
+      }
 
       setSaving(true);
       try {
@@ -524,13 +519,14 @@ export default function PortalNBToFindView({
         );
         await notifyParentRefresh(true);
       } catch (err) {
+        setOptimisticDetailData(null);
         const msg = err?.message || "Failed to toggle month.";
         toast.error(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "portal-nb-error" });
       } finally {
         setSaving(false);
       }
     },
-    [canEditNbToFind, fyRow25, saving, clientId, clientName, isSysAdmin, notifyParentRefresh]
+    [canEditNbToFind, fyRow25, fyId, saving, clientId, clientName, isSysAdmin, notifyParentRefresh]
   );
 
   // Batch save monthly values (inline, drag-fill, set for year)
@@ -1765,42 +1761,6 @@ export default function PortalNBToFindView({
               )
             )}
 
-            {canEditNbToFind && currentMonthIdx >= 0 && fyRow25?.months?.[currentMonthIdx] && (
-              (() => {
-                const curMonthObj = fyRow25.months[currentMonthIdx];
-                const isIncluded = String(curMonthObj.value || "Yes").toLowerCase() !== "no";
-                const monthLbl = curMonthObj.monthLabel || monthHeaders[currentMonthIdx] || "this month";
-                return (
-                  <label
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "6px",
-                      fontSize: "12px",
-                      fontWeight: 600,
-                      color: isIncluded ? "#0f172a" : "#64748b",
-                      background: isIncluded ? "#eff6ff" : "#f8fafc",
-                      border: `1px solid ${isIncluded ? "#bfdbfe" : "#cbd5e1"}`,
-                      borderRadius: "6px",
-                      padding: "4px 10px",
-                      cursor: saving ? "not-allowed" : "pointer",
-                      userSelect: "none",
-                    }}
-                    title="Include new business to find in the current month"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={isIncluded}
-                      disabled={saving}
-                      onChange={() => handleToggleMonthActive(getNbMonthKey(curMonthObj, currentMonthIdx), currentMonthIdx)}
-                      style={{ margin: 0, cursor: saving ? "not-allowed" : "pointer" }}
-                    />
-                    <span>Include {monthLbl}</span>
-                  </label>
-                );
-              })()
-            )}
-
             {saving && (
               <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#0047AB", fontWeight: 600 }}>
                 <Spinner size={12} color="#0047AB" /> Saving...
@@ -1933,6 +1893,101 @@ export default function PortalNBToFindView({
                 </thead>
 
                 <tbody>
+                  {/* Month inclusion toggle row (Use NB to find?) */}
+                  {monthHeaders.length > 0 && (() => {
+                    const openMonthsCount = monthHeaders.reduce((acc, _, idx) => {
+                      const f = fyRow25?.months?.[idx] || monthActiveFlags[idx] || { value: "Yes" };
+                      return String(f?.value || "Yes").trim().toLowerCase() !== "no" ? acc + 1 : acc;
+                    }, 0);
+                    return (
+                      <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                        <td
+                          style={{
+                            padding: "6px 10px",
+                            fontWeight: 600,
+                            fontSize: "11.5px",
+                            color: "#334155",
+                            position: "sticky",
+                            left: 0,
+                            background: "#f8fafc",
+                            zIndex: 5,
+                            borderRight: "1px solid #e2e8f0",
+                          }}
+                        >
+                          Use NB to find?
+                        </td>
+                        {monthHeaders.map((mLbl, mIdx) => {
+                          const flagObj = fyRow25?.months?.[mIdx] || monthActiveFlags[mIdx] || { value: "Yes" };
+                          const isIncluded = String(flagObj?.value || "Yes").trim().toLowerCase() !== "no";
+                          const pillStyle = {
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            minWidth: "36px",
+                            padding: "2px 7px",
+                            borderRadius: "999px",
+                            fontSize: "10.5px",
+                            fontWeight: 700,
+                            lineHeight: 1.25,
+                            background: isIncluded ? "#dcfce7" : "#f1f5f9",
+                            color: isIncluded ? "#166534" : "#64748b",
+                            border: isIncluded ? "1px solid #86efac" : "1px solid #cbd5e1",
+                            fontFamily: "inherit",
+                          };
+                          return (
+                            <td
+                              key={`use-nb-${mIdx}`}
+                              style={{
+                                padding: "5px 4px",
+                                textAlign: "right",
+                                background: "#f8fafc",
+                                verticalAlign: "middle",
+                              }}
+                            >
+                              {canEditNbToFind && fyRow25 ? (
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={isIncluded}
+                                  aria-label={`${isIncluded ? "Exclude" : "Include"} ${mLbl || `month ${mIdx + 1}`}`}
+                                  disabled={saving}
+                                  onClick={() => handleToggleMonthActive(getNbMonthKey(flagObj, mIdx), mIdx)}
+                                  title={
+                                    isIncluded
+                                      ? `Included in ${mLbl || "this month"} — click to exclude`
+                                      : `Excluded in ${mLbl || "this month"} — click to include`
+                                  }
+                                  style={{
+                                    ...pillStyle,
+                                    cursor: saving ? "not-allowed" : "pointer",
+                                    opacity: saving ? 0.65 : 1,
+                                  }}
+                                >
+                                  {isIncluded ? "Yes" : "No"}
+                                </button>
+                              ) : (
+                                <span style={pillStyle}>{isIncluded ? "Yes" : "No"}</span>
+                              )}
+                            </td>
+                          );
+                        })}
+                        <td
+                          style={{
+                            padding: "6px 10px",
+                            textAlign: "right",
+                            fontWeight: 600,
+                            fontSize: "11.5px",
+                            color: "#475569",
+                            background: "#f8fafc",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {`${openMonthsCount} of ${monthHeaders.length}`}
+                        </td>
+                      </tr>
+                    );
+                  })()}
+
                   {/* Waterfall Row A: Monthly target (Gap to budget or Gap to custom targets) */}
                   {activeMode !== "manual" && targetRowMonths && (
                     <tr
@@ -2334,6 +2389,16 @@ export default function PortalNBToFindView({
           setFormulaOverridePrompt(null);
           if (typeof actionFn === "function") actionFn();
         }}
+      />
+
+      <NBModeSwitchConfirmModal
+        isOpen={Boolean(pendingModeSwitch)}
+        targetMode={pendingModeSwitch}
+        fyLabel={fyLabels[selectedYear] || ""}
+        modeTermLower={modeTermLower}
+        saving={saving}
+        onConfirm={handleConfirmModeSwitch}
+        onClose={() => !saving && setPendingModeSwitch(null)}
       />
 
       <style jsx>{`

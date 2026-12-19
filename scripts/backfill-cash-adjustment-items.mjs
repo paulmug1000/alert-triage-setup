@@ -39,9 +39,10 @@ function loadEnvLocal() {
 
 export function parseArgs(argv = process.argv.slice(2)) {
   const apply = argv.includes("--apply");
+  const includeArchived = argv.includes("--include-archived");
   const clientFlag = argv.find((a) => a.startsWith("--client="));
   const clientFilter = clientFlag ? clientFlag.slice("--client=".length).trim() : "";
-  return { apply, dryRun: !apply, clientFilter };
+  return { apply, dryRun: !apply, includeArchived, clientFilter };
 }
 
 export function buildBackfillItemsForClient({
@@ -158,8 +159,9 @@ export function buildBackfillItemsForClient({
 
 async function main() {
   loadEnvLocal();
-  const { apply, clientFilter } = parseArgs(process.argv.slice(2));
+  const { apply, includeArchived, clientFilter } = parseArgs(process.argv.slice(2));
   const { getSupabaseAdmin } = await import("../services/supabaseClient.js");
+  const { redisClient } = await import("../services/redisClient.js");
   const { checkCashAdjustmentsSchemaStatus } = await import(
     "../services/cashAdjustmentsSchemaStatus.js"
   );
@@ -181,11 +183,14 @@ async function main() {
   }
 
   const rowNums = CASH_COMPOSABLE_CATEGORIES.flatMap((c) => [c.primaryAdjRow, c.secondaryAdjRow]);
-  const { data: clients, error: cErr } = await supabase
+  let clientsQuery = supabase
     .from("clients")
     .select("id, client_name, status")
-    .eq("status", "live")
     .order("client_name", { ascending: true });
+  if (!includeArchived) {
+    clientsQuery = clientsQuery.eq("status", "live");
+  }
+  const { data: clients, error: cErr } = await clientsQuery;
   if (cErr) throw new Error(`Failed loading clients: ${cErr.message}`);
 
   const targets = (clients || []).filter((c) => {
@@ -248,6 +253,30 @@ async function main() {
     try {
       const baseInputs = await loadPureRelationalInputs(supabase, client.id);
       const baseRes = runPureRelationalCalculation(baseInputs);
+      const ymToIdx = new Map(
+        (baseInputs.fyCalendar?.months || []).map((m, idx) => [m.ym, idx])
+      );
+      for (const it of inserts) {
+        if (/^\[Auto Commission Cash:/i.test(String(it.title || ""))) {
+          it.title = "Commission payout timing adjustment";
+        }
+        if (it.effect_mode === "formula" && Math.abs(Number(it.amount) || 0) < 0.005) {
+          const meta = resolveComposableCategoryMeta(it.target_row_key);
+          const rn = meta
+            ? it.pipeline_scope === "incl_only"
+              ? meta.secondaryAdjRow
+              : meta.primaryAdjRow
+            : null;
+          const mIdx = ymToIdx.get(it.period_ym);
+          const evalVal =
+            rn !== null && mIdx !== undefined
+              ? baseRes?.cash?.rows?.[`R${rn}`]?.[mIdx]
+              : undefined;
+          if (typeof evalVal === "number" && Number.isFinite(evalVal)) {
+            it.amount = Math.round(evalVal * 100) / 100;
+          }
+        }
+      }
       const byPair = new Map();
       for (const it of inserts) {
         const k = `${it.target_row_key}::${it.period_ym}`;
@@ -313,13 +342,20 @@ async function main() {
   }
 
   console.log(`Done. Total items: ${totalInserts} | Total parity diffs: ${totalDiffs}`);
+  if (redisClient?.isOpen) {
+    await redisClient.quit().catch(() => {});
+  }
 }
 
 const isDirectRun =
   process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isDirectRun) {
-  main().catch((err) => {
+  main().catch(async (err) => {
     console.error(err?.message || err);
+    try {
+      const { redisClient } = await import("../services/redisClient.js");
+      if (redisClient?.isOpen) await redisClient.quit().catch(() => {});
+    } catch {}
     process.exit(1);
   });
 }

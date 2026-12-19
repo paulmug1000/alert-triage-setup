@@ -300,12 +300,18 @@ function formatSignedNoteAmount_(amount, currencySymbol = "£") {
 }
 
 export function formatItemizedCellNote_({ items = [], taxBillNote = "", currencySymbol = "£" } = {}) {
+  const active = (items || []).filter((it) => it && it.is_active !== false && it.isActive !== false);
+  const reconPinItem = active.find((it) => String(it.effect_mode || it.effectMode || "") === "recon_pin");
+  const hasReconPin = Boolean(reconPinItem);
+  const ordered = hasReconPin
+    ? [reconPinItem, ...active.filter((it) => it !== reconPinItem)]
+    : active;
+
   const lines = [];
-  if (taxBillNote && String(taxBillNote).trim()) {
+  if (!hasReconPin && taxBillNote && String(taxBillNote).trim()) {
     lines.push(sanitizeNoteLineText_(taxBillNote, 360));
   }
-  for (const item of items) {
-    if (!item || item.is_active === false || item.isActive === false) continue;
+  for (const item of ordered) {
     const title = sanitizeNoteLineText_(item.title || "Forecast adjustment", 120);
     const mode = String(item.effect_mode || item.effectMode || "delta");
     const amt = round2(item.amount ?? 0);
@@ -320,13 +326,34 @@ export function formatItemizedCellNote_({ items = [], taxBillNote = "", currency
     } else if (mode === "formula") {
       amtText = "custom formula";
     }
-    const baseLine = `• ${title}: ${amtText}`;
+    const supersededSuffix = hasReconPin && mode !== "recon_pin" ? " (superseded by bank reconciliation)" : "";
+    const baseLine = `• ${title}: ${amtText}${supersededSuffix}`;
     lines.push(note ? `${baseLine} — ${note}` : baseLine);
   }
   return lines.join("\n").slice(0, 1000);
 }
 
-function buildPinBaseRefs_(meta, section, colLetter) {
+function buildPinBaseRefs_(meta, section, colLetter, { isReconPin = false, reconKind = "" } = {}) {
+  if (isReconPin && reconKind === "transfer_recon") {
+    if (section === "secondary") {
+      const semRef = "(@{cash.secondary.corporation_tax}+@{cash.secondary.corporation_tax_adjustment}+@{cash.secondary.vat})";
+      const a1Ref = colLetter ? `SUM(${colLetter}61:${colLetter}63)` : semRef;
+      return { semRef, a1Ref };
+    }
+    const semRef = "(@{cash.primary.corporation_tax}+@{cash.primary.corporation_tax_adjustment}+@{cash.primary.vat})";
+    const a1Ref = colLetter ? `SUM(${colLetter}19:${colLetter}21)` : semRef;
+    return { semRef, a1Ref };
+  }
+  if (isReconPin && meta.targetRowKey === "other_adjustments") {
+    if (section === "secondary") {
+      const semRef = "@{cash.secondary.other_cash_movements}";
+      const a1Ref = colLetter ? `${colLetter}71` : semRef;
+      return { semRef, a1Ref };
+    }
+    const semRef = "@{cash.primary.other_cash_movements}";
+    const a1Ref = colLetter ? `${colLetter}29` : semRef;
+    return { semRef, a1Ref };
+  }
   if (!meta.primaryBaseRow) return { semRef: "", a1Ref: "" };
   if (section === "secondary") {
     const baseRow = meta.secondaryBaseRow;
@@ -385,10 +412,8 @@ function compileSectionProjection_({
   const colLetter = colIdx ? colIndexToLetter(colIdx + 1) : "";
   const { semRef, a1Ref } = buildPinBaseRefs_(meta, section, colLetter);
 
-  const pinItem = activeItems.find((it) => {
-    const m = it.effect_mode || it.effectMode;
-    return m === "pin_total" || m === "recon_pin";
-  });
+  const reconPinItem = activeItems.find((it) => (it.effect_mode || it.effectMode) === "recon_pin");
+  const forecastPinItem = activeItems.find((it) => (it.effect_mode || it.effectMode) === "pin_total");
   const formulaItem = activeItems.find((it) => (it.effect_mode || it.effectMode) === "formula");
   const deltaItems = activeItems.filter((it) => (it.effect_mode || it.effectMode || "delta") === "delta");
   const sumDeltas = round2(deltaItems.reduce((acc, it) => acc + (Number(it.amount) || 0), 0));
@@ -398,6 +423,57 @@ function compileSectionProjection_({
     taxBillNote: taxBillDesired?.cellNote || "",
     currencySymbol,
   });
+
+  // Top precedence: Closed-month bank reconciliation pin (`recon_pin`).
+  // Overrides pre-close tax-bill projections and pre-close forecast deltas
+  // strictly to the reconciled bank actual without double-counting them.
+  if (reconPinItem) {
+    const reconKind = String(reconPinItem?.metadata?.reconKind || reconPinItem?.reconKind || "").trim();
+    const { semRef: reconSemRef, a1Ref: reconA1Ref } = buildPinBaseRefs_(meta, section, colLetter, {
+      isReconPin: true,
+      reconKind,
+    });
+    const targetTotal = round2(Number(reconPinItem.amount) || 0);
+    if (reconSemRef) {
+      const semanticFormula =
+        Math.abs(targetTotal) < 0.005 ? `=-${reconSemRef}` : `=${targetTotal.toFixed(2)}-${reconSemRef}`;
+      const formula = colLetter
+        ? Math.abs(targetTotal) < 0.005
+          ? `=-${reconA1Ref}`
+          : `=${targetTotal.toFixed(2)}-${reconA1Ref}`
+        : semanticFormula;
+      return {
+        section_key: section,
+        sheet_row_num: adjRowNum,
+        sheet_col_idx: colIdx ?? pulseColIdx ?? null,
+        period_ym: periodYm,
+        line_key: meta.lineKey,
+        semantic_line_key: meta.lineKey,
+        formula,
+        semantic_formula: semanticFormula,
+        numeric_value: null,
+        raw_value: "",
+        cell_note: cellNote,
+        managed_by_tax_bills: false,
+        managed_tax_bill_ids: [],
+      };
+    }
+    return {
+      section_key: section,
+      sheet_row_num: adjRowNum,
+      sheet_col_idx: colIdx ?? pulseColIdx ?? null,
+      period_ym: periodYm,
+      line_key: meta.lineKey,
+      semantic_line_key: meta.lineKey,
+      formula: "",
+      semantic_formula: "",
+      numeric_value: targetTotal,
+      raw_value: targetTotal,
+      cell_note: cellNote,
+      managed_by_tax_bills: false,
+      managed_tax_bill_ids: [],
+    };
+  }
 
   // Case A: Confirmed tax bill present on this category-month
   if (hasTax) {
@@ -445,9 +521,9 @@ function compileSectionProjection_({
     };
   }
 
-  // Case B: Active pin_total / recon_pin item present (no confirmed tax bill)
-  if (pinItem && semRef) {
-    const targetTotal = round2((Number(pinItem.amount) || 0) + sumDeltas);
+  // Case B: Active forecast pin_total item present (no confirmed tax bill or recon_pin)
+  if (forecastPinItem && semRef) {
+    const targetTotal = round2((Number(forecastPinItem.amount) || 0) + sumDeltas);
     const semanticFormula =
       Math.abs(targetTotal) < 0.005 ? `=-${semRef}` : `=${targetTotal.toFixed(2)}-${semRef}`;
     const formula = colLetter
@@ -502,7 +578,7 @@ function compileSectionProjection_({
   }
 
   // Case D: Pure delta items (including standalone pin on Rows 29/30 with no base row)
-  const pinWithoutBase = pinItem ? round2(Number(pinItem.amount) || 0) : 0;
+  const pinWithoutBase = forecastPinItem ? round2(Number(forecastPinItem.amount) || 0) : 0;
   const totalDelta = round2(pinWithoutBase + sumDeltas);
   return {
     section_key: section,
@@ -742,6 +818,8 @@ export function normalizePortalAdjustmentItem_(item) {
     targetRowKey: meta.targetRowKey,
     categoryKey: meta.categoryKey,
     clientNote,
+    ...(item.supersededByRecon ? { supersededByRecon: true } : {}),
+    ...(item.metadata?.sourcePeriodYm ? { sourcePeriodYm: String(item.metadata.sourcePeriodYm) } : {}),
     ...(item.isVirtualLegacy ? { isVirtualLegacy: true } : {}),
     ...(item.readOnlyInAdjustments ? { readOnlyInAdjustments: true } : {}),
   };

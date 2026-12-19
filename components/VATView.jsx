@@ -2031,7 +2031,7 @@ export default function VATView({
   };
 
   return (
-    <div style={{ ...styles.container, maxWidth: "1520px", margin: "0 auto", padding: "20px 20px 48px" }}>
+    <div style={{ ...styles.container, maxWidth: "1520px", margin: "0 auto", padding: "20px 20px 110px" }}>
       {/* ── HEADER BAR ── */}
       <div
         style={{

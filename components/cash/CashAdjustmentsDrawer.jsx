@@ -16,6 +16,12 @@ function fmtAmount(amount, currencySymbol = "£", effectMode = "delta") {
 
 function sourceBadgeLabel(sourceKind) {
   switch (sourceKind) {
+    case "recon_override":
+      return "Bank reconciled";
+    case "recon_carryover":
+      return "Recon carry-over";
+    case "commission_auto":
+      return "Commission timing";
     case "timing_shift":
       return "Timing shift";
     case "recurring":
@@ -293,6 +299,9 @@ export default function CashAdjustmentsDrawer({
             <option value="manual">One-off</option>
             <option value="timing_shift">Timing shift</option>
             <option value="recurring">Recurring</option>
+            <option value="recon_override">Bank reconciled</option>
+            <option value="recon_carryover">Recon carry-over</option>
+            <option value="commission_auto">Commission timing</option>
             <option value="tax_bill">Tax bills</option>
           </select>
           <select
@@ -366,14 +375,40 @@ export default function CashAdjustmentsDrawer({
                           style={{
                             padding: "1px 6px",
                             borderRadius: "999px",
-                            background: isTax ? "#eff6ff" : "#f1f5f9",
-                            color: isTax ? "#1d4ed8" : "#475569",
+                            background: isTax
+                              ? "#eff6ff"
+                              : it.sourceKind === "recon_override"
+                                ? "#dcfce7"
+                                : it.sourceKind === "recon_carryover"
+                                  ? "#ede9fe"
+                                  : "#f1f5f9",
+                            color: isTax
+                              ? "#1d4ed8"
+                              : it.sourceKind === "recon_override"
+                                ? "#166534"
+                                : it.sourceKind === "recon_carryover"
+                                  ? "#5b21b6"
+                                  : "#475569",
                             fontSize: "10.5px",
                             fontWeight: 600,
                           }}
                         >
                           {sourceBadgeLabel(it.sourceKind)}
                         </span>
+                        {it.supersededByRecon && (
+                          <span
+                            style={{
+                              padding: "1px 6px",
+                              borderRadius: "999px",
+                              background: "#fef3c7",
+                              color: "#92400e",
+                              fontSize: "10.5px",
+                              fontWeight: 600,
+                            }}
+                          >
+                            Superseded by reconciliation
+                          </span>
+                        )}
                         {it.pipelineScope === "excl_only" && (
                           <span style={{ fontSize: "10.5px", color: "#64748b" }}>Confirmed only</span>
                         )}
@@ -389,7 +424,12 @@ export default function CashAdjustmentsDrawer({
                       style={{
                         fontSize: "13px",
                         fontWeight: 700,
-                        color: Number(it.amount) < 0 ? "#b91c1c" : "#047857",
+                        color: it.supersededByRecon
+                          ? "#94a3b8"
+                          : Number(it.amount) < 0
+                            ? "#b91c1c"
+                            : "#047857",
+                        textDecoration: it.supersededByRecon ? "line-through" : "none",
                         whiteSpace: "nowrap",
                       }}
                     >

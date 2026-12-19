@@ -598,10 +598,17 @@ export async function getCashflowReconData({
     nextColIdx = 3 < row0.length ? 3 : -1;
   }
 
+  const resolvedTargetMonthKey = `${targetYear}-${String(targetMonth + 1).padStart(2, "0")}`;
+  const shiftYmStr = (ymStr, delta) => {
+    const m = /^(\d{4})-(\d{2})$/.exec(String(ymStr || "").trim());
+    if (!m) return "";
+    const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1 + delta, 1));
+    return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+  };
   const selectedCols = [
-    { colIdx: prevColIdx, colLetter: prevColIdx >= 0 ? colIndexToLetter(prevColIdx + 1) : "", label: row0[prevColIdx] || "Prev Month", type: "prev" },
-    { colIdx: targetColIdx, colLetter: targetColIdx >= 0 ? colIndexToLetter(targetColIdx + 1) : "", label: row0[targetColIdx] || "Target Month", type: "target" },
-    { colIdx: nextColIdx, colLetter: nextColIdx >= 0 ? colIndexToLetter(nextColIdx + 1) : "", label: row0[nextColIdx] || "Next Month", type: "next" },
+    { colIdx: prevColIdx, colLetter: prevColIdx >= 0 ? colIndexToLetter(prevColIdx + 1) : "", label: row0[prevColIdx] || "Prev Month", monthKey: shiftYmStr(resolvedTargetMonthKey, -1), type: "prev" },
+    { colIdx: targetColIdx, colLetter: targetColIdx >= 0 ? colIndexToLetter(targetColIdx + 1) : "", label: row0[targetColIdx] || "Target Month", monthKey: resolvedTargetMonthKey, type: "target" },
+    { colIdx: nextColIdx, colLetter: nextColIdx >= 0 ? colIndexToLetter(nextColIdx + 1) : "", label: row0[nextColIdx] || "Next Month", monthKey: shiftYmStr(resolvedTargetMonthKey, 1), type: "next" },
   ].filter(c => c.colIdx >= 0);
 
   // 3. Find Difference row boundary (Row 1 down to Difference row)
@@ -1504,7 +1511,6 @@ export async function getCashflowReconData({
   }
 
   // 9. Build profit share context, person-by-person payroll breakdown and intelligent variance explanation note
-  const resolvedTargetMonthKey = `${targetYear}-${String(targetMonth + 1).padStart(2, "0")}`;
   let salariesProfitShare = {
     forecastAmount: 0,
     releasedAmount: 0,
@@ -1566,11 +1572,21 @@ export async function getCashflowReconData({
   }).catch(() => []);
 
   let taxBillsForMonth = { vat: [], corpTax: [] };
+  let carryoverByPair = {};
   if (sbCtx?.clientId && isSupabaseConfigured()) {
-    try {
-      const { loadTaxBillsForReconMonth } = await import("./taxBillsService.js");
-      taxBillsForMonth = await loadTaxBillsForReconMonth(getSupabaseAdmin(), sbCtx.clientId, resolvedTargetMonthKey);
-    } catch { }
+    const sbAdm = getSupabaseAdmin();
+    const [tbRes, coRes] = await Promise.all([
+      import("./taxBillsService.js")
+        .then(({ loadTaxBillsForReconMonth }) =>
+          loadTaxBillsForReconMonth(sbAdm, sbCtx.clientId, resolvedTargetMonthKey)
+        )
+        .catch(() => ({ vat: [], corpTax: [] })),
+      import("./cashAdjustmentsService.js")
+        .then(({ listClientCarryoverMap }) => listClientCarryoverMap(sbAdm, sbCtx.clientId))
+        .catch(() => ({})),
+    ]);
+    taxBillsForMonth = tbRes || { vat: [], corpTax: [] };
+    carryoverByPair = coRes || {};
   }
 
   return {
@@ -1581,6 +1597,7 @@ export async function getCashflowReconData({
     taxPaymentMethod: taxPaymentMethodRaw || "Actual",
     isTransfersMode: Boolean(isTransfersMode),
     taxBillsForMonth,
+    carryoverByPair,
     targetMonthLabel: `${FULL_MONTH_NAMES[targetMonthInfo.month]} ${targetMonthInfo.year}`,
     targetMonthKey: resolvedTargetMonthKey,
     reconTabName,
@@ -2249,6 +2266,7 @@ export async function updateCashAdjustment({
       colIdx: resolvedColIdx,
       colLetter: cleanCol,
       value: cleanValue ?? "",
+      formulaSpec: formulaSpec || null,
     }],
     notes:
       note !== undefined && !isNaN(resolvedColIdx) && resolvedColIdx >= 1 && resolvedColIdx <= 50
@@ -2534,10 +2552,18 @@ export async function applyCashFutureOffset({
   targetColLetter,
   nextColIdx,
   nextColLetter,
+  targetPeriodYm = "",
+  nextPeriodYm = "",
   targetValue, // optional: if also updating target month adjustment
   targetFormulaSpec = null,
   nextValue,   // required: value or formula for next month adjustment (e.g. "=-G7" or "-4000")
   nextValueSpec = null,
+  carryOverAmount = undefined,
+  clearNextOnly = false,
+  offsetMode = "",
+  modelledBaseSnapshot = undefined,
+  permanentFxImpact = undefined,
+  unreconciledFingerprints = undefined,
   targetNote,  // optional string (if !== undefined, updates target month note)
   nextNote,    // optional string (if !== undefined, updates next month note)
   clientName,
@@ -2594,6 +2620,7 @@ export async function applyCashFutureOffset({
       colIdx: Number.isInteger(resolvedTargetColIdx) ? resolvedTargetColIdx : colLetterToNum(cleanTargetCol) - 1,
       colLetter: cleanTargetCol,
       value: typeof effectiveTargetValue === "string" ? effectiveTargetValue.trim().replace(/^['’]=/, "=") : effectiveTargetValue,
+      formulaSpec: targetFormulaSpec || null,
     });
   }
   directUpdates.push({
@@ -2609,14 +2636,178 @@ export async function applyCashFutureOffset({
     directNotes.push({ rowNum, colIdx: resolvedNextColIdx, colLetter: cleanNextCol, note: nextNote || "" });
   }
 
-  const directRes = await saveCashflowReconCellsDirect({
-    clientSheetId: cleanClientSheetId,
-    clientName: clientName || "",
-    updates: directUpdates,
-    notes: directNotes,
-    isAdmin,
-    cashTabSheetId: 0,
-  });
+  // Phase 2 composable path: when Migration 0056 is ready and we can resolve target/next YMs,
+  // write the target month recon_pin (preserving pre-close deltas) and the M+1 recon_carryover
+  // additively (preserving unrelated M+1 forecast adjustments).
+  let handledComposable = false;
+  let directRes = null;
+  if (isSupabaseConfigured()) {
+    try {
+      const sbAdm = getSupabaseAdmin();
+      const { checkCashAdjustmentsSchemaStatus } = await import("./cashAdjustmentsSchemaStatus.js");
+      const adjSchema = await checkCashAdjustmentsSchemaStatus(sbAdm);
+      if (adjSchema.schemaReady) {
+        const sbCtxOffset = await resolveSupabaseSheetContext({
+          spreadsheetId: cleanClientSheetId,
+          clientName: clientName || "",
+        }).catch(() => null);
+        if (sbCtxOffset?.clientId) {
+          const { resolveComposableCategoryMeta } = await import("./cashAdjustmentsCompiler.js");
+          const meta = resolveComposableCategoryMeta(rowNum);
+          if (meta) {
+            const { loadTenantKeyInfo, computeFyCalendar } = await import("./tenantKeyInfoService.js");
+            const tkiOff = await loadTenantKeyInfo(sbCtxOffset.clientId, { supabase: sbAdm }).catch(() => null);
+            const calOff =
+              tkiOff?.bridgeFyCalendar ||
+              tkiOff?.fyCalendar ||
+              (tkiOff?.fy_start_date ? computeFyCalendar(tkiOff.sheet_fy_start_date || tkiOff.fy_start_date) : null);
+            const colIdxToYm = (ci) => {
+              if (!Number.isInteger(ci) || ci < 1 || !Array.isArray(calOff?.months)) return "";
+              return String(calOff.months[ci - 1]?.ym || "").trim();
+            };
+            const effTargetYm = /^\d{4}-\d{2}$/.test(String(targetPeriodYm || "").trim())
+              ? String(targetPeriodYm).trim()
+              : colIdxToYm(resolvedTargetColIdx);
+            const effNextYm = /^\d{4}-\d{2}$/.test(String(nextPeriodYm || "").trim())
+              ? String(nextPeriodYm).trim()
+              : colIdxToYm(resolvedNextColIdx);
+
+            if (/^\d{4}-\d{2}$/.test(effTargetYm) && /^\d{4}-\d{2}$/.test(effNextYm)) {
+              const {
+                upsertReconPinCashAdjustment,
+                applyReconCarryoverCashAdjustment,
+              } = await import("./cashAdjustmentsService.js");
+              const { ensurePreReconCashflowSnapshot } = await import("./cashflowSnapshotsService.js");
+
+              // Snapshot pre_recon baseline before writing target month recon pin
+              if (targetFormulaSpec) {
+                await ensurePreReconCashflowSnapshot({
+                  supabase: sbAdm,
+                  clientId: sbCtxOffset.clientId,
+                  clientName: sbCtxOffset.clientName,
+                  periodYm: effTargetYm,
+                  capturedBy: "eom_recon",
+                });
+                await upsertReconPinCashAdjustment({
+                  supabase: sbAdm,
+                  sbCtx: sbCtxOffset,
+                  targetRowKey: meta.targetRowKey,
+                  periodYm: effTargetYm,
+                  actualAmount: Number(targetFormulaSpec.actualAmount) || 0,
+                  reconKind: targetFormulaSpec.kind || "single_recon",
+                  note: targetNote,
+                  metadata: {
+                    ...(modelledBaseSnapshot !== undefined
+                      ? { modelledBaseSnapshot: Math.round((Number(modelledBaseSnapshot) || 0) * 100) / 100 }
+                      : {}),
+                  },
+                  userEmail: "eom_recon",
+                  commitEngine: false,
+                });
+              }
+
+              // Derive carry-over numeric amount
+              const isClear = Boolean(
+                clearNextOnly ||
+                  (nextValue === "" && carryOverAmount === undefined && !nextValueSpec)
+              );
+              let resolvedCarryAmt = 0;
+              if (!isClear) {
+                if (carryOverAmount !== undefined && carryOverAmount !== null && carryOverAmount !== "") {
+                  resolvedCarryAmt = Number(carryOverAmount) || 0;
+                } else if (typeof safeNextVal === "number" && Number.isFinite(safeNextVal)) {
+                  resolvedCarryAmt = safeNextVal;
+                } else if (typeof safeNextVal === "string" && !safeNextVal.startsWith("=")) {
+                  resolvedCarryAmt = parseFloat(safeNextVal.replace(/[£$€,\s]/g, "")) || 0;
+                } else if (targetFormulaSpec && modelledBaseSnapshot !== undefined) {
+                  resolvedCarryAmt = -(
+                    (Number(targetFormulaSpec.actualAmount) || 0) -
+                    (Number(modelledBaseSnapshot) || 0) -
+                    (Number(permanentFxImpact) || 0)
+                  );
+                } else {
+                  resolvedCarryAmt = NaN;
+                }
+              }
+
+              if (isClear || Number.isFinite(resolvedCarryAmt)) {
+                // Collect unreconciled bank item fingerprints from target month if not explicitly passed
+                let snapFingerprints = Array.isArray(unreconciledFingerprints)
+                  ? unreconciledFingerprints.slice(0, 100)
+                  : [];
+                if (!isClear && snapFingerprints.length === 0 && adjSchema.itemsMetadataReady) {
+                  try {
+                    const monthKey4 = `${effTargetYm.slice(2, 4)}${effTargetYm.slice(5, 7)}`;
+                    const { data: unrecRows } = await sbAdm
+                      .from("bank_recon_items")
+                      .select("id, txn_date, payee, particulars, out_amount, in_amount, category")
+                      .eq("client_id", sbAdm ? sbCtxOffset.clientId : "")
+                      .eq("month_key", monthKey4)
+                      .eq("item_type", "unreconciled")
+                      .limit(200);
+                    snapFingerprints = (unrecRows || [])
+                      .map((ur) => ({
+                        id: ur.id,
+                        date: String(ur.txn_date || "").slice(0, 10),
+                        payee: String(ur.payee || "").slice(0, 80),
+                        amount: Math.round(((Number(ur.in_amount) || 0) - (Number(ur.out_amount) || 0)) * 100) / 100,
+                        category: String(ur.category || "").slice(0, 60),
+                      }))
+                      .slice(0, 100);
+                  } catch { }
+                }
+
+                await applyReconCarryoverCashAdjustment({
+                  supabase: sbAdm,
+                  sbCtx: sbCtxOffset,
+                  targetRowKey: meta.targetRowKey,
+                  targetPeriodYm: effTargetYm,
+                  nextPeriodYm: effNextYm,
+                  carryOverAmount: isClear ? 0 : Math.round(resolvedCarryAmt * 100) / 100,
+                  clearOnly: isClear,
+                  offsetMode: offsetMode === "linked" || nextValueSpec?.kind === "linked_offset" ? "linked" : "custom",
+                  nextNote,
+                  metadata: {
+                    ...(modelledBaseSnapshot !== undefined
+                      ? { modelledBaseSnapshot: Math.round((Number(modelledBaseSnapshot) || 0) * 100) / 100 }
+                      : {}),
+                    ...(permanentFxImpact !== undefined
+                      ? { permanentFxImpact: Math.round((Number(permanentFxImpact) || 0) * 100) / 100 }
+                      : {}),
+                    ...(snapFingerprints.length > 0 ? { unreconciledFingerprints: snapFingerprints } : {}),
+                  },
+                  userEmail: "eom_recon",
+                  commitEngine: true,
+                });
+
+                handledComposable = true;
+                directRes = {
+                  handled: true,
+                  success: true,
+                  clientName: sbCtxOffset.clientName,
+                  masterSheetId: sbCtxOffset.masterSheetId,
+                };
+              }
+            }
+          }
+        }
+      }
+    } catch (compErr) {
+      console.warn("[applyCashFutureOffset] Composable path fallback:", compErr?.message || compErr);
+    }
+  }
+
+  if (!handledComposable) {
+    directRes = await saveCashflowReconCellsDirect({
+      clientSheetId: cleanClientSheetId,
+      clientName: clientName || "",
+      updates: directUpdates,
+      notes: directNotes,
+      isAdmin,
+      cashTabSheetId: 0,
+      skipComposableSync: false,
+    });
+  }
 
   if (!directRes?.handled) {
     const activeSheets = await ensureSheets();
@@ -2804,6 +2995,7 @@ export async function batchMatchCashflowActuals({
     colIdx: colIndex,
     colLetter: cleanCol,
     value: adj.formula,
+    formulaSpec: adj.formulaSpec || null,
   }));
   const directNotes = normalizedAdjustments
     .filter(adj => adj?.note !== undefined)

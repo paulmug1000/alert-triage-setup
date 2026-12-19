@@ -238,24 +238,42 @@ export default function PortalSalariesView({
   const salariesData = data?.salaries;
   const outgoingsData = data?.outgoings;
 
+  const [fetchedMatrixData, setFetchedMatrixData] = useState(null);
+  const effectiveMatrixData = propMatrixData || fetchedMatrixData;
+
   const fyLabels = useMemo(() => {
-    if (outgoingsData?.fyLabels && Object.keys(outgoingsData.fyLabels).length > 0) {
-      return outgoingsData.fyLabels;
-    }
-    const hdrKeys = Object.keys(outgoingsData?.headers || {})
-      .map(Number)
-      .filter((n) => Number.isInteger(n) && n >= 1)
-      .sort((a, b) => a - b);
-    if (hdrKeys.length === 0) return {};
     const out = {};
-    hdrKeys.forEach((yr) => {
-      const hdrs = outgoingsData?.headers?.[yr] || [];
-      const last = hdrs[hdrs.length - 1] || hdrs[0];
-      const m = String(last || "").match(/(\d{2,4})/);
-      out[yr] = m ? `FY${m[1].slice(-2)}` : `FY${24 + yr}`;
-    });
+    if (outgoingsData?.fyLabels && Object.keys(outgoingsData.fyLabels).length > 0) {
+      Object.assign(out, outgoingsData.fyLabels);
+    } else {
+      const hdrKeys = Object.keys(outgoingsData?.headers || {})
+        .map(Number)
+        .filter((n) => Number.isInteger(n) && n >= 1)
+        .sort((a, b) => a - b);
+      hdrKeys.forEach((yr) => {
+        const hdrs = outgoingsData?.headers?.[yr] || [];
+        const last = hdrs[hdrs.length - 1] || hdrs[0];
+        const m = String(last || "").match(/(\d{2,4})/);
+        out[yr] = m ? `FY${m[1].slice(-2)}` : `FY${24 + yr}`;
+      });
+    }
+    const matrixMonths = Array.isArray(effectiveMatrixData?.months) ? effectiveMatrixData.months : [];
+    const totalMatrixFys = Math.ceil(matrixMonths.length / 12);
+    for (let f = 0; f < totalMatrixFys; f += 1) {
+      const yrNum = f + 1;
+      if (out[yrNum]) continue;
+      const slice = matrixMonths.slice(f * 12, f * 12 + 12);
+      const explicitLbl = slice.find((m) => m?.fyLabel)?.fyLabel;
+      if (explicitLbl) {
+        out[yrNum] = explicitLbl;
+      } else {
+        const last = slice[slice.length - 1]?.label || "";
+        const m = String(last).match(/(\d{2,4})/);
+        out[yrNum] = m ? `FY${m[1].slice(-2)}` : `FY${24 + yrNum}`;
+      }
+    }
     return out;
-  }, [outgoingsData]);
+  }, [outgoingsData, effectiveMatrixData?.months]);
 
   const defaultYear = outgoingsData?.currentYear || 1;
   const [userSelectedYear, setUserSelectedYear] = useState(null);
@@ -302,7 +320,6 @@ export default function PortalSalariesView({
   const [breakdownMonthKey, setBreakdownMonthKey] = useState("");
   const breakdownExportRef = useRef(null);
   const [monthlyMetric, setMonthlyMetric] = useState("total");
-  const [fetchedMatrixData, setFetchedMatrixData] = useState(null);
   const [fetchingMatrix, setFetchingMatrix] = useState(false);
   const [matrixFetchError, setMatrixFetchError] = useState("");
   const [cellBreakdown, setCellBreakdown] = useState(null);
@@ -312,7 +329,6 @@ export default function PortalSalariesView({
   const [monthSummaryConfig, setMonthSummaryConfig] = useState(null);
   const [oneOffBonusesOpen, setOneOffBonusesOpen] = useState(false);
 
-  const effectiveMatrixData = propMatrixData || fetchedMatrixData;
   const effectiveMatrixLoading = propMatrixData ? Boolean(propMatrixLoading) : fetchingMatrix;
 
   const fetchMonthlyMatrix = useCallback(async () => {
@@ -1390,35 +1406,6 @@ export default function PortalSalariesView({
     showGridNotice,
   ]);
 
-  const handleStartEdit = () => {
-    if (isReadOnly) return;
-    const initial = {};
-    allEmployees.forEach((emp) => {
-      const copy = [...emp.cells];
-      // Ensure FTE salary uses the correct currency symbol in edit mode
-      const num = parseMoney(copy[2], thousandsSeparator);
-      copy[2] = formatMoney(num, 0, currencySymbol, thousandsSeparator);
-      // Ensure dates are formatted as d-Mmm-yy
-      copy[4] = formatToDMmmYy(copy[4]);
-      copy[5] = formatToDMmmYy(copy[5]);
-      // Ensure St loan and Pension are Yes/No
-      copy[7] = String(copy[7] || "").toLowerCase().startsWith("y") ? "Yes" : "No";
-      copy[8] = String(copy[8] || "").toLowerCase().startsWith("y") ? "Yes" : "No";
-      initial[emp.empKey] = copy;
-    });
-    setActiveCell(null);
-    inlineEditRef.current = null;
-    setInlineEdit(null);
-    setCopiedCell(null);
-    setDragRange(null);
-    setFocusedEditCell(null);
-    setEditUndoStack([]);
-    setEditRedoStack([]);
-    setEditValues(initial);
-    setIsEditing(true);
-    setSaveError(null);
-  };
-
   const handleCancelEdit = () => {
     setIsEditing(false);
     setEditValues({});
@@ -2196,7 +2183,7 @@ export default function PortalSalariesView({
           </button>
         </div>
       )}
-      {salariesViewMode === "roster" && isEditing ? (
+      {salariesViewMode === "roster" && isEditing && (
         <>
           <button
             type="button"
@@ -2238,31 +2225,6 @@ export default function PortalSalariesView({
             <span>{isSaving ? "Saving..." : "Save"}</span>
           </button>
         </>
-      ) : (
-        !isReadOnly && salariesViewMode === "roster" && (
-          <button
-            type="button"
-            onClick={handleStartEdit}
-            title="Edit salaries"
-            aria-label="Edit salaries"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "6px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-              borderRadius: "50%",
-            }}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-              <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-            </svg>
-          </button>
-        )
       )}
 
       <PulseNoteTrigger
@@ -2908,6 +2870,8 @@ export default function PortalSalariesView({
               isReadOnly={isReadOnly}
               metric={monthlyMetric}
               onChangeMetric={setMonthlyMetric}
+              controlledSelectedFyIdx={Math.max(0, selectedYear - 1)}
+              onChangeSelectedFyIdx={(idx) => setSelectedYear(idx + 1)}
               onClickEmployee={(meta) => {
                 setSalariesViewMode("roster");
                 if (meta?.cells?.[0]) setSearchTerm(meta.cells[0]);

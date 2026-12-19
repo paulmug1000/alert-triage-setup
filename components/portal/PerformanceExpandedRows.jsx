@@ -1,9 +1,93 @@
-import React from "react";
+import React, { useState } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
 import { hasNodeCellPopoverBreakdown } from "../../services/performanceExpansionHelper";
 import { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
 import { usePortalJobModal } from "../../contexts/PortalJobModalContext";
+
+/**
+ * Compact inline info icon that shows a portal-rendered dark-slate tooltip on hover/focus.
+ * Uses fixed positioning via createPortal so overflow-hidden sticky table cells never clip it.
+ */
+export function InlineRowTooltipBadge({ tooltip }) {
+  const [rect, setRect] = useState(null);
+  if (!tooltip) return null;
+
+  const show = (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    setRect(r);
+  };
+  const hide = () => setRect(null);
+
+  const leftPos =
+    rect && typeof window !== "undefined"
+      ? Math.max(12, Math.min(rect.left + rect.width / 2 - 120, window.innerWidth - 260))
+      : 12;
+  const placeAbove = rect ? rect.top > 72 : true;
+  const topPos = rect ? (placeAbove ? rect.top - 8 : rect.bottom + 8) : 0;
+
+  return (
+    <span
+      role="img"
+      tabIndex={0}
+      aria-label={tooltip}
+      data-tooltip={tooltip}
+      onMouseEnter={show}
+      onMouseLeave={hide}
+      onFocus={show}
+      onBlur={hide}
+      onClick={(e) => e.stopPropagation()}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        marginLeft: "5px",
+        verticalAlign: "middle",
+        color: "rgba(0, 71, 171, 0.58)",
+        cursor: "help",
+        lineHeight: 1,
+        flexShrink: 0,
+      }}
+    >
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="10" />
+        <line x1="12" y1="16" x2="12" y2="12" />
+        <line x1="12" y1="8" x2="12.01" y2="8" />
+      </svg>
+      {rect && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              role="tooltip"
+              style={{
+                position: "fixed",
+                left: `${leftPos}px`,
+                top: `${topPos}px`,
+                transform: placeAbove ? "translateY(-100%)" : "translateY(0)",
+                maxWidth: "248px",
+                background: "#0f172a",
+                color: "#ffffff",
+                padding: "6px 10px",
+                borderRadius: "6px",
+                fontSize: "11.5px",
+                fontStyle: "normal",
+                fontWeight: 500,
+                lineHeight: 1.35,
+                boxShadow: "0 4px 14px rgba(15, 23, 42, 0.25)",
+                zIndex: 10050,
+                pointerEvents: "none",
+                whiteSpace: "normal",
+                fontFamily: "var(--font-pulse-sans)",
+              }}
+            >
+              {tooltip}
+            </div>,
+            document.body
+          )
+        : null}
+    </span>
+  );
+}
 
 const expandedJobLinkBtnStyle = {
   display: "inline",
@@ -272,7 +356,7 @@ export function PerformanceExpandedRows({
             <td
               className={firstColClassName || undefined}
               onClick={hasChildren ? () => onToggleNode?.(node.key) : undefined}
-              title={fullTitle}
+              title={node.tooltip || fullTitle}
               style={{
                 padding: depth >= 3 ? "2.5px 8px" : "3.5px 8px",
                 paddingLeft: `${indentPx}px`,
@@ -316,6 +400,7 @@ export function PerformanceExpandedRows({
               ) : (
                 <span>{node.label}</span>
               )}
+              {node.tooltip && <InlineRowTooltipBadge tooltip={node.tooltip} />}
               {node.subLabel && (
                 <span
                   style={{
@@ -631,7 +716,7 @@ export function VarianceExpandedRows({
           >
             <td
               onClick={hasChildren ? () => onToggleNode?.(node.key) : undefined}
-              title={node.subLabel ? `${node.label} (${node.subLabel})` : node.label}
+              title={node.tooltip || (node.subLabel ? `${node.label} (${node.subLabel})` : node.label)}
               style={{
                 padding: "3.5px 8px",
                 paddingLeft: `${indentPx}px`,
@@ -675,6 +760,7 @@ export function VarianceExpandedRows({
               ) : (
                 <span>{node.label}</span>
               )}
+              {node.tooltip && <InlineRowTooltipBadge tooltip={node.tooltip} />}
               {node.subLabel && (
                 <span style={{ marginLeft: "5px", fontSize: "9.5px", color: "rgba(0, 71, 171, 0.68)" }}>
                   {node.subLabel}

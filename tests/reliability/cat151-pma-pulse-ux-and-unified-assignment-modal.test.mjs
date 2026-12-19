@@ -332,3 +332,261 @@ test("Cat151.6: Unified UnassignedItemsModal, Jobs-format OptionAJobAssignModal,
     "pages/triage.jsx must mount AlertUnassignedModalHost without full-viewport backdrop blur"
   );
 });
+
+test("Cat151.7: v2.921 polish — Salaries breakdown hides FY bar, bottom padding, Outgoings button order & label, NB mode confirm dialog, and demo pass-through supplier format", async () => {
+  const { registerHooks } = await import("node:module");
+  const { pathToFileURL } = await import("node:url");
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (
+        (specifier.startsWith("./") || specifier.startsWith("../")) &&
+        !path.extname(specifier) &&
+        context.parentURL?.startsWith("file:") &&
+        !context.parentURL.includes("/node_modules/")
+      ) {
+        const parentDir = path.dirname(fileURLToPath(context.parentURL));
+        const jsCandidate = path.resolve(parentDir, `${specifier}.js`);
+        if (fs.existsSync(jsCandidate)) {
+          return nextResolve(pathToFileURL(jsCandidate).href, context);
+        }
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+
+  // 1. Salaries Payroll breakdown hides separate FY tablist and uses optgroup across FYs
+  const bdSrc = readRel("components/salaries/SalariesPayrollBreakdownTable.jsx");
+  assert.equal(bdSrc.includes('aria-label="Financial year"'), false, "Payroll breakdown must hide separate FY selector bar");
+  assert.ok(
+    bdSrc.includes("<optgroup") && bdSrc.includes("total (all 12 months)"),
+    "Payroll breakdown month dropdown must group months across FYs with optgroup and FY total options"
+  );
+
+  // 2. Bottom white space across Pulse Portal & all 10 PMA Data screen wrappers
+  const portalShellSrc = readRel("components/portal/PortalShell.jsx");
+  assert.ok(
+    portalShellSrc.includes('padding: "1.5rem 2rem 6.5rem"') &&
+      portalShellSrc.includes("padding: 0.75rem 0.5rem 4.5rem !important;"),
+    "PortalShell must provide generous bottom whitespace on desktop and mobile"
+  );
+  for (const rel of [
+    "components/SalariesView.jsx",
+    "components/CommissionsView.jsx",
+    "components/ExpensesView.jsx",
+    "components/NBToFindView.jsx",
+    "components/JobsView.jsx",
+    "components/OutgoingsView.jsx",
+    "components/InvoicesView.jsx",
+    "components/BudgetView.jsx",
+    "components/CashEditView.jsx",
+    "components/VATView.jsx",
+  ]) {
+    const src = readRel(rel);
+    assert.ok(src.includes("110px"), `${rel} must include 110px bottom whitespace padding`);
+  }
+
+  // 3. Contractors & Expenses toolbar button ordering and Collapse all categories label
+  const outSrc = readRel("components/portal/PortalOutgoingsView.jsx");
+  const expAddIdx = outSrc.indexOf("Add new expense category");
+  assert.ok(expAddIdx !== -1, "Expenses Add new expense category button must exist");
+  const expAfterAdd = outSrc.slice(expAddIdx, expAddIdx + 400);
+  assert.ok(expAfterAdd.includes("renderShowUnusedPill()"), "Expenses Show unused must sit to the right of Add new expense category");
+
+  const manageCatsIdx = outSrc.indexOf("Manage categories");
+  assert.ok(manageCatsIdx !== -1, "Contractors Manage categories button must exist");
+  const afterManageCats = outSrc.slice(manageCatsIdx, manageCatsIdx + 1200);
+  assert.ok(afterManageCats.includes("renderShowUnusedPill()"), "Contractors Show unused must sit to the right of Manage categories");
+  assert.ok(
+    outSrc.includes('"Expand all categories" : "Collapse all categories"'),
+    "Contractors collapse button must use sentence-case 'Collapse all categories' / 'Expand all categories'"
+  );
+
+  // 4. NB to find 3-way mode switch confirmation dialog
+  const nbModalsSrc = readRel("components/nbtofind/NBToFindModals.jsx");
+  assert.ok(
+    nbModalsSrc.includes("export function NBModeSwitchConfirmModal") &&
+      nbModalsSrc.includes("MODAL_ESCAPE_PRIORITY.CONFIRM") &&
+      nbModalsSrc.includes("Do you want to switch to this calculation mode?"),
+    "NBModeSwitchConfirmModal must be exported with CONFIRM escape priority and clear confirmation prompt"
+  );
+  const nbViewSrc = readRel("components/portal/PortalNBToFindView.jsx");
+  assert.ok(
+    nbViewSrc.includes("setPendingModeSwitch(targetMode)") &&
+      nbViewSrc.includes("<NBModeSwitchConfirmModal"),
+    "PortalNBToFindView must open NBModeSwitchConfirmModal instead of switching immediately"
+  );
+
+  // 5. Demo client pass-through supplier/description parsing & month-keyed bill IDs
+  const { generateDemoClientDataset } = await import("../../services/demoClients/demoClientDataGenerator.js");
+  const { extractDirectCostVendorInfo } = await import("../../services/deepDiveHelper.js");
+  const ayefour = generateDemoClientDataset({
+    clientId: "28f2da61-4040-467c-a380-90538078f8ef",
+    clientName: "Ayefour Design",
+    tenantKeyInfo: {
+      fy_start_date: "1-Apr-2025",
+      fy_count: 3,
+      revenue_or_income_mode: "Income",
+      direct_costs_mode: "Pass-through",
+      cashflow_contractors_method: "Cell values",
+      making_up_cos_pct: 0.5,
+      profit_share_pct: 0.1,
+      vat_rate: 0.2,
+      vat_quarters: "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec",
+      vat_payment_scheme: "Accrual",
+      tax_payment_method: "Standard",
+      corporation_tax_rate: 0.25,
+    },
+    nowDate: new Date("2026-12-18T12:00:00Z"),
+    mode: "full_rebuild",
+  });
+  const jobsById = new Map(ayefour.jobs.map((j) => [j.id, j]));
+  const dcRows = ayefour.jobExpenses || [];
+  assert.ok(dcRows.length > 0, "Ayefour Design demo dataset must include pass-through direct cost rows");
+  const seenBillIds = new Set();
+  for (const row of dcRows) {
+    const job = jobsById.get(row.job_id);
+    const parsed = extractDirectCostVendorInfo({ description: row.description }, true);
+    assert.ok(parsed.hasVendor && parsed.vendor && !/pass-through|direct cost/i.test(parsed.vendor), `Expected real demo supplier, got: ${parsed.vendor}`);
+    assert.ok(parsed.billDesc && !/pass-through|direct cost/i.test(parsed.vendor), `Expected work description, got: ${parsed.billDesc}`);
+    if (job?.customer_name) {
+      assert.notEqual(
+        parsed.billDesc.trim().toLowerCase(),
+        String(job.customer_name).trim().toLowerCase(),
+        "Demo pass-through description must not use the assigned job's customer name"
+      );
+    }
+    const extId = String(row.external_app_id || "");
+    if (extId.startsWith("BILL-")) {
+      assert.match(extId, /^BILL-\d{6}-\d+$/, `Real demo bill ID should be month-keyed, got: ${extId}`);
+      assert.equal(seenBillIds.has(extId), false, `Duplicate demo bill ID detected: ${extId}`);
+      seenBillIds.add(extId);
+    }
+  }
+});
+
+test("Cat151.8: v2.923 — extendSalariesDataFromSeries multi-FY horizon, standard < FY27 > selector, and 12-month Use NB to find? row", async () => {
+  const { extendSalariesDataFromSeries } = await import("../../services/metricSeriesService.js");
+
+  const calMonths = [];
+  for (let i = 0; i < 60; i++) {
+    const dt = new Date(Date.UTC(2025, 3 + i, 1));
+    calMonths.push({ ym: `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}` });
+  }
+  const baseMonths = calMonths.slice(0, 36).map((m, idx) => ({
+    monthIndex: idx,
+    fyIndex: Math.floor(idx / 12),
+    fyLabel: `FY${26 + Math.floor(idx / 12)}`,
+    label: `M${idx + 1}`,
+    isoMonth: m.ym,
+    isActualMonth: idx === 0,
+    colTotals: { all: ["£1,000.00", "£0.00", "£0.00", "£0.00", "£0.00", "£0.00", "£0.00"], delivery: [], nonDelivery: [] },
+    summary: { totalLeavingBankPayroll: "£1,000.00" },
+    summaryNum: { totalDeliveryStaffCostPostEA: 500, totalNonDeliveryStaffCostPostEA: 500 },
+    employeeAmounts: [{ employeeUuid: "emp-1", name: "Alice", isActual: idx === 0, numeric: { salary: 1000, eeNic: 0, erNic: 0, studentLoan: 0, eePension: 0, erPension: 0, paye: 0, netPayment: 1000 } }],
+  }));
+  const baseSalariesData = {
+    success: true,
+    defaultMonthIndex: 20,
+    employees: [{ employeeUuid: "emp-1", sheetRow: 4, name: "Alice", role: "Director", deliveryPct: "50%", isSystemCommissionRow: false }],
+    months: baseMonths,
+  };
+  const monthlyRollups = calMonths.map((m, idx) => ({
+    ym: m.ym,
+    totals: { salary: 2000 + idx, ee_nic: 100, er_nic: 200, student_loan: 0, ee_pension: 80, er_pension: 60, paye: 300 },
+    deliveryTotals: { salary: 1000, ee_nic: 50, er_nic: 100, student_loan: 0, ee_pension: 40, er_pension: 30, paye: 150 },
+    nonDeliveryTotals: { salary: 1000 + idx, ee_nic: 50, er_nic: 100, student_loan: 0, ee_pension: 40, er_pension: 30, paye: 150 },
+    grossStaffCost: 2260 + idx,
+    eaAvailable: 0,
+    eaClaimed: 0,
+    erNicPayable: 200,
+    netDeliveryStaffCost: 1130,
+    netNonDeliveryStaffCost: 1130 + idx,
+    statutoryRecoveryClaimed: 0,
+    hmrcPayable: 600,
+    netPayCash: 1520 + idx,
+    hmrcCash: 600,
+    pensionCash: 140,
+    totalSalariesCash: 2260 + idx,
+  }));
+  const series = {
+    fyCount: 5,
+    bridgeOffsetYears: 0,
+    fyCalendar: { months: calMonths },
+    salariesResult: {
+      monthlyRollups,
+      employeeBreakdowns: [
+        {
+          id: "emp-1",
+          employeeName: "Alice",
+          months: calMonths.map((m, idx) => ({
+            ym: m.ym,
+            effective: { salary: 2000 + idx, ee_nic: 100, er_nic: 200, student_loan: 0, ee_pension: 80, er_pension: 60, paye: 300 },
+            forecast: { hasSalaryIncrease: false },
+          })),
+        },
+      ],
+    },
+    outgoingsResult: {},
+  };
+
+  const extended = extendSalariesDataFromSeries(series, baseSalariesData);
+  assert.equal(extended.months.length, 60, "Extended salaries payload must contain all 60 months (5 FYs)");
+  assert.equal(extended.horizonFyCount, 5);
+  assert.equal(extended.defaultMonthIndex, 20);
+  // Bridge month preserved verbatim
+  assert.equal(extended.months[0].isActualMonth, true);
+  assert.equal(extended.months[0].employeeAmounts[0].numeric.salary, 1000);
+  // Extended FY5 month synthesized cleanly
+  const m59 = extended.months[59];
+  assert.equal(m59.isExtendedHorizonMonth, true);
+  assert.equal(m59.fyLabel, "FY30");
+  assert.equal(m59.employeeAmounts[0].numeric.salary, 2059);
+  assert.equal(m59.employeeAmounts[0].numeric.netPayment, 1579);
+  assert.equal(m59.summaryNum.totalCostBeforeEA, 2319);
+  // Base object never mutated
+  assert.equal(baseSalariesData.months.length, 36);
+
+  // SalariesMonthlyMatrix uses standard < FY.. > arrows and PortalSalariesView syncs FY index
+  const matrixSrc = readRel("components/salaries/SalariesMonthlyMatrix.jsx");
+  assert.ok(
+    matrixSrc.includes('aria-label="Previous year"') &&
+      matrixSrc.includes('aria-label="Next year"') &&
+      matrixSrc.includes("controlledSelectedFyIdx") &&
+      !matrixSrc.includes('aria-label="Financial year"'),
+    "SalariesMonthlyMatrix must replace pill bar with standard < FY > arrow selector and support controlledSelectedFyIdx"
+  );
+  const salViewSrc = readRel("components/portal/PortalSalariesView.jsx");
+  assert.ok(
+    salViewSrc.includes("controlledSelectedFyIdx={Math.max(0, selectedYear - 1)}") &&
+      salViewSrc.includes("onChangeSelectedFyIdx={(idx) => setSelectedYear(idx + 1)}"),
+    "PortalSalariesView must sync SalariesMonthlyMatrix FY index with selectedYear"
+  );
+
+  // PortalNBToFindView renders 12-month Use NB to find? switch row and removes single-month subbar checkbox
+  const nbViewSrc = readRel("components/portal/PortalNBToFindView.jsx");
+  assert.ok(
+    nbViewSrc.includes("Use NB to find?") &&
+      nbViewSrc.includes('role="switch"') &&
+      !nbViewSrc.includes("<span>Include {monthLbl}</span>"),
+    "PortalNBToFindView must render 12-month Use NB to find? toggle row and remove single-month checkbox"
+  );
+});
+
+test("Cat151.9: Shared Portal/PMA Data views have zero toolbar pencil Edit buttons", () => {
+  const sharedViews = [
+    "components/portal/PortalJobsView.jsx",
+    "components/portal/PortalInvoicesView.jsx",
+    "components/portal/PortalDirectCostsView.jsx",
+    "components/portal/PortalOutgoingsView.jsx",
+    "components/portal/PortalSalariesView.jsx",
+    "components/portal/PortalCommissionsView.jsx",
+    "components/portal/PortalNBToFindView.jsx",
+  ];
+  for (const rel of sharedViews) {
+    const src = readRel(rel);
+    assert.ok(!src.includes("onClick={handleStartEdit}"), `${rel} must not contain a toolbar handleStartEdit button`);
+    assert.ok(!src.includes("M18.5 2.5a2.121"), `${rel} must not render the toolbar Edit pencil icon`);
+    assert.ok(!src.includes('title="Edit salaries"'), `${rel} must not render an Edit salaries toolbar button`);
+    assert.ok(!src.includes("Edit ${pageTitle.toLowerCase()}"), `${rel} must not render an Edit outgoings toolbar button`);
+  }
+});

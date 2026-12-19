@@ -1404,7 +1404,7 @@ export default function CashEditView({
   // If no client selected, show standardized EditClientSelector
   if (!selectedClient) {
     return (
-      <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box" }}>
+      <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 110px", boxSizing: "border-box" }}>
         <div
           style={{
             display: "flex",
@@ -1449,7 +1449,7 @@ export default function CashEditView({
         width: "100%",
         maxWidth: "100%",
         margin: "0 auto",
-        padding: "20px 32px 60px",
+        padding: "20px 32px 110px",
         boxSizing: "border-box",
         minHeight: "100vh",
         background: "#f8fafc",

@@ -3800,6 +3800,91 @@ async function syncCommissionCashAdjustments_({
     cashChanged = true;
   }
 
+  // Keep composable `pulse_cash_adjustment_items` in sync when Migration 0056 is active
+  if (cashChanged) {
+    try {
+      const { checkCashAdjustmentsSchemaStatus } = await import("./cashAdjustmentsSchemaStatus.js");
+      const adjSchema = await checkCashAdjustmentsSchemaStatus(supabase);
+      if (adjSchema.schemaReady) {
+        const commSourceKind = adjSchema.itemsMetadataReady ? "commission_auto" : "legacy_backfill";
+        const targetPairs = [
+          { rNum: 9, targetRowKey: "salaries_adjustment" },
+          { rNum: 17, targetRowKey: "other_expenses_adjustment" },
+        ];
+        for (const { rNum, targetRowKey } of targetPairs) {
+          const desiredMap = desiredByRowYm[rNum];
+          const { data: existingCommItems } = await supabase
+            .from("pulse_cash_adjustment_items")
+            .select("id, period_ym, amount, source_kind, title, client_note, is_active")
+            .eq("client_id", clientId)
+            .eq("target_row_key", targetRowKey)
+            .limit(500);
+          const byYm = new Map();
+          for (const ex of existingCommItems || []) {
+            if (
+              ex.source_kind === "commission_auto" ||
+              /commission payout timing adjustment|\[Auto Commission Cash:/i.test(String(ex.title || ""))
+            ) {
+              byYm.set(ex.period_ym, ex);
+            }
+          }
+          const allYms = new Set([...desiredMap.keys(), ...byYm.keys()]);
+          for (const ym of allYms) {
+            if (!ISO_YM_RE.test(ym)) continue;
+            const amt = desiredMap.has(ym) ? round2(desiredMap.get(ym)) : 0;
+            const ex = byYm.get(ym) || null;
+            if (Math.abs(amt) < 0.005) {
+              if (ex?.id) {
+                await supabase
+                  .from("pulse_cash_adjustment_items")
+                  .delete()
+                  .eq("client_id", clientId)
+                  .eq("id", ex.id);
+              }
+              continue;
+            }
+            if (ex?.id) {
+              await supabase
+                .from("pulse_cash_adjustment_items")
+                .update({
+                  amount: amt,
+                  source_kind: commSourceKind,
+                  is_active: true,
+                  updated_by: "commission_auto",
+                })
+                .eq("client_id", clientId)
+                .eq("id", ex.id);
+            } else {
+              await supabase.from("pulse_cash_adjustment_items").insert({
+                client_id: clientId,
+                client_name: clientName || tenantKeyInfo?.client_name || "",
+                schedule_id: null,
+                target_row_key: targetRowKey,
+                period_ym: ym,
+                pipeline_scope: "both",
+                effect_mode: "delta",
+                source_kind: commSourceKind,
+                leg_role: null,
+                amount: amt,
+                formula_expr: "",
+                semantic_formula: "",
+                title: "Commission payout timing adjustment",
+                client_note: "",
+                internal_note: "",
+                is_active: true,
+                sort_order: 50,
+                created_by: "commission_auto",
+                updated_by: "commission_auto",
+              });
+            }
+          }
+        }
+      }
+    } catch (commSyncErr) {
+      console.warn("[syncCommissionCashAdjustments_] Non-fatal composable sync warning:", commSyncErr?.message || commSyncErr);
+    }
+  }
+
   return { cashChanged };
 }
 

@@ -1144,6 +1144,16 @@ export async function saveCashBankBreakdownDirect({
   }
 
   const total = Math.round(cleanAccounts.reduce((s, a) => s + a.amount, 0) * 100) / 100;
+  try {
+    const { ensurePreReconCashflowSnapshot } = await import("./cashflowSnapshotsService.js");
+    await ensurePreReconCashflowSnapshot({
+      supabase: getSupabaseAdmin(),
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName,
+      periodYm: cleanMonth,
+      capturedBy: userEmail || "pma_cash_edit",
+    });
+  } catch { }
   const sheetCellValue = buildRow36FormulaFromAccounts(cleanAccounts);
   const saveCashRes = await saveCashBatchDirect({
     clientName: sbCtx.clientName,

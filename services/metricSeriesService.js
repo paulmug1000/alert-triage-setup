@@ -52,6 +52,11 @@ import {
   normalizeBudgetNonOperatingByFy,
   normalizeCorpTaxConfig,
 } from "../utils/corpTaxCalcHelper.js";
+import {
+  normalizeTargetsConfig,
+  resolveFyUseBudgetMode,
+  parseFiniteTargetNumber,
+} from "../utils/clientTargetsHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -850,7 +855,7 @@ export async function loadClientContinuousMetricSeries(
             Number(dagRow.fy_count) > fyCalendar.fyCount
               ? computeFyCalendar(tki.fy_start_date, { fyCount: Number(dagRow.fy_count) })
               : fyCalendar;
-          const [seriesRows, cashAdjustments, corpTaxBills, outgoingItems, vatPeriodActuals, outgoingPeriodTransactions] =
+          const [seriesRows, cashAdjustments, corpTaxBills, nbToFindRow, outgoingItems, vatPeriodActuals, outgoingPeriodTransactions] =
             await Promise.all([
               fetchPaginatedMetricSeriesByScopes(supabase, clientId, {
                 scenarioId,
@@ -874,6 +879,13 @@ export async function loadClientContinuousMetricSeries(
                   .eq("tax_type", "corp_tax")
                   .range(0, 199)
               ).then((r) => (Array.isArray(r?.data) ? r.data : []), () => []),
+              Promise.resolve(
+                supabase
+                  .from("pulse_nb_to_find")
+                  .select("use_targets, use_budget_for_targets, budget_rollups")
+                  .eq("client_id", clientId)
+                  .maybeSingle()
+              ).then((r) => r?.data || null, () => null),
               includeInputs
                 ? fetchPaginatedRowsByClientId_(
                     supabase,
@@ -907,7 +919,7 @@ export async function loadClientContinuousMetricSeries(
             fyCalendar: effectiveCal,
             bridgeOffsetYears,
             scenarioId,
-            extraInputs: { cashAdjustments, corpTaxBills, outgoingItems, vatPeriodActuals, outgoingPeriodTransactions },
+            extraInputs: { cashAdjustments, corpTaxBills, nbToFindRow, outgoingItems, vatPeriodActuals, outgoingPeriodTransactions },
           });
           if (series) {
             _seriesCache.set(cacheKey, { value: series, expiry: Date.now() + SERIES_CACHE_TTL_MS });
@@ -1423,6 +1435,18 @@ export function buildPortalHomeAndPerformanceFromSeries({
   }
   if (currentYearIdx === 1 && fallbackIdx > 1) currentYearIdx = fallbackIdx;
 
+  const nbRow = series.inputs?.nbToFindRow || null;
+  const nbScopeRows =
+    series.nbToFindResult && Object.keys(series.nbToFindResult).length > 0
+      ? series.nbToFindResult
+      : series.scopes?.nb_to_find?.rowsByKey || {};
+  const nbTargetsConfig = nbRow ? normalizeTargetsConfig(nbRow?.budget_rollups?.targetsConfig) : null;
+  const nbLegacyUseBudget = nbRow
+    ? String(nbRow.use_budget_for_targets || "").trim().toLowerCase() === "yes"
+    : false;
+
+  const isBlankNbVal_ = (v) => v === "" || v === null || v === undefined;
+
   const years = perfYearConfigs.map((blk, yIdx) => {
     const headerMonths = blk.yms.map((ym, j) => formatYmShortLabel_(ym) || `M${j + 1}`);
     const totalColHeader = blk.preservedTotalHdr || `${deriveFyShortLabel_(blk.yms, Math.max(1, yIdx))} total`;
@@ -1430,6 +1454,55 @@ export function buildPortalHomeAndPerformanceFromSeries({
       const st = String(blk.getCell(1, j) || "").trim();
       return st || "Forecast";
     });
+
+    let nbToFindMeta = { mode: "none", usesTargets: false, hasActiveTargets: false };
+    if (yIdx >= 1) {
+      const fy = yIdx - 1;
+      const startIdx = fy * 12;
+      const fyStartYm = blk.yms?.[0] || "";
+      const useTargets = nbRow
+        ? String(nbRow.use_targets || "").trim().toLowerCase() === "yes"
+        : Array.from({ length: 12 }, (_, m) => nbScopeRows.R14?.[startIdx + m]).some((v) => !isBlankNbVal_(v));
+
+      let useBudgetForFy = false;
+      if (nbRow) {
+        useBudgetForFy = resolveFyUseBudgetMode({
+          targetsConfig: nbTargetsConfig,
+          fyStartYm,
+          legacyNbUseBudget: nbLegacyUseBudget,
+          scope: "nbtofind",
+        }).useBudget;
+      } else {
+        useBudgetForFy = Array.from({ length: 12 }, (_, m) => m).some((m) => {
+          const idx = startIdx + m;
+          const r12Num = Math.abs(parseFiniteTargetNumber(nbScopeRows.R12?.[idx]) || 0);
+          return r12Num > 0.005 && isBlankNbVal_(nbScopeRows.R10?.[idx]);
+        });
+      }
+
+      const nbMode = !useTargets ? "manual" : useBudgetForFy ? "budget" : "custom";
+      const usesTargets = nbMode === "budget" || nbMode === "custom";
+      let hasActiveTargets = false;
+      if (usesTargets) {
+        const forecastMonthIndices = [];
+        for (let m = 0; m < 12; m++) {
+          if (String(monthStatuses[m] || "").trim().toLowerCase() !== "actual") {
+            forecastMonthIndices.push(m);
+          }
+        }
+        const scanMonths = forecastMonthIndices.length > 0 ? forecastMonthIndices : Array.from({ length: 12 }, (_, m) => m);
+        hasActiveTargets = scanMonths.some((m) => {
+          const idx = startIdx + m;
+          const isOpen = String(nbScopeRows.R25?.[idx] ?? "Yes").trim().toLowerCase() !== "no";
+          if (!isOpen) return false;
+          const r10Num = Math.abs(parseFiniteTargetNumber(nbScopeRows.R10?.[idx]) || 0);
+          const r12Num = Math.abs(parseFiniteTargetNumber(nbScopeRows.R12?.[idx]) || 0);
+          const r18Num = Math.abs(parseFiniteTargetNumber(nbScopeRows.R18?.[idx]) || 0);
+          return r10Num > 0.005 || r12Num > 0.005 || r18Num > 0.005;
+        });
+      }
+      nbToFindMeta = { mode: nbMode, usesTargets, hasActiveTargets };
+    }
 
     const rows = [];
     for (let i = 0; i < numRows; i++) {
@@ -1483,6 +1556,7 @@ export function buildPortalHomeAndPerformanceFromSeries({
       totalColHeader,
       rows,
       belowOperatingProfit: unifiedBelowOp.list[yIdx] || null,
+      nbToFindMeta,
     };
   });
 
@@ -2482,5 +2556,268 @@ export function extendPortalKeyDataFromSeries(
       monthlyDirectCosts: nextNbDc[currentOutgoingsYear] || prevNb.monthlyDirectCosts || [],
       totalDirectCosts: nextNbDcTotals,
     },
+  };
+}
+
+/**
+ * Extends a 3-FY `getSalariesData` payload across the full continuous multi-FY
+ * horizon (`series.fyCount * 12` months) using `series.salariesResult`.
+ * Existing bridge months are preserved verbatim; extra historical/future horizon
+ * months are synthesized cleanly from `monthlyRollups` and `employeeBreakdowns`.
+ */
+export function extendSalariesDataFromSeries(series, baseSalariesData) {
+  if (!series || !baseSalariesData || !Array.isArray(baseSalariesData.months)) {
+    return baseSalariesData;
+  }
+
+  const fyCount = Math.max(3, Number(series.fyCount) || 3);
+  const totalMonths = fyCount * 12;
+  const calMonths = Array.isArray(series.fyCalendar?.months) ? series.fyCalendar.months : [];
+  const bridgeOffsetYears = Number(series.bridgeOffsetYears) || 0;
+
+  if (
+    calMonths.length < totalMonths ||
+    (fyCount <= 3 && bridgeOffsetYears === 0 && baseSalariesData.months.length >= 36)
+  ) {
+    return baseSalariesData;
+  }
+
+  const horizonFyLabels = {};
+  for (let y = 1; y <= fyCount; y++) {
+    const start = (y - 1) * 12;
+    const yms12 = [];
+    for (let m = 0; m < 12; m++) {
+      yms12.push(calMonths[start + m]?.ym || "");
+    }
+    horizonFyLabels[y] = deriveFyShortLabel_(yms12, y);
+  }
+
+  const baseByYm = new Map();
+  for (const mObj of baseSalariesData.months) {
+    if (mObj?.isoMonth) baseByYm.set(String(mObj.isoMonth), mObj);
+  }
+
+  const sampleStr = String(
+    baseSalariesData.months[0]?.summary?.totalLeavingBankPayroll ||
+      baseSalariesData.months[0]?.colTotals?.all?.[0] ||
+      ""
+  );
+  const ccy = sampleStr.includes("€") ? "€" : sampleStr.includes("$") ? "$" : "£";
+  const sep = ccy === "€" ? "." : ",";
+  const fmt2 = (val) => formatCurrencyString(Math.round(toNumOrZero(val) * 100) / 100, 2, ccy, sep);
+  const r2 = (val) => Math.round(toNumOrZero(val) * 100) / 100;
+
+  const salRes = series.salariesResult || {};
+  const rollups = Array.isArray(salRes.monthlyRollups) ? salRes.monthlyRollups : [];
+  const ebById = new Map();
+  const ebByName = new Map();
+  for (const eb of salRes.employeeBreakdowns || []) {
+    if (eb?.id) ebById.set(String(eb.id), eb);
+    if (eb?.employeeName) ebByName.set(String(eb.employeeName).trim().toLowerCase(), eb);
+  }
+
+  const baseEmployees = Array.isArray(baseSalariesData.employees) ? baseSalariesData.employees : [];
+  const SAL_KEYS = ["salary", "ee_nic", "er_nic", "student_loan", "ee_pension", "er_pension", "paye"];
+  const buildTotalsVec = (obj) => SAL_KEYS.map((k) => r2(obj?.[k]));
+  const calcNetPay = (vec) => r2(vec[0] - vec[1] - vec[3] - vec[4] - vec[6]);
+
+  const extendedMonths = [];
+  for (let gIdx = 0; gIdx < totalMonths; gIdx++) {
+    const ym = String(calMonths[gIdx]?.ym || "").trim();
+    const fyIndex = Math.floor(gIdx / 12);
+    const fyLabel = horizonFyLabels[fyIndex + 1] || `FY${fyIndex + 1}`;
+
+    if (ym && baseByYm.has(ym)) {
+      extendedMonths.push({
+        ...baseByYm.get(ym),
+        monthIndex: extendedMonths.length,
+        fyIndex,
+        fyLabel,
+      });
+      continue;
+    }
+
+    const monthLabel = formatYmShortLabel_(ym);
+    const rollup = rollups[gIdx] || {};
+    const employeeAmounts = [];
+
+    for (let i = 0; i < baseEmployees.length; i++) {
+      const emp = baseEmployees[i];
+      if (!emp || !emp.name) continue;
+      const eb =
+        (emp.employeeUuid && ebById.get(String(emp.employeeUuid))) ||
+        ebByName.get(String(emp.name).trim().toLowerCase()) ||
+        null;
+      const ebM = eb?.months?.[gIdx] || null;
+      const eff = ebM?.effective || {};
+      const fc = ebM?.forecast || {};
+
+      const salary = r2(eff.salary);
+      const eeNic = r2(eff.ee_nic);
+      const erNic = r2(eff.er_nic);
+      const studentLoan = r2(eff.student_loan);
+      const eePension = r2(eff.ee_pension);
+      const erPension = r2(eff.er_pension);
+      const paye = r2(eff.paye);
+      const hasAny =
+        Math.abs(salary) >= 0.005 ||
+        Math.abs(erNic) >= 0.005 ||
+        Math.abs(erPension) >= 0.005 ||
+        Math.abs(paye) >= 0.005;
+      const netPayment = hasAny ? r2(salary - eeNic - studentLoan - eePension - paye) : 0;
+
+      employeeAmounts.push({
+        employeeIndex: i,
+        sheetRow: emp.sheetRow ?? null,
+        employeeUuid: emp.employeeUuid || null,
+        name: emp.name,
+        role: emp.role || "",
+        deliveryPct: emp.deliveryPct || "0%",
+        isSystemCommissionRow: Boolean(emp.isSystemCommissionRow),
+        isActual: false,
+        isForecastOverride: false,
+        isManualForecastOverride: false,
+        hasPlannedIncrease: Boolean(fc.hasSalaryIncrease),
+        plannedIncreaseRuleCount: Array.isArray(fc.appliedIncreaseRules) ? fc.appliedIncreaseRules.length : 0,
+        plannedIncreaseFteSalary: fc.effectiveFteSalary ?? null,
+        hasTemporaryAdjustment: Boolean(fc.hasTemporaryAdjustment),
+        temporaryAdjustmentSummary: fc.phaseSummary || "",
+        temporaryAdjustmentTypes: Array.isArray(fc.activeAdjustmentTypes) ? fc.activeAdjustmentTypes : [],
+        temporaryAdjustmentIds: Array.isArray(fc.activeAdjustmentIds) ? fc.activeAdjustmentIds : [],
+        statutoryRecoveryAmount: r2(fc.statutoryRecoveryAmount),
+        hasOneOffBonus: false,
+        bonusAmount: 0,
+        bonusFormatted: "",
+        bonusItems: [],
+        hasCommissionForecast: false,
+        commissionAmount: 0,
+        commissionFormatted: "",
+        commissionItems: [],
+        type: "forecast",
+        salary: hasAny ? fmt2(salary) : "",
+        eeNic: hasAny ? fmt2(eeNic) : "",
+        erNic: hasAny ? fmt2(erNic) : "",
+        studentLoan: hasAny ? fmt2(studentLoan) : "",
+        eePension: hasAny ? fmt2(eePension) : "",
+        erPension: hasAny ? fmt2(erPension) : "",
+        paye: hasAny ? fmt2(paye) : "",
+        netPayment: hasAny ? fmt2(netPayment) : "",
+        numeric: {
+          salary,
+          eeNic,
+          erNic,
+          studentLoan,
+          eePension,
+          erPension,
+          paye,
+          netPayment,
+        },
+      });
+    }
+
+    const colTotalsNum = {
+      all: buildTotalsVec(rollup.totals),
+      delivery: buildTotalsVec(rollup.deliveryTotals),
+      nonDelivery: buildTotalsVec(rollup.nonDeliveryTotals),
+    };
+    const colTotals = {
+      all: colTotalsNum.all.map(fmt2),
+      delivery: colTotalsNum.delivery.map(fmt2),
+      nonDelivery: colTotalsNum.nonDelivery.map(fmt2),
+    };
+    const netPaymentTotalsNum = {
+      all: calcNetPay(colTotalsNum.all),
+      delivery: calcNetPay(colTotalsNum.delivery),
+      nonDelivery: calcNetPay(colTotalsNum.nonDelivery),
+    };
+    const netPaymentTotals = {
+      all: fmt2(netPaymentTotalsNum.all),
+      delivery: fmt2(netPaymentTotalsNum.delivery),
+      nonDelivery: fmt2(netPaymentTotalsNum.nonDelivery),
+    };
+    const summaryNum = {
+      totalCostBeforeEA: r2(rollup.grossStaffCost),
+      employmentAllowanceBf: r2(rollup.eaAvailable),
+      employmentAllowanceUsage: r2(rollup.eaClaimed),
+      adjustedErNic: r2(rollup.erNicPayable),
+      totalDeliveryStaffCostPostEA: r2(rollup.netDeliveryStaffCost),
+      totalNonDeliveryStaffCostPostEA: r2(rollup.netNonDeliveryStaffCost),
+      statutoryRecovery: r2(rollup.statutoryRecoveryClaimed),
+      totalDueHmrc: r2(rollup.hmrcPayable),
+      totalLeavingBankPayroll: r2(rollup.netPayCash),
+      totalLeavingBankHmrc: r2(rollup.hmrcCash),
+      totalLeavingBankPension: r2(rollup.pensionCash),
+      totalLeavingBankMonth: r2(rollup.totalSalariesCash),
+    };
+    const summary = {
+      totalCostBeforeEA: fmt2(summaryNum.totalCostBeforeEA),
+      employmentAllowanceBf: fmt2(summaryNum.employmentAllowanceBf),
+      employmentAllowanceUsage: fmt2(summaryNum.employmentAllowanceUsage),
+      adjustedErNic: fmt2(summaryNum.adjustedErNic),
+      totalDeliveryStaffCostPostEA: fmt2(summaryNum.totalDeliveryStaffCostPostEA),
+      totalNonDeliveryStaffCostPostEA: fmt2(summaryNum.totalNonDeliveryStaffCostPostEA),
+      statutoryRecovery: fmt2(summaryNum.statutoryRecovery),
+      totalDueHmrc: fmt2(summaryNum.totalDueHmrc),
+      totalLeavingBankPayroll: fmt2(summaryNum.totalLeavingBankPayroll),
+      totalLeavingBankHmrc: fmt2(summaryNum.totalLeavingBankHmrc),
+      totalLeavingBankPension: fmt2(summaryNum.totalLeavingBankPension),
+      totalLeavingBankMonth: fmt2(summaryNum.totalLeavingBankMonth),
+    };
+    const psRel = r2(series.outgoingsResult?.profitShareReleaseTotal?.[gIdx]);
+
+    extendedMonths.push({
+      monthIndex: extendedMonths.length,
+      fyIndex,
+      fyLabel,
+      label: monthLabel,
+      isoMonth: ym,
+      rawHeader: monthLabel,
+      isExtendedHorizonMonth: true,
+      isActualMonth: false,
+      hasForecastOverrides: false,
+      colTotals,
+      colTotalsNum,
+      netPaymentTotals,
+      netPaymentTotalsNum,
+      summary,
+      summaryNum,
+      oneOffBonusSummary: {
+        totalAmount: 0,
+        formattedTotal: fmt2(0),
+        employeeCount: 0,
+        itemCount: 0,
+      },
+      eaActualMeta: {
+        isActual: Boolean(rollup.eaClaimedIsActual),
+        amount: rollup.eaClaimedIsActual ? r2(rollup.eaClaimed) : null,
+        source: rollup.eaActualSource || "",
+        updatedAt: "",
+      },
+      statutoryRecoveryMeta: {
+        isActual: Boolean(rollup.statutoryRecoveryIsActual),
+        amount: rollup.statutoryRecoveryIsActual ? r2(rollup.statutoryRecoveryClaimed) : null,
+        claimedAmount: r2(rollup.statutoryRecoveryClaimed),
+        modelledAmount: r2(rollup.statutoryRecoveryModelled),
+        deliveryAmount: r2(rollup.deliveryStatutoryRecovery),
+        nonDeliveryAmount: r2(rollup.nonDeliveryStatutoryRecovery),
+        source: rollup.statutoryRecoveryActualSource || "",
+        updatedAt: "",
+      },
+      ...(Math.abs(psRel) >= 0.005 ? { profitShare: { releasedInMonth: psRel } } : {}),
+      employeeAmounts,
+    });
+  }
+
+  const origDefaultYm = baseSalariesData.months[Number(baseSalariesData.defaultMonthIndex) || 0]?.isoMonth || "";
+  const mappedDefaultIdx = origDefaultYm
+    ? extendedMonths.findIndex((m) => m?.isoMonth === origDefaultYm)
+    : -1;
+  const nextDefaultMonthIndex = mappedDefaultIdx >= 0 ? mappedDefaultIdx : 0;
+
+  return {
+    ...baseSalariesData,
+    months: extendedMonths,
+    defaultMonthIndex: nextDefaultMonthIndex,
+    horizonFyCount: fyCount,
   };
 }

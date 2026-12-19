@@ -294,7 +294,7 @@ export default function NBToFindView({
   const [headerActionsEl, setHeaderActionsEl] = useState(null);
 
   return (
-    <div className="pma-nbtofind-page-container" style={{ maxWidth: "1400px", margin: "0 auto", padding: "20px 16px 60px" }}>
+    <div className="pma-nbtofind-page-container" style={{ maxWidth: "1400px", margin: "0 auto", padding: "20px 16px 110px" }}>
       <div
         style={{
           display: "flex",

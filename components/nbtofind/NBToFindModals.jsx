@@ -670,3 +670,170 @@ export function NBFormulaOverrideModal({
     />
   );
 }
+
+/**
+ * Confirmation modal shown before switching the 3-way target calculation mode
+ * on the New business to find screen.
+ */
+export function NBModeSwitchConfirmModal({
+  isOpen,
+  targetMode = null,
+  fyLabel = "",
+  modeTermLower = "revenue",
+  saving = false,
+  onConfirm,
+  onClose,
+}) {
+  useModalEscape(Boolean(isOpen), () => {
+    if (!saving) onClose?.();
+  }, MODAL_ESCAPE_PRIORITY.CONFIRM);
+
+  if (!isOpen || !targetMode) return null;
+
+  const fyText = String(fyLabel || "").replace(/\s+total$/i, "").trim() || "this financial year";
+  const modeInfo = {
+    budget: {
+      label: "Gap to budget",
+      description: `Uses the monthly ${modeTermLower} targets from your ${fyText} budget (read-only on this screen) and calculates each open month's new business still to find as the budget target minus confirmed & weighted pipeline ${modeTermLower} (floored at zero once met).`,
+    },
+    custom: {
+      label: "Gap to custom targets",
+      description: `Lets you set custom monthly ${modeTermLower} targets on this screen for ${fyText} without altering your main budget, and calculates each open month's new business still to find as your custom target minus confirmed & weighted pipeline ${modeTermLower} (floored at zero once met).`,
+    },
+    manual: {
+      label: "Manual monthly amounts",
+      description: `Turns off automatic target-gap calculation across financial years so you enter the exact monthly new business to find ${modeTermLower} figures directly. Confirmed & weighted pipeline is not subtracted automatically.`,
+    },
+  };
+
+  const info = modeInfo[targetMode];
+  if (!info) return null;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Change target calculation mode"
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "rgba(15, 23, 42, 0.55)",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        zIndex: 10000,
+        padding: "16px",
+        fontFamily: "var(--font-pulse-sans)",
+      }}
+      onClick={() => !saving && onClose?.()}
+    >
+      <div
+        style={{
+          background: "#ffffff",
+          borderRadius: "10px",
+          boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.2)",
+          width: "100%",
+          maxWidth: "460px",
+          overflow: "hidden",
+          border: "1px solid #cbd5e1",
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div
+          style={{
+            padding: "14px 18px",
+            background: "#0047AB",
+            color: "#ffffff",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+          }}
+        >
+          <h3 style={{ margin: 0, fontSize: "15.5px", fontWeight: 700 }}>
+            Change target calculation mode
+          </h3>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => onClose?.()}
+            aria-label="Close modal"
+            style={{
+              background: "none",
+              border: "none",
+              color: "#ffffff",
+              fontSize: "18px",
+              cursor: saving ? "not-allowed" : "pointer",
+            }}
+          >
+            ×
+          </button>
+        </div>
+
+        <div style={{ padding: "18px 20px" }}>
+          <div
+            style={{
+              fontSize: "12px",
+              fontWeight: 700,
+              color: "#0047AB",
+              background: "#eff6ff",
+              border: "1px solid #bfdbfe",
+              borderRadius: "6px",
+              padding: "6px 10px",
+              marginBottom: "12px",
+              display: "inline-block",
+            }}
+          >
+            {info.label}
+          </div>
+          <p style={{ margin: "0 0 12px 0", fontSize: "13px", lineHeight: 1.5, color: "#334155" }}>
+            {info.description}
+          </p>
+          <p style={{ margin: "0 0 18px 0", fontSize: "13px", fontWeight: 600, color: "#0f172a" }}>
+            Do you want to switch to this calculation mode?
+          </p>
+
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => onClose?.()}
+              style={{
+                padding: "7px 14px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                background: "#ffffff",
+                color: "#334155",
+                fontSize: "12.5px",
+                fontWeight: 600,
+                cursor: saving ? "not-allowed" : "pointer",
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => onConfirm?.()}
+              style={{
+                padding: "7px 16px",
+                borderRadius: "6px",
+                border: "none",
+                background: saving ? "#94a3b8" : "#0047AB",
+                color: "#ffffff",
+                fontSize: "12.5px",
+                fontWeight: 700,
+                cursor: saving ? "not-allowed" : "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+              }}
+            >
+              {saving && <Spinner size={13} color="#ffffff" />}
+              <span>{saving ? "Switching..." : "Confirm change"}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

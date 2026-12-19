@@ -30,6 +30,11 @@ import {
   getLondonDateTimeParts,
   runWeeklyPipelineSnapshotSweep,
 } from "../../services/pipelineSnapshotsService";
+import { checkCashflowSnapshotsSchemaStatus } from "../../services/cashflowSnapshotsSchemaStatus";
+import {
+  evaluateMonthlyCashflowSnapshotDue,
+  runMonthlyCashflowSnapshotSweep,
+} from "../../services/cashflowSnapshotsService";
 import {
   DEMO_CLIENTS_CONFIG_KEY,
   DEMO_CLIENTS_STATE_KEY,
@@ -56,6 +61,8 @@ const EXTERNAL_SHEET_LINKS_CRON_LAST_KEY = "pulse:cron:external_sheet_links_last
 const EXTERNAL_SHEET_LINKS_INFLIGHT_KEY = "pulse:cron:external_sheet_links_inflight";
 const PIPELINE_SNAPSHOTS_INFLIGHT_KEY = "pulse:cron:pipeline_snapshots_inflight";
 const PIPELINE_SNAPSHOTS_STATE_KEY = "weekly_pipeline_snapshot_state";
+const CASHFLOW_SNAPSHOTS_INFLIGHT_KEY = "pulse:cron:cashflow_snapshots_inflight";
+const CASHFLOW_SNAPSHOTS_STATE_KEY = "monthly_cashflow_snapshot_state";
 const DEMO_REFRESH_INFLIGHT_KEY = "pulse:cron:demo_refresh_inflight";
 
 export default async function handler(req, res) {
@@ -160,6 +167,9 @@ export default async function handler(req, res) {
   );
   const onlyPipelineSnapshots = Boolean(
     req.body?.onlyPipelineSnapshots === true || req.query?.onlyPipelineSnapshots === "true"
+  );
+  const onlyCashflowSnapshots = Boolean(
+    req.body?.onlyCashflowSnapshots === true || req.query?.onlyCashflowSnapshots === "true"
   );
   const onlyDemoRefresh = Boolean(
     req.body?.onlyDemoRefresh === true || req.query?.onlyDemoRefresh === "true"
@@ -361,6 +371,53 @@ export default async function handler(req, res) {
       }
     })();
     waitUntil(isolatedSnapTask);
+    return;
+  }
+
+  if (onlyCashflowSnapshots) {
+    const targetYm = String(req.body?.targetYm || req.query?.targetYm || "").trim();
+    const isolatedCashSnapTask = (async () => {
+      try {
+        const execControls = await getGlobalExecutionControls({ bypassCache: true });
+        if (!execControls.automationsEnabled) {
+          console.log("CRON (isolated): Skipping monthly cashflow snapshots (global Automations toggle is off).");
+          return;
+        }
+        const sbCf = getSupabaseAdmin();
+        const cfRes = await runMonthlyCashflowSnapshotSweep({
+          supabase: sbCf,
+          targetYm,
+          capturedBy: "cron_month_start",
+          force: forceAll,
+        });
+        if (sbCf && !cfRes?.skipped && (cfRes?.errors?.length || 0) === 0) {
+          await sbCf.from("system_config").upsert({
+            key: CASHFLOW_SNAPSHOTS_STATE_KEY,
+            value: {
+              lastCapturedYm: cfRes.periodYm,
+              lastCapturedAt: new Date().toISOString(),
+              clientsChecked: cfRes.clientsChecked || 0,
+              snapshotsCaptured: cfRes.snapshotsCaptured || 0,
+              skippedExisting: cfRes.skippedExisting || 0,
+              source: "cron_month_start",
+            },
+            description: "Tracks monthly start-of-month cashflow forecast snapshot capture (days 1-5 UK time)",
+            updated_by: "System (Cron)",
+          });
+        }
+        console.log(
+          `CRON (isolated): Monthly cashflow snapshot sweep ym=${cfRes?.periodYm || ""} checked=${cfRes?.clientsChecked || 0} captured=${cfRes?.snapshotsCaptured || 0} skipped=${cfRes?.skippedExisting || 0} errors=${cfRes?.errors?.length || 0}.`
+        );
+      } catch (cfErr) {
+        console.warn("⚠️ CRON (isolated cashflow snapshots) warning:", cfErr?.message || cfErr);
+      } finally {
+        await ensureRedisConnected().catch(() => { });
+        if (redisClient?.isOpen) {
+          await redisClient.del(CASHFLOW_SNAPSHOTS_INFLIGHT_KEY).catch(() => { });
+        }
+      }
+    })();
+    waitUntil(isolatedCashSnapTask);
     return;
   }
 
@@ -1009,6 +1066,97 @@ export default async function handler(req, res) {
         }
       } catch (snapDispErr) {
         console.warn("⚠️ CRON: Non-fatal error in weekly pipeline snapshot check:", snapDispErr.message);
+      }
+
+      // Monthly start-of-month cashflow forecast snapshots (days 1-5 UK time after 02:00)
+      try {
+        const cfSnapControls = await getGlobalExecutionControls({ bypassCache: true });
+        if (!cfSnapControls.automationsEnabled) {
+          console.log("CRON: Skipping monthly cashflow snapshot sweep (global Automations toggle is off).");
+        } else {
+          const sbCfSnap = getSupabaseAdmin();
+          const cfSchema = sbCfSnap ? await checkCashflowSnapshotsSchemaStatus(sbCfSnap) : { schemaReady: false };
+          if (cfSchema.schemaReady) {
+            const londonParts = getLondonDateTimeParts();
+            const { data: cfStateRow } = await sbCfSnap
+              .from("system_config")
+              .select("value")
+              .eq("key", CASHFLOW_SNAPSHOTS_STATE_KEY)
+              .maybeSingle();
+            const cfDue = evaluateMonthlyCashflowSnapshotDue({
+              londonParts,
+              lastCapturedYm: cfStateRow?.value?.lastCapturedYm || "",
+              force: forceAll,
+            });
+            if (cfDue.due) {
+              await ensureRedisConnected().catch(() => { });
+              let cfLockAcquired = true;
+              if (redisClient?.isOpen && !forceAll) {
+                const locked = await redisClient
+                  .set(CASHFLOW_SNAPSHOTS_INFLIGHT_KEY, triggerSource, { NX: true, EX: 900 })
+                  .catch(() => null);
+                cfLockAcquired = locked === "OK";
+              }
+              if (cfLockAcquired) {
+                let dispatchedCf = false;
+                try {
+                  const cfRes = await fetch(`${baseUrl}/api/cron?onlyCashflowSnapshots=true`, {
+                    method: "POST",
+                    headers: cronHeaders,
+                    redirect: "manual",
+                    body: JSON.stringify({
+                      onlyCashflowSnapshots: true,
+                      targetYm: cfDue.currentYm,
+                      forceAll,
+                      secret: cronSecret,
+                    }),
+                  });
+                  if (cfRes && cfRes.ok) {
+                    dispatchedCf = true;
+                    console.log(
+                      `CRON: Dispatched isolated monthly cashflow snapshot sweep (ym=${cfDue.currentYm}, reason=${cfDue.reason}).`
+                    );
+                  } else {
+                    console.warn(`⚠️ CRON: Isolated monthly cashflow snapshot dispatch returned HTTP ${cfRes?.status}; falling back inline.`);
+                  }
+                } catch (dispCfErr) {
+                  console.warn(`⚠️ CRON: Isolated monthly cashflow snapshot dispatch failed (${dispCfErr.message}); falling back inline.`);
+                }
+                if (!dispatchedCf) {
+                  try {
+                    const inlineCfRes = await runMonthlyCashflowSnapshotSweep({
+                      supabase: sbCfSnap,
+                      targetYm: cfDue.currentYm,
+                      capturedBy: "cron_month_start",
+                      force: forceAll,
+                    });
+                    if (!inlineCfRes?.skipped && (inlineCfRes?.errors?.length || 0) === 0) {
+                      await sbCfSnap.from("system_config").upsert({
+                        key: CASHFLOW_SNAPSHOTS_STATE_KEY,
+                        value: {
+                          lastCapturedYm: inlineCfRes.periodYm,
+                          lastCapturedAt: new Date().toISOString(),
+                          clientsChecked: inlineCfRes.clientsChecked || 0,
+                          snapshotsCaptured: inlineCfRes.snapshotsCaptured || 0,
+                          skippedExisting: inlineCfRes.skippedExisting || 0,
+                          source: "cron_month_start",
+                        },
+                        description: "Tracks monthly start-of-month cashflow forecast snapshot capture (days 1-5 UK time)",
+                        updated_by: "System (Cron)",
+                      });
+                    }
+                  } finally {
+                    if (redisClient?.isOpen) {
+                      await redisClient.del(CASHFLOW_SNAPSHOTS_INFLIGHT_KEY).catch(() => { });
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch (cfDispErr) {
+        console.warn("⚠️ CRON: Non-fatal error in monthly cashflow snapshot check:", cfDispErr.message);
       }
 
       // Automated Demo Clients maintenance (1st of month closing balance, 4th of month roll-forward + catch-up)

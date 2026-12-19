@@ -113,7 +113,7 @@ export default function CommissionsView({
   const thousandsSeparator = selectedClient?.thousandsSeparator || ",";
 
   return (
-    <div style={{ maxWidth: "1400px", margin: "0 auto", padding: "20px 16px 60px" }}>
+    <div style={{ maxWidth: "1400px", margin: "0 auto", padding: "20px 16px 110px" }}>
       {/* Header Bar */}
       <div
         style={{

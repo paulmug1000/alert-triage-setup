@@ -22,6 +22,7 @@ import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
 import UnallocatedCreditNoteCard from "./alerts/UnallocatedCreditNoteCard";
 import UnlinkedCommissionPayeeCard from "./alerts/UnlinkedCommissionPayeeCard";
 import PayableCommissionAlertCard from "./alerts/PayableCommissionAlertCard";
+import StaleCarryoverAlertCard from "./cash/StaleCarryoverAlertCard";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
 import { useBulkActions } from "../hooks/useBulkActions";
 import { useTasks } from "../contexts/TaskContext";
@@ -4845,6 +4846,21 @@ export default function AlertSelectionView({
                                                 ? () => setActiveNav("commissions")
                                                 : null
                                           }
+                                        />
+                                      );
+                                    })()}
+
+                                    {alert.alertType === "stale_cash_recon_carryover" && (() => {
+                                      const cName = alert.clientName || selectedClient?.clientName || "";
+                                      const cInfo = getClientInfoForAlert(alert, cName);
+                                      const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                                      return (
+                                        <StaleCarryoverAlertCard
+                                          alert={alert}
+                                          user={currentUser}
+                                          clientId={tClientId}
+                                          clientName={cName}
+                                          onResolved={() => removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex)}
                                         />
                                       );
                                     })()}

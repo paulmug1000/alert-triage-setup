@@ -6,6 +6,7 @@ import {
   saveRecurringCashAdjustment,
   toggleCashAdjustmentActive,
   deleteCashAdjustment,
+  retireReconCarryoverAdjustment,
 } from "../../../services/cashAdjustmentsService.js";
 import { fetchCashData, saveCashBankBreakdown } from "../../../services/cashEditService.js";
 import { loadClientTaxBillsSchedule } from "../../../services/taxBillsService.js";
@@ -342,6 +343,15 @@ export default async function handler(req, res) {
         id: body.id,
         scheduleId: body.scheduleId,
         deleteScope: body.deleteScope,
+        userEmail,
+      });
+    } else if (action === "retire_recon_carryover") {
+      result = await retireReconCarryoverAdjustment({
+        clientId,
+        clientName,
+        clientSheetId,
+        itemId: body.itemId || body.id,
+        newAmount: body.newAmount,
         userEmail,
       });
     } else if (action === "save_bank_breakdown") {

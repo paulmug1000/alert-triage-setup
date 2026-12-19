@@ -468,7 +468,7 @@ export default function OutgoingsView({
           width: "100%",
           maxWidth: "100%",
           margin: "0 auto",
-          padding: isModalOverlay ? "16px 24px 32px" : "20px 32px 60px",
+          padding: isModalOverlay ? "16px 24px 32px" : "20px 32px 110px",
           boxSizing: "border-box",
         }}
       >

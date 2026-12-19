@@ -608,7 +608,7 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
       if (!isAdminUser) {
         const aType = a.alertType || a.flagType || a.type || "";
         if (a.isAdminOnly || ADMIN_ONLY_ALERT_TYPES.has(aType)) return false;
-        if (!allowSalaries && (aType === "salary_forecast_in_actual_month" || aType === "unlinked_commission_payee" || aType === "commission_payable_on_payment")) return false;
+        if (!allowSalaries && (aType === "salary_forecast_in_actual_month" || aType === "unlinked_commission_payee" || aType === "commission_payable_on_payment" || (aType === "stale_cash_recon_carryover" && (a.isSensitiveCategory || a.metadata?.isSensitiveCategory || ["salaries_adjustment", "dividends_adjustment"].includes(a.metadata?.targetRowKey))))) return false;
       }
       if (isGlobal) return true;
       return assignedList.some(assigned => matchesClientName(assigned, a.clientName));

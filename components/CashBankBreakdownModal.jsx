@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
 import { useModalEscape } from "../hooks/useModalEscape";
+import { formatPulseMonthYm } from "../utils/cashflowHorizonAndBasisHelper";
 
 function normalizeName(s) {
   return String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -19,6 +20,8 @@ export default function CashBankBreakdownModal({
   isOpen,
   monthLabel = "",
   monthKey = "",
+  availableMonths = [],
+  onSelectMonth = null,
   colLetter = "",
   isSysAdmin = false,
   currencySymbol = "£",
@@ -73,6 +76,10 @@ export default function CashBankBreakdownModal({
         key: `cfg_${idx}_${cfg.name}`,
         name: cfg.name,
         accountId: cfg.accountId || "",
+        accountRole:
+          (matchIdx !== -1 && existingAccounts[matchIdx]?.accountRole) ||
+          cfg.accountRole ||
+          "operating",
         amount: amountStr,
         isCustom: false,
       });
@@ -85,6 +92,7 @@ export default function CashBankBreakdownModal({
         key: `extra_${eIdx}_${ea.name}`,
         name: ea.name || `Account ${nextRows.length + 1}`,
         accountId: ea.accountId || "",
+        accountRole: ea.accountRole || "operating",
         amount: String(ea.amount ?? ""),
         isCustom: true || labelsInferred,
       });
@@ -96,6 +104,7 @@ export default function CashBankBreakdownModal({
         key: "default_0",
         name: "Main bank account",
         accountId: "",
+        accountRole: "operating",
         amount:
           currentCellNumericValue !== null && currentCellNumericValue !== undefined
             ? String(currentCellNumericValue)
@@ -106,7 +115,12 @@ export default function CashBankBreakdownModal({
 
     setRows(nextRows);
     baselineRowsRef.current = JSON.stringify(
-      nextRows.map((r) => ({ name: r.name, accountId: r.accountId || "", amount: String(r.amount ?? "") }))
+      nextRows.map((r) => ({
+        name: r.name,
+        accountId: r.accountId || "",
+        accountRole: r.accountRole || "operating",
+        amount: String(r.amount ?? ""),
+      }))
     );
   }, [isOpen, configuredBankAccounts, initialBreakdown, currentCellNumericValue]);
 
@@ -120,13 +134,46 @@ export default function CashBankBreakdownModal({
     );
   }, [rows]);
 
+  const potTotals = useMemo(() => {
+    let operating = 0;
+    let taxReserve = 0;
+    let savings = 0;
+    let hasSplit = false;
+    for (const r of rows) {
+      const cleaned = String(r.amount ?? "").replace(/[£$€,\s]/g, "");
+      const n = parseFloat(cleaned);
+      const amt = Number.isFinite(n) ? n : 0;
+      const role = r.accountRole || "operating";
+      if (role === "tax_reserve") {
+        taxReserve += amt;
+        hasSplit = true;
+      } else if (role === "savings") {
+        savings += amt;
+        hasSplit = true;
+      } else {
+        operating += amt;
+      }
+    }
+    return {
+      operating: round2(operating),
+      taxReserve: round2(taxReserve),
+      savings: round2(savings),
+      hasSplit,
+    };
+  }, [rows]);
+
   useModalEscape(Boolean(isOpen), onClose, {
     isSaving: Boolean(saving),
     hasUnsavedChanges: Boolean(
       isOpen &&
         baselineRowsRef.current &&
         JSON.stringify(
-          rows.map((r) => ({ name: r.name, accountId: r.accountId || "", amount: String(r.amount ?? "") }))
+          rows.map((r) => ({
+            name: r.name,
+            accountId: r.accountId || "",
+            accountRole: r.accountRole || "operating",
+            amount: String(r.amount ?? ""),
+          }))
         ) !== baselineRowsRef.current
     ),
   });
@@ -148,6 +195,7 @@ export default function CashBankBreakdownModal({
         key: `custom_${Date.now()}_${prev.length}`,
         name: "",
         accountId: "",
+        accountRole: "operating",
         amount: "",
         isCustom: true,
       },
@@ -181,6 +229,7 @@ export default function CashBankBreakdownModal({
       payloadAccounts.push({
         name: cleanName,
         accountId: r.accountId || "",
+        accountRole: r.accountRole || "operating",
         amount: round2(num),
       });
     }
@@ -246,8 +295,34 @@ export default function CashBankBreakdownModal({
           }}
         >
           <div>
-            <div style={{ fontSize: "15px", fontWeight: 700, color: "#0f172a" }}>
-              Actual closing balance • {monthLabel || monthKey}
+            <div style={{ fontSize: "15px", fontWeight: 700, color: "#0f172a", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <span>Actual closing balance •</span>
+              {Array.isArray(availableMonths) && availableMonths.length > 1 && typeof onSelectMonth === "function" ? (
+                <select
+                  aria-label="Select closing balance month"
+                  value={monthKey}
+                  disabled={saving}
+                  onChange={(e) => onSelectMonth(e.target.value)}
+                  style={{
+                    fontSize: "13px",
+                    fontWeight: 700,
+                    color: "#0047AB",
+                    background: "#ffffff",
+                    border: "1px solid #cbd5e1",
+                    borderRadius: "6px",
+                    padding: "3px 8px",
+                    cursor: saving ? "not-allowed" : "pointer",
+                  }}
+                >
+                  {availableMonths.map((opt) => (
+                    <option key={opt.monthKey} value={opt.monthKey}>
+                      {opt.monthLabel}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span>{formatPulseMonthYm(monthKey || monthLabel)}</span>
+              )}
             </div>
             <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
               {isSysAdmin && colLetter
@@ -339,6 +414,27 @@ export default function CashBankBreakdownModal({
                     </div>
                   )}
                 </div>
+
+                <select
+                  aria-label="Account role"
+                  value={r.accountRole || "operating"}
+                  onChange={(e) => handleRowChange(idx, "accountRole", e.target.value)}
+                  disabled={saving}
+                  style={{
+                    flex: "0 0 112px",
+                    padding: "7px 6px",
+                    fontSize: "12px",
+                    color: "#334155",
+                    background: "#f8fafc",
+                    border: "1px solid #cbd5e1",
+                    borderRadius: "6px",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  <option value="operating">Operating</option>
+                  <option value="tax_reserve">Tax reserve</option>
+                  <option value="savings">Savings</option>
+                </select>
 
                 <div style={{ flex: "0 0 140px", position: "relative" }}>
                   <span
@@ -446,6 +542,25 @@ export default function CashBankBreakdownModal({
               {formatMoney2(liveTotal)}
             </span>
           </div>
+          {potTotals.hasSplit && (
+            <div
+              style={{
+                marginTop: "6px",
+                fontSize: "11.5px",
+                color: "#475569",
+                display: "flex",
+                justifyContent: "flex-end",
+                gap: "12px",
+                flexWrap: "wrap",
+              }}
+            >
+              <span>Operating: <strong>{formatMoney2(potTotals.operating)}</strong></span>
+              <span>Tax reserve: <strong>{formatMoney2(potTotals.taxReserve)}</strong></span>
+              {potTotals.savings !== 0 && (
+                <span>Savings: <strong>{formatMoney2(potTotals.savings)}</strong></span>
+              )}
+            </div>
+          )}
 
           {displayError && (
             <div

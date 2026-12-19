@@ -487,7 +487,7 @@ export function normalizeComparisonMetric(label, options = {}) {
     else if (clean === "contractors" || ddType === "conCash_excl" || ddType === "cashContractors") metricKey = "cash_contractors";
     else if (clean.includes("direct cost") || clean.includes("pass-through") || ddType === "dirCash_excl" || ddType === "cashDirCosts") metricKey = "cash_dir_costs";
     else if (clean === "other expenses" || ddType === "cashOutgoings") metricKey = "cash_outgoings";
-    else if (clean === "tax payments" || ddType === "cashTaxes") metricKey = "cash_taxes";
+    else if (clean === "tax payments" || clean === "tax transfers" || ddType === "cashTaxes") metricKey = "cash_taxes";
     else if (clean === "non-operating income" || ddType === "nonOpIncCash") metricKey = "cash_non_op_inc";
     else if (clean === "non-operating expenses" || ddType === "nonOpExpCash") metricKey = "cash_non_op_exp";
     else if (clean === "other cash movements" || ddType === "otherMoveCash") metricKey = "cash_other";
@@ -1876,7 +1876,7 @@ function collectCashWindowAggregation(monthsSlice = [], isSenior = false) {
             const teAmt = round2(te?.amount || 0);
             if (Math.abs(teAmt) < 0.005) continue;
             const tLbl = String(te.name || "Tax").trim();
-            if (normEntityName(tLbl) !== "tax payments") {
+            if (normEntityName(tLbl) !== "tax payments" && normEntityName(tLbl) !== "tax transfers") {
               prevLine.taxMap.set(tLbl, round2((prevLine.taxMap.get(tLbl) || 0) + teAmt));
             }
           }

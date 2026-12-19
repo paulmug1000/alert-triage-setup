@@ -13,8 +13,16 @@ import { loadClientTaxBillsSchedule } from "../../../services/taxBillsService.js
 import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { getClients } from "../../../services/workspaces.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession, getCanonicalAcSheetId } from "../../../services/userPermissions.js";
-import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
+import { installSheetIdBoundary, unwrapSheetId } from "../../../services/sheetTokenService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
+import { loadTenantKeyInfo, upsertTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
+import { invalidatePmaClientCache } from "../../../services/cacheService.js";
+import {
+  normalizeCashReserveConfig,
+  VALID_BANK_ACCOUNT_ROLES,
+  formatPulseMonthYm,
+} from "../../../utils/cashflowHorizonAndBasisHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -44,7 +52,7 @@ function sanitizeScheduleForManager(sched, isAdmin) {
   };
 }
 
-function buildActualClosingByMonth(cashData) {
+function buildActualClosingByMonth(cashData, bankBreakdownsByMonth = {}) {
   const map = Object.create(null);
   const monthCols = Array.isArray(cashData?.monthCols) ? cashData.monthCols : [];
   const t1Rows = Array.isArray(cashData?.table1Rows) ? cashData.table1Rows : [];
@@ -58,15 +66,27 @@ function buildActualClosingByMonth(cashData) {
     if (!/^\d{4}-\d{2}$/.test(mk)) continue;
     const cell = actualRow.cells[i];
     if (!cell) continue;
+    const numVal =
+      cell.numericValue !== undefined &&
+      cell.numericValue !== null &&
+      cell.numericValue !== "" &&
+      Number.isFinite(Number(cell.numericValue))
+        ? Number(cell.numericValue)
+        : null;
+    const fmtVal = String(cell.formattedValue || cell.displayValue || "").trim();
+    const hasBreakdown =
+      Array.isArray(bankBreakdownsByMonth?.[mk]?.accounts) &&
+      bankBreakdownsByMonth[mk].accounts.length > 0;
+    const hasActualValue = Boolean(numVal !== null || fmtVal !== "" || hasBreakdown);
     map[mk] = {
       monthKey: mk,
-      monthLabel: monthCols[i]?.label || mk,
-      numericValue:
-        cell.numericValue !== undefined && cell.numericValue !== null && Number.isFinite(Number(cell.numericValue))
-          ? Number(cell.numericValue)
-          : null,
-      formattedValue: String(cell.formattedValue || cell.displayValue || "").trim(),
-      isActual: Boolean(monthCols[i]?.isActual),
+      monthLabel: formatPulseMonthYm(mk),
+      numericValue: numVal,
+      formattedValue: fmtVal,
+      hasActualValue,
+      isPreviousMonth: Boolean(monthCols[i]?.isPreviousMonth),
+      isCurrentMonth: Boolean(monthCols[i]?.isCurrentMonth),
+      isActual: hasActualValue,
     };
   }
   return map;
@@ -151,7 +171,7 @@ export default async function handler(req, res) {
     }
 
     try {
-      const [adjRes, taxSchedule, cashData] = await Promise.all([
+      const [adjRes, taxSchedule, cashData, tkiInfo] = await Promise.all([
         listClientCashAdjustments({
           clientId: resolvedClientId,
           clientName: resolvedClientName,
@@ -167,6 +187,9 @@ export default async function handler(req, res) {
               minBypassAgeMs: sessionUser.isAdmin ? 0 : 15000,
             }).catch(() => null)
           : Promise.resolve(null),
+        resolvedClientId
+          ? loadTenantKeyInfo(resolvedClientId, { bypassCache: true }).catch(() => null)
+          : Promise.resolve(null),
       ]);
 
       const bankBreakdownsByMonth =
@@ -176,7 +199,12 @@ export default async function handler(req, res) {
       const configuredBankAccounts = Array.isArray(cashData?.configuredBankAccounts)
         ? cashData.configuredBankAccounts
         : [];
-      const actualClosingByMonth = buildActualClosingByMonth(cashData);
+      const actualClosingByMonth = buildActualClosingByMonth(cashData, bankBreakdownsByMonth);
+      const cashReserveConfig = normalizeCashReserveConfig(tkiInfo?.key_info_extra?.cashReserveConfig);
+      const paymentDayProfile =
+        tkiInfo?.key_info_extra?.paymentDayProfile && typeof tkiInfo.key_info_extra.paymentDayProfile === "object"
+          ? tkiInfo.key_info_extra.paymentDayProfile
+          : {};
 
       return res.status(200).json({
         success: true,
@@ -190,10 +218,17 @@ export default async function handler(req, res) {
         bankBreakdownsByMonth,
         configuredBankAccounts,
         actualClosingByMonth,
+        cashReserveConfig,
+        paymentDayProfile,
         currencySymbol: taxSchedule?.currencySymbol || cashData?.currencySymbol || "£",
         thousandsSeparator: taxSchedule?.thousandsSeparator || cashData?.thousandsSeparator || ",",
         taxPaymentMethod: taxSchedule?.taxPaymentMethod || "Standard",
-        horizonMonths: Array.isArray(taxSchedule?.horizonMonths) ? taxSchedule.horizonMonths : [],
+        horizonMonths: Array.isArray(taxSchedule?.horizonMonths)
+          ? taxSchedule.horizonMonths.map((m) => ({
+              ...m,
+              label: formatPulseMonthYm(m?.ym || m?.monthKey || m?.label || ""),
+            }))
+          : [],
       });
     } catch (err) {
       console.error("Error in GET /api/pma/cash-adjustments:", err);
@@ -372,6 +407,62 @@ export default async function handler(req, res) {
         return res.status(200).json(safeBankRes);
       }
       return res.status(200).json(bankRes);
+    } else if (action === "save_treasury_settings") {
+      const sb = getSupabaseAdmin();
+      const existing = await loadTenantKeyInfo(clientId, { bypassCache: true, supabase: sb });
+      const nextExtra = {
+        ...(existing?.key_info_extra && typeof existing.key_info_extra === "object"
+          ? existing.key_info_extra
+          : {}),
+      };
+      if (body.cashReserveConfig !== undefined) {
+        nextExtra.cashReserveConfig = normalizeCashReserveConfig(body.cashReserveConfig);
+      }
+      if (body.paymentDayProfile && typeof body.paymentDayProfile === "object") {
+        const cleanProf = {};
+        for (const k of ["netPayDay", "payeNicDay", "pensionDay", "vatDdDay", "corpTaxDay", "dividendsDay"]) {
+          const n = parseInt(String(body.paymentDayProfile[k] ?? ""), 10);
+          if (Number.isInteger(n) && n >= 1 && n <= 28) cleanProf[k] = n;
+        }
+        nextExtra.paymentDayProfile = cleanProf;
+      }
+      const patch = { key_info_extra: nextExtra };
+      if (body.accountRolesByAccount && typeof body.accountRolesByAccount === "object") {
+        const roleMap = body.accountRolesByAccount;
+        const currBanks = Array.isArray(existing?.bank_account_details) ? existing.bank_account_details : [];
+        patch.bank_account_details = currBanks.map((b) => {
+          if (!b || typeof b !== "object") return b;
+          const idKey = String(b.accountId || b.id || "").trim();
+          const nameKey = String(b.name || "").trim();
+          const rawRole = (idKey && Object.prototype.hasOwnProperty.call(roleMap, idKey) ? roleMap[idKey] : undefined)
+            ?? (nameKey && Object.prototype.hasOwnProperty.call(roleMap, nameKey) ? roleMap[nameKey] : undefined);
+          if (rawRole !== undefined) {
+            const cleanRole = String(rawRole || "").trim().toLowerCase();
+            if (VALID_BANK_ACCOUNT_ROLES.has(cleanRole)) {
+              return { ...b, accountRole: cleanRole };
+            }
+          }
+          return b;
+        });
+      }
+      const upRes = await upsertTenantKeyInfo(
+        {
+          clientId,
+          clientName: clientName || existing?.client_name || "",
+        },
+        patch,
+        { supabase: sb }
+      );
+      if (!upRes?.ok) {
+        throw new Error("Failed to save reserve target.");
+      }
+      const rawSheetIdForCache = clientSheetId ? unwrapSheetId(clientSheetId) : "";
+      await invalidatePmaClientCache(rawSheetIdForCache || clientId, clientName || "", ["cash", "views", "all"]).catch(() => {});
+      return res.status(200).json({
+        success: true,
+        cashReserveConfig: normalizeCashReserveConfig(nextExtra.cashReserveConfig),
+        paymentDayProfile: nextExtra.paymentDayProfile || {},
+      });
     } else {
       return res.status(400).json({ success: false, error: `Unknown action: ${action || "none"}` });
     }

@@ -1006,18 +1006,26 @@ export function computePortalCashflowKpis({
   inclRawNet = [],
   exclDetailRawSeries = [],
   inclDetailRawSeries = [],
+  activeClosingNums = null,
+  activeRawNet = null,
+  activeDetailRawSeries = null,
+  activeBasisLabel = "",
+  reserveThreshold = null,
   todayYmd = "",
 } = {}) {
+  const hasCustomActive = Array.isArray(activeClosingNums) && activeClosingNums.length > 0;
   const hasExcl = Array.isArray(exclClosingNums) && exclClosingNums.length > 0;
-  const series = hasExcl
-    ? exclClosingNums
-    : Array.isArray(inclClosingNums)
-      ? inclClosingNums
-      : [];
+  const series = hasCustomActive
+    ? activeClosingNums
+    : hasExcl
+      ? exclClosingNums
+      : Array.isArray(inclClosingNums)
+        ? inclClosingNums
+        : [];
   const count = series.length;
   if (count === 0) return null;
 
-  const basisLabel = hasExcl ? "excl. pipeline" : "incl. pipeline";
+  const basisLabel = activeBasisLabel || (hasExcl ? "excl. pipeline" : "incl. pipeline");
   const resolvedYms = Array.from({ length: count }, (_, i) => {
     const keyYm = String(rollingMonthKeys?.[i] || "").trim();
     if (/^\d{4}-\d{2}$/.test(keyYm)) return keyYm;
@@ -1056,22 +1064,26 @@ export function computePortalCashflowKpis({
     }
   }
 
-  const netSeries = hasExcl
-    ? Array.isArray(exclRawNet)
-      ? exclRawNet
-      : []
-    : Array.isArray(inclRawNet)
-      ? inclRawNet
-      : [];
+  const netSeries = Array.isArray(activeRawNet)
+    ? activeRawNet
+    : hasExcl
+      ? Array.isArray(exclRawNet)
+        ? exclRawNet
+        : []
+      : Array.isArray(inclRawNet)
+        ? inclRawNet
+        : [];
   const netAmount = round2(Number(netSeries[currentIdx]) || 0);
 
-  const detailRawSeries = hasExcl
-    ? Array.isArray(exclDetailRawSeries)
-      ? exclDetailRawSeries
-      : []
-    : Array.isArray(inclDetailRawSeries)
-      ? inclDetailRawSeries
-      : [];
+  const detailRawSeries = Array.isArray(activeDetailRawSeries)
+    ? activeDetailRawSeries
+    : hasExcl
+      ? Array.isArray(exclDetailRawSeries)
+        ? exclDetailRawSeries
+        : []
+      : Array.isArray(inclDetailRawSeries)
+        ? inclDetailRawSeries
+        : [];
 
   let inflowsRaw = 0;
   let outflowsRaw = 0;
@@ -1107,6 +1119,27 @@ export function computePortalCashflowKpis({
     }
   }
 
+  const cleanReserve =
+    reserveThreshold !== null && reserveThreshold !== undefined && Number.isFinite(Number(reserveThreshold)) && Number(reserveThreshold) > 0
+      ? round2(Number(reserveThreshold))
+      : null;
+  let reserve = null;
+  if (cleanReserve !== null) {
+    let firstBreachIdx = -1;
+    for (let i = currentIdx; i < count; i++) {
+      if ((Number(series[i]) || 0) < cleanReserve) {
+        firstBreachIdx = i;
+        break;
+      }
+    }
+    reserve = {
+      threshold: cleanReserve,
+      headroom: round2(minBalance - cleanReserve),
+      isBreached: minBalance < cleanReserve,
+      firstBreachMonthLabel: firstBreachIdx >= 0 ? rollingMonths[firstBreachIdx] || "" : null,
+    };
+  }
+
   return {
     basisLabel,
     currentIdx,
@@ -1133,5 +1166,6 @@ export function computePortalCashflowKpis({
       monthLabel: rollingMonths[maxIdx] || "",
       index: maxIdx,
     },
+    ...(reserve ? { reserve } : {}),
   };
 }

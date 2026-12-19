@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from "react";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { broadcastClientDataChanged } from "../../utils/clientDataSync";
+import { formatPulseMonthYm } from "../../utils/cashflowHorizonAndBasisHelper";
 
 function fmtAmount(amount, currencySymbol = "£", effectMode = "delta") {
   const n = Math.round((Number(amount) || 0) * 100) / 100;
@@ -9,12 +10,19 @@ function fmtAmount(amount, currencySymbol = "£", effectMode = "delta") {
     maximumFractionDigits: 2,
   });
   if (effectMode === "pin_total" || effectMode === "recon_pin") {
-    return `Pinned: ${n < 0 ? `-${currencySymbol}${abs}` : `${currencySymbol}${abs}`}`;
+    return `Set to ${n < 0 ? `-${currencySymbol}${abs}` : `${currencySymbol}${abs}`}`;
   }
   return n < 0 ? `-${currencySymbol}${abs}` : `+${currencySymbol}${abs}`;
 }
 
-function sourceBadgeLabel(sourceKind) {
+function sourceBadgeLabel(sourceKind, { isClosedMonth = false, effectMode = "delta" } = {}) {
+  if (
+    isClosedMonth &&
+    (effectMode === "pin_total" || effectMode === "recon_pin" || effectMode === "formula") &&
+    sourceKind !== "tax_bill"
+  ) {
+    return "Month-end recon";
+  }
   switch (sourceKind) {
     case "recon_override":
       return "Bank reconciled";
@@ -43,6 +51,7 @@ export default function CashAdjustmentsDrawer({
   clientName = "",
   currencySymbol = "£",
   schemaReady = true,
+  latestClosedYm = "",
   items = [],
   schedules = [],
   onAdd,
@@ -51,6 +60,7 @@ export default function CashAdjustmentsDrawer({
   onManageTaxBill,
   onChanged,
 }) {
+  const [periodFilter, setPeriodFilter] = useState("forecast"); // forecast | all | closed
   const [statusFilter, setStatusFilter] = useState("all"); // all | active | inactive
   const [typeFilter, setTypeFilter] = useState("all"); // all | manual | timing_shift | recurring | tax_bill
   const [categoryFilter, setCategoryFilter] = useState("all");
@@ -75,8 +85,18 @@ export default function CashAdjustmentsDrawer({
     return [...seen.entries()].sort((a, b) => a[1].localeCompare(b[1]));
   }, [items]);
 
+  const closedItemCount = useMemo(() => {
+    if (!latestClosedYm) return 0;
+    return (items || []).filter((it) => String(it?.periodYm || "") <= latestClosedYm).length;
+  }, [items, latestClosedYm]);
+
   const filteredItems = useMemo(() => {
     return (items || []).filter((it) => {
+      if (latestClosedYm) {
+        const ym = String(it?.periodYm || "");
+        if (periodFilter === "forecast" && ym && ym <= latestClosedYm) return false;
+        if (periodFilter === "closed" && (!ym || ym > latestClosedYm)) return false;
+      }
       if (statusFilter === "active" && it.isActive === false) return false;
       if (statusFilter === "inactive" && it.isActive !== false) return false;
       if (categoryFilter !== "all" && it.targetRowKey !== categoryFilter) return false;
@@ -89,7 +109,7 @@ export default function CashAdjustmentsDrawer({
       }
       return true;
     });
-  }, [items, statusFilter, typeFilter, categoryFilter]);
+  }, [items, latestClosedYm, periodFilter, statusFilter, typeFilter, categoryFilter]);
 
   if (!isOpen) return null;
 
@@ -265,10 +285,26 @@ export default function CashAdjustmentsDrawer({
             padding: "12px 20px",
             borderBottom: "1px solid #f1f5f9",
             display: "grid",
-            gridTemplateColumns: "1fr 1fr 1fr",
+            gridTemplateColumns: "1fr 1fr",
             gap: "8px",
           }}
         >
+          <select
+            aria-label="Filter by month range"
+            value={periodFilter}
+            onChange={(e) => setPeriodFilter(e.target.value)}
+            style={{
+              padding: "6px 8px",
+              fontSize: "12.5px",
+              borderRadius: "6px",
+              border: "1px solid #cbd5e1",
+              color: "#0f172a",
+            }}
+          >
+            <option value="forecast">Forecast months</option>
+            <option value="all">All months (incl. closed)</option>
+            <option value="closed">Closed months{closedItemCount > 0 ? ` (${closedItemCount})` : ""}</option>
+          </select>
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
@@ -342,14 +378,45 @@ export default function CashAdjustmentsDrawer({
 
         <div style={{ flex: 1, overflowY: "auto", padding: "12px 20px", display: "flex", flexDirection: "column", gap: "10px" }}>
           {filteredItems.length === 0 ? (
-            <div style={{ textAlign: "center", padding: "36px 12px", color: "#64748b", fontSize: "13px" }}>
-              No matching cashflow adjustments found.
+            <div style={{ textAlign: "center", padding: "36px 12px", color: "#64748b", fontSize: "13px", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
+              <div>
+                {periodFilter === "forecast" && closedItemCount > 0
+                  ? "No active adjustments in open forecast months."
+                  : "No matching cashflow adjustments found."}
+              </div>
+              {periodFilter === "forecast" && closedItemCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPeriodFilter("closed")}
+                  style={{
+                    padding: "5px 10px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#0047AB",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Show {closedItemCount} closed-month reconciliation item{closedItemCount === 1 ? "" : "s"}
+                </button>
+              )}
             </div>
           ) : (
             filteredItems.map((it) => {
               const isBusy = busyId === it.id;
               const isTax = it.sourceKind === "tax_bill";
               const sched = it.scheduleId ? scheduleMap.get(it.scheduleId) : null;
+              const isClosedMonth = Boolean(latestClosedYm && String(it.periodYm || "") <= latestClosedYm);
+              const displayTitle =
+                isClosedMonth &&
+                (it.title === "Pinned forecast total" ||
+                  (it.effectMode === "formula" && it.title === "Forecast adjustment"))
+                  ? "Reconciled to actual bank total"
+                  : it.title === "Pinned forecast total"
+                    ? "Fixed category total override"
+                    : it.title;
               return (
                 <div
                   key={it.id}
@@ -366,11 +433,11 @@ export default function CashAdjustmentsDrawer({
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
                     <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>{it.title}</div>
+                      <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>{displayTitle}</div>
                       <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px", display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
                         <span>{it.categoryLabel}</span>
                         <span>·</span>
-                        <span>{it.periodYm}</span>
+                        <span>{formatPulseMonthYm(it.periodYm)}</span>
                         <span
                           style={{
                             padding: "1px 6px",
@@ -393,7 +460,7 @@ export default function CashAdjustmentsDrawer({
                             fontWeight: 600,
                           }}
                         >
-                          {sourceBadgeLabel(it.sourceKind)}
+                          {sourceBadgeLabel(it.sourceKind, { isClosedMonth, effectMode: it.effectMode })}
                         </span>
                         {it.supersededByRecon && (
                           <span

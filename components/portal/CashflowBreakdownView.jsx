@@ -162,6 +162,13 @@ export default function CashflowBreakdownView({
     return String(rawDc).trim().toLowerCase().includes("pass");
   }, [isIncomeMode, data?.directCostsMode, keyData]);
 
+  const isTransfersTaxMode = useMemo(() => {
+    if (data?.isTransfersMode) return true;
+    const rawTaxMethod =
+      keyData?.outgoingsMeta?.taxPaymentMethod || keyData?.taxPaymentMethod || "";
+    return String(rawTaxMethod).trim().toLowerCase().includes("transfer");
+  }, [data?.isTransfersMode, keyData]);
+
   const cashCategories = useMemo(() => {
     const cats = [
       { id: "cashConfInc", name: "Confirmed cash incoming" },
@@ -175,11 +182,11 @@ export default function CashflowBreakdownView({
     }
     cats.push(
       { id: "cashOutgoings", name: "Other expenses" },
-      { id: "cashTaxes", name: "Tax payments" },
+      { id: "cashTaxes", name: isTransfersTaxMode ? "Tax transfers" : "Tax payments" },
       { id: "cashOther", name: "Other cash movements" }
     );
     return cats;
-  }, [isPassThrough]);
+  }, [isPassThrough, isTransfersTaxMode]);
 
   // Determine initial month: closest to current calendar date
   const defaultMonthIdx = useMemo(() => {

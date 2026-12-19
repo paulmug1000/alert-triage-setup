@@ -4,6 +4,52 @@ import CashAdjustmentsDrawer from "./CashAdjustmentsDrawer";
 import ActualTaxBillModal from "../ActualTaxBillModal";
 import CashBankBreakdownModal from "../CashBankBreakdownModal";
 import { broadcastClientDataChanged } from "../../utils/clientDataSync";
+import { formatPulseMonthYm } from "../../utils/cashflowHorizonAndBasisHelper";
+
+function getCurrentAndPrevYm() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth() + 1;
+  const currentYm = `${y}-${String(m).padStart(2, "0")}`;
+  const py = m === 1 ? y - 1 : y;
+  const pm = m === 1 ? 12 : m - 1;
+  const prevYm = `${py}-${String(pm).padStart(2, "0")}`;
+  return { currentYm, prevYm };
+}
+
+function hasActualEntryForMonth(info, bankBreakdownsByMonth, mk) {
+  if (!mk) return false;
+  if (info?.hasActualValue) return true;
+  if (info?.numericValue !== null && info?.numericValue !== undefined && info?.numericValue !== "") {
+    return true;
+  }
+  if (info?.formattedValue && String(info.formattedValue).trim() !== "") {
+    return true;
+  }
+  return Boolean(
+    Array.isArray(bankBreakdownsByMonth?.[mk]?.accounts) &&
+      bankBreakdownsByMonth[mk].accounts.length > 0
+  );
+}
+
+function resolveLatestClosedYm(actualClosingByMonth = {}, bankBreakdownsByMonth = {}) {
+  const { currentYm } = getCurrentAndPrevYm();
+  const keys = Array.from(
+    new Set([
+      ...Object.keys(actualClosingByMonth || {}),
+      ...Object.keys(bankBreakdownsByMonth || {}),
+    ])
+  )
+    .filter((mk) => /^\d{4}-\d{2}$/.test(mk) && mk <= currentYm)
+    .sort()
+    .reverse();
+  for (const mk of keys) {
+    if (hasActualEntryForMonth(actualClosingByMonth?.[mk], bankBreakdownsByMonth, mk)) {
+      return mk;
+    }
+  }
+  return "";
+}
 
 const CashRoleExtensions = forwardRef(function CashRoleExtensions(
   {
@@ -31,8 +77,10 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
     bankBreakdownsByMonth: {},
     configuredBankAccounts: [],
     actualClosingByMonth: {},
+    latestClosedYm: "",
     taxPaymentMethod: "Standard",
     horizonMonths: [],
+    cashReserveConfig: { mode: "none", value: 0 },
   });
   const [loading, setLoading] = useState(false);
 
@@ -42,6 +90,11 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
   const [bankModalState, setBankModalState] = useState({ isOpen: false, monthKey: "", monthLabel: "" });
   const [bankSaving, setBankSaving] = useState(false);
   const [bankError, setBankError] = useState("");
+  const [reserveModalOpen, setReserveModalOpen] = useState(false);
+  const [reserveModeDraft, setReserveModeDraft] = useState("none");
+  const [reserveValueDraft, setReserveValueDraft] = useState("");
+  const [reserveSaving, setReserveSaving] = useState(false);
+  const [reserveError, setReserveError] = useState("");
 
   const loadMeta = useCallback(async () => {
     if (!canManageCash || (!clientId && !clientName)) return;
@@ -63,8 +116,13 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
             ? json.configuredBankAccounts
             : [],
           actualClosingByMonth: json.actualClosingByMonth || {},
+          latestClosedYm: resolveLatestClosedYm(
+            json.actualClosingByMonth || {},
+            json.bankBreakdownsByMonth || {}
+          ),
           taxPaymentMethod: json.taxPaymentMethod || "Standard",
           horizonMonths: Array.isArray(json.horizonMonths) ? json.horizonMonths : [],
+          cashReserveConfig: json.cashReserveConfig || { mode: "none", value: 0 },
         };
         setMeta(nextMeta);
         onMetaLoaded?.(nextMeta);
@@ -148,21 +206,41 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
 
   const openBankBreakdown = useCallback(
     (monthKey = "", monthLabel = "") => {
+      const { currentYm, prevYm } = getCurrentAndPrevYm();
+      const validExplicit = /^\d{4}-\d{2}$/.test(String(monthKey || "").trim())
+        ? String(monthKey).trim()
+        : "";
+      const latestClosed = resolveLatestClosedYm(
+        meta.actualClosingByMonth,
+        meta.bankBreakdownsByMonth
+      );
+      const flaggedPrev = Object.keys(meta.actualClosingByMonth || {}).find(
+        (mk) => /^\d{4}-\d{2}$/.test(mk) && meta.actualClosingByMonth[mk]?.isPreviousMonth
+      );
       const fallbackMk =
-        monthKey ||
-        Object.keys(meta.actualClosingByMonth || {}).sort().reverse()[0] ||
-        meta.horizonMonths?.[0]?.ym ||
-        "";
-      const info = meta.actualClosingByMonth?.[fallbackMk];
+        validExplicit ||
+        latestClosed ||
+        flaggedPrev ||
+        (meta.actualClosingByMonth?.[prevYm] ? prevYm : "") ||
+        (meta.actualClosingByMonth?.[currentYm] ? currentYm : "") ||
+        prevYm;
       setBankError("");
       setBankModalState({
         isOpen: true,
         monthKey: fallbackMk,
-        monthLabel: monthLabel || info?.monthLabel || fallbackMk,
+        monthLabel: formatPulseMonthYm(fallbackMk || monthLabel),
       });
     },
-    [meta.actualClosingByMonth, meta.horizonMonths]
+    [meta.actualClosingByMonth, meta.bankBreakdownsByMonth]
   );
+
+  const openReserveSettings = useCallback(() => {
+    const cfg = meta.cashReserveConfig || { mode: "none", value: 0 };
+    setReserveModeDraft(cfg.mode || "none");
+    setReserveValueDraft(cfg.value > 0 ? String(cfg.value) : "");
+    setReserveError("");
+    setReserveModalOpen(true);
+  }, [meta.cashReserveConfig]);
 
   useImperativeHandle(
     ref,
@@ -173,12 +251,17 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
       openEditItem,
       openTaxBillForMonth,
       openBankBreakdown,
-      activeCount: meta.items.filter((i) => i.isActive !== false).length,
+      openReserveSettings,
+      activeCount: meta.items.filter(
+        (i) =>
+          i.isActive !== false &&
+          (!meta.latestClosedYm || String(i.periodYm || "") > meta.latestClosedYm)
+      ).length,
       loading,
       items: meta.items,
       schemaReady: meta.schemaReady,
     }),
-    [loadMeta, openAddAdjustment, openEditItem, openTaxBillForMonth, openBankBreakdown, meta.items, meta.schemaReady, loading]
+    [loadMeta, openAddAdjustment, openEditItem, openTaxBillForMonth, openBankBreakdown, openReserveSettings, meta.items, meta.latestClosedYm, meta.schemaReady, loading]
   );
 
   if (!canManageCash) return null;
@@ -255,6 +338,55 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
     }
   };
 
+  const handleSaveReserveSettings = async (e) => {
+    e?.preventDefault();
+    setReserveSaving(true);
+    setReserveError("");
+    try {
+      const valNum = reserveModeDraft === "none" ? 0 : Number(reserveValueDraft);
+      if (reserveModeDraft !== "none" && (!Number.isFinite(valNum) || valNum <= 0)) {
+        throw new Error("Enter a positive reserve value.");
+      }
+      const resp = await fetch("/api/pma/cash-adjustments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "save_treasury_settings",
+          clientId,
+          clientName,
+          cashReserveConfig: {
+            mode: reserveModeDraft,
+            value: reserveModeDraft === "none" ? 0 : valNum,
+          },
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json.success) {
+        throw new Error(json.error || "Failed to save reserve target.");
+      }
+      if (json.cashReserveConfig) {
+        setMeta((prev) => {
+          const next = { ...prev, cashReserveConfig: json.cashReserveConfig };
+          onMetaLoaded?.(next);
+          return next;
+        });
+      }
+      broadcastClientDataChanged({
+        clientId,
+        clientName,
+        scopes: ["cash"],
+        source: "cash_reserve_config",
+      });
+      setReserveModalOpen(false);
+      await loadMeta();
+      onRefresh?.();
+    } catch (err) {
+      setReserveError(err?.message || "Failed to save reserve target.");
+    } finally {
+      setReserveSaving(false);
+    }
+  };
+
   const handleAnySaved = async () => {
     await loadMeta();
     onRefresh?.();
@@ -263,6 +395,30 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
   const currentBankInfo = bankModalState.monthKey
     ? meta.actualClosingByMonth?.[bankModalState.monthKey] || null
     : null;
+  const { currentYm: bankCurrentYm } = getCurrentAndPrevYm();
+  const availableBankMonths = Array.from(
+    new Set([
+      ...Object.keys(meta.actualClosingByMonth || {}),
+      ...(meta.horizonMonths || []).map((m) => m?.ym || ""),
+    ])
+  )
+    .filter((mk) => {
+      if (!/^\d{4}-\d{2}$/.test(mk)) return false;
+      return (
+        mk <= bankCurrentYm ||
+        hasActualEntryForMonth(meta.actualClosingByMonth?.[mk], meta.bankBreakdownsByMonth, mk)
+      );
+    })
+    .sort()
+    .map((mk) => ({
+      monthKey: mk,
+      monthLabel: formatPulseMonthYm(mk),
+      hasActualValue: hasActualEntryForMonth(
+        meta.actualClosingByMonth?.[mk],
+        meta.bankBreakdownsByMonth,
+        mk
+      ),
+    }));
 
   return (
     <>
@@ -273,6 +429,7 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
         clientName={clientName}
         currencySymbol={currencySymbol}
         schemaReady={meta.schemaReady}
+        latestClosedYm={meta.latestClosedYm || ""}
         items={meta.items}
         schedules={meta.schedules}
         onAdd={() => {
@@ -332,6 +489,8 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
         isOpen={bankModalState.isOpen}
         monthLabel={bankModalState.monthLabel}
         monthKey={bankModalState.monthKey}
+        availableMonths={availableBankMonths}
+        onSelectMonth={(mk) => openBankBreakdown(mk)}
         isSysAdmin={Boolean(user?.isAdmin || user?.role === "Admin")}
         currencySymbol={currencySymbol}
         configuredBankAccounts={meta.configuredBankAccounts}
@@ -344,6 +503,127 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
         onClear={handleClearBankBreakdown}
         onClose={() => setBankModalState({ isOpen: false, monthKey: "", monthLabel: "" })}
       />
+
+      {reserveModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Minimum cash reserve target"
+          onClick={() => !reserveSaving && setReserveModalOpen(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.5)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 10000,
+            padding: "16px",
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: "#ffffff",
+              borderRadius: "12px",
+              padding: "20px 22px",
+              width: "100%",
+              maxWidth: "400px",
+              boxShadow: "0 18px 40px rgba(15, 23, 42, 0.22)",
+            }}
+          >
+            <h3 style={{ margin: "0 0 12px", fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+              Minimum cash reserve target
+            </h3>
+            <form onSubmit={handleSaveReserveSettings} style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "4px" }}>
+                  Reserve rule
+                </label>
+                <select
+                  value={reserveModeDraft}
+                  onChange={(e) => setReserveModeDraft(e.target.value)}
+                  style={{
+                    width: "100%",
+                    padding: "7px 10px",
+                    fontSize: "13px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                  }}
+                >
+                  <option value="none">No reserve line</option>
+                  <option value="fixed">Fixed cash buffer ({currencySymbol})</option>
+                  <option value="months_of_overheads">Multiple of monthly outgoings</option>
+                </select>
+              </div>
+              {reserveModeDraft !== "none" && (
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "4px" }}>
+                    {reserveModeDraft === "fixed" ? `Minimum buffer (${currencySymbol})` : "Multiple of monthly outgoings (months)"}
+                  </label>
+                  <input
+                    type="number"
+                    step={reserveModeDraft === "fixed" ? "100" : "0.1"}
+                    min="0"
+                    value={reserveValueDraft}
+                    onChange={(e) => setReserveValueDraft(e.target.value)}
+                    placeholder={reserveModeDraft === "fixed" ? "75000" : "2.0"}
+                    style={{
+                      width: "100%",
+                      boxSizing: "border-box",
+                      padding: "7px 10px",
+                      fontSize: "13px",
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5e1",
+                    }}
+                  />
+                </div>
+              )}
+              {reserveError && (
+                <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12px" }}>
+                  {reserveError}
+                </div>
+              )}
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "4px" }}>
+                <button
+                  type="button"
+                  disabled={reserveSaving}
+                  onClick={() => setReserveModalOpen(false)}
+                  style={{
+                    padding: "6px 12px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    background: "#f8fafc",
+                    color: "#334155",
+                    fontSize: "12.5px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={reserveSaving}
+                  style={{
+                    padding: "6px 14px",
+                    borderRadius: "6px",
+                    border: "none",
+                    background: reserveSaving ? "#94a3b8" : "#0047AB",
+                    color: "#ffffff",
+                    fontSize: "12.5px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  {reserveSaving ? "Saving..." : "Save target"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </>
   );
 });

@@ -4425,7 +4425,14 @@ export function buildDeepDiveData({
   };
 
   if (cashFlatTitles[ddType]) {
-    const displayTitle = cashFlatTitles[ddType];
+    const isTransfersTax = String(
+      keyData?.outgoingsMeta?.taxPaymentMethod || keyData?.taxPaymentMethod || ""
+    )
+      .trim()
+      .toLowerCase()
+      .includes("transfer");
+    const displayTitle =
+      ddType === "cashTaxes" && isTransfersTax ? "Tax transfers" : cashFlatTitles[ddType];
     const sections = [];
 
     if (flatBreakdown && (Array.isArray(flatBreakdown.baseItems) || Math.abs(Number(flatBreakdown.adjTotal) || 0) > 0.01)) {

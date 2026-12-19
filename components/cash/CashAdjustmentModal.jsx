@@ -3,6 +3,7 @@ import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { broadcastClientDataChanged } from "../../utils/clientDataSync";
+import { formatPulseMonthYm } from "../../utils/cashflowHorizonAndBasisHelper";
 
 const CASH_CATEGORIES = [
   { targetRowKey: "cash_incoming_adjustment", categoryKey: "cashConfInflow", label: "Cash incoming", defaultDirection: "inflow" },
@@ -121,12 +122,12 @@ export default function CashAdjustmentModal({
     for (const m of horizonMonths || []) {
       const ym = m?.ym || m?.monthKey || "";
       if (/^\d{4}-\d{2}$/.test(ym) && !map.has(ym)) {
-        map.set(ym, m?.label || m?.monthLabel || ym);
+        map.set(ym, formatPulseMonthYm(ym));
       }
     }
     const ensureYm = (ym) => {
       if (/^\d{4}-\d{2}$/.test(ym || "") && !map.has(ym)) {
-        map.set(ym, ym);
+        map.set(ym, formatPulseMonthYm(ym));
       }
     };
     ensureYm(initialMonthKey);
@@ -520,7 +521,7 @@ export default function CashAdjustmentModal({
                     >
                       {monthOptions.map((m) => (
                         <option key={m.ym} value={m.ym}>
-                          {m.label} ({m.ym})
+                          {m.label}
                         </option>
                       ))}
                     </select>
@@ -533,7 +534,7 @@ export default function CashAdjustmentModal({
                       style={inputStyle}
                     >
                       <option value="delta">Offset forecast (+/-)</option>
-                      <option value="pin_total">Pin category total</option>
+                      <option value="pin_total">Override category total</option>
                     </select>
                   </div>
                 </div>
@@ -600,7 +601,7 @@ export default function CashAdjustmentModal({
                     <select value={fromYm} onChange={(e) => setFromYm(e.target.value)} style={inputStyle}>
                       {monthOptions.map((m) => (
                         <option key={m.ym} value={m.ym}>
-                          {m.label} ({m.ym})
+                          {m.label}
                         </option>
                       ))}
                     </select>
@@ -610,7 +611,7 @@ export default function CashAdjustmentModal({
                     <select value={toYm} onChange={(e) => setToYm(e.target.value)} style={inputStyle}>
                       {monthOptions.map((m) => (
                         <option key={m.ym} value={m.ym}>
-                          {m.label} ({m.ym})
+                          {m.label}
                         </option>
                       ))}
                     </select>
@@ -658,10 +659,10 @@ export default function CashAdjustmentModal({
                 >
                   <div style={{ fontWeight: 600, color: "#0f172a" }}>Paired two-month preview</div>
                   <div>
-                    {fromYm}: <strong>{fmtSigned(shiftPreviewFrom, currencySymbol)}</strong>
+                    {formatPulseMonthYm(fromYm)}: <strong>{fmtSigned(shiftPreviewFrom, currencySymbol)}</strong>
                   </div>
                   <div>
-                    {toYm}: <strong>{fmtSigned(shiftPreviewTo, currencySymbol)}</strong>
+                    {formatPulseMonthYm(toYm)}: <strong>{fmtSigned(shiftPreviewTo, currencySymbol)}</strong>
                   </div>
                   <div style={{ color: "#64748b" }}>
                     Net horizon impact: <strong>{currencySymbol}0</strong>

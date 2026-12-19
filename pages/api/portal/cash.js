@@ -15,6 +15,13 @@ import {
 import { buildPortalTaxBillMetaByMonth } from "../../../services/taxBillsService.js";
 import { buildPortalAdjustmentItemsByMonth } from "../../../services/cashAdjustmentsService.js";
 import { loadUnscheduledCashJobsSummary } from "../../../services/customerPaymentStatsService.js";
+import { getClientCashBankBreakdowns } from "../../../services/cashBankBreakdownService.js";
+import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
+import { fetchAllPagedRows } from "../../../services/supabaseClient.js";
+import {
+  normalizeCashReserveConfig,
+  summarizeBankAccountsByRole,
+} from "../../../utils/cashflowHorizonAndBasisHelper.js";
 import {
   buildFinancialSheetRowData,
   canUseRelationalFinancialViewReads,
@@ -188,16 +195,114 @@ export async function buildPortalCashPayload({
   let taxBillMetaByMonth = {};
   let adjustmentItemsByMonth = {};
   let unscheduledJobsWarning = null;
+  let treasuryMeta = null;
   if (sbCtx?.clientId && isSupabaseConfigured()) {
     const sbAdmin = getSupabaseAdmin();
-    const [tbMeta, adjItems, unschWarn] = await Promise.all([
+    const [tbMeta, adjItems, unschWarn, tkiInfo, bankBd, hpPipeRes] = await Promise.all([
       buildPortalTaxBillMetaByMonth(sbAdmin, sbCtx.clientId).catch(() => ({})),
       buildPortalAdjustmentItemsByMonth(sbAdmin, sbCtx.clientId).catch(() => ({})),
       loadUnscheduledCashJobsSummary(sbAdmin, sbCtx.clientId).catch(() => null),
+      loadTenantKeyInfo(sbCtx.clientId, { supabase: sbAdmin }).catch(() => null),
+      sbCtx.clientName
+        ? getClientCashBankBreakdowns(sbCtx.clientName).catch(() => null)
+        : Promise.resolve(null),
+      Promise.all([
+        fetchAllPagedRows(() =>
+          sbAdmin
+            .from("pulse_jobs")
+            .select("id, tab_type, likelihood_pct, copied_to_confirmed, vat_applicable")
+            .eq("client_id", sbCtx.clientId)
+            .eq("tab_type", "pipeline")
+            .order("id", { ascending: true })
+        ),
+        fetchAllPagedRows(() =>
+          sbAdmin
+            .from("pulse_job_invoices")
+            .select("id, job_id, amount, send_date, days_to_pay, status")
+            .eq("client_id", sbCtx.clientId)
+            .order("id", { ascending: true })
+        ),
+        fetchAllPagedRows(() =>
+          sbAdmin
+            .from("pulse_job_expenses")
+            .select("id, job_id, amount, received_date, days_to_pay, vat_applicable, status")
+            .eq("client_id", sbCtx.clientId)
+            .order("id", { ascending: true })
+        ),
+      ]).catch(() => null),
     ]);
     taxBillMetaByMonth = tbMeta || {};
     adjustmentItemsByMonth = adjItems || {};
     unscheduledJobsWarning = unschWarn && unschWarn.totalCount > 0 ? unschWarn : null;
+
+    const cashReserveConfig = normalizeCashReserveConfig(tkiInfo?.key_info_extra?.cashReserveConfig);
+    const configuredBanks = Array.isArray(tkiInfo?.bank_account_details) ? tkiInfo.bank_account_details : [];
+    const bdMonths = bankBd?.months && typeof bankBd.months === "object" ? Object.keys(bankBd.months).sort() : [];
+    const latestBdYm = bdMonths.length > 0 ? bdMonths[bdMonths.length - 1] : "";
+    const latestBdAccounts = latestBdYm ? (bankBd.months[latestBdYm]?.accounts || []) : [];
+    const potStats = summarizeBankAccountsByRole(latestBdAccounts, configuredBanks);
+    const vatRate = Number.isFinite(Number(tkiInfo?.vat_rate)) ? Number(tkiInfo.vat_rate) : 0.2;
+    const defaultDays = Number.isFinite(Number(tkiInfo?.default_days_to_pay)) ? Number(tkiInfo.default_days_to_pay) : 30;
+    const highConfidencePipelineByYm = Object.create(null);
+    if (Array.isArray(hpPipeRes)) {
+      const [jobsR, invsR, expsR] = hpPipeRes;
+      const hpJobs = new Map();
+      for (const j of jobsR?.data || []) {
+        if (String(j?.copied_to_confirmed || "").trim().toLowerCase() === "yes") continue;
+        const lik = Number(j?.likelihood_pct);
+        if (!Number.isFinite(lik)) continue;
+        const frac = lik > 1 ? lik / 100 : lik;
+        if (frac >= 0.75 - 1e-6) {
+          hpJobs.set(j.id, j);
+        }
+      }
+      const addDaysYm = (rawDate, days) => {
+        const s = String(rawDate || "").trim();
+        if (!s) return "";
+        const parsed = Date.parse(s);
+        if (!Number.isFinite(parsed)) return "";
+        const d = new Date(parsed + Math.max(0, Math.round(Number(days) || 0)) * 86_400_000);
+        return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+      };
+      for (const inv of invsR?.data || []) {
+        const j = hpJobs.get(inv?.job_id);
+        if (!j) continue;
+        const amt = Number(inv?.amount) || 0;
+        if (amt <= 0) continue;
+        const ym = addDaysYm(inv.send_date, inv.days_to_pay ?? defaultDays);
+        if (!ym) continue;
+        const vatMult = String(j.vat_applicable || "").trim().toLowerCase() === "yes" ? 1 + vatRate : 1;
+        const gross = Math.round(amt * vatMult * 100) / 100;
+        if (!highConfidencePipelineByYm[ym]) {
+          highConfidencePipelineByYm[ym] = { cashIn: 0, directCostsOut: 0, netDelta: 0 };
+        }
+        highConfidencePipelineByYm[ym].cashIn = Math.round((highConfidencePipelineByYm[ym].cashIn + gross) * 100) / 100;
+        highConfidencePipelineByYm[ym].netDelta = Math.round((highConfidencePipelineByYm[ym].cashIn + highConfidencePipelineByYm[ym].directCostsOut) * 100) / 100;
+      }
+      for (const exp of expsR?.data || []) {
+        const j = hpJobs.get(exp?.job_id);
+        if (!j) continue;
+        const amt = Number(exp?.amount) || 0;
+        if (amt <= 0) continue;
+        const ym = addDaysYm(exp.received_date, exp.days_to_pay ?? defaultDays);
+        if (!ym) continue;
+        const vatMult = String(exp.vat_applicable || "").trim().toLowerCase() === "yes" ? 1 + vatRate : 1;
+        const grossOut = -Math.round(amt * vatMult * 100) / 100;
+        if (!highConfidencePipelineByYm[ym]) {
+          highConfidencePipelineByYm[ym] = { cashIn: 0, directCostsOut: 0, netDelta: 0 };
+        }
+        highConfidencePipelineByYm[ym].directCostsOut = Math.round((highConfidencePipelineByYm[ym].directCostsOut + grossOut) * 100) / 100;
+        highConfidencePipelineByYm[ym].netDelta = Math.round((highConfidencePipelineByYm[ym].cashIn + highConfidencePipelineByYm[ym].directCostsOut) * 100) / 100;
+      }
+    }
+    treasuryMeta = {
+      cashReserveConfig,
+      bankPotSummary: {
+        latestPeriodYm: latestBdYm,
+        ...potStats,
+      },
+      highConfidencePipelineByYm,
+    };
   }
 
   if (useRel && sbCtx?.clientId) {
@@ -219,8 +324,12 @@ export async function buildPortalCashPayload({
           taxBillMetaByMonth,
           adjustmentItemsByMonth,
         });
-        return cashPayload && unscheduledJobsWarning
-          ? { ...cashPayload, unscheduledJobsWarning }
+        return cashPayload
+          ? {
+              ...cashPayload,
+              ...(unscheduledJobsWarning ? { unscheduledJobsWarning } : {}),
+              ...(treasuryMeta ? { treasuryMeta } : {}),
+            }
           : cashPayload;
       }
       usedRel = true;
@@ -431,7 +540,7 @@ export async function buildPortalCashPayload({
   const includingPipelineRows = parseTableSection(43, 75);
 
   return {
-    _horizonV: 2,
+    _horizonV: 4,
     _cachedAt: new Date().toISOString(),
     fyCount: Math.max(horizonFyCount, Math.ceil(monthCols.length / 12) || 3),
     currentMonth: monthCols[currentMonthIdx]?.monthStr || "Current Month",
@@ -450,6 +559,7 @@ export async function buildPortalCashPayload({
     taxBillMetaByMonth,
     adjustmentItemsByMonth,
     ...(unscheduledJobsWarning ? { unscheduledJobsWarning } : {}),
+    ...(treasuryMeta ? { treasuryMeta } : {}),
   };
 }
 
@@ -524,7 +634,7 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: CASH_CACHE_TTL_SECS,
       redisTtlSecs: CASH_REDIS_TTL_SECS,
-      isValidPayload: (p) => Boolean(p && p._horizonV === 2 && (p._notFound || (Array.isArray(p.allMonths) && p.directCostsMode))),
+      isValidPayload: (p) => Boolean(p && p._horizonV === 4 && (p._notFound || (Array.isArray(p.allMonths) && p.directCostsMode))),
       fetchFreshFn: async () =>
         buildPortalCashPayload({
           sheets,

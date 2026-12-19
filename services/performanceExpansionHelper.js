@@ -3540,12 +3540,9 @@ export function buildCashflowExpansionNodes({
         children: [],
       }));
     if (hasNonZero(adjMonthly, 0.01)) {
-      const firstNote = typeof getNote === "function"
-        ? rollingMonths.map((_, m) => getNote(m)).find((x) => Boolean(x)) || ""
-        : "";
       nodes.push({
         key: `${prefix}:adj`,
-        label: firstNote ? `Manual adjustment (${firstNote})` : "Manual adjustment",
+        label: "Manual adjustment",
         depth: 1,
         monthlyValues: adjMonthly,
         totalValue: round2(sumArr(adjMonthly)),

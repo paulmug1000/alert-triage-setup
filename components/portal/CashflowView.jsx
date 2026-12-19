@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import { CashflowSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
@@ -31,7 +32,29 @@ import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { readPortalSearchParams, syncPortalViewParams, parseBoolParam } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 import { computePortalCashflowKpis } from "../../utils/portalKeyDataKpis";
+import {
+  buildAvailableCashHorizons,
+  sliceCashDataForHorizon,
+  computeCashBasisSeries,
+  resolveEffectiveCashReserveAmount,
+  formatCashReserveBasisText,
+  formatPulseDateDmy,
+  formatPulseMonthYm,
+  resolveEffectiveBasisKey,
+  parseBasisKeyToScenarioState,
+  CASH_HORIZON_DEFAULT,
+  CASH_BASIS_DEFAULT,
+  CASH_SCENARIO_OPTIONS,
+  CASH_PIPELINE_BASIS_OPTIONS,
+} from "../../utils/cashflowHorizonAndBasisHelper";
+import {
+  extractSandboxCandidateInvoices,
+  applyWhatIfSandboxToMonthly,
+  applyWhatIfSandboxToWeekly,
+} from "../../utils/cashWhatIfSandboxHelper";
 import CashRoleExtensions from "../cash/CashRoleExtensions";
+import WeeklyCashflowView, { WeeklyKpiStrip } from "../cash/WeeklyCashflowView";
+import CashWhatIfSandboxBar from "../cash/CashWhatIfSandboxBar";
 
 export default function CashflowView({
   user = null,
@@ -48,6 +71,7 @@ export default function CashflowView({
   showExpansionBreakdowns = true,
   showKpis = true,
   surface = "portal",
+  pmaHeaderActionsEl = null,
 }) {
   const canManageCash = Boolean(
     user &&
@@ -55,13 +79,23 @@ export default function CashflowView({
       (user.isAdmin || user.role === "Admin" || user.role === "ClientManager")
   );
   const roleExtRef = useRef(null);
+  const chartContainerRef = useRef(null);
+  const [chartBoxSize, setChartBoxSize] = useState({ width: 0, height: 0 });
   const [managerMeta, setManagerMeta] = useState(null);
   const activeAdjCount = managerMeta?.items
-    ? managerMeta.items.filter((i) => i.isActive !== false).length
+    ? managerMeta.items.filter(
+        (i) =>
+          i.isActive !== false &&
+          (!managerMeta.latestClosedYm || String(i.periodYm || "") > managerMeta.latestClosedYm)
+      ).length
     : 0;
 
   const resolveAdjustmentItems = (mIdx, ddType, sectionKey) => {
-    const mk = data?.rollingMonthKeys?.[mIdx] || data?.allMonthKeys?.[mIdx] || "";
+    const srcMonthKeys =
+      horizonKey === CASH_HORIZON_DEFAULT
+        ? data?.rollingMonthKeys
+        : sliceCashDataForHorizon(data, horizonKey)?.rollingMonthKeys;
+    const mk = srcMonthKeys?.[mIdx] || data?.rollingMonthKeys?.[mIdx] || data?.allMonthKeys?.[mIdx] || "";
     if (!mk || !ddType) return null;
     const rawList = data?.adjustmentItemsByMonth?.[mk]?.[ddType];
     if (!Array.isArray(rawList) || rawList.length === 0) return null;
@@ -80,8 +114,23 @@ export default function CashflowView({
   const [exclOpen, setExclOpen] = useState(false);
   const [inclOpen, setInclOpen] = useState(false);
   const [unscheduledOpen, setUnscheduledOpen] = useState(false);
+  const [subTab, setSubTab] = useState("monthly");
+  const [horizonKey, setHorizonKey] = useState(CASH_HORIZON_DEFAULT);
+  const [scenarioKey, setScenarioKey] = useState("excl_pipeline");
+  const [pipelineSubKey, setPipelineSubKey] = useState("weighted");
+  const basisKey = resolveEffectiveBasisKey(scenarioKey, pipelineSubKey);
+  const [weeklyData, setWeeklyData] = useState(null);
+  const [weeklyLoading, setWeeklyLoading] = useState(false);
+  const [weeklyError, setWeeklyError] = useState("");
+  const [weeklyRefreshTick, setWeeklyRefreshTick] = useState(0);
+  const [sandboxOpen, setSandboxOpen] = useState(false);
+  const [invoiceShiftsById, setInvoiceShiftsById] = useState({});
+  const [customPeriodKey, setCustomPeriodKey] = useState("");
+  const [customAmountInput, setCustomAmountInput] = useState("");
   const [activePopover, setActivePopover] = useState(null);
   const [hoveredPoint, setHoveredPoint] = useState(null);
+  const [reserveHoverPos, setReserveHoverPos] = useState(null);
+  const downloadCsvRef = useRef(null);
   const [expandedRows, setExpandedRows] = useState({});
   const [expandedSubNodes, setExpandedSubNodes] = useState({});
   const { openNotes, getEntitySummary } = usePulseNotes();
@@ -97,7 +146,69 @@ export default function CashflowView({
   useEffect(() => {
     setExpandedRows({});
     setExpandedSubNodes({});
+    setInvoiceShiftsById({});
+    setCustomPeriodKey("");
+    setCustomAmountInput("");
   }, [clientName]);
+
+  useEffect(() => {
+    if (!clientId && !clientName) {
+      setWeeklyData(null);
+      setWeeklyError("");
+      return;
+    }
+    let cancelled = false;
+    setWeeklyLoading(true);
+    setWeeklyError("");
+    const qs = new URLSearchParams();
+    if (clientId) qs.set("clientId", clientId);
+    if (clientName) qs.set("clientName", clientName);
+    fetch(`/api/portal/cash-weekly?${qs.toString()}`)
+      .then(async (resp) => {
+        const json = await resp.json().catch(() => ({}));
+        if (!resp.ok || !json.success) {
+          throw new Error(json.error || "Unable to load 13-week cashflow.");
+        }
+        return json.data || null;
+      })
+      .then((payload) => {
+        if (!cancelled) setWeeklyData(payload);
+      })
+      .catch((err) => {
+        if (!cancelled) setWeeklyError(err?.message || "Unable to load 13-week cashflow.");
+      })
+      .finally(() => {
+        if (!cancelled) setWeeklyLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [clientId, clientName, weeklyRefreshTick, data?._cachedAt]);
+
+  const hasCashData = Boolean(data);
+  useEffect(() => {
+    const el = chartContainerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      const w = Math.round(rect.width || 0);
+      const h = Math.round(rect.height || 0);
+      if (w > 0 && h > 0) {
+        setChartBoxSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [subTab, horizonKey, hasCashData]);
+
+  const handleRefreshAll = () => {
+    setWeeklyRefreshTick((t) => t + 1);
+    onRefresh?.();
+  };
+
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
   const [urlHydratedKey, setUrlHydratedKey] = useState("");
@@ -108,6 +219,18 @@ export default function CashflowView({
     const sp = readPortalSearchParams();
     setExclOpen(parseBoolParam(sp.get("excl")));
     setInclOpen(parseBoolParam(sp.get("incl")));
+    const rawSubTab = String(sp.get("subtab") || "").trim().toLowerCase();
+    if (rawSubTab === "weekly" || rawSubTab === "monthly") setSubTab(rawSubTab);
+    const rawHorizon = String(sp.get("horizon") || "").trim().toLowerCase();
+    if (rawHorizon === "7m" || rawHorizon === "13m" || /^fy[1-5]$/.test(rawHorizon)) {
+      setHorizonKey(rawHorizon);
+    }
+    const rawBasis = String(sp.get("basis") || "").trim().toLowerCase();
+    if (rawBasis) {
+      const parsed = parseBasisKeyToScenarioState(rawBasis);
+      setScenarioKey(parsed.scenarioKey);
+      setPipelineSubKey(parsed.pipelineSubKey);
+    }
     setUrlHydratedKey(hydrateKey);
   }, [dataReady, urlHydratedKey, hydrateKey]);
 
@@ -116,8 +239,11 @@ export default function CashflowView({
     syncPortalViewParams("cash", {
       excl: exclOpen ? "1" : null,
       incl: inclOpen ? "1" : null,
+      subtab: subTab === "weekly" ? "weekly" : null,
+      horizon: horizonKey !== CASH_HORIZON_DEFAULT ? horizonKey : null,
+      basis: basisKey !== CASH_BASIS_DEFAULT ? basisKey : null,
     });
-  }, [dataReady, urlHydratedKey, hydrateKey, exclOpen, inclOpen]);
+  }, [dataReady, urlHydratedKey, hydrateKey, exclOpen, inclOpen, subTab, horizonKey, basisKey]);
 
   useEffect(() => {
     if (activePopover?.isOpen && activePopover._clickParams && keyData) {
@@ -154,7 +280,7 @@ export default function CashflowView({
       });
       setActivePopover((prev) => prev ? {
         ...prev,
-        title: ddData.title,
+        title: p.ddType === "cashTaxes" ? taxRowLabelTop : ddData.title,
         period: ddData.period,
         total: ddData.total,
         items: ddData.items || [],
@@ -173,17 +299,141 @@ export default function CashflowView({
 
 
 
+  const isTransfersTaxModeTop = Boolean(
+    data?.isTransfersMode ||
+      String(keyData?.outgoingsMeta?.taxPaymentMethod || keyData?.taxPaymentMethod || "")
+        .trim()
+        .toLowerCase()
+        .includes("transfer")
+  );
+  const taxRowLabelTop = isTransfersTaxModeTop ? "Tax transfers" : "Tax payments";
+
+  const renderUtilityIcons = (canExportCsv = true) => (
+    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+      <PulseCompareTrigger variant="toolbar" />
+      {(() => {
+        const noteKey = buildScreenNoteKey("cash");
+        const noteSum = getEntitySummary(noteKey);
+        return (
+          <PulseNoteTrigger
+            variant="toolbar"
+            count={noteSum?.count || 0}
+            openNotifyCount={noteSum?.openNotifyCount || 0}
+            unreadReplyCount={noteSum?.unreadReplyCount || 0}
+            latestSnippet={noteSum?.latestSnippet || ""}
+            onClick={() =>
+              openNotes({
+                scopeType: "screen",
+                entityType: "cash",
+                entityKey: noteKey,
+                entityLabel: "Cashflow forecast",
+                drawerTitle: "Cashflow notes",
+                contextMeta: { subView: "cash" },
+              })
+            }
+          />
+        );
+      })()}
+      <button
+        type="button"
+        className="refresh-btn no-click-spinner"
+        onClick={handleRefreshAll}
+        disabled={isLoading}
+        title="Refresh data"
+        style={{
+          background: "transparent",
+          border: "none",
+          cursor: "pointer",
+          padding: "6px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          color: "#0047AB",
+          borderRadius: "50%",
+        }}
+      >
+        <svg
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          style={{
+            animation: isLoading ? "spin 1s linear infinite" : "none",
+          }}
+        >
+          <path d="M23 4v6h-6" />
+          <path d="M1 20v-6h6" />
+          <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        onClick={() => downloadCsvRef.current?.()}
+        disabled={!canExportCsv}
+        title="Download CSV"
+        style={{
+          background: "transparent",
+          border: "none",
+          cursor: canExportCsv ? "pointer" : "default",
+          opacity: canExportCsv ? 1 : 0.45,
+          padding: "6px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          color: "#0047AB",
+          borderRadius: "50%",
+        }}
+      >
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="7 10 12 15 17 10" />
+          <line x1="12" y1="15" x2="12" y2="3" />
+        </svg>
+      </button>
+    </div>
+  );
+
+  const pmaToolbarPortal =
+    surface === "pma" && pmaHeaderActionsEl && typeof document !== "undefined"
+      ? createPortal(renderUtilityIcons(Boolean(data)), pmaHeaderActionsEl)
+      : null;
+
   if (error && !data) {
-    return <PortalErrorCard title="Unable to load cashflow data" error={error} onRetry={onRefresh} />;
+    return (
+      <>
+        {pmaToolbarPortal}
+        <PortalErrorCard title="Unable to load cashflow data" error={error} onRetry={handleRefreshAll} />
+      </>
+    );
   }
 
   if (!data) {
-    return <CashflowSkeleton showKpis={showKpis} />;
+    return (
+      <>
+        {pmaToolbarPortal}
+        <CashflowSkeleton showKpis={showKpis} />
+      </>
+    );
   }
 
-  const rollingMonths = data.rollingMonths || [];
-  const exclRows = data.excludingPipeline || [];
-  const inclRows = data.includingPipeline || [];
+  const activeData =
+    horizonKey === CASH_HORIZON_DEFAULT ? data : sliceCashDataForHorizon(data, horizonKey);
+  const rollingMonthKeys = activeData.rollingMonthKeys || [];
+  const rollingMonths = (activeData.rollingMonths || []).map((m, i) =>
+    formatPulseMonthYm(rollingMonthKeys[i] || m)
+  );
+  const exclRows = activeData.excludingPipeline || [];
+  const inclRows = activeData.includingPipeline || [];
+  const availableHorizons = buildAvailableCashHorizons(data);
+  const bankPotSummary = data?.treasuryMeta?.bankPotSummary || null;
+  const activeReserveConfig =
+    managerMeta?.cashReserveConfig ||
+    data?.treasuryMeta?.cashReserveConfig ||
+    { mode: "none", value: 0 };
 
   const currencySymbol = propCurrencySymbol || keyData?.currencySymbol || "£";
   const thousandsSeparator = propThousandsSeparator || keyData?.thousandsSeparator || ",";
@@ -246,36 +496,73 @@ export default function CashflowView({
     });
   };
 
-  // Helper to extract adjustment note(s) for a category
+  // Helper to clean and deduplicate legacy/template cell notes
+  const cleanCashCellNoteText = (rawNote) => {
+    const str = typeof rawNote === "string" ? rawNote.trim() : "";
+    if (!str) return "";
+    const out = [];
+    const seenNorm = new Set();
+    const norm = (t) =>
+      String(t || "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim();
+    for (const rawLine of str.split(/\r?\n/)) {
+      let line = rawLine.trim();
+      if (!line) continue;
+      if (/^(?:insert amount for previous month|if transfers,\s*insert amount related to previous month)\.?$/i.test(line)) {
+        continue;
+      }
+      const noteWrap = /^\[note:\s*([\s\S]+?)\]$/i.exec(line);
+      if (noteWrap) {
+        line = noteWrap[1].trim();
+        if (!line) continue;
+      }
+      const k = norm(line);
+      if (k && !seenNorm.has(k)) {
+        seenNorm.add(k);
+        out.push(line);
+      }
+    }
+    return out.join("\n");
+  };
+
+  // Helper to extract adjustment note(s) for a category (skips orphan notes on zero/empty adjustment cells)
   const getAdjustmentNote = (rows, mIdx, metricKeys = [], labelPatterns = []) => {
     const notes = [];
     const seen = new Set();
-    const pushNote = (rawNote) => {
-      const n = typeof rawNote === "string" ? rawNote.trim() : "";
-      if (n && !seen.has(n)) {
-        seen.add(n);
-        notes.push(n);
+    const pushNote = (rowObj, mKeyStr = "") => {
+      if (!rowObj) return;
+      const isAdj = Boolean(rowObj.isAdjustment || String(mKeyStr || rowObj.metricKey || "").endsWith("_adjustment"));
+      if (isAdj) {
+        const rv = rowObj.rollingRawValues?.[mIdx];
+        const numVal = typeof rv === "number" && Number.isFinite(rv) ? rv : parseMoney(rowObj.rollingValues?.[mIdx]);
+        if (Math.abs(numVal || 0) < 0.005) return;
+      }
+      const cleaned = cleanCashCellNoteText(rowObj.rollingNotes?.[mIdx]);
+      if (cleaned && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        notes.push(cleaned);
       }
     };
     const hasSemantic = metricKeys.length > 0 && rows.some((row) => row?.metricKey && metricKeys.includes(row.metricKey));
     if (hasSemantic) {
       for (const mKey of [...metricKeys].reverse()) {
         const r = rows.find((row) => row?.metricKey === mKey);
-        const note = typeof r?.rollingNotes?.[mIdx] === "string" ? r.rollingNotes[mIdx].trim() : "";
-        if (note) {
-          pushNote(note);
-        } else if (rows === inclRows) {
+        const beforeLen = notes.length;
+        pushNote(r, mKey);
+        if (notes.length === beforeLen && rows === inclRows) {
           const exclR = exclRows.find((row) => row?.metricKey === mKey);
-          pushNote(exclR?.rollingNotes?.[mIdx]);
+          pushNote(exclR, mKey);
         }
       }
     } else {
       for (const r of findMatchingRows(rows, labelPatterns, []).slice().reverse()) {
-        pushNote(r?.rollingNotes?.[mIdx]);
+        pushNote(r);
       }
       if (notes.length === 0 && rows === inclRows) {
         for (const r of findMatchingRows(exclRows, labelPatterns, []).slice().reverse()) {
-          pushNote(r?.rollingNotes?.[mIdx]);
+          pushNote(r);
         }
       }
     }
@@ -565,7 +852,7 @@ export default function CashflowView({
     makeDetail(exclRows, "Other expenses", ["other expenses outgoing", "other expenses adjustment"], ["other_expenses_outgoing", "other_expenses_adjustment"], "cashOutgoings"),
     makeDetail(
       exclRows,
-      "Tax payments",
+      taxRowLabelTop,
       ["corporation tax", "vat"],
       ["corp_tax", "corp_tax_adjustment", "vat", "vat_adjustment"],
       "cashTaxes",
@@ -643,7 +930,7 @@ export default function CashflowView({
     makeDetail(inclRows, "Other expenses", ["other expenses outgoing", "other expenses adjustment"], ["other_expenses_outgoing", "other_expenses_adjustment"], "cashOutgoings"),
     makeDetail(
       inclRows,
-      "Tax payments",
+      taxRowLabelTop,
       ["corporation tax", "vat"],
       ["corp_tax", "corp_tax_adjustment", "vat", "vat_adjustment"],
       "cashTaxes",
@@ -929,7 +1216,7 @@ export default function CashflowView({
     setActivePopover({
       isOpen: true,
       targetRect: rect,
-      title: ddData.title,
+      title: ddType === "cashTaxes" ? taxRowLabelTop : ddData.title,
       period: ddData.period,
       total: ddData.total,
       items: ddData.items,
@@ -942,23 +1229,272 @@ export default function CashflowView({
 
   const isRowEmpty = (vals) => vals.every((v) => Math.abs(parseMoney(v)) < 0.01);
 
-  // Line chart numbers
-  const exclClosingNums = exclClosing.map(parseMoney);
-  const inclClosingNums = inclClosing.map(parseMoney);
+  // Line chart numbers + Phase 4 basis, reserve threshold & what-if sandbox
+  const baseExclClosingNums = exclClosing.map(parseMoney);
+  const baseInclClosingNums = inclClosing.map(parseMoney);
 
-  const allNums = [...exclClosingNums, ...inclClosingNums];
+  const overheadMonthlyOutflows = rollingMonths.map((_, mIdx) => {
+    let sum = 0;
+    for (const d of exclDetails) {
+      if (
+        d.ddType === "cashSalaries" ||
+        d.ddType === "cashDividends" ||
+        d.ddType === "conCash_excl" ||
+        d.ddType === "dirCash_excl" ||
+        d.ddType === "cashOutgoings"
+      ) {
+        const v = Number(d.rawValues?.[mIdx]) || 0;
+        if (v < 0) sum += Math.abs(v);
+      }
+    }
+    return sum;
+  });
+  const reserveThreshold = resolveEffectiveCashReserveAmount({
+    reserveConfig: activeReserveConfig,
+    overheadMonthlyOutflows,
+  });
+  const reserveBasisText = formatCashReserveBasisText(activeReserveConfig, {
+    reserveThreshold,
+    currencySymbol,
+    thousandsSeparator,
+  });
+
+  const basisModel = computeCashBasisSeries({
+    slicedData: activeData,
+    basisKey,
+    exclOpeningNums: exclRawOpening,
+    exclNetNums: exclRawNet,
+    exclClosingNums: baseExclClosingNums,
+    inclOpeningNums: inclRawOpening,
+    inclNetNums: inclRawNet,
+    inclClosingNums: baseInclClosingNums,
+    hasActualClosingForLatest,
+    currencySymbol,
+    thousandsSeparator,
+  });
+
+  const fullPlanBasis = computeCashBasisSeries({
+    slicedData: activeData,
+    basisKey: "full_plan",
+    exclOpeningNums: exclRawOpening,
+    exclNetNums: exclRawNet,
+    exclClosingNums: baseExclClosingNums,
+    inclOpeningNums: inclRawOpening,
+    inclNetNums: inclRawNet,
+    inclClosingNums: baseInclClosingNums,
+    hasActualClosingForLatest,
+    currencySymbol,
+    thousandsSeparator,
+  });
+
+  const highProbBasis = computeCashBasisSeries({
+    slicedData: activeData,
+    basisKey: "high_prob",
+    exclOpeningNums: exclRawOpening,
+    exclNetNums: exclRawNet,
+    exclClosingNums: baseExclClosingNums,
+    inclOpeningNums: inclRawOpening,
+    inclNetNums: inclRawNet,
+    inclClosingNums: baseInclClosingNums,
+    hasActualClosingForLatest,
+    currencySymbol,
+    thousandsSeparator,
+  });
+
+  const sandboxCandidateInvoices = extractSandboxCandidateInvoices({ weeklyData });
+  const customAmtNum = Number(customAmountInput);
+  const hasCustomSandboxAmt =
+    sandboxOpen && Number.isFinite(customAmtNum) && Math.abs(customAmtNum) >= 0.01 && Boolean(customPeriodKey);
+  const customDeltaByYm =
+    hasCustomSandboxAmt && subTab === "monthly" ? { [customPeriodKey]: customAmtNum } : {};
+  const customDeltaByWeekIdx =
+    hasCustomSandboxAmt && subTab === "weekly" ? { [customPeriodKey]: customAmtNum } : {};
+
+  const sandboxExcl = sandboxOpen
+    ? applyWhatIfSandboxToMonthly({
+        baseOpeningNums: exclRawOpening,
+        baseNetNums: exclRawNet,
+        baseClosingNums: baseExclClosingNums,
+        windowMonthKeys: rollingMonthKeys,
+        hasActualClosingForLatest,
+        invoiceShiftsById,
+        customDeltaByYm,
+        candidateInvoices: sandboxCandidateInvoices,
+      })
+    : {
+        hasActiveMutations: false,
+        sandboxNetNums: exclRawNet,
+        sandboxClosingNums: baseExclClosingNums,
+        monthlyDeltas: [],
+      };
+
+  const sandboxIncl = sandboxOpen
+    ? applyWhatIfSandboxToMonthly({
+        baseOpeningNums: basisModel.isSynthetic && basisModel.showIncl ? basisModel.openingNums : inclRawOpening,
+        baseNetNums: basisModel.isSynthetic && basisModel.showIncl ? basisModel.netNums : inclRawNet,
+        baseClosingNums: basisModel.isSynthetic && basisModel.showIncl ? basisModel.closingNums : baseInclClosingNums,
+        windowMonthKeys: rollingMonthKeys,
+        hasActualClosingForLatest,
+        invoiceShiftsById,
+        customDeltaByYm,
+        candidateInvoices: sandboxCandidateInvoices,
+      })
+    : {
+        hasActiveMutations: false,
+        sandboxNetNums: basisModel.isSynthetic && basisModel.showIncl ? basisModel.netNums : inclRawNet,
+        sandboxClosingNums: basisModel.isSynthetic && basisModel.showIncl ? basisModel.closingNums : baseInclClosingNums,
+        monthlyDeltas: [],
+      };
+
+  const sandboxHighProb = sandboxOpen
+    ? applyWhatIfSandboxToMonthly({
+        baseOpeningNums: highProbBasis.openingNums,
+        baseNetNums: highProbBasis.netNums,
+        baseClosingNums: highProbBasis.closingNums,
+        windowMonthKeys: rollingMonthKeys,
+        hasActualClosingForLatest,
+        invoiceShiftsById,
+        customDeltaByYm,
+        candidateInvoices: sandboxCandidateInvoices,
+      })
+    : {
+        hasActiveMutations: false,
+        sandboxNetNums: highProbBasis.netNums,
+        sandboxClosingNums: highProbBasis.closingNums,
+        monthlyDeltas: [],
+      };
+
+  const sandboxNb = sandboxOpen
+    ? applyWhatIfSandboxToMonthly({
+        baseOpeningNums: fullPlanBasis.openingNums,
+        baseNetNums: fullPlanBasis.netNums,
+        baseClosingNums: fullPlanBasis.closingNums,
+        windowMonthKeys: rollingMonthKeys,
+        hasActualClosingForLatest,
+        invoiceShiftsById,
+        customDeltaByYm,
+        candidateInvoices: sandboxCandidateInvoices,
+      })
+    : {
+        hasActiveMutations: false,
+        sandboxNetNums: fullPlanBasis.netNums,
+        sandboxClosingNums: fullPlanBasis.closingNums,
+        monthlyDeltas: [],
+      };
+
+  const sandboxWeekly = sandboxOpen
+    ? applyWhatIfSandboxToWeekly({
+        weeklyData,
+        invoiceShiftsById,
+        customDeltaByWeekIdx,
+        candidateInvoices: sandboxCandidateInvoices,
+      })
+    : weeklyData;
+
+  const isHighProbSelected = scenarioKey === "incl_pipeline" && pipelineSubKey === "high_prob";
+  const isNbSelected = scenarioKey === "incl_new_business";
+  const hasMonthlySandbox = Boolean(
+    sandboxOpen &&
+      (sandboxExcl.hasActiveMutations ||
+        sandboxIncl.hasActiveMutations ||
+        sandboxHighProb.hasActiveMutations ||
+        sandboxNb.hasActiveMutations)
+  );
+
+  // Table series for the active scenario
+  const baselineExclSeries = isHighProbSelected ? highProbBasis.closingNums : baseExclClosingNums;
+  const baselineInclSeries = isNbSelected ? fullPlanBasis.closingNums : baseInclClosingNums;
+
+  const exclClosingNums = isHighProbSelected
+    ? hasMonthlySandbox
+      ? sandboxHighProb.sandboxClosingNums
+      : highProbBasis.closingNums
+    : hasMonthlySandbox
+      ? sandboxExcl.sandboxClosingNums
+      : baseExclClosingNums;
+  const inclClosingNums = hasMonthlySandbox ? sandboxIncl.sandboxClosingNums : baselineInclSeries;
+
+  const displayExclNetNums = isHighProbSelected
+    ? hasMonthlySandbox
+      ? sandboxHighProb.sandboxNetNums
+      : highProbBasis.netNums
+    : hasMonthlySandbox
+      ? sandboxExcl.sandboxNetNums
+      : exclRawNet;
+  const displayInclNetNums = hasMonthlySandbox
+    ? sandboxIncl.sandboxNetNums
+    : basisModel.isSynthetic && basisModel.showIncl
+      ? basisModel.netNums
+      : inclRawNet;
+
+  const displayExclOpeningNums = isHighProbSelected ? highProbBasis.openingNums : exclRawOpening;
+  const displayInclOpeningNums = basisModel.isSynthetic && basisModel.showIncl ? basisModel.openingNums : inclRawOpening;
+
+  const displayExclClosing =
+    isHighProbSelected || hasMonthlySandbox
+      ? exclClosingNums.map((v) => formatMoney(v))
+      : exclClosing;
+  const displayInclClosing =
+    isNbSelected || hasMonthlySandbox
+      ? inclClosingNums.map((v) => formatMoney(v))
+      : inclClosing;
+  const displayExclNet =
+    isHighProbSelected || hasMonthlySandbox
+      ? displayExclNetNums.map((v) => formatMoney(v))
+      : exclNet;
+  const displayInclNet =
+    isNbSelected || hasMonthlySandbox
+      ? displayInclNetNums.map((v) => formatMoney(v))
+      : inclNet;
+  const displayExclOpening =
+    isHighProbSelected || hasMonthlySandbox
+      ? displayExclOpeningNums.map((v, i) => (i === 0 ? formatMoney(v) : formatMoney(exclClosingNums[i - 1])))
+      : exclOpening;
+  const displayInclOpening =
+    isNbSelected || hasMonthlySandbox
+      ? displayInclOpeningNums.map((v, i) => (i === 0 ? formatMoney(v) : formatMoney(inclClosingNums[i - 1])))
+      : inclOpening;
+
+  // Always show all 3 scenario curves on the Monthly chart
+  const chartExclNums = hasMonthlySandbox ? sandboxExcl.sandboxClosingNums : baseExclClosingNums;
+  const chartInclNums = isHighProbSelected
+    ? hasMonthlySandbox
+      ? sandboxHighProb.sandboxClosingNums
+      : highProbBasis.closingNums
+    : hasMonthlySandbox
+      ? sandboxIncl.sandboxClosingNums
+      : baseInclClosingNums;
+  const chartNbNums = hasMonthlySandbox ? sandboxNb.sandboxClosingNums : fullPlanBasis.closingNums;
+  const chartInclLabel = isHighProbSelected ? "Including pipeline (all 75%+)" : "Including pipeline";
+  const hasNewBusinessSeriesDiff = chartNbNums.some(
+    (v, idx) => Math.abs((v ?? 0) - (chartInclNums[idx] ?? 0)) >= 0.01
+  );
+
+  const isStackedHorizon = horizonKey !== CASH_HORIZON_DEFAULT;
+
+  const allNums = [
+    ...chartExclNums,
+    ...chartInclNums,
+    ...chartNbNums,
+    ...(hasMonthlySandbox ? baseExclClosingNums : []),
+    ...(hasMonthlySandbox ? (isHighProbSelected ? highProbBasis.closingNums : baseInclClosingNums) : []),
+    ...(hasMonthlySandbox ? fullPlanBasis.closingNums : []),
+    ...(reserveThreshold && reserveThreshold > 0 ? [reserveThreshold] : []),
+  ];
   const rawMax = Math.max(...allNums, 10000);
   const rawMin = Math.min(...allNums, 0);
 
   const span = Math.max(rawMax - (rawMin < 0 ? rawMin : 0), 10000);
-  const targetTicks = 5;
+  const targetTicks = isStackedHorizon ? 6 : 5;
   const roughStep = span / targetTicks;
   const magnitude = Math.pow(10, Math.floor(Math.log10(roughStep)));
   const residual = roughStep / magnitude;
   let niceFactor = 1;
   if (residual > 5) niceFactor = 10;
-  else if (residual > 2) niceFactor = 5;
-  else if (residual > 1) niceFactor = 2;
+  else if (residual > 2.5) niceFactor = 5;
+  else if (residual > 2) niceFactor = magnitude >= 10000 ? 2.5 : 5;
+  else if (residual > 1.5) niceFactor = 2;
+  else if (residual > 1) niceFactor = magnitude >= 10000 ? 1.5 : 2;
   const niceStep = niceFactor * magnitude;
   const minVal = Math.floor(rawMin / niceStep) * niceStep;
   const maxVal = Math.ceil(rawMax / niceStep) * niceStep;
@@ -969,13 +1505,14 @@ export default function CashflowView({
     yTicks.push(t);
   }
 
-  // Chart coordinates
-  const svgWidth = 720;
-  const svgHeight = 440;
-  const padLeft = 52;
-  const padRight = 36;
-  const padTop = 20;
-  const padBottom = 44;
+  // Chart coordinates — match live container box 1:1 to prevent vertical letterboxing
+  const svgWidth = Math.max(320, Math.round(chartBoxSize.width || (isStackedHorizon ? 980 : 620)));
+  const svgHeight = Math.max(180, Math.round(chartBoxSize.height || (isStackedHorizon ? 336 : 254)));
+  const padLeft = 44;
+  const padRight = 22;
+  const padTop = 10;
+  const padBottom = 22;
+  const axisFontSize = isStackedHorizon ? "12" : "11.5";
 
   const getX = (idx) => padLeft + (idx / Math.max(1, rollingMonths.length - 1)) * (svgWidth - padLeft - padRight);
   const getY = (val) => padTop + (1 - (val - minVal) / range) * (svgHeight - padTop - padBottom);
@@ -1003,8 +1540,48 @@ export default function CashflowView({
     return path;
   };
 
-  const exclPath = makeSmoothPath(exclClosingNums);
-  const inclPath = makeSmoothPath(inclClosingNums);
+  const exclPath = makeSmoothPath(chartExclNums);
+  const inclPath = makeSmoothPath(chartInclNums);
+  const nbPath = makeSmoothPath(chartNbNums);
+  const baselineExclPath = hasMonthlySandbox ? makeSmoothPath(baseExclClosingNums) : "";
+  const baselineInclPath = hasMonthlySandbox
+    ? makeSmoothPath(isHighProbSelected ? highProbBasis.closingNums : baseInclClosingNums)
+    : "";
+  const baselineNbPath = hasMonthlySandbox ? makeSmoothPath(fullPlanBasis.closingNums) : "";
+
+  const sandboxLowestDelta = (() => {
+    if (!sandboxOpen) return null;
+    if (subTab === "weekly" && sandboxWeekly?.hasSandboxOverlay) {
+      return Math.round(((sandboxWeekly.summary?.lowestDailyBalance || 0) - (weeklyData?.summary?.lowestDailyBalance || 0)) * 100) / 100;
+    }
+    if (subTab === "monthly" && hasMonthlySandbox) {
+      const baseSeries = basisModel.showExcl ? baselineExclSeries : baselineInclSeries;
+      const nextSeries = basisModel.showExcl ? exclClosingNums : inclClosingNums;
+      if (baseSeries.length === 0 || nextSeries.length === 0) return null;
+      return Math.round((Math.min(...nextSeries) - Math.min(...baseSeries)) * 100) / 100;
+    }
+    return null;
+  })();
+
+  const customPeriodOptions =
+    subTab === "weekly"
+      ? (weeklyData?.weeks || []).map((w, i) => ({
+          value: String(i),
+          label: `${formatPulseDateDmy(w.startYmd)} – ${formatPulseDateDmy(w.endYmd)}`,
+        }))
+      : rollingMonths.map((mLbl, i) => ({ value: rollingMonthKeys[i] || "", label: mLbl })).filter((o) => Boolean(o.value));
+
+  const formatTroughBadge = (ym, closingVal) => {
+    const t = ym && weeklyData?.intraMonthTroughsByYm ? weeklyData.intraMonthTroughsByYm[ym] : null;
+    if (!t || !Number.isFinite(t.minDailyBalance)) return null;
+    const dipsZero = t.minDailyBalance < -0.01 && closingVal >= -0.01;
+    if (!dipsZero) return null;
+    return {
+      minDailyBalance: t.minDailyBalance,
+      minDateYmd: t.minDateYmd || "",
+      dipsZero: true,
+    };
+  };
 
   const buildAreaPath = (linePath, count) => {
     if (!linePath || count < 2) return "";
@@ -1016,6 +1593,9 @@ export default function CashflowView({
 
   const exclArea = buildAreaPath(exclPath, rollingMonths.length);
   const inclArea = buildAreaPath(inclPath, rollingMonths.length);
+  const nbArea = buildAreaPath(nbPath, rollingMonths.length);
+
+  downloadCsvRef.current = handleDownloadCsv;
 
   const formatShortMoney = (n) => {
     if (n === 0) return `${currencySymbol}0`;
@@ -1027,6 +1607,7 @@ export default function CashflowView({
 
   return (
     <div data-surface={surface} style={{ display: "flex", flexDirection: "column", gap: "1.5rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
+      {pmaToolbarPortal}
       {/* Deep Dive Popover */}
       <DeepDivePopover
         isOpen={Boolean(activePopover?.isOpen)}
@@ -1045,7 +1626,7 @@ export default function CashflowView({
           canManageCash && activePopover?._clickParams?.ddType && roleExtRef.current ? (
             (() => {
               const p = activePopover._clickParams;
-              const mk = data?.rollingMonthKeys?.[p.mIdx] || data?.allMonthKeys?.[p.mIdx] || "";
+              const mk = rollingMonthKeys[p.mIdx] || data?.allMonthKeys?.[p.mIdx] || "";
               const mgrItems = (managerMeta?.items || []).filter(
                 (it) => it.periodYm === mk && it.categoryKey === p.ddType && it.internalNote
               );
@@ -1151,7 +1732,7 @@ export default function CashflowView({
           clientName={clientName}
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
-          onRefresh={onRefresh}
+          onRefresh={handleRefreshAll}
           onMetaLoaded={setManagerMeta}
         />
       )}
@@ -1252,22 +1833,164 @@ export default function CashflowView({
         );
       })()}
 
-      {/* Action Bar */}
+      {/* 1. Page Title Row (Portal only — PMA renders its own page header) */}
+      {surface !== "pma" && (
+        <div
+          className="cashflow-action-bar"
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            width: "100%",
+            padding: "0.25rem 0",
+          }}
+        >
+          <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
+            Cashflow forecast
+          </h2>
+          {renderUtilityIcons()}
+        </div>
+      )}
+
+      {/* 2. KPI Cards Strip (first item visible under the page title) */}
+      {showKpis && subTab === "weekly" && Array.isArray(sandboxWeekly?.weeks) && sandboxWeekly.weeks.length > 0 && (
+        <WeeklyKpiStrip
+          weeklyData={sandboxWeekly}
+          reserveThreshold={reserveThreshold}
+          reserveBasisText={reserveBasisText}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+        />
+      )}
+      {showKpis && subTab === "monthly" && (() => {
+        const useInclForKpi = !basisModel.showExcl && basisModel.showIncl;
+        const activeClosingForKpi = useInclForKpi ? inclClosingNums : exclClosingNums;
+        const activeNetForKpi = useInclForKpi ? displayInclNetNums : displayExclNetNums;
+        const activeDetailsForKpi = useInclForKpi
+          ? inclDetails.map((d) => d.rawValues || [])
+          : exclDetails.map((d) => d.rawValues || []);
+        const cashKpis = computePortalCashflowKpis({
+          rollingMonths,
+          rollingMonthKeys,
+          currentMonth: formatPulseMonthYm(activeData.currentMonth || ""),
+          currentMonthIdx: activeData.currentMonthIdx,
+          exclClosingNums,
+          inclClosingNums,
+          exclRawNet: displayExclNetNums,
+          inclRawNet: displayInclNetNums,
+          exclDetailRawSeries: exclDetails.map((d) => d.rawValues || []),
+          inclDetailRawSeries: inclDetails.map((d) => d.rawValues || []),
+          reserveThreshold,
+          activeClosingNums: activeClosingForKpi,
+          activeRawNet: activeNetForKpi,
+          activeDetailRawSeries: activeDetailsForKpi,
+          activeBasisLabel: basisModel.label,
+        });
+        if (!cashKpis) return null;
+
+        const formatSignedMoney = (val) => {
+          const rounded = Math.round(Number(val) || 0);
+          if (rounded === 0) return formatMoney(0);
+          return rounded > 0 ? `+${formatMoney(rounded)}` : `-${formatMoney(Math.abs(rounded))}`;
+        };
+
+        const currVal = cashKpis.latestClosing.amount;
+        const netRounded = Math.round(Number(cashKpis.thisMonthNet.amount) || 0);
+        const netColor = netRounded < 0 ? "#dc2626" : netRounded > 0 ? "#15803d" : "#0f172a";
+        const minBalance = cashKpis.lowestProjected.amount;
+        const maxBalance = cashKpis.peakProjected.amount;
+        const reserveInfo = cashKpis.reserve || null;
+
+        return (
+          <div className="cashflow-kpi-strip" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "12px" }}>
+            <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {hasActualClosingForLatest ? "Latest closing" : "Latest closing (forecast)"}
+              </div>
+              <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: currVal < 0 ? "#dc2626" : "#0047AB", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {formatMoney(currVal)}
+              </div>
+              <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {cashKpis.latestClosing.monthLabel}
+              </div>
+              {bankPotSummary?.hasRoleSplit && (
+                <div
+                  title={`Operating: ${formatMoney(bankPotSummary.operatingCash)} · Tax reserve: ${formatMoney(bankPotSummary.taxReserveCash)}${Math.abs(bankPotSummary.savingsCash || 0) > 0.01 ? ` · Savings: ${formatMoney(bankPotSummary.savingsCash)}` : ""}`}
+                  style={{ fontSize: "11px", color: "#475569", lineHeight: "15px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+                >
+                  Op: {formatShortMoney(bankPotSummary.operatingCash)} · Tax pot: {formatShortMoney(bankPotSummary.taxReserveCash)}
+                  {Math.abs(bankPotSummary.savingsCash || 0) > 0.01 ? ` · Savings: ${formatShortMoney(bankPotSummary.savingsCash)}` : ""}
+                </div>
+              )}
+            </div>
+
+            <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {"This month's net movement"}
+              </div>
+              <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: netColor, lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {formatSignedMoney(cashKpis.thisMonthNet.amount)}
+              </div>
+              <div
+                title={
+                  cashKpis.thisMonthNet.hasInflowOutflow
+                    ? `${cashKpis.thisMonthNet.monthLabel} (${cashKpis.basisLabel}) · ${formatMoney(cashKpis.thisMonthNet.inflows)} in · ${formatMoney(cashKpis.thisMonthNet.outflows)} out`
+                    : `${cashKpis.thisMonthNet.monthLabel} (${cashKpis.basisLabel})`
+                }
+                style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+              >
+                {cashKpis.thisMonthNet.hasInflowOutflow
+                  ? `${cashKpis.thisMonthNet.monthLabel} · ${formatMoney(cashKpis.thisMonthNet.inflows)} in · ${formatMoney(cashKpis.thisMonthNet.outflows)} out`
+                  : `${cashKpis.thisMonthNet.monthLabel} (${cashKpis.basisLabel})`}
+              </div>
+            </div>
+
+            <div className="portal-kpi-card" style={{ background: "#ffffff", border: minBalance < 0 ? "1px solid #fecaca" : reserveInfo?.isBreached ? "1px solid #fcd34d" : "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                Lowest projected balance
+              </div>
+              <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: minBalance < 0 ? "#dc2626" : reserveInfo?.isBreached ? "#b45309" : "#0f172a", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {formatMoney(minBalance)}
+              </div>
+              <div style={{ fontSize: "12px", color: minBalance < 0 ? "#b91c1c" : "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {cashKpis.lowestProjected.monthLabel} ({cashKpis.basisLabel})
+              </div>
+              {reserveInfo && (
+                <div style={{ fontSize: "11px", fontWeight: 600, color: reserveInfo.isBreached ? "#b45309" : "#15803d", lineHeight: "15px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {reserveInfo.isBreached
+                    ? `Below ${formatShortMoney(reserveInfo.threshold)} reserve${reserveInfo.firstBreachMonthLabel ? ` (${reserveInfo.firstBreachMonthLabel})` : ""}`
+                    : `${formatSignedMoney(reserveInfo.headroom)} above ${formatShortMoney(reserveInfo.threshold)} reserve`}
+                </div>
+              )}
+            </div>
+
+            <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                Peak projected balance
+              </div>
+              <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: maxBalance < 0 ? "#dc2626" : "#15803d", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {formatMoney(maxBalance)}
+              </div>
+              <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {cashKpis.peakProjected.monthLabel} ({cashKpis.basisLabel})
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 3. Control Row 1: Five action buttons on right */}
       <div
-        className="cashflow-action-bar"
         style={{
           display: "flex",
-          justifyContent: "space-between",
+          justifyContent: "flex-end",
           alignItems: "center",
+          flexWrap: "wrap",
+          gap: "10px",
           width: "100%",
-          padding: "0.25rem 0",
         }}
       >
-        <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
-          Cashflow forecast
-        </h2>
-
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginLeft: "auto" }}>
           {canManageCash && (clientId || clientName) && (
             <>
               <button
@@ -1306,204 +2029,302 @@ export default function CashflowView({
               </button>
               <button
                 type="button"
-                onClick={() => roleExtRef.current?.openAddAdjustment()}
+                onClick={() => roleExtRef.current?.openReserveSettings()}
                 style={{
-                  padding: "6px 12px",
+                  padding: "6px 11px",
                   borderRadius: "7px",
-                  border: "none",
-                  background: "#0047AB",
-                  color: "#fff",
+                  border: "1px solid #cbd5e1",
+                  background: "#fff",
+                  color: "#334155",
                   fontSize: "12.5px",
                   fontWeight: 600,
                   cursor: "pointer",
                   whiteSpace: "nowrap",
                 }}
               >
-                Add adjustment
+                Reserve target
               </button>
             </>
           )}
-          <PulseCompareTrigger variant="toolbar" />
-          {(() => {
-            const noteKey = buildScreenNoteKey("cash");
-            const noteSum = getEntitySummary(noteKey);
-            return (
-              <PulseNoteTrigger
-                variant="toolbar"
-                count={noteSum?.count || 0}
-                openNotifyCount={noteSum?.openNotifyCount || 0}
-                unreadReplyCount={noteSum?.unreadReplyCount || 0}
-                latestSnippet={noteSum?.latestSnippet || ""}
-                onClick={() =>
-                  openNotes({
-                    scopeType: "screen",
-                    entityType: "cash",
-                    entityKey: noteKey,
-                    entityLabel: "Cashflow forecast",
-                    drawerTitle: "Cashflow notes",
-                    contextMeta: { subView: "cash" },
-                  })
-                }
-              />
-            );
-          })()}
           <button
             type="button"
-            className="refresh-btn no-click-spinner"
-            onClick={onRefresh}
-            disabled={isLoading}
-            title="Refresh data"
+            onClick={() => setSandboxOpen((prev) => !prev)}
             style={{
-              background: "transparent",
-              border: "none",
+              padding: "6px 11px",
+              borderRadius: "7px",
+              border: sandboxOpen ? "1px solid #0047AB" : "1px solid #cbd5e1",
+              background: sandboxOpen ? "#eff6ff" : "#fff",
+              color: sandboxOpen ? "#0047AB" : "#334155",
+              fontSize: "12.5px",
+              fontWeight: 600,
               cursor: "pointer",
-              padding: "6px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-              borderRadius: "50%",
+              whiteSpace: "nowrap",
             }}
           >
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
+            Test timing shifts
+          </button>
+          {canManageCash && (clientId || clientName) && (
+            <button
+              type="button"
+              onClick={() => roleExtRef.current?.openAddAdjustment()}
               style={{
-                animation: isLoading ? "spin 1s linear infinite" : "none",
+                padding: "6px 12px",
+                borderRadius: "7px",
+                border: "none",
+                background: "#0047AB",
+                color: "#fff",
+                fontSize: "12.5px",
+                fontWeight: 600,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
               }}
             >
-              <path d="M23 4v6h-6" />
-              <path d="M1 20v-6h6" />
-              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-            </svg>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleDownloadCsv}
-            title="Download CSV"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "6px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-              borderRadius: "50%",
-            }}
-          >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-          </button>
+              Add adjustment
+            </button>
+          )}
         </div>
       </div>
 
-      {/* 4-Card Cashflow KPI Strip */}
-      {showKpis && (() => {
-        const cashKpis = computePortalCashflowKpis({
-          rollingMonths,
-          rollingMonthKeys: data.rollingMonthKeys || [],
-          currentMonth: data.currentMonth || "",
-          currentMonthIdx: data.currentMonthIdx,
-          exclClosingNums,
-          inclClosingNums,
-          exclRawNet,
-          inclRawNet,
-          exclDetailRawSeries: exclDetails.map((d) => d.rawValues || []),
-          inclDetailRawSeries: inclDetails.map((d) => d.rawValues || []),
-        });
-        if (!cashKpis) return null;
-
-        const formatSignedMoney = (val) => {
-          const rounded = Math.round(Number(val) || 0);
-          if (rounded === 0) return formatMoney(0);
-          return rounded > 0 ? `+${formatMoney(rounded)}` : `-${formatMoney(Math.abs(rounded))}`;
-        };
-
-        const currVal = cashKpis.latestClosing.amount;
-        const netRounded = Math.round(Number(cashKpis.thisMonthNet.amount) || 0);
-        const netColor = netRounded < 0 ? "#dc2626" : netRounded > 0 ? "#15803d" : "#0f172a";
-        const minBalance = cashKpis.lowestProjected.amount;
-        const maxBalance = cashKpis.peakProjected.amount;
-
-        return (
-          <div className="cashflow-kpi-strip" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "12px" }}>
-            <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {hasActualClosingForLatest ? "Latest closing" : "Latest closing (forecast)"}
-              </div>
-              <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: currVal < 0 ? "#dc2626" : "#0047AB", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {formatMoney(currVal)}
-              </div>
-              <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {cashKpis.latestClosing.monthLabel}
-              </div>
-            </div>
-
-            <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {"This month's net movement"}
-              </div>
-              <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: netColor, lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {formatSignedMoney(cashKpis.thisMonthNet.amount)}
-              </div>
-              <div
-                title={
-                  cashKpis.thisMonthNet.hasInflowOutflow
-                    ? `${cashKpis.thisMonthNet.monthLabel} (${cashKpis.basisLabel}) · ${formatMoney(cashKpis.thisMonthNet.inflows)} in · ${formatMoney(cashKpis.thisMonthNet.outflows)} out`
-                    : `${cashKpis.thisMonthNet.monthLabel} (${cashKpis.basisLabel})`
-                }
-                style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
-              >
-                {cashKpis.thisMonthNet.hasInflowOutflow
-                  ? `${cashKpis.thisMonthNet.monthLabel} · ${formatMoney(cashKpis.thisMonthNet.inflows)} in · ${formatMoney(cashKpis.thisMonthNet.outflows)} out`
-                  : `${cashKpis.thisMonthNet.monthLabel} (${cashKpis.basisLabel})`}
-              </div>
-            </div>
-
-            <div className="portal-kpi-card" style={{ background: "#ffffff", border: minBalance < 0 ? "1px solid #fecaca" : "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                Lowest projected balance
-              </div>
-              <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: minBalance < 0 ? "#dc2626" : "#0f172a", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {formatMoney(minBalance)}
-              </div>
-              <div style={{ fontSize: "12px", color: minBalance < 0 ? "#b91c1c" : "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {cashKpis.lowestProjected.monthLabel} ({cashKpis.basisLabel})
-              </div>
-            </div>
-
-            <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                Peak projected balance
-              </div>
-              <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: maxBalance < 0 ? "#dc2626" : "#15803d", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {formatMoney(maxBalance)}
-              </div>
-              <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {cashKpis.peakProjected.monthLabel} ({cashKpis.basisLabel})
-              </div>
-            </div>
+      {/* 4. Control Row 2: View mode + Scenario selectors on left + Time period selector on right */}
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "10px",
+          width: "100%",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+          <div
+            style={{
+              display: "inline-flex",
+              background: "#f1f5f9",
+              padding: "3px",
+              borderRadius: "8px",
+              border: "1px solid #e2e8f0",
+              gap: "2px",
+            }}
+          >
+            {[
+              { key: "monthly", label: "Monthly forecast" },
+              { key: "weekly", label: "13-week view" },
+            ].map((tab) => {
+              const active = subTab === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => {
+                    setSubTab(tab.key);
+                    setCustomPeriodKey("");
+                  }}
+                  style={{
+                    padding: "5px 12px",
+                    borderRadius: "6px",
+                    border: "none",
+                    background: active ? "#ffffff" : "transparent",
+                    color: active ? "#0047AB" : "#475569",
+                    fontSize: "12.5px",
+                    fontWeight: active ? 700 : 600,
+                    cursor: "pointer",
+                    boxShadow: active ? "0 1px 2px rgba(15, 23, 42, 0.08)" : "none",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
           </div>
-        );
-      })()}
 
+          {subTab === "monthly" && (
+            <div
+              role="group"
+              aria-label="Forecast scenario"
+              style={{
+                display: "inline-flex",
+                background: "#f1f5f9",
+                padding: "3px",
+                borderRadius: "8px",
+                border: "1px solid #e2e8f0",
+                gap: "2px",
+                flexWrap: "wrap",
+              }}
+            >
+              {CASH_SCENARIO_OPTIONS.map((opt) => {
+                const active = scenarioKey === opt.key;
+                const activeColor =
+                  opt.key === "excl_pipeline"
+                    ? "#7e22ce"
+                    : opt.key === "incl_pipeline"
+                      ? "#b45309"
+                      : "#0f766e";
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setScenarioKey(opt.key)}
+                    style={{
+                      padding: "5px 11px",
+                      borderRadius: "6px",
+                      border: "none",
+                      background: active ? "#ffffff" : "transparent",
+                      color: active ? activeColor : "#475569",
+                      fontSize: "12px",
+                      fontWeight: active ? 700 : 600,
+                      cursor: "pointer",
+                      boxShadow: active ? "0 1px 2px rgba(15, 23, 42, 0.08)" : "none",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {subTab === "monthly" && scenarioKey === "incl_pipeline" && (
+            <div
+              role="group"
+              aria-label="Pipeline confidence"
+              style={{
+                display: "inline-flex",
+                background: "#fffbeb",
+                padding: "3px",
+                borderRadius: "8px",
+                border: "1px solid #fde68a",
+                gap: "2px",
+                flexWrap: "wrap",
+              }}
+            >
+              {CASH_PIPELINE_BASIS_OPTIONS.map((opt) => {
+                const active = pipelineSubKey === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setPipelineSubKey(opt.key)}
+                    style={{
+                      padding: "5px 10px",
+                      borderRadius: "6px",
+                      border: "none",
+                      background: active ? "#d97706" : "transparent",
+                      color: active ? "#ffffff" : "#92400e",
+                      fontSize: "12px",
+                      fontWeight: active ? 700 : 600,
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {subTab === "monthly" ? (
+          <div
+            role="group"
+            aria-label="Time period"
+            style={{
+              display: "inline-flex",
+              background: "#f8fafc",
+              padding: "2px",
+              borderRadius: "7px",
+              border: "1px solid #e2e8f0",
+              gap: "2px",
+              flexWrap: "wrap",
+              marginLeft: "auto",
+            }}
+          >
+            {availableHorizons.map((h) => {
+              const active = horizonKey === h.key;
+              return (
+                <button
+                  key={h.key}
+                  type="button"
+                  title={h.title || h.label}
+                  onClick={() => setHorizonKey(h.key)}
+                  style={{
+                    padding: "4px 9px",
+                    borderRadius: "5px",
+                    border: "none",
+                    background: active ? "#0047AB" : "transparent",
+                    color: active ? "#ffffff" : "#475569",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {h.label}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
+
+      {sandboxOpen && (
+        <CashWhatIfSandboxBar
+          candidateInvoices={sandboxCandidateInvoices}
+          invoiceShiftsById={invoiceShiftsById}
+          onShiftInvoice={(id, days) =>
+            setInvoiceShiftsById((prev) => ({ ...prev, [id]: Number(days) || 0 }))
+          }
+          customPeriodOptions={customPeriodOptions}
+          customPeriodKey={customPeriodKey}
+          customAmountInput={customAmountInput}
+          onChangeCustomPeriod={setCustomPeriodKey}
+          onChangeCustomAmount={setCustomAmountInput}
+          onReset={() => {
+            setInvoiceShiftsById({});
+            setCustomPeriodKey("");
+            setCustomAmountInput("");
+          }}
+          onExit={() => setSandboxOpen(false)}
+          canManageCash={canManageCash}
+          onApplyAsAdjustment={() => {
+            const firstPeriod =
+              subTab === "monthly" && customPeriodKey
+                ? customPeriodKey
+                : rollingMonthKeys[1] || rollingMonthKeys[0] || "";
+            roleExtRef.current?.openAddAdjustment({
+              monthKey: firstPeriod,
+              mode: "one_off",
+            });
+          }}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+          lowestBalanceDelta={sandboxLowestDelta}
+        />
+      )}
+
+      {subTab === "weekly" ? (
+        <WeeklyCashflowView
+          weeklyData={sandboxWeekly}
+          baselineWeeklyData={sandboxWeekly?.hasSandboxOverlay ? weeklyData : null}
+          isLoading={weeklyLoading}
+          error={weeklyError}
+          reserveThreshold={reserveThreshold}
+          reserveBasisText={reserveBasisText}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+          showKpis={false}
+          onRetry={() => setWeeklyRefreshTick((t) => t + 1)}
+        />
+      ) : (
+        <>
       {/* Mobile horizontal scroll hint */}
       <div className="cashflow-scroll-hint">Scroll sideways to view all months →</div>
 
-      {/* 2-Column Responsive Cashflow Workspace Grid */}
-      <div className="cashflow-workspace-grid">
+      {/* 2-Column Responsive Cashflow Workspace Grid (stacked for horizons != Rolling 7m) */}
+      <div className={`cashflow-workspace-grid${isStackedHorizon ? " cashflow-workspace-stacked" : ""}`}>
         {/* Left Column: Cashflow Table */}
         <div className="cashflow-col-left">
           <div
@@ -1522,7 +2343,9 @@ export default function CashflowView({
               <table
                 className="cashflow-main-table"
                 style={{
-                  width: "max-content",
+                  width: `calc(var(--cf-first-col-w, 204px) + ${rollingMonths.length} * var(--cf-month-col-w, 88px))`,
+                  minWidth: `calc(var(--cf-first-col-w, 204px) + ${rollingMonths.length} * var(--cf-month-col-w, 88px))`,
+                  maxWidth: `calc(var(--cf-first-col-w, 204px) + ${rollingMonths.length} * var(--cf-month-col-w, 88px))`,
                   tableLayout: "fixed",
                   borderCollapse: "separate",
                   borderSpacing: 0,
@@ -1531,27 +2354,43 @@ export default function CashflowView({
                 }}
               >
                 <colgroup>
-                  <col className="cashflow-col-first" style={{ width: "190px", minWidth: "190px", maxWidth: "190px" }} />
+                  <col
+                    className="cashflow-col-first"
+                    style={{
+                      width: "var(--cf-first-col-w, 204px)",
+                      minWidth: "var(--cf-first-col-w, 204px)",
+                      maxWidth: "var(--cf-first-col-w, 204px)",
+                    }}
+                  />
                   {rollingMonths.map((_, idx) => (
-                    <col key={idx} style={{ width: "68px", minWidth: "68px" }} />
+                    <col
+                      key={idx}
+                      className="cashflow-col-month"
+                      style={{
+                        width: "var(--cf-month-col-w, 88px)",
+                        minWidth: "var(--cf-month-col-w, 88px)",
+                        maxWidth: "var(--cf-month-col-w, 88px)",
+                      }}
+                    />
                   ))}
                 </colgroup>
                 <thead>
-                  <tr style={{ background: "#0047AB", color: "#ffffff", height: "44px" }}>
+                  <tr style={{ background: "#0047AB", color: "#ffffff", height: "56px" }}>
                     <th
                       className="cashflow-col-first"
                       style={{
                         background: "#0047AB",
                         color: "#ffffff",
-                        padding: "12px 10px",
+                        padding: "16px 12px",
+                        lineHeight: "18px",
                         textAlign: "left",
                         position: "sticky",
                         left: 0,
                         zIndex: 20,
                         fontWeight: 700,
-                        width: "190px",
-                        minWidth: "190px",
-                        maxWidth: "190px",
+                        width: "var(--cf-first-col-w, 204px)",
+                        minWidth: "var(--cf-first-col-w, 204px)",
+                        maxWidth: "var(--cf-first-col-w, 204px)",
                         boxSizing: "border-box",
                         borderBottom: "1px solid #0047AB",
                         borderRight: "2px solid rgba(255, 255, 255, 0.2)",
@@ -1560,17 +2399,20 @@ export default function CashflowView({
                     {rollingMonths.map((m, idx) => (
                       <th
                         key={idx}
+                        className="cashflow-col-month"
                         style={{
                           background: "#0047AB",
                           color: "#ffffff",
-                          padding: "12px 6px",
+                          padding: "16px 10px",
+                          lineHeight: "18px",
                           textAlign: "right",
                           fontWeight: 700,
                           fontSize: "12px",
                           whiteSpace: "nowrap",
                           borderBottom: "1px solid #0047AB",
-                          width: "68px",
-                          minWidth: "68px",
+                          width: "var(--cf-month-col-w, 88px)",
+                          minWidth: "var(--cf-month-col-w, 88px)",
+                          maxWidth: "var(--cf-month-col-w, 88px)",
                           boxSizing: "border-box",
                         }}
                       >
@@ -1582,14 +2424,20 @@ export default function CashflowView({
 
                 <tbody>
                   {/* 1. EXCLUDING PIPELINE SECTION */}
-                  <tr style={{ background: "#f0f5fc", borderTop: "2px solid #cbd5e1", borderBottom: "1px solid #cbd5e1", height: "42px" }}>
+                  {basisModel.showExcl && (
+                    <>
+                  <tr style={{ background: "#f0f5fc", borderTop: "1px solid #cbd5e1", borderBottom: "1px solid #cbd5e1", height: "52px" }}>
                     <td
                       colSpan={rollingMonths.length + 1}
                       style={{
                         background: "#f0f5fc",
                         fontWeight: 700,
                         color: "#0047AB",
-                        padding: "11px 16px",
+                        padding: "15px 16px",
+                        lineHeight: "16px",
+                        boxSizing: "border-box",
+                        borderTop: "1px solid #cbd5e1",
+                        borderBottom: "1px solid #cbd5e1",
                         fontSize: "11px",
                         letterSpacing: "0.8px",
                         textTransform: "uppercase",
@@ -1597,21 +2445,23 @@ export default function CashflowView({
                       }}
                     >
                       <span style={{ position: "sticky", left: "14px", display: "inline-flex", alignItems: "center", gap: "8px" }}>
-                        <span style={{ width: "8px", height: "8px", borderRadius: "50%", background: "#9900ff" }} />
-                        Excluding pipeline
+                        <span style={{ width: "8px", height: "8px", borderRadius: "50%", background: isHighProbSelected ? "#e69138" : "#9900ff" }} />
+                        {isHighProbSelected
+                          ? "Including pipeline — all 75%+"
+                          : "Excluding pipeline"}
                       </span>
                     </td>
                   </tr>
 
                   {/* Opening balance */}
-                  <tr style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9", height: "42px" }}>
+                  <tr style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9", height: "60px" }}>
                     <td className="cashflow-col-first" style={{ ...stickyColStyle, background: "#ffffff", color: "#334155" }}>Opening balance</td>
-                    {exclOpening.map((val, idx) => {
+                    {displayExclOpening.map((val, idx) => {
                       const snap = buildCashCompareSnapshot({
                         sectionKey: "excl",
                         rowLabel: "Opening balance",
                         mIdx: idx,
-                        rawVal: exclRawOpening[idx] ?? parseMoney(val),
+                        rawVal: idx === 0 ? displayExclOpeningNums[0] ?? parseMoney(val) : exclClosingNums[idx - 1] ?? parseMoney(val),
                         displayVal: val,
                       });
                       const selOrder = snap ? compareApi?.getSelectionOrder(snap.id) || 0 : 0;
@@ -1658,7 +2508,7 @@ export default function CashflowView({
                       background: "#f8fafc",
                       borderTop: "1px solid #e2e8f0",
                       borderBottom: "1px solid #e2e8f0",
-                      height: "44px",
+                      height: "62px",
                     }}
                     onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "#f1f5f9")}
                     onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "#f8fafc")}
@@ -1689,8 +2539,8 @@ export default function CashflowView({
                       </svg>
                       Net cash movement
                     </td>
-                    {exclNet.map((val, idx) => {
-                      const rawV = exclRawNet[idx] ?? parseMoney(val);
+                    {displayExclNet.map((val, idx) => {
+                      const rawV = displayExclNetNums[idx] ?? parseMoney(val);
                       const snap = buildCashCompareSnapshot({
                         sectionKey: "excl",
                         rowLabel: "Net cash movement",
@@ -1746,7 +2596,7 @@ export default function CashflowView({
                       return (
                         <React.Fragment key={dIdx}>
                           <tr
-                            style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9" }}
+                            style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9", height: "44px" }}
                             onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "#fafcff")}
                             onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "#ffffff")}
                           >
@@ -1757,6 +2607,9 @@ export default function CashflowView({
                                 ...stickyColStyle,
                                 background: "inherit",
                                 paddingLeft: "34px",
+                                paddingTop: "12px",
+                                paddingBottom: "12px",
+                                lineHeight: "18px",
                                 color: "#475569",
                                 fontSize: "12px",
                                 fontWeight: 400,
@@ -1815,6 +2668,9 @@ export default function CashflowView({
                                   }}
                                   style={{
                                     ...dataCellStyle,
+                                    paddingTop: "12px",
+                                    paddingBottom: "12px",
+                                    lineHeight: "18px",
                                     background: "inherit",
                                     color: isClickable ? "#0047AB" : "#475569",
                                     fontSize: "12px",
@@ -1867,9 +2723,9 @@ export default function CashflowView({
                               underlineColor="#0047AB"
                               firstColClassName="cashflow-col-first"
                               firstColBaseStyle={{
-                                width: "190px",
-                                minWidth: "190px",
-                                maxWidth: "190px",
+                                width: "var(--cf-first-col-w, 204px)",
+                                minWidth: "var(--cf-first-col-w, 204px)",
+                                maxWidth: "var(--cf-first-col-w, 204px)",
                                 boxSizing: "border-box",
                                 borderRight: "2px solid #cbd5e1",
                               }}
@@ -1881,8 +2737,49 @@ export default function CashflowView({
                       );
                     })}
 
+                  {exclOpen &&
+                    basisModel.isSynthetic &&
+                    basisModel.showExcl &&
+                    basisModel.extraRows.map((er) => (
+                      <tr key={er.label} style={{ background: "#faf5ff", borderBottom: "1px solid #f1f5f9", height: "44px" }}>
+                        <td
+                          className="cashflow-col-first"
+                          style={{
+                            ...stickyColStyle,
+                            background: "#faf5ff",
+                            paddingLeft: "34px",
+                            paddingTop: "12px",
+                            paddingBottom: "12px",
+                            lineHeight: "18px",
+                            color: "#6b21a8",
+                            fontSize: "12px",
+                            fontWeight: 500,
+                          }}
+                        >
+                          {er.label}
+                        </td>
+                        {er.values.map((ev, eIdx) => (
+                          <td
+                            key={rollingMonthKeys[eIdx] || eIdx}
+                            style={{
+                              ...dataCellStyle,
+                              paddingTop: "12px",
+                              paddingBottom: "12px",
+                              lineHeight: "18px",
+                              background: "#faf5ff",
+                              color: "#6b21a8",
+                              fontSize: "12px",
+                              fontWeight: 500,
+                            }}
+                          >
+                            {ev}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+
                   {/* Closing balance (Milestone row) */}
-                  <tr style={{ background: "rgba(0, 71, 171, 0.04)", borderTop: "2px solid #cbd5e1", borderBottom: "2px solid #cbd5e1", height: "46px" }}>
+                  <tr style={{ background: "rgba(0, 71, 171, 0.04)", borderTop: "2px solid #cbd5e1", borderBottom: "2px solid #cbd5e1", height: "68px" }}>
                     <td
                       className="cashflow-col-first"
                       style={{
@@ -1893,14 +2790,16 @@ export default function CashflowView({
                         fontSize: "13.5px",
                         borderTop: "2px solid #cbd5e1",
                         borderBottom: "2px solid #cbd5e1",
-                        padding: "13px 14px",
+                        padding: "16px 14px",
+                        lineHeight: "18px",
                       }}
                     >
                       Closing balance
                     </td>
-                    {exclClosing.map((val, idx) => {
+                    {displayExclClosing.map((val, idx) => {
                       const isNeg = parseMoney(val) < -0.001;
-                      const rawV = exclRawClosing[idx] ?? parseMoney(val);
+                      const rawV = exclClosingNums[idx] ?? parseMoney(val);
+                      const trough = formatTroughBadge(rollingMonthKeys[idx], rawV);
                       const snap = buildCashCompareSnapshot({
                         sectionKey: "excl",
                         rowLabel: "Closing balance",
@@ -1933,32 +2832,67 @@ export default function CashflowView({
                             background: isNeg ? "rgba(220, 38, 38, 0.05)" : "rgba(0, 71, 171, 0.04)",
                             borderTop: "2px solid #cbd5e1",
                             borderBottom: "2px solid #cbd5e1",
-                            padding: "13px 12px",
+                            padding: trough ? "9px 10px" : "16px 10px",
+                            lineHeight: "18px",
                             cursor: "pointer",
                             ...compareStyle,
                           }}
                         >
                           <CompareSelectionBadge order={selOrder} isMajor={false} />
-                          {val}
+                          <div>{val}</div>
+                          {trough && (
+                            <button
+                              type="button"
+                              title={`Intra-month low ${formatMoney(trough.minDailyBalance)}${trough.minDateYmd ? ` on ${formatPulseDateDmy(trough.minDateYmd)}` : ""} — click to open 13-week view`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSubTab("weekly");
+                              }}
+                              style={{
+                                marginTop: "2px",
+                                padding: "1px 5px",
+                                borderRadius: "4px",
+                                border: trough.dipsZero ? "1px solid #fca5a5" : "1px solid #fcd34d",
+                                background: trough.dipsZero ? "#fef2f2" : "#fffbeb",
+                                color: trough.dipsZero ? "#b91c1c" : "#92400e",
+                                fontSize: "9.5px",
+                                fontWeight: 700,
+                                cursor: "pointer",
+                                lineHeight: 1.25,
+                              }}
+                            >
+                              Low {formatShortMoney(trough.minDailyBalance)}
+                            </button>
+                          )}
                         </td>
                       );
                     })}
                   </tr>
+                    </>
+                  )}
 
                   {/* Generous 3x spacer row between scenarios */}
+                  {basisModel.showExcl && basisModel.showIncl && (
                   <tr style={{ height: "54px", background: "#ffffff" }}>
                     <td colSpan={rollingMonths.length + 1} style={{ height: "54px", border: "none", background: "#ffffff" }} />
                   </tr>
+                  )}
 
                   {/* 2. INCLUDING PIPELINE SECTION */}
-                  <tr style={{ background: "#f0f5fc", borderTop: "2px solid #cbd5e1", borderBottom: "1px solid #cbd5e1", height: "42px" }}>
+                  {basisModel.showIncl && (
+                    <>
+                  <tr style={{ background: "#f0f5fc", borderTop: "1px solid #cbd5e1", borderBottom: "1px solid #cbd5e1", height: "52px" }}>
                     <td
                       colSpan={rollingMonths.length + 1}
                       style={{
                         background: "#f0f5fc",
                         fontWeight: 700,
                         color: "#0047AB",
-                        padding: "11px 16px",
+                        padding: "15px 16px",
+                        lineHeight: "16px",
+                        boxSizing: "border-box",
+                        borderTop: "1px solid #cbd5e1",
+                        borderBottom: "1px solid #cbd5e1",
                         fontSize: "11px",
                         letterSpacing: "0.8px",
                         textTransform: "uppercase",
@@ -1966,21 +2900,23 @@ export default function CashflowView({
                       }}
                     >
                       <span style={{ position: "sticky", left: "14px", display: "inline-flex", alignItems: "center", gap: "8px" }}>
-                        <span style={{ width: "8px", height: "8px", borderRadius: "50%", background: "#e69138" }} />
-                        Including pipeline
+                        <span style={{ width: "8px", height: "8px", borderRadius: "50%", background: isNbSelected ? "#0d9488" : "#e69138" }} />
+                        {isNbSelected
+                          ? "Including new business"
+                          : "Including pipeline"}
                       </span>
                     </td>
                   </tr>
 
                   {/* Opening balance */}
-                  <tr style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9", height: "42px" }}>
+                  <tr style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9", height: "60px" }}>
                     <td className="cashflow-col-first" style={{ ...stickyColStyle, background: "#ffffff", color: "#334155" }}>Opening balance</td>
-                    {inclOpening.map((val, idx) => {
+                    {displayInclOpening.map((val, idx) => {
                       const snap = buildCashCompareSnapshot({
                         sectionKey: "incl",
                         rowLabel: "Opening balance",
                         mIdx: idx,
-                        rawVal: inclRawOpening[idx] ?? parseMoney(val),
+                        rawVal: idx === 0 ? displayInclOpeningNums[0] ?? parseMoney(val) : inclClosingNums[idx - 1] ?? parseMoney(val),
                         displayVal: val,
                       });
                       const selOrder = snap ? compareApi?.getSelectionOrder(snap.id) || 0 : 0;
@@ -2027,7 +2963,7 @@ export default function CashflowView({
                       background: "#f8fafc",
                       borderTop: "1px solid #e2e8f0",
                       borderBottom: "1px solid #e2e8f0",
-                      height: "44px",
+                      height: "62px",
                     }}
                     onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "#f1f5f9")}
                     onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "#f8fafc")}
@@ -2058,8 +2994,8 @@ export default function CashflowView({
                       </svg>
                       Net cash movement
                     </td>
-                    {inclNet.map((val, idx) => {
-                      const rawV = inclRawNet[idx] ?? parseMoney(val);
+                    {displayInclNet.map((val, idx) => {
+                      const rawV = displayInclNetNums[idx] ?? parseMoney(val);
                       const snap = buildCashCompareSnapshot({
                         sectionKey: "incl",
                         rowLabel: "Net cash movement",
@@ -2115,7 +3051,7 @@ export default function CashflowView({
                       return (
                         <React.Fragment key={dIdx}>
                           <tr
-                            style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9" }}
+                            style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9", height: "44px" }}
                             onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "#fafcff")}
                             onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "#ffffff")}
                           >
@@ -2126,6 +3062,9 @@ export default function CashflowView({
                                 ...stickyColStyle,
                                 background: "inherit",
                                 paddingLeft: "34px",
+                                paddingTop: "12px",
+                                paddingBottom: "12px",
+                                lineHeight: "18px",
                                 color: "#334155",
                                 fontSize: "12px",
                                 fontWeight: 400,
@@ -2184,6 +3123,9 @@ export default function CashflowView({
                                   }}
                                   style={{
                                     ...dataCellStyle,
+                                    paddingTop: "12px",
+                                    paddingBottom: "12px",
+                                    lineHeight: "18px",
                                     background: "inherit",
                                     color: isClickable ? "#0047AB" : "#475569",
                                     fontSize: "12px",
@@ -2236,9 +3178,9 @@ export default function CashflowView({
                               underlineColor="#0047AB"
                               firstColClassName="cashflow-col-first"
                               firstColBaseStyle={{
-                                width: "190px",
-                                minWidth: "190px",
-                                maxWidth: "190px",
+                                width: "var(--cf-first-col-w, 204px)",
+                                minWidth: "var(--cf-first-col-w, 204px)",
+                                maxWidth: "var(--cf-first-col-w, 204px)",
                                 boxSizing: "border-box",
                                 borderRight: "2px solid #cbd5e1",
                               }}
@@ -2250,8 +3192,49 @@ export default function CashflowView({
                       );
                     })}
 
+                  {inclOpen &&
+                    basisModel.isSynthetic &&
+                    basisModel.showIncl &&
+                    basisModel.extraRows.map((er) => (
+                      <tr key={er.label} style={{ background: "#fffbeb", borderBottom: "1px solid #f1f5f9", height: "44px" }}>
+                        <td
+                          className="cashflow-col-first"
+                          style={{
+                            ...stickyColStyle,
+                            background: "#fffbeb",
+                            paddingLeft: "34px",
+                            paddingTop: "12px",
+                            paddingBottom: "12px",
+                            lineHeight: "18px",
+                            color: "#92400e",
+                            fontSize: "12px",
+                            fontWeight: 500,
+                          }}
+                        >
+                          {er.label}
+                        </td>
+                        {er.values.map((ev, eIdx) => (
+                          <td
+                            key={rollingMonthKeys[eIdx] || eIdx}
+                            style={{
+                              ...dataCellStyle,
+                              paddingTop: "12px",
+                              paddingBottom: "12px",
+                              lineHeight: "18px",
+                              background: "#fffbeb",
+                              color: "#92400e",
+                              fontSize: "12px",
+                              fontWeight: 500,
+                            }}
+                          >
+                            {ev}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+
                   {/* Closing balance (Milestone row) */}
-                  <tr style={{ background: "rgba(0, 71, 171, 0.04)", borderTop: "2px solid #cbd5e1", borderBottom: "2px solid #cbd5e1", height: "46px" }}>
+                  <tr style={{ background: "rgba(0, 71, 171, 0.04)", borderTop: "2px solid #cbd5e1", borderBottom: "2px solid #cbd5e1", height: "68px" }}>
                     <td
                       className="cashflow-col-first"
                       style={{
@@ -2262,14 +3245,16 @@ export default function CashflowView({
                         fontSize: "13.5px",
                         borderTop: "2px solid #cbd5e1",
                         borderBottom: "2px solid #cbd5e1",
-                        padding: "13px 14px",
+                        padding: "16px 14px",
+                        lineHeight: "18px",
                       }}
                     >
                       Closing balance
                     </td>
-                    {inclClosing.map((val, idx) => {
+                    {displayInclClosing.map((val, idx) => {
                       const isNeg = parseMoney(val) < -0.001;
-                      const rawV = inclRawClosing[idx] ?? parseMoney(val);
+                      const rawV = inclClosingNums[idx] ?? parseMoney(val);
+                      const trough = formatTroughBadge(rollingMonthKeys[idx], rawV);
                       const snap = buildCashCompareSnapshot({
                         sectionKey: "incl",
                         rowLabel: "Closing balance",
@@ -2302,17 +3287,44 @@ export default function CashflowView({
                             background: isNeg ? "rgba(220, 38, 38, 0.05)" : "rgba(0, 71, 171, 0.04)",
                             borderTop: "2px solid #cbd5e1",
                             borderBottom: "2px solid #cbd5e1",
-                            padding: "13px 12px",
+                            padding: trough ? "9px 10px" : "16px 10px",
+                            lineHeight: "18px",
                             cursor: "pointer",
                             ...compareStyle,
                           }}
                         >
                           <CompareSelectionBadge order={selOrder} isMajor={false} />
-                          {val}
+                          <div>{val}</div>
+                          {trough && (
+                            <button
+                              type="button"
+                              title={`Intra-month low ${formatMoney(trough.minDailyBalance)}${trough.minDateYmd ? ` on ${formatPulseDateDmy(trough.minDateYmd)}` : ""} — click to open 13-week view`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSubTab("weekly");
+                              }}
+                              style={{
+                                marginTop: "2px",
+                                padding: "1px 5px",
+                                borderRadius: "4px",
+                                border: trough.dipsZero ? "1px solid #fca5a5" : "1px solid #fcd34d",
+                                background: trough.dipsZero ? "#fef2f2" : "#fffbeb",
+                                color: trough.dipsZero ? "#b91c1c" : "#92400e",
+                                fontSize: "9.5px",
+                                fontWeight: 700,
+                                cursor: "pointer",
+                                lineHeight: 1.25,
+                              }}
+                            >
+                              Low {formatShortMoney(trough.minDailyBalance)}
+                            </button>
+                          )}
                         </td>
                       );
                     })}
                   </tr>
+                    </>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -2328,7 +3340,7 @@ export default function CashflowView({
                 background: "#ffffff",
                 borderRadius: "8px",
                 border: "1px solid #e2e8f0",
-                padding: "16px 20px",
+                padding: "12px 18px 10px 18px",
                 boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
                 display: "flex",
                 flexDirection: "column",
@@ -2344,7 +3356,7 @@ export default function CashflowView({
                   alignItems: "center",
                   flexWrap: "wrap",
                   gap: "12px",
-                  marginBottom: "10px",
+                  marginBottom: "4px",
                 }}
               >
                 <div
@@ -2360,8 +3372,8 @@ export default function CashflowView({
                   CASHFLOW TRAJECTORY
                 </div>
 
-                {/* Legend - Both Lines Solid */}
-                <div style={{ display: "flex", alignItems: "center", gap: "18px", fontSize: "11px", fontFamily: "var(--font-pulse-sans)" }}>
+                {/* Legend — all 3 scenarios always shown */}
+                <div style={{ display: "flex", alignItems: "center", gap: "14px", fontSize: "11px", flexWrap: "wrap", fontFamily: "var(--font-pulse-sans)" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                     <span
                       style={{
@@ -2388,14 +3400,98 @@ export default function CashflowView({
                       }}
                     />
                     <span style={{ fontWeight: 600, color: "#334155" }}>
-                      Including pipeline
+                      {chartInclLabel}
                     </span>
                   </div>
+
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                    <span
+                      style={{
+                        display: "inline-block",
+                        width: "16px",
+                        height: "3px",
+                        background: "#0d9488",
+                        borderRadius: "2px",
+                      }}
+                    />
+                    <span style={{ fontWeight: 600, color: "#334155" }}>
+                      Including new business
+                    </span>
+                  </div>
+
+                  {reserveThreshold && reserveThreshold > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        position: "relative",
+                        cursor: reserveBasisText ? "help" : "default",
+                      }}
+                      onMouseEnter={() => reserveBasisText && setReserveHoverPos({ source: "legend" })}
+                      onMouseLeave={() => setReserveHoverPos((p) => (p?.source === "legend" ? null : p))}
+                    >
+                      <span
+                        style={{
+                          display: "inline-block",
+                          width: "16px",
+                          height: "0",
+                          borderTop: "2px dashed #d97706",
+                        }}
+                      />
+                      <span style={{ fontWeight: 600, color: "#92400e" }}>
+                        Reserve ({formatShortMoney(reserveThreshold)})
+                      </span>
+                      {reserveHoverPos?.source === "legend" && reserveBasisText && (
+                        <div
+                          role="tooltip"
+                          style={{
+                            position: "absolute",
+                            top: "100%",
+                            right: 0,
+                            marginTop: "6px",
+                            background: "#0f172a",
+                            color: "#ffffff",
+                            padding: "6px 10px",
+                            borderRadius: "6px",
+                            fontSize: "11px",
+                            boxShadow: "0 4px 12px rgba(15, 23, 42, 0.22)",
+                            border: "1px solid rgba(255, 255, 255, 0.12)",
+                            whiteSpace: "nowrap",
+                            zIndex: 25,
+                            pointerEvents: "none",
+                            lineHeight: 1.4,
+                          }}
+                        >
+                          <div style={{ fontWeight: 700, color: "#fcd34d" }}>
+                            Reserve target: {formatMoney(reserveThreshold)}
+                          </div>
+                          <div style={{ color: "#e2e8f0" }}>{reserveBasisText}</div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {hasMonthlySandbox && (
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                      <span
+                        style={{
+                          display: "inline-block",
+                          width: "16px",
+                          height: "0",
+                          borderTop: "2px dashed #64748b",
+                        }}
+                      />
+                      <span style={{ fontWeight: 600, color: "#64748b" }}>
+                        Baseline
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
 
               {/* SVG Line Chart */}
-              <div style={{ width: "100%", flex: 1, minHeight: 0, position: "relative" }}>
+              <div ref={chartContainerRef} style={{ width: "100%", flex: 1, minHeight: 0, position: "relative" }}>
                 <svg
                   viewBox={`0 0 ${svgWidth} ${svgHeight}`}
                   style={{ width: "100%", height: "100%", display: "block" }}
@@ -2408,6 +3504,10 @@ export default function CashflowView({
                     <linearGradient id="cfInclGrad" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="0%" stopColor="#e69138" stopOpacity="0.15" />
                       <stop offset="100%" stopColor="#e69138" stopOpacity="0.0" />
+                    </linearGradient>
+                    <linearGradient id="cfNbGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#0d9488" stopOpacity="0.12" />
+                      <stop offset="100%" stopColor="#0d9488" stopOpacity="0.0" />
                     </linearGradient>
                   </defs>
 
@@ -2426,9 +3526,9 @@ export default function CashflowView({
                         />
                         <text
                           x={0}
-                          y={yPos + 5}
+                          y={yPos + 4}
                           textAnchor="start"
-                          fontSize="16"
+                          fontSize={axisFontSize}
                           fontWeight="600"
                           fill="#64748b"
                           style={{ fontFamily: "var(--font-pulse-sans)" }}
@@ -2462,8 +3562,36 @@ export default function CashflowView({
                     />
                   )}
 
-                  {/* Area Gradient Glows under curves */}
+                  {/* Minimum cash reserve threshold line */}
+                  {reserveThreshold && reserveThreshold > 0 && reserveThreshold >= minVal && reserveThreshold <= maxVal && (
+                    <g>
+                      <line
+                        x1={padLeft}
+                        y1={getY(reserveThreshold)}
+                        x2={svgWidth - padRight}
+                        y2={getY(reserveThreshold)}
+                        stroke="#d97706"
+                        strokeOpacity="0.8"
+                        strokeWidth="1.75"
+                        strokeDasharray="6 4"
+                      />
+                      <text
+                        x={svgWidth - padRight - 4}
+                        y={getY(reserveThreshold) - 6}
+                        textAnchor="end"
+                        fontSize="12"
+                        fontWeight="700"
+                        fill="#b45309"
+                        style={{ fontFamily: "var(--font-pulse-sans)" }}
+                      >
+                        Reserve {formatShortMoney(reserveThreshold)}
+                      </text>
+                    </g>
+                  )}
+
+                  {/* Area Gradient Glows under curves (green NB before orange incl. pipeline so orange sits above) */}
                   {exclArea && <path d={exclArea} fill="url(#cfExclGrad)" />}
+                  {hasNewBusinessSeriesDiff && nbArea && <path d={nbArea} fill="url(#cfNbGrad)" />}
                   {inclArea && <path d={inclArea} fill="url(#cfInclGrad)" />}
 
                   {/* Hover guide line */}
@@ -2479,14 +3607,14 @@ export default function CashflowView({
                     />
                   )}
 
-                  {/* X-axis Month Labels (16px font, padded right to prevent cutoff) */}
+                  {/* X-axis Month Labels (padded right to prevent cutoff) */}
                   {rollingMonths.map((m, idx) => (
                     <text
                       key={idx}
                       x={getX(idx)}
-                      y={svgHeight - 12}
+                      y={svgHeight - 5}
                       textAnchor="middle"
-                      fontSize="16"
+                      fontSize={axisFontSize}
                       fontWeight="600"
                       fill="#64748b"
                       style={{ fontFamily: "var(--font-pulse-sans)" }}
@@ -2495,53 +3623,106 @@ export default function CashflowView({
                     </text>
                   ))}
 
-                  {/* Trajectory Lines - Both Solid */}
+                  {/* Trajectory Lines — all 3 scenarios always displayed (orange rendered above green) */}
+                  {baselineExclPath && (
+                    <path
+                      d={baselineExclPath}
+                      fill="none"
+                      stroke="#94a3b8"
+                      strokeWidth="1.75"
+                      strokeDasharray="5 4"
+                      strokeLinecap="round"
+                    />
+                  )}
+                  {baselineNbPath && (
+                    <path
+                      d={baselineNbPath}
+                      fill="none"
+                      stroke="#99f6e4"
+                      strokeWidth="1.75"
+                      strokeDasharray="5 4"
+                      strokeLinecap="round"
+                    />
+                  )}
+                  {baselineInclPath && (
+                    <path
+                      d={baselineInclPath}
+                      fill="none"
+                      stroke="#cbd5e1"
+                      strokeWidth="1.75"
+                      strokeDasharray="5 4"
+                      strokeLinecap="round"
+                    />
+                  )}
                   {/* Excluding Pipeline Line (Purple Solid) */}
                   <path
                     d={exclPath}
                     fill="none"
                     stroke="#9900ff"
-                    strokeWidth="3"
+                    strokeWidth={scenarioKey === "excl_pipeline" ? "3.2" : "2.4"}
+                    strokeOpacity="1"
                     strokeLinecap="round"
                   />
 
-                  {/* Including Pipeline Line (Amber Solid) */}
+                  {/* Including New Business Line (Teal Solid — painted beneath orange Including Pipeline) */}
+                  <path
+                    d={nbPath}
+                    fill="none"
+                    stroke="#0d9488"
+                    strokeWidth={hasNewBusinessSeriesDiff && scenarioKey === "incl_new_business" ? "3.2" : "2.4"}
+                    strokeOpacity="1"
+                    strokeLinecap="round"
+                  />
+
+                  {/* Including Pipeline Line (Amber Solid — painted on top so zero-NB curves stay orange) */}
                   <path
                     d={inclPath}
                     fill="none"
                     stroke="#e69138"
-                    strokeWidth="3"
+                    strokeWidth={scenarioKey === "incl_pipeline" || (!hasNewBusinessSeriesDiff && scenarioKey === "incl_new_business") ? "3.2" : "2.4"}
+                    strokeOpacity="1"
                     strokeLinecap="round"
                   />
 
                   {/* Data Points & full-column hit targets for desktop hover + mobile tap */}
                   {rollingMonths.map((_, idx) => {
-                    const exVal = exclClosingNums[idx];
-                    const inVal = inclClosingNums[idx];
+                    const exVal = chartExclNums[idx];
+                    const inVal = chartInclNums[idx];
+                    const nbVal = chartNbNums[idx];
                     const cx = getX(idx);
                     const cyEx = getY(exVal);
                     const cyIn = getY(inVal);
+                    const cyNb = getY(nbVal);
                     const stepW = (svgWidth - padLeft - padRight) / Math.max(1, rollingMonths.length - 1);
                     const hitX = Math.max(padLeft - 8, cx - stepW / 2);
                     const hitW = Math.min(svgWidth - padRight + 8 - hitX, stepW);
+                    const hoverY = Math.min(cyEx, cyIn, cyNb);
 
                     return (
                       <g key={idx}>
                         <circle
                           cx={cx}
                           cy={cyEx}
-                          r={hoveredPoint?.idx === idx ? "6" : "4.5"}
+                          r={hoveredPoint?.idx === idx ? "6" : "4"}
                           fill={exVal < 0 ? "#dc2626" : "#9900ff"}
                           stroke="#ffffff"
-                          strokeWidth="2"
+                          strokeWidth="1.8"
+                        />
+                        <circle
+                          cx={cx}
+                          cy={cyNb}
+                          r={hoveredPoint?.idx === idx ? "6" : "4"}
+                          fill={nbVal < 0 ? "#dc2626" : "#0d9488"}
+                          stroke="#ffffff"
+                          strokeWidth="1.8"
                         />
                         <circle
                           cx={cx}
                           cy={cyIn}
-                          r={hoveredPoint?.idx === idx ? "6" : "4.5"}
+                          r={hoveredPoint?.idx === idx ? "6" : "4"}
                           fill={inVal < 0 ? "#dc2626" : "#e69138"}
                           stroke="#ffffff"
-                          strokeWidth="2"
+                          strokeWidth="1.8"
                         />
                         <rect
                           x={hitX}
@@ -2550,14 +3731,61 @@ export default function CashflowView({
                           height={svgHeight - padTop - padBottom}
                           fill="transparent"
                           style={{ cursor: "pointer" }}
-                          onMouseEnter={() => setHoveredPoint({ idx, month: rollingMonths[idx], exVal, inVal, cx, cy: Math.min(cyEx, cyIn) })}
+                          onMouseEnter={() => setHoveredPoint({ idx, month: rollingMonths[idx], exVal, inVal, nbVal, cx, cy: hoverY })}
                           onMouseLeave={() => setHoveredPoint(null)}
-                          onClick={() => setHoveredPoint((prev) => (prev?.idx === idx ? null : { idx, month: rollingMonths[idx], exVal, inVal, cx, cy: Math.min(cyEx, cyIn) }))}
+                          onClick={() => setHoveredPoint((prev) => (prev?.idx === idx ? null : { idx, month: rollingMonths[idx], exVal, inVal, nbVal, cx, cy: hoverY }))}
                         />
                       </g>
                     );
                   })}
+
+                  {/* Reserve label hover hit target rendered above month column hit rects */}
+                  {reserveThreshold && reserveThreshold > 0 && reserveThreshold >= minVal && reserveThreshold <= maxVal && reserveBasisText && (
+                    <rect
+                      x={Math.max(padLeft, svgWidth - padRight - 140)}
+                      y={Math.max(0, getY(reserveThreshold) - 22)}
+                      width={140}
+                      height={24}
+                      fill="transparent"
+                      style={{ cursor: "help" }}
+                      onMouseEnter={() => {
+                        setHoveredPoint(null);
+                        setReserveHoverPos({ source: "svg", yPct: (getY(reserveThreshold) / svgHeight) * 100 });
+                      }}
+                      onMouseLeave={() => setReserveHoverPos((p) => (p?.source === "svg" ? null : p))}
+                    />
+                  )}
                 </svg>
+
+                {/* Reserve label SVG hover popup */}
+                {reserveHoverPos?.source === "svg" && reserveBasisText && reserveThreshold && reserveThreshold > 0 && (
+                  <div
+                    role="tooltip"
+                    style={{
+                      position: "absolute",
+                      right: "16px",
+                      top: `${Math.max(14, Math.min(82, reserveHoverPos.yPct))}%`,
+                      transform: "translateY(-115%)",
+                      background: "#0f172a",
+                      color: "#ffffff",
+                      padding: "6px 10px",
+                      borderRadius: "6px",
+                      fontSize: "11px",
+                      pointerEvents: "none",
+                      boxShadow: "0 4px 12px rgba(15, 23, 42, 0.22)",
+                      border: "1px solid rgba(255, 255, 255, 0.12)",
+                      zIndex: 25,
+                      whiteSpace: "nowrap",
+                      lineHeight: 1.4,
+                      fontFamily: "var(--font-pulse-sans)",
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, color: "#fcd34d" }}>
+                      Reserve target: {formatMoney(reserveThreshold)}
+                    </div>
+                    <div style={{ color: "#e2e8f0" }}>{reserveBasisText}</div>
+                  </div>
+                )}
 
                 {/* Tooltip on point hover/tap (clamped horizontally inside chart container) */}
                 {hoveredPoint && (() => {
@@ -2593,12 +3821,21 @@ export default function CashflowView({
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: "6px", color: hoveredPoint.exVal < 0 ? "#fca5a5" : "#d8b4fe" }}>
                       <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: hoveredPoint.exVal < 0 ? "#dc2626" : "#9900ff" }} />
-                      <span>Excl: <strong>{formatMoney(hoveredPoint.exVal)}</strong></span>
+                      <span>Excl. pipeline: <strong>{formatMoney(hoveredPoint.exVal)}</strong></span>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: "6px", color: hoveredPoint.inVal < 0 ? "#fca5a5" : "#fde68a" }}>
                       <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: hoveredPoint.inVal < 0 ? "#dc2626" : "#e69138" }} />
-                      <span>Incl: <strong>{formatMoney(hoveredPoint.inVal)}</strong></span>
+                      <span>{isHighProbSelected ? "Incl. pipeline (all 75%+)" : "Incl. pipeline"}: <strong>{formatMoney(hoveredPoint.inVal)}</strong></span>
                     </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px", color: hoveredPoint.nbVal < 0 ? "#fca5a5" : "#5eead4" }}>
+                      <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: hoveredPoint.nbVal < 0 ? "#dc2626" : "#0d9488" }} />
+                      <span>Incl. new business: <strong>{formatMoney(hoveredPoint.nbVal)}</strong></span>
+                    </div>
+                    {hoveredPoint.idx === 0 && bankPotSummary?.hasRoleSplit && (
+                      <div style={{ fontSize: "10px", color: "#cbd5e1", borderTop: "1px solid rgba(255, 255, 255, 0.12)", paddingTop: "3px" }}>
+                        Op: {formatMoney(bankPotSummary.operatingCash)} · Tax pot: {formatMoney(bankPotSummary.taxReserveCash)}
+                      </div>
+                    )}
                   </div>
                   );
                 })()}
@@ -2607,8 +3844,14 @@ export default function CashflowView({
           </div>
         )}
       </div>
+        </>
+      )}
 
       <style jsx>{`
+        .cashflow-main-table {
+          --cf-first-col-w: 204px;
+          --cf-month-col-w: 88px;
+        }
         .cashflow-workspace-grid {
           display: grid;
           grid-template-columns: auto minmax(0, 1fr);
@@ -2617,6 +3860,22 @@ export default function CashflowView({
           align-items: start;
           width: 100%;
           box-sizing: border-box;
+        }
+        .cashflow-workspace-grid.cashflow-workspace-stacked {
+          display: flex;
+          flex-direction: column;
+          gap: 24px;
+        }
+        .cashflow-workspace-grid.cashflow-workspace-stacked .cashflow-col-left {
+          width: 100%;
+        }
+        .cashflow-workspace-grid.cashflow-workspace-stacked .cashflow-col-right {
+          width: 100%;
+        }
+        .cashflow-workspace-grid.cashflow-workspace-stacked .cashflow-chart-card {
+          height: 390px;
+          min-height: 360px;
+          max-height: none;
         }
         .cashflow-col-left {
           display: flex;
@@ -2633,9 +3892,9 @@ export default function CashflowView({
           align-self: start;
         }
         .cashflow-chart-card {
-          height: 448px;
-          min-height: 448px;
-          max-height: 448px;
+          height: 300px;
+          min-height: 300px;
+          max-height: 300px;
           display: flex;
           flex-direction: column;
           justify-content: space-between;
@@ -2645,7 +3904,11 @@ export default function CashflowView({
           display: none;
         }
         @media (max-width: 1150px) {
-          .cashflow-workspace-grid {
+          .cashflow-main-table {
+          --cf-first-col-w: 204px;
+          --cf-month-col-w: 88px;
+        }
+        .cashflow-workspace-grid {
             display: flex;
             flex-direction: column;
             gap: 18px;
@@ -2684,6 +3947,10 @@ export default function CashflowView({
             grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
             gap: 8px !important;
           }
+          .cashflow-main-table {
+            --cf-first-col-w: 145px;
+            --cf-month-col-w: 82px;
+          }
           .cashflow-col-first,
           :global(.cashflow-col-first) {
             width: 145px !important;
@@ -2698,7 +3965,8 @@ export default function CashflowView({
 }
 
 const stickyColStyle = {
-  padding: "11px 10px",
+  padding: "16px 12px",
+  lineHeight: "20px",
   textAlign: "left",
   position: "sticky",
   left: 0,
@@ -2708,17 +3976,23 @@ const stickyColStyle = {
   color: "#0f172a",
   borderRight: "2px solid #cbd5e1",
   whiteSpace: "nowrap",
-  width: "190px",
-  minWidth: "190px",
-  maxWidth: "190px",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  width: "var(--cf-first-col-w, 204px)",
+  minWidth: "var(--cf-first-col-w, 204px)",
+  maxWidth: "var(--cf-first-col-w, 204px)",
   boxSizing: "border-box",
 };
 
 const dataCellStyle = {
-  padding: "11px 6px",
+  padding: "16px 10px",
+  lineHeight: "20px",
   textAlign: "right",
   color: "#0047AB",
   whiteSpace: "nowrap",
   fontVariantNumeric: "tabular-nums",
+  width: "var(--cf-month-col-w, 88px)",
+  minWidth: "var(--cf-month-col-w, 88px)",
+  maxWidth: "var(--cf-month-col-w, 88px)",
   boxSizing: "border-box",
 };

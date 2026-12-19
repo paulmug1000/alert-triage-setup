@@ -86,10 +86,16 @@ export function sanitizeBreakdownAccounts(accounts = []) {
     const num = Number(rawAmt);
     if (!Number.isFinite(num)) continue;
     const accountId = String(raw.accountId ?? raw.id ?? "").trim().slice(0, 120);
+    const rawRole = String(raw.accountRole || "").trim().toLowerCase();
+    const accountRole =
+      rawRole === "tax_reserve" || rawRole === "savings" || rawRole === "operating"
+        ? rawRole
+        : undefined;
     clean.push({
       name,
       accountId,
       amount: round2(num),
+      ...(accountRole ? { accountRole } : {}),
     });
   }
   return clean;

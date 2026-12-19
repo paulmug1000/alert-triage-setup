@@ -3615,6 +3615,250 @@ async function syncCommissionCashAdjustments_({
     17: "Other expenses adjustment",
   };
 
+  // Composable-first path (Migration 0056+): once a client stores cashflow
+  // adjustments in `pulse_cash_adjustment_items`, manage `commission_auto`
+  // items directly there and recompile `pulse_cash_adjustments` via
+  // `recompileClientCashCells` so formatted bullet notes never cause
+  // double-counting on subsequent sync runs.
+  try {
+    const { checkCashAdjustmentsSchemaStatus } = await import("./cashAdjustmentsSchemaStatus.js");
+    const adjSchema = await checkCashAdjustmentsSchemaStatus(supabase);
+    if (adjSchema.schemaReady) {
+      const { data: probeItems, error: probeErr } = await supabase
+        .from("pulse_cash_adjustment_items")
+        .select("id")
+        .eq("client_id", clientId)
+        .neq("created_by", "commission_auto")
+        .limit(1);
+      const clientHasComposableItems = !probeErr && Array.isArray(probeItems) && probeItems.length > 0;
+      if (clientHasComposableItems) {
+        const { recompileClientCashCells } = await import("./cashAdjustmentsService.js");
+        const { parseLegacyCashAdjustmentRowToVirtualItem } = await import(
+          "./cashAdjustmentsCompiler.js"
+        );
+        const { decomposeAutoCommissionItem } = await import("./cashAdjustmentsDecomposer.js");
+        const commSourceKind = adjSchema.itemsMetadataReady ? "commission_auto" : "legacy_backfill";
+        const targetPairs = [
+          { rNum: 9, targetRowKey: "salaries_adjustment" },
+          { rNum: 17, targetRowKey: "other_expenses_adjustment" },
+        ];
+        const changedPairs = [];
+
+        for (const { rNum, targetRowKey } of targetPairs) {
+          const desiredMap = desiredByRowYm[rNum];
+          const commSelectCols = adjSchema.itemsMetadataReady
+            ? "id, period_ym, amount, source_kind, effect_mode, title, client_note, formula_expr, semantic_formula, is_active, metadata"
+            : "id, period_ym, amount, source_kind, effect_mode, title, client_note, formula_expr, semantic_formula, is_active";
+          const { data: existingTargetItems, error: exItemsErr } = await supabase
+            .from("pulse_cash_adjustment_items")
+            .select(commSelectCols)
+            .eq("client_id", clientId)
+            .eq("target_row_key", targetRowKey)
+            .limit(2000);
+          if (exItemsErr) {
+            throw new Error(`Failed loading composable commission items: ${exItemsErr.message}`);
+          }
+          const itemsByYm = new Map();
+          const commItemByYm = new Map();
+          for (const ex of existingTargetItems || []) {
+            if (!ex?.period_ym) continue;
+            if (!itemsByYm.has(ex.period_ym)) itemsByYm.set(ex.period_ym, []);
+            itemsByYm.get(ex.period_ym).push(ex);
+            if (
+              ex.source_kind === "commission_auto" ||
+              /^commission payout timing adjustment$/i.test(String(ex.title || "").trim()) ||
+              /\[Auto Commission Cash:/i.test(String(ex.client_note || ""))
+            ) {
+              commItemByYm.set(ex.period_ym, ex);
+            }
+          }
+
+          const allYms = new Set([...desiredMap.keys(), ...commItemByYm.keys()]);
+          for (const ym of allYms) {
+            if (!ISO_YM_RE.test(ym)) continue;
+            const amt = desiredMap.has(ym) ? round2(desiredMap.get(ym)) : 0;
+            const exComm = commItemByYm.get(ym) || null;
+            const rawCell = existingByRowYm.get(`${rNum}\0${ym}`) || null;
+            const rawHasMarker = Boolean(rawCell && parseAutoCommissionCashNote_(rawCell.cell_note).hasMarker);
+            const allForYm = itemsByYm.get(ym) || [];
+
+            if (Math.abs(amt) < 0.005) {
+              if (exComm?.id) {
+                if (exComm.source_kind === "commission_auto" || /^commission payout timing adjustment$/i.test(String(exComm.title || "").trim())) {
+                  await supabase
+                    .from("pulse_cash_adjustment_items")
+                    .delete()
+                    .eq("client_id", clientId)
+                    .eq("id", exComm.id);
+                  changedPairs.push({ targetRowKey, periodYm: ym });
+                } else {
+                  const decomposed = decomposeAutoCommissionItem({
+                    item: exComm,
+                    rawFormula: rawCell?.formula || exComm.formula_expr || "",
+                    rawSemFormula: rawCell?.semantic_formula || exComm.semantic_formula || "",
+                    noteText: exComm.client_note || rawCell?.cell_note || "",
+                  });
+                  if (decomposed?.action === "replace") {
+                    const keepItems = decomposed.items.filter((x) => x.source_kind !== "commission_auto");
+                    if (keepItems.length > 0) {
+                      await supabase.from("pulse_cash_adjustment_items").insert(keepItems);
+                    }
+                    await supabase
+                      .from("pulse_cash_adjustment_items")
+                      .delete()
+                      .eq("client_id", clientId)
+                      .eq("id", exComm.id);
+                    changedPairs.push({ targetRowKey, periodYm: ym });
+                  } else if (decomposed?.action === "update_in_place") {
+                    await supabase
+                      .from("pulse_cash_adjustment_items")
+                      .delete()
+                      .eq("client_id", clientId)
+                      .eq("id", exComm.id);
+                    changedPairs.push({ targetRowKey, periodYm: ym });
+                  }
+                }
+              } else if (rawHasMarker) {
+                changedPairs.push({ targetRowKey, periodYm: ym });
+              }
+              continue;
+            }
+
+            if (exComm?.id) {
+              const isDedicatedComm =
+                exComm.source_kind === "commission_auto" ||
+                /^commission payout timing adjustment$/i.test(String(exComm.title || "").trim());
+              if (isDedicatedComm) {
+                const needsUpdate =
+                  round2(toNum(exComm.amount, 0)) !== amt ||
+                  exComm.source_kind !== commSourceKind ||
+                  exComm.is_active === false ||
+                  String(exComm.client_note || "") !== "" ||
+                  rawHasMarker;
+                if (needsUpdate) {
+                  await supabase
+                    .from("pulse_cash_adjustment_items")
+                    .update({
+                      amount: amt,
+                      source_kind: commSourceKind,
+                      title: "Commission payout timing adjustment",
+                      client_note: "",
+                      is_active: true,
+                      updated_by: "commission_auto",
+                    })
+                    .eq("client_id", clientId)
+                    .eq("id", exComm.id);
+                  changedPairs.push({ targetRowKey, periodYm: ym });
+                }
+              } else {
+                const decomposed = decomposeAutoCommissionItem({
+                  item: exComm,
+                  rawFormula: rawCell?.formula || exComm.formula_expr || "",
+                  rawSemFormula: rawCell?.semantic_formula || exComm.semantic_formula || "",
+                  noteText: exComm.client_note || rawCell?.cell_note || "",
+                });
+                if (decomposed?.action === "replace") {
+                  const nextRows = decomposed.items.map((x) =>
+                    x.source_kind === "commission_auto" ? { ...x, amount: amt, source_kind: commSourceKind } : x
+                  );
+                  await supabase.from("pulse_cash_adjustment_items").insert(nextRows);
+                  await supabase
+                    .from("pulse_cash_adjustment_items")
+                    .delete()
+                    .eq("client_id", clientId)
+                    .eq("id", exComm.id);
+                  changedPairs.push({ targetRowKey, periodYm: ym });
+                } else {
+                  await supabase
+                    .from("pulse_cash_adjustment_items")
+                    .update({
+                      amount: amt,
+                      source_kind: commSourceKind,
+                      title: "Commission payout timing adjustment",
+                      client_note: "",
+                      is_active: true,
+                      updated_by: "commission_auto",
+                    })
+                    .eq("client_id", clientId)
+                    .eq("id", exComm.id);
+                  changedPairs.push({ targetRowKey, periodYm: ym });
+                }
+              }
+            } else {
+              // Preserve any unmigrated legacy base adjustment on `(rNum, ym)` before inserting commission item
+              if (allForYm.length === 0 && rawCell && !rawHasMarker) {
+                const legacyBase = parseLegacyCashAdjustmentRowToVirtualItem(rawCell, {
+                  pipelineScope: "both",
+                });
+                if (legacyBase) {
+                  await supabase.from("pulse_cash_adjustment_items").insert({
+                    client_id: clientId,
+                    client_name: clientName || tenantKeyInfo?.client_name || "",
+                    schedule_id: null,
+                    target_row_key: targetRowKey,
+                    period_ym: ym,
+                    pipeline_scope: "both",
+                    effect_mode: legacyBase.effectMode || "delta",
+                    source_kind: "legacy_backfill",
+                    leg_role: null,
+                    amount: round2(legacyBase.amount || 0),
+                    formula_expr: legacyBase.formulaExpr || "",
+                    semantic_formula: legacyBase.semanticFormula || "",
+                    title: legacyBase.title || "Existing forecast adjustment",
+                    client_note: legacyBase.clientNote || "",
+                    internal_note: "",
+                    is_active: true,
+                    sort_order: 0,
+                    created_by: "commission_auto",
+                    updated_by: "commission_auto",
+                  });
+                }
+              }
+              await supabase.from("pulse_cash_adjustment_items").insert({
+                client_id: clientId,
+                client_name: clientName || tenantKeyInfo?.client_name || "",
+                schedule_id: null,
+                target_row_key: targetRowKey,
+                period_ym: ym,
+                pipeline_scope: "both",
+                effect_mode: "delta",
+                source_kind: commSourceKind,
+                leg_role: null,
+                amount: amt,
+                formula_expr: "",
+                semantic_formula: "",
+                title: "Commission payout timing adjustment",
+                client_note: "",
+                internal_note: "",
+                is_active: true,
+                sort_order: 50,
+                created_by: "commission_auto",
+                updated_by: "commission_auto",
+              });
+              changedPairs.push({ targetRowKey, periodYm: ym });
+            }
+          }
+        }
+
+        if (changedPairs.length > 0) {
+          await recompileClientCashCells({
+            supabase,
+            sbCtx: { clientId, clientName: clientName || tenantKeyInfo?.client_name || "" },
+            pairs: changedPairs,
+            commitEngine: false,
+          });
+          return { cashChanged: true };
+        }
+        return { cashChanged: false };
+      }
+    }
+  } catch (composableCommErr) {
+    console.warn(
+      "[syncCommissionCashAdjustments_] Falling back to legacy path:",
+      composableCommErr?.message || composableCommErr
+    );
+  }
+
   const toInsert = [];
   const toUpdate = [];
   const toDeleteIds = [];

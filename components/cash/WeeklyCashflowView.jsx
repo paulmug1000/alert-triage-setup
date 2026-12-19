@@ -1,0 +1,595 @@
+import React, { useState } from "react";
+import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
+import { formatPulseDateDmy } from "../../utils/cashflowHorizonAndBasisHelper";
+import Spinner from "../Spinner";
+
+function computeNiceAxisScale(rawMinVal, rawMaxVal, targetTicks = 6) {
+  const safeMin = Number.isFinite(rawMinVal) ? rawMinVal : 0;
+  const safeMax = Number.isFinite(rawMaxVal) ? rawMaxVal : 10000;
+  const span = Math.max(1000, safeMax - safeMin);
+  const roughStep = span / Math.max(3, targetTicks);
+  const mag = Math.pow(10, Math.floor(Math.log10(roughStep)));
+  const norm = roughStep / mag;
+  let factor = 10;
+  if (norm <= 1) factor = 1;
+  else if (norm <= 2) factor = 2;
+  else if (norm <= 2.5) factor = 2.5;
+  else if (norm <= 5) factor = 5;
+  const niceStep = factor * mag;
+  const niceMin = Math.floor(safeMin / niceStep) * niceStep;
+  const niceMax = Math.ceil(safeMax / niceStep) * niceStep;
+  const ticks = [];
+  for (let t = niceMin; t <= niceMax + niceStep * 0.01; t += niceStep) {
+    ticks.push(Math.round(t));
+  }
+  return { niceMin, niceMax, niceStep, ticks };
+}
+
+export function WeeklyKpiStrip({
+  weeklyData = null,
+  reserveThreshold = null,
+  currencySymbol = "£",
+  thousandsSeparator = ",",
+}) {
+  const summary = weeklyData?.summary || {};
+  const fmt = (val) => universalFormatMoney(val, 0, currencySymbol, thousandsSeparator);
+  const fmtSigned = (val) => {
+    const r = Math.round(Number(val) || 0);
+    if (r === 0) return fmt(0);
+    return r > 0 ? `+${fmt(r)}` : `-${fmt(Math.abs(r))}`;
+  };
+  const lowBreach =
+    (summary.lowestDailyBalance || 0) < 0 ||
+    (reserveThreshold && (summary.lowestDailyBalance || 0) < reserveThreshold);
+
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "12px", width: "100%" }}>
+      <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px" }}>
+        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>Opening balance</div>
+        <div className="portal-kpi-value" style={{ fontSize: "1.25rem", fontWeight: 800, color: (summary.openingBalance || 0) < 0 ? "#dc2626" : "#0047AB", fontVariantNumeric: "tabular-nums" }}>
+          {fmt(summary.openingBalance || 0)}
+        </div>
+        <div style={{ fontSize: "11.5px", color: "#64748b" }}>From {formatPulseDateDmy(weeklyData?.todayYmd)}</div>
+      </div>
+      <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px" }}>
+        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>13-week net movement</div>
+        <div className="portal-kpi-value" style={{ fontSize: "1.25rem", fontWeight: 800, color: (summary.net13WeekMovement || 0) < 0 ? "#dc2626" : "#15803d", fontVariantNumeric: "tabular-nums" }}>
+          {fmtSigned(summary.net13WeekMovement || 0)}
+        </div>
+        <div style={{ fontSize: "11.5px", color: "#64748b" }}>91-day rolling window</div>
+      </div>
+      <div className="portal-kpi-card" style={{ background: "#ffffff", border: `1px solid ${lowBreach ? "#fecaca" : "#e2e8f0"}`, borderRadius: "10px", padding: "10px 14px" }}>
+        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>Lowest intra-week balance</div>
+        <div className="portal-kpi-value" style={{ fontSize: "1.25rem", fontWeight: 800, color: (summary.lowestDailyBalance || 0) < 0 ? "#dc2626" : lowBreach ? "#b45309" : "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+          {fmt(summary.lowestDailyBalance || 0)}
+        </div>
+        <div style={{ fontSize: "11.5px", color: (summary.lowestDailyBalance || 0) < 0 ? "#b91c1c" : "#64748b" }}>
+          On {formatPulseDateDmy(summary.lowestDailyDate)}
+        </div>
+      </div>
+      <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px" }}>
+        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>Week 13 closing balance</div>
+        <div className="portal-kpi-value" style={{ fontSize: "1.25rem", fontWeight: 800, color: (summary.endOf13WeekBalance || 0) < 0 ? "#dc2626" : "#15803d", fontVariantNumeric: "tabular-nums" }}>
+          {fmt(summary.endOf13WeekBalance || 0)}
+        </div>
+        <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+          {summary.learnedOverheadDayCount > 0
+            ? `${summary.learnedOverheadDayCount} learned debit day(s)`
+            : "Estimated weekly spread"}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function WeeklyCashflowView({
+  weeklyData = null,
+  baselineWeeklyData = null,
+  isLoading = false,
+  error = "",
+  reserveThreshold = null,
+  reserveBasisText = "",
+  currencySymbol = "£",
+  thousandsSeparator = ",",
+  showKpis = true,
+  onRetry,
+}) {
+  const [expandedWeekIdx, setExpandedWeekIdx] = useState(null);
+  const [hoveredIdx, setHoveredIdx] = useState(null);
+  const [reserveHoverSource, setReserveHoverSource] = useState(null);
+
+  const fmt = (val) => universalFormatMoney(val, 0, currencySymbol, thousandsSeparator);
+  const fmtSigned = (val) => {
+    const r = Math.round(Number(val) || 0);
+    if (r === 0) return fmt(0);
+    return r > 0 ? `+${fmt(r)}` : `-${fmt(Math.abs(r))}`;
+  };
+  const fmtShort = (n) => {
+    if (n === 0) return `${currencySymbol}0`;
+    const abs = Math.abs(n);
+    if (abs >= 1000000) return `${n < 0 ? "-" : ""}${currencySymbol}${(abs / 1000000).toFixed(abs % 1000000 === 0 ? 0 : 1)}m`;
+    if (abs >= 1000) {
+      const k = abs / 1000;
+      return `${n < 0 ? "-" : ""}${currencySymbol}${Number.isInteger(k) ? k : k.toFixed(1)}k`;
+    }
+    return `${n < 0 ? "-" : ""}${currencySymbol}${Math.round(abs)}`;
+  };
+
+  if (isLoading && !weeklyData) {
+    return (
+      <div style={{ padding: "48px 24px", textAlign: "center", color: "#64748b", display: "flex", alignItems: "center", justifyContent: "center", gap: "10px" }}>
+        <Spinner size={18} color="#0047AB" />
+        <span>Loading 13-week treasury forecast...</span>
+      </div>
+    );
+  }
+
+  if (error && !weeklyData) {
+    return (
+      <div style={{ padding: "16px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", color: "#991b1b", fontSize: "13px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
+        <span>{error}</span>
+        {onRetry && (
+          <button
+            type="button"
+            onClick={onRetry}
+            style={{ padding: "5px 12px", borderRadius: "6px", border: "1px solid #fca5a5", background: "#ffffff", color: "#991b1b", fontWeight: 600, cursor: "pointer" }}
+          >
+            Try again
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  const weeks = Array.isArray(weeklyData?.weeks) ? weeklyData.weeks : [];
+  if (weeks.length === 0) {
+    return (
+      <div style={{ padding: "32px", textAlign: "center", background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", color: "#64748b", fontSize: "13px" }}>
+        No weekly cashflow data available yet for this workspace.
+      </div>
+    );
+  }
+
+  const closingVals = weeks.map((w) => Number(w.closingBalance) || 0);
+  const troughVals = weeks.map((w) => Number(w.lowestDailyBalance) || 0);
+  const baselineVals = Array.isArray(baselineWeeklyData?.weeks)
+    ? baselineWeeklyData.weeks.map((w) => Number(w.closingBalance) || 0)
+    : null;
+  const allChartVals = [
+    ...closingVals,
+    ...troughVals,
+    ...(baselineVals || []),
+    0,
+    ...(reserveThreshold && reserveThreshold > 0 ? [reserveThreshold] : []),
+  ];
+  const { niceMin, niceMax, ticks: yTicks } = computeNiceAxisScale(
+    Math.min(...allChartVals),
+    Math.max(...allChartVals),
+    6
+  );
+  const effRange = Math.max(1, niceMax - niceMin);
+
+  const svgW = 960;
+  const svgH = 280;
+  const padL = 62;
+  const padR = 32;
+  const padT = 20;
+  const padB = 42;
+  const getX = (i) => padL + (i / Math.max(1, weeks.length - 1)) * (svgW - padL - padR);
+  const getY = (v) => padT + (1 - (v - niceMin) / effRange) * (svgH - padT - padB);
+  const toPath = (arr) => arr.map((v, i) => `${i === 0 ? "M" : "L"} ${getX(i).toFixed(1)} ${getY(v).toFixed(1)}`).join(" ");
+  const hoveredWeek = hoveredIdx !== null ? weeks[hoveredIdx] || null : null;
+  const stepW = (svgW - padLeftOrDefault(padL) - padR) / Math.max(1, weeks.length - 1);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%" }}>
+      {showKpis && (
+        <WeeklyKpiStrip
+          weeklyData={weeklyData}
+          reserveThreshold={reserveThreshold}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+        />
+      )}
+
+      {/* 13-week Balance & Trough Chart */}
+      <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "14px 18px" }}>
+        <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", marginBottom: "6px", flexWrap: "wrap", gap: "8px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "14px", fontSize: "11.5px", color: "#475569", flexWrap: "wrap" }}>
+            <span><span style={{ display: "inline-block", width: "12px", height: "3px", background: "#0047AB", marginRight: "5px", verticalAlign: "middle", borderRadius: "2px" }} />Week closing</span>
+            <span><span style={{ display: "inline-block", width: "12px", height: "0", borderTop: "2px dotted #f59e0b", marginRight: "5px", verticalAlign: "middle" }} />Intra-week low</span>
+            {reserveThreshold && reserveThreshold > 0 && (
+              <span
+                style={{ position: "relative", cursor: reserveBasisText ? "help" : "default", display: "inline-flex", alignItems: "center" }}
+                onMouseEnter={() => reserveBasisText && setReserveHoverSource("legend")}
+                onMouseLeave={() => setReserveHoverSource((p) => (p === "legend" ? null : p))}
+              >
+                <span style={{ display: "inline-block", width: "12px", height: "0", borderTop: "2px dashed #d97706", marginRight: "5px", verticalAlign: "middle" }} />
+                Min reserve ({fmt(reserveThreshold)})
+                {reserveHoverSource === "legend" && reserveBasisText && (
+                  <div
+                    role="tooltip"
+                    style={{
+                      position: "absolute",
+                      top: "100%",
+                      right: 0,
+                      marginTop: "6px",
+                      background: "#0f172a",
+                      color: "#ffffff",
+                      padding: "6px 10px",
+                      borderRadius: "6px",
+                      fontSize: "11px",
+                      boxShadow: "0 4px 12px rgba(15, 23, 42, 0.22)",
+                      whiteSpace: "nowrap",
+                      zIndex: 25,
+                      pointerEvents: "none",
+                      lineHeight: 1.4,
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, color: "#fcd34d" }}>Reserve target: {fmt(reserveThreshold)}</div>
+                    <div style={{ color: "#e2e8f0" }}>{reserveBasisText}</div>
+                  </div>
+                )}
+              </span>
+            )}
+            {baselineVals && weeklyData?.hasSandboxOverlay && (
+              <span><span style={{ display: "inline-block", width: "12px", height: "0", borderTop: "2px dashed #94a3b8", marginRight: "5px", verticalAlign: "middle" }} />Baseline</span>
+            )}
+          </div>
+        </div>
+        <div style={{ width: "100%", overflowX: "auto" }}>
+          <div style={{ position: "relative", minWidth: "600px" }}>
+            <svg viewBox={`0 0 ${svgW} ${svgH}`} style={{ width: "100%", height: "auto", display: "block" }}>
+              {/* Horizontal gridlines & round-number Y-axis ticks */}
+              {yTicks.map((yVal) => {
+                const yPos = getY(yVal);
+                return (
+                  <g key={yVal}>
+                    <line
+                      x1={padL}
+                      y1={yPos}
+                      x2={svgW - padR}
+                      y2={yPos}
+                      stroke={yVal === 0 ? "#cbd5e1" : "#f1f5f9"}
+                      strokeWidth={yVal === 0 ? "1.25" : "1"}
+                    />
+                    <text x={padL - 10} y={yPos + 4} textAnchor="end" fontSize="11" fontWeight="600" fill="#64748b">
+                      {fmtShort(yVal)}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* Sub-zero shading and zero dashed marker */}
+              {niceMin < 0 && (
+                <rect
+                  x={padL}
+                  y={getY(Math.min(0, niceMax))}
+                  width={Math.max(0, svgW - padL - padR)}
+                  height={Math.max(0, svgH - padB - getY(Math.min(0, niceMax)))}
+                  fill="rgba(220, 38, 38, 0.06)"
+                />
+              )}
+              {niceMin <= 0 && niceMax >= 0 && (
+                <line
+                  x1={padL}
+                  y1={getY(0)}
+                  x2={svgW - padR}
+                  y2={getY(0)}
+                  stroke="#dc2626"
+                  strokeOpacity="0.45"
+                  strokeWidth="1.25"
+                  strokeDasharray="4 4"
+                />
+              )}
+
+              {/* Minimum cash reserve threshold line */}
+              {reserveThreshold && reserveThreshold > 0 && reserveThreshold >= niceMin && reserveThreshold <= niceMax && (
+                <g>
+                  <line
+                    x1={padL}
+                    y1={getY(reserveThreshold)}
+                    x2={svgW - padR}
+                    y2={getY(reserveThreshold)}
+                    stroke="#d97706"
+                    strokeWidth="1.5"
+                    strokeDasharray="6 4"
+                  />
+                  <text x={svgW - padR - 4} y={getY(reserveThreshold) - 6} textAnchor="end" fontSize="10.5" fontWeight="700" fill="#b45309">
+                    Reserve {fmtShort(reserveThreshold)}
+                  </text>
+                </g>
+              )}
+
+              {/* Hover guide line */}
+              {hoveredIdx !== null && (
+                <line
+                  x1={getX(hoveredIdx)}
+                  y1={padT}
+                  x2={getX(hoveredIdx)}
+                  y2={svgH - padB}
+                  stroke="#94a3b8"
+                  strokeWidth="1"
+                  strokeDasharray="3 3"
+                />
+              )}
+
+              {baselineVals && weeklyData?.hasSandboxOverlay && (
+                <path d={toPath(baselineVals)} fill="none" stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="4 4" />
+              )}
+              <path d={toPath(troughVals)} fill="none" stroke="#f59e0b" strokeWidth="1.75" strokeDasharray="2 3" />
+              <path d={toPath(closingVals)} fill="none" stroke="#0047AB" strokeWidth="2.5" strokeLinejoin="round" />
+
+              {weeks.map((w, i) => {
+                const cx = getX(i);
+                const cyClose = getY(w.closingBalance);
+                const cyLow = getY(w.lowestDailyBalance);
+                const isHover = hoveredIdx === i;
+                const hasDip = (Number(w.lowestDailyBalance) || 0) < (Number(w.closingBalance) || 0) - 1;
+                const hitX = Math.max(padL - 10, cx - stepW / 2);
+                const hitW = Math.min(svgW - padR + 10 - hitX, stepW);
+                return (
+                  <g key={w.startYmd}>
+                    {hasDip && (
+                      <circle
+                        cx={cx}
+                        cy={cyLow}
+                        r={isHover ? "5" : "3"}
+                        fill={w.lowestDailyBalance < 0 ? "#dc2626" : "#f59e0b"}
+                        stroke="#ffffff"
+                        strokeWidth="1.5"
+                      />
+                    )}
+                    <circle
+                      cx={cx}
+                      cy={cyClose}
+                      r={isHover ? "6" : "4"}
+                      fill={w.closingBalance < 0 ? "#dc2626" : "#0047AB"}
+                      stroke="#ffffff"
+                      strokeWidth="1.5"
+                    />
+                    <text
+                      x={cx}
+                      y={svgH - 14}
+                      textAnchor="middle"
+                      fontSize="10.5"
+                      fontWeight={isHover ? "700" : "600"}
+                      fill={isHover ? "#0047AB" : "#64748b"}
+                    >
+                      {formatPulseDateDmy(w.startYmd)}
+                    </text>
+                    <rect
+                      x={hitX}
+                      y={padT}
+                      width={Math.max(16, hitW)}
+                      height={svgH - padT - padB}
+                      fill="transparent"
+                      style={{ cursor: "pointer" }}
+                      onMouseEnter={() => setHoveredIdx(i)}
+                      onMouseLeave={() => setHoveredIdx(null)}
+                      onClick={() => {
+                        setHoveredIdx((p) => (p === i ? null : i));
+                        setExpandedWeekIdx((p) => (p === w.weekIndex ? null : w.weekIndex));
+                      }}
+                    />
+                  </g>
+                );
+              })}
+
+              {/* Reserve label hover target rendered above weekly column hit rects */}
+              {reserveThreshold && reserveThreshold > 0 && reserveThreshold >= niceMin && reserveThreshold <= niceMax && reserveBasisText && (
+                <rect
+                  x={Math.max(padL, svgW - padR - 140)}
+                  y={Math.max(0, getY(reserveThreshold) - 22)}
+                  width={140}
+                  height={24}
+                  fill="transparent"
+                  style={{ cursor: "help" }}
+                  onMouseEnter={() => {
+                    setHoveredIdx(null);
+                    setReserveHoverSource("svg");
+                  }}
+                  onMouseLeave={() => setReserveHoverSource((p) => (p === "svg" ? null : p))}
+                />
+              )}
+            </svg>
+
+            {/* Reserve label SVG hover popup */}
+            {reserveHoverSource === "svg" && reserveBasisText && reserveThreshold && reserveThreshold > 0 && (
+              <div
+                role="tooltip"
+                style={{
+                  position: "absolute",
+                  right: "16px",
+                  top: `${Math.max(14, Math.min(82, (getY(reserveThreshold) / svgH) * 100))}%`,
+                  transform: "translateY(-115%)",
+                  background: "#0f172a",
+                  color: "#ffffff",
+                  padding: "6px 10px",
+                  borderRadius: "6px",
+                  fontSize: "11px",
+                  pointerEvents: "none",
+                  boxShadow: "0 4px 12px rgba(15, 23, 42, 0.22)",
+                  border: "1px solid rgba(255, 255, 255, 0.12)",
+                  zIndex: 25,
+                  whiteSpace: "nowrap",
+                  lineHeight: 1.4,
+                }}
+              >
+                <div style={{ fontWeight: 700, color: "#fcd34d" }}>Reserve target: {fmt(reserveThreshold)}</div>
+                <div style={{ color: "#e2e8f0" }}>{reserveBasisText}</div>
+              </div>
+            )}
+
+            {/* Interactive Hover Popup */}
+            {hoveredWeek && (() => {
+              const cx = getX(hoveredIdx);
+              const cy = Math.min(getY(hoveredWeek.closingBalance), getY(hoveredWeek.lowestDailyBalance));
+              const pctX = (cx / svgW) * 100;
+              const pctY = (cy / svgH) * 100;
+              const clampedLeft = `${Math.max(14, Math.min(86, pctX))}%`;
+              const clampedTop = `${Math.max(14, Math.min(76, pctY))}%`;
+              const combinedOut = (Number(hoveredWeek.payrollAndTaxOut) || 0) + (Number(hoveredWeek.suppliersAndOverheadsOut) || 0);
+              return (
+                <div
+                  style={{
+                    position: "absolute",
+                    left: clampedLeft,
+                    top: clampedTop,
+                    transform: pctY < 32 ? "translate(-50%, 14px)" : "translate(-50%, -112%)",
+                    background: "#0f172a",
+                    color: "#ffffff",
+                    padding: "9px 12px",
+                    borderRadius: "8px",
+                    fontSize: "11.5px",
+                    pointerEvents: "none",
+                    boxShadow: "0 6px 16px rgba(15, 23, 42, 0.25)",
+                    border: "1px solid rgba(255, 255, 255, 0.12)",
+                    zIndex: 15,
+                    whiteSpace: "nowrap",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "4px",
+                  }}
+                >
+                  <div style={{ fontWeight: 700, color: "#e2e8f0", borderBottom: "1px solid rgba(255, 255, 255, 0.14)", paddingBottom: "3px" }}>
+                    {formatPulseDateDmy(hoveredWeek.startYmd)} – {formatPulseDateDmy(hoveredWeek.endYmd)}
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: "14px", color: "#cbd5e1" }}>
+                    <span>Opening</span>
+                    <strong style={{ color: "#ffffff", fontVariantNumeric: "tabular-nums" }}>{fmt(hoveredWeek.openingBalance)}</strong>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: "14px", color: "#cbd5e1" }}>
+                    <span>Inflows / outflows</span>
+                    <span style={{ fontVariantNumeric: "tabular-nums" }}>
+                      <strong style={{ color: "#86efac" }}>{fmt(hoveredWeek.inflows)}</strong>
+                      {" / "}
+                      <strong style={{ color: "#fca5a5" }}>{fmt(combinedOut)}</strong>
+                    </span>
+                  </div>
+                  {Math.abs(Number(hoveredWeek.adjustmentsNet) || 0) >= 1 && (
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: "14px", color: "#cbd5e1" }}>
+                      <span>Adjustments</span>
+                      <strong style={{ color: "#e2e8f0", fontVariantNumeric: "tabular-nums" }}>{fmtSigned(hoveredWeek.adjustmentsNet)}</strong>
+                    </div>
+                  )}
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "14px", color: hoveredWeek.closingBalance < 0 ? "#fca5a5" : "#93c5fd", borderTop: "1px solid rgba(255, 255, 255, 0.1)", paddingTop: "3px" }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                      <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: hoveredWeek.closingBalance < 0 ? "#dc2626" : "#3b82f6" }} />
+                      Week closing
+                    </span>
+                    <strong style={{ fontVariantNumeric: "tabular-nums" }}>{fmt(hoveredWeek.closingBalance)} ({fmtSigned(hoveredWeek.netMovement)})</strong>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "14px", color: hoveredWeek.lowestDailyBalance < 0 ? "#fca5a5" : "#fcd34d" }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                      <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: hoveredWeek.lowestDailyBalance < 0 ? "#dc2626" : "#f59e0b" }} />
+                      Intra-week low
+                    </span>
+                    <strong style={{ fontVariantNumeric: "tabular-nums" }}>
+                      {fmt(hoveredWeek.lowestDailyBalance)}
+                      {hoveredWeek.lowestDailyDate ? ` (${formatPulseDateDmy(hoveredWeek.lowestDailyDate)})` : ""}
+                    </strong>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      </div>
+
+      {/* 13-week Cashflow Table */}
+      <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", overflow: "hidden" }}>
+        <div style={{ overflowX: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
+            <thead>
+              <tr style={{ background: "#0047AB", color: "#ffffff" }}>
+                <th style={{ padding: "10px 12px", textAlign: "left" }}>Week</th>
+                <th style={{ padding: "10px 10px", textAlign: "right" }}>Opening</th>
+                <th style={{ padding: "10px 10px", textAlign: "right" }}>Inflows</th>
+                <th style={{ padding: "10px 10px", textAlign: "right" }}>Payroll &amp; tax</th>
+                <th style={{ padding: "10px 10px", textAlign: "right" }}>Suppliers &amp; overheads</th>
+                <th style={{ padding: "10px 10px", textAlign: "right" }}>Adjustments</th>
+                <th style={{ padding: "10px 10px", textAlign: "right" }}>Closing</th>
+                <th style={{ padding: "10px 12px", textAlign: "right" }}>Intra-week low</th>
+              </tr>
+            </thead>
+            <tbody>
+              {weeks.map((w) => {
+                const isOpen = expandedWeekIdx === w.weekIndex;
+                const lowBreach = w.lowestDailyBalance < 0 || (reserveThreshold && w.lowestDailyBalance < reserveThreshold);
+                return (
+                  <React.Fragment key={w.startYmd}>
+                    <tr
+                      onClick={() => setExpandedWeekIdx(isOpen ? null : w.weekIndex)}
+                      style={{
+                        cursor: "pointer",
+                        background: isOpen ? "#f0f7ff" : "#ffffff",
+                        borderBottom: "1px solid #f1f5f9",
+                      }}
+                    >
+                      <td style={{ padding: "9px 12px", fontWeight: 600, color: "#0f172a", whiteSpace: "nowrap" }}>
+                        {isOpen ? "▾ " : "▸ "}{formatPulseDateDmy(w.startYmd)} – {formatPulseDateDmy(w.endYmd)}
+                        {w.items?.length > 0 && (
+                          <span style={{ marginLeft: "6px", fontSize: "10.5px", color: "#64748b", fontWeight: 500 }}>
+                            ({w.items.length})
+                          </span>
+                        )}
+                      </td>
+                      <td style={{ padding: "9px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{fmt(w.openingBalance)}</td>
+                      <td style={{ padding: "9px 10px", textAlign: "right", color: w.inflows > 0 ? "#15803d" : "#64748b", fontVariantNumeric: "tabular-nums" }}>{fmt(w.inflows)}</td>
+                      <td style={{ padding: "9px 10px", textAlign: "right", color: w.payrollAndTaxOut < 0 ? "#b91c1c" : "#64748b", fontVariantNumeric: "tabular-nums" }}>{fmt(w.payrollAndTaxOut)}</td>
+                      <td style={{ padding: "9px 10px", textAlign: "right", color: w.suppliersAndOverheadsOut < 0 ? "#b91c1c" : "#64748b", fontVariantNumeric: "tabular-nums" }}>{fmt(w.suppliersAndOverheadsOut)}</td>
+                      <td style={{ padding: "9px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{fmt(w.adjustmentsNet)}</td>
+                      <td style={{ padding: "9px 10px", textAlign: "right", fontWeight: 700, color: w.closingBalance < 0 ? "#dc2626" : "#0047AB", fontVariantNumeric: "tabular-nums" }}>{fmt(w.closingBalance)}</td>
+                      <td style={{ padding: "9px 12px", textAlign: "right", fontWeight: lowBreach ? 700 : 500, color: lowBreach ? "#b45309" : "#475569", fontVariantNumeric: "tabular-nums" }}>
+                        {fmt(w.lowestDailyBalance)}
+                      </td>
+                    </tr>
+                    {isOpen && (
+                      <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                        <td colSpan={8} style={{ padding: "10px 20px" }}>
+                          {(!w.items || w.items.length === 0) ? (
+                            <div style={{ fontSize: "12px", color: "#64748b" }}>No dated movements scheduled in this week.</div>
+                          ) : (
+                            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                              {w.items.map((it) => (
+                                <div
+                                  key={it.id}
+                                  style={{
+                                    display: "flex",
+                                    justifyContent: "space-between",
+                                    gap: "12px",
+                                    fontSize: "12px",
+                                    padding: "3px 0",
+                                    borderBottom: "1px dashed #e2e8f0",
+                                  }}
+                                >
+                                  <span>
+                                    <span style={{ color: "#64748b", marginRight: "8px", fontVariantNumeric: "tabular-nums" }}>{formatPulseDateDmy(it.dateYmd)}</span>
+                                    <strong style={{ color: "#0f172a" }}>{it.label}</strong>
+                                    {it.subLabel && <span style={{ color: "#64748b" }}> · {it.subLabel}</span>}
+                                  </span>
+                                  <span style={{ fontWeight: 700, color: it.amount < 0 ? "#b91c1c" : "#15803d", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                                    {fmtSigned(it.amount)}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function padLeftOrDefault(v) {
+  return Number.isFinite(v) ? v : 62;
+}

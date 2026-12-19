@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
 import { useModalEscape } from "../hooks/useModalEscape";
+import { formatPulseMonthYm } from "../utils/cashflowHorizonAndBasisHelper";
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -86,10 +87,10 @@ export default function ActualTaxBillModal({
   const monthOptions = useMemo(() => {
     const map = new Map();
     for (const m of horizonMonths || []) {
-      if (m?.ym && !map.has(m.ym)) map.set(m.ym, m.label || m.ym);
+      if (m?.ym && !map.has(m.ym)) map.set(m.ym, formatPulseMonthYm(m.ym || m.label));
     }
     if (billContext?.defaultDueYm && !map.has(billContext.defaultDueYm)) {
-      map.set(billContext.defaultDueYm, billContext.defaultDueLabel || billContext.defaultDueYm);
+      map.set(billContext.defaultDueYm, formatPulseMonthYm(billContext.defaultDueYm || billContext.defaultDueLabel));
     }
     return [...map.entries()].map(([ym, label]) => ({ ym, label }));
   }, [horizonMonths, billContext]);

@@ -1789,7 +1789,7 @@ export function buildPortalCashPayloadFromSeries({
   };
 
   return {
-    _horizonV: 2,
+    _horizonV: 4,
     _cachedAt: new Date().toISOString(),
     fyCount: Math.max(fyCount, Math.ceil(monthCols.length / 12) || 3),
     currentMonth: monthCols[currentMonthIdx]?.monthStr || "Current Month",

@@ -655,8 +655,11 @@ export function hydrateLiveReconPeriodGrid({
     }
 
     const invBuckets = new Map();
+    const invMetaBuckets = new Map();
     const dcBuckets = new Map();
     const dcMetaBuckets = new Map();
+    const isSettledJobItemStatus_ = (status) =>
+      /^(paid|complete|part-paid\s*\(paid\)|void|deleted|cancelled)$/i.test(String(status || "").trim());
     const pushBucketRow_ = (bucketMap, slotIdx, row) => {
       const k = Number.isInteger(slotIdx) && slotIdx >= 0 ? slotIdx : 0;
       if (!bucketMap.has(k)) bucketMap.set(k, []);
@@ -675,6 +678,7 @@ export function hydrateLiveReconPeriodGrid({
           const sendSer = parseDateToExcelSerial(rawInv?.send_date);
           const days = Number(rawInv?.days_to_pay) || 0;
           const paySer = sendSer !== null ? sendSer + days : "";
+          const invStatus = str_(rawInv?.status);
           pushBucketRow_(invBuckets, slotIdx, [
             vec.customerName,
             vec.jobName,
@@ -684,6 +688,14 @@ export function hydrateLiveReconPeriodGrid({
             paySer,
             rawInv?.status ?? "",
           ]);
+          pushBucketRow_(invMetaBuckets, slotIdx, {
+            invoiceUuid: rawInv?.id ? String(rawInv.id) : null,
+            jobUuid: vec.jobId ? String(vec.jobId) : null,
+            sendDate: str_(rawInv?.send_date),
+            daysToPay: days,
+            status: invStatus,
+            isEditableTiming: Boolean(rawInv?.id && !isSettledJobItemStatus_(invStatus)),
+          });
         }
       }
 
@@ -700,6 +712,7 @@ export function hydrateLiveReconPeriodGrid({
           const recSer = parseDateToExcelSerial(rawExp?.received_date);
           const days = Number(rawExp?.days_to_pay) || 0;
           const paySer = recSer !== null ? recSer + days : "";
+          const expStatus = str_(rawExp?.status);
           pushBucketRow_(dcBuckets, slotIdx, [
             vec.customerName,
             vec.jobName,
@@ -713,6 +726,12 @@ export function hydrateLiveReconPeriodGrid({
             description: desc.trim(),
             externalAppId: str_(rawExp?.external_app_id),
             jobType: vec.isChildRow ? "" : str_(vec.jobType),
+            expenseUuid: rawExp?.id ? String(rawExp.id) : null,
+            jobUuid: vec.jobId ? String(vec.jobId) : null,
+            receivedDate: str_(rawExp?.received_date),
+            daysToPay: days,
+            status: expStatus,
+            isEditableTiming: Boolean(rawExp?.id && !isSettledJobItemStatus_(expStatus)),
           });
         }
       }
@@ -736,6 +755,7 @@ export function hydrateLiveReconPeriodGrid({
       hasManualCol: false,
     });
     if (outMeta && typeof outMeta === "object") {
+      outMeta.invoiceRows = flattenBuckets_(invMetaBuckets).slice(0, MAX_REVENUE_BREAKDOWN_ROWS);
       outMeta.directCostRows = flattenBuckets_(dcMetaBuckets).slice(0, MAX_DIRECT_COST_BREAKDOWN_ROWS);
     }
   }

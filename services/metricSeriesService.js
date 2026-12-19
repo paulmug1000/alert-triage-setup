@@ -38,6 +38,7 @@ import {
 } from "../utils/budgetCalcHelper.js";
 import { extractOutgoingFyVisibility } from "../utils/outgoingFyVisibilityHelpers.js";
 import { extractOutgoingCashSchedule } from "../utils/outgoingsCashScheduleHelpers.js";
+import { sanitizeClientPortalCashCellNote } from "./cashAdjustmentsCompiler.js";
 import { computeNbToFindCashflowSeries, NB_CASH_METRIC_KEYS } from "./calcEngine/nbCashSeriesCalc.js";
 import { CANONICAL_STATEMENT_SKELETONS } from "./calcEngine/canonicalStatementSkeletonsData.js";
 import {
@@ -1766,7 +1767,7 @@ export function buildPortalCashPayloadFromSeries({
         } else {
           allValues.push(formatCurrencyString(String(raw), null, ccy, sep) || zeroCcy);
         }
-        allNotes.push(notesByKey[`${r0}:${m}`] || "");
+        allNotes.push(sanitizeClientPortalCashCellNote(notesByKey[`${r0}:${m}`] || ""));
       }
 
       const cashMeta = getCashLineSemanticMeta(rNum, label);

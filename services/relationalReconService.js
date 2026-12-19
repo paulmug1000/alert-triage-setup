@@ -2864,6 +2864,7 @@ export async function syncReconBankTransactionsDirect({
   tabName,
   transactions = [],
   allowEmpty = false,
+  learnPayeeRule = false,
   clientName = "",
 }) {
   const ctx = await resolveDirectReconContext_({ reconSheetId, clientName });
@@ -3003,7 +3004,7 @@ export async function syncReconBankTransactionsDirect({
       recomputeFormulas: true,
       syncItemTypes: ["reconciled"],
       refreshPlAdds: false,
-      refreshLearningMap: "if_complete",
+      refreshLearningMap: learnPayeeRule ? "always" : "if_complete",
       pmaCacheScopes: ["cash", "views"],
     }
   );

@@ -3,7 +3,7 @@ import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { broadcastClientDataChanged } from "../../utils/clientDataSync";
-import { formatPulseMonthYm } from "../../utils/cashflowHorizonAndBasisHelper";
+import { formatPulseDateDmy, formatPulseMonthYm } from "../../utils/cashflowHorizonAndBasisHelper";
 
 const CASH_CATEGORIES = [
   { targetRowKey: "cash_incoming_adjustment", categoryKey: "cashConfInflow", label: "Cash incoming", defaultDirection: "inflow" },
@@ -49,6 +49,52 @@ function fmtSigned(amount, currencySymbol = "£") {
   });
   return n < 0 ? `-${currencySymbol}${abs}` : `+${currencySymbol}${abs}`;
 }
+
+function getTodayLondonYmd() {
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/London",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === "year")?.value;
+    const m = parts.find((p) => p.type === "month")?.value;
+    const d = parts.find((p) => p.type === "day")?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {}
+  return new Date().toISOString().slice(0, 10);
+}
+
+function defaultDateForYm(ym) {
+  const clean = String(ym || "").trim();
+  if (!/^\d{4}-\d{2}$/.test(clean)) return getTodayLondonYmd();
+  const today = getTodayLondonYmd();
+  return today.startsWith(`${clean}-`) ? today : `${clean}-15`;
+}
+
+function ordinalDay(n) {
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
+  switch (n % 10) {
+    case 1:
+      return `${n}st`;
+    case 2:
+      return `${n}nd`;
+    case 3:
+      return `${n}rd`;
+    default:
+      return `${n}th`;
+  }
+}
+
+const DAY_OF_MONTH_OPTIONS = [
+  ...Array.from({ length: 28 }, (_, i) => {
+    const d = i + 1;
+    return { value: String(d), label: ordinalDay(d) };
+  }),
+  { value: "last", label: "Last day of month" },
+];
 
 function countRecurring(startYm, endYm, frequency) {
   const s = /^(\d{4})-(\d{2})$/.exec(String(startYm || ""));
@@ -102,15 +148,19 @@ export default function CashAdjustmentModal({
   const [targetRowKey, setTargetRowKey] = useState("cash_incoming_adjustment");
   const [title, setTitle] = useState("");
   const [periodYm, setPeriodYm] = useState("");
+  const [expectedDateYmd, setExpectedDateYmd] = useState("");
   const [effectMode, setEffectMode] = useState("delta");
   const [amountStr, setAmountStr] = useState("");
   const [pipelineScope, setPipelineScope] = useState("both");
   const [fromYm, setFromYm] = useState("");
   const [toYm, setToYm] = useState("");
+  const [fromDateYmd, setFromDateYmd] = useState("");
+  const [toDateYmd, setToDateYmd] = useState("");
   const [shiftDirection, setShiftDirection] = useState("inflow");
   const [frequency, setFrequency] = useState("monthly");
   const [startYm, setStartYm] = useState("");
   const [endYm, setEndYm] = useState("");
+  const [dayOfMonth, setDayOfMonth] = useState("15");
   const [clientNote, setClientNote] = useState("");
   const [internalNote, setInternalNote] = useState("");
   const [isActive, setIsActive] = useState(true);
@@ -159,14 +209,22 @@ export default function CashAdjustmentModal({
       setInternalNote(initialSchedule.internalNote || "");
       setIsActive(initialSchedule.isActive !== false);
       if (sType === "timing_shift") {
-        setFromYm(initialSchedule.startYm || fallbackYm);
-        setToYm(initialSchedule.endYm || addMonthsYm(fallbackYm, 1));
+        const sYm = initialSchedule.startYm || fallbackYm;
+        const eYm = initialSchedule.endYm || addMonthsYm(fallbackYm, 1);
+        const fDate = initialSchedule.fromDateYmd || defaultDateForYm(sYm);
+        const tDate = initialSchedule.toDateYmd || defaultDateForYm(eYm);
+        setFromDateYmd(fDate);
+        setToDateYmd(tDate);
+        setFromYm(fDate.slice(0, 7));
+        setToYm(tDate.slice(0, 7));
         setAmountStr(String(Math.abs(Number(initialSchedule.defaultAmount) || 0)));
         setShiftDirection(initialSchedule.metadata?.shiftDirection || "inflow");
       } else {
         setFrequency(initialSchedule.frequency || "monthly");
         setStartYm(initialSchedule.startYm || fallbackYm);
         setEndYm(initialSchedule.endYm || addMonthsYm(fallbackYm, 5));
+        const rawDom = initialSchedule.dayOfMonth ?? initialSchedule.metadata?.dayOfMonth;
+        setDayOfMonth(rawDom !== undefined && rawDom !== null && rawDom !== "" ? String(rawDom) : "15");
         setAmountStr(String(Number(initialSchedule.defaultAmount) || 0));
       }
       return;
@@ -176,10 +234,13 @@ export default function CashAdjustmentModal({
       setMode("one_off");
       setTargetRowKey(resolveDefaultTargetKey(initialItem.targetRowKey, initialItem.categoryKey));
       setTitle(initialItem.title || "");
-      setPeriodYm(initialItem.periodYm || fallbackYm);
-      setEffectMode(initialItem.effectMode === "pin_total" ? "pin_total" : "delta");
+      const initDate = initialItem.expectedDateYmd || defaultDateForYm(initialItem.periodYm || fallbackYm);
+      setExpectedDateYmd(initDate);
+      setPeriodYm(initDate.slice(0, 7));
+      const initScope = initialItem.pipelineScope || "both";
+      setPipelineScope(initScope);
+      setEffectMode(initScope === "nb_only" ? "delta" : initialItem.effectMode === "pin_total" ? "pin_total" : "delta");
       setAmountStr(String(Number(initialItem.amount) || 0));
-      setPipelineScope(initialItem.pipelineScope || "both");
       setClientNote(initialItem.clientNote || "");
       setInternalNote(initialItem.internalNote || "");
       setIsActive(initialItem.isActive !== false);
@@ -188,19 +249,26 @@ export default function CashAdjustmentModal({
 
     const defTarget = resolveDefaultTargetKey(initialTargetRowKey, initialCategoryKey);
     const meta = CASH_CATEGORIES.find((c) => c.targetRowKey === defTarget);
+    const nextYm = addMonthsYm(fallbackYm, 1);
+    const initFromDate = defaultDateForYm(fallbackYm);
+    const initToDate = defaultDateForYm(nextYm);
     setMode(initialMode || "one_off");
     setTargetRowKey(defTarget);
     setTitle("");
-    setPeriodYm(fallbackYm);
+    setExpectedDateYmd(initFromDate);
+    setPeriodYm(initFromDate.slice(0, 7));
     setEffectMode("delta");
     setAmountStr("");
     setPipelineScope("both");
-    setFromYm(fallbackYm);
-    setToYm(addMonthsYm(fallbackYm, 1));
+    setFromYm(initFromDate.slice(0, 7));
+    setToYm(initToDate.slice(0, 7));
+    setFromDateYmd(initFromDate);
+    setToDateYmd(initToDate);
     setShiftDirection(meta?.defaultDirection || "inflow");
     setFrequency("monthly");
     setStartYm(fallbackYm);
     setEndYm(addMonthsYm(fallbackYm, 5));
+    setDayOfMonth("15");
     setClientNote("");
     setInternalNote("");
     setIsActive(true);
@@ -232,14 +300,21 @@ export default function CashAdjustmentModal({
     try {
       let body = null;
       if (mode === "one_off") {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(expectedDateYmd)) {
+          setError("Please select a valid expected date.");
+          setSaving(false);
+          return;
+        }
+        const derivedYm = expectedDateYmd.slice(0, 7);
         body = {
           action: "save_one_off",
           clientId,
           clientName,
           id: initialItem && !initialItem.isVirtualLegacy ? initialItem.id : undefined,
           targetRowKey,
-          periodYm,
-          effectMode,
+          periodYm: derivedYm,
+          expectedDateYmd,
+          effectMode: pipelineScope === "nb_only" ? "delta" : effectMode,
           amount: parsedAmt,
           pipelineScope,
           title: title.trim(),
@@ -248,8 +323,13 @@ export default function CashAdjustmentModal({
           isActive,
         };
       } else if (mode === "timing_shift") {
-        if (fromYm === toYm) {
-          setError("Move from month and move to month must be different.");
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDateYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(toDateYmd)) {
+          setError("Please select valid move from and move to dates.");
+          setSaving(false);
+          return;
+        }
+        if (fromDateYmd === toDateYmd) {
+          setError("Move from date and move to date must be different.");
           setSaving(false);
           return;
         }
@@ -264,8 +344,10 @@ export default function CashAdjustmentModal({
           clientName,
           scheduleId: initialSchedule?.scheduleType === "timing_shift" ? initialSchedule.id : undefined,
           targetRowKey,
-          fromYm,
-          toYm,
+          fromYm: fromDateYmd.slice(0, 7),
+          toYm: toDateYmd.slice(0, 7),
+          fromDateYmd,
+          toDateYmd,
           amount: Math.abs(parsedAmt),
           shiftDirection,
           pipelineScope,
@@ -289,6 +371,7 @@ export default function CashAdjustmentModal({
           frequency,
           startYm,
           endYm,
+          dayOfMonth: dayOfMonth === "last" ? "last" : Number(dayOfMonth),
           amount: parsedAmt,
           pipelineScope,
           title: title.trim(),
@@ -476,15 +559,22 @@ export default function CashAdjustmentModal({
                 </select>
               </div>
               <div>
-                <label style={labelStyle}>Pipeline view scope</label>
+                <label style={labelStyle}>Applies to scenarios</label>
                 <select
                   value={pipelineScope}
-                  onChange={(e) => setPipelineScope(e.target.value)}
+                  onChange={(e) => {
+                    const nextScope = e.target.value;
+                    setPipelineScope(nextScope);
+                    if (nextScope === "nb_only" && effectMode === "pin_total") {
+                      setEffectMode("delta");
+                    }
+                  }}
                   style={inputStyle}
                 >
-                  <option value="both">Both views</option>
-                  <option value="excl_only">Confirmed only</option>
-                  <option value="incl_only">Including pipeline only</option>
+                  <option value="both">All scenarios</option>
+                  <option value="incl_only">Including pipeline &amp; new business</option>
+                  <option value="nb_only">Including new business only</option>
+                  <option value="excl_only">Excluding pipeline only</option>
                 </select>
               </div>
             </div>
@@ -513,28 +603,35 @@ export default function CashAdjustmentModal({
               <>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
                   <div>
-                    <label style={labelStyle}>Month</label>
-                    <select
-                      value={periodYm}
-                      onChange={(e) => setPeriodYm(e.target.value)}
+                    <label style={labelStyle}>
+                      Expected date ({expectedDateYmd ? formatPulseDateDmy(expectedDateYmd) : "—"})
+                    </label>
+                    <input
+                      type="date"
+                      value={expectedDateYmd}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setExpectedDateYmd(val);
+                        if (/^\d{4}-\d{2}/.test(val)) {
+                          setPeriodYm(val.slice(0, 7));
+                        }
+                      }}
+                      onFocus={(e) => scrollFieldIntoViewOnMobile(e.target, formBodyRef.current)}
                       style={inputStyle}
-                    >
-                      {monthOptions.map((m) => (
-                        <option key={m.ym} value={m.ym}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
+                      required
+                    />
                   </div>
                   <div>
                     <label style={labelStyle}>Effect</label>
                     <select
-                      value={effectMode}
+                      value={pipelineScope === "nb_only" ? "delta" : effectMode}
                       onChange={(e) => setEffectMode(e.target.value)}
                       style={inputStyle}
                     >
                       <option value="delta">Offset forecast (+/-)</option>
-                      <option value="pin_total">Override category total</option>
+                      <option value="pin_total" disabled={pipelineScope === "nb_only"}>
+                        Override category total{pipelineScope === "nb_only" ? " (not available for NB only)" : ""}
+                      </option>
                     </select>
                   </div>
                 </div>
@@ -597,24 +694,38 @@ export default function CashAdjustmentModal({
               <>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
                   <div>
-                    <label style={labelStyle}>Move from month</label>
-                    <select value={fromYm} onChange={(e) => setFromYm(e.target.value)} style={inputStyle}>
-                      {monthOptions.map((m) => (
-                        <option key={m.ym} value={m.ym}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
+                    <label style={labelStyle}>
+                      Move from date ({fromDateYmd ? formatPulseDateDmy(fromDateYmd) : "—"})
+                    </label>
+                    <input
+                      type="date"
+                      value={fromDateYmd}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setFromDateYmd(val);
+                        if (/^\d{4}-\d{2}/.test(val)) setFromYm(val.slice(0, 7));
+                      }}
+                      onFocus={(e) => scrollFieldIntoViewOnMobile(e.target, formBodyRef.current)}
+                      style={inputStyle}
+                      required
+                    />
                   </div>
                   <div>
-                    <label style={labelStyle}>Move to month</label>
-                    <select value={toYm} onChange={(e) => setToYm(e.target.value)} style={inputStyle}>
-                      {monthOptions.map((m) => (
-                        <option key={m.ym} value={m.ym}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
+                    <label style={labelStyle}>
+                      Move to date ({toDateYmd ? formatPulseDateDmy(toDateYmd) : "—"})
+                    </label>
+                    <input
+                      type="date"
+                      value={toDateYmd}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setToDateYmd(val);
+                        if (/^\d{4}-\d{2}/.test(val)) setToYm(val.slice(0, 7));
+                      }}
+                      onFocus={(e) => scrollFieldIntoViewOnMobile(e.target, formBodyRef.current)}
+                      style={inputStyle}
+                      required
+                    />
                   </div>
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
@@ -657,15 +768,23 @@ export default function CashAdjustmentModal({
                     gap: "4px",
                   }}
                 >
-                  <div style={{ fontWeight: 600, color: "#0f172a" }}>Paired two-month preview</div>
-                  <div>
-                    {formatPulseMonthYm(fromYm)}: <strong>{fmtSigned(shiftPreviewFrom, currencySymbol)}</strong>
+                  <div style={{ fontWeight: 600, color: "#0f172a" }}>
+                    {fromDateYmd && toDateYmd && fromDateYmd.slice(0, 7) === toDateYmd.slice(0, 7)
+                      ? "Intra-month timing shift preview"
+                      : "Paired two-month preview"}
                   </div>
                   <div>
-                    {formatPulseMonthYm(toYm)}: <strong>{fmtSigned(shiftPreviewTo, currencySymbol)}</strong>
+                    {fromDateYmd ? formatPulseDateDmy(fromDateYmd) : formatPulseMonthYm(fromYm)}:{" "}
+                    <strong>{fmtSigned(shiftPreviewFrom, currencySymbol)}</strong>
+                  </div>
+                  <div>
+                    {toDateYmd ? formatPulseDateDmy(toDateYmd) : formatPulseMonthYm(toYm)}:{" "}
+                    <strong>{fmtSigned(shiftPreviewTo, currencySymbol)}</strong>
                   </div>
                   <div style={{ color: "#64748b" }}>
-                    Net horizon impact: <strong>{currencySymbol}0</strong>
+                    {fromDateYmd && toDateYmd && fromDateYmd.slice(0, 7) === toDateYmd.slice(0, 7)
+                      ? `Net monthly closing impact: ${currencySymbol}0 (affects daily and 13-week curve)`
+                      : <>Net horizon impact: <strong>{currencySymbol}0</strong></>}
                   </div>
                 </div>
               </>
@@ -673,7 +792,7 @@ export default function CashAdjustmentModal({
 
             {mode === "recurring" && (
               <>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "10px" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
                   <div>
                     <label style={labelStyle}>Frequency</label>
                     <select value={frequency} onChange={(e) => setFrequency(e.target.value)} style={inputStyle}>
@@ -682,6 +801,18 @@ export default function CashAdjustmentModal({
                       <option value="annual">Annual</option>
                     </select>
                   </div>
+                  <div>
+                    <label style={labelStyle}>Day of month</label>
+                    <select value={dayOfMonth} onChange={(e) => setDayOfMonth(e.target.value)} style={inputStyle}>
+                      {DAY_OF_MONTH_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
                   <div>
                     <label style={labelStyle}>Start month</label>
                     <select value={startYm} onChange={(e) => setStartYm(e.target.value)} style={inputStyle}>
@@ -773,15 +904,6 @@ export default function CashAdjustmentModal({
                 maxLength={1000}
               />
             </div>
-
-            <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#334155", cursor: "pointer" }}>
-              <input
-                type="checkbox"
-                checked={isActive}
-                onChange={(e) => setIsActive(e.target.checked)}
-              />
-              Include in live cashflow forecast
-            </label>
 
             {error && (
               <div

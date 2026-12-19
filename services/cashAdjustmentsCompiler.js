@@ -299,6 +299,28 @@ function formatSignedNoteAmount_(amount, currencySymbol = "£") {
   return n < 0 ? `-${currencySymbol}${abs}` : `+${currencySymbol}${abs}`;
 }
 
+export function sanitizeClientPortalCashCellNote(rawNote = "") {
+  const normalized = String(rawNote || "").replace(/\r\n/g, "\n").trim();
+  if (!normalized) return "";
+  const strippedInternal = normalized
+    .replace(/(?:^|\n)\s*\[(?:pulse\s+internal|internal(?:\s+note)?)\s*:?\s*\][\s\S]*$/i, "")
+    .trim();
+  if (!strippedInternal) return "";
+
+  if (!/^•\s+/.test(strippedInternal) && /\[Note:\s*[\s\S]*?\]/i.test(strippedInternal)) {
+    const blocks = [];
+    const noteRe = /\[Note:\s*([\s\S]*?)\]/gi;
+    let match;
+    while ((match = noteRe.exec(strippedInternal)) !== null) {
+      const inner = String(match[1] || "").trim();
+      if (inner) blocks.push(`[Note: ${inner}]`);
+    }
+    return blocks.join("\n");
+  }
+
+  return strippedInternal;
+}
+
 export function formatItemizedCellNote_({ items = [], taxBillNote = "", currencySymbol = "£" } = {}) {
   const active = (items || []).filter((it) => it && it.is_active !== false && it.isActive !== false);
   const reconPinItem = active.find((it) => String(it.effect_mode || it.effectMode || "") === "recon_pin");
@@ -597,6 +619,19 @@ function compileSectionProjection_({
   };
 }
 
+export function resolveEffectiveScenarioScope(item) {
+  const metaObj =
+    item?.metadata && typeof item.metadata === "object" && !Array.isArray(item.metadata)
+      ? item.metadata
+      : {};
+  const metaScope = String(metaObj.scenarioScope || "").trim().toLowerCase();
+  if (metaScope === "nb_only") return "nb_only";
+  const colScope = String(item?.pipeline_scope || item?.pipelineScope || "both").trim().toLowerCase();
+  if (colScope === "nb_only") return "nb_only";
+  if (colScope === "excl_only" || colScope === "incl_only") return colScope;
+  return "both";
+}
+
 /**
  * Compiles all active items (and optional confirmed tax bill projection) for a
  * single `(targetRowKey, periodYm)` into `{ primary, secondary }` records ready
@@ -604,6 +639,8 @@ function compileSectionProjection_({
  *
  * `secondary` is `null` whenever every active item has `pipeline_scope === 'both'`,
  * allowing `statementsCalc.js` to keep its canonical mirror formula unchanged.
+ * Items scoped to `'nb_only'` are excluded from both persisted projections so
+ * they apply strictly in the synthetic "Including new business" overlays.
  */
 export function compileCategoryMonthProjection({
   targetRowKey,
@@ -626,13 +663,14 @@ export function compileCategoryMonthProjection({
   const enabledItems = (activeItems || []).filter(
     (it) => it && it.is_active !== false && it.isActive !== false
   );
-  const hasScopedSplit = enabledItems.some((it) => {
-    const scope = String(it.pipeline_scope || it.pipelineScope || "both");
+  const nonNbItems = enabledItems.filter((it) => resolveEffectiveScenarioScope(it) !== "nb_only");
+  const hasScopedSplit = nonNbItems.some((it) => {
+    const scope = resolveEffectiveScenarioScope(it);
     return scope === "excl_only" || scope === "incl_only";
   });
 
-  const primaryItems = enabledItems.filter((it) => {
-    const scope = String(it.pipeline_scope || it.pipelineScope || "both");
+  const primaryItems = nonNbItems.filter((it) => {
+    const scope = resolveEffectiveScenarioScope(it);
     return scope === "both" || scope === "excl_only";
   });
 
@@ -649,8 +687,8 @@ export function compileCategoryMonthProjection({
 
   let secondary = null;
   if (hasScopedSplit) {
-    const secondaryItems = enabledItems.filter((it) => {
-      const scope = String(it.pipeline_scope || it.pipelineScope || "both");
+    const secondaryItems = nonNbItems.filter((it) => {
+      const scope = resolveEffectiveScenarioScope(it);
       return scope === "both" || scope === "incl_only";
     });
     secondary = compileSectionProjection_({
@@ -804,22 +842,39 @@ export function normalizePortalAdjustmentItem_(item) {
   if (!item) return null;
   const meta = resolveComposableCategoryMeta(item.target_row_key || item.targetRowKey);
   if (!meta) return null;
+  const metaObj =
+    item.metadata && typeof item.metadata === "object" && !Array.isArray(item.metadata)
+      ? item.metadata
+      : {};
   const title = sanitizeNoteLineText_(item.title || "Forecast adjustment", 120);
   const clientNote = sanitizeNoteLineText_(item.client_note ?? item.clientNote ?? "", 400);
+  const expectedDateYmd =
+    /^\d{4}-\d{2}-\d{2}$/.test(String(metaObj.expectedDateYmd || item.expectedDateYmd || ""))
+      ? String(metaObj.expectedDateYmd || item.expectedDateYmd)
+      : "";
+  const rawDom = metaObj.dayOfMonth ?? item.dayOfMonth;
+  const dayOfMonth =
+    rawDom === "last"
+      ? "last"
+      : Number.isInteger(Number(rawDom)) && Number(rawDom) >= 1 && Number(rawDom) <= 31
+        ? Number(rawDom)
+        : null;
   return {
     id: String(item.id || ""),
     title,
     amount: round2(item.amount ?? 0),
     effectMode: String(item.effect_mode || item.effectMode || "delta"),
     sourceKind: String(item.source_kind || item.sourceKind || "manual"),
-    pipelineScope: String(item.pipeline_scope || item.pipelineScope || "both"),
+    pipelineScope: resolveEffectiveScenarioScope(item),
     legRole: item.leg_role || item.legRole || null,
     scheduleId: item.schedule_id || item.scheduleId || null,
     targetRowKey: meta.targetRowKey,
     categoryKey: meta.categoryKey,
     clientNote,
+    ...(expectedDateYmd ? { expectedDateYmd } : {}),
+    ...(dayOfMonth !== null ? { dayOfMonth } : {}),
     ...(item.supersededByRecon ? { supersededByRecon: true } : {}),
-    ...(item.metadata?.sourcePeriodYm ? { sourcePeriodYm: String(item.metadata.sourcePeriodYm) } : {}),
+    ...(metaObj.sourcePeriodYm ? { sourcePeriodYm: String(metaObj.sourcePeriodYm) } : {}),
     ...(item.isVirtualLegacy ? { isVirtualLegacy: true } : {}),
     ...(item.readOnlyInAdjustments ? { readOnlyInAdjustments: true } : {}),
   };

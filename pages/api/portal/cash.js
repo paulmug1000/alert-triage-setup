@@ -14,6 +14,7 @@ import {
 } from "../../../services/metricSeriesService.js";
 import { buildPortalTaxBillMetaByMonth, loadClientTaxBillsSchedule, computeTaxPotAdequacySummary } from "../../../services/taxBillsService.js";
 import { buildPortalAdjustmentItemsByMonth } from "../../../services/cashAdjustmentsService.js";
+import { sanitizeClientPortalCashCellNote } from "../../../services/cashAdjustmentsCompiler.js";
 import { loadUnscheduledCashJobsSummary } from "../../../services/customerPaymentStatsService.js";
 import { getClientCashBankBreakdowns } from "../../../services/cashBankBreakdownService.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
@@ -532,7 +533,7 @@ export async function buildPortalCashPayload({
       const rollingNotes = rollingMonthCols.map((m) => {
         const cell = rowCells[m.colIndex];
         const note = cell?.note;
-        return note !== undefined && note !== null ? String(note).trim() : "";
+        return note !== undefined && note !== null ? sanitizeClientPortalCashCellNote(note) : "";
       });
 
       const allValues = monthCols.map((m) => {
@@ -546,7 +547,7 @@ export async function buildPortalCashPayload({
       const allNotes = monthCols.map((m) => {
         const cell = rowCells[m.colIndex];
         const note = cell?.note;
-        return note !== undefined && note !== null ? String(note).trim() : "";
+        return note !== undefined && note !== null ? sanitizeClientPortalCashCellNote(note) : "";
       });
 
       const cashMeta = getCashLineSemanticMeta(r + 1, label);

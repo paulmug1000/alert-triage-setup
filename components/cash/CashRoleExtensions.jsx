@@ -87,6 +87,11 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
   const [loading, setLoading] = useState(false);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerFilterOpts, setDrawerFilterOpts] = useState({
+    periodFilter: "forecast",
+    categoryFilter: "all",
+    nonce: 0,
+  });
   const [adjModalState, setAdjModalState] = useState({ isOpen: false });
   const [taxModalState, setTaxModalState] = useState({ isOpen: false, billContext: null });
   const [bankModalState, setBankModalState] = useState({ isOpen: false, monthKey: "", monthLabel: "" });
@@ -250,7 +255,16 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
     ref,
     () => ({
       reload: loadMeta,
-      openDrawer: () => setDrawerOpen(true),
+      openDrawer: (opts = {}) => {
+        const nextPeriod = opts && typeof opts === "object" && opts.periodFilter ? opts.periodFilter : "forecast";
+        const nextCategory = opts && typeof opts === "object" && opts.categoryFilter ? opts.categoryFilter : "all";
+        setDrawerFilterOpts((prev) => ({
+          periodFilter: nextPeriod,
+          categoryFilter: nextCategory,
+          nonce: (prev?.nonce || 0) + 1,
+        }));
+        setDrawerOpen(true);
+      },
       openAddAdjustment,
       openEditItem,
       openTaxBillForMonth,
@@ -434,6 +448,9 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
         currencySymbol={currencySymbol}
         schemaReady={meta.schemaReady}
         latestClosedYm={meta.latestClosedYm || ""}
+        initialPeriodFilter={drawerFilterOpts.periodFilter}
+        initialCategoryFilter={drawerFilterOpts.categoryFilter}
+        filterNonce={drawerFilterOpts.nonce}
         items={meta.items}
         schedules={meta.schedules}
         onAdd={() => {

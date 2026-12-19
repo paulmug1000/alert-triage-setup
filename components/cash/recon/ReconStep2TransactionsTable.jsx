@@ -1,0 +1,912 @@
+import React, { useState, useMemo, useEffect } from "react";
+import Spinner from "../../Spinner";
+import { sanitizeSpreadsheetTerms } from "../../../utils/helpers";
+import { toast } from "../../../utils/toastManager";
+import { formatDateDMmmYy } from "../../../utils/cashflowComparisonHelpers";
+import {
+  VALID_RECON_CATEGORIES,
+  formatSignedReconGBP,
+  getTxSignedAmount,
+  getResolvedTxCategory,
+  normalizePayeeKey,
+  assignReconciledRowNums,
+  serializeUnreconItemsForSave,
+} from "./reconWorkflowUtils";
+
+function SearchableOptionSelect({
+  value,
+  options,
+  placeholder = "Select...",
+  onChange,
+  disabled = false,
+  minWidth = "140px",
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter((opt) => opt.toLowerCase().includes(q));
+  }, [options, query]);
+
+  return (
+    <div style={{ position: "relative", minWidth }}>
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => {
+          if (disabled) return;
+          setQuery("");
+          setOpen((prev) => !prev);
+        }}
+        style={{
+          width: "100%",
+          padding: "5px 8px",
+          borderRadius: "6px",
+          border: value ? "1px solid #cbd5e1" : "1px solid #f59e0b",
+          background: value ? "#ffffff" : "#fffbeb",
+          color: value ? "#0f172a" : "#92400e",
+          fontSize: "12px",
+          fontWeight: value ? "500" : "600",
+          textAlign: "left",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: "6px",
+          cursor: disabled ? "not-allowed" : "pointer",
+        }}
+      >
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {value || placeholder}
+        </span>
+        <span style={{ fontSize: "10px", color: "#64748b", flexShrink: 0 }}>▾</span>
+      </button>
+
+      {open && (
+        <div
+          style={{
+            position: "absolute",
+            top: "calc(100% + 4px)",
+            left: 0,
+            minWidth: "210px",
+            maxWidth: "280px",
+            background: "#ffffff",
+            border: "1px solid #cbd5e1",
+            borderRadius: "8px",
+            boxShadow: "0 10px 25px rgba(15, 23, 42, 0.14)",
+            zIndex: 50,
+            padding: "6px",
+          }}
+        >
+          <input
+            type="text"
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search..."
+            style={{
+              width: "100%",
+              padding: "5px 8px",
+              marginBottom: "6px",
+              border: "1px solid #cbd5e1",
+              borderRadius: "5px",
+              fontSize: "12px",
+              boxSizing: "border-box",
+            }}
+          />
+          <div style={{ maxHeight: "200px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "2px" }}>
+            {filtered.length === 0 ? (
+              <div style={{ padding: "6px 8px", fontSize: "11.5px", color: "#64748b" }}>No matches</div>
+            ) : (
+              filtered.map((opt) => (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => {
+                    onChange(opt);
+                    setOpen(false);
+                  }}
+                  style={{
+                    padding: "5px 8px",
+                    borderRadius: "5px",
+                    border: "none",
+                    background: opt === value ? "#eff6ff" : "transparent",
+                    color: opt === value ? "#1d4ed8" : "#0f172a",
+                    fontSize: "12px",
+                    fontWeight: opt === value ? "600" : "400",
+                    textAlign: "left",
+                    cursor: "pointer",
+                  }}
+                >
+                  {opt}
+                </button>
+              ))
+            )}
+          </div>
+          <div style={{ borderTop: "1px solid #f1f5f9", marginTop: "4px", paddingTop: "4px", textAlign: "right" }}>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              style={{ border: "none", background: "none", color: "#64748b", fontSize: "11px", cursor: "pointer" }}
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function ReconStep2TransactionsTable({
+  clientId,
+  clientName,
+  reconData,
+  bankTxns,
+  unreconItems,
+  isAdmin = false,
+  isReadOnly = false,
+  onTxnsUpdated,
+  onBack,
+  onContinue,
+}) {
+  const tabName = reconData?.reconTabName || "";
+  const plOptions = useMemo(() => {
+    const raw = Array.isArray(reconData?.plAccountOptions) ? reconData.plAccountOptions : [];
+    return raw.map((o) => String(typeof o === "string" ? o : o?.label || o?.name || "").trim()).filter(Boolean);
+  }, [reconData?.plAccountOptions]);
+
+  const cashUnrecon = useMemo(
+    () => (unreconItems || []).filter((u) => !u?.isNonCash),
+    [unreconItems]
+  );
+  const nonCashUnrecon = useMemo(
+    () => (unreconItems || []).filter((u) => Boolean(u?.isNonCash)),
+    [unreconItems]
+  );
+
+  const combinedRows = useMemo(() => {
+    const rec = (bankTxns || [])
+      .filter((t) => t && t.isReconciled !== false && !t.unreconRowNum && t.source !== "unreconciled_pasted")
+      .map((t, idx) => ({ ...t, _uid: `rec_${t.rowNum ?? idx}`, _kind: "reconciled", _origIdx: idx }));
+    const unrec = (unreconItems || []).map((u, idx) => ({
+      ...u,
+      _uid: `unrec_${u.id ?? idx}`,
+      _kind: u.isNonCash ? "non_cash" : "unreconciled",
+      _origIdx: idx,
+    }));
+    return [...rec, ...unrec];
+  }, [bankTxns, unreconItems]);
+
+  const needsReviewRows = useMemo(
+    () =>
+      combinedRows.filter((r) => {
+        const cat = getResolvedTxCategory(r);
+        if (r.isNew) return true;
+        if (r._kind === "non_cash") return !String(r.plCategory || "").trim();
+        if (!cat) return true;
+        if (r._kind === "unreconciled" && cat === "Outgoings" && !String(r.plCategory || "").trim()) return true;
+        return false;
+      }),
+    [combinedRows]
+  );
+
+  const [filterMode, setFilterMode] = useState("all");
+  const [accountFilter, setAccountFilter] = useState("ALL");
+  const [categoryFilter, setCategoryFilter] = useState("ALL");
+  const [search, setSearch] = useState("");
+  const [selectedUids, setSelectedUids] = useState(() => new Set());
+  const [bulkCategory, setBulkCategory] = useState("Outgoings");
+  const [saving, setSaving] = useState(false);
+  const [payeeSuggestion, setPayeeSuggestion] = useState(null);
+
+  useEffect(() => {
+    setSelectedUids(new Set());
+    setPayeeSuggestion(null);
+    setFilterMode("all");
+    setAccountFilter("ALL");
+    setCategoryFilter("ALL");
+    setSearch("");
+  }, [clientName, tabName]);
+
+  const accountsList = useMemo(() => {
+    const s = new Set();
+    for (const r of combinedRows) {
+      if (r.accountName) s.add(r.accountName);
+    }
+    return [...s].sort();
+  }, [combinedRows]);
+
+  const visibleRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return combinedRows.filter((r) => {
+      if (filterMode === "review" && !needsReviewRows.some((nr) => nr._uid === r._uid)) return false;
+      if (filterMode === "unreconciled" && r._kind !== "unreconciled") return false;
+      if (filterMode === "non_cash" && r._kind !== "non_cash") return false;
+      if (accountFilter !== "ALL" && r.accountName !== accountFilter) return false;
+      if (categoryFilter !== "ALL" && getResolvedTxCategory(r) !== categoryFilter) return false;
+      if (q) {
+        const hay = `${r.date || ""} ${formatDateDMmmYy(r.date) || ""} ${r.payee || ""} ${r.particulars || ""} ${r.reference || ""} ${r.category || ""} ${r.plCategory || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [combinedRows, filterMode, needsReviewRows, accountFilter, categoryFilter, search]);
+
+  const fmtErr = (msg, fallback) => (isAdmin ? msg || fallback : sanitizeSpreadsheetTerms(msg || fallback));
+
+  const persistLists = async (nextBank, nextUnrecon, { learnPayeeRule = false } = {}) => {
+    const reconciledOnly = assignReconciledRowNums(
+      (nextBank || []).filter(
+        (t) => t && t.isReconciled !== false && !t.unreconRowNum && t.source !== "unreconciled_pasted"
+      )
+    );
+    const saveTx = fetch("/api/triage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "sync_recon_bank_transactions",
+        clientId,
+        clientName,
+        tabName,
+        transactions: reconciledOnly,
+        learnPayeeRule: Boolean(learnPayeeRule),
+      }),
+    }).then((r) => r.json());
+
+    const saveUnrec = fetch("/api/triage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "sync_recon_unreconciled_items",
+        clientId,
+        clientName,
+        tabName,
+        unreconciledItems: serializeUnreconItemsForSave(nextUnrecon || []),
+      }),
+    }).then((r) => r.json());
+
+    const [txRes, unrecRes] = await Promise.all([saveTx, saveUnrec]);
+    if (!txRes?.success) throw new Error(txRes?.error || "Failed to save transactions.");
+    if (!unrecRes?.success) throw new Error(unrecRes?.error || "Failed to save unreconciled lines.");
+    onTxnsUpdated?.(reconciledOnly, nextUnrecon || []);
+  };
+
+  const handleUpdateSingleCategory = async (row, nextCategory) => {
+    if (isReadOnly || !nextCategory) return;
+    setSaving(true);
+    try {
+      if (row._kind === "reconciled") {
+        const nextBank = (bankTxns || []).map((t, idx) =>
+          idx === row._origIdx ? { ...t, category: nextCategory, cashflowCategory: nextCategory } : t
+        );
+        const resp = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "update_recon_transaction_category",
+            clientId,
+            clientName,
+            tabName,
+            rowNum: row.rowNum,
+            category: nextCategory,
+            expectedTx: {
+              date: row.date || "",
+              payee: row.payee || "",
+              outAmount: row.outAmount || "",
+              inAmount: row.inAmount || "",
+            },
+          }),
+        });
+        const json = await resp.json().catch(() => ({}));
+        if (!resp.ok || json?.success === false) {
+          throw new Error(json?.error || "Failed to update transaction category.");
+        }
+        onTxnsUpdated?.(nextBank, unreconItems || []);
+      } else {
+        const nextUnrecon = (unreconItems || []).map((u, idx) =>
+          idx === row._origIdx ? { ...u, category: nextCategory, cashflowCategory: nextCategory } : u
+        );
+        const resp = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "sync_recon_unreconciled_items",
+            clientId,
+            clientName,
+            tabName,
+            unreconciledItems: serializeUnreconItemsForSave(nextUnrecon),
+          }),
+        });
+        const json = await resp.json().catch(() => ({}));
+        if (!resp.ok || json?.success === false) {
+          throw new Error(json?.error || "Failed to update unreconciled item category.");
+        }
+        onTxnsUpdated?.(bankTxns || [], nextUnrecon);
+      }
+
+      const normKey = normalizePayeeKey(row.payee);
+      if (normKey) {
+        const peers = combinedRows.filter(
+          (r) => r._uid !== row._uid && normalizePayeeKey(r.payee) === normKey && getResolvedTxCategory(r) !== nextCategory
+        );
+        if (peers.length > 0) {
+          setPayeeSuggestion({
+            payeeLabel: row.payee || normKey,
+            normKey,
+            category: nextCategory,
+            count: peers.length,
+          });
+        }
+      }
+    } catch (err) {
+      toast.error(fmtErr(err?.message, "Failed to update category."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleApplyPayeeRule = async () => {
+    if (!payeeSuggestion || isReadOnly) return;
+    setSaving(true);
+    try {
+      const { normKey, category, payeeLabel } = payeeSuggestion;
+      const nextBank = (bankTxns || []).map((t) =>
+        normalizePayeeKey(t.payee) === normKey
+          ? { ...t, category, cashflowCategory: category }
+          : t
+      );
+      const nextUnrecon = (unreconItems || []).map((u) =>
+        normalizePayeeKey(u.payee) === normKey
+          ? { ...u, category, cashflowCategory: category }
+          : u
+      );
+      await persistLists(nextBank, nextUnrecon, { learnPayeeRule: true });
+      setPayeeSuggestion(null);
+      toast.success(`Applied "${category}" to all ${payeeLabel} transactions and updated learned rules.`);
+    } catch (err) {
+      toast.error(fmtErr(err?.message, "Failed to apply payee rule."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUpdateUnreconField = async (origIdx, patch) => {
+    if (isReadOnly) return;
+    setSaving(true);
+    try {
+      const nextUnrecon = (unreconItems || []).map((u, idx) =>
+        idx === origIdx ? { ...u, ...patch } : u
+      );
+      const resp = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "sync_recon_unreconciled_items",
+          clientId,
+          clientName,
+          tabName,
+          unreconciledItems: serializeUnreconItemsForSave(nextUnrecon),
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || json?.success === false) {
+        throw new Error(json?.error || "Failed to update unreconciled line.");
+      }
+      onTxnsUpdated?.(bankTxns || [], nextUnrecon);
+    } catch (err) {
+      toast.error(fmtErr(err?.message, "Failed to update unreconciled line."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteUnrecon = async (origIdx) => {
+    if (isReadOnly) return;
+    setSaving(true);
+    try {
+      const nextUnrecon = (unreconItems || []).filter((_, idx) => idx !== origIdx);
+      const resp = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "sync_recon_unreconciled_items",
+          clientId,
+          clientName,
+          tabName,
+          unreconciledItems: serializeUnreconItemsForSave(nextUnrecon),
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || json?.success === false) {
+        throw new Error(json?.error || "Failed to remove unreconciled line.");
+      }
+      onTxnsUpdated?.(bankTxns || [], nextUnrecon);
+      toast.success("Removed unreconciled statement line.");
+    } catch (err) {
+      toast.error(fmtErr(err?.message, "Failed to remove unreconciled line."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleBulkApply = async () => {
+    if (isReadOnly || selectedUids.size === 0 || !bulkCategory) return;
+    setSaving(true);
+    try {
+      const nextBank = (bankTxns || []).map((t, idx) =>
+        selectedUids.has(`rec_${t.rowNum ?? idx}`)
+          ? { ...t, category: bulkCategory, cashflowCategory: bulkCategory }
+          : t
+      );
+      const nextUnrecon = (unreconItems || []).map((u, idx) =>
+        selectedUids.has(`unrec_${u.id ?? idx}`)
+          ? { ...u, category: bulkCategory, cashflowCategory: bulkCategory }
+          : u
+      );
+      await persistLists(nextBank, nextUnrecon);
+      toast.success(`Updated ${selectedUids.size} transaction${selectedUids.size === 1 ? "" : "s"} to "${bulkCategory}".`);
+      setSelectedUids(new Set());
+    } catch (err) {
+      toast.error(fmtErr(err?.message, "Failed to bulk-update categories."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDismissNewHighlights = async () => {
+    if (isReadOnly || !clientId || !tabName) return;
+    setSaving(true);
+    try {
+      const resp = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "dismiss_new_bank_transactions",
+          clientId,
+          clientName,
+          tabName,
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || json?.success === false) {
+        throw new Error(json?.error || "Failed to clear new-item highlights.");
+      }
+      onTxnsUpdated?.(
+        (bankTxns || []).map((t) => ({ ...t, isNew: false })),
+        unreconItems || []
+      );
+      toast.success("Cleared new-item highlights.");
+    } catch (err) {
+      toast.error(fmtErr(err?.message, "Failed to clear new-item highlights."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const newHighlightCount = (bankTxns || []).filter((t) => t?.isNew).length;
+  const allVisibleSelected = visibleRows.length > 0 && visibleRows.every((r) => selectedUids.has(r._uid));
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+      {/* Filter pills & controls */}
+      <div style={{
+        background: "#ffffff",
+        border: "1px solid #e2e8f0",
+        borderRadius: "12px",
+        padding: "14px 16px",
+        display: "flex",
+        flexDirection: "column",
+        gap: "12px",
+      }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+            {[
+              { id: "review", label: `Needs review (${needsReviewRows.length})` },
+              { id: "all", label: `All transactions (${combinedRows.length})` },
+              { id: "unreconciled", label: `Unreconciled (${cashUnrecon.length})` },
+              { id: "non_cash", label: `Non-cash P&L (${nonCashUnrecon.length})` },
+            ].map((pill) => {
+              const active = filterMode === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setFilterMode(pill.id)}
+                  style={{
+                    padding: "5px 11px",
+                    borderRadius: "999px",
+                    border: active ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                    background: active ? "#eff6ff" : "#ffffff",
+                    color: active ? "#0047AB" : "#475569",
+                    fontSize: "12px",
+                    fontWeight: "600",
+                    cursor: "pointer",
+                  }}
+                >
+                  {pill.label}
+                </button>
+              );
+            })}
+          </div>
+          {newHighlightCount > 0 && !isReadOnly && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleDismissNewHighlights}
+              style={{
+                padding: "5px 10px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                background: "#f8fafc",
+                color: "#334155",
+                fontSize: "11.5px",
+                fontWeight: "600",
+                cursor: "pointer",
+              }}
+            >
+              Clear new-item highlights ({newHighlightCount})
+            </button>
+          )}
+        </div>
+
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search payee, description, or reference..."
+            style={{
+              flex: "1 1 240px",
+              padding: "6px 10px",
+              borderRadius: "6px",
+              border: "1px solid #cbd5e1",
+              fontSize: "12.5px",
+            }}
+          />
+          <select
+            value={accountFilter}
+            onChange={(e) => setAccountFilter(e.target.value)}
+            style={{ padding: "6px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+          >
+            <option value="ALL">All accounts</option>
+            {accountsList.map((a) => (
+              <option key={a} value={a}>{a}</option>
+            ))}
+          </select>
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            style={{ padding: "6px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+          >
+            <option value="ALL">All categories</option>
+            {VALID_RECON_CATEGORIES.map((c) => (
+              <option key={c} value={c}>{c}</option>
+            ))}
+          </select>
+        </div>
+
+        {payeeSuggestion && !isReadOnly && (
+          <div style={{
+            padding: "9px 12px",
+            borderRadius: "8px",
+            background: "#eff6ff",
+            border: "1px solid #bfdbfe",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "10px",
+            flexWrap: "wrap",
+            fontSize: "12.5px",
+            color: "#1e3a8a",
+          }}>
+            <span>
+              Found {payeeSuggestion.count} other transaction{payeeSuggestion.count === 1 ? "" : "s"} from <strong>{payeeSuggestion.payeeLabel}</strong> with a different category.
+            </span>
+            <div style={{ display: "flex", gap: "8px" }}>
+              <button
+                type="button"
+                onClick={() => setPayeeSuggestion(null)}
+                style={{ padding: "4px 9px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "11.5px", cursor: "pointer" }}
+              >
+                Dismiss
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleApplyPayeeRule}
+                style={{ padding: "4px 11px", borderRadius: "5px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+              >
+                Apply &ldquo;{payeeSuggestion.category}&rdquo; to all &amp; remember rule
+              </button>
+            </div>
+          </div>
+        )}
+
+        {selectedUids.size > 0 && !isReadOnly && (
+          <div style={{
+            padding: "8px 12px",
+            borderRadius: "8px",
+            background: "#f8fafc",
+            border: "1px solid #cbd5e1",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "10px",
+            flexWrap: "wrap",
+            fontSize: "12.5px",
+          }}>
+            <span style={{ fontWeight: "600", color: "#0f172a" }}>
+              {selectedUids.size} selected
+            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <select
+                value={bulkCategory}
+                onChange={(e) => setBulkCategory(e.target.value)}
+                style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+              >
+                {VALID_RECON_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleBulkApply}
+                style={{
+                  padding: "5px 12px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background: "#0047AB",
+                  color: "#ffffff",
+                  fontSize: "12px",
+                  fontWeight: "600",
+                  cursor: "pointer",
+                }}
+              >
+                {saving ? "Applying..." : `Set category for ${selectedUids.size} selected`}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Spacious transactions table */}
+      <div style={{
+        background: "#ffffff",
+        border: "1px solid #e2e8f0",
+        borderRadius: "12px",
+        overflow: "visible",
+      }}>
+        <div style={{ overflowX: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
+            <thead>
+              <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", textAlign: "left", color: "#475569" }}>
+                <th style={{ padding: "10px 10px", width: "34px" }}>
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        setSelectedUids(new Set(visibleRows.map((r) => r._uid)));
+                      } else {
+                        setSelectedUids(new Set());
+                      }
+                    }}
+                  />
+                </th>
+                <th style={{ padding: "10px 10px", whiteSpace: "nowrap" }}>Date</th>
+                <th style={{ padding: "10px 10px" }}>Payee &amp; description</th>
+                <th style={{ padding: "10px 10px" }}>Account</th>
+                <th style={{ padding: "10px 10px", minWidth: "160px" }}>Category</th>
+                <th style={{ padding: "10px 10px", minWidth: "190px" }}>P&amp;L / VAT</th>
+                <th style={{ padding: "10px 10px", textAlign: "right", whiteSpace: "nowrap" }}>Amount</th>
+                <th style={{ padding: "10px 10px", width: "38px" }} />
+              </tr>
+            </thead>
+            <tbody>
+              {visibleRows.length === 0 ? (
+                <tr>
+                  <td colSpan={8} style={{ padding: "28px 16px", textAlign: "center", color: "#64748b" }}>
+                    {filterMode === "review"
+                      ? "All transactions are categorised and ready to reconcile."
+                      : "No transactions match the current filter."}
+                  </td>
+                </tr>
+              ) : (
+                visibleRows.map((row) => {
+                  const amt = getTxSignedAmount(row);
+                  const cat = getResolvedTxCategory(row);
+                  const isUnrec = row._kind !== "reconciled";
+                  const needsPl =
+                    row._kind === "non_cash" || (row._kind === "unreconciled" && cat === "Outgoings");
+                  return (
+                    <tr
+                      key={row._uid}
+                      style={{
+                        borderBottom: "1px solid #f1f5f9",
+                        background: row.isNew ? "#f0fdf4" : isUnrec ? "#fffdf5" : "#ffffff",
+                      }}
+                    >
+                      <td style={{ padding: "8px 10px" }}>
+                        <input
+                          type="checkbox"
+                          checked={selectedUids.has(row._uid)}
+                          onChange={(e) => {
+                            setSelectedUids((prev) => {
+                              const next = new Set(prev);
+                              if (e.target.checked) next.add(row._uid);
+                              else next.delete(row._uid);
+                              return next;
+                            });
+                          }}
+                        />
+                      </td>
+                      <td style={{ padding: "8px 10px", whiteSpace: "nowrap", color: "#334155" }}>
+                        {formatDateDMmmYy(row.date) || "—"}
+                      </td>
+                      <td style={{ padding: "8px 10px", maxWidth: "340px" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                          <span style={{ fontWeight: "600", color: "#0f172a" }}>
+                            {row.payee || row.particulars || "Transaction"}
+                          </span>
+                          {row.isNew && (
+                            <span style={{ padding: "1px 6px", borderRadius: "999px", background: "#dcfce7", color: "#166534", fontSize: "10px", fontWeight: "600" }}>
+                              New
+                            </span>
+                          )}
+                          {row._kind === "unreconciled" && (
+                            <span style={{ padding: "1px 6px", borderRadius: "999px", background: "#fef3c7", color: "#92400e", fontSize: "10px", fontWeight: "600" }}>
+                              Unreconciled
+                            </span>
+                          )}
+                          {row._kind === "non_cash" && (
+                            <span style={{ padding: "1px 6px", borderRadius: "999px", background: "#e0e7ff", color: "#3730a3", fontSize: "10px", fontWeight: "600" }}>
+                              Non-cash
+                            </span>
+                          )}
+                        </div>
+                        {(row.particulars || row.reference) && (
+                          <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                            {[row.particulars, row.reference ? `Ref: ${row.reference}` : ""].filter(Boolean).join(" · ")}
+                          </div>
+                        )}
+                      </td>
+                      <td style={{ padding: "8px 10px", fontSize: "12px", color: "#475569", whiteSpace: "nowrap" }}>
+                        {row.accountName || "—"}
+                      </td>
+                      <td style={{ padding: "8px 10px" }}>
+                        {row._kind === "non_cash" ? (
+                          <span style={{ fontSize: "12px", color: "#475569" }}>Non-cash P&amp;L</span>
+                        ) : (
+                          <SearchableOptionSelect
+                            value={cat}
+                            options={VALID_RECON_CATEGORIES}
+                            placeholder="Choose category..."
+                            disabled={isReadOnly || saving}
+                            onChange={(nextCat) => handleUpdateSingleCategory(row, nextCat)}
+                          />
+                        )}
+                      </td>
+                      <td style={{ padding: "8px 10px" }}>
+                        {isUnrec ? (
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                            {needsPl && (
+                              <SearchableOptionSelect
+                                value={row.plCategory || ""}
+                                options={plOptions}
+                                placeholder="Choose P&L..."
+                                disabled={isReadOnly || saving}
+                                minWidth="135px"
+                                onChange={(plVal) => handleUpdateUnreconField(row._origIdx, { plCategory: plVal })}
+                              />
+                            )}
+                            <button
+                              type="button"
+                              disabled={isReadOnly || saving}
+                              onClick={() =>
+                                handleUpdateUnreconField(row._origIdx, {
+                                  vatApplies: row.vatApplies === "Yes" ? "No" : "Yes",
+                                })
+                              }
+                              style={{
+                                padding: "4px 7px",
+                                borderRadius: "5px",
+                                border: row.vatApplies === "Yes" ? "1px solid #86efac" : "1px solid #cbd5e1",
+                                background: row.vatApplies === "Yes" ? "#dcfce7" : "#f8fafc",
+                                color: row.vatApplies === "Yes" ? "#166534" : "#475569",
+                                fontSize: "10.5px",
+                                fontWeight: "600",
+                                cursor: isReadOnly || saving ? "not-allowed" : "pointer",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {row.vatApplies === "Yes" ? "VAT: 20%" : "No VAT"}
+                            </button>
+                          </div>
+                        ) : (
+                          <span style={{ fontSize: "11.5px", color: "#94a3b8" }}>Reconciled</span>
+                        )}
+                      </td>
+                      <td style={{
+                        padding: "8px 10px",
+                        textAlign: "right",
+                        fontVariantNumeric: "tabular-nums",
+                        fontWeight: "600",
+                        whiteSpace: "nowrap",
+                        color: amt >= 0 ? "#166534" : "#0f172a",
+                      }}>
+                        {formatSignedReconGBP(amt)}
+                      </td>
+                      <td style={{ padding: "8px 6px", textAlign: "center" }}>
+                        {isUnrec && !isReadOnly && (
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => handleDeleteUnrecon(row._origIdx)}
+                            title="Remove unreconciled statement line"
+                            style={{
+                              padding: "3px 6px",
+                              borderRadius: "5px",
+                              border: "1px solid #fecaca",
+                              background: "#fef2f2",
+                              color: "#b91c1c",
+                              fontSize: "11px",
+                              fontWeight: "600",
+                              cursor: "pointer",
+                            }}
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
+        <button
+          type="button"
+          onClick={onBack}
+          style={{
+            padding: "8px 14px",
+            background: "#ffffff",
+            color: "#334155",
+            border: "1px solid #cbd5e1",
+            borderRadius: "8px",
+            fontSize: "13px",
+            fontWeight: "600",
+            cursor: "pointer",
+          }}
+        >
+          Back to balances &amp; feed
+        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+          {saving && <Spinner size={13} />}
+          <button
+            type="button"
+            onClick={onContinue}
+            style={{
+              padding: "9px 18px",
+              background: "#0047AB",
+              color: "#ffffff",
+              border: "none",
+              borderRadius: "8px",
+              fontSize: "13px",
+              fontWeight: "600",
+              cursor: "pointer",
+            }}
+          >
+            Continue to reconcile categories
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

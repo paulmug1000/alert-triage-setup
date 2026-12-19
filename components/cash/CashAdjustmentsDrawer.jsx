@@ -1,7 +1,7 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { broadcastClientDataChanged } from "../../utils/clientDataSync";
-import { formatPulseMonthYm } from "../../utils/cashflowHorizonAndBasisHelper";
+import { formatPulseDateDmy, formatPulseMonthYm } from "../../utils/cashflowHorizonAndBasisHelper";
 
 function fmtAmount(amount, currencySymbol = "£", effectMode = "delta") {
   const n = Math.round((Number(amount) || 0) * 100) / 100;
@@ -52,6 +52,9 @@ export default function CashAdjustmentsDrawer({
   currencySymbol = "£",
   schemaReady = true,
   latestClosedYm = "",
+  initialPeriodFilter = "forecast",
+  initialCategoryFilter = "all",
+  filterNonce = 0,
   items = [],
   schedules = [],
   onAdd,
@@ -66,6 +69,14 @@ export default function CashAdjustmentsDrawer({
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [busyId, setBusyId] = useState("");
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setPeriodFilter(initialPeriodFilter || "forecast");
+    setCategoryFilter(initialCategoryFilter || "all");
+    setStatusFilter("all");
+    setTypeFilter("all");
+  }, [isOpen, initialPeriodFilter, initialCategoryFilter, filterNonce]);
 
   useModalEscape(Boolean(isOpen), onClose, { isSaving: Boolean(busyId) });
 
@@ -437,7 +448,7 @@ export default function CashAdjustmentsDrawer({
                       <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px", display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
                         <span>{it.categoryLabel}</span>
                         <span>·</span>
-                        <span>{formatPulseMonthYm(it.periodYm)}</span>
+                        <span>{it.expectedDateYmd ? formatPulseDateDmy(it.expectedDateYmd) : formatPulseMonthYm(it.periodYm)}</span>
                         <span
                           style={{
                             padding: "1px 6px",
@@ -477,10 +488,13 @@ export default function CashAdjustmentsDrawer({
                           </span>
                         )}
                         {it.pipelineScope === "excl_only" && (
-                          <span style={{ fontSize: "10.5px", color: "#64748b" }}>Confirmed only</span>
+                          <span style={{ fontSize: "10.5px", color: "#64748b" }}>Excluding pipeline only</span>
                         )}
                         {it.pipelineScope === "incl_only" && (
-                          <span style={{ fontSize: "10.5px", color: "#64748b" }}>Including pipeline only</span>
+                          <span style={{ fontSize: "10.5px", color: "#64748b" }}>Including pipeline &amp; new business</span>
+                        )}
+                        {it.pipelineScope === "nb_only" && (
+                          <span style={{ fontSize: "10.5px", color: "#0f766e", fontWeight: 600 }}>Including new business only</span>
                         )}
                         {it.isActive === false && (
                           <span style={{ fontSize: "10.5px", color: "#b45309", fontWeight: 600 }}>Paused</span>

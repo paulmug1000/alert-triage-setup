@@ -48,6 +48,7 @@ import {
   buildCompletePlAccountOptions,
   isInvalidPlExpenseLabel,
 } from "./utils/plCategoryHelpers.js";
+import { extractOutgoingCashSchedule } from "../utils/outgoingsCashScheduleHelpers.js";
 
 
 // Google Sheets light green 3 (used on Incredibble Cash tab)
@@ -1267,6 +1268,7 @@ export async function getCashflowReconData({
           // Right: Pulse side AI:AR
           const hasPulseData = (r[9] || r[10] || r[13]) && !isFormulaError(r[9]) && !isFormulaError(r[10]) && !isFormulaError(r[13]);
           if (hasPulseData) {
+            const invMeta = reconHydrationMeta?.invoiceRows?.[i] || null;
             revPulse.push({
               rowNum: i + 5,
               client: r[9] || "",
@@ -1279,7 +1281,12 @@ export async function getCashflowReconData({
               matchedRow: r[16] || "",
               pulseId: String(r[16] || "").trim(),
               matched: r[17] || "",
-              manual: r[18] || ""
+              manual: r[18] || "",
+              invoiceUuid: invMeta?.invoiceUuid || null,
+              jobUuid: invMeta?.jobUuid || null,
+              sendDate: invMeta?.sendDate || "",
+              daysToPay: invMeta?.daysToPay ?? null,
+              isEditableTiming: Boolean(invMeta?.isEditableTiming),
             });
           }
         });
@@ -1370,7 +1377,12 @@ export async function getCashflowReconData({
               matchedRow: r[16] || "",
               pulseId: String(r[16] || "").trim(),
               matched: r[17] || "",
-              manual: r[18] || ""
+              manual: r[18] || "",
+              expenseUuid: meta?.expenseUuid || null,
+              jobUuid: meta?.jobUuid || null,
+              receivedDate: meta?.receivedDate || "",
+              daysToPay: meta?.daysToPay ?? null,
+              isEditableTiming: Boolean(meta?.isEditableTiming),
             });
           }
         });
@@ -1573,21 +1585,60 @@ export async function getCashflowReconData({
 
   let taxBillsForMonth = { vat: [], corpTax: [] };
   let carryoverByPair = {};
+  let composableByPair = {};
   if (sbCtx?.clientId && isSupabaseConfigured()) {
     const sbAdm = getSupabaseAdmin();
-    const [tbRes, coRes] = await Promise.all([
+    const [tbRes, adjMapsRes] = await Promise.all([
       import("./taxBillsService.js")
         .then(({ loadTaxBillsForReconMonth }) =>
           loadTaxBillsForReconMonth(sbAdm, sbCtx.clientId, resolvedTargetMonthKey)
         )
         .catch(() => ({ vat: [], corpTax: [] })),
       import("./cashAdjustmentsService.js")
-        .then(({ listClientCarryoverMap }) => listClientCarryoverMap(sbAdm, sbCtx.clientId))
-        .catch(() => ({})),
+        .then(({ listClientCarryoverMap, listClientComposableReconMap }) =>
+          Promise.all([
+            listClientCarryoverMap(sbAdm, sbCtx.clientId).catch(() => ({})),
+            listClientComposableReconMap(sbAdm, sbCtx.clientId).catch(() => ({})),
+          ])
+        )
+        .catch(() => [{}, {}]),
     ]);
     taxBillsForMonth = tbRes || { vat: [], corpTax: [] };
-    carryoverByPair = coRes || {};
+    carryoverByPair = adjMapsRes?.[0] || {};
+    composableByPair = adjMapsRes?.[1] || {};
   }
+
+  const overheadScheduleItems = (Array.isArray(prefetchedInputsBundle?.outgoingItems)
+    ? prefetchedInputsBundle.outgoingItems
+    : []
+  )
+    .filter((item) => {
+      const name = String(item?.item_name || "").trim();
+      if (!name) return false;
+      const rowNum = Number(item?.sheet_row_num);
+      return (
+        item?.section_key === "overheads" ||
+        (Number.isFinite(rowNum) && rowNum >= 126 && rowNum <= 224)
+      );
+    })
+    .map((item) => {
+      const sched = extractOutgoingCashSchedule(item);
+      return {
+        outgoingItemUuid: item.id || null,
+        sheetRow: item.sheet_row_num ?? null,
+        category: String(item.item_name || "").trim(),
+        vat: String(item.vat_applicable || "No").trim() || "No",
+        deliveryPct:
+          item.delivery_pct !== null && item.delivery_pct !== undefined && item.delivery_pct !== ""
+            ? String(item.delivery_pct).includes("%")
+              ? String(item.delivery_pct)
+              : `${Math.round((Number(item.delivery_pct) > 1 ? Number(item.delivery_pct) : Number(item.delivery_pct) * 100) * 100) / 100}%`
+            : "0%",
+        cashScheduleMode: sched.cashScheduleMode || "follow_pnl",
+        cashScheduleConfig: sched.cashScheduleConfig || {},
+        effectiveVatRate: sched.effectiveVatRate ?? null,
+      };
+    });
 
   return {
     success: true,
@@ -1598,6 +1649,8 @@ export async function getCashflowReconData({
     isTransfersMode: Boolean(isTransfersMode),
     taxBillsForMonth,
     carryoverByPair,
+    composableByPair,
+    overheadScheduleItems,
     targetMonthLabel: `${FULL_MONTH_NAMES[targetMonthInfo.month]} ${targetMonthInfo.year}`,
     targetMonthKey: resolvedTargetMonthKey,
     reconTabName,
@@ -1911,6 +1964,7 @@ export async function syncReconBankTransactions({
   tabName,
   transactions = [],
   allowEmpty = false,
+  learnPayeeRule = false,
   clientName = "",
 }) {
   if (!reconSheetId || !tabName) {
@@ -1940,6 +1994,7 @@ export async function syncReconBankTransactions({
     tabName,
     transactions,
     allowEmpty,
+    learnPayeeRule: Boolean(learnPayeeRule),
     clientName,
   });
   if (directRes?.handled) {
@@ -3552,4 +3607,232 @@ export async function applySplitTaxTransferRecon({
     vatCarryOverAmount: canDefer ? cleanVatCarry : 0,
   };
 }
+
+const RECON_ITEM_UUID_RE_ = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const RECON_ISO_DATE_RE_ = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+const RECON_SETTLED_STATUS_RE_ = /^(paid|complete|part-paid\s*\(paid\)|void|deleted|cancelled)$/i;
+
+/**
+ * Shifts the expected payment date of an unpaid Confirmed invoice or direct cost
+ * by recomputing `days_to_pay` relative to its anchor date (`send_date` or
+ * `received_date`), syncing relational projections and the Client Sheet Bridge.
+ */
+export async function shiftReconJobItemExpectedPaymentDate({
+  clientSheetId,
+  clientName = "",
+  entityType,
+  entityUuid,
+  targetPaymentDate,
+  userEmail = "eom_recon",
+  automationCommanderSheetId = "",
+}) {
+  if (entityType !== "invoice" && entityType !== "direct_cost") {
+    throw new Error("Invalid entityType: expected 'invoice' or 'direct_cost'.");
+  }
+  const cleanUuid = String(entityUuid || "").trim();
+  if (!RECON_ITEM_UUID_RE_.test(cleanUuid)) {
+    throw new Error("Invalid item identifier.");
+  }
+  const cleanDateStr = String(targetPaymentDate || "").trim();
+  const dm = RECON_ISO_DATE_RE_.exec(cleanDateStr);
+  if (!dm) {
+    throw new Error("Invalid targetPaymentDate: expected YYYY-MM-DD.");
+  }
+  const tYear = Number(dm[1]);
+  const tMonth = Number(dm[2]);
+  const tDay = Number(dm[3]);
+  const targetDateUtc = new Date(Date.UTC(tYear, tMonth - 1, tDay));
+  if (
+    targetDateUtc.getUTCFullYear() !== tYear ||
+    targetDateUtc.getUTCMonth() !== tMonth - 1 ||
+    targetDateUtc.getUTCDate() !== tDay
+  ) {
+    throw new Error("Invalid calendar date.");
+  }
+
+  if (!isSupabaseConfigured()) {
+    throw new Error("Database is not configured.");
+  }
+  const cleanClientSheetId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
+  const sbCtx = await resolveSupabaseSheetContext({
+    spreadsheetId: cleanClientSheetId,
+    clientName: String(clientName || "").trim(),
+  });
+  if (!sbCtx?.clientId) {
+    throw new Error("Client workspace could not be resolved.");
+  }
+
+  const supabase = getSupabaseAdmin();
+  const tableName = entityType === "invoice" ? "pulse_job_invoices" : "pulse_job_expenses";
+  const { data: itemRow, error: itemErr } = await supabase
+    .from(tableName)
+    .select("*")
+    .eq("client_id", sbCtx.clientId)
+    .eq("id", cleanUuid)
+    .maybeSingle();
+  if (itemErr) throw new Error(`Failed loading item: ${itemErr.message}`);
+  if (!itemRow?.id) throw new Error("Item not found for this client.");
+
+  if (RECON_SETTLED_STATUS_RE_.test(String(itemRow.status || "").trim())) {
+    throw new Error("Paid or completed items cannot have their expected payment timing shifted.");
+  }
+
+  const { data: job, error: jobErr } = await supabase
+    .from("pulse_jobs")
+    .select("*")
+    .eq("client_id", sbCtx.clientId)
+    .eq("id", itemRow.job_id)
+    .maybeSingle();
+  if (jobErr) throw new Error(`Failed loading parent job: ${jobErr.message}`);
+  if (!job?.id) throw new Error("Parent job not found for this item.");
+
+  const { parseConfirmedDate_ } = await import("./proactiveChecks.js");
+  const anchorRaw = entityType === "invoice" ? itemRow.send_date : itemRow.received_date;
+  const parsedAnchor = anchorRaw ? parseConfirmedDate_(anchorRaw) : null;
+  const anchorDateUtc =
+    parsedAnchor instanceof Date && !Number.isNaN(parsedAnchor.getTime())
+      ? new Date(Date.UTC(parsedAnchor.getFullYear(), parsedAnchor.getMonth(), parsedAnchor.getDate()))
+      : targetDateUtc;
+  const newDaysToPay = Math.max(
+    0,
+    Math.min(1095, Math.round((targetDateUtc.getTime() - anchorDateUtc.getTime()) / 86400000))
+  );
+
+  const isInvoice = entityType === "invoice";
+  const daysIdx = isInvoice ? 3 : 4;
+  const entitySplitType = isInvoice ? "job_invoice" : "job_expense";
+  const rawCells = Array.isArray(itemRow.raw_cells)
+    ? [...itemRow.raw_cells]
+    : isInvoice
+      ? [
+          itemRow.amount ?? "",
+          itemRow.invoice_ref || "",
+          itemRow.send_date || "",
+          itemRow.days_to_pay ?? 30,
+          itemRow.status || "",
+          itemRow.of_which_recharged || "",
+          itemRow.cost_month || "",
+        ]
+      : [
+          itemRow.description || "",
+          itemRow.amount ?? "",
+          itemRow.vat_applicable || "",
+          itemRow.received_date || "",
+          itemRow.days_to_pay ?? 30,
+          itemRow.status || "",
+          itemRow.external_app_id || "",
+        ];
+  while (rawCells.length < 7) rawCells.push("");
+  rawCells[daysIdx] = newDaysToPay;
+
+  const customFormulas =
+    itemRow.custom_formulas && typeof itemRow.custom_formulas === "object"
+      ? { ...itemRow.custom_formulas }
+      : {};
+  delete customFormulas[String(daysIdx)];
+
+  const timestamp = new Date().toISOString().slice(0, 10);
+  const auditNote = `${timestamp}: Expected payment date moved to ${cleanDateStr} (${newDaysToPay} days to pay) by ${userEmail || "eom_recon"}.`;
+  const cellNotes =
+    itemRow.cell_notes && typeof itemRow.cell_notes === "object" ? { ...itemRow.cell_notes } : {};
+  cellNotes[String(daysIdx)] = auditNote;
+
+  const cleanedFieldFormulas =
+    itemRow.field_formulas && typeof itemRow.field_formulas === "object"
+      ? { ...itemRow.field_formulas }
+      : {};
+  delete cleanedFieldFormulas.days_to_pay;
+
+  const { splitEntityFormulasAndNotes } = await import("./phase8BridgeLayoutService.js");
+  const splitRes = splitEntityFormulasAndNotes({
+    entityType: entitySplitType,
+    record: {
+      ...itemRow,
+      field_formulas: cleanedFieldFormulas,
+      custom_formulas: customFormulas,
+      cell_notes: cellNotes,
+    },
+    tabName: "Confirmed",
+  });
+  const nextFieldFormulas = { ...splitRes.fieldFormulas };
+  delete nextFieldFormulas.days_to_pay;
+
+  const nextSemanticFormulas =
+    itemRow.semantic_formulas && typeof itemRow.semantic_formulas === "object"
+      ? { ...itemRow.semantic_formulas }
+      : {};
+  delete nextSemanticFormulas.days_to_pay;
+  if (nextSemanticFormulas._exact && typeof nextSemanticFormulas._exact === "object") {
+    nextSemanticFormulas._exact = { ...nextSemanticFormulas._exact };
+    delete nextSemanticFormulas._exact.days_to_pay;
+  }
+  if (nextSemanticFormulas._computed && typeof nextSemanticFormulas._computed === "object") {
+    nextSemanticFormulas._computed = { ...nextSemanticFormulas._computed };
+    delete nextSemanticFormulas._computed.days_to_pay;
+  }
+
+  const { error: updErr } = await supabase
+    .from(tableName)
+    .update({
+      days_to_pay: newDaysToPay,
+      raw_cells: rawCells,
+      custom_formulas: customFormulas,
+      cell_notes: cellNotes,
+      field_formulas: nextFieldFormulas,
+      field_notes: splitRes.fieldNotes,
+      semantic_formulas: nextSemanticFormulas,
+    })
+    .eq("id", itemRow.id)
+    .eq("client_id", sbCtx.clientId);
+  if (updErr) throw new Error(`Failed updating expected payment timing: ${updErr.message}`);
+
+  const { syncJobBridgeLayoutAfterDirectWrite } = await import("./phase8BridgeLayoutService.js");
+  const { commitDirectRelationalProjectionToEngine_ } = await import("./masterEngineService.js");
+  const { invalidateClientRelationalReconCache } = await import("./relationalReconService.js");
+
+  await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, {
+    tabName: "Confirmed",
+    jobId: job.id,
+    repackSlots: false,
+  });
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
+    notesChangedTabs: ["Confirmed"],
+    allowClearAllNotesTabs: ["Confirmed"],
+    deferComparisonRecompute: true,
+  });
+
+  invalidateClientRelationalReconCache(sbCtx.clientName);
+  await invalidatePmaClientCache(
+    sbCtx.clientSheetId,
+    sbCtx.masterSheetId,
+    ["jobs", "invoices", "direct-costs", "cash", "views", "dashboard"]
+  ).catch(() => {});
+
+  try {
+    await logPmaActivity(null, {
+      automationCommanderSheetId,
+      clientName: sbCtx.clientName,
+      category: "CASH_RECON",
+      action: isInvoice ? "Invoice Expected Payment Shifted" : "Direct Cost Expected Payment Shifted",
+      summary: `Moved expected payment date to ${cleanDateStr} (${newDaysToPay} days to pay) for ${job.customer_name || job.job_name || entityType}`,
+      details: {
+        entityType,
+        entityUuid: itemRow.id,
+        jobId: job.id,
+        targetPaymentDate: cleanDateStr,
+        newDaysToPay,
+        userEmail: userEmail || "eom_recon",
+      },
+    });
+  } catch { }
+
+  return {
+    success: true,
+    entityType,
+    entityUuid: itemRow.id,
+    newDaysToPay,
+    targetPaymentDate: cleanDateStr,
+  };
+}
+
 

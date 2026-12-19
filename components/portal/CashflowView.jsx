@@ -156,10 +156,20 @@ export default function CashflowView({
       if (!Array.isArray(listForCat)) continue;
       for (const it of listForCat) {
         if (!it || it.supersededByRecon) continue;
-        const scope = it.pipelineScope || "both";
-        const scopeMatch = isIncl
-          ? scope === "both" || scope === "incl_only"
-          : scope === "both" || scope === "excl_only";
+        const scope = String(it.pipelineScope || "both").trim().toLowerCase();
+        const isCompareBasis = basisKey === "compare";
+        const scopeMatch =
+          scope === "nb_only"
+            ? scenarioKey === "incl_new_business"
+            : scope === "excl_only"
+              ? isCompareBasis
+                ? !isIncl
+                : scenarioKey === "excl_pipeline"
+              : scope === "incl_only"
+                ? isCompareBasis
+                  ? isIncl
+                  : scenarioKey !== "excl_pipeline"
+                : true;
         if (!scopeMatch) continue;
         if (it.sourceKind === "tax_bill") {
           const isVatBill = it.targetRowKey === "vat_adjustment" || it.categoryKey === "vatCash";

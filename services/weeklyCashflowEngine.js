@@ -17,7 +17,10 @@ import { fetchAllPagedRows } from "./supabaseClient.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
 import { loadClientContinuousMetricSeries } from "./metricSeriesService.js";
-import { summarizeBankAccountsByRole } from "../utils/cashflowHorizonAndBasisHelper.js";
+import {
+  formatPulseDateDmy,
+  summarizeBankAccountsByRole,
+} from "../utils/cashflowHorizonAndBasisHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -571,12 +574,21 @@ export function compileWeeklyCashflowModel({
     }
   }
 
-  // 5) Composable cash adjustment items (dated mid-month by default, scoped to scenario)
+  // 5) Composable cash adjustment items (dated by exact expectedDateYmd / dayOfMonth, falling back to day 15)
   for (const adj of cashAdjustmentItems || []) {
     if (!adj || adj.is_active === false) continue;
     const ym = String(adj.period_ym || "").trim();
     if (!windowYms.has(ym)) continue;
-    const scope = String(adj.pipeline_scope || "both").trim().toLowerCase();
+    const metaObj =
+      adj.metadata && typeof adj.metadata === "object" && !Array.isArray(adj.metadata)
+        ? adj.metadata
+        : {};
+    const rawMetaScope = String(metaObj.scenarioScope || "").trim().toLowerCase();
+    const scope =
+      rawMetaScope === "nb_only" || String(adj.pipeline_scope || "").trim().toLowerCase() === "nb_only"
+        ? "nb_only"
+        : String(adj.pipeline_scope || "both").trim().toLowerCase();
+    if (scope === "nb_only" && !includeNb) continue;
     if (cleanBasis === "confirmed" && scope === "incl_only") continue;
     if (cleanBasis !== "confirmed" && scope === "excl_only") continue;
     const targetKey = String(adj.target_row_key || adj.category_key || "").trim();
@@ -594,11 +606,27 @@ export function compileWeeklyCashflowModel({
     if (adj.effect_mode === "pin_total" || adj.effect_mode === "recon_pin") continue;
     const amt = Number(adj.amount) || 0;
     if (Math.abs(amt) <= 0.01) continue;
-    const dom = 15;
-    pushEvent(clampDayInMonth(ym, dom), "adjustment", {
+    let eventDateYmd = "";
+    const metaDate = String(metaObj.expectedDateYmd || "").trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(metaDate) && metaDate.startsWith(`${ym}-`)) {
+      eventDateYmd = clampDayInMonth(ym, Number(metaDate.slice(8, 10)));
+    } else if (String(metaObj.dayOfMonth || "").trim().toLowerCase() === "last") {
+      eventDateYmd = clampDayInMonth(ym, 31);
+    } else if (
+      metaObj.dayOfMonth !== undefined &&
+      metaObj.dayOfMonth !== null &&
+      Number.isInteger(Number(metaObj.dayOfMonth)) &&
+      Number(metaObj.dayOfMonth) >= 1 &&
+      Number(metaObj.dayOfMonth) <= 31
+    ) {
+      eventDateYmd = clampDayInMonth(ym, Number(metaObj.dayOfMonth));
+    } else {
+      eventDateYmd = clampDayInMonth(ym, 15);
+    }
+    pushEvent(eventDateYmd, "adjustment", {
       id: `adj_${adj.id}`,
       label: adj.title || "Cashflow adjustment",
-      subLabel: `Adjustment (day ${dom})`,
+      subLabel: `Adjustment (${formatPulseDateDmy(eventDateYmd)})`,
       amount: round2(amt),
       category: targetKey || "other",
     });
@@ -814,14 +842,25 @@ export async function buildClientWeeklyCashflow(
         .eq("client_id", cid)
         .order("id", { ascending: true })
     ).catch(() => ({ data: [] })),
-    fetchAllPagedRows(() =>
-      supabase
+    fetchAllPagedRows(async (from, to) => {
+      const withMeta = await supabase
         .from("pulse_cash_adjustment_items")
-        .select("id, period_ym, target_row_key, pipeline_scope, effect_mode, amount, title, is_active")
+        .select("id, period_ym, target_row_key, pipeline_scope, effect_mode, amount, title, is_active, metadata")
         .eq("client_id", cid)
         .eq("is_active", true)
         .order("id", { ascending: true })
-    ).catch(() => ({ data: [] })),
+        .range(from, to);
+      if (withMeta?.error && /metadata|42703|PGRST204|does not exist/i.test(String(withMeta.error.message || withMeta.error.code || ""))) {
+        return await supabase
+          .from("pulse_cash_adjustment_items")
+          .select("id, period_ym, target_row_key, pipeline_scope, effect_mode, amount, title, is_active")
+          .eq("client_id", cid)
+          .eq("is_active", true)
+          .order("id", { ascending: true })
+          .range(from, to);
+      }
+      return withMeta;
+    }).catch(() => ({ data: [] })),
     fetchAllPagedRows(() =>
       supabase
         .from("pulse_metric_series")

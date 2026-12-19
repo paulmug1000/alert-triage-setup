@@ -38,6 +38,7 @@ import {
   YM_RE,
   round2,
   resolveComposableCategoryMeta,
+  resolveEffectiveScenarioScope,
   compileCategoryMonthProjection,
   generateScheduleMonths,
   parseLegacyCashAdjustmentRowToVirtualItem,
@@ -45,6 +46,7 @@ import {
   sanitizeNoteLineText_,
   isPrototypeKey_,
 } from "./cashAdjustmentsCompiler.js";
+import { formatPulseDateDmy } from "../utils/cashflowHorizonAndBasisHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -53,9 +55,10 @@ if (typeof window !== "undefined") {
 }
 
 const MAX_ABS_AMOUNT = 100_000_000_000;
-const VALID_SCOPES = new Set(["both", "excl_only", "incl_only"]);
+const VALID_SCOPES = new Set(["both", "excl_only", "incl_only", "nb_only"]);
 const VALID_EFFECT_MODES = new Set(["delta", "pin_total", "recon_pin", "formula"]);
 const VALID_FREQUENCIES = new Set(["once", "monthly", "quarterly", "annual"]);
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const COMPOSABLE_ROW_NUMS = CASH_COMPOSABLE_CATEGORIES.flatMap((c) => [
   c.primaryAdjRow,
@@ -96,6 +99,61 @@ function assertValidCategory_(targetRowKeyOrAlias) {
 function normalizeScope_(scope) {
   const clean = String(scope || "both").trim().toLowerCase();
   return VALID_SCOPES.has(clean) ? clean : "both";
+}
+
+function splitScopeForDb_(rawScope) {
+  const effectiveScope = normalizeScope_(rawScope);
+  if (effectiveScope === "nb_only") {
+    return {
+      effectiveScope: "nb_only",
+      dbPipelineScope: "incl_only",
+      scenarioScopeMeta: "nb_only",
+    };
+  }
+  return {
+    effectiveScope,
+    dbPipelineScope: effectiveScope,
+    scenarioScopeMeta: null,
+  };
+}
+
+function normalizeOptionalYmd_(raw, fieldLabel = "Date") {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (!YMD_RE.test(s)) {
+    throw new Error(`${fieldLabel} must be in YYYY-MM-DD format.`);
+  }
+  const y = Number(s.slice(0, 4));
+  const m = Number(s.slice(5, 7));
+  const d = Number(s.slice(8, 10));
+  const maxDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  if (y < 1990 || y > 2100 || m < 1 || m > 12 || d < 1 || d > maxDay) {
+    throw new Error(`${fieldLabel} must be a valid calendar date.`);
+  }
+  return s;
+}
+
+function normalizeDayOfMonth_(raw, fallback = 15) {
+  if (raw === null || raw === undefined || raw === "") return fallback;
+  const s = String(raw).trim().toLowerCase();
+  if (s === "last") return "last";
+  const n = Number(s);
+  if (Number.isInteger(n) && n >= 1 && n <= 28) return n;
+  if (Number.isInteger(n) && n >= 29 && n <= 31) return "last";
+  return fallback;
+}
+
+function computeDateForYmAndDom_(ym, dayOfMonth = 15) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(ym || "").trim());
+  if (!m) return "";
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const maxDay = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  const targetDay =
+    dayOfMonth === "last"
+      ? maxDay
+      : Math.max(1, Math.min(maxDay, Number.isInteger(Number(dayOfMonth)) ? Number(dayOfMonth) : 15));
+  return `${y}-${String(mo).padStart(2, "0")}-${String(targetDay).padStart(2, "0")}`;
 }
 
 function sanitizeTitle_(raw, fallback = "Forecast adjustment") {
@@ -188,6 +246,18 @@ async function fetchTaxBillRowsSafe_(supabase, clientId) {
 
 function normalizeDbItem_(row) {
   const meta = resolveComposableCategoryMeta(row.target_row_key);
+  const metaObj =
+    row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
+      ? row.metadata
+      : {};
+  const effectiveScope = resolveEffectiveScenarioScope(row);
+  const expectedDateYmd = YMD_RE.test(String(metaObj.expectedDateYmd || ""))
+    ? String(metaObj.expectedDateYmd)
+    : "";
+  const dayOfMonth =
+    metaObj.dayOfMonth !== undefined && metaObj.dayOfMonth !== null
+      ? normalizeDayOfMonth_(metaObj.dayOfMonth, null)
+      : null;
   return {
     id: row.id,
     clientId: row.client_id,
@@ -198,8 +268,10 @@ function normalizeDbItem_(row) {
     categoryLabel: meta?.label || row.target_row_key,
     periodYm: row.period_ym,
     period_ym: row.period_ym,
-    pipelineScope: row.pipeline_scope || "both",
-    pipeline_scope: row.pipeline_scope || "both",
+    pipelineScope: effectiveScope,
+    pipeline_scope: effectiveScope,
+    expectedDateYmd,
+    dayOfMonth,
     effectMode: row.effect_mode || "delta",
     effect_mode: row.effect_mode || "delta",
     sourceKind: row.source_kind || "manual",
@@ -218,10 +290,7 @@ function normalizeDbItem_(row) {
     internal_note: row.internal_note || "",
     isActive: row.is_active !== false,
     is_active: row.is_active !== false,
-    metadata:
-      row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
-        ? row.metadata
-        : {},
+    metadata: metaObj,
     sortOrder: Number(row.sort_order) || 0,
     sort_order: Number(row.sort_order) || 0,
     createdBy: row.created_by || "",
@@ -233,6 +302,14 @@ function normalizeDbItem_(row) {
 
 function normalizeDbSchedule_(row) {
   const meta = resolveComposableCategoryMeta(row.target_row_key);
+  const metaObj = row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata) ? row.metadata : {};
+  const effectiveScope = resolveEffectiveScenarioScope(row);
+  const fromDateYmd = YMD_RE.test(String(metaObj.fromDateYmd || "")) ? String(metaObj.fromDateYmd) : "";
+  const toDateYmd = YMD_RE.test(String(metaObj.toDateYmd || "")) ? String(metaObj.toDateYmd) : "";
+  const dayOfMonth =
+    metaObj.dayOfMonth !== undefined && metaObj.dayOfMonth !== null
+      ? normalizeDayOfMonth_(metaObj.dayOfMonth, 15)
+      : 15;
   return {
     id: row.id,
     clientId: row.client_id,
@@ -241,16 +318,19 @@ function normalizeDbSchedule_(row) {
     categoryKey: meta?.categoryKey || "",
     categoryLabel: meta?.label || row.target_row_key,
     title: row.title || "Adjustment schedule",
-    pipelineScope: row.pipeline_scope || "both",
+    pipelineScope: effectiveScope,
     frequency: row.frequency || "monthly",
     startYm: row.start_ym,
     endYm: row.end_ym || "",
+    fromDateYmd,
+    toDateYmd,
+    dayOfMonth,
     defaultAmount: round2(row.default_amount ?? 0),
     totalAmount: row.total_amount !== null && row.total_amount !== undefined ? round2(row.total_amount) : null,
     clientNote: row.client_note || "",
     internalNote: row.internal_note || "",
     isActive: row.is_active !== false,
-    metadata: row.metadata && typeof row.metadata === "object" ? row.metadata : {},
+    metadata: metaObj,
     createdBy: row.created_by || "",
     updatedBy: row.updated_by || "",
     createdAt: row.created_at || null,
@@ -793,6 +873,7 @@ async function assertSchemaReady_(supabase) {
       "Composable cash adjustments database migration (0056) has not been applied yet."
     );
   }
+  return status;
 }
 
 async function ensureSingleActivePinConstraint_(
@@ -846,16 +927,24 @@ export async function saveOneOffCashAdjustment({
 } = {}) {
   if (!isSupabaseConfigured()) throw new Error("Database is not configured.");
   const supabase = getSupabaseAdmin();
-  await assertSchemaReady_(supabase);
+  const schemaStatus = await assertSchemaReady_(supabase);
   const sbCtx = await resolveContextStrict_({ clientId, clientName, clientSheetId });
 
   const meta = assertValidCategory_(payload.targetRowKey || payload.categoryKey);
-  const periodYm = assertValidYm_(payload.periodYm || payload.monthKey, "Month");
-  const effectMode = VALID_EFFECT_MODES.has(String(payload.effectMode || "delta"))
+  const expectedDateYmdInput = normalizeOptionalYmd_(payload.expectedDateYmd, "Expected date");
+  const periodYm = expectedDateYmdInput
+    ? expectedDateYmdInput.slice(0, 7)
+    : assertValidYm_(payload.periodYm || payload.monthKey, "Month");
+  const expectedDateYmd = expectedDateYmdInput || computeDateForYmAndDom_(periodYm, 15);
+  const { dbPipelineScope, scenarioScopeMeta } = splitScopeForDb_(payload.pipelineScope);
+  if (scenarioScopeMeta === "nb_only" && !schemaStatus.itemsMetadataReady) {
+    throw new Error("Scenario scope 'Including new business only' requires database migration 0057.");
+  }
+  const rawEffectMode = VALID_EFFECT_MODES.has(String(payload.effectMode || "delta"))
     ? String(payload.effectMode || "delta")
     : "delta";
+  const effectMode = scenarioScopeMeta === "nb_only" ? "delta" : rawEffectMode;
   const amount = assertFiniteBoundedAmount_(payload.amount, "Amount");
-  const pipelineScope = normalizeScope_(payload.pipelineScope);
   const title = sanitizeTitle_(payload.title, `${meta.label} adjustment`);
   const clientNote = sanitizeClientNote_(payload.clientNote);
   const internalNote = sanitizeInternalNote_(payload.internalNote);
@@ -894,20 +983,34 @@ export async function saveOneOffCashAdjustment({
 
     affectedPairs.push({ targetRowKey: prev.target_row_key, periodYm: prev.period_ym });
 
+    const prevMeta =
+      prev.metadata && typeof prev.metadata === "object" && !Array.isArray(prev.metadata)
+        ? { ...prev.metadata }
+        : {};
+    prevMeta.expectedDateYmd = expectedDateYmd;
+    if (scenarioScopeMeta) {
+      prevMeta.scenarioScope = scenarioScopeMeta;
+    } else {
+      delete prevMeta.scenarioScope;
+    }
+
+    const updatePayload = {
+      target_row_key: meta.targetRowKey,
+      period_ym: periodYm,
+      pipeline_scope: dbPipelineScope,
+      effect_mode: effectMode,
+      amount,
+      title,
+      client_note: clientNote,
+      internal_note: internalNote,
+      is_active: isActive,
+      updated_by: userEmail || "PMA User",
+      ...(schemaStatus.itemsMetadataReady ? { metadata: prevMeta } : {}),
+    };
+
     const { data: upd, error: updErr } = await supabase
       .from("pulse_cash_adjustment_items")
-      .update({
-        target_row_key: meta.targetRowKey,
-        period_ym: periodYm,
-        pipeline_scope: pipelineScope,
-        effect_mode: effectMode,
-        amount,
-        title,
-        client_note: clientNote,
-        internal_note: internalNote,
-        is_active: isActive,
-        updated_by: userEmail || "PMA User",
-      })
+      .update(updatePayload)
       .eq("client_id", sbCtx.clientId)
       .eq("id", prev.id)
       .select("*")
@@ -918,6 +1021,10 @@ export async function saveOneOffCashAdjustment({
     if (isActive && (effectMode === "pin_total" || effectMode === "recon_pin")) {
       await ensureSingleActivePinConstraint_(supabase, sbCtx.clientId, meta.targetRowKey, periodYm);
     }
+    const nextMeta = {
+      expectedDateYmd,
+      ...(scenarioScopeMeta ? { scenarioScope: scenarioScopeMeta } : {}),
+    };
     const { data: ins, error: insErr } = await supabase
       .from("pulse_cash_adjustment_items")
       .insert({
@@ -926,7 +1033,7 @@ export async function saveOneOffCashAdjustment({
         schedule_id: null,
         target_row_key: meta.targetRowKey,
         period_ym: periodYm,
-        pipeline_scope: pipelineScope,
+        pipeline_scope: dbPipelineScope,
         effect_mode: effectMode,
         source_kind: "manual",
         leg_role: null,
@@ -940,6 +1047,7 @@ export async function saveOneOffCashAdjustment({
         sort_order: 10,
         created_by: userEmail || "PMA User",
         updated_by: userEmail || "PMA User",
+        ...(schemaStatus.itemsMetadataReady ? { metadata: nextMeta } : {}),
       })
       .select("*")
       .single();
@@ -952,8 +1060,8 @@ export async function saveOneOffCashAdjustment({
     sbCtx,
     userEmail,
     existingDbId ? "CASH_ADJUSTMENT_UPDATED" : "CASH_ADJUSTMENT_CREATED",
-    `${existingDbId ? "Updated" : "Added"} cashflow adjustment "${title}" (${meta.label}, ${periodYm})`,
-    { targetRowKey: meta.targetRowKey, periodYm, amount, effectMode }
+    `${existingDbId ? "Updated" : "Added"} cashflow adjustment "${title}" (${meta.label}, ${formatPulseDateDmy(expectedDateYmd)})`,
+    { targetRowKey: meta.targetRowKey, periodYm, expectedDateYmd, amount, effectMode, pipelineScope: scenarioScopeMeta || dbPipelineScope }
   );
 
   return {
@@ -972,14 +1080,22 @@ export async function saveTimingShiftCashAdjustment({
 } = {}) {
   if (!isSupabaseConfigured()) throw new Error("Database is not configured.");
   const supabase = getSupabaseAdmin();
-  await assertSchemaReady_(supabase);
+  const schemaStatus = await assertSchemaReady_(supabase);
   const sbCtx = await resolveContextStrict_({ clientId, clientName, clientSheetId });
 
   const meta = assertValidCategory_(payload.targetRowKey || payload.categoryKey);
-  const fromYm = assertValidYm_(payload.fromYm, "Move from month");
-  const toYm = assertValidYm_(payload.toYm, "Move to month");
-  if (fromYm === toYm) {
-    throw new Error("Move from month and move to month must be different.");
+  const fromDateInput = normalizeOptionalYmd_(payload.fromDateYmd, "Move from date");
+  const toDateInput = normalizeOptionalYmd_(payload.toDateYmd, "Move to date");
+  const fromYm = fromDateInput ? fromDateInput.slice(0, 7) : assertValidYm_(payload.fromYm, "Move from month");
+  const toYm = toDateInput ? toDateInput.slice(0, 7) : assertValidYm_(payload.toYm, "Move to month");
+  const fromDateYmd = fromDateInput || computeDateForYmAndDom_(fromYm, 15);
+  const toDateYmd = toDateInput || computeDateForYmAndDom_(toYm, 15);
+  if (fromDateYmd === toDateYmd) {
+    throw new Error(
+      fromDateInput || toDateInput
+        ? "Move from date and move to date must be different."
+        : "Move from month and move to month must be different."
+    );
   }
   const absAmount = Math.abs(assertFiniteBoundedAmount_(payload.amount, "Shift amount"));
   if (absAmount < 0.01) {
@@ -990,21 +1106,33 @@ export async function saveTimingShiftCashAdjustment({
   const shiftDirection = String(payload.shiftDirection || meta.defaultDirection || "inflow").toLowerCase();
   const fromAmount = shiftDirection === "outflow" ? round2(absAmount) : round2(-absAmount);
   const toAmount = round2(-fromAmount);
-  const pipelineScope = normalizeScope_(payload.pipelineScope);
+  const { dbPipelineScope, scenarioScopeMeta } = splitScopeForDb_(payload.pipelineScope);
+  if (scenarioScopeMeta === "nb_only" && !schemaStatus.itemsMetadataReady) {
+    throw new Error("Scenario scope 'Including new business only' requires database migration 0057.");
+  }
   const title = sanitizeTitle_(payload.title, `${meta.label} timing shift`);
   const clientNote = sanitizeClientNote_(payload.clientNote);
   const internalNote = sanitizeInternalNote_(payload.internalNote);
   const isActive = payload.isActive !== false;
   const existingScheduleId = String(payload.scheduleId || "").trim();
 
-  const affectedPairs = [
-    { targetRowKey: meta.targetRowKey, periodYm: fromYm },
-    { targetRowKey: meta.targetRowKey, periodYm: toYm },
-  ];
+  const affectedPairs = [{ targetRowKey: meta.targetRowKey, periodYm: fromYm }];
+  if (toYm !== fromYm) {
+    affectedPairs.push({ targetRowKey: meta.targetRowKey, periodYm: toYm });
+  }
 
-  // Auto-promote unmigrated legacy cells on both legs so nothing is overwritten
+  // Auto-promote unmigrated legacy cells on both legs (deduped for intra-month shifts)
   await ensureLegacyCellPromoted_(supabase, sbCtx, meta.targetRowKey, fromYm, userEmail);
-  await ensureLegacyCellPromoted_(supabase, sbCtx, meta.targetRowKey, toYm, userEmail);
+  if (toYm !== fromYm) {
+    await ensureLegacyCellPromoted_(supabase, sbCtx, meta.targetRowKey, toYm, userEmail);
+  }
+
+  const schedMeta = {
+    shiftDirection,
+    fromDateYmd,
+    toDateYmd,
+    ...(scenarioScopeMeta ? { scenarioScope: scenarioScopeMeta } : {}),
+  };
 
   let scheduleRow = null;
   if (existingScheduleId) {
@@ -1021,7 +1149,7 @@ export async function saveTimingShiftCashAdjustment({
       .update({
         target_row_key: meta.targetRowKey,
         title,
-        pipeline_scope: pipelineScope,
+        pipeline_scope: dbPipelineScope,
         start_ym: fromYm,
         end_ym: toYm,
         default_amount: absAmount,
@@ -1029,7 +1157,7 @@ export async function saveTimingShiftCashAdjustment({
         client_note: clientNote,
         internal_note: internalNote,
         is_active: isActive,
-        metadata: { shiftDirection },
+        metadata: schedMeta,
         updated_by: userEmail || "PMA User",
       })
       .eq("client_id", sbCtx.clientId)
@@ -1053,7 +1181,7 @@ export async function saveTimingShiftCashAdjustment({
         schedule_type: "timing_shift",
         target_row_key: meta.targetRowKey,
         title,
-        pipeline_scope: pipelineScope,
+        pipeline_scope: dbPipelineScope,
         frequency: "once",
         start_ym: fromYm,
         end_ym: toYm,
@@ -1062,7 +1190,7 @@ export async function saveTimingShiftCashAdjustment({
         client_note: clientNote,
         internal_note: internalNote,
         is_active: isActive,
-        metadata: { shiftDirection },
+        metadata: schedMeta,
         created_by: userEmail || "PMA User",
         updated_by: userEmail || "PMA User",
       })
@@ -1072,6 +1200,15 @@ export async function saveTimingShiftCashAdjustment({
     scheduleRow = insSched;
   }
 
+  const fromLegMeta = {
+    expectedDateYmd: fromDateYmd,
+    ...(scenarioScopeMeta ? { scenarioScope: scenarioScopeMeta } : {}),
+  };
+  const toLegMeta = {
+    expectedDateYmd: toDateYmd,
+    ...(scenarioScopeMeta ? { scenarioScope: scenarioScopeMeta } : {}),
+  };
+
   const legRows = [
     {
       client_id: sbCtx.clientId,
@@ -1079,20 +1216,21 @@ export async function saveTimingShiftCashAdjustment({
       schedule_id: scheduleRow.id,
       target_row_key: meta.targetRowKey,
       period_ym: fromYm,
-      pipeline_scope: pipelineScope,
+      pipeline_scope: dbPipelineScope,
       effect_mode: "delta",
       source_kind: "timing_shift",
       leg_role: "shift_from",
       amount: fromAmount,
       formula_expr: "",
       semantic_formula: "",
-      title: `${title} (shifted to ${toYm})`,
+      title: `${title} (shifted to ${formatPulseDateDmy(toDateYmd)})`,
       client_note: clientNote,
       internal_note: internalNote,
       is_active: isActive,
       sort_order: 20,
       created_by: userEmail || "PMA User",
       updated_by: userEmail || "PMA User",
+      ...(schemaStatus.itemsMetadataReady ? { metadata: fromLegMeta } : {}),
     },
     {
       client_id: sbCtx.clientId,
@@ -1100,20 +1238,21 @@ export async function saveTimingShiftCashAdjustment({
       schedule_id: scheduleRow.id,
       target_row_key: meta.targetRowKey,
       period_ym: toYm,
-      pipeline_scope: pipelineScope,
+      pipeline_scope: dbPipelineScope,
       effect_mode: "delta",
       source_kind: "timing_shift",
       leg_role: "shift_to",
       amount: toAmount,
       formula_expr: "",
       semantic_formula: "",
-      title: `${title} (shifted from ${fromYm})`,
+      title: `${title} (shifted from ${formatPulseDateDmy(fromDateYmd)})`,
       client_note: clientNote,
       internal_note: internalNote,
       is_active: isActive,
       sort_order: 21,
       created_by: userEmail || "PMA User",
       updated_by: userEmail || "PMA User",
+      ...(schemaStatus.itemsMetadataReady ? { metadata: toLegMeta } : {}),
     },
   ];
 
@@ -1125,8 +1264,8 @@ export async function saveTimingShiftCashAdjustment({
     sbCtx,
     userEmail,
     "CASH_TIMING_SHIFT_SAVED",
-    `Saved timing shift "${title}" (${meta.label}: ${fromYm} -> ${toYm}, ${absAmount})`,
-    { scheduleId: scheduleRow.id, fromYm, toYm, absAmount, shiftDirection }
+    `Saved timing shift "${title}" (${meta.label}: ${formatPulseDateDmy(fromDateYmd)} -> ${formatPulseDateDmy(toDateYmd)}, ${absAmount})`,
+    { scheduleId: scheduleRow.id, fromYm, toYm, fromDateYmd, toDateYmd, absAmount, shiftDirection, pipelineScope: scenarioScopeMeta || dbPipelineScope }
   );
 
   return {
@@ -1145,7 +1284,7 @@ export async function saveRecurringCashAdjustment({
 } = {}) {
   if (!isSupabaseConfigured()) throw new Error("Database is not configured.");
   const supabase = getSupabaseAdmin();
-  await assertSchemaReady_(supabase);
+  const schemaStatus = await assertSchemaReady_(supabase);
   const sbCtx = await resolveContextStrict_({ clientId, clientName, clientSheetId });
 
   const meta = assertValidCategory_(payload.targetRowKey || payload.categoryKey);
@@ -1154,8 +1293,12 @@ export async function saveRecurringCashAdjustment({
     : "monthly";
   const startYm = assertValidYm_(payload.startYm, "Start month");
   const endYm = assertValidYm_(payload.endYm || payload.startYm, "End month");
+  const dayOfMonth = normalizeDayOfMonth_(payload.dayOfMonth, 15);
   const defaultAmount = assertFiniteBoundedAmount_(payload.amount ?? payload.defaultAmount, "Amount");
-  const pipelineScope = normalizeScope_(payload.pipelineScope);
+  const { dbPipelineScope, scenarioScopeMeta } = splitScopeForDb_(payload.pipelineScope);
+  if (scenarioScopeMeta === "nb_only" && !schemaStatus.itemsMetadataReady) {
+    throw new Error("Scenario scope 'Including new business only' requires database migration 0057.");
+  }
   const title = sanitizeTitle_(payload.title, `${meta.label} recurring adjustment`);
   const clientNote = sanitizeClientNote_(payload.clientNote);
   const internalNote = sanitizeInternalNote_(payload.internalNote);
@@ -1173,6 +1316,10 @@ export async function saveRecurringCashAdjustment({
   }
 
   const totalAmount = round2(defaultAmount * months.length);
+  const schedMeta = {
+    dayOfMonth,
+    ...(scenarioScopeMeta ? { scenarioScope: scenarioScopeMeta } : {}),
+  };
   let scheduleRow = null;
 
   if (existingScheduleId) {
@@ -1189,7 +1336,7 @@ export async function saveRecurringCashAdjustment({
       .update({
         target_row_key: meta.targetRowKey,
         title,
-        pipeline_scope: pipelineScope,
+        pipeline_scope: dbPipelineScope,
         frequency,
         start_ym: startYm,
         end_ym: endYm,
@@ -1198,6 +1345,7 @@ export async function saveRecurringCashAdjustment({
         client_note: clientNote,
         internal_note: internalNote,
         is_active: isActive,
+        metadata: schedMeta,
         updated_by: userEmail || "PMA User",
       })
       .eq("client_id", sbCtx.clientId)
@@ -1221,7 +1369,7 @@ export async function saveRecurringCashAdjustment({
         schedule_type: "recurring",
         target_row_key: meta.targetRowKey,
         title,
-        pipeline_scope: pipelineScope,
+        pipeline_scope: dbPipelineScope,
         frequency,
         start_ym: startYm,
         end_ym: endYm,
@@ -1230,7 +1378,7 @@ export async function saveRecurringCashAdjustment({
         client_note: clientNote,
         internal_note: internalNote,
         is_active: isActive,
-        metadata: {},
+        metadata: schedMeta,
         created_by: userEmail || "PMA User",
         updated_by: userEmail || "PMA User",
       })
@@ -1246,7 +1394,7 @@ export async function saveRecurringCashAdjustment({
     schedule_id: scheduleRow.id,
     target_row_key: meta.targetRowKey,
     period_ym: ym,
-    pipeline_scope: pipelineScope,
+    pipeline_scope: dbPipelineScope,
     effect_mode: "delta",
     source_kind: "recurring",
     leg_role: "instalment",
@@ -1260,6 +1408,15 @@ export async function saveRecurringCashAdjustment({
     sort_order: 30 + idx,
     created_by: userEmail || "PMA User",
     updated_by: userEmail || "PMA User",
+    ...(schemaStatus.itemsMetadataReady
+      ? {
+          metadata: {
+            expectedDateYmd: computeDateForYmAndDom_(ym, dayOfMonth),
+            dayOfMonth,
+            ...(scenarioScopeMeta ? { scenarioScope: scenarioScopeMeta } : {}),
+          },
+        }
+      : {}),
   }));
 
   const { error: insErr } = await supabase.from("pulse_cash_adjustment_items").insert(itemRows);
@@ -1516,26 +1673,66 @@ function addOneMonthYm_(ym) {
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 
+function unwrapClientNoteTag_(raw = "") {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const fullMatch = /^\[Note:\s*([\s\S]*?)\]$/i.exec(s);
+  if (fullMatch) return String(fullMatch[1] || "").trim();
+  if (/\[Note:\s*[\s\S]*?\]/i.test(s) && !s.replace(/\[Note:\s*[\s\S]*?\]/gi, "").trim()) {
+    const parts = [];
+    const re = /\[Note:\s*([\s\S]*?)\]/gi;
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      const inner = String(m[1] || "").trim();
+      if (inner) parts.push(inner);
+    }
+    return parts.join("; ");
+  }
+  return s;
+}
+
+const COMPILED_BULLET_LINE_RE_ = /^\s*•\s+.+:\s*(?:set to|[+-]?[£$€]|custom formula)/i;
+
 /**
- * Splits a combined EoM recon note containing an optional `[Pulse internal]`
- * or `[Internal]` marker so internal notes never leak into `client_note`.
+ * Splits a combined EoM recon note supporting both:
+ *   1. `[Pulse internal]` / `[Internal]` markers (with optional `[Note: ...]` wrapper on client part)
+ *   2. Legacy `CashflowReconTab` format (`<internal>\n[Note: <client>]` or `[Note: <client>]`)
+ * so internal notes never leak into `client_note`.
  */
 export function splitReconCombinedNote_(rawNote = "") {
   const str = String(rawNote || "").replace(/\r\n/g, "\n").trim();
   if (!str) return { clientNote: "", internalNote: "" };
   const markerRe = /(?:^|\n)\s*\[(?:pulse\s+internal|internal(?:\s+note)?)\s*:?\s*\]\s*/i;
   const match = markerRe.exec(str);
-  if (!match) {
+  if (match) {
+    const clientPart = unwrapClientNoteTag_(str.slice(0, match.index).trim());
+    const internalPart = str.slice(match.index + match[0].length).trim();
     return {
-      clientNote: sanitizeClientNote_(str),
-      internalNote: "",
+      clientNote: sanitizeClientNote_(clientPart),
+      internalNote: sanitizeInternalNote_(internalPart),
     };
   }
-  const clientPart = str.slice(0, match.index).trim();
-  const internalPart = str.slice(match.index + match[0].length).trim();
+  if (/\[Note:\s*[\s\S]*?\]/i.test(str)) {
+    const clientParts = [];
+    const noteRe = /\[Note:\s*([\s\S]*?)\]/gi;
+    let nm;
+    while ((nm = noteRe.exec(str)) !== null) {
+      const inner = String(nm[1] || "").trim();
+      if (inner) clientParts.push(inner);
+    }
+    const internalLines = str
+      .replace(/\[Note:\s*[\s\S]*?\]/gi, "")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l && !COMPILED_BULLET_LINE_RE_.test(l));
+    return {
+      clientNote: sanitizeClientNote_(clientParts.join("; ")),
+      internalNote: sanitizeInternalNote_(internalLines.join("\n")),
+    };
+  }
   return {
-    clientNote: sanitizeClientNote_(clientPart),
-    internalNote: sanitizeInternalNote_(internalPart),
+    clientNote: sanitizeClientNote_(str),
+    internalNote: "",
   };
 }
 
@@ -1972,6 +2169,81 @@ export async function retireReconCarryoverAdjustment({
 }
 
 /**
+ * Builds a lightweight map of all active (non-`nb_only`) composable adjustment
+ * stacks keyed by `${targetRowKey}::${periodYm}` so CashflowReconTab can
+ * hydrate lossless notes and surface multi-item stack indicators additively.
+ */
+export async function listClientComposableReconMap(supabase, clientId) {
+  const map = Object.create(null);
+  if (!supabase || !clientId) return map;
+  try {
+    const schema = await checkCashAdjustmentsSchemaStatus(supabase);
+    if (!schema.itemsTableReady) return map;
+    const cols = schema.itemsMetadataReady
+      ? "id, schedule_id, target_row_key, period_ym, pipeline_scope, amount, source_kind, effect_mode, title, client_note, internal_note, is_active, sort_order, metadata"
+      : "id, schedule_id, target_row_key, period_ym, pipeline_scope, amount, source_kind, effect_mode, title, client_note, internal_note, is_active, sort_order";
+    const { data, error } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .select(cols)
+      .eq("client_id", clientId)
+      .eq("is_active", true)
+      .limit(5000);
+    if (error || !Array.isArray(data)) return map;
+
+    const grouped = new Map();
+    for (const row of data) {
+      if (!row || row.is_active === false) continue;
+      if (resolveEffectiveScenarioScope(row) === "nb_only") continue;
+      const trk = String(row.target_row_key || "").trim();
+      const ym = String(row.period_ym || "").trim();
+      if (!trk || !YM_RE.test(ym) || isPrototypeKey_(trk) || isPrototypeKey_(ym)) continue;
+      const pk = `${trk}::${ym}`;
+      if (!grouped.has(pk)) grouped.set(pk, []);
+      grouped.get(pk).push(row);
+    }
+
+    const protectedKinds = new Set(["recon_carryover", "timing_shift", "recurring", "commission_auto"]);
+    for (const [pk, rows] of grouped.entries()) {
+      rows.sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0));
+      const reconPinItem = rows.find((it) => String(it.effect_mode || "delta") === "recon_pin") || null;
+      const carryoverItem = rows.find((it) => isCarryoverItem_(it)) || null;
+      const primaryNoteItem = reconPinItem || carryoverItem || rows[0] || null;
+      const [targetRowKey, periodYm] = pk.split("::");
+      const items = rows.map((it) => ({
+        id: it.id,
+        title: it.title || "Forecast adjustment",
+        amount: round2(it.amount ?? 0),
+        effectMode: it.effect_mode || "delta",
+        sourceKind: it.source_kind || "manual",
+        pipelineScope: it.pipeline_scope || "both",
+        scheduleId: it.schedule_id || null,
+        clientNote: it.client_note || "",
+        internalNote: it.internal_note || "",
+        supersededByRecon: Boolean(
+          reconPinItem && it !== reconPinItem && String(it.effect_mode || "delta") !== "recon_pin"
+        ),
+      }));
+      map[pk] = {
+        targetRowKey,
+        periodYm,
+        activeCount: items.filter((it) => !it.supersededByRecon).length,
+        totalStackCount: items.length,
+        hasReconPin: Boolean(reconPinItem),
+        hasProtectedItems: rows.some(
+          (it) => Boolean(it.schedule_id) || protectedKinds.has(String(it.source_kind || ""))
+        ),
+        primaryClientNote: primaryNoteItem?.client_note || "",
+        primaryInternalNote: primaryNoteItem?.internal_note || "",
+        items,
+      };
+    }
+  } catch {
+    return map;
+  }
+  return map;
+}
+
+/**
  * Mirrors a direct `saveCashflowReconCellsDirect` cell write on a composable
  * Cash adjustment row into `pulse_cash_adjustment_items` so L10 compiler
  * equivalence stays green across legacy & direct recon edits.
@@ -1986,6 +2258,7 @@ export async function syncDirectReconCellToComposable_({
   numericValue = null,
   cellNote = undefined,
   formulaSpec = null,
+  isNoteOnly = false,
   userEmail = "eom_recon",
 } = {}) {
   const schema = await checkCashAdjustmentsSchemaStatus(supabase);
@@ -2004,6 +2277,91 @@ export async function syncDirectReconCellToComposable_({
       .eq("client_id", sbCtx.clientId)
       .eq("sheet_row_num", Number(rowNum))
       .eq("period_ym", ym);
+  };
+
+  const trimmedF = String(rawFormula || "").trim();
+  const isPureNoteUpdate = Boolean(
+    isNoteOnly || (cellNote !== undefined && numericValue === undefined && !trimmedF && !formulaSpec)
+  );
+
+  // Load existing items once and scope strictly (never touching `nb_only` scenario items)
+  const { data: rawExistingItems } = await supabase
+    .from("pulse_cash_adjustment_items")
+    .select("*")
+    .eq("client_id", sbCtx.clientId)
+    .eq("target_row_key", meta.targetRowKey)
+    .eq("period_ym", ym)
+    .limit(100);
+  const scopedExistingItems = (rawExistingItems || []).filter((it) => {
+    const effScope = resolveEffectiveScenarioScope(it);
+    if (effScope === "nb_only") return false;
+    if (scope === "incl_only") return effScope === "both" || effScope === "incl_only";
+    return effScope === "both" || effScope === "excl_only";
+  });
+  const activeItems = scopedExistingItems.filter((it) => it.is_active !== false);
+
+  // Handle note-only updates FIRST so recon_pin / delta amounts are never overwritten or re-pinned
+  if (isPureNoteUpdate) {
+    const parsedNote = splitReconCombinedNote_(cellNote);
+    const targetItem =
+      activeItems.find((it) => String(it.effect_mode || "delta") === "recon_pin") ||
+      activeItems.find((it) => isCarryoverItem_(it)) ||
+      activeItems[0] ||
+      null;
+    if (targetItem?.id) {
+      await supabase
+        .from("pulse_cash_adjustment_items")
+        .update({
+          client_note: parsedNote.clientNote,
+          internal_note: parsedNote.internalNote,
+          updated_by: userEmail || "eom_recon",
+        })
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", targetItem.id);
+      await recompileClientCashCells({
+        supabase,
+        sbCtx,
+        pairs: [{ targetRowKey: meta.targetRowKey, periodYm: ym }],
+        commitEngine: false,
+      });
+    }
+    return { handled: true };
+  }
+
+  // Helper: deactivate both legs and schedule of any timing_shift being removed so L10 stays zero-sum
+  const deactivateTimingShiftSchedulesForItems_ = async (itemsToDeactivate = [], affectedPairsOut = []) => {
+    const shiftSchedIds = [
+      ...new Set(
+        (itemsToDeactivate || [])
+          .filter((it) => it && it.source_kind === "timing_shift" && it.schedule_id)
+          .map((it) => String(it.schedule_id))
+      ),
+    ];
+    if (shiftSchedIds.length === 0) return;
+    const { data: siblingLegs } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .select("id, target_row_key, period_ym, schedule_id")
+      .eq("client_id", sbCtx.clientId)
+      .in("schedule_id", shiftSchedIds)
+      .limit(200);
+    const siblingIds = (siblingLegs || []).map((l) => l.id).filter(Boolean);
+    for (const l of siblingLegs || []) {
+      if (l?.target_row_key && YM_RE.test(String(l.period_ym || ""))) {
+        affectedPairsOut.push({ targetRowKey: l.target_row_key, periodYm: l.period_ym });
+      }
+    }
+    if (siblingIds.length > 0) {
+      await supabase
+        .from("pulse_cash_adjustment_items")
+        .update({ is_active: false, updated_by: userEmail || "eom_recon" })
+        .eq("client_id", sbCtx.clientId)
+        .in("id", siblingIds);
+    }
+    await supabase
+      .from("pulse_cash_adjustment_schedules")
+      .update({ is_active: false, updated_by: userEmail || "eom_recon" })
+      .eq("client_id", sbCtx.clientId)
+      .in("id", shiftSchedIds);
   };
 
   // Recon pin formulaSpec -> first-class recon_pin item preserving pre-close deltas
@@ -2029,7 +2387,6 @@ export async function syncDirectReconCellToComposable_({
   }
 
   // Raw recon formula pattern `=1234.56-ColRow` or `=1234.56-SUM(Col19:Col21)`
-  const trimmedF = String(rawFormula || "").trim();
   const transferMatch = /^=\s*(-?\d+(?:\.\d+)?)\s*-\s*(?:SUM\(\$?[A-Z]{1,2}\$?(?:19|61):\$?[A-Z]{1,2}\$?(?:21|63)\)|\(\$?[A-Z]{1,2}\$?(?:19|61)\+\$?[A-Z]{1,2}\$?(?:20|62)\+\$?[A-Z]{1,2}\$?(?:21|63)\))$/i.exec(trimmedF);
   if (transferMatch && meta.targetRowKey === "vat_adjustment") {
     const r = await upsertReconPinCashAdjustment({
@@ -2065,112 +2422,226 @@ export async function syncDirectReconCellToComposable_({
     return r;
   }
 
-  // Otherwise sync manual value / note / clear onto pulse_cash_adjustment_items
-  const { data: existingItems } = await supabase
-    .from("pulse_cash_adjustment_items")
-    .select("*")
-    .eq("client_id", sbCtx.clientId)
-    .eq("target_row_key", meta.targetRowKey)
-    .eq("period_ym", ym)
-    .limit(50);
-
+  const affectedPairs = [{ targetRowKey: meta.targetRowKey, periodYm: ym }];
   const isBlank =
     !trimmedF &&
     (numericValue === null || numericValue === undefined || numericValue === "" || Math.abs(Number(numericValue)) < 0.005);
 
   if (isBlank) {
-    if (Array.isArray(existingItems) && existingItems.length > 0) {
-      await supabase
-        .from("pulse_cash_adjustment_items")
-        .update({ is_active: false, updated_by: userEmail || "eom_recon" })
-        .eq("client_id", sbCtx.clientId)
-        .eq("target_row_key", meta.targetRowKey)
-        .eq("period_ym", ym)
-        .eq("is_active", true);
+    if (activeItems.length > 0) {
+      const idsToDeactivate = activeItems.map((it) => it.id).filter(Boolean);
+      if (idsToDeactivate.length > 0) {
+        await supabase
+          .from("pulse_cash_adjustment_items")
+          .update({ is_active: false, updated_by: userEmail || "eom_recon" })
+          .eq("client_id", sbCtx.clientId)
+          .in("id", idsToDeactivate);
+      }
+      await deactivateTimingShiftSchedulesForItems_(activeItems, affectedPairs);
       await recompileClientCashCells({
         supabase,
         sbCtx,
-        pairs: [{ targetRowKey: meta.targetRowKey, periodYm: ym }],
+        pairs: affectedPairs,
         commitEngine: false,
       });
     }
     return { handled: true };
   }
 
-  const activeItems = (existingItems || []).filter((it) => it.is_active !== false);
   const parsedNote = cellNote !== undefined ? splitReconCombinedNote_(cellNote) : null;
+  const isFormula = trimmedF.startsWith("=");
 
-  // If only updating cellNote on existing items without changing numeric value, update first item note
-  if (activeItems.length > 0 && parsedNote && !trimmedF && numericValue === undefined) {
-    await supabase
-      .from("pulse_cash_adjustment_items")
-      .update({
-        client_note: parsedNote.clientNote,
-        internal_note: parsedNote.internalNote,
-        updated_by: userEmail || "eom_recon",
-      })
-      .eq("client_id", sbCtx.clientId)
-      .eq("id", activeItems[0].id);
+  if (isFormula) {
+    const nextItemPayload = {
+      effect_mode: "formula",
+      source_kind: "manual",
+      pipeline_scope: scope,
+      amount: 0,
+      formula_expr: trimmedF,
+      semantic_formula: "",
+      ...(parsedNote
+        ? { client_note: parsedNote.clientNote, internal_note: parsedNote.internalNote }
+        : {}),
+      updated_by: userEmail || "eom_recon",
+    };
+    if (activeItems.length === 1 && !activeItems[0].schedule_id) {
+      await supabase
+        .from("pulse_cash_adjustment_items")
+        .update(nextItemPayload)
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", activeItems[0].id);
+    } else {
+      if (activeItems.length > 0) {
+        const idsToDeactivate = activeItems.map((it) => it.id).filter(Boolean);
+        if (idsToDeactivate.length > 0) {
+          await supabase
+            .from("pulse_cash_adjustment_items")
+            .update({ is_active: false, updated_by: userEmail || "eom_recon" })
+            .eq("client_id", sbCtx.clientId)
+            .in("id", idsToDeactivate);
+        }
+        await deactivateTimingShiftSchedulesForItems_(activeItems, affectedPairs);
+      }
+      await supabase.from("pulse_cash_adjustment_items").insert({
+        client_id: sbCtx.clientId,
+        client_name: sbCtx.clientName || "",
+        schedule_id: null,
+        target_row_key: meta.targetRowKey,
+        period_ym: ym,
+        leg_role: null,
+        title: "Forecast adjustment",
+        client_note: parsedNote ? parsedNote.clientNote : "",
+        internal_note: parsedNote ? parsedNote.internalNote : "",
+        is_active: true,
+        sort_order: 0,
+        created_by: userEmail || "eom_recon",
+        ...nextItemPayload,
+      });
+    }
     await recompileClientCashCells({
       supabase,
       sbCtx,
-      pairs: [{ targetRowKey: meta.targetRowKey, periodYm: ym }],
+      pairs: affectedPairs,
       commitEngine: false,
     });
     return { handled: true };
   }
 
-  // If editing a single active item directly, update it in place; otherwise replace active items with single manual item
-  const isFormula = trimmedF.startsWith("=");
-  const nextItemPayload = {
-    effect_mode: isFormula ? "formula" : "delta",
-    source_kind: "manual",
-    pipeline_scope: scope,
-    amount: isFormula ? 0 : round2(Number(numericValue) || 0),
-    formula_expr: isFormula ? trimmedF : "",
-    semantic_formula: "",
-    ...(parsedNote
-      ? { client_note: parsedNote.clientNote, internal_note: parsedNote.internalNote }
-      : {}),
-    updated_by: userEmail || "eom_recon",
-  };
-
-  if (activeItems.length === 1 && !activeItems[0].schedule_id) {
-    await supabase
-      .from("pulse_cash_adjustment_items")
-      .update(nextItemPayload)
-      .eq("client_id", sbCtx.clientId)
-      .eq("id", activeItems[0].id);
-  } else {
-    if (activeItems.length > 0) {
+  // Plain numeric delta edit: deactivate any non-delta modes (recon_pin/pin_total/formula) first
+  const targetVal = round2(Number(numericValue) || 0);
+  const nonDeltaActive = activeItems.filter((it) => String(it.effect_mode || "delta") !== "delta");
+  const remainingDeltas = activeItems.filter((it) => String(it.effect_mode || "delta") === "delta");
+  if (nonDeltaActive.length > 0) {
+    const nonDeltaIds = nonDeltaActive.map((it) => it.id).filter(Boolean);
+    if (nonDeltaIds.length > 0) {
       await supabase
         .from("pulse_cash_adjustment_items")
         .update({ is_active: false, updated_by: userEmail || "eom_recon" })
         .eq("client_id", sbCtx.clientId)
-        .eq("target_row_key", meta.targetRowKey)
-        .eq("period_ym", ym)
-        .eq("is_active", true);
+        .in("id", nonDeltaIds);
     }
+    await deactivateTimingShiftSchedulesForItems_(nonDeltaActive, affectedPairs);
+  }
+
+  const singleSimpleManual =
+    remainingDeltas.length === 1 &&
+    !remainingDeltas[0].schedule_id &&
+    ["manual", "legacy_cell", "legacy_backfill"].includes(String(remainingDeltas[0].source_kind || "manual"));
+
+  if (remainingDeltas.length === 0) {
     await supabase.from("pulse_cash_adjustment_items").insert({
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName || "",
       schedule_id: null,
       target_row_key: meta.targetRowKey,
       period_ym: ym,
+      pipeline_scope: scope,
+      effect_mode: "delta",
+      source_kind: "manual",
       leg_role: null,
+      amount: targetVal,
+      formula_expr: "",
+      semantic_formula: "",
       title: "Forecast adjustment",
       client_note: parsedNote ? parsedNote.clientNote : "",
       internal_note: parsedNote ? parsedNote.internalNote : "",
       is_active: true,
       sort_order: 0,
       created_by: userEmail || "eom_recon",
-      ...nextItemPayload,
+      updated_by: userEmail || "eom_recon",
     });
+  } else if (singleSimpleManual) {
+    await supabase
+      .from("pulse_cash_adjustment_items")
+      .update({
+        effect_mode: "delta",
+        source_kind: "manual",
+        pipeline_scope: scope,
+        amount: targetVal,
+        formula_expr: "",
+        semantic_formula: "",
+        ...(parsedNote
+          ? { client_note: parsedNote.clientNote, internal_note: parsedNote.internalNote }
+          : {}),
+        updated_by: userEmail || "eom_recon",
+      })
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", remainingDeltas[0].id);
+  } else {
+    // Preserve multi-item / protected stacks by applying only the residual manual delta
+    const residualItem =
+      remainingDeltas.find(
+        (it) =>
+          !it.schedule_id &&
+          String(it.source_kind || "") === "manual" &&
+          (it.metadata?.isReconResidual === true || it.title === "Manual reconciliation adjustment")
+      ) || null;
+    const protectedDeltas = remainingDeltas.filter((it) => it !== residualItem);
+    const protectedSum = round2(protectedDeltas.reduce((acc, it) => acc + (Number(it.amount) || 0), 0));
+    const residualDelta = round2(targetVal - protectedSum);
+
+    if (Math.abs(residualDelta) < 0.005) {
+      if (residualItem?.id) {
+        await supabase
+          .from("pulse_cash_adjustment_items")
+          .update({ is_active: false, updated_by: userEmail || "eom_recon" })
+          .eq("client_id", sbCtx.clientId)
+          .eq("id", residualItem.id);
+      }
+      if (parsedNote && protectedDeltas.length > 0) {
+        const primaryProtected = protectedDeltas.find((it) => isCarryoverItem_(it)) || protectedDeltas[0];
+        await supabase
+          .from("pulse_cash_adjustment_items")
+          .update({
+            client_note: parsedNote.clientNote,
+            internal_note: parsedNote.internalNote,
+            updated_by: userEmail || "eom_recon",
+          })
+          .eq("client_id", sbCtx.clientId)
+          .eq("id", primaryProtected.id);
+      }
+    } else if (residualItem?.id) {
+      await supabase
+        .from("pulse_cash_adjustment_items")
+        .update({
+          amount: residualDelta,
+          ...(parsedNote
+            ? { client_note: parsedNote.clientNote, internal_note: parsedNote.internalNote }
+            : {}),
+          updated_by: userEmail || "eom_recon",
+        })
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", residualItem.id);
+    } else {
+      await supabase.from("pulse_cash_adjustment_items").insert({
+        client_id: sbCtx.clientId,
+        client_name: sbCtx.clientName || "",
+        schedule_id: null,
+        target_row_key: meta.targetRowKey,
+        period_ym: ym,
+        pipeline_scope: scope,
+        effect_mode: "delta",
+        source_kind: "manual",
+        leg_role: null,
+        amount: residualDelta,
+        formula_expr: "",
+        semantic_formula: "",
+        title: "Manual reconciliation adjustment",
+        client_note: parsedNote ? parsedNote.clientNote : "",
+        internal_note: parsedNote ? parsedNote.internalNote : "",
+        is_active: true,
+        sort_order: 30,
+        created_by: userEmail || "eom_recon",
+        updated_by: userEmail || "eom_recon",
+        ...(schema.itemsMetadataReady ? { metadata: { isReconResidual: true } } : {}),
+      });
+    }
   }
+
   await recompileClientCashCells({
     supabase,
     sbCtx,
-    pairs: [{ targetRowKey: meta.targetRowKey, periodYm: ym }],
+    pairs: affectedPairs,
     commitEngine: false,
   });
   return { handled: true };

@@ -249,6 +249,28 @@ export function propagateWaterfallDeltas({
   return { opening, net, closing };
 }
 
+function sumScopedMonthlyAdjustments_(adjustmentItemsByMonth, ym, predicate) {
+  if (!ym || !adjustmentItemsByMonth || typeof adjustmentItemsByMonth !== "object") return 0;
+  if (!Object.prototype.hasOwnProperty.call(adjustmentItemsByMonth, ym)) return 0;
+  const bucket = adjustmentItemsByMonth[ym];
+  if (!bucket || typeof bucket !== "object") return 0;
+  let total = 0;
+  for (const catKey of Object.keys(bucket)) {
+    const list = bucket[catKey];
+    if (!Array.isArray(list)) continue;
+    for (const it of list) {
+      if (!it || it.supersededByRecon || it.isActive === false || it.is_active === false) continue;
+      const mode = String(it.effectMode || it.effect_mode || "delta").trim().toLowerCase();
+      if (mode === "pin_total" || mode === "recon_pin") continue;
+      const scope = String(it.pipelineScope || it.pipeline_scope || "both").trim().toLowerCase();
+      if (!predicate(scope, it)) continue;
+      const amt = Number(it.amount);
+      if (Number.isFinite(amt)) total += amt;
+    }
+  }
+  return round2(total);
+}
+
 function buildHighProbPipelineSeries({
   slicedData,
   monthKeys,
@@ -261,8 +283,10 @@ function buildHighProbPipelineSeries({
 }) {
   const n = monthKeys.length;
   const hpMap = slicedData?.treasuryMeta?.highConfidencePipelineByYm || {};
+  const adjItemsByMonth = slicedData?.adjustmentItemsByMonth || null;
   const cashIn = new Array(n).fill(0);
   const dcOut = new Array(n).fill(0);
+  const scopeAdjDelta = new Array(n).fill(0);
   const deltas = new Array(n).fill(0);
   for (let i = 0; i < n; i++) {
     const ym = monthKeys[i];
@@ -271,6 +295,13 @@ function buildHighProbPipelineSeries({
       cashIn[i] = round2(Number(rec.cashIn) || 0);
       dcOut[i] = round2(Number(rec.directCostsOut) || 0);
       deltas[i] = round2(Number(rec.netDelta) || cashIn[i] + dcOut[i]);
+    }
+    const inclOnlySum = sumScopedMonthlyAdjustments_(adjItemsByMonth, ym, (s) => s === "incl_only");
+    const exclOnlySum = sumScopedMonthlyAdjustments_(adjItemsByMonth, ym, (s) => s === "excl_only");
+    const adjDiff = round2(inclOnlySum - exclOnlySum);
+    if (Math.abs(adjDiff) > 0.005) {
+      scopeAdjDelta[i] = adjDiff;
+      deltas[i] = round2(deltas[i] + adjDiff);
     }
   }
   const prop = propagateWaterfallDeltas({
@@ -291,6 +322,11 @@ function buildHighProbPipelineSeries({
       rawValues: dcOut,
       values: dcOut.map((v) => formatSimpleMoney(v, currencySymbol, thousandsSeparator)),
     },
+    {
+      label: "Pipeline-scoped forecast adjustments",
+      rawValues: scopeAdjDelta,
+      values: scopeAdjDelta.map((v) => formatSimpleMoney(v, currencySymbol, thousandsSeparator)),
+    },
   ].filter((r) => r.rawValues.some((v) => Math.abs(v) > 0.01));
 
   return { prop, extraRows };
@@ -299,6 +335,7 @@ function buildHighProbPipelineSeries({
 function buildNbOverlayVectors(slicedData, monthKeys, currencySymbol, thousandsSeparator) {
   const n = monthKeys.length;
   const nb = slicedData?.nbCashSeries;
+  const adjItemsByMonth = slicedData?.adjustmentItemsByMonth || null;
   const nbMonths = Array.isArray(nb?.months) ? nb.months : [];
   const idxByYm = new Map();
   for (let i = 0; i < nbMonths.length; i++) {
@@ -307,6 +344,7 @@ function buildNbOverlayVectors(slicedData, monthKeys, currencySymbol, thousandsS
   const nbIn = new Array(n).fill(0);
   const nbDc = new Array(n).fill(0);
   const nbVat = new Array(n).fill(0);
+  const nbAdj = new Array(n).fill(0);
   const deltas = new Array(n).fill(0);
   for (let i = 0; i < n; i++) {
     const ym = monthKeys[i];
@@ -316,6 +354,11 @@ function buildNbOverlayVectors(slicedData, monthKeys, currencySymbol, thousandsS
       nbDc[i] = round2(Number(nb.series.nb_direct_costs_out?.[srcIdx]) || 0);
       nbVat[i] = round2(Number(nb.series.nb_vat_delta?.[srcIdx]) || 0);
       deltas[i] = round2(Number(nb.series.nb_net_cash_delta?.[srcIdx]) || nbIn[i] + nbDc[i] + nbVat[i]);
+    }
+    const nbOnlyAdj = sumScopedMonthlyAdjustments_(adjItemsByMonth, ym, (s) => s === "nb_only");
+    if (Math.abs(nbOnlyAdj) > 0.005) {
+      nbAdj[i] = nbOnlyAdj;
+      deltas[i] = round2(deltas[i] + nbOnlyAdj);
     }
   }
   const extraRows = [
@@ -333,6 +376,11 @@ function buildNbOverlayVectors(slicedData, monthKeys, currencySymbol, thousandsS
       label: "New business VAT settlement",
       rawValues: nbVat,
       values: nbVat.map((v) => formatSimpleMoney(v, currencySymbol, thousandsSeparator)),
+    },
+    {
+      label: "New business forecast adjustments",
+      rawValues: nbAdj,
+      values: nbAdj.map((v) => formatSimpleMoney(v, currencySymbol, thousandsSeparator)),
     },
   ].filter((r) => r.rawValues.some((v) => Math.abs(v) > 0.01));
 
@@ -737,10 +785,17 @@ export function formatCashAdjustmentDisplayMeta(item) {
         ? normTitle
         : normNote || "";
 
+  const expectedDateYmd = /^\d{4}-\d{2}-\d{2}$/.test(String(it.expectedDateYmd || ""))
+    ? String(it.expectedDateYmd)
+    : "";
+  const sourceBadgeWithDate = expectedDateYmd
+    ? `${sourceBadge} · ${formatPulseDateDmy(expectedDateYmd)}`
+    : sourceBadge;
+
   return {
     displayTitle,
     fullDescription,
-    sourceBadge,
+    sourceBadge: sourceBadgeWithDate,
   };
 }
 

@@ -123,7 +123,8 @@ import {
   batchMatchCashflowActuals,
   setReconDa1Platform,
   setReconMonthReadyStatus,
-  dismissNewBankTransactions
+  dismissNewBankTransactions,
+  shiftReconJobItemExpectedPaymentDate
 } from "../../services/cashflowReconService";
 import {
   ensureReconTabExists,
@@ -368,6 +369,7 @@ export default async function handler(req, res) {
       update_recon_transaction_category: ["cash", "views"],
       sync_recon_bank_transactions: ["cash", "views"],
       sync_recon_unreconciled_items: ["cash", "views"],
+      shift_recon_job_item_timing: ["jobs", "invoices", "direct-costs", "cash", "views", "dashboard"],
       set_recon_da1_platform: ["cash", "views"],
       dismiss_new_bank_transactions: ["cash", "views"],
       ensure_recon_tab: ["cash", "views"],
@@ -383,6 +385,12 @@ export default async function handler(req, res) {
       if (typeof copy.rawVal === "string" && copy.rawVal.trim().startsWith("=")) {
         delete copy.rawVal;
       }
+      if (typeof copy.formulaExpr === "string" && copy.formulaExpr.trim().startsWith("=")) {
+        copy.formulaExpr = "";
+      }
+      if (typeof copy.semanticFormula === "string" && copy.semanticFormula.trim().startsWith("=")) {
+        copy.semanticFormula = "";
+      }
       delete copy.cellRef;
       delete copy.reconSheetId;
       delete copy.reconSheetUrl;
@@ -392,8 +400,47 @@ export default async function handler(req, res) {
       if (typeof copy.nextValue === "string" && copy.nextValue.trim().startsWith("=")) {
         delete copy.nextValue;
       }
+      if (typeof copy.title === "string") {
+        copy.title = sanitizeSpreadsheetTerms(copy.title);
+      }
+      if (typeof copy.clientNote === "string") {
+        copy.clientNote = sanitizeSpreadsheetTerms(copy.clientNote);
+      }
+      if (typeof copy.internalNote === "string") {
+        copy.internalNote = sanitizeSpreadsheetTerms(copy.internalNote);
+      }
+      if (typeof copy.primaryClientNote === "string") {
+        copy.primaryClientNote = sanitizeSpreadsheetTerms(copy.primaryClientNote);
+      }
+      if (typeof copy.primaryInternalNote === "string") {
+        copy.primaryInternalNote = sanitizeSpreadsheetTerms(copy.primaryInternalNote);
+      }
       if (Array.isArray(copy.availableReconTabs)) {
         copy.availableReconTabs = copy.availableReconTabs.filter((t) => /^\d{4}$/.test(String(t || "").trim()));
+      }
+      if (Array.isArray(copy.overheadScheduleItems)) {
+        copy.overheadScheduleItems = copy.overheadScheduleItems.map((it) =>
+          it && typeof it === "object" && typeof it.category === "string"
+            ? { ...it, category: sanitizeSpreadsheetTerms(it.category) }
+            : it
+        );
+      }
+      if (!canViewSalariesAndDividends(req._liveSessionUser)) {
+        const sensitivePrefixRe = /^(salaries_adjustment|dividends_adjustment)::/;
+        if (copy.composableByPair && typeof copy.composableByPair === "object") {
+          const filtered = Object.create(null);
+          for (const [pk, entry] of Object.entries(copy.composableByPair)) {
+            if (!sensitivePrefixRe.test(pk)) filtered[pk] = entry;
+          }
+          copy.composableByPair = filtered;
+        }
+        if (copy.carryoverByPair && typeof copy.carryoverByPair === "object") {
+          const filtered = Object.create(null);
+          for (const [pk, entry] of Object.entries(copy.carryoverByPair)) {
+            if (!sensitivePrefixRe.test(pk)) filtered[pk] = entry;
+          }
+          copy.carryoverByPair = filtered;
+        }
       }
       for (const [k, v] of Object.entries(copy)) {
         if (v && typeof v === "object") copy[k] = redactNonAdminReconPayload_(v);
@@ -1799,7 +1846,7 @@ export default async function handler(req, res) {
 
     } else if (action === "sync_recon_bank_transactions") {
       try {
-        const { reconSheetId, tabName, transactions, clientName } = req.body;
+        const { reconSheetId, tabName, transactions, learnPayeeRule, clientName } = req.body;
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [reconSheetId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
@@ -1807,12 +1854,39 @@ export default async function handler(req, res) {
           reconSheetId,
           tabName,
           transactions,
+          learnPayeeRule: Boolean(learnPayeeRule),
           clientName
         });
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ sync_recon_bank_transactions error:", err);
         return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to sync bank transactions.") });
+      }
+
+    } else if (action === "shift_recon_job_item_timing") {
+      try {
+        const { clientId, clientSheetId, clientName, entityType, entityUuid, targetPaymentDate, automationCommanderSheetId } = req.body || {};
+        if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId, clientId]))) {
+          return res.status(403).json({ success: false, error: "Access denied to this client" });
+        }
+        const rawResult = await shiftReconJobItemExpectedPaymentDate({
+          clientSheetId: clientSheetId || (clientId ? `ws_${clientId}` : ""),
+          clientName,
+          entityType,
+          entityUuid,
+          targetPaymentDate,
+          userEmail: sessionUser?.email || "eom_recon",
+          automationCommanderSheetId,
+        });
+        const result = callerIsAdmin ? rawResult : redactNonAdminReconPayload_(rawResult);
+        return res.status(200).json(result);
+      } catch (err) {
+        console.error("❌ shift_recon_job_item_timing error:", err);
+        const status = err?.statusCode || 400;
+        return res.status(status).json({
+          success: false,
+          error: formatTriageError(err, "Failed to move expected payment date."),
+        });
       }
 
     } else if (action === "sync_recon_unreconciled_items") {

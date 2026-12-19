@@ -3542,10 +3542,7 @@ export default function CashflowWorkbenchView({
 
                                 const txVal = localCombinedTransferTxVal;
                                 const isAvailable = txVal !== null && txVal !== undefined;
-                                const isMatch = isAvailable && (
-                                  Math.abs(combinedTotalVal - txVal) < 0.05 ||
-                                  (Math.sign(combinedTotalVal) !== Math.sign(txVal) && Math.abs(Math.abs(combinedTotalVal) - Math.abs(txVal)) < 0.05)
-                                );
+                                const isMatch = isAvailable && Math.abs(combinedTotalVal - txVal) < 0.05;
                                 const isReconUsed = isReconUsedForTransfer ? isReconUsedForTransfer(elem) : false;
                                 const isThisApplying = Boolean(
                                   applyingRecon &&
@@ -3844,10 +3841,7 @@ export default function CashflowWorkbenchView({
 
                                 const txVal = localGetCategoryTxAmount(elem.mappedItemType, elem.title);
                                 const isAvailable = txVal !== null && txVal !== undefined;
-                                const isMatch = isAvailable && (
-                                  Math.abs(totalVal - txVal) < 0.05 ||
-                                  (Math.sign(totalVal) !== Math.sign(txVal) && Math.abs(Math.abs(totalVal) - Math.abs(txVal)) < 0.05)
-                                );
+                                const isMatch = isAvailable && Math.abs(totalVal - txVal) < 0.05;
                                 const isReconUsed = isReconUsedForRow ? isReconUsedForRow(elem.baseRow) : false;
                                 const isThisApplying = Boolean(
                                   applyingRecon &&

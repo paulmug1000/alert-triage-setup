@@ -1326,6 +1326,12 @@ test("Live relational recon hydration builds Revenue (>56 rows), Contractors (Ou
     description: "Subcontractor Print",
     externalAppId: "",
     jobType: "",
+    expenseUuid: null,
+    jobUuid: "ret-1",
+    receivedDate: "2026-11-10",
+    daysToPay: 5,
+    status: "Paid",
+    isEditableTiming: false,
   });
 
   // Bank sides hydrated & stale Matched? IDs cleared

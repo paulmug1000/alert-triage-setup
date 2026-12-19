@@ -27,6 +27,10 @@ const CashflowReconTab = dynamic(() => import("./CashflowReconTab"), {
   ssr: false,
   loading: () => <div style={{ padding: "24px", fontSize: "13px", color: "#666" }}>Loading cashflow reconciliation...</div>,
 });
+const GuidedCashflowReconView = dynamic(() => import("./cash/recon/GuidedCashflowReconView"), {
+  ssr: false,
+  loading: () => <div style={{ padding: "24px", fontSize: "13px", color: "#666" }}>Loading guided cashflow reconciliation...</div>,
+});
 const RevenueCheckTab = dynamic(() => import("./RevenueCheckTab"), {
   ssr: false,
   loading: () => <div style={{ padding: "24px", fontSize: "13px", color: "#666" }}>Loading revenue comparison...</div>,
@@ -193,6 +197,27 @@ export default function ToolsView({
 
   const [eomNbExcludeModal, setEomNbExcludeModal] = useState(null); // { taskId, clientName, clientId }
   const [eomNbExcludeMode, setEomNbExcludeMode] = useState("target"); // "target" | "both"
+  const [reconWorkflowMode, setReconWorkflowMode] = useState(() => {
+    if (typeof window === "undefined") return "classic";
+    try {
+      const saved = window.localStorage.getItem("pulse_cashflow_recon_workflow_mode");
+      return saved === "guided" ? "guided" : "classic";
+    } catch {
+      return "classic";
+    }
+  });
+  const [activeReconClient, setActiveReconClient] = useState("");
+  const handleSelectReconWorkflowMode = useCallback((mode) => {
+    const next = mode === "guided" ? "guided" : "classic";
+    setReconWorkflowMode(next);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem("pulse_cashflow_recon_workflow_mode", next);
+      } catch {
+        // Ignore storage quota issues
+      }
+    }
+  }, []);
   const [eomCashAutofetching, setEomCashAutofetching] = useState(false);
   const [eomCashAutofetchResults, setEomCashAutofetchResults] = useState({});
   const [eomCashAutofetchError, setEomCashAutofetchError] = useState("");
@@ -4617,18 +4642,78 @@ export default function ToolsView({
       })()}
 
       {eomSubView === "cashflow_recon" && (
-        <CashflowReconTab
-          allOutgoingsClients={allOutgoingsClients}
-          eomMonthKey={eomMonthKey}
-          initialClient={eomCashflowReconClient}
-          onClearInitialClient={() => setEomCashflowReconClient("")}
-          onTaskMarkedDone={handleCashflowReconTaskDone}
-          eomAllTasks={eomAllTasks}
-          eomStatusOverrides={eomStatusOverrides}
-          styles={styles}
-          managedClient={managedClient}
-          onClearManagedClient={onClearManagedClient}
-        />
+        <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap", padding: "8px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "10px" }}>
+            <div style={{ fontSize: "12.5px", color: "#475569" }}>
+              Choose your cashflow reconciliation workflow. Both modes use the exact same live data.
+            </div>
+            <div style={{ display: "inline-flex", padding: "3px", background: "#e2e8f0", borderRadius: "8px", gap: "3px" }}>
+              <button
+                type="button"
+                onClick={() => handleSelectReconWorkflowMode("classic")}
+                style={{
+                  padding: "5px 12px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background: reconWorkflowMode === "classic" ? "#ffffff" : "transparent",
+                  color: reconWorkflowMode === "classic" ? "#0f172a" : "#475569",
+                  fontSize: "12px",
+                  fontWeight: "600",
+                  boxShadow: reconWorkflowMode === "classic" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                  cursor: "pointer",
+                }}
+              >
+                Classic workflow
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectReconWorkflowMode("guided")}
+                style={{
+                  padding: "5px 12px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background: reconWorkflowMode === "guided" ? "#ffffff" : "transparent",
+                  color: reconWorkflowMode === "guided" ? "#0047AB" : "#475569",
+                  fontSize: "12px",
+                  fontWeight: "600",
+                  boxShadow: reconWorkflowMode === "guided" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                  cursor: "pointer",
+                }}
+              >
+                Guided workflow
+              </button>
+            </div>
+          </div>
+
+          {reconWorkflowMode === "guided" ? (
+            <GuidedCashflowReconView
+              allOutgoingsClients={allOutgoingsClients}
+              eomMonthKey={eomMonthKey}
+              initialClient={eomCashflowReconClient || activeReconClient}
+              onClearInitialClient={() => setEomCashflowReconClient("")}
+              onSelectedClientChange={setActiveReconClient}
+              onTaskMarkedDone={handleCashflowReconTaskDone}
+              eomAllTasks={eomAllTasks}
+              eomStatusOverrides={eomStatusOverrides}
+              managedClient={managedClient}
+              onClearManagedClient={onClearManagedClient}
+            />
+          ) : (
+            <CashflowReconTab
+              allOutgoingsClients={allOutgoingsClients}
+              eomMonthKey={eomMonthKey}
+              initialClient={eomCashflowReconClient || activeReconClient}
+              onClearInitialClient={() => setEomCashflowReconClient("")}
+              onSelectedClientChange={setActiveReconClient}
+              onTaskMarkedDone={handleCashflowReconTaskDone}
+              eomAllTasks={eomAllTasks}
+              eomStatusOverrides={eomStatusOverrides}
+              styles={styles}
+              managedClient={managedClient}
+              onClearManagedClient={onClearManagedClient}
+            />
+          )}
+        </div>
       )}
 
       {eomSubView === "push_outgoings" && (

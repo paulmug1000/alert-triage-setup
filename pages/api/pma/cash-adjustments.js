@@ -53,6 +53,34 @@ function sanitizeScheduleForManager(sched, isAdmin) {
   };
 }
 
+function extractBankBreakdownsByMonth(cashData) {
+  const out = Object.create(null);
+  if (cashData?.bankBreakdownsByMonth && typeof cashData.bankBreakdownsByMonth === "object") {
+    for (const [mk, bd] of Object.entries(cashData.bankBreakdownsByMonth)) {
+      if (/^\d{4}-\d{2}$/.test(mk) && bd && typeof bd === "object") {
+        out[mk] = bd;
+      }
+    }
+  }
+  const monthCols = Array.isArray(cashData?.monthCols) ? cashData.monthCols : [];
+  const t1Rows = Array.isArray(cashData?.table1Rows) ? cashData.table1Rows : [];
+  const actualRow =
+    t1Rows.find((r) => r?.rowKey === "t1_actual_closing_balance") ||
+    t1Rows.find((r) => Number(r?.sheetRow) === 36) ||
+    null;
+  if (actualRow && Array.isArray(actualRow.cells)) {
+    for (let i = 0; i < monthCols.length; i++) {
+      const mk = String(monthCols[i]?.monthKey || "").trim();
+      if (!/^\d{4}-\d{2}$/.test(mk)) continue;
+      const bd = actualRow.cells[i]?.bankBreakdown;
+      if (bd && Array.isArray(bd.accounts) && bd.accounts.length > 0) {
+        out[mk] = bd;
+      }
+    }
+  }
+  return out;
+}
+
 function buildActualClosingByMonth(cashData, bankBreakdownsByMonth = {}) {
   const map = Object.create(null);
   const monthCols = Array.isArray(cashData?.monthCols) ? cashData.monthCols : [];
@@ -193,16 +221,33 @@ export default async function handler(req, res) {
           : Promise.resolve(null),
       ]);
 
-      const bankBreakdownsByMonth =
-        cashData?.bankBreakdownsByMonth && typeof cashData.bankBreakdownsByMonth === "object"
-          ? cashData.bankBreakdownsByMonth
-          : {};
+      const bankBreakdownsByMonth = extractBankBreakdownsByMonth(cashData);
       const trackedTaxReserveAccounts = Array.isArray(tkiInfo?.key_info_extra?.trackedTaxReserveAccounts)
         ? tkiInfo.key_info_extra.trackedTaxReserveAccounts
         : [];
-      const configuredBankAccounts = [
-        ...(Array.isArray(cashData?.configuredBankAccounts) ? cashData.configuredBankAccounts : []),
-      ];
+      const rawConfiguredBanks =
+        Array.isArray(cashData?.configuredBankAccounts) && cashData.configuredBankAccounts.length > 0
+          ? cashData.configuredBankAccounts
+          : Array.isArray(cashData?.bankAccounts)
+            ? cashData.bankAccounts
+            : [];
+      const configuredBankAccounts = rawConfiguredBanks
+        .map((b) => {
+          if (typeof b === "string") {
+            const nm = b.trim();
+            return nm ? { name: nm, accountId: "", accountRole: "operating" } : null;
+          }
+          if (!b || typeof b !== "object") return null;
+          const nm = String(b.name || b.accountName || "").trim();
+          if (!nm) return null;
+          return {
+            ...b,
+            name: nm,
+            accountId: String(b.accountId || b.id || "").trim(),
+            accountRole: String(b.accountRole || "operating").trim() || "operating",
+          };
+        })
+        .filter(Boolean);
       const seenCfgIds = new Set(configuredBankAccounts.map((b) => String(b?.accountId || b?.id || "").toLowerCase()).filter(Boolean));
       const seenCfgNames = new Set(configuredBankAccounts.map((b) => String(b?.name || "").toLowerCase().replace(/[^a-z0-9]/g, "")).filter(Boolean));
       for (const tr of trackedTaxReserveAccounts) {
@@ -350,6 +395,7 @@ export default async function handler(req, res) {
           targetRowKey: body.targetRowKey,
           categoryKey: body.categoryKey,
           periodYm: body.periodYm || body.monthKey,
+          expectedDateYmd: body.expectedDateYmd,
           effectMode: body.effectMode,
           amount: body.amount,
           pipelineScope: body.pipelineScope,
@@ -371,6 +417,8 @@ export default async function handler(req, res) {
           categoryKey: body.categoryKey,
           fromYm: body.fromYm,
           toYm: body.toYm,
+          fromDateYmd: body.fromDateYmd,
+          toDateYmd: body.toDateYmd,
           amount: body.amount,
           shiftDirection: body.shiftDirection,
           pipelineScope: body.pipelineScope,
@@ -393,6 +441,7 @@ export default async function handler(req, res) {
           frequency: body.frequency,
           startYm: body.startYm,
           endYm: body.endYm,
+          dayOfMonth: body.dayOfMonth,
           amount: body.amount ?? body.defaultAmount,
           pipelineScope: body.pipelineScope,
           title: body.title,

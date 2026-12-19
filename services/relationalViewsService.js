@@ -2442,6 +2442,7 @@ export async function saveCashflowReconCellsDirect({
       numericValue: rec.numeric_value,
       formulaSpec: u?.formulaSpec || null,
       note: undefined,
+      isNoteOnly: false,
     });
   }
 
@@ -2459,10 +2460,11 @@ export async function saveCashflowReconCellsDirect({
         rowNum,
         colIdx,
         periodYm: String(rec?.period_ym || "").trim(),
-        rawFormula: rec.formula || "",
+        rawFormula: "",
         numericValue: undefined,
         formulaSpec: null,
         note: cleanNoteStr,
+        isNoteOnly: true,
       });
     }
   }
@@ -2501,6 +2503,7 @@ export async function saveCashflowReconCellsDirect({
           numericValue: sq.numericValue,
           cellNote: sq.note,
           formulaSpec: sq.formulaSpec,
+          isNoteOnly: Boolean(sq.isNoteOnly),
           userEmail: "eom_recon",
         });
       }

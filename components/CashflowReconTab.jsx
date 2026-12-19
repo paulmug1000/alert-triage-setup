@@ -111,13 +111,17 @@ export default function CashflowReconTab({
   eomStatusOverrides = [],
   styles = {},
   managedClient,
-  onClearManagedClient
+  onClearManagedClient,
+  onSelectedClientChange
 }) {
   const { user } = useAuth();
   const isReadOnly = Boolean(user?.isReadOnly);
   const isAdmin = !isReadOnly && !!(user?.isAdmin || user?.role === "Admin");
 
   const [selectedClient, setSelectedClient] = useState(initialClient || managedClient?.clientName || "");
+  useEffect(() => {
+    onSelectedClientChange?.(selectedClient);
+  }, [selectedClient, onSelectedClientChange]);
   const [reconData, setReconData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -267,7 +271,7 @@ export default function CashflowReconTab({
     const cellVal = (adjCell?.numVal !== undefined && adjCell?.numVal !== null)
       ? adjCell.numVal
       : parseAmount(adjCell?.v);
-    const existing = parseNoteParts(adjCell?.note || "");
+    const existing = resolveNotePartsForCell(adjRow, adjCell, targetCol);
     const suggested = generateSuggestedNotesForRow({
       rowLabel: baseRow?.label || adjRow?.label,
       mappedItemType: mappedType,
@@ -748,25 +752,81 @@ export default function CashflowReconTab({
 
   // Parse a raw cell note into internal general note + client-facing Pulse note
   const parseNoteParts = useCallback((rawNote) => {
-    const raw = String(rawNote || "");
-    const match = raw.match(/\[Note:\s*([^\]]+)\]/i);
-    if (match) {
+    const raw = String(rawNote || "").replace(/\r\n/g, "\n").trim();
+    if (!raw) return { generalNote: "", pulseNote: "" };
+    const bulletLineRe = /^\s*•\s+.+:\s*(?:set to|[+-]?[£$€]|custom formula)/i;
+    const markerRe = /(?:^|\n)\s*\[(?:pulse\s+internal|internal(?:\s+note)?)\s*:?\s*\]\s*/i;
+    const markerMatch = markerRe.exec(raw);
+    if (markerMatch) {
+      let clientPart = raw.slice(0, markerMatch.index).trim();
+      const fullWrap = /^\[Note:\s*([\s\S]*?)\]$/i.exec(clientPart);
+      if (fullWrap) clientPart = String(fullWrap[1] || "").trim();
+      const internalPart = raw.slice(markerMatch.index + markerMatch[0].length).trim();
+      return { generalNote: internalPart, pulseNote: clientPart };
+    }
+    if (/\[Note:\s*[\s\S]*?\]/i.test(raw)) {
+      const clientParts = [];
+      const noteRe = /\[Note:\s*([\s\S]*?)\]/gi;
+      let m;
+      while ((m = noteRe.exec(raw)) !== null) {
+        const inner = String(m[1] || "").trim();
+        if (inner) clientParts.push(inner);
+      }
+      const internalLines = raw
+        .replace(/\[Note:\s*[\s\S]*?\]/gi, "")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l && !bulletLineRe.test(l));
       return {
-        generalNote: raw.replace(match[0], "").replace(/\n\s*\n/g, "\n").trim(),
-        pulseNote: match[1].trim()
+        generalNote: internalLines.join("\n"),
+        pulseNote: clientParts.join("; "),
       };
     }
-    return { generalNote: raw.trim(), pulseNote: "" };
+    const cleanLines = raw
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l && !bulletLineRe.test(l));
+    return { generalNote: cleanLines.join("\n"), pulseNote: "" };
   }, []);
 
   const formatCombinedNote = useCallback((generalText, pulseText) => {
     const g = String(generalText || "").trim();
     const p = String(pulseText || "").trim();
-    if (g && p) return `${g}\n[Note: ${p}]`;
+    if (p && g) return `[Note: ${p}]\n[Pulse internal]\n${g}`;
     if (p) return `[Note: ${p}]`;
-    if (g) return g;
+    if (g) return `[Pulse internal]\n${g}`;
     return "";
   }, []);
+
+  const getComposablePairForCell = useCallback((row, colObj = null) => {
+    const map = reconData?.composableByPair;
+    if (!map || typeof map !== "object" || !row) return null;
+    const rowKey = getReconRowKey(row);
+    const parentBaseRow = (reconData?.rows || []).find((r) => getReconTargetAdjRowKey(r) === rowKey);
+    const mappedType = row.mappedItemType || parentBaseRow?.mappedItemType || "";
+    const compKey = RECON_TYPE_TO_COMPOSABLE_KEY[mappedType] || "";
+    const ym = colObj?.monthKey || reconData?.targetMonthKey || "";
+    if (!compKey || !ym) return null;
+    return map[`${compKey}::${ym}`] || null;
+  }, [reconData?.composableByPair, reconData?.rows, reconData?.targetMonthKey]);
+
+  const resolveNotePartsForCell = useCallback((row, cell, colObj = null) => {
+    const rawNote = String(cell?.note || "");
+    if (rawNote.includes("[Pulse internal]") || rawNote.includes("[Note:")) {
+      return parseNoteParts(rawNote);
+    }
+    const compEntry = getComposablePairForCell(row, colObj);
+    if (
+      compEntry &&
+      (compEntry.primaryInternalNote || compEntry.primaryClientNote || compEntry.totalStackCount > 0)
+    ) {
+      return {
+        generalNote: compEntry.primaryInternalNote || "",
+        pulseNote: compEntry.primaryClientNote || "",
+      };
+    }
+    return parseNoteParts(rawNote);
+  }, [getComposablePairForCell, parseNoteParts]);
 
   // Match unreconciled items belonging to a Cash row or adjustment row
   const getUnreconItemsForRow = useCallback((mappedItemType, rowLabel = "") => {
@@ -1109,6 +1169,8 @@ export default function CashflowReconTab({
       colIdx: cell.colIdx,
       colLetter: cell.colLetter || colObj?.colLetter || "",
       colLabel: colObj?.label || reconData?.targetMonthLabel || "",
+      monthKey: colObj?.monthKey || reconData?.targetMonthKey || "",
+      hasFormula: Boolean(cell.hasFormula),
       label: row.label,
       mappedItemType: mappedType,
       currentValue: cell.v,
@@ -1126,7 +1188,7 @@ export default function CashflowReconTab({
       setEditValue(cleanRaw);
     }
 
-    const existingParts = parseNoteParts(cell.note || "");
+    const existingParts = resolveNotePartsForCell(row, cell, colObj);
     let initGeneralNote = "";
     let initPulseNote = "";
     if (existingParts.generalNote || existingParts.pulseNote) {
@@ -1348,7 +1410,43 @@ export default function CashflowReconTab({
       const cleanVal = typeof editValue === "string" ? editValue.trim().replace(/^['’]=/, "=") : editValue;
       const targetEdit = { ...editingCell };
       const finalNote = formatCombinedNote(editGeneralNote, editPulseNote);
-      const noteChanged = finalNote !== String(targetEdit.currentNote || "").trim();
+      const baseline = editModalBaselineRef.current || { val: "", general: "", pulse: "" };
+      const valueChanged = String(cleanVal ?? "").trim() !== String(baseline.val ?? "").trim();
+      const noteChanged =
+        String(editGeneralNote || "").trim() !== String(baseline.general || "").trim() ||
+        String(editPulseNote || "").trim() !== String(baseline.pulse || "").trim() ||
+        finalNote !== String(targetEdit.currentNote || "").trim();
+
+      // Protect formula/recon_pin cells when a non-admin edits only the note
+      const isFormulaLockedForNonAdmin =
+        !isAdmin &&
+        !valueChanged &&
+        (targetEdit.hasFormula || String(targetEdit.rawValue || "").trim().startsWith("="));
+      if (isFormulaLockedForNonAdmin) {
+        if (!noteChanged) {
+          setEditingCell(null);
+          return;
+        }
+        const noteRes = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "update_cash_cell_note",
+            clientId: currentClientInfo.clientId,
+            cashTabSheetId: reconData?.cashTabSheetId,
+            rowKey: targetEdit.rowKey,
+            ...(targetEdit.sheetRow ? { sheetRow: targetEdit.sheetRow } : {}),
+            colIdx: targetEdit.colIdx,
+            note: finalNote,
+            clientName: selectedClient
+          })
+        }).then(r => r.json());
+        if (!noteRes.success) throw new Error(noteRes.error || "Failed to save note");
+        setEditingCell(null);
+        setSuccessMsg("Note saved.");
+        await loadData(selectedClient, { silent: true });
+        return;
+      }
 
       applyOptimisticCellUpdates(
         [{ rowKey: targetEdit.rowKey, sheetRow: targetEdit.sheetRow, rawVal: cleanVal, note: noteChanged ? finalNote : undefined }],
@@ -2026,12 +2124,11 @@ export default function CashflowReconTab({
   // Cell Note Editor
   const handleOpenNote = (row, cell) => {
     const rawNote = cell.note || "";
-    const parsed = parseNoteParts(rawNote);
-    let generalDraft = parsed.generalNote;
-    let pulseDraft = parsed.pulseNote;
-
     const rowKey = getReconRowKey(row);
     const colObj = (reconData?.selectedCols || []).find(c => c.colIdx === cell.colIdx || (cell.colLetter && c.colLetter === cell.colLetter));
+    const parsed = resolveNotePartsForCell(row, cell, colObj);
+    let generalDraft = parsed.generalNote;
+    let pulseDraft = parsed.pulseNote;
     const parentBaseRow = (reconData?.rows || []).find(r => getReconTargetAdjRowKey(r) === rowKey);
     const mappedType = row.mappedItemType || parentBaseRow?.mappedItemType || "";
     const isAdj = Boolean(row.isAdjustmentRow || (row.label && row.label.toLowerCase().includes("adjustment")));
@@ -2253,10 +2350,10 @@ export default function CashflowReconTab({
       ? Number((-effectiveTargetAdjVal).toFixed(2))
       : defaultCustomAmt;
 
-    const existingTargetNotes = parseNoteParts(targetAdjCell?.note || "");
+    const existingTargetNotes = resolveNotePartsForCell(adjRow, targetAdjCell, targetCol);
     const existingNextNotes = existingCarry
-      ? { generalNote: existingCarry.clientNote || "", pulseNote: existingCarry.internalNote || "" }
-      : parseNoteParts(nextAdjCell?.note || "");
+      ? { generalNote: existingCarry.internalNote || "", pulseNote: existingCarry.clientNote || "" }
+      : resolveNotePartsForCell(adjRow, nextAdjCell, nextCol);
     const suggested = generateSuggestedNotesForRow({
       rowLabel: title || baseRow?.label || adjRow?.label,
       mappedItemType,
@@ -2309,7 +2406,7 @@ export default function CashflowReconTab({
       nextPulseNote: nextOffsetPayload.nextPulseNote,
     });
     setOffsetModal(nextOffsetPayload);
-  }, [targetCol, nextCol, reconData, getCategoryTxAmount, combinedTransferTxVal, isReconUsedForTransfer, isReconUsedForRow, parseNoteParts, generateSuggestedNotesForRow, getSettlementVarianceForType]);
+  }, [targetCol, nextCol, reconData, getCategoryTxAmount, combinedTransferTxVal, isReconUsedForTransfer, isReconUsedForRow, resolveNotePartsForCell, generateSuggestedNotesForRow, getSettlementVarianceForType]);
 
   const handleRefreshOffsetSuggestedNotes = useCallback((modalState) => {
     const m = modalState || offsetModal;
@@ -2716,9 +2813,17 @@ export default function CashflowReconTab({
   }, [reconData?.selectedCols]);
 
   // Reusable note trigger: amber 📝 if cell has note, subtle 💬 on hover if empty
-  const renderNoteButton = (row, cell) => {
+  const renderNoteButton = (row, cell, colObj = null) => {
     if (!row || !cell) return null;
-    const hasNote = !!cell.note;
+    const resolvedCol = colObj || (reconData?.selectedCols || []).find(c => c.colIdx === cell.colIdx || (cell.colLetter && c.colLetter === cell.colLetter)) || null;
+    const compEntry = getComposablePairForCell(row, resolvedCol);
+    const hasComposableNote = Boolean(compEntry?.primaryInternalNote || compEntry?.primaryClientNote);
+    const hasNote = Boolean(cell.note || hasComposableNote);
+    const noteTooltip = cell.note
+      ? `Note: ${cell.note}`
+      : hasComposableNote
+        ? "Has adjustment note — click to view or edit"
+        : (isAdmin ? "Add cell note" : "Add note");
     return (
       <button
         type="button"
@@ -2726,7 +2831,7 @@ export default function CashflowReconTab({
           e.stopPropagation();
           handleOpenNote(row, cell);
         }}
-        title={hasNote ? `Note: ${cell.note}` : (isAdmin ? "Add cell note" : "Add note")}
+        title={noteTooltip}
         style={{
           background: hasNote ? "#fef3c7" : "transparent",
           border: hasNote ? "1px solid #fde68a" : "none",
@@ -4253,10 +4358,7 @@ export default function CashflowReconTab({
                                           {isTargetCol && (() => {
                                             const txVal = combinedTransferTxVal;
                                             const isAvailable = txVal !== null && txVal !== undefined;
-                                            const isMatch = isAvailable && (
-                                              Math.abs(combinedTotalVal - txVal) < 0.05 ||
-                                              (Math.sign(combinedTotalVal) !== Math.sign(txVal) && Math.abs(Math.abs(combinedTotalVal) - Math.abs(txVal)) < 0.05)
-                                            );
+                                            const isMatch = isAvailable && Math.abs(combinedTotalVal - txVal) < 0.05;
                                             return (
                                               <div
                                                 style={{
@@ -4633,10 +4735,7 @@ export default function CashflowReconTab({
                                           {isTargetCol && (() => {
                                             const txVal = getCategoryTxAmount(elem.mappedItemType, elem.title);
                                             const isAvailable = txVal !== null && txVal !== undefined;
-                                            const isMatch = isAvailable && (
-                                              Math.abs(totalVal - txVal) < 0.05 ||
-                                              (Math.sign(totalVal) !== Math.sign(txVal) && Math.abs(Math.abs(totalVal) - Math.abs(txVal)) < 0.05)
-                                            );
+                                            const isMatch = isAvailable && Math.abs(totalVal - txVal) < 0.05;
                                             return (
                                               <div
                                                 style={{
@@ -4726,7 +4825,7 @@ export default function CashflowReconTab({
                                           {isTargetCol ? (
                                             <>
                                               <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
-                                                {renderNoteButton(elem.adjRow, adjCell)}
+                                                {renderNoteButton(elem.adjRow, adjCell, col)}
                                                 {(() => {
                                                   const isReconUsed = isReconUsedForRow(elem.baseRow);
                                                   const adjKey = getReconRowKey(elem.adjRow);
@@ -4817,7 +4916,7 @@ export default function CashflowReconTab({
                                             </>
                                           ) : (
                                             <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
-                                              {renderNoteButton(elem.adjRow, adjCell)}
+                                              {renderNoteButton(elem.adjRow, adjCell, col)}
                                               <span
                                                 onClick={() => handleStartEdit(elem.adjRow, adjCell)}
                                                 title="Click to edit adjustment"

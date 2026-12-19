@@ -28,6 +28,10 @@ import {
   isSystemManagedCommissionOutgoingRow,
 } from "../../utils/outgoingFyVisibilityHelpers.js";
 import {
+  extractOutgoingCashSchedule,
+  resolveOutgoingMonthlyCashAndVatVectors,
+} from "../../utils/outgoingsCashScheduleHelpers.js";
+import {
   DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
   buildMonthMetaFromSerial,
   buildMonthMetaFromYm,
@@ -1851,15 +1855,40 @@ export function computeOutgoingsRollups({
       const colFRaw = it?.raw_scalars?.["5"];
       const colF = isBlankCell_(colFRaw) ? 0 : toNumOrZero(colFRaw);
       const parsedSheetRow = Number(it?.sheet_row_num);
+      const vatYes = isYes_(it.vat_applicable);
+      const invTiming = String(it.invoice_timing || "Curr").trim();
+      const payTiming = String(it.payment_timing || "Curr").trim();
+      const cashSchedule = extractOutgoingCashSchedule(it);
+      const hasCustomCashOrVat =
+        cashSchedule.cashScheduleMode !== "follow_pnl" ||
+        cashSchedule.effectiveVatRate !== null;
+      const cashVatResolved = hasCustomCashOrVat
+        ? resolveOutgoingMonthlyCashAndVatVectors({
+            vals,
+            totalMonths,
+            fyMonths: months,
+            payTiming,
+            invTiming,
+            vatYes,
+            tenantVatRate: vatRate,
+            schedule: cashSchedule,
+          })
+        : null;
       return {
         item: it,
         sheetRowNum: it?.sheet_row_num != null && Number.isInteger(parsedSheetRow) && parsedSheetRow > 0 ? parsedSheetRow : null,
         name: String(it.name || ""),
-        vatYes: isYes_(it.vat_applicable),
-        invTiming: String(it.invoice_timing || "Curr").trim(),
-        payTiming: String(it.payment_timing || "Curr").trim(),
+        vatYes,
+        invTiming,
+        payTiming,
         delPct: toNumOrZero(it.delivery_pct),
         isEmployeeCommissionExpense: isEmployeeCommissionOutgoingRow(it),
+        cashSchedule,
+        hasCustomCashOrVat: Boolean(cashVatResolved?.hasCustomCashOrVat),
+        effectiveVatRate: cashVatResolved ? cashVatResolved.effectiveRate : null,
+        grossCashOut: cashVatResolved ? cashVatResolved.grossCashOut : null,
+        cashVat: cashVatResolved ? cashVatResolved.cashVat : null,
+        accrualVat: cashVatResolved ? cashVatResolved.accrualVat : null,
         colF,
         vals,
       };
@@ -2319,6 +2348,10 @@ export function computeOutgoingsRollups({
       if (re.name.includes("Depreciation")) continue;
       // Cash-neutral reclassified employee commissions (cash stays on Salaries / Cash!R8)
       if (re.isEmployeeCommissionExpense) continue;
+      if (re.hasCustomCashOrVat && Array.isArray(re.grossCashOut)) {
+        r250 += toNumOrZero(re.grossCashOut[m]);
+        continue;
+      }
       const vm = re.vatYes ? 1 + vatRate : 1;
       if (re.payTiming === "Curr") {
         r250 += re.vals[m] * vm;

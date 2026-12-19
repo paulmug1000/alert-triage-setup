@@ -5,6 +5,8 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hook
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { normalizeOutgoingMatchName } from "../../utils/outgoingFyVisibilityHelpers";
+import CashTimingVatSection from "../expenses/CashTimingVatSection";
+import { normalizeEffectiveVatRate } from "../../utils/outgoingsCashScheduleHelpers";
 
 export default function AddExpenseModal({
   clientId,
@@ -18,13 +20,20 @@ export default function AddExpenseModal({
   const [name, setName] = useState("");
   const [vat, setVat] = useState("Yes");
   const [deliveryPct, setDeliveryPct] = useState("0");
+  const [cashScheduleMode, setCashScheduleMode] = useState("follow_pnl");
+  const [cashScheduleConfig, setCashScheduleConfig] = useState({});
+  const [effectiveVatPctInput, setEffectiveVatPctInput] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState(null);
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
 
   const hasUnsavedChanges =
-    name !== "" || deliveryPct !== "0" || vat !== "Yes";
+    name !== "" ||
+    deliveryPct !== "0" ||
+    vat !== "Yes" ||
+    cashScheduleMode !== "follow_pnl" ||
+    String(effectiveVatPctInput).trim() !== "";
 
   useModalEscape(true, onClose, {
     isSaving: isSubmitting,
@@ -45,6 +54,15 @@ export default function AddExpenseModal({
       return;
     }
     const roundedPct = Math.round(pctNum * 100) / 100;
+    let resolvedEffVatRate = null;
+    if (vat === "Yes" && String(effectiveVatPctInput ?? "").trim() !== "") {
+      const ePct = Number(String(effectiveVatPctInput).replace(/%/g, "").trim());
+      if (!Number.isFinite(ePct) || ePct < 0 || ePct > 100) {
+        setError("Effective VAT rate must be between 0 and 100%.");
+        return;
+      }
+      resolvedEffVatRate = normalizeEffectiveVatRate(ePct / 100);
+    }
 
     setIsSubmitting(true);
     setError(null);
@@ -64,6 +82,9 @@ export default function AddExpenseModal({
           paymentTiming: "Curr",
           deliveryPct: `${roundedPct}%`,
           isDelivery: roundedPct > 0,
+          cashScheduleMode,
+          cashScheduleConfig,
+          effectiveVatRate: resolvedEffVatRate,
           ...(fyStartYm ? { fyStartYm } : {}),
         }),
       });
@@ -356,6 +377,17 @@ export default function AddExpenseModal({
                 0% for non-delivery (overhead), 100% for delivery, or any split between 0 and 100.
               </div>
             </div>
+
+            <CashTimingVatSection
+              vatApplicable={vat}
+              cashScheduleMode={cashScheduleMode}
+              cashScheduleConfig={cashScheduleConfig}
+              effectiveVatPctInput={effectiveVatPctInput}
+              fyStartYm={fyStartYm}
+              onChangeMode={setCashScheduleMode}
+              onChangeConfig={setCashScheduleConfig}
+              onChangeEffectiveVatPct={setEffectiveVatPctInput}
+            />
           </div>
 
           {/* Footer Buttons */}

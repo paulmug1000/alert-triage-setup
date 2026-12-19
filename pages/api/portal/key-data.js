@@ -27,6 +27,7 @@ import {
   isSystemManagedCommissionExpenseLabel,
   isSystemManagedCommissionOutgoingRow,
 } from "../../../utils/outgoingFyVisibilityHelpers.js";
+import { extractOutgoingCashSchedule } from "../../../utils/outgoingsCashScheduleHelpers.js";
 import { extractCrmFieldMappingsFromTki, resolveCrmFieldLocksForClient } from "../../../utils/crmSyncPermissions.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import { extractPayrollTaxTable } from "../../../utils/budgetCalcHelper.js";
@@ -1366,6 +1367,7 @@ export async function buildPortalKeyDataPayload({
         isDelivery: deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0,
         isSystemRow: r === 224 || r === 225 || isSystemManagedCommissionExpenseLabel(name),
         fyVisibility: extractOutgoingFyVisibility(relOut),
+        ...(isExpenseSection ? extractOutgoingCashSchedule(relOut) : {}),
         ...(isExpenseSection
           ? {
               isCommissionPhasingRow: isCommPhasing,
@@ -1470,6 +1472,7 @@ export async function buildPortalKeyDataPayload({
         isDelivery: deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0,
         isSystemRow: Boolean(oe.is_system_row) || isSystemManagedCommissionOutgoingRow(oe),
         fyVisibility: extractOutgoingFyVisibility(oe),
+        ...(isExpSecOverflow ? extractOutgoingCashSchedule(oe) : {}),
         ...(isExpSecOverflow
           ? {
               isCommissionPhasingRow: isCommPhasingOe,

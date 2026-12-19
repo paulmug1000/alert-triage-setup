@@ -1252,6 +1252,126 @@ export async function loadInitialTaxSetupData({ clientName, masterSheetId }) {
  * Saves confirmed Corporation Tax (Cash!J19 & Cash!J61) and initial VAT payment(s)
  * (VAT!G32:J35 & Cash!B21:E21 / Cash!B63:E63) back to the Client sheet.
  */
+async function syncInitialTaxSetupToTaxBills_({
+  supabase,
+  clientId,
+  clientName,
+  startDate,
+  corpTaxAmount,
+  vatSlots = [],
+  specByKey = new Map(),
+  isTransfersMethod = false,
+}) {
+  if (!supabase || !clientId || !startDate) return;
+  try {
+    const { checkTaxBillsSchemaStatus } = await import("./taxBillsSchemaStatus.js");
+    const tbSchema = await checkTaxBillsSchemaStatus(supabase);
+    if (!tbSchema?.taxBillsTableReady) return;
+
+    const y0StartDate = new Date(startDate.getFullYear() - 1, startDate.getMonth(), 1);
+    const y0EndDate = new Date(startDate.getFullYear(), startDate.getMonth(), 0);
+    const y0DueDate = new Date(startDate.getFullYear(), startDate.getMonth() + 8, 1);
+    const y0StartYm = monthKeyFromDate(y0StartDate);
+    const y0EndYm = monthKeyFromDate(y0EndDate);
+    const y0DueYm = monthKeyFromDate(y0DueDate);
+    const ctPeriodKey = `${y0StartYm}..${y0EndYm}`;
+    const ctVal = round2(parseYear0Number(corpTaxAmount));
+    const modeVal = isTransfersMethod ? "transfers_pot_only" : "standard";
+    const nowIso = new Date().toISOString();
+    const billPayloads = [];
+    const deletePeriodTargets = [];
+
+    if (ctVal !== 0) {
+      billPayloads.push({
+        client_id: clientId,
+        client_name: clientName,
+        tax_type: "corp_tax",
+        period_key: ctPeriodKey,
+        period_start_ym: y0StartYm,
+        period_end_ym: y0EndYm,
+        period_label: `Year 0 (${shortMonthLabel(y0StartDate)} – ${shortMonthLabel(y0EndDate)})`,
+        default_due_ym: y0DueYm,
+        actual_amount: ctVal,
+        modelled_amount_snapshot: ctVal,
+        cashflow_mode: modeVal,
+        payment_schedule:
+          modeVal === "standard"
+            ? [{ id: "inst_1", payment_ym: y0DueYm, amount: ctVal, note: "" }]
+            : [],
+        rebalance_schedule: [],
+        status: "confirmed",
+        source: "Initial setup",
+        reference: "",
+        notes: "",
+        confirmed_by: "Initial setup",
+        confirmed_at: nowIso,
+      });
+    } else {
+      deletePeriodTargets.push({ taxType: "corp_tax", periodKey: ctPeriodKey });
+    }
+
+    for (const slot of vatSlots || []) {
+      const slotKey = String(slot?.slotKey || "").trim().toLowerCase();
+      const authSpec = slotKey ? specByKey.get(slotKey) : null;
+      if (!authSpec?.coveredMonths?.length) continue;
+      const vStartYm = authSpec.coveredMonths[0].monthKey;
+      const vEndYm = authSpec.coveredMonths[2].monthKey;
+      const vDueYm = authSpec.paymentMonthKey;
+      const vPeriodKey = `${vStartYm}..${vEndYm}`;
+      const rawAmt = slot?.amount;
+      if (rawAmt === "" || rawAmt === null || rawAmt === undefined) {
+        deletePeriodTargets.push({ taxType: "vat", periodKey: vPeriodKey });
+        continue;
+      }
+      const vAmt = round2(parseYear0Number(rawAmt));
+      billPayloads.push({
+        client_id: clientId,
+        client_name: clientName,
+        tax_type: "vat",
+        period_key: vPeriodKey,
+        period_start_ym: vStartYm,
+        period_end_ym: vEndYm,
+        period_label: authSpec.periodLabel || `${vStartYm} – ${vEndYm}`,
+        default_due_ym: vDueYm,
+        actual_amount: vAmt,
+        modelled_amount_snapshot: vAmt,
+        cashflow_mode: modeVal,
+        payment_schedule:
+          modeVal === "standard"
+            ? [{ id: "inst_1", payment_ym: vDueYm, amount: vAmt, note: "" }]
+            : [],
+        rebalance_schedule: [],
+        status: "confirmed",
+        source: "Initial setup",
+        reference: "",
+        notes: "",
+        confirmed_by: "Initial setup",
+        confirmed_at: nowIso,
+      });
+    }
+
+    if (deletePeriodTargets.length > 0) {
+      for (const target of deletePeriodTargets) {
+        await supabase
+          .from("pulse_tax_bills")
+          .delete()
+          .eq("client_id", clientId)
+          .eq("tax_type", target.taxType)
+          .eq("period_key", target.periodKey)
+          .in("source", ["Initial setup", "Onboarding setup"]);
+      }
+    }
+
+    if (billPayloads.length > 0) {
+      await supabase
+        .from("pulse_tax_bills")
+        .upsert(billPayloads, { onConflict: "client_id,tax_type,period_key" });
+    }
+  } catch {
+    // Non-fatal: `pulse_cash_adjustments` already persisted
+  }
+}
+
 export async function saveInitialTaxSetupData({
   clientName,
   masterSheetId,
@@ -1511,80 +1631,16 @@ export async function saveInitialTaxSetupData({
       }
     }
     // Best-effort: mirror initial tax estimates into `pulse_tax_bills` when Migration 0044 is active
-    try {
-      const { checkTaxBillsSchemaStatus } = await import("./taxBillsSchemaStatus.js");
-      const tbSchema = await checkTaxBillsSchemaStatus(supabase);
-      if (tbSchema?.taxBillsTableReady && startDate) {
-        const y0StartDate = new Date(startDate.getFullYear() - 1, startDate.getMonth(), 1);
-        const y0EndDate = new Date(startDate.getFullYear(), startDate.getMonth(), 0);
-        const y0DueDate = new Date(startDate.getFullYear(), startDate.getMonth() + 8, 1);
-        const y0StartYm = monthKeyFromDate(y0StartDate);
-        const y0EndYm = monthKeyFromDate(y0EndDate);
-        const y0DueYm = monthKeyFromDate(y0DueDate);
-        const ctVal = round2(parseYear0Number(corpTaxAmount));
-        const modeVal = isTransfersMethod ? "transfers_pot_only" : "standard";
-        const nowIso = new Date().toISOString();
-        const billPayloads = [];
-        if (ctVal !== 0) {
-          billPayloads.push({
-            client_id: sbCtx.clientId,
-            client_name: resolvedClientName,
-            tax_type: "corp_tax",
-            period_key: `${y0StartYm}..${y0EndYm}`,
-            period_start_ym: y0StartYm,
-            period_end_ym: y0EndYm,
-            period_label: `Year 0 (${shortMonthLabel(y0StartDate)} – ${shortMonthLabel(y0EndDate)})`,
-            default_due_ym: y0DueYm,
-            actual_amount: ctVal,
-            modelled_amount_snapshot: ctVal,
-            cashflow_mode: modeVal,
-            payment_schedule: modeVal === "standard" ? [{ id: "inst_1", payment_ym: y0DueYm, amount: ctVal, note: "" }] : [],
-            rebalance_schedule: [],
-            status: "confirmed",
-            source: "Initial setup",
-            reference: "",
-            notes: "",
-            confirmed_by: "Initial setup",
-            confirmed_at: nowIso,
-          });
-        }
-        for (const slot of vatSlots || []) {
-          const slotKey = String(slot?.slotKey || "").trim().toLowerCase();
-          const authSpec = slotKey ? specByKey.get(slotKey) : null;
-          if (!authSpec?.coveredMonths?.length) continue;
-          const vStartYm = authSpec.coveredMonths[0].monthKey;
-          const vEndYm = authSpec.coveredMonths[2].monthKey;
-          const vDueYm = authSpec.paymentMonthKey;
-          const vAmt = round2(parseYear0Number(slot.amount));
-          billPayloads.push({
-            client_id: sbCtx.clientId,
-            client_name: resolvedClientName,
-            tax_type: "vat",
-            period_key: `${vStartYm}..${vEndYm}`,
-            period_start_ym: vStartYm,
-            period_end_ym: vEndYm,
-            period_label: authSpec.periodLabel || `${vStartYm} – ${vEndYm}`,
-            default_due_ym: vDueYm,
-            actual_amount: vAmt,
-            modelled_amount_snapshot: vAmt,
-            cashflow_mode: modeVal,
-            payment_schedule: modeVal === "standard" ? [{ id: "inst_1", payment_ym: vDueYm, amount: vAmt, note: "" }] : [],
-            rebalance_schedule: [],
-            status: "confirmed",
-            source: "Initial setup",
-            reference: "",
-            notes: "",
-            confirmed_by: "Initial setup",
-            confirmed_at: nowIso,
-          });
-        }
-        if (billPayloads.length > 0) {
-          await supabase
-            .from("pulse_tax_bills")
-            .upsert(billPayloads, { onConflict: "client_id,tax_type,period_key" });
-        }
-      }
-    } catch { }
+    await syncInitialTaxSetupToTaxBills_({
+      supabase,
+      clientId: sbCtx.clientId,
+      clientName: resolvedClientName,
+      startDate,
+      corpTaxAmount,
+      vatSlots,
+      specByKey,
+      isTransfersMethod,
+    });
     await invalidatePmaClientCache(cleanClientId, cleanMasterId, ["cash", "views", "dashboard", "all"]).catch(() => {});
     await logPmaActivity(null, {
       clientName: resolvedClientName,
@@ -1676,6 +1732,19 @@ export async function saveInitialTaxSetupData({
     spreadsheetId: cleanClientId || cleanMasterId,
   }).catch(() => null);
   const flushTargetClient = flushCtx?.clientName || clientName || "";
+  if (flushCtx?.clientId && isSupabaseConfigured()) {
+    const sbFallback = getSupabaseAdmin();
+    await syncInitialTaxSetupToTaxBills_({
+      supabase: sbFallback,
+      clientId: flushCtx.clientId,
+      clientName: flushTargetClient,
+      startDate,
+      corpTaxAmount,
+      vatSlots,
+      specByKey,
+      isTransfersMethod: String(svr[3]?.values?.[0]?.[0] || "").toLowerCase().includes("transfer"),
+    });
+  }
   if (flushTargetClient) {
     await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, flushTargetClient).catch(() => {});
   }

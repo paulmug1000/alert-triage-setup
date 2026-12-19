@@ -8,6 +8,7 @@ import Spinner from "./Spinner";
 import { stripCurrency, parseSheetDate, toSheetDateFormat, calculatePaymentDate, validateDateRange, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useAuth } from "../hooks/useAuth";
 import DateInput from "./DateInput";
+import { useCustomerPaymentStatsHint } from "../utils/useCustomerPaymentStatsHint";
 
 export default function InvoicesNewJobModal({
   newJobData,
@@ -125,6 +126,12 @@ export default function InvoicesNewJobModal({
   const [daysToPay, setDaysToPay] = useState(() =>
     initialDraft?.daysToPay !== undefined && initialDraft?.daysToPay !== null ? initialDraft.daysToPay : calculatedDays
   );
+  const { stat: customerPayStat } = useCustomerPaymentStatsHint({
+    enabled: Boolean(invoicesClient?.clientId || invoicesClient?.clientName),
+    clientId: invoicesClient?.clientId || "",
+    clientName: invoicesClient?.clientName || "",
+    customerName: inv?.contact || inv?.customer || "",
+  });
   const [clientDefaultDays, setClientDefaultDays] = useState(defaultDaysFallback);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -526,6 +533,31 @@ export default function InvoicesNewJobModal({
             {calculatePaymentDate(inv.sentDate, daysToPay) && (
               <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px" }}>
                 Payment date: <strong style={{ color: "#0f172a", fontWeight: "600" }}>{calculatePaymentDate(inv.sentDate, daysToPay)}</strong>
+              </div>
+            )}
+            {customerPayStat && customerPayStat.sampleCount >= 2 && (
+              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                <span>
+                  Typical payment: {customerPayStat.medianDaysToPay} days (75th pct {customerPayStat.p75DaysToPay}d · {customerPayStat.sampleCount} paid invoices)
+                </span>
+                {String(daysToPay) !== String(customerPayStat.medianDaysToPay) && (
+                  <button
+                    type="button"
+                    onClick={() => setDaysToPay(String(customerPayStat.medianDaysToPay))}
+                    style={{
+                      background: "#f1f5f9",
+                      border: "1px solid #cbd5e1",
+                      borderRadius: "4px",
+                      padding: "1px 6px",
+                      fontSize: "10.5px",
+                      fontWeight: 600,
+                      color: "#0047AB",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Use {customerPayStat.medianDaysToPay}d
+                  </button>
+                )}
               </div>
             )}
           </div>

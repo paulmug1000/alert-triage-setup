@@ -31,6 +31,7 @@ import {
   isContractorCategoryHeader,
   resolveContractorCategoryName,
 } from "../utils/contractorCategoriesHelpers.js";
+import { extractOutgoingFyVisibility } from "../utils/outgoingFyVisibilityHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -278,15 +279,15 @@ function extractOutgoingsAndMonthlyContractors(inputsBundle, tki, reconRows = []
     reconciledYmSet.add(`${yy < 50 ? 2000 + yy : 1900 + yy}-${mm}`);
   }
 
-  // Build available 36-month list in calendar order
-  const availableContractorMonths = [];
+  // Build available 36-month list in calendar order and annotate with fyIndex / fyLabel
+  const rawContractorMonths = [];
   const seenYms = new Set();
   if (colToYm.size > 0) {
     const sortedEntries = Array.from(colToYm.entries()).sort((a, b) => a[0] - b[0]);
     for (const [, ym] of sortedEntries) {
       if (!/^\d{4}-\d{2}$/.test(ym) || seenYms.has(ym)) continue;
       seenYms.add(ym);
-      availableContractorMonths.push({
+      rawContractorMonths.push({
         ym,
         label: formatYmLabel(ym),
         isReconciled: reconciledYmSet.has(ym),
@@ -297,10 +298,26 @@ function extractOutgoingsAndMonthlyContractors(inputsBundle, tki, reconRows = []
     for (const m of cal?.months || []) {
       if (!m?.ym || seenYms.has(m.ym)) continue;
       seenYms.add(m.ym);
-      availableContractorMonths.push({
+      rawContractorMonths.push({
         ym: m.ym,
         label: m.label || formatYmLabel(m.ym),
         isReconciled: reconciledYmSet.has(m.ym),
+      });
+    }
+  }
+
+  const availableContractorMonths = [];
+  for (let i = 0; i < rawContractorMonths.length; i += 12) {
+    const band = rawContractorMonths.slice(i, i + 12);
+    const fyIndex = Math.floor(i / 12) + 1;
+    const lastYm = band[band.length - 1]?.ym || "";
+    const fyMatch = String(lastYm).match(/^(\d{4})-/);
+    const fyLabel = fyMatch ? `FY${fyMatch[1].slice(-2)}` : `FY${fyIndex}`;
+    for (const m of band) {
+      availableContractorMonths.push({
+        ...m,
+        fyIndex,
+        fyLabel,
       });
     }
   }
@@ -346,11 +363,30 @@ function extractOutgoingsAndMonthlyContractors(inputsBundle, tki, reconRows = []
     const cName = String(it.name || it.raw_scalars?.["0"] || "").trim();
     if (!cName) continue;
 
+    const amountsByYm = Object.create(null);
+    if (it.monthly_amounts && typeof it.monthly_amounts === "object") {
+      for (const [colKey, rawVal] of Object.entries(it.monthly_amounts)) {
+        const ym = colToYm.get(Number(colKey));
+        if (ym && rawVal !== "" && rawVal !== null && rawVal !== undefined) {
+          amountsByYm[ym] = round2(parseNum(rawVal, 0));
+        }
+      }
+    }
+    if (it.monthly_ym_amounts && typeof it.monthly_ym_amounts === "object") {
+      for (const [ym, rawVal] of Object.entries(it.monthly_ym_amounts)) {
+        if (/^\d{4}-\d{2}$/.test(ym) && rawVal !== "" && rawVal !== null && rawVal !== undefined) {
+          amountsByYm[ym] = round2(parseNum(rawVal, 0));
+        }
+      }
+    }
+
     contractorItemsMap.set(it.id || `row:${rowNum}`, {
       outgoingItemUuid: it.id || "",
       name: cName,
       categoryName: resolveContractorCategoryName(it),
       vat: String(it.vat_applicable ?? it.vat_yn ?? it.raw_scalars?.["1"] ?? "Yes").trim() || "Yes",
+      fyVisibility: extractOutgoingFyVisibility(it),
+      amountsByYm,
       blocksByYm: Object.create(null),
     });
 
@@ -423,6 +459,18 @@ function extractOutgoingsAndMonthlyContractors(inputsBundle, tki, reconRows = []
             paidDate: String(ce.payment_date ?? ce.paid_date ?? "").trim(),
           },
         ];
+      }
+    }
+  }
+
+  for (const entry of contractorItemsMap.values()) {
+    for (const [ym, blks] of Object.entries(entry.blocksByYm)) {
+      if (
+        !Object.prototype.hasOwnProperty.call(entry.amountsByYm, ym) &&
+        Array.isArray(blks) &&
+        blks.length > 0
+      ) {
+        entry.amountsByYm[ym] = round2(blks.reduce((s, b) => s + parseNum(b?.amount, 0), 0));
       }
     }
   }
@@ -537,6 +585,66 @@ export async function buildPortalDirectCostsPayload({
     const kd = await buildPortalKeyDataPayload({ sheets, clientSheetId, clientName });
     confirmedJobs = kd?.jobs?.confirmed || [];
     pipelineJobs = kd?.jobs?.pipeline || [];
+
+    if (kd?.outgoings) {
+      const monthYmsMap = kd.outgoings.monthYms || {};
+      const headersMap = kd.outgoings.headers || {};
+      const recsMap = kd.outgoings.reconciledMonths || {};
+      const fyLabelsMap = kd.outgoings.fyLabels || {};
+      const sortedYears = Object.keys(monthYmsMap)
+        .map((k) => Number(k))
+        .filter((n) => Number.isInteger(n) && n >= 1)
+        .sort((a, b) => a - b);
+
+      const seenFallbackYms = new Set();
+      const fallbackMonths = [];
+      for (const yr of sortedYears) {
+        const yms = Array.isArray(monthYmsMap[yr]) ? monthYmsMap[yr] : [];
+        const hdrs = Array.isArray(headersMap[yr]) ? headersMap[yr] : [];
+        const recs = Array.isArray(recsMap[yr]) ? recsMap[yr] : [];
+        const lastYm = yms[yms.length - 1] || "";
+        const fyMatch = String(lastYm).match(/^(\d{4})-/);
+        const fyLabel = fyLabelsMap[yr] || (fyMatch ? `FY${fyMatch[1].slice(-2)}` : `FY${yr}`);
+        yms.forEach((ym, idx) => {
+          if (!/^\d{4}-\d{2}$/.test(String(ym || "")) || seenFallbackYms.has(ym)) return;
+          seenFallbackYms.add(ym);
+          fallbackMonths.push({
+            ym,
+            label: hdrs[idx] || formatYmLabel(ym),
+            isReconciled: Boolean(recs[idx]),
+            fyIndex: yr,
+            fyLabel,
+          });
+        });
+      }
+      availableContractorMonths = fallbackMonths;
+
+      const rawContractors = Array.isArray(kd.outgoings.contractors) ? kd.outgoings.contractors : [];
+      monthlyContractors = rawContractors
+        .filter((c) => c && !isContractorCategoryHeader(c) && String(c.name || "").trim())
+        .map((c) => {
+          const amountsByYm = Object.create(null);
+          for (const yr of sortedYears) {
+            const yms = Array.isArray(monthYmsMap[yr]) ? monthYmsMap[yr] : [];
+            const rawVals = c.rawAllocations?.[yr] || c.allocations?.[yr] || [];
+            yms.forEach((ym, idx) => {
+              if (!/^\d{4}-\d{2}$/.test(String(ym || ""))) return;
+              if (rawVals[idx] !== undefined && rawVals[idx] !== null && rawVals[idx] !== "") {
+                amountsByYm[ym] = round2(parseNum(rawVals[idx], 0));
+              }
+            });
+          }
+          return {
+            outgoingItemUuid: c.outgoingItemUuid || "",
+            name: String(c.name || "").trim(),
+            categoryName: resolveContractorCategoryName(c),
+            vat: String(c.vat || "Yes").trim() || "Yes",
+            fyVisibility: c.fyVisibility || null,
+            amountsByYm,
+            blocksByYm: Object.create(null),
+          };
+        });
+    }
   }
 
   const accountingTool = String(tki?.accounting_tool || "None").trim() || "None";
@@ -583,7 +691,7 @@ export async function buildPortalDirectCostsPayload({
   }
 
   return {
-    _schemaV: 1,
+    _schemaV: 2,
     _cachedAt: new Date().toISOString(),
     mode,
     directCostsMode,

@@ -1214,6 +1214,11 @@ export function computeVat({
     let r5Calc = 0;
     let r19Calc = 0;
     for (const re of expList) {
+      if (re.hasCustomCashOrVat && Array.isArray(re.accrualVat) && Array.isArray(re.cashVat)) {
+        r5Calc += toNumOrZero(re.accrualVat[m]);
+        r19Calc += toNumOrZero(re.cashVat[m]);
+        continue;
+      }
       const rate = re.vatYes ? vatRate : 0;
       if (rate === 0) continue;
       if (re.invTiming === "Curr") r5Calc += re.vals[m] * rate;

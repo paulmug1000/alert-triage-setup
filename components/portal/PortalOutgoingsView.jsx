@@ -30,6 +30,7 @@ import {
   CopyExpensesModal,
   EditExpenseCategoryModal,
 } from "../expenses/ExpensesRoleExtensions";
+import { getExpenseCashTimingBadge } from "../expenses/CashTimingVatSection";
 import {
   normalizeExpensesPayload,
   adaptPortalOutgoingsToExpensesData,
@@ -2957,18 +2958,33 @@ export default function PortalOutgoingsView({
 
   const availableContractorMonthsForModal = useMemo(() => {
     if (category !== "contractors" || !outgoingsData) return [];
-    const yms = outgoingsData?.monthYms?.[selectedYear] || [];
-    const hdrs = monthHeaders || [];
-    const recs = outgoingsData?.reconciledMonths?.[selectedYear] || [];
-    return yms
-      .map((ym, idx) => ({
-        periodYm: ym,
-        ym,
-        monthLabel: hdrs[idx] || ym,
-        label: hdrs[idx] || ym,
-        isReconciled: Boolean(recs[idx]),
-      }))
-      .filter((m) => m.periodYm);
+    const monthYmsMap = outgoingsData?.monthYms || {};
+    const sortedYears = Object.keys(monthYmsMap)
+      .map((k) => Number(k))
+      .filter((n) => Number.isInteger(n) && n >= 1)
+      .sort((a, b) => a - b);
+    const seen = new Set();
+    const out = [];
+    for (const yr of sortedYears) {
+      const yms = Array.isArray(monthYmsMap[yr]) ? monthYmsMap[yr] : [];
+      const hdrs = outgoingsData?.headers?.[yr] || (yr === selectedYear ? monthHeaders || [] : []);
+      const recs = outgoingsData?.reconciledMonths?.[yr] || [];
+      const fyLabel = outgoingsData?.fyLabels?.[yr] || "";
+      yms.forEach((ym, idx) => {
+        if (!ym || seen.has(ym)) return;
+        seen.add(ym);
+        out.push({
+          periodYm: ym,
+          ym,
+          monthLabel: hdrs[idx] || ym,
+          label: hdrs[idx] || ym,
+          isReconciled: Boolean(recs[idx]),
+          fyIndex: yr,
+          fyLabel,
+        });
+      });
+    }
+    return out;
   }, [category, outgoingsData, selectedYear, monthHeaders]);
 
   const executePlacementWithMode = useCallback(
@@ -4125,6 +4141,29 @@ export default function PortalOutgoingsView({
                           ) : (
                             <span style={{ overflow: "hidden", textOverflow: "ellipsis", color: isUnusedRow ? "#64748b" : undefined }}>{item.name}</span>
                           )}
+                          {category === "expenses" && !isEditing && !item._commissionBadgeLabel && (() => {
+                            const cashBadge = getExpenseCashTimingBadge(item);
+                            if (!cashBadge) return null;
+                            return (
+                              <span
+                                onClick={!isReadOnly && !item.isSystemRow ? () => setEditingExpenseCategory(item) : undefined}
+                                title="Custom cashflow payment timing or effective VAT rate"
+                                style={{
+                                  fontSize: "9.5px",
+                                  fontWeight: 600,
+                                  color: "#0369a1",
+                                  background: "#f0f9ff",
+                                  border: "1px solid #bae6fd",
+                                  borderRadius: "999px",
+                                  padding: "0px 6px",
+                                  flexShrink: 0,
+                                  cursor: !isReadOnly && !item.isSystemRow ? "pointer" : "default",
+                                }}
+                              >
+                                {cashBadge}
+                              </span>
+                            );
+                          })()}
                           {category === "expenses" && !isEditing && item._commissionBadgeLabel && (
                             <span
                               title={
@@ -7823,6 +7862,7 @@ export default function PortalOutgoingsView({
           item={editingExpenseCategory}
           clientId={clientId}
           clientName={clientName}
+          fyStartYm={activeFyStartYm}
           isSysAdmin={isSysAdmin}
           onClose={() => setEditingExpenseCategory(null)}
           onSaved={(updated) => {
@@ -7838,6 +7878,9 @@ export default function PortalOutgoingsView({
                     vat: updated.vat,
                     deliveryPct: updated.deliveryPct,
                     isDelivery: updated.isDelivery,
+                    cashScheduleMode: updated.cashScheduleMode,
+                    cashScheduleConfig: updated.cashScheduleConfig,
+                    effectiveVatRate: updated.effectiveVatRate,
                   },
                 }));
               }

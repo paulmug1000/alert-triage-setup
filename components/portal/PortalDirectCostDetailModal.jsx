@@ -6,6 +6,7 @@ import DeferredSearchInput from "../DeferredSearchInput";
 import PlaceholderPill, { generatePlaceholderExpenseId, isAutoPlaceholder } from "../PlaceholderPill";
 import PlaceholderChoiceModal from "../PlaceholderChoiceModal";
 import { ExpenseDetailsContent } from "../ExpenseDetailsModal";
+import MonthlyContractorCostsGrid from "../inbox/MonthlyContractorCostsGrid";
 import AddContractorModal from "./AddContractorModal";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
@@ -140,6 +141,7 @@ export default function PortalDirectCostDetailModal({
   const [selectedContractorUuid, setSelectedContractorUuid] = useState("");
   const [selectedContractorYm, setSelectedContractorYm] = useState("");
   const [contractorReplaceMode, setContractorReplaceMode] = useState("replace"); // "replace" | "append"
+  const [showContractorCostsGrid, setShowContractorCostsGrid] = useState(false);
   const [showAddContractorModal, setShowAddContractorModal] = useState(false);
 
   // Inline edit state for Days to pay & manual/placeholder expense slots
@@ -170,6 +172,7 @@ export default function PortalDirectCostDetailModal({
     setRemoveConfirmJob(null);
     setDeleteConfirmJob(null);
     setShowContractorPicker(false);
+    setShowContractorCostsGrid(false);
     setIsEditingDaysToPay(false);
     setIsEditingSlot(false);
     setActionError("");
@@ -212,6 +215,7 @@ export default function PortalDirectCostDetailModal({
     setPickerMode(null);
     setOverrunPrompt(null);
     setActionError("");
+    setShowContractorCostsGrid(false);
     setShowContractorPicker(true);
   }, [selectableMonthlyContractors, availableContractorMonths, item, isAdmin]);
 
@@ -977,8 +981,8 @@ export default function PortalDirectCostDetailModal({
         style={{
           background: "#ffffff",
           borderRadius: "12px",
-          width: mobileViewport ? "100%" : "min(96vw, 860px)",
-          maxWidth: mobileViewport ? "100%" : "860px",
+          width: mobileViewport ? "100%" : showContractorPicker && showContractorCostsGrid ? "min(96vw, 1160px)" : "min(96vw, 860px)",
+          maxWidth: mobileViewport ? "100%" : showContractorPicker && showContractorCostsGrid ? "1160px" : "860px",
           maxHeight: mobileViewport ? "100%" : "min(92dvh, calc(100vh - 32px))",
           display: "flex",
           flexDirection: "column",
@@ -1552,24 +1556,57 @@ export default function PortalDirectCostDetailModal({
                 gap: "12px",
               }}
             >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                 <span style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>
                   Assign to monthly contractor
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setShowContractorPicker(false)}
-                  style={{
-                    background: "none",
-                    border: "none",
-                    color: "#64748b",
-                    fontSize: "12px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
-                >
-                  Cancel
-                </button>
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    data-testid="detail-toggle-view-monthly-costs"
+                    aria-expanded={showContractorCostsGrid}
+                    onClick={() => setShowContractorCostsGrid((v) => !v)}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "5px",
+                      padding: "4px 9px",
+                      borderRadius: "6px",
+                      border: "1px solid #0047AB",
+                      background: showContractorCostsGrid ? "#0047AB" : "#ffffff",
+                      color: showContractorCostsGrid ? "#ffffff" : "#0047AB",
+                      fontSize: "11.5px",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                      <line x1="3" y1="9" x2="21" y2="9" />
+                      <line x1="3" y1="15" x2="21" y2="15" />
+                      <line x1="9" y1="3" x2="9" y2="21" />
+                      <line x1="15" y1="3" x2="15" y2="21" />
+                    </svg>
+                    <span>{showContractorCostsGrid ? "Hide monthly costs" : "View monthly costs"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowContractorCostsGrid(false);
+                      setShowContractorPicker(false);
+                    }}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      color: "#64748b",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
               </div>
 
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "10px" }}>
@@ -1666,6 +1703,25 @@ export default function PortalDirectCostDetailModal({
                   </select>
                 </div>
               </div>
+
+              {showContractorCostsGrid && (
+                <MonthlyContractorCostsGrid
+                  monthlyContractors={selectableMonthlyContractors}
+                  availableContractorMonths={availableContractorMonths}
+                  selectedContractorId={selectedContractorUuid}
+                  selectedYm={selectedContractorYm}
+                  supplierHint={item?.supplier || item?.displayDescription || ""}
+                  currencySymbol={currencySymbol}
+                  thousandsSeparator={thousandsSeparator}
+                  canSelectReconciled={effectiveSysAdmin}
+                  onSelectContractor={setSelectedContractorUuid}
+                  onSelectMonth={setSelectedContractorYm}
+                  onSelectCell={(cId, ym) => {
+                    setSelectedContractorUuid(cId);
+                    setSelectedContractorYm(ym);
+                  }}
+                />
+              )}
 
               {selectedMonthHasPlaceholder && (
                 <div

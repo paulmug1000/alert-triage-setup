@@ -69,7 +69,7 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: DIRECT_COSTS_CACHE_TTL_SECS,
       redisTtlSecs: DIRECT_COSTS_REDIS_TTL_SECS,
-      isValidPayload: (p) => Boolean(p && p._schemaV === 1 && Array.isArray(p.items)),
+      isValidPayload: (p) => Boolean(p && p._schemaV === 2 && Array.isArray(p.items)),
       fetchFreshFn: () =>
         buildPortalDirectCostsPayload({
           sheets,

@@ -817,6 +817,7 @@ export const PROACTIVE_TYPE_LABELS = {
   unlinked_commission_payee: "Unlinked commission payee",
   commission_payable_on_payment: "Commission now payable",
   stale_cash_recon_carryover: "Cleared cash recon carry-over",
+  unconfigured_initial_tax_placeholder: "Unconfigured initial tax estimate",
 };
 
 export const KNOWN_PROACTIVE_ALERT_TYPES = new Set(Object.keys(PROACTIVE_TYPE_LABELS));
@@ -2844,6 +2845,12 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
       return allCleared
         ? `Reconciled carry-over ready to retire (${catLbl}${ym ? `, ${ym}` : ""})`
         : `Part-reconciled carry-over review (${catLbl}${ym ? `, ${ym}` : ""})`;
+    }
+    case "unconfigured_initial_tax_placeholder": {
+      const kinds = Array.isArray(m.taxKinds) && m.taxKinds.length > 0
+        ? m.taxKinds.join(" and ")
+        : "tax";
+      return `Initial ${kinds} estimate still unconfigured`;
     }
     default:
       return isAdmin ? (alert.heading || "Proactive alert") : sanitizeSpreadsheetTerms(alert.heading || "Proactive alert");
@@ -6252,6 +6259,7 @@ const ACTION_REQUIRED_ALERT_TYPES = new Set([
   "unmapped_pl_category",
   "unlinked_commission_payee",
   "commission_payable_on_payment",
+  "unconfigured_initial_tax_placeholder",
   "invoiceDashboardDiscr",
   "contractorsDashboardDiscr",
   "passThroughDashboardDiscr",

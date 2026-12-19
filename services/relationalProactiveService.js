@@ -68,6 +68,7 @@ import {
   checkUnlinkedCommissionPayees_,
   checkPayableCommissionsOnClientPayment_,
   checkStaleCashReconCarryovers_,
+  checkUnconfiguredInitialTaxPlaceholders_,
   deduplicateProactiveJobAlerts_,
 } from "./proactiveChecks.js";
 import { hasActiveCrmIntegration, isActiveClientRow, isPlaceholderInvoice, isPlaceholderExpense } from "../utils/helpers.js";
@@ -1533,6 +1534,7 @@ export async function runRelationalProactiveChecksForClient(
     checkUnlinkedCommissionPayees_(ctx?.clientId, clientName),
     checkPayableCommissionsOnClientPayment_(ctx?.clientId, clientName),
     checkStaleCashReconCarryovers_(ctx?.clientId, clientName),
+    checkUnconfiguredInitialTaxPlaceholders_({ clientId: ctx?.clientId, clientName }),
   ]);
 
   const rawStandardAlerts = [
@@ -1733,6 +1735,7 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
     checkUnlinkedCommissionPayees_(ctx?.clientId, clientName),
     checkPayableCommissionsOnClientPayment_(ctx?.clientId, clientName),
     checkStaleCashReconCarryovers_(ctx?.clientId, clientName),
+    checkUnconfiguredInitialTaxPlaceholders_({ clientId: ctx?.clientId, clientName }),
   ]);
 
   const filtered = deduplicateProactiveJobAlerts_(results.flat());

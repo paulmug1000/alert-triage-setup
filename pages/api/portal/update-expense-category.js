@@ -47,6 +47,9 @@ export default async function handler(req, res) {
     category,
     vat,
     deliveryPct,
+    cashScheduleMode,
+    cashScheduleConfig,
+    effectiveVatRate,
   } = req.body || {};
 
   const cleanUuid = String(outgoingItemUuid || "").trim();
@@ -115,6 +118,9 @@ export default async function handler(req, res) {
       category: cleanCategory,
       vat: cleanVat,
       deliveryPct: cleanDeliveryPct,
+      ...(cashScheduleMode !== undefined ? { cashScheduleMode } : {}),
+      ...(cashScheduleConfig !== undefined ? { cashScheduleConfig } : {}),
+      ...(effectiveVatRate !== undefined ? { effectiveVatRate } : {}),
       userEmail: sessionUser.email || "",
     });
 

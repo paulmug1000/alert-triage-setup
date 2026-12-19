@@ -1,0 +1,376 @@
+/**
+ * ============================================================================
+ * CUSTOMER PAYMENT-BEHAVIOUR STATS & UNSCHEDULED JOBS WARNING SERVICE
+ * (`services/customerPaymentStatsService.js`)
+ * ============================================================================
+ * Phase 3.3 of the Cashflow Forecasting overhaul:
+ *   1. Aggregates settled sales invoices (`accounting_invoices`,
+ *      `record_kind = 'invoice'`, `status = 'PAID'`, trailing 18 months) per
+ *      normalized `contact_name` to compute median/p75 days to pay and
+ *      contractual slippage.
+ *   2. Identifies active Confirmed / Pipeline jobs with unscheduled billable
+ *      revenue excluded from cashflow timing due to missing start or end dates
+ *      (excluding valid `no_end_date` open-ended retainers that have a start date).
+ *
+ * Strictly server-only (`AGENTS.md` Rules 13, 15). Always paginates high-volume
+ * tables via `fetchAllPagedRows`.
+ * ============================================================================
+ */
+
+import { fetchAllPagedRows } from "./supabaseClient.js";
+
+if (typeof window !== "undefined") {
+  throw new Error(
+    "SECURITY VIOLATION: services/customerPaymentStatsService.js must never run in browser code."
+  );
+}
+
+const STATS_CACHE_TTL_MS = 60_000;
+const _statsCache = new Map();
+const MS_PER_DAY = 86_400_000;
+
+export function invalidateCustomerPaymentStatsCache(clientId = "") {
+  if (!clientId) {
+    _statsCache.clear();
+    return;
+  }
+  _statsCache.delete(String(clientId));
+}
+
+export function normalizeCustomerStatsKey(name) {
+  return String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\b(?:limited|ltd|llp|plc|inc|corp|co)\.?$/i, "")
+    .replace(/[.,;:!?'"()]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseIsoDateUtcMs(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return NaN;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (iso) {
+    const y = Number(iso[1]);
+    const mo = Number(iso[2]);
+    const d = Number(iso[3]);
+    if (y >= 1990 && y <= 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      return Date.UTC(y, mo - 1, d);
+    }
+    return NaN;
+  }
+  const uk = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
+  if (uk) {
+    const d = Number(uk[1]);
+    const mo = Number(uk[2]);
+    const y = Number(uk[3]);
+    if (y >= 1990 && y <= 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      return Date.UTC(y, mo - 1, d);
+    }
+    return NaN;
+  }
+  const parsed = Date.parse(s);
+  return Number.isFinite(parsed) ? parsed : NaN;
+}
+
+function percentileSorted(sorted, p) {
+  if (!sorted.length) return 0;
+  if (sorted.length === 1) return sorted[0];
+  const idx = (sorted.length - 1) * p;
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo];
+  const weight = idx - lo;
+  return sorted[lo] * (1 - weight) + sorted[hi] * weight;
+}
+
+function round1(n) {
+  return Math.round((Number(n) || 0) * 10) / 10;
+}
+
+function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+/**
+ * Pure aggregator over invoice rows — safe for deterministic unit testing.
+ */
+export function aggregateCustomerPaymentStats(
+  invoiceRows = [],
+  { referenceDate = new Date(), lookbackMonths = 18 } = {}
+) {
+  const refMs =
+    referenceDate instanceof Date && !Number.isNaN(referenceDate.getTime())
+      ? referenceDate.getTime()
+      : Date.now();
+  const refDate = new Date(refMs);
+  const cutoffDate = new Date(
+    Date.UTC(refDate.getUTCFullYear(), refDate.getUTCMonth() - Math.max(1, Number(lookbackMonths) || 18), refDate.getUTCDate())
+  );
+  const cutoffMs = cutoffDate.getTime();
+
+  const buckets = new Map();
+
+  for (const row of invoiceRows || []) {
+    if (!row || typeof row !== "object") continue;
+    const status = String(row.status || "").trim().toUpperCase();
+    if (status !== "PAID") continue;
+    const invType = String(row.invoice_type || "ACCREC").trim().toUpperCase();
+    if (invType === "ACCPAY") continue;
+    const recKind = String(row.record_kind || "invoice").trim().toLowerCase();
+    if (recKind && recKind !== "invoice") continue;
+    const total = Number(row.total);
+    if (!Number.isFinite(total) || total <= 0) continue;
+
+    const displayContact = String(row.contact_name || "").trim();
+    const key = normalizeCustomerStatsKey(displayContact);
+    if (!key) continue;
+
+    const issueMs = parseIsoDateUtcMs(row.issue_date);
+    const paidMs = parseIsoDateUtcMs(row.fully_paid_date);
+    if (!Number.isFinite(issueMs) || !Number.isFinite(paidMs)) continue;
+    if (issueMs < cutoffMs) continue;
+
+    const actualDays = Math.round((paidMs - issueMs) / MS_PER_DAY);
+    if (!Number.isFinite(actualDays) || actualDays < 0 || actualDays > 365) continue;
+
+    let entry = buckets.get(key);
+    if (!entry) {
+      entry = {
+        customerName: displayContact,
+        actualDaysList: [],
+        contractualDaysList: [],
+        slippageList: [],
+      };
+      buckets.set(key, entry);
+    }
+    entry.actualDaysList.push(actualDays);
+
+    const dueMs = parseIsoDateUtcMs(row.due_date);
+    if (Number.isFinite(dueMs)) {
+      const contractualDays = Math.round((dueMs - issueMs) / MS_PER_DAY);
+      if (contractualDays >= 0 && contractualDays <= 365) {
+        entry.contractualDaysList.push(contractualDays);
+        entry.slippageList.push(actualDays - contractualDays);
+      }
+    }
+  }
+
+  const out = Object.create(null);
+  for (const [key, entry] of buckets.entries()) {
+    const sorted = [...entry.actualDaysList].sort((a, b) => a - b);
+    const sampleCount = sorted.length;
+    const medianDaysToPay = Math.round(percentileSorted(sorted, 0.5));
+    const p75DaysToPay = Math.round(percentileSorted(sorted, 0.75));
+    const contractualAvgDays =
+      entry.contractualDaysList.length > 0
+        ? Math.round(
+            entry.contractualDaysList.reduce((acc, v) => acc + v, 0) /
+              entry.contractualDaysList.length
+          )
+        : null;
+    const avgSlippageDays =
+      entry.slippageList.length > 0
+        ? round1(
+            entry.slippageList.reduce((acc, v) => acc + v, 0) / entry.slippageList.length
+          )
+        : null;
+
+    out[key] = {
+      key,
+      customerName: entry.customerName,
+      sampleCount,
+      medianDaysToPay,
+      p75DaysToPay,
+      contractualAvgDays,
+      avgSlippageDays,
+    };
+  }
+
+  return out;
+}
+
+/**
+ * Loads per-customer payment stats from `accounting_invoices` (cached 60s).
+ */
+export async function loadClientCustomerPaymentStats(
+  supabase,
+  { clientId, bypassCache = false, referenceDate = new Date(), lookbackMonths = 18 } = {}
+) {
+  const cid = String(clientId || "").trim();
+  if (!supabase || !cid) return Object.create(null);
+
+  const now = Date.now();
+  if (!bypassCache) {
+    const cached = _statsCache.get(cid);
+    if (cached && now - cached.ts < STATS_CACHE_TTL_MS) {
+      return cached.stats;
+    }
+  }
+
+  const res = await fetchAllPagedRows(() =>
+    supabase
+      .from("accounting_invoices")
+      .select("id, contact_name, issue_date, due_date, fully_paid_date, status, invoice_type, record_kind, total")
+      .eq("client_id", cid)
+      .eq("record_kind", "invoice")
+      .order("id", { ascending: true })
+  );
+
+  if (res?.error) {
+    throw new Error(`Failed loading invoice payment history: ${res.error.message}`);
+  }
+
+  const stats = aggregateCustomerPaymentStats(res?.data || [], {
+    referenceDate,
+    lookbackMonths,
+  });
+  _statsCache.set(cid, { ts: now, stats });
+  return stats;
+}
+
+/**
+ * Looks up customer payment stats for a display customer name.
+ */
+export function lookupCustomerPaymentStat(statsByCustomer, customerName) {
+  if (!statsByCustomer || typeof statsByCustomer !== "object") return null;
+  const key = normalizeCustomerStatsKey(customerName);
+  if (!key) return null;
+  return Object.prototype.hasOwnProperty.call(statsByCustomer, key)
+    ? statsByCustomer[key]
+    : null;
+}
+
+/**
+ * Pure detector for active Confirmed & Pipeline jobs with unscheduled billable
+ * revenue missing start or end dates (excluding valid open-ended `no_end_date`
+ * retainers that have a start date).
+ */
+export function computeUnscheduledCashJobsSummary(jobs = [], invoices = []) {
+  const invTotalByJobId = new Map();
+  for (const inv of invoices || []) {
+    if (!inv || !inv.job_id) continue;
+    const isPlaceholder =
+      Boolean(inv.is_placeholder) ||
+      /^PLACE-/i.test(String(inv.invoice_ref || "").trim());
+    if (isPlaceholder) continue;
+    const amt = Number(inv.amount) || 0;
+    if (amt <= 0) continue;
+    invTotalByJobId.set(inv.job_id, (invTotalByJobId.get(inv.job_id) || 0) + amt);
+  }
+
+  let confirmedCount = 0;
+  let pipelineCount = 0;
+  let totalUnscheduledRevenue = 0;
+  const sampleJobs = [];
+
+  for (const job of jobs || []) {
+    if (!job || job.is_hidden === true) continue;
+    const sec = String(job.tab_type || job.section || "").trim().toLowerCase();
+    if (sec !== "confirmed" && sec !== "pipeline") continue;
+    const jobName = String(job.job_name || "").trim();
+    const custName = String(job.customer_name || "").trim();
+    if (!jobName && !custName) continue;
+    if (/^hide$/i.test(custName) || /^hide$/i.test(jobName)) continue;
+
+    if (sec === "pipeline") {
+      const copiedRaw = String(job.copied_to_confirmed || "").trim().toLowerCase();
+      if (copiedRaw === "yes") continue;
+      if (
+        job.likelihood_pct !== null &&
+        job.likelihood_pct !== undefined &&
+        String(job.likelihood_pct).trim() !== "" &&
+        Number(job.likelihood_pct) === 0
+      ) {
+        continue;
+      }
+    }
+
+    const recharged = sec === "confirmed" ? Math.max(0, Number(job.recharged_expenses) || 0) : 0;
+    const billable = Math.max(0, (Number(job.revenue) || 0) + recharged);
+    if (billable <= 0.01) continue;
+
+    const startDate = String(job.start_date || "").trim();
+    const endDate = String(job.end_date || "").trim();
+    const noEndDate = Boolean(job.no_end_date);
+
+    const missingStart = !startDate;
+    const missingEnd = !endDate && !noEndDate;
+    if (!missingStart && !missingEnd) continue;
+
+    const invoiced = invTotalByJobId.get(job.id) || 0;
+    const unscheduledAmt = round2(Math.max(0, billable - invoiced));
+    if (unscheduledAmt <= 0.05) continue;
+
+    if (sec === "confirmed") confirmedCount++;
+    else pipelineCount++;
+    totalUnscheduledRevenue = round2(totalUnscheduledRevenue + unscheduledAmt);
+
+    if (sampleJobs.length < 10) {
+      sampleJobs.push({
+        jobId: job.id,
+        section: sec,
+        customerName: custName,
+        jobName,
+        missingField: missingStart && missingEnd ? "start and end dates" : missingStart ? "start date" : "end date",
+        unscheduledAmount: unscheduledAmt,
+      });
+    }
+  }
+
+  return {
+    totalCount: confirmedCount + pipelineCount,
+    confirmedCount,
+    pipelineCount,
+    totalUnscheduledRevenue,
+    sampleJobs,
+  };
+}
+
+/**
+ * Loads active Confirmed / Pipeline jobs missing dates that exclude revenue
+ * from cashflow timing. Paginates both `HIGH_VOLUME_TABLES`.
+ */
+export async function loadUnscheduledCashJobsSummary(supabase, clientId) {
+  const cid = String(clientId || "").trim();
+  if (!supabase || !cid) {
+    return {
+      totalCount: 0,
+      confirmedCount: 0,
+      pipelineCount: 0,
+      totalUnscheduledRevenue: 0,
+      sampleJobs: [],
+    };
+  }
+
+  const [jobsRes, invsRes] = await Promise.all([
+    fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_jobs")
+        .select("id, tab_type, customer_name, job_name, revenue, recharged_expenses, start_date, end_date, no_end_date, likelihood_pct, copied_to_confirmed")
+        .eq("client_id", cid)
+        .in("tab_type", ["confirmed", "pipeline"])
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_job_invoices")
+        .select("id, job_id, amount, invoice_ref, is_placeholder")
+        .eq("client_id", cid)
+        .order("id", { ascending: true })
+    ),
+  ]);
+
+  if (jobsRes?.error || invsRes?.error) {
+    return {
+      totalCount: 0,
+      confirmedCount: 0,
+      pipelineCount: 0,
+      totalUnscheduledRevenue: 0,
+      sampleJobs: [],
+    };
+  }
+
+  return computeUnscheduledCashJobsSummary(jobsRes?.data || [], invsRes?.data || []);
+}

@@ -4865,6 +4865,29 @@ export default function AlertSelectionView({
                                       );
                                     })()}
 
+                                    {alert.alertType === "unconfigured_initial_tax_placeholder" && (
+                                      <div style={{ fontSize: "12px", color: "#334155", marginTop: "4px", marginBottom: "6px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                                        <div>{sanitizeSpreadsheetTerms(alert.detail || "Initial onboarding tax placeholder figures are still present in the cashflow forecast.")}</div>
+                                        <div>
+                                          <a
+                                            href="/pma?nav=setup"
+                                            style={{
+                                              display: "inline-block",
+                                              padding: "4px 10px",
+                                              borderRadius: "6px",
+                                              background: "#0047AB",
+                                              color: "#ffffff",
+                                              fontSize: "11.5px",
+                                              fontWeight: 600,
+                                              textDecoration: "none",
+                                            }}
+                                          >
+                                            Open initial tax setup
+                                          </a>
+                                        </div>
+                                      </div>
+                                    )}
+
                                     {!KNOWN_PROACTIVE_TYPES.has(alert.alertType) && (
                                       <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}

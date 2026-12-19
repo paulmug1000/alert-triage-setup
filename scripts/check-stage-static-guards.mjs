@@ -103,6 +103,8 @@ const SERVER_ONLY_IMPORTS = [
   "contractorCategoriesService",
   "outgoingFyVisibilitySchemaStatus",
   "outgoingFyVisibilityService",
+  "outgoingsCashScheduleSchemaStatus",
+  "customerPaymentStatsService",
   "pipelineSnapshotsSchemaStatus",
   "pipelineSnapshotsService",
   "commissionsSchemaStatus",

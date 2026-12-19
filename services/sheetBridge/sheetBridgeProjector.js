@@ -48,6 +48,7 @@ import { buildClientHeaderYmLookups, MONTHLY_48_COLS, SALARIES_SUBCOL_KEYS } fro
 import {
   isCanonicalCashBlueprintFormula,
 } from "../calcEngine/statementsCalc.js";
+import { hasCustomOutgoingCashScheduleOrVat } from "../../utils/outgoingsCashScheduleHelpers.js";
 import { isOverridableJobCostingDefaultFormula_ } from "../formulaOverrideHelper.js";
 import { isJobCostingStyle } from "../../utils/helpers.js";
 import { parseBtbConversationsCell, DEFAULT_BTB_CONVERSATIONS_CELL } from "../../utils/btbTasksHelpers.js";
@@ -249,7 +250,7 @@ export async function projectRelationalTabsForBridge(
   const needPipeJobs = reqSet.has("Pipeline");
   const needJobs = needConfJobs || needPipeJobs;
   const needSalaries = reqSet.has("Salaries");
-  const needOutgoings = reqSet.has("Outgoings") || reqSet.has("OutgNotes");
+  const needOutgoings = reqSet.has("Outgoings") || reqSet.has("OutgNotes") || reqSet.has("Cash");
   const needOutgNotes = reqSet.has("OutgNotes");
   const needNb = reqSet.has("NBtoFind");
   const needBudget = reqSet.has("Budget");
@@ -990,6 +991,33 @@ export async function projectRelationalTabsForBridge(
           finalVals = projected.valuesGrid;
           if (!valuesOnly) finalForms = projected.formulasGrid;
           finalNotes = projected.notesGrid;
+          const hasCustomOutgoingsCash = (inputsBundle.outgoingItems || []).some(
+            (it) => it?.section === "expense" && !it?.is_hidden && hasCustomOutgoingCashScheduleOrVat(it)
+          );
+          if (hasCustomOutgoingsCash) {
+            const overrideMap =
+              finalNotes.__cashStaticOverrideCells && typeof finalNotes.__cashStaticOverrideCells === "object"
+                ? { ...finalNotes.__cashStaticOverrideCells }
+                : {};
+            for (const r0 of [15, 20, 62]) {
+              const rNum = r0 + 1;
+              for (let c0 = 1; c0 <= 36; c0++) {
+                const curF = !valuesOnly ? finalForms?.[r0]?.[c0] : "";
+                const hasCustomFormula =
+                  typeof curF === "string" &&
+                  curF.trim().startsWith("=") &&
+                  !isCanonicalCashBlueprintFormula(curF, rNum);
+                if (hasCustomFormula) continue;
+                overrideMap[`${r0}:${c0}`] = true;
+                if (!valuesOnly) {
+                  while (finalForms.length <= r0) finalForms.push([]);
+                  while (finalForms[r0].length <= c0) finalForms[r0].push("");
+                  finalForms[r0][c0] = finalVals?.[r0]?.[c0] ?? 0;
+                }
+              }
+            }
+            finalNotes.__cashStaticOverrideCells = overrideMap;
+          }
         }
         if (tabName === "Performance" && !valuesOnly) {
           const perfMetaFormulas = finBundle?.config?.tab_meta?.Performance?.formulas_grid;

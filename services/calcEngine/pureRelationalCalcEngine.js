@@ -80,6 +80,7 @@ import {
   computeCash,
   computeYear0,
 } from "./statementsCalc.js";
+import { computeNbToFindCashflowSeries, NB_CASH_METRIC_KEYS } from "./nbCashSeriesCalc.js";
 import { CASH_ROW_TO_SEMANTIC } from "../semanticFormulaService.js";
 import {
   hasAnyBudgetTargetFy,
@@ -2089,6 +2090,16 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     });
   }
 
+  const nbCashResult = computeNbToFindCashflowSeries({
+    fyCalendar,
+    fyCount,
+    tenantKeyInfo,
+    nbToFindResult,
+    outgoingsResult,
+    calcsRollups,
+    performanceResult,
+  });
+
   return {
     fyCalendar,
     bridgeFyCalendar,
@@ -2110,6 +2121,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     gpByPlResult,
     vatResult,
     cashResult,
+    nbCashResult,
     year0Result,
     dagClosureUsed: closure,
     hydratedFromDag: canHydrateDag,
@@ -2874,6 +2886,30 @@ function buildContinuousMetricSeriesRows_({
   if (scopes.has("cashflow")) {
     const cashLabelMap = new Map((inputs?.existingCashRows || []).map((r) => [Number(r.row_index), r.line_label || ""]));
     emitRowSeries("cashflow", result.cashResult?.rows, null, cashLabelMap);
+    const nbSeries = result.nbCashResult?.series;
+    if (nbSeries && result.nbCashResult?.hasAnyNb) {
+      const NB_LABELS = {
+        nb_cash_in: "New business cash incoming",
+        nb_direct_costs_out: "New business direct costs outgoing",
+        nb_making_up_cos_delta: "New business making up cost of sales delta",
+        nb_vat_delta: "New business VAT delta",
+        nb_profit_share_delta: "New business profit share delta",
+        nb_corp_tax_delta: "New business corporation tax delta",
+        nb_net_cash_delta: "New business net cash delta",
+        nb_cumulative_cash_delta: "New business cumulative cash delta",
+      };
+      for (const mk of NB_CASH_METRIC_KEYS) {
+        const arr = nbSeries[mk];
+        if (!Array.isArray(arr)) continue;
+        for (let m = 0; m < fyMonths.length; m++) {
+          const ym = fyMonths[m]?.ym;
+          const v = arr[m];
+          if (ym && Math.abs(toNumOrZero(v)) > 1e-6) {
+            pushCell("cashflow", mk, "", ym, null, NB_LABELS[mk] || mk, v);
+          }
+        }
+      }
+    }
   }
   if (scopes.has("budget")) {
     const CANONICAL_BUDGET_LABELS = {

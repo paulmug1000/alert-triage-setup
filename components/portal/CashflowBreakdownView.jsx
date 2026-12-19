@@ -30,6 +30,7 @@ import {
   matchCaseInsensitiveOption,
 } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
+import { useCustomerPaymentStatsHint, matchCustomerPaymentStat } from "../../utils/useCustomerPaymentStatsHint";
 
 export default function CashflowBreakdownView({
   clientName,
@@ -45,6 +46,10 @@ export default function CashflowBreakdownView({
   const [activeCategory, setActiveCategory] = useState("cashConfInc");
   const { openNotes, getEntitySummary } = usePulseNotes();
   const { openJobModal } = usePortalJobModal();
+  const { statsByCustomer } = useCustomerPaymentStatsHint({
+    enabled: Boolean(clientName && (activeCategory === "cashConfInc" || activeCategory === "cashPipeInc")),
+    clientName: clientName || "",
+  });
 
   const formatMoney = (val) => {
     return universalFormatMoney(val, 2, currencySymbol, thousandsSeparator);
@@ -1618,7 +1623,34 @@ export default function CashflowBreakdownView({
                       ) : (
                         <>
                           <td style={{ padding: "12px 10px", fontWeight: 600, color: "#111827" }}>
-                            {item.client || ""}
+                            <div>{item.client || ""}</div>
+                            {(() => {
+                              const st = matchCustomerPaymentStat(statsByCustomer, item.client);
+                              if (!st || st.sampleCount < 2) return null;
+                              const assumed = Number(item.daysToPay);
+                              const isSlow =
+                                (st.avgSlippageDays !== null && st.avgSlippageDays >= 7) ||
+                                (Number.isFinite(assumed) && st.medianDaysToPay - assumed >= 7);
+                              if (!isSlow) return null;
+                              return (
+                                <span
+                                  title={`Based on ${st.sampleCount} paid invoices (75th pct ${st.p75DaysToPay} days)`}
+                                  style={{
+                                    display: "inline-block",
+                                    marginTop: "2px",
+                                    fontSize: "10px",
+                                    fontWeight: 600,
+                                    color: "#92400e",
+                                    background: "#fffbeb",
+                                    border: "1px solid #fde68a",
+                                    borderRadius: "9999px",
+                                    padding: "1px 6px",
+                                  }}
+                                >
+                                  Typically pays in {st.medianDaysToPay}d
+                                </span>
+                              );
+                            })()}
                           </td>
                           <td style={{ padding: "12px 10px", color: "#475569" }}>
                             {item.jobTarget && openJobModal ? (

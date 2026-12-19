@@ -12,6 +12,8 @@ import {
   extractSourceRechargedRecovery,
   computeBulkCopyPlan,
 } from "./expensesCopyHelpers";
+import CashTimingVatSection from "./CashTimingVatSection";
+import { normalizeEffectiveVatRate } from "../../utils/outgoingsCashScheduleHelpers";
 
 /**
  * Toolbar buttons for Admin & ClientManager expense bulk operations.
@@ -1466,6 +1468,7 @@ export function EditExpenseCategoryModal({
   item = null,
   clientId = "",
   clientName = "",
+  fyStartYm = "",
   isSysAdmin = false,
   onClose,
   onSaved,
@@ -1473,6 +1476,9 @@ export function EditExpenseCategoryModal({
   const [nameInput, setNameInput] = useState("");
   const [vatInput, setVatInput] = useState("No");
   const [deliveryPctInput, setDeliveryPctInput] = useState("0");
+  const [cashScheduleMode, setCashScheduleMode] = useState("follow_pnl");
+  const [cashScheduleConfig, setCashScheduleConfig] = useState({});
+  const [effectiveVatPctInput, setEffectiveVatPctInput] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
 
@@ -1483,23 +1489,60 @@ export function EditExpenseCategoryModal({
     const num = Number(raw);
     return Number.isFinite(num) ? String(num) : item?.isDelivery ? "100" : "0";
   }, [item]);
+  const initialCashMode = String(item?.cashScheduleMode || item?.cash_schedule_mode || "follow_pnl");
+  const initialCashCfg = useMemo(
+    () =>
+      item?.cashScheduleConfig && typeof item.cashScheduleConfig === "object"
+        ? item.cashScheduleConfig
+        : item?.cash_schedule_config && typeof item.cash_schedule_config === "object"
+          ? item.cash_schedule_config
+          : {},
+    [item]
+  );
+  const initialEffVatPct = useMemo(() => {
+    const r = item?.effectiveVatRate ?? item?.effective_vat_rate;
+    if (r === null || r === undefined || r === "") return "";
+    const n = Number(r);
+    return Number.isFinite(n) ? String(Math.round(n * 10000) / 100) : "";
+  }, [item]);
 
   useEffect(() => {
     if (!isOpen || !item) return;
     setNameInput(initialName);
     setVatInput(initialVat);
     setDeliveryPctInput(initialDelNum);
+    setCashScheduleMode(initialCashMode);
+    setCashScheduleConfig(initialCashCfg);
+    setEffectiveVatPctInput(initialEffVatPct);
     setError(null);
-  }, [isOpen, item, initialName, initialVat, initialDelNum]);
+  }, [isOpen, item, initialName, initialVat, initialDelNum, initialCashMode, initialCashCfg, initialEffVatPct]);
 
   const hasUnsavedChanges = useMemo(() => {
     if (!isOpen || !item) return false;
     return (
       nameInput !== initialName ||
       vatInput !== initialVat ||
-      String(deliveryPctInput).trim() !== String(initialDelNum).trim()
+      String(deliveryPctInput).trim() !== String(initialDelNum).trim() ||
+      cashScheduleMode !== initialCashMode ||
+      JSON.stringify(cashScheduleConfig || {}) !== JSON.stringify(initialCashCfg || {}) ||
+      String(effectiveVatPctInput).trim() !== String(initialEffVatPct).trim()
     );
-  }, [isOpen, item, nameInput, initialName, vatInput, initialVat, deliveryPctInput, initialDelNum]);
+  }, [
+    isOpen,
+    item,
+    nameInput,
+    initialName,
+    vatInput,
+    initialVat,
+    deliveryPctInput,
+    initialDelNum,
+    cashScheduleMode,
+    initialCashMode,
+    cashScheduleConfig,
+    initialCashCfg,
+    effectiveVatPctInput,
+    initialEffVatPct,
+  ]);
 
   useModalEscape(Boolean(isOpen && item), () => onClose?.(), {
     isSaving: saving,
@@ -1520,6 +1563,15 @@ export function EditExpenseCategoryModal({
       setError("Delivery % must be between 0 and 100.");
       return;
     }
+    let resolvedEffVatRate = null;
+    if (vatInput === "Yes" && String(effectiveVatPctInput ?? "").trim() !== "") {
+      const pct = Number(String(effectiveVatPctInput).replace(/%/g, "").trim());
+      if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+        setError("Effective VAT rate must be between 0 and 100%.");
+        return;
+      }
+      resolvedEffVatRate = normalizeEffectiveVatRate(pct / 100);
+    }
     setSaving(true);
     setError(null);
     try {
@@ -1534,6 +1586,9 @@ export function EditExpenseCategoryModal({
           category: cleanName,
           vat: vatInput,
           deliveryPct: `${Math.round(delNum * 100) / 100}%`,
+          cashScheduleMode,
+          cashScheduleConfig,
+          effectiveVatRate: resolvedEffVatRate,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1549,6 +1604,9 @@ export function EditExpenseCategoryModal({
         vat: vatInput,
         deliveryPct: `${Math.round(delNum * 100) / 100}%`,
         isDelivery: delNum > 0,
+        cashScheduleMode: data.cashScheduleMode ?? cashScheduleMode,
+        cashScheduleConfig: data.cashScheduleConfig ?? cashScheduleConfig,
+        effectiveVatRate: data.effectiveVatRate !== undefined ? data.effectiveVatRate : resolvedEffVatRate,
       });
       onClose?.();
     } catch (err) {
@@ -1672,6 +1730,17 @@ export function EditExpenseCategoryModal({
           <p style={{ margin: 0, fontSize: "11.5px", color: "#64748b" }}>
             Categories with 0% appear under Non-delivery overheads; above 0% counts toward Delivery costs.
           </p>
+
+          <CashTimingVatSection
+            vatApplicable={vatInput}
+            cashScheduleMode={cashScheduleMode}
+            cashScheduleConfig={cashScheduleConfig}
+            effectiveVatPctInput={effectiveVatPctInput}
+            fyStartYm={fyStartYm}
+            onChangeMode={setCashScheduleMode}
+            onChangeConfig={setCashScheduleConfig}
+            onChangeEffectiveVatPct={setEffectiveVatPctInput}
+          />
 
           {error && (
             <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12px" }}>

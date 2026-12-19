@@ -13,6 +13,7 @@ import DateInput from "./DateInput";
 import InvoicesNewJobModal from "./InvoicesNewJobModal";
 import { InvoiceDetailsContent } from "./InvoiceDetailsModal";
 import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderInvoiceRef } from "./PlaceholderPill";
+import { useCustomerPaymentStatsHint } from "../utils/useCustomerPaymentStatsHint";
 
 export default function InvoicesEditModal({
   editSlot,
@@ -170,6 +171,12 @@ export default function InvoicesEditModal({
   const [ofWhichRechgd, setOfWhichRechgd] = useState(() => (isConfirmedTab ? stripCurrency(slot.ofWhichRechgd) : ""));
   const [costMonth, setCostMonth] = useState(() => (isConfirmedTab ? (slot.costMonth || "") : ""));
   const [rechargedPrompt, setRechargedPrompt] = useState(null);
+  const { stat: customerPayStat } = useCustomerPaymentStatsHint({
+    enabled: Boolean(invoicesClient?.clientId || invoicesClient?.clientName),
+    clientId: invoicesClient?.clientId || "",
+    clientName: invoicesClient?.clientName || "",
+    customerName: jobClient || job?.client || "",
+  });
 
   const close = useCallback(() => { if (!saving) onClose(); }, [saving, onClose]);
 
@@ -1286,6 +1293,31 @@ export default function InvoicesEditModal({
                   {calculatePaymentDate(sentDate, daysToPay) && (
                     <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px" }}>
                       Expected payment date: <strong style={{ color: "#0f172a", fontWeight: "600" }}>{calculatePaymentDate(sentDate, daysToPay)}</strong>
+                    </div>
+                  )}
+                  {customerPayStat && customerPayStat.sampleCount >= 2 && (
+                    <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                      <span>
+                        Typical payment: {customerPayStat.medianDaysToPay} days (75th pct {customerPayStat.p75DaysToPay}d · {customerPayStat.sampleCount} paid invoices)
+                      </span>
+                      {!(isPaid || isAutoLocked) && String(daysToPay) !== String(customerPayStat.medianDaysToPay) && (
+                        <button
+                          type="button"
+                          onClick={() => setDaysToPay(String(customerPayStat.medianDaysToPay))}
+                          style={{
+                            background: "#f1f5f9",
+                            border: "1px solid #cbd5e1",
+                            borderRadius: "4px",
+                            padding: "1px 6px",
+                            fontSize: "10.5px",
+                            fontWeight: 600,
+                            color: "#0047AB",
+                            cursor: "pointer",
+                          }}
+                        >
+                          Use {customerPayStat.medianDaysToPay}d
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

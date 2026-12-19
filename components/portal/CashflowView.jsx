@@ -79,6 +79,7 @@ export default function CashflowView({
   );
   const [exclOpen, setExclOpen] = useState(false);
   const [inclOpen, setInclOpen] = useState(false);
+  const [unscheduledOpen, setUnscheduledOpen] = useState(false);
   const [activePopover, setActivePopover] = useState(null);
   const [hoveredPoint, setHoveredPoint] = useState(null);
   const [expandedRows, setExpandedRows] = useState({});
@@ -1154,6 +1155,102 @@ export default function CashflowView({
           onMetaLoaded={setManagerMeta}
         />
       )}
+
+      {data?.unscheduledJobsWarning?.totalCount > 0 && (() => {
+        const uw = data.unscheduledJobsWarning;
+        const jobWord = uw.totalCount === 1 ? "job" : "jobs";
+        const fmtAmt = universalFormatMoney(uw.totalUnscheduledRevenue || 0, 0, propCurrencySymbol || data?.currencySymbol || "£", propThousandsSeparator || data?.thousandsSeparator || ",");
+        return (
+          <div
+            style={{
+              width: "100%",
+              boxSizing: "border-box",
+              borderRadius: "8px",
+              border: "1px solid #fde68a",
+              background: "#fffbeb",
+              color: "#92400e",
+              fontSize: "12.5px",
+              marginBottom: "0.65rem",
+              overflow: "hidden",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "10px",
+                padding: "8px 12px",
+                flexWrap: "wrap",
+              }}
+            >
+              <span>
+                <strong>{uw.totalCount} active {jobWord}</strong> ({fmtAmt}) excluded from cashflow timing due to missing start or end dates.
+              </span>
+              {Array.isArray(uw.sampleJobs) && uw.sampleJobs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setUnscheduledOpen((p) => !p)}
+                  style={{
+                    background: "none",
+                    border: "1px solid #f59e0b",
+                    borderRadius: "6px",
+                    color: "#92400e",
+                    fontSize: "11.5px",
+                    fontWeight: 600,
+                    padding: "2px 8px",
+                    cursor: "pointer",
+                  }}
+                >
+                  {unscheduledOpen ? "Hide details" : "Show details"}
+                </button>
+              )}
+            </div>
+            {unscheduledOpen && Array.isArray(uw.sampleJobs) && uw.sampleJobs.length > 0 && (
+              <div
+                style={{
+                  borderTop: "1px solid #fde68a",
+                  background: "#ffffff",
+                  padding: "8px 12px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "4px",
+                }}
+              >
+                {uw.sampleJobs.map((sj) => (
+                  <div
+                    key={sj.jobId || `${sj.section}-${sj.customerName}-${sj.jobName}`}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      gap: "10px",
+                      fontSize: "12px",
+                      color: "#334155",
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span>
+                      <strong>{sj.customerName || "Unknown customer"}</strong>
+                      {sj.jobName ? ` — ${sj.jobName}` : ""}
+                      <span style={{ color: "#64748b" }}>
+                        {" "}({sj.section === "pipeline" ? "Pipeline" : "Confirmed"} · missing {sj.missingField})
+                      </span>
+                    </span>
+                    <span style={{ fontWeight: 600, color: "#92400e" }}>
+                      {universalFormatMoney(sj.unscheduledAmount || 0, 0, propCurrencySymbol || data?.currencySymbol || "£", propThousandsSeparator || data?.thousandsSeparator || ",")}
+                    </span>
+                  </div>
+                ))}
+                {uw.totalCount > uw.sampleJobs.length && (
+                  <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                    Showing first {uw.sampleJobs.length} of {uw.totalCount} affected {jobWord}.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Action Bar */}
       <div

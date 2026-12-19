@@ -37,6 +37,8 @@ import {
   isBudgetPerFyEnabled,
 } from "../utils/budgetCalcHelper.js";
 import { extractOutgoingFyVisibility } from "../utils/outgoingFyVisibilityHelpers.js";
+import { extractOutgoingCashSchedule } from "../utils/outgoingsCashScheduleHelpers.js";
+import { computeNbToFindCashflowSeries, NB_CASH_METRIC_KEYS } from "./calcEngine/nbCashSeriesCalc.js";
 import { CANONICAL_STATEMENT_SKELETONS } from "./calcEngine/canonicalStatementSkeletonsData.js";
 import {
   formatMoney,
@@ -468,6 +470,17 @@ export function projectRollingModelToContinuousSeries(rolling, { scenarioId = "b
     outgoingsResult: res.outgoingsResult || {},
     salariesResult: res.salariesResult || {},
     nbToFindResult: res.nbToFindResult || {},
+    nbCashSeries:
+      res.nbCashResult ||
+      computeNbToFindCashflowSeries({
+        fyCalendar: rolling.fyCalendar,
+        fyCount,
+        tenantKeyInfo: res.tenantKeyInfo || inputs.tenantKeyInfo || {},
+        nbToFindResult: res.nbToFindResult || null,
+        outgoingsResult: res.outgoingsResult || null,
+        calcsRollups: res.calcsRollups || null,
+        performanceResult: res.performanceResult || null,
+      }),
     corpTaxBills: inputs.corpTaxBills || [],
     tenantKeyInfo: res.tenantKeyInfo || inputs.tenantKeyInfo || {},
     inputs,
@@ -569,6 +582,10 @@ function reconstructSeriesFromSql_({
   const gpPlMetrics = {};
   const gpPlFyTotals = Array.from({ length: fyCount }, () => ({}));
 
+  const nbCashKeySet = new Set(NB_CASH_METRIC_KEYS);
+  const nbCashSeriesMap = {};
+  let hasAnyNbCashSql = false;
+
   for (const row of seriesRows) {
     if (!row) continue;
     const scopeName = String(row.statement_scope || "").trim();
@@ -581,6 +598,16 @@ function reconstructSeriesFromSql_({
         : row.text_value !== null && row.text_value !== undefined
           ? String(row.text_value)
           : "";
+
+    if (scopeName === "cashflow" && !plKey && nbCashKeySet.has(mKey)) {
+      const mIdx = calIdxByYm.get(pYm);
+      if (Number.isInteger(mIdx) && mIdx >= 0 && mIdx < totalMonths) {
+        if (!nbCashSeriesMap[mKey]) nbCashSeriesMap[mKey] = new Array(totalMonths).fill(0);
+        nbCashSeriesMap[mKey][mIdx] = toNumOrZero(val);
+        if (Math.abs(toNumOrZero(val)) > 1e-6) hasAnyNbCashSql = true;
+      }
+      continue;
+    }
 
     if (scopeName === "dashboard" && plKey && Object.prototype.hasOwnProperty.call(dashPlPropMap, mKey)) {
       const prop = dashPlPropMap[mKey];
@@ -722,6 +749,36 @@ function reconstructSeriesFromSql_({
         }
       : dv.gpByPlResult?.byProductLine || null;
 
+  const nbCashSeries = hasAnyNbCashSql
+    ? {
+        lagMonths: (() => {
+          const extra = tki?.key_info_extra;
+          const explicit = extra && typeof extra === "object" ? extra.nbCashLagMonths : undefined;
+          if (explicit !== undefined && explicit !== null && explicit !== "") {
+            const n = parseInt(String(explicit), 10);
+            if (Number.isInteger(n) && n >= 0 && n <= 6) return n;
+          }
+          const dDays = Number(tki?.default_days_to_pay);
+          return Number.isFinite(dDays) && dDays >= 0 ? Math.max(0, Math.min(6, Math.round(dDays / 30))) : 1;
+        })(),
+        hasAnyNb: true,
+        months: (fyCalendar?.months || []).map((m) => m?.ym || ""),
+        series: Object.fromEntries(
+          NB_CASH_METRIC_KEYS.map((mk) => [
+            mk,
+            Array.isArray(nbCashSeriesMap[mk]) ? nbCashSeriesMap[mk] : new Array(totalMonths).fill(0),
+          ])
+        ),
+      }
+    : computeNbToFindCashflowSeries({
+        fyCalendar,
+        fyCount,
+        tenantKeyInfo: tki || {},
+        nbToFindResult: dv.nbToFindResult || scopes.nb_to_find.rowsByKey || null,
+        outgoingsResult: rawOutg || null,
+        performanceResult: { rows: scopes.performance?.rowsByKey || {} },
+      });
+
   return {
     source: "sql",
     scenarioId,
@@ -737,6 +794,7 @@ function reconstructSeriesFromSql_({
     outgoingsResult: rawOutg,
     salariesResult: dv.salariesResult || {},
     nbToFindResult: dv.nbToFindResult || scopes.nb_to_find.rowsByKey || {},
+    nbCashSeries,
     corpTaxBills: extraInputs.corpTaxBills || [],
     tenantKeyInfo: tki || {},
     inputs: {
@@ -1747,6 +1805,7 @@ export function buildPortalCashPayloadFromSeries({
     isTransfersMode,
     mode,
     directCostsMode,
+    ...(series.nbCashSeries ? { nbCashSeries: series.nbCashSeries } : {}),
     taxBillMetaByMonth: taxBillMetaByMonth || {},
     adjustmentItemsByMonth: adjustmentItemsByMonth || {},
   };
@@ -2233,9 +2292,13 @@ export function extendPortalKeyDataFromSeries(
         if (!Array.isArray(monthlyBlocks[y])) monthlyBlocks[y] = Array.from({ length: 12 }, () => []);
       }
 
+      const cashSched = itemRec || entry?.cashScheduleMode !== undefined
+        ? extractOutgoingCashSchedule(itemRec || entry)
+        : null;
       return {
         ...entry,
         ...(itemRec || entry?.fyVisibility ? { fyVisibility: extractOutgoingFyVisibility(itemRec || entry) } : {}),
+        ...(cashSched ? cashSched : {}),
         allocations,
         rawAllocations,
         totals,

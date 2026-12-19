@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useCallback } from "react";
 import Spinner from "../Spinner";
 import DeferredSearchInput from "../DeferredSearchInput";
 import OptionAJobAssignModal, { findTopOptionAJobMatch } from "./OptionAJobAssignModal";
+import MonthlyContractorCostsGrid, { scoreMonthlyContractorMatch } from "./MonthlyContractorCostsGrid";
 import AddContractorModal from "../portal/AddContractorModal";
 import {
   checkVendorMismatchForPlacement,
@@ -23,15 +24,7 @@ function formatPulseShortDate(val) {
 }
 
 function scoreContractorSupplierMatch(contractorName = "", supplierName = "") {
-  const c = String(contractorName || "").trim().toLowerCase();
-  const s = String(supplierName || "").trim().toLowerCase();
-  if (!c || !s) return 0;
-  if (c === s) return 100;
-  if (s.includes(c) || c.includes(s)) return 85;
-  const cTokens = c.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
-  const sTokens = new Set(s.split(/[^a-z0-9]+/).filter((t) => t.length >= 3));
-  if (cTokens.length > 0 && cTokens.every((t) => sTokens.has(t))) return 75;
-  return 0;
+  return scoreMonthlyContractorMatch(contractorName, supplierName);
 }
 
 function findTopMonthlyContractorMatch(monthlyContractors = [], supplierName = "") {
@@ -131,6 +124,7 @@ function MonthlyContractorPickerDialog({
   const [selectedContractorId, setSelectedContractorId] = useState("");
   const [selectedYm, setSelectedYm] = useState("");
   const [localContractors, setLocalContractors] = useState([]);
+  const [showMonthlyCostsGrid, setShowMonthlyCostsGrid] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [isPlacing, setIsPlacing] = useState(false);
   const [mismatchPrompt, setMismatchPrompt] = useState(null);
@@ -177,6 +171,7 @@ function MonthlyContractorPickerDialog({
     setSearch("");
     setMismatchPrompt(null);
     setReplacePrompt(null);
+    setShowMonthlyCostsGrid(false);
     setAddModalOpen(false);
     setIsPlacing(false);
 
@@ -305,8 +300,8 @@ function MonthlyContractorPickerDialog({
           style={{
             background: "#ffffff",
             borderRadius: "12px",
-            width: "min(96vw, 620px)",
-            maxHeight: "min(86vh, 720px)",
+            width: showMonthlyCostsGrid ? "min(96vw, 1180px)" : "min(96vw, 620px)",
+            maxHeight: showMonthlyCostsGrid ? "min(90vh, 840px)" : "min(86vh, 720px)",
             display: "flex",
             flexDirection: "column",
             overflow: "hidden",
@@ -331,6 +326,7 @@ function MonthlyContractorPickerDialog({
                 {`Assign ${bills.length} ${bills.length === 1 ? "bill" : "bills"} to monthly contractor`}
               </h3>
               <div style={{ fontSize: "12px", opacity: 0.9, marginTop: "2px" }}>
+                {bills.length === 1 && primaryBill?.supplier ? `${primaryBill.supplier} · ` : ""}
                 {`Total net: ${formatDeepMoney(totalNet, 2, currencySymbol, thousandsSeparator)}`}
                 {bills.length === 1 && formatPulseShortDate(primaryBill?.recDate || primaryBill?.txnDate)
                   ? ` · ${formatPulseShortDate(primaryBill?.recDate || primaryBill?.txnDate)}`
@@ -393,22 +389,53 @@ function MonthlyContractorPickerDialog({
               </select>
             </label>
 
-            <button
-              type="button"
-              onClick={() => setAddModalOpen(true)}
-              style={{
-                padding: "6px 10px",
-                borderRadius: "6px",
-                border: "1px solid #0047AB",
-                background: "#ffffff",
-                color: "#0047AB",
-                fontSize: "12px",
-                fontWeight: 700,
-                cursor: "pointer",
-              }}
-            >
-              + Add new contractor
-            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                data-testid="toggle-view-monthly-costs"
+                aria-expanded={showMonthlyCostsGrid}
+                onClick={() => setShowMonthlyCostsGrid((v) => !v)}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  padding: "6px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #0047AB",
+                  background: showMonthlyCostsGrid ? "#0047AB" : "#eff6ff",
+                  color: showMonthlyCostsGrid ? "#ffffff" : "#0047AB",
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                  <line x1="3" y1="9" x2="21" y2="9" />
+                  <line x1="3" y1="15" x2="21" y2="15" />
+                  <line x1="9" y1="3" x2="9" y2="21" />
+                  <line x1="15" y1="3" x2="15" y2="21" />
+                </svg>
+                <span>{showMonthlyCostsGrid ? "Hide monthly costs" : "View monthly costs"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAddModalOpen(true)}
+                style={{
+                  padding: "6px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #0047AB",
+                  background: "#ffffff",
+                  color: "#0047AB",
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                + Add new contractor
+              </button>
+            </div>
           </div>
 
           {selectedMonthMeta?.isReconciled && (
@@ -428,9 +455,27 @@ function MonthlyContractorPickerDialog({
             />
           </div>
 
-          {/* Contractor list */}
+          {/* Contractor list or monthly costs context grid */}
           <div style={{ flex: "1 1 auto", overflowY: "auto", padding: "10px 18px", display: "flex", flexDirection: "column", gap: "6px" }}>
-            {rankedContractors.length === 0 ? (
+            {showMonthlyCostsGrid ? (
+              <MonthlyContractorCostsGrid
+                monthlyContractors={mergedContractors}
+                availableContractorMonths={availableContractorMonths}
+                selectedContractorId={selectedContractorId}
+                selectedYm={selectedYm}
+                search={search}
+                supplierHint={primaryBill?.supplier || primaryBill?.client || ""}
+                currencySymbol={currencySymbol}
+                thousandsSeparator={thousandsSeparator}
+                canSelectReconciled={true}
+                onSelectContractor={setSelectedContractorId}
+                onSelectMonth={setSelectedYm}
+                onSelectCell={(cId, ym) => {
+                  setSelectedContractorId(cId);
+                  setSelectedYm(ym);
+                }}
+              />
+            ) : rankedContractors.length === 0 ? (
               <div style={{ padding: "24px 12px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
                 No monthly contractors found. Add a new contractor above to place this bill.
               </div>
@@ -480,36 +525,49 @@ function MonthlyContractorPickerDialog({
           </div>
 
           {/* Footer */}
-          <div style={{ padding: "12px 18px", borderTop: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "flex-end", gap: "8px" }}>
-            <button
-              type="button"
-              disabled={isPlacing}
-              onClick={() => onClose?.()}
-              style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={!selectedContractor || !selectedYm || isPlacing}
-              onClick={handleConfirmAssign}
-              style={{
-                padding: "7px 16px",
-                borderRadius: "6px",
-                border: "none",
-                background: !selectedContractor || !selectedYm ? "#94a3b8" : "#0047AB",
-                color: "#ffffff",
-                fontSize: "12.5px",
-                fontWeight: 700,
-                cursor: !selectedContractor || !selectedYm || isPlacing ? "not-allowed" : "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-              }}
-            >
-              {isPlacing && <Spinner size={12} color="#ffffff" />}
-              <span>Assign to contractor</span>
-            </button>
+          <div style={{ padding: "12px 18px", borderTop: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+            <div style={{ fontSize: "12.5px", color: "#475569", minWidth: 0 }}>
+              {selectedContractor && selectedYm ? (
+                <span>
+                  Selected:{" "}
+                  <strong style={{ color: "#0f172a" }}>{selectedContractor.name}</strong>
+                  {` · ${selectedMonthMeta.label || selectedYm}`}
+                </span>
+              ) : (
+                <span style={{ color: "#64748b" }}>Select a contractor and target month</span>
+              )}
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <button
+                type="button"
+                disabled={isPlacing}
+                onClick={() => onClose?.()}
+                style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!selectedContractor || !selectedYm || isPlacing}
+                onClick={handleConfirmAssign}
+                style={{
+                  padding: "7px 16px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background: !selectedContractor || !selectedYm ? "#94a3b8" : "#0047AB",
+                  color: "#ffffff",
+                  fontSize: "12.5px",
+                  fontWeight: 700,
+                  cursor: !selectedContractor || !selectedYm || isPlacing ? "not-allowed" : "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                }}
+              >
+                {isPlacing && <Spinner size={12} color="#ffffff" />}
+                <span>Assign to contractor</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

@@ -1056,7 +1056,7 @@ export default function PortalPage({
   useEffect(() => {
     const needDirectCosts = activeView === "passthrough" || activeView === "contractors";
     if (needDirectCosts && selectedClient?.clientId) {
-      if ((!directCostsData || directCostsData._schemaV !== 1) && !loadingDirectCosts && !directCostsError) {
+      if ((!directCostsData || directCostsData._schemaV !== 2) && !loadingDirectCosts && !directCostsError) {
         fetchDirectCosts(selectedClient, false);
       }
     }

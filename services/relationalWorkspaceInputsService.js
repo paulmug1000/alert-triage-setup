@@ -47,7 +47,17 @@ import {
   invalidateOutgoingFyVisibilitySchemaStatusCache,
   isMissingOutgoingFyVisibilitySchemaError,
 } from "./outgoingFyVisibilitySchemaStatus.js";
+import {
+  checkOutgoingsCashScheduleSchemaStatus,
+  invalidateOutgoingsCashScheduleSchemaStatusCache,
+  isMissingOutgoingsCashScheduleSchemaError,
+} from "./outgoingsCashScheduleSchemaStatus.js";
 import { buildOutgoingFyVisibilityDbColumns } from "./outgoingFyVisibilityService.js";
+import {
+  buildOutgoingCashScheduleDbColumns,
+  extractOutgoingCashSchedule,
+  normalizeOutgoingCashSchedule,
+} from "../utils/outgoingsCashScheduleHelpers.js";
 import {
   ISO_FY_YM_RE,
   applyFyVisibilityPatch,
@@ -3142,6 +3152,9 @@ export async function saveExpenseMetadataDirect({
   category,
   vat,
   deliveryPct,
+  cashScheduleMode,
+  cashScheduleConfig,
+  effectiveVatRate,
   fyStartYm = "",
   _skipProjection = false,
   _allowNullSheetRow = false,
@@ -3177,13 +3190,15 @@ export async function saveExpenseMetadataDirect({
   const cleanDelPct = Number.isFinite(pctNum) ? `${Math.max(0, Math.min(100, pctNum))}%` : "0%";
 
   const supabase = getSupabaseAdmin();
-  const [ymLookups, directResp, { schemaReady: fyVisSchemaReady }] = await Promise.all([
+  const [ymLookups, directResp, { schemaReady: fyVisSchemaReady }, { schemaReady: cashSchedSchemaReadyInitial }] = await Promise.all([
     loadClientYmLookups_(sbCtx, supabase),
     anchor?.resolved && anchor.entityUuid && UUID_REGEX.test(anchor.entityUuid)
       ? supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId).eq("id", anchor.entityUuid).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
     checkOutgoingFyVisibilitySchemaStatus(supabase),
+    checkOutgoingsCashScheduleSchemaStatus(supabase),
   ]);
+  let cashSchedSchemaReady = cashSchedSchemaReadyInitial;
   if (directResp.error) throw new Error(`Failed loading expense item ${anchor.entityUuid}: ${directResp.error.message}`);
   let existing = directResp.data || null;
   if (!existing && rowNum !== null) {
@@ -3225,6 +3240,21 @@ export async function saveExpenseMetadataDirect({
   } else {
     delete rawScalars._fyVisibility;
   }
+  const existingCashSched = _resetExistingData
+    ? { cashScheduleMode: "follow_pnl", cashScheduleConfig: {}, effectiveVatRate: null }
+    : extractOutgoingCashSchedule(existing);
+  const nextCashSched = normalizeOutgoingCashSchedule({
+    cashScheduleMode: cashScheduleMode !== undefined ? cashScheduleMode : existingCashSched.cashScheduleMode,
+    cashScheduleConfig: cashScheduleConfig !== undefined ? cashScheduleConfig : existingCashSched.cashScheduleConfig,
+    effectiveVatRate:
+      cleanVat === "No"
+        ? null
+        : effectiveVatRate !== undefined
+          ? effectiveVatRate
+          : existingCashSched.effectiveVatRate,
+  });
+  const cashSchedCols = buildOutgoingCashScheduleDbColumns({ raw_scalars: rawScalars }, nextCashSched, cashSchedSchemaReady);
+  const nextRawScalars = cashSchedCols.raw_scalars;
   const { customFormulas, cellNotes } = _resetExistingData
     ? { customFormulas: {}, cellNotes: {} }
     : hydrateEntityFormulasAndNotes_(existing || {}, {
@@ -3233,17 +3263,17 @@ export async function saveExpenseMetadataDirect({
       });
   const r0 = effectiveSheetRow !== null ? effectiveSheetRow - 1 : 125;
 
-  applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", r0, 0, cleanCategory);
-  applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Outgoings", r0, 1, cleanVat);
+  applyNormalizedCellWrite_(nextRawScalars, customFormulas, "0", "Outgoings", r0, 0, cleanCategory);
+  applyNormalizedCellWrite_(nextRawScalars, customFormulas, "1", "Outgoings", r0, 1, cleanVat);
   const resolvedInvTiming = _resetExistingData ? "Curr" : (existing?.invoice_timing || "Curr");
   const resolvedPayTiming = _resetExistingData ? "Curr" : (existing?.payment_timing || "Curr");
-  if (_resetExistingData || !Object.prototype.hasOwnProperty.call(rawScalars, "2")) {
-    rawScalars["2"] = resolvedInvTiming;
+  if (_resetExistingData || !Object.prototype.hasOwnProperty.call(nextRawScalars, "2")) {
+    nextRawScalars["2"] = resolvedInvTiming;
   }
-  if (_resetExistingData || !Object.prototype.hasOwnProperty.call(rawScalars, "3")) {
-    rawScalars["3"] = resolvedPayTiming;
+  if (_resetExistingData || !Object.prototype.hasOwnProperty.call(nextRawScalars, "3")) {
+    nextRawScalars["3"] = resolvedPayTiming;
   }
-  applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Outgoings", r0, 4, cleanDelPct);
+  applyNormalizedCellWrite_(nextRawScalars, customFormulas, "4", "Outgoings", r0, 4, cleanDelPct);
 
   const split = splitEntityFormulasAndNotes({
     entityType: "outgoing_item",
@@ -3268,18 +3298,25 @@ export async function saveExpenseMetadataDirect({
     section: "expense",
     sort_order: existing?.sort_order ?? effectiveSheetRow ?? overflowExpSortOrder ?? 227,
     sheet_row_num: effectiveSheetRow,
-    name: String(rawScalars["0"] ?? cleanCategory).trim(),
+    name: String(nextRawScalars["0"] ?? cleanCategory).trim(),
     vat_applicable: cleanVat,
     invoice_timing: resolvedInvTiming,
     payment_timing: resolvedPayTiming,
-    delivery_pct: parseDeliveryFraction_(rawScalars["4"] ?? cleanDelPct, 0),
-    is_hidden: String(rawScalars["0"] ?? cleanCategory).trim().toLowerCase() === "hide",
+    delivery_pct: parseDeliveryFraction_(nextRawScalars["4"] ?? cleanDelPct, 0),
+    is_hidden: String(nextRawScalars["0"] ?? cleanCategory).trim().toLowerCase() === "hide",
     is_system_row: false,
     monthly_amounts: baseMonthlyAmounts,
     monthly_ym_amounts: baseMonthlyYmAmounts,
     fy_totals: computeOutgoingFyTotals_(baseMonthlyAmounts, _resetExistingData ? {} : existing?.fy_totals, effectiveSheetRow),
-    raw_scalars: rawScalars,
+    raw_scalars: nextRawScalars,
     ...(fyVisSchemaReady ? { fy_visibility: nextFyVis } : {}),
+    ...(cashSchedSchemaReady
+      ? {
+          cash_schedule_mode: nextCashSched.cashScheduleMode,
+          cash_schedule_config: nextCashSched.cashScheduleConfig,
+          effective_vat_rate: nextCashSched.effectiveVatRate,
+        }
+      : {}),
     custom_formulas: customFormulas,
     cell_notes: cellNotes,
     field_formulas: split.fieldFormulas,
@@ -3288,12 +3325,31 @@ export async function saveExpenseMetadataDirect({
 
   let savedUuid = existing?.id || null;
   if (existing?.id) {
-    const { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id);
+    let { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id);
+    if (error && cashSchedSchemaReady && isMissingOutgoingsCashScheduleSchemaError(error)) {
+      invalidateOutgoingsCashScheduleSchemaStatusCache();
+      cashSchedSchemaReady = false;
+      const fallbackPayload = { ...payload };
+      delete fallbackPayload.cash_schedule_mode;
+      delete fallbackPayload.cash_schedule_config;
+      delete fallbackPayload.effective_vat_rate;
+      const retry = await supabase.from("pulse_outgoing_items").update(fallbackPayload).eq("id", existing.id);
+      error = retry.error;
+    }
     if (error) throw new Error(`Failed updating expense row: ${error.message}`);
   } else {
-    const { data: inserted, error } = await supabase.from("pulse_outgoing_items").insert(payload).select("id").single();
-    if (error) throw new Error(`Failed inserting expense row: ${error.message}`);
-    savedUuid = inserted?.id || null;
+    let insRes = await supabase.from("pulse_outgoing_items").insert(payload).select("id").single();
+    if (insRes.error && cashSchedSchemaReady && isMissingOutgoingsCashScheduleSchemaError(insRes.error)) {
+      invalidateOutgoingsCashScheduleSchemaStatusCache();
+      cashSchedSchemaReady = false;
+      const fallbackPayload = { ...payload };
+      delete fallbackPayload.cash_schedule_mode;
+      delete fallbackPayload.cash_schedule_config;
+      delete fallbackPayload.effective_vat_rate;
+      insRes = await supabase.from("pulse_outgoing_items").insert(fallbackPayload).select("id").single();
+    }
+    if (insRes.error) throw new Error(`Failed inserting expense row: ${insRes.error.message}`);
+    savedUuid = insRes.data?.id || null;
   }
 
   if (!_skipProjection) {
@@ -3302,7 +3358,17 @@ export async function saveExpenseMetadataDirect({
       deferComparisonRecompute: true,
     });
   }
-  return { handled: true, success: true, sheetRow: rowNum, outgoingItemUuid: savedUuid, cleanCategory, cleanVat, cleanDelPct, fyVisibility: nextFyVis };
+  return {
+    handled: true,
+    success: true,
+    sheetRow: rowNum,
+    outgoingItemUuid: savedUuid,
+    cleanCategory,
+    cleanVat,
+    cleanDelPct,
+    fyVisibility: nextFyVis,
+    ...nextCashSched,
+  };
 }
 
 function isCleanEmptyOutgoingSlot_(row) {
@@ -3377,6 +3443,9 @@ export async function createOutgoingExpenseCategoryDirect({
   category,
   vat = "No",
   deliveryPct = "0%",
+  cashScheduleMode,
+  cashScheduleConfig,
+  effectiveVatRate,
   fyStartYm = "",
   monthlyAmounts = {},
   reconciledColLetters = new Set(),
@@ -3522,6 +3591,9 @@ export async function createOutgoingExpenseCategoryDirect({
     category: cleanCategory,
     vat,
     deliveryPct,
+    cashScheduleMode,
+    cashScheduleConfig,
+    effectiveVatRate,
     fyStartYm: cleanFyStartYm,
     _skipProjection: hasMonthly,
     _allowNullSheetRow: targetRow === null,
@@ -3591,13 +3663,15 @@ export async function toggleExpenseDeliveryDirect({
   const newDelPct = isDel ? "100%" : "0%";
 
   const supabase = getSupabaseAdmin();
-  const [ymLookups, directResp, { schemaReady: fyVisSchemaReady }] = await Promise.all([
+  const [ymLookups, directResp, { schemaReady: fyVisSchemaReady }, { schemaReady: cashSchedSchemaReadyInitial }] = await Promise.all([
     loadClientYmLookups_(sbCtx, supabase),
     anchor?.resolved && anchor.entityUuid && UUID_REGEX.test(anchor.entityUuid)
       ? supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId).eq("id", anchor.entityUuid).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
     checkOutgoingFyVisibilitySchemaStatus(supabase),
+    checkOutgoingsCashScheduleSchemaStatus(supabase),
   ]);
+  let cashSchedSchemaReady = cashSchedSchemaReadyInitial;
   if (directResp.error) throw new Error(`Failed loading expense item ${anchor.entityUuid}: ${directResp.error.message}`);
   let existing = directResp.data || null;
   if (!existing && !Number.isNaN(rowNum)) {

@@ -24,6 +24,11 @@
  */
 
 import { loadPureAutomatorRepo, syncProjectChildRowExtraFields } from "./relationalAutomatorRepo.js";
+import {
+  loadClientCustomerPaymentStats,
+  lookupCustomerPaymentStat,
+} from "../customerPaymentStatsService.js";
+import { getSupabaseAdmin } from "../supabaseClient.js";
 import { resolvePureAutomatorConfig } from "./pureAutomatorConfigHelpers.js";
 import { acquireSequenceLock, persistRollingExecHistory, releaseSequenceLock } from "./sequenceLockService.js";
 import { buildMasterComparisonSeedGridsFromBundle, synthesizeAccountingInvoiceRow } from "../relationalMasterService.js";
@@ -1066,7 +1071,17 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
 // 2. INVOICE GAP AUDIT ON REPO (Confirmed + Pipeline, Shared with 3D CRM)
 // ============================================================================
 
-export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [], nowDate = new Date(), pushDays = DEFAULT_STALE_PUSH_DAYS } = {}) {
+export function auditInvoiceGapsOnRepo(
+  repo,
+  {
+    alertGrid = [],
+    keyInfoGrid = [],
+    nowDate = new Date(),
+    pushDays = DEFAULT_STALE_PUSH_DAYS,
+    useHistoricalCustomerDaysOnPlaceholders = false,
+    customerPaymentStats = null,
+  } = {}
+) {
   const logs = [];
   let updateCount = 0;
   let confirmedOverflowRowsCreated = 0;
@@ -1077,6 +1092,20 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
   const retainerDay = !Number.isNaN(rawRetDay) && rawRetDay > 0 ? rawRetDay : 28;
   const rawDefDays = parseInt(dca.getCell("B52"), 10);
   const defaultDays = !Number.isNaN(rawDefDays) && rawDefDays >= 0 ? rawDefDays : 30;
+  const useHistDays = Boolean(
+    useHistoricalCustomerDaysOnPlaceholders === true ||
+      repo?.keyInfoExtra?.useHistoricalCustomerDaysOnPlaceholders === true ||
+      repo?.tenantKeyInfo?.key_info_extra?.useHistoricalCustomerDaysOnPlaceholders === true
+  );
+  const statsMap = customerPaymentStats || repo?.customerPaymentStats || null;
+  const resolvePlaceholderDaysForJob_ = (targetJob) => {
+    if (!useHistDays || !statsMap || !targetJob) return defaultDays;
+    const stat = lookupCustomerPaymentStat(statsMap, targetJob.customer_name);
+    if (stat && Number(stat.sampleCount) >= 3 && Number.isFinite(Number(stat.medianDaysToPay))) {
+      return Math.max(0, Math.min(365, Math.round(Number(stat.medianDaysToPay))));
+    }
+    return defaultDays;
+  };
   const effectivePushDays = parseStalePushDays(pushDays, DEFAULT_STALE_PUSH_DAYS);
   const today = new Date(nowDate);
   today.setHours(0, 0, 0, 0);
@@ -1282,7 +1311,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
                   amount: allocAmt,
                   invoice_ref: generateAutoPlaceholderRef("PLACE-INV"),
                   send_date: targetDateStr,
-                  days_to_pay: defaultDays,
+                  days_to_pay: resolvePlaceholderDaysForJob_(ownerJob),
                   status: "",
                   of_which_recharged: isConfTab ? rechVal : 0,
                   is_placeholder: true,
@@ -1300,7 +1329,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
                   amount: allocAmt,
                   invoice_ref: generateAutoPlaceholderRef("PLACE-INV"),
                   send_date: targetDateStr,
-                  days_to_pay: defaultDays,
+                  days_to_pay: resolvePlaceholderDaysForJob_(ownerJob),
                   status: "",
                   of_which_recharged: isConfTab ? rechVal : 0,
                   cost_month: "",
@@ -1379,7 +1408,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
               amount: allocAmt,
               invoice_ref: generateAutoPlaceholderRef("PLACE-INV"),
               send_date: formatShortDateLocal_(dateToWrite),
-              days_to_pay: defaultDays,
+              days_to_pay: resolvePlaceholderDaysForJob_(lastJob),
               status: "",
               of_which_recharged: isConfTab ? rechVal : 0,
               cost_month: "",
@@ -1502,7 +1531,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
                     amount: nextAmt,
                     invoice_ref: generateAutoPlaceholderRef("PLACE-INV"),
                     send_date: nextDateStr,
-                    days_to_pay: defaultDays,
+                    days_to_pay: resolvePlaceholderDaysForJob_(job),
                     status: "",
                     of_which_recharged: 0,
                     cost_month: "",
@@ -1661,7 +1690,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
             amount: amt,
             invoice_ref: generateAutoPlaceholderRef("PLACE-INV"),
             send_date: targetDateStr,
-            days_to_pay: defaultDays,
+            days_to_pay: resolvePlaceholderDaysForJob_(job),
             status: "",
             of_which_recharged: isConfTab ? rechVal : 0,
             cost_month: "",
@@ -2885,6 +2914,17 @@ async function resolveContextAndGrids_(ctx) {
     includeOutgoings: false,
     includeMasterTables: ["invoices"],
   });
+  if (repo?.tenantKeyInfo?.key_info_extra?.useHistoricalCustomerDaysOnPlaceholders === true && repo?.clientId) {
+    repo.keyInfoExtra = repo.tenantKeyInfo.key_info_extra;
+    try {
+      const sb = getSupabaseAdmin();
+      if (sb) {
+        repo.customerPaymentStats = await loadClientCustomerPaymentStats(sb, { clientId: repo.clientId });
+      }
+    } catch {
+      repo.customerPaymentStats = null;
+    }
+  }
   return resolvePureAutomatorConfig(repo, { domain: "invoices" });
 }
 

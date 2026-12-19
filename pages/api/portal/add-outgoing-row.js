@@ -50,6 +50,9 @@ export default async function handler(req, res) {
     isDelivery = true,
     categoryName = "",
     fyStartYm = "",
+    cashScheduleMode,
+    cashScheduleConfig,
+    effectiveVatRate,
   } = req.body || {};
 
   if ((!String(reqClientId || "").trim() && !String(rawClientSheetId || "").trim()) || !name || !String(name).trim()) {
@@ -133,6 +136,9 @@ export default async function handler(req, res) {
         vat: vatClean,
         deliveryPct: pctClean,
         fyStartYm: validFyStartYm,
+        ...(cashScheduleMode !== undefined ? { cashScheduleMode } : {}),
+        ...(cashScheduleConfig !== undefined ? { cashScheduleConfig } : {}),
+        ...(effectiveVatRate !== undefined ? { effectiveVatRate } : {}),
       });
 
     let targetRow = directRes?.handled ? directRes.sheetRow : null;

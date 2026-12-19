@@ -590,3 +590,170 @@ test("Cat151.9: Shared Portal/PMA Data views have zero toolbar pencil Edit butto
     assert.ok(!src.includes("Edit ${pageTitle.toLowerCase()}"), `${rel} must not render an Edit outgoings toolbar button`);
   }
 });
+
+test("Cat151.10: MonthlyContractorCostsGrid model, modal wiring, hygiene, and direct-costs _schemaV alignment", () => {
+  const { buildMonthlyContractorCostsGridModel, scoreMonthlyContractorMatch } = loadJsxModule(
+    path.join(ROOT, "components/inbox/MonthlyContractorCostsGrid.jsx")
+  );
+
+  // Build 24 months across 2 FYs (Apr 25 -> Mar 26, Apr 26 -> Mar 27)
+  const makeMonths = (startYear) => {
+    const labels = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"];
+    return labels.map((lbl, idx) => {
+      const m1 = ((idx + 3) % 12) + 1;
+      const yr = m1 >= 4 ? startYear : startYear + 1;
+      const ym = `${yr}-${String(m1).padStart(2, "0")}`;
+      return { ym, label: `${lbl} ${String(yr).slice(-2)}`, isReconciled: startYear === 2025 && idx < 6 };
+    });
+  };
+  const months = [...makeMonths(2025), ...makeMonths(2026)];
+
+  const contractors = [
+    {
+      outgoingItemUuid: "c-header",
+      name: "Design",
+      rowType: "header",
+      isCategoryHeader: true,
+    },
+    {
+      outgoingItemUuid: "c-acme",
+      name: "Acme Design",
+      categoryName: "Design",
+      amountsByYm: { "2026-04": 2500, "2026-05": 1500 },
+      blocksByYm: {
+        "2026-04": [{ appId: "PLACE-CON-1", amount: "2500", description: "Placeholder", status: "Placeholder" }],
+        "2026-05": [{ appId: "BILL-1", amount: "1500", description: "Invoice", status: "Received" }],
+      },
+    },
+    {
+      outgoingItemUuid: "c-fallback-alloc",
+      name: "Beta Dev",
+      categoryName: "Development",
+      rawAllocations: { 2: [1000, 0, 2000, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+      blocksByYm: {},
+    },
+    {
+      outgoingItemUuid: "c-fallback-blocks",
+      name: "Gamma Studio",
+      categoryName: "Design",
+      blocksByYm: {
+        "2026-06": [{ appId: "BILL-2", amount: "800", description: "Sprint", status: "Paid" }],
+      },
+    },
+    {
+      outgoingItemUuid: "c-zero-selected",
+      name: "Delta Zero",
+      categoryName: "Ops",
+      amountsByYm: {},
+      blocksByYm: {},
+    },
+    {
+      outgoingItemUuid: "c-zero-match",
+      name: "Zeta Consulting",
+      categoryName: "Ops",
+      amountsByYm: {},
+      blocksByYm: {},
+    },
+    {
+      outgoingItemUuid: "c-zero-hidden",
+      name: "Omega Idle",
+      categoryName: "Ops",
+      amountsByYm: {},
+      blocksByYm: {},
+    },
+  ];
+
+  assert.equal(scoreMonthlyContractorMatch("Acme Design", "Acme Design Ltd"), 85);
+  assert.equal(scoreMonthlyContractorMatch("Acme Design", "Acme Design"), 100);
+  assert.equal(scoreMonthlyContractorMatch("Omega Idle", "Zeta Consulting Ltd"), 0);
+
+  // FY clamping + multi-FY chunking (selectedFyIdx = 99 clamps to FY27 index 1)
+  const model = buildMonthlyContractorCostsGridModel({
+    monthlyContractors: contractors,
+    availableContractorMonths: months,
+    selectedFyIdx: 99,
+    selectedContractorId: "c-zero-selected",
+    selectedYm: "2026-04",
+    hideZeroRows: true,
+    supplierHint: "Zeta Consulting Ltd",
+  });
+
+  assert.equal(model.fyGroups.length, 2);
+  assert.equal(model.activeFyIdx, 1);
+  assert.equal(model.activeFy.fyLabel, "FY27");
+  assert.equal(model.anyPlaceholderVisible, true);
+
+  // Header row excluded; Omega Idle hidden; Delta Zero (selected) & Zeta Consulting (match) preserved
+  const allRows = model.sections.flatMap((s) => s.rows);
+  assert.deepEqual(
+    allRows.map((r) => r.id),
+    ["c-acme", "c-fallback-blocks", "c-fallback-alloc", "c-zero-selected", "c-zero-match"]
+  );
+
+  // Category grouping preserves order: Design, Development, Ops
+  assert.deepEqual(
+    model.sections.map((s) => s.categoryName),
+    ["Design", "Development", "Ops"]
+  );
+
+  // Amount resolution across amountsByYm, rawAllocations, and blocksByYm
+  const acme = allRows.find((r) => r.id === "c-acme");
+  assert.equal(acme.cells[0].amount, 2500);
+  assert.equal(acme.cells[0].hasPlaceholder, true);
+  assert.equal(acme.cells[0].placeholderTotal, 2500);
+  assert.equal(acme.cells[1].amount, 1500);
+  assert.equal(acme.cells[1].placedBillCount, 1);
+  assert.equal(acme.rowTotal, 4000);
+
+  const beta = allRows.find((r) => r.id === "c-fallback-alloc");
+  assert.equal(beta.cells[0].amount, 1000);
+  assert.equal(beta.cells[2].amount, 2000);
+  assert.equal(beta.rowTotal, 3000);
+
+  const gamma = allRows.find((r) => r.id === "c-fallback-blocks");
+  assert.equal(gamma.cells[2].amount, 800);
+  assert.equal(gamma.rowTotal, 800);
+
+  const zeta = allRows.find((r) => r.id === "c-zero-match");
+  assert.ok(zeta.matchScore >= 75);
+
+  // Column totals & grand total
+  assert.equal(model.monthTotals[0], 3500);
+  assert.equal(model.monthTotals[1], 1500);
+  assert.equal(model.monthTotals[2], 2800);
+  assert.equal(model.grandTotal, 7800);
+
+  // Modal wiring, Rule 11 sentence case, zero emojis, zero forbidden tokens
+  const gridSrc = readRel("components/inbox/MonthlyContractorCostsGrid.jsx");
+  const modalSrc = readRel("components/inbox/UnassignedItemsModal.jsx");
+  const detailSrc = readRel("components/portal/PortalDirectCostDetailModal.jsx");
+
+  assert.ok(modalSrc.includes("MonthlyContractorCostsGrid"));
+  assert.ok(modalSrc.includes("View monthly costs") && modalSrc.includes("Hide monthly costs"));
+  assert.ok(detailSrc.includes("MonthlyContractorCostsGrid"));
+  assert.ok(detailSrc.includes("View monthly costs") && detailSrc.includes("Hide monthly costs"));
+
+  const emojiRegex = /[\u{1F300}-\u{1FAFF}]/u;
+  const forbiddenTokens = ["clientSheetId", "masterSheetId", "reconSheetId", "sheetRow", "colLetter"];
+  for (const [label, src] of [
+    ["MonthlyContractorCostsGrid.jsx", gridSrc],
+    ["UnassignedItemsModal.jsx", modalSrc],
+    ["PortalDirectCostDetailModal.jsx", detailSrc],
+  ]) {
+    assert.ok(!emojiRegex.test(src), `${label} must not contain decorative emojis`);
+    for (const tok of forbiddenTokens) {
+      assert.ok(!src.includes(tok), `${label} must not contain forbidden token ${tok}`);
+    }
+  }
+
+  // Direct costs _schemaV alignment
+  const dcSvcSrc = readRel("services/portalDirectCostsService.js");
+  const dcApiSrc = readRel("pages/api/portal/direct-costs.js");
+  const portalIdxSrc = readRel("pages/portal/index.jsx");
+  const match = dcSvcSrc.match(/_schemaV:\s*(\d+)/);
+  assert.ok(match, "portalDirectCostsService.js must declare _schemaV");
+  const expectedSchemaV = Number(match[1]);
+  assert.equal(expectedSchemaV, 2);
+  assert.ok(dcApiSrc.includes(`p._schemaV === ${expectedSchemaV}`));
+  assert.ok(portalIdxSrc.includes(`directCostsData._schemaV !== ${expectedSchemaV}`));
+});

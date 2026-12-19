@@ -26,6 +26,7 @@ import {
   isSystemManagedCommissionExpenseLabel,
   isSystemManagedCommissionOutgoingRow,
 } from "../utils/outgoingFyVisibilityHelpers.js";
+import { extractOutgoingCashSchedule } from "../utils/outgoingsCashScheduleHelpers.js";
 import { setOutgoingItemsFyVisibilityDirect } from "./outgoingFyVisibilityService.js";
 import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
@@ -531,6 +532,7 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
           ? { commissionPhasingByTarget: relOut.raw_scalars._commissionPhasingByTarget }
           : {}),
         fyVisibility: extractOutgoingFyVisibility(relOut),
+        ...extractOutgoingCashSchedule(relOut),
         fyData,
       });
     }
@@ -591,6 +593,7 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
           ? { commissionPhasingByTarget: oe.raw_scalars._commissionPhasingByTarget }
           : {}),
         fyVisibility: extractOutgoingFyVisibility(oe),
+        ...extractOutgoingCashSchedule(oe),
         fyData,
       });
     }
@@ -939,6 +942,9 @@ export async function saveExpenseMetadata({
   category,
   vat,
   deliveryPct,
+  cashScheduleMode,
+  cashScheduleConfig,
+  effectiveVatRate,
   userEmail,
   _skipFormulaRecompute = false,
   _suppressActivityLog = false,
@@ -954,6 +960,9 @@ export async function saveExpenseMetadata({
     category,
     vat,
     deliveryPct,
+    cashScheduleMode,
+    cashScheduleConfig,
+    effectiveVatRate,
     _skipProjection: Boolean(_skipFormulaRecompute),
   });
   if (directRes?.handled) {
@@ -974,6 +983,13 @@ export async function saveExpenseMetadata({
       success: true,
       sheetRow: directRes.sheetRow,
       ...(directRes.outgoingItemUuid ? { outgoingItemUuid: directRes.outgoingItemUuid } : {}),
+      ...(directRes.cashScheduleMode !== undefined
+        ? {
+            cashScheduleMode: directRes.cashScheduleMode,
+            cashScheduleConfig: directRes.cashScheduleConfig,
+            effectiveVatRate: directRes.effectiveVatRate,
+          }
+        : {}),
     };
   }
 
@@ -1791,6 +1807,9 @@ export async function addExpenseCategory({
   category,
   vat = "No",
   deliveryPct = "0%",
+  cashScheduleMode,
+  cashScheduleConfig,
+  effectiveVatRate,
   fyStartYm = "",
   monthlyAmounts = {},
   userEmail,
@@ -1821,6 +1840,9 @@ export async function addExpenseCategory({
     category: cleanCategory,
     vat,
     deliveryPct,
+    cashScheduleMode,
+    cashScheduleConfig,
+    effectiveVatRate,
     fyStartYm,
     monthlyAmounts,
     reconciledColLetters,

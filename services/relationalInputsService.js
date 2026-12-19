@@ -69,6 +69,7 @@ import {
 } from "./stage3SchemaStatus.js";
 import { checkContractorCategoriesSchemaStatus } from "./contractorCategoriesSchemaStatus.js";
 import { checkOutgoingFyVisibilitySchemaStatus } from "./outgoingFyVisibilitySchemaStatus.js";
+import { checkOutgoingsCashScheduleSchemaStatus } from "./outgoingsCashScheduleSchemaStatus.js";
 import { checkBudgetSalaryParitySchemaStatus } from "./budgetSalaryParitySchemaStatus.js";
 
 if (typeof window !== "undefined") {
@@ -3350,9 +3351,10 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         : await fetchAllRowsForClient_(supabase, "pulse_outgoing_items", ctx.clientId);
     if (tabSet.has("Outgoings")) {
       const g = loadedGrids.Outgoings || {};
-      const [{ schemaReady: catSchemaReady }, { schemaReady: fyVisSchemaReady }] = await Promise.all([
+      const [{ schemaReady: catSchemaReady }, { schemaReady: fyVisSchemaReady }, { schemaReady: cashSchedSchemaReady }] = await Promise.all([
         checkContractorCategoriesSchemaStatus(supabase),
         checkOutgoingFyVisibilitySchemaStatus(supabase),
+        checkOutgoingsCashScheduleSchemaStatus(supabase),
       ]);
       const desiredOuts = parseOutgoingsTabToItems({
         clientId: ctx.clientId,
@@ -3447,7 +3449,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
             : null) ||
           null;
         if (matchedOut?.raw_scalars) {
-          for (const ik of ["_commissionProjectedByYm", "_commissionExclusiveRow", "_isCommissionPhasingRow", "_commissionPhasingBucket", "_commissionPhasingByTarget", "_isEmployeeCommissionExpenseRow", "_employeeCommissionBucket", "_fyVisibility"]) {
+          for (const ik of ["_commissionProjectedByYm", "_commissionExclusiveRow", "_isCommissionPhasingRow", "_commissionPhasingBucket", "_commissionPhasingByTarget", "_isEmployeeCommissionExpenseRow", "_employeeCommissionBucket", "_fyVisibility", "_cashSchedule"]) {
             if (Object.prototype.hasOwnProperty.call(matchedOut.raw_scalars, ik)) {
               item.raw_scalars = { ...(item.raw_scalars || {}), [ik]: structuredClone(matchedOut.raw_scalars[ik]) };
             }
@@ -3455,6 +3457,17 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         }
         if (fyVisSchemaReady && matchedOut?.fy_visibility && typeof matchedOut.fy_visibility === "object") {
           item.fy_visibility = structuredClone(matchedOut.fy_visibility);
+        }
+        if (cashSchedSchemaReady && matchedOut) {
+          if (matchedOut.cash_schedule_mode !== undefined) {
+            item.cash_schedule_mode = matchedOut.cash_schedule_mode;
+          }
+          if (matchedOut.cash_schedule_config && typeof matchedOut.cash_schedule_config === "object") {
+            item.cash_schedule_config = structuredClone(matchedOut.cash_schedule_config);
+          }
+          if (matchedOut.effective_vat_rate !== undefined) {
+            item.effective_vat_rate = matchedOut.effective_vat_rate;
+          }
         }
       }
       const r = await reconcileRowBasedTable_(

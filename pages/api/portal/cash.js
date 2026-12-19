@@ -14,6 +14,7 @@ import {
 } from "../../../services/metricSeriesService.js";
 import { buildPortalTaxBillMetaByMonth } from "../../../services/taxBillsService.js";
 import { buildPortalAdjustmentItemsByMonth } from "../../../services/cashAdjustmentsService.js";
+import { loadUnscheduledCashJobsSummary } from "../../../services/customerPaymentStatsService.js";
 import {
   buildFinancialSheetRowData,
   canUseRelationalFinancialViewReads,
@@ -186,14 +187,17 @@ export async function buildPortalCashPayload({
 
   let taxBillMetaByMonth = {};
   let adjustmentItemsByMonth = {};
+  let unscheduledJobsWarning = null;
   if (sbCtx?.clientId && isSupabaseConfigured()) {
     const sbAdmin = getSupabaseAdmin();
-    const [tbMeta, adjItems] = await Promise.all([
+    const [tbMeta, adjItems, unschWarn] = await Promise.all([
       buildPortalTaxBillMetaByMonth(sbAdmin, sbCtx.clientId).catch(() => ({})),
       buildPortalAdjustmentItemsByMonth(sbAdmin, sbCtx.clientId).catch(() => ({})),
+      loadUnscheduledCashJobsSummary(sbAdmin, sbCtx.clientId).catch(() => null),
     ]);
     taxBillMetaByMonth = tbMeta || {};
     adjustmentItemsByMonth = adjItems || {};
+    unscheduledJobsWarning = unschWarn && unschWarn.totalCount > 0 ? unschWarn : null;
   }
 
   if (useRel && sbCtx?.clientId) {
@@ -208,13 +212,16 @@ export async function buildPortalCashPayload({
     if (series || tabs.Cash || isPureRel) {
       const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
       if (series) {
-        return buildPortalCashPayloadFromSeries({
+        const cashPayload = buildPortalCashPayloadFromSeries({
           series,
           kiCtx,
           fallbackCashTab: tabs.Cash || null,
           taxBillMetaByMonth,
           adjustmentItemsByMonth,
         });
+        return cashPayload && unscheduledJobsWarning
+          ? { ...cashPayload, unscheduledJobsWarning }
+          : cashPayload;
       }
       usedRel = true;
       rawRows = tabs.Cash
@@ -442,6 +449,7 @@ export async function buildPortalCashPayload({
     directCostsMode,
     taxBillMetaByMonth,
     adjustmentItemsByMonth,
+    ...(unscheduledJobsWarning ? { unscheduledJobsWarning } : {}),
   };
 }
 

@@ -32,6 +32,7 @@ import {
   normalizeAmountFingerprint,
   normalizeDateFingerprint,
 } from "../../utils/pulseNotesKeys";
+import { useCustomerPaymentStatsHint } from "../../utils/useCustomerPaymentStatsHint";
 
 const ROUND2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -133,6 +134,12 @@ export default function PortalInvoiceDetailModal({
   const [actionSuccess, setActionSuccess] = useState("");
   const editDaysBaselineRef = useRef("");
   const editSlotBaselineRef = useRef("");
+  const { stat: customerPayStat } = useCustomerPaymentStatsHint({
+    enabled: Boolean(isOpen && (clientId || clientName)),
+    clientId: clientId || "",
+    clientName: clientName || "",
+    customerName: invoice?.client || "",
+  });
 
   const resetTransientStates = useCallback(() => {
     setPickerMode(null);
@@ -1253,6 +1260,31 @@ export default function PortalInvoiceDetailModal({
                       <strong style={{ color: "#0f172a" }}>
                         {formatInvoiceDateDdMmmYy(daysEditPreviewPaymentDate)}
                       </strong>
+                    </div>
+                  )}
+                  {customerPayStat && customerPayStat.sampleCount >= 2 && (
+                    <div style={{ fontSize: "11.5px", color: "#64748b", paddingBottom: "6px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                      <span>
+                        Typical payment: {customerPayStat.medianDaysToPay} days (75th pct {customerPayStat.p75DaysToPay}d · {customerPayStat.sampleCount} paid invoices)
+                      </span>
+                      {String(editDays) !== String(customerPayStat.medianDaysToPay) && (
+                        <button
+                          type="button"
+                          onClick={() => setEditDays(String(customerPayStat.medianDaysToPay))}
+                          style={{
+                            background: "#ffffff",
+                            border: "1px solid #93c5fd",
+                            borderRadius: "4px",
+                            padding: "1px 6px",
+                            fontSize: "10.5px",
+                            fontWeight: 600,
+                            color: "#0047AB",
+                            cursor: "pointer",
+                          }}
+                        >
+                          Use {customerPayStat.medianDaysToPay}d
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

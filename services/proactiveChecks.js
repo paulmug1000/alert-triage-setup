@@ -8059,3 +8059,133 @@ export async function checkStaleCashReconCarryovers_(clientId, clientName = "") 
 
   return alerts;
 }
+
+/**
+ * Pure-relational proactive check detecting unconfigured initial Year 0
+ * Corporation Tax (-£1,000,000) or VAT (+£50,000) placeholders within the next
+ * 12 forecast months for live Standard-tax clients
+ * (`unconfigured_initial_tax_placeholder`).
+ */
+export async function checkUnconfiguredInitialTaxPlaceholders_({
+  supabase = null,
+  clientId = null,
+  clientName = "",
+  tenantKeyInfo = null,
+  isSetupClient = false,
+} = {}) {
+  const alerts = [];
+  if (!clientId || isSetupClient) return alerts;
+
+  try {
+    const sb = supabase || (isSupabaseConfigured() ? getSupabaseAdmin() : null);
+    if (!sb) return alerts;
+
+    let tki = tenantKeyInfo;
+    if (!tki) {
+      const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+      tki = await loadTenantKeyInfo(clientId, { supabase: sb }).catch(() => null);
+    }
+    if (!tki?.fy_start_date) return alerts;
+    const taxMethod = String(tki.tax_payment_method || "Standard").trim().toLowerCase();
+    if (taxMethod.includes("transfer")) return alerts;
+
+    // Build rolling 12-month window from current London YYYY-MM
+    const londonParts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/London",
+      year: "numeric",
+      month: "2-digit",
+    }).formatToParts(new Date());
+    const yrNow = Number(londonParts.find((p) => p.type === "year")?.value) || new Date().getUTCFullYear();
+    const moNow = Number(londonParts.find((p) => p.type === "month")?.value) || new Date().getUTCMonth() + 1;
+    const windowYms = new Set();
+    for (let offset = 0; offset < 12; offset++) {
+      const abs = yrNow * 12 + (moNow - 1) + offset;
+      const y = Math.floor(abs / 12);
+      const m0 = ((abs % 12) + 12) % 12;
+      windowYms.add(`${y}-${String(m0 + 1).padStart(2, "0")}`);
+    }
+
+    const seriesRes = await fetchAllPagedRows(() =>
+      sb
+        .from("pulse_metric_series")
+        .select("metric_key, period_ym, numeric_value, text_value")
+        .eq("client_id", clientId)
+        .eq("scenario_id", "base")
+        .eq("statement_scope", "cashflow")
+        .in("metric_key", ["R19", "R20", "R21", "R22", "R36"])
+        .order("period_ym", { ascending: true })
+    );
+    const rows = Array.isArray(seriesRes?.data) ? seriesRes.data : [];
+    const byYm = new Map();
+    for (const r of rows) {
+      const ym = String(r?.period_ym || "").trim();
+      if (!windowYms.has(ym)) continue;
+      let rec = byYm.get(ym);
+      if (!rec) {
+        rec = {};
+        byYm.set(ym, rec);
+      }
+      const mk = String(r?.metric_key || "").trim();
+      if (mk === "R36") {
+        const hasActual =
+          (r.numeric_value !== null && r.numeric_value !== undefined) ||
+          (r.text_value !== null && r.text_value !== undefined && String(r.text_value).trim() !== "");
+        rec.hasActual = hasActual;
+      } else {
+        rec[mk] = r.numeric_value !== null && r.numeric_value !== undefined ? Number(r.numeric_value) : 0;
+      }
+    }
+
+    if (byYm.size === 0) return alerts;
+
+    const ctMonths = [];
+    const vatMonths = [];
+    const sortedYms = [...byYm.keys()].sort();
+    for (const ym of sortedYms) {
+      const rec = byYm.get(ym);
+      if (rec?.hasActual) continue;
+      const r19 = Number(rec?.R19) || 0;
+      const r20 = Number(rec?.R20) || 0;
+      const r21 = Number(rec?.R21) || 0;
+      const r22 = Number(rec?.R22) || 0;
+      if (Math.abs(r19 - -1000000) < 1 && Math.abs(r19 + r20 - -1000000) < 1) {
+        ctMonths.push(ym);
+      }
+      if (Math.abs(r21 - 50000) < 1 && Math.abs(r21 + r22 - 50000) < 1) {
+        vatMonths.push(ym);
+      }
+    }
+
+    const taxKinds = [];
+    if (ctMonths.length > 0) taxKinds.push("Corporation Tax");
+    if (vatMonths.length > 0) taxKinds.push("VAT");
+    if (taxKinds.length === 0) return alerts;
+
+    const affectedMonths = [...new Set([...ctMonths, ...vatMonths])].sort();
+    const kindsLabel = taxKinds.join(" and ");
+    const alertKey = `unconfigured_initial_tax_placeholder|${clientName}|${taxKinds.join("+")}|${affectedMonths.join(",")}`;
+    alerts.push({
+      alertType: "unconfigured_initial_tax_placeholder",
+      alertKey,
+      clientId,
+      clientName,
+      taxKinds,
+      affectedMonths,
+      setupUrl: "/pma?nav=setup",
+      heading: `Initial ${kindsLabel} estimate still unconfigured`,
+      detail: `Forecast cashflow for ${clientName || "this client"} still contains default onboarding placeholder figures for ${kindsLabel} (${affectedMonths.join(", ")}). Open initial tax setup to replace them with actual estimates.`,
+      metadata: {
+        clientId,
+        taxKinds,
+        affectedMonths,
+        ctMonths,
+        vatMonths,
+        setupUrl: "/pma?nav=setup",
+      },
+    });
+  } catch (err) {
+    console.warn(`Error in checkUnconfiguredInitialTaxPlaceholders_ for ${clientName}:`, err?.message || err);
+  }
+
+  return alerts;
+}

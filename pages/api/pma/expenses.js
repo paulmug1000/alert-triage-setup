@@ -148,6 +148,9 @@ export default async function handler(req, res) {
       category,
       vat,
       deliveryPct,
+      cashScheduleMode,
+      cashScheduleConfig,
+      effectiveVatRate,
       targetDelivery,
       monthlyAmounts,
     } = req.body || {};
@@ -203,6 +206,9 @@ export default async function handler(req, res) {
           category,
           vat,
           deliveryPct,
+          ...(cashScheduleMode !== undefined ? { cashScheduleMode } : {}),
+          ...(cashScheduleConfig !== undefined ? { cashScheduleConfig } : {}),
+          ...(effectiveVatRate !== undefined ? { effectiveVatRate } : {}),
           userEmail: sessionUser.email,
         });
         return res.status(200).json(sanitizeExpResult(result));
@@ -289,6 +295,9 @@ export default async function handler(req, res) {
           category,
           vat,
           deliveryPct,
+          ...(cashScheduleMode !== undefined ? { cashScheduleMode } : {}),
+          ...(cashScheduleConfig !== undefined ? { cashScheduleConfig } : {}),
+          ...(effectiveVatRate !== undefined ? { effectiveVatRate } : {}),
           fyStartYm: String(req.body?.fyStartYm || "").trim(),
           monthlyAmounts,
           userEmail: sessionUser.email,

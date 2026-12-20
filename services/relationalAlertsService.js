@@ -31,6 +31,7 @@ import {
   VALID_ALERTS_EXEC_MODES,
   deriveAlertSubjectAndCondition,
 } from "./relationalAlertsIdentityService.js";
+import { normaliseForFingerprint } from "./alertMemory.js";
 import { matchesClientName } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
@@ -152,10 +153,12 @@ export async function loadClientAlertEntityLookups(sb, clientId) {
     contrByExtId: new Map(),
     jobByCode: new Map(),
     jobByName: new Map(),
+    jobByNameAndStart: new Map(),
     jobByRow: new Map(),
     empByName: new Map(),
     outgByName: new Map(),
     crmByExtId: new Map(),
+    crmExtByDealId: new Map(),
     liveIds: {
       job_id: new Set(),
       secondary_job_id: new Set(),
@@ -189,7 +192,7 @@ export async function loadClientAlertEntityLookups(sb, clientId) {
     fetchAllPagedRows(() =>
       sb
         .from("pulse_jobs")
-        .select("id, tab_type, sheet_row_num, customer_name, job_name, project_code")
+        .select("id, tab_type, sheet_row_num, customer_name, job_name, project_code, start_date")
         .eq("client_id", clientId)
         .order("id", { ascending: true })
     ),
@@ -265,6 +268,12 @@ export async function loadClientAlertEntityLookups(sb, clientId) {
     ),
   ]);
 
+  const setUnambiguous_ = (map, key, id) => {
+    if (!key || !id) return;
+    if (!map.has(key)) map.set(key, id);
+    else if (map.get(key) !== id) map.set(key, null);
+  };
+
   for (const j of jobsRes?.data || []) {
     if (j.id) {
       empty.liveIds.job_id.add(j.id);
@@ -274,11 +283,11 @@ export async function loadClientAlertEntityLookups(sb, clientId) {
     const code = normStr_(j.project_code);
     const cust = normStr_(j.customer_name);
     const name = normStr_(j.job_name);
-    if (code && !empty.jobByCode.has(`${tab}|${code}`)) {
-      empty.jobByCode.set(`${tab}|${code}`, j.id);
-    }
-    if (cust && name && !empty.jobByName.has(`${tab}|${cust}|${name}`)) {
-      empty.jobByName.set(`${tab}|${cust}|${name}`, j.id);
+    const startNorm = normaliseForFingerprint(String(j.start_date || ""));
+    if (code) setUnambiguous_(empty.jobByCode, `${tab}|${code}`, j.id);
+    if (cust && name) setUnambiguous_(empty.jobByName, `${tab}|${cust}|${name}`, j.id);
+    if (cust && name && startNorm) {
+      setUnambiguous_(empty.jobByNameAndStart, `${tab}|${cust}|${name}|${startNorm}`, j.id);
     }
     if (j.sheet_row_num != null) {
       empty.jobByRow.set(`${tab}|${Number(j.sheet_row_num)}`, j.id);
@@ -365,6 +374,7 @@ export async function loadClientAlertEntityLookups(sb, clientId) {
     if (d.id) empty.liveIds.crm_deal_id.add(d.id);
     const ext = normStr_(d.external_id);
     if (ext && !empty.crmByExtId.has(ext)) empty.crmByExtId.set(ext, d.id);
+    if (d.id && ext) empty.crmExtByDealId.set(d.id, ext);
   }
 
   return empty;
@@ -1091,15 +1101,25 @@ export async function reconcileClientPulseAlerts(
     }
   }
 
-  // Deduplicate by (client_id, alert_type, subject_key) and update in-place migrated rows by PK
+  // Deduplicate by (client_id, alert_type, subject_key) without letting lower-priority
+  // entries overwrite handled (ignored/accepted/snoozed) rows, and update migrated rows by PK.
+  const bestByKey = new Map();
+  for (const row of toUpsert) {
+    const k = `${row.client_id}|${row.alert_type}|${row.subject_key}`;
+    const prev = bestByKey.get(k);
+    if (!prev) {
+      bestByKey.set(k, row);
+      continue;
+    }
+    const pDiff = reconcileStatusPriority_(row.status) - reconcileStatusPriority_(prev.status);
+    if (pDiff >= 0) {
+      bestByKey.set(k, row);
+    }
+  }
+
   const inPlaceUpdates = [];
   const deduped = [];
-  const seenKey = new Set();
-  for (let i = toUpsert.length - 1; i >= 0; i--) {
-    const row = toUpsert[i];
-    const k = `${row.client_id}|${row.alert_type}|${row.subject_key}`;
-    if (seenKey.has(k)) continue;
-    seenKey.add(k);
+  for (const row of bestByKey.values()) {
     const { id: rowId, _origSubjectKey, ...rawPayload } = row;
     const cleanPayload = sanitizeAlertRowFks_(rawPayload, lookups);
     if (rowId && _origSubjectKey && _origSubjectKey !== row.subject_key) {

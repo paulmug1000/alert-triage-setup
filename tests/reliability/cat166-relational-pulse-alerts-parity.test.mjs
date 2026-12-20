@@ -87,15 +87,17 @@ test("Cat166.2: Dual-key identity is rename-proof, row-shift-proof, and conditio
   // CRM deal rename preserves subjectKey when real external CRM ID is present
   const crm1 = deriveAlertSubjectAndCondition({
     type: "crm",
-    flagType: "crmPipeAppDiscr",
+    flagType: "crmPipeDashDiscr",
     clientName: "Acme Ltd",
-    data: { crmData: ["Old Co", "Old Deal", "hs-12345", "1000"], sheetData: [], flags: ["1"] },
+    metadata: { crmDealExternalId: "hs-12345" },
+    data: { crmData: ["Old Co", "Old Deal", "P-1", "1000"], sheetData: [], flags: ["1"] },
   }, { clientId: CLIENT_ID });
   const crm2 = deriveAlertSubjectAndCondition({
     type: "crm",
-    flagType: "crmPipeAppDiscr",
+    flagType: "crmPipeDashDiscr",
     clientName: "Acme Ltd",
-    data: { crmData: ["New Co", "New Deal", "hs-12345", "1000"], sheetData: [], flags: ["1"] },
+    metadata: { crmDealExternalId: "hs-12345" },
+    data: { crmData: ["New Co", "New Deal", "P-1", "1000"], sheetData: [], flags: ["1"] },
   }, { clientId: CLIENT_ID });
   assert.equal(crm1.subjectKey, "crm_ext:pipe:hs-12345");
   assert.equal(crm1.subjectKey, crm2.subjectKey);
@@ -363,10 +365,11 @@ test("Cat166.5: Deleted job preserves subject_key while nulling FK; churned CRM 
     {
       clientName: "Acme Ltd",
       type: "crm",
-      flagType: "crmPipeAppDiscr",
+      flagType: "crmPipeDashDiscr",
       mode: "Pipeline",
-      entityMeta: { crmDealId: oldCrmDealId },
-      data: { crmData: ["Acme", "Retainer Deal", "hubspot-deal-99"], sheetData: [] },
+      entityMeta: { crmDealId: oldCrmDealId, entityKey: "hubspot-deal-99" },
+      metadata: { crmDealExternalId: "hubspot-deal-99" },
+      data: { crmData: ["Acme", "Retainer Deal", "RSC-99"], sheetData: [] },
     },
     { clientId: CLIENT_ID, clientName: "Acme Ltd", entityLookups }
   );
@@ -740,7 +743,7 @@ test("Cat166.8: Prefix-stripped invoice key migration, crmEndClient/crmJobName m
     { strictSchema: true }
   );
 
-  // 1. Live crmEndClient/crmJobName produces the same subjectKey as data.crmData
+  // 1. Live crmEndClient/crmJobName produces the same subjectKey as data.sheetData on crmConfAppDiscr
   const crmFromUi = deriveAlertSubjectAndCondition(
     {
       clientName: "Rascal Test",
@@ -754,7 +757,7 @@ test("Cat166.8: Prefix-stripped invoice key migration, crmEndClient/crmJobName m
     {
       clientName: "Rascal Test",
       alertType: "crmConfAppDiscr",
-      data: { crmData: ["KFC Youth Foundation", "KFCYF website", ""], sheetData: [] },
+      data: { crmData: ["", "KFC Youth Foundation", "KFCYF website"], sheetData: ["KFC Youth Foundation", "KFCYF website", ""] },
     },
     { clientId: CLIENT_ID, clientName: "Rascal Test" }
   );
@@ -791,7 +794,7 @@ test("Cat166.8: Prefix-stripped invoice key migration, crmEndClient/crmJobName m
             clientName: "Rascal Test",
             summary: "CRM KFCYF",
             _fingerprint: fpCrmIgnored,
-            data: { crmData: ["KFC Youth Foundation", "KFCYF website", ""], sheetData: [] },
+            data: { crmData: ["", "KFC Youth Foundation", "KFCYF website"], sheetData: ["KFC Youth Foundation", "KFCYF website", ""] },
           },
         ],
       },
@@ -812,4 +815,126 @@ test("Cat166.8: Prefix-stripped invoice key migration, crmEndClient/crmJobName m
   const r0 = parityRes.parityReport.results[0];
   const v1Diff = (r0.sampleMismatches || []).find((m) => m.key === "invoiceDashboardDiscr|acc_inv_no:0063");
   assert.equal(v1Diff, undefined);
+});
+
+test("Cat166.9: 1-to-N CRM deal (RSC-296) against 5 Confirmed jobs stays distinct and ignored", async () => {
+  resetPulseAlertsSchemaStatusCache();
+  const dealId = "deadbeef-0000-4000-8000-000000000001";
+  const jobIds = [
+    "deadbeef-0000-4000-8000-000000000101",
+    "deadbeef-0000-4000-8000-000000000102",
+    "deadbeef-0000-4000-8000-000000000103",
+    "deadbeef-0000-4000-8000-000000000104",
+    "deadbeef-0000-4000-8000-000000000105",
+  ];
+  const jobs = [
+    { id: jobIds[0], client_id: CLIENT_ID, tab_type: "confirmed", customer_name: "Gong cha Ltd", job_name: "Support & maintenance (Jul)", project_code: "RSC-296", start_date: "2026-07-01" },
+    { id: jobIds[1], client_id: CLIENT_ID, tab_type: "confirmed", customer_name: "Gong cha Ltd", job_name: "GC : S&M : Aug", project_code: "RSC-296", start_date: "2026-08-01" },
+    { id: jobIds[2], client_id: CLIENT_ID, tab_type: "confirmed", customer_name: "Gong cha Ltd", job_name: "GC : S&M : Sep", project_code: "RSC-296", start_date: "2026-09-01" },
+    { id: jobIds[3], client_id: CLIENT_ID, tab_type: "confirmed", customer_name: "Gong cha Ltd", job_name: "GC : S&M : Sep", project_code: "RSC-296", start_date: "2026-09-15" },
+    { id: jobIds[4], client_id: CLIENT_ID, tab_type: "confirmed", customer_name: "Gong cha Ltd", job_name: "December UK website retainer 2026", project_code: "RSC-296", start_date: "2026-12-01" },
+  ];
+  const initialAlerts = jobs.map((j, i) => ({
+    id: `cafe0000-0000-4000-8000-00000000000${i + 1}`,
+    client_id: CLIENT_ID,
+    client_name: "Rascal Test",
+    category: "discrepancy",
+    alert_type: "crmConfAppDiscr",
+    subject_key: `job_crm:conf:${j.id}`,
+    condition_hash: "c",
+    handled_condition_hash: "c",
+    legacy_fingerprint_hash: `fp-rsc296-${i + 1}`,
+    status: "ignored",
+    ignore_reason: "Correct in pulse",
+    review_after_date: "",
+    snoozed_until: null,
+    task_note: "",
+    further_notes: [],
+    beyond_legacy_grid_cap: false,
+    was_accepted: false,
+    first_seen_at: "2026-11-08T10:00:00.000Z",
+    last_seen_at: "2026-11-08T11:00:00.000Z",
+    payload: {},
+    history: [],
+  }));
+  const sb = createInMemorySupabase(
+    {
+      clients: [
+        { id: CLIENT_ID, client_name: "Rascal Test", status: "live", alerts_exec_mode: "shadow", metadata: { alerts_exec_mode: "shadow" } },
+      ],
+      pulse_jobs: jobs,
+      pulse_job_invoices: [],
+      pulse_job_expenses: [],
+      pulse_retainer_series: [],
+      pulse_retainer_periods: [],
+      pulse_outgoing_items: [],
+      pulse_contractor_entries: [],
+      pulse_employees: [],
+      accounting_invoices: [],
+      accounting_direct_costs: [],
+      crm_deals_raw: [{ id: dealId, client_id: CLIENT_ID, external_id: "hub-rsc-296", project_code: "RSC-296" }],
+      pulse_alerts: initialAlerts,
+      pma_tasks: [],
+      alert_memory: jobs.map((j, i) => ({
+        id: `face0000-0000-4000-8000-00000000000${i + 1}`,
+        fingerprint_hash: `fp-rsc296-${i + 1}`,
+        alert_type: "crmConfAppDiscr",
+        client_name: "Rascal Test",
+        alert_summary: `CRM RSC-296 ${j.job_name}`,
+        status: "ignored",
+        ignore_reason: "Correct in pulse",
+        last_seen: "2026-11-08T11:00:00.000Z",
+        data_snapshot: JSON.stringify({
+          type: "crm",
+          alertType: "crmConfAppDiscr",
+          mode: "Confirmed",
+          data: {
+            crmData: ["RSC-296", "Gong cha Ltd", "GC: Support & Maintenance 2026", "28500"],
+            sheetData: [j.customer_name, j.job_name, j.project_code, "2500", "0", j.start_date],
+            flags: ["", "", "1"],
+          },
+        }),
+        category: "discrepancy",
+      })),
+      system_config: [],
+    },
+    { strictSchema: true }
+  );
+
+  const nowIso = "2026-12-20T19:55:00.000Z";
+  await reconcileClientPulseAlerts(sb, {
+    clientId: CLIENT_ID,
+    clientName: "Rascal Test",
+    nowIso,
+    clientMeta: { crmFreq: "1 hr", crmAutoLastRunMs: Date.parse(nowIso) - 3600_000 },
+    sweepItems: [
+      {
+        clientName: "Rascal Test",
+        alertType: "crmConfAppDiscr",
+        category: "discrepancy",
+        alerts: jobs.map((j, i) => ({
+          type: "crm",
+          flagType: "crmConfAppDiscr",
+          mode: "Confirmed",
+          clientName: "Rascal Test",
+          _fingerprint: `fp-rsc296-${i + 1}`,
+          entityMeta: { jobId: j.id, crmDealId: dealId },
+          data: {
+            crmData: ["RSC-296", "Gong cha Ltd", "GC: Support & Maintenance 2026", "28500"],
+            sheetData: [j.customer_name, j.job_name, j.project_code, "2500", "0", j.start_date],
+            flags: ["", "", "1"],
+          },
+        })),
+      },
+    ],
+  });
+
+  const { data: after } = await sb.from("pulse_alerts").select("subject_key, status");
+  assert.equal(after.length, 5);
+  assert.equal(after.every((r) => r.status === "ignored"), true);
+  assert.equal(new Set(after.map((r) => r.subject_key)).size, 5);
+
+  const parity = await verifyRelationalAlertsParity({ clientName: "Rascal Test", onlyActive: false, supabase: sb });
+  assert.equal(parity.parityReport.results[0].matched, true);
+  assert.equal(parity.parityReport.results[0].mismatchCount, 0);
 });

@@ -319,7 +319,14 @@ function shouldReplaceCanonicalAlert_(prev, next) {
   return pDiff > 0 || (pDiff === 0 && (next.lastSeenMs || 0) >= (prev.lastSeenMs || 0));
 }
 
-function buildCanonicalLegacyProjection_(clientRow, memRows = [], lookups = null) {
+function buildCanonicalLegacyProjection_(clientRow, memRows = [], lookups = null, pulseRows = []) {
+  const pulseSubjectByTypeAndFp = new Map();
+  for (const p of pulseRows || []) {
+    if (p?.alert_type && p?.legacy_fingerprint_hash && p?.subject_key) {
+      pulseSubjectByTypeAndFp.set(`${p.alert_type}|${p.legacy_fingerprint_hash}`, p.subject_key);
+    }
+  }
+
   const byKey = new Map();
   for (const r of memRows) {
     if (r.alert_type === "flag_cleared") continue;
@@ -343,11 +350,15 @@ function buildCanonicalLegacyProjection_(clientRow, memRows = [], lookups = null
         entityLookups: lookups,
       }
     );
-    const key = `${derived.alertType}|${derived.subjectKey}`;
+    const bridgedSubjectKey = r.fingerprint_hash
+      ? pulseSubjectByTypeAndFp.get(`${derived.alertType}|${r.fingerprint_hash}`)
+      : null;
+    const effectiveSubjectKey = bridgedSubjectKey || derived.subjectKey;
+    const key = `${derived.alertType}|${effectiveSubjectKey}`;
     const item = {
       key,
       alertType: derived.alertType,
-      subjectKey: derived.subjectKey,
+      subjectKey: effectiveSubjectKey,
       status,
       ignoreReason,
       isLegacyGenericV1Accepted:
@@ -519,9 +530,9 @@ export async function verifyRelationalAlertsParity({
           .order("id", { ascending: true })
       );
       const lookups = await loadClientAlertEntityLookups(sb, cl.id);
-      const legacyMap = buildCanonicalLegacyProjection_(cl, memRows || [], lookups);
 
       if (!schema.alertsTableReady) {
+        const legacyMap = buildCanonicalLegacyProjection_(cl, memRows || [], lookups, []);
         results.push({
           clientName: cl.client_name,
           mode,
@@ -541,11 +552,12 @@ export async function verifyRelationalAlertsParity({
         sb
           .from("pulse_alerts")
           .select(
-            "id, alert_type, subject_key, status, ignore_reason, review_after_date, snoozed_until, task_note, further_notes, beyond_legacy_grid_cap, was_accepted"
+            "id, alert_type, subject_key, legacy_fingerprint_hash, status, ignore_reason, review_after_date, snoozed_until, task_note, further_notes, beyond_legacy_grid_cap, was_accepted"
           )
           .eq("client_id", cl.id)
           .order("id", { ascending: true })
       );
+      const legacyMap = buildCanonicalLegacyProjection_(cl, memRows || [], lookups, pulseRows || []);
 
       // Clients still in 'legacy' mode with 0 rows backfilled are reported as clean/pending rather than drifted
       if (mode === "legacy" && (!pulseRows || pulseRows.length === 0)) {

@@ -64,10 +64,10 @@ const SUBJECT_STRATEGY_BY_TYPE = Object.freeze({
   contractorsDashboardDiscr: "direct_cost_tx",
   passThroughDashboardDiscr: "direct_cost_tx",
   expenseDashboardDiscr: "direct_cost_tx",
-  crmPipeDashDiscr: "crm_dash_job",
-  crmPipeAppDiscr: "crm_app_deal",
-  crmConfDashDiscr: "crm_dash_job",
-  crmConfAppDiscr: "crm_app_deal",
+  crmPipeDashDiscr: "crm_app_deal",
+  crmPipeAppDiscr: "crm_dash_job",
+  crmConfDashDiscr: "crm_app_deal",
+  crmConfAppDiscr: "crm_dash_job",
 
   // 8 Informational AutoLog types
   invoiceStaleUnsentChanges: "stale_invoice_slot",
@@ -262,7 +262,7 @@ export function resolveCanonicalAlertTypeAndCategory(alert, alertTypeOverride = 
   return { alertType, category };
 }
 
-function resolveEntityFks_(src, entityLookups = null) {
+function resolveEntityFks_(src, entityLookups = null, alertType = "") {
   const em = src.entityMeta || {};
   const meta = src.metadata || {};
 
@@ -323,17 +323,49 @@ function resolveEntityFks_(src, entityLookups = null) {
     fks.contractor_entry_id = asUuidOrNull_(entityLookups.contrByExtId.get(txId));
   }
 
-  const tabName = normStr_(src.mode || meta.tabName || "confirmed");
+  const isCrmDash = alertType === "crmPipeDashDiscr" || alertType === "crmConfDashDiscr";
+  const isCrmApp = alertType === "crmPipeAppDiscr" || alertType === "crmConfAppDiscr";
+  const tabName = normStr_(
+    src.mode ||
+    meta.tabName ||
+    (alertType.includes("Pipe") ? "pipeline" : "confirmed")
+  );
   const tabKey = tabName === "pipeline" ? "pipeline" : "confirmed";
-  const projCode = normStr_(meta.projectCode || src.projectCode || "");
-  const custName = normStr_(meta.jobClient || meta.endClientName || src.endClientName || src.client || "");
-  const jobName = normStr_(meta.jobName || src.jobName || "");
+  const projCode = normStr_(
+    isCrmApp
+      ? (src.data?.sheetData?.[2] || meta.projectCode || src.projectCode || "")
+      : isCrmDash
+        ? (src.data?.sheetData?.[0] || meta.projectCode || src.projectCode || "")
+        : (meta.projectCode || src.projectCode || "")
+  );
+  const custName = normStr_(
+    isCrmApp
+      ? (src.data?.sheetData?.[0] || src.crmEndClient || meta.jobClient || meta.endClientName || src.endClientName || src.client || "")
+      : isCrmDash
+        ? (src.data?.sheetData?.[1] || src.crmEndClient || meta.jobClient || meta.endClientName || src.endClientName || src.client || "")
+        : (meta.jobClient || meta.endClientName || src.endClientName || src.client || "")
+  );
+  const jobName = normStr_(
+    isCrmApp
+      ? (src.data?.sheetData?.[1] || src.crmJobName || meta.jobName || src.jobName || "")
+      : isCrmDash
+        ? (src.data?.sheetData?.[2] || src.crmJobName || meta.jobName || src.jobName || "")
+        : (meta.jobName || src.jobName || "")
+  );
+  const startRaw = isCrmApp || isCrmDash
+    ? (src.data?.sheetData?.[5] || src.crmFields?.startDate?.dashboard || meta.startDate || src.startDate || "")
+    : (meta.startDate || src.startDate || "");
+  const startNorm = normaliseForFingerprint(String(startRaw || ""));
 
-  if (!fks.job_id && entityLookups.jobByCode instanceof Map && projCode) {
-    fks.job_id = asUuidOrNull_(entityLookups.jobByCode.get(`${tabKey}|${projCode}`));
+  // Disambiguated lookup order: name+start -> unambiguous name -> unambiguous code -> row
+  if (!fks.job_id && entityLookups.jobByNameAndStart instanceof Map && custName && jobName && startNorm) {
+    fks.job_id = asUuidOrNull_(entityLookups.jobByNameAndStart.get(`${tabKey}|${custName}|${jobName}|${startNorm}`));
   }
   if (!fks.job_id && entityLookups.jobByName instanceof Map && custName && jobName) {
     fks.job_id = asUuidOrNull_(entityLookups.jobByName.get(`${tabKey}|${custName}|${jobName}`));
+  }
+  if (!fks.job_id && entityLookups.jobByCode instanceof Map && projCode) {
+    fks.job_id = asUuidOrNull_(entityLookups.jobByCode.get(`${tabKey}|${projCode}`));
   }
   if (!fks.job_id && entityLookups.jobByRow instanceof Map) {
     const rowNum = Number(meta.confirmedRow || meta.rowNum || src.confirmedRow || 0);
@@ -363,7 +395,7 @@ function resolveEntityFks_(src, entityLookups = null) {
   }
 
   if (!fks.crm_deal_id && entityLookups.crmByExtId instanceof Map) {
-    const crmExt = normStr_(src.data?.crmData?.[2] || meta.crmDealExternalId || "");
+    const crmExt = normStr_(meta.crmDealExternalId || (isCrmDash ? em.entityKey : "") || "");
     if (crmExt && !POSITIONAL_CRM_ID_RE.test(crmExt)) {
       fks.crm_deal_id = asUuidOrNull_(entityLookups.crmByExtId.get(crmExt));
     }
@@ -426,7 +458,7 @@ function buildConditionHash_(src, alertType, category) {
   return sha16_(parts.join("|"));
 }
 
-function buildSubjectKey_(src, alertType, category, fks, effectiveClientName) {
+function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, entityLookups = null) {
   const meta = src.metadata || {};
   const em = src.entityMeta || {};
   const summaryText = typeof src.summary === "string"
@@ -458,29 +490,39 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName) {
       if (fks.accounting_direct_cost_id) return `dir_id:${fks.accounting_direct_cost_id}`;
       const fallbackDesc = normStr_(src.data?.accounting?.[1] || summaryText);
       const fallbackDate = normaliseForFingerprint(String(src.data?.accounting?.[0] || ""));
-      return `dir_fallback:${sha16_(`${fallbackDate}|${fallbackDesc}`)}`;
+      const fallbackAmt = normaliseForFingerprint(String(src.data?.accounting?.[2] || ""));
+      return `dir_fallback:${sha16_(`${fallbackDate}|${fallbackAmt}|${fallbackDesc}`)}`;
     }
 
     case "crm_app_deal": {
+      // crmPipeDashDiscr / crmConfDashDiscr (app_vs_pulse — 1 row per CRM deal)
       const mode = alertType.includes("Conf") ? "conf" : "pipe";
-      const extId = normStr_(src.data?.crmData?.[2] || meta.crmDealExternalId || "");
+      const extFromLookup =
+        fks.crm_deal_id && entityLookups?.crmExtByDealId instanceof Map
+          ? entityLookups.crmExtByDealId.get(fks.crm_deal_id)
+          : "";
+      const extId = normStr_(meta.crmDealExternalId || extFromLookup || "");
       if (extId && !POSITIONAL_CRM_ID_RE.test(extId)) return `crm_ext:${mode}:${extId}`;
       if (fks.crm_deal_id) return `crm_deal_id:${mode}:${fks.crm_deal_id}`;
-      const comp = normStr_(src.data?.crmData?.[0] || src.crmEndClient || src.data?.sheetData?.[0] || "");
-      const deal = normStr_(src.data?.crmData?.[1] || src.crmJobName || src.data?.sheetData?.[1] || "");
-      if (comp || deal) return `crm_deal:${mode}:${sha16_(`${comp}|${deal}`)}`;
-      return `crm_app_hash:${mode}:${sha16_(summaryText)}`;
+      const comp = normStr_(src.data?.crmData?.[0] || src.crmEndClient || src.data?.sheetData?.[1] || "");
+      const deal = normStr_(src.data?.crmData?.[1] || src.crmJobName || src.data?.sheetData?.[2] || "");
+      const code = normStr_(src.data?.crmData?.[2] || src.data?.sheetData?.[0] || "");
+      if (comp || deal || code) return `crm_deal:${mode}:${sha16_(`${code}|${comp}|${deal}`)}`;
+      return `crm_app_hash:${mode}:${sha16_(summaryText || String(src.fingerprintHash || ""))}`;
     }
 
     case "crm_dash_job": {
+      // crmPipeAppDiscr / crmConfAppDiscr (pulse_vs_app — 1 row per Pulse job)
       const mode = alertType.includes("Conf") ? "conf" : "pipe";
       if (fks.job_id) return `job_crm:${mode}:${fks.job_id}`;
-      const code = normStr_(src.data?.sheetData?.[0] || src.data?.crmData?.[2] || meta.projectCode || "");
-      if (code && code !== "-" && code !== "n/a") return `job_crm_code:${mode}:${code}`;
-      const cust = normStr_(src.data?.sheetData?.[1] || src.crmEndClient || src.data?.crmData?.[0] || "");
-      const job = normStr_(src.data?.sheetData?.[2] || src.crmJobName || src.data?.crmData?.[1] || "");
-      if (cust || job) return `job_crm_name:${mode}:${sha16_(`${cust}|${job}`)}`;
-      return `job_crm_hash:${mode}:${sha16_(summaryText)}`;
+      const cust = normStr_(src.data?.sheetData?.[0] || src.crmEndClient || src.data?.crmData?.[1] || "");
+      const job = normStr_(src.data?.sheetData?.[1] || src.crmJobName || src.data?.crmData?.[2] || "");
+      const code = normStr_(src.data?.sheetData?.[2] || src.data?.crmData?.[0] || meta.projectCode || "");
+      const start = normaliseForFingerprint(
+        String(src.data?.sheetData?.[5] || src.crmFields?.startDate?.dashboard || "")
+      );
+      if (cust || job || code) return `job_crm_name:${mode}:${sha16_(`${code}|${cust}|${job}|${start}`)}`;
+      return `job_crm_hash:${mode}:${sha16_(summaryText || String(src.fingerprintHash || ""))}`;
     }
 
     case "stale_invoice_slot": {
@@ -685,7 +727,7 @@ const ENTITY_FK_COLS = [
   "crm_deal_id",
 ];
 
-function sanitizeAndRelinkEntityFks_(rawFks, src, entityLookups) {
+function sanitizeAndRelinkEntityFks_(rawFks, src, entityLookups, alertType = "") {
   const fks = { ...rawFks };
   const staleFksCleared = [];
   const liveIds = entityLookups?.liveIds;
@@ -696,13 +738,14 @@ function sanitizeAndRelinkEntityFks_(rawFks, src, entityLookups) {
   const meta = src.metadata || {};
 
   // Attempt re-linking churned ingestion FKs by stable external identifier before nulling
+  const isCrmDash = alertType === "crmPipeDashDiscr" || alertType === "crmConfDashDiscr";
   if (
     fks.crm_deal_id &&
     liveIds.crm_deal_id instanceof Set &&
     !liveIds.crm_deal_id.has(fks.crm_deal_id) &&
     entityLookups.crmByExtId instanceof Map
   ) {
-    const crmExt = normStr_(src.data?.crmData?.[2] || meta.crmDealExternalId || "");
+    const crmExt = normStr_(meta.crmDealExternalId || (isCrmDash ? src.entityMeta?.entityKey : "") || "");
     if (crmExt && !POSITIONAL_CRM_ID_RE.test(crmExt)) {
       const relinked = asUuidOrNull_(entityLookups.crmByExtId.get(crmExt));
       if (relinked && liveIds.crm_deal_id.has(relinked)) {
@@ -781,13 +824,21 @@ export function deriveAlertSubjectAndCondition(
     alertTypeOverride,
     categoryOverride
   );
-  const rawEntityFks = resolveEntityFks_(src, entityLookups);
+  const rawEntityFks = resolveEntityFks_(src, entityLookups, alertType);
   // Derive subjectKey from raw historical FKs first so identity never shifts on entity deletion
-  const subjectKey = buildSubjectKey_(src, alertType, category, rawEntityFks, effectiveClientName);
+  const subjectKey = buildSubjectKey_(
+    src,
+    alertType,
+    category,
+    rawEntityFks,
+    effectiveClientName,
+    entityLookups
+  );
   const { entityFks, staleFksCleared } = sanitizeAndRelinkEntityFks_(
     rawEntityFks,
     src,
-    entityLookups
+    entityLookups,
+    alertType
   );
   const conditionHash = buildConditionHash_(src, alertType, category);
 

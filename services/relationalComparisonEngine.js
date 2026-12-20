@@ -400,6 +400,10 @@ export function buildInvCompLeftRows({
   const idxR2 = matchInRow0(getCell(invAppListSeed, 1, 17), rawInvHeaders);
   const idxS2 = matchInRow0(getCell(invAppListSeed, 1, 18), rawInvHeaders);
   const idxT2 = matchInRow0(getCell(invAppListSeed, 1, 19), rawInvHeaders);
+  const hasInvSeedMap = [
+    idxA2, idxB2, idxF2, idxG2, idxH2, idxK2, idxL2,
+    idxM2, idxO2, idxP2, idxQ2, idxR2, idxS2, idxT2,
+  ].some((i) => i >= 0);
 
   const invAppLeftRows = [];
   const buSourceObjects = [];
@@ -414,26 +418,27 @@ export function buildInvCompLeftRows({
       Array.isArray(rec.raw_row) && rec.raw_row.length > 0
         ? rec.raw_row
         : synthesizeAccountingInvoiceRow(rec, rawInvHeaders);
-    if (srcRow.length === 0 || srcRow.every(isBlankCell)) continue;
+    const hasSrcRow = srcRow.length > 0 && !srcRow.every(isBlankCell);
+    if (!hasSrcRow && hasInvSeedMap) continue;
     const getVal = (idx) => (idx >= 0 ? (srcRow[idx] ?? "") : "");
 
-    const A = getVal(idxA2);
-    const B = getVal(idxB2);
-    const G = getVal(idxG2);
-    const H = getVal(idxH2);
-    const K = getVal(idxK2);
-    const L = getVal(idxL2);
-    const M = getVal(idxM2);
-    const rawN = getVal(idxF2);
+    const A = hasInvSeedMap && hasSrcRow ? getVal(idxA2) : (rec.contact_name ?? "");
+    const B = hasInvSeedMap && hasSrcRow ? getVal(idxB2) : (rec.reference || rec.description || "");
+    const G = hasInvSeedMap && hasSrcRow ? getVal(idxG2) : (rec.issue_date ?? "");
+    const H = hasInvSeedMap && hasSrcRow ? getVal(idxH2) : (rec.due_date ?? "");
+    const K = hasInvSeedMap && hasSrcRow ? getVal(idxK2) : (rec.invoice_type || "ACCREC");
+    const L = hasInvSeedMap && hasSrcRow ? getVal(idxL2) : (rec.currency_code || "GBP");
+    const M = hasInvSeedMap && hasSrcRow ? getVal(idxM2) : (rec.currency_rate ?? 1);
+    const rawN = hasInvSeedMap && hasSrcRow ? getVal(idxF2) : (rec.invoice_number ?? "");
     if (isBlankCell(A) && isBlankCell(rawN) && isBlankCell(K)) continue;
 
     const N = normalizeInvNumberRaw_(rawN);
-    const O = getVal(idxO2);
-    const P = getVal(idxP2);
-    const Q = getVal(idxQ2);
-    const R = getVal(idxR2);
-    const S = getVal(idxS2);
-    const T = getVal(idxT2);
+    const O = hasInvSeedMap && hasSrcRow ? getVal(idxO2) : (rec.fully_paid_date ?? "");
+    const P = hasInvSeedMap && hasSrcRow ? getVal(idxP2) : (rec.status ?? "");
+    const Q = hasInvSeedMap && hasSrcRow ? getVal(idxQ2) : (rec.sent_to_contact ?? "");
+    const R = hasInvSeedMap && hasSrcRow ? getVal(idxR2) : (rec.total ?? "");
+    const S = hasInvSeedMap && hasSrcRow ? getVal(idxS2) : (rec.sub_total ?? "");
+    const T = hasInvSeedMap && hasSrcRow ? getVal(idxT2) : (rec.tax_total ?? "");
 
     const rate = isBlankCell(M) ? 1 : (toNumOrNull(M) || 1);
     const isQbSystem = gsEq(accountingSystem, "QuickBooks");
@@ -479,7 +484,10 @@ export function buildInvCompLeftRows({
 
   const buHeaders = (invAppListSeed[2] || []).slice(72, 84);
   const leftHeaderRow = (invCompSeed[4] || []).slice(0, 11);
-  const leftColMap = leftHeaderRow.map((h) => matchInRow0(h, buHeaders));
+  const rawLeftColMap = leftHeaderRow.map((h) => matchInRow0(h, buHeaders));
+  const leftColMap = rawLeftColMap.some((i) => i >= 0)
+    ? rawLeftColMap
+    : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
   const leftBaseObjs = [];
   for (let i = 0; i < buSourceObjects.length && i < 5001; i++) {
@@ -2068,6 +2076,7 @@ export function evaluateRelationalDirDomain({
     const h = getCell(jnlAppListSeed, 1, c);
     abColMap.push(matchInRow0(h, rawJnlHeaders));
   }
+  const hasJnlSeedMap = abColMap.some((i) => i >= 0);
   const jnlRecords = [...(masterBundle?.accountingDirectCosts || [])].sort(
     (a, b) => (a.sort_order ?? a.sheet_row_num ?? 0) - (b.sort_order ?? b.sheet_row_num ?? 0)
   );
@@ -2084,8 +2093,27 @@ export function evaluateRelationalDirDomain({
       Array.isArray(rec.raw_row) && rec.raw_row.length > 0
         ? rec.raw_row
         : synthesizeDirectCostRow(rec, rawJnlHeaders);
-    if (srcRow.length === 0 || srcRow.every(isBlankCell)) continue;
-    const abRow = abColMap.map((idx) => (idx >= 0 ? (srcRow[idx] ?? "") : ""));
+    const hasSrcRow = srcRow.length > 0 && !srcRow.every(isBlankCell);
+    if (!hasSrcRow && hasJnlSeedMap) continue;
+    const abRow = hasJnlSeedMap && hasSrcRow
+      ? abColMap.map((idx) => (idx >= 0 ? (srcRow[idx] ?? "") : ""))
+      : [
+          rec.txn_date ?? "",
+          rec.supplier_name || rec.description || "",
+          rec.net_amount ?? 0,
+          rec.reference ?? "",
+          rec.account_name ?? "",
+          rec.status ?? "",
+          rec.external_id ?? "",
+          rec.paid_date ?? "",
+          rec.vat_amount ?? 0,
+          rec.gross_amount ?? 0,
+          rec.currency_code || "GBP",
+          rec.currency_rate ?? 1,
+          rec.amount_due ?? 0,
+          rec.amount_paid ?? 0,
+          rec.due_date ?? "",
+        ];
     jnlAbRows.push(abRow);
 
     const [AB, AC, AD, AE, AF, AG, AH, AI, AJ, AK, AL, AM, AN, AO, AP] = abRow;
@@ -2167,7 +2195,10 @@ export function evaluateRelationalDirDomain({
   // DirComp left base
   const caHeaders = (jnlAppListSeed[2] || []).slice(78, 92);
   const leftHeaders = (dirCompSeed[4] || []).slice(0, 14);
-  const leftColMap = leftHeaders.map((h) => matchInRow0(h, caHeaders));
+  const rawLeftColMap = leftHeaders.map((h) => matchInRow0(h, caHeaders));
+  const leftColMap = rawLeftColMap.some((i) => i >= 0)
+    ? rawLeftColMap
+    : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 
   const leftBaseObjs = [];
   for (let i = 0; i < jnlSortedObjs.length && i < 25000; i++) {
@@ -2743,6 +2774,7 @@ export function evaluateRelationalCrmDomain({
     const h = getCell(crmListSeed, 1, c);
     abColMap.push(matchInRow0(h, rawCrmHeaders));
   }
+  const hasCrmSeedMap = abColMap.some((i) => i >= 0);
 
   const crmRecords = [...(masterBundle?.crmDeals || [])].sort(
     (a, b) => (a.sort_order ?? a.sheet_row_num ?? 0) - (b.sort_order ?? b.sheet_row_num ?? 0)
@@ -2791,8 +2823,27 @@ export function evaluateRelationalCrmDomain({
       Array.isArray(rec.raw_row) && rec.raw_row.length > 0
         ? rec.raw_row
         : synthesizeCrmDealRow(rec, rawCrmHeaders);
-    if (srcRow.length === 0 || srcRow.every(isBlankCell)) continue;
-    const abRow = abColMap.map((idx) => (idx >= 0 ? (srcRow[idx] ?? "") : ""));
+    const hasSrcRow = srcRow.length > 0 && !srcRow.every(isBlankCell);
+    if (!hasSrcRow && hasCrmSeedMap) continue;
+    const abRow = hasCrmSeedMap && hasSrcRow
+      ? abColMap.map((idx) => (idx >= 0 ? (srcRow[idx] ?? "") : ""))
+      : [
+          rec.company_name ?? "",
+          rec.deal_name ?? "",
+          rec.project_code ?? "",
+          rec.revenue ?? "",
+          rec.direct_costs ?? "",
+          rec.start_date ?? "",
+          rec.end_date ?? "",
+          rec.likelihood ?? "",
+          rec.status ?? "",
+          rec.deal_type ?? "",
+          rec.lead_source ?? "",
+          rec.date_added ?? "",
+          rec.product_line ?? "",
+          rec.external_id ?? "",
+          "",
+        ];
     abRows.push(abRow);
 
     const [AB, AC, AD, AE, AF, AG, AH, AI, AJ, AK, AL, AM, AN, AO, AP] = abRow;

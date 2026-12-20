@@ -457,7 +457,14 @@ export async function resolveSupabaseSheetContext({ clientId = "", spreadsheetId
         try {
           let { data, error } = await supabase
             .from("clients")
-            .select("id, client_name, normalized_key, client_sheet_id, master_sheet_id, recon_sheet_id, metadata");
+            .select("id, client_name, normalized_key, client_sheet_id, master_sheet_id, recon_sheet_id, alerts_exec_mode, metadata");
+          if (error) {
+            const fallbackRes = await supabase
+              .from("clients")
+              .select("id, client_name, normalized_key, client_sheet_id, master_sheet_id, recon_sheet_id, metadata");
+            data = fallbackRes.data;
+            error = fallbackRes.error;
+          }
           if (!error && Array.isArray(data)) {
             const bySheetId = new Map();
             const byClientName = new Map();
@@ -509,6 +516,8 @@ export async function resolveSupabaseSheetContext({ clientId = "", spreadsheetId
                 stage2WriteMode: resolveStage2WriteMode_(row),
                 stage3AutomatorMode: resolveStage3AutomatorMode_(row),
                 sheetBridgeMode: String(row.metadata?.sheet_bridge_mode || "off").trim().toLowerCase(),
+                alerts_exec_mode: row.alerts_exec_mode || null,
+                alertsExecMode: String(row.alerts_exec_mode || row.metadata?.alerts_exec_mode || "legacy").trim().toLowerCase(),
                 metadata: row.metadata && typeof row.metadata === "object" ? row.metadata : {},
                 clientSheetId: cId,
                 masterSheetId: mId,

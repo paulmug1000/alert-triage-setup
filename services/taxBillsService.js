@@ -379,6 +379,8 @@ export function buildClientTaxObligationPeriods({
   vatValues = [],
   perfValues = [],
   cashValues = [],
+  finBundle = null,
+  series = null,
   cashAdjustments = [],
   composableItems = [],
   taxBills = [],
@@ -424,24 +426,113 @@ export function buildClientTaxObligationPeriods({
     }
   }
 
-  // Helper to read a 3-FY statement tab cell (`VAT` / `Performance` / `Cash`) by global month index `m`
+  // Index N-FY relational rows (finBundle) so FY4+ months never return null
+  const vatRowByIdx = new Map();
+  for (const r of finBundle?.vatRows || []) {
+    if (r?.row_index != null) vatRowByIdx.set(Number(r.row_index), r);
+  }
+  const perfRowByIdx = new Map();
+  for (const r of finBundle?.statementRowsByType?.get?.("performance") || []) {
+    if (r?.row_index != null) perfRowByIdx.set(Number(r.row_index), r);
+  }
+  const cashRowByIdx = new Map();
+  for (const r of finBundle?.cashflowRows || []) {
+    if (r?.row_index != null) cashRowByIdx.set(Number(r.row_index), r);
+  }
+  const readSeriesMonthVal_ = (scopeName, row1, m) => {
+    const arr = series?.scopes?.[scopeName]?.rowsByKey?.[`R${row1}`];
+    if (Array.isArray(arr) && m >= 0 && m < arr.length) {
+      return toFiniteNumOrNull(arr[m]);
+    }
+    return null;
+  };
+  const readSeriesFyTotal_ = (scopeName, row1, fyIdx) => {
+    const tot = series?.scopes?.[scopeName]?.fyTotalsByFy?.[fyIdx]?.[`R${row1}`];
+    return toFiniteNumOrNull(tot);
+  };
+  const readBundleMonthVal_ = (rowMap, row1, m) => {
+    const rec = rowMap.get(Number(row1));
+    if (!rec || m < 0) return null;
+    const fyIdx = Math.floor(m / 12);
+    const moInFy = m % 12;
+    const byIdx = rec.fy_months_by_index && typeof rec.fy_months_by_index === "object"
+      ? rec.fy_months_by_index[String(fyIdx)]
+      : null;
+    if (Array.isArray(byIdx) && moInFy < byIdx.length) {
+      const n = toFiniteNumOrNull(byIdx[moInFy]);
+      if (n !== null) return n;
+    }
+    const legacyCol = fyIdx === 0 ? rec.fy1_months : fyIdx === 1 ? rec.fy2_months : fyIdx === 2 ? rec.fy3_months : null;
+    if (Array.isArray(legacyCol) && moInFy < legacyCol.length) {
+      return toFiniteNumOrNull(legacyCol[moInFy]);
+    }
+    return null;
+  };
+  const readBundleFyTotal_ = (rowMap, row1, fyIdx) => {
+    const rec = rowMap.get(Number(row1));
+    if (!rec || fyIdx < 0) return null;
+    const byIdx = rec.fy_months_by_index && typeof rec.fy_months_by_index === "object"
+      ? rec.fy_months_by_index[String(fyIdx)]
+      : null;
+    if (Array.isArray(byIdx) && byIdx.length > 0) {
+      let sum = 0;
+      let any = false;
+      for (const v of byIdx) {
+        const n = toFiniteNumOrNull(v);
+        if (n !== null) {
+          sum += n;
+          any = true;
+        }
+      }
+      if (any) return round2(sum);
+    }
+    if (fyIdx === 0) return toFiniteNumOrNull(rec.fy1_total);
+    if (fyIdx === 1) return toFiniteNumOrNull(rec.fy2_total);
+    if (fyIdx === 2) return toFiniteNumOrNull(rec.fy3_total);
+    return null;
+  };
+
+  // Helper to read a statement tab cell (`VAT` / `Performance` / `Cash`) by global month index `m`
+  // Preserves exact 3-FY bridge grid values inside 0..35, and falls through to N-FY series/finBundle outside.
   const readStmtTabVal = (grid, row1, m) => {
     const bm = m - bridgeOffsetMonths;
-    if (bm < 0 || bm >= 36) return null;
-    const fyBand = Math.floor(bm / 12);
-    const col0 = (fyBand === 0 ? 6 : fyBand === 1 ? 21 : 36) + (bm % 12);
-    return toFiniteNumOrNull(grid?.[row1 - 1]?.[col0]);
+    if (bm >= 0 && bm < 36) {
+      const fyBand = Math.floor(bm / 12);
+      const col0 = (fyBand === 0 ? 6 : fyBand === 1 ? 21 : 36) + (bm % 12);
+      const gVal = toFiniteNumOrNull(grid?.[row1 - 1]?.[col0]);
+      if (gVal !== null) return gVal;
+    }
+    if (grid === vatValues) {
+      const sVal = readSeriesMonthVal_("vat", row1, m);
+      return sVal !== null ? sVal : readBundleMonthVal_(vatRowByIdx, row1, m);
+    }
+    if (grid === perfValues) {
+      const sVal = readSeriesMonthVal_("performance", row1, m);
+      return sVal !== null ? sVal : readBundleMonthVal_(perfRowByIdx, row1, m);
+    }
+    return null;
   };
   const readStmtFyTotal = (grid, row1, fyIdx) => {
     const bf = fyIdx - Math.floor(bridgeOffsetMonths / 12);
-    if (bf < 0 || bf > 2) return null;
-    const totalCol = bf === 0 ? 19 : bf === 1 ? 34 : 49;
-    return toFiniteNumOrNull(grid?.[row1 - 1]?.[totalCol]);
+    if (bf >= 0 && bf <= 2) {
+      const totalCol = bf === 0 ? 19 : bf === 1 ? 34 : 49;
+      const gVal = toFiniteNumOrNull(grid?.[row1 - 1]?.[totalCol]);
+      if (gVal !== null) return gVal;
+    }
+    if (grid === perfValues) {
+      const sVal = readSeriesFyTotal_("performance", row1, fyIdx);
+      return sVal !== null ? sVal : readBundleFyTotal_(perfRowByIdx, row1, fyIdx);
+    }
+    return null;
   };
   const readCashTabVal = (row1, m) => {
     const bm = m - bridgeOffsetMonths;
-    if (bm < 0 || bm >= 36) return null;
-    return toFiniteNumOrNull(cashValues?.[row1 - 1]?.[1 + bm]);
+    if (bm >= 0 && bm < 36) {
+      const gVal = toFiniteNumOrNull(cashValues?.[row1 - 1]?.[1 + bm]);
+      if (gVal !== null) return gVal;
+    }
+    const sVal = readSeriesMonthVal_("cashflow", row1, m);
+    return sVal !== null ? sVal : readBundleMonthVal_(cashRowByIdx, row1, m);
   };
 
   // Detect placeholders in initial VAT slots (m < 4) & Year 0 CT (m = 8)
@@ -1201,6 +1292,8 @@ export async function loadClientTaxBillsSchedule({
     vatValues,
     perfValues,
     cashValues,
+    finBundle: finRes?.bundle || null,
+    series: series || null,
     cashAdjustments: adjRows,
     composableItems,
     taxBills: billsWrap.rows,

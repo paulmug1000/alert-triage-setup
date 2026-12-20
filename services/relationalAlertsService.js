@@ -415,56 +415,230 @@ function sanitizeAlertRowFks_(row, lookups) {
   return row;
 }
 
+function parseSalaryNum_(val) {
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+  if (val === null || val === undefined) return 0;
+  const cleaned = String(val).replace(/[£$€,\s]/g, "").trim();
+  if (!cleaned) return 0;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function isNonEmptySalaryCell_(val) {
+  return val !== undefined && val !== null && String(val).trim() !== "";
+}
+
+const PROACTIVE_MONTH_SHORT_NAMES = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+function formatYmShortLabel_(ym) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(ym || "").trim());
+  if (!m) return String(ym || "");
+  const yr = Number(m[1]);
+  const moIdx = Number(m[2]) - 1;
+  if (moIdx < 0 || moIdx > 11) return String(ym || "");
+  return `${PROACTIVE_MONTH_SHORT_NAMES[moIdx]} ${String(yr).slice(-2)}`;
+}
+
+function collectEmployeeYmStats_(emp) {
+  const fMap = emp?.monthly_ym_forecasts && typeof emp.monthly_ym_forecasts === "object"
+    ? emp.monthly_ym_forecasts
+    : {};
+  const oMap = emp?.monthly_ym_overrides && typeof emp.monthly_ym_overrides === "object"
+    ? emp.monthly_ym_overrides
+    : {};
+  const fcOvMap =
+    emp?.raw_scalars &&
+      typeof emp.raw_scalars === "object" &&
+      emp.raw_scalars._forecastOverrideMonths &&
+      typeof emp.raw_scalars._forecastOverrideMonths === "object"
+      ? emp.raw_scalars._forecastOverrideMonths
+      : null;
+
+  const actualYms = new Set();
+  for (const [rawKey, val] of Object.entries(oMap)) {
+    if (!isNonEmptySalaryCell_(val)) continue;
+    let ym = "";
+    if (/^\d{4}-\d{2}$/.test(rawKey)) {
+      ym = rawKey;
+    } else {
+      const mSub = /^(\d{4}-\d{2}):(?:salary|ee_nic|er_nic|student_loan|ee_pension|er_pension|paye)$/i.exec(rawKey);
+      if (mSub) ym = mSub[1];
+    }
+    if (!ym) continue;
+    if (fcOvMap && fcOvMap[ym]) continue;
+    actualYms.add(ym);
+  }
+
+  const forecastByYm = new Map();
+  const addForecast = (ym, field, val) => {
+    const num = parseSalaryNum_(val);
+    if (!Number.isFinite(num)) return;
+    if (!forecastByYm.has(ym)) {
+      forecastByYm.set(ym, { salary: 0, eeNic: 0, erNic: 0, erPen: 0, paye: 0 });
+    }
+    const bucket = forecastByYm.get(ym);
+    bucket[field] += num;
+  };
+  for (const [rawKey, val] of Object.entries(fMap)) {
+    if (!isNonEmptySalaryCell_(val)) continue;
+    if (/^\d{4}-\d{2}$/.test(rawKey)) {
+      addForecast(rawKey, "salary", val);
+      continue;
+    }
+    const colonIdx = rawKey.indexOf(":");
+    if (colonIdx !== 7) continue;
+    const ym = rawKey.slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+    const subKey = rawKey.slice(8).toLowerCase();
+    if (subKey === "salary") addForecast(ym, "salary", val);
+    else if (subKey === "ee_nic") addForecast(ym, "eeNic", val);
+    else if (subKey === "er_nic") addForecast(ym, "erNic", val);
+    else if (subKey === "er_pension") addForecast(ym, "erPen", val);
+    else if (subKey === "paye") addForecast(ym, "paye", val);
+  }
+
+  return { actualYms, forecastByYm };
+}
+
 /**
  * Evaluates overflow employees (>50 / `sheet_row_num IS NULL`) that legacy
  * fixed 50-slot sparse arrays cannot inspect, flagging them with
  * `beyond_legacy_grid_cap: true` so shadow parity separates them cleanly.
+ *
+ * Matches `findForecastOnlyEmployeesInMonth_` / `checkSalaryForecastInActualMonth_`
+ * verbatim: flags overflow employees who have NO real payroll actual override
+ * in a mature month where at least one employee across the company DOES have
+ * real actuals, and whose forecast employer cost (or ee_nic / paye) is non-zero.
  */
-export async function evaluateUncappedRelationalProactiveAdditions(sb, { clientId, clientName }) {
+export async function evaluateUncappedRelationalProactiveAdditions(
+  sb,
+  { clientId, clientName, now = new Date(), payrollRunTargetMonths = null } = {}
+) {
   if (!sb || !clientId) return [];
   const additions = [];
   try {
     const { data: emps } = await fetchAllPagedRows(() =>
       sb
         .from("pulse_employees")
-        .select("id, sheet_row_num, employee_name, monthly_ym_forecasts, monthly_ym_overrides")
+        .select("id, sheet_row_num, employee_name, role_title, monthly_ym_forecasts, monthly_ym_overrides, raw_scalars")
         .eq("client_id", clientId)
         .order("id", { ascending: true })
     );
-    const overflowEmps = (emps || []).filter(
-      (e) => e && (e.sheet_row_num == null || Number(e.sheet_row_num) > 53)
-    );
-    for (const emp of overflowEmps) {
-      const fMap = emp.monthly_ym_forecasts && typeof emp.monthly_ym_forecasts === "object"
-        ? emp.monthly_ym_forecasts
-        : {};
-      const oMap = emp.monthly_ym_overrides && typeof emp.monthly_ym_overrides === "object"
-        ? emp.monthly_ym_overrides
-        : {};
-      for (const [ym, val] of Object.entries(fMap)) {
-        if (!/^\d{4}-\d{2}$/.test(ym)) continue;
-        const num = Number(val);
-        const hasActual = Object.prototype.hasOwnProperty.call(oMap, ym) &&
-          oMap[ym] !== null &&
-          oMap[ym] !== undefined &&
-          String(oMap[ym]).trim() !== "";
-        if (Number.isFinite(num) && Math.abs(num) > 0.01 && hasActual) {
-          additions.push({
-            clientName,
-            alertType: "salary_forecast_in_actual_month",
-            alertKey: `salary_forecast_in_actual_month|${clientName}|${emp.id}|${ym}`,
-            heading: `Payroll forecast present alongside actual for ${emp.employee_name || "Employee"} (${ym})`,
-            summary: `Payroll forecast present alongside actual for ${emp.employee_name || "Employee"} (${ym})`,
-            beyondLegacyGridCap: true,
-            metadata: {
-              employeeUuid: emp.id,
-              employeeName: emp.employee_name || "",
-              periodYm: ym,
-              monthLabel: ym,
-            },
-          });
-        }
+    const allEmps = (emps || []).filter((e) => {
+      if (!e) return false;
+      const name = String(e.employee_name || "").trim();
+      return Boolean(name && !name.startsWith("Employee commissions ("));
+    });
+    if (allEmps.length === 0) return [];
+
+    const nowDate = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+    const todayStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
+    const minCheckMonthStart = new Date(nowDate.getFullYear(), nowDate.getMonth() - 3, 1);
+
+    const statsByEmp = allEmps.map((emp) => ({
+      emp,
+      isOverflow: emp.sheet_row_num == null || Number(emp.sheet_row_num) > 53,
+      ...collectEmployeeYmStats_(emp),
+    }));
+
+    // Count real payroll actuals across ALL employees (pinned + overflow)
+    const actualEmployeeCountByYm = new Map();
+    for (const st of statsByEmp) {
+      for (const ym of st.actualYms) {
+        actualEmployeeCountByYm.set(ym, (actualEmployeeCountByYm.get(ym) || 0) + 1);
       }
+    }
+
+    const candidates = [];
+    const monthsNeedingEomCheck = new Set();
+    for (const st of statsByEmp) {
+      if (!st.isOverflow) continue;
+      for (const [ym, fc] of st.forecastByYm.entries()) {
+        if (st.actualYms.has(ym)) continue;
+        if ((actualEmployeeCountByYm.get(ym) || 0) < 1) continue;
+        const yr = Number(ym.slice(0, 4));
+        const moIdx = Number(ym.slice(5, 7)) - 1;
+        if (!Number.isInteger(yr) || moIdx < 0 || moIdx > 11) continue;
+        const monthStart = new Date(yr, moIdx, 1);
+        if (monthStart < minCheckMonthStart) continue;
+
+        const forecastEmployerCost = Math.round((fc.salary + fc.erNic + fc.erPen) * 100) / 100;
+        if (
+          Math.abs(forecastEmployerCost) <= 0.01 &&
+          Math.abs(fc.eeNic) <= 0.01 &&
+          Math.abs(fc.paye) <= 0.01
+        ) {
+          continue;
+        }
+
+        const subsequentMonth15th = new Date(yr, moIdx + 1, 15);
+        const isOnOrAfter15thOfNextMonth = todayStart >= subsequentMonth15th;
+        if (!isOnOrAfter15thOfNextMonth) {
+          monthsNeedingEomCheck.add(ym);
+        }
+        candidates.push({
+          emp: st.emp,
+          ym,
+          fc,
+          forecastEmployerCost,
+          actualEmployeeCount: actualEmployeeCountByYm.get(ym) || 0,
+          isOnOrAfter15thOfNextMonth,
+        });
+      }
+    }
+
+    if (candidates.length === 0) return [];
+
+    let resolvedPayrollMonths = payrollRunTargetMonths instanceof Set ? payrollRunTargetMonths : new Set();
+    if (monthsNeedingEomCheck.size > 0 && !(payrollRunTargetMonths instanceof Set)) {
+      try {
+        const { getEomPayrollRunTargetMonthsForClient_ } = await import("./eomToolsCore.js");
+        resolvedPayrollMonths = await getEomPayrollRunTargetMonthsForClient_(
+          null,
+          clientName,
+          Array.from(monthsNeedingEomCheck)
+        );
+      } catch {
+        resolvedPayrollMonths = new Set();
+      }
+    }
+
+    for (const c of candidates) {
+      if (!c.isOnOrAfter15thOfNextMonth && !resolvedPayrollMonths.has(c.ym)) continue;
+      const empName = String(c.emp.employee_name || "Employee").trim();
+      const rolePart = String(c.emp.role_title || "").trim() ? ` (${String(c.emp.role_title).trim()})` : "";
+      const monthLabel = formatYmShortLabel_(c.ym);
+      const costFmt = c.forecastEmployerCost.toLocaleString("en-GB", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+      additions.push({
+        clientName,
+        alertType: "salary_forecast_in_actual_month",
+        alertKey: `salary_forecast_in_actual_month|${clientName}|${c.emp.id}|${c.ym}`,
+        heading: `${empName} still on salary forecast in ${monthLabel}`,
+        summary: `${empName} still on salary forecast in ${monthLabel}`,
+        detail: `${empName}${rolePart} has no salary actuals recorded for ${monthLabel} and is still contributing £${costFmt} from forecast.`,
+        employeeName: empName,
+        employeeUuid: c.emp.id,
+        role: String(c.emp.role_title || "").trim(),
+        monthLabel,
+        monthKey: c.ym,
+        forecastSalary: Math.round(c.fc.salary * 100) / 100,
+        forecastErNic: Math.round(c.fc.erNic * 100) / 100,
+        forecastErPen: Math.round(c.fc.erPen * 100) / 100,
+        forecastEmployerCost: c.forecastEmployerCost,
+        beyondLegacyGridCap: true,
+        metadata: {
+          employeeUuid: c.emp.id,
+          employeeName: empName,
+          periodYm: c.ym,
+          monthLabel,
+        },
+      });
     }
   } catch (err) {
     console.warn("[evaluateUncappedRelationalProactiveAdditions] warning:", err?.message || err);

@@ -18,7 +18,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { getSupabaseAdmin } from "./supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import {
   checkYeJournalTreatmentsSchemaStatus,
   isMissingYeJournalTreatmentsSchemaError,
@@ -1412,23 +1412,24 @@ export async function saveAndApplyClientDepreciationTreatment(
     pl_comp_meta: { ...(connCfg?.pl_comp_meta || {}), seedColsAtoE: nextSeed },
   });
 
-  // Update the Depreciation row in `pulse_outgoing_items` across all 36 FY months
+  // Update the Depreciation row in `pulse_outgoing_items` across all horizon FY months
   const fyStartMonth1 = parseFyStartMonth1(tki?.fy_start_date);
   const cal = computeFyCalendar(tki?.fy_start_date, { fyCount: Math.max(3, Number(tki?.fy_count) || 3) });
-  const months36 = Array.isArray(cal?.months) ? cal.months.slice(0, 36) : [];
+  const horizonMonths = Array.isArray(cal?.months) ? cal.months : [];
 
   let updatedOutgoingRow = false;
-  if (months36.length > 0) {
-    const { data: expItems } = await sb
-      .from("pulse_outgoing_items")
-      .select("id, name, section, sheet_row_num, monthly_amounts, monthly_ym_amounts, raw_scalars")
-      .eq("client_id", ctx.clientId)
-      .eq("section", "expense")
-      .limit(250);
+  if (horizonMonths.length > 0) {
+    const { data: expItems, error: expErr } = await fetchAllPagedRows(() =>
+      sb
+        .from("pulse_outgoing_items")
+        .select("id, name, section, sheet_row_num, monthly_amounts, monthly_ym_amounts, raw_scalars")
+        .eq("client_id", ctx.clientId)
+        .eq("section", "expense")
+        .order("id", { ascending: true })
+    );
+    if (expErr) throw new Error(`Failed loading expense rows: ${expErr.message}`);
 
-    let depRow = (expItems || []).find((r) => /depreciation/i.test(String(r?.name || "")))
-      || (expItems || []).find((r) => Number(r?.sheet_row_num) === 224)
-      || null;
+    const depRow = (expItems || []).find((r) => /depreciation/i.test(String(r?.name || ""))) || null;
 
     const anyFixedPositive =
       (nextDepConfig.defaultMode === "fixed_per_month" && nextDepConfig.defaultMonthlyAmount > 0) ||
@@ -1437,11 +1438,30 @@ export async function saveAndApplyClientDepreciationTreatment(
       );
 
     if (!depRow && anyFixedPositive) {
+      const { data: allOutRows } = await fetchAllPagedRows(() =>
+        sb
+          .from("pulse_outgoing_items")
+          .select("sheet_row_num")
+          .eq("client_id", ctx.clientId)
+          .order("id", { ascending: true })
+      );
+      const occupiedRows = new Set(
+        (allOutRows || [])
+          .map((r) => Number(r?.sheet_row_num))
+          .filter((n) => Number.isInteger(n))
+      );
+      let depSheetRowNum = null;
+      for (let rn = 224; rn >= 126; rn--) {
+        if (!occupiedRows.has(rn)) {
+          depSheetRowNum = rn;
+          break;
+        }
+      }
       const initYm = Object.create(null);
       const initCol = Object.create(null);
-      for (const m of months36) {
+      for (const m of horizonMonths) {
         const eff = resolveMonthlyDepreciationForYm(nextDepConfig, m.ym, fyStartMonth1);
-        const colIdx = MONTHLY_36_BAND_COLS[m.index];
+        const colIdx = m.index < 36 ? MONTHLY_36_BAND_COLS[m.index] : undefined;
         if (eff.mode === "fixed_per_month") {
           initYm[m.ym] = eff.monthlyAmount;
           if (colIdx !== undefined) initCol[String(colIdx)] = eff.monthlyAmount;
@@ -1451,7 +1471,7 @@ export async function saveAndApplyClientDepreciationTreatment(
         client_id: ctx.clientId,
         client_name: ctx.clientName || tki?.client_name || "",
         section: "expense",
-        sheet_row_num: 224,
+        sheet_row_num: depSheetRowNum,
         name: "Depreciation expense",
         vat_applicable: "No",
         invoice_timing: "Curr",
@@ -1474,10 +1494,10 @@ export async function saveAndApplyClientDepreciationTreatment(
       const nextCol = { ...(depRow.monthly_amounts && typeof depRow.monthly_amounts === "object" ? depRow.monthly_amounts : {}) };
       const nextScalars = { ...(depRow.raw_scalars && typeof depRow.raw_scalars === "object" ? depRow.raw_scalars : {}) };
       let rowDirty = false;
-      for (const m of months36) {
+      for (const m of horizonMonths) {
         const prevEff = resolveMonthlyDepreciationForYm(prevDepConfig, m.ym, fyStartMonth1);
         const nextEff = resolveMonthlyDepreciationForYm(nextDepConfig, m.ym, fyStartMonth1);
-        const colIdx = MONTHLY_36_BAND_COLS[m.index];
+        const colIdx = m.index < 36 ? MONTHLY_36_BAND_COLS[m.index] : undefined;
         if (nextEff.mode === "fixed_per_month") {
           if (Math.abs((Number(nextYm[m.ym]) || 0) - nextEff.monthlyAmount) >= 0.005 || nextYm[m.ym] === undefined) {
             nextYm[m.ym] = nextEff.monthlyAmount;

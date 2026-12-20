@@ -280,9 +280,11 @@ export async function loadClientProfitShareContextForMonth(sbCtx, monthKey = nul
     Promise.resolve(
       supabase
         .from("pulse_calc_dag_states")
-        .select("domain_vectors, fy_start_date, fy_count")
+        .select("domain_vectors, fy_start_date, fy_count, scenario_id")
         .eq("client_id", sbCtx.clientId)
-        .eq("scenario_id", "baseline")
+        .in("scenario_id", ["base", "baseline"])
+        .order("scenario_id", { ascending: true })
+        .limit(1)
         .maybeSingle()
     ).catch(() => ({ data: null })),
     Promise.resolve(

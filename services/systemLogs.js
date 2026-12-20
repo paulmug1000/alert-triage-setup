@@ -1,9 +1,43 @@
 import { withRetry } from "./sheetsClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 
 export const PROACTIVE_CHECK_LOG_TAB = "ProactiveCheckLog";
 export const FLAG_SWEEP_LOG_TAB = "FlagSweepLog";
 export const PRECOMPUTE_LOG_TAB = "PrecomputeLog";
 export const BUILD_OPTIONS_LOG_TAB = "BuildOptionsLog";
+
+const SYSTEM_LOG_KEYS = Object.freeze({
+  proactiveCheck: "system_run_log:proactive_check",
+  flagSweep: "system_run_log:flag_sweep",
+  precompute: "system_run_log:precompute",
+  buildOptions: "system_run_log:build_options",
+});
+
+async function readSystemConfigLogEntries_(key) {
+  const sb = getSupabaseAdmin();
+  if (!sb) return [];
+  const { data, error } = await sb
+    .from("system_config")
+    .select("value")
+    .eq("key", key)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  const raw = data?.value?.entries;
+  return Array.isArray(raw) ? raw : [];
+}
+
+async function writeSystemConfigLogEntries_(key, description, entries, maxEntries) {
+  const sb = getSupabaseAdmin();
+  if (!sb) return;
+  const trimmed = (Array.isArray(entries) ? entries : []).slice(-maxEntries);
+  const { error } = await sb.from("system_config").upsert({
+    key,
+    value: { entries: trimmed },
+    description,
+    updated_at: new Date().toISOString(),
+  });
+  if (error) throw new Error(error.message);
+}
 
 export async function ensureProactiveCheckLogTab(sheets, automationCommanderSheetId) {
   return;
@@ -11,8 +45,27 @@ export async function ensureProactiveCheckLogTab(sheets, automationCommanderShee
 
 export async function logProactiveCheckRun(sheets, automationCommanderSheetId, { clientsChecked, newAlerts, updatedAlerts, dismissedAlerts }) {
   try {
-    await ensureProactiveCheckLogTab(sheets, automationCommanderSheetId);
     const nowISO = new Date().toISOString();
+    if (isSupabaseConfigured()) {
+      const entries = await readSystemConfigLogEntries_(SYSTEM_LOG_KEYS.proactiveCheck);
+      entries.push({
+        runAt: nowISO,
+        clientsChecked: Number(clientsChecked) || 0,
+        newAlerts: Number(newAlerts) || 0,
+        updatedAlerts: Number(updatedAlerts) || 0,
+        dismissedAlerts: Number(dismissedAlerts) || 0,
+      });
+      await writeSystemConfigLogEntries_(
+        SYSTEM_LOG_KEYS.proactiveCheck,
+        "Operational run log for proactive checks (oldest to newest, max 30)",
+        entries,
+        30
+      );
+      return;
+    }
+
+    if (!sheets || !automationCommanderSheetId) return;
+    await ensureProactiveCheckLogTab(sheets, automationCommanderSheetId);
     await withRetry(() => sheets.spreadsheets.values.append({
       spreadsheetId: automationCommanderSheetId,
       range: `${PROACTIVE_CHECK_LOG_TAB}!A:E`,
@@ -46,6 +99,19 @@ export async function logProactiveCheckRun(sheets, automationCommanderSheetId, {
 
 export async function readProactiveCheckLog(sheets, automationCommanderSheetId, limit = 10) {
   try {
+    const safeLimit = Math.max(1, Math.min(500, parseInt(limit, 10) || 10));
+    if (isSupabaseConfigured()) {
+      const entries = await readSystemConfigLogEntries_(SYSTEM_LOG_KEYS.proactiveCheck);
+      return entries.slice(-safeLimit).reverse().map((row) => ({
+        runAt: row?.runAt || "",
+        clientsChecked: parseInt(row?.clientsChecked, 10) || 0,
+        newAlerts: parseInt(row?.newAlerts, 10) || 0,
+        updatedAlerts: parseInt(row?.updatedAlerts, 10) || 0,
+        dismissedAlerts: parseInt(row?.dismissedAlerts, 10) || 0,
+      }));
+    }
+
+    if (!sheets || !automationCommanderSheetId) return [];
     await ensureProactiveCheckLogTab(sheets, automationCommanderSheetId);
     const resp = await sheets.spreadsheets.values.get({
       spreadsheetId: automationCommanderSheetId,
@@ -59,7 +125,7 @@ export async function readProactiveCheckLog(sheets, automationCommanderSheetId, 
       newAlerts: parseInt(row[2]) || 0,
       updatedAlerts: parseInt(row[3]) || 0,
       dismissedAlerts: parseInt(row[4]) || 0,
-    })).reverse().slice(0, limit);
+    })).reverse().slice(0, safeLimit);
   } catch (err) {
     console.log(`⚠️ Could not read ${PROACTIVE_CHECK_LOG_TAB}: ${err.message}`);
     return [];
@@ -72,6 +138,45 @@ export async function ensureFlagSweepLogTab(sheets, automationCommanderSheetId) 
 
 export async function logFlagSweepRun(sheets, automationCommanderSheetId, { clientsChecked, flagsRaised, errors, alertsDelayed, alertsWoken, elapsedSeconds, raisedDetail, isContinuation, categoriesRun }) {
   try {
+    if (isSupabaseConfigured()) {
+      const entries = await readSystemConfigLogEntries_(SYSTEM_LOG_KEYS.flagSweep);
+      if (isContinuation && entries.length > 0) {
+        const prev = entries[entries.length - 1] || {};
+        const prevDetail = Array.isArray(prev.raisedDetail) ? prev.raisedDetail : [];
+        entries[entries.length - 1] = {
+          runAt: prev.runAt || new Date().toISOString(),
+          clientsChecked: (parseInt(prev.clientsChecked, 10) || 0) + (clientsChecked || 0),
+          flagsRaised: (parseInt(prev.flagsRaised, 10) || 0) + (flagsRaised || 0),
+          errors: (parseInt(prev.errors, 10) || 0) + (errors || 0),
+          elapsedSeconds: (parseInt(prev.elapsedSeconds, 10) || 0) + (elapsedSeconds || 0),
+          raisedDetail: prevDetail.concat(Array.isArray(raisedDetail) ? raisedDetail : []),
+          categoriesRun: categoriesRun || prev.categoriesRun || "",
+          alertsDelayed: (parseInt(prev.alertsDelayed, 10) || 0) + (alertsDelayed || 0),
+          alertsWoken: (parseInt(prev.alertsWoken, 10) || 0) + (alertsWoken || 0),
+        };
+      } else {
+        entries.push({
+          runAt: new Date().toISOString(),
+          clientsChecked: clientsChecked || 0,
+          flagsRaised: flagsRaised || 0,
+          errors: errors || 0,
+          elapsedSeconds: elapsedSeconds || 0,
+          raisedDetail: Array.isArray(raisedDetail) ? raisedDetail : [],
+          categoriesRun: categoriesRun || "",
+          alertsDelayed: alertsDelayed || 0,
+          alertsWoken: alertsWoken || 0,
+        });
+      }
+      await writeSystemConfigLogEntries_(
+        SYSTEM_LOG_KEYS.flagSweep,
+        "Operational run log for flag sweeps (oldest to newest, max 200)",
+        entries,
+        200
+      );
+      return;
+    }
+
+    if (!sheets || !automationCommanderSheetId) return;
     await ensureFlagSweepLogTab(sheets, automationCommanderSheetId);
 
     if (isContinuation) {
@@ -128,10 +233,10 @@ export async function logFlagSweepRun(sheets, automationCommanderSheetId, { clie
       },
     }));
 
-    const resp = await sheets.spreadsheets.values.get({
+    const resp = await withRetry(() => sheets.spreadsheets.values.get({
       spreadsheetId: automationCommanderSheetId,
       range: `${FLAG_SWEEP_LOG_TAB}!A:A`,
-    });
+    }));
     const rowCount = (resp.data.values || []).length;
     if (rowCount > 250) {
       const deleteCount = rowCount - 201;
@@ -155,6 +260,23 @@ export async function logFlagSweepRun(sheets, automationCommanderSheetId, { clie
 
 export async function readFlagSweepLog(sheets, automationCommanderSheetId, limit = 20) {
   try {
+    const safeLimit = Math.max(1, Math.min(500, parseInt(limit, 10) || 20));
+    if (isSupabaseConfigured()) {
+      const entries = await readSystemConfigLogEntries_(SYSTEM_LOG_KEYS.flagSweep);
+      return entries.slice(-safeLimit).reverse().map((row) => ({
+        runAt: row?.runAt || "",
+        clientsChecked: parseInt(row?.clientsChecked, 10) || 0,
+        flagsRaised: parseInt(row?.flagsRaised, 10) || 0,
+        errors: parseInt(row?.errors, 10) || 0,
+        elapsedSeconds: parseInt(row?.elapsedSeconds, 10) || 0,
+        raisedDetail: Array.isArray(row?.raisedDetail) ? row.raisedDetail : [],
+        categoriesRun: row?.categoriesRun || "",
+        alertsDelayed: parseInt(row?.alertsDelayed, 10) || 0,
+        alertsWoken: parseInt(row?.alertsWoken, 10) || 0,
+      }));
+    }
+
+    if (!sheets || !automationCommanderSheetId) return [];
     await ensureFlagSweepLogTab(sheets, automationCommanderSheetId);
     const resp = await sheets.spreadsheets.values.get({
       spreadsheetId: automationCommanderSheetId,
@@ -176,7 +298,7 @@ export async function readFlagSweepLog(sheets, automationCommanderSheetId, limit
         alertsDelayed: parseInt(row[7]) || 0,
         alertsWoken: parseInt(row[8]) || 0,
       };
-    }).reverse().slice(0, limit);
+    }).reverse().slice(0, safeLimit);
   } catch (err) {
     console.log(`⚠️ Could not read ${FLAG_SWEEP_LOG_TAB}: ${err.message}`);
     return [];
@@ -189,8 +311,29 @@ export async function ensurePrecomputeLogTab(sheets, automationCommanderSheetId)
 
 export async function logPrecomputeRun(sheets, automationCommanderSheetId, { clientsWithFlags, totalAlerts, noActionCount, analysisCount, proactiveCount, clientDetail }) {
   try {
-    await ensurePrecomputeLogTab(sheets, automationCommanderSheetId);
     const nowISO = new Date().toISOString();
+    if (isSupabaseConfigured()) {
+      const entries = await readSystemConfigLogEntries_(SYSTEM_LOG_KEYS.precompute);
+      entries.push({
+        runAt: nowISO,
+        clientsWithFlags: clientsWithFlags || 0,
+        totalAlerts: totalAlerts || 0,
+        noActionCount: noActionCount || 0,
+        analysisCount: analysisCount || 0,
+        proactiveCount: proactiveCount || 0,
+        clientDetail: Array.isArray(clientDetail) ? clientDetail : [],
+      });
+      await writeSystemConfigLogEntries_(
+        SYSTEM_LOG_KEYS.precompute,
+        "Operational run log for precompute runs (oldest to newest, max 200)",
+        entries,
+        200
+      );
+      return;
+    }
+
+    if (!sheets || !automationCommanderSheetId) return;
+    await ensurePrecomputeLogTab(sheets, automationCommanderSheetId);
     await withRetry(() => sheets.spreadsheets.values.append({
       spreadsheetId: automationCommanderSheetId,
       range: `${PRECOMPUTE_LOG_TAB}!A:G`,
@@ -230,6 +373,21 @@ export async function logPrecomputeRun(sheets, automationCommanderSheetId, { cli
 
 export async function readPrecomputeLog(sheets, automationCommanderSheetId, limit = 20) {
   try {
+    const safeLimit = Math.max(1, Math.min(500, parseInt(limit, 10) || 20));
+    if (isSupabaseConfigured()) {
+      const entries = await readSystemConfigLogEntries_(SYSTEM_LOG_KEYS.precompute);
+      return entries.slice(-safeLimit).reverse().map((row) => ({
+        runAt: row?.runAt || "",
+        clientsWithFlags: parseInt(row?.clientsWithFlags, 10) || 0,
+        totalAlerts: parseInt(row?.totalAlerts, 10) || 0,
+        noActionCount: parseInt(row?.noActionCount, 10) || 0,
+        analysisCount: parseInt(row?.analysisCount, 10) || 0,
+        proactiveCount: parseInt(row?.proactiveCount, 10) || 0,
+        clientDetail: Array.isArray(row?.clientDetail) ? row.clientDetail : [],
+      }));
+    }
+
+    if (!sheets || !automationCommanderSheetId) return [];
     await ensurePrecomputeLogTab(sheets, automationCommanderSheetId);
     const resp = await withRetry(() =>
       sheets.spreadsheets.values.get({
@@ -239,7 +397,6 @@ export async function readPrecomputeLog(sheets, automationCommanderSheetId, limi
     );
     const rows = resp.data.values || [];
     if (rows.length < 2) return [];
-    const safeLimit = Math.max(1, Math.min(500, parseInt(limit, 10) || 20));
     return rows
       .slice(1)
       .slice(-safeLimit)
@@ -273,6 +430,41 @@ export async function ensureBuildOptionsLogTab(sheets, automationCommanderSheetI
 
 export async function logBuildOptionsRun(sheets, automationCommanderSheetId, { processed, built, notFound, errors, elapsedSeconds, builtDetail, isContinuation }) {
   try {
+    if (isSupabaseConfigured()) {
+      const entries = await readSystemConfigLogEntries_(SYSTEM_LOG_KEYS.buildOptions);
+      if (isContinuation && entries.length > 0) {
+        const prev = entries[entries.length - 1] || {};
+        const prevDetail = Array.isArray(prev.builtDetail) ? prev.builtDetail : [];
+        entries[entries.length - 1] = {
+          runAt: prev.runAt || new Date().toISOString(),
+          processed: Math.max(parseInt(prev.processed, 10) || 0, processed || 0),
+          built: (parseInt(prev.built, 10) || 0) + (built || 0),
+          notFound: (parseInt(prev.notFound, 10) || 0) + (notFound || 0),
+          errors: (parseInt(prev.errors, 10) || 0) + (errors || 0),
+          elapsedSeconds: (parseInt(prev.elapsedSeconds, 10) || 0) + (elapsedSeconds || 0),
+          builtDetail: prevDetail.concat(Array.isArray(builtDetail) ? builtDetail : []),
+        };
+      } else {
+        entries.push({
+          runAt: new Date().toISOString(),
+          processed: processed || 0,
+          built: built || 0,
+          notFound: notFound || 0,
+          errors: errors || 0,
+          elapsedSeconds: elapsedSeconds || 0,
+          builtDetail: Array.isArray(builtDetail) ? builtDetail : [],
+        });
+      }
+      await writeSystemConfigLogEntries_(
+        SYSTEM_LOG_KEYS.buildOptions,
+        "Operational run log for build options runs (oldest to newest, max 200)",
+        entries,
+        200
+      );
+      return;
+    }
+
+    if (!sheets || !automationCommanderSheetId) return;
     await ensureBuildOptionsLogTab(sheets, automationCommanderSheetId);
 
     if (isContinuation) {
@@ -351,6 +543,21 @@ export async function logBuildOptionsRun(sheets, automationCommanderSheetId, { p
 
 export async function readBuildOptionsLog(sheets, automationCommanderSheetId, limit = 20) {
   try {
+    const safeLimit = Math.max(1, Math.min(500, parseInt(limit, 10) || 20));
+    if (isSupabaseConfigured()) {
+      const entries = await readSystemConfigLogEntries_(SYSTEM_LOG_KEYS.buildOptions);
+      return entries.slice(-safeLimit).reverse().map((row) => ({
+        runAt: row?.runAt || "",
+        processed: parseInt(row?.processed, 10) || 0,
+        built: parseInt(row?.built, 10) || 0,
+        notFound: parseInt(row?.notFound, 10) || 0,
+        errors: parseInt(row?.errors, 10) || 0,
+        elapsedSeconds: parseInt(row?.elapsedSeconds, 10) || 0,
+        builtDetail: Array.isArray(row?.builtDetail) ? row.builtDetail : [],
+      }));
+    }
+
+    if (!sheets || !automationCommanderSheetId) return [];
     await ensureBuildOptionsLogTab(sheets, automationCommanderSheetId);
     const resp = await sheets.spreadsheets.values.get({
       spreadsheetId: automationCommanderSheetId,
@@ -370,7 +577,7 @@ export async function readBuildOptionsLog(sheets, automationCommanderSheetId, li
         elapsedSeconds: parseInt(row[5]) || 0,
         builtDetail,
       };
-    }).reverse().slice(0, limit);
+    }).reverse().slice(0, safeLimit);
   } catch (err) {
     console.log(`⚠️ Could not read ${BUILD_OPTIONS_LOG_TAB}: ${err.message}`);
     return [];

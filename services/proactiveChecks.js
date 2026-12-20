@@ -7200,8 +7200,11 @@ function collectPlacedInvoiceRefsFromPulse_(sharedData) {
   const relBundle = sharedData?.relationalBundle;
   if (relBundle?.invoicesByJobId instanceof Map) {
     const jobsById = new Map();
-    for (const j of [...(relBundle.confirmedJobs || []), ...(relBundle.pipelineJobs || [])]) {
-      if (j?.id) jobsById.set(j.id, j);
+    const rowJobValues = relBundle.confirmedJobsByRow instanceof Map
+      ? Array.from(relBundle.confirmedJobsByRow.values())
+      : [];
+    for (const j of [...(relBundle.confirmedJobs || []), ...(relBundle.pipelineJobs || []), ...rowJobValues]) {
+      if (j?.id && !jobsById.has(j.id)) jobsById.set(j.id, j);
     }
     for (const [jobId, slots] of relBundle.invoicesByJobId.entries()) {
       const job = jobsById.get(jobId);

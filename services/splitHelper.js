@@ -185,12 +185,12 @@ export function generateMonthSpan(startVal, endOrCount = 2) {
   const startIdx = start.year * 12 + start.monthIdx;
   let totalMonths = 2;
   if (typeof endOrCount === "number" && Number.isFinite(endOrCount)) {
-    totalMonths = Math.max(1, Math.min(36, Math.round(endOrCount)));
+    totalMonths = Math.max(1, Math.min(240, Math.round(endOrCount)));
   } else {
     const end = parseMonthLabel(endOrCount);
     if (end) {
       const endIdx = end.year * 12 + end.monthIdx;
-      totalMonths = Math.max(1, Math.min(36, (endIdx - startIdx) + 1));
+      totalMonths = Math.max(1, Math.min(240, (endIdx - startIdx) + 1));
     }
   }
 

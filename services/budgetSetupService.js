@@ -35,7 +35,7 @@ import {
   computeBudgetEmployeeCostPm,
   parseStarterPlDate,
 } from "../utils/starterPlCalc.js";
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import {
   preloadClientRelationalInputsBundle,
@@ -511,9 +511,12 @@ export async function saveBudgetSetupData({
     };
   });
 
-  const finalSal = (salaryRows || []).slice(0, 50);
-  const finalCons = (contractorRows || []).slice(0, 14);
-  const finalExps = (expenseRows || []).slice(0, 102);
+  const fullSal = (salaryRows || []).slice(0, 300);
+  const fullCons = (contractorRows || []).slice(0, 300);
+  const fullExps = (expenseRows || []).slice(0, 300);
+  const finalSal = fullSal.slice(0, 50);
+  const finalCons = fullCons.slice(0, 14);
+  const finalExps = fullExps.slice(0, 102);
   const mucRatio = Math.max(0, Math.min(100, parseYear0Number(makingUpCosPct))) / 100;
 
   if (useDirectRel && isSupabaseConfigured()) {
@@ -522,19 +525,36 @@ export async function saveBudgetSetupData({
     const resolvedClientName = sbCtx.clientName || clientName || "";
 
     const [{ data: existingRows, error: exErr }, tki] = await Promise.all([
-      supabase
-        .from("pulse_budget_items")
-        .select("*")
-        .eq("client_id", sbCtx.clientId)
-        .order("sheet_row_num", { ascending: true }),
+      fetchAllPagedRows(() =>
+        supabase
+          .from("pulse_budget_items")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .order("sheet_row_num", { ascending: true, nullsFirst: false })
+          .order("sort_order", { ascending: true })
+          .order("id", { ascending: true })
+      ),
       loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
     ]);
     if (exErr) throw new Error(`Failed loading Budget items: ${exErr.message}`);
 
     const byRow = new Map();
+    const unpinnedBySection = { salary: [], contractor: [], expense: [] };
+    const fy1StartKey = mCols[0]?.monthKey || "";
     for (const r of existingRows || []) {
-      const rn = Number(r.sheet_row_num);
-      if (Number.isInteger(rn) && !byRow.has(rn)) byRow.set(rn, r);
+      const rn = r.sheet_row_num === null || r.sheet_row_num === undefined ? NaN : Number(r.sheet_row_num);
+      if (Number.isInteger(rn) && !byRow.has(rn)) {
+        byRow.set(rn, r);
+      } else if (!Number.isInteger(rn)) {
+        const sec = String(r.section || "").trim().toLowerCase();
+        const rFy = String(r.fy_start_ym || "").trim();
+        if (
+          Object.prototype.hasOwnProperty.call(unpinnedBySection, sec) &&
+          (!rFy || !fy1StartKey || rFy === fy1StartKey)
+        ) {
+          unpinnedBySection[sec].push(r);
+        }
+      }
     }
 
     const headerGridRow = [];
@@ -587,6 +607,7 @@ export async function saveBudgetSetupData({
     const stageRow = (
       rowNum,
       {
+        existingRecord = undefined,
         section,
         sortOrder,
         defaultName,
@@ -601,7 +622,7 @@ export async function saveBudgetSetupData({
         rawScalarsPatch = {},
       }
     ) => {
-      const ex = byRow.get(rowNum);
+      const ex = existingRecord !== undefined ? existingRecord : (rowNum !== null ? byRow.get(rowNum) : null);
       const isPerFySec = section === "salary" || section === "contractor" || section === "expense";
       const nextRawScalars = { ...(ex?.raw_scalars || {}), ...rawScalarsPatch };
       let salaryCols = {};
@@ -703,14 +724,21 @@ export async function saveBudgetSetupData({
     stageRow(14, { section: "direct_cost", sortOrder: 1, defaultName: "Pipeline", monthlyPatch: buildObjMap(directCostRows.pipeline) });
     stageRow(15, { section: "direct_cost", sortOrder: 2, defaultName: "NB to find", monthlyPatch: buildObjMap(directCostRows.nbToFind) });
 
-    for (let idx = 0; idx < 50; idx++) {
-      const rowNum = 59 + idx;
-      const s = finalSal[idx];
+    const salSlotCount = Math.max(50, fullSal.length);
+    let salWrittenCount = 0;
+    let salOverflowUsed = 0;
+    for (let idx = 0; idx < salSlotCount; idx++) {
+      const isPinnedSlot = idx < 50;
+      const rowNum = isPinnedSlot ? 59 + idx : null;
+      const existingOverflow = !isPinnedSlot ? unpinnedBySection.salary[idx - 50] || null : undefined;
+      const s = fullSal[idx];
       if (!s || !String(s.name || "").trim()) {
-        const ex = byRow.get(rowNum);
+        const ex = isPinnedSlot ? byRow.get(rowNum) : existingOverflow;
         if (ex?.id) toDeleteIds.push(ex.id);
         continue;
       }
+      salWrittenCount++;
+      if (!isPinnedSlot) salOverflowUsed = Math.max(salOverflowUsed, idx - 50 + 1);
       const cleanName = sanitizeFormulaInput(String(s.name || "").trim());
       const equivSalary = round2(parseYear0Number(s.equivSalary));
       const startRaw = String(s.startDate || "").trim();
@@ -725,6 +753,7 @@ export async function saveBudgetSetupData({
         }
       }
       stageRow(rowNum, {
+        existingRecord: isPinnedSlot ? undefined : existingOverflow,
         section: "salary",
         sortOrder: idx,
         name: stripSheetTextEscape(cleanName),
@@ -743,6 +772,9 @@ export async function saveBudgetSetupData({
         },
       });
     }
+    for (let u = Math.max(0, fullSal.length - 50); u < unpinnedBySection.salary.length; u++) {
+      if (unpinnedBySection.salary[u]?.id) toDeleteIds.push(unpinnedBySection.salary[u].id);
+    }
 
     const divDelRatio = Math.max(0, Math.min(100, parseYear0Number(dividendRow?.deliveryPct))) / 100;
     stageRow(119, {
@@ -754,14 +786,19 @@ export async function saveBudgetSetupData({
       rawScalarsPatch: { "4": divDelRatio },
     });
 
-    for (let i = 0; i < 14; i++) {
-      const rowNum = 127 + i;
-      const c = finalCons[i];
+    const conSlotCount = Math.max(14, fullCons.length);
+    let conWrittenCount = 0;
+    for (let i = 0; i < conSlotCount; i++) {
+      const isPinnedSlot = i < 14;
+      const rowNum = isPinnedSlot ? 127 + i : null;
+      const existingOverflow = !isPinnedSlot ? unpinnedBySection.contractor[i - 14] || null : undefined;
+      const c = fullCons[i];
       if (!c || !String(c.name || "").trim()) {
-        const ex = byRow.get(rowNum);
+        const ex = isPinnedSlot ? byRow.get(rowNum) : existingOverflow;
         if (ex?.id) toDeleteIds.push(ex.id);
         continue;
       }
+      conWrittenCount++;
       const cleanName = sanitizeFormulaInput(String(c.name || "").trim());
       const delRatio = Math.max(0, Math.min(100, parseYear0Number(c.deliveryPct ?? 100))) / 100;
       const patch = {};
@@ -770,6 +807,7 @@ export async function saveBudgetSetupData({
         if (v !== 0) patch[m.monthKey] = v;
       });
       stageRow(rowNum, {
+        existingRecord: isPinnedSlot ? undefined : existingOverflow,
         section: "contractor",
         sortOrder: i,
         name: stripSheetTextEscape(cleanName),
@@ -778,6 +816,9 @@ export async function saveBudgetSetupData({
         clearFy1Blank: true,
         rawScalarsPatch: { "0": cleanName, "4": delRatio },
       });
+    }
+    for (let u = Math.max(0, fullCons.length - 14); u < unpinnedBySection.contractor.length; u++) {
+      if (unpinnedBySection.contractor[u]?.id) toDeleteIds.push(unpinnedBySection.contractor[u].id);
     }
 
     stageRow(142, {
@@ -788,14 +829,19 @@ export async function saveBudgetSetupData({
       rawScalarsPatch: { "1": mucRatio },
     });
 
-    for (let i = 0; i < 102; i++) {
-      const rowNum = 150 + i;
-      const exItem = finalExps[i];
+    const expSlotCount = Math.max(102, fullExps.length);
+    let expWrittenCount = 0;
+    for (let i = 0; i < expSlotCount; i++) {
+      const isPinnedSlot = i < 102;
+      const rowNum = isPinnedSlot ? 150 + i : null;
+      const existingOverflow = !isPinnedSlot ? unpinnedBySection.expense[i - 102] || null : undefined;
+      const exItem = fullExps[i];
       if (!exItem || !String(exItem.name || "").trim()) {
-        const ex = byRow.get(rowNum);
+        const ex = isPinnedSlot ? byRow.get(rowNum) : existingOverflow;
         if (ex?.id) toDeleteIds.push(ex.id);
         continue;
       }
+      expWrittenCount++;
       const cleanName = sanitizeFormulaInput(String(exItem.name || "").trim());
       const delRatio = Math.max(0, Math.min(100, parseYear0Number(exItem.deliveryPct))) / 100;
       const patch = {};
@@ -804,6 +850,7 @@ export async function saveBudgetSetupData({
         if (v !== 0) patch[m.monthKey] = v;
       });
       stageRow(rowNum, {
+        existingRecord: isPinnedSlot ? undefined : existingOverflow,
         section: "expense",
         sortOrder: i,
         name: stripSheetTextEscape(cleanName),
@@ -812,6 +859,9 @@ export async function saveBudgetSetupData({
         clearFy1Blank: true,
         rawScalarsPatch: { "0": cleanName, "4": delRatio },
       });
+    }
+    for (let u = Math.max(0, fullExps.length - 102); u < unpinnedBySection.expense.length; u++) {
+      if (unpinnedBySection.expense[u]?.id) toDeleteIds.push(unpinnedBySection.expense[u].id);
     }
 
     if (toDeleteIds.length > 0) {
@@ -855,15 +905,15 @@ export async function saveBudgetSetupData({
       clientName: resolvedClientName,
       category: "SETUP",
       action: "BUDGET_CREATED",
-      summary: `Created FY1 Budget (${finalSal.length} salary row(s), ${finalCons.length} contractor(s), ${finalExps.length} expense line(s), Making up CoS ${round2(makingUpCosPct)}%)`,
+      summary: `Created FY1 Budget (${salWrittenCount} salary row(s), ${conWrittenCount} contractor(s), ${expWrittenCount} expense line(s), Making up CoS ${round2(makingUpCosPct)}%)`,
       details: { makingUpCosPct },
     }).catch(() => {});
 
     return {
       success: true,
-      salariesWritten: finalSal.length,
-      contractorsWritten: finalCons.length,
-      expensesWritten: finalExps.length,
+      salariesWritten: salWrittenCount,
+      contractorsWritten: conWrittenCount,
+      expensesWritten: expWrittenCount,
     };
   }
 

@@ -3046,6 +3046,52 @@ export async function seedNewClientTemplatesToSupabase(
         },
         client_key_info_notes: {},
         financial_tab_meta: getCanonicalFinancialTabMeta(nowIso),
+        inv_app_list_meta: (() => {
+          const row0 = new Array(79).fill("");
+          row0[5] = "Full";
+          const row1 = new Array(20).fill("");
+          row1[0] = "ContactName";
+          row1[1] = "Reference";
+          row1[5] = "InvoiceNumber";
+          row1[6] = "Date";
+          row1[7] = "DueDate";
+          row1[10] = "InvoiceID";
+          row1[11] = "CurrencyCode";
+          row1[12] = "CurrencyRate";
+          row1[14] = "FullyPaidOnDate";
+          row1[15] = "Status";
+          row1[16] = "SentToContact";
+          row1[17] = "Total";
+          row1[18] = "SubTotal";
+          row1[19] = "TotalTax";
+          const invOutH = [
+            "Client", "Job", "Total incl VAT", "Total excl VAT", "VAT included",
+            "Invoice no", "Sent date", "Due date", "Fully paid on", "Status", "Type", "Currency",
+          ];
+          const row2 = new Array(85).fill("");
+          invOutH.forEach((h, i) => {
+            row2[i] = h;
+            row2[72 + i] = h;
+          });
+          return { rowCount: 3, headerRows: [row0, row1, row2], extraCells: [] };
+        })(),
+        jnl_app_list_meta: (() => {
+          const jnlCanonicalHeaders = [
+            "Date", "Description", "Amount", "Reference", "Account Name",
+            "Status", "Transaction ID", "Date paid", "VAT", "Gross amount",
+            "CurrencyCode", "CurrencyRate", "AmountDue", "AmountPaid", "DueDate",
+          ];
+          const row1 = new Array(80).fill("");
+          row1[5] = "Xero conv";
+          row1[79] = "Date";
+          const row2 = new Array(93).fill("");
+          jnlCanonicalHeaders.forEach((h, i) => {
+            row1[27 + i] = h;
+            row2[i] = h;
+            row2[78 + i] = h;
+          });
+          return { rowCount: 3, headerRows: [[], row1, row2], extraCells: [] };
+        })(),
         time_comp_controls: (() => {
           const headerRows = Array.from({ length: 11 }, () => []);
           headerRows[7] = ["Employee", "FTE", "Target %", "Days", "Incl?"];

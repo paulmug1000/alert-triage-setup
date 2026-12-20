@@ -977,6 +977,8 @@ export async function preloadClientRelationalProactiveBundle(
 
   let confirmedData = [];
   let pipelineData = [];
+  let confJobs = [];
+  let pipeJobs = [];
   const confirmedJobsByRow = new Map();
   const retainerPeriodsByJobId = new Map();
   let invoicesByJobId = new Map();
@@ -1011,7 +1013,7 @@ export async function preloadClientRelationalProactiveBundle(
       }
     }
 
-    const confJobs = (jobsRows || []).filter((j) => String(j.tab_type || "").toLowerCase() !== "pipeline");
+    confJobs = (jobsRows || []).filter((j) => String(j.tab_type || "").toLowerCase() !== "pipeline");
     const placedConf = buildPhase8PlacedJobsList_({
       jobs: confJobs,
       invoicesByJobId,
@@ -1029,7 +1031,7 @@ export async function preloadClientRelationalProactiveBundle(
         if (!confirmedJobsByRow.has(rn)) confirmedJobsByRow.set(rn, pj.job);
       }
     }
-    const pipeJobs = (jobsRows || []).filter((j) => String(j.tab_type || "").toLowerCase() === "pipeline");
+    pipeJobs = (jobsRows || []).filter((j) => String(j.tab_type || "").toLowerCase() === "pipeline");
 
     confirmedData = buildJobsSparseGrid_({
       tabName: "Confirmed",
@@ -1145,6 +1147,8 @@ export async function preloadClientRelationalProactiveBundle(
     masterMeta,
     confirmedData,
     pipelineData,
+    confirmedJobs: includeJobs ? confJobs : [],
+    pipelineJobs: includeJobs ? pipeJobs : [],
     confirmedJobsByRow,
     invoicesByJobId,
     expensesByJobId,

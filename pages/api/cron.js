@@ -1516,14 +1516,33 @@ export default async function handler(req, res) {
           shouldRunAlertsBurnIn = !lastAlertsIso;
         }
         if (shouldRunAlertsBurnIn) {
-          const resAlerts = await collectAndPersistAlertsBurnInTelemetry({ triggerSource: "cron_housekeeping" });
-          if (redisClient?.isOpen && !resAlerts?.skipped) {
-            await redisClient.set(ALERTS_BURNIN_CRON_LAST_KEY, new Date().toISOString(), { EX: 1800 }).catch(() => { });
+          let dispatchedAlertsIsolated = false;
+          try {
+            const dispatchRes = await fetch(`${baseUrl}/api/cron?onlyAlertsParity=true`, {
+              method: "POST",
+              headers: cronHeaders,
+              redirect: "manual",
+              body: JSON.stringify({ onlyAlertsParity: true, secret: cronSecret }),
+            });
+            if (dispatchRes && dispatchRes.ok) {
+              dispatchedAlertsIsolated = true;
+              console.log("CRON: Dispatched isolated alerts shadow burn-in telemetry invocation.");
+            } else {
+              console.warn(`⚠️ CRON: Isolated alerts parity dispatch returned HTTP ${dispatchRes?.status}; falling back inline.`);
+            }
+          } catch (dispErr) {
+            console.warn(`⚠️ CRON: Isolated alerts parity self-dispatch failed (${dispErr?.message || dispErr}); falling back inline.`);
           }
-          if (!resAlerts?.skipped) {
-            console.log(
-              `CRON: Alerts shadow burn-in cleanDays=${resAlerts.consecutiveCleanDays}/${resAlerts.requiredCleanDays} shadowClients=${resAlerts.shadowClientsChecked} mismatches=${resAlerts.mismatchClientsCount}.`
-            );
+          if (!dispatchedAlertsIsolated) {
+            const resAlerts = await collectAndPersistAlertsBurnInTelemetry({ triggerSource: "cron_housekeeping_fallback" });
+            if (redisClient?.isOpen && !resAlerts?.skipped) {
+              await redisClient.set(ALERTS_BURNIN_CRON_LAST_KEY, new Date().toISOString(), { EX: 1800 }).catch(() => { });
+            }
+            if (!resAlerts?.skipped) {
+              console.log(
+                `CRON: Alerts shadow burn-in cleanDays=${resAlerts.consecutiveCleanDays}/${resAlerts.requiredCleanDays} shadowClients=${resAlerts.shadowClientsChecked} mismatches=${resAlerts.mismatchClientsCount}.`
+              );
+            }
           }
         }
       } catch (abErr) {

@@ -997,7 +997,7 @@ export async function saveSetupBankAccounts({
       if (sb) {
         const cleanTaxReserveDetails = (taxReserveAccounts || [])
           .filter((a) => a?.name && String(a.name).trim())
-          .slice(0, 6)
+          .slice(0, 20)
           .map((a) => ({
             name: String(a.name).trim(),
             id: String(a.id || "").trim(),
@@ -1013,7 +1013,7 @@ export async function saveSetupBankAccounts({
             const an = normalizeStr(a.name);
             return !((aid && taxReserveIdSet.has(aid)) || (an && taxReserveNameSet.has(an)));
           })
-          .slice(0, 10)
+          .slice(0, 20)
           .map((a) => ({
             name: String(a.name).trim(),
             id: String(a.id || "").trim(),
@@ -1021,7 +1021,7 @@ export async function saveSetupBankAccounts({
           }));
         const cleanNonCashDetails = (nonCashAccounts || [])
           .filter((a) => a?.name && String(a.name).trim())
-          .slice(0, 6)
+          .slice(0, 20)
           .map((a) => ({ name: String(a.name).trim(), id: String(a.id || "").trim() }));
 
         const existingTki = await loadTenantKeyInfo(flushCtx.clientId, { bypassCache: true, supabase: sb }).catch(() => null);
@@ -1046,8 +1046,8 @@ export async function saveSetupBankAccounts({
             console.warn("⚠️ saveSetupBankAccounts tenant_key_info sync warning:", tkiErr.message);
           }),
           syncBankAccountsToReconKeyInfoGrid(sb, flushCtx.clientId, {
-            cashDetails: cleanCashDetails,
-            nonCashDetails: cleanNonCashDetails,
+            cashDetails: cleanCashDetails.slice(0, 10),
+            nonCashDetails: cleanNonCashDetails.slice(0, 6),
             clientName: flushTargetClient,
           }).catch((reconErr) => {
             console.warn("⚠️ saveSetupBankAccounts pulse_recon_configs sync warning:", reconErr.message);

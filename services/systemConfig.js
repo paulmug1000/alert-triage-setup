@@ -148,7 +148,11 @@ export async function markCategoryChecked_(sheets, automationCommanderSheetId, c
     } catch (_) { }
   }
 
-  const updateSheet = async () => {
+  if (await isSupabaseControlPlaneActive()) {
+    return;
+  }
+
+  if (sheets && automationCommanderSheetId) {
     if (entry && entry.rowIndex) {
       await withRetry(() => sheets.spreadsheets.values.update({
         spreadsheetId: automationCommanderSheetId,
@@ -164,11 +168,6 @@ export async function markCategoryChecked_(sheets, automationCommanderSheetId, c
         requestBody: { values: [[category, (entry && entry.frequencyMinutes) || SWEEP_SCHEDULE_DEFAULTS[category] || 30, nowISO]] },
       }));
     }
-  };
-  if (await isSupabaseControlPlaneActive()) {
-    updateSheet().catch(() => { });
-  } else {
-    await updateSheet();
   }
 }
 
@@ -510,9 +509,12 @@ export async function handleGetAppLog(req, res, sheets) {
 export async function handleGetSweepSchedule(req, res, sheets) {
   if (!(await requireSystemOrAdmin_(req, res))) return;
   const { automationCommanderSheetId: acIdGetSchedule } = req.body;
-  if (!acIdGetSchedule) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+  const cpActive = await isSupabaseControlPlaneActive();
+  if (!cpActive && !acIdGetSchedule) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
   try {
-    await ensureSweepScheduleTab(sheets, acIdGetSchedule);
+    if (!cpActive) {
+      await ensureSweepScheduleTab(sheets, acIdGetSchedule);
+    }
     const schedule = await readSweepSchedule_(sheets, acIdGetSchedule);
     return res.status(200).json({ success: true, schedule });
   } catch (err) {
@@ -523,7 +525,8 @@ export async function handleGetSweepSchedule(req, res, sheets) {
 
 export async function handleSaveSweepFrequency(req, res, sheets) {
   const { automationCommanderSheetId: acIdSaveFreq, category, frequencyMinutes } = req.body;
-  if (!acIdSaveFreq) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+  const cpActive = await isSupabaseControlPlaneActive();
+  if (!cpActive && !acIdSaveFreq) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
   const normalisedCategory = String(category || "").trim().toLowerCase();
   if (!SWEEP_SCHEDULE_DEFAULTS[normalisedCategory]) {
     return res.status(400).json({ success: false, error: `Unknown category: ${category}` });
@@ -533,7 +536,9 @@ export async function handleSaveSweepFrequency(req, res, sheets) {
     return res.status(400).json({ success: false, error: `Invalid frequencyMinutes: ${frequencyMinutes}` });
   }
   try {
-    await ensureSweepScheduleTab(sheets, acIdSaveFreq);
+    if (!cpActive) {
+      await ensureSweepScheduleTab(sheets, acIdSaveFreq);
+    }
     const schedule = await readSweepSchedule_(sheets, acIdSaveFreq);
     const entry = schedule[normalisedCategory];
     if (isSupabaseConfigured()) {
@@ -557,7 +562,7 @@ export async function handleSaveSweepFrequency(req, res, sheets) {
       } catch (_) { }
     }
 
-    const updateSheet = async () => {
+    if (!cpActive && sheets && acIdSaveFreq) {
       if (entry && entry.rowIndex) {
         await sheets.spreadsheets.values.update({
           spreadsheetId: acIdSaveFreq,
@@ -573,11 +578,6 @@ export async function handleSaveSweepFrequency(req, res, sheets) {
           requestBody: { values: [[normalisedCategory, freqNum, ""]] },
         });
       }
-    };
-    if (await isSupabaseControlPlaneActive()) {
-      updateSheet().catch(() => { });
-    } else {
-      await updateSheet();
     }
     console.log(`✅ save_sweep_frequency: ${normalisedCategory} → ${freqNum} min`);
     return res.status(200).json({ success: true });

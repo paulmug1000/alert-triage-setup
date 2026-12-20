@@ -26,6 +26,7 @@ import {
   isSystemManagedCommissionExpenseLabel,
   isSystemManagedCommissionOutgoingRow,
 } from "../utils/outgoingFyVisibilityHelpers.js";
+import { getBudgetFyMetaCols, isBudgetPerFyEnabled } from "../utils/budgetCalcHelper.js";
 import { extractOutgoingCashSchedule } from "../utils/outgoingsCashScheduleHelpers.js";
 import { setOutgoingItemsFyVisibilityDirect } from "./outgoingFyVisibilityService.js";
 import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
@@ -754,11 +755,15 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
     let row1 = [];
     let expRows = [];
     let usedRelReads = false;
+    let relBundleRef = null;
+    let perFyEnabled = false;
 
     if (useRelReads && sbCtx?.clientId) {
       const relBundle = await preloadClientRelationalInputsBundle(sbCtx, { includeBudget: true }).catch(() => null);
       if (relBundle?.rollups?._budgetRollups) {
         usedRelReads = true;
+        relBundleRef = relBundle;
+        perFyEnabled = isBudgetPerFyEnabled(relBundle.budgetItems || [], relBundle.rollups._budgetRollups);
         const budState = reconstructRelationalTabFromBundle(relBundle, "Budget");
         row1 = sliceRelationalTabValues(budState, "Budget", {
           startRow0: 0,
@@ -771,7 +776,7 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
           startRow0: 148,
           endRow0: 250,
           startCol0: 0,
-          endCol0: 49,
+          endCol0: 76,
           formatted: true,
         }) || [];
       }
@@ -845,62 +850,246 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
       fy.fyStartYm = monthCols[0]?.isoMonth || "";
     });
 
-    const expenses = [];
-    const unnamedExpenses = [];
-    for (let i = 0; i < Math.min(expRows.length, 103); i++) {
-      const row = Array.isArray(expRows[i]) ? expRows[i] : [];
-      const sheetRow = 149 + i;
-      const category = String(row[0] ?? "").trim();
-      const isHidden = category.toLowerCase() === "hide";
-      const isSystemLine = Boolean(category && (/^recharged expenses|^total\b|^other expenses\b/i.test(category) || isSystemManagedCommissionExpenseLabel(category)));
-      if (isHidden || isSystemLine) continue;
+    const buildEmptyFyEntry_ = (fy) => ({
+      months: fy.monthCols.map((m) => ({
+        isoMonth: m.isoMonth || null,
+        monthLabel: m.label,
+        value: "£0",
+        amount: 0,
+      })),
+      total: "£0",
+    });
 
-      const deliveryPct = String(row[4] ?? "").trim() || "0%";
-      const numDelPct = parseNum(deliveryPct);
-      const isDelivery = numDelPct > 0 || deliveryPct.toLowerCase() === "100%";
-
-      let hasNonZeroAnyMonth = false;
-      const fyData = {};
-      fyConfigs.forEach((fy) => {
-        const months = fy.monthCols.map((m) => {
-          const rawVal = row[m.colIdx];
-          const trimmed = String(rawVal ?? "").trim();
-          const isDash = !trimmed || trimmed === "-" || trimmed === "£-" || trimmed === "$-" || trimmed === "€-" || trimmed === "—";
-          const amount = isDash ? 0 : parseNum(trimmed);
-          const value = isDash ? "£0" : trimmed;
-          if (Math.abs(amount) > 0.005) hasNonZeroAnyMonth = true;
-          return {
-            isoMonth: m.isoMonth || null,
-            monthLabel: m.label,
-            value,
-            amount,
-          };
-        });
-        const totalRaw = String(row[fy.totalCol] ?? "").trim();
-        fyData[fy.id] = {
-          months,
-          total: totalRaw || "£0",
+    const extractFyMonthsFromGridRow_ = (row, fy) => {
+      let hasNonZero = false;
+      const months = fy.monthCols.map((m) => {
+        const rawVal = row[m.colIdx];
+        const trimmed = String(rawVal ?? "").trim();
+        const isDash = !trimmed || trimmed === "-" || trimmed === "£-" || trimmed === "$-" || trimmed === "€-" || trimmed === "—";
+        const amount = isDash ? 0 : parseNum(trimmed);
+        const value = isDash ? "£0" : trimmed;
+        if (Math.abs(amount) > 0.005) hasNonZero = true;
+        return {
+          isoMonth: m.isoMonth || null,
+          monthLabel: m.label,
+          value,
+          amount,
         };
       });
+      const totalRaw = String(row[fy.totalCol] ?? "").trim();
+      return {
+        entry: {
+          months,
+          total: totalRaw || "£0",
+        },
+        hasNonZero,
+      };
+    };
 
-      if (!category) {
-        if (hasNonZeroAnyMonth) {
-          unnamedExpenses.push({
-            sheetRow,
-            deliveryPct,
-            isDelivery,
-            fyData,
-          });
+    const isSkipBudgetCategory_ = (cat) => {
+      if (!cat) return false;
+      if (cat.toLowerCase() === "hide") return true;
+      return Boolean(/^recharged expenses|^total\b|^other expenses\b/i.test(cat) || isSystemManagedCommissionExpenseLabel(cat));
+    };
+
+    const expenses = [];
+    const unnamedExpenses = [];
+    const rowLimit = Math.min(expRows.length, 103);
+
+    if (!perFyEnabled) {
+      for (let i = 0; i < rowLimit; i++) {
+        const row = Array.isArray(expRows[i]) ? expRows[i] : [];
+        const sheetRow = 149 + i;
+        const category = String(row[0] ?? "").trim();
+        if (isSkipBudgetCategory_(category)) continue;
+
+        const deliveryPct = String(row[4] ?? "").trim() || "0%";
+        const numDelPct = parseNum(deliveryPct);
+        const isDelivery = numDelPct > 0 || deliveryPct.toLowerCase() === "100%";
+
+        let hasNonZeroAnyMonth = false;
+        const fyData = {};
+        fyConfigs.forEach((fy) => {
+          const { entry, hasNonZero } = extractFyMonthsFromGridRow_(row, fy);
+          if (hasNonZero) hasNonZeroAnyMonth = true;
+          fyData[fy.id] = entry;
+        });
+
+        if (!category) {
+          if (hasNonZeroAnyMonth) {
+            unnamedExpenses.push({
+              sheetRow,
+              deliveryPct,
+              isDelivery,
+              fyData,
+            });
+          }
+          continue;
         }
-        continue;
+
+        expenses.push({
+          category,
+          deliveryPct,
+          isDelivery,
+          fyData,
+        });
+      }
+    } else {
+      for (let i = 0; i < rowLimit; i++) {
+        const row = Array.isArray(expRows[i]) ? expRows[i] : [];
+        const sheetRow = 149 + i;
+        const namedGroups = new Map();
+        const unnamedGroups = new Map();
+
+        fyConfigs.forEach((fy) => {
+          const metaCols = getBudgetFyMetaCols(fy.index, true);
+          const category = String(row[metaCols.nameCol] ?? "").trim();
+          if (isSkipBudgetCategory_(category)) return;
+
+          const deliveryPct = String(row[metaCols.delCol] ?? "").trim() || "0%";
+          const numDelPct = parseNum(deliveryPct);
+          const isDelivery = numDelPct > 0 || deliveryPct.toLowerCase() === "100%";
+          const { entry, hasNonZero } = extractFyMonthsFromGridRow_(row, fy);
+
+          if (!category) {
+            if (!hasNonZero) return;
+            const uKey = isDelivery ? "1" : "0";
+            if (!unnamedGroups.has(uKey)) {
+              const fyData = {};
+              fyConfigs.forEach((f) => { fyData[f.id] = buildEmptyFyEntry_(f); });
+              unnamedGroups.set(uKey, { sheetRow, deliveryPct, isDelivery, fyData });
+            }
+            unnamedGroups.get(uKey).fyData[fy.id] = entry;
+            return;
+          }
+
+          const normCat = category.toLowerCase().replace(/\s+/g, " ");
+          const gKey = `${normCat}__${isDelivery ? "1" : "0"}`;
+          if (!namedGroups.has(gKey)) {
+            const fyData = {};
+            fyConfigs.forEach((f) => { fyData[f.id] = buildEmptyFyEntry_(f); });
+            namedGroups.set(gKey, { category, deliveryPct, isDelivery, fyData });
+          }
+          namedGroups.get(gKey).fyData[fy.id] = entry;
+        });
+
+        for (const item of namedGroups.values()) expenses.push(item);
+        for (const item of unnamedGroups.values()) unnamedExpenses.push(item);
+      }
+    }
+
+    // Emit true overflow (>103) unpinned relational budget expense items that did not fit into 149..251
+    if (usedRelReads && Array.isArray(relBundleRef?.budgetItems) && relBundleRef.budgetItems.length > 0) {
+      const fyStartYms = fyConfigs.map((f) => String(f.fyStartYm || "").trim());
+      const occupiedByFy = [new Set(), new Set(), new Set()];
+      const occupiedShared = new Set();
+      const placedIds = new Set();
+
+      const isExpItem = (it) => {
+        const sec = String(it?.section || "").trim().toLowerCase();
+        return sec === "expense" || sec === "expenses";
+      };
+      const isExpRowNum = (rn) => Number.isInteger(rn) && rn >= 149 && rn <= 251;
+
+      for (const it of relBundleRef.budgetItems) {
+        if (!it || !isExpItem(it)) continue;
+        const rn = it.sheet_row_num != null ? Number(it.sheet_row_num) : NaN;
+        if (!isExpRowNum(rn)) continue;
+        if (perFyEnabled) {
+          const fIdx = fyStartYms.indexOf(String(it.fy_start_ym || "").trim());
+          if (fIdx >= 0 && fIdx <= 2) {
+            occupiedByFy[fIdx].add(rn);
+            placedIds.add(it);
+          }
+        } else {
+          occupiedShared.add(rn);
+          placedIds.add(it);
+        }
       }
 
-      expenses.push({
-        category,
-        deliveryPct,
-        isDelivery,
-        fyData,
-      });
+      const claimSlot = (targetSet) => {
+        for (let r = 149; r <= 251; r++) {
+          if (!targetSet.has(r)) {
+            targetSet.add(r);
+            return r;
+          }
+        }
+        return null;
+      };
+
+      for (const it of relBundleRef.budgetItems) {
+        if (!it || !isExpItem(it) || placedIds.has(it)) continue;
+        const rn = it.sheet_row_num != null ? Number(it.sheet_row_num) : NaN;
+        if (it.sheet_row_num != null && isExpRowNum(rn)) continue;
+
+        const fIdx = perFyEnabled ? fyStartYms.indexOf(String(it.fy_start_ym || "").trim()) : -1;
+        if (perFyEnabled) {
+          if (fIdx < 0 || fIdx > 2) continue;
+          const assigned = claimSlot(occupiedByFy[fIdx]);
+          if (assigned !== null) continue; // Already projected into expRows
+        } else {
+          const assigned = claimSlot(occupiedShared);
+          if (assigned !== null) continue; // Already projected into expRows
+        }
+
+        const rawName = String(it.name ?? it.raw_scalars?.["0"] ?? "").trim();
+        if (!rawName || isSkipBudgetCategory_(rawName)) continue;
+
+        const rawDel = it.delivery_pct ?? it.raw_scalars?.["4"];
+        let deliveryPct = "0%";
+        if (typeof rawDel === "number" && Number.isFinite(rawDel)) {
+          const pct = rawDel > 1 ? rawDel : rawDel * 100;
+          deliveryPct = `${Math.round(pct)}%`;
+        } else if (rawDel !== undefined && rawDel !== null && String(rawDel).trim() !== "") {
+          const trimmedDel = String(rawDel).trim();
+          if (trimmedDel.endsWith("%")) {
+            deliveryPct = trimmedDel;
+          } else {
+            const parsedDel = parseNum(trimmedDel);
+            deliveryPct = `${Math.round(parsedDel > 0 && parsedDel <= 1 ? parsedDel * 100 : parsedDel)}%`;
+          }
+        }
+        const numDelPct = parseNum(deliveryPct);
+        const isDelivery = numDelPct > 0 || deliveryPct.toLowerCase() === "100%";
+
+        const ymMap = it.monthly_ym_values && typeof it.monthly_ym_values === "object" ? it.monthly_ym_values : {};
+        const colMap = it.monthly_values && typeof it.monthly_values === "object" ? it.monthly_values : {};
+
+        const fyData = {};
+        const targetFys = perFyEnabled ? [fyConfigs[fIdx]] : fyConfigs;
+        fyConfigs.forEach((f) => { fyData[f.id] = buildEmptyFyEntry_(f); });
+
+        for (const fy of targetFys) {
+          if (!fy) continue;
+          let sum = 0;
+          const months = fy.monthCols.map((m) => {
+            const hasYm = m.isoMonth && Object.prototype.hasOwnProperty.call(ymMap, m.isoMonth);
+            const rawVal = hasYm
+              ? ymMap[m.isoMonth]
+              : (Object.prototype.hasOwnProperty.call(colMap, String(m.colIdx)) ? colMap[String(m.colIdx)] : 0);
+            const amount = parseNum(rawVal);
+            sum += amount;
+            const rounded = Math.round(amount);
+            const value = rounded < 0 ? `-£${Math.abs(rounded).toLocaleString("en-GB")}` : `£${rounded.toLocaleString("en-GB")}`;
+            return {
+              isoMonth: m.isoMonth || null,
+              monthLabel: m.label,
+              value,
+              amount,
+            };
+          });
+          const roundedSum = Math.round(sum);
+          const total = roundedSum < 0 ? `-£${Math.abs(roundedSum).toLocaleString("en-GB")}` : `£${roundedSum.toLocaleString("en-GB")}`;
+          fyData[fy.id] = { months, total };
+        }
+
+        expenses.push({
+          category: rawName,
+          deliveryPct,
+          isDelivery,
+          fyData,
+        });
+      }
     }
 
     return {

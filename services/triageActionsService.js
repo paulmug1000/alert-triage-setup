@@ -3660,7 +3660,7 @@ export async function handleMapUnmappedCrmValue(req, res, sheets, sessionUserArg
   if (isReadOnlySession(callerUser) && !req?.isSystemAuthorized) {
     return res.status(403).json({ success: false, error: "Read-only session cannot modify mappings." });
   }
-  if (!alert || !Array.isArray(mappings) || mappings.length === 0 || !automationCommanderSheetId) {
+  if (!alert || !Array.isArray(mappings) || mappings.length === 0 || (!automationCommanderSheetId && !isSupabaseControlPlaneActive())) {
     return res.status(400).json({ success: false, error: "Missing alert, mappings, or automationCommanderSheetId." });
   }
   if (mappings.length > 4) {
@@ -3793,10 +3793,10 @@ export async function handleMapUnmappedCrmValue(req, res, sheets, sessionUserArg
           if (existingLead) {
             resolvedTarget = existingLead;
           } else {
-            if (nextClientLeadSources.length >= 10) {
+            if (nextClientLeadSources.length >= 200) {
               return res.status(400).json({
                 success: false,
-                error: "Maximum of 10 custom lead sources reached — map to an existing lead source instead.",
+                error: "Maximum of 200 custom lead sources reached — map to an existing lead source instead.",
               });
             }
             nextClientLeadSources.push(cleanName);
@@ -3936,7 +3936,7 @@ export async function handleMapUnmappedCrmValue(req, res, sheets, sessionUserArg
     try {
       await upsertScopedAlertMemoryAccepted_({
         sheets,
-        acId: automationCommanderSheetId,
+        acId: automationCommanderSheetId || "",
         fp: fpHashFinal,
         alert: { ...alert, clientName: sbCtx.clientName },
         alertType: alert.type || alert.flagType || "crm",

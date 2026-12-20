@@ -388,11 +388,19 @@ export function applyAlertRemovalToTriageData(data, targetIds, allowedClientChec
   const removedAlerts = [];
   const keptAlerts = [];
   for (const a of (data.alerts || [])) {
+    const sk = a.subjectKey || a.subject_key || "";
+    const typeTag = a.flagType || a.alertType || a.type || "";
     const scopedRowKey = `${a.clientName || ""}:::${a.sheetName}-${a.rowNumber}`;
     const scopedFlagRowKey = `${a.clientName || ""}:::${a.flagType || a.type}-${a.sheetName}-${a.rowNumber}`;
     const isTarget = canRemove(a) && (
       targetSet.has(scopedRowKey)
       || targetSet.has(scopedFlagRowKey)
+      || (sk && (
+        targetSet.has(sk)
+        || (typeTag && targetSet.has(`${typeTag}|${sk}`))
+        || targetSet.has(`${a.clientName || ""}:::${sk}`)
+        || (typeTag && targetSet.has(`${a.clientName || ""}:::${typeTag}|${sk}`))
+      ))
       || (a.fingerprintHash && targetSet.has(a.fingerprintHash))
       || (a.id && targetSet.has(a.id))
     );
@@ -403,9 +411,17 @@ export function applyAlertRemovalToTriageData(data, targetIds, allowedClientChec
   const removedNoAction = [];
   const keptNoAction = [];
   for (const na of (data.noActionAlerts || [])) {
+    const sk = na.subjectKey || na.subject_key || "";
+    const typeTag = na.flagType || na.alertType || na.type || "";
     const isTarget = canRemove(na) && (
       (na.fingerprintHash && targetSet.has(na.fingerprintHash))
       || (na.id && targetSet.has(na.id))
+      || (sk && (
+        targetSet.has(sk)
+        || (typeTag && targetSet.has(`${typeTag}|${sk}`))
+        || targetSet.has(`${na.clientName || ""}:::${sk}`)
+        || (typeTag && targetSet.has(`${na.clientName || ""}:::${typeTag}|${sk}`))
+      ))
       || targetSet.has(`${na.flagType}-${na.flagDetail || ""}`)
       || targetSet.has(`${na.clientName}___${na.flagType}`)
     );
@@ -416,8 +432,17 @@ export function applyAlertRemovalToTriageData(data, targetIds, allowedClientChec
   const removedProactive = [];
   const keptProactive = [];
   for (const pa of (data.proactiveAlerts || [])) {
+    const sk = pa.subjectKey || pa.subject_key || "";
+    const typeTag = pa.alertType || pa.flagType || pa.type || "";
     const isTarget = canRemove(pa) && (
-      (pa.alertKey && targetSet.has(pa.alertKey))
+      (pa.id && targetSet.has(pa.id))
+      || (sk && (
+        targetSet.has(sk)
+        || (typeTag && targetSet.has(`${typeTag}|${sk}`))
+        || targetSet.has(`${pa.clientName || ""}:::${sk}`)
+        || (typeTag && targetSet.has(`${pa.clientName || ""}:::${typeTag}|${sk}`))
+      ))
+      || (pa.alertKey && targetSet.has(pa.alertKey))
       || (pa.legacyAlertKey && targetSet.has(pa.legacyAlertKey))
       || (pa.metadata?.legacyAlertKey && targetSet.has(pa.metadata.legacyAlertKey))
       || (pa.fingerprintHash && targetSet.has(pa.fingerprintHash))

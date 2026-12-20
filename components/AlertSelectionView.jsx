@@ -33,6 +33,11 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useAuth } from "../hooks/useAuth";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { ToastBottomOffsetReserve } from "./ToastHost";
+import {
+  buildAlertRemovalIds,
+  getDiscrepancyAlertIdentityKey,
+  getProactiveAlertIdentityKey,
+} from "../utils/alertIdentityKeys";
 import { toast } from "../utils/toastManager";
 import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, ALERT_PRIORITY_TIERS, ALERT_PRIORITY_META, getAlertPriorityTier, computeSnoozePresetIso, formatSnoozePresetShortDate, formatAlertNoteDate, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, getExpenseSourceTypeInfo, formatSignedGbp } from "../utils/helpers";
 
@@ -1512,7 +1517,7 @@ export default function AlertSelectionView({
   };
 
   const getBulkSelectedAlerts = () => {
-    return clientAlerts.filter(a => bulkSelected.has(a.fingerprintHash || `${a.flagType || a.type}-${a.sheetName}-${a.rowNumber}`));
+    return clientAlerts.filter(a => bulkSelected.has(getDiscrepancyAlertIdentityKey(a)));
   };
 
   useEffect(() => {
@@ -1521,7 +1526,7 @@ export default function AlertSelectionView({
       return;
     }
     const selectedAlertsForIgn = clientAlerts.filter((a) =>
-      bulkSelected.has(a.fingerprintHash || `${a.flagType || a.type}-${a.sheetName}-${a.rowNumber}`)
+      bulkSelected.has(getDiscrepancyAlertIdentityKey(a))
     );
     const missingInboxAlerts = selectedAlertsForIgn.filter((a) => {
       const t = String(a?.flagType || a?.alertType || a?.type || "");
@@ -1564,12 +1569,12 @@ export default function AlertSelectionView({
         if (cid) invalidateCachedClientData?.(cid);
       }
 
-      const hashesToRemove = new Set(alerts.map(a => a.fingerprintHash || `${a.flagType || a.type}-${a.sheetName}-${a.rowNumber}`));
-      const updatedAlerts = clientAlerts.filter(a => !hashesToRemove.has(a.fingerprintHash || `${a.flagType || a.type}-${a.sheetName}-${a.rowNumber}`));
+      const hashesToRemove = new Set(alerts.map(a => getDiscrepancyAlertIdentityKey(a)));
+      const updatedAlerts = clientAlerts.filter(a => !hashesToRemove.has(getDiscrepancyAlertIdentityKey(a)));
 
       if (sessionId) {
         setProcessedAlerts(prev => new Set([...prev, ...hashesToRemove]));
-        const alertIds = alerts.flatMap(a => [`${a.sheetName}-${a.rowNumber}`, a.fingerprintHash, a.id].filter(Boolean));
+        const alertIds = alerts.flatMap(a => buildAlertRemovalIds(a));
         fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1636,12 +1641,12 @@ export default function AlertSelectionView({
       const data = await res.json();
       if (!data.success) { setAcceptError(data.error || "Bulk task creation failed"); return; }
 
-      const hashesToRemove = new Set(alerts.map(a => a.fingerprintHash || `${a.flagType || a.type}-${a.sheetName}-${a.rowNumber}`));
-      const updatedAlerts = clientAlerts.filter(a => !hashesToRemove.has(a.fingerprintHash || `${a.flagType || a.type}-${a.sheetName}-${a.rowNumber}`));
+      const hashesToRemove = new Set(alerts.map(a => getDiscrepancyAlertIdentityKey(a)));
+      const updatedAlerts = clientAlerts.filter(a => !hashesToRemove.has(getDiscrepancyAlertIdentityKey(a)));
 
       if (sessionId) {
         setProcessedAlerts(prev => new Set([...prev, ...hashesToRemove]));
-        const alertIds = alerts.flatMap(a => [`${a.sheetName}-${a.rowNumber}`, a.fingerprintHash, a.id].filter(Boolean));
+        const alertIds = alerts.flatMap(a => buildAlertRemovalIds(a));
         fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -2925,7 +2930,7 @@ export default function AlertSelectionView({
                 <div>
                   {Object.keys(groupedAlerts).map((type) => {
                     const groupAlerts = groupedAlerts[type];
-                    const groupKeys = groupAlerts.map((alert) => alert.fingerprintHash || `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`);
+                    const groupKeys = groupAlerts.map((alert, idx) => getDiscrepancyAlertIdentityKey(alert, idx));
                     const allSelected = groupKeys.every(k => bulkSelected.has(k));
                     const anySelected = groupKeys.some(k => bulkSelected.has(k));
                     return (
@@ -2962,7 +2967,7 @@ export default function AlertSelectionView({
                                   <div style={{ fontSize: "11px", fontWeight: "700", color: "#888", textTransform: "uppercase", letterSpacing: "0.05em", padding: "6px 0 6px" }}>{label}</div>
                                   <div style={{ display: "flex", flexDirection: "column", gap: "10px", width: "100%" }}>
                                     {alerts.map((alert, localIdx) => {
-                                      const selKey = alert.fingerprintHash || `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`;
+                                      const selKey = getDiscrepancyAlertIdentityKey(alert, localIdx);
                                       const isChecked = bulkSelected.has(selKey);
 
                                       return bulkMode ? (
@@ -3006,7 +3011,7 @@ export default function AlertSelectionView({
                             const isContractorExpenseGroup = type === "contractorsDashboardDiscr" || type === "expenseDashboardDiscr";
                             const isPassThroughExpenseGroup = type === "passThroughDashboardDiscr";
                             const alertBtns = groupAlerts.map((alert, idx) => {
-                              const selKey = alert.fingerprintHash || `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`;
+                              const selKey = getDiscrepancyAlertIdentityKey(alert, idx);
                               const isChecked = bulkSelected.has(selKey);
 
                               return bulkMode ? (
@@ -3505,8 +3510,8 @@ export default function AlertSelectionView({
                         <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
                           {groupAlerts.map((alert, idx) => {
                             const m = alert.metadata || {};
-                            const cardKey = alert.alertKey || (alert.rowIndex != null ? `proactive-row-${alert.rowIndex}` : `proactive-${idx}`);
-                            const activeKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : null);
+                            const cardKey = getProactiveAlertIdentityKey(alert, idx);
+                            const activeKey = getProactiveAlertIdentityKey(alert, idx);
                             const isExiting = exitingAlertKeys.has(cardKey) || (activeKey && exitingAlertKeys.has(activeKey));
                             const bulkKey = getProactiveAlertBulkKey(alert);
                             const isBulkSelected = Boolean(bulkKey) && proactiveBulkSelected.has(bulkKey);

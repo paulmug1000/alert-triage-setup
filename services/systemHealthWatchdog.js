@@ -1359,25 +1359,39 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
         getClientAlertsExecMode(c) !== "legacy"
       ) {
         try {
-          const cPulseAlerts = await fetchPagedWatchdogRows_(
-            client,
-            "pulse_alerts",
-            "id, status, first_seen_at, snoozed_until, last_rechecked_at, job_id, secondary_job_id, job_invoice_id, job_expense_id, retainer_period_id, outgoing_item_id, accounting_invoice_id, accounting_direct_cost_id",
-            (q) => q.eq("client_id", c.id)
-          );
+          const paSelectCols = alertsSchema?.cachedOptionsReady
+            ? "id, status, first_seen_at, snoozed_until, last_rechecked_at, job_id, secondary_job_id, job_invoice_id, job_expense_id, retainer_period_id, outgoing_item_id, employee_id, accounting_invoice_id, accounting_direct_cost_id, cached_options_json"
+            : "id, status, first_seen_at, snoozed_until, last_rechecked_at, job_id, secondary_job_id, job_invoice_id, job_expense_id, retainer_period_id, outgoing_item_id, employee_id, accounting_invoice_id, accounting_direct_cost_id";
+          const [cPulseAlerts, cOutgIds, cEmpIds] = await Promise.all([
+            fetchPagedWatchdogRows_(client, "pulse_alerts", paSelectCols, (q) => q.eq("client_id", c.id)),
+            fetchPagedWatchdogRows_(client, "pulse_outgoing_items", "id", (q) => q.eq("client_id", c.id)),
+            fetchPagedWatchdogRows_(client, "pulse_employees", "id", (q) => q.eq("client_id", c.id)),
+          ]);
           const invIdSet = new Set((cInvs || []).map((r) => r.id));
           const expIdSet = new Set((cExps || []).map((r) => r.id));
+          const outgIdSet = new Set((cOutgIds || []).map((r) => r.id));
+          const empIdSet = new Set((cEmpIds || []).map((r) => r.id));
           let orphanFkCount = 0;
           let overdueSnoozedCount = 0;
           let overduePendingCount = 0;
+          let corruptCachedOptionsCount = 0;
           for (const pa of cPulseAlerts || []) {
             if (pa?.job_id && !jobById.has(pa.job_id)) orphanFkCount++;
             if (pa?.secondary_job_id && !jobById.has(pa.secondary_job_id)) orphanFkCount++;
             if (pa?.job_invoice_id && !invIdSet.has(pa.job_invoice_id)) orphanFkCount++;
             if (pa?.job_expense_id && !expIdSet.has(pa.job_expense_id)) orphanFkCount++;
             if (pa?.retainer_period_id && !retPeriodIdSet.has(pa.retainer_period_id)) orphanFkCount++;
+            if (pa?.outgoing_item_id && !outgIdSet.has(pa.outgoing_item_id)) orphanFkCount++;
+            if (pa?.employee_id && !empIdSet.has(pa.employee_id)) orphanFkCount++;
             if (pa?.accounting_invoice_id && !acctInvIdSet.has(pa.accounting_invoice_id)) orphanFkCount++;
             if (pa?.accounting_direct_cost_id && !acctExpIdSet.has(pa.accounting_direct_cost_id)) orphanFkCount++;
+            if (typeof pa?.cached_options_json === "string" && pa.cached_options_json.trim()) {
+              try {
+                JSON.parse(pa.cached_options_json);
+              } catch {
+                corruptCachedOptionsCount++;
+              }
+            }
             if (integrityGlobalControls.alertSweepsEnabled) {
               if (pa?.status === "snoozed") {
                 const snoozeUntilMs = parseTimestampMs_(pa?.snoozed_until);
@@ -1393,13 +1407,14 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
               }
             }
           }
-          if (orphanFkCount > 0 || overdueSnoozedCount > 0 || overduePendingCount > 0) {
+          if (orphanFkCount > 0 || overdueSnoozedCount > 0 || overduePendingCount > 0 || corruptCachedOptionsCount > 0) {
             pulseAlertsIntegrityIssues.push({
               clientName: cName,
               mode: getClientAlertsExecMode(c),
               orphanFkCount,
               overdueSnoozedCount,
               overduePendingCount,
+              corruptCachedOptionsCount,
             });
           }
         } catch (paErr) {
@@ -2995,6 +3010,7 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
           if (Number(p.orphanFkCount) > 0) parts.push(`orphanFK=${p.orphanFkCount}`);
           if (Number(p.overdueSnoozedCount) > 0) parts.push(`overdueSnoozed=${p.overdueSnoozedCount}`);
           if (Number(p.overduePendingCount) > 0) parts.push(`overduePending=${p.overduePendingCount}`);
+          if (Number(p.corruptCachedOptionsCount) > 0) parts.push(`corruptOpts=${p.corruptCachedOptionsCount}`);
           return `${p.clientName} [${p.mode || "shadow"}]: ${parts.join(", ")}`;
         })
         .join("; "),

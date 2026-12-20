@@ -21,6 +21,11 @@ import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
 import MultiLineInvoiceSplitCard from "./alerts/MultiLineInvoiceSplitCard";
 import UnmappedCrmValueMappingCard from "./alerts/UnmappedCrmValueMappingCard";
 import { toast } from "../utils/toastManager";
+import {
+  alertsShareIdentity,
+  buildAlertRemovalIds,
+  getDiscrepancyAlertIdentityKey,
+} from "../utils/alertIdentityKeys";
 
 export default function TriageAnalysisView({
   styles, setScreen, getFlagName, setActiveNav,
@@ -223,8 +228,8 @@ export default function TriageAnalysisView({
   }, [showIgnoreModal, isCurrentAlertMissingInboxItem, isCurrentAlertDraft]);
 
   const handleResolveAlertAfterPlacement = async (targetAlert, description) => {
-    const alertId = `${targetAlert.sheetName}-${targetAlert.rowNumber}`;
-    const uniqueId = targetAlert.fingerprintHash || `${targetAlert.flagType || targetAlert.type}-${targetAlert.sheetName}-${targetAlert.rowNumber}`;
+    const alertId = getDiscrepancyAlertIdentityKey(targetAlert);
+    const uniqueId = getDiscrepancyAlertIdentityKey(targetAlert);
 
     setProcessedAlerts(new Set([...processedAlerts, uniqueId]));
     if (targetClientId || targetClientName) {
@@ -232,7 +237,8 @@ export default function TriageAnalysisView({
     }
 
     if (sessionId) {
-      const scopedRemoveId = targetAlert?.fingerprintHash || `${targetAlert?.clientName || ""}:::${alertId}`;
+      const removalIds = buildAlertRemovalIds(targetAlert);
+      const scopedRemoveId = targetAlert?.fingerprintHash || targetAlert?.id || targetAlert?.subjectKey || `${targetAlert?.clientName || ""}:::${alertId}`;
       fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -240,6 +246,7 @@ export default function TriageAnalysisView({
           action: "remove_alert",
           sessionId,
           alertId: scopedRemoveId,
+          alertIds: removalIds,
           ...(targetClientName ? { clientName: targetClientName } : {}),
         }),
       }).catch(() => { });
@@ -278,14 +285,11 @@ export default function TriageAnalysisView({
     };
     const resolvedCategory = getAlertCategory(targetAlert);
 
-    const targetFingerprint = targetAlert.fingerprintHash;
-    const targetSheetRow = `${targetAlert.sheetName}-${targetAlert.rowNumber}`;
     const targetTxn = targetAlert.summary?.transactionId || targetAlert.summary?.appId;
     const siblingAlertsToRegenerate = [];
     const updatedAlerts = clientAlerts
       .filter(a => {
-        if (targetFingerprint && a.fingerprintHash === targetFingerprint) return false;
-        if (targetSheetRow && `${a.sheetName}-${a.rowNumber}` === targetSheetRow) return false;
+        if (alertsShareIdentity(a, targetAlert)) return false;
         const aTxn = a.summary?.transactionId || a.summary?.appId;
         if (targetTxn && aTxn && String(aTxn) === String(targetTxn)) return false;
         return true;
@@ -323,7 +327,7 @@ export default function TriageAnalysisView({
               if (resData?.success && Array.isArray(resData.options)) {
                 setClientAlerts((prev) =>
                   prev.map((item) =>
-                    item.sheetName === sibAlert.sheetName && item.rowNumber === sibAlert.rowNumber
+                    item => alertsShareIdentity(item, sibAlert)
                       ? { ...item, options: resData.options }
                       : item
                   )
@@ -829,8 +833,8 @@ export default function TriageAnalysisView({
 
   const otherDuplicateAlerts = (isInvoiceType && alert?.summary?.invoiceNo)
     ? clientAlerts.filter(a => {
-      const thisId = alert.fingerprintHash || `${alert.sheetName}-${alert.rowNumber}`;
-      const otherId = a.fingerprintHash || `${a.sheetName}-${a.rowNumber}`;
+      const thisId = getDiscrepancyAlertIdentityKey(alert);
+      const otherId = getDiscrepancyAlertIdentityKey(a);
       if (thisId === otherId) return false;
       const otherInvNo = String(a.summary?.invoiceNo || a.data?.accounting?.[5] || "").trim();
       return otherInvNo && otherInvNo.toLowerCase() === String(alert.summary.invoiceNo).trim().toLowerCase();
@@ -2179,7 +2183,7 @@ export default function TriageAnalysisView({
                               : "No potential job matches found for this expense.")
                           : "No potential matches found for this alert.";
 
-                      const splitAlertKey = alert?.fingerprintHash || `${alert?.sheetName || "InvComp"}-${alert?.rowNumber || "0"}`;
+                      const splitAlertKey = getDiscrepancyAlertIdentityKey(alert) || `${alert?.sheetName || "InvComp"}-${alert?.rowNumber || "0"}`;
                       const nonZeroAlertLines = isMissingInvoice
                         ? normalizeMissingInvoiceLineItems(alert?.summary?.lineItems || alert?.invoiceLineItems)
                         : [];
@@ -3014,7 +3018,7 @@ export default function TriageAnalysisView({
             onSnoozed={(snoozedAlert) => {
               const target = snoozedAlert || clientAlerts[currentClientAlertIndex];
               if (!target) return;
-              const uniqueId = target.fingerprintHash || `${target.flagType || target.type}-${target.sheetName}-${target.rowNumber}`;
+              const uniqueId = getDiscrepancyAlertIdentityKey(target);
               setProcessedAlerts(new Set([...processedAlerts, uniqueId]));
               setSnoozedTaskCount?.(prev => prev + 1);
               const updatedAlerts = clientAlerts.filter((_, idx) => idx !== currentClientAlertIndex);
@@ -3087,7 +3091,7 @@ export default function TriageAnalysisView({
                   setClaudeAnalysis(JSON.stringify(d.options || [], null, 2));
                   setClientAlerts(prev => {
                     const newAlerts = [...prev];
-                    const idx = newAlerts.findIndex(a => a.sheetName === alert.sheetName && a.rowNumber === alert.rowNumber);
+                    const idx = newAlerts.findIndex(a => alertsShareIdentity(a, alert));
                     if (idx !== -1) {
                       const patch = d.updatedAlertPatch || null;
                       newAlerts[idx] = {

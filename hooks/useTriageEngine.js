@@ -15,6 +15,7 @@ import {
   isCreditNoteAlert,
 } from "../utils/helpers";
 import { toast, dismissToast } from "../utils/toastManager";
+import { alertsShareIdentity, getDiscrepancyAlertIdentityKey } from "../utils/alertIdentityKeys";
 
 export function useTriageEngine({
   screen,
@@ -70,13 +71,20 @@ export function useTriageEngine({
       return;
     }
     const obj = alertOrKey || {};
+    const cName = obj.clientName || obj.metadata?.endClientName || obj.metadata?.clientName || "";
+    if (obj.id) set.add(`id:${obj.id}`);
+    const sk = obj.subjectKey || obj.subject_key;
+    if (sk) {
+      const typeTag = obj.alertType || obj.flagType || obj.type || "";
+      set.add(`sk:${cName ? `${cName}:::` : ""}${typeTag}|${sk}`);
+      set.add(`sk:${typeTag}|${sk}`);
+    }
     if (obj.alertKey) set.add(`k:${obj.alertKey}`);
     const leg = obj.legacyAlertKey || obj.metadata?.legacyAlertKey;
     if (leg) set.add(`lk:${leg}`);
     if (obj.fingerprintHash) set.add(`fp:${obj.fingerprintHash}`);
     const rIdx = obj.rowIndex ?? rowIndex;
     if (rIdx != null) {
-      const cName = obj.clientName || obj.metadata?.endClientName || obj.metadata?.clientName || "";
       if (cName) set.add(`row:${cName}:::${rIdx}`);
       else set.add(`row:${rIdx}`);
     }
@@ -91,13 +99,20 @@ export function useTriageEngine({
       return;
     }
     const obj = alertOrKey || {};
+    const cName = obj.clientName || obj.metadata?.endClientName || obj.metadata?.clientName || "";
+    if (obj.id) set.delete(`id:${obj.id}`);
+    const sk = obj.subjectKey || obj.subject_key;
+    if (sk) {
+      const typeTag = obj.alertType || obj.flagType || obj.type || "";
+      set.delete(`sk:${cName ? `${cName}:::` : ""}${typeTag}|${sk}`);
+      set.delete(`sk:${typeTag}|${sk}`);
+    }
     if (obj.alertKey) set.delete(`k:${obj.alertKey}`);
     const leg = obj.legacyAlertKey || obj.metadata?.legacyAlertKey;
     if (leg) set.delete(`lk:${leg}`);
     if (obj.fingerprintHash) set.delete(`fp:${obj.fingerprintHash}`);
     const rIdx = obj.rowIndex ?? rowIndex;
     if (rIdx != null) {
-      const cName = obj.clientName || obj.metadata?.endClientName || obj.metadata?.clientName || "";
       if (cName) set.delete(`row:${cName}:::${rIdx}`);
       set.delete(`row:${rIdx}`);
     }
@@ -106,12 +121,19 @@ export function useTriageEngine({
   const isProactiveAlertDismissed = useCallback((alert) => {
     const set = dismissedProactiveKeysRef.current;
     if (!alert || set.size === 0) return false;
+    const cName = alert.clientName || alert.metadata?.endClientName || alert.metadata?.clientName || "";
+    if (alert.id && set.has(`id:${alert.id}`)) return true;
+    const sk = alert.subjectKey || alert.subject_key;
+    if (sk) {
+      const typeTag = alert.alertType || alert.flagType || alert.type || "";
+      if (cName && set.has(`sk:${cName}:::${typeTag}|${sk}`)) return true;
+      if (set.has(`sk:${typeTag}|${sk}`)) return true;
+    }
     if (alert.alertKey && (set.has(`k:${alert.alertKey}`) || set.has(`lk:${alert.alertKey}`))) return true;
     const leg = alert.legacyAlertKey || alert.metadata?.legacyAlertKey;
     if (leg && (set.has(`k:${leg}`) || set.has(`lk:${leg}`))) return true;
     if (alert.fingerprintHash && set.has(`fp:${alert.fingerprintHash}`)) return true;
     if (alert.rowIndex != null) {
-      const cName = alert.clientName || alert.metadata?.endClientName || alert.metadata?.clientName || "";
       if (cName) {
         if (set.has(`row:${cName}:::${alert.rowIndex}`)) return true;
       } else if (set.has(`row:${alert.rowIndex}`)) {
@@ -630,7 +652,7 @@ export function useTriageEngine({
 
       const filteredAlerts = data.alerts.filter(alert => {
         if (alert.clientName !== client.clientName) return false;
-        const hash = alert.fingerprintHash || `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`;
+        const hash = getDiscrepancyAlertIdentityKey(alert);
         if (processedAlerts.has(hash)) return false;
         const isExpenseAlert =
           alert.type === "expense" ||
@@ -746,12 +768,12 @@ export function useTriageEngine({
     setBulkMode(false);
     setBulkSelected(new Set());
     try {
-      console.log(`\n📍 selectAlert called for: ${alert.sheetName}-${alert.rowNumber}`);
+      console.log(`\n📍 selectAlert called for: ${getDiscrepancyAlertIdentityKey(alert)}`);
 
       const sourceList = Array.isArray(opts.alertsSnapshot) ? opts.alertsSnapshot : clientAlerts;
       const alertIndex = typeof explicitIndex === "number" && explicitIndex >= 0
         ? explicitIndex
-        : sourceList.findIndex(a => a.sheetName === alert.sheetName && a.rowNumber === alert.rowNumber);
+        : sourceList.findIndex(a => alertsShareIdentity(a, alert));
       if (alertIndex !== -1) {
         setCurrentClientAlertIndex(alertIndex);
       }

@@ -693,6 +693,46 @@ export async function collectAndPersistAlertsBurnInTelemetry({
     clientsModeColReady: Boolean(schema.clientsModeColReady),
     cachedOptionsReady: Boolean(schema.cachedOptionsReady),
   };
+  let cachedOptionsRowsTotal = 0;
+  let semanticOptionRowsTotal = 0;
+  if (schema.alertsTableReady && schema.cachedOptionsReady && report.shadowClientsChecked > 0) {
+    try {
+      const checkedClientIds = (report.parityReport.results || [])
+        .map((r) => r?.clientId)
+        .filter(Boolean);
+      const selectOpts = "cached_options_json";
+      const pageSize = 1000;
+      const rows = [];
+      for (let from = 0; ; from += pageSize) {
+        let q = sb
+          .from("pulse_alerts")
+          .select(selectOpts)
+          .in("status", ["active", "pending_automation", "snoozed"]);
+        if (checkedClientIds.length > 0) {
+          q = q.in("client_id", checkedClientIds);
+        }
+        const { data, error } = await q.order("id", { ascending: true }).range(from, from + pageSize - 1);
+        if (error || !Array.isArray(data) || data.length === 0) break;
+        rows.push(...data);
+        if (data.length < pageSize) break;
+      }
+      for (const r of rows) {
+        const raw = typeof r?.cached_options_json === "string" ? r.cached_options_json.trim() : "";
+        if (!raw) continue;
+        cachedOptionsRowsTotal++;
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.some((o) => o && typeof o.semanticAction === "object" && o.semanticAction !== null)) {
+            semanticOptionRowsTotal++;
+          }
+        } catch {
+          // Corrupt cached_options_json is reported by systemHealthWatchdog Check 2d / #20
+        }
+      }
+    } catch {
+      // Non-fatal telemetry enrichment
+    }
+  }
   const incidentFingerprint =
     failedCount > 0 ? buildAlertsParityIncidentFingerprint_(sampleMismatches) : "";
   const prevFp = String(prevTelemetry?.activeIncidentFingerprint || "");
@@ -811,6 +851,8 @@ export async function collectAndPersistAlertsBurnInTelemetry({
         triggerSource,
         shadowClientsChecked: report.shadowClientsChecked,
         uncappedAdditionsTotal,
+        cachedOptionsRowsTotal,
+        semanticOptionRowsTotal,
         schemaStatus,
         systemVersion: SYSTEM_VERSION,
         activeIncidentFingerprint,
@@ -829,6 +871,8 @@ export async function collectAndPersistAlertsBurnInTelemetry({
     ...nextTelemetry,
     shadowClientsChecked: report.shadowClientsChecked,
     uncappedAdditionsTotal,
+    cachedOptionsRowsTotal,
+    semanticOptionRowsTotal,
     schemaStatus,
     systemVersion: SYSTEM_VERSION,
     mismatchClientsCount: report.parityReport.mismatchClientsCount,

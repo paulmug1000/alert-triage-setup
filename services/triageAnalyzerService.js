@@ -38,6 +38,8 @@ import {
 import { getSessionUser } from "./authService.js";
 import { matchesClientName } from "./userPermissions.js";
 import { toSerialOrNull } from "./utils/sheetPrimitives.js";
+import { getCompilerJobColToFieldMap } from "./sheetBridge/sheetBridgeFormulaCompiler.js";
+import { colLetterToNum } from "./sheetUtils.js";
 
 const TRIAGE_PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -92,10 +94,12 @@ export function buildOutgoingsLookupGridFromBundle_(inputsBundle, { colIdxForMon
   const pinnedSlots = new Set();
   const pinned = [];
   const unpinned = [];
+  let maxUsedRow0 = 0;
   for (const it of inputsBundle?.outgoingItems || []) {
     const r0 = it?.sheet_row_num !== null && it?.sheet_row_num !== undefined ? Number(it.sheet_row_num) - 1 : NaN;
-    if (Number.isInteger(r0) && r0 >= 1 && r0 < 305) {
+    if (Number.isInteger(r0) && r0 >= 1) {
       pinnedSlots.add(r0);
+      if (r0 > maxUsedRow0) maxUsedRow0 = r0;
       pinned.push({ it, r0 });
     } else if (it?.sheet_row_num == null) {
       unpinned.push(it);
@@ -116,6 +120,7 @@ export function buildOutgoingsLookupGridFromBundle_(inputsBundle, { colIdxForMon
     return String(a?.id || "").localeCompare(String(b?.id || ""));
   });
   const placed = [...pinned];
+  let nextOverflowRow0 = Math.max(305, maxUsedRow0 + 1);
   for (const it of unpinned) {
     const sec = String(it?.section || "expense").trim().toLowerCase();
     const [rMin, rMax] = sectionRanges[sec] || [125, 223];
@@ -126,10 +131,13 @@ export function buildOutgoingsLookupGridFromBundle_(inputsBundle, { colIdxForMon
         break;
       }
     }
-    if (slot !== -1) {
-      pinnedSlots.add(slot);
-      placed.push({ it, r0: slot });
+    if (slot === -1) {
+      while (pinnedSlots.has(nextOverflowRow0)) nextOverflowRow0++;
+      slot = nextOverflowRow0++;
     }
+    pinnedSlots.add(slot);
+    if (slot > maxUsedRow0) maxUsedRow0 = slot;
+    placed.push({ it, r0: slot });
   }
 
   const slotByItemId = new Map();
@@ -253,9 +261,9 @@ export function computeExpectedDaysToPay_(startDateRaw, paidDateRaw) {
  * Live-scans Confirmed rows for all slots matching `invoiceNo` and builds updated
  * duplicate-invoice / spreadsheetItems / pulseAmounts metadata directly from live sheet state.
  */
-export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo, { vatIncluded = 0, totalExclVAT = 0 } = {}) {
+export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo, { vatIncluded = 0, totalExclVAT = 0, jobsBundle = null } = {}) {
   const normTarget = String(invoiceNo || "").replace(/^#/, "").trim().toLowerCase();
-  if (!Array.isArray(invConfirmedRows) || invConfirmedRows.length < 2 || !normTarget) {
+  if (!normTarget) {
     return {
       matchedJobs: [],
       liveSpreadsheetItems: [],
@@ -270,6 +278,186 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
     return Boolean(r && !isPlaceholderInvoice(r));
   };
   const vatRate = Math.abs(totalExclVAT) > 0.005 && Math.abs(vatIncluded) > 0.005 ? Math.abs(vatIncluded) / Math.abs(totalExclVAT) : 0.2;
+
+  // Pure-entity 1:N relational scan (no 3-slot or virtual-grid cap)
+  if (
+    jobsBundle &&
+    (Array.isArray(jobsBundle.jobsByTab?.Confirmed) || Array.isArray(jobsBundle.confirmedJobs) || Array.isArray(jobsBundle.jobs))
+  ) {
+    const rawJobs = Array.isArray(jobsBundle.jobsByTab?.Confirmed)
+      ? jobsBundle.jobsByTab.Confirmed
+      : Array.isArray(jobsBundle.confirmedJobs)
+        ? jobsBundle.confirmedJobs
+        : (jobsBundle.jobs || []).filter((j) => String(j?.tab_type || "confirmed").toLowerCase() === "confirmed");
+    const invsByJob = jobsBundle.invoicesByJobId instanceof Map ? jobsBundle.invoicesByJobId : new Map();
+    const matchedJobs = [];
+    for (const job of rawJobs) {
+      if (!job?.id) continue;
+      const jobInvs = Array.isArray(invsByJob.get(job.id)) ? invsByJob.get(job.id) : [];
+      if (jobInvs.length === 0) continue;
+      const parentRowNum = job.sheet_row_num != null && Number.isInteger(Number(job.sheet_row_num)) ? Number(job.sheet_row_num) : 2;
+      const isJobCosting = Boolean(job.is_job_costing);
+      const jobTypeLower = String(job.job_type || "").trim().toLowerCase();
+      const isFixedRetainer = jobTypeLower === "retainer";
+      const isVariableRetainer = jobTypeLower.includes("variable") || String(job.uneven_split || "").includes("[VARRET");
+      const isRetainer = isFixedRetainer || isVariableRetainer || /retainer/i.test(jobTypeLower);
+      const jobVATYes = String(job.vat_applicable || "").trim().toLowerCase() === "yes";
+      const jobRechargedNum = Math.max(0, round2(parseAmt(job.recharged_expenses)));
+      const jobRevenueNum = round2(isJobCosting && parseAmt(job.revenue) === 0 ? parseAmt(job.jc_job_revenue) : parseAmt(job.revenue));
+
+      for (const inv of jobInvs) {
+        const rawSlotRef = String(inv?.invoice_ref || "").trim();
+        const normSlotRef = rawSlotRef.replace(/^#/, "").toLowerCase();
+        if (!normSlotRef || normSlotRef !== normTarget) continue;
+
+        let otherRealInvoicesCount = 0;
+        let otherSlotsRechargedNum = 0;
+        let otherNonAutoInvoiceTotal = 0;
+        for (const other of jobInvs) {
+          if (other === inv || (other?.id && inv?.id && other.id === inv.id)) continue;
+          const oRef = String(other?.invoice_ref || "").trim();
+          const oAmt = parseAmt(other?.amount);
+          const oRech = parseAmt(other?.of_which_recharged);
+          if (!isAutoInvoicePlaceholderRef_(oRef) && oRech > 0) {
+            otherSlotsRechargedNum = round2(otherSlotsRechargedNum + oRech);
+          }
+          if (!isAutoInvoicePlaceholderRef_(oRef) && (Math.abs(oAmt) >= 0.005 || isRealRef(oRef))) {
+            otherNonAutoInvoiceTotal = round2(otherNonAutoInvoiceTotal + oAmt);
+          }
+          if (isRealRef(oRef) && oRef.replace(/^#/, "").toLowerCase() !== normTarget) {
+            otherRealInvoicesCount++;
+          }
+        }
+
+        const slotOff = Number.isInteger(Number(inv.row_offset)) ? Number(inv.row_offset) : 0;
+        const slotIdx0 = Number.isInteger(Number(inv.slot_index)) ? Number(inv.slot_index) : 0;
+        const slotNum = Math.max(1, slotIdx0 + 1);
+        const rowNum = parentRowNum + slotOff;
+        const colLetter = slotNum === 1 ? "AQ" : slotNum === 2 ? "AX" : "BE";
+        const slotAmtNum = round2(parseAmt(inv.amount));
+        const ofWhichRechgdNum = Math.max(0, round2(parseAmt(inv.of_which_recharged)));
+        const vatAmount = jobVATYes ? round2(slotAmtNum * vatRate) : 0;
+        const grossAmount = round2(slotAmtNum + vatAmount);
+        const sentDate = String(inv.send_date || "").trim();
+        const status = String(inv.status || "").trim();
+        const daysToPay = parseInt(inv.days_to_pay, 10);
+
+        const existingSlotRow = Array.isArray(invConfirmedRows?.[rowNum - 1]) ? invConfirmedRows[rowNum - 1] : null;
+        const existingParentRow = Array.isArray(invConfirmedRows?.[parentRowNum - 1]) ? invConfirmedRows[parentRowNum - 1] : null;
+        const toFmtDate = (v) => {
+          const s = String(v ?? "").trim();
+          if (!s) return "";
+          if (/^\d{5}(?:\.\d+)?$/.test(s)) return toSheetDateFormat(Number(s)) || s;
+          return s;
+        };
+        const buildTypedParentRow = () => {
+          const arr = existingParentRow ? [...existingParentRow] : new Array(62).fill("");
+          while (arr.length < 62) arr.push("");
+          if (!String(arr[0] ?? "").trim()) arr[0] = job.customer_name || "";
+          if (!String(arr[1] ?? "").trim()) arr[1] = job.job_name || "";
+          if (!String(arr[2] ?? "").trim()) arr[2] = job.project_code || "";
+          if (arr[32] === "" || arr[32] == null) arr[32] = jobRevenueNum;
+          if (arr[33] === "" || arr[33] == null) arr[33] = job.direct_costs ?? "";
+          if (!String(arr[34] ?? "").trim()) arr[34] = job.vat_applicable || "";
+          if (!String(arr[35] ?? "").trim()) arr[35] = job.job_type || "";
+          if (!String(arr[36] ?? "").trim()) arr[36] = job.product_line || "";
+          if (!String(arr[37] ?? "").trim() || /^\d{5}(?:\.\d+)?$/.test(String(arr[37]).trim())) {
+            arr[37] = toFmtDate(job.start_date || arr[37]);
+          }
+          if (!String(arr[38] ?? "").trim() || /^\d{5}(?:\.\d+)?$/.test(String(arr[38]).trim())) {
+            arr[38] = toFmtDate(job.end_date || arr[38]);
+          }
+          if (arr[39] === "" || arr[39] == null) arr[39] = job.likelihood_pct ?? "";
+          if (arr[17] === "" || arr[17] == null) arr[17] = jobRechargedNum || "";
+          return arr;
+        };
+        const typedParentRow = buildTypedParentRow();
+        const typedSlotRow = existingSlotRow ? [...existingSlotRow] : [...typedParentRow];
+        while (typedSlotRow.length < 62) typedSlotRow.push("");
+        if (slotNum <= 3) {
+          const base = slotNum === 1 ? 41 : slotNum === 2 ? 48 : 55;
+          if (typedSlotRow[base] === "" || typedSlotRow[base] == null) typedSlotRow[base] = inv.amount ?? "";
+          if (!String(typedSlotRow[base + 1] ?? "").trim()) typedSlotRow[base + 1] = inv.invoice_ref || "";
+          if (!String(typedSlotRow[base + 2] ?? "").trim() || /^\d{5}(?:\.\d+)?$/.test(String(typedSlotRow[base + 2]).trim())) {
+            typedSlotRow[base + 2] = toFmtDate(inv.send_date || typedSlotRow[base + 2]);
+          }
+          if (typedSlotRow[base + 3] === "" || typedSlotRow[base + 3] == null) typedSlotRow[base + 3] = inv.days_to_pay ?? "";
+          if (!String(typedSlotRow[base + 4] ?? "").trim()) typedSlotRow[base + 4] = inv.status || "";
+          if (typedSlotRow[base + 5] === "" || typedSlotRow[base + 5] == null) typedSlotRow[base + 5] = inv.of_which_recharged ?? "";
+          if (!String(typedSlotRow[base + 6] ?? "").trim()) typedSlotRow[base + 6] = inv.cost_month || "";
+        }
+
+        matchedJobs.push({
+          jobUuid: job.id,
+          jobInvoiceUuid: inv.id || null,
+          rowNum,
+          parentRowNum,
+          slotNum,
+          row: typedSlotRow,
+          parentRow: typedParentRow,
+          jobName: String(job.job_name || "").trim(),
+          clientName: String(job.customer_name || "").trim(),
+          projectCode: String(job.project_code || "").trim(),
+          isRetainer,
+          isFixedRetainer,
+          isVariableRetainer,
+          isJobCosting,
+          jobVATYes,
+          isOnlyInvoiceOnJob: otherRealInvoicesCount === 0,
+          otherNonAutoInvoiceTotal,
+          otherSlotsRechargedNum,
+          slotCols:
+            slotNum === 1
+              ? { ref: `AQ${rowNum}`, amt: `AP${rowNum}`, sent: `AR${rowNum}`, days: `AS${rowNum}`, status: `AT${rowNum}`, rech: `AU${rowNum}`, cm: `AV${rowNum}` }
+              : slotNum === 2
+                ? { ref: `AX${rowNum}`, amt: `AW${rowNum}`, sent: `AY${rowNum}`, days: `AZ${rowNum}`, status: `BA${rowNum}`, rech: `BB${rowNum}`, cm: `BC${rowNum}` }
+                : { ref: `BE${rowNum}`, amt: `BD${rowNum}`, sent: `BF${rowNum}`, days: `BG${rowNum}`, status: `BH${rowNum}`, rech: `BI${rowNum}`, cm: `BJ${rowNum}` },
+          slotAmt: String(inv.amount ?? "0"),
+          slotAmtNum,
+          ofWhichRechgdNum,
+          costMonth: String(inv.cost_month || "").trim(),
+          jobRechargedNum,
+          jobRevenueNum,
+          vatAmount,
+          grossAmount,
+          sentDate,
+          status,
+          daysToPay,
+          cellRef: slotNum <= 3 ? `${colLetter}${rowNum}` : "",
+        });
+      }
+    }
+    const liveSpreadsheetItems = matchedJobs.map((m) => ({
+      job: m.jobName,
+      jobName: m.jobName,
+      client: m.clientName,
+      clientName: m.clientName,
+      jobUuid: m.jobUuid,
+      jobInvoiceUuid: m.jobInvoiceUuid,
+      netAmount: m.slotAmtNum,
+      vatAmount: m.vatAmount,
+      grossAmount: m.grossAmount,
+      rechargedAmount: m.ofWhichRechgdNum,
+      feeAmount: round2(m.slotAmtNum - m.ofWhichRechgdNum),
+      sentDate: m.sentDate,
+      status: m.status,
+      cellRef: m.cellRef,
+    }));
+    const livePulseAmounts = {
+      net: round2(liveSpreadsheetItems.reduce((s, it) => s + (Number(it.netAmount) || 0), 0)),
+      vat: round2(liveSpreadsheetItems.reduce((s, it) => s + (Number(it.vatAmount) || 0), 0)),
+      gross: round2(liveSpreadsheetItems.reduce((s, it) => s + (Number(it.grossAmount) || 0), 0)),
+    };
+    return { matchedJobs, liveSpreadsheetItems, livePulseAmounts };
+  }
+
+  if (!Array.isArray(invConfirmedRows) || invConfirmedRows.length < 2) {
+    return {
+      matchedJobs: [],
+      liveSpreadsheetItems: [],
+      livePulseAmounts: { net: 0, vat: 0, gross: 0 },
+    };
+  }
 
   const matchedJobs = [];
   for (let ri = 1; ri < invConfirmedRows.length; ri++) {
@@ -463,41 +651,177 @@ export async function scanLiveExpenseMatchesForAppId_(sheets, clientSheetId, tra
 
   const loadRelOutgoings = async () => {
     const { preloadClientRelationalInputsBundle } = await import("./relationalInputsService.js");
-    const { colIdxForMonth36 } = await import("./calcEngine/outgoingsCalc.js");
     const inputsBundle = await preloadClientRelationalInputsBundle(sbCtx, { includeOutgoings: true, includeOutgNotes: true }).catch(() => null);
     if (!inputsBundle) return null;
-    const { valuesGrid, notesGrid } = buildOutgoingsLookupGridFromBundle_(inputsBundle, { colIdxForMonth36 });
-    const hdrCells = (valuesGrid[0] || []).slice(0, 52).map((v) => ({ formattedValue: v ?? "" }));
-    const rowData13to110 = [];
-    for (let r0 = 12; r0 <= 109; r0++) {
-      const rVals = valuesGrid[r0] || [];
-      const maxC = Math.max(52, rVals.length);
-      const cells = [];
-      for (let c = 0; c < maxC; c++) {
-        cells.push({
-          formattedValue: rVals[c] ?? "",
-          note: notesGrid[`${r0}:${c}`] || "",
+    const months3 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const fmtYm = (ym) => {
+      const m = String(ym || "").match(/^(\d{4})-(\d{2})$/);
+      if (!m) return String(ym || "");
+      return `${months3[Math.max(0, Math.min(11, parseInt(m[2], 10) - 1))]}-${m[1].slice(-2)}`;
+    };
+    const colToYm = new Map();
+    const fyMonths = Array.isArray(inputsBundle?.fyCalendar?.months) ? inputsBundle.fyCalendar.months : [];
+    const { colIdxForMonth36 } = await import("./calcEngine/outgoingsCalc.js");
+    for (let m = 0; m < fyMonths.length && m < 36; m++) {
+      const ym = String(fyMonths[m]?.ym || "").trim();
+      if (ym) colToYm.set(colIdxForMonth36(m), ym);
+    }
+    const items = [];
+    const ceByItemId = new Map();
+    for (const ce of inputsBundle?.contractorEntries || []) {
+      if (!ce?.outgoing_item_id) continue;
+      if (!ceByItemId.has(ce.outgoing_item_id)) ceByItemId.set(ce.outgoing_item_id, []);
+      ceByItemId.get(ce.outgoing_item_id).push(ce);
+    }
+    for (const it of inputsBundle?.outgoingItems || []) {
+      const rn = it?.sheet_row_num != null && Number.isInteger(Number(it.sheet_row_num)) ? Number(it.sheet_row_num) : null;
+      const isContractor = String(it?.section || "").trim().toLowerCase() === "contractor" || (rn !== null && rn >= 13 && rn <= 110);
+      if (!isContractor) continue;
+      const contractor = String(it.name || it.raw_scalars?.["0"] || "").trim() || "Contractor";
+      const vatApplicable = String(it.vat_applicable || it.raw_scalars?.["1"] || "").trim().toLowerCase() === "yes";
+      const seenKey = new Set();
+      const seenFallbackSig = new Set();
+      const emitBlocks = (noteStr, ymStr, colIdx, isLegacyFallback = false) => {
+        if (!noteStr || !noteStr.toLowerCase().includes(normTxId)) return;
+        const blocks = noteStr.split(/(?=\{App ID:)/i).map((b) => b.trim()).filter(Boolean);
+        for (const block of blocks) {
+          const blockAppId = block.match(/\{App ID:\s*([^}]+)\}/i)?.[1]?.trim() || "";
+          const blockLower = blockAppId.toLowerCase();
+          if (blockLower !== normTxId && blockLower !== `${normTxId}-p1` && blockLower !== `${normTxId}-bal`) continue;
+          const amt = round2(parseAmt(block.match(/\{Amt:\s*([^}]+)\}/i)?.[1]));
+          const status = block.match(/\{Status:\s*([^}]*)\}/i)?.[1]?.trim() || "";
+          const recDate = block.match(/\{Rec date:\s*([^}]*)\}/i)?.[1]?.trim() || "";
+          const payDate = block.match(/\{Pay date:\s*([^}]*)\}/i)?.[1]?.trim() || "";
+          const description = block.match(/\{Description:\s*([^}]*)\}/i)?.[1]?.trim() || "";
+          const dk = `${ymStr || colIdx}:${blockLower}:${amt}:${status}`;
+          const fbSig = `${blockLower}:${amt}:${status}:${recDate}`;
+          if (seenKey.has(dk) || (isLegacyFallback && !ymStr && seenFallbackSig.has(fbSig))) continue;
+          seenKey.add(dk);
+          seenFallbackSig.add(fbSig);
+          const itemVat = vatApplicable ? round2(amt * vatRate) : 0;
+          items.push({
+            source: "Outgoings",
+            outgoingItemUuid: it.id || null,
+            periodYm: ymStr || "",
+            contractor,
+            month: ymStr ? fmtYm(ymStr) : "",
+            rowNum: rn,
+            cellRef: rn !== null && Number.isInteger(colIdx) && colIdx >= 0 ? `${colIdx1ToLetter(colIdx + 1)}${rn}` : "",
+            appId: blockAppId,
+            netAmount: amt,
+            vatAmount: itemVat,
+            grossAmount: round2(amt + itemVat),
+            recDate,
+            payDate,
+            status,
+            description,
+            isPartPaidTranche: /part-paid/i.test(status),
+          });
+        }
+      };
+      // 1. Direct typed contractor entries across ALL months
+      for (const ce of ceByItemId.get(it.id) || []) {
+        const ceAppId = String(ce?.external_app_id || "").trim();
+        const ceLower = ceAppId.toLowerCase();
+        if (ceLower !== normTxId && ceLower !== `${normTxId}-p1` && ceLower !== `${normTxId}-bal`) continue;
+        const amt = round2(parseAmt(ce.amount));
+        const status = String(ce.status || "").trim();
+        const recDate = String(ce.received_date || "").trim();
+        const ymStr = String(ce.period_ym || "").trim() || (Number.isInteger(Number(ce.sheet_col_idx)) ? colToYm.get(Number(ce.sheet_col_idx)) || "" : "");
+        const colIdx = Number.isInteger(Number(ce.sheet_col_idx)) ? Number(ce.sheet_col_idx) : -1;
+        const dk = `${ymStr || colIdx}:${ceLower}:${amt}:${status}`;
+        if (seenKey.has(dk)) continue;
+        seenKey.add(dk);
+        seenFallbackSig.add(`${ceLower}:${amt}:${status}:${recDate}`);
+        const itemVat = vatApplicable ? round2(amt * vatRate) : 0;
+        items.push({
+          source: "Outgoings",
+          outgoingItemUuid: it.id || null,
+          periodYm: ymStr,
+          contractor,
+          month: ymStr ? fmtYm(ymStr) : "",
+          rowNum: rn,
+          cellRef: rn !== null && colIdx >= 0 ? `${colIdx1ToLetter(colIdx + 1)}${rn}` : "",
+          appId: ceAppId,
+          netAmount: amt,
+          vatAmount: itemVat,
+          grossAmount: round2(amt + itemVat),
+          recDate,
+          payDate: String(ce.payment_date || "").trim(),
+          status,
+          description: String(ce.description || "").trim(),
+          isPartPaidTranche: /part-paid/i.test(status),
         });
       }
-      rowData13to110.push({ values: cells });
+      // 2. Semantic field_notes["ym:YYYY-MM"] (or bare "YYYY-MM") across ALL months
+      const fNotes = it.field_notes && typeof it.field_notes === "object" ? it.field_notes : {};
+      for (const [fk, nv] of Object.entries(fNotes)) {
+        if (TRIAGE_PROTOTYPE_KEYS.has(fk)) continue;
+        const ymKey = fk.startsWith("ym:") ? fk.slice(3) : /^\d{4}-\d{2}$/.test(fk) ? fk : "";
+        if (!ymKey) continue;
+        emitBlocks(String(nv || ""), ymKey, -1, false);
+      }
+      // 3. Legacy cell_notes fallback
+      const cNotes = it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
+      for (const [ck, nv] of Object.entries(cNotes)) {
+        if (TRIAGE_PROTOTYPE_KEYS.has(ck)) continue;
+        const cIdx = Number(ck);
+        emitBlocks(String(nv || ""), Number.isInteger(cIdx) ? colToYm.get(cIdx) || "" : "", cIdx, true);
+      }
     }
-    return { data: { sheets: [{ data: [{ rowData: [{ values: hdrCells }] }, { rowData: rowData13to110 }] }] } };
+    return { __entityItems: items };
   };
 
   const loadRelConfirmed = async () => {
-    const { preloadClientRelationalJobsBundle, buildRelationalFormattedTabRowsFromBundle } = await import("./relationalJobsService.js");
+    const { preloadClientRelationalJobsBundle } = await import("./relationalJobsService.js");
     const jobsBundle = await preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: false }).catch(() => null);
     if (!jobsBundle) return null;
-    let confAllRows;
-    if (sbCtx?.stage1ReadMode === "pure_entity") {
-      const { buildTypedJobReadRecordsFromBundle, buildCompatRowArrayFromTypedRecords } = await import("./relationalJobReadService.js");
-      confAllRows = buildCompatRowArrayFromTypedRecords(
-        buildTypedJobReadRecordsFromBundle(jobsBundle, "Confirmed", { maxColLimit: 107 })
-      );
-    } else {
-      confAllRows = buildRelationalFormattedTabRowsFromBundle(jobsBundle, "Confirmed")?.rows || [];
+    const rawJobs = Array.isArray(jobsBundle.jobsByTab?.Confirmed)
+      ? jobsBundle.jobsByTab.Confirmed
+      : Array.isArray(jobsBundle.confirmedJobs)
+        ? jobsBundle.confirmedJobs
+        : (jobsBundle.jobs || []).filter((j) => String(j?.tab_type || "confirmed").toLowerCase() === "confirmed");
+    const expsByJob = jobsBundle.expensesByJobId instanceof Map ? jobsBundle.expensesByJobId : new Map();
+    const items = [];
+    for (const job of rawJobs) {
+      if (!job?.id) continue;
+      const jobExps = Array.isArray(expsByJob.get(job.id)) ? expsByJob.get(job.id) : [];
+      const parentRowNum = job.sheet_row_num != null && Number.isInteger(Number(job.sheet_row_num)) ? Number(job.sheet_row_num) : 2;
+      for (const exp of jobExps) {
+        const slotId = String(exp?.external_app_id || "").trim();
+        if (!slotId) continue;
+        const slotLower = slotId.toLowerCase();
+        if (slotLower !== normTxId && slotLower !== `${normTxId}-p1` && slotLower !== `${normTxId}-bal`) continue;
+        const amt = round2(parseAmt(exp.amount));
+        const vatYes = String(exp.vat_applicable || "").trim().toLowerCase() === "yes";
+        const itemVat = vatYes ? round2(amt * vatRate) : 0;
+        const slotOff = Number.isInteger(Number(exp.row_offset)) ? Number(exp.row_offset) : 0;
+        const slotNum = Math.max(1, (Number.isInteger(Number(exp.slot_index)) ? Number(exp.slot_index) : 0) + 1);
+        const rowNum = parentRowNum + slotOff;
+        const colLetter = slotNum === 1 ? "CD" : slotNum === 2 ? "CK" : "CR";
+        const status = String(exp.status || "").trim();
+        items.push({
+          source: "Confirmed",
+          jobUuid: job.id,
+          jobExpenseUuid: exp.id || null,
+          client: String(job.customer_name || "").trim(),
+          job: String(job.job_name || "").trim(),
+          slotNum,
+          rowNum,
+          cellRef: slotNum <= 3 ? `${colLetter}${rowNum}` : "",
+          appId: slotId,
+          netAmount: amt,
+          vatAmount: itemVat,
+          grossAmount: round2(amt + itemVat),
+          recDate: String(exp.received_date || "").trim(),
+          payDate: "",
+          status,
+          description: String(exp.description || "").trim(),
+          isPartPaidTranche: /part-paid/i.test(status),
+        });
+      }
     }
-    return { data: { values: confAllRows.slice(1) } };
+    return { __entityItems: items };
   };
 
   [outgoingsResp, confirmedResp] = await Promise.all([
@@ -522,112 +846,120 @@ export async function scanLiveExpenseMatchesForAppId_(sheets, clientSheetId, tra
 
   const liveExpenseItems = [];
 
-  // 1. Scan Outgoings cell notes (rows 13..110)
-  const outHeaderCells = outgoingsResp?.data?.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values || [];
-  const colHeaders = outHeaderCells.map((c) => String(c?.formattedValue || "").trim());
-  const outRows = outgoingsResp?.data?.sheets?.[0]?.data?.[1]?.rowData || [];
-  for (let rIdx = 0; rIdx < outRows.length; rIdx++) {
-    const rowCells = outRows[rIdx]?.values || [];
-    const contractor = String(rowCells[0]?.formattedValue || "").trim();
-    const vatApplicable = String(rowCells[1]?.formattedValue || "").trim().toLowerCase() === "yes";
-    const rowNum = 13 + rIdx;
+  // 1. Scan Outgoings cell notes (entity-native when available, legacy rows 13..110 otherwise)
+  if (Array.isArray(outgoingsResp?.__entityItems)) {
+    liveExpenseItems.push(...outgoingsResp.__entityItems);
+  } else {
+    const outHeaderCells = outgoingsResp?.data?.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values || [];
+    const colHeaders = outHeaderCells.map((c) => String(c?.formattedValue || "").trim());
+    const outRows = outgoingsResp?.data?.sheets?.[0]?.data?.[1]?.rowData || [];
+    for (let rIdx = 0; rIdx < outRows.length; rIdx++) {
+      const rowCells = outRows[rIdx]?.values || [];
+      const contractor = String(rowCells[0]?.formattedValue || "").trim();
+      const vatApplicable = String(rowCells[1]?.formattedValue || "").trim().toLowerCase() === "yes";
+      const rowNum = 13 + rIdx;
 
-    for (let cIdx = 5; cIdx < rowCells.length; cIdx++) {
-      const note = String(rowCells[cIdx]?.note || "");
-      if (!note || !note.toLowerCase().includes(normTxId)) continue;
+      for (let cIdx = 5; cIdx < rowCells.length; cIdx++) {
+        const note = String(rowCells[cIdx]?.note || "");
+        if (!note || !note.toLowerCase().includes(normTxId)) continue;
 
-      const blocks = note.split(/(?=\{App ID:)/i).map((b) => b.trim()).filter(Boolean);
-      for (const block of blocks) {
-        const blockAppId = block.match(/\{App ID:\s*([^}]+)\}/i)?.[1]?.trim() || "";
-        const blockLower = blockAppId.toLowerCase();
+        const blocks = note.split(/(?=\{App ID:)/i).map((b) => b.trim()).filter(Boolean);
+        for (const block of blocks) {
+          const blockAppId = block.match(/\{App ID:\s*([^}]+)\}/i)?.[1]?.trim() || "";
+          const blockLower = blockAppId.toLowerCase();
+          if (
+            blockLower !== normTxId &&
+            blockLower !== `${normTxId}-p1` &&
+            blockLower !== `${normTxId}-bal`
+          ) {
+            continue;
+          }
+          const amt = round2(parseAmt(block.match(/\{Amt:\s*([^}]+)\}/i)?.[1]));
+          const status = block.match(/\{Status:\s*([^}]*)\}/i)?.[1]?.trim() || "";
+          const recDate = block.match(/\{Rec date:\s*([^}]*)\}/i)?.[1]?.trim() || "";
+          const payDate = block.match(/\{Pay date:\s*([^}]*)\}/i)?.[1]?.trim() || "";
+          const description = block.match(/\{Description:\s*([^}]*)\}/i)?.[1]?.trim() || "";
+          const itemVat = vatApplicable ? round2(amt * vatRate) : 0;
+          const itemGross = round2(amt + itemVat);
+
+          liveExpenseItems.push({
+            source: "Outgoings",
+            contractor: contractor || "Contractor",
+            month: colHeaders[cIdx] || "",
+            rowNum,
+            cellRef: `${colIdx1ToLetter(cIdx + 1)}${rowNum}`,
+            appId: blockAppId,
+            netAmount: amt,
+            vatAmount: itemVat,
+            grossAmount: itemGross,
+            recDate,
+            payDate,
+            status,
+            description,
+            isPartPaidTranche: /part-paid/i.test(status),
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Scan Confirmed direct cost slots (entity-native when available, legacy BX..CR otherwise)
+  if (Array.isArray(confirmedResp?.__entityItems)) {
+    liveExpenseItems.push(...confirmedResp.__entityItems);
+  } else {
+    const confRows = confirmedResp?.data?.values || [];
+    const slotDefs = [
+      { slotNum: 1, descIdx: 75, amtIdx: 76, vatIdx: 77, recIdx: 78, daysIdx: 79, stIdx: 80, idIdx: 81, colLetter: "CD" },
+      { slotNum: 2, descIdx: 82, amtIdx: 83, vatIdx: 84, recIdx: 85, daysIdx: 86, stIdx: 87, idIdx: 88, colLetter: "CK" },
+      { slotNum: 3, descIdx: 89, amtIdx: 90, vatIdx: 91, recIdx: 92, daysIdx: 93, stIdx: 94, idIdx: 95, colLetter: "CR" },
+    ];
+    let lastParentClient = "";
+    let lastParentJob = "";
+    for (let i = 0; i < confRows.length; i++) {
+      const r = confRows[i] || [];
+      const cName = String(r[0] || "").trim();
+      const jName = String(r[1] || "").trim();
+      if (cName) lastParentClient = cName;
+      if (jName) lastParentJob = jName;
+
+      const rowNum = i + 2;
+      for (const sd of slotDefs) {
+        const slotId = String(r[sd.idIdx] || "").trim();
+        if (!slotId) continue;
+        const slotLower = slotId.toLowerCase();
         if (
-          blockLower !== normTxId &&
-          blockLower !== `${normTxId}-p1` &&
-          blockLower !== `${normTxId}-bal`
+          slotLower !== normTxId &&
+          slotLower !== `${normTxId}-p1` &&
+          slotLower !== `${normTxId}-bal`
         ) {
           continue;
         }
-        const amt = round2(parseAmt(block.match(/\{Amt:\s*([^}]+)\}/i)?.[1]));
-        const status = block.match(/\{Status:\s*([^}]*)\}/i)?.[1]?.trim() || "";
-        const recDate = block.match(/\{Rec date:\s*([^}]*)\}/i)?.[1]?.trim() || "";
-        const payDate = block.match(/\{Pay date:\s*([^}]*)\}/i)?.[1]?.trim() || "";
-        const description = block.match(/\{Description:\s*([^}]*)\}/i)?.[1]?.trim() || "";
-        const itemVat = vatApplicable ? round2(amt * vatRate) : 0;
+        const amt = round2(parseAmt(r[sd.amtIdx]));
+        const vatYes = String(r[sd.vatIdx] || "").trim().toLowerCase() === "yes";
+        const itemVat = vatYes ? round2(amt * vatRate) : 0;
         const itemGross = round2(amt + itemVat);
+        const status = String(r[sd.stIdx] || "").trim();
+        const recDate = String(r[sd.recIdx] || "").trim();
+        const description = String(r[sd.descIdx] || "").trim();
 
         liveExpenseItems.push({
-          source: "Outgoings",
-          contractor: contractor || "Contractor",
-          month: colHeaders[cIdx] || "",
+          source: "Confirmed",
+          client: cName || lastParentClient,
+          job: jName || lastParentJob,
+          slotNum: sd.slotNum,
           rowNum,
-          cellRef: `${colIdx1ToLetter(cIdx + 1)}${rowNum}`,
-          appId: blockAppId,
+          cellRef: `${sd.colLetter}${rowNum}`,
+          appId: slotId,
           netAmount: amt,
           vatAmount: itemVat,
           grossAmount: itemGross,
           recDate,
-          payDate,
+          payDate: "",
           status,
           description,
           isPartPaidTranche: /part-paid/i.test(status),
         });
       }
-    }
-  }
-
-  // 2. Scan Confirmed direct cost slots (BX..CR)
-  const confRows = confirmedResp?.data?.values || [];
-  const slotDefs = [
-    { slotNum: 1, descIdx: 75, amtIdx: 76, vatIdx: 77, recIdx: 78, daysIdx: 79, stIdx: 80, idIdx: 81, colLetter: "CD" },
-    { slotNum: 2, descIdx: 82, amtIdx: 83, vatIdx: 84, recIdx: 85, daysIdx: 86, stIdx: 87, idIdx: 88, colLetter: "CK" },
-    { slotNum: 3, descIdx: 89, amtIdx: 90, vatIdx: 91, recIdx: 92, daysIdx: 93, stIdx: 94, idIdx: 95, colLetter: "CR" },
-  ];
-  let lastParentClient = "";
-  let lastParentJob = "";
-  for (let i = 0; i < confRows.length; i++) {
-    const r = confRows[i] || [];
-    const cName = String(r[0] || "").trim();
-    const jName = String(r[1] || "").trim();
-    if (cName) lastParentClient = cName;
-    if (jName) lastParentJob = jName;
-
-    const rowNum = i + 2;
-    for (const sd of slotDefs) {
-      const slotId = String(r[sd.idIdx] || "").trim();
-      if (!slotId) continue;
-      const slotLower = slotId.toLowerCase();
-      if (
-        slotLower !== normTxId &&
-        slotLower !== `${normTxId}-p1` &&
-        slotLower !== `${normTxId}-bal`
-      ) {
-        continue;
-      }
-      const amt = round2(parseAmt(r[sd.amtIdx]));
-      const vatYes = String(r[sd.vatIdx] || "").trim().toLowerCase() === "yes";
-      const itemVat = vatYes ? round2(amt * vatRate) : 0;
-      const itemGross = round2(amt + itemVat);
-      const status = String(r[sd.stIdx] || "").trim();
-      const recDate = String(r[sd.recIdx] || "").trim();
-      const description = String(r[sd.descIdx] || "").trim();
-
-      liveExpenseItems.push({
-        source: "Confirmed",
-        client: cName || lastParentClient,
-        job: jName || lastParentJob,
-        slotNum: sd.slotNum,
-        rowNum,
-        cellRef: `${sd.colLetter}${rowNum}`,
-        appId: slotId,
-        netAmount: amt,
-        vatAmount: itemVat,
-        grossAmount: itemGross,
-        recDate,
-        payDate: "",
-        status,
-        description,
-        isPartPaidTranche: /part-paid/i.test(status),
-      });
     }
   }
 
@@ -1148,7 +1480,127 @@ function createRelAnalyzerLoader_(alert, sharedData = null) {
     return bundleJob?.id || null;
   };
 
-  return { getSbCtx, getJobRows, getJobUuidForRow, getOutgoingsTab, getMasterMeta, getInvAppRows };
+  const getJobsBundle = async () => {
+    const sbCtx = await getSbCtx();
+    if (!isRelJobsCtx(sbCtx)) return null;
+    if (!jobsBundlePromise) {
+      jobsBundlePromise = import("./relationalJobsService.js")
+        .then(({ preloadClientRelationalJobsBundle }) =>
+          preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true })
+        )
+        .catch(() => null);
+    }
+    return jobsBundlePromise;
+  };
+
+  const getInputsBundle = async () => {
+    const sbCtx = await getSbCtx();
+    if (!isRelInputsCtx(sbCtx)) return null;
+    if (!inputsBundlePromise) {
+      inputsBundlePromise = import("./relationalInputsService.js")
+        .then(({ preloadClientRelationalInputsBundle }) =>
+          preloadClientRelationalInputsBundle(sbCtx, { includeOutgoings: true, includeOutgNotes: true })
+        )
+        .catch(() => null);
+    }
+    return inputsBundlePromise;
+  };
+
+  return { getSbCtx, getJobsBundle, getInputsBundle, getJobRows, getJobUuidForRow, getOutgoingsTab, getMasterMeta, getInvAppRows };
+}
+
+/**
+ * Attaches typed semantic action specs (`option.semanticAction`) to generated
+ * triage options while preserving legacy `cellUpdates` / `recommendedActions`.
+ */
+async function attachSemanticActionsToOptions_(options, { defaultTabName = "Confirmed", isJobCosting = false, relLoader = null } = {}) {
+  if (!Array.isArray(options) || options.length === 0) return options;
+  const colToField = getCompilerJobColToFieldMap(Boolean(isJobCosting));
+  const getFieldForCol_ = (colIdx0) =>
+    colToField instanceof Map ? colToField.get(colIdx0) : colToField?.[colIdx0];
+  const invColMap = {
+    41: "amount", 42: "invoice_ref", 43: "send_date", 44: "days_to_pay", 45: "status", 46: "of_which_recharged", 47: "cost_month",
+    48: "amount", 49: "invoice_ref", 50: "send_date", 51: "days_to_pay", 52: "status", 53: "of_which_recharged", 54: "cost_month",
+    55: "amount", 56: "invoice_ref", 57: "send_date", 58: "days_to_pay", 59: "status", 60: "of_which_recharged", 61: "cost_month",
+  };
+  const expColMap = {
+    75: "description", 76: "amount", 77: "vat_applicable", 78: "received_date", 79: "days_to_pay", 80: "status", 81: "external_app_id",
+    82: "description", 83: "amount", 84: "vat_applicable", 85: "received_date", 86: "days_to_pay", 87: "status", 88: "external_app_id",
+    89: "description", 90: "amount", 91: "vat_applicable", 92: "received_date", 93: "days_to_pay", 94: "status", 95: "external_app_id",
+  };
+
+  for (const opt of options) {
+    if (!opt || typeof opt !== "object" || opt.semanticAction) continue;
+    if (opt.matchType === "ignore" || opt.matchType === "info" || opt.matchType === "pipeline_info") continue;
+    const tabName = opt.tabName || defaultTabName;
+    if (opt.isCreateNew || opt.matchType === "create_new") {
+      opt.semanticAction = {
+        kind: "create_job",
+        tabName,
+        newJobData: opt.newJobData || null,
+        cellUpdates: Array.isArray(opt.cellUpdates) ? opt.cellUpdates : [],
+      };
+      continue;
+    }
+    if (opt.outgoingsData) {
+      opt.semanticAction = {
+        kind: opt.isNewVendor ? "create_outgoing_vendor_and_assign" : "assign_outgoing_expense",
+        outgoingItemId: opt.outgoingsData.outgoingItemId || opt.outgoingItemUuid || null,
+        categoryName: opt.outgoingsData.categoryName || opt.newVendorName || opt.jobName || "",
+        periodYm: opt.outgoingsData.expenseMonth || "",
+      };
+      continue;
+    }
+    if (tabName === "Outgoings" && (opt.outgoingItemUuid || opt.vatUpdate || opt.cellUpdates?.length)) {
+      const fields = {};
+      if (opt.vatUpdate?.newValue !== undefined) fields.vatApplicable = opt.vatUpdate.newValue;
+      for (const u of opt.cellUpdates || []) {
+        const m = String(u?.cell || "").match(/^([A-Z]{1,3})(\d+)$/);
+        if (m && m[1] === "B") fields.vatApplicable = u.value;
+      }
+      opt.semanticAction = {
+        kind: "update_outgoing_item",
+        outgoingItemId: opt.outgoingItemUuid || null,
+        vendorName: opt.jobName || "",
+        fields,
+      };
+      continue;
+    }
+    if (Array.isArray(opt.cellUpdates) && opt.cellUpdates.length > 0) {
+      const jobFields = {};
+      const childUpdates = [];
+      for (const u of opt.cellUpdates) {
+        const m = String(u?.cell || "").match(/^([A-Z]{1,3})(\d+)$/);
+        if (!m) continue;
+        const colIdx0 = colLetterToNum(m[1]) - 1;
+        const rowNum = parseInt(m[2], 10);
+        if (invColMap[colIdx0]) {
+          const slotIndex = colIdx0 < 48 ? 0 : colIdx0 < 55 ? 1 : 2;
+          childUpdates.push({ kind: "invoice", field: invColMap[colIdx0], slotIndex, rowNum, value: u.value });
+        } else if (expColMap[colIdx0]) {
+          const slotIndex = colIdx0 < 82 ? 0 : colIdx0 < 89 ? 1 : 2;
+          childUpdates.push({ kind: "expense", field: expColMap[colIdx0], slotIndex, rowNum, value: u.value });
+        } else {
+          const fieldName = getFieldForCol_(colIdx0);
+          if (fieldName) jobFields[fieldName] = u.value;
+        }
+      }
+      const resolvedJobId =
+        opt.jobUuid ||
+        (relLoader && opt.jobRow ? await relLoader.getJobUuidForRow(tabName, opt.jobRow).catch(() => null) : null);
+      if (resolvedJobId && !opt.jobUuid) opt.jobUuid = resolvedJobId;
+      opt.semanticAction = {
+        kind: "update_job_and_child",
+        tabName,
+        jobId: resolvedJobId || null,
+        targetSlotType: opt.targetSlotType || null,
+        targetSlotNum: opt.targetSlotNum || null,
+        jobFields,
+        childUpdates,
+      };
+    }
+  }
+  return options;
 }
 
 export async function handleAnalyzeAlert(req, res, sheets) {
@@ -1864,92 +2316,126 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           }
 
           let outgoingsVendorRow = -1;
+          let outgoingsVendorUuid = null;
           let resolvedVendorName = cleanVendorName || vendorName;
 
           try {
-            // 1. Search Outgoings tab (A13:AV110) with cell notes to match by transactionId / App ID
-            // Every Outgoings expense cell has a note containing {App ID: <transactionId>}
-            const relOutTab = await relLoader.getOutgoingsTab();
-            let rowData = [];
-            if (relOutTab) {
-              const vals = relOutTab.valuesGrid || relOutTab.values_grid || [];
-              const notes = relOutTab.notesGrid || relOutTab.notes_grid || {};
-              for (let r0 = 12; r0 <= 109; r0++) {
-                const rVals = vals[r0] || [];
-                const cells = [];
-                for (let c = 0; c < 48; c++) {
-                  cells.push({ formattedValue: rVals[c] ?? "", note: notes[`${r0}:${c}`] || "" });
-                }
-                rowData.push({ values: cells });
+            // 1. Search Outgoings contractors (entity-native across ALL pinned + unpinned contractors & ALL YYYY-MM months)
+            const inputsBundleDir = await relLoader.getInputsBundle();
+            const relOutTab = inputsBundleDir ? null : await relLoader.getOutgoingsTab();
+            const dirContractors = [];
+            if (inputsBundleDir && Array.isArray(inputsBundleDir.outgoingItems)) {
+              const ceByItem = new Map();
+              for (const ce of inputsBundleDir.contractorEntries || []) {
+                if (!ce?.outgoing_item_id) continue;
+                if (!ceByItem.has(ce.outgoing_item_id)) ceByItem.set(ce.outgoing_item_id, []);
+                ceByItem.get(ce.outgoing_item_id).push(ce);
+              }
+              for (const it of inputsBundleDir.outgoingItems) {
+                const rn = it?.sheet_row_num != null && Number.isInteger(Number(it.sheet_row_num)) ? Number(it.sheet_row_num) : -1;
+                const isContractor = String(it?.section || "").trim().toLowerCase() === "contractor" || (rn >= 13 && rn <= 110);
+                if (!isContractor) continue;
+                const name = String(it.name || it.raw_scalars?.["0"] || "").trim();
+                const hasTx = Boolean(
+                  transactionId && (
+                    (ceByItem.get(it.id) || []).some((ce) => String(ce.external_app_id || "").trim() === transactionId || String(ce.raw_block || "").includes(transactionId)) ||
+                    Object.values(it.field_notes || {}).some((n) => String(n || "").includes(transactionId)) ||
+                    Object.values(it.cell_notes || {}).some((n) => String(n || "").includes(transactionId))
+                  )
+                );
+                dirContractors.push({ id: it.id || null, rowNum: rn, name, hasTx });
               }
             } else {
-              const outgoingsResp = await sheets.spreadsheets.get({
-                spreadsheetId: alert.clientId,
-                ranges: ["Outgoings!A13:AV110"],
-                fields: "sheets(data(rowData(values(note,formattedValue))))",
-              });
-              rowData = outgoingsResp?.data?.sheets?.[0]?.data?.[0]?.rowData || [];
+              let rowData = [];
+              if (relOutTab) {
+                const vals = relOutTab.valuesGrid || relOutTab.values_grid || [];
+                const notes = relOutTab.notesGrid || relOutTab.notes_grid || {};
+                for (let r0 = 12; r0 < vals.length; r0++) {
+                  const rVals = vals[r0] || [];
+                  const maxC = Math.max(48, rVals.length);
+                  let hasTx = false;
+                  if (transactionId) {
+                    for (let c = 0; c < maxC; c++) {
+                      const note = notes[`${r0}:${c}`] || "";
+                      if (note && (note.includes(`{App ID: ${transactionId}}`) || note.includes(transactionId))) {
+                        hasTx = true;
+                        break;
+                      }
+                    }
+                  }
+                  dirContractors.push({ id: null, rowNum: r0 + 1, name: String(rVals[0] || "").trim(), hasTx });
+                }
+              } else {
+                const outgoingsResp = await sheets.spreadsheets.get({
+                  spreadsheetId: alert.clientId,
+                  ranges: ["Outgoings!A13:AV110"],
+                  fields: "sheets(data(rowData(values(note,formattedValue))))",
+                });
+                rowData = outgoingsResp?.data?.sheets?.[0]?.data?.[0]?.rowData || [];
+                for (let i = 0; i < rowData.length; i++) {
+                  const values = rowData[i]?.values || [];
+                  const hasTx = Boolean(
+                    transactionId &&
+                    values.some((cell) => {
+                      const note = cell?.note || "";
+                      return note && (note.includes(`{App ID: ${transactionId}}`) || note.includes(transactionId));
+                    })
+                  );
+                  dirContractors.push({ id: null, rowNum: i + 13, name: String(values[0]?.formattedValue || "").trim(), hasTx });
+                }
+              }
             }
 
             if (transactionId) {
-              for (let i = 0; i < rowData.length; i++) {
-                const values = rowData[i]?.values || [];
-                const hasMatchingNote = values.some(cell => {
-                  const note = cell?.note || "";
-                  return note && (note.includes(`{App ID: ${transactionId}}`) || note.includes(transactionId));
-                });
-                if (hasMatchingNote) {
-                  outgoingsVendorRow = i + 13; // 1-indexed sheet row
-                  const sheetVendor = String(values[0]?.formattedValue || "").trim();
-                  if (sheetVendor) resolvedVendorName = sheetVendor;
-                  break;
-                }
+              const hit = dirContractors.find((c) => c.hasTx);
+              if (hit) {
+                outgoingsVendorRow = hit.rowNum;
+                outgoingsVendorUuid = hit.id;
+                if (hit.name) resolvedVendorName = hit.name;
               }
             }
 
-            // 2. If not found by note/App ID, search by vendor name in Column A
-            if (outgoingsVendorRow === -1) {
+            // 2. If not found by note/App ID, search by vendor name
+            if (outgoingsVendorRow === -1 && !outgoingsVendorUuid) {
               const normalise = s => String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
               const cleanNorm = normalise(cleanVendorName);
               const rawNorm = normalise(vendorName);
 
               // 2a. Exact normalized match
-              for (let i = 0; i < rowData.length; i++) {
-                const sheetVendor = String(rowData[i]?.values?.[0]?.formattedValue || "").trim();
-                const sheetNorm = normalise(sheetVendor);
+              for (const c of dirContractors) {
+                const sheetNorm = normalise(c.name);
                 if (!sheetNorm) continue;
-
                 if (sheetNorm === cleanNorm || sheetNorm === rawNorm) {
-                  outgoingsVendorRow = i + 13;
-                  resolvedVendorName = sheetVendor;
+                  outgoingsVendorRow = c.rowNum;
+                  outgoingsVendorUuid = c.id;
+                  resolvedVendorName = c.name;
                   break;
                 }
               }
 
               // 2b. Fuzzy / substring / token match if still not found
-              if (outgoingsVendorRow === -1 && (cleanNorm || rawNorm)) {
-                for (let i = 0; i < rowData.length; i++) {
-                  const sheetVendor = String(rowData[i]?.values?.[0]?.formattedValue || "").trim();
-                  const sheetNorm = normalise(sheetVendor);
+              if (outgoingsVendorRow === -1 && !outgoingsVendorUuid && (cleanNorm || rawNorm)) {
+                for (const c of dirContractors) {
+                  const sheetNorm = normalise(c.name);
                   if (!sheetNorm) continue;
-
                   if (cleanNorm.includes(sheetNorm) || sheetNorm.includes(cleanNorm) ||
                     rawNorm.includes(sheetNorm) || sheetNorm.includes(rawNorm)) {
-                    outgoingsVendorRow = i + 13;
-                    resolvedVendorName = sheetVendor;
+                    outgoingsVendorRow = c.rowNum;
+                    outgoingsVendorUuid = c.id;
+                    resolvedVendorName = c.name;
                     break;
                   }
-
                   const tokens1 = cleanVendorName.toLowerCase().split(/\s+/).filter(Boolean);
-                  const tokens2 = sheetVendor.toLowerCase().split(/\s+/).filter(Boolean);
+                  const tokens2 = c.name.toLowerCase().split(/\s+/).filter(Boolean);
                   if (tokens1.length > 0 && tokens2.length > 0) {
                     const first1 = tokens1[0];
                     const first2 = tokens2[0];
                     const last1 = tokens1[tokens1.length - 1];
                     const last2 = tokens2[tokens2.length - 1];
                     if (last1 === last2 && (first1.startsWith(first2.slice(0, 4)) || first2.startsWith(first1.slice(0, 4)))) {
-                      outgoingsVendorRow = i + 13;
-                      resolvedVendorName = sheetVendor;
+                      outgoingsVendorRow = c.rowNum;
+                      outgoingsVendorUuid = c.id;
+                      resolvedVendorName = c.name;
                       break;
                     }
                   }
@@ -1965,7 +2451,9 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             const newVATValue = vatAmount > 0 ? "Yes" : "No";
             const vatCell = outgoingsVendorRow !== -1 ? `B${outgoingsVendorRow}` : "";
             const writeActions = vatCell ? [`write "${newVATValue}" to ${vatCell}`] : [];
-            const cellUpdates = vatCell ? [{ cell: vatCell, value: newVATValue }] : [];
+            const cellUpdates = vatCell
+              ? [{ cell: vatCell, value: newVATValue, ...(outgoingsVendorUuid ? { outgoingItemUuid: outgoingsVendorUuid } : {}) }]
+              : [];
 
             const options = [
               {
@@ -1976,6 +2464,13 @@ export async function handleAnalyzeAlert(req, res, sheets) {
                 jobRow: outgoingsVendorRow !== -1 ? outgoingsVendorRow : alert.rowNumber,
                 jobName: resolvedVendorName,
                 tabName: "Outgoings",
+                ...(outgoingsVendorUuid ? { outgoingItemUuid: outgoingsVendorUuid } : {}),
+                semanticAction: {
+                  kind: "update_outgoing_item",
+                  outgoingItemId: outgoingsVendorUuid,
+                  vendorName: resolvedVendorName,
+                  fields: { vatApplicable: newVATValue },
+                },
                 vatUpdate: outgoingsVendorRow !== -1 ? { cells: [`B${outgoingsVendorRow}`], newValue: newVATValue } : null,
                 ...(cellUpdates.length > 0 ? { cellUpdates } : {}),
                 explanation: `Accounting system shows VAT ${vatAmount > 0 ? `of £${vatAmount.toFixed(2)}` : "not applied"} for this expense. Updating vendor VAT setting in Outgoings to "${newVATValue}".`,
@@ -1988,7 +2483,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
                   },
                 },
                 matchAnalysis: {
-                  matchConfidence: outgoingsVendorRow !== -1 ? "High" : "Medium",
+                  matchConfidence: (outgoingsVendorRow !== -1 || outgoingsVendorUuid) ? "High" : "Medium",
                   reasonForChoice: `Accounting system shows VAT ${vatAmount > 0 ? `of £${vatAmount.toFixed(2)}` : "not applied"}. Setting Outgoings VAT to "${newVATValue}".`,
                   discrepancies: `VAT mismatch - accounting system has VAT ${vatAmount > 0 ? "applied" : "not applied"}, Pulse shows opposite`,
                 },
@@ -2577,23 +3072,39 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         2: { d: "CE", a: "CF", v: "CG", dt: "CH", dp: "CI", st: "CJ", id: "CK" },
         3: { d: "CL", a: "CM", v: "CN", dt: "CO", dp: "CP", st: "CQ", id: "CR" },
       };
-      const relOutTab2 = await relLoader.getOutgoingsTab();
-      const ogRows2 = relOutTab2
-        ? (relOutTab2.valuesGrid || relOutTab2.values_grid || []).slice(0, 112).map((r) => (r || []).slice(0, 6))
-        : ((await sheets.spreadsheets.values.get({
-            spreadsheetId: alert.clientId,
-            range: "Outgoings!A1:F112",
-          }))?.data?.values || []);
+      const inputsBundleExp2 = await relLoader.getInputsBundle();
       const vendorMatches = [];
       let lastVendorRow2 = 12;
-      for (let i = 12; i <= Math.min(ogRows2.length - 1, 109); i++) {
-        const vName = String(ogRows2[i]?.[0] || "").trim();
-        const vVAT = String(ogRows2[i]?.[1] || "").trim();
-        if (!vName) continue;
-        lastVendorRow2 = i;
-        const vWords = normExpWords(vName);
-        const overlap = expDescWords.some(w => vWords.includes(w)) || vWords.some(w => expDescWords.includes(w));
-        if (overlap) vendorMatches.push({ sheetRow: i + 1, vendorName: vName, chargesVAT: vVAT });
+      if (inputsBundleExp2 && Array.isArray(inputsBundleExp2.outgoingItems)) {
+        for (const it of inputsBundleExp2.outgoingItems) {
+          const rn = it?.sheet_row_num != null && Number.isInteger(Number(it.sheet_row_num)) ? Number(it.sheet_row_num) : null;
+          const isContractor = String(it?.section || "").trim().toLowerCase() === "contractor" || (rn !== null && rn >= 13 && rn <= 110);
+          if (!isContractor) continue;
+          const vName = String(it.name || it.raw_scalars?.["0"] || "").trim();
+          const vVAT = String(it.vat_applicable || it.raw_scalars?.["1"] || "").trim();
+          if (!vName) continue;
+          if (rn !== null && rn <= 110 && rn - 1 > lastVendorRow2) lastVendorRow2 = rn - 1;
+          const vWords = normExpWords(vName);
+          const overlap = expDescWords.some(w => vWords.includes(w)) || vWords.some(w => expDescWords.includes(w));
+          if (overlap) vendorMatches.push({ outgoingItemUuid: it.id || null, sheetRow: rn, vendorName: vName, chargesVAT: vVAT });
+        }
+      } else {
+        const relOutTab2 = await relLoader.getOutgoingsTab();
+        const ogRows2 = relOutTab2
+          ? (relOutTab2.valuesGrid || relOutTab2.values_grid || []).slice(0, 112).map((r) => (r || []).slice(0, 6))
+          : ((await sheets.spreadsheets.values.get({
+              spreadsheetId: alert.clientId,
+              range: "Outgoings!A1:F112",
+            }))?.data?.values || []);
+        for (let i = 12; i <= Math.min(ogRows2.length - 1, 109); i++) {
+          const vName = String(ogRows2[i]?.[0] || "").trim();
+          const vVAT = String(ogRows2[i]?.[1] || "").trim();
+          if (!vName) continue;
+          lastVendorRow2 = i;
+          const vWords = normExpWords(vName);
+          const overlap = expDescWords.some(w => vWords.includes(w)) || vWords.some(w => expDescWords.includes(w));
+          if (overlap) vendorMatches.push({ outgoingItemUuid: null, sheetRow: i + 1, vendorName: vName, chargesVAT: vVAT });
+        }
       }
       const nextBlankOGRow2 = lastVendorRow2 < 109 ? lastVendorRow2 + 2 : null;
       console.log(`  Outgoings vendor matches: ${vendorMatches.length}`);
@@ -2616,6 +3127,13 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           matchType: "category",
           jobRow: vm.sheetRow,
           jobName: vm.vendorName,
+          ...(vm.outgoingItemUuid ? { outgoingItemUuid: vm.outgoingItemUuid } : {}),
+          semanticAction: {
+            kind: "assign_outgoing_expense",
+            outgoingItemId: vm.outgoingItemUuid || null,
+            categoryName: vm.vendorName,
+            periodYm: expMonthIso,
+          },
           matchingDetails: {
             unmatchedJobSummary: {
               clientName: alert.clientName,
@@ -2632,6 +3150,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             discrepancies: "None",
           },
           outgoingsData: {
+            ...(vm.outgoingItemUuid ? { outgoingItemId: vm.outgoingItemUuid } : {}),
             categoryName: vm.vendorName,
             expenseMonth: expMonthIso,
             transactionId: alert.summary?.transactionId || "",
@@ -2860,13 +3379,18 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         }
       }
       const guessedVendorName = (extractedVendor || "Unknown vendor").trim();
-      if (nextBlankOGRow2) {
+      if (nextBlankOGRow2 || relSbCtxExp?.clientId) {
         vendorSysOptions.push({
           optionId: vendorSysOptions.length + 1,
           title: `Create new Outgoings vendor "${guessedVendorName}"`,
           matchType: "category",
-          jobRow: nextBlankOGRow2,
+          jobRow: nextBlankOGRow2 || null,
           jobName: guessedVendorName,
+          semanticAction: {
+            kind: "create_outgoing_vendor_and_assign",
+            categoryName: guessedVendorName,
+            periodYm: expMonthIso,
+          },
           matchingDetails: {
             unmatchedJobSummary: {
               clientName: alert.clientName,
@@ -2898,7 +3422,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             `Assign this expense to the new vendor${expMonthDisplay ? ` for ${expMonthDisplay}` : ""}`,
           ],
           isNewVendor: true,
-          newVendorRow: nextBlankOGRow2,
+          newVendorRow: nextBlankOGRow2 || null,
           newVendorName: guessedVendorName,
         });
       }
@@ -2951,6 +3475,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
 
       // Renumber optionIds
       const options = [...sysOptions, ...pipelineInfoExpOptions].map((o, i) => ({ ...o, optionId: i + 1 }));
+      await attachSemanticActionsToOptions_(options, { defaultTabName: "Confirmed", relLoader });
       console.log(`  ✅ System-generated ${options.length} expense options (${pipelineInfoExpOptions.length} pipeline info)`);
 
       // Attach jobRowsData for spreadsheet-style display - for job matches and informational pipeline matches
@@ -3066,6 +3591,8 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
 
         const items = unmappedItems.map((u) => {
           const currentVal = u.sheetVal && u.sheetVal !== "(blank)" ? u.sheetVal : "";
+          const maxPl = 15;
+          const maxLs = tki ? 200 : 10;
           if (u.name === "Product line") {
             return {
               fieldType: "productLine",
@@ -3076,9 +3603,9 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
                 const code = `PL${idx + 1} - ${name}`;
                 return { value: code, label: code, name };
               }),
-              canCreateNew: existingProductLines.length < 15,
+              canCreateNew: existingProductLines.length < maxPl,
               nextPlIndex: existingProductLines.length + 1,
-              maxCount: 15,
+              maxCount: maxPl,
             };
           }
           return {
@@ -3087,8 +3614,8 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             rawCrmValue: u.rawVal,
             currentPulseValue: currentVal,
             existingOptions: combinedLeadOptions,
-            canCreateNew: clientLeads.length < 10,
-            maxCount: 10,
+            canCreateNew: clientLeads.length < maxLs,
+            maxCount: maxLs,
           };
         });
 
@@ -3625,6 +4152,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         }
 
         // Attach jobRowsData for spreadsheet-style display
+        await attachSemanticActionsToOptions_(options, { defaultTabName: tabName, relLoader });
         if (jobRow || alert.jobUuid || alert.meta?.jobUuid) {
           const notFoundJobRows = await fetchJobRowsForDisplay(sheets, alert.clientId, tabName, jobRow, null, sharedData, {
             jobUuid: alert.jobUuid || alert.meta?.jobUuid || null,
@@ -3907,6 +4435,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         }
 
         const crmSummaryMismatch = `CRM mismatch ${jobLabel} [${mismatchFields.join(", ")}]`.trim();
+        await attachSemanticActionsToOptions_(options, { defaultTabName: tabName, relLoader });
         if (memoryRow) {
           await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
             ...memoryRow, cachedOptionsJSON: JSON.stringify(options),
@@ -4194,17 +4723,22 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
       }
 
       const correctAmount = Math.abs(totalExclVAT) > 0.005 ? totalExclVAT : grossAmount;
+      const liveJobsBundleForInv = await relLoader.getJobsBundle().catch(() => null);
       const {
         matchedJobs: liveMatchedJobs,
         liveSpreadsheetItems,
         livePulseAmounts,
-      } = scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo, { vatIncluded, totalExclVAT });
+      } = scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo, {
+        vatIncluded,
+        totalExclVAT,
+        jobsBundle: liveJobsBundleForInv,
+      });
 
       const liveIsDuplicateInvoice =
-        invConfirmedRows.length > 1 ? liveMatchedJobs.length > 1 : isDuplicateInvoice;
+        (invConfirmedRows.length > 1 || Boolean(liveJobsBundleForInv)) ? liveMatchedJobs.length > 1 : isDuplicateInvoice;
 
       const liveFlags = [...invFlags];
-      if (invConfirmedRows.length > 1) {
+      if (invConfirmedRows.length > 1 || Boolean(liveJobsBundleForInv)) {
         liveFlags[4] = liveIsDuplicateInvoice ? "1" : "0";
         if (liveMatchedJobs.length > 0) {
           const liveAmtDiff =
@@ -4948,6 +5482,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
         }
 
         const mismatchSummary = alert.summary?.summary || `${DocLabel} ${invoiceNo} (${fmtGbp(grossAmount)})`;
+        await attachSemanticActionsToOptions_(options, { defaultTabName: "Confirmed", relLoader });
         if (memoryRow) {
           await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
             ...memoryRow, cachedOptionsJSON: JSON.stringify(options),
@@ -6571,6 +7106,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
     }
 
     const invSummary = `${DocLabel} ${invoiceRef} ${effectiveInvClient} - ${effectiveInvJob}`;
+    await attachSemanticActionsToOptions_(options, { defaultTabName: "Confirmed", relLoader });
     const invPipelineChecked = Boolean(isMissingInvoice);
     if (memoryRow) {
       const updatedInvSnapshot = invPipelineChecked ? withPipelineCheckedSnapshot_(memoryRow.dataSnapshot) : memoryRow.dataSnapshot;

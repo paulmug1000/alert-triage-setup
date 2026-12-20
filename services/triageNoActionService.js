@@ -222,11 +222,13 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
       if (boundClient) clientName = boundClient;
     }
 
-    if (!clientSheetIdClean || !masterSheetIdClean || !acIdClean || !flagType) {
+    const { isSupabaseControlPlaneActive } = await import("./supabaseClient.js");
+    const sbControlActive = await isSupabaseControlPlaneActive().catch(() => false);
+    if ((!sbCtx?.clientId && (!clientSheetIdClean || !masterSheetIdClean)) || (!sbControlActive && !acIdClean) || !flagType) {
       const missing = [
-        !clientSheetIdClean && "clientSheetId",
-        !masterSheetIdClean && "masterSheetId",
-        !acIdClean && "automationCommanderSheetId",
+        !sbCtx?.clientId && !clientSheetIdClean && "clientSheetId",
+        !sbCtx?.clientId && !masterSheetIdClean && "masterSheetId",
+        !sbControlActive && !acIdClean && "automationCommanderSheetId",
         !flagType && "flagType"
       ].filter(Boolean);
       return res.status(400).json({ success: false, error: `Missing required fields: ${missing.join(", ")}` });
@@ -272,17 +274,26 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
       return resp.data.values || [];
     };
 
+    let _cachedRelInputsBundle = null;
+    const loadInputsBundle_ = async () => {
+      if (!useRelInputs) return null;
+      if (!_cachedRelInputsBundle) {
+        const { preloadClientRelationalInputsBundle } = await import("./relationalInputsService.js");
+        _cachedRelInputsBundle = await preloadClientRelationalInputsBundle(sbCtx, {
+          includeOutgoings: true,
+          includeOutgNotes: true,
+        }).catch(() => null);
+      }
+      return _cachedRelInputsBundle;
+    };
+
     let _cachedRelOutgTab = null;
     const loadOutgoingsTab_ = async () => {
       if (useRelInputs) {
         if (!_cachedRelOutgTab) {
-          const { preloadClientRelationalInputsBundle } = await import("./relationalInputsService.js");
           const { buildOutgoingsLookupGridFromBundle_ } = await import("./triageAnalyzerService.js");
           const { colIdxForMonth36 } = await import("./calcEngine/outgoingsCalc.js");
-          const inputsBundle = await preloadClientRelationalInputsBundle(sbCtx, {
-            includeOutgoings: true,
-            includeOutgNotes: true,
-          });
+          const inputsBundle = await loadInputsBundle_();
           _cachedRelOutgTab = inputsBundle
             ? buildOutgoingsLookupGridFromBundle_(inputsBundle, { colIdxForMonth36 })
             : { valuesGrid: [], notesGrid: {} };
@@ -1815,18 +1826,29 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
         results.push({ status: "info", message: "No expense added entries found in AutoLog." });
       } else {
         let outgoingsVendors = [];
-        const relOutgTab = await loadOutgoingsTab_();
-        if (relOutgTab) {
-          outgoingsVendors = (relOutgTab.valuesGrid || relOutgTab.values_grid || [])
-            .slice(12, 110)
-            .map((r) => String(r?.[0] || "").trim().toLowerCase());
+        const inputsBundleAdded = useRelInputs ? await loadInputsBundle_() : null;
+        if (inputsBundleAdded && Array.isArray(inputsBundleAdded.outgoingItems)) {
+          outgoingsVendors = inputsBundleAdded.outgoingItems
+            .filter((it) => {
+              const rn = it?.sheet_row_num != null ? Number(it.sheet_row_num) : NaN;
+              return String(it?.section || "").trim().toLowerCase() === "contractor" || (Number.isInteger(rn) && rn >= 13 && rn <= 110);
+            })
+            .map((it) => String(it.name || it.raw_scalars?.["0"] || "").trim().toLowerCase())
+            .filter(Boolean);
         } else {
-          const sApi = await ensureSheets_();
-          const outgoingsResp = await withRetry(() => sApi.spreadsheets.values.get({
-            spreadsheetId: clientSheetIdClean,
-            range: "Outgoings!A13:A110",
-          }));
-          outgoingsVendors = (outgoingsResp.data.values || []).map(r => String(r[0] || "").trim().toLowerCase());
+          const relOutgTab = await loadOutgoingsTab_();
+          if (relOutgTab) {
+            outgoingsVendors = (relOutgTab.valuesGrid || relOutgTab.values_grid || [])
+              .slice(12)
+              .map((r) => String(r?.[0] || "").trim().toLowerCase());
+          } else {
+            const sApi = await ensureSheets_();
+            const outgoingsResp = await withRetry(() => sApi.spreadsheets.values.get({
+              spreadsheetId: clientSheetIdClean,
+              range: "Outgoings!A13:A110",
+            }));
+            outgoingsVendors = (outgoingsResp.data.values || []).map(r => String(r[0] || "").trim().toLowerCase());
+          }
         }
 
         // Regex matches: [Outgoings] Created New Row: {Vendor Name} (£{Amount})
@@ -2108,28 +2130,53 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               try {
                 const isBlankDateBackfill = (!oldRec && !oldPay) && (/Rec:\s*->/i.test(changeText) || /Pay:\s*->/i.test(changeText));
                 let rowData = [];
-                const relOutgTab = await loadOutgoingsTab_();
-                if (relOutgTab) {
-                  const r0 = actualRowNum - 1;
-                  const rVals = (relOutgTab.valuesGrid || relOutgTab.values_grid)?.[r0] || [];
-                  const notesMap = relOutgTab.notesGrid || relOutgTab.notes_grid || {};
-                  for (let c = 0; c < 52; c++) {
+                const inputsBundleGap = useRelInputs ? await loadInputsBundle_() : null;
+                const matchedGapItem = inputsBundleGap?.outgoingItems?.find((it) => {
+                  const n = String(it?.name || it?.raw_scalars?.["0"] || "").trim().toLowerCase();
+                  return n === contractor.toLowerCase();
+                }) || null;
+                if (matchedGapItem) {
+                  // Inspect ALL YYYY-MM notes & contractorEntries (no 52-col/3-FY cap)
+                  const fNotes = matchedGapItem.field_notes && typeof matchedGapItem.field_notes === "object" ? matchedGapItem.field_notes : {};
+                  const ymAmtMap = matchedGapItem.monthly_ym_amounts && typeof matchedGapItem.monthly_ym_amounts === "object" ? matchedGapItem.monthly_ym_amounts : {};
+                  const targetYmParsed = parsed?.month ? parseYearMonth(parsed.month) : null;
+                  const targetYmKey = targetYmParsed ? `${targetYmParsed.year}-${String(targetYmParsed.month).padStart(2, "0")}` : "";
+                  const ymKeys = targetYmKey ? [targetYmKey] : Object.keys({ ...ymAmtMap, ...Object.fromEntries(Object.keys(fNotes).filter((k) => k.startsWith("ym:")).map((k) => [k.slice(3), 1])) });
+                  for (const ymK of ymKeys) {
+                    const noteFromField = String(fNotes[`ym:${ymK}`] || "");
+                    const ceBlocks = (inputsBundleGap?.contractorEntries || [])
+                      .filter((ce) => ce.outgoing_item_id === matchedGapItem.id && String(ce.period_ym || "") === ymK)
+                      .map((ce) => String(ce.raw_block || ""))
+                      .join("");
                     rowData.push({
-                      formattedValue: rVals[c] ?? "",
-                      note: notesMap[`${r0}:${c}`] || "",
+                      formattedValue: String(ymAmtMap[ymK] ?? (ceBlocks ? "1" : "")),
+                      note: noteFromField || ceBlocks,
                     });
                   }
                 } else {
-                  const sApi = await ensureSheets_();
-                  const noteResp = await withRetry(() => sApi.spreadsheets.get({
-                    spreadsheetId: clientSheetIdClean,
-                    ranges: [`Outgoings!A${actualRowNum}:AZ${actualRowNum}`],
-                    includeGridData: true,
-                    fields: "sheets(data(rowData(values(note,formattedValue))))",
-                  }));
-                  rowData = noteResp?.data?.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values || [];
+                  const relOutgTab = await loadOutgoingsTab_();
+                  if (relOutgTab) {
+                    const r0 = actualRowNum - 1;
+                    const rVals = (relOutgTab.valuesGrid || relOutgTab.values_grid)?.[r0] || [];
+                    const notesMap = relOutgTab.notesGrid || relOutgTab.notes_grid || {};
+                    for (let c = 0; c < Math.max(52, rVals.length); c++) {
+                      rowData.push({
+                        formattedValue: rVals[c] ?? "",
+                        note: notesMap[`${r0}:${c}`] || "",
+                      });
+                    }
+                  } else {
+                    const sApi = await ensureSheets_();
+                    const noteResp = await withRetry(() => sApi.spreadsheets.get({
+                      spreadsheetId: clientSheetIdClean,
+                      ranges: [`Outgoings!A${actualRowNum}:AZ${actualRowNum}`],
+                      includeGridData: true,
+                      fields: "sheets(data(rowData(values(note,formattedValue))))",
+                    }));
+                    rowData = noteResp?.data?.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values || [];
+                  }
                 }
-                const headerRow = outgoingsRows[0] || [];
+                const headerRow = matchedGapItem ? [] : (outgoingsRows[0] || []);
                 const normMonthKey = (mStr) => {
                   const m = String(mStr || "").trim().match(/^([A-Za-z]{3})[\s\-]*(\d{2,4})$/);
                   if (!m) return String(mStr || "").replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
@@ -2424,7 +2471,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
       hasAwaitingAction,
     };
 
-    if (targetLine && acIdClean && clientName && !req.body.secret) {
+    if (targetLine && (acIdClean || sbCtx?.clientId) && clientName && !req.body.secret) {
       scheduleWaitUntil_(async () => {
         try {
           const memoryRows = await queryAlertMemoryTargeted(sheets, acIdClean, {

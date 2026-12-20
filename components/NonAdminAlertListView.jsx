@@ -17,6 +17,7 @@ import { useAuth } from "../hooks/useAuth";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { ToastBottomOffsetReserve } from "./ToastHost";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
+import { getDiscrepancyAlertIdentityKey, getProactiveAlertIdentityKey } from "../utils/alertIdentityKeys";
 import { KNOWN_PROACTIVE_ALERT_TYPES, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatAlertNoteDate, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 
 const KNOWN_PROACTIVE_TYPES = KNOWN_PROACTIVE_ALERT_TYPES;
@@ -511,7 +512,7 @@ export default function NonAdminAlertListView({
                       </div>
                       <div style={{ display: "flex", flexDirection: "column", gap: "10px", width: "100%" }}>
                         {alerts.map((alert, idx) => {
-                          const selKey = alert.fingerprintHash || alert.alertKey || `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber || idx}`;
+                          const selKey = getDiscrepancyAlertIdentityKey(alert, idx);
                           return (
                             <button
                               className="triage-btn pma-alert-card"
@@ -565,7 +566,7 @@ export default function NonAdminAlertListView({
                 return (
                   <>
                     {groupAlerts.map((alert, idx) => {
-                      const selKey = alert.fingerprintHash || alert.alertKey || `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber || idx}`;
+                      const selKey = getDiscrepancyAlertIdentityKey(alert, idx);
                       return (
                         <button
                           className="triage-btn pma-alert-card"
@@ -977,8 +978,8 @@ export default function NonAdminAlertListView({
             <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
               {groupAlerts.map((alert, idx) => {
                 const m = alert.metadata || {};
-                const cardKey = alert.alertKey || (alert.rowIndex != null ? `proactive-row-${alert.rowIndex}` : `proactive-${idx}`);
-                const activeKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : null);
+                const cardKey = getProactiveAlertIdentityKey(alert, idx);
+                const activeKey = getProactiveAlertIdentityKey(alert, idx);
                 const isExiting = exitingAlertKeys.has(cardKey) || (activeKey && exitingAlertKeys.has(activeKey));
                 const bulkKey = getProactiveAlertBulkKey(alert);
                 const isBulkSelected = Boolean(bulkKey) && proactiveBulkSelected.has(bulkKey);

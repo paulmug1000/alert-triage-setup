@@ -1000,6 +1000,20 @@ export function applyPureEntityFormulaAwareValue_({
     }
     if (fieldName && parsedValue !== undefined) {
       entity[fieldName] = parsedValue;
+      if (entityKind === "job" && coordKey && entity?.raw_scalars && typeof entity.raw_scalars === "object") {
+        const rs = safeJsonClone_(entity.raw_scalars);
+        if (
+          parsedValue === "" ||
+          parsedValue === null ||
+          parsedValue === undefined ||
+          ((coordKey === "17" || coordKey === "32" || coordKey === "33") && Number(parsedValue) === 0)
+        ) {
+          delete rs[coordKey];
+        } else if (Object.prototype.hasOwnProperty.call(rs, coordKey)) {
+          rs[coordKey] = parsedValue;
+        }
+        entity.raw_scalars = rs;
+      }
     }
   }
   entity.custom_formulas = cf;

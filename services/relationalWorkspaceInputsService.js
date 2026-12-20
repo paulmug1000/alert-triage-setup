@@ -6815,23 +6815,23 @@ export async function writeOutgoingsExpenseDirect({
   if (fErr) throw new Error(`Failed loading Outgoings contractors: ${fErr.message}`);
 
   const colIdx = ymLookups.Outgoings.ymToCol.get(ymKey);
-  if (colIdx === undefined || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) {
-    throw new Error(`Could not find column for month ${expenseMonth} in Outgoings header row`);
-  }
-  const colLetter = colIdxToLetter_(colIdx);
+  const isOutOfWindowYm = colIdx === undefined || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx);
+  const colLetter = isOutOfWindowYm ? "" : colIdxToLetter_(colIdx);
   const headerRow = isPureEntityCreate
     ? buildOutgoingsHeaderRowFromLookups_(ymLookups)
     : (Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : []);
 
   const categoryLower = String(categoryName || "").toLowerCase().trim();
+  const explicitItemUuid = String(outgoingsData?.outgoingItemId || outgoingsData?.outgoingItemUuid || "").trim();
   const byRow = new Map(
     (rows13 || [])
       .filter((r) => r.sheet_row_num != null && Number.isInteger(Number(r.sheet_row_num)))
       .map((r) => [Number(r.sheet_row_num), r])
   );
-  let matchedItem = (rows13 || []).find(
-    (r) => String(r?.name || "").trim().toLowerCase() === categoryLower
-  ) || null;
+  let matchedItem =
+    (explicitItemUuid && (rows13 || []).find((r) => r.id === explicitItemUuid)) ||
+    (rows13 || []).find((r) => String(r?.name || "").trim().toLowerCase() === categoryLower) ||
+    null;
   let lastFilledRow = 12;
   let maxSortOrder = 12;
   for (const r of rows13 || []) {
@@ -6852,10 +6852,7 @@ export async function writeOutgoingsExpenseDirect({
         : null;
   } else {
     const minCandidateRow = Math.max(13, lastFilledRow + 1);
-    const createUnpinned = isPureEntityCreate && minCandidateRow > 110;
-    if (!createUnpinned && (lastFilledRow < 12 || minCandidateRow > 110)) {
-      throw new Error(`No existing row for "${categoryName}" and no blank rows available in contractor section (rows 13-110)`);
-    }
+    let createUnpinned = minCandidateRow > 110;
     let existingBlank = null;
     if (!createUnpinned) {
       const candidateBlank = byRow.get(minCandidateRow) || null;
@@ -6866,10 +6863,13 @@ export async function writeOutgoingsExpenseDirect({
           const [allocated] = await allocateSheetRowsAtomic(sbCtx, "outgoings", 1, minCandidateRow, 110);
           sheetRow = allocated;
         } catch {
-          throw new Error(`No existing row for "${categoryName}" and no blank rows available in contractor section (rows 13-110)`);
+          createUnpinned = true;
+          sheetRow = null;
         }
       }
-      existingBlank = byRow.get(sheetRow) || null;
+      if (!createUnpinned && sheetRow != null) {
+        existingBlank = byRow.get(sheetRow) || null;
+      }
     }
     isNewVendor = true;
     const rawScalars = {};
@@ -6933,8 +6933,18 @@ export async function writeOutgoingsExpenseDirect({
     entityType: "outgoing_item",
     ymLookup: ymLookups.Outgoings,
   });
-  const existingValue = parseNumericOrDefault_(matchedMonthly?.[String(colIdx)], 0);
-  const existingNote = String(hydratedMatchedNotes?.[String(colIdx)] || "");
+  const existingYmAmounts = matchedItem?.monthly_ym_amounts && typeof matchedItem.monthly_ym_amounts === "object"
+    ? { ...matchedItem.monthly_ym_amounts }
+    : {};
+  const existingFieldNotes = matchedItem?.field_notes && typeof matchedItem.field_notes === "object"
+    ? { ...matchedItem.field_notes }
+    : {};
+  const existingValue = isOutOfWindowYm
+    ? parseNumericOrDefault_(existingYmAmounts[ymKey], 0)
+    : parseNumericOrDefault_(matchedMonthly?.[String(colIdx)], 0);
+  const existingNote = isOutOfWindowYm
+    ? String(existingFieldNotes[`ym:${ymKey}`] || "")
+    : String(hydratedMatchedNotes?.[String(colIdx)] || "");
   const { topNote, blocks: existingBlocks } = parseOutgoingsNotePartsLocal_(existingNote);
   const placeholderBlocks = existingBlocks.filter((b) => isPlaceholderExpense(b.appId, b.description, b.status));
   const nonPlaceholderBlocks = existingBlocks.filter((b) => !isPlaceholderExpense(b.appId, b.description, b.status));
@@ -6978,6 +6988,69 @@ export async function writeOutgoingsExpenseDirect({
 
   const newValue = Math.round(resultingBlocks.reduce((sum, b) => sum + (parseFloat(b.amount) || 0), 0) * 100) / 100;
   const newNote = formatOutgoingsNoteBlocksLocal_(topNote, resultingBlocks, { blankLineBeforeBlocks: true, normalizeDates: false });
+
+  if (isOutOfWindowYm) {
+    existingYmAmounts[ymKey] = newValue;
+    if (newNote) existingFieldNotes[`ym:${ymKey}`] = newNote;
+    else delete existingFieldNotes[`ym:${ymKey}`];
+    const { error: updErr } = await supabase
+      .from("pulse_outgoing_items")
+      .update({
+        monthly_ym_amounts: existingYmAmounts,
+        field_notes: existingFieldNotes,
+      })
+      .eq("id", matchedItem.id)
+      .eq("client_id", sbCtx.clientId);
+    if (updErr) throw new Error(`Failed saving out-of-window Outgoings expense (${ymKey}): ${updErr.message}`);
+
+    await supabase
+      .from("pulse_contractor_entries")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("outgoing_item_id", matchedItem.id)
+      .eq("period_ym", ymKey);
+    if (resultingBlocks.length > 0) {
+      const ceInserts = resultingBlocks.map((b, idx) => ({
+        client_id: sbCtx.clientId,
+        outgoing_item_id: matchedItem.id,
+        entry_type: "contractor",
+        sheet_row_num: sheetRow,
+        sheet_col_idx: null,
+        period_ym: ymKey,
+        block_order: idx,
+        external_app_id: String(b.appId || ""),
+        amount: parseFloat(b.amount) || 0,
+        status: String(b.status || ""),
+        received_date: String(b.recDate || ""),
+        payment_date: String(b.payDate || ""),
+        description: String(b.description || ""),
+        is_placeholder: isPlaceholderExpense(b.appId, b.description, b.status),
+        raw_block: `{App ID: ${b.appId || ""}}{Amt: £${(parseFloat(b.amount) || 0).toFixed(2)}}{Status: ${b.status || ""}}{Rec date: ${b.recDate || ""}}{Pay date: ${b.payDate || ""}}{Description: ${b.description || ""}}`,
+      }));
+      const { error: ceErr } = await supabase.from("pulse_contractor_entries").insert(ceInserts);
+      if (ceErr) throw new Error(`Failed syncing out-of-window contractor entries (${ymKey}): ${ceErr.message}`);
+    }
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings", "OutgNotes"], {
+      notesChangedTabs: ["Outgoings"],
+      allowClearAllNotesTabs: !newNote ? ["Outgoings"] : [],
+      skipPrimaryRelationalInputsSync: true,
+      deferComparisonRecompute: true,
+    });
+    return {
+      handled: true,
+      sheetRow,
+      colLetter: "",
+      periodYm: ymKey,
+      newValue,
+      prevValue: existingValue,
+      isNewVendor,
+      mode: placementMode,
+      resultingBlocks,
+      outgoingItemUuid: matchedItem.id,
+      clientName: sbCtx.clientName,
+      masterSheetId: sbCtx.masterSheetId,
+    };
+  }
 
   const monthlyMap = resolveSemanticMonthlyColMap_(matchedItem, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
   const { customFormulas, cellNotes: notesMap } = hydrateEntityFormulasAndNotes_(matchedItem, {

@@ -1328,15 +1328,17 @@ export default async function handler(req, res) {
                     alertMemoryKeptRows: compactRes?.keptRows || 0,
                     alertMemoryPrunedRows: compactRes?.prunedRows || 0,
                     alertMemoryOptionsCleared: compactRes?.optionsClearedCount || 0,
+                    pulseAlertsPrunedRows: compactRes?.pulseAlertsCompact?.prunedRows || 0,
+                    pulseAlertsOptionsCleared: compactRes?.pulseAlertsCompact?.optionsClearedCount || 0,
                     source: triggerSource,
                   },
-                  description: "Tracks once-per-day activity_logs (180d) and alert_memory retention sweep",
+                  description: "Tracks once-per-day activity_logs (180d), alert_memory, and pulse_alerts retention sweep",
                   updated_by: "System (Cron)",
                 });
               }
 
               console.log(
-                `🧹 CRON: Daily retention sweep completed (${prunedActivityLogs} activity_logs >180d pruned; alert_memory ${compactRes?.prunedRows || 0} pruned / ${compactRes?.keptRows || 0} kept)`
+                `🧹 CRON: Daily retention sweep completed (${prunedActivityLogs} activity_logs >180d pruned; alert_memory ${compactRes?.prunedRows || 0} pruned / ${compactRes?.keptRows || 0} kept; pulse_alerts ${compactRes?.pulseAlertsCompact?.prunedRows || 0} pruned / ${compactRes?.pulseAlertsCompact?.optionsClearedCount || 0} opts cleared)`
               );
             }
           }

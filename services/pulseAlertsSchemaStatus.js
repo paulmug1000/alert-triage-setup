@@ -28,6 +28,9 @@ export function resetPulseAlertsSchemaStatusCache() {
   _cachedStatus = null;
   _cachedAt = 0;
   _cachedSb = null;
+  if (typeof globalThis !== "undefined" && typeof globalThis.__pulseInvalidateAlertsModeCache === "function") {
+    globalThis.__pulseInvalidateAlertsModeCache();
+  }
 }
 
 if (typeof globalThis !== "undefined") {
@@ -61,6 +64,7 @@ export async function checkPulseAlertsSchemaStatus(
       alertsTableReady: false,
       clientsModeColReady: false,
       tasksFkReady: false,
+      cachedOptionsReady: false,
     };
   }
   const now = Date.now();
@@ -76,9 +80,10 @@ export async function checkPulseAlertsSchemaStatus(
   let alertsTableReady = false;
   let clientsModeColReady = false;
   let tasksFkReady = false;
+  let cachedOptionsReady = false;
 
   try {
-    const [alertsRes, modeRes, tasksRes] = await Promise.all([
+    const [alertsRes, modeRes, tasksRes, optsRes] = await Promise.all([
       supabase
         .from("pulse_alerts")
         .select("id, client_id, alert_type, subject_key, condition_hash, status")
@@ -91,14 +96,20 @@ export async function checkPulseAlertsSchemaStatus(
         .from("pma_tasks")
         .select("id, client_id, alert_id, subject_key, snoozed_until_ts")
         .limit(1),
+      supabase
+        .from("pulse_alerts")
+        .select("id, cached_options_json")
+        .limit(1),
     ]);
     alertsTableReady = !alertsRes?.error;
     clientsModeColReady = !modeRes?.error;
     tasksFkReady = !tasksRes?.error;
+    cachedOptionsReady = !optsRes?.error;
   } catch {
     alertsTableReady = false;
     clientsModeColReady = false;
     tasksFkReady = false;
+    cachedOptionsReady = false;
   }
 
   const status = {
@@ -106,6 +117,7 @@ export async function checkPulseAlertsSchemaStatus(
     alertsTableReady,
     clientsModeColReady,
     tasksFkReady,
+    cachedOptionsReady,
   };
   _cachedStatus = status;
   _cachedAt = now;

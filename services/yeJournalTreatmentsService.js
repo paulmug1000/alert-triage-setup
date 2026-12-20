@@ -504,6 +504,52 @@ export function shouldAutoAcknowledgeYeRelatedAlert(
   return false;
 }
 
+async function loadActiveClientProactiveRowsForYe_(sb, ctx, alertTypes = [], { status = "cached", limit = 200, fingerprintHash = "" } = {}) {
+  const clientName = String(ctx?.clientName || "").trim();
+  if (!sb || !clientName) return [];
+  const { getClientAlertsExecMode, mapPulseAlertRowToCompatMemoryRow } = await import("./relationalAlertsService.js");
+  const mode = getClientAlertsExecMode(ctx);
+  if ((mode === "relational_read" || mode === "relational_only") && ctx?.clientId) {
+    const { data, error } = await fetchAllPagedRows(() => {
+      let q = sb
+        .from("pulse_alerts")
+        .select(
+          "id, client_id, client_name, category, alert_type, subject_key, condition_hash, legacy_fingerprint_hash, status, alert_summary, ignore_reason, previous_ignore_reason, previous_ack_info, review_after_date, snoozed_until, task_note, further_notes, beyond_legacy_grid_cap, auto_resolved_reason, was_accepted, permanently_ignored_in_inbox, payload, first_seen_at, last_seen_at, last_rechecked_at, actioned_at, actioned_by_email, actioned_by_name, action_kind, action_taken"
+        )
+        .eq("client_id", ctx.clientId);
+      if (alertTypes.length > 0) q = q.in("alert_type", alertTypes);
+      if (status === "cached") q = q.eq("status", "active");
+      if (fingerprintHash) q = q.eq("legacy_fingerprint_hash", fingerprintHash);
+      return q.order("id", { ascending: true }).limit(limit);
+    });
+    if (!error && Array.isArray(data)) {
+      return data.slice(0, limit).map((row) => {
+        const compat = mapPulseAlertRowToCompatMemoryRow(row, { includeJson: true });
+        return {
+          id: compat.id,
+          fingerprint_hash: compat.fingerprintHash,
+          alert_type: compat.alertType,
+          client_name: compat.clientName,
+          alert_summary: compat.alertSummary,
+          status: compat.status,
+          data_snapshot: compat.dataSnapshot,
+        };
+      });
+    }
+  }
+  const { data } = await fetchAllPagedRows(() => {
+    let lq = sb
+      .from("alert_memory")
+      .select("id, fingerprint_hash, alert_type, client_name, alert_summary, status, data_snapshot")
+      .eq("client_name", clientName);
+    if (status) lq = lq.eq("status", status);
+    if (alertTypes.length > 0) lq = lq.in("alert_type", alertTypes);
+    if (fingerprintHash) lq = lq.eq("fingerprint_hash", fingerprintHash);
+    return lq.order("id", { ascending: true }).limit(limit);
+  });
+  return Array.isArray(data) ? data.slice(0, limit) : [];
+}
+
 async function autoAcknowledgeRelatedYeAlertsInMemory_(
   ctx,
   {
@@ -524,13 +570,12 @@ async function autoAcknowledgeRelatedYeAlertsInMemory_(
 
   if (sb) {
     try {
-      const { data: rows } = await sb
-        .from("alert_memory")
-        .select("id, fingerprint_hash, alert_type, client_name, alert_summary, status, data_snapshot")
-        .eq("client_name", clientName)
-        .eq("status", "cached")
-        .in("alert_type", ["ye_journal_review", "retroactive_outgoings_update", "fixed_depreciation_actuals_detected"])
-        .limit(200);
+      const rows = await loadActiveClientProactiveRowsForYe_(
+        sb,
+        ctx,
+        ["ye_journal_review", "retroactive_outgoings_update", "fixed_depreciation_actuals_detected"],
+        { status: "cached", limit: 200 }
+      );
 
       for (const row of Array.isArray(rows) ? rows : []) {
         if (
@@ -624,14 +669,13 @@ async function resolveClearedCachedYeReviewAlerts_(
 
   const resolvedKeys = [];
   try {
-    const { data: cachedRows, error } = await sb
-      .from("alert_memory")
-      .select("id, alert_summary, data_snapshot")
-      .eq("client_name", clientName)
-      .eq("alert_type", "ye_journal_review")
-      .eq("status", "cached")
-      .limit(20);
-    if (error || !Array.isArray(cachedRows) || cachedRows.length === 0) return [];
+    const cachedRows = await loadActiveClientProactiveRowsForYe_(
+      sb,
+      ctx,
+      ["ye_journal_review"],
+      { status: "cached", limit: 20 }
+    );
+    if (!Array.isArray(cachedRows) || cachedRows.length === 0) return [];
 
     const ymsToResolve = new Set();
     for (const row of cachedRows) {
@@ -1635,12 +1679,12 @@ async function resolveClearedDepreciationAlertsForClient_(
     for (const item of toResolve) {
       let shouldResolve = appendIfMissing && (!targetFyStartYm || item.fyYm === targetFyStartYm);
       if (!shouldResolve && sb) {
-        const { data: existingRows } = await sb
-          .from("alert_memory")
-          .select("id")
-          .eq("fingerprint_hash", item.hash)
-          .eq("client_name", clientName)
-          .limit(1);
+        const existingRows = await loadActiveClientProactiveRowsForYe_(
+          sb,
+          ctx,
+          ["fixed_depreciation_actuals_detected"],
+          { status: "", limit: 1, fingerprintHash: item.hash }
+        );
         if (Array.isArray(existingRows) && existingRows.length > 0) {
           shouldResolve = true;
         }

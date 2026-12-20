@@ -4430,7 +4430,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 status: "auto_resolved",
                 lastRechecked: new Date().toISOString(),
                 dataSnapshot: updatedSnapshot
-              });
+              }, { skipPulseAlertsMirror: true });
               crmRow.status = "auto_resolved";
               console.log(`  🩹 AUTO-RESOLVED inactive CRM alert for ${client.clientName}: ${crmRow.fingerprintHash}`);
             } catch (e) {
@@ -4453,7 +4453,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
             ...invRow,
             status: "auto_resolved",
             lastRechecked: new Date().toISOString()
-          });
+          }, { skipPulseAlertsMirror: true });
           invRow.status = "auto_resolved";
           console.log(`  🩹 AUTO-RESOLVED skipped duplicate crmCopiedConfChecked row for ${invRow.clientName}: ${invRow.fingerprintHash}`);
         } catch (e) {
@@ -4506,7 +4506,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
               status: "auto_resolved",
               lastRechecked: new Date().toISOString(),
               dataSnapshot: updatedSnapshot
-            });
+            }, { skipPulseAlertsMirror: true });
             sRow.status = "auto_resolved";
             console.log(`  Auto-resolved superseded uninvoiced_new_job row for ${sRow.clientName} (Row ${sRow.rowIndex}) in favour of uninvoiced_revenue`);
           } catch (e) {
@@ -4653,7 +4653,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 lastRechecked: new Date().toISOString(),
                 dataSnapshot: updatedSnapshot,
                 ...(stale.status === "accepted" ? { preserveLastSeen: true } : {}),
-              });
+              }, { skipPulseAlertsMirror: true });
               console.log(`  🩹 AUTO-RESOLVED stale ${item.alertType} ${stale.status} for ${item.clientName}: ${stale.fingerprintHash} -> ${newStatus}`);
               stale.status = newStatus;
 
@@ -4688,7 +4688,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                   status: "cached",
                   lastRechecked: new Date().toISOString(),
                   preserveHandledStatus: true,
-                });
+                }, { skipPulseAlertsMirror: true });
                 console.log(`  ⏰ Woke up pending_automation alert for ${item.clientName}: ${pRow.fingerprintHash}`);
                 pRow.status = "cached";
                 pRow.alertType = item.alertType;
@@ -4821,7 +4821,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                       ...dup,
                       status: "superseded",
                       lastRechecked: detectedAtIso
-                    });
+                    }, { skipPulseAlertsMirror: true });
                     dup.status = "superseded";
                     console.log(`  🧹 SUPPRESSED duplicate cached row ${dup.rowIndex} for ${item.clientName} (authoritative row is ${exRow.rowIndex} ${exRow.status})`);
                   } catch (e) { }
@@ -4861,7 +4861,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                     alertSummary: summary,
                     lastRechecked: detectedAtIso,
                     dataSnapshot: JSON.stringify(snap)
-                  });
+                  }, { skipPulseAlertsMirror: true });
                   exRow.status = "task";
                   exRow.fingerprintHash = alert._fingerprint;
                   await redisClient.del("triage_tasks_cache").catch(() => { });
@@ -4886,7 +4886,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                       lastRechecked: detectedAtIso,
                       dataSnapshot: JSON.stringify(mergedSnap),
                       preserveLastSeen: true,
-                    });
+                    }, { skipPulseAlertsMirror: true });
                     exRow.fingerprintHash = alert._fingerprint;
                     exRow.dataSnapshot = JSON.stringify(mergedSnap);
                     exRow.lastRechecked = detectedAtIso;
@@ -4917,7 +4917,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                   alertSummary: summary,
                   lastRechecked: detectedAtIso,
                   dataSnapshot: JSON.stringify(revivedSnapshot)
-                });
+                }, { skipPulseAlertsMirror: true });
                 exRow.status = newStatus;
                 exRow.fingerprintHash = alert._fingerprint;
 
@@ -5000,7 +5000,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                     alertSummary: summary,
                     lastRechecked: detectedAtIso,
                     dataSnapshot: JSON.stringify(alertForSnapshot)
-                  });
+                  }, { skipPulseAlertsMirror: true });
                   exRow.status = newStatus;
                   exRow.fingerprintHash = alert._fingerprint;
                   flagsRaised++;
@@ -5044,7 +5044,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                     lastRechecked: detectedAtIso,
                     dataSnapshot: JSON.stringify(mergedSnap),
                     preserveLastSeen: true,
-                  });
+                  }, { skipPulseAlertsMirror: true });
                   exRow.fingerprintHash = alert._fingerprint;
                   exRow.dataSnapshot = JSON.stringify(mergedSnap);
                   console.log(`  🏷️ Migrated ${exRow.status} alert hash for ${item.clientName}: ${alert._fingerprint}`);
@@ -5113,7 +5113,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                     dataSnapshot: newSnapshotStr,
                     lastRechecked: detectedAtIso,
                     preserveHandledStatus: preserveHandled,
-                  });
+                  }, { skipPulseAlertsMirror: true });
                   exRow.status = nextStatus;
                   exRow.alertType = item.alertType;
                   exRow.fingerprintHash = alert._fingerprint;
@@ -5154,7 +5154,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
               category: item.category || "discrepancy",
               dataSnapshot: JSON.stringify(alertForSnapshot),
             };
-            const appendedRow = await appendAlertMemoryRow(sheets, acIdSweep, newRow);
+            const appendedRow = await appendAlertMemoryRow(sheets, acIdSweep, newRow, { skipPulseAlertsMirror: true });
             memoryRows.push(appendedRow || newRow);
             const appendedClaimKey = getMemoryClaimKey(appendedRow || newRow);
             if (appendedClaimKey) claimedMemoryRowIndices.add(appendedClaimKey);
@@ -5199,7 +5199,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
             for (const cl of clientChunk) {
               if (!cl || cl._sweepFetchFailed) continue;
               const clItems = itemsByClient.get(cl.clientName) || [];
-              if (clItems.length === 0) continue;
+              if (clItems.length === 0 && cl._hasActiveCrm) continue;
               const sbCtxCl = await resolveSupabaseSheetContext({
                 clientName: cl.clientName,
                 spreadsheetId: cl.masterSheetId,
@@ -5214,6 +5214,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                   sweepItems: clItems,
                   hasActiveCrm: Boolean(cl._hasActiveCrm),
                   clientMeta: clientMetaMap.get(cl.clientName) || null,
+                  includeUncappedAdditions: clItems.some((it) => it?.alertType === "salary_forecast_in_actual_month"),
                 });
               } catch (clShadowErr) {
                 console.warn(`  ⚠️ [pulse_alerts shadow reconcile: ${cl.clientName}] warning:`, clShadowErr?.message || clShadowErr);

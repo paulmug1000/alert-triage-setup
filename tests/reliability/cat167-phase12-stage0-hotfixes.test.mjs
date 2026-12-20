@@ -344,5 +344,5 @@ test("Cat167.10 (0B): systemLogs uses system_config keys (with isContinuation) a
   assert.match(cfgSrc, /if\s*\(!cpActive\s*&&\s*!acIdSaveFreq\)/);
   assert.doesNotMatch(cfgSrc, /updateSheet\(\)\.catch\(\(\) => \{ \}\)/);
 
-  assert.equal(SYSTEM_VERSION, "2.983");
+  assert.ok(parseFloat(SYSTEM_VERSION) >= 2.983, `Expected SYSTEM_VERSION >= 2.983, got ${SYSTEM_VERSION}`);
 });

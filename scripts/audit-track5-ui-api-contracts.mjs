@@ -159,7 +159,7 @@ function collectRouteContractGraph(apiFilePath) {
   const tokens = new Set();
   const stringLiterals = new Set();
   let hasReqBody = false;
-  const MAX_VISITED = apiFilePath.endsWith(`${path.sep}triage.js`) || apiFilePath.endsWith("/triage.js") ? 200 : 80;
+  const MAX_VISITED = apiFilePath.endsWith(`${path.sep}triage.js`) || apiFilePath.endsWith("/triage.js") ? 350 : 120;
   const MAX_DEPTH = apiFilePath.endsWith(`${path.sep}triage.js`) || apiFilePath.endsWith("/triage.js") ? 6 : 3;
 
   while (queue.length > 0) {

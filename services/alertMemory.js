@@ -259,6 +259,9 @@ export async function updateHandledAlertHashesBatch(automationCommanderSheetId, 
 export async function invalidateAlertMemoryCache(automationCommanderSheetId) {
   _alertMemoryMemoryCache = null;
   _alertMemoryCachedAt = 0;
+  if (typeof globalThis !== "undefined" && typeof globalThis.__pulseInvalidateAlertsModeCache === "function") {
+    globalThis.__pulseInvalidateAlertsModeCache();
+  }
   try {
     if (redisClient?.isOpen && automationCommanderSheetId) {
       await redisClient.del(`pulse:alert_memory:${automationCommanderSheetId}`);
@@ -277,6 +280,9 @@ export async function flushAllAlertMemoryCaches(automationCommanderSheetId) {
   _handledHashesCachedAt = 0;
   _alertMemoryMemoryCache = null;
   _alertMemoryCachedAt = 0;
+  if (typeof globalThis !== "undefined" && typeof globalThis.__pulseInvalidateAlertsModeCache === "function") {
+    globalThis.__pulseInvalidateAlertsModeCache();
+  }
   try {
     if (redisClient?.isOpen) {
       const keysToDel = ["triage_tasks_cache", "triage_precomputed", "triage_precomputed_ver"];
@@ -368,6 +374,37 @@ export async function readHandledAlertHashes(sheets, automationCommanderSheetId,
   if (supabaseActive) {
     try {
       const sb = getSupabaseAdmin();
+      const { loadClientsAlertsExecModeMap, readHandledPulseAlertHashes } = await import("./relationalAlertsService.js");
+      const modeMap = await loadClientsAlertsExecModeMap(sb);
+      const hasRelRead = modeMap.relationalReadClients.length > 0;
+      const handledMap = {};
+
+      if (hasRelRead) {
+        const relClientIds = modeMap.relationalReadClients.map((c) => c.id);
+        const relClientNamesLower = new Set(
+          modeMap.relationalReadClients.map((c) => String(c.clientName || "").trim().toLowerCase()).filter(Boolean)
+        );
+        if (!modeMap.allActiveRelationalRead) {
+          const rows = await fetchAllSupabaseRows_(() =>
+            sb
+              .from("alert_memory")
+              .select("fingerprint_hash, status, client_name")
+              .not("status", "in", '("cached","pending_automation")')
+              .order("sheet_row_index", { ascending: true })
+              .order("id", { ascending: true })
+          );
+          for (const r of rows || []) {
+            const cn = String(r.client_name || "").trim().toLowerCase();
+            if (cn && relClientNamesLower.has(cn)) continue;
+            if (r.fingerprint_hash && r.status) handledMap[r.fingerprint_hash] = r.status;
+          }
+        }
+        const pulseHandled = await readHandledPulseAlertHashes(sb, { clientIds: relClientIds });
+        Object.assign(handledMap, pulseHandled);
+        await replaceHandledAlertHashesCache(automationCommanderSheetId, handledMap);
+        return handledMap;
+      }
+
       const rows = await fetchAllSupabaseRows_(() =>
         sb
           .from("alert_memory")
@@ -377,7 +414,6 @@ export async function readHandledAlertHashes(sheets, automationCommanderSheetId,
           .order("id", { ascending: true })
       );
       if (Array.isArray(rows)) {
-        const handledMap = {};
         for (const r of rows) {
           if (r.fingerprint_hash && r.status) {
             handledMap[r.fingerprint_hash] = r.status;
@@ -480,6 +516,113 @@ export async function queryAlertMemoryTargeted(
   };
 
   try {
+    const { loadClientsAlertsExecModeMap, queryPulseAlertsAsCompatMemoryRows } = await import("./relationalAlertsService.js");
+    const modeMap = await loadClientsAlertsExecModeMap(sb);
+    const hasRelRead = modeMap.relationalReadClients.length > 0;
+
+    if (hasRelRead) {
+      const relClientNamesLower = new Set(
+        modeMap.relationalReadClients.map((c) => String(c.clientName || "").trim().toLowerCase()).filter(Boolean)
+      );
+      let targetRelClientIds = [];
+      let targetLegacyClients = [];
+      let queryLegacyAll = false;
+
+      if (cleanClients.length > 0) {
+        for (const cn of cleanClients) {
+          const entry = modeMap.byClientNameLower.get(String(cn).trim().toLowerCase());
+          if (entry && (entry.mode === "relational_read" || entry.mode === "relational_only")) {
+            targetRelClientIds.push(entry.id);
+          } else {
+            targetLegacyClients.push(cn);
+          }
+        }
+      } else {
+        targetRelClientIds = modeMap.relationalReadClients.map((c) => c.id);
+        queryLegacyAll = !modeMap.allActiveRelationalRead;
+      }
+
+      const seen = new Set();
+      const out = [];
+
+      const [pulseRows, legacyRows] = await Promise.all([
+        targetRelClientIds.length > 0
+          ? queryPulseAlertsAsCompatMemoryRows(sb, {
+              clientIds: targetRelClientIds,
+              hashes: cleanHashes,
+              alertTypes: cleanTypes,
+              statuses: cleanStatuses,
+              category,
+              includeJson,
+            })
+          : Promise.resolve([]),
+        targetLegacyClients.length > 0 || queryLegacyAll
+          ? (async () => {
+              const lQueries = [];
+              const applyLegacyFilters = (q) => {
+                let outQ = q;
+                if (targetLegacyClients.length === 1) outQ = outQ.eq("client_name", targetLegacyClients[0]);
+                else if (targetLegacyClients.length > 1) outQ = outQ.in("client_name", targetLegacyClients);
+                if (cleanTypes.length === 1) outQ = outQ.eq("alert_type", cleanTypes[0]);
+                else if (cleanTypes.length > 1) outQ = outQ.in("alert_type", cleanTypes);
+                if (cleanStatuses.length === 1) outQ = outQ.eq("status", cleanStatuses[0]);
+                else if (cleanStatuses.length > 1) outQ = outQ.in("status", cleanStatuses);
+                if (category) outQ = outQ.eq("category", category);
+                return outQ;
+              };
+              if (cleanHashes.length > 0) {
+                for (let i = 0; i < cleanHashes.length; i += 200) {
+                  const chunk = cleanHashes.slice(i, i + 200);
+                  lQueries.push(
+                    fetchAllSupabaseRows_(() =>
+                      sb
+                        .from("alert_memory")
+                        .select(selectCols)
+                        .in("fingerprint_hash", chunk)
+                        .order("sheet_row_index", { ascending: true })
+                        .order("id", { ascending: true })
+                    )
+                  );
+                }
+              }
+              if (hasSecondaryFilters) {
+                lQueries.push(
+                  fetchAllSupabaseRows_(() =>
+                    applyLegacyFilters(sb.from("alert_memory").select(selectCols))
+                      .order("sheet_row_index", { ascending: true })
+                      .order("id", { ascending: true })
+                  )
+                );
+              }
+              const sets = await Promise.all(lQueries);
+              const collected = [];
+              for (const rows of sets) {
+                for (const r of rows || []) {
+                  const cnLower = String(r.client_name || "").trim().toLowerCase();
+                  if (cnLower && relClientNamesLower.has(cnLower)) continue;
+                  collected.push(mapSupabaseAlertMemoryRow_(r));
+                }
+              }
+              return collected;
+            })()
+          : Promise.resolve([]),
+      ]);
+
+      for (const r of pulseRows || []) {
+        const dedupKey = `${r.clientName.toLowerCase()}|${r.fingerprintHash || r.alertId}`;
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+        out.push(r);
+      }
+      for (const r of legacyRows || []) {
+        const dedupKey = `${String(r.clientName || "").toLowerCase()}|${r.fingerprintHash || `row:${r.rowIndex}`}`;
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+        out.push(r);
+      }
+      return out;
+    }
+
     const queries = [];
     if (cleanHashes.length > 0) {
       for (let i = 0; i < cleanHashes.length; i += 200) {
@@ -536,10 +679,40 @@ export async function readAlertMemory(sheets, automationCommanderSheetId, option
 
   const cacheKey = `pulse:alert_memory:${automationCommanderSheetId}`;
 
-  // If Supabase Control Plane is active, read directly from Supabase alert_memory (paginated beyond 1000 rows)
+  // If Supabase Control Plane is active, read directly from Supabase alert_memory (or pulse_alerts for relational_read/only clients)
   if (supabaseActive) {
     try {
       const sb = getSupabaseAdmin();
+      const { loadClientsAlertsExecModeMap, queryPulseAlertsAsCompatMemoryRows } = await import("./relationalAlertsService.js");
+      const modeMap = await loadClientsAlertsExecModeMap(sb);
+      if (modeMap.relationalReadClients.length > 0) {
+        const relClientIds = modeMap.relationalReadClients.map((c) => c.id);
+        const relClientNamesLower = new Set(
+          modeMap.relationalReadClients.map((c) => String(c.clientName || "").trim().toLowerCase()).filter(Boolean)
+        );
+        const [pulseRows, legacyRows] = await Promise.all([
+          queryPulseAlertsAsCompatMemoryRows(sb, { clientIds: relClientIds, includeJson: true }),
+          modeMap.allActiveRelationalRead
+            ? Promise.resolve([])
+            : fetchAllSupabaseRows_(() =>
+                sb
+                  .from("alert_memory")
+                  .select("*")
+                  .order("sheet_row_index", { ascending: true, nullsFirst: false })
+                  .order("fingerprint_hash", { ascending: true })
+              ),
+        ]);
+        const merged = [
+          ...(legacyRows || [])
+            .filter((r) => !relClientNamesLower.has(String(r.client_name || "").trim().toLowerCase()))
+            .map((r) => mapSupabaseAlertMemoryRow_(r)),
+          ...(pulseRows || []),
+        ];
+        _alertMemoryMemoryCache = merged;
+        _alertMemoryCachedAt = now;
+        return [...merged];
+      }
+
       const dbRows = await fetchAllSupabaseRows_(() =>
         sb
           .from("alert_memory")
@@ -955,7 +1128,8 @@ async function syncPmaTaskRowsToSupabase_(sb, sbRows) {
   }
 }
 
-export async function appendAlertMemoryRow(sheets, automationCommanderSheetId, payload) {
+export async function appendAlertMemoryRow(sheets, automationCommanderSheetId, payload, options = {}) {
+  const skipPulseAlertsMirror = Boolean(options?.skipPulseAlertsMirror || payload?._skipPulseAlertsMirror);
   let {
     fingerprintHash, alertType, clientName, alertSummary,
     cachedOptionsJSON, status, ignoreReason, dataSnapshot, category,
@@ -994,7 +1168,11 @@ export async function appendAlertMemoryRow(sheets, automationCommanderSheetId, p
     try {
       const sb = getSupabaseAdmin();
       if (sb) {
-        if (targetStatus === "cached" || targetStatus === "pending_automation") {
+        const { loadClientsAlertsExecModeMap, syncAlertMemoryRowsToPulseAlerts } = await import("./relationalAlertsService.js");
+        const modeMap = await loadClientsAlertsExecModeMap(sb);
+        const isRelOnly = modeMap.relationalOnlyClientNamesLower.has(String(clientName || "").trim().toLowerCase());
+
+        if (!isRelOnly && (targetStatus === "cached" || targetStatus === "pending_automation")) {
           const { data: existingRow } = await sb
             .from("alert_memory")
             .select("status, ignore_reason, first_seen, sheet_row_index")
@@ -1027,12 +1205,17 @@ export async function appendAlertMemoryRow(sheets, automationCommanderSheetId, p
           data_snapshot: dataSnapshot || "",
           category: normalizedCategory,
         };
-        const [upsertRes] = await Promise.all([
-          sb.from("alert_memory").upsert(sbRow, { onConflict: "fingerprint_hash" }),
-          syncPmaTaskRowsToSupabase_(sb, [sbRow]),
-        ]);
+        const tasks = [syncPmaTaskRowsToSupabase_(sb, [sbRow])];
+        if (!isRelOnly) {
+          tasks.unshift(sb.from("alert_memory").upsert(sbRow, { onConflict: "fingerprint_hash" }));
+        }
+        const results = await Promise.all(tasks);
+        const upsertRes = !isRelOnly ? results[0] : null;
         if (upsertRes?.error) {
           throw new Error(upsertRes.error.message || "alert_memory upsert failed");
+        }
+        if (!skipPulseAlertsMirror) {
+          await syncAlertMemoryRowsToPulseAlerts({ sb, rows: [sbRow] });
         }
       }
     } catch (sbErr) {
@@ -1077,7 +1260,8 @@ export async function appendAlertMemoryRow(sheets, automationCommanderSheetId, p
   return constructedRow;
 }
 
-export async function appendAlertMemoryRowsBatch(sheets, automationCommanderSheetId, items) {
+export async function appendAlertMemoryRowsBatch(sheets, automationCommanderSheetId, items, options = {}) {
+  const skipPulseAlertsMirror = Boolean(options?.skipPulseAlertsMirror);
   if (!items || items.length === 0) return [];
   const handledMap = await readHandledAlertHashes(sheets, automationCommanderSheetId, false);
   let filteredInputItems = items.filter(item => {
@@ -1202,11 +1386,21 @@ export async function appendAlertMemoryRowsBatch(sheets, automationCommanderShee
             return row;
           });
         if (sbRows.length > 0) {
-          const { error: sbUpsertErr } = await sb.from("alert_memory").upsert(sbRows, { onConflict: "fingerprint_hash" });
-          if (sbUpsertErr) {
-            throw new Error(sbUpsertErr.message || "alert_memory batch upsert failed");
+          const { loadClientsAlertsExecModeMap, syncAlertMemoryRowsToPulseAlerts } = await import("./relationalAlertsService.js");
+          const modeMap = await loadClientsAlertsExecModeMap(sb);
+          const legacyWriteRows = sbRows.filter(
+            (r) => !modeMap.relationalOnlyClientNamesLower.has(String(r.client_name || "").trim().toLowerCase())
+          );
+          if (legacyWriteRows.length > 0) {
+            const { error: sbUpsertErr } = await sb.from("alert_memory").upsert(legacyWriteRows, { onConflict: "fingerprint_hash" });
+            if (sbUpsertErr) {
+              throw new Error(sbUpsertErr.message || "alert_memory batch upsert failed");
+            }
           }
           await syncPmaTaskRowsToSupabase_(sb, sbRows);
+          if (!skipPulseAlertsMirror) {
+            await syncAlertMemoryRowsToPulseAlerts({ sb, rows: sbRows });
+          }
         }
       }
     } catch (sbErr) {
@@ -1253,8 +1447,9 @@ export function resolveAlertMemoryLastSeen_({ preserveLastSeen = false, preserve
   return now || new Date().toISOString();
 }
 
-export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, rowIndex, updates) {
-  const { preserveHandledStatus, preserveLastSeen, _previousFingerprintHash, ...cleanUpdates } = updates || {};
+export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, rowIndex, updates, options = {}) {
+  const { preserveHandledStatus, preserveLastSeen, _previousFingerprintHash, _skipPulseAlertsMirror, ...cleanUpdates } = updates || {};
+  const skipPulseAlertsMirror = Boolean(options?.skipPulseAlertsMirror || _skipPulseAlertsMirror);
   let effectiveStatus = cleanUpdates.status;
   let preservedHandled = false;
   if (preserveHandledStatus && (effectiveStatus === "cached" || effectiveStatus === "pending_automation") && cleanUpdates.fingerprintHash) {
@@ -1346,9 +1541,13 @@ export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, r
       try {
         const sb = getSupabaseAdmin();
         if (sb) {
+          const { loadClientsAlertsExecModeMap, syncAlertMemoryRowsToPulseAlerts } = await import("./relationalAlertsService.js");
+          const modeMap = await loadClientsAlertsExecModeMap(sb);
+          const isRelOnly = modeMap.relationalOnlyClientNamesLower.has(String(cleanUpdates.clientName || "").trim().toLowerCase());
           const subTasks = [];
+          let sbRow = null;
           if (cleanUpdates.fingerprintHash) {
-            const sbRow = {
+            sbRow = {
               fingerprint_hash: cleanUpdates.fingerprintHash,
               alert_type: cleanUpdates.alertType || "",
               client_name: cleanUpdates.clientName || "",
@@ -1363,21 +1562,25 @@ export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, r
               category: targetCategory,
               ...(rowIndex != null ? { sheet_row_index: rowIndex } : {}),
             };
-            subTasks.push(sb.from("alert_memory").upsert(sbRow, { onConflict: "fingerprint_hash" }));
+            if (!isRelOnly) {
+              subTasks.push(sb.from("alert_memory").upsert(sbRow, { onConflict: "fingerprint_hash" }));
+            }
             subTasks.push(syncPmaTaskRowsToSupabase_(sb, [sbRow]));
           }
           if (oldHash) {
-            subTasks.push(
-              sb
-                .from("alert_memory")
-                .update({
-                  status: oldStatus || "superseded",
-                  ignore_reason: cleanUpdates.ignoreReason || "",
-                  last_seen: lastSeenVal,
-                  last_rechecked: lastRecheckedVal,
-                })
-                .eq("fingerprint_hash", oldHash)
-            );
+            if (!isRelOnly) {
+              subTasks.push(
+                sb
+                  .from("alert_memory")
+                  .update({
+                    status: oldStatus || "superseded",
+                    ignore_reason: cleanUpdates.ignoreReason || "",
+                    last_seen: lastSeenVal,
+                    last_rechecked: lastRecheckedVal,
+                  })
+                  .eq("fingerprint_hash", oldHash)
+              );
+            }
             if (shouldSyncPmaTasksMirror_()) {
               subTasks.push(sb.from("pma_tasks").delete().eq("fingerprint_hash", oldHash));
             }
@@ -1389,6 +1592,13 @@ export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, r
                 throw new Error(r.error.message || "alert_memory update failed");
               }
             }
+          }
+          if (!skipPulseAlertsMirror) {
+            await syncAlertMemoryRowsToPulseAlerts({
+              sb,
+              rows: sbRow ? [sbRow] : [],
+              supersededHashes: oldHash ? [oldHash] : [],
+            });
           }
         }
       } catch (sbErr) {
@@ -1403,7 +1613,8 @@ export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, r
   }
 }
 
-export async function updateAlertMemoryRowsBatch(sheets, automationCommanderSheetId, updateItems) {
+export async function updateAlertMemoryRowsBatch(sheets, automationCommanderSheetId, updateItems, options = {}) {
+  const skipPulseAlertsMirror = Boolean(options?.skipPulseAlertsMirror);
   if (!updateItems || updateItems.length === 0) return;
   const handledMap = await readHandledAlertHashes(sheets, automationCommanderSheetId, false);
   const now = new Date().toISOString();
@@ -1533,11 +1744,18 @@ export async function updateAlertMemoryRowsBatch(sheets, automationCommanderShee
             });
           }
           const sbRows = [...sbRowsByHash.values()];
+          const { loadClientsAlertsExecModeMap, syncAlertMemoryRowsToPulseAlerts } = await import("./relationalAlertsService.js");
+          const modeMap = await loadClientsAlertsExecModeMap(sb);
+          const legacyWriteRows = sbRows.filter(
+            (r) => !modeMap.relationalOnlyClientNamesLower.has(String(r.client_name || "").trim().toLowerCase())
+          );
           const subTasks = [];
-          if (sbRows.length > 0) {
-            for (let i = 0; i < sbRows.length; i += 200) {
-              subTasks.push(sb.from("alert_memory").upsert(sbRows.slice(i, i + 200), { onConflict: "fingerprint_hash" }));
+          if (legacyWriteRows.length > 0) {
+            for (let i = 0; i < legacyWriteRows.length; i += 200) {
+              subTasks.push(sb.from("alert_memory").upsert(legacyWriteRows.slice(i, i + 200), { onConflict: "fingerprint_hash" }));
             }
+          }
+          if (sbRows.length > 0) {
             subTasks.push(syncPmaTaskRowsToSupabase_(sb, sbRows));
           }
           const oldHashesByStatus = {};
@@ -1572,6 +1790,13 @@ export async function updateAlertMemoryRowsBatch(sheets, automationCommanderShee
                 throw new Error(r.error.message || "alert_memory batch update failed");
               }
             }
+          }
+          if (!skipPulseAlertsMirror) {
+            await syncAlertMemoryRowsToPulseAlerts({
+              sb,
+              rows: sbRows,
+              supersededHashes: oldHashesToRemoveFromTasks,
+            });
           }
         }
       } catch (sbErr) {
@@ -1811,8 +2036,18 @@ export async function compactAlertMemory(sheets, automationCommanderSheetId, opt
     console.warn(`[compactAlertMemory] Redis handled map update error:`, rErr.message);
   }
 
+  let pulseAlertsCompact = { skipped: true, originalRows: 0, keptRows: 0, prunedRows: 0, optionsClearedCount: 0 };
+  if (isSupabaseConfigured()) {
+    try {
+      const { compactPulseAlerts } = await import("./relationalAlertsService.js");
+      pulseAlertsCompact = await compactPulseAlerts({ dryRun, force });
+    } catch (paErr) {
+      console.warn(`[compactAlertMemory] pulse_alerts compaction warning:`, paErr?.message || paErr);
+    }
+  }
+
   console.log(`[compactAlertMemory] ✅ Successfully compacted AlertMemory! Kept: ${kept.length}, Pruned: ${prunedCount}.`);
-  return { originalRows: existingRows.length, keptRows: kept.length, prunedRows: prunedCount, optionsClearedCount };
+  return { originalRows: existingRows.length, keptRows: kept.length, prunedRows: prunedCount, optionsClearedCount, pulseAlertsCompact };
 }
 
 export async function deleteAlertMemoryRows(sheets, automationCommanderSheetId, rowIndices) {
@@ -1935,45 +2170,49 @@ export async function searchAlertMemoryEntries(sheets, automationCommanderSheetI
     try {
       const sb = getSupabaseAdmin();
       if (sb) {
-        let builder = sb
-          .from("alert_memory")
-          .select("fingerprint_hash, alert_type, client_name, alert_summary, status, ignore_reason, first_seen, last_seen, category, sheet_row_index")
-          .order("updated_at", { ascending: false })
-          .limit(Math.min(Number(limit) || 50, 200));
+        const { loadClientsAlertsExecModeMap } = await import("./relationalAlertsService.js");
+        const modeMap = await loadClientsAlertsExecModeMap(sb);
+        if (modeMap.relationalReadClients.length === 0) {
+          let builder = sb
+            .from("alert_memory")
+            .select("fingerprint_hash, alert_type, client_name, alert_summary, status, ignore_reason, first_seen, last_seen, category, sheet_row_index")
+            .order("updated_at", { ascending: false })
+            .limit(Math.min(Number(limit) || 50, 200));
 
-        if (cFilter && cFilter !== "all") {
-          builder = builder.ilike("client_name", escapeIlikeExact(cFilter));
-        }
-        if (sFilter && sFilter !== "all") {
-          if (sFilter === "handled_only") {
-            builder = builder.not("status", "in", '("cached","pending_automation")');
-          } else {
-            builder = builder.eq("status", sFilter);
+          if (cFilter && cFilter !== "all") {
+            builder = builder.ilike("client_name", escapeIlikeExact(cFilter));
           }
-        }
-        if (q) {
-          const safeQ = q.replace(/[%_*,()"'\\]/g, "");
-          if (safeQ) {
-            builder = builder.or(
-              `fingerprint_hash.ilike.%${safeQ}%,alert_summary.ilike.%${safeQ}%,client_name.ilike.%${safeQ}%,alert_type.ilike.%${safeQ}%,ignore_reason.ilike.%${safeQ}%`
-            );
+          if (sFilter && sFilter !== "all") {
+            if (sFilter === "handled_only") {
+              builder = builder.not("status", "in", '("cached","pending_automation")');
+            } else {
+              builder = builder.eq("status", sFilter);
+            }
           }
-        }
+          if (q) {
+            const safeQ = q.replace(/[%_*,()"'\\]/g, "");
+            if (safeQ) {
+              builder = builder.or(
+                `fingerprint_hash.ilike.%${safeQ}%,alert_summary.ilike.%${safeQ}%,client_name.ilike.%${safeQ}%,alert_type.ilike.%${safeQ}%,ignore_reason.ilike.%${safeQ}%`
+              );
+            }
+          }
 
-        const { data: rows, error } = await builder;
-        if (!error && Array.isArray(rows)) {
-          return rows.map(r => ({
-            fingerprintHash: r.fingerprint_hash || "",
-            alertType: r.alert_type || "",
-            clientName: r.client_name || "",
-            alertSummary: r.alert_summary || "",
-            status: r.status || "cached",
-            ignoreReason: r.ignore_reason || "",
-            firstSeen: r.first_seen || "",
-            lastSeen: r.last_seen || "",
-            category: r.category || "discrepancy",
-            rowIndex: r.sheet_row_index || null,
-          }));
+          const { data: rows, error } = await builder;
+          if (!error && Array.isArray(rows)) {
+            return rows.map(r => ({
+              fingerprintHash: r.fingerprint_hash || "",
+              alertType: r.alert_type || "",
+              clientName: r.client_name || "",
+              alertSummary: r.alert_summary || "",
+              status: r.status || "cached",
+              ignoreReason: r.ignore_reason || "",
+              firstSeen: r.first_seen || "",
+              lastSeen: r.last_seen || "",
+              category: r.category || "discrepancy",
+              rowIndex: r.sheet_row_index || null,
+            }));
+          }
         }
       }
     } catch (sbErr) {
@@ -1995,6 +2234,8 @@ export async function searchAlertMemoryEntries(sheets, automationCommanderSheetI
       if (!q) return true;
       return (
         String(r.fingerprintHash || "").toLowerCase().includes(q) ||
+        String(r.subjectKey || "").toLowerCase().includes(q) ||
+        String(r.alertId || "").toLowerCase().includes(q) ||
         String(r.alertSummary || "").toLowerCase().includes(q) ||
         String(r.clientName || "").toLowerCase().includes(q) ||
         String(r.alertType || "").toLowerCase().includes(q) ||
@@ -2037,6 +2278,8 @@ export async function deleteAlertMemoryEntryByHash(sheets, automationCommanderSh
           sb.from("alert_memory").delete().eq("fingerprint_hash", cleanHash),
           sb.from("pma_tasks").delete().eq("fingerprint_hash", cleanHash),
         ]);
+        const { mirrorDeleteAlertToPulseAlerts } = await import("./relationalAlertsService.js");
+        await mirrorDeleteAlertToPulseAlerts({ sb, fingerprintHash: cleanHash, clientName: deletedClientName });
       }
     } catch (sbErr) {
       console.warn("⚠️ Supabase deleteAlertMemoryEntryByHash warning:", sbErr.message);
@@ -2104,6 +2347,13 @@ export async function archiveClientAlertMemory(sheets, automationCommanderSheetI
             .in("fingerprint_hash", chunk);
           if (error) {
             console.warn("⚠️ Supabase archiveClientAlertMemory chunk update warning:", error.message);
+          }
+        }
+        const { mirrorArchiveClientsToPulseAlerts } = await import("./relationalAlertsService.js");
+        const paArch = await mirrorArchiveClientsToPulseAlerts({ sb, clientNames: cleanNames });
+        if (Array.isArray(paArch?.archivedHashes)) {
+          for (const h of paArch.archivedHashes) {
+            if (h) archivedHashes.add(h);
           }
         }
       }

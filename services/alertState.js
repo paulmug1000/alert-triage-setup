@@ -2738,13 +2738,15 @@ export async function handleUnignoreAlert(req, res, sheets) {
       summary: `Unignored alert: ${memoryRow.alertType || memoryRow.alertSummary}`,
       details: { fingerprintHash, alertType: memoryRow.alertType, clientName: memoryRow.clientName }
     });
-    scheduleWaitUntil_(async () => {
-      const { mirrorUnignoreAlertToPulseAlerts } = await import("./relationalAlertsService.js");
-      await mirrorUnignoreAlertToPulseAlerts({
-        fingerprintHash,
-        clientName: memoryRow.clientName || "",
-      });
-    }, 0);
+    if (memoryRow.cachedOptionsJSON) {
+      scheduleWaitUntil_(async () => {
+        const { mirrorUnignoreAlertToPulseAlerts } = await import("./relationalAlertsService.js");
+        await mirrorUnignoreAlertToPulseAlerts({
+          fingerprintHash,
+          clientName: memoryRow.clientName || "",
+        });
+      }, 0);
+    }
 
     return res.status(200).json({ success: true, message: "Alert un-ignored" });
   } catch (err) {

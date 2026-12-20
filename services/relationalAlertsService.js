@@ -24,6 +24,7 @@
  * ============================================================================
  */
 
+import { createHash } from "node:crypto";
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { checkPulseAlertsSchemaStatus } from "./pulseAlertsSchemaStatus.js";
 import {
@@ -32,7 +33,7 @@ import {
   deriveAlertSubjectAndCondition,
 } from "./relationalAlertsIdentityService.js";
 import { normaliseForFingerprint } from "./alertMemory.js";
-import { matchesClientName } from "../utils/helpers.js";
+import { isActiveClientRow, matchesClientName } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -116,16 +117,218 @@ export function getClientAlertsExecMode(clientRowOrCtx) {
   return VALID_ALERTS_EXEC_MODES.includes(raw) ? raw : "legacy";
 }
 
+const ALERTS_MODE_MAP_TTL_MS = 30_000;
+let _alertsModeMapCache = null;
+let _alertsModeMapCachedAt = 0;
+let _alertsModeMapSb = null;
+
+export function invalidateClientsAlertsExecModeCache() {
+  _alertsModeMapCache = null;
+  _alertsModeMapCachedAt = 0;
+  _alertsModeMapSb = null;
+}
+
+if (typeof globalThis !== "undefined") {
+  globalThis.__pulseInvalidateAlertsModeCache = invalidateClientsAlertsExecModeCache;
+}
+
+function emptyModeMap_() {
+  return {
+    byClientId: new Map(),
+    byClientNameLower: new Map(),
+    relationalReadClients: [],
+    relationalOnlyClientNamesLower: new Set(),
+    allActiveRelationalRead: false,
+    schemaReady: false,
+    alertsTableReady: false,
+    cachedOptionsReady: false,
+    tasksFkReady: false,
+  };
+}
+
+/**
+ * Loads per-client `alerts_exec_mode` map with a 30s L1 cache.
+ * Used by `alertMemory.js` for zero-overhead routing across `legacy` / `shadow` /
+ * `relational_read` / `relational_only` mixed fleets.
+ */
+export async function loadClientsAlertsExecModeMap(injectedSb = null, { forceRefresh = false } = {}) {
+  const sb = injectedSb || getSupabaseAdmin();
+  if (!sb) return emptyModeMap_();
+
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    _alertsModeMapCache &&
+    _alertsModeMapSb === sb &&
+    now - _alertsModeMapCachedAt < ALERTS_MODE_MAP_TTL_MS
+  ) {
+    return _alertsModeMapCache;
+  }
+
+  const schema = await checkPulseAlertsSchemaStatus(sb);
+  if (!schema.alertsTableReady) {
+    const empty = { ...emptyModeMap_(), ...schema };
+    _alertsModeMapCache = empty;
+    _alertsModeMapCachedAt = now;
+    _alertsModeMapSb = sb;
+    return empty;
+  }
+
+  const selectCols = schema.clientsModeColReady
+    ? "id, client_name, normalized_key, status, alerts_exec_mode, metadata"
+    : "id, client_name, normalized_key, status, metadata";
+
+  const { data: rows, error } = await fetchAllPagedRows(() =>
+    sb.from("clients").select(selectCols).order("client_name", { ascending: true })
+  );
+  if (error || !Array.isArray(rows)) {
+    return { ...emptyModeMap_(), ...schema };
+  }
+
+  const byClientId = new Map();
+  const byClientNameLower = new Map();
+  const relationalReadClients = [];
+  const relationalOnlyClientNamesLower = new Set();
+  let activeCount = 0;
+  let activeRelReadCount = 0;
+
+  for (const row of rows) {
+    if (!row?.id) continue;
+    const mode = getClientAlertsExecMode(row);
+    const isActive = isActiveClientRow(row);
+    const entry = {
+      id: row.id,
+      clientName: String(row.client_name || "").trim(),
+      mode,
+      isActive,
+      metadata: row.metadata && typeof row.metadata === "object" ? row.metadata : {},
+    };
+    const lowerName = entry.clientName.toLowerCase();
+    byClientId.set(entry.id, entry);
+    if (lowerName) byClientNameLower.set(lowerName, entry);
+
+    if (mode === "relational_read" || mode === "relational_only") {
+      relationalReadClients.push({ id: entry.id, clientName: entry.clientName, mode });
+    }
+    if (mode === "relational_only" && lowerName) {
+      relationalOnlyClientNamesLower.add(lowerName);
+    }
+    if (isActive) {
+      activeCount++;
+      if (mode === "relational_read" || mode === "relational_only") {
+        activeRelReadCount++;
+      }
+    }
+  }
+
+  const result = {
+    byClientId,
+    byClientNameLower,
+    relationalReadClients,
+    relationalOnlyClientNamesLower,
+    allActiveRelationalRead: activeCount > 0 && activeRelReadCount === activeCount,
+    schemaReady: schema.schemaReady,
+    alertsTableReady: schema.alertsTableReady,
+    clientsModeColReady: schema.clientsModeColReady,
+    tasksFkReady: schema.tasksFkReady,
+    cachedOptionsReady: Boolean(schema.cachedOptionsReady),
+  };
+  _alertsModeMapCache = result;
+  _alertsModeMapCachedAt = now;
+  _alertsModeMapSb = sb;
+  return result;
+}
+
+function extractCachedOptionsFromPulseRow_(row) {
+  if (!row) return "";
+  if (typeof row.cached_options_json === "string" && row.cached_options_json) {
+    return row.cached_options_json;
+  }
+  const fallback = row.payload?._cachedOptionsJson;
+  return typeof fallback === "string" ? fallback : "";
+}
+
+function applyCachedOptionsToPulseRow_(rowObj, cachedOptionsJson, cachedOptionsReady) {
+  if (!rowObj || typeof rowObj !== "object") return rowObj;
+  const keepOpts =
+    rowObj.status === "active" ||
+    rowObj.status === "pending_automation" ||
+    rowObj.status === "snoozed";
+  const effectiveOpts = keepOpts ? String(cachedOptionsJson || "") : "";
+
+  const cleanPayload = rowObj.payload && typeof rowObj.payload === "object"
+    ? { ...rowObj.payload }
+    : {};
+  delete cleanPayload._cachedOptionsJson;
+
+  if (cachedOptionsReady) {
+    rowObj.cached_options_json = effectiveOpts;
+    rowObj.payload = cleanPayload;
+  } else {
+    delete rowObj.cached_options_json;
+    if (effectiveOpts) {
+      rowObj.payload = { ...cleanPayload, _cachedOptionsJson: effectiveOpts };
+    } else {
+      rowObj.payload = cleanPayload;
+    }
+  }
+  return rowObj;
+}
+
+function buildPulseAlertSelectCols_(cachedOptionsReady) {
+  return `id, client_id, client_name, category, alert_type, subject_key, condition_hash, handled_condition_hash, legacy_fingerprint_hash, legacy_alert_key, status, alert_summary, ignore_reason, previous_ignore_reason, previous_ack_info, review_after_date, snoozed_until, task_note, further_notes, job_id, secondary_job_id, job_invoice_id, job_expense_id, retainer_series_id, retainer_period_id, outgoing_item_id, contractor_entry_id, employee_id, accounting_invoice_id, accounting_direct_cost_id, crm_deal_id, period_ym, beyond_legacy_grid_cap, auto_resolved_reason, was_accepted, permanently_ignored_in_inbox, payload, history, first_seen_at, last_seen_at, last_rechecked_at, actioned_at, actioned_by_email, actioned_by_name, action_kind, action_taken${cachedOptionsReady ? ", cached_options_json" : ""}`;
+}
+
+function buildCompatFingerprintForPulseRow_(pulseRow) {
+  const existing = String(pulseRow?.legacy_fingerprint_hash || "").trim();
+  if (existing) return existing;
+  return createHash("sha256")
+    .update(`${pulseRow?.client_id || ""}|${pulseRow?.alert_type || ""}|${pulseRow?.subject_key || ""}`)
+    .digest("hex")
+    .slice(0, 16);
+}
+
+function mapPulseStatusToCompatMemoryStatus_(pulseRow) {
+  const s = String(pulseRow?.status || "active").trim().toLowerCase();
+  if (s === "active") return "cached";
+  if (s === "snoozed") return "task";
+  if (s === "snoozed_resolved") return "task_resolved";
+  if (s === "pending_automation") return "pending_automation";
+  if (s === "ignored") return "ignored";
+  if (s === "accepted") return "accepted";
+  if (s === "auto_resolved") {
+    return String(pulseRow?.ignore_reason || "").trim() ? "superseded" : "auto_resolved";
+  }
+  return "cached";
+}
+
+function preserveExistingAlertFks_(rowObj, existing) {
+  if (!rowObj || !existing) return rowObj;
+  for (const col of ALERT_ENTITY_FK_COLUMNS) {
+    if (!rowObj[col] && existing[col]) {
+      rowObj[col] = existing[col];
+    }
+  }
+  if (!rowObj.period_ym && existing.period_ym) {
+    rowObj.period_ym = existing.period_ym;
+  }
+  return rowObj;
+}
+
 /**
  * Resolves a client row (`{ id, client_name, metadata }`) without selecting
  * `alerts_exec_mode` unless Migration `0061` is confirmed ready.
  */
 async function resolveClientRow_(sb, { clientId = null, clientName = "" } = {}) {
   if (!sb) return null;
+  const schema = await checkPulseAlertsSchemaStatus(sb);
+  const cols = schema.clientsModeColReady
+    ? "id, client_name, alerts_exec_mode, metadata"
+    : "id, client_name, metadata";
   if (clientId && UUID_RE.test(String(clientId))) {
     const { data } = await sb
       .from("clients")
-      .select("id, client_name, metadata")
+      .select(cols)
       .eq("id", clientId)
       .maybeSingle();
     if (data?.id) return data;
@@ -134,7 +337,7 @@ async function resolveClientRow_(sb, { clientId = null, clientName = "" } = {}) 
   if (!cleanName) return null;
   const { data } = await sb
     .from("clients")
-    .select("id, client_name, metadata")
+    .select(cols)
     .eq("client_name", cleanName)
     .maybeSingle();
   return data?.id ? data : null;
@@ -866,9 +1069,7 @@ export async function reconcileClientPulseAlerts(
     fetchAllPagedRows(() =>
       sb
         .from("pulse_alerts")
-        .select(
-          "id, client_id, client_name, category, alert_type, subject_key, condition_hash, handled_condition_hash, legacy_fingerprint_hash, legacy_alert_key, status, alert_summary, ignore_reason, previous_ignore_reason, previous_ack_info, review_after_date, snoozed_until, task_note, further_notes, job_id, secondary_job_id, job_invoice_id, job_expense_id, retainer_series_id, retainer_period_id, outgoing_item_id, contractor_entry_id, employee_id, accounting_invoice_id, accounting_direct_cost_id, crm_deal_id, period_ym, beyond_legacy_grid_cap, auto_resolved_reason, was_accepted, permanently_ignored_in_inbox, payload, history, first_seen_at, last_seen_at, last_rechecked_at, actioned_at, actioned_by_email, actioned_by_name, action_kind, action_taken"
-        )
+        .select(buildPulseAlertSelectCols_(Boolean(schema.cachedOptionsReady)))
         .eq("client_id", clientId)
         .order("id", { ascending: true })
     ),
@@ -930,6 +1131,7 @@ export async function reconcileClientPulseAlerts(
         alertType: "salary_forecast_in_actual_month",
         category: "proactive",
         alerts: [...uncappedExtras],
+        _skipAutoResolveExisting: true,
       });
     }
   }
@@ -972,6 +1174,22 @@ export async function reconcileClientPulseAlerts(
           resolvedCount.autoResolved++;
         }
       }
+    }
+  }
+
+  // 2b. Auto-resolve skipped-duplicate crmCopiedConfChecked rows (matches triageSweepService.js)
+  for (const row of existingRows) {
+    if (
+      row.alert_type === "crmCopiedConfChecked" &&
+      (row.status === "active" || row.status === "pending_automation") &&
+      (String(row.alert_summary || "").includes("Skipped Copy: Job with Project Code") ||
+        String(row.alert_summary || "").includes("already exists in Confirmed"))
+    ) {
+      row.status = "auto_resolved";
+      row.auto_resolved_reason = "Skipped duplicate copy";
+      row.last_rechecked_at = nowIso;
+      toUpsert.push(row);
+      resolvedCount.autoResolved++;
     }
   }
 
@@ -1070,7 +1288,7 @@ export async function reconcileClientPulseAlerts(
       item.alertType === "expenseUnreconGaps" ||
       item.alertType === "invoiceStaleUnsentChanges";
 
-    if (isAutoResolvableType) {
+    if (isAutoResolvableType && !item._skipAutoResolveExisting) {
       for (const row of existingRows) {
         if (row.alert_type !== item.alertType) continue;
         if (claimedExistingRows.has(row)) continue;
@@ -1139,6 +1357,7 @@ export async function reconcileClientPulseAlerts(
           last_rechecked_at: nowIso,
           history: [{ at: nowIso, event: "created", status: initialStatus }],
         });
+        applyCachedOptionsToPulseRow_(newRow, "", Boolean(schema.cachedOptionsReady));
         byTypeSubject.set(compositeKey, newRow);
         if (newRow.legacy_fingerprint_hash) byLegacyFp.set(newRow.legacy_fingerprint_hash, newRow);
         existingRows.push(newRow);
@@ -1167,6 +1386,7 @@ export async function reconcileClientPulseAlerts(
           existing.last_rechecked_at = nowIso;
           existing.last_seen_at = nowIso;
           existing.payload = { ...(existing.payload || {}), ...snapshotClean };
+          applyCachedOptionsToPulseRow_(existing, "", Boolean(schema.cachedOptionsReady));
           toUpsert.push(existing);
           resolvedCount.revived++;
         }
@@ -1197,6 +1417,7 @@ export async function reconcileClientPulseAlerts(
             ? { furtherNotes: existing.further_notes }
             : {}),
         };
+        applyCachedOptionsToPulseRow_(existing, "", Boolean(schema.cachedOptionsReady));
         existing.history = appendHistoryEntry_(existing.history, {
           at: nowIso,
           event: "revived",
@@ -1272,6 +1493,7 @@ export async function reconcileClientPulseAlerts(
           existing.legacy_fingerprint_hash = derived.legacyFingerprintHash;
           existing.alert_summary = summary;
           existing.payload = snapshotClean;
+          applyCachedOptionsToPulseRow_(existing, "", Boolean(schema.cachedOptionsReady));
           existing.last_rechecked_at = nowIso;
           existing.last_seen_at = nowIso;
           existing.history = appendHistoryEntry_(existing.history, {
@@ -1346,6 +1568,8 @@ export async function reconcileClientPulseAlerts(
         existing.job_id !== derived.entityFks.job_id;
 
       if (changed) {
+        const conditionChanged = existing.condition_hash !== derived.conditionHash;
+        const preservedOpts = conditionChanged ? "" : extractCachedOptionsFromPulseRow_(existing);
         existing.condition_hash = derived.conditionHash;
         existing.legacy_fingerprint_hash = derived.legacyFingerprintHash;
         existing.alert_summary = summary;
@@ -1360,6 +1584,7 @@ export async function reconcileClientPulseAlerts(
           ...snapshotClean,
           detectedAt: existing.payload?.detectedAt || existing.first_seen_at || nowIso,
         };
+        applyCachedOptionsToPulseRow_(existing, preservedOpts, Boolean(schema.cachedOptionsReady));
         existing.last_rechecked_at = nowIso;
         existing.last_seen_at = nowIso;
         if (wokeSnooze || wokePendingAuto) {
@@ -1398,6 +1623,11 @@ export async function reconcileClientPulseAlerts(
   for (const row of bestByKey.values()) {
     const { id: rowId, _origSubjectKey, ...rawPayload } = row;
     const cleanPayload = sanitizeAlertRowFks_(rawPayload, lookups);
+    applyCachedOptionsToPulseRow_(
+      cleanPayload,
+      extractCachedOptionsFromPulseRow_(cleanPayload),
+      Boolean(schema.cachedOptionsReady)
+    );
     if (rowId && _origSubjectKey && _origSubjectKey !== row.subject_key) {
       inPlaceUpdates.push({ id: rowId, payload: cleanPayload });
     } else {
@@ -1460,38 +1690,60 @@ export async function mirrorIgnoreAlertsToPulseAlerts({
       if (!clientCache.has(cKey)) {
         const cl = await resolveClientRow_(sb, { clientName: alert.clientName });
         clientCache.set(cKey, cl);
-        if (cl?.id) lookupCache.set(cl.id, await loadClientAlertEntityLookups(sb, cl.id));
+        if (cl?.id && getClientAlertsExecMode(cl) !== "legacy") {
+          lookupCache.set(cl.id, await loadClientAlertEntityLookups(sb, cl.id));
+        }
       }
       const cl = clientCache.get(cKey);
-      if (!cl?.id) continue;
+      if (!cl?.id || getClientAlertsExecMode(cl) === "legacy") continue;
 
+      const lookups = lookupCache.get(cl.id) || null;
       const derived = deriveAlertSubjectAndCondition(alert, {
         clientId: cl.id,
         clientName: cl.client_name,
-        entityLookups: lookupCache.get(cl.id) || null,
+        entityLookups: lookups,
       });
+      let existing = null;
+      if (derived.legacyFingerprintHash) {
+        const { data: exMatch } = await sb
+          .from("pulse_alerts")
+          .select(buildPulseAlertSelectCols_(Boolean(schema.cachedOptionsReady)))
+          .eq("client_id", cl.id)
+          .eq("alert_type", derived.alertType)
+          .eq("legacy_fingerprint_hash", derived.legacyFingerprintHash)
+          .limit(1)
+          .maybeSingle();
+        if (exMatch?.id) existing = exMatch;
+      }
+      if (existing?.subject_key && existing.subject_key !== derived.subjectKey) {
+        derived.subjectKey = existing.subject_key;
+      }
+
       const summary = typeof alert.summary === "object" && alert.summary !== null
         ? (alert.summary.summary || "")
-        : String(alert.summary || alert.heading || alert.detail || "");
+        : String(alert.summary || alert.heading || alert.detail || existing?.alert_summary || "");
 
-      batch.push(
-        buildRowFromDerived_(derived, {
-          status: "ignored",
-          handled_condition_hash: derived.conditionHash,
-          alert_summary: summary,
-          ignore_reason: String(ignoreReason || ""),
-          review_after_date: reviewAfterDate || "",
-          permanently_ignored_in_inbox: Boolean(permanentlyIgnoredInInbox),
-          payload: { ...safeJsonParse_(alert.dataSnapshot, alert), ignoreReason },
-          actioned_at: nowIso,
-          actioned_by_email: String(sessionUser?.email || ""),
-          actioned_by_name: String(sessionUser?.name || ""),
-          action_kind: "acknowledged",
-          action_taken: "Ignored",
-          last_rechecked_at: nowIso,
-          history: [{ at: nowIso, event: "ignored", by: sessionUser?.email || "" }],
-        })
-      );
+      const rowPayload = buildRowFromDerived_(derived, {
+        status: "ignored",
+        handled_condition_hash: derived.conditionHash,
+        alert_summary: summary,
+        ignore_reason: String(ignoreReason || ""),
+        review_after_date: reviewAfterDate || "",
+        beyond_legacy_grid_cap: Boolean(alert?.beyondLegacyGridCap ?? existing?.beyond_legacy_grid_cap),
+        permanently_ignored_in_inbox: Boolean(permanentlyIgnoredInInbox),
+        payload: { ...safeJsonParse_(alert.dataSnapshot, alert), ignoreReason },
+        first_seen_at: existing?.first_seen_at || nowIso,
+        actioned_at: nowIso,
+        actioned_by_email: String(sessionUser?.email || ""),
+        actioned_by_name: String(sessionUser?.name || ""),
+        action_kind: "acknowledged",
+        action_taken: "Ignored",
+        last_rechecked_at: nowIso,
+        history: appendHistoryEntry_(existing?.history, { at: nowIso, event: "ignored", by: sessionUser?.email || "" }),
+      });
+      preserveExistingAlertFks_(rowPayload, existing);
+      applyCachedOptionsToPulseRow_(rowPayload, "", Boolean(schema.cachedOptionsReady));
+      batch.push(sanitizeAlertRowFks_(rowPayload, lookups));
     }
 
     for (let i = 0; i < batch.length; i += 200) {
@@ -1577,7 +1829,7 @@ export async function mirrorAcceptedAlertToPulseAlerts({
     const nowIso = new Date().toISOString();
     if (alert && effClientName) {
       const cl = await resolveClientRow_(sb, { clientName: effClientName });
-      if (!cl?.id) return { skipped: true };
+      if (!cl?.id || getClientAlertsExecMode(cl) === "legacy") return { skipped: true };
       const lookups = await loadClientAlertEntityLookups(sb, cl.id);
       const derived = deriveAlertSubjectAndCondition(
         { ...alert, ...(fingerprintHash ? { fingerprintHash } : {}) },
@@ -1589,37 +1841,61 @@ export async function mirrorAcceptedAlertToPulseAlerts({
           entityLookups: lookups,
         }
       );
-      const effSummary = summary || (typeof alert.summary === "string" ? alert.summary : alert.summary?.summary || alert.heading || "");
-      const { error: upsertErr } = await sb.from("pulse_alerts").upsert(
-        buildRowFromDerived_(derived, {
-          status: "accepted",
-          handled_condition_hash: derived.conditionHash,
-          alert_summary: effSummary,
-          payload: safeJsonParse_(alert.dataSnapshot, alert),
-          actioned_at: nowIso,
-          actioned_by_email: String(sessionUser?.email || ""),
-          actioned_by_name: String(sessionUser?.name || ""),
-          action_kind: actionKind === "actioned" ? "actioned" : "acknowledged",
-          action_taken: String(actionTaken || "Actioned"),
-          last_rechecked_at: nowIso,
-        }),
-        { onConflict: "client_id,alert_type,subject_key" }
-      );
-      if (upsertErr) throw new Error(upsertErr.message);
-      return { skipped: false };
-    }
-
-    const { error: updErr } = await sb
-      .from("pulse_alerts")
-      .update({
+      let existing = null;
+      if (derived.legacyFingerprintHash) {
+        const { data: exMatch } = await sb
+          .from("pulse_alerts")
+          .select(buildPulseAlertSelectCols_(Boolean(schema.cachedOptionsReady)))
+          .eq("client_id", cl.id)
+          .eq("alert_type", derived.alertType)
+          .eq("legacy_fingerprint_hash", derived.legacyFingerprintHash)
+          .limit(1)
+          .maybeSingle();
+        if (exMatch?.id) existing = exMatch;
+      }
+      if (existing?.subject_key && existing.subject_key !== derived.subjectKey) {
+        derived.subjectKey = existing.subject_key;
+      }
+      const effSummary = summary || (typeof alert.summary === "string" ? alert.summary : alert.summary?.summary || alert.heading || existing?.alert_summary || "");
+      const rowPayload = buildRowFromDerived_(derived, {
         status: "accepted",
+        handled_condition_hash: derived.conditionHash,
+        alert_summary: effSummary,
+        beyond_legacy_grid_cap: Boolean(alert?.beyondLegacyGridCap ?? existing?.beyond_legacy_grid_cap),
+        payload: safeJsonParse_(alert.dataSnapshot, alert),
+        first_seen_at: existing?.first_seen_at || nowIso,
         actioned_at: nowIso,
         actioned_by_email: String(sessionUser?.email || ""),
         actioned_by_name: String(sessionUser?.name || ""),
         action_kind: actionKind === "actioned" ? "actioned" : "acknowledged",
         action_taken: String(actionTaken || "Actioned"),
         last_rechecked_at: nowIso,
-      })
+        history: appendHistoryEntry_(existing?.history, { at: nowIso, event: "accepted", by: sessionUser?.email || "" }),
+      });
+      preserveExistingAlertFks_(rowPayload, existing);
+      applyCachedOptionsToPulseRow_(rowPayload, "", Boolean(schema.cachedOptionsReady));
+      sanitizeAlertRowFks_(rowPayload, lookups);
+      const { error: upsertErr } = await sb.from("pulse_alerts").upsert(
+        rowPayload,
+        { onConflict: "client_id,alert_type,subject_key" }
+      );
+      if (upsertErr) throw new Error(upsertErr.message);
+      return { skipped: false };
+    }
+
+    const acceptedPatch = {
+      status: "accepted",
+      actioned_at: nowIso,
+      actioned_by_email: String(sessionUser?.email || ""),
+      actioned_by_name: String(sessionUser?.name || ""),
+      action_kind: actionKind === "actioned" ? "actioned" : "acknowledged",
+      action_taken: String(actionTaken || "Actioned"),
+      last_rechecked_at: nowIso,
+      ...(schema.cachedOptionsReady ? { cached_options_json: "" } : {}),
+    };
+    const { error: updErr } = await sb
+      .from("pulse_alerts")
+      .update(acceptedPatch)
       .eq("legacy_fingerprint_hash", fingerprintHash);
     if (updErr) throw new Error(updErr.message);
     return { skipped: false };
@@ -1662,21 +1938,47 @@ export async function mirrorSnoozeTaskMutationToPulseAlerts({
 
     if (op === "snooze" && alert && (clientName || alert.clientName)) {
       const cl = await resolveClientRow_(sb, { clientName: clientName || alert.clientName });
-      if (!cl?.id) return { skipped: true };
+      if (!cl?.id || getClientAlertsExecMode(cl) === "legacy") return { skipped: true };
       const lookups = await loadClientAlertEntityLookups(sb, cl.id);
       const derived = deriveAlertSubjectAndCondition(
         { ...alert, ...(fingerprintHash ? { fingerprintHash } : {}) },
         { clientId: cl.id, clientName: cl.client_name, entityLookups: lookups }
       );
+      let existing = null;
+      if (derived.legacyFingerprintHash) {
+        const { data: exMatch } = await sb
+          .from("pulse_alerts")
+          .select(buildPulseAlertSelectCols_(Boolean(schema.cachedOptionsReady)))
+          .eq("client_id", cl.id)
+          .eq("alert_type", derived.alertType)
+          .eq("legacy_fingerprint_hash", derived.legacyFingerprintHash)
+          .limit(1)
+          .maybeSingle();
+        if (exMatch?.id) existing = exMatch;
+      }
+      if (existing?.subject_key && existing.subject_key !== derived.subjectKey) {
+        derived.subjectKey = existing.subject_key;
+      }
       const snoozedTs = toIsoOrNull_(snoozedUntil);
       const rowPayload = buildRowFromDerived_(derived, {
         status: "snoozed",
         snoozed_until: snoozedTs,
-        task_note: String(noteText || alert.taskNote || ""),
-        alert_summary: typeof alert.summary === "string" ? alert.summary : (alert.summary?.summary || alert.heading || ""),
+        task_note: String(noteText || alert.taskNote || existing?.task_note || ""),
+        further_notes: Array.isArray(alert.furtherNotes) ? alert.furtherNotes : (Array.isArray(existing?.further_notes) ? existing.further_notes : []),
+        beyond_legacy_grid_cap: Boolean(alert?.beyondLegacyGridCap ?? existing?.beyond_legacy_grid_cap),
+        alert_summary: typeof alert.summary === "string" ? alert.summary : (alert.summary?.summary || alert.heading || existing?.alert_summary || ""),
         payload: safeJsonParse_(alert.dataSnapshot, alert),
+        first_seen_at: existing?.first_seen_at || nowIso,
         last_rechecked_at: nowIso,
+        history: appendHistoryEntry_(existing?.history, { at: nowIso, event: "snoozed", by: sessionUser?.email || "" }),
       });
+      preserveExistingAlertFks_(rowPayload, existing);
+      applyCachedOptionsToPulseRow_(
+        rowPayload,
+        alert.cachedOptionsJSON || extractCachedOptionsFromPulseRow_(existing),
+        Boolean(schema.cachedOptionsReady)
+      );
+      sanitizeAlertRowFks_(rowPayload, lookups);
       const { data: savedAlert, error: upsertErr } = await sb
         .from("pulse_alerts")
         .upsert(rowPayload, { onConflict: "client_id,alert_type,subject_key" })
@@ -1858,6 +2160,742 @@ export async function mirrorReopenUnassignedToPulseAlerts({
 }
 
 /**
+ * Central dual-write mirror called from `services/alertMemory.js` so EVERY
+ * alert/task/proactive/triage mutation mirrors atomically into `public.pulse_alerts`
+ * for clients in `shadow`, `relational_read`, or `relational_only` mode.
+ */
+export async function syncAlertMemoryRowsToPulseAlerts({
+  sb: injectedSb = null,
+  rows = [],
+  supersededHashes = [],
+} = {}) {
+  const sb = injectedSb || getSupabaseAdmin();
+  const safeRows = Array.isArray(rows) ? rows.filter((r) => r && r.alert_type !== "flag_cleared" && r.fingerprint_hash) : [];
+  const safeSuperseded = Array.isArray(supersededHashes) ? [...new Set(supersededHashes.filter(Boolean))] : [];
+  if (!sb || (safeRows.length === 0 && safeSuperseded.length === 0)) {
+    return { skipped: true, mirrored: 0 };
+  }
+
+  let hasRelationalOnlyTouch = false;
+  try {
+    const modeMap = await loadClientsAlertsExecModeMap(sb);
+    if (!modeMap.alertsTableReady) return { skipped: true, reason: "schema_not_ready" };
+
+    const nowIso = new Date().toISOString();
+    const groups = new Map();
+    for (const r of safeRows) {
+      const cName = String(r.client_name || "").trim();
+      const cLower = cName.toLowerCase();
+      if (!cLower) continue;
+      const cl = modeMap.byClientNameLower.get(cLower);
+      if (!cl?.id || cl.mode === "legacy") continue;
+      if (cl.mode === "relational_only") hasRelationalOnlyTouch = true;
+      if (!groups.has(cl.id)) groups.set(cl.id, { cl, items: [] });
+      groups.get(cl.id).items.push(r);
+    }
+
+    const updatedHashes = new Set();
+    let totalMirrored = 0;
+
+    for (const { cl, items } of groups.values()) {
+      const [lookups, existingRes] = await Promise.all([
+        loadClientAlertEntityLookups(sb, cl.id),
+        fetchAllPagedRows(() =>
+          sb
+            .from("pulse_alerts")
+            .select(buildPulseAlertSelectCols_(Boolean(modeMap.cachedOptionsReady)))
+            .eq("client_id", cl.id)
+            .order("id", { ascending: true })
+        ),
+      ]);
+      const existingRows = existingRes?.data || [];
+      const byTypeSubject = new Map();
+      const byTypeFp = new Map();
+      const byFp = new Map();
+      for (const ex of existingRows) {
+        byTypeSubject.set(`${ex.alert_type}|${ex.subject_key}`, ex);
+        if (ex.legacy_fingerprint_hash) {
+          byTypeFp.set(`${ex.alert_type}|${ex.legacy_fingerprint_hash}`, ex);
+          if (!byFp.has(ex.legacy_fingerprint_hash)) byFp.set(ex.legacy_fingerprint_hash, ex);
+        }
+      }
+
+      const bestByKey = new Map();
+      const taskLinks = [];
+
+      for (const sbRow of items) {
+        const fp = String(sbRow.fingerprint_hash || "").trim();
+        if (fp) updatedHashes.add(fp);
+
+        const outerSnap = safeJsonParse_(sbRow.data_snapshot, {});
+        const innerAlert = outerSnap?.alertData ? safeJsonParse_(outerSnap.alertData, {}) : {};
+        const mergedAlertInput = {
+          ...(innerAlert && typeof innerAlert === "object" ? innerAlert : {}),
+          ...(outerSnap && typeof outerSnap === "object" ? outerSnap : {}),
+          clientName: cl.clientName,
+          alertType: sbRow.alert_type || outerSnap.alertType || innerAlert.alertType || "",
+          flagType: outerSnap.flagType || innerAlert.flagType || sbRow.alert_type || "",
+          fingerprintHash: fp,
+          alertSummary: sbRow.alert_summary || "",
+        };
+
+        const derived = deriveAlertSubjectAndCondition(mergedAlertInput, {
+          clientId: cl.id,
+          clientName: cl.clientName,
+          alertTypeOverride: sbRow.alert_type || "",
+          categoryOverride: sbRow.category || "",
+          entityLookups: lookups,
+        });
+
+        // Match existing canonical row by bridged (alert_type, legacy_fingerprint_hash) first,
+        // matching alertsParityWatchdogService.js verbatim so dual-key rows update in place.
+        const matchedByFp = fp ? (byTypeFp.get(`${derived.alertType}|${fp}`) || byFp.get(fp) || null) : null;
+        const matchedBySubject = byTypeSubject.get(`${derived.alertType}|${derived.subjectKey}`) || null;
+        const existing = matchedByFp || matchedBySubject || null;
+
+        if (existing?.subject_key && existing.subject_key !== derived.subjectKey) {
+          const ownedByOther = existingRows.some(
+            (other) =>
+              other !== existing &&
+              other.alert_type === derived.alertType &&
+              other.subject_key === existing.subject_key
+          );
+          if (!ownedByOther) {
+            derived.subjectKey = existing.subject_key;
+          }
+        }
+
+        const pulseStatus = mapLegacyStatusToPulseAlertStatus(sbRow.status || "cached");
+        const ignoreReason = String(sbRow.ignore_reason ?? "").trim();
+        const reviewAfterDate = /^\d{4}-\d{2}-\d{2}$/.test(String(outerSnap.reviewAfterDate || "").trim())
+          ? String(outerSnap.reviewAfterDate).trim()
+          : (pulseStatus === "ignored" ? String(existing?.review_after_date || "") : "");
+        const snoozedUntil = pulseStatus === "snoozed" ? toIsoOrNull_(outerSnap.snoozedUntil) : null;
+        const taskNote =
+          pulseStatus === "snoozed" || pulseStatus === "snoozed_resolved"
+            ? String(outerSnap.taskNote ?? existing?.task_note ?? "")
+            : "";
+        const furtherNotes = Array.isArray(outerSnap.furtherNotes)
+          ? outerSnap.furtherNotes
+          : (Array.isArray(existing?.further_notes) ? existing.further_notes : []);
+        const wasAccepted = Boolean(
+          outerSnap.wasAccepted ||
+          existing?.was_accepted ||
+          (existing?.status === "accepted" && pulseStatus === "auto_resolved")
+        );
+        const permanentlyIgnoredInInbox =
+          pulseStatus === "ignored"
+            ? Boolean(outerSnap.permanentlyIgnoredInInbox || existing?.permanently_ignored_in_inbox)
+            : false;
+        const autoResolvedReason =
+          pulseStatus === "auto_resolved" || pulseStatus === "snoozed_resolved"
+            ? String(
+                outerSnap.autoResolvedReason ??
+                (sbRow.status === "superseded" ? "Superseded" : existing?.auto_resolved_reason || "")
+              )
+            : "";
+        const actionedAt =
+          toIsoOrNull_(outerSnap.actionedAt || outerSnap.ignoredAt || outerSnap.resolvedAt) ||
+          existing?.actioned_at ||
+          ((pulseStatus === "accepted" || pulseStatus === "ignored" || pulseStatus === "snoozed_resolved") ? nowIso : null);
+        const actionedByEmail = String(
+          outerSnap.actionedByEmail || outerSnap.ignoredByEmail || outerSnap.resolvedByEmail || existing?.actioned_by_email || ""
+        );
+        const actionedByName = String(
+          outerSnap.actionedByName || outerSnap.ignoredByName || outerSnap.resolvedByName || existing?.actioned_by_name || ""
+        );
+        const actionKind = String(
+          outerSnap.actionKind || (pulseStatus === "ignored" ? "acknowledged" : existing?.action_kind || "")
+        );
+        const actionTaken = String(
+          outerSnap.actionTaken || outerSnap.resolution || (pulseStatus === "ignored" ? "Ignored" : existing?.action_taken || "")
+        );
+        const handledConditionHash =
+          pulseStatus === "ignored" || pulseStatus === "accepted"
+            ? (derived.conditionHash || existing?.condition_hash || "")
+            : "";
+
+        const rowPayload = buildRowFromDerived_(derived, {
+          status: pulseStatus,
+          handled_condition_hash: handledConditionHash,
+          alert_summary: String(sbRow.alert_summary || existing?.alert_summary || ""),
+          ignore_reason: ignoreReason,
+          previous_ignore_reason: outerSnap.previousIgnoreReason ?? existing?.previous_ignore_reason ?? null,
+          previous_ack_info: outerSnap.previousAckInfo ?? existing?.previous_ack_info ?? null,
+          review_after_date: reviewAfterDate,
+          snoozed_until: snoozedUntil,
+          task_note: taskNote,
+          further_notes: furtherNotes,
+          beyond_legacy_grid_cap: Boolean(outerSnap.beyondLegacyGridCap ?? existing?.beyond_legacy_grid_cap),
+          auto_resolved_reason: autoResolvedReason,
+          was_accepted: wasAccepted,
+          permanently_ignored_in_inbox: permanentlyIgnoredInInbox,
+          payload: outerSnap && typeof outerSnap === "object" ? outerSnap : (existing?.payload || {}),
+          history: appendHistoryEntry_(existing?.history, {
+            at: nowIso,
+            event: existing ? `mirror_${pulseStatus}` : `created_${pulseStatus}`,
+            status: pulseStatus,
+          }),
+          first_seen_at: toIsoOrNull_(sbRow.first_seen) || existing?.first_seen_at || nowIso,
+          last_seen_at: toIsoOrNull_(sbRow.last_seen) || existing?.last_seen_at || nowIso,
+          last_rechecked_at: toIsoOrNull_(sbRow.last_rechecked) || nowIso,
+          actioned_at: actionedAt,
+          actioned_by_email: actionedByEmail,
+          actioned_by_name: actionedByName,
+          action_kind: actionKind,
+          action_taken: actionTaken,
+        });
+
+        preserveExistingAlertFks_(rowPayload, existing);
+        applyCachedOptionsToPulseRow_(
+          rowPayload,
+          sbRow.cached_options_json !== undefined ? sbRow.cached_options_json : extractCachedOptionsFromPulseRow_(existing),
+          Boolean(modeMap.cachedOptionsReady)
+        );
+        sanitizeAlertRowFks_(rowPayload, lookups);
+
+        const k = `${rowPayload.client_id}|${rowPayload.alert_type}|${rowPayload.subject_key}`;
+        const prev = bestByKey.get(k);
+        if (!prev || reconcileStatusPriority_(rowPayload.status) >= reconcileStatusPriority_(prev.status)) {
+          bestByKey.set(k, rowPayload);
+        }
+
+        if (pulseStatus === "snoozed" && modeMap.tasksFkReady && fp) {
+          taskLinks.push({
+            clientId: cl.id,
+            alertType: rowPayload.alert_type,
+            subjectKey: rowPayload.subject_key,
+            fingerprintHash: fp,
+            snoozedUntil,
+          });
+        }
+      }
+
+      const toUpsert = Array.from(bestByKey.values());
+      for (let i = 0; i < toUpsert.length; i += 200) {
+        const chunk = toUpsert.slice(i, i + 200);
+        const { error } = await sb
+          .from("pulse_alerts")
+          .upsert(chunk, { onConflict: "client_id,alert_type,subject_key" });
+        if (error) throw new Error(`syncAlertMemoryRowsToPulseAlerts upsert failed (${cl.clientName}): ${error.message}`);
+      }
+      totalMirrored += toUpsert.length;
+
+      if (taskLinks.length > 0 && modeMap.tasksFkReady) {
+        for (const tl of taskLinks) {
+          const { data: savedRow } = await sb
+            .from("pulse_alerts")
+            .select("id")
+            .eq("client_id", tl.clientId)
+            .eq("alert_type", tl.alertType)
+            .eq("subject_key", tl.subjectKey)
+            .maybeSingle();
+          if (savedRow?.id) {
+            await sb
+              .from("pma_tasks")
+              .update({
+                client_id: tl.clientId,
+                alert_id: savedRow.id,
+                subject_key: tl.subjectKey,
+                snoozed_until_ts: tl.snoozedUntil,
+              })
+              .eq("fingerprint_hash", tl.fingerprintHash);
+          }
+        }
+      }
+    }
+
+    const orphanSuperseded = safeSuperseded.filter((h) => !updatedHashes.has(h));
+    if (orphanSuperseded.length > 0) {
+      for (let i = 0; i < orphanSuperseded.length; i += 200) {
+        const chunk = orphanSuperseded.slice(i, i + 200);
+        const { error: supErr } = await sb
+          .from("pulse_alerts")
+          .update({
+            status: "auto_resolved",
+            auto_resolved_reason: "Superseded fingerprint",
+            last_rechecked_at: nowIso,
+            ...(modeMap.cachedOptionsReady ? { cached_options_json: "" } : {}),
+          })
+          .in("legacy_fingerprint_hash", chunk);
+        if (supErr) throw new Error(supErr.message);
+      }
+    }
+
+    return { skipped: false, mirrored: totalMirrored };
+  } catch (err) {
+    if (hasRelationalOnlyTouch) throw err;
+    console.warn("[syncAlertMemoryRowsToPulseAlerts] warning:", err?.message || err);
+    await import("./alertsParityWatchdogService.js")
+      .then(({ notifyShadowAlertsRuntimeError }) =>
+        notifyShadowAlertsRuntimeError({
+          clientName: safeRows[0]?.client_name || "",
+          source: "syncAlertMemoryRowsToPulseAlerts",
+          errorMessage: err?.message || String(err),
+        })
+      )
+      .catch(() => {});
+    return { skipped: true, error: err?.message || String(err) };
+  }
+}
+
+export async function mirrorDeleteAlertToPulseAlerts({
+  sb: injectedSb = null,
+  fingerprintHash = "",
+  clientName = "",
+} = {}) {
+  try {
+    const sb = injectedSb || getSupabaseAdmin();
+    const cleanHash = String(fingerprintHash || "").trim();
+    if (!sb || !cleanHash) return { skipped: true };
+    const schema = await checkPulseAlertsSchemaStatus(sb);
+    if (!schema.alertsTableReady) return { skipped: true, reason: "schema_not_ready" };
+
+    if (UUID_RE.test(cleanHash)) {
+      let q = sb.from("pulse_alerts").delete().eq("id", cleanHash);
+      if (clientName) {
+        const cl = await resolveClientRow_(sb, { clientName });
+        if (cl?.id) q = q.eq("client_id", cl.id);
+      }
+      const { error } = await q;
+      if (error) throw new Error(error.message);
+      return { skipped: false };
+    }
+
+    let q = sb.from("pulse_alerts").delete().eq("legacy_fingerprint_hash", cleanHash);
+    if (clientName) {
+      const cl = await resolveClientRow_(sb, { clientName });
+      if (cl?.id) q = q.eq("client_id", cl.id);
+    }
+    const { error } = await q;
+    if (error) throw new Error(error.message);
+    return { skipped: false };
+  } catch (err) {
+    console.warn("[mirrorDeleteAlertToPulseAlerts] warning:", err?.message || err);
+    await import("./alertsParityWatchdogService.js")
+      .then(({ notifyShadowAlertsRuntimeError }) =>
+        notifyShadowAlertsRuntimeError({
+          clientName,
+          source: "mirrorDeleteAlertToPulseAlerts",
+          errorMessage: err?.message || String(err),
+        })
+      )
+      .catch(() => {});
+    return { skipped: true, error: err?.message || String(err) };
+  }
+}
+
+export async function mirrorArchiveClientsToPulseAlerts({
+  sb: injectedSb = null,
+  clientNames = [],
+} = {}) {
+  try {
+    const sb = injectedSb || getSupabaseAdmin();
+    const cleanNames = [...new Set((Array.isArray(clientNames) ? clientNames : [clientNames]).map((n) => String(n || "").trim()).filter(Boolean))];
+    if (!sb || cleanNames.length === 0) return { skipped: true, archivedHashes: [] };
+    const modeMap = await loadClientsAlertsExecModeMap(sb);
+    if (!modeMap.alertsTableReady) return { skipped: true, reason: "schema_not_ready", archivedHashes: [] };
+
+    const nowIso = new Date().toISOString();
+    const archivedHashes = [];
+    for (const name of cleanNames) {
+      const cl = modeMap.byClientNameLower.get(name.toLowerCase());
+      if (!cl?.id || cl.mode === "legacy") continue;
+      const { data: rows } = await fetchAllPagedRows(() =>
+        sb
+          .from("pulse_alerts")
+          .select("id, client_id, alert_type, subject_key, legacy_fingerprint_hash")
+          .eq("client_id", cl.id)
+          .in("status", ["active", "pending_automation"])
+          .order("id", { ascending: true })
+      );
+      if (!rows?.length) continue;
+      const ids = rows.map((r) => r.id).filter(Boolean);
+      for (const r of rows) {
+        archivedHashes.push(buildCompatFingerprintForPulseRow_(r));
+      }
+      for (let i = 0; i < ids.length; i += 200) {
+        const { error } = await sb
+          .from("pulse_alerts")
+          .update({
+            status: "auto_resolved",
+            auto_resolved_reason: "Client archived or suspended",
+            last_rechecked_at: nowIso,
+            ...(modeMap.cachedOptionsReady ? { cached_options_json: "" } : {}),
+          })
+          .in("id", ids.slice(i, i + 200));
+        if (error) throw new Error(error.message);
+      }
+    }
+    return { skipped: false, archivedHashes };
+  } catch (err) {
+    console.warn("[mirrorArchiveClientsToPulseAlerts] warning:", err?.message || err);
+    return { skipped: true, archivedHashes: [], error: err?.message || String(err) };
+  }
+}
+
+/**
+ * Maps a `public.pulse_alerts` row into the exact compatibility shape expected
+ * by legacy `alert_memory` callers (`handleGetPrecomputed`, `handleGetAlerts`,
+ * `handleGetIgnoredAlerts`, `handleGetTasks`, `handleAnalyzeAlert`, etc.).
+ */
+export function mapPulseAlertRowToCompatMemoryRow(pulseRow, { includeJson = true } = {}) {
+  const fp = buildCompatFingerprintForPulseRow_(pulseRow);
+  const legStatus = mapPulseStatusToCompatMemoryStatus_(pulseRow);
+  const cachedOptionsJSON = includeJson ? extractCachedOptionsFromPulseRow_(pulseRow) : "";
+  let dataSnapshot = "";
+
+  if (includeJson) {
+    const rawPayload = pulseRow?.payload && typeof pulseRow.payload === "object" ? { ...pulseRow.payload } : {};
+    delete rawPayload._cachedOptionsJson;
+    const snap = {
+      ...rawPayload,
+      alertId: pulseRow.id,
+      subjectKey: pulseRow.subject_key,
+      conditionHash: pulseRow.condition_hash || "",
+      beyondLegacyGridCap: Boolean(pulseRow.beyond_legacy_grid_cap),
+      ...(pulseRow.review_after_date ? { reviewAfterDate: pulseRow.review_after_date } : {}),
+      ...(pulseRow.previous_ignore_reason ? { previousIgnoreReason: pulseRow.previous_ignore_reason } : {}),
+      ...(pulseRow.previous_ack_info ? { previousAckInfo: pulseRow.previous_ack_info } : {}),
+      ...(pulseRow.snoozed_until ? { snoozedUntil: pulseRow.snoozed_until } : {}),
+      ...(pulseRow.task_note ? { taskNote: pulseRow.task_note } : {}),
+      ...(Array.isArray(pulseRow.further_notes) && pulseRow.further_notes.length > 0
+        ? { furtherNotes: pulseRow.further_notes }
+        : {}),
+      ...(pulseRow.auto_resolved_reason ? { autoResolvedReason: pulseRow.auto_resolved_reason } : {}),
+      ...(pulseRow.was_accepted ? { wasAccepted: true } : {}),
+      ...(pulseRow.permanently_ignored_in_inbox ? { permanentlyIgnoredInInbox: true } : {}),
+      ...(pulseRow.actioned_at && pulseRow.status === "accepted" ? { actionedAt: pulseRow.actioned_at } : {}),
+      ...(pulseRow.actioned_at && pulseRow.status === "ignored" ? { ignoredAt: pulseRow.actioned_at } : {}),
+      ...(pulseRow.actioned_at && pulseRow.status === "snoozed_resolved" ? { resolvedAt: pulseRow.actioned_at } : {}),
+      ...(pulseRow.actioned_by_email
+        ? (pulseRow.status === "ignored"
+            ? { ignoredByEmail: pulseRow.actioned_by_email }
+            : { actionedByEmail: pulseRow.actioned_by_email })
+        : {}),
+      ...(pulseRow.actioned_by_name
+        ? (pulseRow.status === "ignored"
+            ? { ignoredByName: pulseRow.actioned_by_name }
+            : { actionedByName: pulseRow.actioned_by_name })
+        : {}),
+      ...(pulseRow.action_kind ? { actionKind: pulseRow.action_kind } : {}),
+      ...(pulseRow.action_taken ? { actionTaken: pulseRow.action_taken } : {}),
+    };
+    dataSnapshot = JSON.stringify(snap);
+  }
+
+  return {
+    id: pulseRow.id,
+    alertId: pulseRow.id,
+    subjectKey: pulseRow.subject_key,
+    conditionHash: pulseRow.condition_hash || "",
+    beyondLegacyGridCap: Boolean(pulseRow.beyond_legacy_grid_cap),
+    rowIndex: null,
+    fingerprintHash: fp,
+    alertType: pulseRow.alert_type || "",
+    clientName: pulseRow.client_name || "",
+    alertSummary: pulseRow.alert_summary || "",
+    cachedOptionsJSON,
+    status: legStatus,
+    ignoreReason: pulseRow.ignore_reason || "",
+    firstSeen: pulseRow.first_seen_at || "",
+    lastSeen: pulseRow.last_seen_at || "",
+    lastRechecked: pulseRow.last_rechecked_at || "",
+    dataSnapshot,
+    category: pulseRow.category || "discrepancy",
+  };
+}
+
+export async function queryPulseAlertsAsCompatMemoryRows(
+  sb,
+  {
+    clientIds = [],
+    hashes = [],
+    alertTypes = [],
+    statuses = [],
+    category = "",
+    includeJson = true,
+  } = {}
+) {
+  if (!sb) return [];
+  const schema = await checkPulseAlertsSchemaStatus(sb);
+  if (!schema.alertsTableReady) return [];
+
+  const cleanClientIds = [...new Set((Array.isArray(clientIds) ? clientIds : []).filter(Boolean))];
+  if (cleanClientIds.length === 0) return [];
+
+  const cleanTypes = [...new Set((Array.isArray(alertTypes) ? alertTypes : []).filter(Boolean))];
+  const cleanLegacyStatuses = [...new Set((Array.isArray(statuses) ? statuses : []).filter(Boolean))];
+  const cleanHashes = [...new Set((Array.isArray(hashes) ? hashes : []).filter(Boolean))];
+  const dbStatuses = cleanLegacyStatuses.length > 0
+    ? [...new Set(cleanLegacyStatuses.map((s) => mapLegacyStatusToPulseAlertStatus(s)))]
+    : [];
+
+  const selectCols = includeJson
+    ? buildPulseAlertSelectCols_(Boolean(schema.cachedOptionsReady))
+    : "id, client_id, client_name, category, alert_type, subject_key, condition_hash, legacy_fingerprint_hash, status, alert_summary, ignore_reason, beyond_legacy_grid_cap, first_seen_at, last_seen_at, last_rechecked_at";
+
+  const queries = [];
+  const hasSecondary = Boolean(cleanTypes.length > 0 || dbStatuses.length > 0 || category || cleanHashes.length === 0);
+
+  if (cleanHashes.length > 0) {
+    const uuidHashes = cleanHashes.filter((h) => UUID_RE.test(h));
+    const fpHashes = cleanHashes.filter((h) => !UUID_RE.test(h));
+    for (let i = 0; i < fpHashes.length; i += 200) {
+      const chunk = fpHashes.slice(i, i + 200);
+      queries.push(
+        fetchAllPagedRows(() =>
+          sb
+            .from("pulse_alerts")
+            .select(selectCols)
+            .in("client_id", cleanClientIds)
+            .in("legacy_fingerprint_hash", chunk)
+            .order("id", { ascending: true })
+        )
+      );
+    }
+    for (let i = 0; i < uuidHashes.length; i += 200) {
+      const chunk = uuidHashes.slice(i, i + 200);
+      queries.push(
+        fetchAllPagedRows(() =>
+          sb
+            .from("pulse_alerts")
+            .select(selectCols)
+            .in("client_id", cleanClientIds)
+            .in("id", chunk)
+            .order("id", { ascending: true })
+        )
+      );
+    }
+    // Check if any hash could match a synthetic fingerprint on a row with empty legacy_fingerprint_hash
+    if (fpHashes.length > 0) {
+      queries.push(
+        fetchAllPagedRows(() =>
+          sb
+            .from("pulse_alerts")
+            .select(selectCols)
+            .in("client_id", cleanClientIds)
+            .eq("legacy_fingerprint_hash", "")
+            .order("id", { ascending: true })
+        )
+      );
+    }
+  }
+
+  if (hasSecondary) {
+    queries.push(
+      fetchAllPagedRows(() => {
+        let q = sb.from("pulse_alerts").select(selectCols).in("client_id", cleanClientIds);
+        if (cleanTypes.length === 1) q = q.eq("alert_type", cleanTypes[0]);
+        else if (cleanTypes.length > 1) q = q.in("alert_type", cleanTypes);
+        if (dbStatuses.length === 1) q = q.eq("status", dbStatuses[0]);
+        else if (dbStatuses.length > 1) q = q.in("status", dbStatuses);
+        if (category) q = q.eq("category", category);
+        return q.order("id", { ascending: true });
+      })
+    );
+  }
+
+  const hashSet = new Set(cleanHashes);
+  const statusSet = new Set(cleanLegacyStatuses);
+  const typeSet = new Set(cleanTypes);
+  const resultSets = await Promise.all(queries);
+  const seenIds = new Set();
+  const out = [];
+
+  for (const res of resultSets) {
+    for (const r of res?.data || []) {
+      if (!r?.id || seenIds.has(r.id)) continue;
+      seenIds.add(r.id);
+      const compat = mapPulseAlertRowToCompatMemoryRow(r, { includeJson });
+      const matchesHash = hashSet.size > 0 && (hashSet.has(compat.fingerprintHash) || hashSet.has(compat.id));
+      const matchesSecondary =
+        hasSecondary &&
+        (typeSet.size === 0 || typeSet.has(compat.alertType)) &&
+        (statusSet.size === 0 || statusSet.has(compat.status)) &&
+        (!category || compat.category === category);
+      if (cleanHashes.length > 0 && !matchesHash && !(cleanTypes.length > 0 || dbStatuses.length > 0 || category ? matchesSecondary : false)) {
+        continue;
+      }
+      if (statusSet.size > 0 && !matchesHash && !statusSet.has(compat.status)) {
+        continue;
+      }
+      out.push(compat);
+    }
+  }
+  return out;
+}
+
+export async function readHandledPulseAlertHashes(sb, { clientIds = [] } = {}) {
+  const out = {};
+  if (!sb) return out;
+  const cleanClientIds = [...new Set((Array.isArray(clientIds) ? clientIds : []).filter(Boolean))];
+  if (cleanClientIds.length === 0) return out;
+  const schema = await checkPulseAlertsSchemaStatus(sb);
+  if (!schema.alertsTableReady) return out;
+
+  const { data: rows } = await fetchAllPagedRows(() =>
+    sb
+      .from("pulse_alerts")
+      .select("id, client_id, alert_type, subject_key, legacy_fingerprint_hash, status, ignore_reason")
+      .in("client_id", cleanClientIds)
+      .not("status", "in", '("active","pending_automation")')
+      .order("id", { ascending: true })
+  );
+  for (const r of rows || []) {
+    const fp = buildCompatFingerprintForPulseRow_(r);
+    if (fp) {
+      out[fp] = mapPulseStatusToCompatMemoryStatus_(r);
+    }
+  }
+  return out;
+}
+
+/**
+ * Daily retention compaction for `public.pulse_alerts`.
+ * Never prunes `snoozed`, `pending_automation`, `ignored`, `accepted`,
+ * historical `ignore_reason` rows, or active rows still tracked in `alert_memory`
+ * for `shadow` clients.
+ */
+export async function compactPulseAlerts({
+  supabase: injectedSb = null,
+  dryRun = false,
+  force = false,
+} = {}) {
+  const sb = injectedSb || getSupabaseAdmin();
+  if (!sb) {
+    return { skipped: true, originalRows: 0, keptRows: 0, prunedRows: 0, optionsClearedCount: 0 };
+  }
+  const schema = await checkPulseAlertsSchemaStatus(sb);
+  if (!schema.alertsTableReady) {
+    return { skipped: true, originalRows: 0, keptRows: 0, prunedRows: 0, optionsClearedCount: 0 };
+  }
+
+  const [modeMap, allRes] = await Promise.all([
+    loadClientsAlertsExecModeMap(sb),
+    fetchAllPagedRows(() =>
+      sb
+        .from("pulse_alerts")
+        .select(
+          `id, client_id, client_name, status, legacy_fingerprint_hash, ignore_reason, was_accepted, payload, first_seen_at, last_seen_at, last_rechecked_at${schema.cachedOptionsReady ? ", cached_options_json" : ""}`
+        )
+        .order("id", { ascending: true })
+    ),
+  ]);
+
+  const rows = allRes?.data || [];
+  if (rows.length === 0) {
+    return { skipped: false, originalRows: 0, keptRows: 0, prunedRows: 0, optionsClearedCount: 0 };
+  }
+
+  const shadowClientNames = [];
+  for (const entry of modeMap.byClientId.values()) {
+    if (entry.mode === "shadow") shadowClientNames.push(entry.clientName);
+  }
+  const activeLegacyShadowHashes = new Set();
+  if (shadowClientNames.length > 0) {
+    for (let i = 0; i < shadowClientNames.length; i += 100) {
+      const chunk = shadowClientNames.slice(i, i + 100);
+      const { data: memRows } = await fetchAllPagedRows(() =>
+        sb
+          .from("alert_memory")
+          .select("fingerprint_hash")
+          .in("client_name", chunk)
+          .in("status", ["cached", "pending_automation"])
+          .order("id", { ascending: true })
+      );
+      for (const mr of memRows || []) {
+        if (mr?.fingerprint_hash) activeLegacyShadowHashes.add(mr.fingerprint_hash);
+      }
+    }
+  }
+
+  const nowMs = Date.now();
+  const DAY_MS = 86_400_000;
+  const toDeleteIds = [];
+  const toClearOpts = [];
+
+  for (const r of rows) {
+    const status = String(r.status || "active");
+    const tsMs = Date.parse(String(r.last_rechecked_at || r.last_seen_at || r.first_seen_at || ""));
+    const ageDays = Number.isFinite(tsMs) ? (nowMs - tsMs) / DAY_MS : NaN;
+    const clEntry = modeMap.byClientId.get(r.client_id);
+    const isShadowClient = clEntry?.mode === "shadow";
+
+    let keep = false;
+    if (
+      status === "snoozed" ||
+      status === "pending_automation" ||
+      status === "ignored" ||
+      status === "accepted"
+    ) {
+      keep = true;
+    } else if (status === "active") {
+      keep =
+        !Number.isFinite(ageDays) ||
+        ageDays <= 90 ||
+        Boolean(isShadowClient && r.legacy_fingerprint_hash && activeLegacyShadowHashes.has(r.legacy_fingerprint_hash));
+    } else if (status === "snoozed_resolved") {
+      keep = Boolean(String(r.ignore_reason || "").trim()) || !Number.isFinite(ageDays) || ageDays <= 60;
+    } else if (status === "auto_resolved") {
+      if (String(r.ignore_reason || "").trim()) {
+        keep = true;
+      } else if (r.was_accepted) {
+        keep = !Number.isFinite(ageDays) || ageDays <= 90;
+      } else {
+        keep = !Number.isFinite(ageDays) || ageDays <= 30;
+      }
+    } else {
+      keep = !Number.isFinite(ageDays) || ageDays <= 30;
+    }
+
+    if (!keep) {
+      toDeleteIds.push(r.id);
+      continue;
+    }
+
+    const canKeepOpts = status === "active" || status === "pending_automation" || status === "snoozed";
+    if (!canKeepOpts && extractCachedOptionsFromPulseRow_(r)) {
+      toClearOpts.push(r);
+    }
+  }
+
+  const prunedRows = toDeleteIds.length;
+  const optionsClearedCount = toClearOpts.length;
+  const keptRows = rows.length - prunedRows;
+
+  if (!dryRun && (prunedRows > 0 || optionsClearedCount > 0 || force)) {
+    for (let i = 0; i < toDeleteIds.length; i += 200) {
+      const { error } = await sb.from("pulse_alerts").delete().in("id", toDeleteIds.slice(i, i + 200));
+      if (error) throw new Error(`compactPulseAlerts delete failed: ${error.message}`);
+    }
+    for (const r of toClearOpts) {
+      const patch = {};
+      if (schema.cachedOptionsReady) {
+        patch.cached_options_json = "";
+      }
+      if (r.payload && typeof r.payload === "object" && Object.prototype.hasOwnProperty.call(r.payload, "_cachedOptionsJson")) {
+        const cleanPayload = { ...r.payload };
+        delete cleanPayload._cachedOptionsJson;
+        patch.payload = cleanPayload;
+      }
+      if (Object.keys(patch).length > 0) {
+        const { error } = await sb.from("pulse_alerts").update(patch).eq("id", r.id);
+        if (error) throw new Error(`compactPulseAlerts clear-options failed: ${error.message}`);
+      }
+    }
+  }
+
+  return {
+    skipped: false,
+    originalRows: rows.length,
+    keptRows,
+    prunedRows,
+    optionsClearedCount,
+  };
+}
+
+/**
  * Updates `alerts_exec_mode` for a tenant, enforcing the 21-day clean shadow
  * burn-in gate before promoting live tenants to `relational_read` or `relational_only`.
  */
@@ -1925,6 +2963,7 @@ export async function setClientAlertsExecMode(
     .eq("id", cl.id);
   if (updErr) throw new Error(`Failed updating alerts_exec_mode: ${updErr.message}`);
 
+  invalidateClientsAlertsExecModeCache();
   await import("./masterEngineCore.js")
     .then(({ invalidateSheetContextCache }) => invalidateSheetContextCache())
     .catch(() => {});

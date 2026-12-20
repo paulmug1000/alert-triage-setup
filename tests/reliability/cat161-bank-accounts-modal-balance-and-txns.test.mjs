@@ -267,6 +267,20 @@ test("Cat161.5: ClientSettingsView and SelectBankAccountsModal display current b
   assert.ok(clientView.includes("transaction last month"), "ClientSettingsView must handle singular transaction label");
   assert.ok(clientView.includes("transactions last month"), "ClientSettingsView must handle plural transactions label");
   assert.ok(clientView.includes("formatBankAccountBalance("), "ClientSettingsView must format current balance");
+  assert.ok(
+    clientView.includes("Already selected ({alreadySelectedAccounts.length})"),
+    "ClientSettingsView must group already-selected accounts in a dedicated bottom section"
+  );
+  assert.ok(
+    clientView.includes("Available accounts ({unassignedAccounts.length})"),
+    "ClientSettingsView must label available accounts when already-selected section is present"
+  );
+  for (const label of ["Move from cash", "Move from tax reserve", "Move from non-cash"]) {
+    assert.ok(clientView.includes(label), `ClientSettingsView must include "${label}" badge`);
+  }
+  const pillIdx = clientView.indexOf("{isChecked && otherInfo ? (");
+  const balIdx = clientView.indexOf('width: "118px", flexShrink: 0, textAlign: "right"');
+  assert.ok(pillIdx > 0 && balIdx > pillIdx, "Status pill must appear before fixed-width rightmost Current balance column");
   assert.equal(
     clientView.includes("return match || existingMatch || { name, id: \"\" };"),
     false,

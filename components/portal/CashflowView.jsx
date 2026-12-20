@@ -80,6 +80,7 @@ export default function CashflowView({
       !user.isReadOnly &&
       (user.isAdmin || user.role === "Admin" || user.role === "ClientManager")
   );
+  const showManagerActionsRow = Boolean(canManageCash && (clientId || clientName));
   const roleExtRef = useRef(null);
   const chartContainerRef = useRef(null);
   const [chartBoxSize, setChartBoxSize] = useState({ width: 0, height: 0 });
@@ -383,7 +384,7 @@ export default function CashflowView({
     const rawSubTab = String(sp.get("subtab") || "").trim().toLowerCase();
     if (rawSubTab === "weekly" || rawSubTab === "monthly") setSubTab(rawSubTab);
     const rawHorizon = String(sp.get("horizon") || "").trim().toLowerCase();
-    if (rawHorizon === "7m" || rawHorizon === "13m" || /^fy[1-5]$/.test(rawHorizon)) {
+    if (rawHorizon === "7m" || rawHorizon === "13m") {
       setHorizonKey(rawHorizon);
     }
     const rawBasis = String(sp.get("basis") || "").trim().toLowerCase();
@@ -1519,6 +1520,22 @@ export default function CashflowView({
     firstOpenMonthYm,
   });
   const habitSummary = buildHabitShiftsMap(sandboxCandidateInvoices);
+  const isOverlayActive = Boolean(sandboxOpen || habitOverlayActive);
+  const effectiveInvoiceShiftsById = habitOverlayActive
+    ? habitSummary.shiftsById
+    : sandboxOpen
+      ? invoiceShiftsById
+      : {};
+  const applyDaysToPayMode = (useHistorical) => {
+    if (useHistorical) {
+      if (paymentStatsState.loading || habitSummary.matchedCount === 0) return;
+      setInvoiceShiftsById(habitSummary.shiftsById);
+      setHabitOverlayActive(true);
+    } else {
+      setHabitOverlayActive(false);
+      setInvoiceShiftsById({});
+    }
+  };
 
   const customAmtNum = Number(customAmountInput);
   const hasCustomSandboxAmt =
@@ -1528,14 +1545,14 @@ export default function CashflowView({
   const customDeltaByWeekIdx =
     hasCustomSandboxAmt && subTab === "weekly" ? { [customPeriodKey]: customAmtNum } : {};
 
-  const sandboxExcl = sandboxOpen
+  const sandboxExcl = isOverlayActive
     ? applyWhatIfSandboxToMonthly({
         baseOpeningNums: exclRawOpening,
         baseNetNums: exclRawNet,
         baseClosingNums: baseExclClosingNums,
         windowMonthKeys: rollingMonthKeys,
         hasActualClosingForLatest,
-        invoiceShiftsById,
+        invoiceShiftsById: effectiveInvoiceShiftsById,
         customDeltaByYm,
         candidateInvoices: sandboxCandidateInvoices,
         seriesMode: "confirmed",
@@ -1547,14 +1564,14 @@ export default function CashflowView({
         monthlyDeltas: [],
       };
 
-  const sandboxIncl = sandboxOpen
+  const sandboxIncl = isOverlayActive
     ? applyWhatIfSandboxToMonthly({
         baseOpeningNums: basisModel.isSynthetic && basisModel.showIncl ? basisModel.openingNums : inclRawOpening,
         baseNetNums: basisModel.isSynthetic && basisModel.showIncl ? basisModel.netNums : inclRawNet,
         baseClosingNums: basisModel.isSynthetic && basisModel.showIncl ? basisModel.closingNums : baseInclClosingNums,
         windowMonthKeys: rollingMonthKeys,
         hasActualClosingForLatest,
-        invoiceShiftsById,
+        invoiceShiftsById: effectiveInvoiceShiftsById,
         customDeltaByYm,
         candidateInvoices: sandboxCandidateInvoices,
         seriesMode: "weighted",
@@ -1566,14 +1583,14 @@ export default function CashflowView({
         monthlyDeltas: [],
       };
 
-  const sandboxHighProb = sandboxOpen
+  const sandboxHighProb = isOverlayActive
     ? applyWhatIfSandboxToMonthly({
         baseOpeningNums: highProbBasis.openingNums,
         baseNetNums: highProbBasis.netNums,
         baseClosingNums: highProbBasis.closingNums,
         windowMonthKeys: rollingMonthKeys,
         hasActualClosingForLatest,
-        invoiceShiftsById,
+        invoiceShiftsById: effectiveInvoiceShiftsById,
         customDeltaByYm,
         candidateInvoices: sandboxCandidateInvoices,
         seriesMode: "high_prob",
@@ -1585,14 +1602,14 @@ export default function CashflowView({
         monthlyDeltas: [],
       };
 
-  const sandboxNb = sandboxOpen
+  const sandboxNb = isOverlayActive
     ? applyWhatIfSandboxToMonthly({
         baseOpeningNums: fullPlanBasis.openingNums,
         baseNetNums: fullPlanBasis.netNums,
         baseClosingNums: fullPlanBasis.closingNums,
         windowMonthKeys: rollingMonthKeys,
         hasActualClosingForLatest,
-        invoiceShiftsById,
+        invoiceShiftsById: effectiveInvoiceShiftsById,
         customDeltaByYm,
         candidateInvoices: sandboxCandidateInvoices,
         seriesMode: useHighProbPipeline ? "high_prob" : "weighted",
@@ -1604,17 +1621,17 @@ export default function CashflowView({
         monthlyDeltas: [],
       };
 
-  const sandboxWeekly = sandboxOpen
+  const sandboxWeekly = isOverlayActive
     ? applyWhatIfSandboxToWeekly({
         weeklyData: activeWeeklyModel,
-        invoiceShiftsById,
+        invoiceShiftsById: effectiveInvoiceShiftsById,
         customDeltaByWeekIdx,
         candidateInvoices: sandboxCandidateInvoices,
       })
     : activeWeeklyModel;
 
   const hasMonthlySandbox = Boolean(
-    sandboxOpen &&
+    isOverlayActive &&
       (sandboxExcl.hasActiveMutations ||
         sandboxIncl.hasActiveMutations ||
         sandboxHighProb.hasActiveMutations ||
@@ -1787,7 +1804,7 @@ export default function CashflowView({
   const baselineNbPath = hasMonthlySandbox ? makeSmoothPath(fullPlanBasis.closingNums) : "";
 
   const sandboxLowestDelta = (() => {
-    if (!sandboxOpen) return null;
+    if (!isOverlayActive) return null;
     if (subTab === "weekly" && sandboxWeekly?.hasSandboxOverlay) {
       return Math.round(((sandboxWeekly.summary?.lowestDailyBalance || 0) - (activeWeeklyModel?.summary?.lowestDailyBalance || 0)) * 100) / 100;
     }
@@ -2278,91 +2295,87 @@ export default function CashflowView({
         );
       })()}
 
-      {/* 3. Control Row 1: Five action buttons on right */}
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "flex-end",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: "10px",
-          width: "100%",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginLeft: "auto" }}>
-          {canManageCash && (clientId || clientName) && (
-            <>
-              <button
-                type="button"
-                onClick={() => roleExtRef.current?.openDrawer()}
-                style={{
-                  padding: "6px 11px",
-                  borderRadius: "7px",
-                  border: "1px solid #cbd5e1",
-                  background: "#fff",
-                  color: "#0f172a",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  cursor: "pointer",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                Adjustments{activeAdjCount > 0 ? ` (${activeAdjCount})` : ""}
-              </button>
-              <button
-                type="button"
-                onClick={() => roleExtRef.current?.openBankBreakdown()}
-                style={{
-                  padding: "6px 11px",
-                  borderRadius: "7px",
-                  border: "1px solid #cbd5e1",
-                  background: "#fff",
-                  color: "#334155",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  cursor: "pointer",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                Bank balances
-              </button>
-              <button
-                type="button"
-                onClick={() => roleExtRef.current?.openReserveSettings()}
-                style={{
-                  padding: "6px 11px",
-                  borderRadius: "7px",
-                  border: "1px solid #cbd5e1",
-                  background: "#fff",
-                  color: "#334155",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  cursor: "pointer",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                Reserve target
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={() => setSandboxOpen((prev) => !prev)}
-            style={{
-              padding: "6px 11px",
-              borderRadius: "7px",
-              border: sandboxOpen ? "1px solid #0047AB" : "1px solid #cbd5e1",
-              background: sandboxOpen ? "#eff6ff" : "#fff",
-              color: sandboxOpen ? "#0047AB" : "#334155",
-              fontSize: "12.5px",
-              fontWeight: 600,
-              cursor: "pointer",
-              whiteSpace: "nowrap",
-            }}
-          >
-            What-if planner
-          </button>
-          {canManageCash && (clientId || clientName) && (
+      {/* 3. Control Row 1: Five action buttons on right (Admins & ClientManagers only) */}
+      {showManagerActionsRow && (
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "flex-end",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "10px",
+            width: "100%",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginLeft: "auto" }}>
+            <button
+              type="button"
+              onClick={() => roleExtRef.current?.openDrawer()}
+              style={{
+                padding: "6px 11px",
+                borderRadius: "7px",
+                border: "1px solid #cbd5e1",
+                background: "#fff",
+                color: "#0f172a",
+                fontSize: "12.5px",
+                fontWeight: 600,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              Adjustments{activeAdjCount > 0 ? ` (${activeAdjCount})` : ""}
+            </button>
+            <button
+              type="button"
+              onClick={() => roleExtRef.current?.openBankBreakdown()}
+              style={{
+                padding: "6px 11px",
+                borderRadius: "7px",
+                border: "1px solid #cbd5e1",
+                background: "#fff",
+                color: "#334155",
+                fontSize: "12.5px",
+                fontWeight: 600,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              Bank balances
+            </button>
+            <button
+              type="button"
+              onClick={() => roleExtRef.current?.openReserveSettings()}
+              style={{
+                padding: "6px 11px",
+                borderRadius: "7px",
+                border: "1px solid #cbd5e1",
+                background: "#fff",
+                color: "#334155",
+                fontSize: "12.5px",
+                fontWeight: 600,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              Reserve target
+            </button>
+            <button
+              type="button"
+              onClick={() => setSandboxOpen((prev) => !prev)}
+              style={{
+                padding: "6px 11px",
+                borderRadius: "7px",
+                border: sandboxOpen ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                background: sandboxOpen ? "#eff6ff" : "#fff",
+                color: sandboxOpen ? "#0047AB" : "#334155",
+                fontSize: "12.5px",
+                fontWeight: 600,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              What-if planner
+            </button>
             <button
               type="button"
               onClick={() => roleExtRef.current?.openAddAdjustment()}
@@ -2380,9 +2393,9 @@ export default function CashflowView({
             >
               Add adjustment
             </button>
-          )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* 4. Control Row 2: View mode + Scenario selectors on left + Time period selector on right */}
       <div
@@ -2522,73 +2535,148 @@ export default function CashflowView({
               })}
             </div>
           )}
-        </div>
 
-        {subTab === "monthly" ? (
           <div
             role="group"
-            aria-label="Time period"
+            aria-label="Days to pay mode"
             style={{
               display: "inline-flex",
-              background: "#f8fafc",
-              padding: "2px",
-              borderRadius: "7px",
+              background: "#f1f5f9",
+              padding: "3px",
+              borderRadius: "8px",
               border: "1px solid #e2e8f0",
               gap: "2px",
               flexWrap: "wrap",
-              marginLeft: "auto",
             }}
           >
-            {availableHorizons.map((h) => {
-              const active = horizonKey === h.key;
-              return (
-                <button
-                  key={h.key}
-                  type="button"
-                  title={h.title || h.label}
-                  onClick={() => setHorizonKey(h.key)}
-                  style={{
-                    padding: "4px 9px",
-                    borderRadius: "5px",
-                    border: "none",
-                    background: active ? "#0047AB" : "transparent",
-                    color: active ? "#ffffff" : "#475569",
-                    fontSize: "12px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {h.label}
-                </button>
-              );
-            })}
+            {[
+              {
+                key: "default",
+                label: "Default days to pay",
+                active: !habitOverlayActive,
+                disabled: false,
+                title: "Use each invoice's standard expected days to pay",
+              },
+              {
+                key: "historical",
+                label: "Historical days to pay",
+                active: habitOverlayActive,
+                disabled: paymentStatsState.loading || habitSummary.matchedCount === 0,
+                title: paymentStatsState.loading
+                  ? "Loading customer payment history..."
+                  : habitSummary.matchedCount > 0
+                    ? `Use each customer's median historical payment days (trailing 18 months) — ${habitSummary.matchedCount} upcoming invoice(s) matched (${habitSummary.acceleratedCount} earlier, ${habitSummary.delayedCount} later)`
+                    : "No matching paid invoice history found for upcoming customer invoices",
+              },
+            ].map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                disabled={opt.disabled}
+                title={opt.title}
+                onClick={() => applyDaysToPayMode(opt.key === "historical")}
+                style={{
+                  padding: "5px 10px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background: opt.active ? "#ffffff" : "transparent",
+                  color: opt.disabled ? "#94a3b8" : opt.active ? "#0047AB" : "#475569",
+                  fontSize: "12px",
+                  fontWeight: opt.active ? 700 : 600,
+                  cursor: opt.disabled ? "not-allowed" : "pointer",
+                  boxShadow: opt.active ? "0 1px 2px rgba(15, 23, 42, 0.08)" : "none",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
-        ) : null}
+        </div>
+
+        {(!showManagerActionsRow || subTab === "monthly") && (
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginLeft: "auto" }}>
+            {!showManagerActionsRow && (
+              <button
+                type="button"
+                onClick={() => setSandboxOpen((prev) => !prev)}
+                style={{
+                  padding: "5px 11px",
+                  borderRadius: "7px",
+                  border: sandboxOpen ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                  background: sandboxOpen ? "#eff6ff" : "#fff",
+                  color: sandboxOpen ? "#0047AB" : "#334155",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                What-if planner
+              </button>
+            )}
+            {subTab === "monthly" && (
+              <div
+                role="group"
+                aria-label="Time period"
+                style={{
+                  display: "inline-flex",
+                  background: "#f8fafc",
+                  padding: "2px",
+                  borderRadius: "7px",
+                  border: "1px solid #e2e8f0",
+                  gap: "2px",
+                  flexWrap: "wrap",
+                }}
+              >
+                {availableHorizons.map((h) => {
+                  const active = horizonKey === h.key;
+                  return (
+                    <button
+                      key={h.key}
+                      type="button"
+                      title={h.title || h.label}
+                      onClick={() => setHorizonKey(h.key)}
+                      style={{
+                        padding: "4px 9px",
+                        borderRadius: "5px",
+                        border: "none",
+                        background: active ? "#0047AB" : "transparent",
+                        color: active ? "#ffffff" : "#475569",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {h.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {sandboxOpen && (
         <CashWhatIfSandboxBar
           candidateInvoices={sandboxCandidateInvoices}
-          invoiceShiftsById={invoiceShiftsById}
+          invoiceShiftsById={effectiveInvoiceShiftsById}
           onShiftInvoice={(id, days) => {
-            setHabitOverlayActive(false);
-            setInvoiceShiftsById((prev) => ({ ...prev, [id]: Number(days) || 0 }));
+            if (habitOverlayActive) {
+              setHabitOverlayActive(false);
+              setInvoiceShiftsById({ ...habitSummary.shiftsById, [id]: Number(days) || 0 });
+            } else {
+              setInvoiceShiftsById((prev) => ({ ...prev, [id]: Number(days) || 0 }));
+            }
           }}
           habitOverlayActive={habitOverlayActive}
           habitMatchCount={habitSummary.matchedCount}
           habitDelayedCount={habitSummary.delayedCount}
           habitAcceleratedCount={habitSummary.acceleratedCount}
           habitStatsLoading={paymentStatsState.loading}
-          onTogglePaymentHabits={() => {
-            if (habitOverlayActive) {
-              setHabitOverlayActive(false);
-              setInvoiceShiftsById({});
-            } else {
-              setInvoiceShiftsById(habitSummary.shiftsById);
-              setHabitOverlayActive(true);
-            }
-          }}
+          onTogglePaymentHabits={() => applyDaysToPayMode(!habitOverlayActive)}
           customPeriodOptions={customPeriodOptions}
           customPeriodKey={customPeriodKey}
           customAmountInput={customAmountInput}

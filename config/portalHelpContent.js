@@ -157,7 +157,7 @@ export const PORTAL_HELP_ARTICLES = [
       },
       {
         heading: "Monthly forecast vs. 13-week view",
-        body: "Switch between the Monthly forecast (rolling 7m, rolling 13m, and multi-FY view) and the 13-week view for a 91-day daily-simulated bank balance curve. Sub-zero intra-month dips appear as Low badges on monthly closing cells even when the month-end balance finishes positive.",
+        body: "Switch between the Monthly forecast (Rolling 7m and Rolling 13m views) and the 13-week view for a 91-day daily-simulated bank balance curve. Sub-zero intra-month dips appear as Low badges on monthly closing cells even when the month-end balance finishes positive.",
       },
       {
         heading: "How forecast expense payment dates are estimated",
@@ -170,7 +170,7 @@ export const PORTAL_HELP_ARTICLES = [
       },
       {
         heading: "Scenarios & what-if timing planner",
-        body: "Use the selectors above the chart to switch between Excluding pipeline, Including pipeline (Weighted or All 75%+), and Including new business. Open the planner to test provisional timing changes or simulate actual customer payment habits without altering live figures.",
+        body: "Use the selectors above the chart to switch between Excluding pipeline, Including pipeline (Weighted or All 75%+), and Including new business, and to toggle between Default days to pay and Historical days to pay (each customer's median payment days over the trailing 18 months). Open the what-if planner to test provisional timing changes without altering live figures.",
       },
     ],
     relatedArticles: ["portal-invoices", "portal-scenarios"],

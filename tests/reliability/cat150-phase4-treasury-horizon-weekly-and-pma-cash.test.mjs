@@ -120,7 +120,7 @@ test("Cat150.2: Horizon slicing keeps 7m verbatim and projects 13m / FY1-FY3 / h
   const horizons = buildAvailableCashHorizons(base);
   assert.deepEqual(
     horizons.map((h) => h.key),
-    ["7m", "13m", "fy1", "fy2", "fy3"]
+    ["7m", "13m"]
   );
   assert.strictEqual(sliceCashDataForHorizon(base, "7m"), base, "7m returns exact original reference");
 

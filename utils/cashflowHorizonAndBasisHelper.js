@@ -137,22 +137,10 @@ function formatSimpleMoney(val, currencySymbol = "£", thousandsSeparator = ",")
  */
 export function buildAvailableCashHorizons(data) {
   const allMonths = Array.isArray(data?.allMonths) ? data.allMonths : [];
-  const options = [
+  return [
     { key: "7m", label: "Rolling 7m" },
     ...(allMonths.length > 7 ? [{ key: "13m", label: "Rolling 13m" }] : []),
   ];
-  const fyCount = Math.min(5, Math.ceil(allMonths.length / 12));
-  for (let fy = 0; fy < fyCount; fy++) {
-    const startLbl = formatPulseMonthYm(data?.allMonthKeys?.[fy * 12] || allMonths[fy * 12] || "");
-    const endIdx = Math.min(allMonths.length - 1, fy * 12 + 11);
-    const endLbl = formatPulseMonthYm(data?.allMonthKeys?.[endIdx] || allMonths[endIdx] || "");
-    options.push({
-      key: `fy${fy + 1}`,
-      label: `FY${fy + 1}`,
-      title: startLbl && startLbl !== "—" && endLbl && endLbl !== "—" ? `${startLbl} – ${endLbl}` : `FY${fy + 1}`,
-    });
-  }
-  return options;
 }
 
 /**

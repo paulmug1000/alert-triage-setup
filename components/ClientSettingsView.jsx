@@ -1419,93 +1419,145 @@ export default function ClientSettingsView({
     const existingTaxDetails = settings?.accounting?.taxReserveBankAccountDetails || [];
     const existingNonCashDetails = settings?.accounting?.nonCashBankAccountDetails || [];
 
-    if (bankModalTarget === "non-cash") {
-      const details = tempSelectedBankAccounts.map(name => {
+    const buildNormalizedEntries = (names = [], details = [], ids = [], { keepSavingsRole = false, forceRole = "" } = {}) =>
+      names.map((name, i) => {
         const key = normalizeBankKey(name);
-        const match = potentialBankAccounts.find(p => p.name === name);
-        const existingMatch = existingNonCashDetails.find(d => d.name === name || normalizeBankKey(d.name) === key);
-        return {
-          name,
-          id: String(match?.id || existingMatch?.id || "").trim()
-        };
+        const dMatch = details.find(d => d.name === name || normalizeBankKey(d.name) === key);
+        const id = String(dMatch?.id || ids[i] || "").trim();
+        const role = forceRole || (keepSavingsRole && dMatch?.accountRole === "savings" ? "savings" : "");
+        return { name, id, ...(role ? { accountRole: role } : {}) };
       });
+
+    const matchesSelected = (entry, selectedIdSet, selectedNameSet) => {
+      const id = String(entry?.id || "").trim().toLowerCase();
+      return Boolean((id && selectedIdSet.has(id)) || selectedNameSet.has(normalizeBankKey(entry?.name)));
+    };
+
+    const resolveSelectedId = (name, fallbacks = []) => {
+      const key = normalizeBankKey(name);
+      const match = potentialBankAccounts.find(p => p.name === name);
+      if (match?.id) return String(match.id).trim();
+      for (const list of fallbacks) {
+        const found = list.find(d => d.name === name || normalizeBankKey(d.name) === key);
+        if (found?.id) return String(found.id).trim();
+      }
+      return "";
+    };
+
+    const formatMovedSummary = (moves) => {
+      const parts = moves
+        .filter((m) => m.count > 0)
+        .map((m) => `${m.count} from ${m.label}`);
+      if (parts.length === 0) return "";
+      const total = moves.reduce((s, m) => s + m.count, 0);
+      return ` Moved ${parts.join(" and ")} (${total} ${total === 1 ? "account" : "accounts"} reassigned).`;
+    };
+
+    const prevCashEntries = buildNormalizedEntries(
+      settings?.accounting?.bankAccounts || [],
+      existingCashDetails,
+      settings?.accounting?.bankAccountIds || [],
+      { keepSavingsRole: true }
+    );
+    const prevTaxEntries = buildNormalizedEntries(
+      settings?.accounting?.taxReserveBankAccounts || [],
+      existingTaxDetails,
+      settings?.accounting?.taxReserveBankAccountIds || [],
+      { forceRole: "tax_reserve" }
+    );
+    const prevNonCashEntries = buildNormalizedEntries(
+      settings?.accounting?.nonCashBankAccounts || [],
+      existingNonCashDetails,
+      settings?.accounting?.nonCashBankAccountIds || []
+    );
+
+    if (bankModalTarget === "non-cash") {
+      const details = tempSelectedBankAccounts.map(name => ({
+        name,
+        id: resolveSelectedId(name, [existingNonCashDetails, existingCashDetails, existingTaxDetails]),
+      }));
+      const selectedIdSet = new Set(details.map(d => d.id.toLowerCase()).filter(Boolean));
+      const selectedNameSet = new Set(details.map(d => normalizeBankKey(d.name)).filter(Boolean));
+
+      const nextCash = prevCashEntries.filter(d => !matchesSelected(d, selectedIdSet, selectedNameSet));
+      const nextTax = prevTaxEntries.filter(d => !matchesSelected(d, selectedIdSet, selectedNameSet));
+      const movedCashCount = prevCashEntries.length - nextCash.length;
+      const movedTaxCount = prevTaxEntries.length - nextTax.length;
+
       updateSettingsField(prev => ({
         ...prev,
         accounting: {
           ...prev.accounting,
-          nonCashBankAccounts: tempSelectedBankAccounts,
+          nonCashBankAccounts: details.map(d => d.name),
           nonCashBankAccountIds: details.map(d => d.id || ""),
-          nonCashBankAccountDetails: details
+          nonCashBankAccountDetails: details,
+          ...(movedCashCount > 0
+            ? {
+              bankAccounts: nextCash.map(d => d.name),
+              bankAccountIds: nextCash.map(d => d.id || ""),
+              bankAccountDetails: nextCash,
+            }
+            : {}),
+          ...(movedTaxCount > 0
+            ? {
+              taxReserveBankAccounts: nextTax.map(d => d.name),
+              taxReserveBankAccountIds: nextTax.map(d => d.id || ""),
+              taxReserveBankAccountDetails: nextTax,
+            }
+            : {}),
         }
       }));
       setShowBankModal(false);
+      const movedNote = formatMovedSummary([
+        { count: movedCashCount, label: "cash" },
+        { count: movedTaxCount, label: "tax reserve" },
+      ]);
       toast.info(
-        `Updated non-cash bank accounts list (${tempSelectedBankAccounts.length} selected). Remember to click "Save changes" to ${effectiveIsAdmin ? "persist to sheets" : "save your updates"}.`,
+        `Updated non-cash bank accounts list (${details.length} selected).${movedNote} Remember to click "Save changes" to ${effectiveIsAdmin ? "persist to sheets" : "save your updates"}.`,
         { id: "client-settings-bank-accounts", duration: 7000 }
       );
     } else if (bankModalTarget === "tax-reserve") {
-      const details = tempSelectedBankAccounts.map(name => {
-        const key = normalizeBankKey(name);
-        const match = potentialBankAccounts.find(p => p.name === name);
-        const existingMatch =
-          existingTaxDetails.find(d => d.name === name || normalizeBankKey(d.name) === key) ||
-          existingCashDetails.find(d => d.name === name || normalizeBankKey(d.name) === key);
-        return {
-          name,
-          id: String(match?.id || existingMatch?.id || "").trim(),
-          accountRole: "tax_reserve"
-        };
-      });
-      const selectedIdSet = new Set(details.map(d => String(d.id || "").trim().toLowerCase()).filter(Boolean));
+      const details = tempSelectedBankAccounts.map(name => ({
+        name,
+        id: resolveSelectedId(name, [existingTaxDetails, existingCashDetails, existingNonCashDetails]),
+        accountRole: "tax_reserve"
+      }));
+      const selectedIdSet = new Set(details.map(d => d.id.toLowerCase()).filter(Boolean));
       const selectedNameSet = new Set(details.map(d => normalizeBankKey(d.name)).filter(Boolean));
-      const prevCashNames = settings?.accounting?.bankAccounts || [];
-      const prevCashDetails = settings?.accounting?.bankAccountDetails || [];
-      const prevCashIds = settings?.accounting?.bankAccountIds || [];
-      const movedCashCount = prevCashNames.filter((name, i) => {
-        const dMatch = prevCashDetails.find(d => d.name === name);
-        const id = String(dMatch?.id || prevCashIds[i] || "").trim().toLowerCase();
-        return (id && selectedIdSet.has(id)) || selectedNameSet.has(normalizeBankKey(name));
-      }).length;
 
-      updateSettingsField(prev => {
-        const currCashNames = prev.accounting?.bankAccounts || [];
-        const currCashDetails = prev.accounting?.bankAccountDetails || [];
-        const currCashIds = prev.accounting?.bankAccountIds || [];
-        const nextCashDetails = currCashNames
-          .map((name, i) => {
-            const dMatch = currCashDetails.find(d => d.name === name);
-            return {
-              name,
-              id: String(dMatch?.id || currCashIds[i] || "").trim(),
-              ...(dMatch?.accountRole === "savings" ? { accountRole: "savings" } : {})
-            };
-          })
-          .filter(d => {
-            const id = String(d.id || "").trim().toLowerCase();
-            return !((id && selectedIdSet.has(id)) || selectedNameSet.has(normalizeBankKey(d.name)));
-          });
+      const nextCash = prevCashEntries.filter(d => !matchesSelected(d, selectedIdSet, selectedNameSet));
+      const nextNonCash = prevNonCashEntries.filter(d => !matchesSelected(d, selectedIdSet, selectedNameSet));
+      const movedCashCount = prevCashEntries.length - nextCash.length;
+      const movedNonCashCount = prevNonCashEntries.length - nextNonCash.length;
 
-        return {
-          ...prev,
-          accounting: {
-            ...prev.accounting,
-            taxReserveBankAccounts: details.map(d => d.name),
-            taxReserveBankAccountIds: details.map(d => d.id || ""),
-            taxReserveBankAccountDetails: details,
-            ...(movedCashCount > 0
-              ? {
-                bankAccounts: nextCashDetails.map(d => d.name),
-                bankAccountIds: nextCashDetails.map(d => d.id || ""),
-                bankAccountDetails: nextCashDetails
-              }
-              : {})
-          }
-        };
-      });
+      updateSettingsField(prev => ({
+        ...prev,
+        accounting: {
+          ...prev.accounting,
+          taxReserveBankAccounts: details.map(d => d.name),
+          taxReserveBankAccountIds: details.map(d => d.id || ""),
+          taxReserveBankAccountDetails: details,
+          ...(movedCashCount > 0
+            ? {
+              bankAccounts: nextCash.map(d => d.name),
+              bankAccountIds: nextCash.map(d => d.id || ""),
+              bankAccountDetails: nextCash,
+            }
+            : {}),
+          ...(movedNonCashCount > 0
+            ? {
+              nonCashBankAccounts: nextNonCash.map(d => d.name),
+              nonCashBankAccountIds: nextNonCash.map(d => d.id || ""),
+              nonCashBankAccountDetails: nextNonCash,
+            }
+            : {}),
+        }
+      }));
       setShowBankModal(false);
-      const movedNote = movedCashCount > 0
-        ? ` Moved ${movedCashCount} ${movedCashCount === 1 ? "account" : "accounts"} from cash bank accounts.`
-        : "";
+      const movedNote = formatMovedSummary([
+        { count: movedCashCount, label: "cash" },
+        { count: movedNonCashCount, label: "non-cash" },
+      ]);
       toast.info(
         `Updated tax reserve accounts list (${details.length} selected).${movedNote} Remember to click "Save changes" to ${effectiveIsAdmin ? "persist changes" : "save your updates"}.`,
         { id: "client-settings-bank-accounts", duration: 7000 }
@@ -1513,67 +1565,53 @@ export default function ClientSettingsView({
     } else {
       const details = tempSelectedBankAccounts.map(name => {
         const key = normalizeBankKey(name);
-        const match = potentialBankAccounts.find(p => p.name === name);
         const existingMatch =
           existingCashDetails.find(d => d.name === name || normalizeBankKey(d.name) === key) ||
-          existingTaxDetails.find(d => d.name === name || normalizeBankKey(d.name) === key);
+          existingTaxDetails.find(d => d.name === name || normalizeBankKey(d.name) === key) ||
+          existingNonCashDetails.find(d => d.name === name || normalizeBankKey(d.name) === key);
         const role = existingMatch?.accountRole === "savings" ? "savings" : undefined;
         return {
           name,
-          id: String(match?.id || existingMatch?.id || "").trim(),
+          id: resolveSelectedId(name, [existingCashDetails, existingTaxDetails, existingNonCashDetails]),
           ...(role ? { accountRole: role } : {})
         };
       });
-      const selectedIdSet = new Set(details.map(d => String(d.id || "").trim().toLowerCase()).filter(Boolean));
+      const selectedIdSet = new Set(details.map(d => d.id.toLowerCase()).filter(Boolean));
       const selectedNameSet = new Set(details.map(d => normalizeBankKey(d.name)).filter(Boolean));
-      const prevTaxNames = settings?.accounting?.taxReserveBankAccounts || [];
-      const prevTaxDetails = settings?.accounting?.taxReserveBankAccountDetails || [];
-      const prevTaxIds = settings?.accounting?.taxReserveBankAccountIds || [];
-      const movedTaxCount = prevTaxNames.filter((name, i) => {
-        const dMatch = prevTaxDetails.find(d => d.name === name);
-        const id = String(dMatch?.id || prevTaxIds[i] || "").trim().toLowerCase();
-        return (id && selectedIdSet.has(id)) || selectedNameSet.has(normalizeBankKey(name));
-      }).length;
 
-      updateSettingsField(prev => {
-        const currTaxNames = prev.accounting?.taxReserveBankAccounts || [];
-        const currTaxDetails = prev.accounting?.taxReserveBankAccountDetails || [];
-        const currTaxIds = prev.accounting?.taxReserveBankAccountIds || [];
-        const nextTaxDetails = currTaxNames
-          .map((name, i) => {
-            const dMatch = currTaxDetails.find(d => d.name === name);
-            return {
-              name,
-              id: String(dMatch?.id || currTaxIds[i] || "").trim(),
-              accountRole: "tax_reserve"
-            };
-          })
-          .filter(d => {
-            const id = String(d.id || "").trim().toLowerCase();
-            return !((id && selectedIdSet.has(id)) || selectedNameSet.has(normalizeBankKey(d.name)));
-          });
+      const nextTax = prevTaxEntries.filter(d => !matchesSelected(d, selectedIdSet, selectedNameSet));
+      const nextNonCash = prevNonCashEntries.filter(d => !matchesSelected(d, selectedIdSet, selectedNameSet));
+      const movedTaxCount = prevTaxEntries.length - nextTax.length;
+      const movedNonCashCount = prevNonCashEntries.length - nextNonCash.length;
 
-        return {
-          ...prev,
-          accounting: {
-            ...prev.accounting,
-            bankAccounts: details.map(d => d.name),
-            bankAccountIds: details.map(d => d.id || ""),
-            bankAccountDetails: details,
-            ...(movedTaxCount > 0
-              ? {
-                taxReserveBankAccounts: nextTaxDetails.map(d => d.name),
-                taxReserveBankAccountIds: nextTaxDetails.map(d => d.id || ""),
-                taxReserveBankAccountDetails: nextTaxDetails
-              }
-              : {})
-          }
-        };
-      });
+      updateSettingsField(prev => ({
+        ...prev,
+        accounting: {
+          ...prev.accounting,
+          bankAccounts: details.map(d => d.name),
+          bankAccountIds: details.map(d => d.id || ""),
+          bankAccountDetails: details,
+          ...(movedTaxCount > 0
+            ? {
+              taxReserveBankAccounts: nextTax.map(d => d.name),
+              taxReserveBankAccountIds: nextTax.map(d => d.id || ""),
+              taxReserveBankAccountDetails: nextTax,
+            }
+            : {}),
+          ...(movedNonCashCount > 0
+            ? {
+              nonCashBankAccounts: nextNonCash.map(d => d.name),
+              nonCashBankAccountIds: nextNonCash.map(d => d.id || ""),
+              nonCashBankAccountDetails: nextNonCash,
+            }
+            : {}),
+        }
+      }));
       setShowBankModal(false);
-      const movedNote = movedTaxCount > 0
-        ? ` Moved ${movedTaxCount} ${movedTaxCount === 1 ? "account" : "accounts"} from tax reserve accounts.`
-        : "";
+      const movedNote = formatMovedSummary([
+        { count: movedTaxCount, label: "tax reserve" },
+        { count: movedNonCashCount, label: "non-cash" },
+      ]);
       toast.info(
         `Updated bank accounts list (${details.length} selected).${movedNote} Remember to click "Save changes" to ${effectiveIsAdmin ? "persist to sheets" : "save your updates"}.`,
         { id: "client-settings-bank-accounts", duration: 7000 }
@@ -7631,36 +7669,97 @@ export default function ClientSettingsView({
                 <div style={{ padding: "30px", textAlign: "center", color: "#64748B", fontSize: "13px" }}>
                   No accounts found matching &quot;{bankSearchQuery}&quot;.
                 </div>
-              ) : (
-                filteredModalAccounts.map((acc) => {
-                  const maxLimit = bankModalTarget === "cash" ? 10 : 6;
+              ) : (() => {
+                const maxLimit = bankModalTarget === "cash" ? 10 : 6;
+                const themeColor = bankModalTarget === "non-cash"
+                  ? "#7C3AED"
+                  : bankModalTarget === "tax-reserve"
+                    ? "#B45309"
+                    : "#0066CC";
+                const themeBg = bankModalTarget === "non-cash"
+                  ? "#F5F3FF"
+                  : bankModalTarget === "tax-reserve"
+                    ? "#FFFBEB"
+                    : "#EFF6FF";
+                const themeBadgeBg = bankModalTarget === "non-cash"
+                  ? "#EDE9FE"
+                  : bankModalTarget === "tax-reserve"
+                    ? "#FEF3C7"
+                    : "#DBEAFE";
+
+                const makeBucketMatchers = (names = [], details = [], ids = []) => {
+                  const nameSet = new Set(names.map(n => normalizeBankKey(n)).filter(Boolean));
+                  const idSet = new Set([
+                    ...details.map(d => String(d?.id || "").trim().toLowerCase()),
+                    ...ids.map(id => String(id || "").trim().toLowerCase()),
+                  ].filter(Boolean));
+                  return (acc) => {
+                    const aid = String(acc?.id || "").trim().toLowerCase();
+                    return Boolean((aid && idSet.has(aid)) || nameSet.has(normalizeBankKey(acc?.name)));
+                  };
+                };
+
+                const inCash = makeBucketMatchers(
+                  settings?.accounting?.bankAccounts || [],
+                  settings?.accounting?.bankAccountDetails || [],
+                  settings?.accounting?.bankAccountIds || []
+                );
+                const inTaxReserve = makeBucketMatchers(
+                  settings?.accounting?.taxReserveBankAccounts || [],
+                  settings?.accounting?.taxReserveBankAccountDetails || [],
+                  settings?.accounting?.taxReserveBankAccountIds || []
+                );
+                const inNonCash = makeBucketMatchers(
+                  settings?.accounting?.nonCashBankAccounts || [],
+                  settings?.accounting?.nonCashBankAccountDetails || [],
+                  settings?.accounting?.nonCashBankAccountIds || []
+                );
+
+                const isInCurrentSection = (acc) => (
+                  bankModalTarget === "cash"
+                    ? inCash(acc)
+                    : bankModalTarget === "tax-reserve"
+                      ? inTaxReserve(acc)
+                      : inNonCash(acc)
+                );
+
+                const getOtherSectionInfo = (acc) => {
+                  if (bankModalTarget !== "cash" && inCash(acc)) {
+                    return { label: "In cash", moveLabel: "Move from cash" };
+                  }
+                  if (bankModalTarget !== "tax-reserve" && inTaxReserve(acc)) {
+                    return { label: "In tax reserve", moveLabel: "Move from tax reserve" };
+                  }
+                  if (bankModalTarget !== "non-cash" && inNonCash(acc)) {
+                    return { label: "In non-cash", moveLabel: "Move from non-cash" };
+                  }
+                  return null;
+                };
+
+                const unassignedAccounts = [];
+                const selectedInCurrent = [];
+                const selectedInOther = [];
+                for (const acc of filteredModalAccounts) {
+                  const inCurr = isInCurrentSection(acc);
+                  const inAny = inCurr || inCash(acc) || inTaxReserve(acc) || inNonCash(acc);
+                  if (!inAny) {
+                    unassignedAccounts.push(acc);
+                  } else if (inCurr) {
+                    selectedInCurrent.push(acc);
+                  } else {
+                    selectedInOther.push(acc);
+                  }
+                }
+                const alreadySelectedAccounts = [...selectedInCurrent, ...selectedInOther];
+                const hasAnyBalance = filteredModalAccounts.some(
+                  (acc) => acc.status !== "MANUAL" && typeof acc.currentBalance === "number" && Number.isFinite(acc.currentBalance)
+                );
+
+                const renderModalAccountRow = (acc) => {
                   const isChecked = tempSelectedBankAccounts.includes(acc.name);
                   const isMaxReached = !isChecked && tempSelectedBankAccounts.length >= maxLimit;
-                  const themeColor = bankModalTarget === "non-cash"
-                    ? "#7C3AED"
-                    : bankModalTarget === "tax-reserve"
-                      ? "#B45309"
-                      : "#0066CC";
-                  const themeBg = bankModalTarget === "non-cash"
-                    ? "#F5F3FF"
-                    : bankModalTarget === "tax-reserve"
-                      ? "#FFFBEB"
-                      : "#EFF6FF";
-                  const themeBadgeBg = bankModalTarget === "non-cash"
-                    ? "#EDE9FE"
-                    : bankModalTarget === "tax-reserve"
-                      ? "#FEF3C7"
-                      : "#DBEAFE";
-                  const accKey = normalizeBankKey(acc.name);
-                  const otherBucketLabel = !isChecked
-                    ? (bankModalTarget !== "cash" && (settings?.accounting?.bankAccounts || []).some(n => normalizeBankKey(n) === accKey)
-                      ? "In cash"
-                      : bankModalTarget !== "tax-reserve" && (settings?.accounting?.taxReserveBankAccounts || []).some(n => normalizeBankKey(n) === accKey)
-                        ? "In tax reserve"
-                        : bankModalTarget !== "non-cash" && (settings?.accounting?.nonCashBankAccounts || []).some(n => normalizeBankKey(n) === accKey)
-                          ? "In non-cash"
-                          : "")
-                    : "";
+                  const otherInfo = getOtherSectionInfo(acc);
+                  const hasBalance = acc.status !== "MANUAL" && typeof acc.currentBalance === "number" && Number.isFinite(acc.currentBalance);
 
                   return (
                     <div
@@ -7760,41 +7859,83 @@ export default function ClientSettingsView({
                       </div>
 
                       <div style={{ display: "flex", alignItems: "center", gap: "10px", flexShrink: 0, marginLeft: "12px" }}>
-                        {acc.status !== "MANUAL" && typeof acc.currentBalance === "number" && Number.isFinite(acc.currentBalance) && (
-                          <div
-                            style={{ textAlign: "right", minWidth: "88px" }}
-                            title={acc.balanceSource === "statement" ? "Current bank statement balance" : "Current accounting balance"}
-                          >
-                            <div
-                              style={{
-                                fontSize: "13px",
-                                fontWeight: "700",
-                                fontVariantNumeric: "tabular-nums",
-                                color: acc.currentBalance < -0.005 ? "#DC2626" : Math.abs(acc.currentBalance) < 0.005 ? "#94A3B8" : "#0F172A",
-                                whiteSpace: "nowrap"
-                              }}
-                            >
-                              {formatBankAccountBalance(acc.currentBalance, acc.currency)}
-                            </div>
-                            <div style={{ fontSize: "10px", color: "#64748B", lineHeight: 1.2, whiteSpace: "nowrap" }}>
-                              Current balance
-                            </div>
-                          </div>
-                        )}
-                        {isChecked ? (
-                          <span style={{ fontSize: "11px", fontWeight: "700", color: themeColor, background: themeBadgeBg, padding: "2px 8px", borderRadius: "10px", flexShrink: 0 }}>
+                        {isChecked && otherInfo ? (
+                          <span style={{ fontSize: "11px", fontWeight: "700", color: "#92400E", background: "#FEF3C7", border: "1px solid #FDE68A", padding: "2px 8px", borderRadius: "10px", whiteSpace: "nowrap", flexShrink: 0 }}>
+                            {otherInfo.moveLabel}
+                          </span>
+                        ) : isChecked ? (
+                          <span style={{ fontSize: "11px", fontWeight: "700", color: themeColor, background: themeBadgeBg, padding: "2px 8px", borderRadius: "10px", whiteSpace: "nowrap", flexShrink: 0 }}>
                             ✓ Included
                           </span>
-                        ) : otherBucketLabel ? (
-                          <span style={{ fontSize: "11px", fontWeight: "600", color: "#475569", background: "#F1F5F9", border: "1px solid #E2E8F0", padding: "2px 8px", borderRadius: "10px", flexShrink: 0 }}>
-                            {otherBucketLabel}
+                        ) : otherInfo ? (
+                          <span style={{ fontSize: "11px", fontWeight: "600", color: "#475569", background: "#F1F5F9", border: "1px solid #E2E8F0", padding: "2px 8px", borderRadius: "10px", whiteSpace: "nowrap", flexShrink: 0 }}>
+                            {otherInfo.label}
                           </span>
                         ) : null}
+                        {hasAnyBalance && (
+                          <div
+                            style={{ width: "118px", flexShrink: 0, textAlign: "right" }}
+                            title={hasBalance ? (acc.balanceSource === "statement" ? "Current bank statement balance" : "Current accounting balance") : undefined}
+                          >
+                            {hasBalance && (
+                              <>
+                                <div
+                                  style={{
+                                    fontSize: "13px",
+                                    fontWeight: "700",
+                                    fontVariantNumeric: "tabular-nums",
+                                    color: acc.currentBalance < -0.005 ? "#DC2626" : Math.abs(acc.currentBalance) < 0.005 ? "#94A3B8" : "#0F172A",
+                                    whiteSpace: "nowrap"
+                                  }}
+                                >
+                                  {formatBankAccountBalance(acc.currentBalance, acc.currency)}
+                                </div>
+                                <div style={{ fontSize: "10px", color: "#64748B", lineHeight: 1.2, whiteSpace: "nowrap" }}>
+                                  Current balance
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
-                })
-              )}
+                };
+
+                return (
+                  <>
+                    {unassignedAccounts.length > 0 && (
+                      <>
+                        {alreadySelectedAccounts.length > 0 && (
+                          <div style={{ fontSize: "11px", fontWeight: "700", color: "#475569", padding: "2px 2px 0" }}>
+                            Available accounts ({unassignedAccounts.length})
+                          </div>
+                        )}
+                        {unassignedAccounts.map(renderModalAccountRow)}
+                      </>
+                    )}
+                    {alreadySelectedAccounts.length > 0 && (
+                      <>
+                        <div
+                          style={{
+                            marginTop: unassignedAccounts.length > 0 ? "12px" : "0",
+                            paddingTop: unassignedAccounts.length > 0 ? "12px" : "0",
+                            borderTop: unassignedAccounts.length > 0 ? "1px solid #E2E8F0" : "none"
+                          }}
+                        >
+                          <div style={{ fontSize: "11px", fontWeight: "700", color: "#334155" }}>
+                            Already selected ({alreadySelectedAccounts.length})
+                          </div>
+                          <div style={{ fontSize: "11px", color: "#64748B", marginTop: "2px" }}>
+                            Accounts currently assigned to a section. Selecting an account from another section will move it here when applied.
+                          </div>
+                        </div>
+                        {alreadySelectedAccounts.map(renderModalAccountRow)}
+                      </>
+                    )}
+                  </>
+                );
+              })()}
             </div>
 
             {/* Modal Footer */}

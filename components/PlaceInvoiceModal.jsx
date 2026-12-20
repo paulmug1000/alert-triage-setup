@@ -1547,7 +1547,7 @@ export default function PlaceInvoiceModal({
                 (Boolean(dateMismatch?.requireAck) && !confirmDateMismatch) ||
                 Boolean(pipelinePromotion?.blockedByCrmPermissions) ||
                 Boolean(pipelinePromotion?.requiresCrmOverride && !crmOverrideConfirmed)
-              ) ? 0.6 : 1,
+              ) ? (isSaving ? 0.85 : 0.6) : 1,
               display: "inline-flex",
               alignItems: "center",
               gap: "6px",
@@ -1556,7 +1556,7 @@ export default function PlaceInvoiceModal({
             {isSaving ? (
               <>
                 <Spinner size={12} color="#ffffff" />
-                <span>Placing...</span>
+                <span>Saving...</span>
               </>
             ) : stageOnly ? (
               "Stage placement"

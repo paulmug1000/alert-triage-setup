@@ -277,6 +277,10 @@ export async function executeMonthlyContractorBillPlacement({
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 45000);
   try {
+    toast.loading(
+      `Saving ${bills.length === 1 ? "bill" : `${bills.length} bills`} on ${contractor.name}...`,
+      { id: "contractor-bill-place" }
+    );
     const res = await fetch("/api/portal/update-outgoing-note", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -342,7 +346,7 @@ export async function executeMonthlyContractorBillPlacement({
   } catch (err) {
     const rawMsg = err?.name === "AbortError" ? "Placement timed out. Please try again." : err?.message || "Failed to place bill.";
     const cleanMsg = isSysAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
-    toast.error(cleanMsg, { id: "contractor-bill-place-err" });
+    toast.error(cleanMsg, { id: "contractor-bill-place" });
     return { success: false, error: cleanMsg };
   } finally {
     clearTimeout(timeoutId);
@@ -417,9 +421,29 @@ export function VendorMismatchConfirmModal({ prompt, saving = false, onCancel, o
             type="button"
             disabled={saving}
             onClick={() => onConfirm?.()}
-            style={{ padding: "7px 16px", borderRadius: "6px", border: "none", background: "#b45309", color: "#ffffff", fontSize: "12.5px", fontWeight: 700, cursor: "pointer" }}
+            style={{
+              padding: "7px 16px",
+              borderRadius: "6px",
+              border: "none",
+              background: "#b45309",
+              color: "#ffffff",
+              fontSize: "12.5px",
+              fontWeight: 700,
+              cursor: saving ? "wait" : "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+              opacity: saving ? 0.85 : 1,
+            }}
           >
-            Place anyway
+            {saving ? (
+              <>
+                <Spinner size={12} color="#ffffff" />
+                <span>Saving...</span>
+              </>
+            ) : (
+              "Place anyway"
+            )}
           </button>
         </div>
       </div>
@@ -441,6 +465,10 @@ export function ContractorPlaceholderReplaceModal({
   onCancel,
 }) {
   const mobileViewport = useMobileVisualViewport(Boolean(prompt));
+  const [pendingMode, setPendingMode] = useState("");
+  useEffect(() => {
+    if (!saving) setPendingMode("");
+  }, [saving, prompt]);
   useModalEscape(Boolean(prompt), () => {
     if (!saving) onCancel?.();
   }, { priority: MODAL_ESCAPE_PRIORITY.CONFIRM });
@@ -520,12 +548,38 @@ export function ContractorPlaceholderReplaceModal({
           <strong>{fmt(placedTotal)}</strong> bill will always be recorded — choose how to handle the forecast:
         </p>
 
+        {saving && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              padding: "9px 12px",
+              marginBottom: "12px",
+              borderRadius: "7px",
+              background: "#eff6ff",
+              border: "1px solid #bfdbfe",
+              color: "#0047AB",
+              fontSize: "13px",
+              fontWeight: 700,
+            }}
+          >
+            <Spinner size={14} color="#0047AB" />
+            <span>Saving...</span>
+          </div>
+        )}
+
         <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginBottom: "16px" }}>
           {placeholderTotal > 0.004 && placedTotal > 0 && (
             <button
               type="button"
               disabled={saving}
-              onClick={() => onSelectMode?.("use_up")}
+              onClick={() => {
+                setPendingMode("use_up");
+                onSelectMode?.("use_up");
+              }}
               style={{
                 textAlign: "left",
                 padding: "11px 13px",
@@ -535,9 +589,19 @@ export function ContractorPlaceholderReplaceModal({
                 background: "#f0fdf4",
                 color: "#0f172a",
                 cursor: saving ? "wait" : "pointer",
+                opacity: saving && pendingMode && pendingMode !== "use_up" ? 0.55 : 1,
               }}
             >
-              <div style={{ fontSize: "13px", fontWeight: 700, color: "#15803d" }}>Use up placeholder</div>
+              <div style={{ fontSize: "13px", fontWeight: 700, color: "#15803d" }}>
+                {saving && pendingMode === "use_up" ? (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                    <Spinner size={12} color="#15803d" />
+                    <span>Saving...</span>
+                  </span>
+                ) : (
+                  "Use up placeholder"
+                )}
+              </div>
               <div style={{ fontSize: "11.5px", color: "#334155", marginTop: "2px", lineHeight: 1.35 }}>
                 {isPartialUseUp
                   ? `Deduct ${fmt(placedTotal)} from the ${fmt(placeholderTotal)} placeholder (${fmt(remainder)} remaining) — month total stays ${fmt(totalAfterUseUp)}`
@@ -549,7 +613,10 @@ export function ContractorPlaceholderReplaceModal({
           <button
             type="button"
             disabled={saving}
-            onClick={() => onSelectMode?.("replace")}
+            onClick={() => {
+              setPendingMode("replace");
+              onSelectMode?.("replace");
+            }}
             style={{
               textAlign: "left",
               padding: "11px 13px",
@@ -559,9 +626,19 @@ export function ContractorPlaceholderReplaceModal({
               background: "#eff6ff",
               color: "#0f172a",
               cursor: saving ? "wait" : "pointer",
+              opacity: saving && pendingMode && pendingMode !== "replace" ? 0.55 : 1,
             }}
           >
-            <div style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>Replace placeholder</div>
+            <div style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>
+              {saving && pendingMode === "replace" ? (
+                <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                  <Spinner size={12} color="#0047AB" />
+                  <span>Saving...</span>
+                </span>
+              ) : (
+                "Replace placeholder"
+              )}
+            </div>
             <div style={{ fontSize: "11.5px", color: "#334155", marginTop: "2px", lineHeight: 1.35 }}>
               {`Remove the ${fmt(placeholderTotal)} forecast placeholder and record the bill(s) — month total becomes ${fmt(totalAfterReplace)}`}
             </div>
@@ -570,7 +647,10 @@ export function ContractorPlaceholderReplaceModal({
           <button
             type="button"
             disabled={saving}
-            onClick={() => onSelectMode?.("add")}
+            onClick={() => {
+              setPendingMode("add");
+              onSelectMode?.("add");
+            }}
             style={{
               textAlign: "left",
               padding: "11px 13px",
@@ -580,9 +660,19 @@ export function ContractorPlaceholderReplaceModal({
               background: "#f8fafc",
               color: "#0f172a",
               cursor: saving ? "wait" : "pointer",
+              opacity: saving && pendingMode && pendingMode !== "add" ? 0.55 : 1,
             }}
           >
-            <div style={{ fontSize: "13px", fontWeight: 700, color: "#334155" }}>Add alongside</div>
+            <div style={{ fontSize: "13px", fontWeight: 700, color: "#334155" }}>
+              {saving && pendingMode === "add" ? (
+                <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                  <Spinner size={12} color="#334155" />
+                  <span>Saving...</span>
+                </span>
+              ) : (
+                "Add alongside"
+              )}
+            </div>
             <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", lineHeight: 1.35 }}>
               {`Keep the ${fmt(placeholderTotal)} forecast placeholder on top of the bill(s) — month total becomes ${fmt(totalAfterAdd)}`}
             </div>

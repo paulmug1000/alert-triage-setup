@@ -2564,6 +2564,32 @@ export default function NonAdminAlertListView({
                           </div>
                         )}
 
+                        {(() => {
+                          const prevAck = alert.previousAckInfo || m.previousAckInfo;
+                          if (!prevAck || (!prevAck.changeReason && !prevAck.acknowledgedAt)) return null;
+                          const ackWhen = prevAck.acknowledgedAt ? formatSeenTimestamp(prevAck.acknowledgedAt) : "";
+                          const ackWho = prevAck.acknowledgedBy ? ` by ${prevAck.acknowledgedBy}` : "";
+                          const cleanReason = sanitizeSpreadsheetTerms(stripRowInfo(prevAck.changeReason || "Underlying figures changed"));
+                          return (
+                            <div style={{
+                              marginTop: "6px",
+                              marginBottom: "4px",
+                              padding: "6px 10px",
+                              borderRadius: "6px",
+                              background: "#fffbeb",
+                              border: "1px solid #fde68a",
+                              color: "#92400e",
+                              fontSize: "11.5px",
+                              lineHeight: "1.4",
+                            }}>
+                              <strong>Previously acknowledged</strong>
+                              {ackWhen || ackWho ? ` (${ackWhen}${ackWho})` : ""}
+                              {" — re-raised: "}
+                              {cleanReason}
+                            </div>
+                          );
+                        })()}
+
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginTop: "6px" }}>
                           <div style={{ fontSize: "11px", color: "#888" }}>
                             {alert.firstSeen ? `First seen: ${formatSeenTimestamp(alert.firstSeen)}` : ""}

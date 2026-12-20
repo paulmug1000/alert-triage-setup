@@ -1859,9 +1859,9 @@ export async function checkUninvoicedNewJobs_(clientName, clientSheetId, sharedD
           stableJobKey: stableKey,
           heading: "Job started over a month ago with no invoices sent",
           detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""}: job started ${fmtDate(startDate)}${formattedEndDate ? `, ends ${formattedEndDate}` : ""} (over a month ago)${rechargedAmt > 0 ? ` with £${billableAmt.toFixed(2)} billable (£${revenueAmt.toFixed(2)} fee + £${rechargedAmt.toFixed(2)} recharged)` : ""} but no real invoices have been recorded yet.`,
-          jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, revenue: String(billableAmt), feeRevenue: String(revenueAmt), rechargedExpenses: String(rechargedAmt), billableBudget: String(billableAmt), startDate: fmtDate(startDate), endDate: formattedEndDate,
+          jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, revenue: billableAmt.toFixed(2), feeRevenue: revenueAmt.toFixed(2), rechargedExpenses: rechargedAmt.toFixed(2), billableBudget: billableAmt.toFixed(2), startDate: fmtDate(startDate), endDate: formattedEndDate,
           jobType: resolvedJobType, isRetainer: isRetainerJob,
-          metadata: { jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, revenue: String(billableAmt), feeRevenue: String(revenueAmt), rechargedExpenses: String(rechargedAmt), billableBudget: String(billableAmt), startDate: fmtDate(startDate), endDate: formattedEndDate, stableJobKey: stableKey, jobType: resolvedJobType, isRetainer: isRetainerJob },
+          metadata: { jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, revenue: billableAmt.toFixed(2), feeRevenue: revenueAmt.toFixed(2), rechargedExpenses: rechargedAmt.toFixed(2), billableBudget: billableAmt.toFixed(2), startDate: fmtDate(startDate), endDate: formattedEndDate, stableJobKey: stableKey, jobType: resolvedJobType, isRetainer: isRetainerJob },
         });
       }
       r += jobRows.length;
@@ -1938,14 +1938,14 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
           detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""}: job ended ${fmtDate(endDate)}, ${billableBreakdown}, real sent/paid invoiced (excl. placeholders and drafts) = £${totalRealInvoiced.toFixed(2)} - £${uninvoiced.toFixed(2)} uninvoiced.${draftNote}`,
           jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1,
           ...(jobUuid ? { jobUuid } : {}),
-          revenue: String(billableAmt), feeRevenue: String(revenueAmt), rechargedExpenses: String(rechargedAmt), billableBudget: String(billableAmt),
+          revenue: billableAmt.toFixed(2), feeRevenue: revenueAmt.toFixed(2), rechargedExpenses: rechargedAmt.toFixed(2), billableBudget: billableAmt.toFixed(2),
           totalInvoiced: String(totalRealInvoiced.toFixed(2)), feeInvoiced: String(totalRealFee.toFixed(2)), rechargedInvoiced: String(totalRealRecharged.toFixed(2)),
           uninvoicedFee: String(uninvoicedFee.toFixed(2)), uninvoicedRecharged: String(uninvoicedRecharged.toFixed(2)),
           endDate: fmtDate(endDate), uninvoicedAmount: String(uninvoiced.toFixed(2)), draftCount: String(draftCount), draftTotal: String(draftTotal.toFixed(2)),
           metadata: {
             jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1,
             ...(jobUuid ? { jobUuid } : {}),
-            revenue: String(billableAmt), feeRevenue: String(revenueAmt), rechargedExpenses: String(rechargedAmt), billableBudget: String(billableAmt),
+            revenue: billableAmt.toFixed(2), feeRevenue: revenueAmt.toFixed(2), rechargedExpenses: rechargedAmt.toFixed(2), billableBudget: billableAmt.toFixed(2),
             totalInvoiced: String(totalRealInvoiced.toFixed(2)), feeInvoiced: String(totalRealFee.toFixed(2)), rechargedInvoiced: String(totalRealRecharged.toFixed(2)),
             uninvoicedFee: String(uninvoicedFee.toFixed(2)), uninvoicedRecharged: String(uninvoicedRecharged.toFixed(2)),
             endDate: fmtDate(endDate), uninvoicedAmount: String(uninvoiced.toFixed(2)), draftCount: String(draftCount), draftTotal: String(draftTotal.toFixed(2)), stableJobKey: stableKey
@@ -2651,8 +2651,8 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
           stableJobKey: stableKey,
           heading: "Completed job has unreceived expenses",
           detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""}: job ended ${fmtDate(endDate)}, direct cost budget = £${directCostsAmt.toFixed(2)}, real received expenses (excl. estimates/gaps) = £${totalRealReceived.toFixed(2)} - £${unreceived.toFixed(2)} unreceived.${placeholderNote}`,
-          jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, directCosts: String(directCostsAmt), endDate: fmtDate(endDate), unreceivedAmount: String(unreceived.toFixed(2)), placeholderCount: String(placeholderCount), placeholderTotal: String(placeholderTotal.toFixed(2)),
-          metadata: { jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, directCosts: String(directCostsAmt), endDate: fmtDate(endDate), unreceivedAmount: String(unreceived.toFixed(2)), placeholderCount: String(placeholderCount), placeholderTotal: String(placeholderTotal.toFixed(2)), stableJobKey: stableKey },
+          jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, directCosts: directCostsAmt.toFixed(2), endDate: fmtDate(endDate), unreceivedAmount: String(unreceived.toFixed(2)), placeholderCount: String(placeholderCount), placeholderTotal: String(placeholderTotal.toFixed(2)),
+          metadata: { jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, directCosts: directCostsAmt.toFixed(2), endDate: fmtDate(endDate), unreceivedAmount: String(unreceived.toFixed(2)), placeholderCount: String(placeholderCount), placeholderTotal: String(placeholderTotal.toFixed(2)), stableJobKey: stableKey },
         });
       }
       r += jobRows.length;

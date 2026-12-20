@@ -281,6 +281,11 @@ test("Cat100: migration 0060, API route, schema probe, and UI satisfy Rule 11/13
 
   const crossCheckSrc = readRel("components/CrossCheckView.jsx");
   assert.ok(crossCheckSrc.includes("Ignored in Pulse"), "CrossCheckView must label permanently ignored items");
+  assert.ok(crossCheckSrc.includes("Permanently ignored bills in Pulse"), "CrossCheckView must render ignored direct-cost bills callout");
+  assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(crossCheckSrc), "CrossCheckView must not contain decorative emojis");
+
+  const crossCheckSvcSrc = readRel("services/accountingCrossCheckService.js");
+  assert.ok(crossCheckSvcSrc.includes("ignoredDirectCosts:") && crossCheckSvcSrc.includes("ignoredDirectCostsSummary:"), "accountingCrossCheckService must attach monthly ignored direct costs and summary to drilldowns");
 
   const invApiSrc = readRel("pages/api/portal/invoices.js");
   assert.ok(invApiSrc.includes("ignoredItems: []"), "Invoices API must redact ignoredItems for non-Admin/ClientManager roles");

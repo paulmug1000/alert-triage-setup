@@ -1216,6 +1216,25 @@ export function sanitizeTriageAlertCollectionForNonAdmin_(alerts) {
     if (copy.analysisResult && typeof copy.analysisResult === "object") {
       copy.analysisResult = sanitizeNoActionResultForNonAdmin_(copy.analysisResult);
     }
+    if (copy.previousAckInfo && typeof copy.previousAckInfo === "object") {
+      copy.previousAckInfo = {
+        ...copy.previousAckInfo,
+        ...(typeof copy.previousAckInfo.changeReason === "string"
+          ? { changeReason: sanitizeSpreadsheetTerms(copy.previousAckInfo.changeReason) }
+          : {}),
+      };
+    }
+    if (copy.metadata && typeof copy.metadata === "object" && copy.metadata.previousAckInfo && typeof copy.metadata.previousAckInfo === "object") {
+      copy.metadata = {
+        ...copy.metadata,
+        previousAckInfo: {
+          ...copy.metadata.previousAckInfo,
+          ...(typeof copy.metadata.previousAckInfo.changeReason === "string"
+            ? { changeReason: sanitizeSpreadsheetTerms(copy.metadata.previousAckInfo.changeReason) }
+            : {}),
+        },
+      };
+    }
     return copy;
   });
 }

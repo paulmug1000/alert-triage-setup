@@ -55,6 +55,12 @@ export function mergeActionedSnapshotJson_(existingDataSnapshot, extraObj = {}, 
     ...(extraObj && typeof extraObj === "object" ? extraObj : {}),
     ...buildActionedSnapshotMeta_(sessionUser, opts),
   };
+  delete merged.previousAckInfo;
+  if (merged.metadata && typeof merged.metadata === "object" && "previousAckInfo" in merged.metadata) {
+    const cleanMeta = { ...merged.metadata };
+    delete cleanMeta.previousAckInfo;
+    merged.metadata = cleanMeta;
+  }
   return JSON.stringify(merged);
 }
 

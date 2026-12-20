@@ -1471,7 +1471,7 @@ export async function evaluateClientAccountingCrossCheck(
     employeesRes,
     nbToFindRes,
     yeTreatments,
-    ignoredInvoices,
+    ignoredItemsAll,
   ] = await Promise.all([
     loadTenantKeyInfo(ctx.clientId, { supabase: sb }).catch(() => ({})),
     loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({})),
@@ -1611,9 +1611,11 @@ export async function evaluateClientAccountingCrossCheck(
       .then((r) => r)
       .catch(() => ({ data: null })),
     loadClientYeJournalTreatments(ctx, { supabase: sb }).catch(() => []),
-    loadIgnoredAccountingItemsForClient(ctx.clientId, { itemType: "invoice", supabase: sb }).catch(() => []),
+    loadIgnoredAccountingItemsForClient(ctx.clientId, { supabase: sb }).catch(() => []),
   ]);
 
+  const ignoredInvoices = (ignoredItemsAll || []).filter((it) => it.itemType === "invoice");
+  const ignoredDirectCosts = (ignoredItemsAll || []).filter((it) => it.itemType === "direct_cost");
   const safeTki = tki || {};
   const ccInvFormatRule = String(
     safeTki?.automation_config?.invoiceNumberFormatting ||
@@ -1921,12 +1923,50 @@ export async function evaluateClientAccountingCrossCheck(
 
   const acctCostsByYm = createSafeMap_();
   const acctCostById = createSafeMap_();
+  const acctCostByExtKey = new Map();
   for (const dc of acctDirectCosts || []) {
     acctCostById[dc.id] = dc;
+    const extKey = String(dc.external_id || "").replace(/^['#]+/, "").trim().toLowerCase();
+    if (extKey && !acctCostByExtKey.has(extKey)) acctCostByExtKey.set(extKey, dc);
     const ym = parseToYm_(dc.txn_date);
     if (!ym || PROTOTYPE_KEYS.has(ym)) continue;
     if (!acctCostsByYm[ym]) acctCostsByYm[ym] = [];
     acctCostsByYm[ym].push(dc);
+  }
+
+  // Group permanently ignored direct-cost bills by month for Direct Costs / Subcontractors drilldowns
+  const ignoredDirectCostsByYm = createSafeMap_();
+  for (const item of ignoredDirectCosts || []) {
+    if (!item) continue;
+    const extKey = String(item.externalId || item.itemKey || "").replace(/^['#]+/, "").trim().toLowerCase();
+    const live =
+      (item.accountingRecordId && acctCostById[item.accountingRecordId]) ||
+      (extKey ? acctCostByExtKey.get(extKey) : null) ||
+      null;
+    const rawDate = live?.txn_date || item.txnDate || "";
+    const ym = parseToYm_(rawDate);
+    if (!ym || PROTOTYPE_KEYS.has(ym)) continue;
+    const amountHome = round2_(
+      Math.abs(toNum_(item.netAmount)) > 0.005 ? toNum_(item.netAmount) : toNum_(live?.net_amount)
+    );
+    if (!ignoredDirectCostsByYm[ym]) ignoredDirectCostsByYm[ym] = [];
+    ignoredDirectCostsByYm[ym].push({
+      id: item.id || item.itemKey,
+      displayRef: item.displayRef || item.itemKey,
+      supplierName: String(live?.supplier_name || item.partyName || "").trim() || "Unknown supplier",
+      description: String(item.description || "").trim(),
+      accountName: String(live?.account_name || "").trim(),
+      txnDate: parseToIsoDate_(rawDate) || String(rawDate || ""),
+      amountHome,
+      costSubtype: item.costSubtype || "",
+      isCreditNote: Boolean(item.isCreditNote || amountHome < -0.005),
+      ignoreReason: item.ignoreReason || "",
+      ignoredAt: item.ignoredAt || "",
+      ignoredBy: item.ignoredByName || item.ignoredBy || "",
+    });
+  }
+  for (const ymKey of Object.keys(ignoredDirectCostsByYm)) {
+    ignoredDirectCostsByYm[ymKey].sort((a, b) => Math.abs(b.amountHome) - Math.abs(a.amountHome));
   }
 
   // Pulse real invoices grouped by invoice send_date YYYY-MM & by job_id
@@ -2762,12 +2802,22 @@ export async function evaluateClientAccountingCrossCheck(
       profitSharePct,
     });
 
+    const monthIgnoredDirectCosts = ignoredDirectCostsByYm[ym] || [];
+    const ignoredDirectCostsTotal = round2_(
+      monthIgnoredDirectCosts.reduce((s, r) => s + (Number(r.amountHome) || 0), 0)
+    );
+
     drilldownsByYm[ym] = {
       ym,
       label,
       hasPl,
       hasBs: Boolean(bs),
       revPhasingJobs,
+      ignoredDirectCosts: monthIgnoredDirectCosts.slice(0, 50),
+      ignoredDirectCostsSummary: {
+        count: monthIgnoredDirectCosts.length,
+        total: ignoredDirectCostsTotal,
+      },
       invoicedRevenueDetail: {
         isSummaryRevenueMode,
         pulseRecognisedRevenue: pulseRecognisedRev,

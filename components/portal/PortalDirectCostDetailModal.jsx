@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
+import { toast } from "../../utils/toastManager";
 import PlaceholderPill, { generatePlaceholderExpenseId, isAutoPlaceholder } from "../PlaceholderPill";
 import PlaceholderChoiceModal from "../PlaceholderChoiceModal";
 import { ExpenseDetailsContent } from "../ExpenseDetailsModal";
@@ -506,6 +508,7 @@ export default function PortalDirectCostDetailModal({
     setActionError("");
     setOverrunPrompt(null);
     setPlaceholderChoicePrompt(null);
+    toast.loading("Saving cost assignment...", { id: "dc-detail-assign" });
 
     try {
       const targetPayload = {
@@ -628,12 +631,16 @@ export default function PortalDirectCostDetailModal({
         }
       }
 
+      await onMutated?.();
+      const successMsg = pickerMode === "move" ? "Direct cost moved to job." : "Direct cost assigned to job.";
       setPickerMode(null);
       setPickerSourceJob(null);
-      setActionSuccess(pickerMode === "move" ? "Direct cost moved to job." : "Direct cost assigned to job.");
-      await onMutated?.();
+      setActionSuccess(successMsg);
+      toast.success(successMsg, { id: "dc-detail-assign", duration: 2800 });
     } catch (err) {
-      setActionError(sanitizeSpreadsheetTerms(err?.message || "Failed to update job assignment."));
+      const cleanMsg = sanitizeSpreadsheetTerms(err?.message || "Failed to update job assignment.");
+      setActionError(cleanMsg);
+      toast.error(cleanMsg, { id: "dc-detail-assign" });
     } finally {
       setActionBusy(false);
     }
@@ -893,6 +900,7 @@ export default function PortalDirectCostDetailModal({
 
     setActionBusy(true);
     setActionError("");
+    toast.loading(`Saving bill on ${selectedContractor.name}...`, { id: "dc-detail-monthly" });
     try {
       const res = await fetch("/api/portal/update-outgoing-note", {
         method: "POST",
@@ -911,11 +919,15 @@ export default function PortalDirectCostDetailModal({
         throw new Error(resData?.error || "Failed to assign bill to monthly contractor.");
       }
 
-      setShowContractorPicker(false);
-      setActionSuccess(`Assigned to monthly contractor "${selectedContractor.name}".`);
       await onMutated?.({ alsoRefreshKeyData: true });
+      const successMsg = `Assigned to monthly contractor "${selectedContractor.name}".`;
+      setShowContractorPicker(false);
+      setActionSuccess(successMsg);
+      toast.success(successMsg, { id: "dc-detail-monthly", duration: 2800 });
     } catch (err) {
-      setActionError(sanitizeSpreadsheetTerms(err?.message || "Failed to assign bill to monthly contractor."));
+      const cleanMsg = sanitizeSpreadsheetTerms(err?.message || "Failed to assign bill to monthly contractor.");
+      setActionError(cleanMsg);
+      toast.error(cleanMsg, { id: "dc-detail-monthly" });
     } finally {
       setActionBusy(false);
     }
@@ -1910,10 +1922,20 @@ export default function PortalDirectCostDetailModal({
                     color: "#ffffff",
                     fontSize: "12.5px",
                     fontWeight: 700,
-                    cursor: !selectedContractorUuid || !selectedContractorYm ? "not-allowed" : "pointer",
+                    cursor: actionBusy || !selectedContractorUuid || !selectedContractorYm ? "not-allowed" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
                   }}
                 >
-                  {actionBusy ? "Saving..." : "Confirm assignment"}
+                  {actionBusy ? (
+                    <>
+                      <Spinner size={12} color="#ffffff" />
+                      <span>Saving...</span>
+                    </>
+                  ) : (
+                    "Confirm assignment"
+                  )}
                 </button>
               </div>
             </div>
@@ -1956,6 +1978,28 @@ export default function PortalDirectCostDetailModal({
                   Cancel
                 </button>
               </div>
+
+              {actionBusy && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    padding: "8px 12px",
+                    borderRadius: "6px",
+                    background: "#eff6ff",
+                    border: "1px solid #bfdbfe",
+                    color: "#0047AB",
+                    fontSize: "12.5px",
+                    fontWeight: 700,
+                  }}
+                >
+                  <Spinner size={13} color="#0047AB" />
+                  <span>Saving...</span>
+                </div>
+              )}
 
               {overrunPrompt ? (
                 <div

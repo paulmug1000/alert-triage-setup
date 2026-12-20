@@ -2827,6 +2827,73 @@ export default function CrossCheckView({
                   </div>
                 )}
 
+                {["direct_costs_billed", "subcontractors_phasing", "cos_phasing_bridge", "subcontractor_phasing_bridge"].includes(activeDrill.rowDef.key) &&
+                  (activeDrill.drilldown?.ignoredDirectCosts || []).length > 0 && (() => {
+                    const ignRows = activeDrill.drilldown.ignoredDirectCosts || [];
+                    const ignSummary = activeDrill.drilldown.ignoredDirectCostsSummary || {
+                      count: ignRows.length,
+                      total: ignRows.reduce((s, r) => s + (Number(r.amountHome) || 0), 0),
+                    };
+                    return (
+                      <div style={{ marginBottom: "16px", fontSize: "12px" }}>
+                        <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#334155" }}>
+                          Permanently ignored bills in Pulse (dated this month)
+                        </div>
+                        <div style={{ marginBottom: "6px", padding: "7px 10px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", color: "#334155", fontSize: "11.5px" }}>
+                          {ignSummary.count} {ignSummary.count === 1 ? "bill" : "bills"} totalling{" "}
+                          <strong>{fmtMoney(ignSummary.total || 0, currency)}</strong>{" "}
+                          {ignSummary.count === 1 ? "is" : "are"} permanently ignored in Pulse. These remain included in accounting P&amp;L totals for faithful reconciliation against your accounting software.
+                        </div>
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                          <thead>
+                            <tr style={{ background: "#f8fafc", borderBottom: "1px solid #cbd5e1" }}>
+                              <th style={{ padding: "5px 6px", textAlign: "left" }}>Date</th>
+                              <th style={{ padding: "5px 6px", textAlign: "left" }}>Supplier</th>
+                              <th style={{ padding: "5px 6px", textAlign: "left" }}>Details</th>
+                              <th style={{ padding: "5px 6px", textAlign: "right" }}>Amount (home)</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {ignRows.map((bill, idx) => (
+                              <tr key={bill.id || `${bill.displayRef}-${idx}`} style={{ borderBottom: "1px solid #f1f5f9", background: "#f8fafc" }}>
+                                <td style={{ padding: "5px 6px", color: "#64748b", whiteSpace: "nowrap" }}>{bill.txnDate || "—"}</td>
+                                <td style={{ padding: "5px 6px", fontWeight: 600 }}>
+                                  <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                    <span>{bill.supplierName}</span>
+                                    {bill.costSubtype === "contractors" && (
+                                      <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#eff6ff", color: "#1d4ed8" }}>
+                                        Contractor
+                                      </span>
+                                    )}
+                                    {bill.costSubtype === "passthrough" && (
+                                      <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#f0fdf4", color: "#15803d" }}>
+                                        Pass-through
+                                      </span>
+                                    )}
+                                    <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#e2e8f0", color: "#334155" }}>
+                                      Ignored in Pulse
+                                    </span>
+                                  </div>
+                                  {bill.ignoreReason && (
+                                    <div style={{ fontSize: "10.5px", fontWeight: 500, color: "#64748b", marginTop: "2px" }}>
+                                      Reason: {bill.ignoreReason}
+                                    </div>
+                                  )}
+                                </td>
+                                <td style={{ padding: "5px 6px", color: "#475569" }}>
+                                  {[bill.accountName, bill.description || bill.displayRef].filter(Boolean).join(" — ") || "—"}
+                                </td>
+                                <td style={{ padding: "5px 6px", textAlign: "right", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+                                  {fmtMoney(bill.amountHome, currency)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  })()}
+
                 {activeDrill.rowDef.key === "overheads_expenses" && activeDrill.drilldown?.overheadCategoryRows?.length > 0 && (() => {
                   const catRows = activeDrill.drilldown.overheadCategoryRows;
                   const hasReconCol = catRows.some((c) => Math.abs(Number(c.reconAdjustmentAmount || 0)) > 0.005);

@@ -995,3 +995,56 @@ test("Cat151.12: Retainer monthly assignment metrics, open-only month pills, fix
   assert.equal(/\bDone\b/.test(headerSlice), false, "UnassignedItemsModal header must not render a duplicate Done button");
   assert.ok(unassignedSrc.slice(headerEnd).includes("Done"), "UnassignedItemsModal empty state should keep its Done button");
 });
+
+test("Cat151.14: Invoice, contractor expense, and pass-through placement modals all display immediate Saving feedback through refresh", () => {
+  const unassignedSrc = readRel("components/inbox/UnassignedItemsModal.jsx");
+  assert.ok(unassignedSrc.includes('data-testid="unassigned-modal-saving-banner"'), "UnassignedItemsModal must render pinned saving banner");
+  assert.ok(
+    unassignedSrc.includes("Saving invoice assignment...") &&
+      unassignedSrc.includes("Saving pass-through cost assignment...") &&
+      unassignedSrc.includes("Saving contractor cost assignment..."),
+    "UnassignedItemsModal saving banner must cover invoices, pass-through costs, and contractor costs"
+  );
+  assert.ok(unassignedSrc.includes("<span>Saving...</span>"), "UnassignedItemsModal monthly contractor confirm button must show Saving...");
+  const runExecIdx = unassignedSrc.indexOf("const runExecuteContractor =");
+  const runExecSlice = unassignedSrc.slice(runExecIdx, runExecIdx + 900);
+  assert.ok(
+    runExecSlice.includes("await onMutated?.()") &&
+      runExecSlice.includes("finally {") &&
+      runExecSlice.indexOf("await onMutated?.()") < runExecSlice.indexOf("finally {"),
+    "UnassignedItemsModal must keep isPlacing active until onMutated completes"
+  );
+
+  const optionASrc = readRel("components/inbox/OptionAJobAssignModal.jsx");
+  assert.ok(optionASrc.includes("toast.loading("), "OptionAJobAssignModal must show immediate toast.loading feedback");
+  assert.ok(optionASrc.includes("await onAssigned?.(json, job)"), "OptionAJobAssignModal must await onAssigned before clearing saving state");
+  assert.ok(optionASrc.includes("onSavingChange?.(saving)"), "JobAssignmentWorkspace must propagate saving state to host modal");
+
+  const extSrc = readRel("components/outgoings/ContractorsRoleExtensions.jsx");
+  assert.ok(extSrc.includes("toast.loading("), "executeMonthlyContractorBillPlacement must fire immediate toast.loading");
+  const replaceIdx = extSrc.indexOf("export function ContractorPlaceholderReplaceModal(");
+  const replaceSlice = extSrc.slice(replaceIdx, replaceIdx + 6500);
+  assert.ok(replaceSlice.includes("<span>Saving...</span>") && replaceSlice.includes("<Spinner"), "ContractorPlaceholderReplaceModal must render Spinner + Saving... feedback");
+  const mismatchIdx = extSrc.indexOf("export function VendorMismatchConfirmModal(");
+  const mismatchSlice = extSrc.slice(mismatchIdx, mismatchIdx + 3000);
+  assert.ok(mismatchSlice.includes("<span>Saving...</span>") && mismatchSlice.includes("<Spinner"), "VendorMismatchConfirmModal must render Spinner + Saving... feedback");
+
+  const placeInvSrc = readRel("components/PlaceInvoiceModal.jsx");
+  assert.ok(placeInvSrc.includes("<span>Saving...</span>"), "PlaceInvoiceModal must show Saving... while placing");
+
+  const dcDetailSrc = readRel("components/portal/PortalDirectCostDetailModal.jsx");
+  assert.ok(
+    dcDetailSrc.includes("toast.loading(") &&
+      dcDetailSrc.includes("<span>Saving...</span>") &&
+      dcDetailSrc.includes("<Spinner"),
+    "PortalDirectCostDetailModal must show toast.loading and Spinner + Saving... during assignment"
+  );
+
+  const invDetailSrc = readRel("components/portal/PortalInvoiceDetailModal.jsx");
+  assert.ok(
+    invDetailSrc.includes("toast.loading(") &&
+      invDetailSrc.includes("<span>Saving...</span>") &&
+      invDetailSrc.includes("<Spinner"),
+    "PortalInvoiceDetailModal must show toast.loading and Spinner + Saving... during assignment"
+  );
+});

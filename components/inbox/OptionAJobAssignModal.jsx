@@ -602,6 +602,7 @@ export function JobAssignmentWorkspace({
   onMutated = null,
   onCreateNewJob = null,
   onChildModalChange = null,
+  onSavingChange = null,
   onClose = null,
 }) {
   const appGlobals = useOptionalAppGlobals();
@@ -619,6 +620,7 @@ export function JobAssignmentWorkspace({
   const [otherSideKeys, setOtherSideKeys] = useState(() => new Set());
   const [showAllFutureSeriesKeys, setShowAllFutureSeriesKeys] = useState(() => new Set());
   const [saving, setSaving] = useState(false);
+  const [savingTargetKey, setSavingTargetKey] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
   // Modal / flow states
@@ -647,6 +649,10 @@ export function JobAssignmentWorkspace({
   useEffect(() => {
     onChildModalChange?.(hasOpenChildModal);
   }, [hasOpenChildModal, onChildModalChange]);
+
+  useEffect(() => {
+    onSavingChange?.(saving);
+  }, [saving, onSavingChange]);
 
   const normalizedItems = useMemo(() => {
     return (Array.isArray(items) ? items : []).map((it) => ({
@@ -911,8 +917,15 @@ export function JobAssignmentWorkspace({
       overrideNote = "",
     }) => {
       if (!job || !clientId || normalizedItems.length === 0) return;
+      const targetKey = `${getJobKey(job)}::${targetRowNumber || ""}`;
+      const toastId = `option-a-assign-${itemType}`;
       setSaving(true);
+      setSavingTargetKey(targetKey);
       setErrorMsg("");
+      toast.loading(
+        itemType === "invoice" ? "Saving invoice assignment..." : "Saving cost assignment...",
+        { id: toastId }
+      );
 
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 45000);
@@ -1038,6 +1051,8 @@ export function JobAssignmentWorkspace({
           }
         }
 
+        await onAssigned?.(json, job);
+
         setPlaceInvoiceCtx(null);
         setOverrunPrompt(null);
         setPipelineConfirmCtx(null);
@@ -1045,17 +1060,17 @@ export function JobAssignmentWorkspace({
 
         toast.success(
           `Assigned ${normalizedItems.length} ${normalizedItems.length === 1 ? (itemType === "invoice" ? "invoice" : "bill") : itemType === "invoice" ? "invoices" : "bills"} to ${job.jobName || job.client || "job"}`,
-          { id: `option-a-assign-${itemType}`, duration: 3000 }
+          { id: toastId, duration: 3000 }
         );
-        onAssigned?.(json, job);
       } catch (err) {
         const rawMsg = err?.name === "AbortError" ? "Assignment request timed out. Please try again." : err?.message || "Failed to assign items.";
         const cleanMsg = isSysAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
         setErrorMsg(cleanMsg);
-        toast.error(cleanMsg, { id: `option-a-assign-err-${itemType}` });
+        toast.error(cleanMsg, { id: toastId });
       } finally {
         clearTimeout(timeoutId);
         setSaving(false);
+        setSavingTargetKey("");
       }
     },
     [clientId, clientName, normalizedItems, getItemAssignKey, itemType, promotePipelineJobIfNeeded, appGlobals, triageCtx, isSysAdmin, onAssigned]
@@ -1426,27 +1441,40 @@ export function JobAssignmentWorkspace({
               Choose retainer month
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-              {openRetainerRows.map((p) => (
-                <button
-                  key={p.rowNum || p.periodIndex}
-                  type="button"
-                  disabled={saving || normalizedItems.length === 0}
-                  onClick={() => handlePickJob(job, p.rowNum, p.monthLabel)}
-                  style={{
-                    padding: "6px 10px",
-                    minHeight: isMobile ? "40px" : undefined,
-                    borderRadius: "6px",
-                    border: "1px solid #0047AB",
-                    background: "#eff6ff",
-                    color: "#0047AB",
-                    fontSize: "11.5px",
-                    fontWeight: 700,
-                    cursor: saving || normalizedItems.length === 0 ? "not-allowed" : "pointer",
-                  }}
-                >
-                  {`Assign to ${p.monthLabel} →`}
-                </button>
-              ))}
+              {openRetainerRows.map((p) => {
+                const isRowSaving = saving && savingTargetKey === `${getJobKey(job)}::${p.rowNum || ""}`;
+                return (
+                  <button
+                    key={p.rowNum || p.periodIndex}
+                    type="button"
+                    disabled={saving || normalizedItems.length === 0}
+                    onClick={() => handlePickJob(job, p.rowNum, p.monthLabel)}
+                    style={{
+                      padding: "6px 10px",
+                      minHeight: isMobile ? "40px" : undefined,
+                      borderRadius: "6px",
+                      border: "1px solid #0047AB",
+                      background: "#eff6ff",
+                      color: "#0047AB",
+                      fontSize: "11.5px",
+                      fontWeight: 700,
+                      cursor: saving || normalizedItems.length === 0 ? "not-allowed" : "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "5px",
+                    }}
+                  >
+                    {isRowSaving ? (
+                      <>
+                        <Spinner size={11} color="#0047AB" />
+                        <span>Saving...</span>
+                      </>
+                    ) : (
+                      `Assign to ${p.monthLabel} →`
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
@@ -1539,9 +1567,19 @@ export function JobAssignmentWorkspace({
                     fontSize: "11.5px",
                     fontWeight: 700,
                     cursor: saving || normalizedItems.length === 0 ? "not-allowed" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px",
                   }}
                 >
-                  Assign →
+                  {saving && savingTargetKey === `${getJobKey(m)}::` ? (
+                    <>
+                      <Spinner size={11} color={isMatch ? "#ffffff" : "#0047AB"} />
+                      <span>Saving...</span>
+                    </>
+                  ) : (
+                    "Assign →"
+                  )}
                 </button>
               </div>
             </div>
@@ -1586,6 +1624,29 @@ export function JobAssignmentWorkspace({
         </div>
       )}
 
+      {/* Pinned saving status banner for standalone modal */}
+      {saving && !embedded && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: "8px",
+            padding: "8px 16px",
+            background: "#0047AB",
+            color: "#ffffff",
+            fontSize: "12.5px",
+            fontWeight: 700,
+            flexShrink: 0,
+          }}
+        >
+          <Spinner size={13} color="#ffffff" />
+          <span>{isInvoice ? "Saving invoice assignment..." : "Saving cost assignment..."}</span>
+        </div>
+      )}
+
       {/* Overrun inline confirmation for direct costs */}
       {overrunPrompt && (
         <div style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: "14px", overflowY: "auto" }}>
@@ -1623,9 +1684,16 @@ export function JobAssignmentWorkspace({
                   overrideNote: overrunPrompt.crmOpts?.overrideNote || "",
                 })
               }
-              style={{ padding: "8px 14px", minHeight: isMobile ? "44px" : undefined, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#f8fafc", color: "#1e293b", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}
+              style={{ padding: "8px 14px", minHeight: isMobile ? "44px" : undefined, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#f8fafc", color: "#1e293b", fontSize: "13px", fontWeight: 600, cursor: saving ? "wait" : "pointer", display: "inline-flex", alignItems: "center", gap: "6px" }}
             >
-              Keep current budget
+              {saving ? (
+                <>
+                  <Spinner size={12} color="#1e293b" />
+                  <span>Saving...</span>
+                </>
+              ) : (
+                "Keep current budget"
+              )}
             </button>
             <button
               type="button"
@@ -1820,12 +1888,6 @@ export function JobAssignmentWorkspace({
           </div>
 
           <div style={{ flex: "1 1 auto", overflowY: "auto", scrollbarGutter: "stable", padding: isMobile ? "10px 12px 16px" : "0 0 8px", minHeight: 0 }}>
-            {saving && (
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", margin: "10px 16px", padding: "9px 12px", borderRadius: "6px", background: "#eff6ff", color: "#0047AB", fontSize: "13px", fontWeight: 600 }}>
-                <Spinner size={14} color="#0047AB" /> Assigning to job...
-              </div>
-            )}
-
             {displayEntries.length === 0 ? (
               <div style={{ padding: "36px 20px", textAlign: "center", color: "#64748b", fontSize: "13px", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
                 <span>
@@ -1976,22 +2038,35 @@ export function JobAssignmentWorkspace({
                           >
                             {isExpanded ? "Hide months" : `Choose month (${(entry.varSeriesMonths || []).length})`}
                           </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={saving || normalizedItems.length === 0}
-                            onClick={() => {
-                              if (!isSeries && openPeriodRows?.length === 1) {
-                                handlePickJob(entry, openPeriodRows[0].rowNum, openPeriodRows[0].monthLabel);
-                              } else {
-                                handlePickJob(entry);
-                              }
-                            }}
-                            style={{ flex: "1 1 auto", minHeight: "44px", borderRadius: "8px", border: "none", background: normalizedItems.length === 0 ? "#94a3b8" : "#0047AB", color: "#ffffff", fontSize: "13px", fontWeight: 700, cursor: saving || normalizedItems.length === 0 ? "not-allowed" : "pointer" }}
-                          >
-                            {isPipeline ? "Confirm & assign →" : "Assign to this job →"}
-                          </button>
-                        )}
+                        ) : (() => {
+                          const targetRowForBtn = !isSeries && openPeriodRows?.length === 1 ? openPeriodRows[0].rowNum : "";
+                          const isBtnSaving = saving && savingTargetKey === `${getJobKey(entry)}::${targetRowForBtn || ""}`;
+                          return (
+                            <button
+                              type="button"
+                              disabled={saving || normalizedItems.length === 0}
+                              onClick={() => {
+                                if (!isSeries && openPeriodRows?.length === 1) {
+                                  handlePickJob(entry, openPeriodRows[0].rowNum, openPeriodRows[0].monthLabel);
+                                } else {
+                                  handlePickJob(entry);
+                                }
+                              }}
+                              style={{ flex: "1 1 auto", minHeight: "44px", borderRadius: "8px", border: "none", background: normalizedItems.length === 0 ? "#94a3b8" : "#0047AB", color: "#ffffff", fontSize: "13px", fontWeight: 700, cursor: saving || normalizedItems.length === 0 ? "not-allowed" : "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px" }}
+                            >
+                              {isBtnSaving ? (
+                                <>
+                                  <Spinner size={12} color="#ffffff" />
+                                  <span>Saving...</span>
+                                </>
+                              ) : isPipeline ? (
+                                "Confirm & assign →"
+                              ) : (
+                                "Assign to this job →"
+                              )}
+                            </button>
+                          );
+                        })()}
                       </div>
                     </div>
                   );
@@ -2209,31 +2284,47 @@ export function JobAssignmentWorkspace({
                                   >
                                     {isExpanded ? "Hide months" : "Months ▾"}
                                   </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    disabled={saving || normalizedItems.length === 0}
-                                    onClick={() => {
-                                      if (!isSeries && openPeriodRows?.length === 1) {
-                                        handlePickJob(entry, openPeriodRows[0].rowNum, openPeriodRows[0].monthLabel);
-                                      } else {
-                                        handlePickJob(entry);
-                                      }
-                                    }}
-                                    style={{
-                                      padding: "4px 10px",
-                                      borderRadius: "5px",
-                                      border: "1px solid #0047AB",
-                                      background: isMatch && normalizedItems.length > 0 ? "#0047AB" : "#ffffff",
-                                      color: isMatch && normalizedItems.length > 0 ? "#ffffff" : "#0047AB",
-                                      fontSize: "11.5px",
-                                      fontWeight: 700,
-                                      cursor: saving || normalizedItems.length === 0 ? "not-allowed" : "pointer",
-                                    }}
-                                  >
-                                    {isPipeline ? "Confirm & assign →" : "Assign →"}
-                                  </button>
-                                )}
+                                ) : (() => {
+                                  const targetRowForBtn = !isSeries && openPeriodRows?.length === 1 ? openPeriodRows[0].rowNum : "";
+                                  const isBtnSaving = saving && savingTargetKey === `${getJobKey(entry)}::${targetRowForBtn || ""}`;
+                                  return (
+                                    <button
+                                      type="button"
+                                      disabled={saving || normalizedItems.length === 0}
+                                      onClick={() => {
+                                        if (!isSeries && openPeriodRows?.length === 1) {
+                                          handlePickJob(entry, openPeriodRows[0].rowNum, openPeriodRows[0].monthLabel);
+                                        } else {
+                                          handlePickJob(entry);
+                                        }
+                                      }}
+                                      style={{
+                                        padding: "4px 10px",
+                                        borderRadius: "5px",
+                                        border: "1px solid #0047AB",
+                                        background: isMatch && normalizedItems.length > 0 ? "#0047AB" : "#ffffff",
+                                        color: isMatch && normalizedItems.length > 0 ? "#ffffff" : "#0047AB",
+                                        fontSize: "11.5px",
+                                        fontWeight: 700,
+                                        cursor: saving || normalizedItems.length === 0 ? "not-allowed" : "pointer",
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        gap: "5px",
+                                      }}
+                                    >
+                                      {isBtnSaving ? (
+                                        <>
+                                          <Spinner size={11} color={isMatch && normalizedItems.length > 0 ? "#ffffff" : "#0047AB"} />
+                                          <span>Saving...</span>
+                                        </>
+                                      ) : isPipeline ? (
+                                        "Confirm & assign →"
+                                      ) : (
+                                        "Assign →"
+                                      )}
+                                    </button>
+                                  );
+                                })()}
                               </div>
                             </td>
                           </tr>
@@ -2442,8 +2533,9 @@ export default function OptionAJobAssignModal({
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const isMobile = Boolean(mobileViewport);
   const [childOpen, setChildOpen] = useState(false);
+  const [workspaceSaving, setWorkspaceSaving] = useState(false);
 
-  useModalEscape(Boolean(isOpen && !childOpen), () => onClose?.(), {
+  useModalEscape(Boolean(isOpen && !childOpen), () => !workspaceSaving && onClose?.(), {
     priority: MODAL_ESCAPE_PRIORITY.MODAL,
   });
 
@@ -2474,7 +2566,7 @@ export default function OptionAJobAssignModal({
         fontFamily: "var(--font-pulse-sans)",
         boxSizing: "border-box",
       }}
-      onClick={() => !childOpen && onClose?.()}
+      onClick={() => !childOpen && !workspaceSaving && onClose?.()}
     >
       <div
         style={{
@@ -2518,7 +2610,8 @@ export default function OptionAJobAssignModal({
           </div>
           <button
             type="button"
-            onClick={() => onClose?.()}
+            disabled={workspaceSaving}
+            onClick={() => !workspaceSaving && onClose?.()}
             aria-label="Close modal"
             style={{
               background: "rgba(255,255,255,0.16)",
@@ -2531,7 +2624,8 @@ export default function OptionAJobAssignModal({
               display: "inline-flex",
               alignItems: "center",
               justifyContent: "center",
-              cursor: "pointer",
+              cursor: workspaceSaving ? "not-allowed" : "pointer",
+              opacity: workspaceSaving ? 0.55 : 1,
               flexShrink: 0,
             }}
           >
@@ -2558,6 +2652,7 @@ export default function OptionAJobAssignModal({
           onMutated={onMutated}
           onCreateNewJob={onCreateNewJob}
           onChildModalChange={setChildOpen}
+          onSavingChange={setWorkspaceSaving}
           onClose={onClose}
         />
       </div>

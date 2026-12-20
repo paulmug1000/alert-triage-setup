@@ -132,6 +132,87 @@ import {
   markCategoryChecked_,
 } from "./systemConfig.js";
 
+export const PROACTIVE_REVIVAL_NUMERIC_TOLERANCE = 1.00;
+
+const PROACTIVE_NUMERIC_REVIVAL_FIELDS = [
+  { key: "revenue", label: "revenue" },
+  { key: "totalInvoiced", label: "invoiced total" },
+  { key: "directCosts", label: "direct cost budget" },
+  { key: "totalExpenses", label: "recorded expenses" },
+  { key: "uninvoicedAmount", label: "uninvoiced amount" },
+  { key: "unreceivedAmount", label: "unreceived amount" },
+  { key: "childExp", label: "child expenses" },
+  { key: "expectedForRow", label: "expected total" },
+];
+
+function parseProactiveNumericVal_(val) {
+  if (val === undefined || val === null) return NaN;
+  const cleaned = String(val).replace(/[£$€,\s]/g, "").trim();
+  if (!cleaned) return NaN;
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : NaN;
+}
+
+function fmtProactiveGbp_(num) {
+  const abs = Math.abs(num).toLocaleString("en-GB", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return num < 0 ? `-£${abs}` : `£${abs}`;
+}
+
+export function evaluateProactiveAcceptedSituationChange_(
+  alert,
+  oldSnap,
+  { isLegacyMatch = false, tolerance = PROACTIVE_REVIVAL_NUMERIC_TOLERANCE } = {}
+) {
+  const safeAlert = alert && typeof alert === "object" ? alert : {};
+  const safeOld = oldSnap && typeof oldSnap === "object" ? oldSnap : {};
+  const changes = [];
+
+  const hasFiguresInSnapshot = PROACTIVE_NUMERIC_REVIVAL_FIELDS.some(({ key }) => {
+    const v = safeOld[key] ?? safeOld.metadata?.[key];
+    return v !== undefined && v !== null && String(v).trim() !== "";
+  });
+
+  if (isLegacyMatch && !hasFiguresInSnapshot) {
+    return {
+      situationChanged: true,
+      changes: ["Previous acknowledgement did not record saved figures"],
+    };
+  }
+
+  for (const { key, label } of PROACTIVE_NUMERIC_REVIVAL_FIELDS) {
+    const newRaw = safeAlert[key] ?? safeAlert.metadata?.[key];
+    const oldRaw = safeOld[key] ?? safeOld.metadata?.[key];
+    if (newRaw === undefined || newRaw === null || oldRaw === undefined || oldRaw === null) continue;
+    const newTrim = String(newRaw).trim();
+    const oldTrim = String(oldRaw).trim();
+    if (!newTrim || !oldTrim) continue;
+
+    const newNum = parseProactiveNumericVal_(newRaw);
+    const oldNum = parseProactiveNumericVal_(oldRaw);
+    if (Number.isFinite(newNum) && Number.isFinite(oldNum)) {
+      if (Math.abs(newNum - oldNum) > tolerance) {
+        changes.push(`${label} changed from ${fmtProactiveGbp_(oldNum)} to ${fmtProactiveGbp_(newNum)}`);
+      }
+    } else if (newTrim !== oldTrim) {
+      changes.push(`${label} changed from ${oldTrim} to ${newTrim}`);
+    }
+  }
+
+  const newDate = String(safeAlert.expectedByDate ?? safeAlert.metadata?.expectedByDate ?? "").trim();
+  const oldDate = String(safeOld.expectedByDate ?? safeOld.metadata?.expectedByDate ?? "").trim();
+  if (newDate && oldDate && newDate !== oldDate) {
+    changes.push(`expected invoice date changed from ${oldDate} to ${newDate}`);
+  }
+
+  return {
+    situationChanged: changes.length > 0,
+    changes,
+  };
+}
+
 function normOutgoingsMonthKey_(mStr) {
   const m = String(mStr || "").trim().match(/^([A-Za-z]{3})[\s\-]*(\d{2,4})$/);
   if (!m) return String(mStr || "").replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
@@ -2912,7 +2993,8 @@ export async function handleStorePrecomputed(req, res, sheets) {
                 "feeRevenue", "rechargedExpenses", "billableBudget", "feeInvoiced", "rechargedInvoiced", "uninvoicedFee", "uninvoicedRecharged", "rechargedDiff",
                 "totalInvoiced", "totalExpenses", "diff", "childExp", "expectedForRow",
                 "errorSnippet", "occurrenceCount", "category", "entityKey", "fieldName", "transition1", "transition2", "conflictType", "suggestion", "rawLogSnippet", "invoiceNo", "rawSnippet",
-                "crmTool", "existingCount", "incomingCount", "delta", "pctChange", "thresholdPct", "direction", "blockedAt"];
+                "crmTool", "existingCount", "incomingCount", "delta", "pctChange", "thresholdPct", "direction", "blockedAt",
+                "previousAckInfo"];
               const metadata = { ...(alertObj.metadata || {}) };
               for (const f of metaFields) { if (alertObj[f] !== undefined) metadata[f] = alertObj[f]; }
               const liveProactiveMeta = getLiveClientMeta(alertObj.clientName || row.clientName) || {};
@@ -4833,6 +4915,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
 
                 // Determine whether the underlying situation has genuinely changed since acknowledgment:
                 let situationChanged = false;
+                let revivalChanges = [];
                 const isLegacyMatch = exRow.fingerprintHash !== alert._fingerprint && exRow.fingerprintHash === alert._legacyFingerprint;
 
                 // 1. autolog_error: newer timestamp or higher occurrence count (or unverified legacy snapshot)
@@ -4864,30 +4947,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 }
                 // 4. Proactive state alerts: key figures changed compared to acknowledged snapshot (evaluated for accepted state)
                 else if (item.category === "proactive" && exRow.status === "accepted") {
-                  const hasFiguresInSnapshot = oldSnap.revenue !== undefined ||
-                    oldSnap.totalInvoiced !== undefined ||
-                    oldSnap.directCosts !== undefined ||
-                    oldSnap.totalExpenses !== undefined ||
-                    oldSnap.uninvoicedAmount !== undefined ||
-                    oldSnap.unreceivedAmount !== undefined ||
-                    oldSnap.childExp !== undefined ||
-                    oldSnap.expectedForRow !== undefined;
-
-                  if (isLegacyMatch && !hasFiguresInSnapshot) {
-                    // Safety-First: Legacy row has no snapshot figures to verify against.
-                    // Revive so the user can verify rather than silently suppressing a potentially changed issue.
-                    situationChanged = true;
-                  } else {
-                    if (alert.revenue !== undefined && oldSnap.revenue !== undefined && String(alert.revenue) !== String(oldSnap.revenue)) situationChanged = true;
-                    if (alert.totalInvoiced !== undefined && oldSnap.totalInvoiced !== undefined && String(alert.totalInvoiced) !== String(oldSnap.totalInvoiced)) situationChanged = true;
-                    if (alert.directCosts !== undefined && oldSnap.directCosts !== undefined && String(alert.directCosts) !== String(oldSnap.directCosts)) situationChanged = true;
-                    if (alert.totalExpenses !== undefined && oldSnap.totalExpenses !== undefined && String(alert.totalExpenses) !== String(oldSnap.totalExpenses)) situationChanged = true;
-                    if (alert.uninvoicedAmount !== undefined && oldSnap.uninvoicedAmount !== undefined && String(alert.uninvoicedAmount) !== String(oldSnap.uninvoicedAmount)) situationChanged = true;
-                    if (alert.unreceivedAmount !== undefined && oldSnap.unreceivedAmount !== undefined && String(alert.unreceivedAmount) !== String(oldSnap.unreceivedAmount)) situationChanged = true;
-                    if (alert.childExp !== undefined && oldSnap.childExp !== undefined && String(alert.childExp) !== String(oldSnap.childExp)) situationChanged = true;
-                    if (alert.expectedForRow !== undefined && oldSnap.expectedForRow !== undefined && String(alert.expectedForRow) !== String(oldSnap.expectedForRow)) situationChanged = true;
-                    if (alert.expectedByDate && oldSnap.expectedByDate && String(alert.expectedByDate).trim() !== String(oldSnap.expectedByDate).trim()) situationChanged = true;
-                  }
+                  const evalRes = evaluateProactiveAcceptedSituationChange_(alert, oldSnap, { isLegacyMatch });
+                  situationChanged = evalRes.situationChanged;
+                  revivalChanges = evalRes.changes;
                 }
 
                 if (situationChanged) {
@@ -4895,6 +4957,17 @@ export async function handleRunFlagSweep(req, res, sheets) {
                   const newStatus = evaluateAutomationStatus_(item.alertType, item.category, clientMeta, new Date(detectedAtIso).getTime(), null);
                   const prevIgnore = await findPreviousIgnoreReason(memoryRows, alert);
                   alertForSnapshot.previousIgnoreReason = prevIgnore || (exRow.ignoreReason ? { ignoreReason: exRow.ignoreReason, changeReason: "underlying data updated" } : null);
+                  if (item.category === "proactive" && exRow.status === "accepted") {
+                    const prevAckAt = oldSnap.actionedAt || oldSnap.resolvedAt || exRow.lastSeen || "";
+                    const prevAckBy = oldSnap.actionedByName || oldSnap.actionedByEmail || "";
+                    const rawReason = revivalChanges.length > 0 ? revivalChanges.join("; ") : "Underlying figures changed";
+                    const changeReason = rawReason.charAt(0).toUpperCase() + rawReason.slice(1);
+                    alertForSnapshot.previousAckInfo = {
+                      acknowledgedAt: prevAckAt,
+                      acknowledgedBy: prevAckBy,
+                      changeReason,
+                    };
+                  }
                   await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
                     ...exRow,
                     _previousFingerprintHash: exRow.fingerprintHash,
@@ -4966,6 +5039,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
               }
               if (oldSnap.taskNote && !/^Snoozed\s*\(/i.test(String(oldSnap.taskNote))) {
                 snapshotToSave.taskNote = oldSnap.taskNote;
+              }
+              if (oldSnap.previousAckInfo && !snapshotToSave.previousAckInfo) {
+                snapshotToSave.previousAckInfo = oldSnap.previousAckInfo;
               }
 
               // Check if a snoozed alert ("task") has reached its snooze expiry time (or has no snooze date)

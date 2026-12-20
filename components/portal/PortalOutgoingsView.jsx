@@ -3005,29 +3005,32 @@ export default function PortalOutgoingsView({
     async ({ contractor, periodYm, monthLabel, existingBlocks, bills, mode = "add" }) => {
       if (isPlacingBill) return;
       setIsPlacingBill(true);
-      const res = await executeMonthlyContractorBillPlacement({
-        clientId,
-        clientName,
-        contractor,
-        periodYm,
-        existingBlocks,
-        bills,
-        mode,
-        appGlobals,
-        triageCtx,
-        isSysAdmin,
-      });
-      setIsPlacingBill(false);
-      if (res?.success) {
-        setVendorMismatchPrompt(null);
-        setContractorReplacePrompt(null);
-        const placedIds = new Set(bills.map((b) => b.id));
-        setSelectedContractorBillKeys((prev) => {
-          const next = new Set(prev);
-          for (const id of placedIds) next.delete(id);
-          return next;
+      try {
+        const res = await executeMonthlyContractorBillPlacement({
+          clientId,
+          clientName,
+          contractor,
+          periodYm,
+          existingBlocks,
+          bills,
+          mode,
+          appGlobals,
+          triageCtx,
+          isSysAdmin,
         });
-        await Promise.all([onRefresh?.(), onRefreshDirectCosts?.()]);
+        if (res?.success) {
+          await Promise.all([onRefresh?.(), onRefreshDirectCosts?.()]);
+          setVendorMismatchPrompt(null);
+          setContractorReplacePrompt(null);
+          const placedIds = new Set(bills.map((b) => b.id));
+          setSelectedContractorBillKeys((prev) => {
+            const next = new Set(prev);
+            for (const id of placedIds) next.delete(id);
+            return next;
+          });
+        }
+      } finally {
+        setIsPlacingBill(false);
       }
     },
     [isPlacingBill, clientId, clientName, appGlobals, triageCtx, isSysAdmin, onRefresh, onRefreshDirectCosts]

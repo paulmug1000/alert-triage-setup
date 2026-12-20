@@ -124,7 +124,7 @@ export default function AlertSelectionView({
     acceptError, setAcceptError, selectAlert, resolvedNoActionFlags, setResolvedNoActionFlags,
     setClientsWithFlags, sessionId, autoClearFlags, handlePostClear, noActionAnalysis,
     noActionAnalysisLoading, analyzeNoActionFlag, setProcessedAlerts, allNoActionResolved,
-    loadProactiveAlerts, isLoading, selectingClient, markProactiveAlertDismissed
+    loadProactiveAlerts, isLoading, selectingClient, markProactiveAlertDismissed, unmarkProactiveAlertDismissed
   } = useTriage();
 
   const resolvedNoActionFlagsRef = React.useRef(resolvedNoActionFlags);
@@ -475,6 +475,62 @@ export default function AlertSelectionView({
     const alertData = proactiveAlerts.find(a => a.alertKey === alertKey || (rowIndex != null && a.rowIndex === rowIndex)) || null;
     markProactiveAlertDismissed?.(alertData || alertKey, rowIndex);
 
+    const matchesTargetAlert = (a) => {
+      if (rowIndex != null && a.rowIndex != null) return a.rowIndex === rowIndex;
+      if (alertKey && a.alertKey) return a.alertKey === alertKey;
+      return false;
+    };
+
+    const syncProactiveCountsAndCache = (list) => {
+      const counts = {};
+      list.forEach(a => {
+        const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
+        if (cName) counts[cName] = (counts[cName] || 0) + 1;
+      });
+      setProactiveCountsByClient(counts);
+      try {
+        localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(list));
+      } catch { }
+    };
+
+    let ackFailed = false;
+    let ackSucceeded = false;
+    let removedFromList = false;
+    let pendingPostClear = false;
+
+    const triggerPostClearIfReady = () => {
+      if (!selectedClient || ackFailed) return;
+      setProactiveAlerts(curr => {
+        const remainingClientProactive = curr.filter(a => a.clientName === selectedClient?.clientName && !matchesTargetAlert(a));
+        const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
+        if (clientAlerts.length === 0 && infoDone && remainingClientProactive.length === 0) {
+          handlePostClear([], resolvedNoActionFlagsRef.current);
+        }
+        return curr;
+      });
+    };
+
+    const removeTimer = setTimeout(() => {
+      if (ackFailed) return;
+      removedFromList = true;
+      setExitingAlertKeys(prev => {
+        const next = new Set(prev);
+        next.delete(activeKey);
+        return next;
+      });
+
+      setProactiveAlerts(prev => {
+        const remaining = prev.filter(a => !matchesTargetAlert(a));
+        syncProactiveCountsAndCache(remaining);
+        return remaining;
+      });
+
+      if (ackSucceeded && pendingPostClear) {
+        pendingPostClear = false;
+        triggerPostClearIfReady();
+      }
+    }, 320);
+
     fetch("/api/triage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -490,66 +546,55 @@ export default function AlertSelectionView({
         alertData,
       }),
     }).then(async res => {
-      const data = await res.json();
-      if (!data.success) {
-        console.error(`❌ acknowledge_proactive_alert failed: ${data.error}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Could not acknowledge alert. Please try again.");
+      }
+      ackSucceeded = true;
+
+      if (sessionId) {
+        const alertIdsToRemove = [
+          alertKey,
+          alertData?.alertKey,
+          alertData?.legacyAlertKey,
+          alertData?.metadata?.legacyAlertKey,
+          alertData?.fingerprintHash,
+          rowIndex != null ? String(rowIndex) : null,
+        ].filter(Boolean);
+        fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "remove_alert", sessionId, alertIds: alertIdsToRemove }),
+        }).catch(() => { });
+      }
+
+      if (removedFromList) {
+        triggerPostClearIfReady();
+      } else {
+        pendingPostClear = true;
       }
     }).catch(err => {
-      console.error("Failed to acknowledge proactive alert in background:", err);
-    });
-
-    if (sessionId) {
-      const alertIdsToRemove = [
-        alertKey,
-        alertData?.alertKey,
-        alertData?.legacyAlertKey,
-        alertData?.metadata?.legacyAlertKey,
-        alertData?.fingerprintHash,
-        rowIndex != null ? String(rowIndex) : null,
-      ].filter(Boolean);
-      fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "remove_alert", sessionId, alertIds: alertIdsToRemove }),
-      }).catch(() => { });
-    }
-
-    setTimeout(() => {
+      ackFailed = true;
+      clearTimeout(removeTimer);
+      unmarkProactiveAlertDismissed?.(alertData || alertKey, rowIndex);
       setExitingAlertKeys(prev => {
         const next = new Set(prev);
         next.delete(activeKey);
         return next;
       });
-
-      setProactiveAlerts(prev => {
-        const remaining = prev.filter(a => {
-          if (rowIndex != null && a.rowIndex != null) {
-            return a.rowIndex !== rowIndex;
-          }
-          if (alertKey && a.alertKey) {
-            return a.alertKey !== alertKey;
-          }
-          return true;
+      if (alertData) {
+        setProactiveAlerts(prev => {
+          const alreadyPresent = prev.some(a => matchesTargetAlert(a));
+          const restored = alreadyPresent ? prev : [alertData, ...prev];
+          syncProactiveCountsAndCache(restored);
+          return restored;
         });
-        const counts = {};
-        remaining.forEach(a => {
-          const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
-          if (cName) counts[cName] = (counts[cName] || 0) + 1;
-        });
-        setProactiveCountsByClient(counts);
-        try {
-          localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
-        } catch { }
-
-        const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
-        const remainingProactiveCount = remainingClientProactive.length;
-        const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
-        if (selectedClient && clientAlerts.length === 0 && infoDone && remainingProactiveCount === 0) {
-          handlePostClear([], resolvedNoActionFlags);
-        }
-        return remaining;
-      });
-    }, 320);
+      }
+      const rawMsg = err?.message || "Could not acknowledge alert. Please try again.";
+      const displayMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
+      toast.error(displayMsg);
+      console.error("Failed to acknowledge proactive alert:", err);
+    });
   };
 
   /** Optimistically removes a resolved/deleted proactive alert and syncs counts and local cache. */
@@ -1852,12 +1897,25 @@ export default function AlertSelectionView({
       alerts.forEach(a => markProactiveAlertDismissed?.(a, a.rowIndex));
       setExitingAlertKeys(prev => new Set([...prev, ...activeKeys]));
 
-      fetch("/api/triage", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "bulk_acknowledge_proactive_alerts", alertKeys, alerts, ...(selectedClient?.clientId ? { clientId: selectedClient.clientId } : {}), clientName: selectedClient?.clientName, sessionId }),
-      }).then(res => res.json()).catch(err => console.error("Failed to bulk acknowledge proactive alerts:", err));
-
-      await new Promise(r => setTimeout(r, 320));
+      const [res] = await Promise.all([
+        fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "bulk_acknowledge_proactive_alerts",
+            alertKeys,
+            alerts,
+            ...(selectedClient?.clientId ? { clientId: selectedClient.clientId } : {}),
+            clientName: selectedClient?.clientName,
+            sessionId,
+          }),
+        }),
+        new Promise(r => setTimeout(r, 320)),
+      ]);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Could not acknowledge selected alerts. Please try again.");
+      }
 
       setExitingAlertKeys(prev => {
         const next = new Set(prev);
@@ -1890,6 +1948,15 @@ export default function AlertSelectionView({
       setProactiveBulkSelected(new Set());
       setProactiveBulkMode(false);
     } catch (err) {
+      alerts.forEach(a => unmarkProactiveAlertDismissed?.(a, a.rowIndex));
+      setExitingAlertKeys(prev => {
+        const next = new Set(prev);
+        activeKeys.forEach(k => next.delete(k));
+        return next;
+      });
+      const rawMsg = err?.message || "Could not acknowledge selected alerts. Please try again.";
+      const displayMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
+      toast.error(displayMsg);
       console.error("Failed to bulk acknowledge:", err);
     } finally {
       setProactiveBulkSubmitting(false);
@@ -5067,6 +5134,33 @@ export default function AlertSelectionView({
                                         )}
                                       </div>
                                     )}
+
+                                    {(() => {
+                                      const prevAck = alert.previousAckInfo || m.previousAckInfo;
+                                      if (!prevAck || (!prevAck.changeReason && !prevAck.acknowledgedAt)) return null;
+                                      const ackWhen = prevAck.acknowledgedAt ? formatSeenTimestamp(prevAck.acknowledgedAt) : "";
+                                      const ackWho = prevAck.acknowledgedBy ? ` by ${prevAck.acknowledgedBy}` : "";
+                                      const rawReason = prevAck.changeReason || "Underlying figures changed";
+                                      const cleanReason = isAdmin ? rawReason : sanitizeSpreadsheetTerms(stripRowInfo(rawReason));
+                                      return (
+                                        <div style={{
+                                          marginTop: "6px",
+                                          marginBottom: "4px",
+                                          padding: "6px 10px",
+                                          borderRadius: "6px",
+                                          background: "#fffbeb",
+                                          border: "1px solid #fde68a",
+                                          color: "#92400e",
+                                          fontSize: "11.5px",
+                                          lineHeight: "1.4",
+                                        }}>
+                                          <strong>Previously acknowledged</strong>
+                                          {ackWhen || ackWho ? ` (${ackWhen}${ackWho})` : ""}
+                                          {" — re-raised: "}
+                                          {cleanReason}
+                                        </div>
+                                      );
+                                    })()}
 
                                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginTop: "6px" }}>
                                       <div style={{ fontSize: "11px", color: "#888" }}>

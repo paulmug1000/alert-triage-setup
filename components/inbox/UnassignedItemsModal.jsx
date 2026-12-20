@@ -152,6 +152,7 @@ export default function UnassignedItemsModal({
   const [contractorDestMode, setContractorDestMode] = useState("monthly"); // "monthly" | "job"
   const [pendingPreselectedJob, setPendingPreselectedJob] = useState(null);
   const [jobWorkspaceChildOpen, setJobWorkspaceChildOpen] = useState(false);
+  const [jobWorkspaceSaving, setJobWorkspaceSaving] = useState(false);
 
   // Inline monthly contractor workspace state
   const [contractorSearch, setContractorSearch] = useState("");
@@ -188,6 +189,7 @@ export default function UnassignedItemsModal({
       setContractorDestMode("monthly");
       setPendingPreselectedJob(null);
       setJobWorkspaceChildOpen(false);
+      setJobWorkspaceSaving(false);
       setContractorSearch("");
       setSelectedContractorId("");
       setSelectedYm("");
@@ -235,8 +237,9 @@ export default function UnassignedItemsModal({
     });
   }, [isOpen, items]);
 
+  const isBusySaving = Boolean(isPlacing || jobWorkspaceSaving);
   const hasChildModal = Boolean(jobWorkspaceChildOpen || addModalOpen || mismatchPrompt || replacePrompt || ignoreConfirmOpen);
-  useModalEscape(Boolean(isOpen && !hasChildModal), () => !isPlacing && !ignoreSubmitting && onClose?.(), {
+  useModalEscape(Boolean(isOpen && !hasChildModal), () => !isBusySaving && !ignoreSubmitting && onClose?.(), {
     priority: MODAL_ESCAPE_PRIORITY.MODAL,
   });
   useModalEscape(Boolean(isOpen && ignoreConfirmOpen), () => !ignoreSubmitting && setIgnoreConfirmOpen(false), {
@@ -398,25 +401,28 @@ export default function UnassignedItemsModal({
     async ({ contractor, periodYm, existingBlocks, mode = "add" }) => {
       if (isPlacing || selectedItems.length === 0) return;
       setIsPlacing(true);
-      const res = await executeMonthlyContractorBillPlacement({
-        clientId,
-        clientName,
-        contractor,
-        periodYm,
-        existingBlocks,
-        bills: selectedItems,
-        mode,
-        appGlobals,
-        triageCtx,
-        isSysAdmin,
-      });
-      setIsPlacing(false);
-      if (res?.success) {
-        setMismatchPrompt(null);
-        setReplacePrompt(null);
-        setSelectedKeys(new Set());
-        if (isMobile) setMobileStep("inbox");
-        await onMutated?.();
+      try {
+        const res = await executeMonthlyContractorBillPlacement({
+          clientId,
+          clientName,
+          contractor,
+          periodYm,
+          existingBlocks,
+          bills: selectedItems,
+          mode,
+          appGlobals,
+          triageCtx,
+          isSysAdmin,
+        });
+        if (res?.success) {
+          await onMutated?.();
+          setMismatchPrompt(null);
+          setReplacePrompt(null);
+          setSelectedKeys(new Set());
+          if (isMobile) setMobileStep("inbox");
+        }
+      } finally {
+        setIsPlacing(false);
       }
     },
     [isPlacing, selectedItems, clientId, clientName, appGlobals, triageCtx, isSysAdmin, isMobile, onMutated]
@@ -531,15 +537,15 @@ export default function UnassignedItemsModal({
         throw new Error(json?.error || "Failed to ignore selected items.");
       }
 
+      if (clientId) {
+        appGlobals?.invalidateCachedClientData?.(clientId);
+      }
+      await onMutated?.();
       setIgnoreConfirmOpen(false);
       setIgnoreReasonInput("");
       setSelectedKeys(new Set());
       setPendingPreselectedJob(null);
       if (isMobile) setMobileStep("inbox");
-      if (clientId) {
-        appGlobals?.invalidateCachedClientData?.(clientId);
-      }
-      await onMutated?.();
     } catch (err) {
       setIgnoreError(err?.message || "Failed to ignore selected items.");
     } finally {
@@ -1295,8 +1301,14 @@ export default function UnassignedItemsModal({
             gap: "6px",
           }}
         >
-          {isPlacing && <Spinner size={12} color="#ffffff" />}
-          <span>{`Assign ${selectedItems.length > 0 ? selectedItems.length : ""} ${selectedItems.length === 1 ? "bill" : selectedItems.length > 1 ? "bills" : ""} to contractor`.replace(/\s+/g, " ")}</span>
+          {isPlacing ? (
+            <>
+              <Spinner size={13} color="#ffffff" />
+              <span>Saving...</span>
+            </>
+          ) : (
+            <span>{`Assign ${selectedItems.length > 0 ? selectedItems.length : ""} ${selectedItems.length === 1 ? "bill" : selectedItems.length > 1 ? "bills" : ""} to contractor`.replace(/\s+/g, " ")}</span>
+          )}
         </button>
       </div>
     </div>
@@ -1308,7 +1320,7 @@ export default function UnassignedItemsModal({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        onClick={() => !hasChildModal && !isPlacing && onClose?.()}
+        onClick={() => !hasChildModal && !isBusySaving && onClose?.()}
         style={{
           position: "fixed",
           top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
@@ -1431,7 +1443,8 @@ export default function UnassignedItemsModal({
 
             <button
               type="button"
-              onClick={() => onClose?.()}
+              disabled={isBusySaving}
+              onClick={() => !isBusySaving && onClose?.()}
               aria-label="Close modal"
               style={{
                 width: isMobile ? "38px" : "30px",
@@ -1446,12 +1459,42 @@ export default function UnassignedItemsModal({
                 alignItems: "center",
                 justifyContent: "center",
                 flexShrink: 0,
-                cursor: "pointer",
+                cursor: isBusySaving ? "not-allowed" : "pointer",
+                opacity: isBusySaving ? 0.55 : 1,
               }}
             >
               ✕
             </button>
           </div>
+
+          {isBusySaving && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="unassigned-modal-saving-banner"
+              style={{
+                padding: "8px 16px",
+                background: "#0047AB",
+                color: "#ffffff",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: "8px",
+                fontSize: "12.5px",
+                fontWeight: 700,
+                flexShrink: 0,
+              }}
+            >
+              <Spinner size={13} color="#ffffff" />
+              <span>
+                {isInvoice
+                  ? "Saving invoice assignment..."
+                  : domain === "passthrough"
+                    ? "Saving pass-through cost assignment..."
+                    : "Saving contractor cost assignment..."}
+              </span>
+            </div>
+          )}
 
           {/* Empty / loading states */}
           {activeTab === "ignored" ? (
@@ -1659,6 +1702,7 @@ export default function UnassignedItemsModal({
                     thousandsSeparator={thousandsSeparator}
                     isSysAdmin={isSysAdmin}
                     onChildModalChange={setJobWorkspaceChildOpen}
+                    onSavingChange={setJobWorkspaceSaving}
                     onMutated={onMutated}
                     onAssigned={async () => {
                       setPendingPreselectedJob(null);
@@ -1694,6 +1738,7 @@ export default function UnassignedItemsModal({
                   thousandsSeparator={thousandsSeparator}
                   isSysAdmin={isSysAdmin}
                   onChildModalChange={setJobWorkspaceChildOpen}
+                  onSavingChange={setJobWorkspaceSaving}
                   onMutated={onMutated}
                   onAssigned={async () => {
                     setPendingPreselectedJob(null);

@@ -82,6 +82,27 @@ export function useTriageEngine({
     }
   }, []);
 
+  const unmarkProactiveAlertDismissed = useCallback((alertOrKey, rowIndex = null) => {
+    const set = dismissedProactiveKeysRef.current;
+    if (!alertOrKey && rowIndex == null) return;
+    if (typeof alertOrKey === "string") {
+      if (alertOrKey) set.delete(`k:${alertOrKey}`);
+      if (rowIndex != null) set.delete(`row:${rowIndex}`);
+      return;
+    }
+    const obj = alertOrKey || {};
+    if (obj.alertKey) set.delete(`k:${obj.alertKey}`);
+    const leg = obj.legacyAlertKey || obj.metadata?.legacyAlertKey;
+    if (leg) set.delete(`lk:${leg}`);
+    if (obj.fingerprintHash) set.delete(`fp:${obj.fingerprintHash}`);
+    const rIdx = obj.rowIndex ?? rowIndex;
+    if (rIdx != null) {
+      const cName = obj.clientName || obj.metadata?.endClientName || obj.metadata?.clientName || "";
+      if (cName) set.delete(`row:${cName}:::${rIdx}`);
+      set.delete(`row:${rIdx}`);
+    }
+  }, []);
+
   const isProactiveAlertDismissed = useCallback((alert) => {
     const set = dismissedProactiveKeysRef.current;
     if (!alert || set.size === 0) return false;
@@ -1599,6 +1620,7 @@ export function useTriageEngine({
     allNoActionResolved, autoClearFlags, handlePostClear, groupedAlerts, liveAlertCount,
     computeAlertCheckCount, analyzeNoActionFlag, ignoreAlert, loadProactiveAlerts, checkExistingTask,
     markProactiveAlertDismissed,
+    unmarkProactiveAlertDismissed,
     setScreen, isLoading, existingTaskBanner, setExistingTaskBanner
   };
 }

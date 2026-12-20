@@ -4,6 +4,7 @@ import { useModalEscape } from "../../hooks/useModalEscape";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
+import { toast } from "../../utils/toastManager";
 import PlaceholderPill, { generatePlaceholderInvoiceRef, isAutoPlaceholder } from "../PlaceholderPill";
 import PlaceholderChoiceModal from "../PlaceholderChoiceModal";
 import InvoicesNewJobModal from "../InvoicesNewJobModal";
@@ -473,6 +474,7 @@ export default function PortalInvoiceDetailModal({
     setActionBusy(true);
     setActionError("");
     setOverrunPrompt(null);
+    toast.loading("Saving invoice assignment...", { id: "inv-detail-assign" });
 
     try {
       const targetPayload = {
@@ -590,12 +592,16 @@ export default function PortalInvoiceDetailModal({
         }
       }
 
+      await onMutated?.();
+      const successMsg = pickerMode === "move" ? "Invoice moved to job." : "Invoice assigned to job.";
       setPickerMode(null);
       setPickerSourceJob(null);
-      setActionSuccess(pickerMode === "move" ? "Invoice moved to job." : "Invoice assigned to job.");
-      await onMutated?.();
+      setActionSuccess(successMsg);
+      toast.success(successMsg, { id: "inv-detail-assign", duration: 2800 });
     } catch (err) {
-      setActionError(sanitizeSpreadsheetTerms(err?.message || "Failed to update job assignment."));
+      const cleanMsg = sanitizeSpreadsheetTerms(err?.message || "Failed to update job assignment.");
+      setActionError(cleanMsg);
+      toast.error(cleanMsg, { id: "inv-detail-assign" });
     } finally {
       setActionBusy(false);
     }
@@ -1552,6 +1558,28 @@ export default function PortalInvoiceDetailModal({
                   Cancel
                 </button>
               </div>
+
+              {actionBusy && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    padding: "8px 12px",
+                    borderRadius: "6px",
+                    background: "#eff6ff",
+                    border: "1px solid #bfdbfe",
+                    color: "#0047AB",
+                    fontSize: "12.5px",
+                    fontWeight: 700,
+                  }}
+                >
+                  <Spinner size={13} color="#0047AB" />
+                  <span>Saving...</span>
+                </div>
+              )}
 
               {overrunPrompt ? (
                 <div

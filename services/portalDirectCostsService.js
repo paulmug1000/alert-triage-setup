@@ -204,6 +204,10 @@ function normalizeAccountingDirectCostDbRow(rec, accountingTool = "", baseCurren
     nativeGrossAmount,
     lineSummary,
     lineCount: bdLines.length,
+    hasAttachment: Boolean(
+      bd.hasAttachment ||
+      (Array.isArray(bd.attachments) && bd.attachments.length > 0)
+    ),
     isCreditNote,
   };
 }
@@ -641,6 +645,49 @@ export async function buildPortalDirectCostsPayload({
     outgoingsAppIdSet = extracted.outgoingsAppIdSet;
     monthlyContractors = extracted.monthlyContractors;
     availableContractorMonths = extracted.availableContractorMonths;
+
+    // Enrich placed monthly contractor blocks with synced accounting bill metadata for expandable month details
+    if (accountingDirectCosts.length > 0 && monthlyContractors.length > 0) {
+      const acctByAppIdKey = new Map();
+      for (const acct of accountingDirectCosts) {
+        const key = normalizeDirectCostAppIdKey(acct?.externalId || acct?.appId);
+        if (key && !acctByAppIdKey.has(key)) {
+          acctByAppIdKey.set(key, acct);
+        }
+      }
+      if (acctByAppIdKey.size > 0) {
+        monthlyContractors = monthlyContractors.map((c) => {
+          const blocksByYm = c?.blocksByYm;
+          if (!blocksByYm || typeof blocksByYm !== "object") return c;
+          let changed = false;
+          const nextBlocksByYm = Object.create(null);
+          for (const [ym, blks] of Object.entries(blocksByYm)) {
+            if (!Array.isArray(blks) || blks.length === 0) {
+              nextBlocksByYm[ym] = blks;
+              continue;
+            }
+            nextBlocksByYm[ym] = blks.map((b) => {
+              const key = normalizeDirectCostAppIdKey(b?.appId);
+              const acct = key ? acctByAppIdKey.get(key) : null;
+              if (!acct) return b;
+              changed = true;
+              return {
+                ...b,
+                supplier: String(acct.supplierName || b?.supplier || "").trim(),
+                reference: String(acct.reference || b?.reference || "").trim(),
+                accountName: String(acct.accountName || b?.accountName || "").trim(),
+                vatAmount: Number.isFinite(Number(acct.vatAmountGbp)) ? Number(acct.vatAmountGbp) : null,
+                grossAmount: Number.isFinite(Number(acct.grossAmountGbp)) ? Number(acct.grossAmountGbp) : null,
+                dueDate: String(acct.dueDate || b?.dueDate || "").trim(),
+                currencyCode: String(acct.currencyCode || currencyCode || "GBP").trim(),
+                hasAttachment: Boolean(acct.hasAttachment),
+              };
+            });
+          }
+          return changed ? { ...c, blocksByYm: nextBlocksByYm } : c;
+        });
+      }
+    }
   } else if (sheets && clientSheetId) {
     const { buildPortalKeyDataPayload } = await import("../pages/api/portal/key-data.js");
     const kd = await buildPortalKeyDataPayload({ sheets, clientSheetId, clientName });

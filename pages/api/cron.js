@@ -21,6 +21,7 @@ import { compactAlertMemory } from "../../services/alertMemory";
 import { runScheduledSheetBridgeSweep } from "../../services/clientSheetBridgeService";
 import { checkAndNotifySystemHealth, collectAndPersistSystemIntegrityTelemetry } from "../../services/systemHealthWatchdog";
 import { collectAndPersistPhase9BurnInTelemetry, PHASE9_BURNIN_TELEMETRY_KEY } from "../../services/phase9BurnInWatchdogService";
+import { collectAndPersistAlertsBurnInTelemetry } from "../../services/alertsParityWatchdogService";
 import { syncAllExternalSheetLinks } from "../../services/externalSheetLinksService";
 import { getGlobalExecutionControls } from "../../services/globalExecutionControlsService";
 import { installApi500TelemetryHook } from "../../services/apiErrorTelemetryService";
@@ -64,6 +65,7 @@ const PIPELINE_SNAPSHOTS_STATE_KEY = "weekly_pipeline_snapshot_state";
 const CASHFLOW_SNAPSHOTS_INFLIGHT_KEY = "pulse:cron:cashflow_snapshots_inflight";
 const CASHFLOW_SNAPSHOTS_STATE_KEY = "monthly_cashflow_snapshot_state";
 const DEMO_REFRESH_INFLIGHT_KEY = "pulse:cron:demo_refresh_inflight";
+const ALERTS_BURNIN_CRON_LAST_KEY = "pulse:cron:alerts_burnin_last";
 
 export default async function handler(req, res) {
   installApi500TelemetryHook(req, res);
@@ -174,6 +176,28 @@ export default async function handler(req, res) {
   const onlyDemoRefresh = Boolean(
     req.body?.onlyDemoRefresh === true || req.query?.onlyDemoRefresh === "true"
   );
+  const onlyAlertsParity = Boolean(
+    req.body?.onlyAlertsParity === true || req.query?.onlyAlertsParity === "true"
+  );
+
+  if (onlyAlertsParity) {
+    const isolatedAlertsParityTask = (async () => {
+      try {
+        const resAlerts = await collectAndPersistAlertsBurnInTelemetry({ triggerSource: "cron_isolated" });
+        await ensureRedisConnected().catch(() => { });
+        if (redisClient?.isOpen) {
+          await redisClient.set(ALERTS_BURNIN_CRON_LAST_KEY, new Date().toISOString(), { EX: 72000 }).catch(() => { });
+        }
+        console.log(
+          `CRON (isolated): Alerts shadow burn-in skipped=${Boolean(resAlerts?.skipped)} cleanDays=${resAlerts?.consecutiveCleanDays || 0}/${resAlerts?.requiredCleanDays || 21} shadowClients=${resAlerts?.shadowClientsChecked || 0} mismatches=${resAlerts?.mismatchClientsCount || 0}.`
+        );
+      } catch (apErr) {
+        console.warn("⚠️ CRON (isolated alerts parity) warning:", apErr?.message || apErr);
+      }
+    })();
+    waitUntil(isolatedAlertsParityTask);
+    return;
+  }
 
   if (onlyParityMonitor) {
     const isolatedParityTask = (async () => {
@@ -1483,6 +1507,27 @@ export default async function handler(req, res) {
         }
       } catch (parityErr) {
         console.warn("⚠️ CRON: Non-fatal error in hourly parity monitor:", parityErr.message);
+      }
+
+      try {
+        let shouldRunAlertsBurnIn = false;
+        if (redisClient?.isOpen) {
+          const lastAlertsIso = await redisClient.get(ALERTS_BURNIN_CRON_LAST_KEY).catch(() => null);
+          shouldRunAlertsBurnIn = !lastAlertsIso;
+        }
+        if (shouldRunAlertsBurnIn) {
+          const resAlerts = await collectAndPersistAlertsBurnInTelemetry({ triggerSource: "cron_housekeeping" });
+          if (redisClient?.isOpen && !resAlerts?.skipped) {
+            await redisClient.set(ALERTS_BURNIN_CRON_LAST_KEY, new Date().toISOString(), { EX: 72000 }).catch(() => { });
+          }
+          if (!resAlerts?.skipped) {
+            console.log(
+              `CRON: Alerts shadow burn-in cleanDays=${resAlerts.consecutiveCleanDays}/${resAlerts.requiredCleanDays} shadowClients=${resAlerts.shadowClientsChecked} mismatches=${resAlerts.mismatchClientsCount}.`
+            );
+          }
+        }
+      } catch (abErr) {
+        console.warn("⚠️ CRON: Non-fatal error in alerts burn-in telemetry:", abErr?.message || abErr);
       }
 
       console.log(`✅ CRON: Pipeline complete`);

@@ -383,6 +383,7 @@ async function renameKeyedTenantTables_({
     "pulse_pipeline_snapshots",
     "pulse_pipeline_snapshot_items",
     "pulse_ye_journal_treatments",
+    "pulse_alerts",
     "pulse_ignored_accounting_items",
   ]) {
     const isOptionalTbl = table !== "sync_schedules";

@@ -125,6 +125,19 @@ async function upsertScopedAlertMemoryAccepted_({
       dataSnapshot: snapStr,
     });
   }
+  scheduleWaitUntil_(async () => {
+    const { mirrorAcceptedAlertToPulseAlerts } = await import("./relationalAlertsService.js");
+    await mirrorAcceptedAlertToPulseAlerts({
+      alert,
+      fingerprintHash: fp,
+      alertType: alertType || "",
+      clientName: alert?.clientName || "",
+      summary: alertSummary || "",
+      actionKind: "actioned",
+      actionTaken: actionTaken || "Applied option",
+      sessionUser: callerUser,
+    });
+  }, 0);
 }
 
 // Apply bold + italic formatting to a range of cells via batchUpdate

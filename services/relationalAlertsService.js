@@ -1,0 +1,1270 @@
+/**
+ * ============================================================================
+ * RELATIONAL PULSE ALERTS SERVICE (`services/relationalAlertsService.js`)
+ * ============================================================================
+ * Manages the entity-native `public.pulse_alerts` lifecycle:
+ *   1. Per-client entity lookup preloading (`loadClientAlertEntityLookups`)
+ *      with 1000-row pagination for deterministic FK binding and rename/cut-paste
+ *      re-binding on live paired Client Google Sheets.
+ *   2. Uncapped relational proactive supplement
+ *      (`evaluateUncappedRelationalProactiveAdditions`) capturing alerts on
+ *      overflow employees (>50) and >3-FY horizons (`beyond_legacy_grid_cap`).
+ *   3. Verbatim sweep state machine reconciler (`reconcileClientPulseAlerts`)
+ *      matching legacy `triageSweepService.js` transitions while storing one
+ *      canonical row per `(client_id, alert_type, subject_key)`.
+ *   4. Best-effort dual-write mutation mirrors for ignore, unignore, accept,
+ *      snooze/task lifecycle, and unassigned-item reopen.
+ *   5. Per-tenant `alerts_exec_mode` getter/setter with 21-day burn-in gate.
+ *
+ * Pre-`0061` safe: every DB call checks `checkPulseAlertsSchemaStatus(sb)` and
+ * degrades cleanly with `{ skipped: true, reason: "schema_not_ready" }`.
+ *
+ * Strictly server-only (`AGENTS.md` Rules 13, 15, 17, 18).
+ * Zero circular static imports from triageEngine/workspaces/retainers/proactiveChecks.
+ * ============================================================================
+ */
+
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { checkPulseAlertsSchemaStatus } from "./pulseAlertsSchemaStatus.js";
+import {
+  ALERTS_SHADOW_BURNIN_REQUIRED_DAYS,
+  VALID_ALERTS_EXEC_MODES,
+  deriveAlertSubjectAndCondition,
+} from "./relationalAlertsIdentityService.js";
+import { matchesClientName } from "../utils/helpers.js";
+
+if (typeof window !== "undefined") {
+  throw new Error(
+    "SECURITY VIOLATION: services/relationalAlertsService.js must never run in browser code."
+  );
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normStr_(val) {
+  return String(val ?? "").replace(/^'/, "").trim().toLowerCase();
+}
+
+function normRef_(val) {
+  return normStr_(val).replace(/^#/, "");
+}
+
+function safeJsonParse_(raw, fallback = {}) {
+  if (!raw) return fallback;
+  if (typeof raw === "object") return raw;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function toIsoOrNull_(val) {
+  if (!val) return null;
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? null : val.toISOString();
+  }
+  const s = String(val).trim();
+  if (!s) return null;
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+export function mapLegacyStatusToPulseAlertStatus(legacyStatus) {
+  const s = String(legacyStatus || "").trim().toLowerCase();
+  if (s === "cached" || s === "active") return "active";
+  if (s === "task" || s === "snoozed") return "snoozed";
+  if (s === "task_resolved" || s === "snoozed_resolved") return "snoozed_resolved";
+  if (s === "pending_automation") return "pending_automation";
+  if (s === "ignored") return "ignored";
+  if (s === "accepted") return "accepted";
+  if (s === "auto_resolved" || s === "superseded") return "auto_resolved";
+  return "active";
+}
+
+export function mapPulseAlertStatusToLegacyStatus(pulseStatus) {
+  const s = String(pulseStatus || "").trim().toLowerCase();
+  if (s === "active") return "cached";
+  if (s === "snoozed") return "task";
+  if (s === "snoozed_resolved") return "task_resolved";
+  if (s === "pending_automation") return "pending_automation";
+  if (s === "ignored") return "ignored";
+  if (s === "accepted") return "accepted";
+  if (s === "auto_resolved") return "auto_resolved";
+  return "cached";
+}
+
+export function getClientAlertsExecMode(clientRowOrCtx) {
+  const raw = String(
+    clientRowOrCtx?.alerts_exec_mode ||
+    clientRowOrCtx?.alertsExecMode ||
+    clientRowOrCtx?.metadata?.alerts_exec_mode ||
+    "legacy"
+  ).trim().toLowerCase();
+  return VALID_ALERTS_EXEC_MODES.includes(raw) ? raw : "legacy";
+}
+
+/**
+ * Resolves a client row (`{ id, client_name, metadata }`) without selecting
+ * `alerts_exec_mode` unless Migration `0061` is confirmed ready.
+ */
+async function resolveClientRow_(sb, { clientId = null, clientName = "" } = {}) {
+  if (!sb) return null;
+  if (clientId && UUID_RE.test(String(clientId))) {
+    const { data } = await sb
+      .from("clients")
+      .select("id, client_name, metadata")
+      .eq("id", clientId)
+      .maybeSingle();
+    if (data?.id) return data;
+  }
+  const cleanName = String(clientName || "").trim();
+  if (!cleanName) return null;
+  const { data } = await sb
+    .from("clients")
+    .select("id, client_name, metadata")
+    .eq("client_name", cleanName)
+    .maybeSingle();
+  return data?.id ? data : null;
+}
+
+/**
+ * Loads lightweight per-client FK lookup maps via paginated SQL selects.
+ * Used during backfill, sweep shadow reconciliation, and dual-write mirroring.
+ */
+export async function loadClientAlertEntityLookups(sb, clientId) {
+  const empty = {
+    accInvByNumber: new Map(),
+    jobInvByRef: new Map(),
+    accDirByExtId: new Map(),
+    jobExpByExtId: new Map(),
+    contrByExtId: new Map(),
+    jobByCode: new Map(),
+    jobByName: new Map(),
+    jobByRow: new Map(),
+    empByName: new Map(),
+    outgByName: new Map(),
+    crmByExtId: new Map(),
+  };
+  if (!sb || !clientId || !UUID_RE.test(String(clientId))) return empty;
+
+  const [
+    jobsRes,
+    jobInvsRes,
+    jobExpsRes,
+    outgsRes,
+    contrsRes,
+    empsRes,
+    accInvsRes,
+    accDirsRes,
+    crmRes,
+  ] = await Promise.all([
+    fetchAllPagedRows(() =>
+      sb
+        .from("pulse_jobs")
+        .select("id, tab_type, sheet_row_num, customer_name, job_name, project_code")
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows(() =>
+      sb
+        .from("pulse_job_invoices")
+        .select("id, invoice_ref")
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows(() =>
+      sb
+        .from("pulse_job_expenses")
+        .select("id, external_app_id")
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows(() =>
+      sb
+        .from("pulse_outgoing_items")
+        .select("id, name, sheet_row_num")
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows(() =>
+      sb
+        .from("pulse_contractor_entries")
+        .select("id, external_app_id")
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows(() =>
+      sb
+        .from("pulse_employees")
+        .select("id, employee_name, sheet_row_num")
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows(() =>
+      sb
+        .from("accounting_invoices")
+        .select("id, invoice_number, external_id")
+        .eq("client_id", clientId)
+        .eq("record_kind", "invoice")
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows(() =>
+      sb
+        .from("accounting_direct_costs")
+        .select("id, external_id")
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows(() =>
+      sb
+        .from("crm_deals_raw")
+        .select("id, external_id, project_code")
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+    ),
+  ]);
+
+  for (const j of jobsRes?.data || []) {
+    const tab = normStr_(j.tab_type) === "pipeline" ? "pipeline" : "confirmed";
+    const code = normStr_(j.project_code);
+    const cust = normStr_(j.customer_name);
+    const name = normStr_(j.job_name);
+    if (code && !empty.jobByCode.has(`${tab}|${code}`)) {
+      empty.jobByCode.set(`${tab}|${code}`, j.id);
+    }
+    if (cust && name && !empty.jobByName.has(`${tab}|${cust}|${name}`)) {
+      empty.jobByName.set(`${tab}|${cust}|${name}`, j.id);
+    }
+    if (j.sheet_row_num != null) {
+      empty.jobByRow.set(`${tab}|${Number(j.sheet_row_num)}`, j.id);
+    }
+  }
+  for (const ji of jobInvsRes?.data || []) {
+    const r = normRef_(ji.invoice_ref);
+    if (r && !empty.jobInvByRef.has(r)) empty.jobInvByRef.set(r, ji.id);
+  }
+  for (const je of jobExpsRes?.data || []) {
+    const ext = normRef_(je.external_app_id);
+    if (ext && !empty.jobExpByExtId.has(ext)) empty.jobExpByExtId.set(ext, je.id);
+  }
+  for (const o of outgsRes?.data || []) {
+    const n = normStr_(o.name);
+    if (n && !empty.outgByName.has(n)) empty.outgByName.set(n, o.id);
+  }
+  for (const c of contrsRes?.data || []) {
+    const ext = normRef_(c.external_app_id);
+    if (ext && !empty.contrByExtId.has(ext)) empty.contrByExtId.set(ext, c.id);
+  }
+  for (const e of empsRes?.data || []) {
+    const n = normStr_(e.employee_name);
+    if (n && !empty.empByName.has(n)) empty.empByName.set(n, e.id);
+  }
+  for (const ai of accInvsRes?.data || []) {
+    const no = normRef_(ai.invoice_number);
+    const ext = normRef_(ai.external_id);
+    if (no && !empty.accInvByNumber.has(no)) empty.accInvByNumber.set(no, ai.id);
+    if (ext && !empty.accInvByNumber.has(ext)) empty.accInvByNumber.set(ext, ai.id);
+  }
+  for (const ad of accDirsRes?.data || []) {
+    const ext = normRef_(ad.external_id);
+    if (ext && !empty.accDirByExtId.has(ext)) empty.accDirByExtId.set(ext, ad.id);
+  }
+  for (const d of crmRes?.data || []) {
+    const ext = normStr_(d.external_id);
+    if (ext && !empty.crmByExtId.has(ext)) empty.crmByExtId.set(ext, d.id);
+  }
+
+  return empty;
+}
+
+/**
+ * Evaluates overflow employees (>50 / `sheet_row_num IS NULL`) that legacy
+ * fixed 50-slot sparse arrays cannot inspect, flagging them with
+ * `beyond_legacy_grid_cap: true` so shadow parity separates them cleanly.
+ */
+export async function evaluateUncappedRelationalProactiveAdditions(sb, { clientId, clientName }) {
+  if (!sb || !clientId) return [];
+  const additions = [];
+  try {
+    const { data: emps } = await fetchAllPagedRows(() =>
+      sb
+        .from("pulse_employees")
+        .select("id, sheet_row_num, employee_name, monthly_ym_forecasts, monthly_ym_overrides")
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+    );
+    const overflowEmps = (emps || []).filter(
+      (e) => e && (e.sheet_row_num == null || Number(e.sheet_row_num) > 53)
+    );
+    for (const emp of overflowEmps) {
+      const fMap = emp.monthly_ym_forecasts && typeof emp.monthly_ym_forecasts === "object"
+        ? emp.monthly_ym_forecasts
+        : {};
+      const oMap = emp.monthly_ym_overrides && typeof emp.monthly_ym_overrides === "object"
+        ? emp.monthly_ym_overrides
+        : {};
+      for (const [ym, val] of Object.entries(fMap)) {
+        if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+        const num = Number(val);
+        const hasActual = Object.prototype.hasOwnProperty.call(oMap, ym) &&
+          oMap[ym] !== null &&
+          oMap[ym] !== undefined &&
+          String(oMap[ym]).trim() !== "";
+        if (Number.isFinite(num) && Math.abs(num) > 0.01 && hasActual) {
+          additions.push({
+            clientName,
+            alertType: "salary_forecast_in_actual_month",
+            alertKey: `salary_forecast_in_actual_month|${clientName}|${emp.id}|${ym}`,
+            heading: `Payroll forecast present alongside actual for ${emp.employee_name || "Employee"} (${ym})`,
+            summary: `Payroll forecast present alongside actual for ${emp.employee_name || "Employee"} (${ym})`,
+            beyondLegacyGridCap: true,
+            metadata: {
+              employeeUuid: emp.id,
+              employeeName: emp.employee_name || "",
+              periodYm: ym,
+              monthLabel: ym,
+            },
+          });
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("[evaluateUncappedRelationalProactiveAdditions] warning:", err?.message || err);
+  }
+  return additions;
+}
+
+function appendHistoryEntry_(existingHistory, entry) {
+  const arr = Array.isArray(existingHistory) ? [...existingHistory] : [];
+  arr.push(entry);
+  return arr.length > 25 ? arr.slice(arr.length - 25) : arr;
+}
+
+function buildRowFromDerived_(derived, fields = {}) {
+  const nowIso = new Date().toISOString();
+  return {
+    client_id: derived.clientId,
+    client_name: derived.clientName,
+    category: derived.category,
+    alert_type: derived.alertType,
+    subject_key: derived.subjectKey,
+    condition_hash: derived.conditionHash,
+    handled_condition_hash: fields.handled_condition_hash ?? "",
+    legacy_fingerprint_hash: derived.legacyFingerprintHash || "",
+    legacy_alert_key: derived.legacyAlertKey || "",
+    status: fields.status || "active",
+    alert_summary: String(fields.alert_summary || "").slice(0, 1000),
+    ignore_reason: String(fields.ignore_reason || ""),
+    previous_ignore_reason: fields.previous_ignore_reason ?? null,
+    previous_ack_info: fields.previous_ack_info ?? null,
+    review_after_date: /^\d{4}-\d{2}-\d{2}$/.test(String(fields.review_after_date || "").trim())
+      ? String(fields.review_after_date).trim()
+      : "",
+    snoozed_until: fields.snoozed_until ?? null,
+    task_note: String(fields.task_note || ""),
+    further_notes: Array.isArray(fields.further_notes) ? fields.further_notes : [],
+    job_id: derived.entityFks.job_id,
+    secondary_job_id: derived.entityFks.secondary_job_id,
+    job_invoice_id: derived.entityFks.job_invoice_id,
+    job_expense_id: derived.entityFks.job_expense_id,
+    retainer_series_id: derived.entityFks.retainer_series_id,
+    retainer_period_id: derived.entityFks.retainer_period_id,
+    outgoing_item_id: derived.entityFks.outgoing_item_id,
+    contractor_entry_id: derived.entityFks.contractor_entry_id,
+    employee_id: derived.entityFks.employee_id,
+    accounting_invoice_id: derived.entityFks.accounting_invoice_id,
+    accounting_direct_cost_id: derived.entityFks.accounting_direct_cost_id,
+    crm_deal_id: derived.entityFks.crm_deal_id,
+    period_ym: derived.entityFks.period_ym || "",
+    beyond_legacy_grid_cap: Boolean(fields.beyond_legacy_grid_cap),
+    auto_resolved_reason: String(fields.auto_resolved_reason || ""),
+    was_accepted: Boolean(fields.was_accepted),
+    permanently_ignored_in_inbox: Boolean(fields.permanently_ignored_in_inbox),
+    payload: fields.payload && typeof fields.payload === "object" ? fields.payload : {},
+    history: Array.isArray(fields.history) ? fields.history : [],
+    first_seen_at: fields.first_seen_at || nowIso,
+    last_seen_at: fields.last_seen_at || nowIso,
+    last_rechecked_at: fields.last_rechecked_at || nowIso,
+    actioned_at: fields.actioned_at ?? null,
+    actioned_by_email: String(fields.actioned_by_email || ""),
+    actioned_by_name: String(fields.actioned_by_name || ""),
+    action_kind: String(fields.action_kind || ""),
+    action_taken: String(fields.action_taken || ""),
+  };
+}
+
+function evaluateTimestampNewer_(newTs, oldTs) {
+  if (!newTs) return false;
+  if (!oldTs) return true;
+  const nMs = Date.parse(String(newTs));
+  const oMs = Date.parse(String(oldTs));
+  if (Number.isFinite(nMs) && Number.isFinite(oMs)) return nMs > oMs;
+  return String(newTs).trim() !== String(oldTs).trim();
+}
+
+/**
+ * Reconciles a client's sweep results into `public.pulse_alerts` using dual-key
+ * identity `(client_id, alert_type, subject_key)` and `condition_hash` tracking.
+ */
+export async function reconcileClientPulseAlerts(
+  sb,
+  {
+    clientId,
+    clientName,
+    sweepItems = [],
+    hasActiveCrm = true,
+    failedProactiveTypes = new Set(),
+    includeUncappedAdditions = true,
+    nowIso = new Date().toISOString(),
+  } = {}
+) {
+  const schema = await checkPulseAlertsSchemaStatus(sb);
+  if (!schema.alertsTableReady) {
+    return { skipped: true, reason: "schema_not_ready" };
+  }
+  if (!sb || !clientId) {
+    return { skipped: true, reason: "missing_client" };
+  }
+
+  const [lookups, existingRes, uncappedExtras] = await Promise.all([
+    loadClientAlertEntityLookups(sb, clientId),
+    fetchAllPagedRows(() =>
+      sb
+        .from("pulse_alerts")
+        .select(
+          "id, client_id, client_name, category, alert_type, subject_key, condition_hash, handled_condition_hash, legacy_fingerprint_hash, legacy_alert_key, status, alert_summary, ignore_reason, previous_ignore_reason, previous_ack_info, review_after_date, snoozed_until, task_note, further_notes, job_id, secondary_job_id, job_invoice_id, job_expense_id, retainer_series_id, retainer_period_id, outgoing_item_id, contractor_entry_id, employee_id, accounting_invoice_id, accounting_direct_cost_id, crm_deal_id, period_ym, beyond_legacy_grid_cap, auto_resolved_reason, was_accepted, permanently_ignored_in_inbox, payload, history, first_seen_at, last_seen_at, last_rechecked_at, actioned_at, actioned_by_email, actioned_by_name, action_kind, action_taken"
+        )
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+    ),
+    includeUncappedAdditions
+      ? evaluateUncappedRelationalProactiveAdditions(sb, { clientId, clientName })
+      : Promise.resolve([]),
+  ]);
+
+  const existingRows = existingRes?.data || [];
+  const byTypeSubject = new Map();
+  const byLegacyFp = new Map();
+  for (const row of existingRows) {
+    byTypeSubject.set(`${row.alert_type}|${row.subject_key}`, row);
+    if (row.legacy_fingerprint_hash) {
+      byLegacyFp.set(row.legacy_fingerprint_hash, row);
+    }
+  }
+
+  const nowMs = Date.parse(nowIso) || Date.now();
+  const toUpsert = [];
+  const resolvedCount = { autoResolved: 0, woken: 0, revived: 0, created: 0, updated: 0 };
+
+  const revenueJobIds = new Set();
+  for (const item of sweepItems || []) {
+    if (item.alertType === "uninvoiced_revenue") {
+      for (const a of item.alerts || []) {
+        const d = deriveAlertSubjectAndCondition(a, {
+          clientId,
+          clientName,
+          alertTypeOverride: item.alertType,
+          categoryOverride: item.category,
+          entityLookups: lookups,
+        });
+        if (d.entityFks.job_id) revenueJobIds.add(d.entityFks.job_id);
+        const sk = a.stableJobKey || a.metadata?.stableJobKey;
+        if (sk) revenueJobIds.add(`sk:${sk}`);
+      }
+    }
+  }
+
+  // Merge uncapped additions into sweepItems without mutating caller input
+  const effItems = [...(sweepItems || [])];
+  if (uncappedExtras.length > 0) {
+    const salItemIdx = effItems.findIndex((it) => it.alertType === "salary_forecast_in_actual_month");
+    if (salItemIdx >= 0) {
+      effItems[salItemIdx] = {
+        ...effItems[salItemIdx],
+        alerts: [...(effItems[salItemIdx].alerts || []), ...uncappedExtras],
+      };
+    } else {
+      effItems.push({
+        clientName,
+        alertType: "salary_forecast_in_actual_month",
+        category: "proactive",
+        alerts: uncappedExtras,
+      });
+    }
+  }
+
+  // 1. Auto-resolve inactive CRM discrepancies
+  if (!hasActiveCrm) {
+    for (const row of existingRows) {
+      if (
+        (row.alert_type.startsWith("crm") || row.alert_type === "crm") &&
+        (row.status === "active" || row.status === "pending_automation")
+      ) {
+        row.status = "auto_resolved";
+        row.auto_resolved_reason = `Client ${clientName} has no active CRM integration`;
+        row.last_rechecked_at = nowIso;
+        toUpsert.push(row);
+        resolvedCount.autoResolved++;
+      }
+    }
+  }
+
+  // 2. Auto-resolve uninvoiced_new_job superseded by uninvoiced_revenue
+  if (revenueJobIds.size > 0) {
+    for (const row of existingRows) {
+      if (
+        row.alert_type === "uninvoiced_new_job" &&
+        (row.status === "active" || row.status === "pending_automation")
+      ) {
+        const sk = row.payload?.stableJobKey || row.payload?.metadata?.stableJobKey;
+        if ((row.job_id && revenueJobIds.has(row.job_id)) || (sk && revenueJobIds.has(`sk:${sk}`))) {
+          row.status = "auto_resolved";
+          row.auto_resolved_reason = "Superseded by completed job uninvoiced revenue alert";
+          row.last_rechecked_at = nowIso;
+          toUpsert.push(row);
+          resolvedCount.autoResolved++;
+        }
+      }
+    }
+  }
+
+  // 3. Process each swept alertType
+  for (const item of effItems) {
+    if (failedProactiveTypes instanceof Set && failedProactiveTypes.has(item.alertType)) {
+      continue;
+    }
+
+    const freshKeys = new Set();
+    const derivedAlerts = (item.alerts || []).map((alert) => {
+      const derived = deriveAlertSubjectAndCondition(alert, {
+        clientId,
+        clientName,
+        alertTypeOverride: item.alertType,
+        categoryOverride: item.category,
+        entityLookups: lookups,
+      });
+      freshKeys.add(`${derived.alertType}|${derived.subjectKey}`);
+      return { alert, derived };
+    });
+
+    const isAutoResolvableType =
+      item.category === "discrepancy" ||
+      item.category === "proactive" ||
+      item.alertType === "expenseUnreconGaps" ||
+      item.alertType === "invoiceStaleUnsentChanges";
+
+    if (isAutoResolvableType) {
+      for (const row of existingRows) {
+        if (row.alert_type !== item.alertType) continue;
+        const compositeKey = `${row.alert_type}|${row.subject_key}`;
+        if (freshKeys.has(compositeKey)) continue;
+        const eligible =
+          row.status === "active" ||
+          row.status === "pending_automation" ||
+          row.status === "snoozed" ||
+          (item.category === "discrepancy" && row.status === "accepted" && !row.ignore_reason);
+        if (!eligible) continue;
+
+        if (row.status === "snoozed") {
+          row.status = "snoozed_resolved";
+          row.auto_resolved_reason = "Underlying alert condition no longer detected";
+        } else if (row.status === "accepted") {
+          row.status = "auto_resolved";
+          row.was_accepted = true;
+          row.actioned_at = row.actioned_at || row.last_seen_at || nowIso;
+        } else {
+          row.status = "auto_resolved";
+          row.auto_resolved_reason = "Underlying alert condition no longer detected";
+        }
+        row.last_rechecked_at = nowIso;
+        row.history = appendHistoryEntry_(row.history, {
+          at: nowIso,
+          event: "auto_resolved",
+          status: row.status,
+        });
+        toUpsert.push(row);
+        resolvedCount.autoResolved++;
+      }
+    }
+
+    for (const { alert, derived } of derivedAlerts) {
+      const compositeKey = `${derived.alertType}|${derived.subjectKey}`;
+      const existing =
+        byTypeSubject.get(compositeKey) ||
+        (derived.legacyFingerprintHash ? byLegacyFp.get(derived.legacyFingerprintHash) : null) ||
+        null;
+
+      const rawSummary = typeof alert.summary === "object" && alert.summary !== null
+        ? alert.summary.summary
+        : (alert.summary || alert.heading || alert.detail || `${derived.alertType} - ${clientName}`);
+      const summary = String(rawSummary || `${derived.alertType} - ${clientName}`).slice(0, 1000);
+      const { _fingerprint, _legacyFingerprint, _matchedLegacyFingerprints, ...snapshotClean } = alert || {};
+      snapshotClean.detectedAt = nowIso;
+      if (derived.category === "discrepancy") {
+        snapshotClean.flagType = derived.alertType;
+        snapshotClean.alertType = derived.alertType;
+      }
+
+      if (!existing) {
+        const newRow = buildRowFromDerived_(derived, {
+          status: "active",
+          alert_summary: summary,
+          beyond_legacy_grid_cap: Boolean(alert?.beyondLegacyGridCap),
+          payload: snapshotClean,
+          first_seen_at: nowIso,
+          last_seen_at: nowIso,
+          last_rechecked_at: nowIso,
+          history: [{ at: nowIso, event: "created", status: "active" }],
+        });
+        byTypeSubject.set(compositeKey, newRow);
+        if (newRow.legacy_fingerprint_hash) byLegacyFp.set(newRow.legacy_fingerprint_hash, newRow);
+        toUpsert.push(newRow);
+        resolvedCount.created++;
+        continue;
+      }
+
+      // Case 1: Auto-resolved snoozed alert returning
+      if (existing.status === "snoozed_resolved") {
+        if (existing.auto_resolved_reason) {
+          existing.status = "snoozed";
+          existing.auto_resolved_reason = "";
+          existing.further_notes = [
+            ...(Array.isArray(existing.further_notes) ? existing.further_notes : []),
+            {
+              timestamp: nowIso,
+              text: "[Auto-reopened] Underlying alert condition detected again.",
+              system: true,
+            },
+          ];
+          existing.alert_summary = summary;
+          existing.condition_hash = derived.conditionHash;
+          existing.legacy_fingerprint_hash = derived.legacyFingerprintHash;
+          existing.last_rechecked_at = nowIso;
+          existing.last_seen_at = nowIso;
+          existing.payload = { ...(existing.payload || {}), ...snapshotClean };
+          toUpsert.push(existing);
+          resolvedCount.revived++;
+        }
+        continue;
+      }
+
+      // Case 2: Auto-resolved regular alert returning (never revive alerts with an ignore reason)
+      if (existing.status === "auto_resolved" && !existing.ignore_reason) {
+        existing.status = "active";
+        existing.auto_resolved_reason = "";
+        existing.alert_summary = summary;
+        existing.condition_hash = derived.conditionHash;
+        existing.legacy_fingerprint_hash = derived.legacyFingerprintHash;
+        existing.last_rechecked_at = nowIso;
+        existing.last_seen_at = nowIso;
+        existing.payload = {
+          ...snapshotClean,
+          ...(Array.isArray(existing.further_notes) && existing.further_notes.length > 0
+            ? { furtherNotes: existing.further_notes }
+            : {}),
+        };
+        existing.history = appendHistoryEntry_(existing.history, {
+          at: nowIso,
+          event: "revived",
+          status: "active",
+        });
+        toUpsert.push(existing);
+        resolvedCount.revived++;
+        continue;
+      }
+
+      // Case 3: Ignored or accepted alert — check `condition_hash` / AutoLog timestamps
+      if (existing.status === "ignored" || existing.status === "accepted" || existing.ignore_reason) {
+        let situationChanged = false;
+        const oldPayload = existing.payload && typeof existing.payload === "object" ? existing.payload : {};
+
+        if (derived.alertType === "autolog_error" || derived.alertType === "infinite_loop") {
+          const newerTs = evaluateTimestampNewer_(alert.timestamp, oldPayload.timestamp);
+          const higherOcc =
+            alert.occurrenceCount &&
+            oldPayload.occurrenceCount &&
+            Number(alert.occurrenceCount) > Number(oldPayload.occurrenceCount);
+          situationChanged = Boolean(newerTs || higherOcc);
+        } else if (derived.category === "info") {
+          situationChanged = evaluateTimestampNewer_(alert.timestamp, oldPayload.timestamp);
+        } else if (
+          existing.handled_condition_hash &&
+          derived.conditionHash &&
+          existing.handled_condition_hash !== derived.conditionHash &&
+          existing.status === "accepted"
+        ) {
+          situationChanged = true;
+        }
+
+        if (situationChanged) {
+          const prevIgnore = existing.ignore_reason
+            ? { ignoreReason: existing.ignore_reason, changeReason: "underlying data updated" }
+            : existing.previous_ignore_reason;
+          const prevAck = existing.status === "accepted"
+            ? {
+              acknowledgedAt: existing.actioned_at || existing.last_seen_at || "",
+              acknowledgedBy: existing.actioned_by_name || existing.actioned_by_email || "",
+              changeReason: "Underlying condition changed",
+            }
+            : existing.previous_ack_info;
+
+          existing.status = "active";
+          existing.previous_ignore_reason = prevIgnore || null;
+          existing.previous_ack_info = prevAck || null;
+          existing.condition_hash = derived.conditionHash;
+          existing.legacy_fingerprint_hash = derived.legacyFingerprintHash;
+          existing.alert_summary = summary;
+          existing.payload = snapshotClean;
+          existing.last_rechecked_at = nowIso;
+          existing.last_seen_at = nowIso;
+          existing.history = appendHistoryEntry_(existing.history, {
+            at: nowIso,
+            event: "resurfaced_condition_changed",
+            status: "active",
+          });
+          toUpsert.push(existing);
+          resolvedCount.revived++;
+        } else if (
+          existing.legacy_fingerprint_hash !== derived.legacyFingerprintHash ||
+          existing.condition_hash !== derived.conditionHash
+        ) {
+          existing.legacy_fingerprint_hash = derived.legacyFingerprintHash;
+          existing.condition_hash = derived.conditionHash;
+          existing.last_rechecked_at = nowIso;
+          toUpsert.push(existing);
+          resolvedCount.updated++;
+        }
+        continue;
+      }
+
+      // Case 4: Active / snoozed / pending_automation — check snooze expiry
+      let wokeSnooze = false;
+      if (existing.status === "snoozed") {
+        const snoozeMs = existing.snoozed_until ? Date.parse(existing.snoozed_until) : NaN;
+        if (!existing.snoozed_until || (Number.isFinite(snoozeMs) && snoozeMs <= nowMs)) {
+          existing.status = "active";
+          existing.snoozed_until = null;
+          existing.further_notes = [
+            ...(Array.isArray(existing.further_notes) ? existing.further_notes : []),
+            {
+              timestamp: nowIso,
+              text: "Snooze expired — returned to active alerts.",
+              system: true,
+            },
+          ];
+          wokeSnooze = true;
+        }
+      }
+
+      const changed =
+        wokeSnooze ||
+        existing.condition_hash !== derived.conditionHash ||
+        existing.alert_summary !== summary ||
+        existing.legacy_fingerprint_hash !== derived.legacyFingerprintHash ||
+        existing.job_id !== derived.entityFks.job_id;
+
+      if (changed) {
+        existing.condition_hash = derived.conditionHash;
+        existing.legacy_fingerprint_hash = derived.legacyFingerprintHash;
+        existing.alert_summary = summary;
+        existing.job_id = derived.entityFks.job_id ?? existing.job_id;
+        existing.accounting_invoice_id =
+          derived.entityFks.accounting_invoice_id ?? existing.accounting_invoice_id;
+        existing.accounting_direct_cost_id =
+          derived.entityFks.accounting_direct_cost_id ?? existing.accounting_direct_cost_id;
+        existing.crm_deal_id = derived.entityFks.crm_deal_id ?? existing.crm_deal_id;
+        existing.payload = {
+          ...(existing.payload || {}),
+          ...snapshotClean,
+          detectedAt: existing.first_seen_at || nowIso,
+        };
+        existing.last_rechecked_at = nowIso;
+        existing.last_seen_at = nowIso;
+        if (wokeSnooze) {
+          existing.history = appendHistoryEntry_(existing.history, {
+            at: nowIso,
+            event: "snooze_expired",
+            status: "active",
+          });
+          resolvedCount.woken++;
+        } else {
+          resolvedCount.updated++;
+        }
+        toUpsert.push(existing);
+      }
+    }
+  }
+
+  // Deduplicate by (client_id, alert_type, subject_key) before batch upsert
+  const deduped = [];
+  const seenKey = new Set();
+  for (let i = toUpsert.length - 1; i >= 0; i--) {
+    const row = toUpsert[i];
+    const k = `${row.client_id}|${row.alert_type}|${row.subject_key}`;
+    if (seenKey.has(k)) continue;
+    seenKey.add(k);
+    const { id: _ignoreId, ...upsertPayload } = row;
+    deduped.push(upsertPayload);
+  }
+
+  for (let i = 0; i < deduped.length; i += 200) {
+    const chunk = deduped.slice(i, i + 200);
+    const { error } = await sb
+      .from("pulse_alerts")
+      .upsert(chunk, { onConflict: "client_id,alert_type,subject_key" });
+    if (error) {
+      throw new Error(`pulse_alerts upsert failed (${clientName}): ${error.message}`);
+    }
+  }
+
+  return {
+    skipped: false,
+    upserted: deduped.length,
+    uncappedAdditions: uncappedExtras.length,
+    ...resolvedCount,
+  };
+}
+
+/**
+ * Best-effort dual-write mirror when one or more alerts are ignored.
+ */
+export async function mirrorIgnoreAlertsToPulseAlerts({
+  alerts = [],
+  ignoreReason = "",
+  reviewAfterDate = "",
+  permanentlyIgnoredInInbox = false,
+  sessionUser = null,
+} = {}) {
+  try {
+    const sb = getSupabaseAdmin();
+    if (!sb || !Array.isArray(alerts) || alerts.length === 0) return { skipped: true };
+    const schema = await checkPulseAlertsSchemaStatus(sb);
+    if (!schema.alertsTableReady) return { skipped: true, reason: "schema_not_ready" };
+
+    const nowIso = new Date().toISOString();
+    const clientCache = new Map();
+    const lookupCache = new Map();
+    const batch = [];
+
+    for (const alert of alerts) {
+      if (!alert?.clientName) continue;
+      const cKey = String(alert.clientName).trim().toLowerCase();
+      if (!clientCache.has(cKey)) {
+        const cl = await resolveClientRow_(sb, { clientName: alert.clientName });
+        clientCache.set(cKey, cl);
+        if (cl?.id) lookupCache.set(cl.id, await loadClientAlertEntityLookups(sb, cl.id));
+      }
+      const cl = clientCache.get(cKey);
+      if (!cl?.id) continue;
+
+      const derived = deriveAlertSubjectAndCondition(alert, {
+        clientId: cl.id,
+        clientName: cl.client_name,
+        entityLookups: lookupCache.get(cl.id) || null,
+      });
+      const summary = typeof alert.summary === "object" && alert.summary !== null
+        ? (alert.summary.summary || "")
+        : String(alert.summary || alert.heading || alert.detail || "");
+
+      batch.push(
+        buildRowFromDerived_(derived, {
+          status: "ignored",
+          handled_condition_hash: derived.conditionHash,
+          alert_summary: summary,
+          ignore_reason: String(ignoreReason || ""),
+          review_after_date: reviewAfterDate || "",
+          permanently_ignored_in_inbox: Boolean(permanentlyIgnoredInInbox),
+          payload: { ...safeJsonParse_(alert.dataSnapshot, alert), ignoreReason },
+          actioned_at: nowIso,
+          actioned_by_email: String(sessionUser?.email || ""),
+          actioned_by_name: String(sessionUser?.name || ""),
+          action_kind: "acknowledged",
+          action_taken: "Ignored",
+          last_rechecked_at: nowIso,
+          history: [{ at: nowIso, event: "ignored", by: sessionUser?.email || "" }],
+        })
+      );
+    }
+
+    for (let i = 0; i < batch.length; i += 200) {
+      await sb
+        .from("pulse_alerts")
+        .upsert(batch.slice(i, i + 200), { onConflict: "client_id,alert_type,subject_key" });
+    }
+    return { skipped: false, mirrored: batch.length };
+  } catch (err) {
+    console.warn("[mirrorIgnoreAlertsToPulseAlerts] warning:", err?.message || err);
+    return { skipped: true, error: err?.message || String(err) };
+  }
+}
+
+export async function mirrorUnignoreAlertToPulseAlerts({ fingerprintHash = "", clientName = "" } = {}) {
+  try {
+    const sb = getSupabaseAdmin();
+    if (!sb || !fingerprintHash) return { skipped: true };
+    const schema = await checkPulseAlertsSchemaStatus(sb);
+    if (!schema.alertsTableReady) return { skipped: true, reason: "schema_not_ready" };
+
+    let q = sb
+      .from("pulse_alerts")
+      .update({
+        status: "active",
+        ignore_reason: "",
+        review_after_date: "",
+        handled_condition_hash: "",
+        permanently_ignored_in_inbox: false,
+        last_rechecked_at: new Date().toISOString(),
+      })
+      .eq("legacy_fingerprint_hash", fingerprintHash);
+    if (clientName) {
+      const cl = await resolveClientRow_(sb, { clientName });
+      if (cl?.id) q = q.eq("client_id", cl.id);
+    }
+    await q;
+    return { skipped: false };
+  } catch (err) {
+    console.warn("[mirrorUnignoreAlertToPulseAlerts] warning:", err?.message || err);
+    return { skipped: true, error: err?.message || String(err) };
+  }
+}
+
+export async function mirrorAcceptedAlertToPulseAlerts({
+  alert,
+  fingerprintHash = "",
+  alertType = "",
+  category = "",
+  clientName = "",
+  summary = "",
+  actionTaken = "Actioned",
+  actionKind = "actioned",
+  sessionUser = null,
+} = {}) {
+  try {
+    const sb = getSupabaseAdmin();
+    const effClientName = clientName || alert?.clientName || "";
+    if (!sb || (!alert && !fingerprintHash)) return { skipped: true };
+    const schema = await checkPulseAlertsSchemaStatus(sb);
+    if (!schema.alertsTableReady) return { skipped: true, reason: "schema_not_ready" };
+
+    const nowIso = new Date().toISOString();
+    if (alert && effClientName) {
+      const cl = await resolveClientRow_(sb, { clientName: effClientName });
+      if (!cl?.id) return { skipped: true };
+      const lookups = await loadClientAlertEntityLookups(sb, cl.id);
+      const derived = deriveAlertSubjectAndCondition(
+        { ...alert, ...(fingerprintHash ? { fingerprintHash } : {}) },
+        {
+          clientId: cl.id,
+          clientName: cl.client_name,
+          alertTypeOverride: alertType,
+          categoryOverride: category,
+          entityLookups: lookups,
+        }
+      );
+      const effSummary = summary || (typeof alert.summary === "string" ? alert.summary : alert.summary?.summary || alert.heading || "");
+      await sb.from("pulse_alerts").upsert(
+        buildRowFromDerived_(derived, {
+          status: "accepted",
+          handled_condition_hash: derived.conditionHash,
+          alert_summary: effSummary,
+          payload: safeJsonParse_(alert.dataSnapshot, alert),
+          actioned_at: nowIso,
+          actioned_by_email: String(sessionUser?.email || ""),
+          actioned_by_name: String(sessionUser?.name || ""),
+          action_kind: actionKind === "actioned" ? "actioned" : "acknowledged",
+          action_taken: String(actionTaken || "Actioned"),
+          last_rechecked_at: nowIso,
+        }),
+        { onConflict: "client_id,alert_type,subject_key" }
+      );
+      return { skipped: false };
+    }
+
+    await sb
+      .from("pulse_alerts")
+      .update({
+        status: "accepted",
+        actioned_at: nowIso,
+        actioned_by_email: String(sessionUser?.email || ""),
+        actioned_by_name: String(sessionUser?.name || ""),
+        action_kind: actionKind === "actioned" ? "actioned" : "acknowledged",
+        action_taken: String(actionTaken || "Actioned"),
+        last_rechecked_at: nowIso,
+      })
+      .eq("legacy_fingerprint_hash", fingerprintHash);
+    return { skipped: false };
+  } catch (err) {
+    console.warn("[mirrorAcceptedAlertToPulseAlerts] warning:", err?.message || err);
+    return { skipped: true, error: err?.message || String(err) };
+  }
+}
+
+export async function mirrorSnoozeTaskMutationToPulseAlerts({
+  op = "snooze", // "snooze" | "unsnooze" | "resolve" | "note"
+  fingerprintHash = "",
+  fingerprintHashes = [],
+  clientName = "",
+  alert = null,
+  snoozedUntil = null,
+  noteText = "",
+  sessionUser = null,
+} = {}) {
+  try {
+    const sb = getSupabaseAdmin();
+    if (!sb) return { skipped: true };
+    const schema = await checkPulseAlertsSchemaStatus(sb);
+    if (!schema.alertsTableReady) return { skipped: true, reason: "schema_not_ready" };
+
+    const nowIso = new Date().toISOString();
+    const hashes = [
+      ...(fingerprintHash ? [fingerprintHash] : []),
+      ...(Array.isArray(fingerprintHashes) ? fingerprintHashes : []),
+    ].filter(Boolean);
+
+    if (op === "snooze" && alert && (clientName || alert.clientName)) {
+      const cl = await resolveClientRow_(sb, { clientName: clientName || alert.clientName });
+      if (!cl?.id) return { skipped: true };
+      const lookups = await loadClientAlertEntityLookups(sb, cl.id);
+      const derived = deriveAlertSubjectAndCondition(
+        { ...alert, ...(fingerprintHash ? { fingerprintHash } : {}) },
+        { clientId: cl.id, clientName: cl.client_name, entityLookups: lookups }
+      );
+      const snoozedTs = toIsoOrNull_(snoozedUntil);
+      const rowPayload = buildRowFromDerived_(derived, {
+        status: "snoozed",
+        snoozed_until: snoozedTs,
+        task_note: String(noteText || alert.taskNote || ""),
+        alert_summary: typeof alert.summary === "string" ? alert.summary : (alert.summary?.summary || alert.heading || ""),
+        payload: safeJsonParse_(alert.dataSnapshot, alert),
+        last_rechecked_at: nowIso,
+      });
+      const { data: savedAlert } = await sb
+        .from("pulse_alerts")
+        .upsert(rowPayload, { onConflict: "client_id,alert_type,subject_key" })
+        .select("id")
+        .maybeSingle();
+
+      if (schema.tasksFkReady && savedAlert?.id && derived.legacyFingerprintHash) {
+        await sb
+          .from("pma_tasks")
+          .update({
+            client_id: cl.id,
+            alert_id: savedAlert.id,
+            subject_key: derived.subjectKey,
+            snoozed_until_ts: snoozedTs,
+          })
+          .eq("fingerprint_hash", derived.legacyFingerprintHash);
+      }
+      return { skipped: false };
+    }
+
+    if (hashes.length === 0) return { skipped: true };
+
+    if (op === "unsnooze") {
+      await sb
+        .from("pulse_alerts")
+        .update({ status: "active", snoozed_until: null, last_rechecked_at: nowIso })
+        .in("legacy_fingerprint_hash", hashes);
+      if (schema.tasksFkReady) {
+        await sb
+          .from("pma_tasks")
+          .update({ snoozed_until_ts: null })
+          .in("fingerprint_hash", hashes);
+      }
+    } else if (op === "resolve") {
+      await sb
+        .from("pulse_alerts")
+        .update({
+          status: "snoozed_resolved",
+          auto_resolved_reason: "",
+          actioned_at: nowIso,
+          actioned_by_email: String(sessionUser?.email || ""),
+          actioned_by_name: String(sessionUser?.name || ""),
+          last_rechecked_at: nowIso,
+        })
+        .in("legacy_fingerprint_hash", hashes);
+    } else if (op === "note" && noteText) {
+      const { data: existing } = await fetchAllPagedRows(() =>
+        sb
+          .from("pulse_alerts")
+          .select("id, further_notes")
+          .in("legacy_fingerprint_hash", hashes)
+          .order("id", { ascending: true })
+      );
+      for (const r of existing || []) {
+        const nextNotes = [
+          ...(Array.isArray(r.further_notes) ? r.further_notes : []),
+          {
+            timestamp: nowIso,
+            text: String(noteText).trim(),
+            authorName: String(sessionUser?.name || sessionUser?.email || "User"),
+          },
+        ];
+        await sb
+          .from("pulse_alerts")
+          .update({ further_notes: nextNotes, last_rechecked_at: nowIso })
+          .eq("id", r.id);
+      }
+    }
+
+    return { skipped: false };
+  } catch (err) {
+    console.warn("[mirrorSnoozeTaskMutationToPulseAlerts] warning:", err?.message || err);
+    return { skipped: true, error: err?.message || String(err) };
+  }
+}
+
+/**
+ * Reopens accepted missing-item alerts in `pulse_alerts` using indexed entity
+ * lookups (zero regex text scanning).
+ */
+export async function mirrorReopenUnassignedToPulseAlerts({
+  clientName = "",
+  invoiceNos = [],
+  expenseIds = [],
+} = {}) {
+  try {
+    const sb = getSupabaseAdmin();
+    if (!sb || !clientName) return { skipped: true };
+    const schema = await checkPulseAlertsSchemaStatus(sb);
+    if (!schema.alertsTableReady) return { skipped: true, reason: "schema_not_ready" };
+
+    const cl = await resolveClientRow_(sb, { clientName });
+    if (!cl?.id) return { skipped: true };
+
+    const lookups = await loadClientAlertEntityLookups(sb, cl.id);
+    const invIds = [];
+    const expSubjectKeys = [];
+    for (const no of invoiceNos || []) {
+      const k = normRef_(no);
+      const id = lookups.accInvByNumber.get(k);
+      if (id) invIds.push(id);
+    }
+    for (const eid of expenseIds || []) {
+      const k = normRef_(eid);
+      if (k) expSubjectKeys.push(`dir_tx:${k}`);
+    }
+
+    const nowIso = new Date().toISOString();
+    let reopened = 0;
+    if (invIds.length > 0) {
+      const { data: rows } = await fetchAllPagedRows(() =>
+        sb
+          .from("pulse_alerts")
+          .select("id")
+          .eq("client_id", cl.id)
+          .eq("status", "accepted")
+          .eq("ignore_reason", "")
+          .in("accounting_invoice_id", invIds)
+          .order("id", { ascending: true })
+      );
+      if (rows?.length) {
+        await sb
+          .from("pulse_alerts")
+          .update({ status: "auto_resolved", auto_resolved_reason: "Unassigned from job", last_rechecked_at: nowIso })
+          .in("id", rows.map((r) => r.id));
+        reopened += rows.length;
+      }
+    }
+    if (expSubjectKeys.length > 0) {
+      const { data: rows } = await fetchAllPagedRows(() =>
+        sb
+          .from("pulse_alerts")
+          .select("id")
+          .eq("client_id", cl.id)
+          .eq("status", "accepted")
+          .eq("ignore_reason", "")
+          .in("subject_key", expSubjectKeys)
+          .order("id", { ascending: true })
+      );
+      if (rows?.length) {
+        await sb
+          .from("pulse_alerts")
+          .update({ status: "auto_resolved", auto_resolved_reason: "Unassigned from job/outgoings", last_rechecked_at: nowIso })
+          .in("id", rows.map((r) => r.id));
+        reopened += rows.length;
+      }
+    }
+    return { skipped: false, reopened };
+  } catch (err) {
+    console.warn("[mirrorReopenUnassignedToPulseAlerts] warning:", err?.message || err);
+    return { skipped: true, error: err?.message || String(err) };
+  }
+}
+
+/**
+ * Updates `alerts_exec_mode` for a tenant, enforcing the 21-day clean shadow
+ * burn-in gate before promoting live tenants to `relational_read` or `relational_only`.
+ */
+export async function setClientAlertsExecMode(
+  clientName,
+  mode,
+  { forceOverride = false, supabase: injectedSb = null } = {}
+) {
+  const targetMode = String(mode || "").trim().toLowerCase();
+  if (!VALID_ALERTS_EXEC_MODES.includes(targetMode)) {
+    throw new Error(
+      `Invalid alerts_exec_mode "${mode}". Expected one of ${VALID_ALERTS_EXEC_MODES.join(", ")}.`
+    );
+  }
+  const sb = injectedSb || getSupabaseAdmin();
+  if (!sb) throw new Error("Supabase is not configured.");
+
+  const schema = await checkPulseAlertsSchemaStatus(sb, { forceRefresh: true });
+  if (targetMode !== "legacy" && !schema.alertsTableReady) {
+    throw new Error("Migration 0061 must be applied in Supabase before enabling relational alerts modes.");
+  }
+
+  const cl = await resolveClientRow_(sb, { clientName });
+  if (!cl?.id) throw new Error(`Client "${clientName}" not found.`);
+
+  const isCanary = matchesClientName("APPTEST", cl.client_name);
+  if ((targetMode === "relational_read" || targetMode === "relational_only") && !forceOverride && !isCanary) {
+    const { verifyRelationalAlertsParity, getAlertsBurnInTelemetryStatus } = await import(
+      "./alertsParityWatchdogService.js"
+    );
+    const burnIn = await getAlertsBurnInTelemetryStatus({ supabase: sb });
+    const cleanDays = Number(burnIn?.consecutiveCleanDays || 0);
+    if (cleanDays < ALERTS_SHADOW_BURNIN_REQUIRED_DAYS) {
+      throw new Error(
+        `Alerts 21-day shadow burn-in gate not yet met (${cleanDays}/${ALERTS_SHADOW_BURNIN_REQUIRED_DAYS} clean day(s)). Continue running in 'shadow' mode before promoting ${cl.client_name} to '${targetMode}'.`
+      );
+    }
+    const parity = await verifyRelationalAlertsParity({
+      clientName: cl.client_name,
+      onlyActive: false,
+      supabase: sb,
+    });
+    const rec = parity?.parityReport?.results?.[0];
+    if (!rec || rec.error || !rec.matched) {
+      throw new Error(
+        `Alerts parity check failed for ${cl.client_name}: ${rec?.error || `${rec?.mismatchCount || 1} mismatch(es)`}`
+      );
+    }
+  }
+
+  const prevMeta = cl.metadata && typeof cl.metadata === "object" ? cl.metadata : {};
+  const updatePayload = {
+    metadata: {
+      ...prevMeta,
+      alerts_exec_mode: targetMode,
+    },
+  };
+  if (schema.clientsModeColReady) {
+    updatePayload.alerts_exec_mode = targetMode;
+  }
+
+  const { error: updErr } = await sb
+    .from("clients")
+    .update(updatePayload)
+    .eq("id", cl.id);
+  if (updErr) throw new Error(`Failed updating alerts_exec_mode: ${updErr.message}`);
+
+  return {
+    success: true,
+    clientName: cl.client_name,
+    alertsExecMode: targetMode,
+  };
+}

@@ -1,9 +1,127 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
 import { isPlaceholderExpense } from "../../utils/helpers";
+import { formatInvoiceDateDdMmmYy } from "../../utils/portalInvoicesHelpers";
 import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
 
 const ROUND2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+function formatCompactMonthDate(val) {
+  const f = formatInvoiceDateDdMmmYy(val);
+  if (!f || f === "—") return "";
+  return f.replace(/^0(\d-)/, "$1");
+}
+
+function getContractorEntryStatusStyle(status, isPlaceholder) {
+  if (isPlaceholder) {
+    return { background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d" };
+  }
+  const s = String(status || "").trim().toLowerCase();
+  if (s === "paid") {
+    return { background: "#dcfce7", color: "#166534", border: "1px solid #86efac" };
+  }
+  if (s === "part-paid" || s === "part paid") {
+    return { background: "#e0f2fe", color: "#0369a1", border: "1px solid #7dd3fc" };
+  }
+  return { background: "#dbeafe", color: "#1d4ed8", border: "1px solid #93c5fd" };
+}
+
+/**
+ * Normalizes a contractor month's placed bills and explicit/synthetic forecast placeholders
+ * for progressive-disclosure detail inspection.
+ */
+export function buildContractorMonthDetailEntries({
+  blocks = [],
+  amount = 0,
+  contractorName = "",
+  contractorVat = "Yes",
+  thousandsSeparator = ",",
+} = {}) {
+  const entries = [];
+  let blocksSum = 0;
+  const list = Array.isArray(blocks) ? blocks : [];
+
+  list.forEach((b, idx) => {
+    if (!b) return;
+    const amt = ROUND2(parseMoney(b?.amount, thousandsSeparator) || 0);
+    blocksSum = ROUND2(blocksSum + amt);
+    const appId = String(b?.appId || "").trim();
+    const isCommBlock = appId.toUpperCase().startsWith("PLACE-COMM-");
+    const isPlaceholder = !isCommBlock && isPlaceholderContractorBlock(b);
+    const status = String(b?.status || "").trim() || (isPlaceholder ? "Placeholder" : "Received");
+    const vatFlag = String(b?.vat || contractorVat || "Yes").trim() || "Yes";
+    entries.push({
+      id: appId ? `${appId}-${idx}` : `blk-${idx}`,
+      appId,
+      amount: amt,
+      isPlaceholder,
+      isSyntheticForecast: false,
+      isCommission: isCommBlock,
+      status,
+      description: String(b?.description || b?.rawDesc || "").trim() || (isPlaceholder ? `Forecast placeholder — ${contractorName || "Contractor"}` : ""),
+      supplier: String(b?.supplier || "").trim(),
+      reference: String(b?.reference || "").trim(),
+      accountName: String(b?.accountName || "").trim(),
+      recDate: String(b?.recDate || "").trim(),
+      payDate: String(b?.payDate || b?.paidDate || "").trim(),
+      dueDate: String(b?.dueDate || "").trim(),
+      vat: vatFlag,
+      vatAmount: b?.vatAmount !== undefined && b?.vatAmount !== null && Number.isFinite(Number(b.vatAmount)) ? Number(b.vatAmount) : null,
+      grossAmount: b?.grossAmount !== undefined && b?.grossAmount !== null && Number.isFinite(Number(b.grossAmount)) ? Number(b.grossAmount) : null,
+      currencyCode: String(b?.currencyCode || "").trim(),
+      hasAttachment: Boolean(b?.hasAttachment),
+    });
+  });
+
+  const cleanAmount = ROUND2(Number(amount) || 0);
+  if (list.length === 0 && cleanAmount > 0.004) {
+    entries.push({
+      id: "synthetic-forecast",
+      appId: "",
+      amount: cleanAmount,
+      isPlaceholder: true,
+      isSyntheticForecast: true,
+      isCommission: false,
+      status: "Placeholder",
+      description: `Forecast placeholder — ${contractorName || "Contractor"}`,
+      supplier: "",
+      reference: "",
+      accountName: "",
+      recDate: "",
+      payDate: "",
+      dueDate: "",
+      vat: String(contractorVat || "Yes").trim() || "Yes",
+      vatAmount: null,
+      grossAmount: null,
+      currencyCode: "",
+      hasAttachment: false,
+    });
+  } else if (list.length > 0 && cleanAmount > blocksSum + 0.01) {
+    entries.push({
+      id: "synthetic-forecast-gap",
+      appId: "",
+      amount: ROUND2(cleanAmount - blocksSum),
+      isPlaceholder: true,
+      isSyntheticForecast: true,
+      isCommission: false,
+      status: "Placeholder",
+      description: "Remaining forecast placeholder",
+      supplier: "",
+      reference: "",
+      accountName: "",
+      recDate: "",
+      payDate: "",
+      dueDate: "",
+      vat: String(contractorVat || "Yes").trim() || "Yes",
+      vatAmount: null,
+      grossAmount: null,
+      currencyCode: "",
+      hasAttachment: false,
+    });
+  }
+
+  return entries;
+}
 
 export function scoreMonthlyContractorMatch(contractorName = "", supplierName = "") {
   const c = String(contractorName || "").trim().toLowerCase();
@@ -161,6 +279,14 @@ export function buildMonthlyContractorCostsGridModel({
         placeholderTotal = ROUND2(placeholderTotal + (amount - blocksSum));
       }
 
+      const entries = buildContractorMonthDetailEntries({
+        blocks,
+        amount,
+        contractorName: name,
+        contractorVat: String(c.vat || "Yes").trim() || "Yes",
+        thousandsSeparator,
+      });
+
       return {
         ym: m.ym,
         label: m.label || m.ym,
@@ -169,6 +295,7 @@ export function buildMonthlyContractorCostsGridModel({
         hasPlaceholder,
         placeholderTotal,
         placedBillCount,
+        entries,
       };
     });
 
@@ -187,6 +314,7 @@ export function buildMonthlyContractorCostsGridModel({
       id,
       name,
       categoryName,
+      vat: String(c.vat || "Yes").trim() || "Yes",
       matchScore,
       isSelected,
       cells,
@@ -215,6 +343,7 @@ export function buildMonthlyContractorCostsGridModel({
   );
   const grandTotal = ROUND2(visibleRows.reduce((sum, r) => sum + r.rowTotal, 0));
   const anyPlaceholderVisible = visibleRows.some((r) => r.cells.some((c) => c.hasPlaceholder));
+  const anyPlacedBillVisible = visibleRows.some((r) => r.cells.some((c) => c.placedBillCount > 0));
 
   return {
     fyGroups,
@@ -226,6 +355,7 @@ export function buildMonthlyContractorCostsGridModel({
     monthTotals,
     grandTotal,
     anyPlaceholderVisible,
+    anyPlacedBillVisible,
     selectedYm,
   };
 }
@@ -247,6 +377,227 @@ function findFyIdxForYm(availableContractorMonths = [], targetYm = "") {
   return idx >= 0 ? Math.floor(idx / 12) : 0;
 }
 
+/**
+ * Reusable expandable detail panel showing every placed bill and forecast placeholder
+ * for a contractor's selected month, with quick-jump pills for other active months.
+ */
+export function ContractorMonthEntriesPanel({
+  contractorName = "",
+  contractorVat = "Yes",
+  activeCell = null,
+  allCells = [],
+  currencySymbol = "£",
+  thousandsSeparator = ",",
+  compact = false,
+  onSelectMonth = null,
+  onInspectBill = null,
+}) {
+  if (!activeCell) return null;
+
+  const activeMonths = (Array.isArray(allCells) ? allCells : []).filter(
+    (c) => c && ((Array.isArray(c.entries) && c.entries.length > 0) || Math.abs(c.amount) >= 0.005 || c.ym === activeCell.ym)
+  );
+  const entries = Array.isArray(activeCell.entries) ? activeCell.entries : [];
+
+  return (
+    <div
+      data-testid="contractor-month-entries-panel"
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: "8px",
+        maxWidth: compact ? "100%" : "600px",
+        width: "100%",
+      }}
+    >
+      {/* Header + quick-jump month pills */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", minWidth: 0 }}>
+          <span style={{ fontSize: "12px", fontWeight: 700, color: "#0f172a" }}>
+            {`${contractorName} · ${activeCell.label || activeCell.ym}`}
+          </span>
+          <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
+            {formatMoney(activeCell.amount || 0, 2, currencySymbol, thousandsSeparator)}
+          </span>
+          {activeCell.isReconciled && (
+            <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#f1f5f9", color: "#475569", border: "1px solid #cbd5e1" }}>
+              Reconciled
+            </span>
+          )}
+        </div>
+        <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+          {entries.length === 0
+            ? "No entries"
+            : `${entries.length} ${entries.length === 1 ? "entry" : "entries"}`}
+        </span>
+      </div>
+
+      {activeMonths.length > 1 && typeof onSelectMonth === "function" && (
+        <div style={{ display: "flex", gap: "5px", flexWrap: "wrap" }}>
+          {activeMonths.map((m) => {
+            const isCurrent = m.ym === activeCell.ym;
+            return (
+              <button
+                key={m.ym}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectMonth(m.ym);
+                }}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "4px",
+                  padding: "3px 8px",
+                  borderRadius: "999px",
+                  border: isCurrent ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
+                  background: isCurrent ? "#dbeafe" : "#ffffff",
+                  color: isCurrent ? "#0047AB" : "#334155",
+                  fontSize: "10.5px",
+                  fontWeight: isCurrent ? 700 : 600,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                  fontVariantNumeric: "tabular-nums",
+                }}
+              >
+                {m.hasPlaceholder && (
+                  <span style={{ width: "5px", height: "5px", borderRadius: "50%", background: "#d97706", flexShrink: 0 }} />
+                )}
+                {!m.hasPlaceholder && m.placedBillCount > 0 && (
+                  <span style={{ width: "5px", height: "5px", borderRadius: "50%", background: "#2563eb", flexShrink: 0 }} />
+                )}
+                <span>{`${m.label || m.ym} · ${formatMoney(m.amount || 0, 0, currencySymbol, thousandsSeparator)}`}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Existing bills and placeholders list */}
+      {entries.length === 0 ? (
+        <div style={{ fontSize: "12px", color: "#64748b", padding: "6px 10px", background: "#ffffff", border: "1px dashed #cbd5e1", borderRadius: "6px" }}>
+          {`No existing bills or placeholders in ${activeCell.label || activeCell.ym}.`}
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+          {entries.map((entry) => {
+            const stStyle = getContractorEntryStatusStyle(entry.status, entry.isPlaceholder);
+            const canInspect = Boolean(!entry.isPlaceholder && entry.appId && typeof onInspectBill === "function");
+            const recFmt = formatCompactMonthDate(entry.recDate);
+            const dueFmt = formatCompactMonthDate(entry.dueDate);
+            const payFmt = formatCompactMonthDate(entry.payDate);
+            const primaryText = entry.supplier || entry.description || (entry.isPlaceholder ? "Forecast placeholder" : "Placed bill");
+            const secondaryDesc =
+              entry.supplier && entry.description && entry.description.toLowerCase() !== entry.supplier.toLowerCase()
+                ? entry.description
+                : "";
+            const hasVatAmount = entry.vatAmount !== null && Number.isFinite(entry.vatAmount);
+
+            return (
+              <div
+                key={entry.id}
+                onClick={(e) => {
+                  if (!canInspect) return;
+                  e.stopPropagation();
+                  onInspectBill(entry, contractorName);
+                }}
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "flex-start",
+                  gap: "10px",
+                  padding: "7px 10px",
+                  borderRadius: "7px",
+                  background: entry.isPlaceholder ? "#fffbeb" : "#ffffff",
+                  border: entry.isPlaceholder ? "1px dashed #f59e0b" : "1px solid #cbd5e1",
+                  cursor: canInspect ? "pointer" : "default",
+                }}
+              >
+                <div style={{ minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: "2px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+                    <span style={{ fontSize: "12px", fontWeight: 700, color: entry.isPlaceholder ? "#92400e" : "#0f172a", wordBreak: "break-word" }}>
+                      {primaryText}
+                    </span>
+                    {entry.reference && (
+                      <span style={{ fontSize: "10.5px", fontWeight: 600, color: "#334155" }}>
+                        {`#${String(entry.reference).replace(/^#/, "")}`}
+                      </span>
+                    )}
+                    <span
+                      style={{
+                        fontSize: "9.5px",
+                        fontWeight: 700,
+                        padding: "1px 6px",
+                        borderRadius: "999px",
+                        background: stStyle.background,
+                        color: stStyle.color,
+                        border: stStyle.border,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {entry.isPlaceholder ? "Forecast placeholder" : entry.isCommission ? "Commission" : entry.status}
+                    </span>
+                    {entry.hasAttachment && (
+                      <span style={{ fontSize: "9.5px", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#f1f5f9", color: "#334155", border: "1px solid #cbd5e1", whiteSpace: "nowrap" }}>
+                        Attachment
+                      </span>
+                    )}
+                  </div>
+
+                  {secondaryDesc && (
+                    <div style={{ fontSize: "11px", color: "#475569", lineHeight: 1.3, wordBreak: "break-word" }}>
+                      {secondaryDesc}
+                    </div>
+                  )}
+
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "10.5px", color: "#64748b" }}>
+                    {recFmt && <span>{`Rec ${recFmt}`}</span>}
+                    {dueFmt && <span>{`Due ${dueFmt}`}</span>}
+                    {payFmt && <span style={{ color: "#166534", fontWeight: 600 }}>{`Paid ${payFmt}`}</span>}
+                    {entry.accountName && <span>{entry.accountName}</span>}
+                    {hasVatAmount ? (
+                      <span>{`VAT ${formatMoney(entry.vatAmount, 2, currencySymbol, thousandsSeparator)}`}</span>
+                    ) : (
+                      <span>{`VAT: ${entry.vat || contractorVat}`}</span>
+                    )}
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "4px", flexShrink: 0 }}>
+                  <span style={{ fontSize: "12.5px", fontWeight: 700, color: entry.isPlaceholder ? "#92400e" : "#0f172a", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                    {formatMoney(entry.amount, 2, currencySymbol, thousandsSeparator)}
+                  </span>
+                  {canInspect && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onInspectBill(entry, contractorName);
+                      }}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        padding: 0,
+                        color: "#0047AB",
+                        fontSize: "11px",
+                        fontWeight: 700,
+                        textDecoration: "underline",
+                        cursor: "pointer",
+                      }}
+                    >
+                      Details
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function MonthlyContractorCostsGrid({
   monthlyContractors = [],
   availableContractorMonths = [],
@@ -258,18 +609,29 @@ export default function MonthlyContractorCostsGrid({
   currencySymbol = "£",
   thousandsSeparator = ",",
   canSelectReconciled = true,
+  embedded = false,
   onSelectContractor,
   onSelectMonth,
   onSelectCell,
+  onInspectBill = null,
 }) {
   const mobileViewport = useMobileVisualViewport(true);
   const isMobile = Boolean(mobileViewport);
+  const isShortMobile = Boolean(mobileViewport && mobileViewport.height <= 540);
+  const isLandscapeWide = Boolean(mobileViewport?.isLandscape && (mobileViewport?.width || 0) >= 640);
   const [selectedFyIdx, setSelectedFyIdx] = useState(() =>
     findFyIdxForYm(availableContractorMonths, selectedYm || likelyYm)
   );
   const [hideZeroRows, setHideZeroRows] = useState(false);
   const [forceTableOnMobile, setForceTableOnMobile] = useState(false);
   const [mobileMonthOffset, setMobileMonthOffset] = useState(0);
+  const [collapsedContractorId, setCollapsedContractorId] = useState("");
+  const [expandedRowId, setExpandedRowId] = useState("");
+
+  useEffect(() => {
+    setCollapsedContractorId("");
+    setExpandedRowId("");
+  }, [selectedContractorId, selectedYm]);
 
   useEffect(() => {
     const anchorYm = selectedYm || likelyYm;
@@ -304,7 +666,7 @@ export default function MonthlyContractorCostsGrid({
     ]
   );
 
-  const { fyGroups, activeFyIdx, activeFy, months, sections, visibleRowCount, monthTotals, grandTotal, anyPlaceholderVisible } = model;
+  const { fyGroups, activeFyIdx, activeFy, months, sections, visibleRowCount, monthTotals, grandTotal, anyPlaceholderVisible, anyPlacedBillVisible } = model;
 
   const canGoPrev = activeFyIdx > 0;
   const canGoNext = activeFyIdx < fyGroups.length - 1;
@@ -326,7 +688,26 @@ export default function MonthlyContractorCostsGrid({
 
   const maxMobileOffset = Math.max(0, months.length - MOBILE_WINDOW);
   const mobileMonthsSlice = months.slice(mobileMonthOffset, mobileMonthOffset + MOBILE_WINDOW);
-  const useMobileCards = isMobile && !forceTableOnMobile;
+  const useMobileCards = isMobile ? (isLandscapeWide ? forceTableOnMobile : !forceTableOnMobile) : false;
+
+  const resolveActiveCellForRow = (row) => {
+    if (!row || !Array.isArray(row.cells) || row.cells.length === 0) return null;
+    if (selectedYm) {
+      const exact = row.cells.find((c) => c.ym === selectedYm);
+      if (exact) return exact;
+    }
+    if (likelyYm) {
+      const likely = row.cells.find((c) => c.ym === likelyYm);
+      if (likely) return likely;
+    }
+    return row.cells.find((c) => (c.entries?.length > 0) || Math.abs(c.amount) >= 0.005) || row.cells[0];
+  };
+
+  const isRowExpanded = (row) => {
+    if (!row) return false;
+    if (expandedRowId && expandedRowId === row.id) return true;
+    return Boolean(row.isSelected && collapsedContractorId !== row.id);
+  };
 
   return (
     <div
@@ -446,6 +827,12 @@ export default function MonthlyContractorCostsGrid({
               <span>Placeholder</span>
             </span>
           )}
+          {anyPlacedBillVisible && (
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+              <span style={{ width: "7px", height: "7px", borderRadius: "50%", background: "#2563eb" }} />
+              <span>Placed bill</span>
+            </span>
+          )}
           <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
             <span style={{ width: "10px", height: "10px", borderRadius: "2px", background: "#f1f5f9", border: "1px solid #cbd5e1" }} />
             <span>Reconciled</span>
@@ -465,7 +852,7 @@ export default function MonthlyContractorCostsGrid({
                 cursor: "pointer",
               }}
             >
-              {forceTableOnMobile ? "Card view" : "Full year grid"}
+              {useMobileCards ? "Full year grid" : "Card view"}
             </button>
           )}
           <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer", fontWeight: 600, color: "#334155" }}>
@@ -615,6 +1002,22 @@ export default function MonthlyContractorCostsGrid({
                         );
                       })}
                     </div>
+
+                    {row.isSelected && (
+                      <div style={{ paddingTop: "8px", borderTop: "1px solid #e2e8f0" }}>
+                        <ContractorMonthEntriesPanel
+                          contractorName={row.name}
+                          contractorVat={row.vat}
+                          activeCell={resolveActiveCellForRow(row)}
+                          allCells={row.cells}
+                          currencySymbol={currencySymbol}
+                          thousandsSeparator={thousandsSeparator}
+                          compact={true}
+                          onSelectMonth={(ym) => onSelectCell?.(row.id, ym)}
+                          onInspectBill={onInspectBill}
+                        />
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -625,7 +1028,7 @@ export default function MonthlyContractorCostsGrid({
         <div
           style={{
             overflow: "auto",
-            maxHeight: "380px",
+            ...(embedded || isShortMobile ? {} : { maxHeight: "380px" }),
             border: "1px solid #cbd5e1",
             borderRadius: "8px",
             background: "#ffffff",
@@ -746,8 +1149,12 @@ export default function MonthlyContractorCostsGrid({
                       </td>
                     </tr>
                   )}
-                  {section.rows.map((row) => (
-                    <tr key={row.id}>
+                  {section.rows.map((row) => {
+                    const rowExpanded = isRowExpanded(row);
+                    const activeCell = rowExpanded ? resolveActiveCellForRow(row) : null;
+                    return (
+                    <React.Fragment key={row.id}>
+                    <tr>
                       <td
                         onClick={() => onSelectContractor?.(row.id)}
                         title={`Select contractor ${row.name}`}
@@ -757,7 +1164,7 @@ export default function MonthlyContractorCostsGrid({
                           zIndex: 2,
                           padding: "7px 10px",
                           background: row.isSelected ? "#eff6ff" : "#ffffff",
-                          borderBottom: "1px solid #e2e8f0",
+                          borderBottom: rowExpanded ? "none" : "1px solid #e2e8f0",
                           borderRight: "1px solid #cbd5e1",
                           minWidth: "185px",
                           maxWidth: "230px",
@@ -765,7 +1172,35 @@ export default function MonthlyContractorCostsGrid({
                           boxShadow: row.isSelected ? "inset 3px 0 0 #0047AB" : "none",
                         }}
                       >
-                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "nowrap", minWidth: 0 }}>
+                          <button
+                            type="button"
+                            aria-label={rowExpanded ? `Hide month details for ${row.name}` : `Show month details for ${row.name}`}
+                            aria-expanded={rowExpanded}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (rowExpanded) {
+                                if (row.isSelected) setCollapsedContractorId(row.id);
+                                if (expandedRowId === row.id) setExpandedRowId("");
+                              } else {
+                                if (row.isSelected) setCollapsedContractorId("");
+                                else setExpandedRowId(row.id);
+                              }
+                            }}
+                            style={{
+                              background: "none",
+                              border: "none",
+                              padding: "0 2px",
+                              color: rowExpanded ? "#0047AB" : "#64748b",
+                              fontSize: "11px",
+                              cursor: "pointer",
+                              flexShrink: 0,
+                              lineHeight: 1,
+                            }}
+                          >
+                            {rowExpanded ? "▾" : "▸"}
+                          </button>
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", minWidth: 0 }}>
                           <span
                             style={{
                               fontWeight: row.isSelected ? 700 : 600,
@@ -793,6 +1228,7 @@ export default function MonthlyContractorCostsGrid({
                               Potential match
                             </span>
                           )}
+                          </div>
                         </div>
                       </td>
                       {row.cells.map((cell) => {
@@ -842,14 +1278,14 @@ export default function MonthlyContractorCostsGrid({
                               background: bg,
                               color,
                               fontWeight: isTargetCell ? 700 : isZero ? 400 : 500,
-                              borderBottom: "1px solid #e2e8f0",
+                              borderBottom: rowExpanded ? "none" : "1px solid #e2e8f0",
                               borderRight: "1px solid #f1f5f9",
                               boxShadow: isTargetCell ? "inset 0 0 0 2px #0047AB" : "none",
                               cursor: canClickCell ? "pointer" : "not-allowed",
                               whiteSpace: "nowrap",
                             }}
                           >
-                            <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "4px" }}>
+                            <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "3px" }}>
                               {cell.hasPlaceholder && (
                                 <span
                                   aria-label="Placeholder entry"
@@ -858,6 +1294,18 @@ export default function MonthlyContractorCostsGrid({
                                     height: "6px",
                                     borderRadius: "50%",
                                     background: "#d97706",
+                                    flexShrink: 0,
+                                  }}
+                                />
+                              )}
+                              {cell.placedBillCount > 0 && (
+                                <span
+                                  aria-label="Placed bill"
+                                  style={{
+                                    width: "6px",
+                                    height: "6px",
+                                    borderRadius: "50%",
+                                    background: "#2563eb",
                                     flexShrink: 0,
                                   }}
                                 />
@@ -874,14 +1322,51 @@ export default function MonthlyContractorCostsGrid({
                           fontWeight: 700,
                           color: "#0047AB",
                           background: row.isSelected ? "#eff6ff" : "#fbfcfe",
-                          borderBottom: "1px solid #e2e8f0",
+                          borderBottom: rowExpanded ? "none" : "1px solid #e2e8f0",
                           whiteSpace: "nowrap",
                         }}
                       >
                         {formatMoney(row.rowTotal, 0, currencySymbol, thousandsSeparator)}
                       </td>
                     </tr>
-                  ))}
+                    {rowExpanded && activeCell && (
+                      <tr data-testid="contractor-month-details-drawer">
+                        <td
+                          colSpan={months.length + 2}
+                          style={{
+                            padding: 0,
+                            background: "#f8fafc",
+                            borderTop: "1px solid #dbeafe",
+                            borderBottom: "1px solid #cbd5e1",
+                          }}
+                        >
+                          <div
+                            style={{
+                              position: "sticky",
+                              left: 0,
+                              padding: "10px 14px",
+                              maxWidth: "min(620px, calc(100vw - 48px))",
+                              boxSizing: "border-box",
+                            }}
+                          >
+                            <ContractorMonthEntriesPanel
+                              contractorName={row.name}
+                              contractorVat={row.vat}
+                              activeCell={activeCell}
+                              allCells={row.cells}
+                              currencySymbol={currencySymbol}
+                              thousandsSeparator={thousandsSeparator}
+                              compact={false}
+                              onSelectMonth={(ym) => onSelectCell?.(row.id, ym)}
+                              onInspectBill={onInspectBill}
+                            />
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    </React.Fragment>
+                    );
+                  })}
                 </React.Fragment>
               ))}
             </tbody>

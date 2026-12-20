@@ -46,6 +46,7 @@ export const HIGH_VOLUME_TABLES = new Set([
   "alert_memory",
   "pulse_pipeline_snapshot_items",
   "pulse_job_commission_instalments",
+  "pulse_alerts",
 ]);
 
 export const WIDE_JSONB_TABLES = new Set([

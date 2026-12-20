@@ -533,6 +533,23 @@ export async function handleCreateTask(req, res, sheets) {
     const targetIdsToRemove = buildScopedPrecomputedRemovalTargetIds_(alert, [fingerprintHash, legacyHash, effectiveAlertKey, rawLegacyKey]);
     const canRemoveClient = buildClientScopedRemovalCheck_(req, sessionUser, alert.clientName ? [alert.clientName] : []);
     await pruneTaskAlertsFromRedisCaches_({ sessionId, targetIds: targetIdsToRemove, canRemoveClient });
+    try {
+      waitUntil(
+        import("./relationalAlertsService.js")
+          .then(({ mirrorSnoozeTaskMutationToPulseAlerts }) =>
+            mirrorSnoozeTaskMutationToPulseAlerts({
+              op: "snooze",
+              fingerprintHash,
+              clientName: alert.clientName || "",
+              alert,
+              snoozedUntil,
+              noteText: taskNote || "",
+              sessionUser,
+            })
+          )
+          .catch(() => {})
+      );
+    } catch (_) {}
 
     const taskCat = (() => {
       const t = String(alert.type || alert.flagType || alert.alertType || "").toLowerCase();
@@ -1156,6 +1173,19 @@ export async function handleResolveTask(req, res, sheets) {
 
     await updateAlertMemoryRowsBatch(sheets, acId, batchUpdates);
     await updateTasksInCache(resolvedTasks);
+    try {
+      waitUntil(
+        import("./relationalAlertsService.js")
+          .then(({ mirrorSnoozeTaskMutationToPulseAlerts }) =>
+            mirrorSnoozeTaskMutationToPulseAlerts({
+              op: "resolve",
+              fingerprintHashes: resolvedTasks.map((t) => t.fingerprintHash).filter(Boolean),
+              sessionUser,
+            })
+          )
+          .catch(() => {})
+      );
+    } catch (_) {}
 
     if (resolvedTasks.length === 1) {
       logPmaActivity(sheets, {
@@ -1579,6 +1609,19 @@ export async function handleUnsnoozeAlerts(req, res, sheets) {
     await updateAlertMemoryRowsBatch(sheets, acId, batchUpdates);
     await updateTasksInCache(removedCacheRows, true);
     await updateHandledAlertHashesBatch(acId, handledStatusReset);
+    try {
+      waitUntil(
+        import("./relationalAlertsService.js")
+          .then(({ mirrorSnoozeTaskMutationToPulseAlerts }) =>
+            mirrorSnoozeTaskMutationToPulseAlerts({
+              op: "unsnooze",
+              fingerprintHashes: restoredItems.map((i) => i.fingerprintHash).filter(Boolean),
+              sessionUser,
+            })
+          )
+          .catch(() => {})
+      );
+    } catch (_) {}
 
     for (const item of restoredItems) {
       await restoreAlertToCacheAndSession(item.alert, item.category, sessionId);

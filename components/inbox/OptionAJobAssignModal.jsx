@@ -610,6 +610,8 @@ export function JobAssignmentWorkspace({
   const auth = useAuth();
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const isMobile = Boolean(mobileViewport);
+  const isShortMobile = Boolean(mobileViewport && mobileViewport.height <= 540);
+  const isLandscapeWide = Boolean(mobileViewport?.isLandscape && (mobileViewport?.width || 0) >= 680);
   const containerRef = useRef(null);
 
   const [searchTerm, setSearchTerm] = useState("");
@@ -1806,7 +1808,7 @@ export function JobAssignmentWorkspace({
         <>
           <div
             style={{
-              padding: isMobile ? "10px 12px" : "10px 16px",
+              padding: isShortMobile ? "5px 12px" : isMobile ? "10px 12px" : "10px 16px",
               borderBottom: "1px solid #e2e8f0",
               display: "flex",
               alignItems: "center",
@@ -1918,7 +1920,7 @@ export function JobAssignmentWorkspace({
                   </button>
                 )}
               </div>
-            ) : isMobile ? (
+            ) : isMobile && !isLandscapeWide ? (
               /* Mobile portrait job cards — zero horizontal scroll, 44px touch targets */
               <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                 {displayEntries.map(({ entry, key, isSeries, isPipeline, score, hasMatchingMonth, isRecurringMonthly, focusMonthLabel, openPeriodRows, revenueAmount, limitAmount, committedAmount, remainingAmount }) => {
@@ -2532,6 +2534,7 @@ export default function OptionAJobAssignModal({
 }) {
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const isMobile = Boolean(mobileViewport);
+  const isShortMobile = Boolean(mobileViewport && mobileViewport.height <= 540);
   const [childOpen, setChildOpen] = useState(false);
   const [workspaceSaving, setWorkspaceSaving] = useState(false);
 
@@ -2584,12 +2587,16 @@ export default function OptionAJobAssignModal({
       >
         <div
           style={{
-            padding: isMobile ? "calc(12px + env(safe-area-inset-top, 0px)) 14px 12px" : "14px 20px",
+            padding: isShortMobile
+              ? "6px 14px"
+              : isMobile
+                ? "calc(12px + env(safe-area-inset-top, 0px)) 14px 12px"
+                : "14px 20px",
             background: "#0047AB",
             color: "#ffffff",
             display: "flex",
             justifyContent: "space-between",
-            alignItems: isMobile ? "flex-start" : "center",
+            alignItems: isShortMobile ? "center" : isMobile ? "flex-start" : "center",
             gap: "12px",
             flexWrap: "nowrap",
             flexShrink: 0,
@@ -2619,8 +2626,8 @@ export default function OptionAJobAssignModal({
               borderRadius: "6px",
               color: "#ffffff",
               fontSize: "16px",
-              width: isMobile ? "40px" : "30px",
-              height: isMobile ? "40px" : "30px",
+              width: isShortMobile ? "32px" : isMobile ? "40px" : "30px",
+              height: isShortMobile ? "32px" : isMobile ? "40px" : "30px",
               display: "inline-flex",
               alignItems: "center",
               justifyContent: "center",

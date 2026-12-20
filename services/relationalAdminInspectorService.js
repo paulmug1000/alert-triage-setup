@@ -587,6 +587,15 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     orderBy: [{ col: "last_seen", ascending: false }],
     searchCols: ["client_name", "fingerprint_hash", "alert_type", "alert_summary", "status"],
   }),
+  pulse_alerts: Object.freeze({
+    group: "Notes, tasks, EoM & alerts",
+    scope: "client_id",
+    label: "Relational alerts",
+    cols: "id, client_id, client_name, category, alert_type, subject_key, condition_hash, legacy_fingerprint_hash, status, alert_summary, ignore_reason, review_after_date, snoozed_until, period_ym, beyond_legacy_grid_cap, first_seen_at, last_seen_at, updated_at",
+    orderBy: [{ col: "updated_at", ascending: false }],
+    searchCols: ["client_name", "alert_type", "subject_key", "alert_summary", "status"],
+    optionalTable: true,
+  }),
   activity_logs: Object.freeze({
     group: "Notes, tasks, EoM & alerts",
     scope: "client_name",
@@ -714,6 +723,29 @@ export async function inspectRelationalDomain({
 
   const { data, count, error } = await query;
   if (error) {
+    const isMissingTable =
+      error.code === "42P01" ||
+      error.code === "PGRST205" ||
+      /could not find the table|does not exist/i.test(String(error.message || ""));
+    if (spec.optionalTable && isMissingTable) {
+      const columns = spec.cols.split(",").map((s) => s.trim()).filter(Boolean);
+      return {
+        clientName: ctx?.clientName || clientName,
+        clientId: ctx?.clientId || null,
+        table: cleanTable,
+        label: spec.label,
+        group: spec.group,
+        tableScope: spec.scope,
+        scope: effectiveScope,
+        columns,
+        rows: [],
+        totalCount: 0,
+        limit: cleanLimit,
+        offset: cleanOffset,
+        schemaPending: true,
+        catalog: getInspectableRelationalCatalog(),
+      };
+    }
     throw new Error(`Failed querying ${cleanTable}: ${error.message}`);
   }
 

@@ -784,7 +784,7 @@ test("Cat151.11: Restored unified split workspace, curly-brace contractor parser
     "../Spinner": noop,
     "../../hooks/useModalEscape": { useModalEscape: noop, MODAL_ESCAPE_PRIORITY: { CONFIRM: 20 } },
     "../../hooks/useMobileVisualViewport": { useMobileVisualViewport: () => null },
-    "../../utils/toastManager": { toast: { success: noop, error: noop } },
+    "../../utils/toastManager": { toast: { loading: noop, success: noop, error: noop } },
   });
 
   const cellOnlyContractor = {
@@ -896,7 +896,7 @@ test("Cat151.12: Retainer monthly assignment metrics, open-only month pills, fix
       "../../hooks/useAppGlobals": { useOptionalAppGlobals: () => null },
       "../../contexts/TriageContext": { useTriage: () => null },
       "../../hooks/useAuth": { useAuth: () => ({ user: null }) },
-      "../../utils/toastManager": { toast: { success: noop, error: noop } },
+      "../../utils/toastManager": { toast: { loading: noop, success: noop, error: noop } },
     }
   );
 
@@ -1026,7 +1026,7 @@ test("Cat151.14: Invoice, contractor expense, and pass-through placement modals 
   const replaceSlice = extSrc.slice(replaceIdx, replaceIdx + 6500);
   assert.ok(replaceSlice.includes("<span>Saving...</span>") && replaceSlice.includes("<Spinner"), "ContractorPlaceholderReplaceModal must render Spinner + Saving... feedback");
   const mismatchIdx = extSrc.indexOf("export function VendorMismatchConfirmModal(");
-  const mismatchSlice = extSrc.slice(mismatchIdx, mismatchIdx + 3000);
+  const mismatchSlice = extSrc.slice(mismatchIdx, replaceIdx);
   assert.ok(mismatchSlice.includes("<span>Saving...</span>") && mismatchSlice.includes("<Spinner"), "VendorMismatchConfirmModal must render Spinner + Saving... feedback");
 
   const placeInvSrc = readRel("components/PlaceInvoiceModal.jsx");
@@ -1047,4 +1047,122 @@ test("Cat151.14: Invoice, contractor expense, and pass-through placement modals 
       invDetailSrc.includes("<Spinner"),
     "PortalInvoiceDetailModal must show toast.loading and Spinner + Saving... during assignment"
   );
+});
+
+test("Cat151.15: Expandable contractor month details (real bills + explicit/synthetic placeholders + ExpenseDetailsModal) and mobile landscape layout", () => {
+  const { buildContractorMonthDetailEntries, buildMonthlyContractorCostsGridModel } = loadJsxModule(
+    path.join(ROOT, "components/inbox/MonthlyContractorCostsGrid.jsx")
+  );
+
+  // 1. Real placed bill enriched with accounting metadata
+  const realEntries = buildContractorMonthDetailEntries({
+    blocks: [
+      {
+        appId: "BILL-42",
+        amount: "1200",
+        status: "Paid",
+        description: "Acme monthly retainer",
+        supplier: "Acme Design Ltd",
+        reference: "INV-042",
+        accountName: "Freelancers",
+        recDate: "2026-04-05",
+        dueDate: "2026-04-19",
+        payDate: "2026-04-18",
+        vatAmount: 240,
+        grossAmount: 1440,
+        hasAttachment: true,
+      },
+    ],
+    amount: 1200,
+    contractorName: "Acme Design",
+    contractorVat: "Yes",
+  });
+  assert.equal(realEntries.length, 1);
+  assert.equal(realEntries[0].isPlaceholder, false);
+  assert.equal(realEntries[0].supplier, "Acme Design Ltd");
+  assert.equal(realEntries[0].reference, "INV-042");
+  assert.equal(realEntries[0].dueDate, "2026-04-19");
+  assert.equal(realEntries[0].vatAmount, 240);
+  assert.equal(realEntries[0].hasAttachment, true);
+
+  // 2. Synthetic cell-value-only forecast placeholder
+  const syntheticEntries = buildContractorMonthDetailEntries({
+    blocks: [],
+    amount: 1000,
+    contractorName: "Beta Dev",
+  });
+  assert.equal(syntheticEntries.length, 1);
+  assert.equal(syntheticEntries[0].isPlaceholder, true);
+  assert.equal(syntheticEntries[0].isSyntheticForecast, true);
+  assert.equal(syntheticEntries[0].amount, 1000);
+
+  // 3. Mixed real bill + positive forecast gap
+  const mixedEntries = buildContractorMonthDetailEntries({
+    blocks: [{ appId: "BILL-500", amount: "500", status: "Received", description: "Part 1" }],
+    amount: 1500,
+    contractorName: "Gamma Studio",
+  });
+  assert.equal(mixedEntries.length, 2);
+  assert.equal(mixedEntries[0].isPlaceholder, false);
+  assert.equal(mixedEntries[0].amount, 500);
+  assert.equal(mixedEntries[1].isPlaceholder, true);
+  assert.equal(mixedEntries[1].isSyntheticForecast, true);
+  assert.equal(mixedEntries[1].amount, 1000);
+
+  // 4. Grid model includes cell entries and anyPlacedBillVisible flag
+  const gridModel = buildMonthlyContractorCostsGridModel({
+    monthlyContractors: [
+      {
+        outgoingItemUuid: "c-mix",
+        name: "Gamma Studio",
+        vat: "Yes",
+        amountsByYm: { "2026-04": 1500 },
+        blocksByYm: {
+          "2026-04": [{ appId: "BILL-500", amount: "500", status: "Received", description: "Part 1" }],
+        },
+      },
+    ],
+    availableContractorMonths: [{ ym: "2026-04", label: "Apr 26", fyIndex: 1, fyLabel: "FY27", isReconciled: false }],
+    selectedContractorId: "c-mix",
+    selectedYm: "2026-04",
+  });
+  assert.equal(gridModel.anyPlacedBillVisible, true);
+  assert.equal(gridModel.anyPlaceholderVisible, true);
+  assert.equal(gridModel.sections[0].rows[0].cells[0].entries.length, 2);
+
+  // 5. Source wiring & mobile landscape checks
+  const dcSvcSrc = readRel("services/portalDirectCostsService.js");
+  assert.ok(dcSvcSrc.includes("acctByAppIdKey") && dcSvcSrc.includes("vatAmount: Number.isFinite"), "portalDirectCostsService must enrich contractor blocks with accounting metadata");
+
+  const gridSrc = readRel("components/inbox/MonthlyContractorCostsGrid.jsx");
+  assert.ok(gridSrc.includes("export function ContractorMonthEntriesPanel") && gridSrc.includes('data-testid="contractor-month-details-drawer"'));
+  assert.ok(gridSrc.includes("isLandscapeWide") && gridSrc.includes("isShortMobile"));
+
+  const unassignedSrc = readRel("components/inbox/UnassignedItemsModal.jsx");
+  assert.ok(unassignedSrc.includes("ContractorMonthEntriesPanel") && unassignedSrc.includes("ExpenseDetailsModal"));
+  assert.ok(unassignedSrc.includes("isShortMobile") && unassignedSrc.includes("min(180px, 25vh)"));
+  assert.equal(/backdropFilter/.test(unassignedSrc), false, "UnassignedItemsModal must not use backdropFilter blur");
+
+  const dcDetailSrc = readRel("components/portal/PortalDirectCostDetailModal.jsx");
+  assert.ok(dcDetailSrc.includes("ExpenseDetailsModal") && dcDetailSrc.includes("onInspectBill="));
+
+  const hookSrc = readRel("hooks/useMobileVisualViewport.js");
+  assert.ok(hookSrc.includes("isShortLandscape") && hookSrc.includes("window.innerHeight <= 540") && hookSrc.includes("isLandscape: nextIsLandscape"));
+
+  const optionASrc = readRel("components/inbox/OptionAJobAssignModal.jsx");
+  assert.ok(optionASrc.includes("isLandscapeWide") && optionASrc.includes("isShortMobile") && optionASrc.includes("isMobile && !isLandscapeWide"));
+  assert.equal(/backdropFilter/.test(optionASrc), false, "OptionAJobAssignModal must not use backdropFilter blur");
+
+  const emojiRegex = /[\u{1F300}-\u{1FAFF}]/u;
+  const forbiddenTokens = ["clientSheetId", "masterSheetId", "reconSheetId", "sheetRow", "colLetter"];
+  for (const [label, src] of [
+    ["MonthlyContractorCostsGrid.jsx", gridSrc],
+    ["UnassignedItemsModal.jsx", unassignedSrc],
+    ["OptionAJobAssignModal.jsx", optionASrc],
+  ]) {
+    assert.ok(!emojiRegex.test(src), `${label} must not contain decorative emojis`);
+    for (const tok of forbiddenTokens) {
+      assert.ok(!src.includes(tok), `${label} must not contain forbidden token ${tok}`);
+    }
+  }
 });

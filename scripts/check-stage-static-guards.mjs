@@ -106,6 +106,10 @@ const SERVER_ONLY_IMPORTS = [
   "outgoingsCashScheduleSchemaStatus",
   "yeJournalTreatmentsSchemaStatus",
   "yeJournalTreatmentsService",
+  "pulseAlertsSchemaStatus",
+  "relationalAlertsIdentityService",
+  "relationalAlertsService",
+  "alertsParityWatchdogService",
   "customerPaymentStatsService",
   "weeklyCashflowEngine",
   "pipelineSnapshotsSchemaStatus",
@@ -1226,6 +1230,71 @@ export function scanEntityUuidReactKeys(appRoot, { fileCache = null, dirCache = 
   return violations;
 }
 
+export function validateAlertTypeManifestGuard(appRoot, { fileCache = null } = {}) {
+  const helpersPath = path.join(appRoot, "utils", "helpers.js");
+  const manifestPath = path.join(appRoot, "services", "relationalAlertsIdentityService.js");
+  const violations = [];
+  if (!fs.existsSync(helpersPath)) return violations;
+  if (!fs.existsSync(manifestPath)) {
+    violations.push({
+      rule: "ALERT_MANIFEST_MISSING",
+      file: "services/relationalAlertsIdentityService.js",
+      line: 1,
+      message: "Missing canonical ALERT_TYPE_MANIFEST service.",
+    });
+    return violations;
+  }
+
+  const helpersSrc = getCachedFile(helpersPath, fileCache).src;
+  const manifestSrc = getCachedFile(manifestPath, fileCache).src;
+
+  const expectedTypes = new Set();
+  for (const arrName of ["ACTIONABLE_ALERT_TYPE_ORDER", "INFO_ALERT_TYPE_ORDER"]) {
+    const m = helpersSrc.match(new RegExp(`export\\s+const\\s+${arrName}\\s*=\\s*\\[([\\s\\S]*?)\\];`));
+    if (m) {
+      const itemRe = /["']([A-Za-z0-9_]+)["']/g;
+      let im;
+      while ((im = itemRe.exec(m[1])) !== null) expectedTypes.add(im[1]);
+    }
+  }
+  const proMatch = helpersSrc.match(/export\s+const\s+PROACTIVE_TYPE_LABELS\s*=\s*\{([\s\S]*?)\};/);
+  if (proMatch) {
+    const keyRe = /^\s*([A-Za-z0-9_]+)\s*:/gm;
+    let km;
+    while ((km = keyRe.exec(proMatch[1])) !== null) expectedTypes.add(km[1]);
+  }
+
+  const stratMatch = manifestSrc.match(/const\s+SUBJECT_STRATEGY_BY_TYPE\s*=\s*Object\.freeze\(\{([\s\S]*?)\}\);/);
+  const registeredTypes = new Set();
+  if (stratMatch) {
+    const keyRe = /^\s*([A-Za-z0-9_]+)\s*:/gm;
+    let km;
+    while ((km = keyRe.exec(stratMatch[1])) !== null) registeredTypes.add(km[1]);
+  }
+
+  for (const t of expectedTypes) {
+    if (!registeredTypes.has(t)) {
+      violations.push({
+        rule: "ALERT_MANIFEST_COVERAGE",
+        file: "services/relationalAlertsIdentityService.js",
+        line: 1,
+        message: `Alert type "${t}" from utils/helpers.js is missing from SUBJECT_STRATEGY_BY_TYPE in ALERT_TYPE_MANIFEST.`,
+      });
+    }
+  }
+  for (const t of registeredTypes) {
+    if (!expectedTypes.has(t)) {
+      violations.push({
+        rule: "ALERT_MANIFEST_STALE_TYPE",
+        file: "services/relationalAlertsIdentityService.js",
+        line: 1,
+        message: `Alert type "${t}" in SUBJECT_STRATEGY_BY_TYPE is not declared in utils/helpers.js canonical alert constants.`,
+      });
+    }
+  }
+  return violations;
+}
+
 const isDirectCli = Boolean(
   process.argv[1] && path.resolve(process.argv[1]).endsWith("check-stage-static-guards.mjs")
 );
@@ -1267,6 +1336,7 @@ export function runStaticStageGuards() {
   violations.push(...scanStage7dCoreSheetsFirewall(appRoot, { fileCache, dirCache }));
   violations.push(...validateConnectorContextCfgRowColumns(appRoot, { fileCache, dirCache }));
   violations.push(...scanEntityUuidReactKeys(appRoot, { fileCache, dirCache }));
+  violations.push(...validateAlertTypeManifestGuard(appRoot, { fileCache }));
 
   for (const absPath of serviceAndApiFiles) {
     const src = getCachedFile(absPath, fileCache).src;

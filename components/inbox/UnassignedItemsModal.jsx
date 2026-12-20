@@ -3,7 +3,12 @@ import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import DeferredSearchInput from "../DeferredSearchInput";
 import { JobAssignmentWorkspace, findTopOptionAJobMatch } from "./OptionAJobAssignModal";
-import MonthlyContractorCostsGrid, { scoreMonthlyContractorMatch } from "./MonthlyContractorCostsGrid";
+import MonthlyContractorCostsGrid, {
+  ContractorMonthEntriesPanel,
+  buildContractorMonthDetailEntries,
+  scoreMonthlyContractorMatch,
+} from "./MonthlyContractorCostsGrid";
+import ExpenseDetailsModal from "../ExpenseDetailsModal";
 import AddContractorModal from "../portal/AddContractorModal";
 import {
   checkVendorMismatchForPlacement,
@@ -140,6 +145,8 @@ export default function UnassignedItemsModal({
   const triageCtx = useTriage();
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const isMobile = Boolean(mobileViewport);
+  const isShortMobile = Boolean(mobileViewport && mobileViewport.height <= 540);
+  const isWideMobile = Boolean(mobileViewport && (mobileViewport.width || 0) >= 600);
   const bodyScrollRef = useRef(null);
 
   const isInvoice = domain === "invoices";
@@ -164,6 +171,7 @@ export default function UnassignedItemsModal({
   const [isPlacing, setIsPlacing] = useState(false);
   const [mismatchPrompt, setMismatchPrompt] = useState(null);
   const [replacePrompt, setReplacePrompt] = useState(null);
+  const [inspectBillTarget, setInspectBillTarget] = useState(null);
 
   // Permanently ignored items state
   const [activeTab, setActiveTab] = useState("unassigned"); // "unassigned" | "ignored"
@@ -198,6 +206,7 @@ export default function UnassignedItemsModal({
       setIsPlacing(false);
       setMismatchPrompt(null);
       setReplacePrompt(null);
+      setInspectBillTarget(null);
       setActiveTab("unassigned");
       setIgnoredSearch("");
       setIgnoreConfirmOpen(false);
@@ -238,7 +247,9 @@ export default function UnassignedItemsModal({
   }, [isOpen, items]);
 
   const isBusySaving = Boolean(isPlacing || jobWorkspaceSaving);
-  const hasChildModal = Boolean(jobWorkspaceChildOpen || addModalOpen || mismatchPrompt || replacePrompt || ignoreConfirmOpen);
+  const hasChildModal = Boolean(
+    jobWorkspaceChildOpen || addModalOpen || mismatchPrompt || replacePrompt || ignoreConfirmOpen || inspectBillTarget
+  );
   useModalEscape(Boolean(isOpen && !hasChildModal), () => !isBusySaving && !ignoreSubmitting && onClose?.(), {
     priority: MODAL_ESCAPE_PRIORITY.MODAL,
   });
@@ -611,7 +622,7 @@ export default function UnassignedItemsModal({
           ? { flex: "1 1 auto", minHeight: 0, overflow: "hidden" }
           : {
               flex: "0 0 auto",
-              maxHeight: inboxCollapsed ? "auto" : "180px",
+              maxHeight: inboxCollapsed ? "auto" : "min(180px, 25vh)",
               borderBottom: "1px solid #cbd5e1",
               background: "#f8fafc",
             }),
@@ -620,7 +631,7 @@ export default function UnassignedItemsModal({
       {/* Compact search & controls bar */}
       <div
         style={{
-          padding: forMobileStep ? "10px 12px" : "8px 16px",
+          padding: isShortMobile ? "5px 12px" : forMobileStep ? "10px 12px" : "8px 16px",
           background: "#ffffff",
           borderBottom: "1px solid #e2e8f0",
           display: "flex",
@@ -703,7 +714,7 @@ export default function UnassignedItemsModal({
               style={{
                 display: "grid",
                 gridTemplateColumns: forMobileStep
-                  ? "repeat(auto-fill, minmax(min(100%, 280px), 1fr))"
+                  ? (isWideMobile ? "repeat(2, minmax(0, 1fr))" : "1fr")
                   : "repeat(auto-fill, minmax(min(100%, 260px), 1fr))",
                 gap: "8px",
               }}
@@ -902,7 +913,7 @@ export default function UnassignedItemsModal({
     return (
       <div
         style={{
-          padding: isMobile ? "8px 12px" : "8px 16px",
+          padding: isShortMobile ? "5px 12px" : isMobile ? "8px 12px" : "8px 16px",
           background: selectedItems.length > 0 ? "#eff6ff" : "#f1f5f9",
           borderBottom: "1px solid #bfdbfe",
           display: "flex",
@@ -1077,7 +1088,7 @@ export default function UnassignedItemsModal({
       {/* Month selector & grid toggle bar */}
       <div
         style={{
-          padding: isMobile ? "10px 12px" : "9px 16px",
+          padding: isShortMobile ? "5px 12px" : isMobile ? "10px 12px" : "9px 16px",
           background: "#f8fafc",
           borderBottom: "1px solid #e2e8f0",
           display: "flex",
@@ -1182,7 +1193,7 @@ export default function UnassignedItemsModal({
       <div
         ref={bodyScrollRef}
         onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyScrollRef.current)}
-        style={{ flex: "1 1 auto", overflowY: "auto", padding: isMobile ? "10px 12px" : "10px 16px", minHeight: 0 }}
+        style={{ flex: "1 1 auto", overflowY: "auto", padding: isShortMobile ? "8px 12px" : isMobile ? "10px 12px" : "10px 16px", minHeight: 0 }}
       >
         {showMonthlyCostsGrid ? (
           <MonthlyContractorCostsGrid
@@ -1196,11 +1207,35 @@ export default function UnassignedItemsModal({
             currencySymbol={currencySymbol}
             thousandsSeparator={thousandsSeparator}
             canSelectReconciled={true}
+            embedded={true}
             onSelectContractor={setSelectedContractorId}
             onSelectMonth={setSelectedYm}
             onSelectCell={(cId, ym) => {
               setSelectedContractorId(cId);
               setSelectedYm(ym);
+            }}
+            onInspectBill={(entry, contrName) => {
+              if (!entry?.appId) return;
+              setInspectBillTarget({
+                appId: entry.appId,
+                reference: entry.reference || "",
+                description: entry.description || "",
+                clientId,
+                clientName,
+                surface: "portal",
+                fallbackSummary: {
+                  client: clientName,
+                  supplier: entry.supplier || contrName || "",
+                  reference: entry.reference || "",
+                  description: entry.description || "",
+                  amount: entry.amount,
+                  vatAmount: entry.vatAmount,
+                  grossAmount: entry.grossAmount,
+                  status: entry.status,
+                  receivedDate: entry.recDate,
+                  paidDate: entry.payDate,
+                },
+              });
             }}
           />
         ) : rankedContractors.length === 0 ? (
@@ -1212,43 +1247,118 @@ export default function UnassignedItemsModal({
             {rankedContractors.map(({ contractor, matchScore }) => {
               const isSelected = contractor.outgoingItemUuid === selectedContractorId;
               const isMatch = matchScore >= 75;
+              const contractorCells = isSelected
+                ? availableContractorMonths.map((m) => {
+                    const blocks = Array.isArray(contractor.blocksByYm?.[m.ym]) ? contractor.blocksByYm[m.ym] : [];
+                    const rawAmt = contractor.amountsByYm?.[m.ym];
+                    const amt = rawAmt !== undefined
+                      ? ROUND2(Number(rawAmt) || 0)
+                      : ROUND2(blocks.reduce((s, b) => s + (Number(b?.amount) || 0), 0));
+                    const entries = buildContractorMonthDetailEntries({
+                      blocks,
+                      amount: amt,
+                      contractorName: contractor.name,
+                      contractorVat: contractor.vat || "Yes",
+                      thousandsSeparator,
+                    });
+                    const hasPlaceholder = entries.some((e) => e.isPlaceholder);
+                    const placedBillCount = entries.filter((e) => !e.isPlaceholder).length;
+                    return {
+                      ym: m.ym,
+                      label: m.label || m.ym,
+                      isReconciled: Boolean(m.isReconciled),
+                      amount: amt,
+                      hasPlaceholder,
+                      placedBillCount,
+                      entries,
+                    };
+                  })
+                : [];
+              const activeContractorCell = isSelected
+                ? (contractorCells.find((c) => c.ym === selectedYm) || contractorCells[0] || null)
+                : null;
               return (
-                <button
+                <div
                   key={contractor.outgoingItemUuid || contractor.name}
-                  type="button"
-                  onClick={() => setSelectedContractorId(contractor.outgoingItemUuid)}
                   style={{
-                    width: "100%",
-                    textAlign: "left",
-                    padding: "10px 12px",
-                    minHeight: isMobile ? "44px" : undefined,
                     borderRadius: "8px",
                     border: isSelected ? "2px solid #0047AB" : isMatch ? "1.5px solid #93c5fd" : "1px solid #e2e8f0",
                     background: isSelected ? "#eff6ff" : isMatch ? "#f8fbff" : "#ffffff",
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    gap: "10px",
-                    cursor: "pointer",
+                    overflow: "hidden",
                   }}
                 >
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }}>
-                      <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>{contractor.name}</span>
-                      {isMatch && (
-                        <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#dbeafe", color: "#1d4ed8", border: "1px solid #93c5fd" }}>
-                          Potential match
-                        </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedContractorId(contractor.outgoingItemUuid)}
+                    style={{
+                      width: "100%",
+                      textAlign: "left",
+                      padding: isShortMobile ? "8px 12px" : "10px 12px",
+                      minHeight: isShortMobile ? "38px" : isMobile ? "44px" : undefined,
+                      border: "none",
+                      background: "transparent",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: "10px",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }}>
+                        <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>{contractor.name}</span>
+                        {isMatch && (
+                          <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#dbeafe", color: "#1d4ed8", border: "1px solid #93c5fd" }}>
+                            Potential match
+                          </span>
+                        )}
+                      </div>
+                      {contractor.categoryName && (
+                        <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>{contractor.categoryName}</div>
                       )}
                     </div>
-                    {contractor.categoryName && (
-                      <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>{contractor.categoryName}</div>
-                    )}
-                  </div>
-                  <span style={{ fontSize: "12px", fontWeight: 700, color: isSelected ? "#0047AB" : "#64748b", whiteSpace: "nowrap" }}>
-                    {isSelected ? "Selected" : "Select"}
-                  </span>
-                </button>
+                    <span style={{ fontSize: "12px", fontWeight: 700, color: isSelected ? "#0047AB" : "#64748b", whiteSpace: "nowrap" }}>
+                      {isSelected ? "Selected" : "Select"}
+                    </span>
+                  </button>
+                  {isSelected && activeContractorCell && (
+                    <div style={{ padding: "8px 12px 10px", borderTop: "1px solid #dbeafe", background: "#f8fafc" }}>
+                      <ContractorMonthEntriesPanel
+                        contractorName={contractor.name}
+                        contractorVat={contractor.vat || "Yes"}
+                        activeCell={activeContractorCell}
+                        allCells={contractorCells}
+                        currencySymbol={currencySymbol}
+                        thousandsSeparator={thousandsSeparator}
+                        compact={true}
+                        onSelectMonth={(ym) => setSelectedYm(ym)}
+                        onInspectBill={(entry, contrName) => {
+                          if (!entry?.appId) return;
+                          setInspectBillTarget({
+                            appId: entry.appId,
+                            reference: entry.reference || "",
+                            description: entry.description || "",
+                            clientId,
+                            clientName,
+                            surface: "portal",
+                            fallbackSummary: {
+                              client: clientName,
+                              supplier: entry.supplier || contrName || "",
+                              reference: entry.reference || "",
+                              description: entry.description || "",
+                              amount: entry.amount,
+                              vatAmount: entry.vatAmount,
+                              grossAmount: entry.grossAmount,
+                              status: entry.status,
+                              receivedDate: entry.recDate,
+                              paidDate: entry.payDate,
+                            },
+                          });
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>
@@ -1258,14 +1368,18 @@ export default function UnassignedItemsModal({
       {/* Footer confirm bar */}
       <div
         style={{
-          padding: isMobile ? "10px 12px calc(10px + env(safe-area-inset-bottom, 0px))" : "10px 16px",
+          padding: isShortMobile
+            ? "6px 12px"
+            : isMobile
+              ? "10px 12px calc(10px + env(safe-area-inset-bottom, 0px))"
+              : "10px 16px",
           borderTop: "1px solid #e2e8f0",
           background: "#f8fafc",
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
-          flexWrap: "wrap",
-          gap: "10px",
+          flexWrap: isShortMobile ? "nowrap" : "wrap",
+          gap: isShortMobile ? "8px" : "10px",
           flexShrink: 0,
         }}
       >
@@ -1285,9 +1399,10 @@ export default function UnassignedItemsModal({
           disabled={selectedItems.length === 0 || !selectedContractor || !selectedYm || isPlacing}
           onClick={handleConfirmMonthlyAssign}
           style={{
-            padding: isMobile ? "10px 18px" : "8px 18px",
-            minHeight: isMobile ? "44px" : undefined,
-            width: isMobile ? "100%" : "auto",
+            padding: isShortMobile ? "6px 14px" : isMobile ? "10px 18px" : "8px 18px",
+            minHeight: isShortMobile ? "34px" : isMobile ? "44px" : undefined,
+            width: isMobile && !isShortMobile ? "100%" : "auto",
+            flexShrink: 0,
             borderRadius: "7px",
             border: "none",
             background: selectedItems.length === 0 || !selectedContractor || !selectedYm ? "#94a3b8" : "#0047AB",
@@ -1355,11 +1470,15 @@ export default function UnassignedItemsModal({
           {/* Header */}
           <div
             style={{
-              padding: isMobile ? "calc(10px + env(safe-area-inset-top, 0px)) 12px 10px" : "11px 18px",
+              padding: isShortMobile
+                ? "5px 12px"
+                : isMobile
+                  ? "calc(10px + env(safe-area-inset-top, 0px)) 12px 10px"
+                  : "11px 18px",
               background: "#ffffff",
               borderBottom: "1px solid #e2e8f0",
               display: "flex",
-              alignItems: isMobile ? "flex-start" : "center",
+              alignItems: isShortMobile ? "center" : isMobile ? "flex-start" : "center",
               justifyContent: "space-between",
               gap: "10px",
               flexWrap: "nowrap",
@@ -1447,8 +1566,8 @@ export default function UnassignedItemsModal({
               onClick={() => !isBusySaving && onClose?.()}
               aria-label="Close modal"
               style={{
-                width: isMobile ? "38px" : "30px",
-                height: isMobile ? "38px" : "30px",
+                width: isShortMobile ? "32px" : isMobile ? "38px" : "30px",
+                height: isShortMobile ? "32px" : isMobile ? "38px" : "30px",
                 borderRadius: "7px",
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
@@ -1628,7 +1747,9 @@ export default function UnassignedItemsModal({
                 {selectedItems.length > 0 && (
                   <div
                     style={{
-                      padding: "10px 12px calc(12px + env(safe-area-inset-bottom, 0px))",
+                      padding: isShortMobile
+                        ? "6px 12px"
+                        : "10px 12px calc(12px + env(safe-area-inset-bottom, 0px))",
                       background: "#0047AB",
                       color: "#ffffff",
                       display: "flex",
@@ -1650,7 +1771,7 @@ export default function UnassignedItemsModal({
                           setIgnoreReasonInput("");
                           setIgnoreConfirmOpen(true);
                         }}
-                        style={{ minHeight: "40px", padding: "0 12px", borderRadius: "7px", border: "1px solid rgba(254,202,202,0.8)", background: "rgba(185,28,28,0.88)", color: "#ffffff", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
+                        style={{ minHeight: isShortMobile ? "34px" : "40px", padding: "0 12px", borderRadius: "7px", border: "1px solid rgba(254,202,202,0.8)", background: "rgba(185,28,28,0.88)", color: "#ffffff", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
                       >
                         Ignore
                       </button>
@@ -1661,7 +1782,7 @@ export default function UnassignedItemsModal({
                             setContractorDestMode("monthly");
                             setMobileStep("destination");
                           }}
-                          style={{ minHeight: "40px", padding: "0 12px", borderRadius: "7px", border: "1px solid rgba(255,255,255,0.5)", background: "rgba(255,255,255,0.16)", color: "#ffffff", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
+                          style={{ minHeight: isShortMobile ? "34px" : "40px", padding: "0 12px", borderRadius: "7px", border: "1px solid rgba(255,255,255,0.5)", background: "rgba(255,255,255,0.16)", color: "#ffffff", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
                         >
                           Monthly contractor →
                         </button>
@@ -1672,7 +1793,7 @@ export default function UnassignedItemsModal({
                           if (isContractors) setContractorDestMode("job");
                           setMobileStep("destination");
                         }}
-                        style={{ minHeight: "40px", padding: "0 12px", borderRadius: "7px", border: "none", background: "#ffffff", color: "#0047AB", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
+                        style={{ minHeight: isShortMobile ? "34px" : "40px", padding: "0 12px", borderRadius: "7px", border: "none", background: "#ffffff", color: "#0047AB", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
                       >
                         Choose job →
                       </button>
@@ -1831,6 +1952,8 @@ export default function UnassignedItemsModal({
               background: "#ffffff",
               borderRadius: "12px",
               width: "min(94vw, 480px)",
+              maxHeight: "92dvh",
+              overflowY: "auto",
               padding: "20px 22px",
               boxShadow: "0 20px 44px rgba(15, 23, 42, 0.28)",
               border: "1px solid #cbd5e1",
@@ -1931,6 +2054,14 @@ export default function UnassignedItemsModal({
           </div>
         </div>
       )}
+
+      <ExpenseDetailsModal
+        isOpen={Boolean(inspectBillTarget)}
+        target={inspectBillTarget}
+        surface="portal"
+        isAdmin={isSysAdmin}
+        onClose={() => setInspectBillTarget(null)}
+      />
     </>
   );
 

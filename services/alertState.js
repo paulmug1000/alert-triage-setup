@@ -843,6 +843,14 @@ export async function reopenUnassignedAlertsInMemory(sheets, {
       await bumpPrecomputedCacheVersion().catch(() => { });
       console.log(`  🔄 Reopened ${batchUpdates.length} unassigned alert(s) in AlertMemory for ${clientName}`);
     }
+    scheduleWaitUntil_(async () => {
+      const { mirrorReopenUnassignedToPulseAlerts } = await import("./relationalAlertsService.js");
+      await mirrorReopenUnassignedToPulseAlerts({
+        clientName,
+        invoiceNos: [...cleanInvNos],
+        expenseIds: [...cleanExpIds],
+      });
+    }, 0);
   } catch (err) {
     console.warn("reopenUnassignedAlertsInMemory error:", err?.message || err);
   }
@@ -1670,6 +1678,16 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
     if (rowsToAppend.length > 0) {
       await appendAlertMemoryRowsBatch(sheets, acId, rowsToAppend);
     }
+    scheduleWaitUntil_(async () => {
+      const { mirrorIgnoreAlertsToPulseAlerts } = await import("./relationalAlertsService.js");
+      await mirrorIgnoreAlertsToPulseAlerts({
+        alerts: alertsToIgnore,
+        ignoreReason: ignoreReason || "",
+        reviewAfterDate: cleanReviewAfterDate,
+        permanentlyIgnoredInInbox: Boolean(alsoIgnoreInInbox),
+        sessionUser,
+      });
+    }, 0);
 
     if (targetIdsToRemove.length > 0) {
       const targetClientNames = Array.from(
@@ -2323,6 +2341,17 @@ export async function handleAcknowledgeProactiveAlert(req, res, sheets) {
 
     const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
     await removeResolvedProactiveFromCaches_({ sessionId, targetIds: Array.from(targetIdsSet), canRemoveClient });
+    scheduleWaitUntil_(async () => {
+      const { mirrorAcceptedAlertToPulseAlerts } = await import("./relationalAlertsService.js");
+      await mirrorAcceptedAlertToPulseAlerts({
+        alert: alertData || { alertKey: effectiveAlertKey, clientName: clientName || "" },
+        fingerprintHash,
+        clientName: clientName || "",
+        actionKind: "acknowledged",
+        actionTaken: "Acknowledged",
+        sessionUser,
+      });
+    }, 0);
 
     logPmaActivity(sheets, {
       automationCommanderSheetId: acId,
@@ -2460,6 +2489,17 @@ export async function handleResolveProactiveAlert(req, res, sheets) {
       fingerprintHash,
       alertKey: effectiveAlertKey,
     });
+    scheduleWaitUntil_(async () => {
+      const { mirrorAcceptedAlertToPulseAlerts } = await import("./relationalAlertsService.js");
+      await mirrorAcceptedAlertToPulseAlerts({
+        alert: alertData || { alertKey: effectiveAlertKey, clientName: clientName || "" },
+        fingerprintHash,
+        clientName: clientName || "",
+        actionKind: "actioned",
+        actionTaken: resolution || "Resolved",
+        sessionUser,
+      });
+    }, 0);
 
     return res.status(200).json({ success: true });
   } catch (err) {
@@ -2698,6 +2738,13 @@ export async function handleUnignoreAlert(req, res, sheets) {
       summary: `Unignored alert: ${memoryRow.alertType || memoryRow.alertSummary}`,
       details: { fingerprintHash, alertType: memoryRow.alertType, clientName: memoryRow.clientName }
     });
+    scheduleWaitUntil_(async () => {
+      const { mirrorUnignoreAlertToPulseAlerts } = await import("./relationalAlertsService.js");
+      await mirrorUnignoreAlertToPulseAlerts({
+        fingerprintHash,
+        clientName: memoryRow.clientName || "",
+      });
+    }, 0);
 
     return res.status(200).json({ success: true, message: "Alert un-ignored" });
   } catch (err) {

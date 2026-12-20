@@ -25,6 +25,18 @@ export const PARITY_STAGES = [
       clientName,
     }),
   },
+  {
+    id: "alerts_shadow",
+    phase: "Alerts",
+    label: "Alerts shadow parity (21-day burn-in)",
+    description: "Compares legacy alert history and snoozed or ignored state against relational pulse_alerts across all 51 alert types.",
+    action: "verify_relational_alerts_parity",
+    buildPayload: ({ clientName, scope }) => ({
+      allClients: scope !== "selected",
+      onlyActive: scope === "active",
+      clientName,
+    }),
+  },
 ];
 
 function normalizeStageResponse(stage, data) {
@@ -66,6 +78,11 @@ function normalizeStageResponse(stage, data) {
   if (errored > 0) parts.push(`${errored} error(s)`);
   if (replay && suitesTotal > 0) {
     parts.push(`${suitesPassed}/${suitesTotal} replay suite(s)`);
+  }
+  if (stage.id === "alerts_shadow" && data.burnInStatus) {
+    const cleanDays = Number(data.burnInStatus.consecutiveCleanDays || 0);
+    const reqDays = Number(data.burnInStatus.requiredCleanDays || 21);
+    parts.push(`${cleanDays}/${reqDays} clean day(s)`);
   }
 
   const clientResults = (pr.results || []).map((item) => ({

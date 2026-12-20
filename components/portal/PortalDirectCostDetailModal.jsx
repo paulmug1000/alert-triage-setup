@@ -9,6 +9,7 @@ import PlaceholderPill, { generatePlaceholderExpenseId, isAutoPlaceholder } from
 import PlaceholderChoiceModal from "../PlaceholderChoiceModal";
 import { ExpenseDetailsContent } from "../ExpenseDetailsModal";
 import MonthlyContractorCostsGrid from "../inbox/MonthlyContractorCostsGrid";
+import ExpenseDetailsModal from "../ExpenseDetailsModal";
 import AddContractorModal from "./AddContractorModal";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
@@ -148,6 +149,7 @@ export default function PortalDirectCostDetailModal({
   const [selectedContractorYm, setSelectedContractorYm] = useState("");
   const [contractorReplaceMode, setContractorReplaceMode] = useState("replace"); // "replace" | "append"
   const [showContractorCostsGrid, setShowContractorCostsGrid] = useState(false);
+  const [inspectContractorBillTarget, setInspectContractorBillTarget] = useState(null);
   const [showAddContractorModal, setShowAddContractorModal] = useState(false);
 
   // Inline edit state for Days to pay & manual/placeholder expense slots
@@ -181,6 +183,7 @@ export default function PortalDirectCostDetailModal({
     setIgnoreReasonInput("");
     setShowContractorPicker(false);
     setShowContractorCostsGrid(false);
+    setInspectContractorBillTarget(null);
     setIsEditingDaysToPay(false);
     setIsEditingSlot(false);
     setActionError("");
@@ -248,6 +251,10 @@ export default function PortalDirectCostDetailModal({
     isSaving: Boolean(actionBusy),
     hasUnsavedChanges: isDaysDirty || isSlotDirty,
     onBeforeEscape: () => {
+      if (inspectContractorBillTarget) {
+        setInspectContractorBillTarget(null);
+        return true;
+      }
       if (placeholderChoicePrompt) {
         setPlaceholderChoicePrompt(null);
         return true;
@@ -1844,6 +1851,29 @@ export default function PortalDirectCostDetailModal({
                     setSelectedContractorUuid(cId);
                     setSelectedContractorYm(ym);
                   }}
+                  onInspectBill={(entry, contrName) => {
+                    if (!entry?.appId) return;
+                    setInspectContractorBillTarget({
+                      appId: entry.appId,
+                      reference: entry.reference || "",
+                      description: entry.description || "",
+                      clientId,
+                      clientName,
+                      surface: "portal",
+                      fallbackSummary: {
+                        client: clientName,
+                        supplier: entry.supplier || contrName || "",
+                        reference: entry.reference || "",
+                        description: entry.description || "",
+                        amount: entry.amount,
+                        vatAmount: entry.vatAmount,
+                        grossAmount: entry.grossAmount,
+                        status: entry.status,
+                        receivedDate: entry.recDate,
+                        paidDate: entry.payDate,
+                      },
+                    });
+                  }}
                 />
               )}
 
@@ -2937,6 +2967,14 @@ export default function PortalDirectCostDetailModal({
           onClose={() => setPlaceholderChoicePrompt(null)}
         />
       )}
+
+      <ExpenseDetailsModal
+        isOpen={Boolean(inspectContractorBillTarget)}
+        target={inspectContractorBillTarget}
+        surface="portal"
+        isAdmin={effectiveSysAdmin}
+        onClose={() => setInspectContractorBillTarget(null)}
+      />
     </div>
   );
 

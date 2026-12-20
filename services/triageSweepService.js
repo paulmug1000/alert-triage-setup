@@ -5154,6 +5154,47 @@ export async function handleRunFlagSweep(req, res, sheets) {
           }
         }
       }
+
+      // Parallel shadow/relational reconciliation into public.pulse_alerts (pre-0061 safe, non-throwing)
+      try {
+        const sbAlerts = getSupabaseAdmin();
+        if (sbAlerts) {
+          const [{ checkPulseAlertsSchemaStatus }, { getClientAlertsExecMode, reconcileClientPulseAlerts }] = await Promise.all([
+            import("./pulseAlertsSchemaStatus.js"),
+            import("./relationalAlertsService.js"),
+          ]);
+          const alertsSchema = await checkPulseAlertsSchemaStatus(sbAlerts);
+          if (alertsSchema.alertsTableReady) {
+            const itemsByClient = new Map();
+            for (const swItem of sweepItems) {
+              const cn = String(swItem?.clientName || "").trim();
+              if (!cn) continue;
+              if (!itemsByClient.has(cn)) itemsByClient.set(cn, []);
+              itemsByClient.get(cn).push(swItem);
+            }
+            for (const cl of clientChunk) {
+              if (!cl || cl._sweepFetchFailed) continue;
+              const clItems = itemsByClient.get(cl.clientName) || [];
+              if (clItems.length === 0) continue;
+              const sbCtxCl = await resolveSupabaseSheetContext({
+                clientName: cl.clientName,
+                spreadsheetId: cl.masterSheetId,
+              }).catch(() => null);
+              if (!sbCtxCl?.clientId) continue;
+              const mode = getClientAlertsExecMode(sbCtxCl);
+              if (mode === "legacy") continue;
+              await reconcileClientPulseAlerts(sbAlerts, {
+                clientId: sbCtxCl.clientId,
+                clientName: sbCtxCl.clientName || cl.clientName,
+                sweepItems: clItems,
+                hasActiveCrm: Boolean(cl._hasActiveCrm),
+              });
+            }
+          }
+        }
+      } catch (shadowAlertErr) {
+        console.warn("  ⚠️ [pulse_alerts shadow reconcile] warning:", shadowAlertErr?.message || shadowAlertErr);
+      }
     }
 
     const cumulativeErrors = priorErrors + errors;

@@ -159,6 +159,7 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   { table: "pulse_scenarios", domain: "client", optionalTable: true },
   { table: "pulse_cross_check_signoffs", domain: "client", optionalTable: true },
   { table: "pulse_ye_journal_treatments", domain: "client", optionalTable: true },
+  { table: "pulse_alerts", domain: "client", optionalTable: true },
   { table: "pulse_ignored_accounting_items", domain: "client", optionalTable: true },
   { table: "pulse_pipeline_snapshots", domain: "client", optionalTable: true },
   { table: "pulse_pipeline_snapshot_items", domain: "client", optionalTable: true },

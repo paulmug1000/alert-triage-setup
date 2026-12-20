@@ -127,6 +127,11 @@ import {
 } from "../../../services/relationalWorkspaceService.js";
 import { verifyRelationalProactiveParity, setClientProactiveExecMode } from "../../../services/relationalProactiveService.js";
 import {
+  verifyRelationalAlertsParity,
+  getAlertsBurnInTelemetryStatus,
+} from "../../../services/alertsParityWatchdogService.js";
+import { setClientAlertsExecMode } from "../../../services/relationalAlertsService.js";
+import {
   backfillPhase8Foundation,
   verifyPhase8aFoundationParity,
   verifyPhase8bUuidReadiness,
@@ -1877,6 +1882,28 @@ export default async function handler(req, res) {
       const updated = await setClientStage3AutomatorMode(cleanClient, targetStage3);
       const status = await getStage2Status(cleanClient);
       return res.status(200).json({ success: true, updated, status });
+    }
+
+    if (action === "verify_relational_alerts_parity") {
+      const allClients = Boolean(req.body?.allClients);
+      const onlyActive = req.body?.onlyActive !== false;
+      const result = await verifyRelationalAlertsParity({
+        clientName: allClients ? null : (cleanClient || null),
+        onlyActive,
+      });
+      return res.status(200).json(result);
+    }
+
+    if (action === "get_relational_alerts_burnin_status") {
+      const burnInStatus = await getAlertsBurnInTelemetryStatus();
+      return res.status(200).json({ success: true, burnInStatus });
+    }
+
+    if (action === "set_client_alerts_exec_mode") {
+      const targetMode = String(req.body?.alertsExecMode || "").trim().toLowerCase();
+      const forceOverride = Boolean(req.body?.forceOverride);
+      const updated = await setClientAlertsExecMode(cleanClient, targetMode, { forceOverride });
+      return res.status(200).json({ success: true, updated });
     }
 
     return res.status(400).json({ success: false, error: `Unknown action: ${action}` });

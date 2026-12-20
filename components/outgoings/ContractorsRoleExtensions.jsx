@@ -390,6 +390,8 @@ export function VendorMismatchConfirmModal({ prompt, saving = false, onCancel, o
           borderRadius: mobileViewport ? "14px" : "10px",
           padding: mobileViewport ? "16px 16px calc(16px + env(safe-area-inset-bottom, 0px))" : "20px 22px",
           width: mobileViewport ? "100%" : "min(94vw, 440px)",
+          maxHeight: mobileViewport ? "92%" : "88vh",
+          overflowY: "auto",
           boxShadow: "0 20px 45px rgba(0,0,0,0.24)",
           border: "1px solid #cbd5e1",
           boxSizing: "border-box",

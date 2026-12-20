@@ -1,0 +1,723 @@
+/**
+ * ============================================================================
+ * RELATIONAL PULSE ALERTS — 51-TYPE MANIFEST & DUAL-KEY IDENTITY SERVICE
+ * (`services/relationalAlertsIdentityService.js`)
+ * ============================================================================
+ * Separates alert identity from value-change detection:
+ *   - `subjectKey`: canonical, rename-proof, row-shift-proof subject identity
+ *     paired with `(client_id, alert_type)` in `public.pulse_alerts`.
+ *   - `conditionHash`: 16-char SHA-256 of normalized compared values, flags,
+ *     amounts, dates, and occurrence counts (excluding `clientName` and sheet
+ *     row numbers so renames/row shifts never trigger false resurfaces).
+ *   - `legacyFingerprintHash`: 16-char bridge hash from `buildAlertFingerprint`
+ *     used for 1-to-1 shadow parity verification during the 21-day burn-in.
+ *
+ * Also declares `ALERT_TYPE_MANIFEST` covering 100% of the 51 canonical alert
+ * types (8 actionable discrepancy + 8 informational AutoLog + 35 proactive)
+ * verified statically by `scripts/check-stage-static-guards.mjs`.
+ *
+ * Strictly server-only (`AGENTS.md` Rules 13, 15).
+ * ============================================================================
+ */
+
+import { createHash } from "crypto";
+import {
+  ACTIONABLE_ALERT_TYPE_ORDER,
+  INFO_ALERT_TYPE_ORDER,
+  PROACTIVE_TYPE_LABELS,
+  KNOWN_PROACTIVE_ALERT_TYPES,
+  ADMIN_ONLY_ALERT_TYPES,
+} from "../utils/helpers.js";
+import {
+  buildAlertFingerprint,
+  buildAlertFingerprintLegacy,
+  normaliseArrayForFingerprint,
+  normaliseForFingerprint,
+} from "./alertMemory.js";
+
+if (typeof window !== "undefined") {
+  throw new Error(
+    "SECURITY VIOLATION: services/relationalAlertsIdentityService.js must never run in browser code."
+  );
+}
+
+export const ALERTS_SHADOW_BURNIN_REQUIRED_DAYS = 21;
+
+export const VALID_ALERTS_EXEC_MODES = Object.freeze([
+  "legacy",
+  "shadow",
+  "relational_read",
+  "relational_only",
+]);
+
+export const OPERATIONAL_ALERT_VIEWS = Object.freeze([
+  "get_overdue_invoices",
+  "get_stale_pipeline_jobs",
+]);
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const POSITIONAL_CRM_ID_RE = /^(?:no_id|crm_row_\d+|row_\d+)$/i;
+
+const SUBJECT_STRATEGY_BY_TYPE = Object.freeze({
+  // 8 Actionable discrepancy types
+  invoiceDashboardDiscr: "accounting_invoice",
+  contractorsDashboardDiscr: "direct_cost_tx",
+  passThroughDashboardDiscr: "direct_cost_tx",
+  expenseDashboardDiscr: "direct_cost_tx",
+  crmPipeDashDiscr: "crm_dash_job",
+  crmPipeAppDiscr: "crm_app_deal",
+  crmConfDashDiscr: "crm_dash_job",
+  crmConfAppDiscr: "crm_app_deal",
+
+  // 8 Informational AutoLog types
+  invoiceStaleUnsentChanges: "stale_invoice_slot",
+  retainerInvoicesCreated: "autolog_info_line",
+  retainerInvoicesDeleted: "autolog_info_line",
+  expenseUnreconGaps: "stale_expense_slot",
+  expenseAdded: "autolog_info_line",
+  crmCopiedConfChecked: "autolog_info_line",
+  crmCopiedConfUnchecked: "autolog_info_line",
+  crmCopiedConfDelete: "autolog_info_line",
+
+  // 35 Proactive check types
+  retainer_invoice: "retainer_invoice_due",
+  crm_wipe: "client_scoped_key",
+  crm_sync_blocked: "client_scoped_key",
+  crm_data_auto_corrected: "client_scoped_key",
+  crm_override_conflict: "client_scoped_key",
+  crm_override_superseded: "client_scoped_key",
+  crm_override_stale: "client_scoped_key",
+  revenue_mismatch: "job_single",
+  direct_costs_mismatch: "job_dc_mismatch",
+  pipeline_confirmed_overlap: "job_pair_overlap",
+  retainer_shrink_blocked: "retainer_shrink",
+  uninvoiced_new_job: "job_single",
+  uninvoiced_revenue: "job_single",
+  deleted_invoice: "deleted_invoice",
+  job_structure_error: "job_structure",
+  deleted_expense: "deleted_expense",
+  unreceived_expenses: "job_single",
+  autolog_error: "client_scoped_key",
+  infinite_loop: "client_scoped_key",
+  stale_unrecon_gap: "stale_unrecon_gap",
+  retroactive_outgoings_update: "outgoing_month",
+  unmapped_pl_category: "pl_category",
+  ye_journal_review: "ye_journal",
+  fixed_depreciation_actuals_detected: "fixed_depreciation",
+  part_paid_balance: "part_paid",
+  salary_forecast_in_actual_month: "employee_month",
+  external_sheet_sync_error: "client_scoped_key",
+  accounting_cross_check_drift: "cross_check_period",
+  unallocated_credit_note: "credit_note",
+  unlinked_commission_payee: "commission_payee",
+  commission_payable_on_payment: "commission_payable",
+  stale_cash_recon_carryover: "cash_carryover",
+  unconfigured_initial_tax_placeholder: "initial_tax",
+  sub_zero_cash_dip: "cash_dip",
+  tax_pot_shortfall: "tax_pot",
+});
+
+function buildManifestEntries_() {
+  const entries = Object.create(null);
+  const add = (alertType, category) => {
+    entries[alertType] = Object.freeze({
+      alertType,
+      category,
+      subjectStrategy: SUBJECT_STRATEGY_BY_TYPE[alertType] || "client_scoped_key",
+      supportsSnooze: true,
+      supportsIgnore: true,
+      adminOnly: ADMIN_ONLY_ALERT_TYPES.has(alertType),
+    });
+  };
+  for (const t of ACTIONABLE_ALERT_TYPE_ORDER) add(t, "discrepancy");
+  for (const t of INFO_ALERT_TYPE_ORDER) add(t, "info");
+  for (const t of Object.keys(PROACTIVE_TYPE_LABELS)) add(t, "proactive");
+  return Object.freeze(entries);
+}
+
+export const ALERT_TYPE_MANIFEST = buildManifestEntries_();
+
+/**
+ * Verifies 100% bidirectional parity between `ALERT_TYPE_MANIFEST` and the
+ * canonical constants in `utils/helpers.js` (8 actionable + 8 info + 35 proactive = 51).
+ */
+export function validateAlertTypeManifestCompleteness() {
+  const expected = new Set([
+    ...ACTIONABLE_ALERT_TYPE_ORDER,
+    ...INFO_ALERT_TYPE_ORDER,
+    ...Object.keys(PROACTIVE_TYPE_LABELS),
+  ]);
+  const actual = new Set(Object.keys(ALERT_TYPE_MANIFEST));
+  const missing = [...expected].filter((t) => !actual.has(t));
+  const extra = [...actual].filter((t) => !expected.has(t));
+  const missingStrategy = [...actual].filter(
+    (t) => !Object.prototype.hasOwnProperty.call(SUBJECT_STRATEGY_BY_TYPE, t)
+  );
+  return {
+    ok: missing.length === 0 && extra.length === 0 && missingStrategy.length === 0,
+    totalCount: actual.size,
+    expectedCount: expected.size,
+    missing,
+    extra,
+    missingStrategy,
+  };
+}
+
+function sha16_(input) {
+  return createHash("sha256").update(String(input ?? "")).digest("hex").substring(0, 16);
+}
+
+function normStr_(val) {
+  return String(val ?? "").replace(/^'/, "").trim().toLowerCase();
+}
+
+function normRef_(val) {
+  return normStr_(val).replace(/^#/, "");
+}
+
+function asUuidOrNull_(val) {
+  const s = String(val ?? "").trim();
+  return UUID_RE.test(s) ? s : null;
+}
+
+function cleanYm_(val) {
+  const s = String(val ?? "").trim();
+  const iso = s.match(/^(\d{4})-(\d{2})/);
+  if (iso) return `${iso[1]}-${iso[2]}`;
+  const months = {
+    jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06",
+    jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12",
+  };
+  const dmy = s.match(/^(\d{1,2})[-/\s]([A-Za-z]{3})[-/\s](\d{2,4})$/);
+  if (dmy) {
+    const mm = months[dmy[2].toLowerCase()];
+    const yy = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
+    if (mm) return `${yy}-${mm}`;
+  }
+  const my = s.match(/^([A-Za-z]{3})[\s\-]*(\d{2,4})$/);
+  if (my) {
+    const mm = months[my[1].toLowerCase()];
+    const yy = my[2].length === 2 ? `20${my[2]}` : my[2];
+    if (mm) return `${yy}-${mm}`;
+  }
+  return "";
+}
+
+function stripClientNameSegment_(rawKey, clientName) {
+  const keyStr = String(rawKey ?? "").trim();
+  if (!keyStr) return "";
+  const cName = String(clientName ?? "").trim();
+  if (!cName) return keyStr;
+  const escaped = cName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`\\|${escaped}(?=\\||$)`, "i");
+  return keyStr.replace(re, "");
+}
+
+function parseSnapshotObj_(alert) {
+  if (!alert || typeof alert !== "object") return {};
+  if (alert.dataSnapshot && typeof alert.dataSnapshot === "string") {
+    try {
+      const parsed = JSON.parse(alert.dataSnapshot);
+      return parsed && typeof parsed === "object" ? { ...parsed, ...alert } : alert;
+    } catch {
+      return alert;
+    }
+  }
+  if (alert.dataSnapshot && typeof alert.dataSnapshot === "object") {
+    return { ...alert.dataSnapshot, ...alert };
+  }
+  return alert;
+}
+
+export function resolveCanonicalAlertTypeAndCategory(alert, alertTypeOverride = "", categoryOverride = "") {
+  const raw = String(
+    alertTypeOverride ||
+    alert?.flagType ||
+    alert?.alertType ||
+    alert?.type ||
+    ""
+  ).trim();
+
+  let alertType = raw;
+  if (raw === "invoice") alertType = "invoiceDashboardDiscr";
+  else if (raw === "expense") {
+    alertType = alert?.expenseCategoryType === "passthrough"
+      ? "passThroughDashboardDiscr"
+      : "contractorsDashboardDiscr";
+  } else if (raw === "crm") {
+    const m = String(alert?.mode || "Pipeline").toLowerCase();
+    alertType = m === "confirmed" ? "crmConfAppDiscr" : "crmPipeAppDiscr";
+  }
+
+  const manifest = Object.prototype.hasOwnProperty.call(ALERT_TYPE_MANIFEST, alertType)
+    ? ALERT_TYPE_MANIFEST[alertType]
+    : null;
+
+  let category = categoryOverride || manifest?.category || "";
+  if (!category) {
+    if (KNOWN_PROACTIVE_ALERT_TYPES.has(alertType) || alert?.isProactive) category = "proactive";
+    else if (INFO_ALERT_TYPE_ORDER.includes(alertType) || alert?.isNoAction) category = "info";
+    else category = "discrepancy";
+  }
+  return { alertType, category };
+}
+
+function resolveEntityFks_(src, entityLookups = null) {
+  const em = src.entityMeta || {};
+  const meta = src.metadata || {};
+
+  const fks = {
+    job_id: asUuidOrNull_(em.jobId || meta.jobId || meta.jobUuid || src.jobId || src.jobUuid),
+    secondary_job_id: asUuidOrNull_(em.secondaryJobId || meta.secondaryJobId || meta.pipelineJobId || meta.pipelineJobUuid),
+    job_invoice_id: asUuidOrNull_(em.jobInvoiceId || meta.jobInvoiceId || meta.invoiceUuid),
+    job_expense_id: asUuidOrNull_(em.jobExpenseId || meta.jobExpenseId || meta.expenseUuid),
+    retainer_series_id: asUuidOrNull_(em.retainerSeriesId || meta.retainerSeriesId),
+    retainer_period_id: asUuidOrNull_(em.retainerPeriodId || meta.retainerPeriodId),
+    outgoing_item_id: asUuidOrNull_(em.outgoingItemId || meta.outgoingItemId || meta.outgoingItemUuid),
+    contractor_entry_id: asUuidOrNull_(em.contractorEntryId || meta.contractorEntryId),
+    employee_id: asUuidOrNull_(em.employeeId || meta.employeeId || meta.employeeUuid || src.employeeUuid),
+    accounting_invoice_id: asUuidOrNull_(
+      em.accountingInvoiceId ||
+      (em.entityType === "accounting_invoice" || em.domain === "inv" ? em.accountingId : null)
+    ),
+    accounting_direct_cost_id: asUuidOrNull_(
+      em.accountingDirectCostId ||
+      (em.entityType === "accounting_direct_cost" || em.domain === "dir" ? em.accountingId : null)
+    ),
+    crm_deal_id: asUuidOrNull_(em.crmDealId || meta.crmDealId),
+    period_ym: cleanYm_(em.periodYm || meta.periodYm || meta.ym || meta.monthLabel || src.month || ""),
+  };
+
+  if (!entityLookups || typeof entityLookups !== "object") {
+    return fks;
+  }
+
+  // Fallback FK resolution from preloaded per-client entity lookup maps
+  const invNo = normRef_(
+    src.summary?.invoiceNo ||
+    src.invoiceNo ||
+    meta.invoiceNo ||
+    (src.type === "invoice" || src.sheetName === "InvComp" ? src.data?.accounting?.[5] : "")
+  );
+  if (!fks.accounting_invoice_id && invNo && entityLookups.accInvByNumber instanceof Map) {
+    fks.accounting_invoice_id = asUuidOrNull_(entityLookups.accInvByNumber.get(invNo));
+  }
+  if (!fks.job_invoice_id && invNo && entityLookups.jobInvByRef instanceof Map) {
+    fks.job_invoice_id = asUuidOrNull_(entityLookups.jobInvByRef.get(invNo));
+  }
+
+  const txId = normRef_(
+    src.summary?.transactionId ||
+    src.summary?.appId ||
+    src.appId ||
+    meta.appId ||
+    (src.type === "expense" || src.sheetName === "DirComp" ? src.data?.accounting?.[6] : "")
+  );
+  if (!fks.accounting_direct_cost_id && txId && entityLookups.accDirByExtId instanceof Map) {
+    fks.accounting_direct_cost_id = asUuidOrNull_(entityLookups.accDirByExtId.get(txId));
+  }
+  if (!fks.job_expense_id && txId && entityLookups.jobExpByExtId instanceof Map) {
+    fks.job_expense_id = asUuidOrNull_(entityLookups.jobExpByExtId.get(txId));
+  }
+  if (!fks.contractor_entry_id && txId && entityLookups.contrByExtId instanceof Map) {
+    fks.contractor_entry_id = asUuidOrNull_(entityLookups.contrByExtId.get(txId));
+  }
+
+  const tabName = normStr_(src.mode || meta.tabName || "confirmed");
+  const tabKey = tabName === "pipeline" ? "pipeline" : "confirmed";
+  const projCode = normStr_(meta.projectCode || src.projectCode || "");
+  const custName = normStr_(meta.jobClient || meta.endClientName || src.endClientName || src.client || "");
+  const jobName = normStr_(meta.jobName || src.jobName || "");
+
+  if (!fks.job_id && entityLookups.jobByCode instanceof Map && projCode) {
+    fks.job_id = asUuidOrNull_(entityLookups.jobByCode.get(`${tabKey}|${projCode}`));
+  }
+  if (!fks.job_id && entityLookups.jobByName instanceof Map && custName && jobName) {
+    fks.job_id = asUuidOrNull_(entityLookups.jobByName.get(`${tabKey}|${custName}|${jobName}`));
+  }
+  if (!fks.job_id && entityLookups.jobByRow instanceof Map) {
+    const rowNum = Number(meta.confirmedRow || meta.rowNum || src.confirmedRow || 0);
+    if (Number.isInteger(rowNum) && rowNum >= 2) {
+      fks.job_id = asUuidOrNull_(entityLookups.jobByRow.get(`${tabKey}|${rowNum}`));
+    }
+  }
+  if (!fks.secondary_job_id && entityLookups.jobByRow instanceof Map) {
+    const pRow = Number(meta.pipelineRow || 0);
+    if (Number.isInteger(pRow) && pRow >= 2) {
+      fks.secondary_job_id = asUuidOrNull_(entityLookups.jobByRow.get(`pipeline|${pRow}`));
+    }
+  }
+
+  if (!fks.employee_id && entityLookups.empByName instanceof Map) {
+    const empName = normStr_(meta.employeeName || src.employeeName || "");
+    if (empName) {
+      fks.employee_id = asUuidOrNull_(entityLookups.empByName.get(empName));
+    }
+  }
+
+  if (!fks.outgoing_item_id && entityLookups.outgByName instanceof Map) {
+    const outgName = normStr_(meta.categoryName || meta.contractorName || src.categoryName || "");
+    if (outgName) {
+      fks.outgoing_item_id = asUuidOrNull_(entityLookups.outgByName.get(outgName));
+    }
+  }
+
+  if (!fks.crm_deal_id && entityLookups.crmByExtId instanceof Map) {
+    const crmExt = normStr_(src.data?.crmData?.[2] || meta.crmDealExternalId || "");
+    if (crmExt && !POSITIONAL_CRM_ID_RE.test(crmExt)) {
+      fks.crm_deal_id = asUuidOrNull_(entityLookups.crmByExtId.get(crmExt));
+    }
+  }
+
+  return fks;
+}
+
+function buildConditionHash_(src, alertType, category) {
+  const parts = [alertType, category];
+  if (src.data && typeof src.data === "object") {
+    if (Array.isArray(src.data.accounting)) {
+      parts.push(JSON.stringify(normaliseArrayForFingerprint(src.data.accounting)));
+    }
+    if (Array.isArray(src.data.confirmed)) {
+      parts.push(JSON.stringify(normaliseArrayForFingerprint(src.data.confirmed)));
+    }
+    if (Array.isArray(src.data.crmData)) {
+      parts.push(JSON.stringify(normaliseArrayForFingerprint(src.data.crmData)));
+    }
+    if (Array.isArray(src.data.sheetData)) {
+      parts.push(JSON.stringify(normaliseArrayForFingerprint(src.data.sheetData)));
+    }
+    if (Array.isArray(src.data.flags)) {
+      parts.push(JSON.stringify(normaliseArrayForFingerprint(src.data.flags)));
+    }
+    if (src.data.unmappedCrmFields && typeof src.data.unmappedCrmFields === "object") {
+      const sorted = Object.entries(src.data.unmappedCrmFields)
+        .filter(([, v]) => String(v ?? "").trim() !== "")
+        .sort(([a], [b]) => a.localeCompare(b));
+      if (sorted.length > 0) parts.push(JSON.stringify(sorted));
+    }
+  }
+
+  if (category === "proactive") {
+    const meta = src.metadata || {};
+    const figures = {
+      rev: normaliseForFingerprint(String(src.revenue ?? meta.revenue ?? "")),
+      inv: normaliseForFingerprint(String(src.totalInvoiced ?? meta.totalInvoiced ?? "")),
+      budget: normaliseForFingerprint(String(src.billableBudget ?? meta.billableBudget ?? "")),
+      dc: normaliseForFingerprint(String(src.directCosts ?? meta.directCosts ?? "")),
+      exp: normaliseForFingerprint(String(src.totalExpenses ?? meta.totalExpenses ?? "")),
+      uninv: normaliseForFingerprint(String(src.uninvoicedAmount ?? meta.uninvoicedAmount ?? "")),
+      unrec: normaliseForFingerprint(String(src.unreceivedAmount ?? meta.unreceivedAmount ?? "")),
+      amt: normaliseForFingerprint(String(src.amount ?? meta.amount ?? src.amountDue ?? meta.amountDue ?? "")),
+      ph: String(meta.placeholderCount ?? src.placeholderCount ?? ""),
+      occ: String(src.occurrenceCount ?? meta.occurrenceCount ?? ""),
+      ts: String(src.timestamp ?? meta.timestamp ?? ""),
+      expDate: normaliseForFingerprint(String(src.expectedByDate ?? meta.expectedByDate ?? "")),
+      endDate: normaliseForFingerprint(String(src.endDate ?? meta.endDate ?? "")),
+      detail: String(src.detail || "").slice(0, 240),
+    };
+    parts.push(JSON.stringify(figures));
+  } else if (category === "info") {
+    parts.push(String(src.timestamp || ""));
+    parts.push(String(src.summary || src.alertSummary || ""));
+    parts.push(String(src.pushCount ?? ""));
+  }
+
+  return sha16_(parts.join("|"));
+}
+
+function buildSubjectKey_(src, alertType, category, fks, effectiveClientName) {
+  const meta = src.metadata || {};
+  const em = src.entityMeta || {};
+  const summaryText = typeof src.summary === "string"
+    ? src.summary
+    : String(src.summary?.summary || src.alertSummary || "");
+
+  switch (SUBJECT_STRATEGY_BY_TYPE[alertType]) {
+    case "accounting_invoice": {
+      if (fks.accounting_invoice_id) return `acc_inv:${fks.accounting_invoice_id}`;
+      const invNo = normRef_(src.summary?.invoiceNo || src.data?.accounting?.[5] || src.data?.confirmed?.[0] || "");
+      if (invNo) return `acc_inv_no:${invNo}`;
+      const invMatch = summaryText.match(/invoice\s+#?(\S+)/i);
+      if (invMatch) return `acc_inv_no:${normRef_(invMatch[1])}`;
+      return `acc_inv_hash:${sha16_(buildAlertFingerprintLegacy(src))}`;
+    }
+
+    case "direct_cost_tx": {
+      const txId = normRef_(
+        src.summary?.transactionId ||
+        src.summary?.appId ||
+        src.data?.accounting?.[6] ||
+        src.data?.confirmed?.[0] ||
+        ""
+      );
+      if (txId && txId !== "no_id") return `dir_tx:${txId}`;
+      if (em.entityKey && !POSITIONAL_CRM_ID_RE.test(normStr_(em.entityKey))) {
+        return `dir_tx:${normRef_(em.entityKey)}`;
+      }
+      if (fks.accounting_direct_cost_id) return `dir_id:${fks.accounting_direct_cost_id}`;
+      const fallbackDesc = normStr_(src.data?.accounting?.[1] || summaryText);
+      const fallbackDate = normaliseForFingerprint(String(src.data?.accounting?.[0] || ""));
+      return `dir_fallback:${sha16_(`${fallbackDate}|${fallbackDesc}`)}`;
+    }
+
+    case "crm_app_deal": {
+      const mode = alertType.includes("Conf") ? "conf" : "pipe";
+      const extId = normStr_(src.data?.crmData?.[2] || meta.crmDealExternalId || "");
+      if (extId && !POSITIONAL_CRM_ID_RE.test(extId)) return `crm_ext:${mode}:${extId}`;
+      if (fks.crm_deal_id) return `crm_deal_id:${mode}:${fks.crm_deal_id}`;
+      const comp = normStr_(src.data?.crmData?.[0] || src.data?.sheetData?.[0] || "");
+      const deal = normStr_(src.data?.crmData?.[1] || src.data?.sheetData?.[1] || "");
+      if (comp || deal) return `crm_deal:${mode}:${sha16_(`${comp}|${deal}`)}`;
+      return `crm_app_hash:${mode}:${sha16_(summaryText)}`;
+    }
+
+    case "crm_dash_job": {
+      const mode = alertType.includes("Conf") ? "conf" : "pipe";
+      if (fks.job_id) return `job_crm:${mode}:${fks.job_id}`;
+      const code = normStr_(src.data?.sheetData?.[0] || src.data?.crmData?.[2] || meta.projectCode || "");
+      if (code && code !== "-" && code !== "n/a") return `job_crm_code:${mode}:${code}`;
+      const cust = normStr_(src.data?.sheetData?.[1] || src.data?.crmData?.[0] || "");
+      const job = normStr_(src.data?.sheetData?.[2] || src.data?.crmData?.[1] || "");
+      if (cust || job) return `job_crm_name:${mode}:${sha16_(`${cust}|${job}`)}`;
+      return `job_crm_hash:${mode}:${sha16_(summaryText)}`;
+    }
+
+    case "stale_invoice_slot": {
+      if (fks.job_invoice_id) return `stale_inv:${fks.job_invoice_id}`;
+      if (fks.job_id) {
+        const slotM = summaryText.match(/slot\s*(\d+)/i);
+        return `stale_inv:${fks.job_id}:slot:${slotM ? slotM[1] : "0"}`;
+      }
+      const cleaned = stripClientNameSegment_(src.alertKey || summaryText, effectiveClientName);
+      return `stale_inv_key:${sha16_(cleaned)}`;
+    }
+
+    case "stale_expense_slot": {
+      if (fks.job_expense_id) return `stale_exp:${fks.job_expense_id}`;
+      if (fks.contractor_entry_id) return `stale_exp:${fks.contractor_entry_id}`;
+      if (fks.outgoing_item_id && fks.period_ym) {
+        return `stale_exp:${fks.outgoing_item_id}:${fks.period_ym}`;
+      }
+      const cleaned = stripClientNameSegment_(src.alertKey || summaryText, effectiveClientName);
+      return `stale_exp_key:${sha16_(cleaned)}`;
+    }
+
+    case "autolog_info_line": {
+      const ts = String(src.timestamp || "").trim();
+      return `autolog_info:${sha16_(`${ts}|${summaryText}`)}`;
+    }
+
+    case "job_single": {
+      if (fks.job_id) return `job:${fks.job_id}`;
+      const sk = normStr_(src.stableJobKey || meta.stableJobKey || "");
+      if (sk) return `job_key:${sha16_(sk)}`;
+      return `job_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "job_dc_mismatch": {
+      const tab = normStr_(meta.tabName || "confirmed");
+      const suffix = fks.retainer_period_id || normStr_(meta.periodLabel || meta.rowSuffix || "job");
+      if (fks.job_id) return `dc_mismatch:${fks.job_id}:${tab}:${suffix}`;
+      return `dc_mismatch_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "retainer_invoice_due": {
+      const expDate = normaliseForFingerprint(String(meta.expectedDate || src.expectedDate || meta.expectedByDate || ""));
+      if (fks.retainer_series_id) return `retainer_inv:${fks.retainer_series_id}:${expDate || "due"}`;
+      if (fks.job_id) return `retainer_inv:${fks.job_id}:${expDate || "due"}`;
+      return `retainer_inv_key:${sha16_(stripClientNameSegment_(src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "retainer_shrink": {
+      const off = String(meta.childOffset ?? meta.childRowNum ?? "0");
+      if (fks.job_id) return `retainer_shrink:${fks.job_id}:${off}`;
+      return `retainer_shrink_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "job_pair_overlap": {
+      if (fks.job_id && fks.secondary_job_id) {
+        return `overlap:${fks.job_id}:${fks.secondary_job_id}`;
+      }
+      return `overlap_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "deleted_invoice": {
+      if (fks.job_invoice_id) return `del_inv:${fks.job_invoice_id}`;
+      const invRef = normRef_(meta.invoiceNo || src.invoiceNo || "");
+      if (fks.job_id && invRef) return `del_inv:${fks.job_id}:${invRef}`;
+      if (invRef) return `del_inv_ref:${invRef}`;
+      return `del_inv_key:${sha16_(stripClientNameSegment_(src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "deleted_expense": {
+      if (fks.job_expense_id) return `del_exp:${fks.job_expense_id}`;
+      if (fks.contractor_entry_id) return `del_exp:${fks.contractor_entry_id}`;
+      const appId = normRef_(meta.appId || src.appId || "");
+      if (fks.outgoing_item_id && appId) return `del_exp:${fks.outgoing_item_id}:${appId}`;
+      if (fks.job_id && appId) return `del_exp:${fks.job_id}:${appId}`;
+      if (appId) return `del_exp_id:${appId}`;
+      return `del_exp_key:${sha16_(stripClientNameSegment_(src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "job_structure": {
+      const subKind = normStr_(meta.issueType || meta.subType || "struct");
+      if (fks.job_id) return `job_struct:${fks.job_id}:${subKind}`;
+      return `job_struct_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "stale_unrecon_gap": {
+      if (fks.job_expense_id) return `unrecon_gap:${fks.job_expense_id}`;
+      if (fks.contractor_entry_id) return `unrecon_gap:${fks.contractor_entry_id}`;
+      const appId = normRef_(meta.appId || src.appId || src.stableJobKey || "");
+      if (appId) return `unrecon_gap:${appId}`;
+      return `unrecon_gap_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "part_paid": {
+      const kind = normStr_(meta.kind || (String(src.alertKey || "").includes("|expense|") ? "expense" : "invoice"));
+      const entityId = fks.job_invoice_id || fks.job_expense_id || fks.contractor_entry_id || fks.accounting_invoice_id || fks.accounting_direct_cost_id;
+      if (entityId) return `part_paid:${kind}:${entityId}`;
+      const ref = normRef_(meta.invoiceNo || meta.appId || "");
+      if (ref) return `part_paid:${kind}:${ref}`;
+      return `part_paid_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "credit_note": {
+      if (fks.accounting_invoice_id) return `credit_note:${fks.accounting_invoice_id}`;
+      const stripped = stripClientNameSegment_(src.alertKey || "", effectiveClientName);
+      return stripped ? `credit_note:${sha16_(stripped)}` : `credit_note:${sha16_(summaryText)}`;
+    }
+
+    case "employee_month": {
+      const ym = fks.period_ym || normStr_(meta.monthLabel || "");
+      if (fks.employee_id && ym) return `emp_ym:${fks.employee_id}:${ym}`;
+      if (fks.employee_id) return `emp_ym:${fks.employee_id}:all`;
+      return `emp_ym_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "outgoing_month": {
+      const ym = fks.period_ym || normStr_(meta.monthLabel || "");
+      if (fks.outgoing_item_id && ym) return `retro_outg:${fks.outgoing_item_id}:${ym}`;
+      return `retro_outg_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "pl_category": {
+      const cat = normStr_(meta.categoryName || meta.accountName || src.categoryName || "");
+      if (cat) return `pl_cat:${cat}`;
+      return `pl_cat_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "cross_check_period": {
+      const ym = fks.period_ym || (String(src.alertKey || "").includes("CUMULATIVE_12M") ? "CUMULATIVE_12M" : "");
+      if (ym) return `cross_check:${ym}`;
+      return `cross_check_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "commission_payee": {
+      const alias = normStr_(meta.aliasNormalized || meta.supplierAlias || "");
+      if (alias) return `comm_payee:${alias}`;
+      return `comm_payee_key:${sha16_(stripClientNameSegment_(src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "commission_payable": {
+      const key = stripClientNameSegment_(src.alertKey || src.legacyAlertKey || "", effectiveClientName);
+      return `comm_pay:${sha16_(key || summaryText)}`;
+    }
+
+    case "cash_carryover": {
+      const targetKey = normStr_(meta.targetRowKey || "");
+      const ym = fks.period_ym || normStr_(meta.monthKey || "");
+      if (targetKey && ym) return `cash_carry:${targetKey}:${ym}`;
+      return `cash_carry_key:${sha16_(stripClientNameSegment_(src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "ye_journal": {
+      const key = stripClientNameSegment_(src.alertKey || src.legacyAlertKey || "", effectiveClientName);
+      return `ye_jnl:${sha16_(key || summaryText)}`;
+    }
+
+    case "fixed_depreciation": {
+      const key = stripClientNameSegment_(src.alertKey || src.legacyAlertKey || "", effectiveClientName);
+      return `fixed_depr:${sha16_(key || summaryText)}`;
+    }
+
+    case "initial_tax": {
+      const key = stripClientNameSegment_(src.alertKey || src.legacyAlertKey || "", effectiveClientName);
+      return `init_tax:${sha16_(key || summaryText)}`;
+    }
+
+    case "cash_dip": {
+      const key = stripClientNameSegment_(src.alertKey || src.legacyAlertKey || "", effectiveClientName);
+      return `cash_dip:${sha16_(key || summaryText)}`;
+    }
+
+    case "tax_pot": {
+      const key = stripClientNameSegment_(src.alertKey || src.legacyAlertKey || "", effectiveClientName);
+      return `tax_pot:${sha16_(key || summaryText)}`;
+    }
+
+    default: {
+      const rawKey = stripClientNameSegment_(src.legacyAlertKey || src.alertKey || "", effectiveClientName);
+      if (rawKey) return `key:${sha16_(rawKey)}`;
+      const legFp = buildAlertFingerprintLegacy({ ...src, alertType, flagType: alertType });
+      return `fp:${legFp}`;
+    }
+  }
+}
+
+/**
+ * Derives canonical dual-key identity + typed entity FKs + legacy hash bridge
+ * for any discrepancy, informational, or proactive alert object.
+ */
+export function deriveAlertSubjectAndCondition(
+  alert,
+  {
+    clientId = null,
+    clientName = "",
+    alertTypeOverride = "",
+    categoryOverride = "",
+    entityLookups = null,
+  } = {}
+) {
+  const src = parseSnapshotObj_(alert);
+  const effectiveClientName = String(clientName || src.clientName || "").trim();
+  const { alertType, category } = resolveCanonicalAlertTypeAndCategory(
+    src,
+    alertTypeOverride,
+    categoryOverride
+  );
+  const entityFks = resolveEntityFks_(src, entityLookups);
+  const subjectKey = buildSubjectKey_(src, alertType, category, entityFks, effectiveClientName);
+  const conditionHash = buildConditionHash_(src, alertType, category);
+
+  const legacyAlertKey = String(src.legacyAlertKey || src.metadata?.legacyAlertKey || src.alertKey || "");
+  let legacyFingerprintHash = String(src._fingerprint || src.fingerprintHash || "").trim();
+  if (!legacyFingerprintHash) {
+    if (category === "proactive" && src.alertKey) {
+      legacyFingerprintHash = sha16_(src.alertKey);
+    } else if (category === "info" && src.timestamp && (typeof src.summary === "string" || src.alertSummary)) {
+      const line = typeof src.summary === "string" ? src.summary : src.alertSummary;
+      legacyFingerprintHash = sha16_(`${effectiveClientName}|${alertType}|${src.timestamp}|${line}`);
+    } else {
+      legacyFingerprintHash = buildAlertFingerprint({
+        ...src,
+        clientName: effectiveClientName,
+        alertType,
+        flagType: src.flagType || alertType,
+      });
+    }
+  }
+
+  return {
+    clientId: clientId || asUuidOrNull_(src.entityMeta?.clientId) || null,
+    clientName: effectiveClientName,
+    alertType,
+    category,
+    subjectKey,
+    conditionHash,
+    legacyFingerprintHash,
+    legacyAlertKey,
+    entityFks,
+  };
+}

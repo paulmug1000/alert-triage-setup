@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
 
 /**
- * Track `window.visualViewport` dimensions on narrow screens so mobile modals
- * resize cleanly above the on-screen keyboard instead of overflowing `vh`.
+ * Track `window.visualViewport` dimensions on narrow screens and short mobile
+ * landscape viewports so mobile modals resize cleanly above the on-screen
+ * keyboard and switch out of cramped desktop split layouts.
  *
- * Returns `null` on desktop (> `breakpointPx`), during SSR, or when disabled.
+ * Returns `null` on desktop, during SSR, or when disabled.
  *
  * @param {boolean} [enabled=true]
  * @param {number} [breakpointPx=768]
- * @returns {{ height: number, offsetTop: number } | null}
+ * @returns {{ height: number, width: number, offsetTop: number, isLandscape: boolean } | null}
  */
 export function useMobileVisualViewport(enabled = true, breakpointPx = 768) {
   const [viewport, setViewport] = useState(null);
@@ -21,17 +22,36 @@ export function useMobileVisualViewport(enabled = true, breakpointPx = 768) {
 
     const vv = window.visualViewport;
     const syncViewport = () => {
-      if (window.innerWidth > breakpointPx) {
+      const isNarrowWidth = window.innerWidth <= breakpointPx;
+      const isShortLandscape =
+        breakpointPx >= 768 &&
+        window.innerHeight <= 540 &&
+        window.innerWidth <= 1024 &&
+        window.innerWidth > window.innerHeight;
+      if (!isNarrowWidth && !isShortLandscape) {
         setViewport(null);
         return;
       }
       const nextHeight = Math.round(vv ? vv.height : window.innerHeight);
+      const nextWidth = Math.round(vv ? vv.width : window.innerWidth);
       const nextOffsetTop = Math.round(vv ? vv.offsetTop : 0);
+      const nextIsLandscape = nextWidth > nextHeight && nextHeight <= 540;
       setViewport((prev) => {
-        if (prev && prev.height === nextHeight && prev.offsetTop === nextOffsetTop) {
+        if (
+          prev &&
+          prev.height === nextHeight &&
+          prev.width === nextWidth &&
+          prev.offsetTop === nextOffsetTop &&
+          prev.isLandscape === nextIsLandscape
+        ) {
           return prev;
         }
-        return { height: nextHeight, offsetTop: nextOffsetTop };
+        return {
+          height: nextHeight,
+          width: nextWidth,
+          offsetTop: nextOffsetTop,
+          isLandscape: nextIsLandscape,
+        };
       });
     };
 
@@ -69,7 +89,11 @@ export function scrollFieldIntoViewOnMobile(
   breakpointPx = 768,
   paddingPx = 24
 ) {
-  if (typeof window === "undefined" || window.innerWidth > breakpointPx) return;
+  if (typeof window === "undefined") return;
+  const isMobileView =
+    window.innerWidth <= breakpointPx ||
+    (breakpointPx >= 768 && window.innerHeight <= 540 && window.innerWidth <= 1024);
+  if (!isMobileView) return;
   if (!targetEl || !scrollContainerEl) return;
   const tag = String(targetEl.tagName || "").toUpperCase();
   if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") return;

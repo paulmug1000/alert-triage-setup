@@ -257,6 +257,24 @@ export default function CashflowView({
   const [activePopover, setActivePopover] = useState(null);
   const [hoveredPoint, setHoveredPoint] = useState(null);
   const [reserveHoverPos, setReserveHoverPos] = useState(null);
+  const [toolbarTip, setToolbarTip] = useState(null);
+  const showToolbarTip = (e, heading, body) => {
+    if (!heading && !body) return;
+    const rect = e.currentTarget?.getBoundingClientRect?.();
+    if (!rect || typeof window === "undefined") return;
+    const tipW = 260;
+    const centerX = rect.left + rect.width / 2;
+    const clampedLeft = Math.max(12 + tipW / 2, Math.min(window.innerWidth - 12 - tipW / 2, centerX));
+    const showBelow = rect.top < 84;
+    setToolbarTip({
+      heading: String(heading || ""),
+      body: String(body || ""),
+      left: clampedLeft,
+      top: showBelow ? rect.bottom + 8 : rect.top - 8,
+      showBelow,
+    });
+  };
+  const hideToolbarTip = () => setToolbarTip(null);
   const downloadCsvRef = useRef(null);
   const [expandedRows, setExpandedRows] = useState({});
   const [expandedSubNodes, setExpandedSubNodes] = useState({});
@@ -2310,7 +2328,26 @@ export default function CashflowView({
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginLeft: "auto" }}>
             <button
               type="button"
-              onClick={() => roleExtRef.current?.openDrawer()}
+              onClick={() => {
+                hideToolbarTip();
+                roleExtRef.current?.openDrawer();
+              }}
+              onMouseEnter={(e) =>
+                showToolbarTip(
+                  e,
+                  "Cashflow adjustments",
+                  "View, pause, edit, or delete forecast adjustments, timing shifts, and recurring items."
+                )
+              }
+              onMouseLeave={hideToolbarTip}
+              onFocus={(e) =>
+                showToolbarTip(
+                  e,
+                  "Cashflow adjustments",
+                  "View, pause, edit, or delete forecast adjustments, timing shifts, and recurring items."
+                )
+              }
+              onBlur={hideToolbarTip}
               style={{
                 padding: "6px 11px",
                 borderRadius: "7px",
@@ -2327,7 +2364,26 @@ export default function CashflowView({
             </button>
             <button
               type="button"
-              onClick={() => roleExtRef.current?.openBankBreakdown()}
+              onClick={() => {
+                hideToolbarTip();
+                roleExtRef.current?.openBankBreakdown();
+              }}
+              onMouseEnter={(e) =>
+                showToolbarTip(
+                  e,
+                  "Actual bank balances",
+                  "View or update verified month-end closing bank balances by account."
+                )
+              }
+              onMouseLeave={hideToolbarTip}
+              onFocus={(e) =>
+                showToolbarTip(
+                  e,
+                  "Actual bank balances",
+                  "View or update verified month-end closing bank balances by account."
+                )
+              }
+              onBlur={hideToolbarTip}
               style={{
                 padding: "6px 11px",
                 borderRadius: "7px",
@@ -2344,7 +2400,26 @@ export default function CashflowView({
             </button>
             <button
               type="button"
-              onClick={() => roleExtRef.current?.openReserveSettings()}
+              onClick={() => {
+                hideToolbarTip();
+                roleExtRef.current?.openReserveSettings();
+              }}
+              onMouseEnter={(e) =>
+                showToolbarTip(
+                  e,
+                  "Minimum reserve target",
+                  "Configure a fixed or overhead-multiple cash reserve line shown on the chart."
+                )
+              }
+              onMouseLeave={hideToolbarTip}
+              onFocus={(e) =>
+                showToolbarTip(
+                  e,
+                  "Minimum reserve target",
+                  "Configure a fixed or overhead-multiple cash reserve line shown on the chart."
+                )
+              }
+              onBlur={hideToolbarTip}
               style={{
                 padding: "6px 11px",
                 borderRadius: "7px",
@@ -2361,7 +2436,26 @@ export default function CashflowView({
             </button>
             <button
               type="button"
-              onClick={() => setSandboxOpen((prev) => !prev)}
+              onClick={() => {
+                hideToolbarTip();
+                setSandboxOpen((prev) => !prev);
+              }}
+              onMouseEnter={(e) =>
+                showToolbarTip(
+                  e,
+                  "What-if timing planner",
+                  "Test delaying upcoming invoices or provisional one-off cash changes without saving."
+                )
+              }
+              onMouseLeave={hideToolbarTip}
+              onFocus={(e) =>
+                showToolbarTip(
+                  e,
+                  "What-if timing planner",
+                  "Test delaying upcoming invoices or provisional one-off cash changes without saving."
+                )
+              }
+              onBlur={hideToolbarTip}
               style={{
                 padding: "6px 11px",
                 borderRadius: "7px",
@@ -2378,7 +2472,26 @@ export default function CashflowView({
             </button>
             <button
               type="button"
-              onClick={() => roleExtRef.current?.openAddAdjustment()}
+              onClick={() => {
+                hideToolbarTip();
+                roleExtRef.current?.openAddAdjustment();
+              }}
+              onMouseEnter={(e) =>
+                showToolbarTip(
+                  e,
+                  "Add cashflow adjustment",
+                  "Create a dated one-off adjustment, timing shift, or recurring forecast schedule."
+                )
+              }
+              onMouseLeave={hideToolbarTip}
+              onFocus={(e) =>
+                showToolbarTip(
+                  e,
+                  "Add cashflow adjustment",
+                  "Create a dated one-off adjustment, timing shift, or recurring forecast schedule."
+                )
+              }
+              onBlur={hideToolbarTip}
               style={{
                 padding: "6px 12px",
                 borderRadius: "7px",
@@ -2410,6 +2523,8 @@ export default function CashflowView({
       >
         <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
           <div
+            role="group"
+            aria-label="Forecast view"
             style={{
               display: "inline-flex",
               background: "#f1f5f9",
@@ -2420,8 +2535,18 @@ export default function CashflowView({
             }}
           >
             {[
-              { key: "monthly", label: "Monthly forecast" },
-              { key: "weekly", label: "13-week view" },
+              {
+                key: "monthly",
+                label: "Monthly",
+                tipTitle: "Monthly forecast",
+                tipBody: "Month-by-month cashflow table and closing balance trajectory.",
+              },
+              {
+                key: "weekly",
+                label: "Weekly",
+                tipTitle: "13-week weekly forecast",
+                tipBody: "91-day daily-simulated balance curve highlighting intra-week cash lows.",
+              },
             ].map((tab) => {
               const active = subTab === tab.key;
               return (
@@ -2429,9 +2554,14 @@ export default function CashflowView({
                   key={tab.key}
                   type="button"
                   onClick={() => {
+                    hideToolbarTip();
                     setSubTab(tab.key);
                     setCustomPeriodKey("");
                   }}
+                  onMouseEnter={(e) => showToolbarTip(e, tab.tipTitle, tab.tipBody)}
+                  onMouseLeave={hideToolbarTip}
+                  onFocus={(e) => showToolbarTip(e, tab.tipTitle, tab.tipBody)}
+                  onBlur={hideToolbarTip}
                   style={{
                     padding: "5px 12px",
                     borderRadius: "6px",
@@ -2476,7 +2606,14 @@ export default function CashflowView({
                 <button
                   key={opt.key}
                   type="button"
-                  onClick={() => setScenarioKey(opt.key)}
+                  onClick={() => {
+                    hideToolbarTip();
+                    setScenarioKey(opt.key);
+                  }}
+                  onMouseEnter={(e) => showToolbarTip(e, opt.title || opt.label, opt.description)}
+                  onMouseLeave={hideToolbarTip}
+                  onFocus={(e) => showToolbarTip(e, opt.title || opt.label, opt.description)}
+                  onBlur={hideToolbarTip}
                   style={{
                     padding: "5px 11px",
                     borderRadius: "6px",
@@ -2516,7 +2653,14 @@ export default function CashflowView({
                   <button
                     key={opt.key}
                     type="button"
-                    onClick={() => setPipelineSubKey(opt.key)}
+                    onClick={() => {
+                      hideToolbarTip();
+                      setPipelineSubKey(opt.key);
+                    }}
+                    onMouseEnter={(e) => showToolbarTip(e, opt.title || opt.label, opt.description)}
+                    onMouseLeave={hideToolbarTip}
+                    onFocus={(e) => showToolbarTip(e, opt.title || opt.label, opt.description)}
+                    onBlur={hideToolbarTip}
                     style={{
                       padding: "5px 10px",
                       borderRadius: "6px",
@@ -2538,7 +2682,7 @@ export default function CashflowView({
 
           <div
             role="group"
-            aria-label="Days to pay mode"
+            aria-label="Payment terms mode"
             style={{
               display: "inline-flex",
               background: "#f1f5f9",
@@ -2552,44 +2696,56 @@ export default function CashflowView({
             {[
               {
                 key: "default",
-                label: "Default days to pay",
+                label: "Default terms",
                 active: !habitOverlayActive,
                 disabled: false,
-                title: "Use each invoice's standard expected days to pay",
+                tipTitle: "Default payment terms",
+                tipBody: "Projects invoice receipts using each invoice's standard expected days to pay.",
               },
               {
                 key: "historical",
-                label: "Historical days to pay",
+                label: "Historical terms",
                 active: habitOverlayActive,
                 disabled: paymentStatsState.loading || habitSummary.matchedCount === 0,
-                title: paymentStatsState.loading
+                tipTitle: "Historical payment terms",
+                tipBody: paymentStatsState.loading
                   ? "Loading customer payment history..."
                   : habitSummary.matchedCount > 0
-                    ? `Use each customer's median historical payment days (trailing 18 months) — ${habitSummary.matchedCount} upcoming invoice(s) matched (${habitSummary.acceleratedCount} earlier, ${habitSummary.delayedCount} later)`
-                    : "No matching paid invoice history found for upcoming customer invoices",
+                    ? `Shifts upcoming invoices to each customer's median paid days over the last 18 months (${habitSummary.matchedCount} matched: ${habitSummary.acceleratedCount} earlier, ${habitSummary.delayedCount} later).`
+                    : "No matching paid invoice history found for upcoming customer invoices.",
               },
             ].map((opt) => (
-              <button
+              <span
                 key={opt.key}
-                type="button"
-                disabled={opt.disabled}
-                title={opt.title}
-                onClick={() => applyDaysToPayMode(opt.key === "historical")}
-                style={{
-                  padding: "5px 10px",
-                  borderRadius: "6px",
-                  border: "none",
-                  background: opt.active ? "#ffffff" : "transparent",
-                  color: opt.disabled ? "#94a3b8" : opt.active ? "#0047AB" : "#475569",
-                  fontSize: "12px",
-                  fontWeight: opt.active ? 700 : 600,
-                  cursor: opt.disabled ? "not-allowed" : "pointer",
-                  boxShadow: opt.active ? "0 1px 2px rgba(15, 23, 42, 0.08)" : "none",
-                  whiteSpace: "nowrap",
-                }}
+                style={{ display: "inline-flex" }}
+                onMouseEnter={(e) => showToolbarTip(e, opt.tipTitle, opt.tipBody)}
+                onMouseLeave={hideToolbarTip}
               >
-                {opt.label}
-              </button>
+                <button
+                  type="button"
+                  disabled={opt.disabled}
+                  onClick={() => {
+                    hideToolbarTip();
+                    applyDaysToPayMode(opt.key === "historical");
+                  }}
+                  onFocus={(e) => showToolbarTip(e, opt.tipTitle, opt.tipBody)}
+                  onBlur={hideToolbarTip}
+                  style={{
+                    padding: "5px 10px",
+                    borderRadius: "6px",
+                    border: "none",
+                    background: opt.active ? "#ffffff" : "transparent",
+                    color: opt.disabled ? "#94a3b8" : opt.active ? "#0047AB" : "#475569",
+                    fontSize: "12px",
+                    fontWeight: opt.active ? 700 : 600,
+                    cursor: opt.disabled ? "not-allowed" : "pointer",
+                    boxShadow: opt.active ? "0 1px 2px rgba(15, 23, 42, 0.08)" : "none",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {opt.label}
+                </button>
+              </span>
             ))}
           </div>
         </div>
@@ -2599,7 +2755,26 @@ export default function CashflowView({
             {!showManagerActionsRow && (
               <button
                 type="button"
-                onClick={() => setSandboxOpen((prev) => !prev)}
+                onClick={() => {
+                  hideToolbarTip();
+                  setSandboxOpen((prev) => !prev);
+                }}
+                onMouseEnter={(e) =>
+                  showToolbarTip(
+                    e,
+                    "What-if timing planner",
+                    "Test delaying upcoming invoices or provisional one-off cash changes without saving."
+                  )
+                }
+                onMouseLeave={hideToolbarTip}
+                onFocus={(e) =>
+                  showToolbarTip(
+                    e,
+                    "What-if timing planner",
+                    "Test delaying upcoming invoices or provisional one-off cash changes without saving."
+                  )
+                }
+                onBlur={hideToolbarTip}
                 style={{
                   padding: "5px 11px",
                   borderRadius: "7px",
@@ -2635,8 +2810,14 @@ export default function CashflowView({
                     <button
                       key={h.key}
                       type="button"
-                      title={h.title || h.label}
-                      onClick={() => setHorizonKey(h.key)}
+                      onClick={() => {
+                        hideToolbarTip();
+                        setHorizonKey(h.key);
+                      }}
+                      onMouseEnter={(e) => showToolbarTip(e, h.title || h.label, h.description)}
+                      onMouseLeave={hideToolbarTip}
+                      onFocus={(e) => showToolbarTip(e, h.title || h.label, h.description)}
+                      onBlur={hideToolbarTip}
                       style={{
                         padding: "4px 9px",
                         borderRadius: "5px",
@@ -4261,6 +4442,38 @@ export default function CashflowView({
         )}
       </div>
         </>
+      )}
+
+      {toolbarTip && (
+        <div
+          role="tooltip"
+          style={{
+            position: "fixed",
+            left: `${toolbarTip.left}px`,
+            top: `${toolbarTip.top}px`,
+            transform: toolbarTip.showBelow ? "translate(-50%, 0)" : "translate(-50%, -100%)",
+            width: "max-content",
+            maxWidth: "260px",
+            background: "#0f172a",
+            color: "#ffffff",
+            padding: "7px 10px",
+            borderRadius: "7px",
+            fontSize: "11.5px",
+            lineHeight: 1.4,
+            boxShadow: "0 6px 16px rgba(15, 23, 42, 0.25)",
+            border: "1px solid rgba(255, 255, 255, 0.12)",
+            zIndex: 10050,
+            pointerEvents: "none",
+            boxSizing: "border-box",
+          }}
+        >
+          {toolbarTip.heading && (
+            <div style={{ fontWeight: 700, color: "#f8fafc", marginBottom: toolbarTip.body ? "2px" : 0 }}>
+              {toolbarTip.heading}
+            </div>
+          )}
+          {toolbarTip.body && <div style={{ color: "#cbd5e1" }}>{toolbarTip.body}</div>}
+        </div>
       )}
 
       <style jsx>{`

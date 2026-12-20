@@ -12,14 +12,39 @@ export const CASH_HORIZON_DEFAULT = "7m";
 export const CASH_BASIS_DEFAULT = "confirmed";
 
 export const CASH_SCENARIO_OPTIONS = Object.freeze([
-  { key: "excl_pipeline", label: "Excluding pipeline" },
-  { key: "incl_pipeline", label: "Including pipeline" },
-  { key: "incl_new_business", label: "Including new business" },
+  {
+    key: "excl_pipeline",
+    label: "Excl pipeline",
+    title: "Excluding pipeline",
+    description: "Confirmed work, booked invoices, and overheads only — excludes pipeline opportunities.",
+  },
+  {
+    key: "incl_pipeline",
+    label: "Incl pipeline",
+    title: "Including pipeline",
+    description: "Confirmed work plus active pipeline opportunities (weighted by likelihood or all 75%+).",
+  },
+  {
+    key: "incl_new_business",
+    label: "Incl NB",
+    title: "Including new business",
+    description: "Confirmed work and active pipeline plus your New business to find targets.",
+  },
 ]);
 
 export const CASH_PIPELINE_BASIS_OPTIONS = Object.freeze([
-  { key: "weighted", label: "Weighted" },
-  { key: "high_prob", label: "All 75%+" },
+  {
+    key: "weighted",
+    label: "Weighted",
+    title: "Weighted pipeline",
+    description: "Includes each pipeline opportunity scaled by its win likelihood percentage.",
+  },
+  {
+    key: "high_prob",
+    label: "All 75%+",
+    title: "All 75%+ pipeline",
+    description: "Includes pipeline opportunities at 75% likelihood or above at 100%, excluding lower-likelihood deals.",
+  },
 ]);
 
 export const CASH_CONFIDENCE_BASIS_OPTIONS = Object.freeze([
@@ -138,8 +163,22 @@ function formatSimpleMoney(val, currencySymbol = "£", thousandsSeparator = ",")
 export function buildAvailableCashHorizons(data) {
   const allMonths = Array.isArray(data?.allMonths) ? data.allMonths : [];
   return [
-    { key: "7m", label: "Rolling 7m" },
-    ...(allMonths.length > 7 ? [{ key: "13m", label: "Rolling 13m" }] : []),
+    {
+      key: "7m",
+      label: "Rolling 7m",
+      title: "Rolling 7 months",
+      description: "Shows the 7-month rolling cashflow window side by side with the balance chart.",
+    },
+    ...(allMonths.length > 7
+      ? [
+          {
+            key: "13m",
+            label: "Rolling 13m",
+            title: "Rolling 13 months",
+            description: "Shows the 13-month rolling cashflow window with the full-width chart beneath the table.",
+          },
+        ]
+      : []),
   ];
 }
 

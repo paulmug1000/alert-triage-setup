@@ -32,7 +32,7 @@ export default function PlaceInvoiceModal({
   onConfirm,
   isSaving = false,
   error = "",
-  job,
+  job: rawJob,
   invoice,
   invoices = null,
   targetRowNum = null,
@@ -46,7 +46,68 @@ export default function PlaceInvoiceModal({
   allowJobNameEdit = false,
   stageOnly = false,
   pipelinePromotion = null,
+  currencySymbol = "£",
+  thousandsSeparator = ",",
+  zIndex = 10065,
 }) {
+  const locale = thousandsSeparator === "." ? "de-DE" : "en-GB";
+  const fmtGBP = (n) => {
+    const num = Number(n) || 0;
+    const abs = Math.abs(num).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return num < -0.004 ? `-${currencySymbol}${abs}` : `${currencySymbol}${abs}`;
+  };
+  const job = useMemo(() => {
+    if (!rawJob) return rawJob;
+    if (Array.isArray(rawJob.rows) && rawJob.rows.length > 0) return rawJob;
+    const parentRowNum = Number(rawJob.rowNumber || rawJob.rowNum || 0) || 1;
+    const rowsByNum = new Map();
+    const ensureRow = (rn, isParent = false) => {
+      if (!rowsByNum.has(rn)) {
+        rowsByNum.set(rn, {
+          rowNum: rn,
+          isParent,
+          client: rawJob.client || "",
+          jobName: rawJob.jobName || "",
+          projectCode: rawJob.projectCode || "",
+          projectRetainer: rawJob.projectRetainer || "",
+          isVariableRetainer: Boolean(rawJob.isVariableRetainer),
+          revenue: rawJob.revenue ?? rawJob.revNum ?? 0,
+          rechargedExpenses: rawJob.rechargedExpenses ?? 0,
+          directCosts: rawJob.directCosts ?? rawJob.dcNum ?? 0,
+          startDate: rawJob.startDate || "",
+          endDate: rawJob.endDate || "",
+          noEndDate: Boolean(rawJob.noEndDate),
+          externalSheetLinks: rawJob.externalSheetLinks || undefined,
+          invoiceSlots: [],
+        });
+      }
+      return rowsByNum.get(rn);
+    };
+    ensureRow(parentRowNum, true);
+    for (const crn of Array.isArray(rawJob.childRowNumbers) ? rawJob.childRowNumbers : []) {
+      const n = Number(crn);
+      if (n > 0) ensureRow(n, false);
+    }
+    for (const inv of Array.isArray(rawJob.invoices) ? rawJob.invoices : []) {
+      if (!inv) continue;
+      const rn = Number(inv.childRowNum || inv.rowNum || parentRowNum) || parentRowNum;
+      const row = ensureRow(rn, rn === parentRowNum);
+      row.invoiceSlots.push({
+        slotNum: Number(inv.slotNum || inv.slotNumber || row.invoiceSlots.length + 1),
+        amount: inv.amount ?? 0,
+        ref: inv.ref || "",
+        sentDate: inv.sendDate || inv.sentDate || "",
+        daysToPay: inv.days ?? inv.daysToPay ?? "",
+        status: inv.status || "",
+        ofWhichRechgd: inv.ofWhichRechgd ?? "",
+        costMonth: inv.costMonth || "",
+      });
+    }
+    return {
+      ...rawJob,
+      rows: Array.from(rowsByNum.values()).sort((a, b) => a.rowNum - b.rowNum),
+    };
+  }, [rawJob]);
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const bodyRef = useRef(null);
   const invoiceList = useMemo(
@@ -868,7 +929,7 @@ export default function PlaceInvoiceModal({
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        zIndex: 2200,
+        zIndex,
         padding: mobileViewport ? "6px" : "16px",
         boxSizing: "border-box",
       }}
@@ -881,9 +942,7 @@ export default function PlaceInvoiceModal({
         style={{
           position: "absolute",
           inset: 0,
-          backgroundColor: "rgba(15, 23, 42, 0.45)",
-          backdropFilter: "blur(2px)",
-          WebkitBackdropFilter: "blur(2px)",
+          backgroundColor: "rgba(15, 23, 42, 0.52)",
           zIndex: 0,
         }}
       />

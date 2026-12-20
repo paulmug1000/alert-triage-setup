@@ -2810,6 +2810,7 @@ export async function syncExpenseTransactionBreakdownDirect(
     fetchSingleMonthPlFnOverride = null,
     nowDate = new Date(),
     targetMonthKey = "",
+    suppressOutgoingsUpdateAutoLog = false,
   } = {}
 ) {
   void sheets;
@@ -2822,6 +2823,7 @@ export async function syncExpenseTransactionBreakdownDirect(
     fetchSingleMonthPlFnOverride,
     nowDate,
     targetMonthKey,
+    suppressOutgoingsUpdateAutoLog,
   });
 }
 

@@ -974,6 +974,7 @@ export function assembleUnifiedPortalInvoices({
       reference: descInfo.reference,
       lineSummary: descInfo.lineSummary,
       lineCount: Number(matchedAcct?.lineCount || 0),
+      lineItems: Array.isArray(matchedAcct?.lineItems) ? matchedAcct.lineItems : [],
       displayDescription: descInfo.displayDescription,
       secondaryDescription: descInfo.secondaryDescription,
       netAmount,

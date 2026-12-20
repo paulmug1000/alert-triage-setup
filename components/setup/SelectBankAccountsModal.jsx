@@ -427,6 +427,19 @@ export default function SelectBankAccountsModal({
                           <tr key={k} style={{ borderBottom: "1px solid #F1F5F9", opacity: isArchived ? 0.65 : 1 }}>
                             <td style={{ padding: "8px 12px", fontWeight: 600, color: "#0F172A" }}>
                               <div>{acc.name}</div>
+                              {typeof acc.currentBalance === "number" && Number.isFinite(acc.currentBalance) && (
+                                <div
+                                  style={{
+                                    fontSize: "11px",
+                                    fontWeight: 500,
+                                    color: acc.currentBalance < -0.005 ? "#DC2626" : "#64748B",
+                                    fontVariantNumeric: "tabular-nums",
+                                  }}
+                                  title={acc.balanceSource === "statement" ? "Current bank statement balance" : "Current accounting balance"}
+                                >
+                                  Current balance: {formatMoney(acc.currentBalance, acctCurr)}
+                                </div>
+                              )}
                               {isArchived && (
                                 <span style={{ fontSize: "10px", color: "#B45309", fontWeight: 600 }}>Archived</span>
                               )}
@@ -438,10 +451,13 @@ export default function SelectBankAccountsModal({
                               {formatAccountRef(acc)}
                             </td>
                             <td style={{ padding: "8px 10px", color: "#475569" }}>{acc.currency || "—"}</td>
-                            <td style={{ padding: "8px 10px", textAlign: "right" }}>
+                            <td
+                              style={{ padding: "8px 10px", textAlign: "right" }}
+                              title={`(${txCount}${acc.lastMonthTxnCountCapped ? "+" : ""} ${txCount === 1 ? "transaction" : "transactions"} last month)`}
+                            >
                               {txCount > 0 ? (
                                 <span style={{ padding: "2px 8px", borderRadius: "999px", backgroundColor: "#ECFDF5", color: "#047857", fontWeight: 700, fontSize: "11px" }}>
-                                  {txCount} active
+                                  {txCount}{acc.lastMonthTxnCountCapped ? "+" : ""} active
                                 </span>
                               ) : (
                                 <span style={{ color: "#94A3B8", fontSize: "11px" }}>0</span>

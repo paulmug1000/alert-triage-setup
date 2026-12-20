@@ -2347,6 +2347,15 @@ export async function batchAssignOrUnassignJobItemsDirect({
   unassignKeys = [],
   updateJobRevenue = false,
   newJobRevenue,
+  updateJobRecharged = false,
+  newJobRecharged,
+  keepJobRevenue = false,
+  unlinkExternalRevenue = false,
+  updateClientName = false,
+  newClientName = "",
+  updateJobName = false,
+  newJobName = "",
+  targetRowNumber = null,
   updateJobBudget = false,
   newJobBudget,
   replacePlaceholderSlot = null,
@@ -2522,10 +2531,36 @@ export async function batchAssignOrUnassignJobItemsDirect({
         }
 
         const targetMonthKey = (typeof reqItem === "object" && reqItem?.monthKey) || authItem.monthKey || "";
+        const reqTargetRowNum = Number(
+          (typeof reqItem === "object" && reqItem?.targetRowNumber) || targetRowNumber || 0
+        ) || 0;
+        const realParentNumForRow = parseValidSheetRow_(matchedJob.sheet_row_num);
         let existingSlot = null;
         if (!usedExplicitPlaceholderSlot && replacePlaceholderSlot) {
           existingSlot = resolveExplicitPlaceholderSlotInGroup_(group, itemType, replacePlaceholderSlot);
           if (existingSlot) usedExplicitPlaceholderSlot = true;
+        }
+        if (!existingSlot && reqTargetRowNum > 0 && realParentNumForRow !== null && reqTargetRowNum >= realParentNumForRow) {
+          const vOffset = reqTargetRowNum - realParentNumForRow;
+          const vRow = 2 + vOffset;
+          if (group.allRowNums.includes(vRow)) {
+            const rowArr = valuesGrid[vRow - 1] || [];
+            for (let s = 1; s <= 3; s++) {
+              const bc = itemType === "invoice"
+                ? (s === 1 ? 41 : s === 2 ? 48 : 55)
+                : (s === 1 ? 75 : s === 2 ? 82 : 89);
+              const refOrId = itemType === "invoice" ? String(rowArr[bc + 1] ?? "").trim() : String(rowArr[bc + 6] ?? "").trim();
+              const amtVal = parseFloat(String(rowArr[bc] ?? "").replace(/[£$€,\s]/g, "")) || 0;
+              const isEmpty = !refOrId && Math.abs(amtVal) < 0.005;
+              const isAutoPh = itemType === "invoice"
+                ? refOrId.toUpperCase().startsWith("PLACE-INV-")
+                : refOrId.toUpperCase().startsWith("PLACE-EXP-");
+              if (isEmpty || isAutoPh) {
+                existingSlot = { rowNum: vRow, slotNum: s };
+                break;
+              }
+            }
+          }
         }
         if (!existingSlot) {
           existingSlot = findAvailableSlotInGroup_(group, itemType, targetMonthKey, {
@@ -2551,7 +2586,39 @@ export async function batchAssignOrUnassignJobItemsDirect({
         resolvedAlertKeys.push(itemType === "invoice" ? authItem.invoiceNo : authItem.appId);
       }
 
-      // Step C: Optional job revenue / direct cost budget increase
+      // Step C: Optional client/job rename, recharged expenses, and job revenue / direct cost budget increase
+      const cleanNewClientName = String(newClientName || "").trim();
+      if (updateClientName && cleanNewClientName) {
+        const safeClient = sanitizeFormulaInput(cleanNewClientName);
+        for (const rn of group.allRowNums) {
+          const existingA = String(valuesGrid?.[rn - 1]?.[0] || "").trim();
+          if (rn === 2 || existingA !== "") {
+            writeCell(rn - 1, 0, safeClient);
+          }
+        }
+      }
+      const cleanNewJobName = String(newJobName || "").trim();
+      if (updateJobName && cleanNewJobName) {
+        const safeJob = sanitizeFormulaInput(cleanNewJobName);
+        for (const rn of group.allRowNums) {
+          const existingB = String(valuesGrid?.[rn - 1]?.[1] || "").trim();
+          if (rn === 2 || existingB !== "") {
+            writeCell(rn - 1, 1, safeJob);
+          }
+        }
+      }
+      let effectiveRecharged = undefined;
+      if (itemType === "invoice" && updateJobRecharged && newJobRecharged !== undefined) {
+        const newRechNum = Math.max(
+          0,
+          Math.round((parseFloat(String(newJobRecharged ?? "0").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100
+        );
+        const rechCellVal = newRechNum > 0 ? newRechNum : "";
+        writeCell(1, 17, rechCellVal);
+        if (group.allRows?.[1]) group.allRows[1][17] = rechCellVal;
+        effectiveRecharged = rechCellVal;
+      }
+
       const formulaRowForStepC = isVariableRetainerRow(valuesGrid[1]) ? (formulasGrid[1] || null) : null;
       const { writes: budgetWrites, updatedRevenue, updatedDirectCosts } = buildRevenueOrBudgetWrites_(
         group,
@@ -2562,12 +2629,59 @@ export async function batchAssignOrUnassignJobItemsDirect({
         applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, budgetWrites, "Confirmed");
       }
 
+      const hasExtRevLink = Boolean(matchedJob?.extra_fields?._externalLinks?.revenue?.spreadsheetId);
+      const shouldUnlinkExternalRevenue = Boolean(
+        itemType === "invoice" &&
+          updateJobRevenue &&
+          (unlinkExternalRevenue || (isVariableRetainerRow(valuesGrid[1]) && hasExtRevLink))
+      );
+
+      let varRetUpdatedRev = undefined;
+      if (
+        itemType === "invoice" &&
+        !updateJobRevenue &&
+        !keepJobRevenue &&
+        !hasExtRevLink &&
+        isVariableRetainerRow(valuesGrid[1])
+      ) {
+        let realFeeTotal = 0;
+        let realInvCount = 0;
+        for (const rn of group.allRowNums) {
+          const rArr = valuesGrid[rn - 1] || [];
+          for (const bCol of [41, 48, 55]) {
+            const amt = parseFloat(String(rArr[bCol] ?? "").replace(/[£$€,\s]/g, "")) || 0;
+            const refStr = String(rArr[bCol + 1] ?? "").trim();
+            const rAmt = parseFloat(String(rArr[bCol + 5] ?? "").replace(/[£$€,\s]/g, "")) || 0;
+            if (refStr && !refStr.toUpperCase().startsWith("PLACE-INV-") && !isPlaceholderInvoice(refStr)) {
+              realFeeTotal += amt - rAmt;
+              realInvCount++;
+            }
+          }
+        }
+        realFeeTotal = Math.round(realFeeTotal * 100) / 100;
+        if (realInvCount > 0) {
+          const isJC = isJobCostingStyle({ headers: headerRow });
+          const existingF = String(formulasGrid[1]?.[32] ?? "").trim();
+          const hasProtectedCustomFormula =
+            existingF.startsWith("=") &&
+            !isOverridableJobCostingDefaultFormula_("Confirmed", 32, existingF, isJC);
+          if (!hasProtectedCustomFormula) {
+            varRetUpdatedRev = realFeeTotal;
+            writeCell(1, 32, realFeeTotal);
+          }
+        }
+      }
+
+      const finalUpdatedRevenue = updatedRevenue !== undefined ? updatedRevenue : varRetUpdatedRev;
+
       return {
-        updatedRevenue,
+        updatedRevenue: finalUpdatedRevenue,
+        updatedRechargedExpenses: effectiveRecharged,
+        unlinkExternalRevenue: shouldUnlinkExternalRevenue,
         updatedDirectCosts,
         notesChanged,
         effectiveBudgetOrRevenue: {
-          [itemType === "invoice" ? "invoice" : "expense"]: itemType === "invoice" ? updatedRevenue : updatedDirectCosts,
+          [itemType === "invoice" ? "invoice" : "expense"]: itemType === "invoice" ? finalUpdatedRevenue : updatedDirectCosts,
         },
         // Capture post-norm grid right after normalize runs via updatedArrays built below
         valuesGridRef: valuesGrid,
@@ -2609,6 +2723,8 @@ export async function batchAssignOrUnassignJobItemsDirect({
     updatedDirectExpenses: updatedArrays.directExpenses,
     ...(isSysAdmin ? { childRowNumbers: realChildNums } : {}),
     ...(reconcRes.mutRes?.updatedRevenue !== undefined ? { updatedRevenue: reconcRes.mutRes.updatedRevenue } : {}),
+    ...(reconcRes.mutRes?.updatedRechargedExpenses !== undefined ? { updatedRechargedExpenses: reconcRes.mutRes.updatedRechargedExpenses } : {}),
+    ...(reconcRes.mutRes?.unlinkExternalRevenue ? { unlinkedExternalRevenue: true } : {}),
     ...(reconcRes.mutRes?.updatedDirectCosts !== undefined ? { updatedDirectCosts: reconcRes.mutRes.updatedDirectCosts } : {}),
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
@@ -2625,6 +2741,15 @@ export async function moveAccountingItemToJobDirect({
   targetJob,
   updateJobRevenue = false,
   newJobRevenue,
+  updateJobRecharged = false,
+  newJobRecharged,
+  keepJobRevenue = false,
+  unlinkExternalRevenue = false,
+  updateClientName = false,
+  newClientName = "",
+  updateJobName = false,
+  newJobName = "",
+  targetRowNumber = null,
   updateJobBudget = false,
   newJobBudget,
   replacePlaceholderSlot = null,

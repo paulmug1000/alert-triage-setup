@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
 import { buildWeeklyRunningBalanceRows, formatPulseDateDmy } from "../../utils/cashflowHorizonAndBasisHelper";
 import Spinner from "../Spinner";
@@ -43,22 +43,22 @@ export function WeeklyKpiStrip({
     (reserveThreshold && (summary.lowestDailyBalance || 0) < reserveThreshold);
 
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "12px", width: "100%" }}>
-      <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px" }}>
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
+      <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", minWidth: 0 }}>
         <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>Opening balance</div>
         <div className="portal-kpi-value" style={{ fontSize: "1.25rem", fontWeight: 800, color: (summary.openingBalance || 0) < 0 ? "#dc2626" : "#0047AB", fontVariantNumeric: "tabular-nums" }}>
           {fmt(summary.openingBalance || 0)}
         </div>
         <div style={{ fontSize: "11.5px", color: "#64748b" }}>From {formatPulseDateDmy(weeklyData?.todayYmd)}</div>
       </div>
-      <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px" }}>
+      <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", minWidth: 0 }}>
         <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>13-week net movement</div>
         <div className="portal-kpi-value" style={{ fontSize: "1.25rem", fontWeight: 800, color: (summary.net13WeekMovement || 0) < 0 ? "#dc2626" : "#15803d", fontVariantNumeric: "tabular-nums" }}>
           {fmtSigned(summary.net13WeekMovement || 0)}
         </div>
         <div style={{ fontSize: "11.5px", color: "#64748b" }}>91-day rolling window</div>
       </div>
-      <div className="portal-kpi-card" style={{ background: "#ffffff", border: `1px solid ${lowBreach ? "#fecaca" : "#e2e8f0"}`, borderRadius: "10px", padding: "10px 14px" }}>
+      <div className="portal-kpi-card" style={{ background: "#ffffff", border: `1px solid ${lowBreach ? "#fecaca" : "#e2e8f0"}`, borderRadius: "10px", padding: "10px 14px", minWidth: 0 }}>
         <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>Lowest intra-week balance</div>
         <div className="portal-kpi-value" style={{ fontSize: "1.25rem", fontWeight: 800, color: (summary.lowestDailyBalance || 0) < 0 ? "#dc2626" : lowBreach ? "#b45309" : "#0f172a", fontVariantNumeric: "tabular-nums" }}>
           {fmt(summary.lowestDailyBalance || 0)}
@@ -67,7 +67,7 @@ export function WeeklyKpiStrip({
           On {formatPulseDateDmy(summary.lowestDailyDate)}
         </div>
       </div>
-      <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px" }}>
+      <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", minWidth: 0 }}>
         <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>Week 13 closing balance</div>
         <div className="portal-kpi-value" style={{ fontSize: "1.25rem", fontWeight: 800, color: (summary.endOf13WeekBalance || 0) < 0 ? "#dc2626" : "#15803d", fontVariantNumeric: "tabular-nums" }}>
           {fmt(summary.endOf13WeekBalance || 0)}
@@ -100,6 +100,25 @@ export default function WeeklyCashflowView({
   const [expandedWeekIdx, setExpandedWeekIdx] = useState(null);
   const [hoveredIdx, setHoveredIdx] = useState(null);
   const [reserveHoverSource, setReserveHoverSource] = useState(null);
+  const chartContainerRef = useRef(null);
+  const [chartBoxWidth, setChartBoxWidth] = useState(0);
+  const weeks = Array.isArray(weeklyData?.weeks) ? weeklyData.weeks : [];
+
+  useEffect(() => {
+    const el = chartContainerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = Math.round(el.getBoundingClientRect().width || 0);
+      if (w > 0) {
+        setChartBoxWidth((prev) => (prev === w ? prev : w));
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [weeks.length]);
 
   const fmt = (val) => universalFormatMoney(val, 0, currencySymbol, thousandsSeparator);
   const fmtSigned = (val) => {
@@ -144,7 +163,6 @@ export default function WeeklyCashflowView({
     );
   }
 
-  const weeks = Array.isArray(weeklyData?.weeks) ? weeklyData.weeks : [];
   if (weeks.length === 0) {
     return (
       <div style={{ padding: "32px", textAlign: "center", background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", color: "#64748b", fontSize: "13px" }}>
@@ -182,20 +200,28 @@ export default function WeeklyCashflowView({
   );
   const effRange = Math.max(1, niceMax - niceMin);
 
-  const svgW = 960;
-  const svgH = 280;
-  const padL = 62;
-  const padR = 32;
-  const padT = 20;
-  const padB = 42;
+  const fallbackW =
+    typeof window !== "undefined" && window.innerWidth > 0
+      ? Math.min(960, Math.max(280, window.innerWidth - 48))
+      : 960;
+  const effectiveW = chartBoxWidth > 0 ? chartBoxWidth : fallbackW;
+  const isMobileChart = effectiveW < 520;
+  const isTabletChart = effectiveW >= 520 && effectiveW < 760;
+  const svgW = Math.max(260, Math.round(effectiveW));
+  const svgH = isMobileChart ? 232 : 280;
+  const padL = isMobileChart ? 42 : 62;
+  const padR = isMobileChart ? 12 : 32;
+  const padT = isMobileChart ? 16 : 20;
+  const padB = isMobileChart ? 32 : 42;
+  const labelStep = isMobileChart ? 3 : isTabletChart ? 2 : 1;
   const getX = (i) => padL + (i / Math.max(1, weeks.length - 1)) * (svgW - padL - padR);
   const getY = (v) => padT + (1 - (v - niceMin) / effRange) * (svgH - padT - padB);
   const toPath = (arr) => arr.map((v, i) => `${i === 0 ? "M" : "L"} ${getX(i).toFixed(1)} ${getY(v).toFixed(1)}`).join(" ");
   const hoveredWeek = hoveredIdx !== null ? weeks[hoveredIdx] || null : null;
-  const stepW = (svgW - padLeftOrDefault(padL) - padR) / Math.max(1, weeks.length - 1);
+  const stepW = (svgW - padL - padR) / Math.max(1, weeks.length - 1);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
       {showKpis && (
         <WeeklyKpiStrip
           weeklyData={weeklyData}
@@ -206,7 +232,7 @@ export default function WeeklyCashflowView({
       )}
 
       {/* 13-week Balance & Trough Chart */}
-      <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "14px 18px" }}>
+      <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: isMobileChart ? "12px 10px" : "14px 18px", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
         <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", marginBottom: "6px", flexWrap: "wrap", gap: "8px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "14px", fontSize: "11.5px", color: "#475569", flexWrap: "wrap" }}>
             <span>
@@ -236,7 +262,8 @@ export default function WeeklyCashflowView({
                       borderRadius: "6px",
                       fontSize: "11px",
                       boxShadow: "0 4px 12px rgba(15, 23, 42, 0.22)",
-                      whiteSpace: "nowrap",
+                      maxWidth: "calc(100vw - 32px)",
+                      whiteSpace: isMobileChart ? "normal" : "nowrap",
                       zIndex: 25,
                       pointerEvents: "none",
                       lineHeight: 1.4,
@@ -253,8 +280,7 @@ export default function WeeklyCashflowView({
             )}
           </div>
         </div>
-        <div style={{ width: "100%", overflowX: "auto" }}>
-          <div style={{ position: "relative", minWidth: "600px" }}>
+        <div ref={chartContainerRef} style={{ width: "100%", maxWidth: "100%", minWidth: 0, position: "relative" }}>
             <svg viewBox={`0 0 ${svgW} ${svgH}`} style={{ width: "100%", height: "auto", display: "block" }}>
               {/* Horizontal gridlines & round-number Y-axis ticks */}
               {yTicks.map((yVal) => {
@@ -269,7 +295,7 @@ export default function WeeklyCashflowView({
                       stroke={yVal === 0 ? "#cbd5e1" : "#f1f5f9"}
                       strokeWidth={yVal === 0 ? "1.25" : "1"}
                     />
-                    <text x={padL - 10} y={yPos + 4} textAnchor="end" fontSize="11" fontWeight="600" fill="#64748b">
+                    <text x={padL - (isMobileChart ? 6 : 10)} y={yPos + 4} textAnchor="end" fontSize={isMobileChart ? "10" : "11"} fontWeight="600" fill="#64748b">
                       {fmtShort(yVal)}
                     </text>
                   </g>
@@ -344,13 +370,18 @@ export default function WeeklyCashflowView({
                 const hasDip = (Number(w.lowestDailyBalance) || 0) < (Number(w.closingBalance) || 0) - 1;
                 const hitX = Math.max(padL - 10, cx - stepW / 2);
                 const hitW = Math.min(svgW - padR + 10 - hitX, stepW);
+                const showLabel = i % labelStep === 0 || i === weeks.length - 1;
+                const isFirst = i === 0;
+                const isLast = i === weeks.length - 1;
+                const labelAnchor = isMobileChart || isTabletChart ? (isFirst ? "start" : isLast ? "end" : "middle") : "middle";
+                const labelX = isMobileChart || isTabletChart ? (isFirst ? Math.max(2, cx - 6) : isLast ? Math.min(svgW - 2, cx + 4) : cx) : cx;
                 return (
                   <g key={w.startYmd}>
                     {hasDip && (
                       <circle
                         cx={cx}
                         cy={cyLow}
-                        r={isHover ? "5" : "3"}
+                        r={isHover ? "4.5" : isMobileChart ? "2.5" : "3"}
                         fill={w.lowestDailyBalance < 0 ? "#dc2626" : "#f59e0b"}
                         stroke="#ffffff"
                         strokeWidth="1.5"
@@ -359,21 +390,23 @@ export default function WeeklyCashflowView({
                     <circle
                       cx={cx}
                       cy={cyClose}
-                      r={isHover ? "6" : "4"}
+                      r={isHover ? "5.5" : isMobileChart ? "3" : "4"}
                       fill={w.closingBalance < 0 ? "#dc2626" : activeCurveColor}
                       stroke="#ffffff"
                       strokeWidth="1.5"
                     />
-                    <text
-                      x={cx}
-                      y={svgH - 14}
-                      textAnchor="middle"
-                      fontSize="10.5"
-                      fontWeight={isHover ? "700" : "600"}
-                      fill={isHover ? "#0047AB" : "#64748b"}
-                    >
-                      {formatPulseDateDmy(w.startYmd)}
-                    </text>
+                    {showLabel && (
+                      <text
+                        x={labelX}
+                        y={svgH - (isMobileChart ? 10 : 14)}
+                        textAnchor={labelAnchor}
+                        fontSize={isMobileChart ? "10" : "10.5"}
+                        fontWeight={isHover ? "700" : "600"}
+                        fill={isHover ? "#0047AB" : "#64748b"}
+                      >
+                        {formatPulseDateDmy(w.startYmd)}
+                      </text>
+                    )}
                     <rect
                       x={hitX}
                       y={padT}
@@ -428,7 +461,8 @@ export default function WeeklyCashflowView({
                   boxShadow: "0 4px 12px rgba(15, 23, 42, 0.22)",
                   border: "1px solid rgba(255, 255, 255, 0.12)",
                   zIndex: 25,
-                  whiteSpace: "nowrap",
+                  maxWidth: "calc(100vw - 32px)",
+                  whiteSpace: isMobileChart ? "normal" : "nowrap",
                   lineHeight: 1.4,
                 }}
               >
@@ -450,14 +484,16 @@ export default function WeeklyCashflowView({
                 <div
                   style={{
                     position: "absolute",
-                    left: clampedLeft,
+                    left: isMobileChart ? "50%" : clampedLeft,
                     top: clampedTop,
                     transform: pctY < 32 ? "translate(-50%, 14px)" : "translate(-50%, -112%)",
                     background: "#0f172a",
                     color: "#ffffff",
-                    padding: "9px 12px",
+                    padding: isMobileChart ? "7px 10px" : "9px 12px",
                     borderRadius: "8px",
-                    fontSize: "11.5px",
+                    fontSize: isMobileChart ? "11px" : "11.5px",
+                    maxWidth: "calc(100% - 8px)",
+                    boxSizing: "border-box",
                     pointerEvents: "none",
                     boxShadow: "0 6px 16px rgba(15, 23, 42, 0.25)",
                     border: "1px solid rgba(255, 255, 255, 0.12)",
@@ -509,12 +545,11 @@ export default function WeeklyCashflowView({
                 </div>
               );
             })()}
-          </div>
         </div>
       </div>
 
       {/* 13-week Cashflow Table */}
-      <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", overflow: "hidden" }}>
+      <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", overflow: "hidden", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
         <div style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
             <thead>
@@ -752,8 +787,4 @@ export default function WeeklyCashflowView({
       </div>
     </div>
   );
-}
-
-function padLeftOrDefault(v) {
-  return Number.isFinite(v) ? v : 62;
 }

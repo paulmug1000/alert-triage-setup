@@ -19,7 +19,7 @@ import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { getExternalSheetLinksMapForClient } from "./externalSheetLinksService.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
-import { hasActiveAccountingIntegration, getTodayLocalIsoDate, isJobCostingStyle } from "../utils/helpers.js";
+import { hasActiveAccountingIntegration, getTodayLocalIsoDate, isJobCostingStyle, isPlaceholderExpense } from "../utils/helpers.js";
 import {
   assembleUnifiedPortalDirectCosts,
   computeCurrentFyBounds,
@@ -207,10 +207,43 @@ function normalizeAccountingDirectCostDbRow(rec, accountingTool = "", baseCurren
   };
 }
 
-function parseOutgoingsBlocksLocal(rawNote) {
+export function parseOutgoingsBlocksLocal(rawNote) {
   const s = String(rawNote || "").trim();
   if (!s) return [];
   const out = [];
+
+  // 1. Canonical OutgNotes curly-brace block syntax:
+  // {App ID: ...}{Amt: ...}{Status: ...}{Rec date: ...}{Pay date: ...}{Description: ...}
+  if (/\{App\s*ID:/i.test(s)) {
+    const rawBlocks = s.split(/(?=\{App\s*ID:)/i).map((c) => c.trim()).filter(Boolean);
+    const getTag = (chunk, key) => {
+      const m = chunk.match(new RegExp(`\\{${key}:\\s*([^}]*)\\}`, "i"));
+      return m ? m[1].trim() : "";
+    };
+    for (const chunk of rawBlocks) {
+      if (!/\{App\s*ID:/i.test(chunk)) continue;
+      const appId = getTag(chunk, "App\\s*ID");
+      const amount = getTag(chunk, "Amt") || getTag(chunk, "Amount");
+      const status = getTag(chunk, "Status");
+      const recDate = getTag(chunk, "Rec\\s*date") || getTag(chunk, "Date");
+      const payDate = getTag(chunk, "Pay\\s*date") || getTag(chunk, "Paid\\s*date");
+      const description = getTag(chunk, "Description") || getTag(chunk, "Desc");
+      if (amount || description || appId || status) {
+        out.push({
+          amount,
+          description,
+          appId,
+          status,
+          recDate,
+          payDate,
+          paidDate: payDate,
+        });
+      }
+    }
+    if (out.length > 0) return out;
+  }
+
+  // 2. Fallback legacy line-based key: value syntax
   const chunks = s.split(/\n\s*\n/).map((c) => c.trim()).filter(Boolean);
   const linesList = chunks.length > 0 ? chunks : [s];
   for (const chunk of linesList) {
@@ -220,21 +253,24 @@ function parseOutgoingsBlocksLocal(rawNote) {
     let description = "";
     let appId = "";
     let status = "";
+    let recDate = "";
     let paidDate = "";
     for (const line of lines) {
-      const mAmt = line.match(/^Amount:\s*(.+)$/i);
+      const mAmt = line.match(/^(?:Amount|Amt):\s*(.+)$/i);
       if (mAmt) { amount = mAmt[1].trim(); continue; }
-      const mDesc = line.match(/^Description:\s*(.+)$/i);
+      const mDesc = line.match(/^(?:Description|Desc):\s*(.+)$/i);
       if (mDesc) { description = mDesc[1].trim(); continue; }
       const mId = line.match(/^(?:App\s*ID|Transaction\s*ID|ID):\s*(.+)$/i);
       if (mId) { appId = mId[1].trim(); continue; }
       const mSt = line.match(/^Status:\s*(.+)$/i);
       if (mSt) { status = mSt[1].trim(); continue; }
-      const mPaid = line.match(/^(?:Paid\s*Date|Date\s*Paid):\s*(.+)$/i);
+      const mRec = line.match(/^(?:Rec\s*date|Received\s*date|Date):\s*(.+)$/i);
+      if (mRec) { recDate = mRec[1].trim(); continue; }
+      const mPaid = line.match(/^(?:Paid\s*Date|Pay\s*date|Date\s*Paid):\s*(.+)$/i);
       if (mPaid) { paidDate = mPaid[1].trim(); continue; }
     }
     if (amount || description || appId || status) {
-      out.push({ amount, description, appId, status, paidDate });
+      out.push({ amount, description, appId, status, recDate, payDate: paidDate, paidDate });
     }
   }
   return out;
@@ -326,7 +362,6 @@ function extractOutgoingsAndMonthlyContractors(inputsBundle, tki, reconRows = []
   const itemById = new Map();
   const itemByRow = new Map();
   const contractorEntries = inputsBundle?.contractorEntries || [];
-  const hasNormalizedEntries = contractorEntries.length > 0;
 
   const rawContractorItems = [];
   for (const it of inputsBundle?.outgoingItems || []) {
@@ -385,43 +420,15 @@ function extractOutgoingsAndMonthlyContractors(inputsBundle, tki, reconRows = []
       name: cName,
       categoryName: resolveContractorCategoryName(it),
       vat: String(it.vat_applicable ?? it.vat_yn ?? it.raw_scalars?.["1"] ?? "Yes").trim() || "Yes",
+      invTiming: String(it.invoice_timing ?? it.inv_timing ?? it.raw_scalars?.["2"] ?? "").trim(),
+      payTiming: String(it.payment_timing ?? it.pay_timing ?? it.raw_scalars?.["3"] ?? "").trim(),
       fyVisibility: extractOutgoingFyVisibility(it),
       amountsByYm,
       blocksByYm: Object.create(null),
     });
-
-    if (!hasNormalizedEntries) {
-      const targetEntry = contractorItemsMap.get(it.id || `row:${rowNum}`);
-      const notesObj = it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
-      for (const [colKey, noteVal] of Object.entries(notesObj)) {
-        const cIdx = Number(colKey);
-        if (!Number.isInteger(cIdx)) continue;
-        const ym = colToYm.get(cIdx) || "";
-        const blks = parseOutgoingsBlocksLocal(noteVal);
-        if (ym && blks.length > 0) {
-          targetEntry.blocksByYm[ym] = [...(targetEntry.blocksByYm[ym] || []), ...blks];
-        }
-        for (const blk of blks) {
-          const idKey = normalizeDirectCostAppIdKey(blk.appId);
-          if (idKey) outgoingsAppIdSet.add(idKey);
-        }
-      }
-      const fieldNotes = it.field_notes && typeof it.field_notes === "object" ? it.field_notes : {};
-      for (const [fKey, noteVal] of Object.entries(fieldNotes)) {
-        if (!fKey.startsWith("ym:")) continue;
-        const ym = fKey.slice(3).trim();
-        const blks = parseOutgoingsBlocksLocal(noteVal);
-        if (ym && blks.length > 0 && !targetEntry.blocksByYm[ym]) {
-          targetEntry.blocksByYm[ym] = blks;
-        }
-        for (const blk of blks) {
-          const idKey = normalizeDirectCostAppIdKey(blk.appId);
-          if (idKey) outgoingsAppIdSet.add(idKey);
-        }
-      }
-    }
   }
 
+  // Primary source: normalized pulse_contractor_entries
   for (const ce of contractorEntries) {
     const hasCeRow = ce?.sheet_row_num != null && ce.sheet_row_num !== "" && Number.isInteger(Number(ce.sheet_row_num));
     const ceRow = hasCeRow ? Number(ce.sheet_row_num) : null;
@@ -445,20 +452,70 @@ function extractOutgoingsAndMonthlyContractors(inputsBundle, tki, reconRows = []
         const idKey = normalizeDirectCostAppIdKey(blk.appId);
         if (idKey) outgoingsAppIdSet.add(idKey);
       }
-    } else if (ce.external_app_id) {
-      const idKey = normalizeDirectCostAppIdKey(ce.external_app_id);
-      if (idKey) outgoingsAppIdSet.add(idKey);
-      if (targetEntry && ym) {
+    } else {
+      const extAppId = String(ce.external_app_id || "").trim();
+      const ceAmtNum = parseNum(ce.amount, 0);
+      const ceDesc = String(ce.description || "").trim();
+      const ceStatus = String(ce.status || "").trim();
+      const isDbPlaceholder =
+        ce.is_placeholder === true ||
+        isPlaceholderExpense(extAppId, ceDesc, ceStatus);
+      if (extAppId) {
+        const idKey = normalizeDirectCostAppIdKey(extAppId);
+        if (idKey) outgoingsAppIdSet.add(idKey);
+      }
+      if (targetEntry && ym && (extAppId || (isDbPlaceholder && Math.abs(ceAmtNum) > 0.004))) {
+        const recDateVal = String(ce.received_date || "").trim();
+        const payDateVal = String(ce.payment_date ?? ce.paid_date ?? "").trim();
         targetEntry.blocksByYm[ym] = [
           ...(targetEntry.blocksByYm[ym] || []),
           {
             amount: ce.amount !== undefined && ce.amount !== null ? String(ce.amount) : "",
-            description: String(ce.description || "").trim(),
-            appId: String(ce.external_app_id || "").trim(),
-            status: String(ce.status || "").trim(),
-            paidDate: String(ce.payment_date ?? ce.paid_date ?? "").trim(),
+            description: ceDesc || (isDbPlaceholder ? `Placeholder Entry - ${targetEntry.name}` : ""),
+            appId: extAppId || `PLACE-EXP-DB-${String(ce.id || ym).slice(0, 8)}`,
+            status: ceStatus || (isDbPlaceholder ? "Placeholder" : ""),
+            recDate: recDateVal,
+            payDate: payDateVal,
+            paidDate: payDateVal,
           },
         ];
+      }
+    }
+  }
+
+  // Per-(item, ym) fallback: hydrate cell_notes / field_notes for any month without normalized blocks
+  for (const it of normalizedContractorItems) {
+    if (isContractorCategoryHeader(it)) continue;
+    const hasValidRow = it.sheet_row_num != null && it.sheet_row_num !== "" && Number.isInteger(Number(it.sheet_row_num));
+    const rowNum = hasValidRow ? Number(it.sheet_row_num) : null;
+    const targetEntry = contractorItemsMap.get(it.id || `row:${rowNum}`);
+    if (!targetEntry) continue;
+
+    const notesObj = it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
+    for (const [colKey, noteVal] of Object.entries(notesObj)) {
+      const cIdx = Number(colKey);
+      if (!Number.isInteger(cIdx)) continue;
+      const ym = colToYm.get(cIdx) || "";
+      const blks = parseOutgoingsBlocksLocal(noteVal);
+      if (ym && blks.length > 0 && !(targetEntry.blocksByYm[ym]?.length > 0)) {
+        targetEntry.blocksByYm[ym] = blks;
+      }
+      for (const blk of blks) {
+        const idKey = normalizeDirectCostAppIdKey(blk.appId);
+        if (idKey) outgoingsAppIdSet.add(idKey);
+      }
+    }
+    const fieldNotes = it.field_notes && typeof it.field_notes === "object" ? it.field_notes : {};
+    for (const [fKey, noteVal] of Object.entries(fieldNotes)) {
+      if (!fKey.startsWith("ym:")) continue;
+      const ym = fKey.slice(3).trim();
+      const blks = parseOutgoingsBlocksLocal(noteVal);
+      if (ym && blks.length > 0 && !(targetEntry.blocksByYm[ym]?.length > 0)) {
+        targetEntry.blocksByYm[ym] = blks;
+      }
+      for (const blk of blks) {
+        const idKey = normalizeDirectCostAppIdKey(blk.appId);
+        if (idKey) outgoingsAppIdSet.add(idKey);
       }
     }
   }
@@ -624,13 +681,27 @@ export async function buildPortalDirectCostsPayload({
         .filter((c) => c && !isContractorCategoryHeader(c) && String(c.name || "").trim())
         .map((c) => {
           const amountsByYm = Object.create(null);
+          const blocksByYm = Object.create(null);
           for (const yr of sortedYears) {
             const yms = Array.isArray(monthYmsMap[yr]) ? monthYmsMap[yr] : [];
             const rawVals = c.rawAllocations?.[yr] || c.allocations?.[yr] || [];
+            const yrBlocks = c.monthlyBlocks?.[yr] || [];
             yms.forEach((ym, idx) => {
               if (!/^\d{4}-\d{2}$/.test(String(ym || ""))) return;
               if (rawVals[idx] !== undefined && rawVals[idx] !== null && rawVals[idx] !== "") {
                 amountsByYm[ym] = round2(parseNum(rawVals[idx], 0));
+              }
+              const blks = Array.isArray(yrBlocks[idx]) ? yrBlocks[idx] : [];
+              if (blks.length > 0) {
+                blocksByYm[ym] = blks.map((b) => ({
+                  appId: String(b?.appId || "").trim(),
+                  amount: String(b?.netAmount ?? b?.amount ?? 0),
+                  status: String(b?.status || "").trim(),
+                  recDate: String(b?.recDate || "").trim(),
+                  payDate: String(b?.payDate || b?.paidDate || "").trim(),
+                  paidDate: String(b?.paidDate || b?.payDate || "").trim(),
+                  description: String(b?.rawDesc || b?.description || "").trim(),
+                }));
               }
             });
           }
@@ -639,9 +710,11 @@ export async function buildPortalDirectCostsPayload({
             name: String(c.name || "").trim(),
             categoryName: resolveContractorCategoryName(c),
             vat: String(c.vat || "Yes").trim() || "Yes",
+            invTiming: String(c.invTiming || "").trim(),
+            payTiming: String(c.payTiming || "").trim(),
             fyVisibility: c.fyVisibility || null,
             amountsByYm,
-            blocksByYm: Object.create(null),
+            blocksByYm,
           };
         });
     }
@@ -697,6 +770,8 @@ export async function buildPortalDirectCostsPayload({
     directCostsMode,
     accountingTool,
     hasAccountingIntegration: hasActiveAccountingIntegration(accountingTool),
+    crmTool: String(tki?.crm_tool || "None").trim() || "None",
+    crmDrives: String(tki?.crm_drives || "NA").trim() || "NA",
     currencySymbol,
     currencyCode,
     thousandsSeparator,

@@ -1057,6 +1057,9 @@ export default function PortalInvoicesView({
           domain="invoices"
           items={unassignedInboxItems}
           jobsById={jobsById}
+          allItemsById={allInvoicesById}
+          crmTool={data?.crmTool || "None"}
+          crmDrives={data?.crmDrives || "NA"}
           clientId={clientId}
           clientName={clientName}
           currencySymbol={currencySymbol}
@@ -2683,6 +2686,9 @@ export default function PortalInvoicesView({
           items={assignModalCtx.items}
           preselectedJob={assignModalCtx.preselectedJob}
           jobsById={jobsById}
+          allItemsById={allInvoicesById}
+          crmTool={data?.crmTool || "None"}
+          crmDrives={data?.crmDrives || "NA"}
           clientId={clientId}
           clientName={clientName}
           currencySymbol={currencySymbol}
@@ -2697,6 +2703,7 @@ export default function PortalInvoicesView({
             setAssignModalCtx(null);
             onRefresh?.();
           }}
+          onMutated={onRefresh}
         />
       )}
 

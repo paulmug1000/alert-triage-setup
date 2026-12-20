@@ -2,6 +2,8 @@ import React, { useState, useEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { useAppGlobals } from "../../hooks/useAppGlobals";
+import { broadcastClientDataChanged } from "../../utils/clientDataSync";
 import DepreciationTreatmentPanel from "./DepreciationTreatmentPanel";
 import {
   addMonthsToYm,
@@ -33,8 +35,12 @@ export default function YeJournalReviewModal({
   currencySymbol = "£",
   focusPeriodYm = "",
   initialTab = "journals",
+  openedFromAlert = false,
+  originAlertKey = "",
+  sessionId = "",
   onSaved,
 }) {
+  const { invalidateCachedClientData } = useAppGlobals() || {};
   const [activeTab, setActiveTab] = useState(initialTab === "depreciation" ? "depreciation" : "journals");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -46,6 +52,7 @@ export default function YeJournalReviewModal({
   const [selections, setSelections] = useState({});
   const [depShortcutByKey, setDepShortcutByKey] = useState({});
   const [depShortcutFutureByKey, setDepShortcutFutureByKey] = useState({});
+  const [expandedNonOpByJournal, setExpandedNonOpByJournal] = useState({});
   const [hasUnsaved, setHasUnsaved] = useState(false);
 
   const loadData = useCallback(async (scanLive = true) => {
@@ -79,6 +86,7 @@ export default function YeJournalReviewModal({
       setSelections(nextSel);
       setDepShortcutByKey({});
       setDepShortcutFutureByKey({});
+      setExpandedNonOpByJournal({});
       setHasUnsaved(false);
     } catch (err) {
       setError(err?.message || "Failed to load year-end journals.");
@@ -116,6 +124,28 @@ export default function YeJournalReviewModal({
       return next;
     });
     setHasUnsaved(true);
+  };
+
+  const invalidateClientExpensesCaches = () => {
+    const targetRef = clientId ? { clientId, clientName } : clientName;
+    if (typeof invalidateCachedClientData === "function" && targetRef) {
+      invalidateCachedClientData(targetRef, [
+        "expenses",
+        "outgoings",
+        "views",
+        "cash",
+        "performance",
+        "dashboard",
+        "nbtofind",
+      ]);
+    } else {
+      broadcastClientDataChanged({
+        clientId,
+        clientName,
+        scopes: ["expenses", "outgoings", "views", "cash", "performance"],
+        source: "ye_journals",
+      });
+    }
   };
 
   const handleSaveJournals = async () => {
@@ -178,12 +208,16 @@ export default function YeJournalReviewModal({
           clientName,
           decisions,
           ...(nextDepCfg ? { depreciationTreatment: nextDepCfg } : {}),
+          openedFromAlert: Boolean(openedFromAlert),
+          ...(originAlertKey ? { originAlertKey } : {}),
+          ...(sessionId ? { sessionId } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to save journal treatments.");
       }
+      invalidateClientExpensesCaches();
       setHasUnsaved(false);
       if (typeof onSaved === "function") onSaved(data);
       onClose();
@@ -206,12 +240,16 @@ export default function YeJournalReviewModal({
           ...(clientId ? { clientId } : {}),
           clientName,
           depreciationTreatment: depConfig,
+          openedFromAlert: Boolean(openedFromAlert),
+          ...(originAlertKey ? { originAlertKey } : {}),
+          ...(sessionId ? { sessionId } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to save depreciation treatment.");
       }
+      invalidateClientExpensesCaches();
       setHasUnsaved(false);
       if (typeof onSaved === "function") onSaved(data);
       onClose();
@@ -241,6 +279,9 @@ export default function YeJournalReviewModal({
         return b.periodYm.localeCompare(a.periodYm);
       })
     : journals;
+  const visibleJournals = orderedJournals.filter((j) =>
+    (j.lines || []).some((ln) => ln.isActionable)
+  );
 
   return createPortal(
     <div
@@ -324,7 +365,7 @@ export default function YeJournalReviewModal({
         >
           <div style={{ display: "flex", gap: "4px" }}>
             {[
-              { id: "journals", label: `Manual journals (${journals.length})` },
+              { id: "journals", label: `Manual journals (${visibleJournals.length})` },
               { id: "depreciation", label: "Depreciation treatment" },
             ].map((t) => {
               const active = activeTab === t.id;
@@ -372,7 +413,8 @@ export default function YeJournalReviewModal({
         </div>
 
         {/* Body */}
-        <div style={{ padding: "18px 20px", overflowY: "auto", flex: 1, display: "flex", flexDirection: "column", gap: "14px" }}>
+        <div style={{ padding: "18px 20px", overflowY: "auto", flex: "1 1 auto", minHeight: 0 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
           {error && (
             <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#FEF2F2", border: "1px solid #FECACA", color: "#991B1B", fontSize: "12px" }}>
               {error}
@@ -403,25 +445,151 @@ export default function YeJournalReviewModal({
               defaultExpandedFyOverrides
               disabled={saving}
             />
-          ) : orderedJournals.length === 0 ? (
+          ) : visibleJournals.length === 0 ? (
             <div style={{ padding: "36px 20px", textAlign: "center", background: "#F8FAFC", borderRadius: "10px", border: "1px solid #E2E8F0", color: "#475569", fontSize: "13px" }}>
-              No manual journals were found in the final month or opening month of this client&apos;s financial years.
+              No manual journals affecting operating expenses were found in the final month or opening month of this client&apos;s financial years.
             </div>
           ) : (
-            orderedJournals.map((j) => {
+            visibleJournals.map((j) => {
               const roleLabel = j.periodRole === "fy_start_reverse"
                 ? "Start of financial year (reversals)"
                 : "End of financial year";
               const nextFyStartYm = addMonthsToYm(j.fyStartYm, 12);
               const nextFyLabel = nextFyStartYm ? formatFyRangeLabel(nextFyStartYm) : "";
+              const jCardKey = `${j.periodYm}|${j.journalId}`;
+              const actionableLines = (j.lines || []).filter((ln) => ln.isActionable);
+              const nonActionableLines = (j.lines || []).filter((ln) => !ln.isActionable);
+              const isNonOpOpen = Boolean(expandedNonOpByJournal[jCardKey]);
+
+              const renderLineRow = (ln) => {
+                const k = `${j.periodYm}|${ln.lineKey}`;
+                const curChoice = selections[k] || ln.treatment || "apply";
+                const badge = STATUS_BADGE[ln.uiStatus] || STATUS_BADGE.unreviewed;
+                const isPosDep = ln.plBucket === "depreciation" && Number(ln.signedNetAmount) > 0 && Boolean(nextFyStartYm);
+                const monthlyDepPreview = isPosDep ? (Math.round((Number(ln.signedNetAmount) / 12) * 100) / 100).toFixed(2) : "";
+
+                return (
+                  <div
+                    key={ln.lineKey}
+                    style={{
+                      padding: "10px 14px",
+                      borderBottom: "1px solid #F1F5F9",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "6px",
+                      background: ln.isActionable ? "#FFFFFF" : "#FAFAFA",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+                      <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+                        <div style={{ fontSize: "13px", fontWeight: 600, color: "#1E293B", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                          <span>{ln.accountName}</span>
+                          <span
+                            style={{
+                              fontSize: "10px",
+                              fontWeight: 700,
+                              padding: "1px 6px",
+                              borderRadius: "999px",
+                              background: badge.bg,
+                              color: badge.color,
+                              border: `1px solid ${badge.border}`,
+                            }}
+                          >
+                            {badge.label}
+                          </span>
+                        </div>
+                        {ln.lineDescription && (
+                          <div style={{ fontSize: "11px", color: "#64748B", marginTop: "2px" }}>
+                            {ln.lineDescription}
+                          </div>
+                        )}
+                      </div>
+
+                      <div style={{ fontSize: "13px", fontWeight: 700, color: Number(ln.signedNetAmount) < 0 ? "#047857" : "#0F172A", minWidth: "95px", textAlign: "right" }}>
+                        {fmtSignedMoney(ln.signedNetAmount, currencySymbol)}
+                      </div>
+
+                      <div style={{ minWidth: "205px", textAlign: "right" }}>
+                        {ln.isActionable ? (
+                          <select
+                            disabled={saving}
+                            value={curChoice === "pending" ? "exclude" : curChoice}
+                            onChange={(e) => setLineTreatment(j.periodYm, ln.lineKey, e.target.value)}
+                            style={{
+                              width: "100%",
+                              padding: "5px 8px",
+                              borderRadius: "6px",
+                              border: "1px solid #CBD5E1",
+                              fontSize: "12px",
+                              fontWeight: 600,
+                              color: "#0F172A",
+                              background: "#FFFFFF",
+                            }}
+                          >
+                            <option value="exclude">Ignore line</option>
+                            <option value="spread_fy">Spread 1/12 across FY</option>
+                            <option value="apply">Keep in month</option>
+                          </select>
+                        ) : (
+                          <span style={{ fontSize: "11px", color: "#64748B", fontStyle: "italic" }}>
+                            Managed outside operating expenses
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {isPosDep && (
+                      <div
+                        style={{
+                          marginTop: "2px",
+                          padding: "8px 10px",
+                          borderRadius: "6px",
+                          background: "#EFF6FF",
+                          border: "1px solid #BFDBFE",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "4px",
+                          fontSize: "12px",
+                          color: "#1E3A8A",
+                        }}
+                      >
+                        <label style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer", fontWeight: 600 }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(depShortcutByKey[k])}
+                            onChange={(e) => {
+                              setDepShortcutByKey((prev) => ({ ...prev, [k]: e.target.checked }));
+                              setHasUnsaved(true);
+                            }}
+                          />
+                          <span>
+                            Also set fixed monthly depreciation of {currencySymbol}{monthlyDepPreview}/mo (1/12 of {currencySymbol}{Number(ln.signedNetAmount).toFixed(2)}) for next financial year ({nextFyLabel})
+                          </span>
+                        </label>
+                        {depShortcutByKey[k] && (
+                          <label style={{ display: "flex", alignItems: "center", gap: "8px", marginLeft: "22px", cursor: "pointer", fontSize: "11px", color: "#1D4ED8" }}>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(depShortcutFutureByKey[k])}
+                              onChange={(e) => setDepShortcutFutureByKey((prev) => ({ ...prev, [k]: e.target.checked }))}
+                            />
+                            <span>Also apply to future financial years</span>
+                          </label>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              };
 
               return (
                 <div
-                  key={`${j.periodYm}|${j.journalId}`}
+                  key={jCardKey}
                   style={{
                     border: "1px solid #E2E8F0",
                     borderRadius: "10px",
                     overflow: "hidden",
+                    flexShrink: 0,
                   }}
                 >
                   <div
@@ -482,131 +650,47 @@ export default function YeJournalReviewModal({
                   </div>
 
                   <div style={{ display: "flex", flexDirection: "column" }}>
-                    {(j.lines || []).map((ln) => {
-                      const k = `${j.periodYm}|${ln.lineKey}`;
-                      const curChoice = selections[k] || ln.treatment || "apply";
-                      const badge = STATUS_BADGE[ln.uiStatus] || STATUS_BADGE.unreviewed;
-                      const isPosDep = ln.plBucket === "depreciation" && Number(ln.signedNetAmount) > 0 && Boolean(nextFyStartYm);
-                      const monthlyDepPreview = isPosDep ? (Math.round((Number(ln.signedNetAmount) / 12) * 100) / 100).toFixed(2) : "";
+                    {actionableLines.map(renderLineRow)}
 
-                      return (
+                    {nonActionableLines.length > 0 && (
+                      <>
                         <div
-                          key={ln.lineKey}
                           style={{
-                            padding: "10px 14px",
-                            borderBottom: "1px solid #F1F5F9",
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: "6px",
-                            background: ln.isActionable ? "#FFFFFF" : "#FAFAFA",
+                            padding: "8px 14px",
+                            background: "#F8FAFC",
+                            borderTop: actionableLines.length > 0 ? "1px solid #E2E8F0" : "none",
                           }}
                         >
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-                            <div style={{ flex: "1 1 260px", minWidth: 0 }}>
-                              <div style={{ fontSize: "13px", fontWeight: 600, color: "#1E293B", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                                <span>{ln.accountName}</span>
-                                <span
-                                  style={{
-                                    fontSize: "10px",
-                                    fontWeight: 700,
-                                    padding: "1px 6px",
-                                    borderRadius: "999px",
-                                    background: badge.bg,
-                                    color: badge.color,
-                                    border: `1px solid ${badge.border}`,
-                                  }}
-                                >
-                                  {badge.label}
-                                </span>
-                              </div>
-                              {ln.lineDescription && (
-                                <div style={{ fontSize: "11px", color: "#64748B", marginTop: "2px" }}>
-                                  {ln.lineDescription}
-                                </div>
-                              )}
-                            </div>
-
-                            <div style={{ fontSize: "13px", fontWeight: 700, color: Number(ln.signedNetAmount) < 0 ? "#047857" : "#0F172A", minWidth: "95px", textAlign: "right" }}>
-                              {fmtSignedMoney(ln.signedNetAmount, currencySymbol)}
-                            </div>
-
-                            <div style={{ minWidth: "205px", textAlign: "right" }}>
-                              {ln.isActionable ? (
-                                <select
-                                  disabled={saving}
-                                  value={curChoice === "pending" ? "exclude" : curChoice}
-                                  onChange={(e) => setLineTreatment(j.periodYm, ln.lineKey, e.target.value)}
-                                  style={{
-                                    width: "100%",
-                                    padding: "5px 8px",
-                                    borderRadius: "6px",
-                                    border: "1px solid #CBD5E1",
-                                    fontSize: "12px",
-                                    fontWeight: 600,
-                                    color: "#0F172A",
-                                    background: "#FFFFFF",
-                                  }}
-                                >
-                                  <option value="exclude">Ignore line</option>
-                                  <option value="spread_fy">Spread 1/12 across FY</option>
-                                  <option value="apply">Keep in month</option>
-                                </select>
-                              ) : (
-                                <span style={{ fontSize: "11px", color: "#64748B", fontStyle: "italic" }}>
-                                  Managed outside operating expenses
-                                </span>
-                              )}
-                            </div>
-                          </div>
-
-                          {isPosDep && (
-                            <div
-                              style={{
-                                marginTop: "2px",
-                                padding: "8px 10px",
-                                borderRadius: "6px",
-                                background: "#EFF6FF",
-                                border: "1px solid #BFDBFE",
-                                display: "flex",
-                                flexDirection: "column",
-                                gap: "4px",
-                                fontSize: "12px",
-                                color: "#1E3A8A",
-                              }}
-                            >
-                              <label style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer", fontWeight: 600 }}>
-                                <input
-                                  type="checkbox"
-                                  checked={Boolean(depShortcutByKey[k])}
-                                  onChange={(e) => {
-                                    setDepShortcutByKey((prev) => ({ ...prev, [k]: e.target.checked }));
-                                    setHasUnsaved(true);
-                                  }}
-                                />
-                                <span>
-                                  Also set fixed monthly depreciation of {currencySymbol}{monthlyDepPreview}/mo (1/12 of {currencySymbol}{Number(ln.signedNetAmount).toFixed(2)}) for next financial year ({nextFyLabel})
-                                </span>
-                              </label>
-                              {depShortcutByKey[k] && (
-                                <label style={{ display: "flex", alignItems: "center", gap: "8px", marginLeft: "22px", cursor: "pointer", fontSize: "11px", color: "#1D4ED8" }}>
-                                  <input
-                                    type="checkbox"
-                                    checked={Boolean(depShortcutFutureByKey[k])}
-                                    onChange={(e) => setDepShortcutFutureByKey((prev) => ({ ...prev, [k]: e.target.checked }))}
-                                  />
-                                  <span>Also apply to future financial years</span>
-                                </label>
-                              )}
-                            </div>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedNonOpByJournal((prev) => ({
+                                ...prev,
+                                [jCardKey]: !prev[jCardKey],
+                              }))
+                            }
+                            style={{
+                              border: "none",
+                              background: "transparent",
+                              padding: 0,
+                              color: "#475569",
+                              fontSize: "12px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                            }}
+                          >
+                            {isNonOpOpen ? "Hide" : "Show"} {nonActionableLines.length} non-operating or balance-sheet balancing line{nonActionableLines.length === 1 ? "" : "s"}
+                          </button>
                         </div>
-                      );
-                    })}
+                        {isNonOpOpen && nonActionableLines.map(renderLineRow)}
+                      </>
+                    )}
                   </div>
                 </div>
               );
             })
           )}
+          </div>
         </div>
 
         {/* Footer */}
@@ -644,7 +728,7 @@ export default function YeJournalReviewModal({
             </button>
             <button
               type="button"
-              disabled={loading || saving || (activeTab === "journals" && journals.length === 0)}
+              disabled={loading || saving || (activeTab === "journals" && visibleJournals.length === 0)}
               onClick={activeTab === "depreciation" ? handleSaveDepreciation : handleSaveJournals}
               style={{
                 padding: "8px 18px",
@@ -654,8 +738,8 @@ export default function YeJournalReviewModal({
                 color: "#FFFFFF",
                 fontSize: "13px",
                 fontWeight: 700,
-                cursor: (loading || saving || (activeTab === "journals" && journals.length === 0)) ? "not-allowed" : "pointer",
-                opacity: (activeTab === "journals" && journals.length === 0) ? 0.6 : 1,
+                cursor: (loading || saving || (activeTab === "journals" && visibleJournals.length === 0)) ? "not-allowed" : "pointer",
+                opacity: (activeTab === "journals" && visibleJournals.length === 0) ? 0.6 : 1,
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "8px",

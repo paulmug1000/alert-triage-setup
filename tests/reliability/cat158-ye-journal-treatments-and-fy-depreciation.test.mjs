@@ -26,6 +26,8 @@ import path from "node:path";
 
 import {
   buildDepreciationFyList,
+  computeDepreciationConfigAfterSwitchingFyToAsIs,
+  detectConsistentActualDepreciationUnderFixedMode,
   normalizeDepreciationTreatmentConfig,
   parseFyStartMonth1,
   patchPlCompSeedWithDepreciationConfig,
@@ -41,11 +43,14 @@ import {
 } from "../../utils/yeJournalHelpers.js";
 import { computeExpenseTransactionBreakdownEdits_ } from "../../services/nativeOutgoingsSyncService.js";
 import {
+  buildKnownPlAccountNamesSet,
   classifyJournalAccountBucket,
+  computeClientBoundaryMonths,
   loadClientYeJournalTreatments,
   reconcileBoundaryJournalsDuringOutgoingsSync,
+  shouldAutoAcknowledgeYeRelatedAlert,
 } from "../../services/yeJournalTreatmentsService.js";
-import { checkPendingYeJournals_ } from "../../services/proactiveChecks.js";
+import { checkPendingYeJournals_, checkFixedDepreciationActuals_ } from "../../services/proactiveChecks.js";
 import { resetYeJournalTreatmentsSchemaStatusCache } from "../../services/yeJournalTreatmentsSchemaStatus.js";
 import { fetchTargetedBoundaryManualJournals } from "../../services/nativeAccountingPullService.js";
 
@@ -439,5 +444,409 @@ test("Cat158: YE manual journal treatments & per-FY depreciation", async () => {
   assert.equal(fallbackLoaded.length, 3);
   assert.equal(fallbackLoaded[0].treatment, "exclude");
 
-  return "All Cat158 checks passed (QB sign fix, boundary spread math, auto-hold vs legacy, per-FY depreciation, Eleven parity, pre-0059 fallback).";
+  // 8. Fixed monthly depreciation vs actual P&L depreciation alert detection
+  const plHeaders2026 = ["Description", 46023, 46054, 46082, 46113, 46143, 46174, 46204, 46235, 46266, 46296, 46327, 46357];
+  const makeDepLines = (vals) => [{
+    source_tab: "PLFromApp",
+    sheet_row_num: 12,
+    row_kind: "account",
+    account_name: "Depreciation",
+    monthly_amounts: vals,
+    raw_row: ["Depreciation", ...vals],
+  }];
+  const incredibbleFy2FixedCfg = {
+    defaultMode: "as_is",
+    defaultMonthlyAmount: 0,
+    byFyStartYm: {
+      "2026-07": { mode: "fixed_per_month", monthlyAmount: 63.4 },
+    },
+  };
+  const baseTki = {
+    fy_start_date: "1-Jul-2025",
+    accounting_tool: "Quickbooks",
+    accounting_category_mappings: { depreciation: ["Depreciation"] },
+  };
+
+  // 8a. as_is mode with 10 months of actuals -> null / []
+  assert.equal(
+    detectConsistentActualDepreciationUnderFixedMode({
+      depConfig: { defaultMode: "as_is", defaultMonthlyAmount: 0, byFyStartYm: {} },
+      fyStartDateRaw: "1-Jul-2025",
+      accountingCategoryMappings: { depreciation: ["Depreciation"] },
+      plLines: makeDepLines([100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 0, 0]),
+      plHeaders: plHeaders2026,
+      nowYm: "2026-10",
+    }),
+    null
+  );
+
+  // 8b. fixed_per_month (£480/mo) with £0 actuals -> null
+  assert.equal(
+    detectConsistentActualDepreciationUnderFixedMode({
+      depConfig: { defaultMode: "fixed_per_month", defaultMonthlyAmount: 480, byFyStartYm: {} },
+      fyStartDateRaw: "1-Apr-2025",
+      accountingCategoryMappings: { depreciation: ["Depreciation Expense"] },
+      plLines: makeDepLines([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+      plHeaders: plHeaders2026,
+      nowYm: "2026-10",
+    }),
+    null
+  );
+
+  // 8c. fixed_per_month with only 1 month of actuals -> null
+  assert.equal(
+    detectConsistentActualDepreciationUnderFixedMode({
+      depConfig: incredibbleFy2FixedCfg,
+      fyStartDateRaw: "1-Jul-2025",
+      accountingCategoryMappings: { depreciation: ["Depreciation"] },
+      plLines: makeDepLines([0, 0, 0, 0, 0, 0, 63.4, 0, 0, 0, 0, 0]),
+      plHeaders: plHeaders2026,
+      nowYm: "2026-08",
+    }),
+    null
+  );
+
+  // 8d. Month 12 lump sum (£760.83) followed by 1 month of normal (£63.40) -> null (12x jump rejected)
+  assert.equal(
+    detectConsistentActualDepreciationUnderFixedMode({
+      depConfig: { defaultMode: "fixed_per_month", defaultMonthlyAmount: 63.4, byFyStartYm: {} },
+      fyStartDateRaw: "1-Jul-2025",
+      accountingCategoryMappings: { depreciation: ["Depreciation"] },
+      plLines: makeDepLines([0, 0, 0, 0, 0, 760.83, 63.4, 0, 0, 0, 0, 0]),
+      plHeaders: plHeaders2026,
+      nowYm: "2026-08",
+    }),
+    null
+  );
+
+  // 8e. 2 consecutive consistent months in FY2 (including Xero day-count variance £64.52 & £58.26) -> raises alert with stable key
+  const depAlerts2 = await checkFixedDepreciationActuals_({
+    clientId: "c1",
+    clientName: "Incredibble",
+    tenantKeyInfo: baseTki,
+    connectorConfig: { depreciation_treatment: incredibbleFy2FixedCfg, pl_headers: plHeaders2026 },
+    plLinesOverride: makeDepLines([0, 0, 0, 0, 0, 760.83, 64.52, 58.26, 0, 0, 0, 0]),
+    yeTreatmentsOverride: [],
+    nowYm: "2026-09",
+  });
+  assert.equal(depAlerts2.length, 1);
+  assert.equal(depAlerts2[0].alertType, "fixed_depreciation_actuals_detected");
+  assert.equal(depAlerts2[0].alertKey, "fixed_depreciation_actuals_detected|Incredibble|2026-07");
+  assert.equal(depAlerts2[0].metadata.consecutiveMonths, 2);
+  assert.equal(depAlerts2[0].metadata.averageActualMonthly, 61.39);
+  assert.equal(/\b(sheet|spreadsheet|tab|cell|workbook|IMPORTRANGE)\b/i.test(depAlerts2[0].heading), false);
+  assert.equal(/\b(sheet|spreadsheet|tab|cell|workbook|IMPORTRANGE)\b/i.test(depAlerts2[0].detail), false);
+
+  // 3rd consistent month arrives -> identical alertKey
+  const depAlerts3 = await checkFixedDepreciationActuals_({
+    clientId: "c1",
+    clientName: "Incredibble",
+    tenantKeyInfo: baseTki,
+    connectorConfig: { depreciation_treatment: incredibbleFy2FixedCfg, pl_headers: plHeaders2026 },
+    plLinesOverride: makeDepLines([0, 0, 0, 0, 0, 760.83, 64.52, 58.26, 62.43, 0, 0, 0]),
+    yeTreatmentsOverride: [],
+    nowYm: "2026-10",
+  });
+  assert.equal(depAlerts3.length, 1);
+  assert.equal(depAlerts3[0].alertKey, depAlerts2[0].alertKey);
+  assert.equal(depAlerts3[0].metadata.consecutiveMonths, 3);
+
+  // 8f. Excluded boundary manual journal depreciation backed out -> no false streak
+  const depAlertsExcluded = await checkFixedDepreciationActuals_({
+    clientId: "c1",
+    clientName: "Incredibble",
+    tenantKeyInfo: baseTki,
+    connectorConfig: { depreciation_treatment: incredibbleFy2FixedCfg, pl_headers: plHeaders2026 },
+    plLinesOverride: makeDepLines([0, 0, 0, 0, 0, 0, 64.52, 64.52, 0, 0, 0, 0]),
+    yeTreatmentsOverride: [
+      { period_ym: "2026-07", pl_bucket: "depreciation", treatment: "exclude", signed_net_amount: 64.52 },
+    ],
+    nowYm: "2026-09",
+  });
+  assert.equal(depAlertsExcluded.length, 0);
+
+  // 8g. Stale streak (> 3 months before nowYm) followed by £0 -> null
+  assert.equal(
+    detectConsistentActualDepreciationUnderFixedMode({
+      depConfig: { defaultMode: "fixed_per_month", defaultMonthlyAmount: 63.4, byFyStartYm: {} },
+      fyStartDateRaw: "1-Jul-2025",
+      accountingCategoryMappings: { depreciation: ["Depreciation"] },
+      plLines: makeDepLines([63.4, 63.4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+      plHeaders: plHeaders2026,
+      nowYm: "2026-10",
+    }),
+    null
+  );
+
+  // 8h. computeDepreciationConfigAfterSwitchingFyToAsIs preserves prior fixed FY1 while switching FY2+ to as_is
+  const legacyFixedList = buildDepreciationFyList("1-Apr-2025", { fyCount: 3 });
+  const switchedFromLegacy = computeDepreciationConfigAfterSwitchingFyToAsIs(
+    { defaultMode: "fixed_per_month", defaultMonthlyAmount: 480, byFyStartYm: {} },
+    "2026-04",
+    { fyList: legacyFixedList, includeFutureFys: true }
+  );
+  assert.equal(switchedFromLegacy.defaultMode, "as_is");
+  assert.equal(resolveMonthlyDepreciationForYm(switchedFromLegacy, "2025-10", 4).mode, "fixed_per_month");
+  assert.equal(resolveMonthlyDepreciationForYm(switchedFromLegacy, "2025-10", 4).monthlyAmount, 480);
+  assert.equal(resolveMonthlyDepreciationForYm(switchedFromLegacy, "2026-06", 4).mode, "as_is");
+  assert.equal(resolveMonthlyDepreciationForYm(switchedFromLegacy, "2027-06", 4).mode, "as_is");
+
+  // And removing an FY2 fixed override when defaultMode is already as_is
+  const switchedFromOverride = computeDepreciationConfigAfterSwitchingFyToAsIs(
+    incredibbleFy2FixedCfg,
+    "2026-07",
+    { fyList: buildDepreciationFyList("1-Jul-2025", { fyCount: 3 }), includeFutureFys: true }
+  );
+  assert.equal(switchedFromOverride.defaultMode, "as_is");
+  assert.deepEqual(switchedFromOverride.byFyStartYm, {});
+
+  // 9. Balance Sheet, Fixed Asset accumulated depreciation, and Payroll sub-account guards + boundary scope
+  const incredibblePlKnown = buildKnownPlAccountNamesSet({
+    plLines: [
+      { account_name: "Accountancy", row_kind: "account" },
+      { account_name: "Insurance", row_kind: "account" },
+      { account_name: "Motor running expenses", row_kind: "account" },
+      { account_name: "Depreciation", row_kind: "account" },
+      { account_name: "Bank interest - received", row_kind: "account" },
+    ],
+    tenantKeyInfo: {
+      accounting_category_mappings: {
+        depreciation: ["Depreciation"],
+        nonOperatingIncome: ["Bank interest - received"],
+        cosStaffCosts: ["Wages", "Taxes", "Bonus", "Pension", "Payroll Expenses"],
+      },
+    },
+  });
+  const bsAccounts = [
+    "Cash on hand",
+    "Tax (5344)",
+    "VAT (4252)",
+    "Prepayments",
+    "Creditors",
+    "PAYE Control",
+    "VAT Control",
+    "VAT Suspense",
+    "Director's current account",
+    "Corporation tax payable",
+    "Retained Earnings",
+    "Other loans",
+    "Computer equipment accumulated depreciation brought forward",
+    "Computer equipment depreciation charge for year",
+    "Fixture & Fittings Charge for year",
+  ];
+  for (const acc of bsAccounts) {
+    assert.equal(
+      classifyJournalAccountBucket(acc, {
+        accounting_category_mappings: { depreciation: ["Depreciation"] },
+      }, { knownPlAccountNames: incredibblePlKnown }),
+      "other",
+      `Expected Balance Sheet account "${acc}" to classify as "other"`
+    );
+  }
+  assert.equal(
+    classifyJournalAccountBucket("Accountancy", {
+      accounting_category_mappings: { depreciation: ["Depreciation"] },
+    }, { knownPlAccountNames: incredibblePlKnown }),
+    "overheads"
+  );
+  assert.equal(
+    classifyJournalAccountBucket("Depreciation", {
+      accounting_category_mappings: { depreciation: ["Depreciation"] },
+    }, { knownPlAccountNames: incredibblePlKnown }),
+    "depreciation"
+  );
+
+  // QuickBooks colon-delimited Payroll sub-accounts classify as "other"
+  const thriveTki = {
+    fy_start_date: "1-Nov-2025",
+    accounting_category_mappings: {
+      cosStaffCosts: ["Wages", "Taxes", "Bonus", "Pension", "Payroll Expenses"],
+    },
+  };
+  for (const acc of [
+    "Payroll Expenses:Wages",
+    "Payroll Expenses:Taxes",
+    "Payroll Expenses:Pension",
+    "Payroll Expenses:Bonus",
+  ]) {
+    assert.equal(classifyJournalAccountBucket(acc, thriveTki), "other", `Expected "${acc}" to classify as "other"`);
+  }
+
+  // computeClientBoundaryMonths excludes pre-Pulse FY0 (2025-06)
+  const incBoundaries = computeClientBoundaryMonths("1-Jul-2025", {
+    fyCount: 3,
+    nowDate: new Date("2026-12-20T08:00:00Z"),
+  });
+  assert.equal(incBoundaries.some((p) => p.periodYm === "2025-06"), false);
+  assert.equal(incBoundaries.some((p) => p.periodYm === "2025-07"), true);
+  assert.equal(incBoundaries.some((p) => p.periodYm === "2026-06"), true);
+
+  // reconcileBoundaryJournalsDuringOutgoingsSync purges untouched bogus BS/FY0 pending rows,
+  // respects storedFingerprints, and still auto-holds genuinely new P&L expense journal lines.
+  const makeJnlRow = (date, acc, amt, ref, id, isPlExpenseAccount = true) => {
+    const r = [date, ref, amt, 0, amt, `Manual Journal - ${ref}`, acc, "POSTED", id, date, "GBP", 1, 0, amt, date];
+    Object.defineProperty(r, "_journalMeta", {
+      value: { isManualJournal: true, tool: "quickbooks", journalId: id, docNumber: ref, isPlExpenseAccount, txnDate: date },
+      enumerable: false,
+      configurable: true,
+    });
+    return r;
+  };
+  const recOut = await reconcileBoundaryJournalsDuringOutgoingsSync({
+    ctx: { clientId: "c1", clientName: "Incredibble" },
+    expenseRows: [
+      makeJnlRow("2026-06-30", "Cash on hand", 82.54, "YE Adjustment", "7654", false),
+      makeJnlRow("2026-06-30", "Accountancy", 150, "YE Adjustment", "7654", true),
+      makeJnlRow("2026-06-30", "Insurance", 250.09, "YE Adjustment", "7654", true),
+    ],
+    existingOutgoingPeriodTxns: [],
+    existingTreatments: [
+      {
+        id: "bogus-bs",
+        period_ym: "2026-06",
+        line_key: "7654::cash on hand::0",
+        journal_id: "7654",
+        account_name: "Cash on hand",
+        normalized_account: "cash on hand",
+        pl_bucket: "overheads",
+        signed_net_amount: 82.54,
+        treatment: "pending",
+        decided_by: "",
+        decided_at: null,
+      },
+      {
+        id: "bogus-fy0",
+        period_ym: "2025-06",
+        line_key: "7000::accountancy::0",
+        journal_id: "7000",
+        account_name: "Accountancy",
+        normalized_account: "accountancy",
+        pl_bucket: "overheads",
+        signed_net_amount: 500,
+        treatment: "pending",
+        decided_by: "",
+        decided_at: null,
+      },
+    ],
+    tenantKeyInfo: {
+      fy_start_date: "1-Jul-2025",
+      accounting_category_mappings: { depreciation: ["Depreciation"] },
+    },
+    knownPlAccountNames: incredibblePlKnown,
+    storedFingerprints: {
+      "2026-06": { count: 1, netSum: 150, catSig: "accountancy:1:150.00" },
+    },
+    isQbBreakdown: true,
+    dryRun: true,
+  });
+  assert.equal(recOut.purgedCount, 2);
+  assert.equal(recOut.newlyHeldCount, 1);
+  assert.equal(recOut.effectiveTreatments.length, 1);
+  assert.equal(recOut.effectiveTreatments[0].account_name, "Insurance");
+
+  // 10. Auto-acknowledge classifier for YE-journal-related alerts
+  const incRetro1386 = {
+    alert_type: "retroactive_outgoings_update",
+    client_name: "Incredibble",
+    alert_summary: "P&L outgoings updated: 2026-06 (+£1,386.91)",
+    data_snapshot: JSON.stringify({
+      alertType: "retroactive_outgoings_update",
+      alertKey: "retroactive_outgoings_update|Incredibble|P&L outgoings updated: 2026-06 (+£1,386.91)",
+      heading: "P&L outgoings updated: 2026-06 (+£1,386.91)",
+      detail: "• Accountancy: £215.00 → £65.00 (-£150.00)\n  - Added: YE Adjustment journal [Ref: Manual Journal - YE Adjustment] on 30-Jun-26 (+£150.00)",
+      clientName: "Incredibble",
+    }),
+  };
+  const incRetro89 = {
+    alert_type: "retroactive_outgoings_update",
+    client_name: "Incredibble",
+    alert_summary: "P&L outgoings updated: 2026-06 (+£89.70)",
+    data_snapshot: JSON.stringify({
+      alertType: "retroactive_outgoings_update",
+      alertKey: "retroactive_outgoings_update|Incredibble|P&L outgoings updated: 2026-06 (+£89.70)",
+      heading: "P&L outgoings updated: 2026-06 (+£89.70)",
+      detail: "• Loan interest: £0.00 → £89.70 (+£89.70)\n  - Removed Journal / adjustment (from P&L): +£89.70",
+      clientName: "Incredibble",
+    }),
+  };
+  const incRetro84 = {
+    alert_type: "retroactive_outgoings_update",
+    client_name: "Incredibble",
+    alert_summary: "P&L outgoings updated: 2026-06 (+£84.79)",
+    data_snapshot: JSON.stringify({
+      alertType: "retroactive_outgoings_update",
+      alertKey: "retroactive_outgoings_update|Incredibble|P&L outgoings updated: 2026-06 (+£84.79)",
+      heading: "P&L outgoings updated: 2026-06 (+£84.79)",
+      detail: "• Depreciation: £760.83 → £845.62 (+£84.79)\n  - Updated Depreciation (from P&L): £760.83 → £845.62 (+£84.79)",
+      clientName: "Incredibble",
+    }),
+  };
+  const incYeReview = {
+    alert_type: "ye_journal_review",
+    client_name: "Incredibble",
+    data_snapshot: JSON.stringify({
+      alertType: "ye_journal_review",
+      alertKey: "ye_journal_review|Incredibble|2026-06",
+      clientName: "Incredibble",
+      metadata: { periodYm: "2026-06" },
+    }),
+  };
+  const nonBoundaryRetro = {
+    alert_type: "retroactive_outgoings_update",
+    client_name: "Incredibble",
+    alert_summary: "P&L outgoings updated: 2026-10 (+£200.00)",
+    data_snapshot: JSON.stringify({
+      alertType: "retroactive_outgoings_update",
+      alertKey: "retroactive_outgoings_update|Incredibble|P&L outgoings updated: 2026-10 (+£200.00)",
+      heading: "P&L outgoings updated: 2026-10 (+£200.00)",
+      detail: "• Software: £100.00 → £300.00 (+£200.00)\n  - Added: Manual Journal adjustment",
+      clientName: "Incredibble",
+    }),
+  };
+  const regularBillRetro = {
+    alert_type: "retroactive_outgoings_update",
+    client_name: "Incredibble",
+    alert_summary: "P&L outgoings updated: 2026-06 (+£50.00)",
+    data_snapshot: JSON.stringify({
+      alertType: "retroactive_outgoings_update",
+      alertKey: "retroactive_outgoings_update|Incredibble|P&L outgoings updated: 2026-06 (+£50.00)",
+      heading: "P&L outgoings updated: 2026-06 (+£50.00)",
+      detail: "• Software: £100.00 → £150.00 (+£50.00)\n  - Added: Adobe [Ref: INV-123] on 15-Jun-26 (+£50.00)",
+      clientName: "Incredibble",
+    }),
+  };
+  const subZeroAlert = {
+    alert_type: "sub_zero_cash_dip",
+    client_name: "Incredibble",
+    data_snapshot: JSON.stringify({
+      alertType: "sub_zero_cash_dip",
+      alertKey: "sub_zero_cash_dip|Incredibble|2026-12|incl_pipe",
+      clientName: "Incredibble",
+    }),
+  };
+
+  const fullAckOpts = {
+    clientName: "Incredibble",
+    actionedBoundaryYms: new Set(["2026-06"]),
+    openedFromAlert: true,
+    allModalLinesActioned: true,
+  };
+  assert.equal(shouldAutoAcknowledgeYeRelatedAlert(incRetro1386, fullAckOpts), true);
+  assert.equal(shouldAutoAcknowledgeYeRelatedAlert(incRetro89, fullAckOpts), true);
+  assert.equal(shouldAutoAcknowledgeYeRelatedAlert(incRetro84, fullAckOpts), true);
+  assert.equal(shouldAutoAcknowledgeYeRelatedAlert(incYeReview, fullAckOpts), true);
+
+  // Negatives
+  assert.equal(shouldAutoAcknowledgeYeRelatedAlert(nonBoundaryRetro, fullAckOpts), false);
+  assert.equal(shouldAutoAcknowledgeYeRelatedAlert(regularBillRetro, fullAckOpts), false);
+  assert.equal(shouldAutoAcknowledgeYeRelatedAlert(subZeroAlert, fullAckOpts), false);
+  assert.equal(shouldAutoAcknowledgeYeRelatedAlert(incRetro1386, { ...fullAckOpts, clientName: "Eleven" }), false);
+
+  // `ye_journal_review` still clears even when saved from ExpensesView (`openedFromAlert: false`),
+  // while sibling `retroactive_outgoings_update` does NOT auto-acknowledge unless opened from an alert.
+  assert.equal(shouldAutoAcknowledgeYeRelatedAlert(incYeReview, { ...fullAckOpts, openedFromAlert: false }), true);
+  assert.equal(shouldAutoAcknowledgeYeRelatedAlert(incRetro1386, { ...fullAckOpts, openedFromAlert: false }), false);
+  assert.equal(shouldAutoAcknowledgeYeRelatedAlert(incRetro1386, { ...fullAckOpts, allModalLinesActioned: false }), false);
+
+  return "All Cat158 checks passed (QB sign fix, boundary spread math, auto-hold vs legacy, per-FY depreciation, Eleven parity, pre-0059 fallback, fixed-vs-actual depreciation alert, BS/Payroll/FY0 guards, fingerprint check & YE alert auto-ack).";
 });

@@ -18,6 +18,7 @@ export default function AddContractorModal({
   initialVat = "",
   onClose,
   onSuccess,
+  zIndex = 10065,
 }) {
   const defaultVat = initialVat
     ? (String(initialVat).trim().toLowerCase().startsWith("n") ? "No" : "Yes")
@@ -112,7 +113,7 @@ export default function AddContractorModal({
         right: 0,
         bottom: mobileViewport ? "auto" : 0,
         height: mobileViewport ? `${mobileViewport.height}px` : undefined,
-        zIndex: 2000,
+        zIndex,
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",

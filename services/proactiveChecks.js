@@ -18,6 +18,11 @@ import { resolveComposableCategoryMeta, SENSITIVE_TARGET_ROW_KEYS } from "./cash
 import { buildClientWeeklyCashflow } from "./weeklyCashflowEngine.js";
 import { formatPulseDateDmy, formatPulseMonthYm } from "../utils/cashflowHorizonAndBasisHelper.js";
 import {
+  detectConsistentActualDepreciationUnderFixedMode,
+  normalizeDepreciationTreatmentConfig,
+  formatYmShortLabel,
+} from "../utils/depreciationTreatmentHelpers.js";
+import {
   extractDirectCostSupplierPayees,
   normalizeClientCommissionsConfig,
   normalizePayeeAliasKey,
@@ -8690,6 +8695,138 @@ export async function checkPendingYeJournals_({ clientId, clientName, treatments
     return alerts;
   } catch (err) {
     console.warn(`Error in checkPendingYeJournals_ for ${clientName}:`, err?.message || err);
+    return [];
+  }
+}
+
+/**
+ * Emits an actionable `fixed_depreciation_actuals_detected` alert when a client's
+ * effective depreciation treatment is `fixed_per_month` (default or per-FY override)
+ * and the accounting tool starts capturing consistent actual monthly depreciation
+ * across at least 2 consecutive recent months.
+ */
+export async function checkFixedDepreciationActuals_({
+  supabase = null,
+  clientId = null,
+  clientName = "",
+  isSetupClient = false,
+  tenantKeyInfo = null,
+  connectorConfig = null,
+  plLinesOverride = null,
+  yeTreatmentsOverride = null,
+  nowYm = "",
+} = {}) {
+  if (!clientId || !clientName || isSetupClient) return [];
+
+  try {
+    const sb = supabase || (isSupabaseConfigured() ? getSupabaseAdmin() : null);
+    if (!sb && !Array.isArray(plLinesOverride)) return [];
+
+    const connCfg =
+      connectorConfig ||
+      (sb ? await loadTenantConnectorConfig({ clientId, clientName }, { supabase: sb }).catch(() => ({})) : {});
+
+    const normDep = normalizeDepreciationTreatmentConfig(connCfg?.depreciation_treatment, {
+      plCompSeedColsAtoE: connCfg?.pl_comp_meta?.seedColsAtoE,
+    });
+    const hasAnyFixed =
+      normDep.defaultMode === "fixed_per_month" ||
+      Object.values(normDep.byFyStartYm || {}).some((ov) => ov?.mode === "fixed_per_month");
+    if (!hasAnyFixed) return [];
+
+    let tki = tenantKeyInfo;
+    if (!tki && sb) {
+      const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+      tki = await loadTenantKeyInfo(clientId, { supabase: sb }).catch(() => null);
+    }
+
+    let plLines = Array.isArray(plLinesOverride) ? plLinesOverride : null;
+    if (plLines === null && sb) {
+      const plRes = await fetchAllPagedRows(() =>
+        sb
+          .from("accounting_pl_lines")
+          .select("source_tab, sheet_row_num, row_kind, account_name, monthly_amounts, raw_row")
+          .eq("client_id", clientId)
+          .order("sheet_row_num", { ascending: true })
+          .order("id", { ascending: true })
+      ).catch(() => ({ data: [] }));
+      plLines = Array.isArray(plRes?.data) ? plRes.data : [];
+    }
+
+    let yeRows = Array.isArray(yeTreatmentsOverride) ? yeTreatmentsOverride : null;
+    if (yeRows === null && sb) {
+      const { loadClientYeJournalTreatments } = await import("./yeJournalTreatmentsService.js");
+      yeRows = await loadClientYeJournalTreatments(
+        { clientId, clientName },
+        { supabase: sb, connectorConfig: connCfg }
+      ).catch(() => []);
+    }
+
+    const excludedJournalDepreciationByYm = Object.create(null);
+    for (const r of Array.isArray(yeRows) ? yeRows : []) {
+      if (!r || r.pl_bucket !== "depreciation") continue;
+      const tr = String(r.treatment || "").toLowerCase();
+      if (tr !== "exclude" && tr !== "spread_fy" && tr !== "pending") continue;
+      const ym = String(r.period_ym || "").trim();
+      if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+      excludedJournalDepreciationByYm[ym] = round2(
+        (excludedJournalDepreciationByYm[ym] || 0) + (Number(r.signed_net_amount) || 0)
+      );
+    }
+
+    const det = detectConsistentActualDepreciationUnderFixedMode({
+      depConfig: normDep,
+      fyStartDateRaw: tki?.fy_start_date,
+      accountingCategoryMappings: tki?.accounting_category_mappings,
+      contractorCategories: tki?.contractor_categories,
+      passthroughCategories: tki?.passthrough_categories,
+      plLines: plLines || [],
+      plHeaders: connCfg?.pl_headers || [],
+      year0PlHeaders: connCfg?.year0_pl_headers || [],
+      excludedJournalDepreciationByYm,
+      nowYm,
+    });
+    if (!det) return [];
+
+    const toolLabel = formatAccountingToolName_(tki?.accounting_tool);
+    const fmtGbp2 = (v) =>
+      `£${Math.abs(Number(v) || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const preview = det.monthlyBreakdown
+      .slice(-4)
+      .map((m) => `${m.label}: ${fmtGbp2(m.amount)}`)
+      .join(", ");
+    const periodSpan =
+      det.firstMonthYm === det.lastMonthYm
+        ? formatYmShortLabel(det.firstMonthYm)
+        : `${formatYmShortLabel(det.firstMonthYm)} – ${formatYmShortLabel(det.lastMonthYm)}`;
+    const avgFmt = fmtGbp2(det.averageActualMonthly);
+    const fixedFmt = fmtGbp2(det.fixedMonthlyAmount);
+
+    const heading = `Actual monthly depreciation detected in ${toolLabel} while fixed monthly estimate is active`;
+    const detail = `${toolLabel} recorded consistent monthly depreciation across ${det.consecutiveMonths} consecutive months (${periodSpan}, averaging ${avgFmt}/mo — ${preview}), while Pulse is set to a fixed monthly depreciation estimate of ${fixedFmt}/mo${det.fyRangeLabel ? ` for ${det.fyRangeLabel}` : ""}. Switch depreciation treatment to follow actual ${toolLabel} P&L figures (as-is) if monthly depreciation is now posted regularly, or ignore this alert to keep your fixed monthly figure.`;
+    const alertKey = `fixed_depreciation_actuals_detected|${clientName}|${det.fyStartYm || det.firstMonthYm}`;
+
+    return [
+      {
+        alertType: "fixed_depreciation_actuals_detected",
+        alertKey,
+        legacyAlertKey: alertKey,
+        clientId,
+        clientName,
+        heading,
+        title: heading,
+        detail,
+        metadata: {
+          clientId,
+          clientName,
+          accountingTool: toolLabel,
+          ...det,
+          expensesUrl: `/pma?nav=expenses&client=${encodeURIComponent(clientName)}`,
+        },
+      },
+    ];
+  } catch (err) {
+    console.warn(`Error in checkFixedDepreciationActuals_ for ${clientName}:`, err?.message || err);
     return [];
   }
 }

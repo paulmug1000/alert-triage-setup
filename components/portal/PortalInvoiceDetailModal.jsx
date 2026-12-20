@@ -102,6 +102,7 @@ export default function PortalInvoiceDetailModal({
   onViewInJobs,
   viewInJobsLabel = "View in jobs →",
   onMutated,
+  zIndex = 10050,
 }) {
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const { openNotes, getEntitySummary } = usePulseNotes();
@@ -784,7 +785,7 @@ export default function PortalInvoiceDetailModal({
         bottom: mobileViewport ? "auto" : 0,
         height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.55)",
-        zIndex: 10050,
+        zIndex,
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",

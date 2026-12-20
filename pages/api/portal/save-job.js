@@ -2389,6 +2389,7 @@ export default async function handler(req, res) {
       user: sessionUser.name || sessionUser.email
     }).catch((logErr) => console.warn("⚠️ Failed to log job activity:", logErr.message));
 
+    let responseInvoices = shouldProvisionRetainerSchedule ? null : validInvoices;
     if (shouldProvisionRetainerSchedule) {
       await provisionRetainerChildRows_(sheets, {
         clientSheetId,
@@ -2446,12 +2447,43 @@ export default async function handler(req, res) {
       if (Array.isArray(portalScheduleRes?.trimmedRowNums) && portalScheduleRes.trimmedRowNums.length > 0) {
         const trimSet = new Set(portalScheduleRes.trimmedRowNums);
         actualChildRows = actualChildRows.filter((rn) => !trimSet.has(rn));
+        if (Array.isArray(responseInvoices)) {
+          responseInvoices = responseInvoices.filter((inv) => !trimSet.has(Number(inv?.childRowNum)));
+        }
       }
       if (Array.isArray(portalScheduleRes?.addedChildRows) && portalScheduleRes.addedChildRows.length > 0) {
         actualChildRows = [
           ...actualChildRows,
           ...portalScheduleRes.addedChildRows.map((cr) => cr.rowNum).filter(Boolean),
         ];
+        if (didPortalRetainerEndChange && Array.isArray(responseInvoices)) {
+          let nextNum = responseInvoices.length + 1;
+          for (const cr of portalScheduleRes.addedChildRows) {
+            const slot = cr?.invoiceSlots?.[0];
+            if (!slot) continue;
+            const parsedDt = slot.sentDate ? parseSheetDate(slot.sentDate) : null;
+            const sendYmd =
+              parsedDt && !isNaN(parsedDt.getTime())
+                ? `${parsedDt.getFullYear()}-${String(parsedDt.getMonth() + 1).padStart(2, "0")}-${String(parsedDt.getDate()).padStart(2, "0")}`
+                : String(slot.sentDate || "").trim();
+            responseInvoices = [
+              ...responseInvoices,
+              {
+                num: nextNum++,
+                ref: "",
+                amount: String(slot.amount ?? ""),
+                sendDate: sendYmd,
+                days: String(slot.daysToPay || "30"),
+                status: "",
+                isChild: true,
+                childRowNum: cr.rowNum,
+              },
+            ];
+          }
+        }
+      }
+      if (didPortalRetainerStartChange) {
+        responseInvoices = null;
       }
     }
 
@@ -2507,7 +2539,7 @@ export default async function handler(req, res) {
       ...(savedJobUuid ? { jobUuid: savedJobUuid } : {}),
       sheetName,
       childRowNumbers: actualChildRows,
-      ...(shouldProvisionRetainerSchedule ? {} : { invoices: validInvoices }),
+      ...(Array.isArray(responseInvoices) ? { invoices: responseInvoices } : {}),
       directExpenses: validExpenses,
       backgroundProvisioning: false,
     });

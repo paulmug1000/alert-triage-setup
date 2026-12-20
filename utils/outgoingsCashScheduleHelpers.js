@@ -53,6 +53,23 @@ export function normalizeEffectiveVatRate(val) {
 }
 
 /**
+ * Normalizes an optional intra-month payment day override for the 13-week
+ * cashflow forecast: `null` (auto from history), integer `1..28`, or `"last"`.
+ */
+export function normalizeOutgoingPaymentDayOfMonth(raw) {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const s = String(raw).trim().toLowerCase();
+  if (!s || s === "auto") return null;
+  if (s === "last") return "last";
+  if (/^\d+$/.test(s)) {
+    const n = parseInt(s, 10);
+    if (n >= 1 && n <= 28) return n;
+    if (n >= 29 && n <= 31) return "last";
+  }
+  return null;
+}
+
+/**
  * Sanitizes cash schedule mode, config, and effective VAT rate.
  */
 export function normalizeOutgoingCashSchedule({
@@ -67,6 +84,7 @@ export function normalizeOutgoingCashSchedule({
       ? cashScheduleConfig
       : {};
   const cleanEffRate = normalizeEffectiveVatRate(effectiveVatRate);
+  const paymentDayOfMonth = normalizeOutgoingPaymentDayOfMonth(srcCfg.paymentDayOfMonth);
 
   let config = {};
   if (mode === "annual") {
@@ -127,6 +145,10 @@ export function normalizeOutgoingCashSchedule({
     config = { amountsByYm };
   }
 
+  if (paymentDayOfMonth !== null) {
+    config.paymentDayOfMonth = paymentDayOfMonth;
+  }
+
   return {
     cashScheduleMode: mode,
     cashScheduleConfig: config,
@@ -168,9 +190,7 @@ export function extractOutgoingCashSchedule(item) {
 
   const rawConfig = hasExplicitColCfg
     ? item.cash_schedule_config || item.cashScheduleConfig
-    : rawMode === "follow_pnl"
-      ? {}
-      : fallback?.config || item.cash_schedule_config || item.cashScheduleConfig || {};
+    : fallback?.config || item.cash_schedule_config || item.cashScheduleConfig || {};
 
   const hasExplicitRate =
     (item.effective_vat_rate !== undefined && item.effective_vat_rate !== null && item.effective_vat_rate !== "") ||
@@ -195,7 +215,10 @@ export function extractOutgoingCashSchedule(item) {
  */
 export function hasCustomOutgoingCashScheduleOrVat(item) {
   const s = extractOutgoingCashSchedule(item);
-  return s.cashScheduleMode !== "follow_pnl" || s.effectiveVatRate !== null;
+  const hasDayOverride =
+    s.cashScheduleConfig?.paymentDayOfMonth !== undefined &&
+    s.cashScheduleConfig?.paymentDayOfMonth !== null;
+  return s.cashScheduleMode !== "follow_pnl" || s.effectiveVatRate !== null || hasDayOverride;
 }
 
 /**
@@ -208,7 +231,10 @@ export function buildOutgoingCashScheduleDbColumns(
   schemaReady = false
 ) {
   const norm = normalizeOutgoingCashSchedule(normalizedInput || {});
-  const isCustom = norm.cashScheduleMode !== "follow_pnl" || norm.effectiveVatRate !== null;
+  const hasDayOverride =
+    norm.cashScheduleConfig?.paymentDayOfMonth !== undefined &&
+    norm.cashScheduleConfig?.paymentDayOfMonth !== null;
+  const isCustom = norm.cashScheduleMode !== "follow_pnl" || norm.effectiveVatRate !== null || hasDayOverride;
   const existingScalars =
     existingRow?.raw_scalars && typeof existingRow.raw_scalars === "object"
       ? { ...existingRow.raw_scalars }

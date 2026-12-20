@@ -11,6 +11,7 @@ import AddContractorModal from "./AddContractorModal";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
+import { resolveEffectiveContractorMonthState } from "../outgoings/ContractorsRoleExtensions";
 import { formatMoney as formatDeepMoney, parseMoney } from "../../services/deepDiveHelper";
 import {
   EXPENSE_STATUS_OPTIONS,
@@ -121,6 +122,7 @@ export default function PortalDirectCostDetailModal({
   onViewInJobs,
   viewInJobsLabel = "View in jobs →",
   onMutated,
+  zIndex = 10050,
 }) {
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const { openNotes, getEntitySummary } = usePulseNotes();
@@ -793,35 +795,38 @@ export default function PortalDirectCostDetailModal({
     [selectableMonthlyContractors, selectedContractorUuid]
   );
 
-  const selectedMonthExistingBlocks = useMemo(() => {
-    if (!selectedContractor || !selectedContractorYm) return [];
-    const blks = selectedContractor.blocksByYm?.[selectedContractorYm];
-    return Array.isArray(blks) ? blks : [];
-  }, [selectedContractor, selectedContractorYm]);
-
-  const selectedMonthPlaceholderTotal = useMemo(() => {
-    return ROUND2(
-      selectedMonthExistingBlocks.reduce((sum, b) => {
-        if (!b) return sum;
-        const appStr = String(b?.appId || "").trim().toUpperCase();
-        if (appStr.startsWith("PLACE-COMM-")) return sum;
-        if (isPlaceholderExpense(b?.appId, b?.description, b?.status)) {
-          return sum + (parseMoney(b?.amount, thousandsSeparator) || 0);
-        }
-        return sum;
-      }, 0)
-    );
-  }, [selectedMonthExistingBlocks, thousandsSeparator]);
-
-  const selectedMonthHasPlaceholder = selectedMonthPlaceholderTotal > 0.004 || selectedMonthExistingBlocks.some((b) =>
-    !String(b?.appId || "").trim().toUpperCase().startsWith("PLACE-COMM-") &&
-    isPlaceholderExpense(b?.appId, b?.description, b?.status)
+  const selectedMonthLabel = useMemo(
+    () => availableContractorMonths.find((m) => m.ym === selectedContractorYm)?.label || selectedContractorYm,
+    [availableContractorMonths, selectedContractorYm]
   );
 
+  const selectedMonthState = useMemo(() => {
+    if (!selectedContractor || !selectedContractorYm) {
+      return {
+        effectiveBlocks: [],
+        placeholderBlocks: [],
+        nonPlaceholderBlocks: [],
+        placeholderTotal: 0,
+        realBillsTotal: 0,
+        currentMonthTotal: 0,
+        hasPlaceholder: false,
+      };
+    }
+    return resolveEffectiveContractorMonthState(
+      selectedContractor,
+      selectedContractorYm,
+      selectedMonthLabel,
+      thousandsSeparator
+    );
+  }, [selectedContractor, selectedContractorYm, selectedMonthLabel, thousandsSeparator]);
+
+  const selectedMonthExistingBlocks = selectedMonthState.effectiveBlocks;
+  const selectedMonthPlaceholderTotal = selectedMonthState.placeholderTotal;
+  const selectedMonthHasPlaceholder = selectedMonthState.hasPlaceholder;
   const selectedMonthCanUseUpPlaceholder = useMemo(() => {
     const net = ROUND2(item?.netAmount ?? 0);
-    return selectedMonthHasPlaceholder && net > 0 && net <= selectedMonthPlaceholderTotal + 0.001;
-  }, [selectedMonthHasPlaceholder, selectedMonthPlaceholderTotal, item?.netAmount]);
+    return selectedMonthHasPlaceholder && net > 0;
+  }, [selectedMonthHasPlaceholder, item?.netAmount]);
 
   const handleAssignToMonthlyContractor = async () => {
     if (!selectedContractor?.outgoingItemUuid || !selectedContractorYm || !item?.appId) {
@@ -964,7 +969,7 @@ export default function PortalDirectCostDetailModal({
         bottom: mobileViewport ? "auto" : 0,
         height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.55)",
-        zIndex: 10050,
+        zIndex,
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
@@ -1749,18 +1754,28 @@ export default function PortalDirectCostDetailModal({
                       />
                       <span>Replace placeholder</span>
                     </label>
-                    {selectedMonthCanUseUpPlaceholder && (
-                      <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
-                        <input
-                          type="radio"
-                          name="dcContractorPlaceholderMode"
-                          value="use_up"
-                          checked={contractorReplaceMode === "use_up"}
-                          onChange={() => setContractorReplaceMode("use_up")}
-                        />
-                        <span>Use up placeholder</span>
-                      </label>
-                    )}
+                    {selectedMonthCanUseUpPlaceholder && (() => {
+                      const billNet = ROUND2(item?.netAmount ?? 0);
+                      const isPartial = billNet < selectedMonthPlaceholderTotal - 0.004;
+                      const rem = ROUND2(Math.max(0, selectedMonthPlaceholderTotal - billNet));
+                      const over = ROUND2(Math.max(0, billNet - selectedMonthPlaceholderTotal));
+                      return (
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
+                          <input
+                            type="radio"
+                            name="dcContractorPlaceholderMode"
+                            value="use_up"
+                            checked={contractorReplaceMode === "use_up"}
+                            onChange={() => setContractorReplaceMode("use_up")}
+                          />
+                          <span>
+                            {isPartial
+                              ? `Use up placeholder (${fmtCurrency(rem, currencySymbol, thousandsSeparator)} left)`
+                              : `Use up placeholder (consumes full forecast${over > 0.004 ? `; +${fmtCurrency(over, currencySymbol, thousandsSeparator)}` : ""})`}
+                          </span>
+                        </label>
+                      );
+                    })()}
                     <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
                       <input
                         type="radio"

@@ -1,10 +1,188 @@
 import React, { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
+import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
 import { isPlaceholderExpense, sanitizeSpreadsheetTerms, toSheetDateFormat } from "../../utils/helpers";
 import { toast } from "../../utils/toastManager";
 
 const ROUND2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+function parseContractorMoney(val, thousandsSeparator = ",") {
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+  let s = String(val ?? "").replace(/[£$€\s]/g, "").trim();
+  if (!s) return 0;
+  if (thousandsSeparator === ".") {
+    s = s.replace(/\./g, "").replace(",", ".");
+  } else {
+    s = s.replace(/,/g, "");
+  }
+  const n = parseFloat(s);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function isCommissionBlockLocal(b) {
+  return String(b?.appId || "").trim().toUpperCase().startsWith("PLACE-COMM-");
+}
+
+function isPlaceholderBlockLocal(b) {
+  if (!b || isCommissionBlockLocal(b)) return false;
+  return isPlaceholderExpense(b?.appId, b?.description, b?.status);
+}
+
+function buildSyntheticPlaceholderBlock(contractor, periodYm, monthLabel, amount) {
+  const cleanName = String(contractor?.name || "Contr").trim().replace(/[^a-zA-Z0-9]/g, "");
+  const shortCode = cleanName.slice(0, 5) || "Vend";
+  const mMatch = String(monthLabel || "").match(/([a-zA-Z]{3})[\s\-]*(\d{2,4})/);
+  const ymClean = String(periodYm || "").replace(/[^0-9]/g, "");
+  const dateTag = mMatch ? `${mMatch[1]}-${mMatch[2].slice(-2)}` : ymClean || "Est";
+  return {
+    appId: `PLACE-EXP-${dateTag}-${shortCode}-EST`,
+    amount: ROUND2(amount),
+    status: "Placeholder",
+    recDate: "",
+    payDate: "",
+    description: `Placeholder entry - ${contractor?.name || "Contractor"}`,
+    vat: String(contractor?.vat || contractor?.vatFlag || "Yes").trim() || "Yes",
+    _syntheticForecast: true,
+  };
+}
+
+/**
+ * Resolves effective blocks & placeholder forecast state for a contractor month.
+ * If the month has a numeric forecast (amountsByYm / cellAmount) with no blocks or
+ * a positive gap above existing blocks, synthesizes a placeholder block so the
+ * 3-way Replace / Use up / Add alongside prompt always triggers instead of silently
+ * overwriting the forecast.
+ */
+export function resolveEffectiveContractorMonthState(
+  contractor,
+  periodYm,
+  monthLabel = "",
+  thousandsSeparator = ",",
+  explicitExistingBlocks = null,
+  explicitCellAmount = null
+) {
+  const rawBlocks = Array.isArray(explicitExistingBlocks)
+    ? explicitExistingBlocks
+    : Array.isArray(contractor?.blocksByYm?.[periodYm])
+      ? contractor.blocksByYm[periodYm]
+      : [];
+  const baseBlocks = rawBlocks.filter(Boolean);
+
+  let cellAmount = 0;
+  if (explicitCellAmount !== null && explicitCellAmount !== undefined) {
+    cellAmount = ROUND2(parseContractorMoney(explicitCellAmount, thousandsSeparator));
+  } else if (
+    contractor?.amountsByYm &&
+    periodYm &&
+    Object.prototype.hasOwnProperty.call(contractor.amountsByYm, periodYm)
+  ) {
+    cellAmount = ROUND2(parseContractorMoney(contractor.amountsByYm[periodYm], thousandsSeparator));
+  }
+
+  const nonPlaceholderBlocks = baseBlocks.filter((b) => !isPlaceholderBlockLocal(b));
+  const realPlaceholderBlocks = baseBlocks.filter((b) => isPlaceholderBlockLocal(b));
+  const blocksSum = ROUND2(
+    baseBlocks.reduce((s, b) => s + parseContractorMoney(b?.amount, thousandsSeparator), 0)
+  );
+  const realBillsTotal = ROUND2(
+    nonPlaceholderBlocks.reduce((s, b) => s + parseContractorMoney(b?.amount, thousandsSeparator), 0)
+  );
+  const existingPhTotal = ROUND2(
+    realPlaceholderBlocks.reduce((s, b) => s + parseContractorMoney(b?.amount, thousandsSeparator), 0)
+  );
+
+  const syntheticPlaceholders = [];
+  if (realPlaceholderBlocks.length === 0 && nonPlaceholderBlocks.length === 0 && cellAmount > 0.004) {
+    syntheticPlaceholders.push(
+      buildSyntheticPlaceholderBlock(contractor, periodYm, monthLabel, cellAmount)
+    );
+  } else if (cellAmount > blocksSum + 0.01) {
+    const gap = ROUND2(cellAmount - blocksSum);
+    if (gap > 0.01) {
+      syntheticPlaceholders.push(
+        buildSyntheticPlaceholderBlock(contractor, periodYm, monthLabel, gap)
+      );
+    }
+  }
+
+  const placeholderBlocks = [...realPlaceholderBlocks, ...syntheticPlaceholders];
+  const effectiveBlocks = [...baseBlocks, ...syntheticPlaceholders];
+  const placeholderTotal = ROUND2(
+    existingPhTotal +
+      syntheticPlaceholders.reduce((s, b) => s + parseContractorMoney(b?.amount, thousandsSeparator), 0)
+  );
+  const currentMonthTotal = ROUND2(realBillsTotal + placeholderTotal);
+  const hasPlaceholder = placeholderBlocks.length > 0 || placeholderTotal > 0.004;
+
+  return {
+    effectiveBlocks,
+    placeholderBlocks,
+    nonPlaceholderBlocks,
+    placeholderTotal,
+    realBillsTotal,
+    currentMonthTotal,
+    hasPlaceholder,
+    cellAmount,
+  };
+}
+
+/**
+ * Ensures any contractor array (including PortalOutgoingsView itemsList fallback while
+ * directCostsData is still loading) exposes consistent amountsByYm and blocksByYm maps.
+ */
+export function normalizeMonthlyContractorsList(
+  contractors = [],
+  outgoingsData = null,
+  thousandsSeparator = ","
+) {
+  const monthYmsMap = outgoingsData?.monthYms || {};
+  const sortedYears = Object.keys(monthYmsMap)
+    .map((k) => Number(k))
+    .filter((n) => Number.isInteger(n) && n >= 1)
+    .sort((a, b) => a - b);
+
+  return (Array.isArray(contractors) ? contractors : [])
+    .filter((c) => c && !c.isCategoryHeader && c.rowType !== "header" && String(c.name || "").trim())
+    .map((c) => {
+      const hasAmountsByYm = c.amountsByYm && typeof c.amountsByYm === "object" && Object.keys(c.amountsByYm).length > 0;
+      const hasBlocksByYm = c.blocksByYm && typeof c.blocksByYm === "object" && Object.keys(c.blocksByYm).length > 0;
+      if (hasAmountsByYm && hasBlocksByYm) return c;
+
+      const amountsByYm = hasAmountsByYm ? { ...c.amountsByYm } : Object.create(null);
+      const blocksByYm = hasBlocksByYm ? { ...c.blocksByYm } : Object.create(null);
+
+      for (const yr of sortedYears) {
+        const yms = Array.isArray(monthYmsMap[yr]) ? monthYmsMap[yr] : [];
+        const rawVals = c.rawAllocations?.[yr] || c.allocations?.[yr] || [];
+        const yrBlocks = c.monthlyBlocks?.[yr] || [];
+        yms.forEach((ym, idx) => {
+          if (!/^\d{4}-\d{2}$/.test(String(ym || ""))) return;
+          if (!hasAmountsByYm && rawVals[idx] !== undefined && rawVals[idx] !== null && rawVals[idx] !== "") {
+            amountsByYm[ym] = ROUND2(parseContractorMoney(rawVals[idx], thousandsSeparator));
+          }
+          if (!hasBlocksByYm && Array.isArray(yrBlocks[idx]) && yrBlocks[idx].length > 0) {
+            blocksByYm[ym] = yrBlocks[idx].map((b) => ({
+              appId: String(b?.appId || "").trim(),
+              amount: String(b?.netAmount ?? b?.amount ?? 0),
+              status: String(b?.status || "").trim(),
+              recDate: String(b?.recDate || "").trim(),
+              payDate: String(b?.payDate || b?.paidDate || "").trim(),
+              paidDate: String(b?.paidDate || b?.payDate || "").trim(),
+              description: String(b?.rawDesc || b?.description || "").trim(),
+            }));
+          }
+        });
+      }
+
+      return {
+        ...c,
+        amountsByYm,
+        blocksByYm,
+      };
+    });
+}
 
 export function doesContractorMatchSelectedBills(contractor, selectedBills = []) {
   if (!contractor?.name || !Array.isArray(selectedBills) || selectedBills.length === 0) return false;
@@ -172,38 +350,45 @@ export async function executeMonthlyContractorBillPlacement({
 }
 
 export function VendorMismatchConfirmModal({ prompt, saving = false, onCancel, onConfirm }) {
+  const mobileViewport = useMobileVisualViewport(Boolean(prompt));
   useModalEscape(Boolean(prompt), () => {
     if (!saving) onCancel?.();
   }, { priority: MODAL_ESCAPE_PRIORITY.CONFIRM });
 
   if (!prompt) return null;
 
-  return (
+  const modalContent = (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="Vendor mismatch"
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.55)",
         zIndex: 10070,
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "flex-end" : "center",
         justifyContent: "center",
-        padding: "16px",
+        padding: mobileViewport ? "8px" : "16px",
         fontFamily: "var(--font-pulse-sans)",
+        boxSizing: "border-box",
       }}
       onClick={() => !saving && onCancel?.()}
     >
       <div
         style={{
           background: "#ffffff",
-          borderRadius: "10px",
-          padding: "20px 22px",
-          width: "min(94vw, 440px)",
+          borderRadius: mobileViewport ? "14px" : "10px",
+          padding: mobileViewport ? "16px 16px calc(16px + env(safe-area-inset-bottom, 0px))" : "20px 22px",
+          width: mobileViewport ? "100%" : "min(94vw, 440px)",
           boxShadow: "0 20px 45px rgba(0,0,0,0.24)",
           border: "1px solid #cbd5e1",
+          boxSizing: "border-box",
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -240,6 +425,11 @@ export function VendorMismatchConfirmModal({ prompt, saving = false, onCancel, o
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined" && document.body) {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }
 
 export function ContractorPlaceholderReplaceModal({
@@ -250,6 +440,7 @@ export function ContractorPlaceholderReplaceModal({
   onSelectMode,
   onCancel,
 }) {
+  const mobileViewport = useMobileVisualViewport(Boolean(prompt));
   useModalEscape(Boolean(prompt), () => {
     if (!saving) onCancel?.();
   }, { priority: MODAL_ESCAPE_PRIORITY.CONFIRM });
@@ -258,68 +449,99 @@ export function ContractorPlaceholderReplaceModal({
 
   const placedTotal = ROUND2((prompt.bills || []).reduce((s, b) => s + (Number(b.netAmount ?? b.amount) || 0), 0));
   const placeholderTotal = ROUND2(prompt.placeholderTotal || 0);
-  const canUseUp = placedTotal > 0 && placedTotal <= placeholderTotal + 0.001;
-  const remainder = ROUND2(placeholderTotal - placedTotal);
-  const fmt = (n) => `${currencySymbol}${Math.round(n).toLocaleString(thousandsSeparator === "." ? "de-DE" : "en-GB")}`;
+  const existingBlocks = Array.isArray(prompt.existingBlocks) ? prompt.existingBlocks : [];
+  const realExistingTotal = ROUND2(
+    existingBlocks
+      .filter((b) => b && !isPlaceholderBlockLocal(b))
+      .reduce((s, b) => s + parseContractorMoney(b?.amount, thousandsSeparator), 0)
+  );
+  const isPartialUseUp = placedTotal > 0 && placedTotal < placeholderTotal - 0.004;
+  const remainder = ROUND2(Math.max(0, placeholderTotal - placedTotal));
+  const overage = ROUND2(Math.max(0, placedTotal - placeholderTotal));
+  const totalAfterReplace = ROUND2(realExistingTotal + placedTotal);
+  const totalAfterUseUp = isPartialUseUp
+    ? ROUND2(realExistingTotal + placeholderTotal)
+    : ROUND2(realExistingTotal + placedTotal);
+  const totalAfterAdd = ROUND2(realExistingTotal + placeholderTotal + placedTotal);
+  const locale = thousandsSeparator === "." ? "de-DE" : "en-GB";
+  const fmt = (n) => {
+    const abs = Math.abs(n);
+    const hasPence = Math.abs(abs - Math.round(abs)) > 0.004;
+    const str = abs.toLocaleString(locale, {
+      minimumFractionDigits: hasPence ? 2 : 0,
+      maximumFractionDigits: hasPence ? 2 : 0,
+    });
+    return n < -0.004 ? `-${currencySymbol}${str}` : `${currencySymbol}${str}`;
+  };
 
-  return (
+  const modalContent = (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="Placeholder choice"
       style={{
         position: "fixed",
-        inset: 0,
-        background: "rgba(15, 23, 42, 0.55)",
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
+        background: "rgba(15, 23, 42, 0.58)",
         zIndex: 10075,
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "flex-end" : "center",
         justifyContent: "center",
-        padding: "16px",
+        padding: mobileViewport ? "8px" : "16px",
         fontFamily: "var(--font-pulse-sans)",
+        boxSizing: "border-box",
       }}
       onClick={() => !saving && onCancel?.()}
     >
       <div
         style={{
           background: "#ffffff",
-          borderRadius: "10px",
-          padding: "20px 22px",
-          width: "min(94vw, 460px)",
+          borderRadius: mobileViewport ? "14px" : "10px",
+          padding: mobileViewport ? "16px 16px calc(16px + env(safe-area-inset-bottom, 0px))" : "20px 22px",
+          width: mobileViewport ? "100%" : "min(94vw, 490px)",
+          maxHeight: mobileViewport ? "92%" : "88vh",
+          overflowY: "auto",
           boxShadow: "0 20px 45px rgba(0,0,0,0.24)",
           border: "1px solid #cbd5e1",
+          boxSizing: "border-box",
         }}
         onClick={(e) => e.stopPropagation()}
       >
         <h3 style={{ margin: "0 0 6px", fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
           Existing forecast placeholder ({fmt(placeholderTotal)})
         </h3>
-        <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#475569", lineHeight: 1.45 }}>
-          <strong>{prompt.contractor?.name}</strong> ({prompt.monthLabel}) already has forecast placeholder entries. Choose how to place{" "}
-          <strong>{fmt(placedTotal)}</strong>:
+        <p style={{ margin: "0 0 14px", fontSize: "13px", color: "#475569", lineHeight: 1.45 }}>
+          <strong>{prompt.contractor?.name}</strong> ({prompt.monthLabel}) already has a forecast placeholder of{" "}
+          <strong>{fmt(placeholderTotal)}</strong>. The full{" "}
+          <strong>{fmt(placedTotal)}</strong> bill will always be recorded — choose how to handle the forecast:
         </p>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginBottom: "16px" }}>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => onSelectMode?.("replace")}
-            style={{ textAlign: "left", padding: "10px 12px", borderRadius: "8px", border: "1px solid #93c5fd", background: "#eff6ff", color: "#0f172a", cursor: "pointer" }}
-          >
-            <div style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>Replace placeholder</div>
-            <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px" }}>Remove forecast placeholder(s) and replace with the placed bill(s)</div>
-          </button>
-
-          {canUseUp && (
+          {placeholderTotal > 0.004 && placedTotal > 0 && (
             <button
               type="button"
               disabled={saving}
               onClick={() => onSelectMode?.("use_up")}
-              style={{ textAlign: "left", padding: "10px 12px", borderRadius: "8px", border: "1px solid #86efac", background: "#f0fdf4", color: "#0f172a", cursor: "pointer" }}
+              style={{
+                textAlign: "left",
+                padding: "11px 13px",
+                minHeight: "48px",
+                borderRadius: "8px",
+                border: "1.5px solid #86efac",
+                background: "#f0fdf4",
+                color: "#0f172a",
+                cursor: saving ? "wait" : "pointer",
+              }}
             >
               <div style={{ fontSize: "13px", fontWeight: 700, color: "#15803d" }}>Use up placeholder</div>
-              <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px" }}>
-                Deduct {fmt(placedTotal)} from the placeholder{remainder > 0.004 ? ` (${fmt(remainder)} remaining)` : ""}
+              <div style={{ fontSize: "11.5px", color: "#334155", marginTop: "2px", lineHeight: 1.35 }}>
+                {isPartialUseUp
+                  ? `Deduct ${fmt(placedTotal)} from the ${fmt(placeholderTotal)} placeholder (${fmt(remainder)} remaining) — month total stays ${fmt(totalAfterUseUp)}`
+                  : `Consume the full ${fmt(placeholderTotal)} placeholder (${fmt(0)} remaining)${overage > 0.004 ? ` — extra ${fmt(overage)} brings month total to ${fmt(totalAfterUseUp)}` : ` — month total stays ${fmt(totalAfterUseUp)}`}`}
               </div>
             </button>
           )}
@@ -327,11 +549,43 @@ export function ContractorPlaceholderReplaceModal({
           <button
             type="button"
             disabled={saving}
+            onClick={() => onSelectMode?.("replace")}
+            style={{
+              textAlign: "left",
+              padding: "11px 13px",
+              minHeight: "48px",
+              borderRadius: "8px",
+              border: "1px solid #93c5fd",
+              background: "#eff6ff",
+              color: "#0f172a",
+              cursor: saving ? "wait" : "pointer",
+            }}
+          >
+            <div style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>Replace placeholder</div>
+            <div style={{ fontSize: "11.5px", color: "#334155", marginTop: "2px", lineHeight: 1.35 }}>
+              {`Remove the ${fmt(placeholderTotal)} forecast placeholder and record the bill(s) — month total becomes ${fmt(totalAfterReplace)}`}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            disabled={saving}
             onClick={() => onSelectMode?.("add")}
-            style={{ textAlign: "left", padding: "10px 12px", borderRadius: "8px", border: "1px solid #e2e8f0", background: "#f8fafc", color: "#0f172a", cursor: "pointer" }}
+            style={{
+              textAlign: "left",
+              padding: "11px 13px",
+              minHeight: "48px",
+              borderRadius: "8px",
+              border: "1px solid #e2e8f0",
+              background: "#f8fafc",
+              color: "#0f172a",
+              cursor: saving ? "wait" : "pointer",
+            }}
           >
             <div style={{ fontSize: "13px", fontWeight: 700, color: "#334155" }}>Add alongside</div>
-            <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px" }}>Keep existing forecast placeholder(s) and add the placed bill(s)</div>
+            <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", lineHeight: 1.35 }}>
+              {`Keep the ${fmt(placeholderTotal)} forecast placeholder on top of the bill(s) — month total becomes ${fmt(totalAfterAdd)}`}
+            </div>
           </button>
         </div>
 
@@ -340,7 +594,17 @@ export function ContractorPlaceholderReplaceModal({
             type="button"
             disabled={saving}
             onClick={() => onCancel?.()}
-            style={{ padding: "6px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+            style={{
+              padding: "8px 16px",
+              minHeight: "38px",
+              borderRadius: "6px",
+              border: "1px solid #cbd5e1",
+              background: "#ffffff",
+              color: "#475569",
+              fontSize: "12.5px",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
           >
             Cancel
           </button>
@@ -348,6 +612,11 @@ export function ContractorPlaceholderReplaceModal({
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined" && document.body) {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }
 
 export function MakingUpCosInlineTargetEditor({

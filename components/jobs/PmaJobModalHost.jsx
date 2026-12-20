@@ -33,6 +33,7 @@ export default function PmaJobModalHost({
   onJobDeleted = null,
   onMarkPullPending = null,
   onViewInJobs = null,
+  modalZIndex = 9999,
 }) {
   const auth = useAuth();
   const {
@@ -359,7 +360,7 @@ export default function PmaJobModalHost({
       style={{
         position: "fixed",
         inset: 0,
-        zIndex: 9999,
+        zIndex: modalZIndex,
         background: "rgba(15, 23, 42, 0.52)",
         display: "flex",
         alignItems: "center",
@@ -437,6 +438,7 @@ export default function PmaJobModalHost({
         error={loadError}
         externalOpenJobTarget={externalTarget}
         onCloseExternalJobModal={handleClose}
+        modalZIndex={modalZIndex}
         onRefresh={handleRefreshOrMutated}
         onAfterCrmSync={handleRefreshOrMutated}
         onCommissionsChanged={handleCommissionsChanged}

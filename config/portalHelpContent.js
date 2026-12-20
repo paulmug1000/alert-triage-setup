@@ -149,15 +149,28 @@ export const PORTAL_HELP_ARTICLES = [
     screens: ["cash", "cashBreakdown"],
     targetView: "cash",
     requires: "hasCash",
-    keywords: ["cash", "cashflow", "bank", "balance", "forecast", "pipeline", "tax"],
+    keywords: ["cash", "cashflow", "bank", "balance", "forecast", "pipeline", "tax", "13-week", "weekly", "expenses", "payment day", "intra-month", "what-if"],
     sections: [
       {
         heading: "How the cash forecast is calculated",
-        body: "Starting from your verified bank balance, Pulse projects future cash inflows from expected invoice payment dates and outflows from supplier bills, salaries, overheads, VAT, PAYE, and corporation tax.",
+        body: "Starting from your verified operating bank balance (excluding separate tax reserve accounts when in Transfers mode), Pulse projects future cash inflows from expected invoice payment dates and outflows from supplier bills, salaries, overheads, VAT, PAYE, and corporation tax.",
       },
       {
-        heading: "Including or excluding pipeline",
-        body: "Use the toggles above the table to see how excluding weighted pipeline or New business to find affects your future cash runway.",
+        heading: "Monthly forecast vs. 13-week view",
+        body: "Switch between the Monthly forecast (rolling 7m, rolling 13m, and multi-FY view) and the 13-week view for a 91-day daily-simulated bank balance curve. Sub-zero intra-month dips appear as Low badges on monthly closing cells even when the month-end balance finishes positive.",
+      },
+      {
+        heading: "How forecast expense payment dates are estimated",
+        bullets: [
+          "In the Monthly forecast, expenses follow your monthly P&L forecast by default unless given an annual, quarterly, or custom schedule under Cash timing & VAT. Cross-month payment lags remain manual.",
+          "In the 13-week view, Pulse analyses the trailing 12 months of paid expense history per category (using actual paid dates, falling back to bill dates). Recurring bills where at least 70% of spend falls within a ±3-day window are placed on their amount-weighted typical payment day.",
+          "Multi-supplier or continuous categories spread across the four weeks of the month (days 1–7, 8–14, 15–21, and 22–end) weighted by historical spend and each bucket's typical payment day. Brand-new categories with no payment history fall back to an even weekly spread on the 1st, 8th, 15th, and 22nd.",
+          "You can override any category's 13-week payment day in Expenses under Cash timing & VAT (Auto from payment history by default, 1st–28th, or Last day of month).",
+        ],
+      },
+      {
+        heading: "Scenarios & what-if timing planner",
+        body: "Use the selectors above the chart to switch between Excluding pipeline, Including pipeline (Weighted or All 75%+), and Including new business. Open the planner to test provisional timing changes or simulate actual customer payment habits without altering live figures.",
       },
     ],
     relatedArticles: ["portal-invoices", "portal-scenarios"],
@@ -225,7 +238,7 @@ export const PORTAL_HELP_ARTICLES = [
     summary: "Reviewing monthly contractor costs and expense categories.",
     screens: ["contractors", "expenses"],
     targetView: "contractors",
-    keywords: ["contractors", "expenses", "overheads", "outgoings", "costs"],
+    keywords: ["contractors", "expenses", "overheads", "outgoings", "costs", "cash timing", "payment day", "vat"],
     sections: [
       {
         heading: "Contractors",
@@ -234,6 +247,10 @@ export const PORTAL_HELP_ARTICLES = [
       {
         heading: "Expenses",
         body: "View actual overhead spend for closed months alongside forecasted monthly budgets for upcoming months.",
+      },
+      {
+        heading: "Cash timing & VAT",
+        body: "Each expense category can override default monthly cash timing with an annual single payment, quarterly payments, or a custom monthly cash schedule, and set a blended Effective VAT rate (%) for mixed-VAT categories. For the 13-week cashflow forecast, Payment day of month defaults to Auto from payment history (last 12 months of paid bills, with ±3-day recurring bills placed on a single day and multi-supplier categories spread by historical week-of-month weight), or can be pinned to the 1st–28th or Last day of month. Cross-month payment lags remain manual.",
       },
     ],
     relatedArticles: ["portal-performance-fy-ytd", "portal-budget"],

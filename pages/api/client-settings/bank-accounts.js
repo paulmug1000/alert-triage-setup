@@ -25,6 +25,11 @@ import {
 } from "../../../services/vaultService.js";
 import { fetchXeroBankAccounts, refreshXeroTokens } from "../../../services/xeroService.js";
 import { fetchQuickBooksBankAccounts, refreshQBTokens } from "../../../services/quickbooksService.js";
+import { enrichAccountingBankAccounts } from "../../../services/bankAccountsEnrichmentService.js";
+
+export const config = {
+  maxDuration: 60,
+};
 
 export default async function handler(req, res) {
   if (req.method !== "GET") {
@@ -95,6 +100,9 @@ export default async function handler(req, res) {
 
     let accounts = null;
     let resolvedTool = null;
+    let resolvedTenantId = "";
+    let resolvedRealmId = "";
+    let resolvedAccessToken = "";
     let failureReason = null;
 
     for (const currentTool of candidateTools) {
@@ -141,6 +149,8 @@ export default async function handler(req, res) {
           const xeroAccounts = await fetchXeroBankAccounts(accessToken, tenantId);
           accounts = xeroAccounts;
           resolvedTool = "Xero";
+          resolvedTenantId = tenantId;
+          resolvedAccessToken = accessToken;
           break;
         } catch (callErr) {
           console.warn(`⚠️ Bank Accounts: Xero fetch error for ${clientName}:`, callErr.message);
@@ -172,6 +182,8 @@ export default async function handler(req, res) {
           const qbAccounts = await fetchQuickBooksBankAccounts(accessToken, realmId);
           accounts = qbAccounts;
           resolvedTool = "QuickBooks";
+          resolvedRealmId = realmId;
+          resolvedAccessToken = accessToken;
           break;
         } catch (callErr) {
           console.warn(`⚠️ Bank Accounts: QuickBooks fetch error for ${clientName}:`, callErr.message);
@@ -188,11 +200,31 @@ export default async function handler(req, res) {
       });
     }
 
+    let finalAccounts = accounts;
+    let lastMonthLabel = "";
+    let currentBalanceAsOf = "";
+    try {
+      const enriched = await enrichAccountingBankAccounts({
+        tool: resolvedTool,
+        accessToken: resolvedAccessToken,
+        tenantId: resolvedTenantId,
+        realmId: resolvedRealmId,
+        accounts,
+      });
+      finalAccounts = enriched.accounts;
+      lastMonthLabel = enriched.lastMonthLabel;
+      currentBalanceAsOf = enriched.currentBalanceAsOf;
+    } catch (enrichErr) {
+      console.warn(`⚠️ Bank Accounts: Enrichment warning for ${clientName}:`, enrichErr?.message || enrichErr);
+    }
+
     return res.status(200).json({
       success: true,
       tool: resolvedTool,
       clientName,
-      accounts
+      accounts: finalAccounts,
+      lastMonthLabel,
+      currentBalanceAsOf
     });
   } catch (err) {
     console.error("GET /api/client-settings/bank-accounts fatal error:", err);

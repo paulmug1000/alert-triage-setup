@@ -567,6 +567,17 @@ export const PMA_SETTING_HELP = {
     adminOnly: false,
     legacyNoteKey: "accounting.cashBankAccounts",
   },
+  "accounting.taxReserveBankAccounts": {
+    title: "Tax reserve bank accounts",
+    summary: "Selects dedicated tax savings accounts used for Transfers-mode tax pot tracking.",
+    details: "Tracked separately for tax pot cover, excluded from operating bank reconciliation, and excluded from operating cashflow balances when tax payment method is set to Transfers.",
+    settingId: "setting-accounting-taxReserveBankAccounts",
+    section: "accounting",
+    sectionLabel: "Accounting",
+    group: "Bank accounts",
+    articleId: "pma-settings-customisation-accounting",
+    adminOnly: false,
+  },
   "accounting.nonCashBankAccounts": {
     title: "Non-cash bank accounts",
     summary: "Selects corporate credit cards or clearing accounts excluded from cash totals but checked during reconciliation.",
@@ -1924,12 +1935,16 @@ export const PMA_HELP_ARTICLES = [
     title: "Expenses, New business to find, Budget & Year 0",
     summary: "Editing operating overheads, new business targets, annual budgets, and historical Year 0 actuals.",
     screens: ["expenses", "nbtofind", "budget", "year0"],
-    keywords: ["expenses", "overheads", "new business", "nb to find", "budget", "year 0"],
+    keywords: ["expenses", "overheads", "new business", "nb to find", "budget", "year 0", "cash timing", "payment day", "13-week"],
     adminOnly: false,
     sections: [
       {
         heading: "Expenses",
         body: "View and forecast monthly overhead categories, delivery expenses, dividends, and Making up Cost of Sale adjustments.",
+      },
+      {
+        heading: "Expense cash timing & VAT",
+        body: "Expand Cash timing & VAT when editing a category to configure annual single payments, quarterly schedules, custom monthly cash schedules, or a blended Effective VAT rate (%) without changing P&L accruals. In the 13-week cashflow forecast, Payment day of month defaults to Auto from payment history (trailing 12 months of paid bills) or can be pinned to the 1st–28th or Last day of month. Cross-month payment lags stay manual.",
       },
       {
         heading: "New business to find",
@@ -1949,12 +1964,20 @@ export const PMA_HELP_ARTICLES = [
     title: "Cash & Taxes",
     summary: "Reviewing bank balances, cash adjustments, VAT quarters, PAYE, and corporation tax bills.",
     screens: ["cash", "taxes", "vat"],
-    keywords: ["cash", "taxes", "vat", "paye", "corporation tax", "cashflow"],
+    keywords: ["cash", "taxes", "vat", "paye", "corporation tax", "cashflow", "13-week", "expense timing", "payment habits", "adjustments"],
     adminOnly: false,
     sections: [
       {
         heading: "Cash",
-        body: "Inspect opening/closing cash balances, bank account breakdowns, and manual cashflow lines.",
+        body: "Inspect opening/closing operating cash balances, bank account breakdowns, tax pot adequacy, and composable cashflow adjustments (one-offs, timing shifts, and recurring schedules with exact dates and scenario scopes).",
+      },
+      {
+        heading: "13-week forecast & historical expense timing",
+        bullets: [
+          "The 91-day daily simulation combines dated invoices, payroll and tax day profiles, composable adjustments, and Cash timing & VAT expense schedules (annual, quarterly, custom monthly, and effective VAT rates).",
+          "For each expense category without a manual payment-day override, Pulse learns intra-month timing from the trailing 12 months of paid overhead bills: recurring categories where at least 70% of spend lands within a ±3-day window use their amount-weighted median payment day, while multi-supplier categories spread across the four week-of-month buckets (1–7, 8–14, 15–21, 22–end) by historical spend weight.",
+          "Categories with no historical transactions fall back to an even weekly spread (1st, 8th, 15th, 22nd). Cross-month payment lags stay manual via Cash timing & VAT.",
+        ],
       },
       {
         heading: "Taxes",
@@ -2051,7 +2074,7 @@ export const PMA_HELP_ARTICLES = [
         body: "Drill into any category variance to inspect individual bank transactions, identify unmapped nominal codes or non-cash transfers, and confirm the reconciled balance matches the bank.",
       },
     ],
-    relatedSettings: ["accounting.cashBankAccounts", "accounting.nonCashBankAccounts"],
+    relatedSettings: ["accounting.cashBankAccounts", "accounting.taxReserveBankAccounts", "accounting.nonCashBankAccounts"],
     relatedArticles: ["pma-eom-payroll-and-cash", "pma-eom-push-and-revenue"],
   },
   {
@@ -2205,7 +2228,7 @@ export const PMA_HELP_ARTICLES = [
       {
         heading: "Accounting bank accounts & mappings",
         bullets: [
-          "Select Cash bank accounts for liquidity tracking and Non-cash accounts (such as credit cards) for reconciliation clearing.",
+          "Select Cash bank accounts for liquidity tracking, Tax reserve accounts for Transfers-mode tax pot cover, and Non-cash accounts (such as credit cards) for reconciliation clearing.",
           "Choose Recharged expenses treatment (100% Cost of Sales vs. 0% Overheads) to match how pass-through costs are coded in Xero or QuickBooks.",
           "Map Chart of Accounts manual tracking categories (Contractors / Pass-through) and classify all P&L categories into Pulse groups.",
         ],
@@ -2215,6 +2238,7 @@ export const PMA_HELP_ARTICLES = [
       "customisation.makingUpCos",
       "customisation.kpiColouring",
       "accounting.cashBankAccounts",
+      "accounting.taxReserveBankAccounts",
       "accounting.rechargedExpenses",
       "accounting.categoryMappingRules",
     ],

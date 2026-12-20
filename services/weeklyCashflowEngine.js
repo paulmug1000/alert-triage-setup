@@ -14,13 +14,18 @@
  */
 
 import { fetchAllPagedRows } from "./supabaseClient.js";
-import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
 import { loadClientContinuousMetricSeries } from "./metricSeriesService.js";
 import {
   formatPulseDateDmy,
   summarizeBankAccountsByRole,
 } from "../utils/cashflowHorizonAndBasisHelper.js";
+import {
+  extractOutgoingCashSchedule,
+  normalizeOutgoingPaymentDayOfMonth,
+  resolveOutgoingMonthlyCashAndVatVectors,
+} from "../utils/outgoingsCashScheduleHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -162,6 +167,149 @@ export function learnOverheadPaymentDaysFromRecon(reconItems = []) {
   return learned;
 }
 
+function shiftYm(ym, deltaMonths = 0) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(ym || "").trim());
+  if (!m) return "";
+  const abs = Number(m[1]) * 12 + (Number(m[2]) - 1) + Number(deltaMonths || 0);
+  const y = Math.floor(abs / 12);
+  const mo = ((abs % 12) + 12) % 12;
+  return `${y}-${String(mo + 1).padStart(2, "0")}`;
+}
+
+function weightedMedianDom(entries = []) {
+  if (!entries.length) return 15;
+  const sorted = [...entries].sort((a, b) => a.dom - b.dom);
+  const total = sorted.reduce((s, e) => s + e.amt, 0);
+  if (total <= 0) return sorted[Math.floor(sorted.length / 2)].dom;
+  let acc = 0;
+  for (const e of sorted) {
+    acc += e.amt;
+    if (acc >= total * 0.5 - 1e-9) {
+      return Math.max(1, Math.min(31, Math.round(e.dom)));
+    }
+  }
+  return Math.max(1, Math.min(31, Math.round(sorted[sorted.length - 1].dom)));
+}
+
+/**
+ * Learns adaptive intra-month overhead timing profiles per normalized expense
+ * category from trailing 12 months of `pulse_outgoing_period_transactions`
+ * (`paid_date` with `txn_date` fallback).
+ *
+ * - Concentrated recurring bills (>=70% of spend within a +-3-day window):
+ *   schedules 100% on the amount-weighted median payment day (`single_day`).
+ * - Multi-supplier / spread categories: splits across the 4 week-of-month
+ *   buckets (`1-7`, `8-14`, `15-21`, `22-end`) using historical spend weights
+ *   and weighted median payment day per bucket (`weekly_buckets`).
+ * - Cross-month payment lags are strictly NOT inferred (kept manual via
+ *   `Cash timing & VAT`).
+ * - Falls back to `learnOverheadPaymentDaysFromRecon(reconItems)` for any
+ *   category missing from `outgoingPeriodTransactions`.
+ */
+export function learnOverheadTimingProfiles(
+  outgoingPeriodTransactions = [],
+  { todayYmd = "", reconItems = [] } = {}
+) {
+  const anchorYm = /^\d{4}-\d{2}/.test(String(todayYmd || ""))
+    ? String(todayYmd).slice(0, 7)
+    : getTodayLondonYmd().slice(0, 7);
+  const minTrailingYm = shiftYm(anchorYm, -12);
+  const maxTrailingYm = shiftYm(anchorYm, 1);
+
+  const bucketsByCat = new Map();
+  for (const t of outgoingPeriodTransactions || []) {
+    if (!t) continue;
+    const catRaw = String(t.category || "").trim();
+    if (!catRaw || /depreciation/i.test(catRaw)) continue;
+    if (/journal\s*\/\s*adjustment/i.test(String(t.supplier_desc || ""))) continue;
+    const amt = Number(t.gross_amount) || Number(t.net_amount) || 0;
+    if (!Number.isFinite(amt) || amt <= 0.01) continue;
+    const paidMs = parseYmdUtcMs(t.paid_date);
+    const txnMs = parseYmdUtcMs(t.txn_date);
+    const ms = Number.isFinite(paidMs) ? paidMs : txnMs;
+    if (!Number.isFinite(ms)) continue;
+    const txYm = /^\d{4}-\d{2}$/.test(String(t.period_ym || "").trim())
+      ? String(t.period_ym).trim()
+      : msToYmd(ms).slice(0, 7);
+    if (minTrailingYm && txYm < minTrailingYm) continue;
+    if (maxTrailingYm && txYm > maxTrailingYm) continue;
+    const dom = new Date(ms).getUTCDate();
+    if (dom < 1 || dom > 31) continue;
+    const key = normalizeMatchKey(catRaw);
+    if (!key) continue;
+    if (!bucketsByCat.has(key)) bucketsByCat.set(key, []);
+    bucketsByCat.get(key).push({ dom, amt });
+  }
+
+  const profiles = new Map();
+  for (const [key, entries] of bucketsByCat.entries()) {
+    const totalAmt = entries.reduce((s, e) => s + e.amt, 0);
+    if (totalAmt <= 0.01) continue;
+
+    let bestWinEntries = entries;
+    let bestWinAmt = 0;
+    for (let center = 1; center <= 31; center++) {
+      const winEntries = entries.filter((e) => Math.abs(e.dom - center) <= 3);
+      if (winEntries.length === 0) continue;
+      const winAmt = winEntries.reduce((s, e) => s + e.amt, 0);
+      if (winAmt > bestWinAmt) {
+        bestWinAmt = winAmt;
+        bestWinEntries = winEntries;
+      }
+    }
+
+    if (entries.length === 1 || bestWinAmt / totalAmt >= 0.7 - 1e-6) {
+      profiles.set(key, {
+        mode: "single_day",
+        day: weightedMedianDom(bestWinEntries),
+        sampleCount: entries.length,
+        concentrationShare: round2(bestWinAmt / totalAmt),
+        source: "history",
+      });
+    } else {
+      const weekGroups = [[], [], [], []];
+      for (const e of entries) {
+        const bIdx = e.dom <= 7 ? 0 : e.dom <= 14 ? 1 : e.dom <= 21 ? 2 : 3;
+        weekGroups[bIdx].push(e);
+      }
+      const buckets = [];
+      for (let bIdx = 0; bIdx < 4; bIdx++) {
+        const grp = weekGroups[bIdx];
+        if (!grp.length) continue;
+        const grpAmt = grp.reduce((s, e) => s + e.amt, 0);
+        if (grpAmt <= 0.01) continue;
+        buckets.push({
+          bucketIdx: bIdx,
+          weight: grpAmt / totalAmt,
+          day: weightedMedianDom(grp),
+        });
+      }
+      if (buckets.length > 0) {
+        profiles.set(key, {
+          mode: "weekly_buckets",
+          buckets,
+          sampleCount: entries.length,
+          source: "history",
+        });
+      }
+    }
+  }
+
+  const reconDays = learnOverheadPaymentDaysFromRecon(reconItems);
+  for (const [k, day] of reconDays.entries()) {
+    if (!profiles.has(k)) {
+      profiles.set(k, {
+        mode: "single_day",
+        day,
+        sampleCount: 1,
+        source: "recon",
+      });
+    }
+  }
+
+  return profiles;
+}
+
 /**
  * Resolves the pipeline job weighting multiplier for a given 13-week scenario basis.
  */
@@ -277,6 +425,8 @@ export function compileWeeklyCashflowModel({
   jobExpenses = [],
   contractorEntries = [],
   outgoingItems = [],
+  outgoingPeriodTransactions = [],
+  fyCalendar = null,
   cashAdjustmentItems = [],
   monthlyCashflowSeries = [],
   nbCashSeries = null,
@@ -453,32 +603,103 @@ export function compileWeeklyCashflowModel({
     });
   }
 
-  // 3) Overheads with learned median payment day-of-month from bank_recon_items
-  const learnedDays = learnOverheadPaymentDaysFromRecon(reconItems);
+  // 3) Overheads with adaptive historical timing profiles + Cash timing & VAT schedules
+  const overheadProfiles = learnOverheadTimingProfiles(outgoingPeriodTransactions, {
+    todayYmd: startYmd,
+    reconItems,
+  });
+  const sortedWindowYms = [...windowYms].sort();
+  const minWindowYm = sortedWindowYms[0] || startYmd.slice(0, 7);
+  const maxWindowYm = sortedWindowYms[sortedWindowYms.length - 1] || minWindowYm;
+  const calMonths = Array.isArray(fyCalendar?.months) ? fyCalendar.months : [];
+  const calCoversAll =
+    calMonths.length > 0 &&
+    sortedWindowYms.every((ym) => calMonths.some((fm) => fm?.ym === ym));
+  let evalMonths = calCoversAll ? calMonths : [];
+  if (!evalMonths.length) {
+    const startBaseYm = shiftYm(minWindowYm, -12);
+    const startBaseYr = Number(startBaseYm.slice(0, 4));
+    const startBaseMo = Number(startBaseYm.slice(5, 7));
+    const alignedAprYr = startBaseMo >= 4 ? startBaseYr : startBaseYr - 1;
+    const alignedStartYm = `${alignedAprYr}-04`;
+    evalMonths = [];
+    for (let i = 0; i < 60; i++) {
+      const ym = shiftYm(alignedStartYm, i);
+      evalMonths.push({ ym });
+      if (i >= 35 && ym >= maxWindowYm) break;
+    }
+  }
+  const evalIdxByYm = new Map();
+  evalMonths.forEach((fm, idx) => {
+    if (fm?.ym) evalIdxByYm.set(String(fm.ym).trim(), idx);
+  });
+
   let learnedOverheadDayCount = 0;
   for (const item of outgoingItems || []) {
     if (!item || String(item.section || "").toLowerCase() !== "expense") continue;
     if (item.is_hidden) continue;
     const name = String(item.name || "").trim();
     if (!name || /depreciation/i.test(name)) continue;
+    const sched = extractOutgoingCashSchedule(item);
+    const manualDom = normalizeOutgoingPaymentDayOfMonth(sched.cashScheduleConfig?.paymentDayOfMonth);
     const ymMap = item.monthly_ym_amounts && typeof item.monthly_ym_amounts === "object" ? item.monthly_ym_amounts : {};
-    const vatMult = String(item.vat_applicable || "").trim().toLowerCase() === "yes" ? 1 + vatRate : 1;
-    const learnedDay = learnedDays.get(normalizeMatchKey(name)) || null;
-    if (learnedDay) learnedOverheadDayCount++;
+    const vals = evalMonths.map((fm) => Number(ymMap[fm.ym]) || 0);
+    const payTiming = String(item.payment_timing || "Curr").trim().toLowerCase() === "next" ? "Next" : "Curr";
+    const invTiming = String(item.invoice_timing || "Curr").trim().toLowerCase() === "next" ? "Next" : "Curr";
+    const vatYes = String(item.vat_applicable || "").trim().toLowerCase() === "yes";
+    const vec = resolveOutgoingMonthlyCashAndVatVectors({
+      vals,
+      totalMonths: evalMonths.length,
+      fyMonths: evalMonths,
+      payTiming,
+      invTiming,
+      vatYes,
+      tenantVatRate: vatRate,
+      schedule: sched,
+    });
+    const profile = overheadProfiles.get(normalizeMatchKey(name)) || null;
+    if (manualDom !== null || profile) learnedOverheadDayCount++;
 
     for (const ym of windowYms) {
-      const rawAmt = ymMap[ym];
-      const netAmt = Number(rawAmt);
-      if (!Number.isFinite(netAmt) || netAmt <= 0.01) continue;
-      const grossOut = -round2(netAmt * vatMult);
-      if (learnedDay) {
-        const ymd = clampDayInMonth(ym, learnedDay);
-        pushEvent(ymd, "supplier_overhead", {
+      const mIdx = evalIdxByYm.get(ym);
+      const grossAmt = mIdx !== undefined ? Number(vec.grossCashOut[mIdx]) : 0;
+      if (!Number.isFinite(grossAmt) || grossAmt <= 0.01) continue;
+      const grossOut = -round2(grossAmt);
+      if (manualDom !== null) {
+        const targetDay = manualDom === "last" ? 31 : manualDom;
+        const subLbl =
+          manualDom === "last"
+            ? "Overhead (scheduled month-end)"
+            : `Overhead (scheduled day ${manualDom})`;
+        pushEvent(clampDayInMonth(ym, targetDay), "supplier_overhead", {
           id: `ovh_${item.id}_${ym}`,
           label: name,
-          subLabel: `Overhead (typical day ${learnedDay})`,
+          subLabel: subLbl,
           amount: grossOut,
           category: "overhead",
+        });
+      } else if (profile?.mode === "single_day") {
+        pushEvent(clampDayInMonth(ym, profile.day), "supplier_overhead", {
+          id: `ovh_${item.id}_${ym}`,
+          label: name,
+          subLabel: `Overhead (typical day ${profile.day})`,
+          amount: grossOut,
+          category: "overhead",
+        });
+      } else if (profile?.mode === "weekly_buckets" && profile.buckets.length > 0) {
+        let allocated = 0;
+        profile.buckets.forEach((b, idx) => {
+          const isLast = idx === profile.buckets.length - 1;
+          const part = isLast ? round2(grossOut - allocated) : round2(grossOut * b.weight);
+          allocated = round2(allocated + part);
+          if (Math.abs(part) <= 0.01) return;
+          pushEvent(clampDayInMonth(ym, b.day), "supplier_overhead", {
+            id: `ovh_${item.id}_${ym}_b${b.bucketIdx}`,
+            label: name,
+            subLabel: `Overhead (historical pattern · ${Math.round(b.weight * 100)}%)`,
+            amount: part,
+            category: "overhead",
+          });
         });
       } else {
         // Distribute unprofiled overheads evenly across days 1, 8, 15, 22
@@ -799,6 +1020,7 @@ export async function buildClientWeeklyCashflow(
     ? String(todayYmd)
     : getTodayLondonYmd();
 
+  const minTrailingYm = shiftYm(startYmd.slice(0, 7), -12);
   const [
     tki,
     bankBd,
@@ -807,6 +1029,7 @@ export async function buildClientWeeklyCashflow(
     jExpsRes,
     conEntRes,
     outgRes,
+    outgTxnsRes,
     adjItemsRes,
     seriesRes,
     reconRes,
@@ -845,12 +1068,36 @@ export async function buildClientWeeklyCashflow(
         .eq("client_id", cid)
         .order("id", { ascending: true })
     ).catch(() => ({ data: [] })),
-    fetchAllPagedRows(() =>
-      supabase
+    fetchAllPagedRows(async (from, to) => {
+      const withSched = await supabase
         .from("pulse_outgoing_items")
-        .select("id, section, name, vat_applicable, is_hidden, monthly_ym_amounts")
+        .select("id, section, name, vat_applicable, invoice_timing, payment_timing, is_hidden, monthly_ym_amounts, raw_scalars, cash_schedule_mode, cash_schedule_config, effective_vat_rate")
         .eq("client_id", cid)
         .order("id", { ascending: true })
+        .range(from, to);
+      if (
+        withSched?.error &&
+        /cash_schedule|effective_vat_rate|42703|PGRST204|does not exist/i.test(
+          String(withSched.error.message || withSched.error.code || "")
+        )
+      ) {
+        return await supabase
+          .from("pulse_outgoing_items")
+          .select("id, section, name, vat_applicable, invoice_timing, payment_timing, is_hidden, monthly_ym_amounts, raw_scalars")
+          .eq("client_id", cid)
+          .order("id", { ascending: true })
+          .range(from, to);
+      }
+      return withSched;
+    }).catch(() => ({ data: [] })),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_outgoing_period_transactions")
+        .select("id, period_ym, txn_date, category, supplier_desc, net_amount, gross_amount, paid_date")
+        .eq("client_id", cid)
+        .gte("period_ym", minTrailingYm)
+        .order("id", { ascending: true })
+        .range(from, to)
     ).catch(() => ({ data: [] })),
     fetchAllPagedRows(async (from, to) => {
       const withMeta = await supabase
@@ -922,6 +1169,15 @@ export async function buildClientWeeklyCashflow(
     }
   }
 
+  let resolvedFyCalendar = tki?.fyCalendar || null;
+  if (!resolvedFyCalendar && tki?.fy_start_date) {
+    try {
+      resolvedFyCalendar = computeFyCalendar(tki.fy_start_date);
+    } catch {
+      resolvedFyCalendar = null;
+    }
+  }
+
   const baseArgs = {
     todayYmd: startYmd,
     openingBalance,
@@ -937,6 +1193,8 @@ export async function buildClientWeeklyCashflow(
     jobExpenses: jExpsRes?.data || [],
     contractorEntries: conEntRes?.data || [],
     outgoingItems: outgRes?.data || [],
+    outgoingPeriodTransactions: outgTxnsRes?.data || [],
+    fyCalendar: resolvedFyCalendar,
     cashAdjustmentItems: adjItemsRes?.data || [],
     monthlyCashflowSeries: seriesRes?.data || [],
     nbCashSeries: continuousSeries?.nbCashSeries || null,

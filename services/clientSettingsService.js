@@ -90,6 +90,60 @@ const REDIS_CRM_PREVIEW_PREFIX = "pulse:client_settings_crm:";
 const REDIS_SETTINGS_TTL = 1800; // 30 minutes cache
 const L1_SETTINGS_TTL = 60; // 60 seconds in-memory L1 cache
 
+function normalizeBankMatchKey_(s) {
+  return String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function normalizeTaxReserveDetailsList_(list) {
+  if (!Array.isArray(list)) return [];
+  const seenIds = new Set();
+  const seenNames = new Set();
+  const out = [];
+  for (const d of list) {
+    if (out.length >= 6) break;
+    const name = String(d?.name || "").trim();
+    if (!name || name.endsWith(":")) continue;
+    const id = String(d?.id || "").trim();
+    const idKey = id.toLowerCase();
+    const nameKey = normalizeBankMatchKey_(name);
+    if ((idKey && seenIds.has(idKey)) || (nameKey && seenNames.has(nameKey))) continue;
+    if (idKey) seenIds.add(idKey);
+    if (nameKey) seenNames.add(nameKey);
+    out.push({ name, id, accountRole: "tax_reserve" });
+  }
+  return out;
+}
+
+function sanitizeTaxReserveAccounts_(names = [], details = [], ids = [], fallbackExisting = []) {
+  if (!Array.isArray(names)) return [];
+  const detailArr = Array.isArray(details) ? details : [];
+  const idArr = Array.isArray(ids) ? ids : [];
+  const fallbackArr = Array.isArray(fallbackExisting) ? fallbackExisting : [];
+  const seenIds = new Set();
+  const seenNames = new Set();
+  const out = [];
+  for (let i = 0; i < names.length && out.length < 6; i++) {
+    const rawName = names[i];
+    const name = rawName !== undefined && rawName !== null ? String(sanitizeFormulaInput(String(rawName))).trim() : "";
+    if (!name || name.endsWith(":")) continue;
+    const nameKey = normalizeBankMatchKey_(name);
+    const matchDetail =
+      detailArr.find((d) => String(d?.name || "").trim() === name) ||
+      detailArr.find((d) => normalizeBankMatchKey_(d?.name) === nameKey);
+    const matchFallback =
+      fallbackArr.find((d) => String(d?.name || "").trim() === name) ||
+      fallbackArr.find((d) => normalizeBankMatchKey_(d?.name) === nameKey);
+    const rawId = matchDetail?.id || (idArr[i] !== undefined ? idArr[i] : "") || matchFallback?.id || "";
+    const id = String(sanitizeFormulaInput(String(rawId || ""))).trim();
+    const idKey = id.toLowerCase();
+    if ((idKey && seenIds.has(idKey)) || (nameKey && seenNames.has(nameKey))) continue;
+    if (idKey) seenIds.add(idKey);
+    if (nameKey) seenNames.add(nameKey);
+    out.push({ name, id, accountRole: "tax_reserve" });
+  }
+  return out;
+}
+
 function extractCrmCommissionDefaults_(commCfg) {
   return {
     defaultPaymentTrigger:
@@ -570,8 +624,14 @@ function buildSettingsObjectFromRelational_({
       : "Actual");
 
   const bankDetails = (Array.isArray(effectiveTki?.bank_account_details) ? effectiveTki.bank_account_details : [])
-    .map((d) => ({ name: String(d?.name || "").trim(), id: String(d?.id || "").trim() }))
+    .map((d) => ({
+      name: String(d?.name || "").trim(),
+      id: String(d?.id || "").trim(),
+      ...(d?.accountRole === "savings" ? { accountRole: "savings" } : {}),
+    }))
     .filter((d) => d.name && !d.name.toLowerCase().includes("non-cash") && !d.name.endsWith(":"));
+
+  const taxReserveDetails = normalizeTaxReserveDetailsList_(effectiveTki?.key_info_extra?.trackedTaxReserveAccounts);
 
   const nonCashDetails = (Array.isArray(effectiveTki?.tracked_non_cash_accounts) ? effectiveTki.tracked_non_cash_accounts : [])
     .map((d) => ({ name: String(d?.name || "").trim(), id: String(d?.id || "").trim() }))
@@ -775,6 +835,9 @@ function buildSettingsObjectFromRelational_({
       bankAccounts: bankDetails.map((d) => d.name),
       bankAccountIds: bankDetails.map((d) => d.id),
       bankAccountDetails: bankDetails,
+      taxReserveBankAccounts: taxReserveDetails.map((d) => d.name),
+      taxReserveBankAccountIds: taxReserveDetails.map((d) => d.id),
+      taxReserveBankAccountDetails: taxReserveDetails,
       nonCashBankAccounts: nonCashDetails.map((d) => d.name),
       nonCashBankAccountIds: nonCashDetails.map((d) => d.id),
       nonCashBankAccountDetails: nonCashDetails,
@@ -1419,6 +1482,7 @@ export async function getClientSettings({
     ? await loadTenantKeyInfo(sbCtx.clientId, { bypassCache: true }).catch(() => null)
     : null;
   const legacyAuto = legacyTki?.automation_config || {};
+  const legacyTaxReserveDetails = normalizeTaxReserveDetailsList_(legacyTki?.key_info_extra?.trackedTaxReserveAccounts);
 
   // --------------------------------------------------------------------------
   // Build Normalized Settings Payload
@@ -1501,6 +1565,9 @@ export async function getClientSettings({
           id: String(r[1] || "").trim()
         }))
         .filter(d => d.name && !d.name.toLowerCase().includes("non-cash") && !d.name.endsWith(":")),
+      taxReserveBankAccounts: legacyTaxReserveDetails.map((d) => d.name),
+      taxReserveBankAccountIds: legacyTaxReserveDetails.map((d) => d.id),
+      taxReserveBankAccountDetails: legacyTaxReserveDetails,
       nonCashBankAccounts: (keyH23I28 || [])
         .map(r => String(r[0] || "").trim())
         .filter(n => n && !n.toLowerCase().includes("non-cash bank accounts") && !n.endsWith(":")),
@@ -1876,7 +1943,7 @@ export async function invalidateClientSettingsCaches_({
   if (clientSheetId) {
     invalidationOps.push(del2TierCache(`pma_expenses_${cleanClientId}`).catch(() => { }));
     invalidationOps.push(
-      invalidatePmaClientCache(cleanClientId || clientSheetId, masterSheetId, ["outgoings", "views", "cash", "jobs"]).catch(() => { })
+      invalidatePmaClientCache(cleanClientId || clientSheetId, masterSheetId, ["outgoings", "views", "cash", "jobs", "setup"]).catch(() => { })
     );
   }
   if (redisClient?.isOpen && (settings?.customisation || settings?.crm || settings?.accounting)) {
@@ -2115,6 +2182,10 @@ async function saveClientSettingsRelational_({
   }
 
   // Merge Section 3: ACCOUNTING
+  const existingTaxReserveAccounts = normalizeTaxReserveDetailsList_(tki.key_info_extra?.trackedTaxReserveAccounts);
+  let hasTaxReserveUpdate = false;
+  let nextTaxReserveAccounts = existingTaxReserveAccounts;
+  let cashAccountsDeduped = false;
   let accountingTool = String(tki.accounting_tool || "None").trim();
   let trackedBankAccounts = Array.isArray(tki.tracked_bank_accounts) ? tki.tracked_bank_accounts : [];
   let bankAccountDetails = Array.isArray(tki.bank_account_details) ? tki.bank_account_details : [];
@@ -2135,17 +2206,57 @@ async function saveClientSettingsRelational_({
   if (settings.accounting) {
     const acc = settings.accounting;
     if (acc.toolInUse) accountingTool = sTrim(acc.toolInUse);
+    if (Array.isArray(acc.taxReserveBankAccounts)) {
+      hasTaxReserveUpdate = true;
+      nextTaxReserveAccounts = sanitizeTaxReserveAccounts_(
+        acc.taxReserveBankAccounts,
+        acc.taxReserveBankAccountDetails,
+        acc.taxReserveBankAccountIds,
+        existingTaxReserveAccounts
+      );
+    }
     if (Array.isArray(acc.bankAccounts)) {
+      const existingBanks = Array.isArray(tki.bank_account_details) ? tki.bank_account_details : [];
       const details = Array.isArray(acc.bankAccountDetails) ? acc.bankAccountDetails : [];
       trackedBankAccounts = [];
       bankAccountDetails = [];
       for (let i = 0; i < 10; i++) {
         const name = acc.bankAccounts[i] !== undefined ? sTrim(acc.bankAccounts[i]) : "";
         if (!name) continue;
-        const match = details.find((d) => String(d?.name || "").trim() === name);
-        const id = sTrim(match?.id || (Array.isArray(acc.bankAccountIds) ? acc.bankAccountIds[i] || "" : ""));
+        const nameKey = normalizeBankMatchKey_(name);
+        const match =
+          details.find((d) => String(d?.name || "").trim() === name) ||
+          details.find((d) => normalizeBankMatchKey_(d?.name) === nameKey);
+        const existingMatch =
+          existingBanks.find((d) => String(d?.name || "").trim() === name) ||
+          existingBanks.find((d) => normalizeBankMatchKey_(d?.name) === nameKey);
+        const id = sTrim(match?.id || (Array.isArray(acc.bankAccountIds) ? acc.bankAccountIds[i] || "" : "") || existingMatch?.id || "");
+        const role =
+          match?.accountRole === "savings" || existingMatch?.accountRole === "savings"
+            ? "savings"
+            : undefined;
         trackedBankAccounts.push(name);
-        bankAccountDetails.push({ name, id });
+        bankAccountDetails.push({
+          name,
+          id,
+          ...(role ? { accountRole: role } : {}),
+        });
+      }
+    }
+    if (Array.isArray(acc.bankAccounts) || hasTaxReserveUpdate) {
+      const effectiveTaxReserve = hasTaxReserveUpdate ? nextTaxReserveAccounts : existingTaxReserveAccounts;
+      const taxReserveIdSet = new Set(effectiveTaxReserve.map((a) => String(a.id || "").trim().toLowerCase()).filter(Boolean));
+      const taxReserveNameSet = new Set(effectiveTaxReserve.map((a) => normalizeBankMatchKey_(a.name)).filter(Boolean));
+      const beforeLen = bankAccountDetails.length;
+      const filteredDetails = bankAccountDetails.filter((a) => {
+        const aid = String(a?.id || "").trim().toLowerCase();
+        const an = normalizeBankMatchKey_(a?.name);
+        return !((aid && taxReserveIdSet.has(aid)) || (an && taxReserveNameSet.has(an)));
+      });
+      if (filteredDetails.length !== beforeLen) {
+        cashAccountsDeduped = true;
+        bankAccountDetails = filteredDetails;
+        trackedBankAccounts = filteredDetails.map((a) => a.name);
       }
     }
     if (Array.isArray(acc.nonCashBankAccounts)) {
@@ -2699,6 +2810,7 @@ async function saveClientSettingsRelational_({
       employmentAllowanceOpeningBalance,
       smallEmployersReliefEligible,
       defaultMaternityPolicy,
+      ...(hasTaxReserveUpdate ? { trackedTaxReserveAccounts: nextTaxReserveAccounts } : {}),
       ...(nextCommissionsConfig ? { commissions: nextCommissionsConfig } : {}),
     },
   };
@@ -2939,12 +3051,15 @@ async function saveClientSettingsRelational_({
 
   if (
     settings.accounting &&
-    (Array.isArray(settings.accounting.bankAccounts) || Array.isArray(settings.accounting.nonCashBankAccounts))
+    (Array.isArray(settings.accounting.bankAccounts) ||
+      Array.isArray(settings.accounting.nonCashBankAccounts) ||
+      hasTaxReserveUpdate)
   ) {
+    const shouldSyncCash = Array.isArray(settings.accounting.bankAccounts) || cashAccountsDeduped;
     persistOps.push((async () => {
       try {
         await syncBankAccountsToReconKeyInfoGrid(sb, sbCtx.clientId, {
-          cashDetails: Array.isArray(settings.accounting.bankAccounts) ? bankAccountDetails : null,
+          cashDetails: shouldSyncCash ? bankAccountDetails : null,
           nonCashDetails: Array.isArray(settings.accounting.nonCashBankAccounts) ? trackedNonCashAccounts : null,
           clientName: resolvedName,
         });
@@ -2953,7 +3068,7 @@ async function saveClientSettingsRelational_({
         console.warn("⚠️ Failed patching pulse_recon_configs.key_info_grid from saveClientSettings:", reconSyncErr.message);
       }
     })());
-    if (Array.isArray(settings.accounting.bankAccounts)) {
+    if (shouldSyncCash) {
       persistOps.push(
         syncEomCachedBankAccountsForClient(resolvedName, trackedBankAccounts, "client_settings")
       );
@@ -3741,15 +3856,16 @@ export async function saveClientSettings({
     settings.crm?.commissionDefaults && typeof settings.crm.commissionDefaults === "object"
   );
   const hasCommissionMappingUpdate = hasCommMapUpdate || hasCommDefsUpdate;
+  const hasTaxReserveUpdate = Array.isArray(settings.accounting?.taxReserveBankAccounts);
 
-  if (hasPulseFlagUpdates || hasStalePushUpdates || hasCommissionMappingUpdate) {
+  if (hasPulseFlagUpdates || hasStalePushUpdates || hasCommissionMappingUpdate || hasTaxReserveUpdate) {
     postMasterOps.push((async () => {
       try {
         const sb = getSupabaseAdmin();
         if (sb && clientName) {
           const { data: existingTki, error: existingTkiErr } = await sb
             .from("tenant_key_info")
-            .select("client_id, portal_feature_flags, automation_config, key_info_extra")
+            .select("client_id, portal_feature_flags, automation_config, key_info_extra, tracked_bank_accounts, bank_account_details")
             .eq("client_name", clientName)
             .maybeSingle();
           if (existingTkiErr) {
@@ -3800,21 +3916,44 @@ export async function saveClientSettings({
             }
             tkiPatch.automation_config = nextAuto;
           }
-          if (hasCommissionMappingUpdate) {
+          if (hasCommissionMappingUpdate || hasTaxReserveUpdate) {
             const existingExtra =
               existingTki?.key_info_extra && typeof existingTki.key_info_extra === "object"
                 ? existingTki.key_info_extra
                 : {};
-            tkiPatch.key_info_extra = {
-              ...existingExtra,
-              commissions: normalizeClientCommissionsConfig({
+            const nextExtra = { ...existingExtra };
+            if (hasCommissionMappingUpdate) {
+              nextExtra.commissions = normalizeClientCommissionsConfig({
                 ...(existingExtra.commissions && typeof existingExtra.commissions === "object"
                   ? existingExtra.commissions
                   : {}),
                 ...(hasCommMapUpdate ? { crmFieldMappings: settings.crm.commissionFieldMappings } : {}),
                 ...(hasCommDefsUpdate ? settings.crm.commissionDefaults : {}),
-              }),
-            };
+              });
+            }
+            if (hasTaxReserveUpdate) {
+              const existingTax = normalizeTaxReserveDetailsList_(existingExtra.trackedTaxReserveAccounts);
+              const nextTax = sanitizeTaxReserveAccounts_(
+                settings.accounting.taxReserveBankAccounts,
+                settings.accounting.taxReserveBankAccountDetails,
+                settings.accounting.taxReserveBankAccountIds,
+                existingTax
+              );
+              nextExtra.trackedTaxReserveAccounts = nextTax;
+              const taxIdSet = new Set(nextTax.map((a) => String(a.id || "").trim().toLowerCase()).filter(Boolean));
+              const taxNameSet = new Set(nextTax.map((a) => normalizeBankMatchKey_(a.name)).filter(Boolean));
+              const currDetails = Array.isArray(existingTki?.bank_account_details) ? existingTki.bank_account_details : [];
+              const filteredDetails = currDetails.filter((a) => {
+                const aid = String(a?.id || "").trim().toLowerCase();
+                const an = normalizeBankMatchKey_(a?.name);
+                return !((aid && taxIdSet.has(aid)) || (an && taxNameSet.has(an)));
+              });
+              if (filteredDetails.length !== currDetails.length) {
+                tkiPatch.bank_account_details = filteredDetails;
+                tkiPatch.tracked_bank_accounts = filteredDetails.map((a) => a.name);
+              }
+            }
+            tkiPatch.key_info_extra = nextExtra;
           }
           if (Object.keys(tkiPatch).length > 0) {
             await sb
@@ -3822,6 +3961,9 @@ export async function saveClientSettings({
               .update(tkiPatch)
               .eq("client_name", clientName);
             invalidateTenantKeyInfoCache(clientName, existingTki?.client_id || null);
+            if (hasTaxReserveUpdate) {
+              invalidateClientRelationalReconCache(clientName);
+            }
             if (hasCommissionMappingUpdate && existingTki?.client_id) {
               const { reconcileClientCrmCommissions } = await import("./commissionsService.js");
               await reconcileClientCrmCommissions({

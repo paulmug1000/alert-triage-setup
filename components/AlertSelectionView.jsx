@@ -14,6 +14,7 @@ import ExpenseDetailsModal from "./ExpenseDetailsModal";
 import DeleteInvoiceFromPulseModal from "./DeleteInvoiceFromPulseModal";
 import DeleteExpenseFromPulseModal from "./DeleteExpenseFromPulseModal";
 import YeJournalReviewModal from "./expenses/YeJournalReviewModal";
+import FixedDepreciationActualsAlertCard from "./expenses/FixedDepreciationActualsAlertCard";
 import CrmDataCorrectionAlertCard from "./CrmDataCorrectionAlertCard";
 import CrmOverrideAlertCard from "./CrmOverrideAlertCard";
 import UninvoicedRevenueQuickActions from "./UninvoicedRevenueQuickActions";
@@ -3924,8 +3925,9 @@ export default function AlertSelectionView({
                                                     clientId: alert.metadata?.clientId || selectedClient?.clientId || "",
                                                     clientName: alert.clientName || selectedClient?.clientName || "",
                                                     focusPeriodYm: ymMatch ? ymMatch[1] : "",
-                                                    alertKey: "",
-                                                    rowIndex: null,
+                                                    alertKey: alert.alertKey || "",
+                                                    rowIndex: alert.rowIndex ?? null,
+                                                    openedFromAlert: true,
                                                   })}
                                                   style={{
                                                     padding: "5px 10px",
@@ -3959,6 +3961,7 @@ export default function AlertSelectionView({
                                               focusPeriodYm: alert.metadata?.periodYm || "",
                                               alertKey: alert.alertKey || "",
                                               rowIndex: alert.rowIndex ?? null,
+                                              openedFromAlert: true,
                                             })}
                                             style={{
                                               padding: "6px 12px",
@@ -3976,6 +3979,29 @@ export default function AlertSelectionView({
                                         </div>
                                       </div>
                                     )}
+
+                                    {alert.alertType === "fixed_depreciation_actuals_detected" && (() => {
+                                      const cName = alert.clientName || selectedClient?.clientName || "";
+                                      const cInfo = getClientInfoForAlert(alert, cName);
+                                      const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                                      return (
+                                        <FixedDepreciationActualsAlertCard
+                                          alert={alert}
+                                          user={currentUser}
+                                          clientId={tClientId}
+                                          clientName={cName}
+                                          onOpenDepreciationSettings={() => setYeJournalModalTarget({
+                                            clientId: tClientId,
+                                            clientName: cName,
+                                            initialTab: "depreciation",
+                                            alertKey: alert.alertKey || "",
+                                            rowIndex: alert.rowIndex ?? null,
+                                            openedFromAlert: true,
+                                          })}
+                                          onResolved={() => removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex)}
+                                        />
+                                      );
+                                    })()}
 
                                     {alert.alertType === "unmapped_pl_category" && (() => {
                                       const catName = alert.metadata?.categoryName || alert.metadata?.cleanName || alert.heading;
@@ -5590,12 +5616,28 @@ export default function AlertSelectionView({
           clientId={yeJournalModalTarget.clientId || selectedClient?.clientId || ""}
           clientName={yeJournalModalTarget.clientName || selectedClient?.clientName || ""}
           focusPeriodYm={yeJournalModalTarget.focusPeriodYm || ""}
-          onSaved={() => {
+          initialTab={yeJournalModalTarget.initialTab || "journals"}
+          openedFromAlert={Boolean(yeJournalModalTarget.openedFromAlert)}
+          originAlertKey={yeJournalModalTarget.alertKey || ""}
+          sessionId={sessionId || ""}
+          onSaved={(saveRes) => {
             const targetKey = yeJournalModalTarget.alertKey;
             const targetRow = yeJournalModalTarget.rowIndex;
+            const targetClientId = yeJournalModalTarget.clientId || selectedClient?.clientId || "";
+            const targetClientName = yeJournalModalTarget.clientName || selectedClient?.clientName || "";
+            const extraKeys = Array.isArray(saveRes?.autoAcknowledgedAlertKeys)
+              ? saveRes.autoAcknowledgedAlertKeys
+              : [];
             setYeJournalModalTarget(null);
-            if (targetKey) {
-              removeResolvedProactiveAlert(targetKey, targetRow);
+            if (targetClientId || targetClientName) {
+              invalidateCachedClientData?.(
+                targetClientId ? { clientId: targetClientId, clientName: targetClientName } : targetClientName,
+                ["expenses", "outgoings", "views", "cash", "performance", "dashboard", "nbtofind"]
+              );
+            }
+            const allKeys = [...new Set([targetKey, ...extraKeys].filter(Boolean))];
+            for (const k of allKeys) {
+              removeResolvedProactiveAlert(k, k === targetKey ? targetRow : null);
             }
           }}
         />

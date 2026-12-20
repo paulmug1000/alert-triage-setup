@@ -63,6 +63,7 @@ import {
   withClientPlClassifyWriteLock,
 } from "../plQuarantineService.js";
 import {
+  buildKnownPlAccountNamesSet,
   loadClientYeJournalTreatments,
   reconcileBoundaryJournalsDuringOutgoingsSync,
 } from "../yeJournalTreatmentsService.js";
@@ -812,6 +813,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     depreciationTreatmentOverride = null,
     nowDate = new Date(),
     targetMonthKey = "",
+    suppressOutgoingsUpdateAutoLog = false,
   } = {}
 ) {
   const shouldLock = !dryRun && !repoOverride && Boolean(ctx?.clientId);
@@ -937,6 +939,12 @@ export async function syncExpenseTransactionBreakdownPureEntity(
   const isQbBreakdown = /quickbooks/i.test(
     String(repo.tenantKeyInfo?.accounting_tool || keyInfoGrid?.[10]?.[1] || "")
   );
+  const { values, formulas, itemsByRowNum, unpinnedItemIds } = buildOutgoingsMatricesFromRepo_(repo);
+  const knownPlAccountNames = buildKnownPlAccountNamesSet({
+    plFromAppGrid,
+    outgoingsValues: values,
+    tenantKeyInfo: repo.tenantKeyInfo || null,
+  });
   const existingYeTreatments = Array.isArray(yeTreatmentsOverride)
     ? yeTreatmentsOverride
     : (ctx?.clientId && !repoOverride
@@ -948,6 +956,8 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     existingOutgoingPeriodTxns: Array.isArray(repo.outgoingPeriodTransactions) ? repo.outgoingPeriodTransactions : [],
     existingTreatments: existingYeTreatments,
     tenantKeyInfo: repo.tenantKeyInfo || null,
+    knownPlAccountNames,
+    storedFingerprints,
     isQbBreakdown,
     dryRun,
   });
@@ -956,7 +966,6 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     { fyStartMonth1 }
   );
 
-  const { values, formulas, itemsByRowNum, unpinnedItemIds } = buildOutgoingsMatricesFromRepo_(repo);
   const pendingReleasedCategories = Array.isArray(releasedQuarantineCategoriesOverride)
     ? releasedQuarantineCategoriesOverride
     : (!dryRun && !repoOverride && ctx?.clientName
@@ -1308,6 +1317,12 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     await persistConnectorScriptProperties(ctx, {
       PL_TXN_FINGERPRINTS: JSON.stringify(evalRes.nextFingerprints),
     }).catch(() => {});
+
+    if (suppressOutgoingsUpdateAutoLog) {
+      filteredAutoLogEntries = filteredAutoLogEntries.filter(
+        (entry) => !/^p&l outgoings updated:/i.test(String(entry?.summary || "").trim())
+      );
+    }
 
     const tsStr = formatGasDate(nowDate, "Europe/London", "dd-MMM-yy HH:mm");
     const nowSerial = dateToSerial(nowDate);

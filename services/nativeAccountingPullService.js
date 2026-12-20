@@ -3201,6 +3201,7 @@ async function fetchQBCostTransactions_({
                 lineId: String(line.Id || "").trim(),
                 postingType: String(line.JournalEntryLineDetail?.PostingType || "").trim(),
                 isAdjusting: Boolean(item.Adjustment),
+                isPlExpenseAccount: accountMap.has(String(acctRef.value)),
                 txnDate: String(item.TxnDate || "").split("T")[0],
               },
               enumerable: false,

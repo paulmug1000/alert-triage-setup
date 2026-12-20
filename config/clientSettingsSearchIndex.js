@@ -384,6 +384,16 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     adminOnly: false,
   },
   {
+    id: "setting-accounting-taxReserveBankAccounts",
+    section: "accounting",
+    sectionLabel: "Accounting",
+    group: "Bank accounts",
+    label: "Tax reserve bank accounts",
+    keywords: "tax reserve savings pot transfers vat corporation tax bank accounts",
+    cellRef: "",
+    adminOnly: false,
+  },
+  {
     id: "setting-accounting-nonCashBankAccounts",
     section: "accounting",
     sectionLabel: "Accounting",

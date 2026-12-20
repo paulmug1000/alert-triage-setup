@@ -2153,6 +2153,7 @@ export async function savePortalJobDirect({
 
   let finalParentRow = Number(persistRes.savedJob.sheet_row_num || targetParentRow);
   let actualChildRows = Array.from({ length: totalChildRowsNeeded }, (_, idx) => finalParentRow + 1 + idx);
+  let postScheduleInvoices = null;
 
   if (shouldProvisionRetainerSchedule) {
     const nonFormulaDateCell_ = (idx) => {
@@ -2288,6 +2289,42 @@ export async function savePortalJobDirect({
           expenses: freshExpRes?.data || persistRes.persistedExps || [],
         });
       }
+      if (Array.isArray(freshInvRes?.data)) {
+        const sortedInvs = [...freshInvRes.data].sort(
+          (a, b) => (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0) || (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0)
+        );
+        const schedParentRow = Number(freshJobRes?.data?.sheet_row_num || finalParentRow);
+        postScheduleInvoices = sortedInvs.map((r, idx) => {
+          const parsedSend = r.send_date ? parseSheetDate(r.send_date) : null;
+          const sendDateYmd =
+            parsedSend && !isNaN(parsedSend.getTime())
+              ? `${parsedSend.getFullYear()}-${String(parsedSend.getMonth() + 1).padStart(2, "0")}-${String(parsedSend.getDate()).padStart(2, "0")}`
+              : String(r.send_date || "").trim();
+          const rowOff = Number(r.row_offset) || 0;
+          return {
+            num: idx + 1,
+            ref: r.invoice_ref || "",
+            amount: String(r.amount ?? ""),
+            status: canonicalizeInvoiceStatus(r.status || ""),
+            sendDate: sendDateYmd,
+            days: String(r.days_to_pay ?? "30"),
+            ofWhichRechgd: r.of_which_recharged ? String(r.of_which_recharged) : "",
+            costMonth: r.cost_month || "",
+            ...(rowOff > 0 ? { isChild: true, childRowNum: schedParentRow + rowOff } : { isChild: false, isParent: true }),
+            invoiceUuid: r.id,
+            accountingInvoiceId: r.accounting_invoice_id || null,
+          };
+        });
+      }
+      await import("./cacheService.js")
+        .then(({ invalidatePmaClientCache }) =>
+          invalidatePmaClientCache(
+            sbCtx.clientSheetId || clientSheetId,
+            sbCtx.masterSheetId || masterSheetId || null,
+            ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+          )
+        )
+        .catch(() => {});
     }
   } else {
     if (isFixedRetainer) {
@@ -2384,7 +2421,11 @@ export async function savePortalJobDirect({
     jobUuid: savedJobId,
     sheetName,
     childRowNumbers: actualChildRows,
-    ...(shouldProvisionRetainerSchedule ? {} : { invoices: validInvoices }),
+    ...(shouldProvisionRetainerSchedule
+      ? {}
+      : willSyncPortalRetainerSchedule
+        ? (Array.isArray(postScheduleInvoices) ? { invoices: postScheduleInvoices } : {})
+        : { invoices: validInvoices }),
     directExpenses: validExpenses,
     backgroundProvisioning: false,
     clientName: sbCtx.clientName,

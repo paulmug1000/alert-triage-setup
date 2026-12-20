@@ -226,6 +226,7 @@ export default function PortalJobsView({
   onCommissionsChanged = null,
   onJobDeleted = null,
   modalOnly = false,
+  modalZIndex = 9999,
   externalOpenJobTarget = null,
   onCloseExternalJobModal = null,
   onViewInJobs = null,
@@ -4165,7 +4166,7 @@ export default function PortalJobsView({
           style={{
             position: "fixed",
             inset: 0,
-            zIndex: 9999,
+            zIndex: modalZIndex,
             background: "rgba(15, 23, 42, 0.52)",
             display: "flex",
             alignItems: "center",
@@ -4247,7 +4248,7 @@ export default function PortalJobsView({
           style={{
             position: "fixed",
             inset: 0,
-            zIndex: 9999,
+            zIndex: modalZIndex,
             background: "rgba(15, 23, 42, 0.52)",
             display: "flex",
             alignItems: "center",
@@ -7128,7 +7129,7 @@ export default function PortalJobsView({
             display: "flex",
             alignItems: mobileViewport ? "stretch" : "center",
             justifyContent: "center",
-            zIndex: 9999,
+            zIndex: modalZIndex,
             padding: mobileViewport ? "6px" : "1rem",
             boxSizing: "border-box",
             overscrollBehavior: "contain",
@@ -10571,6 +10572,67 @@ export default function PortalJobsView({
                         );
                       })}
 
+                      {/* Read-only live preview of placeholder invoice(s) to be created on save when extending a fixed retainer end date */}
+                      {isPersistedEditingJob &&
+                        editingJob?.type === "Confirmed" &&
+                        String(editingJob?.projectRetainer || "").toLowerCase() === "retainer" &&
+                        !editingJob?.isVariableRetainer &&
+                        !editingJob?.isVariableRetainerSeries &&
+                        !editingJob?.noEndDate &&
+                        editingJob?.endDate &&
+                        (() => {
+                          const endDt = parseDate(editingJob.endDate);
+                          if (!endDt || isNaN(endDt.getTime())) return null;
+                          const invDates = (editingJob.invoices || [])
+                            .map((i) => (i?.sendDate ? parseDate(i.sendDate) : null))
+                            .filter((d) => d && !isNaN(d.getTime()))
+                            .sort((a, b) => a.getTime() - b.getTime());
+                          if (invDates.length === 0) return null;
+                          const lastDt = invDates[invDates.length - 1];
+                          const intervalMonths = editingJob.invoiceFrequency === "quarterly" ? 3 : 1;
+                          const endMonthVal = endDt.getFullYear() * 12 + endDt.getMonth();
+                          const lastMonthVal = lastDt.getFullYear() * 12 + lastDt.getMonth();
+                          if (endMonthVal <= lastMonthVal) return null;
+                          const sendDay = Math.min(28, Math.max(1, lastDt.getDate() || 28));
+                          const monthlyFee = parseMoney(editingJob.revenue, thousandsSeparator) || 0;
+                          const perPeriodAmt = Math.round(monthlyFee * intervalMonths * 100) / 100;
+                          const projected = [];
+                          for (let step = 1; step <= 18; step++) {
+                            const targetFirst = new Date(lastDt.getFullYear(), lastDt.getMonth() + step * intervalMonths, 1);
+                            const testVal = targetFirst.getFullYear() * 12 + targetFirst.getMonth();
+                            if (testVal > endMonthVal) break;
+                            const maxDay = new Date(targetFirst.getFullYear(), targetFirst.getMonth() + 1, 0).getDate();
+                            const dt = new Date(targetFirst.getFullYear(), targetFirst.getMonth(), Math.min(sendDay, maxDay));
+                            projected.push(dt);
+                          }
+                          if (projected.length === 0) return null;
+                          return projected.map((dt, pIdx) => (
+                            <div
+                              key={`ret_preview_${pIdx}_${dt.getTime()}`}
+                              style={{
+                                border: "1px dashed #c084fc",
+                                background: "#faf5ff",
+                                borderRadius: "8px",
+                                padding: "9px 12px",
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                flexWrap: "wrap",
+                                gap: "8px",
+                                fontSize: "12px",
+                              }}
+                            >
+                              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                <span style={{ fontWeight: 700, color: "#7e22ce" }}>Placeholder (auto-created on save)</span>
+                                <span style={{ color: "#64748b", fontSize: "11.5px" }}>{toSheetDateFormat(dt)}</span>
+                              </div>
+                              <div style={{ fontWeight: 700, color: "#7e22ce", fontVariantNumeric: "tabular-nums" }}>
+                                {`${currencySymbol}${formatSummaryNum(perPeriodAmt)}`}
+                              </div>
+                            </div>
+                          ));
+                        })()}
+
                       {!isReadOnly && !(isPipelineFixedRetainerModal && modalHasAnyNonEmptyInvs) && (
                         <button
                           type="button"
@@ -12569,7 +12631,7 @@ export default function PortalJobsView({
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              zIndex: 10003,
+              zIndex: Math.max(10003, modalZIndex + 3),
               padding: "1rem",
             }}
             onClick={(e) => {
@@ -12794,7 +12856,7 @@ export default function PortalJobsView({
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            zIndex: 10002,
+            zIndex: Math.max(10002, modalZIndex + 2),
             padding: "1rem",
           }}
           onClick={(e) => {

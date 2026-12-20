@@ -71,6 +71,7 @@ import {
   checkUnconfiguredInitialTaxPlaceholders_,
   checkSubZeroCashDips_,
   checkPendingYeJournals_,
+  checkFixedDepreciationActuals_,
   deduplicateProactiveJobAlerts_,
 } from "./proactiveChecks.js";
 import { hasActiveCrmIntegration, isActiveClientRow, isPlaceholderInvoice, isPlaceholderExpense } from "../utils/helpers.js";
@@ -839,9 +840,8 @@ export async function preloadClientRelationalProactiveBundle(
       ? fetchAllPages_(() =>
         supabase
           .from("accounting_pl_lines")
-          .select("id, sort_order, sheet_row_num, account_name, raw_row")
+          .select("id, sort_order, sheet_row_num, source_tab, row_kind, account_name, monthly_amounts, raw_row")
           .eq("client_id", ctx.clientId)
-          .eq("source_tab", "PLFromApp")
           .order("sort_order", { ascending: true, nullsFirst: false })
           .order("sheet_row_num", { ascending: true })
           .order("id", { ascending: true })
@@ -1120,6 +1120,7 @@ export async function preloadClientRelationalProactiveBundle(
     }
     plFromAppColA = [];
     for (const row of plLinesRows || []) {
+      if ((row.source_tab || "PLFromApp") !== "PLFromApp") continue;
       const r0 = Number(row.sheet_row_num) - 1;
       if (!Number.isInteger(r0) || r0 < 0 || r0 >= 350) continue;
       while (plFromAppColA.length <= r0) plFromAppColA.push([]);
@@ -1155,6 +1156,9 @@ export async function preloadClientRelationalProactiveBundle(
     plCompQuarantineRows,
     plFromAppColA,
     plCompLoadFailed,
+    tenantKeyInfo: tkiLoaded,
+    connectorConfig: syncCfg,
+    accountingPlLines: plLinesRows || [],
   };
 }
 
@@ -1511,6 +1515,7 @@ export async function runRelationalProactiveChecksForClient(
     unconfTaxAlerts,
     subZeroCashAlerts,
     pendingYeJournalAlerts,
+    fixedDepActualsAlerts,
   ] = await Promise.all([
     checkAutoLogErrors_(clientName, masterSheetId, sharedData),
     checkAutoLogInfiniteLoops_(clientName, masterSheetId, sharedData),
@@ -1542,6 +1547,13 @@ export async function runRelationalProactiveChecksForClient(
     checkUnconfiguredInitialTaxPlaceholders_({ clientId: ctx?.clientId, clientName }),
     checkSubZeroCashDips_({ clientId: ctx?.clientId, clientName }),
     checkPendingYeJournals_({ clientId: ctx?.clientId, clientName }),
+    checkFixedDepreciationActuals_({
+      clientId: ctx?.clientId,
+      clientName,
+      tenantKeyInfo: relBundle.tenantKeyInfo,
+      connectorConfig: relBundle.connectorConfig,
+      plLinesOverride: relBundle.accountingPlLines,
+    }),
   ]);
 
   const rawStandardAlerts = [
@@ -1571,6 +1583,7 @@ export async function runRelationalProactiveChecksForClient(
     ...unconfTaxAlerts,
     ...subZeroCashAlerts,
     ...pendingYeJournalAlerts,
+    ...fixedDepActualsAlerts,
   ];
 
   // Precedence rules: uninvoiced_revenue > uninvoiced_new_job and under-invoiced revenue_mismatch for the same job
@@ -1748,6 +1761,7 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
     checkUnconfiguredInitialTaxPlaceholders_({ clientId: ctx?.clientId, clientName }),
     checkSubZeroCashDips_({ clientId: ctx?.clientId, clientName }),
     checkPendingYeJournals_({ clientId: ctx?.clientId, clientName }),
+    checkFixedDepreciationActuals_({ clientId: ctx?.clientId, clientName }),
   ]);
 
   const filtered = deduplicateProactiveJobAlerts_(results.flat());

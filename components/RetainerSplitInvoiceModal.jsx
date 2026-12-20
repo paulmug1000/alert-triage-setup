@@ -14,7 +14,8 @@ export default function RetainerSplitInvoiceModal({
   clientName,
   isAdmin: propIsAdmin,
   onClose,
-  onResolved
+  onResolved,
+  zIndex = 10065,
 }) {
   const { allClientsMap, user } = useAppGlobals();
   const isAdmin = propIsAdmin !== undefined
@@ -216,7 +217,7 @@ export default function RetainerSplitInvoiceModal({
         bottom: mobileViewport ? "auto" : 0,
         height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(0,0,0,0.5)",
-        zIndex: 1000,
+        zIndex,
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",

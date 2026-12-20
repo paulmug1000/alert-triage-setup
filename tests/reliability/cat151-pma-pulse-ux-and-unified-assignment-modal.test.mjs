@@ -757,3 +757,231 @@ test("Cat151.10: MonthlyContractorCostsGrid model, modal wiring, hygiene, and di
   assert.ok(dcApiSrc.includes(`p._schemaV === ${expectedSchemaV}`));
   assert.ok(portalIdxSrc.includes(`directCostsData._schemaV !== ${expectedSchemaV}`));
 });
+
+test("Cat151.11: Restored unified split workspace, curly-brace contractor parser, synthetic forecast placeholders, and use_up math", async () => {
+  const { parseOutgoingsBlocksLocal } = await import("../../services/portalDirectCostsService.js");
+
+  // 1. Canonical curly-brace OutgNotes parser (multi-block + placeholder + dates)
+  const noteStr =
+    "{App ID: PLACE-EXP-Apr-26-Acme-EST}{Amt: 1000}{Status: Placeholder}{Rec date: }{Pay date: }{Description: Placeholder entry - Acme}" +
+    "{App ID: BILL-123}{Amt: 450.50}{Status: Paid}{Rec date: 05/04/2026}{Pay date: 19/04/2026}{Description: Acme sprint}";
+  const parsed = parseOutgoingsBlocksLocal(noteStr);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].appId, "PLACE-EXP-Apr-26-Acme-EST");
+  assert.equal(parsed[0].amount, "1000");
+  assert.equal(parsed[0].status, "Placeholder");
+  assert.equal(parsed[1].appId, "BILL-123");
+  assert.equal(parsed[1].amount, "450.50");
+  assert.equal(parsed[1].recDate, "05/04/2026");
+  assert.equal(parsed[1].payDate, "19/04/2026");
+
+  // 2. Synthetic forecast placeholder detection & use_up partial vs full consumption
+  const noop = () => null;
+  const {
+    resolveEffectiveContractorMonthState,
+    executeMonthlyContractorBillPlacement,
+  } = loadJsxModule(path.join(ROOT, "components/outgoings/ContractorsRoleExtensions.jsx"), {
+    "../Spinner": noop,
+    "../../hooks/useModalEscape": { useModalEscape: noop, MODAL_ESCAPE_PRIORITY: { CONFIRM: 20 } },
+    "../../hooks/useMobileVisualViewport": { useMobileVisualViewport: () => null },
+    "../../utils/toastManager": { toast: { success: noop, error: noop } },
+  });
+
+  const cellOnlyContractor = {
+    outgoingItemUuid: "out-acme",
+    name: "Acme Design",
+    vat: "Yes",
+    amountsByYm: { "2026-04": 1000 },
+    blocksByYm: {},
+  };
+  const cellOnlyState = resolveEffectiveContractorMonthState(cellOnlyContractor, "2026-04", "Apr 26");
+  assert.equal(cellOnlyState.hasPlaceholder, true);
+  assert.equal(cellOnlyState.placeholderTotal, 1000);
+  assert.equal(cellOnlyState.effectiveBlocks.length, 1);
+
+  const gapContractor = {
+    outgoingItemUuid: "out-beta",
+    name: "Beta Dev",
+    vat: "No",
+    amountsByYm: { "2026-04": 1500 },
+    blocksByYm: {
+      "2026-04": [{ appId: "BILL-1", amount: "500", status: "Received", description: "Beta part 1" }],
+    },
+  };
+  const gapState = resolveEffectiveContractorMonthState(gapContractor, "2026-04", "Apr 26");
+  assert.equal(gapState.hasPlaceholder, true);
+  assert.equal(gapState.realBillsTotal, 500);
+  assert.equal(gapState.placeholderTotal, 1000);
+  assert.equal(gapState.currentMonthTotal, 1500);
+
+  // Capture fetch payloads for use_up partial (£700 vs £1,000 -> £300 left) & full (£1,200 vs £1,000 -> £0 placeholder left + £1,200 bill)
+  const capturedBodies = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, opts) => {
+    capturedBodies.push(JSON.parse(opts.body));
+    return { ok: true, json: async () => ({ success: true }) };
+  };
+  try {
+    await executeMonthlyContractorBillPlacement({
+      clientId: "cid-1",
+      clientName: "TestCo",
+      contractor: cellOnlyContractor,
+      periodYm: "2026-04",
+      existingBlocks: cellOnlyState.effectiveBlocks,
+      bills: [{ rawAppId: "BILL-700", netAmount: 700, status: "Received", supplier: "Acme Design", rawDescription: "Work" }],
+      mode: "use_up",
+    });
+    await executeMonthlyContractorBillPlacement({
+      clientId: "cid-1",
+      clientName: "TestCo",
+      contractor: cellOnlyContractor,
+      periodYm: "2026-04",
+      existingBlocks: cellOnlyState.effectiveBlocks,
+      bills: [{ rawAppId: "BILL-1200", netAmount: 1200, status: "Received", supplier: "Acme Design", rawDescription: "Full work" }],
+      mode: "use_up",
+    });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+  assert.equal(capturedBodies.length, 2);
+  const partialBlocks = capturedBodies[0].blocks;
+  assert.equal(partialBlocks.length, 2);
+  assert.equal(partialBlocks[0].amount, 300);
+  assert.equal(partialBlocks[1].amount, 700);
+  const overBlocks = capturedBodies[1].blocks;
+  assert.equal(overBlocks.length, 1);
+  assert.equal(overBlocks[0].appId, "BILL-1200");
+  assert.equal(overBlocks[0].amount, 1200);
+
+  // 3. Unified split workspace & rich job workspace wiring + mobile + hygiene checks
+  const unassignedSrc = readRel("components/inbox/UnassignedItemsModal.jsx");
+  const optionASrc = readRel("components/inbox/OptionAJobAssignModal.jsx");
+  assert.ok(unassignedSrc.includes("JobAssignmentWorkspace"), "UnassignedItemsModal must embed JobAssignmentWorkspace");
+  assert.ok(unassignedSrc.includes("resolveEffectiveContractorMonthState"), "UnassignedItemsModal must resolve synthetic contractor forecasts");
+  assert.ok(unassignedSrc.includes("useMobileVisualViewport") && unassignedSrc.includes("createPortal"), "UnassignedItemsModal must be mobile viewport aware and portaled");
+  assert.ok(unassignedSrc.includes("useState(true)"), "UnassignedItemsModal must show monthly costs grid by default on desktop");
+
+  assert.ok(optionASrc.includes("export function JobAssignmentWorkspace"), "OptionAJobAssignModal must export JobAssignmentWorkspace");
+  assert.ok(optionASrc.includes("groupAssignmentJobsForDisplay"), "JobAssignmentWorkspace must group variable retainer series");
+  assert.ok(optionASrc.includes("<PlaceInvoiceModal"), "JobAssignmentWorkspace must route invoice confirmation through PlaceInvoiceModal");
+  assert.ok(optionASrc.includes("<RetainerSplitInvoiceModal"), "JobAssignmentWorkspace must wire RetainerSplitInvoiceModal");
+  assert.ok(optionASrc.includes("<PmaJobModalHost"), "JobAssignmentWorkspace must wire Open job via PmaJobModalHost");
+  assert.ok(optionASrc.includes("Search pipeline"), "JobAssignmentWorkspace must expose Search pipeline checkbox");
+  assert.ok(!/Select item to place/.test(optionASrc), "JobAssignmentWorkspace must not render Select item to place dropdown");
+  assert.ok(optionASrc.includes('maxWidth: isMobile ? "100%" : "540px"'), "Expanded job slot list must constrain width on desktop");
+  assert.ok(optionASrc.includes("useMobileVisualViewport") && optionASrc.includes("createPortal"), "OptionAJobAssignModal must be mobile viewport aware and portaled");
+  assert.ok(!/backdropFilter/.test(optionASrc), "OptionAJobAssignModal must not use backdropFilter");
+  assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(optionASrc), "OptionAJobAssignModal must contain zero decorative emojis");
+  for (const tok of ["clientSheetId", "masterSheetId", "reconSheetId", "sheetRow", "colLetter"]) {
+    assert.ok(!optionASrc.includes(tok), `OptionAJobAssignModal must not contain forbidden token ${tok}`);
+  }
+});
+
+test("Cat151.12: Retainer monthly assignment metrics, open-only month pills, fixed table columns, live retainer save payload, and target month toggle", () => {
+  const noop = () => null;
+  const { getFixedRetainerPeriodRows, computeAssignmentEntryMetrics } = loadJsxModule(
+    path.join(ROOT, "components/inbox/OptionAJobAssignModal.jsx"),
+    {
+      "../Spinner": noop,
+      "../DeferredSearchInput": noop,
+      "../PlaceholderChoiceModal": noop,
+      "../PlaceInvoiceModal": noop,
+      "../RetainerSplitInvoiceModal": noop,
+      "../jobs/PmaJobModalHost": noop,
+      "../portal/PortalInvoiceDetailModal": noop,
+      "../portal/PortalDirectCostDetailModal": noop,
+      "../PlaceholderPill": { isAutoPlaceholder: (r) => /^PLACE-/i.test(String(r || "")) },
+      "../../hooks/useModalEscape": { useModalEscape: noop, MODAL_ESCAPE_PRIORITY: { MODAL: 10, CONFIRM: 20 } },
+      "../../hooks/useMobileVisualViewport": { useMobileVisualViewport: () => null, scrollFieldIntoViewOnMobile: noop },
+      "../../hooks/useAppGlobals": { useOptionalAppGlobals: () => null },
+      "../../contexts/TriageContext": { useTriage: () => null },
+      "../../hooks/useAuth": { useAuth: () => ({ user: null }) },
+      "../../utils/toastManager": { toast: { success: noop, error: noop } },
+    }
+  );
+
+  // Build an Italia Conti-style fixed retainer: parent row 10 + 10 invoiced child rows (Feb–Nov) + 1 uninvoiced Dec-26 child row
+  const childRowNumbers = [];
+  const invoices = [];
+  for (let i = 0; i < 11; i++) {
+    const rn = 11 + i;
+    childRowNumbers.push(rn);
+    const mo = String(2 + i).padStart(2, "0");
+    const isOpenDec = i === 10;
+    invoices.push({
+      num: i + 1,
+      ref: isOpenDec ? "" : `480${i}-1`,
+      amount: "1100",
+      status: isOpenDec ? "" : "Paid",
+      sendDate: `2026-${mo}-28`,
+      days: "30",
+      isChild: true,
+      childRowNum: rn,
+    });
+  }
+
+  const italiaExtended = {
+    id: "confirmed-10",
+    rowNumber: 10,
+    type: "Confirmed",
+    client: "Italia Conti",
+    jobName: "Retainer",
+    projectRetainer: "Retainer",
+    revenue: "1100",
+    directCosts: "0",
+    startDate: "2026-02-01",
+    endDate: "2026-12-31",
+    childRowNumbers,
+    invoices,
+    directExpenses: [],
+  };
+
+  const periodRows = getFixedRetainerPeriodRows(italiaExtended, "invoice", ",");
+  assert.equal(periodRows.length, 11, "Master parent row with no slots must be excluded from fixed retainer period rows");
+  assert.equal(periodRows[0].monthLabel, "Feb-26");
+  assert.equal(periodRows[10].monthLabel, "Dec-26");
+
+  const extendedMetrics = computeAssignmentEntryMetrics("invoice", italiaExtended, new Set(["2026-12"]), ",");
+  assert.equal(extendedMetrics.isRecurringMonthly, true);
+  assert.equal(extendedMetrics.focusMonthLabel, "Dec-26");
+  assert.equal(extendedMetrics.limitAmount, 1100);
+  assert.equal(extendedMetrics.committedAmount, 0);
+  assert.equal(extendedMetrics.remainingAmount, 1100);
+  assert.equal(extendedMetrics.openPeriodRows.length, 1);
+  assert.equal(extendedMetrics.openPeriodRows[0].monthLabel, "Dec-26");
+
+  // All 10 months invoiced (Feb–Nov) -> shows Nov-26 with £1,100 invoiced, £0 remaining
+  const italiaFull = {
+    ...italiaExtended,
+    endDate: "2026-11-30",
+    childRowNumbers: childRowNumbers.slice(0, 10),
+    invoices: invoices.slice(0, 10),
+  };
+  const fullMetrics = computeAssignmentEntryMetrics("invoice", italiaFull, null, ",");
+  assert.equal(fullMetrics.focusMonthLabel, "Nov-26");
+  assert.equal(fullMetrics.limitAmount, 1100);
+  assert.equal(fullMetrics.committedAmount, 1100);
+  assert.equal(fullMetrics.remainingAmount, 0);
+  assert.equal(fullMetrics.openPeriodRows.length, 0);
+
+  // Source guards for fixed table layout, open-only month pills, Target month conditional rendering, and post-schedule save-job payloads
+  const optionASrc = readRel("components/inbox/OptionAJobAssignModal.jsx");
+  assert.ok(optionASrc.includes('tableLayout: "fixed"') && optionASrc.includes("<colgroup>"), "OptionAJobAssignModal table must use fixed layout + colgroup");
+  assert.ok(optionASrc.includes('scrollbarGutter: "stable"'), "OptionAJobAssignModal scroll container must reserve stable scrollbar gutter");
+  assert.ok(optionASrc.includes("openRetainerRows.length > 1"), "Choose retainer month must only render when 2+ open months remain");
+
+  const unassignedSrc = readRel("components/inbox/UnassignedItemsModal.jsx");
+  const targetCondIdx = unassignedSrc.indexOf("{!showMonthlyCostsGrid && (");
+  const toggleBtnIdx = unassignedSrc.indexOf('data-testid="toggle-view-monthly-costs"');
+  assert.ok(targetCondIdx !== -1 && toggleBtnIdx !== -1 && targetCondIdx < toggleBtnIdx, "Target month selector must render only when !showMonthlyCostsGrid, immediately before View monthly costs button");
+
+  const relSaveSrc = readRel("services/relationalPortalJobsService.js");
+  assert.ok(relSaveSrc.includes("postScheduleInvoices") && relSaveSrc.includes("of_which_recharged"), "savePortalJobDirect must return fresh post-schedule invoices after retainer end date change");
+  const apiSaveSrc = readRel("pages/api/portal/save-job.js");
+  assert.ok(apiSaveSrc.includes("responseInvoices") && apiSaveSrc.includes("didPortalRetainerEndChange"), "save-job.js must update responseInvoices when extending or trimming a retainer");
+
+  const invViewHookSrc = readRel("hooks/useInvoices.js");
+  assert.ok(invViewHookSrc.includes("effectiveBypass = Boolean(bypassCache || cached?.isStale)"), "useInvoices must bypass server cache when client cache entry is stale");
+  const invViewSrc = readRel("components/InvoicesView.jsx");
+  assert.ok(invViewSrc.includes("subscribeClientDataChanged"), "InvoicesView must subscribe to cross-view client data changes");
+});

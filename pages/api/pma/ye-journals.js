@@ -32,6 +32,7 @@ import {
   getClientYeJournalsOverview,
   applyYeJournalDecisionsAndResyncClient,
   saveAndApplyClientDepreciationTreatment,
+  switchClientFyDepreciationToAsIs,
 } from "../../../services/yeJournalTreatmentsService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
@@ -117,7 +118,17 @@ export default async function handler(req, res) {
       action = "",
       decisions = [],
       depreciationTreatment = null,
+      openedFromAlert = false,
+      originAlertKey = "",
+      sessionId = "",
     } = req.body || {};
+
+    const alertAckMeta = {
+      openedFromAlert: Boolean(openedFromAlert),
+      originAlertKey: String(originAlertKey || "").trim().slice(0, 500),
+      sessionId: String(sessionId || "").trim().slice(0, 120),
+      sessionUser,
+    };
 
     try {
       if (action === "save_journal_treatments") {
@@ -133,6 +144,7 @@ export default async function handler(req, res) {
             ? depreciationTreatment
             : null,
           userEmail: sessionUser.email || "",
+          ...alertAckMeta,
         });
         return res.status(200).json(result);
       }
@@ -145,6 +157,24 @@ export default async function handler(req, res) {
           });
         }
         const result = await saveAndApplyClientDepreciationTreatment(sbCtx, depreciationTreatment, {
+          userEmail: sessionUser.email || "",
+          ...alertAckMeta,
+        });
+        return res.status(200).json(result);
+      }
+
+      if (action === "switch_fy_depreciation_to_as_is") {
+        const fyStartYm = String(req.body?.fyStartYm || "").trim();
+        if (fyStartYm && !/^\d{4}-\d{2}$/.test(fyStartYm)) {
+          return res.status(400).json({
+            success: false,
+            error: "fyStartYm must be formatted as YYYY-MM.",
+          });
+        }
+        const includeFutureFys = req.body?.includeFutureFys !== false;
+        const result = await switchClientFyDepreciationToAsIs(sbCtx, {
+          fyStartYm,
+          includeFutureFys,
           userEmail: sessionUser.email || "",
         });
         return res.status(200).json(result);

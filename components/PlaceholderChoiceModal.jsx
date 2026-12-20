@@ -1,6 +1,8 @@
 import React from "react";
+import { createPortal } from "react-dom";
 import { formatCurrency } from "../utils/helpers";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
+import { useMobileVisualViewport } from "../hooks/useMobileVisualViewport";
 
 export default function PlaceholderChoiceModal({
   isOpen,
@@ -20,6 +22,7 @@ export default function PlaceholderChoiceModal({
   useModalEscape(Boolean(isOpen && job && itemList.length > 0), onClose, {
     priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
   });
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen && job && itemList.length > 0));
 
   if (!isOpen || !job || itemList.length === 0) return null;
 
@@ -37,18 +40,21 @@ export default function PlaceholderChoiceModal({
       : (primaryItem.description || (primaryItem.transactionId ? `#${primaryItem.transactionId}` : "Expense"));
   const itemAmt = formatCurrency(isMulti ? totalAmount : primaryItem.amount);
 
-  return (
+  const modalContent = (
     <div
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.6)",
-        backdropFilter: "blur(2px)",
         zIndex: 10080,
         display: "flex",
-        alignItems: "flex-start",
+        alignItems: mobileViewport ? "flex-end" : "center",
         justifyContent: "center",
-        padding: "16px",
+        padding: mobileViewport ? "8px" : "16px",
         overflowY: "auto",
         boxSizing: "border-box",
       }}
@@ -59,11 +65,11 @@ export default function PlaceholderChoiceModal({
       <div
         style={{
           background: "#ffffff",
-          borderRadius: "12px",
-          width: "min(94vw, 480px)",
-          maxHeight: "calc(100dvh - 32px)",
+          borderRadius: mobileViewport ? "14px" : "12px",
+          width: mobileViewport ? "100%" : "min(94vw, 480px)",
+          maxHeight: mobileViewport ? "94%" : "calc(100dvh - 32px)",
           overflowY: "auto",
-          margin: "auto 0",
+          margin: mobileViewport ? 0 : "auto 0",
           boxShadow: "0 20px 40px rgba(0,0,0,0.2)",
           border: "1px solid #e2e8f0",
           display: "flex",
@@ -248,4 +254,9 @@ export default function PlaceholderChoiceModal({
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined" && document.body) {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

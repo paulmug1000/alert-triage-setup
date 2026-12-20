@@ -57,6 +57,7 @@ import { loadRelationalFinancialGrids } from "./relationalFinancialViewHelper.js
 import { isDirectRelationalWriteEnabled, saveCashBatchDirect } from "./relationalWorkspaceService.js";
 import { syncEomCachedBankAccountsForClient } from "./eomToolsCore.js";
 import { resolveOperatingCashAccounts } from "../utils/cashflowHorizonAndBasisHelper.js";
+import { enrichAccountingBankAccounts } from "./bankAccountsEnrichmentService.js";
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -790,15 +791,17 @@ export async function getSetupBankAccounts({ clientName, masterSheetId }) {
 
   const m2Balances = new Map(); // normalizedName or id -> number
   const m1Balances = new Map();
-  const m1TxnCounts = new Map(); // id or normalizedName -> count
+
+  const enrichPromise = enrichAccountingBankAccounts({
+    tool: auth.tool,
+    accessToken: auth.accessToken,
+    tenantId: auth.tenantId || "",
+    realmId: auth.realmId || "",
+    accounts: rawAccounts || [],
+    now,
+  }).catch(() => null);
 
   if (auth.tool === "Xero") {
-    const headers = {
-      Authorization: `Bearer ${auth.accessToken}`,
-      "xero-tenant-id": auth.tenantId,
-      Accept: "application/json",
-    };
-
     const [repM2, repM1] = await Promise.all([
       fetchXeroBankSummaryReport({
         accessToken: auth.accessToken,
@@ -824,67 +827,6 @@ export async function getSetupBankAccounts({ clientName, masterSheetId }) {
     };
     recordBalances(repM2, m2Balances);
     recordBalances(repM1, m1Balances);
-
-    // Count past calendar month transactions across BankTransactions, Payments, and BankTransfers
-    const m1StartY = m1Date.getFullYear();
-    const m1StartM = m1Date.getMonth() + 1;
-    const m1EndD = new Date(m1StartY, m1StartM, 0).getDate();
-    const whereClause = `Date>=DateTime(${m1StartY},${m1StartM},1)&&Date<=DateTime(${m1StartY},${m1StartM},${m1EndD})`;
-
-    const fetchXeroPagedCount = async (endpoint, arrKey) => {
-      const all = [];
-      for (let page = 1; page <= 10; page++) {
-        if (page > 1) await new Promise((r) => setTimeout(r, 200));
-        let res = null;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          res = await fetch(
-            `https://api.xero.com/api.xro/2.0/${endpoint}?where=${encodeURIComponent(whereClause)}&page=${page}`,
-            { headers, redirect: "manual" }
-          ).catch(() => null);
-          if (res?.status === 429) {
-            await new Promise((r) => setTimeout(r, 2000));
-            continue;
-          }
-          break;
-        }
-        if (!res?.ok) break;
-        const j = await res.json().catch(() => null);
-        const rows = j?.[arrKey] || [];
-        all.push(...rows);
-        if (rows.length < 100) break;
-      }
-      return all;
-    };
-
-    const [m1BankTxns, m1Payments, m1Transfers] = await Promise.all([
-      fetchXeroPagedCount("BankTransactions", "BankTransactions"),
-      fetchXeroPagedCount("Payments", "Payments"),
-      fetchXeroPagedCount("BankTransfers", "BankTransfers"),
-    ]);
-
-    const incCount = (id, name) => {
-      if (id) {
-        const k = String(id).toLowerCase();
-        m1TxnCounts.set(k, (m1TxnCounts.get(k) || 0) + 1);
-      }
-      if (name) {
-        const nk = normalizeStr(name);
-        m1TxnCounts.set(nk, (m1TxnCounts.get(nk) || 0) + 1);
-      }
-    };
-
-    for (const bt of m1BankTxns) {
-      if (String(bt.Status || "").toUpperCase() === "DELETED") continue;
-      incCount(bt.BankAccount?.AccountID, bt.BankAccount?.Name);
-    }
-    for (const p of m1Payments) {
-      if (String(p.Status || "").toUpperCase() === "DELETED") continue;
-      incCount(p.Account?.AccountID, p.Account?.Name);
-    }
-    for (const tr of m1Transfers) {
-      incCount(tr.FromBankAccount?.AccountID, tr.FromBankAccount?.Name);
-      incCount(tr.ToBankAccount?.AccountID, tr.ToBankAccount?.Name);
-    }
   } else if (auth.tool === "QuickBooks") {
     const safeRealmId = assertValidQBRealmId(auth.realmId);
     const qbFetchBs = async (bounds) => {
@@ -911,39 +853,12 @@ export async function getSetupBankAccounts({ clientName, masterSheetId }) {
       if (a.accountId) m1Balances.set(String(a.accountId).toLowerCase(), round2(a.closingXeroBalance));
       if (a.accountName) m1Balances.set(normalizeStr(a.accountName), round2(a.closingXeroBalance));
     });
-
-    // Count past-month Purchases + Deposits per AccountRef in QuickBooks
-    const qbQuery = async (sql) => {
-      const u = `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/query?query=${encodeURIComponent(sql)}&minorversion=73`;
-      const r = await fetchQuickBooksWithRetry_(
-        u,
-        {
-          method: "GET",
-          headers: { Authorization: `Bearer ${auth.accessToken}`, Accept: "application/json" },
-        },
-        { label: "QB CashOpening TxnCount", maxRetries: 2 }
-      ).catch(() => null);
-      return r?.ok ? (r.json || null) : null;
-    };
-    const [purchJ, depJ] = await Promise.all([
-      qbQuery(`SELECT AccountRef FROM Purchase WHERE TxnDate >= '${m1Bounds.fromDate}' AND TxnDate <= '${m1Bounds.toDate}' MAXRESULTS 1000`),
-      qbQuery(`SELECT DepositToAccountRef FROM Deposit WHERE TxnDate >= '${m1Bounds.fromDate}' AND TxnDate <= '${m1Bounds.toDate}' MAXRESULTS 1000`),
-    ]);
-    for (const p of purchJ?.QueryResponse?.Purchase || []) {
-      const aid = p.AccountRef?.value;
-      const aname = p.AccountRef?.name;
-      if (aid) m1TxnCounts.set(String(aid).toLowerCase(), (m1TxnCounts.get(String(aid).toLowerCase()) || 0) + 1);
-      if (aname) m1TxnCounts.set(normalizeStr(aname), (m1TxnCounts.get(normalizeStr(aname)) || 0) + 1);
-    }
-    for (const d of depJ?.QueryResponse?.Deposit || []) {
-      const aid = d.DepositToAccountRef?.value;
-      const aname = d.DepositToAccountRef?.name;
-      if (aid) m1TxnCounts.set(String(aid).toLowerCase(), (m1TxnCounts.get(String(aid).toLowerCase()) || 0) + 1);
-      if (aname) m1TxnCounts.set(normalizeStr(aname), (m1TxnCounts.get(normalizeStr(aname)) || 0) + 1);
-    }
   }
 
-  const enrichedAccounts = (rawAccounts || []).map((acc) => {
+  const enrichedMeta = await enrichPromise;
+  const enrichedSource = Array.isArray(enrichedMeta?.accounts) ? enrichedMeta.accounts : (rawAccounts || []);
+
+  const enrichedAccounts = enrichedSource.map((acc) => {
     const idKey = String(acc.id || "").toLowerCase();
     const nameKey = normalizeStr(acc.name);
     const closingPrev2 =
@@ -953,14 +868,21 @@ export async function getSetupBankAccounts({ clientName, masterSheetId }) {
       (idKey && m1Balances.has(idKey) ? m1Balances.get(idKey) : undefined) ??
       (nameKey && m1Balances.has(nameKey) ? m1Balances.get(nameKey) : 0);
     const lastMonthTxnCount =
-      (idKey && m1TxnCounts.has(idKey) ? m1TxnCounts.get(idKey) : undefined) ??
-      (nameKey && m1TxnCounts.has(nameKey) ? m1TxnCounts.get(nameKey) : 0);
+      typeof acc.lastMonthTxnCount === "number" && Number.isFinite(acc.lastMonthTxnCount)
+        ? acc.lastMonthTxnCount
+        : 0;
 
     return {
       ...acc,
       closingPrev2: round2(closingPrev2),
       closingPrev1: round2(closingPrev1),
+      currentBalance:
+        typeof acc.currentBalance === "number" && Number.isFinite(acc.currentBalance)
+          ? round2(acc.currentBalance)
+          : null,
+      balanceSource: acc.balanceSource || "",
       lastMonthTxnCount,
+      lastMonthTxnCountCapped: Boolean(acc.lastMonthTxnCountCapped),
     };
   });
 

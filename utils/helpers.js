@@ -810,6 +810,7 @@ export const PROACTIVE_TYPE_LABELS = {
   retroactive_outgoings_update: "Retroactive P&L outgoings update",
   unmapped_pl_category: "Unmapped P&L category",
   ye_journal_review: "Year-end journal review",
+  fixed_depreciation_actuals_detected: "Actual depreciation vs fixed monthly setting",
   part_paid_balance: "Part-paid balance",
   salary_forecast_in_actual_month: "Payroll forecast in actual month",
   external_sheet_sync_error: "External Google Sheet sync error",
@@ -2673,6 +2674,11 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
       return m.monthLabel
         ? `Manual journal held for review (${m.monthLabel})`
         : "Manual journal held for review";
+    case "fixed_depreciation_actuals_detected": {
+      const tool = m.accountingTool || "accounting";
+      const cnt = Number(m.consecutiveMonths) || 2;
+      return `Actual monthly depreciation recorded in ${tool} (${cnt} consecutive months) while fixed monthly setting is active`;
+    }
     case "unmapped_pl_category": {
       const catName = getCleanPLCategoryName(alert);
       return catName && catName !== "Unknown Category"
@@ -6298,6 +6304,7 @@ const FINANCIAL_CHECK_ALERT_TYPES = new Set([
   "salary_forecast_in_actual_month",
   "stale_unrecon_gap",
   "stale_cash_recon_carryover",
+  "fixed_depreciation_actuals_detected",
   "pipeline_confirmed_overlap",
   "unallocated_credit_note",
   "crm_override_conflict",

@@ -48,6 +48,8 @@ import {
   doesContractorMatchSelectedBills,
   checkVendorMismatchForPlacement,
   executeMonthlyContractorBillPlacement,
+  resolveEffectiveContractorMonthState,
+  normalizeMonthlyContractorsList,
   VendorMismatchConfirmModal,
   ContractorPlaceholderReplaceModal,
   MakingUpCosAdminBar,
@@ -3021,25 +3023,49 @@ export default function PortalOutgoingsView({
 
   const checkPlaceholderAndExecutePlacement = useCallback(
     ({ contractor, periodYm, monthLabel, existingBlocks, bills }) => {
-      const isComm = (b) => String(b?.appId || "").trim().toUpperCase().startsWith("PLACE-COMM-");
-      const phBlocks = (existingBlocks || []).filter(
-        (b) => b && !isComm(b) && isPlaceholderExpense(b?.appId, b?.description, b?.status)
+      let explicitAmount = null;
+      const monthYmsMap = outgoingsData?.monthYms || {};
+      for (const yrStr of Object.keys(monthYmsMap)) {
+        const yms = Array.isArray(monthYmsMap[yrStr]) ? monthYmsMap[yrStr] : [];
+        const idx = yms.indexOf(periodYm);
+        if (idx >= 0) {
+          const yrNum = Number(yrStr);
+          const rawVal = contractor?.rawAllocations?.[yrNum]?.[idx] ?? contractor?.allocations?.[yrNum]?.[idx];
+          if (rawVal !== undefined && rawVal !== null && rawVal !== "") {
+            explicitAmount = rawVal;
+          }
+          break;
+        }
+      }
+      const monthState = resolveEffectiveContractorMonthState(
+        contractor,
+        periodYm,
+        monthLabel,
+        thousandsSeparator,
+        existingBlocks || [],
+        explicitAmount
       );
-      const placeholderTotal = phBlocks.reduce((s, b) => s + (parseMoney(b?.amount, thousandsSeparator) || 0), 0);
-      if (phBlocks.length > 0 || placeholderTotal > 0.004) {
+      if (monthState.hasPlaceholder) {
         setContractorReplacePrompt({
           contractor,
           periodYm,
           monthLabel,
-          existingBlocks: existingBlocks || [],
+          existingBlocks: monthState.effectiveBlocks,
           bills,
-          placeholderTotal,
+          placeholderTotal: monthState.placeholderTotal,
         });
         return;
       }
-      executePlacementWithMode({ contractor, periodYm, monthLabel, existingBlocks, bills, mode: "add" });
+      executePlacementWithMode({
+        contractor,
+        periodYm,
+        monthLabel,
+        existingBlocks: monthState.effectiveBlocks,
+        bills,
+        mode: "add",
+      });
     },
-    [thousandsSeparator, executePlacementWithMode]
+    [outgoingsData?.monthYms, thousandsSeparator, executePlacementWithMode]
   );
 
   const initiateMonthlyCellPlacement = useCallback(
@@ -7108,8 +7134,15 @@ export default function PortalOutgoingsView({
                   domain="contractors"
                   items={unassignedContractorBills}
                   jobsById={directCostsJobsById}
-                  monthlyContractors={directCostsData?.monthlyContractors || itemsList.filter((c) => !isContractorCategoryHeader(c))}
+                  allItemsById={allDirectCostsById}
+                  monthlyContractors={normalizeMonthlyContractorsList(
+                    directCostsData?.monthlyContractors || itemsList.filter((c) => !isContractorCategoryHeader(c)),
+                    outgoingsData,
+                    thousandsSeparator
+                  )}
                   availableContractorMonths={directCostsData?.availableContractorMonths || availableContractorMonthsForModal}
+                  crmTool={directCostsData?.crmTool || "None"}
+                  crmDrives={directCostsData?.crmDrives || "NA"}
                   clientId={clientId}
                   clientName={clientName}
                   currencySymbol={currencySymbol}
@@ -7738,20 +7771,27 @@ export default function PortalOutgoingsView({
           itemType="directCost"
           items={jobAssignModalState.items}
           jobsById={directCostsJobsById}
-          initialTargetJob={jobAssignModalState.initialTargetJob || null}
+          allItemsById={allDirectCostsById}
+          preselectedJob={jobAssignModalState.initialTargetJob || null}
+          crmTool={directCostsData?.crmTool || "None"}
+          crmDrives={directCostsData?.crmDrives || "NA"}
           clientId={clientId}
           clientName={clientName}
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
           isSysAdmin={isSysAdmin}
           onClose={() => setJobAssignModalState(null)}
-          onSuccess={async (assignedIds) => {
+          onAssigned={async () => {
+            const assignedIds = (jobAssignModalState.items || []).map((it) => it.id).filter(Boolean);
             setSelectedContractorBillKeys((prev) => {
               const next = new Set(prev);
-              for (const id of assignedIds || []) next.delete(id);
+              for (const id of assignedIds) next.delete(id);
               return next;
             });
             setJobAssignModalState(null);
+            await Promise.all([onRefresh?.(), onRefreshDirectCosts?.()]);
+          }}
+          onMutated={async () => {
             await Promise.all([onRefresh?.(), onRefreshDirectCosts?.()]);
           }}
         />
@@ -7763,7 +7803,11 @@ export default function PortalOutgoingsView({
           item={trayDetailItem}
           allItemsById={allDirectCostsById}
           jobsById={directCostsJobsById}
-          monthlyContractors={directCostsData?.monthlyContractors || itemsList.filter((c) => !isContractorCategoryHeader(c))}
+          monthlyContractors={normalizeMonthlyContractorsList(
+            directCostsData?.monthlyContractors || itemsList.filter((c) => !isContractorCategoryHeader(c)),
+            outgoingsData,
+            thousandsSeparator
+          )}
           availableContractorMonths={directCostsData?.availableContractorMonths || availableContractorMonthsForModal}
           directCostsMode={directCostsData?.directCostsMode || "Contractors"}
           clientId={clientId}

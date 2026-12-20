@@ -12,6 +12,7 @@ import UnallocatedCreditNoteCard from "./alerts/UnallocatedCreditNoteCard";
 import UnlinkedCommissionPayeeCard from "./alerts/UnlinkedCommissionPayeeCard";
 import PayableCommissionAlertCard from "./alerts/PayableCommissionAlertCard";
 import StaleCarryoverAlertCard from "./cash/StaleCarryoverAlertCard";
+import FixedDepreciationActualsAlertCard from "./expenses/FixedDepreciationActualsAlertCard";
 import { useAuth } from "../hooks/useAuth";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { ToastBottomOffsetReserve } from "./ToastHost";
@@ -1492,8 +1493,9 @@ export default function NonAdminAlertListView({
                                         clientId: alert.metadata?.clientId || selectedClient?.clientId || "",
                                         clientName: alert.clientName || selectedClient?.clientName || "",
                                         focusPeriodYm: ymMatch ? ymMatch[1] : "",
-                                        alertKey: "",
-                                        rowIndex: null,
+                                        alertKey: alert.alertKey || "",
+                                        rowIndex: alert.rowIndex ?? null,
+                                        openedFromAlert: true,
                                       })}
                                       style={{
                                         padding: "5px 10px",
@@ -1527,6 +1529,7 @@ export default function NonAdminAlertListView({
                                   focusPeriodYm: alert.metadata?.periodYm || "",
                                   alertKey: alert.alertKey || "",
                                   rowIndex: alert.rowIndex ?? null,
+                                  openedFromAlert: true,
                                 })}
                                 style={{
                                   padding: "6px 12px",
@@ -1544,6 +1547,39 @@ export default function NonAdminAlertListView({
                             </div>
                           </div>
                         )}
+
+                        {alert.alertType === "fixed_depreciation_actuals_detected" && (() => {
+                          const cName = alert.clientName || selectedClient?.clientName || "";
+                          const cInfo = getClientInfoForAlert(alert, cName);
+                          const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                          return (
+                            <FixedDepreciationActualsAlertCard
+                              alert={alert}
+                              user={user}
+                              clientId={tClientId}
+                              clientName={cName}
+                              onOpenDepreciationSettings={
+                                typeof onReviewYeJournals === "function"
+                                  ? () => onReviewYeJournals({
+                                      clientId: tClientId,
+                                      clientName: cName,
+                                      initialTab: "depreciation",
+                                      alertKey: alert.alertKey || "",
+                                      rowIndex: alert.rowIndex ?? null,
+                                      openedFromAlert: true,
+                                    })
+                                  : undefined
+                              }
+                              onResolved={() => {
+                                if (typeof onRemoveResolvedProactiveAlert === "function") {
+                                  onRemoveResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
+                                } else if (typeof acknowledgeProactiveAlert === "function") {
+                                  acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex);
+                                }
+                              }}
+                            />
+                          );
+                        })()}
 
                         {alert.alertType === "unmapped_pl_category" && (() => {
                           const catName = alert.metadata?.categoryName || alert.metadata?.cleanName || alert.heading;

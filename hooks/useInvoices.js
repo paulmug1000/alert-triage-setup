@@ -237,8 +237,8 @@ export function useInvoices(assignedAppIds, initialClient = null) {
     const reqId = ++latestPortalInvoicesReqIdRef.current;
     const cacheKey = "portal_invoices";
 
+    const cached = getCachedClientData(cid, cacheKey);
     if (!bypassCache && !silent) {
-      const cached = getCachedClientData(cid, cacheKey);
       if (cached?.data?._schemaV === 6 && Array.isArray(cached.data.invoices)) {
         setPortalInvoicesData(cached.data);
         setPortalInvoicesError(null);
@@ -253,9 +253,10 @@ export function useInvoices(assignedAppIds, initialClient = null) {
       setPortalInvoicesError(null);
     }
 
+    const effectiveBypass = Boolean(bypassCache || cached?.isStale);
     const fetchEpoch = typeof getCacheEpoch === "function" ? getCacheEpoch() : null;
     try {
-      const url = `/api/portal/invoices?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client?.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/invoices?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client?.clientName || "")}${effectiveBypass ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
       const res = await fetch(url);
       let data = null;
       try {

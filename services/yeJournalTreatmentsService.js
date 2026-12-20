@@ -33,14 +33,17 @@ import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { saveConnectorConfigPatch } from "./nativeConnectorUtils.js";
 import { fetchTargetedBoundaryManualJournals } from "./nativeAccountingPullService.js";
 import { invalidateClientActivityCache } from "./activityService.js";
+import { invalidatePmaClientCache } from "./cacheService.js";
 import { invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons } from "./nativeMasterComparisonService.js";
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
 import { scheduleOutboundSheetBridgeSync } from "./clientSheetBridgeService.js";
 import {
   buildDepreciationFyList,
+  computeDepreciationConfigAfterSwitchingFyToAsIs,
   formatFyRangeLabel,
   normalizeDepreciationTreatmentConfig,
   parseFyStartMonth1,
+  parseFyStartYm,
   patchPlCompSeedWithDepreciationConfig,
   resolveMonthlyDepreciationForYm,
   addMonthsToYm,
@@ -100,22 +103,91 @@ function buildNormSet_(arr) {
   return set;
 }
 
+const BALANCE_SHEET_CONTROL_RE = /\b(accumulated\s+depreciation|brought\s+forward|additions\s+at\s+cost|depreciation\s+charge\s+for\s+year|charge\s+for\s+year|vat\s+control|vat\s+suspense|paye\s+control|paye\/nic|net\s+pay\s+control|wages\s+and\s+salaries\s+control|payroll\s+liabilit|corporation\s+tax\s+payable|director'?s?\s+(?:current|loan)\s+account|retained\s+earnings|share\s+capital|cash\s+on\s+hand)\b/i;
+const BALANCE_SHEET_EXACT_RE = /^(creditors|debtors|prepayments|accruals|trade\s+creditors|trade\s+debtors|accounts\s+payable|accounts\s+receivable|other\s+loans)$/i;
+const HARD_FIXED_ASSET_DEP_RE = /\b(accumulated\s+depreciation|charge\s+for\s+year)\b/i;
+
+function splitAccountSegments_(accountName) {
+  const fullNorm = normalizeYeAccountKey(accountName);
+  if (!fullNorm) return [];
+  const parts = fullNorm.split(":").map((s) => normalizeYeAccountKey(s)).filter(Boolean);
+  return [...new Set([fullNorm, ...parts])];
+}
+
 /**
- * Classifies a manual journal account name into its Pulse P&L bucket using
- * `tenant_key_info` mappings. Accounts handled outside P&L-synced Outgoings
- * (Revenue, Staff, Corp Tax, Contractors, Pass-through, Ignore) return `"other"`.
+ * Builds a normalized set of known P&L / Outgoings account names for a client
+ * so Balance Sheet / non-P&L journal lines are excluded from `overheads` fallback.
  */
-export function classifyJournalAccountBucket(accountName, tenantKeyInfo = null) {
-  const norm = normalizeYeAccountKey(accountName);
-  if (!norm) return "other";
+export function buildKnownPlAccountNamesSet({
+  plLines = [],
+  outgoingItems = [],
+  plFromAppGrid = null,
+  outgoingsValues = null,
+  tenantKeyInfo = null,
+} = {}) {
+  const set = new Set();
+  const addName = (raw) => {
+    const clean = String(raw || "").trim();
+    if (!clean) return;
+    for (const seg of splitAccountSegments_(clean)) set.add(seg);
+  };
+
+  for (const r of Array.isArray(plLines) ? plLines : []) {
+    if (!r || typeof r !== "object") continue;
+    const rk = String(r.row_kind || "account").trim().toLowerCase();
+    if (rk === "section" || rk === "total" || rk === "blank") continue;
+    addName(r.account_name);
+  }
+  if (Array.isArray(plFromAppGrid)) {
+    for (let i = 1; i < plFromAppGrid.length; i++) {
+      addName(plFromAppGrid[i]?.[0]);
+    }
+  }
+  for (const it of Array.isArray(outgoingItems) ? outgoingItems : []) {
+    addName(it?.name);
+  }
+  if (Array.isArray(outgoingsValues)) {
+    for (let i = 1; i < outgoingsValues.length; i++) {
+      const label = String(outgoingsValues[i]?.[0] || "").trim();
+      if (!label || /^(other expenses|total |transactions breakdown|recharged expenses)/i.test(label)) continue;
+      addName(label);
+    }
+  }
 
   const accMap =
     tenantKeyInfo?.accounting_category_mappings && typeof tenantKeyInfo.accounting_category_mappings === "object"
       ? tenantKeyInfo.accounting_category_mappings
       : {};
+  for (const bucket of ["depreciation", "otherCostOfSale", "nonOperatingIncome", "nonOperatingExpenses"]) {
+    for (const raw of Array.isArray(accMap[bucket]) ? accMap[bucket] : []) {
+      addName(raw);
+    }
+  }
+  return set;
+}
 
-  const depSet = buildNormSet_(accMap.depreciation);
-  if (depSet.has(norm) || norm.includes("depreciation")) return "depreciation";
+/**
+ * Classifies a manual journal account name into its Pulse P&L bucket using
+ * `tenant_key_info` mappings, Balance Sheet / Payroll control guards, and
+ * optional live/known P&L account flags. Accounts handled outside P&L-synced
+ * Outgoings (Revenue, Staff, Corp Tax, Contractors, Pass-through, Ignore,
+ * Balance Sheet control accounts) return `"other"`.
+ */
+export function classifyJournalAccountBucket(
+  accountName,
+  tenantKeyInfo = null,
+  { isPlAccount = null, isPlExpenseAccount = null, knownPlAccountNames = null } = {}
+) {
+  const fullNorm = normalizeYeAccountKey(accountName);
+  if (!fullNorm) return "other";
+  if (isPlAccount === false) return "other";
+
+  const segments = splitAccountSegments_(accountName);
+
+  const accMap =
+    tenantKeyInfo?.accounting_category_mappings && typeof tenantKeyInfo.accounting_category_mappings === "object"
+      ? tenantKeyInfo.accounting_category_mappings
+      : {};
 
   const otherSet = new Set([
     ...buildNormSet_(accMap.revenue),
@@ -126,11 +198,48 @@ export function classifyJournalAccountBucket(accountName, tenantKeyInfo = null) 
     ...buildNormSet_(tenantKeyInfo?.contractor_categories),
     ...buildNormSet_(tenantKeyInfo?.passthrough_categories),
   ]);
-  if (otherSet.has(norm)) return "other";
+  if (segments.some((s) => otherSet.has(s))) return "other";
 
-  if (buildNormSet_(accMap.otherCostOfSale).has(norm)) return "cos";
-  if (buildNormSet_(accMap.nonOperatingIncome).has(norm)) return "non_op_income";
-  if (buildNormSet_(accMap.nonOperatingExpenses).has(norm)) return "non_op_expense";
+  const depSet = buildNormSet_(accMap.depreciation);
+  if (segments.some((s) => depSet.has(s))) return "depreciation";
+
+  const cosSet = buildNormSet_(accMap.otherCostOfSale);
+  if (segments.some((s) => cosSet.has(s))) return "cos";
+
+  const nonOpIncSet = buildNormSet_(accMap.nonOperatingIncome);
+  if (segments.some((s) => nonOpIncSet.has(s))) return "non_op_income";
+
+  const nonOpExpSet = buildNormSet_(accMap.nonOperatingExpenses);
+  if (segments.some((s) => nonOpExpSet.has(s))) return "non_op_expense";
+
+  // Structural Balance Sheet & Payroll Control exclusion guard
+  const matchesBs =
+    BALANCE_SHEET_CONTROL_RE.test(String(accountName || "")) ||
+    BALANCE_SHEET_EXACT_RE.test(fullNorm);
+  if (matchesBs) {
+    const explicitlyInKnownPl =
+      knownPlAccountNames instanceof Set &&
+      knownPlAccountNames.size > 0 &&
+      segments.some((s) => knownPlAccountNames.has(s));
+    if (!explicitlyInKnownPl || HARD_FIXED_ASSET_DEP_RE.test(String(accountName || ""))) {
+      return "other";
+    }
+  }
+
+  if (isPlExpenseAccount === false) return "other";
+
+  if (
+    knownPlAccountNames instanceof Set &&
+    knownPlAccountNames.size > 0 &&
+    isPlAccount !== true &&
+    isPlExpenseAccount !== true
+  ) {
+    if (!segments.some((s) => knownPlAccountNames.has(s))) {
+      return "other";
+    }
+  }
+
+  if (/\bdepreciation\b/i.test(String(accountName || ""))) return "depreciation";
 
   return "overheads";
 }
@@ -307,18 +416,257 @@ export async function upsertClientYeJournalTreatments(
   return { persisted: validRows.length, mode: "connector_state" };
 }
 
+async function invalidateClientExpensesAndFinancialCaches_(ctx) {
+  if (!ctx) return;
+  invalidateTenantKeyInfoCache(ctx.clientName, ctx.clientId);
+  invalidateClientNativeMasterCompCache(ctx.clientName);
+  await Promise.all([
+    invalidatePmaClientCache(
+      ctx.clientSheetId || ctx.clientId,
+      ctx.masterSheetId || null,
+      ["outgoings", "expenses", "views", "cash", "nbtofind", "performance", "dashboard"]
+    ).catch(() => {}),
+    invalidateClientActivityCache(ctx.clientName).catch(() => {}),
+  ]);
+}
+
+/**
+ * Pure classifier determining whether a cached alert row or snapshot relates
+ * to actioned year-end / reversing journal periods and should be auto-acknowledged.
+ */
+export function shouldAutoAcknowledgeYeRelatedAlert(
+  alertRowOrSnapshot,
+  {
+    clientName = "",
+    actionedBoundaryYms = new Set(),
+    actionedAccountsByYm = null,
+    originAlertKey = "",
+    openedFromAlert = false,
+    allModalLinesActioned = false,
+  } = {}
+) {
+  if (!alertRowOrSnapshot || typeof alertRowOrSnapshot !== "object") return false;
+  let snap = {};
+  if (typeof alertRowOrSnapshot.data_snapshot === "string" && alertRowOrSnapshot.data_snapshot.trim()) {
+    try {
+      snap = JSON.parse(alertRowOrSnapshot.data_snapshot) || {};
+    } catch {
+      snap = {};
+    }
+  } else if (alertRowOrSnapshot.data_snapshot && typeof alertRowOrSnapshot.data_snapshot === "object") {
+    snap = alertRowOrSnapshot.data_snapshot;
+  } else {
+    snap = alertRowOrSnapshot;
+  }
+
+  const rowClient = String(alertRowOrSnapshot.client_name || snap.clientName || "").trim();
+  if (!clientName || !rowClient || rowClient.toLowerCase() !== String(clientName).trim().toLowerCase()) {
+    return false;
+  }
+
+  const alertType = String(alertRowOrSnapshot.alert_type || snap.alertType || "").trim();
+  const alertKey = String(snap.alertKey || alertRowOrSnapshot.alertKey || "").trim();
+  const ymSet = actionedBoundaryYms instanceof Set
+    ? actionedBoundaryYms
+    : new Set(Array.isArray(actionedBoundaryYms) ? actionedBoundaryYms : []);
+
+  // Case 1: `ye_journal_review` always resolves once all pending lines for that period are cleared
+  if (alertType === "ye_journal_review") {
+    const pYm = String(snap?.metadata?.periodYm || alertKey.split("|")[2] || "").trim();
+    return Boolean(pYm && ymSet.has(pYm));
+  }
+
+  // Case 2: sibling `retroactive_outgoings_update` / originating alert requires alert-modal completion
+  if (!openedFromAlert || !allModalLinesActioned) return false;
+  if (originAlertKey && alertKey && alertKey === originAlertKey) return true;
+
+  if (alertType === "retroactive_outgoings_update") {
+    const headerText = String(snap?.heading || snap?.title || alertRowOrSnapshot.alert_summary || alertKey || "");
+    const ymMatch = headerText.match(/\b(\d{4}-\d{2})\b/);
+    const ym = ymMatch ? ymMatch[1] : "";
+    if (!ym || !ymSet.has(ym)) return false;
+
+    const detailText = String(snap?.detail || snap?.metadata?.details || alertRowOrSnapshot.alert_summary || "");
+    if (/\b(manual\s+journal|journal\s*\/?\s*adjustment|ye\s+adjustment|year[- ]end|depreciation)\b/i.test(detailText)) {
+      return true;
+    }
+
+    const bulletMatches = [...detailText.matchAll(/^[ \t]*[•*-]\s+([^:\n]+):/gm)];
+    if (bulletMatches.length > 0 && actionedAccountsByYm instanceof Map && actionedAccountsByYm.has(ym)) {
+      const ymAccounts = actionedAccountsByYm.get(ym);
+      if (ymAccounts instanceof Set && ymAccounts.size > 0) {
+        const allBulletsActioned = bulletMatches.every((m) => ymAccounts.has(normalizeYeAccountKey(m[1])));
+        if (allBulletsActioned) return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+async function autoAcknowledgeRelatedYeAlertsInMemory_(
+  ctx,
+  {
+    actionedBoundaryYms = new Set(),
+    actionedAccountsByYm = null,
+    originAlertKey = "",
+    openedFromAlert = false,
+    allModalLinesActioned = false,
+    sessionId = "",
+    sessionUser = null,
+    supabase = null,
+  } = {}
+) {
+  const clientName = String(ctx?.clientName || "").trim();
+  if (!clientName) return [];
+  const sb = supabase || getSupabaseAdmin();
+  const matched = new Map();
+
+  if (sb) {
+    try {
+      const { data: rows } = await sb
+        .from("alert_memory")
+        .select("id, fingerprint_hash, alert_type, client_name, alert_summary, status, data_snapshot")
+        .eq("client_name", clientName)
+        .eq("status", "cached")
+        .in("alert_type", ["ye_journal_review", "retroactive_outgoings_update", "fixed_depreciation_actuals_detected"])
+        .limit(200);
+
+      for (const row of Array.isArray(rows) ? rows : []) {
+        if (
+          !shouldAutoAcknowledgeYeRelatedAlert(row, {
+            clientName,
+            actionedBoundaryYms,
+            actionedAccountsByYm,
+            originAlertKey,
+            openedFromAlert,
+            allModalLinesActioned,
+          })
+        ) {
+          continue;
+        }
+        let snap = {};
+        try {
+          snap = typeof row.data_snapshot === "string" ? JSON.parse(row.data_snapshot) : (row.data_snapshot || {});
+        } catch {
+          snap = {};
+        }
+        const aKey = String(snap?.alertKey || "").trim();
+        const aType = String(row.alert_type || snap?.alertType || "").trim();
+        if (aKey) {
+          matched.set(aKey, { alertKey: aKey, alertType: aType || aKey.split("|")[0] || "ye_journal_review" });
+        }
+      }
+    } catch (err) {
+      console.warn(`[yeJournalTreatments] Non-fatal alert lookup warning (${clientName}):`, err?.message || err);
+    }
+  }
+
+  if (openedFromAlert && allModalLinesActioned && originAlertKey && !matched.has(originAlertKey)) {
+    matched.set(originAlertKey, {
+      alertKey: originAlertKey,
+      alertType: originAlertKey.split("|")[0] || "ye_journal_review",
+    });
+  }
+
+  if (matched.size === 0) return [];
+
+  const resolvedKeys = [];
+  try {
+    const { resolveSingleProactiveAlertInMemoryAndCache } = await import("./alertState.js");
+    for (const item of matched.values()) {
+      await resolveSingleProactiveAlertInMemoryAndCache({
+        sheets: null,
+        clientName,
+        alertType: item.alertType,
+        alertKey: item.alertKey,
+        resolution: "Auto-acknowledged after actioning year-end journal lines",
+        sessionId,
+        sessionUser,
+        isSystemAuthorized: true,
+      });
+      resolvedKeys.push(item.alertKey);
+    }
+  } catch (err) {
+    console.warn(`[yeJournalTreatments] Non-fatal auto-ack warning (${clientName}):`, err?.message || err);
+  }
+  return [...new Set(resolvedKeys)];
+}
+
+/**
+ * Removes untouched bogus `pending` treatment records (Balance Sheet / non-P&L /
+ * pre-FY1 / already-synced lines) without ever touching user-decided rows.
+ */
+async function deleteBogusPendingYeTreatments_(ctx, bogusRows = [], { supabase = null } = {}) {
+  const clientId = String(ctx?.clientId || "").trim();
+  const safeRows = (Array.isArray(bogusRows) ? bogusRows : []).filter(
+    (r) => r && r.treatment === "pending" && !r.decided_by && !r.decided_at
+  );
+  if (!clientId || safeRows.length === 0) return { deleted: 0 };
+
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) return { deleted: 0 };
+
+  let deleted = 0;
+  const status = await checkYeJournalTreatmentsSchemaStatus(sb);
+  if (status.schemaReady) {
+    const ids = safeRows.map((r) => r.id).filter(Boolean);
+    if (ids.length > 0) {
+      const { error } = await sb
+        .from("pulse_ye_journal_treatments")
+        .delete()
+        .eq("client_id", clientId)
+        .eq("treatment", "pending")
+        .in("id", ids);
+      if (!error) deleted += ids.length;
+    }
+    const withoutIds = safeRows.filter((r) => !r.id && r.period_ym && r.line_key);
+    for (const r of withoutIds) {
+      const { error } = await sb
+        .from("pulse_ye_journal_treatments")
+        .delete()
+        .eq("client_id", clientId)
+        .eq("treatment", "pending")
+        .eq("period_ym", r.period_ym)
+        .eq("line_key", r.line_key);
+      if (!error) deleted++;
+    }
+  }
+
+  // Also clean pre-0059 fallback array if present
+  try {
+    const cfg = (await loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({}))) || {};
+    if (Array.isArray(cfg.ye_journal_treatments) && cfg.ye_journal_treatments.length > 0) {
+      const bogusKeys = new Set(safeRows.map((r) => `${r.period_ym}|${r.line_key}`));
+      const kept = cfg.ye_journal_treatments.filter((item) => {
+        if (!item) return false;
+        const isUntouchedPending = item.treatment === "pending" && !item.decided_by && !item.decided_at;
+        return !(isUntouchedPending && bogusKeys.has(`${item.period_ym}|${item.line_key}`));
+      });
+      if (kept.length !== cfg.ye_journal_treatments.length) {
+        await saveConnectorConfigPatch(ctx, { ye_journal_treatments: kept });
+      }
+    }
+  } catch {
+    // Non-fatal fallback cleanup
+  }
+
+  return { deleted };
+}
+
 /**
  * Sync-time discovery & auto-hold for Month 12 (`fy_end`) and Month 1 (`fy_start_reverse`)
  * manual journals.
  *
  * Rules:
  *   - Explicit existing treatment rows are preserved (amount/narration refreshed if changed).
+ *   - Untouched bogus `pending` rows (Balance Sheet / non-P&L / pre-FY1 / already-synced)
+ *     are automatically purged and excluded from `effectiveTreatments`.
  *   - Brand-new boundary manual journal lines NOT previously present in
- *     `existingOutgoingPeriodTxns` (and in an active P&L-synced bucket) are
- *     auto-held as `treatment = "pending"` and backed out of Pulse Outgoings.
- *   - Pre-existing legacy boundary manual journals already in
- *     `existingOutgoingPeriodTxns` before any decision record exists are NOT
- *     auto-mutated during background crons (they remain surfaced as `"unreviewed"` in PMA).
+ *     `existingOutgoingPeriodTxns` or `storedFingerprints` (and in an active P&L-synced bucket)
+ *     are auto-held as `treatment = "pending"` and backed out of Pulse Outgoings.
+ *   - Pre-existing legacy boundary manual journals already synced before any decision record
+ *     exists are NOT auto-mutated during background crons (they remain surfaced as `"unreviewed"` in PMA).
  */
 export async function reconcileBoundaryJournalsDuringOutgoingsSync({
   ctx,
@@ -326,10 +674,14 @@ export async function reconcileBoundaryJournalsDuringOutgoingsSync({
   existingOutgoingPeriodTxns = [],
   existingTreatments = [],
   tenantKeyInfo = null,
+  knownPlAccountNames = null,
+  storedFingerprints = null,
   isQbBreakdown = false,
   dryRun = false,
+  supabase = null,
 } = {}) {
   const fyStartMonth1 = parseFyStartMonth1(tenantKeyInfo?.fy_start_date);
+  const fy1StartYm = parseFyStartYm(tenantKeyInfo?.fy_start_date);
   const existingByKey = new Map();
   for (const t of Array.isArray(existingTreatments) ? existingTreatments : []) {
     if (t?.period_ym && t?.line_key) {
@@ -348,9 +700,45 @@ export async function reconcileBoundaryJournalsDuringOutgoingsSync({
     if (catNorm) preExistingJournalPairs.add(`${ym}|${catNorm}`);
   }
 
+  // Index already-synced category buckets from PL_TXN_FINGERPRINTS so closed historical months
+  // outside `pulse_outgoing_period_transactions` are never falsely auto-held on re-sync.
+  const alreadySyncedPairsFromFingerprints = new Set();
+  if (storedFingerprints && typeof storedFingerprints === "object" && Object.keys(storedFingerprints).length > 0) {
+    const freshBucketsByYm = new Map();
+    for (const row of Array.isArray(expenseRows) ? expenseRows : []) {
+      if (!Array.isArray(row)) continue;
+      const invDate = parseDateSafeLocal_(row[0]);
+      if (!invDate) continue;
+      const mKey = monthKeyFromDateLocal_(invDate);
+      const rawAccount = String(row[6] || "").trim();
+      const normCat = normalizeYeAccountKey(rawAccount.replace(/^\d+\s*[-–]\s*/, ""));
+      if (!normCat) continue;
+      const rawFx = parseFloat(row[11]);
+      const fxRate = isQbBreakdown && Number.isFinite(rawFx) && rawFx > 0 ? rawFx : 1;
+      const net = (parseFloat(row[2]) || 0) * fxRate;
+      if (!freshBucketsByYm.has(mKey)) freshBucketsByYm.set(mKey, new Map());
+      const mMap = freshBucketsByYm.get(mKey);
+      const cur = mMap.get(normCat) || { count: 0, netSum: 0 };
+      cur.count++;
+      cur.netSum = round2_(cur.netSum + net);
+      mMap.set(normCat, cur);
+    }
+    for (const [mKey, mMap] of freshBucketsByYm.entries()) {
+      const catSig = String(storedFingerprints[mKey]?.catSig || "");
+      if (!catSig) continue;
+      const tokens = new Set(catSig.split("|").filter(Boolean));
+      for (const [normCat, b] of mMap.entries()) {
+        if (tokens.has(`${normCat}:${b.count}:${b.netSum.toFixed(2)}`)) {
+          alreadySyncedPairsFromFingerprints.add(`${mKey}|${normCat}`);
+        }
+      }
+    }
+  }
+
   const effectiveTreatments = [];
   const seenKeys = new Set();
   const toPersist = [];
+  const bogusPendingToPurge = [];
   const occCounter = new Map();
 
   for (const row of Array.isArray(expenseRows) ? expenseRows : []) {
@@ -384,19 +772,33 @@ export async function reconcileBoundaryJournalsDuringOutgoingsSync({
     const mapKey = `${periodYm}|${lineKey}`;
     seenKeys.add(mapKey);
 
-    const rawFx = parseFloat(row[11]);
-    const fxRate = isQbBreakdown && Number.isFinite(rawFx) && rawFx > 0 ? rawFx : 1;
-    const signedNet = round2_((parseFloat(row[2]) || 0) * fxRate);
-    const vatAmt = round2_((parseFloat(row[3]) || 0) * fxRate);
-    const plBucket = classifyJournalAccountBucket(cleanAccName, tenantKeyInfo);
-    const txnDate = jMeta?.txnDate || `${periodYm}-${String(invDate.getDate()).padStart(2, "0")}`;
-    const docNumber = String(jMeta?.docNumber || refStr.replace(/^Manual Journal\s*[-–]?\s*/i, "").trim() || journalId).slice(0, 120);
-    const narration = String(jMeta?.narration || row[1] || "").trim().slice(0, 400);
-    const lineDesc = String(jMeta?.lineDescription || row[1] || "").trim().slice(0, 400);
-    const isAdjusting = Boolean(jMeta?.isAdjusting);
+    const isBeforeFy1 = Boolean(fy1StartYm && periodYm < fy1StartYm);
+    const plBucket = classifyJournalAccountBucket(cleanAccName, tenantKeyInfo, {
+      isPlExpenseAccount: typeof jMeta?.isPlExpenseAccount === "boolean" ? jMeta.isPlExpenseAccount : null,
+      knownPlAccountNames,
+    });
+    const wasAlreadySynced =
+      preExistingJournalPairs.has(`${periodYm}|${normAcc}`) ||
+      alreadySyncedPairsFromFingerprints.has(`${periodYm}|${normAcc}`);
 
     const existing = existingByKey.get(mapKey);
     if (existing) {
+      const isUntouchedPending = existing.treatment === "pending" && !existing.decided_by && !existing.decided_at;
+      if (isUntouchedPending && (!YE_JOURNAL_ACTIVE_BUCKETS.has(plBucket) || isBeforeFy1 || wasAlreadySynced)) {
+        bogusPendingToPurge.push(existing);
+        continue;
+      }
+
+      const rawFx = parseFloat(row[11]);
+      const fxRate = isQbBreakdown && Number.isFinite(rawFx) && rawFx > 0 ? rawFx : 1;
+      const signedNet = round2_((parseFloat(row[2]) || 0) * fxRate);
+      const vatAmt = round2_((parseFloat(row[3]) || 0) * fxRate);
+      const txnDate = jMeta?.txnDate || `${periodYm}-${String(invDate.getDate()).padStart(2, "0")}`;
+      const docNumber = String(jMeta?.docNumber || refStr.replace(/^Manual Journal\s*[-–]?\s*/i, "").trim() || journalId).slice(0, 120);
+      const narration = String(jMeta?.narration || row[1] || "").trim().slice(0, 400);
+      const lineDesc = String(jMeta?.lineDescription || row[1] || "").trim().slice(0, 400);
+      const isAdjusting = Boolean(jMeta?.isAdjusting);
+
       const updated = {
         ...existing,
         doc_number: docNumber || existing.doc_number,
@@ -419,12 +821,19 @@ export async function reconcileBoundaryJournalsDuringOutgoingsSync({
       continue;
     }
 
-    // Legacy check: if Outgoings already contains a manual journal line for (periodYm, normAcc),
-    // leave it untouched during background sync (it still appears as "unreviewed" in PMA UI).
-    const wasAlreadySynced = preExistingJournalPairs.has(`${periodYm}|${normAcc}`);
-    if (wasAlreadySynced || !YE_JOURNAL_ACTIVE_BUCKETS.has(plBucket)) {
+    if (isBeforeFy1 || wasAlreadySynced || !YE_JOURNAL_ACTIVE_BUCKETS.has(plBucket)) {
       continue;
     }
+
+    const rawFx = parseFloat(row[11]);
+    const fxRate = isQbBreakdown && Number.isFinite(rawFx) && rawFx > 0 ? rawFx : 1;
+    const signedNet = round2_((parseFloat(row[2]) || 0) * fxRate);
+    const vatAmt = round2_((parseFloat(row[3]) || 0) * fxRate);
+    const txnDate = jMeta?.txnDate || `${periodYm}-${String(invDate.getDate()).padStart(2, "0")}`;
+    const docNumber = String(jMeta?.docNumber || refStr.replace(/^Manual Journal\s*[-–]?\s*/i, "").trim() || journalId).slice(0, 120);
+    const narration = String(jMeta?.narration || row[1] || "").trim().slice(0, 400);
+    const lineDesc = String(jMeta?.lineDescription || row[1] || "").trim().slice(0, 400);
+    const isAdjusting = Boolean(jMeta?.isAdjusting);
 
     // Newly arriving Month 12 or Month 1 manual journal line -> auto-hold as `pending`
     const heldRecord = normalizeTreatmentRow_(
@@ -454,15 +863,30 @@ export async function reconcileBoundaryJournalsDuringOutgoingsSync({
     toPersist.push(heldRecord);
   }
 
-  // Keep any persisted treatments for periods not present in this expenseRows slice
+  // Keep any persisted treatments for periods not present in this expenseRows slice,
+  // purging any untouched bogus pending rows (Balance Sheet / pre-FY1).
   for (const [k, existing] of existingByKey.entries()) {
-    if (!seenKeys.has(k)) {
-      effectiveTreatments.push(existing);
+    if (seenKeys.has(k)) continue;
+    if (existing.treatment === "pending" && !existing.decided_by && !existing.decided_at) {
+      const reBucket = classifyJournalAccountBucket(existing.account_name, tenantKeyInfo, {
+        knownPlAccountNames,
+      });
+      if (!YE_JOURNAL_ACTIVE_BUCKETS.has(reBucket) || (fy1StartYm && existing.period_ym < fy1StartYm)) {
+        bogusPendingToPurge.push(existing);
+        continue;
+      }
     }
+    effectiveTreatments.push(existing);
+  }
+
+  if (!dryRun && bogusPendingToPurge.length > 0 && ctx?.clientId) {
+    await deleteBogusPendingYeTreatments_(ctx, bogusPendingToPurge, { supabase }).catch((err) => {
+      console.warn(`[yeJournalTreatments] Failed purging bogus pending lines (${ctx?.clientName || ""}):`, err?.message || err);
+    });
   }
 
   if (!dryRun && toPersist.length > 0 && ctx?.clientId) {
-    await upsertClientYeJournalTreatments(ctx, toPersist).catch((err) => {
+    await upsertClientYeJournalTreatments(ctx, toPersist, { supabase }).catch((err) => {
       console.warn(`[yeJournalTreatments] Failed persisting auto-held lines (${ctx?.clientName || ""}):`, err?.message || err);
     });
   }
@@ -471,12 +895,13 @@ export async function reconcileBoundaryJournalsDuringOutgoingsSync({
     effectiveTreatments,
     newlyHeldCount: toPersist.filter((r) => r.treatment === "pending" && !existingByKey.has(`${r.period_ym}|${r.line_key}`)).length,
     persistedCount: toPersist.length,
+    purgedCount: bogusPendingToPurge.length,
   };
 }
 
 /**
  * Returns boundary months (`YYYY-MM`) covering Month 12 and Month 1 across
- * the client's FY calendar (plus FY0 Month 12), capped to current month + 1.
+ * the client's Pulse Outgoings FY calendar (`>= FY1 start`), capped to current month + 1.
  */
 export function computeClientBoundaryMonths(fyStartDateRaw, { fyCount = 3, nowDate = new Date() } = {}) {
   const fyList = buildDepreciationFyList(fyStartDateRaw, { fyCount });
@@ -488,9 +913,6 @@ export function computeClientBoundaryMonths(fyStartDateRaw, { fyCount = 3, nowDa
   );
 
   const candidates = new Set();
-  // Include FY0 Month 12 (month immediately prior to FY1 start)
-  const fy0EndYm = addMonthsToYm(fyList[0].fyStartYm, -1);
-  if (fy0EndYm && fy0EndYm <= cutoffYm) candidates.add(fy0EndYm);
   for (const fy of fyList) {
     if (fy.fyStartYm <= cutoffYm) candidates.add(fy.fyStartYm);
     if (fy.fyEndYm <= cutoffYm) candidates.add(fy.fyEndYm);
@@ -518,12 +940,27 @@ export async function getClientYeJournalsOverview(
     throw new Error("Valid client context is required.");
   }
 
-  const [tki, connCfg] = await Promise.all([
+  const [tki, connCfg, plLinesRes, outItemsRes] = await Promise.all([
     loadTenantKeyInfo(ctx.clientId, { supabase: sb }).catch(() => null),
     loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({})),
+    sb
+      .from("accounting_pl_lines")
+      .select("account_name, row_kind")
+      .eq("client_id", ctx.clientId)
+      .limit(1000)
+      .then((r) => (r.error ? { data: [] } : r))
+      .catch(() => ({ data: [] })),
+    sb
+      .from("pulse_outgoing_items")
+      .select("name")
+      .eq("client_id", ctx.clientId)
+      .limit(500)
+      .then((r) => (r.error ? { data: [] } : r))
+      .catch(() => ({ data: [] })),
   ]);
 
   const fyStartDateRaw = tki?.fy_start_date || "";
+  const fy1StartYm = parseFyStartYm(fyStartDateRaw);
   const fyStartMonth1 = parseFyStartMonth1(fyStartDateRaw);
   const fyList = buildDepreciationFyList(fyStartDateRaw, { fyCount: tki?.fy_count || 3 });
   const depreciationTreatment = normalizeDepreciationTreatmentConfig(
@@ -532,8 +969,13 @@ export async function getClientYeJournalsOverview(
   );
   const boundaryPeriods = computeClientBoundaryMonths(fyStartDateRaw, { fyCount: tki?.fy_count || 3 });
   const targetYms = boundaryPeriods.map((p) => p.periodYm);
+  const knownPlAccountNames = buildKnownPlAccountNamesSet({
+    plLines: plLinesRes?.data || [],
+    outgoingItems: outItemsRes?.data || [],
+    tenantKeyInfo: tki,
+  });
 
-  const existingTreatments = await loadClientYeJournalTreatments(ctx, { supabase: sb, connectorConfig: connCfg });
+  let existingTreatments = await loadClientYeJournalTreatments(ctx, { supabase: sb, connectorConfig: connCfg });
   const existingByYmKey = new Map();
   for (const t of existingTreatments) {
     existingByYmKey.set(`${t.period_ym}|${t.line_key}`, t);
@@ -559,6 +1001,8 @@ export async function getClientYeJournalsOverview(
   const journalsMap = new Map();
   const warnings = [];
   let scannedLive = false;
+  let liveJournalsList = [];
+  const liveIsPlByYmLineKey = new Map();
 
   const addJournalLine_ = (header, lineObj) => {
     const pYm = header.periodYm;
@@ -588,9 +1032,9 @@ export async function getClientYeJournalsOverview(
       if (liveRes?.warning) warnings.push(liveRes.warning);
       if (liveRes?.success && Array.isArray(liveRes.journals) && liveRes.journals.length > 0) {
         scannedLive = true;
+        liveJournalsList = liveRes.journals;
         for (const jnl of liveRes.journals) {
           const occCounter = new Map();
-          const bInfo = classifyFyBoundaryMonth(jnl.periodYm, fyStartMonth1);
           for (const ln of jnl.lines || []) {
             const normAcc = normalizeYeAccountKey(ln.accountName);
             if (!normAcc) continue;
@@ -601,35 +1045,99 @@ export async function getClientYeJournalsOverview(
               normalizedAccount: normAcc,
               occurrenceIndex: occIdx,
             });
-            const saved = existingByYmKey.get(`${jnl.periodYm}|${lineKey}`);
-            const plBucket = ln.isPlAccount === false
-              ? "other"
-              : classifyJournalAccountBucket(ln.accountName, tki);
-            addJournalLine_(jnl, {
-              lineKey,
-              accountName: ln.accountName,
-              normalizedAccount: normAcc,
-              lineDescription: ln.lineDescription || jnl.narration || "",
-              plBucket,
-              signedNetAmount: round2_(ln.signedNetAmount),
-              vatAmount: round2_(ln.vatAmount),
-              postingType: ln.postingType || "",
-              treatment: saved ? saved.treatment : (YE_JOURNAL_ACTIVE_BUCKETS.has(plBucket) ? "apply" : "apply"),
-              uiStatus: saved
-                ? saved.treatment
-                : (YE_JOURNAL_ACTIVE_BUCKETS.has(plBucket) ? "unreviewed" : "non_operating_info"),
-              noteText: saved?.note_text || "",
-              decidedBy: saved?.decided_by || "",
-              decidedAt: saved?.decided_at || null,
-              hasDecisionRecord: Boolean(saved),
-              isActionable: YE_JOURNAL_ACTIVE_BUCKETS.has(plBucket),
-              fyStartYm: bInfo.fyStartYm,
-            });
+            if (typeof ln.isPlAccount === "boolean") {
+              liveIsPlByYmLineKey.set(`${jnl.periodYm}|${lineKey}`, ln.isPlAccount);
+            }
           }
         }
       }
     } catch (err) {
       warnings.push(`Could not refresh live journals: ${err?.message || err}`);
+    }
+  }
+
+  // Self-heal untouched bogus `pending` rows (Balance Sheet / non-P&L / pre-FY1)
+  const bogusRows = [];
+  const cleanExisting = [];
+  for (const t of existingTreatments) {
+    const isUntouchedPending = t.treatment === "pending" && !t.decided_by && !t.decided_at;
+    if (isUntouchedPending) {
+      const lk = `${t.period_ym}|${t.line_key}`;
+      const liveIsPl = liveIsPlByYmLineKey.has(lk) ? liveIsPlByYmLineKey.get(lk) : null;
+      const reBucket = classifyJournalAccountBucket(t.account_name, tki, {
+        isPlAccount: liveIsPl,
+        knownPlAccountNames,
+      });
+      if ((fy1StartYm && t.period_ym < fy1StartYm) || liveIsPl === false || !YE_JOURNAL_ACTIVE_BUCKETS.has(reBucket)) {
+        bogusRows.push(t);
+        existingByYmKey.delete(lk);
+        continue;
+      }
+    }
+    cleanExisting.push(t);
+  }
+  existingTreatments = cleanExisting;
+
+  if (bogusRows.length > 0) {
+    await deleteBogusPendingYeTreatments_(ctx, bogusRows, { supabase: sb }).catch(() => {});
+    const hadActiveImpact = bogusRows.some((t) => YE_JOURNAL_ACTIVE_BUCKETS.has(t.pl_bucket));
+    if (hadActiveImpact) {
+      try {
+        const { syncExpenseTransactionBreakdownDirect } = await import("./nativeOutgoingsSyncService.js");
+        await syncExpenseTransactionBreakdownDirect(ctx, { skipBankAutoRecon: true, suppressOutgoingsUpdateAutoLog: true }).catch(() => {});
+        await recalculateClientPureRelational({
+          clientId: ctx.clientId,
+          clientName: ctx.clientName || "",
+          persist: true,
+        }).catch(() => {});
+        await invalidateClientExpensesAndFinancialCaches_(ctx);
+      } catch {
+        // Non-fatal self-heal resync
+      }
+    }
+  }
+
+  if (scannedLive && liveJournalsList.length > 0) {
+    for (const jnl of liveJournalsList) {
+      const occCounter = new Map();
+      const bInfo = classifyFyBoundaryMonth(jnl.periodYm, fyStartMonth1);
+      for (const ln of jnl.lines || []) {
+        const normAcc = normalizeYeAccountKey(ln.accountName);
+        if (!normAcc) continue;
+        const occIdx = occCounter.get(normAcc) || 0;
+        occCounter.set(normAcc, occIdx + 1);
+        const lineKey = buildCanonicalYeJournalLineKey({
+          journalId: jnl.journalId,
+          normalizedAccount: normAcc,
+          occurrenceIndex: occIdx,
+        });
+        const saved = existingByYmKey.get(`${jnl.periodYm}|${lineKey}`);
+        const plBucket = classifyJournalAccountBucket(ln.accountName, tki, {
+          isPlAccount: typeof ln.isPlAccount === "boolean" ? ln.isPlAccount : null,
+          knownPlAccountNames,
+        });
+        const isActionable = YE_JOURNAL_ACTIVE_BUCKETS.has(plBucket);
+        addJournalLine_(jnl, {
+          lineKey,
+          accountName: ln.accountName,
+          normalizedAccount: normAcc,
+          lineDescription: ln.lineDescription || jnl.narration || "",
+          plBucket,
+          signedNetAmount: round2_(ln.signedNetAmount),
+          vatAmount: round2_(ln.vatAmount),
+          postingType: ln.postingType || "",
+          treatment: isActionable && saved ? saved.treatment : "apply",
+          uiStatus: isActionable
+            ? (saved ? saved.treatment : "unreviewed")
+            : "non_operating_info",
+          noteText: saved?.note_text || "",
+          decidedBy: saved?.decided_by || "",
+          decidedAt: saved?.decided_at || null,
+          hasDecisionRecord: Boolean(saved),
+          isActionable,
+          fyStartYm: bInfo.fyStartYm,
+        });
+      }
     }
   }
 
@@ -642,6 +1150,11 @@ export async function getClientYeJournalsOverview(
     const lk = `${saved.period_ym}|${saved.line_key}`;
     if (includedLineKeys.has(lk)) continue;
     includedLineKeys.add(lk);
+    const reBucket = classifyJournalAccountBucket(saved.account_name, tki, {
+      isPlAccount: liveIsPlByYmLineKey.has(lk) ? liveIsPlByYmLineKey.get(lk) : null,
+      knownPlAccountNames,
+    });
+    const isActionable = YE_JOURNAL_ACTIVE_BUCKETS.has(reBucket);
     addJournalLine_(
       {
         periodYm: saved.period_ym,
@@ -657,16 +1170,16 @@ export async function getClientYeJournalsOverview(
         accountName: saved.account_name,
         normalizedAccount: saved.normalized_account,
         lineDescription: saved.line_description,
-        plBucket: saved.pl_bucket,
+        plBucket: reBucket,
         signedNetAmount: round2_(saved.signed_net_amount),
         vatAmount: round2_(saved.vat_amount),
-        treatment: saved.treatment,
-        uiStatus: saved.treatment,
+        treatment: isActionable ? saved.treatment : "apply",
+        uiStatus: isActionable ? saved.treatment : "non_operating_info",
         noteText: saved.note_text || "",
         decidedBy: saved.decided_by || "",
         decidedAt: saved.decided_at || null,
         hasDecisionRecord: true,
-        isActionable: YE_JOURNAL_ACTIVE_BUCKETS.has(saved.pl_bucket),
+        isActionable,
         fyStartYm: saved.fy_start_ym,
       }
     );
@@ -693,7 +1206,8 @@ export async function getClientYeJournalsOverview(
       occCounter.set(occKey, occIdx + 1);
       const lineKey = buildCanonicalYeJournalLineKey({ journalId: jId, normalizedAccount: normAcc, occurrenceIndex: occIdx });
       const bInfo = classifyFyBoundaryMonth(pYm, fyStartMonth1);
-      const plBucket = classifyJournalAccountBucket(tx.category, tki);
+      const plBucket = classifyJournalAccountBucket(tx.category, tki, { knownPlAccountNames });
+      const isActionable = YE_JOURNAL_ACTIVE_BUCKETS.has(plBucket);
       addJournalLine_(
         {
           periodYm: pYm,
@@ -713,23 +1227,25 @@ export async function getClientYeJournalsOverview(
           signedNetAmount: round2_(tx.net_amount),
           vatAmount: round2_(tx.vat_amount),
           treatment: "apply",
-          uiStatus: YE_JOURNAL_ACTIVE_BUCKETS.has(plBucket) ? "unreviewed" : "non_operating_info",
+          uiStatus: isActionable ? "unreviewed" : "non_operating_info",
           noteText: "",
           decidedBy: "",
           decidedAt: null,
           hasDecisionRecord: false,
-          isActionable: YE_JOURNAL_ACTIVE_BUCKETS.has(plBucket),
+          isActionable,
           fyStartYm: bInfo.fyStartYm,
         }
       );
     }
   }
 
-  const journals = Array.from(journalsMap.values()).sort((a, b) => {
-    const ymCmp = b.periodYm.localeCompare(a.periodYm);
-    if (ymCmp !== 0) return ymCmp;
-    return String(a.docNumber || "").localeCompare(String(b.docNumber || ""));
-  });
+  const journals = Array.from(journalsMap.values())
+    .filter((j) => (!fy1StartYm || j.periodYm >= fy1StartYm) && j.lines.some((ln) => ln.isActionable))
+    .sort((a, b) => {
+      const ymCmp = b.periodYm.localeCompare(a.periodYm);
+      if (ymCmp !== 0) return ymCmp;
+      return String(a.docNumber || "").localeCompare(String(b.docNumber || ""));
+    });
 
   let pendingLineCount = 0;
   let unreviewedLineCount = 0;
@@ -770,7 +1286,15 @@ export async function getClientYeJournalsOverview(
 export async function saveAndApplyClientDepreciationTreatment(
   ctx,
   rawDepConfig,
-  { skipFinalRecalc = false, userEmail = "", supabase = null } = {}
+  {
+    skipFinalRecalc = false,
+    userEmail = "",
+    openedFromAlert = false,
+    originAlertKey = "",
+    sessionId = "",
+    sessionUser = null,
+    supabase = null,
+  } = {}
 ) {
   const sb = supabase || getSupabaseAdmin();
   if (!sb || !ctx?.clientId) {
@@ -896,9 +1420,13 @@ export async function saveAndApplyClientDepreciationTreatment(
   invalidateTenantKeyInfoCache(ctx.clientName, ctx.clientId);
   invalidateClientNativeMasterCompCache(ctx.clientName);
 
+  let autoAcknowledgedAlertKeys = [];
   if (!skipFinalRecalc) {
     const { syncExpenseTransactionBreakdownDirect } = await import("./nativeOutgoingsSyncService.js");
-    await syncExpenseTransactionBreakdownDirect(ctx, { skipBankAutoRecon: true }).catch((e) => {
+    await syncExpenseTransactionBreakdownDirect(ctx, {
+      skipBankAutoRecon: true,
+      suppressOutgoingsUpdateAutoLog: true,
+    }).catch((e) => {
       console.warn(`[yeJournalTreatments] Post-depreciation breakdown sync warning (${ctx.clientName}):`, e?.message || e);
     });
     await recalculateClientPureRelational({
@@ -909,9 +1437,35 @@ export async function saveAndApplyClientDepreciationTreatment(
       console.warn(`[yeJournalTreatments] Post-depreciation recalc warning (${ctx.clientName}):`, e?.message || e);
     });
     await computeAndPersistNativeMasterComparisons(ctx, { domains: ["dir", "pl"] }).catch(() => {});
-    await invalidateClientActivityCache(ctx.clientName).catch(() => {});
+    await invalidateClientExpensesAndFinancialCaches_(ctx);
     if (String(ctx?.sheetBridgeMode || "").trim().toLowerCase() !== "off") {
       scheduleOutboundSheetBridgeSync(ctx.clientName, ["Outgoings"]);
+    }
+    const clearedDepKeys = await resolveClearedDepreciationAlertsForClient_(ctx, nextDepConfig, tki, {
+      appendIfMissing: false,
+      supabase: sb,
+    });
+    autoAcknowledgedAlertKeys = [...clearedDepKeys];
+
+    if (openedFromAlert && originAlertKey) {
+      try {
+        const { resolveSingleProactiveAlertInMemoryAndCache } = await import("./alertState.js");
+        await resolveSingleProactiveAlertInMemoryAndCache({
+          sheets: null,
+          clientName: ctx.clientName,
+          alertType: originAlertKey.split("|")[0] || "fixed_depreciation_actuals_detected",
+          alertKey: originAlertKey,
+          resolution: "Updated depreciation treatment in PMA",
+          sessionId,
+          sessionUser,
+          isSystemAuthorized: true,
+        });
+        if (!autoAcknowledgedAlertKeys.includes(originAlertKey)) {
+          autoAcknowledgedAlertKeys.push(originAlertKey);
+        }
+      } catch (err) {
+        console.warn(`[yeJournalTreatments] Non-fatal origin alert resolution warning (${ctx.clientName}):`, err?.message || err);
+      }
     }
   }
 
@@ -919,7 +1473,125 @@ export async function saveAndApplyClientDepreciationTreatment(
     success: true,
     depreciationTreatment: nextDepConfig,
     updatedOutgoingRow,
+    autoAcknowledgedAlertKeys,
   };
+}
+
+/**
+ * Resolves any `fixed_depreciation_actuals_detected` alert whose financial year
+ * is now switched to `as_is`. When `appendIfMissing` is `false` (generic save),
+ * only resolves alerts that already exist in `alert_memory` so setup saves never
+ * create spurious history rows.
+ */
+async function resolveClearedDepreciationAlertsForClient_(
+  ctx,
+  nextDepConfig,
+  tki,
+  { appendIfMissing = false, targetFyStartYm = "", supabase = null } = {}
+) {
+  const clientName = String(ctx?.clientName || "").trim();
+  if (!clientName) return [];
+  const resolvedKeys = [];
+  try {
+    const sb = supabase || getSupabaseAdmin();
+    const fyStartMonth1 = parseFyStartMonth1(tki?.fy_start_date);
+    const fyList = buildDepreciationFyList(tki?.fy_start_date, {
+      fyCount: Math.max(4, Number(tki?.fy_count) || 3),
+    });
+    const candidateYms = new Set();
+    for (const fy of fyList) {
+      if (fy?.fyStartYm) candidateYms.add(fy.fyStartYm);
+    }
+    for (const k of Object.keys(nextDepConfig?.byFyStartYm || {})) {
+      if (YM_RE.test(k)) candidateYms.add(k);
+    }
+    if (targetFyStartYm && YM_RE.test(targetFyStartYm)) {
+      candidateYms.add(targetFyStartYm);
+    }
+    if (candidateYms.size === 0) return [];
+
+    const toResolve = [];
+    for (const fyYm of candidateYms) {
+      const eff = resolveMonthlyDepreciationForYm(nextDepConfig, fyYm, fyStartMonth1);
+      if (eff.mode !== "as_is") continue;
+      const alertKey = `fixed_depreciation_actuals_detected|${clientName}|${fyYm}`;
+      const hash = createHash("sha256").update(alertKey).digest("hex").substring(0, 16);
+      toResolve.push({ fyYm, alertKey, hash });
+    }
+    if (toResolve.length === 0) return [];
+
+    const { resolveSingleProactiveAlertInMemoryAndCache } = await import("./alertState.js");
+    for (const item of toResolve) {
+      let shouldResolve = appendIfMissing && (!targetFyStartYm || item.fyYm === targetFyStartYm);
+      if (!shouldResolve && sb) {
+        const { data: existingRows } = await sb
+          .from("alert_memory")
+          .select("id")
+          .eq("fingerprint_hash", item.hash)
+          .eq("client_name", clientName)
+          .limit(1);
+        if (Array.isArray(existingRows) && existingRows.length > 0) {
+          shouldResolve = true;
+        }
+      }
+      if (!shouldResolve) continue;
+      await resolveSingleProactiveAlertInMemoryAndCache({
+        sheets: null,
+        clientName,
+        alertType: "fixed_depreciation_actuals_detected",
+        alertKey: item.alertKey,
+        resolution: "Switched depreciation treatment to actual accounting P&L (as-is)",
+        isSystemAuthorized: true,
+      });
+      resolvedKeys.push(item.alertKey);
+    }
+  } catch (err) {
+    console.warn(`[yeJournalTreatments] Non-fatal depreciation alert resolution warning (${clientName}):`, err?.message || err);
+  }
+  return resolvedKeys;
+}
+
+/**
+ * Switches a client's depreciation treatment for `fyStartYm` (and optionally
+ * future financial years) to `as_is`, preserving any earlier `fixed_per_month`
+ * financial years verbatim, resyncs Outgoings, and resolves the corresponding
+ * `fixed_depreciation_actuals_detected` alert.
+ */
+export async function switchClientFyDepreciationToAsIs(
+  ctx,
+  { fyStartYm = "", includeFutureFys = true, userEmail = "", supabase = null } = {}
+) {
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb || !ctx?.clientId) {
+    throw new Error("Valid client context is required.");
+  }
+
+  const [tki, connCfg] = await Promise.all([
+    loadTenantKeyInfo(ctx.clientId, { supabase: sb, bypassCache: true }),
+    loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({})),
+  ]);
+  const prevDepConfig = normalizeDepreciationTreatmentConfig(connCfg?.depreciation_treatment, {
+    plCompSeedColsAtoE: connCfg?.pl_comp_meta?.seedColsAtoE,
+  });
+  const fyList = buildDepreciationFyList(tki?.fy_start_date, {
+    fyCount: Math.max(4, Number(tki?.fy_count) || 3),
+  });
+  const nextDepConfig = computeDepreciationConfigAfterSwitchingFyToAsIs(
+    prevDepConfig,
+    fyStartYm,
+    { fyList, includeFutureFys }
+  );
+
+  const res = await saveAndApplyClientDepreciationTreatment(ctx, nextDepConfig, {
+    userEmail,
+    supabase: sb,
+  });
+  await resolveClearedDepreciationAlertsForClient_(ctx, nextDepConfig, tki, {
+    appendIfMissing: true,
+    targetFyStartYm: fyStartYm,
+    supabase: sb,
+  });
+  return res;
 }
 
 /**
@@ -929,7 +1601,16 @@ export async function saveAndApplyClientDepreciationTreatment(
  */
 export async function applyYeJournalDecisionsAndResyncClient(
   ctx,
-  { decisions = [], depreciationTreatment = null, userEmail = "", supabase = null } = {}
+  {
+    decisions = [],
+    depreciationTreatment = null,
+    userEmail = "",
+    openedFromAlert = false,
+    originAlertKey = "",
+    sessionId = "",
+    sessionUser = null,
+    supabase = null,
+  } = {}
 ) {
   const sb = supabase || getSupabaseAdmin();
   if (!sb || !ctx?.clientId) {
@@ -1015,7 +1696,10 @@ export async function applyYeJournalDecisionsAndResyncClient(
 
   // Resync Outgoings breakdown (applies backouts, 1/12 spreads, and depreciation treatment)
   const { syncExpenseTransactionBreakdownDirect } = await import("./nativeOutgoingsSyncService.js");
-  await syncExpenseTransactionBreakdownDirect(ctx, { skipBankAutoRecon: true });
+  await syncExpenseTransactionBreakdownDirect(ctx, {
+    skipBankAutoRecon: true,
+    suppressOutgoingsUpdateAutoLog: true,
+  });
 
   await recalculateClientPureRelational({
     clientId: ctx.clientId,
@@ -1026,30 +1710,81 @@ export async function applyYeJournalDecisionsAndResyncClient(
   });
 
   await computeAndPersistNativeMasterComparisons(ctx, { domains: ["dir", "pl"] }).catch(() => {});
-  await invalidateClientActivityCache(ctx.clientName).catch(() => {});
+  await invalidateClientExpensesAndFinancialCaches_(ctx);
   if (String(ctx?.sheetBridgeMode || "").trim().toLowerCase() !== "off") {
     scheduleOutboundSheetBridgeSync(ctx.clientName, ["Outgoings"]);
   }
 
-  // Mark any cleared `ye_journal_review` alert as ACTIONED in alert_memory
-  if (touchedYms.size > 0) {
+  // Auto-acknowledge cleared `ye_journal_review` and related boundary-month journal alerts
+  let autoAcknowledgedAlertKeys = [];
+  if (touchedYms.size > 0 || (openedFromAlert && originAlertKey)) {
     try {
-      const latest = await loadClientYeJournalTreatments(ctx, { supabase: sb });
-      for (const pYm of touchedYms) {
-        const stillPending = latest.some((r) => r.period_ym === pYm && r.treatment === "pending");
-        if (stillPending) continue;
-        const alertKey = `ye_journal_review|${ctx.clientName}|${pYm}`;
-        const hash = createHash("sha256").update(alertKey).digest("hex").substring(0, 16);
-        await sb
-          .from("alert_memory")
-          .update({
-            status: "ACTIONED",
-            ignore_reason: `Reviewed year-end journal lines for ${pYm} (${userEmail || "PMA"})`,
-            last_rechecked: nowIso,
-          })
-          .eq("fingerprint_hash", hash)
-          .eq("client_name", ctx.clientName);
+      const [latest, plLinesRes, outItemsRes] = await Promise.all([
+        loadClientYeJournalTreatments(ctx, { supabase: sb }),
+        sb
+          .from("accounting_pl_lines")
+          .select("account_name, row_kind")
+          .eq("client_id", ctx.clientId)
+          .limit(1000)
+          .then((r) => (r.error ? { data: [] } : r))
+          .catch(() => ({ data: [] })),
+        sb
+          .from("pulse_outgoing_items")
+          .select("name")
+          .eq("client_id", ctx.clientId)
+          .limit(500)
+          .then((r) => (r.error ? { data: [] } : r))
+          .catch(() => ({ data: [] })),
+      ]);
+      const fy1StartYm = parseFyStartYm(tki?.fy_start_date);
+      const knownPlAccountNames = buildKnownPlAccountNamesSet({
+        plLines: plLinesRes?.data || [],
+        outgoingItems: outItemsRes?.data || [],
+        tenantKeyInfo: tki,
+      });
+      const validLatest = latest.filter((r) => {
+        if (fy1StartYm && r.period_ym < fy1StartYm) return false;
+        const reBucket = classifyJournalAccountBucket(r.account_name, tki, { knownPlAccountNames });
+        return YE_JOURNAL_ACTIVE_BUCKETS.has(reBucket);
+      });
+      const remainingPending = validLatest.filter((r) => r.treatment === "pending");
+      const clearedBoundaryYms = new Set(
+        [...touchedYms].filter((pYm) => !remainingPending.some((r) => r.period_ym === pYm))
+      );
+      const allModalLinesActioned =
+        remainingPending.length === 0 &&
+        safeDecisions.every((d) => d?.treatment && String(d.treatment).toLowerCase() !== "pending");
+
+      if (openedFromAlert && remainingPending.length === 0) {
+        const boundaryPeriods = computeClientBoundaryMonths(tki?.fy_start_date, {
+          fyCount: tki?.fy_count || 3,
+        });
+        for (const bp of boundaryPeriods) {
+          if (bp?.periodYm && !remainingPending.some((r) => r.period_ym === bp.periodYm)) {
+            clearedBoundaryYms.add(bp.periodYm);
+          }
+        }
       }
+
+      const actionedAccountsByYm = new Map();
+      for (const r of validLatest) {
+        if (r.treatment === "pending") continue;
+        if (!actionedAccountsByYm.has(r.period_ym)) {
+          actionedAccountsByYm.set(r.period_ym, new Set());
+        }
+        actionedAccountsByYm.get(r.period_ym).add(r.normalized_account);
+      }
+
+      autoAcknowledgedAlertKeys = await autoAcknowledgeRelatedYeAlertsInMemory_(ctx, {
+        actionedBoundaryYms: clearedBoundaryYms,
+        actionedAccountsByYm,
+        originAlertKey,
+        openedFromAlert,
+        allModalLinesActioned,
+        sessionId,
+        sessionUser,
+        supabase: sb,
+      });
     } catch {
       // Non-fatal alert cleanup
     }
@@ -1059,6 +1794,7 @@ export async function applyYeJournalDecisionsAndResyncClient(
     success: true,
     savedCount,
     depreciationTreatment: depRes?.depreciationTreatment || null,
+    autoAcknowledgedAlertKeys,
   };
 }
 
@@ -1071,16 +1807,41 @@ export async function getClientYeJournalBadgeSummary(ctx, { supabase = null } = 
   if (!sb || !ctx?.clientId) {
     return { pendingCount: 0, unreviewedCount: 0, depreciationTreatment: null, fyList: [] };
   }
-  const [tki, connCfg] = await Promise.all([
+  const [tki, connCfg, plLinesRes, outItemsRes] = await Promise.all([
     loadTenantKeyInfo(ctx.clientId, { supabase: sb }).catch(() => null),
     loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({})),
+    sb
+      .from("accounting_pl_lines")
+      .select("account_name, row_kind")
+      .eq("client_id", ctx.clientId)
+      .limit(1000)
+      .then((r) => (r.error ? { data: [] } : r))
+      .catch(() => ({ data: [] })),
+    sb
+      .from("pulse_outgoing_items")
+      .select("name")
+      .eq("client_id", ctx.clientId)
+      .limit(500)
+      .then((r) => (r.error ? { data: [] } : r))
+      .catch(() => ({ data: [] })),
   ]);
+  const fy1StartYm = parseFyStartYm(tki?.fy_start_date);
+  const knownPlAccountNames = buildKnownPlAccountNamesSet({
+    plLines: plLinesRes?.data || [],
+    outgoingItems: outItemsRes?.data || [],
+    tenantKeyInfo: tki,
+  });
   const depTreatment = normalizeDepreciationTreatmentConfig(connCfg?.depreciation_treatment, {
     plCompSeedColsAtoE: connCfg?.pl_comp_meta?.seedColsAtoE,
   });
   const fyList = buildDepreciationFyList(tki?.fy_start_date, { fyCount: tki?.fy_count || 3 });
   const treatments = await loadClientYeJournalTreatments(ctx, { supabase: sb, connectorConfig: connCfg });
-  const pendingCount = treatments.filter((t) => t.treatment === "pending").length;
+  const validTreatments = treatments.filter((t) => {
+    if (fy1StartYm && t.period_ym < fy1StartYm) return false;
+    const reBucket = classifyJournalAccountBucket(t.account_name, tki, { knownPlAccountNames });
+    return YE_JOURNAL_ACTIVE_BUCKETS.has(reBucket);
+  });
+  const pendingCount = validTreatments.filter((t) => t.treatment === "pending").length;
 
   let unreviewedCount = 0;
   try {
@@ -1093,14 +1854,14 @@ export async function getClientYeJournalBadgeSummary(ctx, { supabase = null } = 
         .eq("client_id", ctx.clientId)
         .in("period_ym", targetYms)
         .limit(500);
-      const decidedPairs = new Set(treatments.map((t) => `${t.period_ym}|${t.normalized_account}`));
+      const decidedPairs = new Set(validTreatments.map((t) => `${t.period_ym}|${t.normalized_account}`));
       const seenUnrev = new Set();
       for (const tx of txRows || []) {
         const ref = String(tx?.reference || "").trim().toLowerCase();
         if (!ref.startsWith("manual journal")) continue;
         const normAcc = normalizeYeAccountKey(tx?.category || "");
         if (!normAcc) continue;
-        const bucket = classifyJournalAccountBucket(tx?.category, tki);
+        const bucket = classifyJournalAccountBucket(tx?.category, tki, { knownPlAccountNames });
         if (!YE_JOURNAL_ACTIVE_BUCKETS.has(bucket)) continue;
         const pair = `${tx.period_ym}|${normAcc}`;
         if (!decidedPairs.has(pair) && !seenUnrev.has(pair)) {

@@ -705,8 +705,11 @@ export default function PortalDirectCostsView({
           domain={isContractorsSection ? "contractors" : "passthrough"}
           items={unassignedTrayItems}
           jobsById={jobsById}
+          allItemsById={allItemsById}
           monthlyContractors={monthlyContractors}
           availableContractorMonths={availableContractorMonths}
+          crmTool={data?.crmTool || "None"}
+          crmDrives={data?.crmDrives || "NA"}
           clientId={clientId}
           clientName={clientName}
           currencySymbol={currencySymbol}
@@ -2364,15 +2367,21 @@ export default function PortalDirectCostsView({
           itemType="directCost"
           items={assignModalState.items}
           jobsById={jobsById}
-          initialTargetJob={assignModalState.initialTargetJob || null}
+          allItemsById={allItemsById}
+          preselectedJob={assignModalState.initialTargetJob || null}
+          crmTool={data?.crmTool || "None"}
+          crmDrives={data?.crmDrives || "NA"}
           clientId={clientId}
           clientName={clientName}
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
           isSysAdmin={isSysAdmin}
           onClose={() => setAssignModalState(null)}
-          onSuccess={async () => {
+          onAssigned={async () => {
             setAssignModalState(null);
+            await Promise.all([onRefresh?.(), onRefreshKeyData?.()]);
+          }}
+          onMutated={async () => {
             await Promise.all([onRefresh?.(), onRefreshKeyData?.()]);
           }}
         />

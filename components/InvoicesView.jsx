@@ -9,6 +9,7 @@ import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTriage } from "../contexts/TriageContext";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
+import { subscribeClientDataChanged, doesSyncEventMatchClient } from "../utils/clientDataSync";
 
 /**
  * PMA Invoices container.
@@ -205,6 +206,15 @@ export default function InvoicesView({
       loadPortalInvoices(invoicesClient, false, true);
     }
   });
+
+  useEffect(() => {
+    if (!invoicesClient?.clientId) return undefined;
+    return subscribeClientDataChanged((event) => {
+      if (doesSyncEventMatchClient(event, invoicesClient)) {
+        loadPortalInvoices(invoicesClient, true, true);
+      }
+    });
+  }, [invoicesClient, loadPortalInvoices]);
 
   const handleRefreshPortalInvoices = useCallback(() => {
     if (!invoicesClient?.clientId) return;

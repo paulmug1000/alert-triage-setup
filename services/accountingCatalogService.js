@@ -1847,6 +1847,15 @@ export async function batchAssignOrUnassignJobItems({
   unassignKeys = [],
   updateJobRevenue = false,
   newJobRevenue,
+  updateJobRecharged = false,
+  newJobRecharged,
+  keepJobRevenue = false,
+  unlinkExternalRevenue = false,
+  updateClientName = false,
+  newClientName = "",
+  updateJobName = false,
+  newJobName = "",
+  targetRowNumber = null,
   updateJobBudget = false,
   newJobBudget,
   replacePlaceholderSlot = null,
@@ -1888,6 +1897,15 @@ export async function batchAssignOrUnassignJobItems({
     unassignKeys: unassignList,
     updateJobRevenue,
     newJobRevenue,
+    updateJobRecharged,
+    newJobRecharged,
+    keepJobRevenue,
+    unlinkExternalRevenue,
+    updateClientName,
+    newClientName,
+    updateJobName,
+    newJobName,
+    targetRowNumber,
     updateJobBudget,
     newJobBudget,
     replacePlaceholderSlot,
@@ -1981,6 +1999,8 @@ export async function batchAssignOrUnassignJobItems({
       updatedDirectExpenses: directBatchRes.updatedDirectExpenses,
       ...(directBatchRes.childRowNumbers ? { childRowNumbers: directBatchRes.childRowNumbers } : {}),
       ...(directBatchRes.updatedRevenue !== undefined ? { updatedRevenue: directBatchRes.updatedRevenue } : {}),
+      ...(directBatchRes.updatedRechargedExpenses !== undefined ? { updatedRechargedExpenses: directBatchRes.updatedRechargedExpenses } : {}),
+      ...(directBatchRes.unlinkedExternalRevenue ? { unlinkedExternalRevenue: true } : {}),
       ...(directBatchRes.updatedDirectCosts !== undefined ? { updatedDirectCosts: directBatchRes.updatedDirectCosts } : {}),
     };
   }
@@ -2151,7 +2171,38 @@ export async function batchAssignOrUnassignJobItems({
     resolvedAlertKeys.push(itemType === "invoice" ? authItem.invoiceNo : authItem.appId);
   }
 
-  // Step C: Optional job revenue / direct cost budget increase
+  // Step C: Optional client/job rename, recharged expenses, and job revenue / direct cost budget increase
+  const cleanClientRename = String(newClientName || "").trim();
+  if (updateClientName && cleanClientRename) {
+    const safeClient = sanitizeFormulaInput(cleanClientRename);
+    for (const rn of group.allRowNums) {
+      const existingA = String(group.allRows?.[rn - 1]?.[0] || "").trim();
+      if (rn === group.parentRowNum || existingA !== "") {
+        writeData.push({ range: `Confirmed!A${rn}`, values: [[safeClient]] });
+        if (group.allRows?.[rn - 1]) group.allRows[rn - 1][0] = safeClient;
+      }
+    }
+  }
+  const cleanJobRename = String(newJobName || "").trim();
+  if (updateJobName && cleanJobRename) {
+    const safeJob = sanitizeFormulaInput(cleanJobRename);
+    for (const rn of group.allRowNums) {
+      const existingB = String(group.allRows?.[rn - 1]?.[1] || "").trim();
+      if (rn === group.parentRowNum || existingB !== "") {
+        writeData.push({ range: `Confirmed!B${rn}`, values: [[safeJob]] });
+        if (group.allRows?.[rn - 1]) group.allRows[rn - 1][1] = safeJob;
+      }
+    }
+  }
+  if (itemType === "invoice" && updateJobRecharged && newJobRecharged !== undefined) {
+    const newRechNum = Math.max(0, round2_(parseMoney_(newJobRecharged)));
+    const rechCellVal = newRechNum > 0 ? newRechNum : "";
+    writeData.push({ range: `Confirmed!R${group.parentRowNum}`, values: [[rechCellVal]] });
+    if (group.allRows?.[group.parentRowNum - 1]) {
+      group.allRows[group.parentRowNum - 1][17] = rechCellVal;
+    }
+  }
+
   let formulaRowForStepC = null;
   if (
     isVariableRetainerRow(group.parentRow) &&
@@ -2347,6 +2398,15 @@ export async function moveAccountingItemToJob({
   targetJob,
   updateJobRevenue = false,
   newJobRevenue,
+  updateJobRecharged = false,
+  newJobRecharged,
+  keepJobRevenue = false,
+  unlinkExternalRevenue = false,
+  updateClientName = false,
+  newClientName = "",
+  updateJobName = false,
+  newJobName = "",
+  targetRowNumber = null,
   updateJobBudget = false,
   newJobBudget,
   replacePlaceholderSlot = null,
@@ -2384,6 +2444,15 @@ export async function moveAccountingItemToJob({
     targetJob,
     updateJobRevenue,
     newJobRevenue,
+    updateJobRecharged,
+    newJobRecharged,
+    keepJobRevenue,
+    unlinkExternalRevenue,
+    updateClientName,
+    newClientName,
+    updateJobName,
+    newJobName,
+    targetRowNumber,
     updateJobBudget,
     newJobBudget,
     replacePlaceholderSlot,

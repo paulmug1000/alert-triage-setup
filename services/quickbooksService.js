@@ -280,16 +280,23 @@ export async function fetchQuickBooksBankAccounts(accessToken, realmId, { fetchI
     return false;
   });
 
-  return filteredAccounts.map(acc => ({
-    id: acc.Id || "",
-    name: acc.Name || "",
-    code: acc.AcctNum || "",
-    subType: acc.AccountSubType || "",
-    currency: acc.CurrencyRef?.value || "",
-    status: acc.Active ? "ACTIVE" : "INACTIVE",
-    type: acc.AccountType === "Credit Card" ? "CREDIT_CARD" : (acc.AccountType || "BANK"),
-    accountType: acc.AccountType === "Credit Card" ? "Credit card" : (acc.AccountType === "Bank" ? "Bank" : (acc.AccountType || "Bank"))
-  }));
+  return filteredAccounts.map(acc => {
+    const rawBal = acc.CurrentBalance;
+    const parsedBal = rawBal !== undefined && rawBal !== null && rawBal !== "" ? Number(rawBal) : NaN;
+    const hasBal = Number.isFinite(parsedBal);
+    return {
+      id: acc.Id || "",
+      name: acc.Name || "",
+      code: acc.AcctNum || "",
+      subType: acc.AccountSubType || "",
+      currency: acc.CurrencyRef?.value || "",
+      status: acc.Active ? "ACTIVE" : "INACTIVE",
+      type: acc.AccountType === "Credit Card" ? "CREDIT_CARD" : (acc.AccountType || "BANK"),
+      accountType: acc.AccountType === "Credit Card" ? "Credit card" : (acc.AccountType === "Bank" ? "Bank" : (acc.AccountType || "Bank")),
+      currentBalance: hasBal ? Math.round(parsedBal * 100) / 100 : null,
+      balanceSource: hasBal ? "ledger" : "",
+    };
+  });
 }
 
 /**

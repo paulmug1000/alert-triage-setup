@@ -148,8 +148,11 @@ export default function AlertUnassignedModalHost({
         domain={mode}
         items={unassignedItems}
         jobsById={payload?.jobsById || {}}
+        allItemsById={allItemsById}
         monthlyContractors={payload?.monthlyContractors || []}
         availableContractorMonths={payload?.availableContractorMonths || []}
+        crmTool={payload?.crmTool || "None"}
+        crmDrives={payload?.crmDrives || "NA"}
         clientId={clientId}
         clientName={clientName}
         currencySymbol={currencySymbol}

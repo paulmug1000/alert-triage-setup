@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
 import { isPlaceholderExpense } from "../../utils/helpers";
+import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
 
 const ROUND2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -140,13 +141,24 @@ export function buildMonthlyContractorCostsGridModel({
       let hasPlaceholder = false;
       let placeholderTotal = 0;
       let placedBillCount = 0;
+      let blocksSum = 0;
       for (const b of blocks) {
+        const bAmt = parseMoney(b?.amount, thousandsSeparator) || 0;
+        blocksSum = ROUND2(blocksSum + bAmt);
         if (isPlaceholderContractorBlock(b)) {
           hasPlaceholder = true;
-          placeholderTotal = ROUND2(placeholderTotal + (parseMoney(b?.amount, thousandsSeparator) || 0));
+          placeholderTotal = ROUND2(placeholderTotal + bAmt);
         } else if (b) {
           placedBillCount += 1;
         }
+      }
+      // Treat cell-value-only forecasts or positive gaps above existing blocks as forecast placeholders
+      if (blocks.length === 0 && amount > 0.004) {
+        hasPlaceholder = true;
+        placeholderTotal = amount;
+      } else if (amount > blocksSum + 0.01) {
+        hasPlaceholder = true;
+        placeholderTotal = ROUND2(placeholderTotal + (amount - blocksSum));
       }
 
       return {
@@ -240,6 +252,7 @@ export default function MonthlyContractorCostsGrid({
   availableContractorMonths = [],
   selectedContractorId = "",
   selectedYm = "",
+  likelyYm = "",
   search = "",
   supplierHint = "",
   currencySymbol = "£",
@@ -249,16 +262,21 @@ export default function MonthlyContractorCostsGrid({
   onSelectMonth,
   onSelectCell,
 }) {
+  const mobileViewport = useMobileVisualViewport(true);
+  const isMobile = Boolean(mobileViewport);
   const [selectedFyIdx, setSelectedFyIdx] = useState(() =>
-    findFyIdxForYm(availableContractorMonths, selectedYm)
+    findFyIdxForYm(availableContractorMonths, selectedYm || likelyYm)
   );
   const [hideZeroRows, setHideZeroRows] = useState(false);
+  const [forceTableOnMobile, setForceTableOnMobile] = useState(false);
+  const [mobileMonthOffset, setMobileMonthOffset] = useState(0);
 
   useEffect(() => {
-    if (!selectedYm) return;
-    const nextIdx = findFyIdxForYm(availableContractorMonths, selectedYm);
+    const anchorYm = selectedYm || likelyYm;
+    if (!anchorYm) return;
+    const nextIdx = findFyIdxForYm(availableContractorMonths, anchorYm);
     setSelectedFyIdx(nextIdx);
-  }, [selectedYm, availableContractorMonths]);
+  }, [selectedYm, likelyYm, availableContractorMonths]);
 
   const model = useMemo(
     () =>
@@ -290,6 +308,25 @@ export default function MonthlyContractorCostsGrid({
 
   const canGoPrev = activeFyIdx > 0;
   const canGoNext = activeFyIdx < fyGroups.length - 1;
+
+  // Compute focused 5-month pill strip window for mobile cards
+  const MOBILE_WINDOW = 5;
+  useEffect(() => {
+    const anchorYm = selectedYm || likelyYm;
+    if (!anchorYm || months.length === 0) {
+      setMobileMonthOffset(0);
+      return;
+    }
+    const idx = months.findIndex((m) => m.ym === anchorYm);
+    if (idx >= 0) {
+      const maxOff = Math.max(0, months.length - MOBILE_WINDOW);
+      setMobileMonthOffset(Math.max(0, Math.min(maxOff, idx - 2)));
+    }
+  }, [selectedYm, likelyYm, months]);
+
+  const maxMobileOffset = Math.max(0, months.length - MOBILE_WINDOW);
+  const mobileMonthsSlice = months.slice(mobileMonthOffset, mobileMonthOffset + MOBILE_WINDOW);
+  const useMobileCards = isMobile && !forceTableOnMobile;
 
   return (
     <div
@@ -394,14 +431,14 @@ export default function MonthlyContractorCostsGrid({
             </span>
           )}
           <span style={{ fontSize: "11.5px", color: "#64748b" }}>
-            Click any cell to select contractor and month
+            {useMobileCards ? "Tap a month pill to select contractor and month" : "Tap or click any month entry to assign"}
           </span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", fontSize: "11px", color: "#475569" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "11px", color: "#475569" }}>
           <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
             <span style={{ width: "10px", height: "10px", borderRadius: "2px", background: "#dbeafe", border: "1.5px solid #0047AB" }} />
-            <span>Target cell</span>
+            <span>Target</span>
           </span>
           {anyPlaceholderVisible && (
             <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
@@ -413,6 +450,24 @@ export default function MonthlyContractorCostsGrid({
             <span style={{ width: "10px", height: "10px", borderRadius: "2px", background: "#f1f5f9", border: "1px solid #cbd5e1" }} />
             <span>Reconciled</span>
           </span>
+          {isMobile && (
+            <button
+              type="button"
+              onClick={() => setForceTableOnMobile((v) => !v)}
+              style={{
+                padding: "3px 8px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                background: "#ffffff",
+                color: "#0047AB",
+                fontSize: "11px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              {forceTableOnMobile ? "Card view" : "Full year grid"}
+            </button>
+          )}
           <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer", fontWeight: 600, color: "#334155" }}>
             <input
               type="checkbox"
@@ -425,7 +480,7 @@ export default function MonthlyContractorCostsGrid({
         </div>
       </div>
 
-      {/* Scrollable grid table */}
+      {/* Mobile contractor cards with touch-friendly 5-month pill strip */}
       {months.length === 0 ? (
         <div style={{ padding: "24px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px", border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff" }}>
           No monthly periods available to display.
@@ -433,6 +488,138 @@ export default function MonthlyContractorCostsGrid({
       ) : visibleRowCount === 0 ? (
         <div style={{ padding: "24px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px", border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff" }}>
           No monthly contractors match the current filter.
+        </div>
+      ) : useMobileCards ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+          {months.length > MOBILE_WINDOW && (
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "6px 10px" }}>
+              <button
+                type="button"
+                disabled={mobileMonthOffset <= 0}
+                onClick={() => setMobileMonthOffset((o) => Math.max(0, o - 2))}
+                style={{ padding: "4px 10px", minHeight: "34px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: mobileMonthOffset <= 0 ? "#cbd5e1" : "#0f172a", fontSize: "12px", fontWeight: 700, cursor: mobileMonthOffset <= 0 ? "not-allowed" : "pointer" }}
+              >
+                ‹ Earlier
+              </button>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#334155" }}>
+                {mobileMonthsSlice[0]?.label || ""} – {mobileMonthsSlice[mobileMonthsSlice.length - 1]?.label || ""}
+              </span>
+              <button
+                type="button"
+                disabled={mobileMonthOffset >= maxMobileOffset}
+                onClick={() => setMobileMonthOffset((o) => Math.min(maxMobileOffset, o + 2))}
+                style={{ padding: "4px 10px", minHeight: "34px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: mobileMonthOffset >= maxMobileOffset ? "#cbd5e1" : "#0f172a", fontSize: "12px", fontWeight: 700, cursor: mobileMonthOffset >= maxMobileOffset ? "not-allowed" : "pointer" }}
+              >
+                Later ›
+              </button>
+            </div>
+          )}
+
+          {sections.map((section) => (
+            <div key={section.categoryName || "__ungrouped"} style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+              {section.categoryName && (
+                <div style={{ fontSize: "11px", fontWeight: 700, color: "#334155", background: "#f1f5f9", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "5px 10px" }}>
+                  {section.categoryName}
+                </div>
+              )}
+              {section.rows.map((row) => {
+                const isMatch = row.matchScore >= 75;
+                return (
+                  <div
+                    key={row.id}
+                    style={{
+                      background: row.isSelected ? "#f0f7ff" : "#ffffff",
+                      border: row.isSelected ? "1.5px solid #0047AB" : isMatch ? "1.5px solid #93c5fd" : "1px solid #e2e8f0",
+                      borderRadius: "10px",
+                      padding: "10px 12px",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "8px",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                      <div style={{ minWidth: 0, display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                        <span style={{ fontSize: "13.5px", fontWeight: 700, color: row.isSelected ? "#0047AB" : "#0f172a" }}>
+                          {row.name}
+                        </span>
+                        {isMatch && (
+                          <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#dbeafe", color: "#1d4ed8", border: "1px solid #93c5fd" }}>
+                            Potential match
+                          </span>
+                        )}
+                      </div>
+                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                        {formatMoney(row.rowTotal, 0, currencySymbol, thousandsSeparator)}
+                      </span>
+                    </div>
+
+                    <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.min(MOBILE_WINDOW, mobileMonthsSlice.length)}, minmax(0, 1fr))`, gap: "5px" }}>
+                      {mobileMonthsSlice.map((m) => {
+                        const cell = row.cells.find((c) => c.ym === m.ym);
+                        if (!cell) return null;
+                        const isTargetPill = row.isSelected && cell.ym === selectedYm;
+                        const isLikelyPill = Boolean(likelyYm && cell.ym === likelyYm);
+                        const canTap = canSelectReconciled || !cell.isReconciled;
+                        const isZero = Math.abs(cell.amount) < 0.005;
+                        const shortLbl = String(cell.label || cell.ym).split(" ")[0];
+                        return (
+                          <button
+                            key={cell.ym}
+                            type="button"
+                            disabled={!canTap}
+                            onClick={() => canTap && onSelectCell?.(row.id, cell.ym)}
+                            style={{
+                              minHeight: "54px",
+                              padding: "6px 4px",
+                              borderRadius: "7px",
+                              border: isTargetPill
+                                ? "2px solid #0047AB"
+                                : isLikelyPill
+                                  ? "1.5px solid #16a34a"
+                                  : "1px solid #cbd5e1",
+                              background: isTargetPill
+                                ? "#dbeafe"
+                                : isLikelyPill
+                                  ? "#f0fdf4"
+                                  : cell.isReconciled
+                                    ? "#f1f5f9"
+                                    : "#f8fafc",
+                              color: isTargetPill ? "#0047AB" : "#0f172a",
+                              display: "flex",
+                              flexDirection: "column",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              gap: "2px",
+                              cursor: canTap ? "pointer" : "not-allowed",
+                              fontVariantNumeric: "tabular-nums",
+                            }}
+                          >
+                            <span style={{ fontSize: "10px", fontWeight: 700, color: isLikelyPill ? "#15803d" : "#475569" }}>
+                              {shortLbl}
+                            </span>
+                            <span style={{ fontSize: "11px", fontWeight: 700 }}>
+                              {isZero ? "—" : formatMoney(cell.amount, 0, currencySymbol, thousandsSeparator)}
+                            </span>
+                            {cell.hasPlaceholder ? (
+                              <span style={{ fontSize: "8.5px", fontWeight: 700, color: "#92400e", background: "#fef3c7", padding: "0 4px", borderRadius: "4px" }}>
+                                Est.
+                              </span>
+                            ) : cell.placedBillCount > 0 ? (
+                              <span style={{ fontSize: "8.5px", fontWeight: 600, color: "#1d4ed8" }}>
+                                {cell.placedBillCount} {cell.placedBillCount === 1 ? "bill" : "bills"}
+                              </span>
+                            ) : cell.isReconciled ? (
+                              <span style={{ fontSize: "8.5px", color: "#64748b" }}>Rec</span>
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
         </div>
       ) : (
         <div
@@ -477,6 +664,7 @@ export default function MonthlyContractorCostsGrid({
                 </th>
                 {months.map((m) => {
                   const isTargetCol = m.ym === selectedYm;
+                  const isLikelyCol = Boolean(likelyYm && m.ym === likelyYm);
                   const canClickCol = canSelectReconciled || !m.isReconciled;
                   return (
                     <th
@@ -491,12 +679,12 @@ export default function MonthlyContractorCostsGrid({
                         position: "sticky",
                         top: 0,
                         zIndex: 3,
-                        background: isTargetCol ? "#1d4ed8" : "#0047AB",
+                        background: isTargetCol ? "#1d4ed8" : isLikelyCol ? "#15803d" : "#0047AB",
                         color: "#ffffff",
                         textAlign: "right",
                         padding: "6px 7px",
                         minWidth: "66px",
-                        borderBottom: isTargetCol ? "3px solid #93c5fd" : "1px solid #003a8c",
+                        borderBottom: isTargetCol ? "3px solid #93c5fd" : isLikelyCol ? "3px solid #86efac" : "1px solid #003a8c",
                         borderRight: "1px solid rgba(255,255,255,0.12)",
                         fontWeight: 700,
                         whiteSpace: "nowrap",
@@ -504,7 +692,12 @@ export default function MonthlyContractorCostsGrid({
                       }}
                     >
                       <div>{m.label || m.ym}</div>
-                      {m.isReconciled && (
+                      {isLikelyCol && (
+                        <div style={{ fontSize: "8.5px", fontWeight: 700, opacity: 0.95, marginTop: "1px" }}>
+                          Bill month
+                        </div>
+                      )}
+                      {!isLikelyCol && m.isReconciled && (
                         <div style={{ fontSize: "9px", fontWeight: 600, opacity: 0.85, marginTop: "1px" }}>
                           Rec
                         </div>

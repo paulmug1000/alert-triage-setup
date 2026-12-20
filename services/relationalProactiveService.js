@@ -23,8 +23,13 @@ import { checkAllGASLocks } from "./sharedHelpers.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../utils/helpers.js";
 import { buildInvCompLeftRows } from "./relationalComparisonEngine.js";
-import { loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
 import { projectPhase8ModelToTabGrid, buildCanonicalJobTabHeaderRow, buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
+import {
+  extractUncappedQuarantinedPlCategories_,
+  buildOrderedPlFromAppColA_,
+  isInvoicePlaceholderActiveFromEntities,
+  isExpensePlaceholderActiveFromEntities,
+} from "./proactiveEntityChecks.js";
 import {
   loadTenantKeyInfo,
   computeFyCalendar,
@@ -649,6 +654,25 @@ export function buildSalaryCheckData_({
   };
 }
 
+const RETAINER_PERIOD_SELECT_COLS =
+  "id, client_id, client_name, tab_type, retainer_series_id, job_id, period_index, period_ym, customer_name, job_name, project_code, start_date, end_date, revenue, direct_costs, vat_applicable, job_type, product_line, likelihood_pct, field_formulas, field_notes, metadata, semantic_formulas";
+const RETAINER_SERIES_SELECT_COLS =
+  "id, client_id, client_name, tab_type, series_type, series_key, customer_name, series_name, project_code, lead_source, product_line, vat_applicable, base_revenue, base_direct_costs, billing_interval_months, invoice_send_day, start_date, end_date, no_end_date, metadata";
+const PULSE_JOBS_SELECT_COLS =
+  "id, tab_type, sort_order, retainer_series_id, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, date_confirmed, lead_source, recharged_expenses, uneven_split, revenue, direct_costs, vat_applicable, job_type, product_line, start_date, end_date, likelihood_pct, copied_to_confirmed, is_job_costing, jc_start_date, jc_end_date, jc_fixed_variable, jc_job_revenue, jc_likelihood_input, jc_contractor_costs, jc_external_costs, jc_prop_succ_fee_pct, jc_prop_succ_fee_rec, jc_inv_no, raw_scalars, extra_fields, custom_formulas, field_formulas, cell_notes, field_notes";
+const JOB_INVOICES_SELECT_COLS =
+  "id, job_id, retainer_period_id, row_offset, slot_index, slot_order, is_placeholder, amount, invoice_ref, send_date, days_to_pay, status, of_which_recharged, cost_month, raw_cells, custom_formulas, field_formulas, cell_notes, field_notes";
+const JOB_EXPENSES_SELECT_COLS =
+  "id, job_id, retainer_period_id, row_offset, slot_index, slot_order, is_placeholder, description, amount, vat_applicable, received_date, days_to_pay, status, external_app_id, raw_cells, custom_formulas, field_formulas, cell_notes, field_notes";
+const BRIDGE_LAYOUT_SELECT_COLS =
+  "tab_name, entity_type, entity_id, sheet_row_num, row_offset, slot_index, child_row_count, sheet_cell_formulas, sheet_cell_notes";
+const EMPLOYEES_SELECT_COLS =
+  "id, sheet_row_num, employee_name, role_title, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, monthly_forecasts, monthly_ym_forecasts, field_notes, raw_scalars";
+const OUTGOING_ITEMS_SELECT_COLS =
+  "id, sheet_row_num, section, name, raw_scalars, monthly_amounts, monthly_ym_amounts, cell_notes, field_notes";
+const CONTRACTOR_ENTRIES_SELECT_COLS =
+  "id, outgoing_item_id, entry_type, sheet_row_num, sheet_col_idx, period_ym, block_order, external_app_id, amount, status, received_date, payment_date, description, is_placeholder, raw_block";
+
 /**
  * Preloads typed relational data for a single client across all proactive/triage
  * domains with zero full-tab blueprint downloads and zero virtual Sheets calls.
@@ -710,7 +734,7 @@ export async function preloadClientRelationalProactiveBundle(
       ? fetchAllPages_(() =>
         supabase
           .from("pulse_jobs")
-          .select("id, tab_type, sort_order, retainer_series_id, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, date_confirmed, lead_source, recharged_expenses, uneven_split, revenue, direct_costs, vat_applicable, job_type, product_line, start_date, end_date, likelihood_pct, copied_to_confirmed, is_job_costing, jc_start_date, jc_end_date, jc_fixed_variable, jc_job_revenue, jc_likelihood_input, jc_contractor_costs, jc_external_costs, jc_prop_succ_fee_pct, jc_prop_succ_fee_rec, jc_inv_no, raw_scalars, extra_fields, custom_formulas, field_formulas, cell_notes, field_notes")
+          .select(PULSE_JOBS_SELECT_COLS)
           .eq("client_id", ctx.clientId)
           .order("sort_order", { ascending: true })
           .order("sheet_row_num", { ascending: true, nullsFirst: false })
@@ -721,7 +745,7 @@ export async function preloadClientRelationalProactiveBundle(
       ? fetchAllPages_(() =>
         supabase
           .from("pulse_retainer_periods")
-          .select("*")
+          .select(RETAINER_PERIOD_SELECT_COLS)
           .eq("client_id", ctx.clientId)
           .order("period_index", { ascending: true })
           .order("id", { ascending: true })
@@ -730,24 +754,25 @@ export async function preloadClientRelationalProactiveBundle(
     includeJobs
       ? supabase
         .from("pulse_retainer_series")
-        .select("*")
+        .select(RETAINER_SERIES_SELECT_COLS)
         .eq("client_id", ctx.clientId)
       : Promise.resolve({ data: [], error: null }),
   ]);
 
-  // Wave 2 (5 queries): job slots, layout map, employees & outgoings
+  // Wave 2 (6 queries): job slots, layout map, employees, outgoings & contractor entries
   const [
     invRows,
     expRows,
     bridgeLayoutRows,
     empRows,
     outgRows,
+    contrEntryRows,
   ] = await Promise.all([
     includeJobs
       ? fetchAllPages_(() =>
         supabase
           .from("pulse_job_invoices")
-          .select("id, job_id, retainer_period_id, row_offset, slot_index, slot_order, is_placeholder, amount, invoice_ref, send_date, days_to_pay, status, of_which_recharged, cost_month, raw_cells, custom_formulas, field_formulas, cell_notes, field_notes")
+          .select(JOB_INVOICES_SELECT_COLS)
           .eq("client_id", ctx.clientId)
           .order("slot_order", { ascending: true })
           .order("id", { ascending: true })
@@ -757,7 +782,7 @@ export async function preloadClientRelationalProactiveBundle(
       ? fetchAllPages_(() =>
         supabase
           .from("pulse_job_expenses")
-          .select("id, job_id, retainer_period_id, row_offset, slot_index, slot_order, is_placeholder, description, amount, vat_applicable, received_date, days_to_pay, status, external_app_id, raw_cells, custom_formulas, field_formulas, cell_notes, field_notes")
+          .select(JOB_EXPENSES_SELECT_COLS)
           .eq("client_id", ctx.clientId)
           .order("slot_order", { ascending: true })
           .order("id", { ascending: true })
@@ -767,7 +792,7 @@ export async function preloadClientRelationalProactiveBundle(
       ? fetchAllPages_(() =>
         supabase
           .from("pulse_sheet_bridge_layout_map")
-          .select("tab_name, entity_type, entity_id, sheet_row_num, row_offset, slot_index, child_row_count, sheet_cell_formulas, sheet_cell_notes")
+          .select(BRIDGE_LAYOUT_SELECT_COLS)
           .eq("client_id", ctx.clientId)
           .order("id", { ascending: true })
       ).catch(() => [])
@@ -776,7 +801,7 @@ export async function preloadClientRelationalProactiveBundle(
       ? fetchAllPages_(() =>
         supabase
           .from("pulse_employees")
-          .select("id, sheet_row_num, employee_name, role_title, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, monthly_forecasts, monthly_ym_forecasts, field_notes, raw_scalars")
+          .select(EMPLOYEES_SELECT_COLS)
           .eq("client_id", ctx.clientId)
           .order("sheet_row_num", { ascending: true })
           .order("id", { ascending: true })
@@ -786,20 +811,29 @@ export async function preloadClientRelationalProactiveBundle(
       ? fetchAllPages_(() =>
         supabase
           .from("pulse_outgoing_items")
-          .select("id, sheet_row_num, section, name, raw_scalars, monthly_amounts, monthly_ym_amounts, cell_notes, field_notes")
+          .select(OUTGOING_ITEMS_SELECT_COLS)
           .eq("client_id", ctx.clientId)
           .order("sheet_row_num", { ascending: true })
           .order("id", { ascending: true })
       )
       : Promise.resolve([]),
+    includeInputs || includeFinancials
+      ? fetchAllPages_(() =>
+        supabase
+          .from("pulse_contractor_entries")
+          .select(CONTRACTOR_ENTRIES_SELECT_COLS)
+          .eq("client_id", ctx.clientId)
+          .order("block_order", { ascending: true })
+          .order("id", { ascending: true })
+      )
+      : Promise.resolve([]),
   ]);
 
-  // Wave 3 (6 queries): rollups, statements, accounting invoices, P&L & KeyInfo
+  // Wave 3 (5 queries): rollups, statements, accounting invoices, P&L & KeyInfo
   const [
     nbRollupsRes,
     perfRowsRes,
     accInvRows,
-    plCompGrid,
     plLinesRows,
     tkiLoaded,
   ] = await Promise.all([
@@ -831,13 +865,6 @@ export async function preloadClientRelationalProactiveBundle(
       )
       : Promise.resolve([]),
     includePl
-      ? loadPersistedOrEvaluateMasterComparisonTab(ctx, "PLComp").catch((plErr) => {
-        console.warn(`[relationalProactiveService] PLComp load failed (${ctx.clientName}):`, plErr?.message);
-        plCompLoadFailed = true;
-        return [];
-      })
-      : Promise.resolve([]),
-    includePl
       ? fetchAllPages_(() =>
         supabase
           .from("accounting_pl_lines")
@@ -859,6 +886,7 @@ export async function preloadClientRelationalProactiveBundle(
   if (perfRowsRes?.error) throw new Error(`Failed loading performance header rows: ${perfRowsRes.error.message}`);
 
   const syncCfg = syncCfgLoaded || null;
+  const automationLogEntries = [];
   let masterMeta = null;
   if (includeMasterMeta) {
     const gasLocksRow = buildLegacyGasLocksRowFromFlags(schedRes?.data?.flags || {});
@@ -892,6 +920,12 @@ export async function preloadClientRelationalProactiveBundle(
       } else {
         tsVal = String(row.timestamp_display || "");
       }
+      automationLogEntries.push({
+        timestampFormatted: tsVal,
+        category: row.category || "",
+        summary: row.summary || "",
+        details: row.details || "",
+      });
       return [tsVal, row.category || "", row.summary || "", row.details || ""];
     });
 
@@ -975,15 +1009,25 @@ export async function preloadClientRelationalProactiveBundle(
     }
   }
 
-  let confirmedData = [];
-  let pipelineData = [];
   let confJobs = [];
   let pipeJobs = [];
   const confirmedJobsByRow = new Map();
   const retainerPeriodsByJobId = new Map();
   let invoicesByJobId = new Map();
   const expensesByJobId = new Map();
+  const seriesById = new Map();
+  const bridgeByTab = { Confirmed: new Map(), Pipeline: new Map() };
   let outgoingItems = Array.isArray(outgRows) ? outgRows : outgRows?.data || [];
+  const employees = Array.isArray(empRows) ? empRows : empRows?.data || [];
+  const contractorEntries = Array.isArray(contrEntryRows) ? contrEntryRows : contrEntryRows?.data || [];
+  const contractorEntriesByItemId = new Map();
+  for (const ce of contractorEntries) {
+    if (!ce?.outgoing_item_id) continue;
+    if (!contractorEntriesByItemId.has(ce.outgoing_item_id)) {
+      contractorEntriesByItemId.set(ce.outgoing_item_id, []);
+    }
+    contractorEntriesByItemId.get(ce.outgoing_item_id).push(ce);
+  }
   if (includeJobs) {
     for (const rp of retainerPeriodRows || []) {
       if (!rp?.job_id) continue;
@@ -1001,11 +1045,9 @@ export async function preloadClientRelationalProactiveBundle(
       if (!expensesByJobId.has(exp.job_id)) expensesByJobId.set(exp.job_id, []);
       expensesByJobId.get(exp.job_id).push(exp);
     }
-    const seriesById = new Map();
     for (const ser of seriesRowsRes?.data || []) {
       if (ser?.id) seriesById.set(ser.id, ser);
     }
-    const bridgeByTab = { Confirmed: new Map(), Pipeline: new Map() };
     for (const pin of bridgeLayoutRows || []) {
       const t = pin?.tab_name === "Pipeline" ? "Pipeline" : "Confirmed";
       if (pin?.entity_type && pin?.entity_id) {
@@ -1032,27 +1074,6 @@ export async function preloadClientRelationalProactiveBundle(
       }
     }
     pipeJobs = (jobsRows || []).filter((j) => String(j.tab_type || "").toLowerCase() === "pipeline");
-
-    confirmedData = buildJobsSparseGrid_({
-      tabName: "Confirmed",
-      headerRow: headerByTab.get("Confirmed") || [],
-      jobs: confJobs,
-      invoicesByJobId,
-      expensesByJobId,
-      retainerPeriodsByJobId,
-      seriesById,
-      bridgeLayoutByEntityKey: bridgeByTab.Confirmed,
-    });
-    pipelineData = buildJobsSparseGrid_({
-      tabName: "Pipeline",
-      headerRow: headerByTab.get("Pipeline") || [],
-      jobs: pipeJobs,
-      invoicesByJobId,
-      expensesByJobId,
-      retainerPeriodsByJobId,
-      seriesById,
-      bridgeLayoutByEntityKey: bridgeByTab.Pipeline,
-    });
   }
 
   let ymLookups = null;
@@ -1090,51 +1111,20 @@ export async function preloadClientRelationalProactiveBundle(
     ymLookups = buildClientHeaderYmLookups({ rollups: combinedRollups });
   }
 
-  const outgoingsData = includeInputs
-    ? buildOutgoingsRowData_(headerByTab.get("Outgoings") || [], outgoingItems, ymLookups?.Outgoings || null)
-    : null;
-
-  const salaryCheckData = includeFinancials
-    ? buildSalaryCheckData_({
-      salHeaderRow: headerByTab.get("Salaries") || [],
-      outgHeaderRow: headerByTab.get("Outgoings") || [],
-      employees: Array.isArray(empRows) ? empRows : empRows?.data || [],
-      perfRows: perfRowsRes?.data || [],
-      outgoingItems,
-      salLookup: ymLookups?.Salaries || null,
-      outLookup: ymLookups?.Outgoings || null,
-    })
-    : null;
-
   const invCompEval = includeInvoices
     ? buildInvCompCandidatesAndActiveRefs_(syncCfg, accInvRows || [], { tki: tkiLoaded })
     : null;
   const invCompCandidateRows = invCompEval ? invCompEval.invCompCandidateRows : null;
   const activeAccountingInvRefs = invCompEval ? invCompEval.activeAccountingInvRefs : null;
 
-  let plCompQuarantineRows = null;
-  let plFromAppColA = null;
-  if (includePl) {
-    const pGrid = Array.isArray(plCompGrid) ? plCompGrid : [];
-    plCompQuarantineRows = [];
-    for (let r0 = 179; r0 <= 228; r0++) {
-      const val = Array.isArray(pGrid[r0]) ? pGrid[r0][1] : "";
-      plCompQuarantineRows.push([val === null || val === undefined ? "" : val]);
-    }
-    plFromAppColA = [];
-    for (const row of plLinesRows || []) {
-      if ((row.source_tab || "PLFromApp") !== "PLFromApp") continue;
-      const r0 = Number(row.sheet_row_num) - 1;
-      if (!Number.isInteger(r0) || r0 < 0 || r0 >= 350) continue;
-      while (plFromAppColA.length <= r0) plFromAppColA.push([]);
-      const col0Val = Array.isArray(row.raw_row) && row.raw_row.length > 0
-        ? row.raw_row[0]
-        : (row.account_name || "");
-      plFromAppColA[r0] = [col0Val === null || col0Val === undefined ? "" : col0Val];
-    }
-  }
+  const quarantinedPlCategories = includePl
+    ? extractUncappedQuarantinedPlCategories_(syncCfg, tkiLoaded)
+    : [];
+  const orderedPlFromAppColA = includePl
+    ? buildOrderedPlFromAppColA_(plLinesRows || [])
+    : [];
 
-  return {
+  const bundleObj = {
     clientId: ctx.clientId,
     clientName: ctx.clientName,
     masterSheetId: ctx.masterSheetId,
@@ -1145,26 +1135,145 @@ export async function preloadClientRelationalProactiveBundle(
       phase8Mode: ctx.phase8Mode,
     },
     masterMeta,
-    confirmedData,
-    pipelineData,
+    automationLogEntries,
     confirmedJobs: includeJobs ? confJobs : [],
     pipelineJobs: includeJobs ? pipeJobs : [],
     confirmedJobsByRow,
     invoicesByJobId,
     expensesByJobId,
     retainerPeriodsByJobId,
+    seriesById,
+    bridgeByTab,
+    employees,
     outgoingItems,
-    outgoingsData,
-    salaryCheckData,
+    contractorEntries,
+    contractorEntriesByItemId,
+    ymLookups,
+    headerByTab,
     invCompCandidateRows,
     activeAccountingInvRefs,
-    plCompQuarantineRows,
-    plFromAppColA,
+    quarantinedPlCategories,
+    orderedPlFromAppColA,
     plCompLoadFailed,
     tenantKeyInfo: tkiLoaded,
     connectorConfig: syncCfg,
     accountingPlLines: plLinesRows || [],
   };
+
+  // Lazy memoized 2D grid compatibility getters — NEVER triggered on pure-entity sweeps!
+  let _lazyConfirmedData;
+  let _lazyPipelineData;
+  let _lazyOutgoingsData;
+  let _lazySalaryCheckData;
+  let _lazyPlCompQuarantineRows;
+  let _lazyPlFromAppColA;
+
+  Object.defineProperties(bundleObj, {
+    confirmedData: {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (_lazyConfirmedData === undefined) {
+          _lazyConfirmedData = includeJobs
+            ? buildJobsSparseGrid_({
+              tabName: "Confirmed",
+              headerRow: headerByTab.get("Confirmed") || [],
+              jobs: confJobs,
+              invoicesByJobId,
+              expensesByJobId,
+              retainerPeriodsByJobId,
+              seriesById,
+              bridgeLayoutByEntityKey: bridgeByTab.Confirmed,
+            })
+            : [];
+        }
+        return _lazyConfirmedData;
+      },
+    },
+    pipelineData: {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (_lazyPipelineData === undefined) {
+          _lazyPipelineData = includeJobs
+            ? buildJobsSparseGrid_({
+              tabName: "Pipeline",
+              headerRow: headerByTab.get("Pipeline") || [],
+              jobs: pipeJobs,
+              invoicesByJobId,
+              expensesByJobId,
+              retainerPeriodsByJobId,
+              seriesById,
+              bridgeLayoutByEntityKey: bridgeByTab.Pipeline,
+            })
+            : [];
+        }
+        return _lazyPipelineData;
+      },
+    },
+    outgoingsData: {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (_lazyOutgoingsData === undefined) {
+          _lazyOutgoingsData = includeInputs
+            ? buildOutgoingsRowData_(headerByTab.get("Outgoings") || [], outgoingItems, ymLookups?.Outgoings || null)
+            : null;
+        }
+        return _lazyOutgoingsData;
+      },
+    },
+    salaryCheckData: {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (_lazySalaryCheckData === undefined) {
+          _lazySalaryCheckData = includeFinancials
+            ? buildSalaryCheckData_({
+              salHeaderRow: headerByTab.get("Salaries") || [],
+              outgHeaderRow: headerByTab.get("Outgoings") || [],
+              employees,
+              perfRows: perfRowsRes?.data || [],
+              outgoingItems,
+              salLookup: ymLookups?.Salaries || null,
+              outLookup: ymLookups?.Outgoings || null,
+            })
+            : null;
+        }
+        return _lazySalaryCheckData;
+      },
+    },
+    plCompQuarantineRows: {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (_lazyPlCompQuarantineRows === undefined) {
+          if (!includePl) {
+            _lazyPlCompQuarantineRows = null;
+          } else {
+            const byRow = new Map(quarantinedPlCategories.map((q) => [q.rowNum, q.name]));
+            _lazyPlCompQuarantineRows = [];
+            for (let rn = 180; rn <= 229; rn++) {
+              _lazyPlCompQuarantineRows.push([byRow.get(rn) || ""]);
+            }
+          }
+        }
+        return _lazyPlCompQuarantineRows;
+      },
+    },
+    plFromAppColA: {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (_lazyPlFromAppColA === undefined) {
+          _lazyPlFromAppColA = includePl ? orderedPlFromAppColA : null;
+        }
+        return _lazyPlFromAppColA;
+      },
+    },
+  });
+
+  return bundleObj;
 }
 
 /**
@@ -1172,6 +1281,9 @@ export async function preloadClientRelationalProactiveBundle(
  * the preloaded relational proactive bundle.
  */
 export function isInvoicePlaceholderActiveFromBundle(line, bundle) {
+  if (bundle && Array.isArray(bundle.confirmedJobs)) {
+    return isInvoicePlaceholderActiveFromEntities(line, bundle);
+  }
   if (!line || !bundle?.clientSheetId) return true;
   if (!line.includes("[Confirmed]")) return true;
 
@@ -1256,6 +1368,9 @@ export function isInvoicePlaceholderActiveFromBundle(line, bundle) {
  * the preloaded relational proactive bundle.
  */
 export function isExpensePlaceholderActiveFromBundle(line, bundle) {
+  if (bundle && (Array.isArray(bundle.confirmedJobs) || Array.isArray(bundle.outgoingItems))) {
+    return isExpensePlaceholderActiveFromEntities(line, bundle);
+  }
   if (!line || !bundle?.clientSheetId) return true;
 
   if (line.includes("[Confirmed]")) {
@@ -1449,10 +1564,7 @@ export function buildRelationalSharedDataFromBundle(bundle, gasLocks) {
   if (bundle?.plCompLoadFailed) {
     failedProactiveTypes.add("unmapped_pl_category");
   }
-  return {
-    confirmedData: bundle.confirmedData || [],
-    confirmedDataWide: bundle.confirmedData || [],
-    pipelineData: bundle.pipelineData || [],
+  const shared = {
     autoLogData: bundle.masterMeta?.autoLog || [],
     gasScriptProps: bundle.masterMeta?.gasScriptProps || [],
     scriptProperties: bundle.masterMeta?.scriptProperties || {},
@@ -1460,7 +1572,6 @@ export function buildRelationalSharedDataFromBundle(bundle, gasLocks) {
     accountingTool: bundle.masterMeta?.accountingTool || "",
     gasLocks,
     retainerDurationMode: bundle.masterMeta?.retainerDurationMode || "Raw date rounding",
-    outgoingsData: bundle.outgoingsData || [],
     relationalBundle: bundle,
     _phase8Meta: bundle._phase8Meta || null,
     confirmedJobsByRow: bundle.confirmedJobsByRow || null,
@@ -1471,6 +1582,37 @@ export function buildRelationalSharedDataFromBundle(bundle, gasLocks) {
     activeAccountingInvRefs: bundle.activeAccountingInvRefs || null,
     _failedProactiveTypes: failedProactiveTypes,
   };
+  Object.defineProperties(shared, {
+    confirmedData: {
+      enumerable: true,
+      configurable: true,
+      get() {
+        return bundle?.confirmedData || [];
+      },
+    },
+    confirmedDataWide: {
+      enumerable: true,
+      configurable: true,
+      get() {
+        return bundle?.confirmedData || [];
+      },
+    },
+    pipelineData: {
+      enumerable: true,
+      configurable: true,
+      get() {
+        return bundle?.pipelineData || [];
+      },
+    },
+    outgoingsData: {
+      enumerable: true,
+      configurable: true,
+      get() {
+        return bundle?.outgoingsData || [];
+      },
+    },
+  });
+  return shared;
 }
 
 /**

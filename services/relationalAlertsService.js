@@ -1123,16 +1123,30 @@ export async function reconcileClientPulseAlerts(
   }
   if (uncappedExtras.length > 0) {
     const prevSal = effItemsMap.get("salary_forecast_in_actual_month");
-    if (prevSal) {
-      prevSal.alerts.push(...uncappedExtras);
-    } else {
-      effItemsMap.set("salary_forecast_in_actual_month", {
-        clientName,
-        alertType: "salary_forecast_in_actual_month",
-        category: "proactive",
-        alerts: [...uncappedExtras],
-        _skipAutoResolveExisting: true,
-      });
+    const existingSalEmpMonthKeys = new Set();
+    for (const a of prevSal?.alerts || []) {
+      const empId = a?.employeeUuid || a?.metadata?.employeeUuid || "";
+      const ym = a?.monthKey || a?.metadata?.monthKey || a?.metadata?.periodYm || "";
+      if (empId && ym) existingSalEmpMonthKeys.add(`${empId}|${ym}`);
+    }
+    const dedupedExtras = uncappedExtras.filter((extra) => {
+      const empId = extra?.employeeUuid || extra?.metadata?.employeeUuid || "";
+      const ym = extra?.monthKey || extra?.metadata?.periodYm || "";
+      if (empId && ym && existingSalEmpMonthKeys.has(`${empId}|${ym}`)) return false;
+      return true;
+    });
+    if (dedupedExtras.length > 0) {
+      if (prevSal) {
+        prevSal.alerts.push(...dedupedExtras);
+      } else {
+        effItemsMap.set("salary_forecast_in_actual_month", {
+          clientName,
+          alertType: "salary_forecast_in_actual_month",
+          category: "proactive",
+          alerts: [...dedupedExtras],
+          _skipAutoResolveExisting: true,
+        });
+      }
     }
   }
   const effItems = Array.from(effItemsMap.values());

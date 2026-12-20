@@ -1136,6 +1136,7 @@ test("Cat151.15: Expandable contractor month details (real bills + explicit/synt
 
   const gridSrc = readRel("components/inbox/MonthlyContractorCostsGrid.jsx");
   assert.ok(gridSrc.includes("export function ContractorMonthEntriesPanel") && gridSrc.includes('data-testid="contractor-month-details-drawer"'));
+  assert.equal(gridSrc.includes("activeMonths"), false, "ContractorMonthEntriesPanel must not render duplicate month-by-month pills");
   assert.ok(gridSrc.includes("isLandscapeWide") && gridSrc.includes("isShortMobile"));
 
   const unassignedSrc = readRel("components/inbox/UnassignedItemsModal.jsx");

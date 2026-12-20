@@ -379,24 +379,19 @@ function findFyIdxForYm(availableContractorMonths = [], targetYm = "") {
 
 /**
  * Reusable expandable detail panel showing every placed bill and forecast placeholder
- * for a contractor's selected month, with quick-jump pills for other active months.
+ * for a contractor's selected month.
  */
 export function ContractorMonthEntriesPanel({
   contractorName = "",
   contractorVat = "Yes",
   activeCell = null,
-  allCells = [],
   currencySymbol = "£",
   thousandsSeparator = ",",
   compact = false,
-  onSelectMonth = null,
   onInspectBill = null,
 }) {
   if (!activeCell) return null;
 
-  const activeMonths = (Array.isArray(allCells) ? allCells : []).filter(
-    (c) => c && ((Array.isArray(c.entries) && c.entries.length > 0) || Math.abs(c.amount) >= 0.005 || c.ym === activeCell.ym)
-  );
   const entries = Array.isArray(activeCell.entries) ? activeCell.entries : [];
 
   return (
@@ -410,7 +405,7 @@ export function ContractorMonthEntriesPanel({
         width: "100%",
       }}
     >
-      {/* Header + quick-jump month pills */}
+      {/* Selected month header */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px" }}>
         <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", minWidth: 0 }}>
           <span style={{ fontSize: "12px", fontWeight: 700, color: "#0f172a" }}>
@@ -431,47 +426,6 @@ export function ContractorMonthEntriesPanel({
             : `${entries.length} ${entries.length === 1 ? "entry" : "entries"}`}
         </span>
       </div>
-
-      {activeMonths.length > 1 && typeof onSelectMonth === "function" && (
-        <div style={{ display: "flex", gap: "5px", flexWrap: "wrap" }}>
-          {activeMonths.map((m) => {
-            const isCurrent = m.ym === activeCell.ym;
-            return (
-              <button
-                key={m.ym}
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectMonth(m.ym);
-                }}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "4px",
-                  padding: "3px 8px",
-                  borderRadius: "999px",
-                  border: isCurrent ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
-                  background: isCurrent ? "#dbeafe" : "#ffffff",
-                  color: isCurrent ? "#0047AB" : "#334155",
-                  fontSize: "10.5px",
-                  fontWeight: isCurrent ? 700 : 600,
-                  cursor: "pointer",
-                  whiteSpace: "nowrap",
-                  fontVariantNumeric: "tabular-nums",
-                }}
-              >
-                {m.hasPlaceholder && (
-                  <span style={{ width: "5px", height: "5px", borderRadius: "50%", background: "#d97706", flexShrink: 0 }} />
-                )}
-                {!m.hasPlaceholder && m.placedBillCount > 0 && (
-                  <span style={{ width: "5px", height: "5px", borderRadius: "50%", background: "#2563eb", flexShrink: 0 }} />
-                )}
-                <span>{`${m.label || m.ym} · ${formatMoney(m.amount || 0, 0, currencySymbol, thousandsSeparator)}`}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
 
       {/* Existing bills and placeholders list */}
       {entries.length === 0 ? (
@@ -1009,11 +963,9 @@ export default function MonthlyContractorCostsGrid({
                           contractorName={row.name}
                           contractorVat={row.vat}
                           activeCell={resolveActiveCellForRow(row)}
-                          allCells={row.cells}
                           currencySymbol={currencySymbol}
                           thousandsSeparator={thousandsSeparator}
                           compact={true}
-                          onSelectMonth={(ym) => onSelectCell?.(row.id, ym)}
                           onInspectBill={onInspectBill}
                         />
                       </div>
@@ -1353,11 +1305,9 @@ export default function MonthlyContractorCostsGrid({
                               contractorName={row.name}
                               contractorVat={row.vat}
                               activeCell={activeCell}
-                              allCells={row.cells}
                               currencySymbol={currencySymbol}
                               thousandsSeparator={thousandsSeparator}
                               compact={false}
-                              onSelectMonth={(ym) => onSelectCell?.(row.id, ym)}
                               onInspectBill={onInspectBill}
                             />
                           </div>

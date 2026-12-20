@@ -52,6 +52,11 @@ import {
   checkPhase7aDiscrepanciesSchemaStatus,
   verifyRelationalDiscrepanciesParity,
 } from "./relationalComparisonEngine.js";
+import { checkPulseAlertsSchemaStatus } from "./pulseAlertsSchemaStatus.js";
+import {
+  ALERTS_BURNIN_TELEMETRY_KEY,
+  verifyRelationalAlertsParity,
+} from "./alertsParityWatchdogService.js";
 import { flushPendingClientRecomputes, isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { listClientSnapshots } from "./supabaseBackupService.js";
 import { extractHealTimeoutSeq_, isExecFailureRecoveredBySubsequentRuns_ } from "./systemHealthWatchdog.js";
@@ -1357,9 +1362,8 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
       sb.from("tenant_integrations").select("client_id, tool, status"),
       sb
         .from("system_config")
-        .select("value")
-        .eq("key", "supabase_cron_clock")
-        .maybeSingle(),
+        .select("key, value")
+        .in("key", ["supabase_cron_clock", ALERTS_BURNIN_TELEMETRY_KEY, "daily_log_retention_state"]),
       listClientSnapshots().catch((err) => ({ error: err?.message || "Failed listing snapshots", snapshots: [] })),
     ]);
 
@@ -1483,7 +1487,15 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
     }
 
     // Platform cron clock freshness (> 75 min)
-    const lastCronAt = cronCfgRes?.data?.value?.lastWebhookReceivedAt;
+    const sysCfgByKey = new Map();
+    if (Array.isArray(cronCfgRes?.data)) {
+      for (const r of cronCfgRes.data) {
+        if (r?.key) sysCfgByKey.set(r.key, r.value);
+      }
+    } else if (cronCfgRes?.data?.value) {
+      sysCfgByKey.set("supabase_cron_clock", cronCfgRes.data.value);
+    }
+    const lastCronAt = sysCfgByKey.get("supabase_cron_clock")?.lastWebhookReceivedAt;
     const lastCronMs = lastCronAt ? new Date(lastCronAt).getTime() : NaN;
     if (!Number.isFinite(lastCronMs) || nowMs - lastCronMs > 75 * 60000) {
       const ageDesc = Number.isFinite(lastCronMs)
@@ -1497,6 +1509,54 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
         sheetValue: "<= 75 min ago",
         supabaseValue: ageDesc,
       });
+    }
+
+    // Relational pulse_alerts shadow parity & freshness
+    const alertsBurnInVal = sysCfgByKey.get(ALERTS_BURNIN_TELEMETRY_KEY) || null;
+    if (alertsBurnInVal && Number(alertsBurnInVal.shadowClientsChecked || 0) > 0) {
+      const lastAlertsMs = alertsBurnInVal.lastRunAt ? Date.parse(String(alertsBurnInVal.lastRunAt)) : NaN;
+      if (alertsBurnInVal.lastRunStatus === "mismatch") {
+        const failedAlertsCount =
+          Number(alertsBurnInVal.lastRunMismatchesCount || 0) +
+          Number(alertsBurnInVal.lastRunErrorsCount || 0) ||
+          (Array.isArray(alertsBurnInVal.lastMismatches) ? alertsBurnInVal.lastMismatches.length : 1);
+        platformIssues.push({
+          tab: "Alerts parity",
+          cell: ALERTS_BURNIN_TELEMETRY_KEY,
+          rowLabel: "Relational pulse_alerts shadow parity",
+          colLabel: "Alerts watchdog",
+          sheetValue: "0 mismatches",
+          supabaseValue: `${failedAlertsCount} client issue(s)`,
+        });
+      } else if (!Number.isFinite(lastAlertsMs) || nowMs - lastAlertsMs > 6 * 3600 * 1000) {
+        const ageDesc = Number.isFinite(lastAlertsMs)
+          ? `${Math.round((nowMs - lastAlertsMs) / 3600000)}h ago`
+          : "missing";
+        platformIssues.push({
+          tab: "Alerts parity",
+          cell: ALERTS_BURNIN_TELEMETRY_KEY,
+          rowLabel: "Relational pulse_alerts shadow parity",
+          colLabel: "Alerts watchdog",
+          sheetValue: "<= 6h ago",
+          supabaseValue: ageDesc,
+        });
+      }
+    }
+
+    // Daily log and alerts retention sweep freshness (> 36h)
+    const retentionStateVal = sysCfgByKey.get("daily_log_retention_state") || null;
+    if (retentionStateVal?.lastRunAt) {
+      const lastRetMs = Date.parse(String(retentionStateVal.lastRunAt));
+      if (Number.isFinite(lastRetMs) && nowMs - lastRetMs > 36 * 3600 * 1000) {
+        platformIssues.push({
+          tab: "Retention sweep",
+          cell: "daily_log_retention_state",
+          rowLabel: "Daily alerts and log retention sweep",
+          colLabel: "Housekeeping",
+          sheetValue: "<= 36h ago",
+          supabaseValue: `${Math.round((nowMs - lastRetMs) / 3600000)}h ago`,
+        });
+      }
     }
 
     // Daily automated backup sweep freshness (> 30 hours)
@@ -1651,6 +1711,7 @@ export async function runParityMonitorWorkerSuite({
     phase6cReady = false,
     phase6dReady = false,
     phase7aReady = false,
+    pulseAlertsReady = false,
   } = phaseFlags || {};
 
   if (suiteGroup === "client_calc_part") {
@@ -1728,6 +1789,7 @@ export async function runParityMonitorWorkerSuite({
     natConnRep,
     natSyncRep,
     invariantsRep,
+    alertsParityRep,
     jobsDbRep,
     inputsDbRep,
     jobsReadRep,
@@ -1746,6 +1808,12 @@ export async function runParityMonitorWorkerSuite({
     runSuiteSafe_("Accounting invariants", suiteFailures, () =>
       verifyRelationalAccountingInvariants({ onlyActive: true })
     ),
+    pulseAlertsReady
+      ? runSuiteSafe_("Relational alerts", suiteFailures, async () => {
+        const r = await verifyRelationalAlertsParity({ onlyActive: true });
+        return r?.parityReport || { results: [] };
+      })
+      : noopSuite,
     hasUnretiredClients
       ? runSuiteSafe_("Jobs DB", suiteFailures, () => verifyRelationalJobsParity({ source: "db", onlyActive: true }))
       : noopSuite,
@@ -1798,6 +1866,7 @@ export async function runParityMonitorWorkerSuite({
       natConnRep,
       natSyncRep,
       invariantsRep,
+      alertsParityRep,
       phase7aDiscRep,
     },
   };
@@ -1819,6 +1888,7 @@ async function runFullActiveClientsParityCheck_({
     phase6Schema,
     phase6dSchema,
     phase7aSchema,
+    pulseAlertsSchema,
   ] = await Promise.all([
     sb
       ? sb
@@ -1832,6 +1902,7 @@ async function runFullActiveClientsParityCheck_({
     Promise.resolve({ schemaReady: true }),
     checkPhase6NativeSyncSchemaStatus().catch(() => ({ schemaReady: false })),
     checkPhase7aDiscrepanciesSchemaStatus().catch(() => ({ schemaReady: false })),
+    sb ? checkPulseAlertsSchemaStatus(sb).catch(() => ({ alertsTableReady: false })) : Promise.resolve({ alertsTableReady: false }),
   ]);
 
   const activeClients = (clientsRes?.data || []).filter((c) => Boolean(c?.client_name) && isActiveClientRow(c));
@@ -1844,6 +1915,7 @@ async function runFullActiveClientsParityCheck_({
   const phase6cReady = false;
   const phase6dReady = Boolean(phase6dSchema?.schemaReady);
   const phase7aReady = Boolean(phase7aSchema?.schemaReady);
+  const pulseAlertsReady = Boolean(pulseAlertsSchema?.alertsTableReady);
 
   // Refresh TODAY()-dependent stored client financials (Pipeline status / horizon rollovers)
   if (sb && phase5FinReady && phase6Ready) {
@@ -2016,6 +2088,7 @@ async function runFullActiveClientsParityCheck_({
     phase6cReady,
     phase6dReady,
     phase7aReady,
+    pulseAlertsReady,
   };
 
   // Dynamically shard Native client calc into chunks of <= 10 clients (never exceeding /api/cron's 50-client cap)
@@ -2134,6 +2207,7 @@ async function runFullActiveClientsParityCheck_({
     natConnRep = { results: [] },
     natSyncRep = { results: [] },
     invariantsRep = { results: [] },
+    alertsParityRep = { results: [] },
     phase7aDiscRep = { results: [] },
   } = relReports;
 
@@ -2169,6 +2243,7 @@ async function runFullActiveClientsParityCheck_({
   const natConnMap = indexSuiteResultsByClient_(natConnRep);
   const natSyncMap = indexSuiteResultsByClient_(natSyncRep);
   const invariantsMap = indexSuiteResultsByClient_(invariantsRep);
+  const alertsParityMap = indexSuiteResultsByClient_(alertsParityRep);
   const phase7aDiscMap = indexSuiteResultsByClient_(phase7aDiscRep);
 
   const activeNames = (sheetReport?.results || []).map((r) => r?.clientName).filter(Boolean);
@@ -2189,6 +2264,7 @@ async function runFullActiveClientsParityCheck_({
     const nConn = natConnMap.get(name);
     const nSync = natSyncMap.get(name);
     const inv = invariantsMap.get(name);
+    const aPar = alertsParityMap.get(name);
     const p7a = phase7aDiscMap.get(name);
     const hasRelIssue =
       (jDb && (jDb.error || !jDb.matched)) ||
@@ -2206,6 +2282,7 @@ async function runFullActiveClientsParityCheck_({
       (nConn && (nConn.error || !nConn.matched)) ||
       (nSync && (nSync.error || !nSync.matched)) ||
       (inv && (inv.error || !inv.matched)) ||
+      (aPar && (aPar.error || !aPar.matched)) ||
       (p7a && (p7a.error || !p7a.matched));
     if (hasRelIssue) {
       clientsNeedingSettle.push(name);
@@ -2238,6 +2315,7 @@ async function runFullActiveClientsParityCheck_({
         const nConn = natConnMap.get(name);
         const nSync = natSyncMap.get(name);
         const inv = invariantsMap.get(name);
+        const aPar = alertsParityMap.get(name);
         const p7a = phase7aDiscMap.get(name);
 
         if (jDb && (jDb.error || !jDb.matched)) {
@@ -2336,6 +2414,13 @@ async function runFullActiveClientsParityCheck_({
               .catch(() => { })
           );
         }
+        if (aPar && (aPar.error || !aPar.matched)) {
+          retries.push(
+            verifyRelationalAlertsParity({ clientName: name, onlyActive: true })
+              .then((r) => { if (r?.parityReport?.results?.[0]) alertsParityMap.set(name, r.parityReport.results[0]); })
+              .catch(() => { })
+          );
+        }
         if (p7a && (p7a.error || !p7a.matched)) {
           retries.push(
             verifyRelationalDiscrepanciesParity({ clientName: name, onlyActive: true, onlyActiveOrShadow: true })
@@ -2371,6 +2456,7 @@ async function runFullActiveClientsParityCheck_({
     const nConn = natConnMap.get(name) || null;
     const nSync = natSyncMap.get(name) || null;
     const inv = invariantsMap.get(name) || null;
+    const aPar = alertsParityMap.get(name) || null;
     const p7a = phase7aDiscMap.get(name) || null;
 
     const suites = [
@@ -2389,6 +2475,7 @@ async function runFullActiveClientsParityCheck_({
       { label: "Native connectors", rec: nConn, isRead: false },
       { label: "Native sync & logs", rec: nSync, isRead: false },
       { label: "Accounting invariants", rec: inv, isRead: false },
+      { label: "Relational alerts", rec: aPar, isRead: false },
       { label: "Phase 7A discrepancies", rec: p7a, isRead: false },
     ];
 
@@ -2440,6 +2527,7 @@ async function runFullActiveClientsParityCheck_({
       nativeConnectorsMatched: nConn ? Boolean(nConn.matched && !nConn.error) : true,
       nativeSyncMatched: nSync ? Boolean(nSync.matched && !nSync.error) : true,
       accountingInvariantsMatched: inv ? Boolean(inv.matched && !inv.error) : true,
+      relationalAlertsMatched: aPar ? Boolean(aPar.matched && !aPar.error) : true,
       totalMismatchCount,
       sampleMismatches,
     };

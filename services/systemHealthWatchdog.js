@@ -26,6 +26,8 @@ import { logPmaActivity } from "./pmaLogger.js";
 import { isEmptyGhostFormulaSlot_ } from "./phase8BridgeLayoutService.js";
 import { PHASE9_BURNIN_TELEMETRY_KEY } from "./phase9BurnInWatchdogService.js";
 import { ALERTS_BURNIN_TELEMETRY_KEY } from "./alertsParityWatchdogService.js";
+import { checkPulseAlertsSchemaStatus } from "./pulseAlertsSchemaStatus.js";
+import { getClientAlertsExecMode } from "./relationalAlertsService.js";
 import {
   readSequenceLocksFromFlags,
   parseSequenceLockTimestampMs,
@@ -930,12 +932,25 @@ async function safeWatchdogQuery_(fn) {
   }
 }
 
+async function selectWatchdogClients_(client) {
+  if (!client) return { data: [], error: null };
+  const primary = await client
+    .from("clients")
+    .select("id, client_name, status, client_sheet_id, metadata, alerts_exec_mode");
+  if (primary?.error && /alerts_exec_mode/i.test(String(primary.error.message || ""))) {
+    return await client
+      .from("clients")
+      .select("id, client_name, status, client_sheet_id, metadata");
+  }
+  return primary;
+}
+
 export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = {}) {
   const client = sb || getSupabaseAdmin();
   if (!client) return null;
 
-  const [clientsRes, setupRes, controlsRes, prevTelemetryRes, repackBaselinesRes] = await Promise.all([
-    client.from("clients").select("id, client_name, status, client_sheet_id, metadata"),
+  const [clientsRes, setupRes, controlsRes, prevTelemetryRes, repackBaselinesRes, alertsSchema] = await Promise.all([
+    selectWatchdogClients_(client),
     client.from("client_setup_state").select("client_name, setup_status"),
     (async () => {
       try {
@@ -973,6 +988,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
         return { data: [] };
       }
     })(),
+    checkPulseAlertsSchemaStatus(client).catch(() => ({ alertsTableReady: false })),
   ]);
   const prevTelemetry =
     prevTelemetryRes?.data?.value && typeof prevTelemetryRes.data.value === "object"
@@ -1023,6 +1039,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
   const stage5HealthIssues = [];
   const bridgeCapacityOverflowClients = [];
   const forensicIntegrityIssues = [];
+  const pulseAlertsIntegrityIssues = [];
   const telemetryNowMs = Date.now();
 
   const addErrorSample = (clientName, loc, tabLabel = "") => {
@@ -1321,16 +1338,84 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
         fetchPagedWatchdogRows_(client, "accounting_direct_costs", "id", (q) => q.eq("client_id", c.id)),
         fetchPagedWatchdogRows_(client, "pulse_retainer_periods", "id", (q) => q.eq("client_id", c.id)),
       ]);
+      const acctInvIdSet = new Set((acctInvs || []).map((r) => r.id));
+      const acctExpIdSet = new Set((acctExps || []).map((r) => r.id));
+      const retPeriodIdSet = new Set((retPeriods || []).map((r) => r.id));
       const forensicIssue = evaluateClientForensicInvariants_({
         clientName: cName,
         jobs: cJobs,
         jobInvoices: cInvs,
         jobExpenses: cExps,
-        accountingInvoiceIds: new Set((acctInvs || []).map((r) => r.id)),
-        accountingDirectCostIds: new Set((acctExps || []).map((r) => r.id)),
-        retainerPeriodIds: new Set((retPeriods || []).map((r) => r.id)),
+        accountingInvoiceIds: acctInvIdSet,
+        accountingDirectCostIds: acctExpIdSet,
+        retainerPeriodIds: retPeriodIdSet,
       });
       if (forensicIssue) forensicIntegrityIssues.push(forensicIssue);
+
+      // 2d. Relational pulse_alerts orphan FK & sweep freshness check
+      if (
+        !isTestWatchdogClient_(cName) &&
+        alertsSchema?.alertsTableReady &&
+        getClientAlertsExecMode(c) !== "legacy"
+      ) {
+        try {
+          const cPulseAlerts = await fetchPagedWatchdogRows_(
+            client,
+            "pulse_alerts",
+            "id, status, first_seen_at, snoozed_until, last_rechecked_at, job_id, secondary_job_id, job_invoice_id, job_expense_id, retainer_period_id, outgoing_item_id, accounting_invoice_id, accounting_direct_cost_id",
+            (q) => q.eq("client_id", c.id)
+          );
+          const invIdSet = new Set((cInvs || []).map((r) => r.id));
+          const expIdSet = new Set((cExps || []).map((r) => r.id));
+          let orphanFkCount = 0;
+          let overdueSnoozedCount = 0;
+          let overduePendingCount = 0;
+          for (const pa of cPulseAlerts || []) {
+            if (pa?.job_id && !jobById.has(pa.job_id)) orphanFkCount++;
+            if (pa?.secondary_job_id && !jobById.has(pa.secondary_job_id)) orphanFkCount++;
+            if (pa?.job_invoice_id && !invIdSet.has(pa.job_invoice_id)) orphanFkCount++;
+            if (pa?.job_expense_id && !expIdSet.has(pa.job_expense_id)) orphanFkCount++;
+            if (pa?.retainer_period_id && !retPeriodIdSet.has(pa.retainer_period_id)) orphanFkCount++;
+            if (pa?.accounting_invoice_id && !acctInvIdSet.has(pa.accounting_invoice_id)) orphanFkCount++;
+            if (pa?.accounting_direct_cost_id && !acctExpIdSet.has(pa.accounting_direct_cost_id)) orphanFkCount++;
+            if (integrityGlobalControls.alertSweepsEnabled) {
+              if (pa?.status === "snoozed") {
+                const snoozeUntilMs = parseTimestampMs_(pa?.snoozed_until);
+                if (snoozeUntilMs > 0 && telemetryNowMs - snoozeUntilMs > 6 * 3600 * 1000) {
+                  overdueSnoozedCount++;
+                }
+              } else if (pa?.status === "pending_automation") {
+                const pendingBaseMs =
+                  parseTimestampMs_(pa?.first_seen_at) || parseTimestampMs_(pa?.last_rechecked_at);
+                if (pendingBaseMs > 0 && telemetryNowMs - pendingBaseMs > 20 * 3600 * 1000) {
+                  overduePendingCount++;
+                }
+              }
+            }
+          }
+          if (orphanFkCount > 0 || overdueSnoozedCount > 0 || overduePendingCount > 0) {
+            pulseAlertsIntegrityIssues.push({
+              clientName: cName,
+              mode: getClientAlertsExecMode(c),
+              orphanFkCount,
+              overdueSnoozedCount,
+              overduePendingCount,
+            });
+          }
+        } catch (paErr) {
+          telemetryErrors.push({
+            clientName: cName,
+            check: "pulse_alerts_integrity",
+            error: String(paErr?.message || paErr).slice(0, 200),
+          });
+          const prevPa = (
+            Array.isArray(prevTelemetry?.pulseAlertsIntegrityIssues)
+              ? prevTelemetry.pulseAlertsIntegrityIssues
+              : []
+          ).filter((x) => x?.clientName === cName);
+          pulseAlertsIntegrityIssues.push(...prevPa);
+        }
+      }
     } catch (subErr) {
       telemetryErrors.push({
         clientName: cName,
@@ -1340,6 +1425,9 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
       const prevForensic = (Array.isArray(prevTelemetry?.forensicIntegrityIssues) ? prevTelemetry.forensicIntegrityIssues : [])
         .filter((x) => x?.clientName === cName);
       forensicIntegrityIssues.push(...prevForensic);
+      const prevPa = (Array.isArray(prevTelemetry?.pulseAlertsIntegrityIssues) ? prevTelemetry.pulseAlertsIntegrityIssues : [])
+        .filter((x) => x?.clientName === cName);
+      pulseAlertsIntegrityIssues.push(...prevPa);
     }
 
     // 3 & 4. Critical Formula Errors Across Live Relational Statement & Rollup Tables
@@ -1810,6 +1898,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     stage5HealthIssues,
     bridgeCapacityOverflowClients,
     forensicIntegrityIssues,
+    pulseAlertsIntegrityIssues,
     stuckRepackClients,
     telemetryErrors,
   };
@@ -1917,10 +2006,13 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
           CIRCUIT_BREAKER_TELEMETRY_KEY,
           PHASE9_BURNIN_TELEMETRY_KEY,
           ALERTS_BURNIN_TELEMETRY_KEY,
+          "daily_log_retention_state",
+          "system_run_log:flag_sweep",
+          "system_run_log:proactive_check",
           GLOBAL_EXECUTION_CONTROLS_KEY,
         ])
       : Promise.resolve({ data: [] }),
-    sb ? sb.from("clients").select("id, client_name, status, client_sheet_id, metadata") : Promise.resolve({ data: [] }),
+    sb ? selectWatchdogClients_(sb) : Promise.resolve({ data: [] }),
     sb ? sb.from("client_setup_state").select("client_name, setup_status") : Promise.resolve({ data: [] }),
     sb
       ? sb
@@ -2359,6 +2451,14 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
       dailyGaps.push(`Automated daily database backup ran ${hrsAgo} hours ago (expected every 24 hours)`);
     }
   }
+  const retentionState = sysMap.get("daily_log_retention_state") || null;
+  if (retentionState?.lastRunAt) {
+    const lastRetMs = parseTimestampMs_(retentionState.lastRunAt);
+    if (lastRetMs > 0 && (now - lastRetMs) > 36 * 3600 * 1000) {
+      const hrsAgo = Math.round((now - lastRetMs) / 3600000);
+      dailyGaps.push(`Daily log and alerts retention sweep ran ${hrsAgo} hours ago (expected every 24 hours)`);
+    }
+  }
   if (dailyGaps.length > 0) {
     issues.push({
       id: "daily_jobs_health",
@@ -2707,10 +2807,23 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
       detail: mismatchSummary,
     });
   }
+  let explicitRelationalAlertClients = 0;
+  for (const c of clientsRes?.data || []) {
+    const key = String(c?.client_name || "").trim().toLowerCase();
+    if (!key || !liveClientNames.has(key) || isTestWatchdogClient_(c?.client_name)) continue;
+    if (typeof c?.alerts_exec_mode === "string") {
+      const m = c.alerts_exec_mode.trim().toLowerCase();
+      if (m && m !== "legacy") explicitRelationalAlertClients++;
+    }
+  }
   const alertsCheckedMs = parseTimestampMs_(alertsBurnIn?.lastRunAt);
+  const effectiveShadowClientsCount = Math.max(
+    Number(alertsBurnIn?.shadowClientsChecked || 0),
+    alertsBurnIn ? explicitRelationalAlertClients : 0
+  );
   if (
-    Number(alertsBurnIn?.shadowClientsChecked || 0) > 0 &&
-    (!alertsCheckedMs || now - alertsCheckedMs > 6 * 3600 * 1000)
+    (effectiveShadowClientsCount > 0 && (!alertsCheckedMs || now - alertsCheckedMs > 6 * 3600 * 1000)) ||
+    (!alertsBurnIn && explicitRelationalAlertClients > 0 && sweepLastRunMs > 0 && globalControls.alertSweepsEnabled)
   ) {
     const hrsAgo = alertsCheckedMs > 0 ? Math.round((now - alertsCheckedMs) / 3600000) : null;
     issues.push({
@@ -2719,9 +2832,11 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
       immediateEmail: true,
       needsEmail: true,
       title: "Alerts shadow parity check is overdue",
-      detail: hrsAgo !== null
-        ? `Last relational alerts shadow parity check ran ${hrsAgo} hours ago (expected every 30 minutes).`
-        : "Relational alerts shadow parity telemetry is missing its lastRunAt timestamp.",
+      detail: !alertsBurnIn
+        ? `Found ${explicitRelationalAlertClients} active relational alert client(s), but relational alerts shadow parity telemetry has not been recorded yet.`
+        : hrsAgo !== null
+          ? `Last relational alerts shadow parity check ran ${hrsAgo} hours ago (expected every 30 minutes).`
+          : "Relational alerts shadow parity telemetry is missing its lastRunAt timestamp.",
     });
   }
 
@@ -2856,6 +2971,32 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
           (f) =>
             `${f.clientName} (${f.totalIssues} issue(s): invFK=${f.orphanAccountingInvIds}, retFK=${f.orphanRetainerPeriodIds}, expFK=${f.orphanDirectCostIds}, formulaDrift=${f.formulaDriftCount})`
         )
+        .join("; "),
+    });
+  }
+
+  // 20. Relational pulse_alerts orphan FK & sweep freshness check
+  const pulseAlertsIssues = (
+    Array.isArray(integrityTelemetry?.pulseAlertsIntegrityIssues)
+      ? integrityTelemetry.pulseAlertsIntegrityIssues
+      : []
+  ).filter((p) => p?.clientName && !isTestWatchdogClient_(p.clientName));
+  if (pulseAlertsIssues.length > 0) {
+    issues.push({
+      id: "pulse_alerts_integrity",
+      severity: "critical",
+      immediateEmail: true,
+      needsEmail: true,
+      title: "Relational alerts integrity or sweep freshness issue detected",
+      detail: pulseAlertsIssues
+        .slice(0, 5)
+        .map((p) => {
+          const parts = [];
+          if (Number(p.orphanFkCount) > 0) parts.push(`orphanFK=${p.orphanFkCount}`);
+          if (Number(p.overdueSnoozedCount) > 0) parts.push(`overdueSnoozed=${p.overdueSnoozedCount}`);
+          if (Number(p.overduePendingCount) > 0) parts.push(`overduePending=${p.overduePendingCount}`);
+          return `${p.clientName} [${p.mode || "shadow"}]: ${parts.join(", ")}`;
+        })
         .join("; "),
     });
   }

@@ -62,6 +62,30 @@ import {
   updatePartPaidDateDirect,
 } from "./relationalWorkspaceService.js";
 import { updateJobFieldsDirect, removePlaceholderInvoicesFromJobDirect } from "./relationalWorkspaceJobsCoreService.js";
+import {
+  findPossibleRetainerInvoiceFromEntities_,
+  checkRetainerInvoicesFromEntities_,
+  checkCRMWipeFromEntities_,
+  checkCrmSyncBlockedFromEntities_,
+  checkCrmIllegalDataCorrectionsFromEntities_,
+  checkRevenueMismatchFromEntities_,
+  checkDirectCostsMismatchFromEntities_,
+  checkPipelineConfirmedOverlapFromEntities_,
+  checkRetainerShrinkBlockedFromEntities_,
+  checkUninvoicedNewJobsFromEntities_,
+  checkUninvoicedRevenueFromEntities_,
+  checkDeletedInvoicesFromEntities_,
+  checkJobStructureErrorsFromEntities_,
+  checkDeletedExpensesFromEntities_,
+  checkUnreceivedExpensesFromEntities_,
+  checkAutoLogErrorsFromEntities_,
+  checkRetroactiveOutgoingsChangesFromEntities_,
+  checkAutoLogInfiniteLoopsFromEntities_,
+  checkStaleUnreconGapExpensesFromEntities_,
+  checkQuarantinedPLCategoriesFromEntities_,
+  checkPartPaidBalancesFromEntities_,
+  checkSalaryForecastInActualMonthFromEntities_,
+} from "./proactiveEntityChecks.js";
 
 export function formatAccountingToolName_(rawTool) {
   const s = String(rawTool || "").trim();
@@ -341,6 +365,9 @@ export function inferFrequency_(sortedDates) {
 }
 
 export async function findPossibleRetainerInvoice_(masterSheetId, clientSheetId, endClientName, expectedDate, sharedData, sheets, currentRetainerParentIdx = -1) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.confirmedJobs)) {
+    return findPossibleRetainerInvoiceFromEntities_(endClientName, expectedDate, sharedData.relationalBundle, null);
+  }
   try {
     let invData = [];
     if (Array.isArray(sharedData?.relationalBundle?.invCompCandidateRows)) {
@@ -475,6 +502,9 @@ export async function findPossibleRetainerInvoice_(masterSheetId, clientSheetId,
 }
 
 export async function checkRetainerInvoices_(clientName, clientSheetId, masterSheetId, sharedData, sheets) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.confirmedJobs)) {
+    return checkRetainerInvoicesFromEntities_(clientName, sharedData);
+  }
   const alerts = [];
   try {
     const data = sharedData?.confirmedData || [];
@@ -874,6 +904,9 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
 
 
 export async function checkCRMWipe_(clientName, masterSheetId, sharedData) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.automationLogEntries)) {
+    return checkCRMWipeFromEntities_(clientName, sharedData);
+  }
   const alerts = [];
   try {
     const data = sharedData?.autoLogData || [];
@@ -903,6 +936,9 @@ export async function checkCRMWipe_(clientName, masterSheetId, sharedData) {
 
 
 export async function checkCrmSyncBlocked_(clientName, masterSheetId, sharedData) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.automationLogEntries)) {
+    return checkCrmSyncBlockedFromEntities_(clientName, sharedData);
+  }
   const alerts = [];
   try {
     let block = null;
@@ -1002,6 +1038,9 @@ export async function checkCrmSyncBlocked_(clientName, masterSheetId, sharedData
 }
 
 export async function checkCrmIllegalDataCorrections_(clientName, masterSheetId, sharedData) {
+  if (sharedData?.relationalBundle && sharedData.relationalBundle.masterMeta) {
+    return checkCrmIllegalDataCorrectionsFromEntities_(clientName, sharedData);
+  }
   const alerts = [];
   try {
     const PROP_KEY = "CRM_ILLEGAL_DATA_CORRECTIONS_JSON";
@@ -1326,6 +1365,9 @@ export async function checkCrmOverrides_(clientName, masterSheetId, { clientId =
 
 
 export async function checkRevenueMismatch_(clientName, clientSheetId, sharedData) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.confirmedJobs)) {
+    return checkRevenueMismatchFromEntities_(clientName, sharedData);
+  }
   const alerts = [];
   try {
     const data = sharedData?.confirmedData || [];
@@ -1553,6 +1595,9 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
 
 
 export async function checkDirectCostsMismatch_(clientName, clientSheetId, sharedData) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.confirmedJobs)) {
+    return checkDirectCostsMismatchFromEntities_(clientName, sharedData);
+  }
   const alerts = [];
   const tabName = "Confirmed";
   const startRow = 2;
@@ -1666,6 +1711,9 @@ export async function checkDirectCostsMismatch_(clientName, clientSheetId, share
 
 
 export async function checkPipelineConfirmedOverlap_(clientName, clientSheetId, sharedData) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.confirmedJobs)) {
+    return checkPipelineConfirmedOverlapFromEntities_(clientName, sharedData);
+  }
   const alerts = [];
   try {
     const confData = sharedData?.confirmedData || [];
@@ -1728,6 +1776,9 @@ export async function checkPipelineConfirmedOverlap_(clientName, clientSheetId, 
 
 
 export async function checkRetainerShrinkBlocked_(clientName, masterSheetId, sharedData) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.automationLogEntries)) {
+    return checkRetainerShrinkBlockedFromEntities_(clientName, sharedData);
+  }
   const alerts = [];
   try {
     const data = sharedData?.autoLogData || [];
@@ -1770,6 +1821,9 @@ export async function checkRetainerShrinkBlocked_(clientName, masterSheetId, sha
 
 
 export async function checkUninvoicedNewJobs_(clientName, clientSheetId, sharedData) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.confirmedJobs)) {
+    return checkUninvoicedNewJobsFromEntities_(clientName, sharedData);
+  }
   const alerts = [];
   try {
     const data = sharedData?.confirmedDataWide || sharedData?.confirmedData || [];
@@ -1872,6 +1926,9 @@ export async function checkUninvoicedNewJobs_(clientName, clientSheetId, sharedD
 
 
 export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedData) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.confirmedJobs)) {
+    return checkUninvoicedRevenueFromEntities_(clientName, sharedData);
+  }
   const alerts = [];
   try {
     const data = sharedData?.confirmedData || [];
@@ -2045,6 +2102,16 @@ async function loadActiveAccountingInvRefsFromDb_(sbCtx) {
 }
 
 export async function checkDeletedInvoices_(clientName, clientSheetId, masterSheetId, sharedData, sheets) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.confirmedJobs)) {
+    return checkDeletedInvoicesFromEntities_(
+      clientName,
+      clientSheetId,
+      masterSheetId,
+      sharedData,
+      filterDeletedInvoiceCandidatesAgainstActiveRefs_,
+      loadActiveAccountingInvRefsFromDb_
+    );
+  }
   const alerts = [];
   try {
     let candidateRefs = [];
@@ -2186,6 +2253,9 @@ export async function checkDeletedInvoices_(clientName, clientSheetId, masterShe
 
 
 export async function checkJobStructureErrors_(clientName, clientSheetId, sharedData) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.confirmedJobs)) {
+    return checkJobStructureErrorsFromEntities_(clientName, sharedData);
+  }
   const alerts = [];
   try {
     const data = sharedData?.confirmedDataWide || sharedData?.confirmedData || [];
@@ -2451,6 +2521,9 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
 
 
 export async function checkDeletedExpenses_(clientName, clientSheetId, masterSheetId, sharedData, sheets) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.confirmedJobs)) {
+    return checkDeletedExpensesFromEntities_(clientName, clientSheetId, masterSheetId, sharedData);
+  }
   const alerts = [];
   try {
     let candidateExpenses = [];
@@ -2595,6 +2668,9 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
 
 
 export async function checkUnreceivedExpenses_(clientName, clientSheetId, sharedData) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.confirmedJobs)) {
+    return checkUnreceivedExpensesFromEntities_(clientName, sharedData);
+  }
   const alerts = [];
   try {
     const data = sharedData?.confirmedDataWide || sharedData?.confirmedData || [];
@@ -2759,6 +2835,9 @@ function parseAutoLogLineTransitions_(line) {
 }
 
 export async function checkAutoLogErrors_(clientName, masterSheetId, sharedData) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.automationLogEntries)) {
+    return checkAutoLogErrorsFromEntities_(clientName, sharedData);
+  }
   const alerts = [];
   try {
     const rawData = sharedData?.autoLogData || [];
@@ -2887,6 +2966,9 @@ export async function checkAutoLogErrors_(clientName, masterSheetId, sharedData)
 
 
 export async function checkRetroactiveOutgoingsChanges_(clientName, masterSheetId, sharedData) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.automationLogEntries)) {
+    return checkRetroactiveOutgoingsChangesFromEntities_(clientName, sharedData);
+  }
   const alerts = [];
   try {
     const rawData = sharedData?.autoLogData || [];
@@ -3026,6 +3108,9 @@ function formatAutoLogTimestamp_(ts) {
 }
 
 export async function checkAutoLogInfiniteLoops_(clientName, masterSheetId, sharedData) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.automationLogEntries)) {
+    return checkAutoLogInfiniteLoopsFromEntities_(clientName, sharedData);
+  }
   const alerts = [];
   try {
     const rawData = sharedData?.autoLogData || [];
@@ -3214,6 +3299,9 @@ export async function checkAutoLogInfiniteLoops_(clientName, masterSheetId, shar
 
 
 export async function checkStaleUnreconGapExpenses_(clientName, clientSheetId, sharedData, sheets) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.outgoingItems)) {
+    return checkStaleUnreconGapExpensesFromEntities_(clientName, sharedData);
+  }
   const alerts = [];
   try {
     const today = new Date();
@@ -3331,6 +3419,9 @@ export async function checkStaleUnreconGapExpenses_(clientName, clientSheetId, s
 // detectPLSectionForAccount moved to ./plQuarantineService.js and re-exported above.
 
 export async function checkQuarantinedPLCategories_(clientName, masterSheetId, sharedData, sheets) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.quarantinedPlCategories)) {
+    return checkQuarantinedPLCategoriesFromEntities_(clientName, masterSheetId, sharedData);
+  }
   const alerts = [];
   try {
     let plFromAppRows = [];
@@ -4954,6 +5045,13 @@ export async function handleClassifyPLCategory(sheets, {
  * date adjustment option directly on the alert card.
  */
 export async function checkPartPaidBalances_(clientName, clientSheetId, masterSheetId, sharedData, sheets) {
+  if (
+    sharedData?.relationalBundle &&
+    (Array.isArray(sharedData.relationalBundle.confirmedJobs) ||
+      Array.isArray(sharedData.relationalBundle.outgoingItems))
+  ) {
+    return checkPartPaidBalancesFromEntities_(clientName, clientSheetId, masterSheetId, sharedData);
+  }
   const alerts = [];
   if (!clientSheetId) return alerts;
 
@@ -6006,6 +6104,15 @@ export async function handleUpdatePartPaidDate(sheets, {
  *   b) today is on or after the 15th of the subsequent month.
  */
 export async function checkSalaryForecastInActualMonth_(clientName, clientSheetId, masterSheetId, sharedData, sheets) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.employees)) {
+    return checkSalaryForecastInActualMonthFromEntities_(
+      clientName,
+      clientSheetId,
+      masterSheetId,
+      sharedData,
+      sheets
+    );
+  }
   const alerts = [];
   const relSalaryData = sharedData?.relationalBundle?.salaryCheckData || null;
   if (!relSalaryData && (!clientSheetId || !sheets)) return alerts;

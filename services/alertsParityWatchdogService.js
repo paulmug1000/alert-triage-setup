@@ -21,6 +21,7 @@
 
 import nodemailer from "nodemailer";
 import { createHash } from "crypto";
+import { SYSTEM_VERSION } from "../config/version.js";
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { checkPulseAlertsSchemaStatus } from "./pulseAlertsSchemaStatus.js";
 import {
@@ -683,6 +684,15 @@ export async function collectAndPersistAlertsBurnInTelemetry({
   const failedCount =
     Number(report.parityReport.mismatchClientsCount || 0) +
     Number(report.parityReport.errorClientsCount || 0);
+  const uncappedAdditionsTotal = (report.parityReport.results || []).reduce(
+    (sum, r) => sum + (Number(r?.uncappedAdditionsCount) || 0),
+    0
+  );
+  const schemaStatus = {
+    alertsTableReady: Boolean(schema.alertsTableReady),
+    clientsModeColReady: Boolean(schema.clientsModeColReady),
+    cachedOptionsReady: Boolean(schema.cachedOptionsReady),
+  };
   const incidentFingerprint =
     failedCount > 0 ? buildAlertsParityIncidentFingerprint_(sampleMismatches) : "";
   const prevFp = String(prevTelemetry?.activeIncidentFingerprint || "");
@@ -760,7 +770,7 @@ export async function collectAndPersistAlertsBurnInTelemetry({
           {
             severity: "ok",
             heading: "All active shadow clients matched",
-            detail: `Clients checked: ${report.shadowClientsChecked}. Mismatches: 0. Errors: 0.`,
+            detail: `Clients checked: ${report.shadowClientsChecked}. Mismatches: 0. Errors: 0. Schema 0062 cached options: ${schema.cachedOptionsReady ? "ready" : "fallback"}.`,
           },
         ],
         triggerSource,
@@ -800,6 +810,9 @@ export async function collectAndPersistAlertsBurnInTelemetry({
         ...nextTelemetry,
         triggerSource,
         shadowClientsChecked: report.shadowClientsChecked,
+        uncappedAdditionsTotal,
+        schemaStatus,
+        systemVersion: SYSTEM_VERSION,
         activeIncidentFingerprint,
         lastAlertEmailSentAt,
         lastRuntimeErrorFp: prevTelemetry?.lastRuntimeErrorFp || "",
@@ -815,6 +828,9 @@ export async function collectAndPersistAlertsBurnInTelemetry({
     skipped: false,
     ...nextTelemetry,
     shadowClientsChecked: report.shadowClientsChecked,
+    uncappedAdditionsTotal,
+    schemaStatus,
+    systemVersion: SYSTEM_VERSION,
     mismatchClientsCount: report.parityReport.mismatchClientsCount,
     errorClientsCount: report.parityReport.errorClientsCount,
     emailed,

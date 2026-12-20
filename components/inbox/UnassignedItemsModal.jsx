@@ -1247,10 +1247,15 @@ export default function UnassignedItemsModal({
             {rankedContractors.map(({ contractor, matchScore }) => {
               const isSelected = contractor.outgoingItemUuid === selectedContractorId;
               const isMatch = matchScore >= 75;
-              const contractorCells = isSelected
-                ? availableContractorMonths.map((m) => {
-                    const blocks = Array.isArray(contractor.blocksByYm?.[m.ym]) ? contractor.blocksByYm[m.ym] : [];
-                    const rawAmt = contractor.amountsByYm?.[m.ym];
+              const activeMonthMeta = isSelected
+                ? (availableContractorMonths.find((m) => m.ym === selectedYm) || availableContractorMonths[0] || null)
+                : null;
+              const activeContractorCell = activeMonthMeta
+                ? (() => {
+                    const blocks = Array.isArray(contractor.blocksByYm?.[activeMonthMeta.ym])
+                      ? contractor.blocksByYm[activeMonthMeta.ym]
+                      : [];
+                    const rawAmt = contractor.amountsByYm?.[activeMonthMeta.ym];
                     const amt = rawAmt !== undefined
                       ? ROUND2(Number(rawAmt) || 0)
                       : ROUND2(blocks.reduce((s, b) => s + (Number(b?.amount) || 0), 0));
@@ -1261,21 +1266,16 @@ export default function UnassignedItemsModal({
                       contractorVat: contractor.vat || "Yes",
                       thousandsSeparator,
                     });
-                    const hasPlaceholder = entries.some((e) => e.isPlaceholder);
-                    const placedBillCount = entries.filter((e) => !e.isPlaceholder).length;
                     return {
-                      ym: m.ym,
-                      label: m.label || m.ym,
-                      isReconciled: Boolean(m.isReconciled),
+                      ym: activeMonthMeta.ym,
+                      label: activeMonthMeta.label || activeMonthMeta.ym,
+                      isReconciled: Boolean(activeMonthMeta.isReconciled),
                       amount: amt,
-                      hasPlaceholder,
-                      placedBillCount,
+                      hasPlaceholder: entries.some((e) => e.isPlaceholder),
+                      placedBillCount: entries.filter((e) => !e.isPlaceholder).length,
                       entries,
                     };
-                  })
-                : [];
-              const activeContractorCell = isSelected
-                ? (contractorCells.find((c) => c.ym === selectedYm) || contractorCells[0] || null)
+                  })()
                 : null;
               return (
                 <div
@@ -1327,11 +1327,9 @@ export default function UnassignedItemsModal({
                         contractorName={contractor.name}
                         contractorVat={contractor.vat || "Yes"}
                         activeCell={activeContractorCell}
-                        allCells={contractorCells}
                         currencySymbol={currencySymbol}
                         thousandsSeparator={thousandsSeparator}
                         compact={true}
-                        onSelectMonth={(ym) => setSelectedYm(ym)}
                         onInspectBill={(entry, contrName) => {
                           if (!entry?.appId) return;
                           setInspectBillTarget({

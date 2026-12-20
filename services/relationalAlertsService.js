@@ -155,6 +155,7 @@ export async function loadClientAlertEntityLookups(sb, clientId) {
     jobByName: new Map(),
     jobByNameAndStart: new Map(),
     jobByRow: new Map(),
+    jobMetaByRow: new Map(),
     empByName: new Map(),
     outgByName: new Map(),
     crmByExtId: new Map(),
@@ -291,6 +292,12 @@ export async function loadClientAlertEntityLookups(sb, clientId) {
     }
     if (j.sheet_row_num != null) {
       empty.jobByRow.set(`${tab}|${Number(j.sheet_row_num)}`, j.id);
+      empty.jobMetaByRow.set(`${tab}|${Number(j.sheet_row_num)}`, {
+        id: j.id,
+        cust,
+        name,
+        code,
+      });
     }
   }
   for (const ji of jobInvsRes?.data || []) {

@@ -268,14 +268,14 @@ function resolveEntityFks_(src, entityLookups = null, alertType = "") {
 
   const fks = {
     job_id: asUuidOrNull_(em.jobId || meta.jobId || meta.jobUuid || src.jobId || src.jobUuid),
-    secondary_job_id: asUuidOrNull_(em.secondaryJobId || meta.secondaryJobId || meta.pipelineJobId || meta.pipelineJobUuid),
-    job_invoice_id: asUuidOrNull_(em.jobInvoiceId || meta.jobInvoiceId || meta.invoiceUuid),
-    job_expense_id: asUuidOrNull_(em.jobExpenseId || meta.jobExpenseId || meta.expenseUuid),
-    retainer_series_id: asUuidOrNull_(em.retainerSeriesId || meta.retainerSeriesId),
-    retainer_period_id: asUuidOrNull_(em.retainerPeriodId || meta.retainerPeriodId),
-    outgoing_item_id: asUuidOrNull_(em.outgoingItemId || meta.outgoingItemId || meta.outgoingItemUuid),
-    contractor_entry_id: asUuidOrNull_(em.contractorEntryId || meta.contractorEntryId),
-    employee_id: asUuidOrNull_(em.employeeId || meta.employeeId || meta.employeeUuid || src.employeeUuid),
+    secondary_job_id: asUuidOrNull_(em.secondaryJobId || meta.secondaryJobId || meta.pipelineJobId || meta.pipelineJobUuid || src.secondaryJobId || src.pipelineJobId || src.pipelineJobUuid),
+    job_invoice_id: asUuidOrNull_(em.jobInvoiceId || meta.jobInvoiceId || meta.invoiceUuid || src.jobInvoiceId || src.invoiceUuid),
+    job_expense_id: asUuidOrNull_(em.jobExpenseId || meta.jobExpenseId || meta.expenseUuid || src.jobExpenseId || src.expenseUuid),
+    retainer_series_id: asUuidOrNull_(em.retainerSeriesId || meta.retainerSeriesId || src.retainerSeriesId),
+    retainer_period_id: asUuidOrNull_(em.retainerPeriodId || meta.retainerPeriodId || src.retainerPeriodId),
+    outgoing_item_id: asUuidOrNull_(em.outgoingItemId || meta.outgoingItemId || meta.outgoingItemUuid || src.outgoingItemId || src.outgoingItemUuid),
+    contractor_entry_id: asUuidOrNull_(em.contractorEntryId || meta.contractorEntryId || src.contractorEntryId),
+    employee_id: asUuidOrNull_(em.employeeId || meta.employeeId || meta.employeeUuid || src.employeeId || src.employeeUuid),
     accounting_invoice_id: asUuidOrNull_(
       em.accountingInvoiceId ||
       (em.entityType === "accounting_invoice" || em.domain === "inv" ? em.accountingId : null)
@@ -284,8 +284,8 @@ function resolveEntityFks_(src, entityLookups = null, alertType = "") {
       em.accountingDirectCostId ||
       (em.entityType === "accounting_direct_cost" || em.domain === "dir" ? em.accountingId : null)
     ),
-    crm_deal_id: asUuidOrNull_(em.crmDealId || meta.crmDealId),
-    period_ym: cleanYm_(em.periodYm || meta.periodYm || meta.ym || meta.monthLabel || src.month || ""),
+    crm_deal_id: asUuidOrNull_(em.crmDealId || meta.crmDealId || src.crmDealId),
+    period_ym: cleanYm_(em.periodYm || meta.periodYm || meta.ym || meta.monthLabel || src.periodYm || src.ym || src.monthLabel || src.month || ""),
   };
 
   if (!entityLookups || typeof entityLookups !== "object") {
@@ -328,6 +328,8 @@ function resolveEntityFks_(src, entityLookups = null, alertType = "") {
   const tabName = normStr_(
     src.mode ||
     meta.tabName ||
+    src.tabName ||
+    src.tab ||
     (alertType.includes("Pipe") ? "pipeline" : "confirmed")
   );
   const tabKey = tabName === "pipeline" ? "pipeline" : "confirmed";
@@ -367,16 +369,54 @@ function resolveEntityFks_(src, entityLookups = null, alertType = "") {
   if (!fks.job_id && entityLookups.jobByCode instanceof Map && projCode) {
     fks.job_id = asUuidOrNull_(entityLookups.jobByCode.get(`${tabKey}|${projCode}`));
   }
-  if (!fks.job_id && entityLookups.jobByRow instanceof Map && !(custName && jobName)) {
-    const rowNum = Number(meta.confirmedRow || meta.rowNum || src.confirmedRow || 0);
+  const rowMatchesAlertIdentity_ = (rowMeta) => {
+    if (!rowMeta || !rowMeta.id) return false;
+    if (custName || jobName) {
+      if (custName && rowMeta.cust !== custName) return false;
+      if (jobName && rowMeta.name !== jobName) return false;
+      return true;
+    }
+    if (projCode) return rowMeta.code === projCode;
+    return true;
+  };
+
+  if (!fks.job_id) {
+    const rowNum = Number(meta.confirmedRow || meta.rowNum || src.confirmedRow || src.rowNum || 0);
     if (Number.isInteger(rowNum) && rowNum >= 2) {
-      fks.job_id = asUuidOrNull_(entityLookups.jobByRow.get(`${tabKey}|${rowNum}`));
+      if (entityLookups.jobMetaByRow instanceof Map) {
+        const rowMeta = entityLookups.jobMetaByRow.get(`${tabKey}|${rowNum}`);
+        if (rowMatchesAlertIdentity_(rowMeta)) {
+          fks.job_id = asUuidOrNull_(rowMeta.id);
+        }
+      } else if (entityLookups.jobByRow instanceof Map && !(custName && jobName)) {
+        fks.job_id = asUuidOrNull_(entityLookups.jobByRow.get(`${tabKey}|${rowNum}`));
+      }
     }
   }
-  if (!fks.secondary_job_id && entityLookups.jobByRow instanceof Map) {
-    const pRow = Number(meta.pipelineRow || 0);
+
+  if (!fks.secondary_job_id && alertType === "pipeline_confirmed_overlap") {
+    if (entityLookups.jobByCode instanceof Map && projCode) {
+      fks.secondary_job_id = asUuidOrNull_(entityLookups.jobByCode.get(`pipeline|${projCode}`));
+    }
+    if (!fks.secondary_job_id && entityLookups.jobByName instanceof Map && custName && jobName) {
+      fks.secondary_job_id = asUuidOrNull_(entityLookups.jobByName.get(`pipeline|${custName}|${jobName}`));
+    }
+  }
+  if (!fks.secondary_job_id) {
+    const pRow = Number(meta.pipelineRow || src.pipelineRow || 0);
     if (Number.isInteger(pRow) && pRow >= 2) {
-      fks.secondary_job_id = asUuidOrNull_(entityLookups.jobByRow.get(`pipeline|${pRow}`));
+      if (entityLookups.jobMetaByRow instanceof Map) {
+        const pMeta = entityLookups.jobMetaByRow.get(`pipeline|${pRow}`);
+        const pMatches =
+          pMeta &&
+          pMeta.id &&
+          ((projCode && pMeta.code === projCode) || rowMatchesAlertIdentity_(pMeta));
+        if (pMatches) {
+          fks.secondary_job_id = asUuidOrNull_(pMeta.id);
+        }
+      } else if (entityLookups.jobByRow instanceof Map && !(custName && jobName)) {
+        fks.secondary_job_id = asUuidOrNull_(entityLookups.jobByRow.get(`pipeline|${pRow}`));
+      }
     }
   }
 
@@ -388,14 +428,14 @@ function resolveEntityFks_(src, entityLookups = null, alertType = "") {
   }
 
   if (!fks.outgoing_item_id && entityLookups.outgByName instanceof Map) {
-    const outgName = normStr_(meta.categoryName || meta.contractorName || src.categoryName || "");
+    const outgName = normStr_(meta.categoryName || meta.contractorName || src.categoryName || src.contractorName || "");
     if (outgName) {
       fks.outgoing_item_id = asUuidOrNull_(entityLookups.outgByName.get(outgName));
     }
   }
 
   if (!fks.crm_deal_id && entityLookups.crmByExtId instanceof Map) {
-    const crmExt = normStr_(meta.crmDealExternalId || (isCrmDash ? em.entityKey : "") || "");
+    const crmExt = normStr_(meta.crmDealExternalId || src.crmDealExternalId || (isCrmDash ? em.entityKey : "") || "");
     if (crmExt && !POSITIONAL_CRM_ID_RE.test(crmExt)) {
       fks.crm_deal_id = asUuidOrNull_(entityLookups.crmByExtId.get(crmExt));
     }
@@ -501,7 +541,7 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
         fks.crm_deal_id && entityLookups?.crmExtByDealId instanceof Map
           ? entityLookups.crmExtByDealId.get(fks.crm_deal_id)
           : "";
-      const extId = normStr_(meta.crmDealExternalId || extFromLookup || "");
+      const extId = normStr_(meta.crmDealExternalId || src.crmDealExternalId || extFromLookup || "");
       if (extId && !POSITIONAL_CRM_ID_RE.test(extId)) return `crm_ext:${mode}:${extId}`;
       if (fks.crm_deal_id) return `crm_deal_id:${mode}:${fks.crm_deal_id}`;
       const comp = normStr_(src.data?.crmData?.[0] || src.crmEndClient || src.data?.sheetData?.[1] || "");
@@ -517,7 +557,7 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
       if (fks.job_id) return `job_crm:${mode}:${fks.job_id}`;
       const cust = normStr_(src.data?.sheetData?.[0] || src.crmEndClient || src.data?.crmData?.[1] || "");
       const job = normStr_(src.data?.sheetData?.[1] || src.crmJobName || src.data?.crmData?.[2] || "");
-      const code = normStr_(src.data?.sheetData?.[2] || src.data?.crmData?.[0] || meta.projectCode || "");
+      const code = normStr_(src.data?.sheetData?.[2] || src.data?.crmData?.[0] || meta.projectCode || src.projectCode || "");
       const start = normaliseForFingerprint(
         String(src.data?.sheetData?.[5] || src.crmFields?.startDate?.dashboard || "")
       );
@@ -558,8 +598,8 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
     }
 
     case "job_dc_mismatch": {
-      const tab = normStr_(meta.tabName || "confirmed");
-      const suffix = fks.retainer_period_id || normStr_(meta.periodLabel || meta.rowSuffix || "job");
+      const tab = normStr_(meta.tabName || src.tabName || src.tab || "confirmed");
+      const suffix = fks.retainer_period_id || normStr_(meta.periodLabel || src.periodLabel || meta.rowSuffix || src.rowSuffix || "job");
       if (fks.job_id) return `dc_mismatch:${fks.job_id}:${tab}:${suffix}`;
       return `dc_mismatch_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
     }
@@ -574,7 +614,7 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
     }
 
     case "retainer_shrink": {
-      const off = String(meta.childOffset ?? meta.childRowNum ?? "0");
+      const off = String(meta.childOffset ?? src.childOffset ?? meta.childRowNum ?? src.childRowNum ?? "0");
       if (fks.job_id) return `retainer_shrink:${fks.job_id}:${off}`;
       return `retainer_shrink_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
     }
@@ -605,7 +645,7 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
     }
 
     case "job_structure": {
-      const subKind = normStr_(meta.issueType || meta.subType || "struct");
+      const subKind = normStr_(meta.issueType || src.issueType || meta.subType || src.subType || "struct");
       if (fks.job_id) return `job_struct:${fks.job_id}:${subKind}`;
       return `job_struct_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
     }
@@ -619,10 +659,10 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
     }
 
     case "part_paid": {
-      const kind = normStr_(meta.kind || (String(src.alertKey || "").includes("|expense|") ? "expense" : "invoice"));
+      const kind = normStr_(meta.kind || src.kind || (String(src.alertKey || "").includes("|expense|") ? "expense" : "invoice"));
       const entityId = fks.job_invoice_id || fks.job_expense_id || fks.contractor_entry_id || fks.accounting_invoice_id || fks.accounting_direct_cost_id;
       if (entityId) return `part_paid:${kind}:${entityId}`;
-      const ref = normRef_(meta.invoiceNo || meta.appId || "");
+      const ref = normRef_(meta.invoiceNo || src.invoiceNo || meta.appId || src.appId || "");
       if (ref) return `part_paid:${kind}:${ref}`;
       return `part_paid_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
     }
@@ -634,14 +674,14 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
     }
 
     case "employee_month": {
-      const ym = fks.period_ym || normStr_(meta.monthLabel || "");
+      const ym = fks.period_ym || normStr_(meta.monthLabel || src.monthLabel || "");
       if (fks.employee_id && ym) return `emp_ym:${fks.employee_id}:${ym}`;
       if (fks.employee_id) return `emp_ym:${fks.employee_id}:all`;
       return `emp_ym_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
     }
 
     case "outgoing_month": {
-      const ym = fks.period_ym || normStr_(meta.monthLabel || "");
+      const ym = fks.period_ym || normStr_(meta.monthLabel || src.monthLabel || "");
       if (fks.outgoing_item_id && ym) return `retro_outg:${fks.outgoing_item_id}:${ym}`;
       return `retro_outg_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
     }
@@ -659,7 +699,7 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
     }
 
     case "commission_payee": {
-      const alias = normStr_(meta.aliasNormalized || meta.supplierAlias || "");
+      const alias = normStr_(meta.aliasNormalized || src.aliasNormalized || meta.supplierAlias || src.supplierAlias || "");
       if (alias) return `comm_payee:${alias}`;
       return `comm_payee_key:${sha16_(stripClientNameSegment_(src.alertKey || summaryText, effectiveClientName))}`;
     }
@@ -670,8 +710,8 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
     }
 
     case "cash_carryover": {
-      const targetKey = normStr_(meta.targetRowKey || "");
-      const ym = fks.period_ym || normStr_(meta.monthKey || "");
+      const targetKey = normStr_(meta.targetRowKey || src.targetRowKey || "");
+      const ym = fks.period_ym || normStr_(meta.monthKey || src.monthKey || "");
       if (targetKey && ym) return `cash_carry:${targetKey}:${ym}`;
       return `cash_carry_key:${sha16_(stripClientNameSegment_(src.alertKey || summaryText, effectiveClientName))}`;
     }
@@ -747,7 +787,7 @@ function sanitizeAndRelinkEntityFks_(rawFks, src, entityLookups, alertType = "")
     !liveIds.crm_deal_id.has(fks.crm_deal_id) &&
     entityLookups.crmByExtId instanceof Map
   ) {
-    const crmExt = normStr_(meta.crmDealExternalId || (isCrmDash ? src.entityMeta?.entityKey : "") || "");
+    const crmExt = normStr_(meta.crmDealExternalId || src.crmDealExternalId || (isCrmDash ? src.entityMeta?.entityKey : "") || "");
     if (crmExt && !POSITIONAL_CRM_ID_RE.test(crmExt)) {
       const relinked = asUuidOrNull_(entityLookups.crmByExtId.get(crmExt));
       if (relinked && liveIds.crm_deal_id.has(relinked)) {

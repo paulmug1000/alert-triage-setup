@@ -1061,3 +1061,98 @@ test("Cat166.10: Proactive accepted alerts ignore prose-only changes and revive 
   assert.equal(afterShift.status, "active");
   assert.ok(afterShift.previous_ack_info?.changeReason?.includes("£1,000.00 to £2,500.00"));
 });
+
+test("Cat166.11: Identity-verified jobMetaByRow disambiguates identical monthly Forecast revenue overlap rows and rejects stale shifted rows", async () => {
+  resetPulseAlertsSchemaStatusCache();
+  const cJobMar = "11111111-1111-4111-8111-000000000033";
+  const cJobApr = "11111111-1111-4111-8111-000000000034";
+  const pJobJan28 = "22222222-2222-4222-8222-000000000019";
+  const unrelatedJob = "33333333-3333-4333-8333-000000000099";
+
+  const entityLookups = {
+    jobByCode: new Map(),
+    jobByName: new Map([
+      ["confirmed|forecast revenue|revenue", null],
+      ["pipeline|forecast revenue|revenue", null],
+    ]),
+    jobByNameAndStart: new Map(),
+    jobByRow: new Map([
+      ["confirmed|33", cJobMar],
+      ["confirmed|34", cJobApr],
+      ["confirmed|40", unrelatedJob],
+      ["pipeline|19", pJobJan28],
+    ]),
+    jobMetaByRow: new Map([
+      ["confirmed|33", { id: cJobMar, cust: "forecast revenue", name: "revenue", code: "" }],
+      ["confirmed|34", { id: cJobApr, cust: "forecast revenue", name: "revenue", code: "" }],
+      ["confirmed|40", { id: unrelatedJob, cust: "different client", name: "unrelated job", code: "OTH-1" }],
+      ["pipeline|19", { id: pJobJan28, cust: "forecast revenue", name: "revenue", code: "" }],
+    ]),
+  };
+
+  // Live checkPipelineConfirmedOverlap_ shape (top-level confirmedRow/pipelineRow)
+  const liveMar = deriveAlertSubjectAndCondition(
+    {
+      alertType: "pipeline_confirmed_overlap",
+      alertKey: "pipeline_confirmed_overlap|Advance Online|Forecast revenue|Revenue|cRow:33|pRow:19",
+      legacyAlertKey: "pipeline_confirmed_overlap|Advance Online|Forecast revenue|Revenue",
+      endClientName: "Forecast revenue",
+      jobName: "Revenue",
+      projectCode: "",
+      confirmedRow: 33,
+      pipelineRow: 19,
+    },
+    { clientId: CLIENT_ID, clientName: "Advance Online", entityLookups }
+  );
+  // Persisted alert_memory snapshot shape (nested metadata.confirmedRow/pipelineRow)
+  const snapMar = deriveAlertSubjectAndCondition(
+    {
+      alertType: "pipeline_confirmed_overlap",
+      alertKey: "pipeline_confirmed_overlap|Advance Online|Forecast revenue|Revenue|cRow:33|pRow:19",
+      legacyAlertKey: "pipeline_confirmed_overlap|Advance Online|Forecast revenue|Revenue",
+      metadata: {
+        endClientName: "Forecast revenue",
+        jobName: "Revenue",
+        projectCode: "",
+        confirmedRow: 33,
+        pipelineRow: 19,
+      },
+    },
+    { clientId: CLIENT_ID, clientName: "Advance Online", entityLookups }
+  );
+  const liveApr = deriveAlertSubjectAndCondition(
+    {
+      alertType: "pipeline_confirmed_overlap",
+      alertKey: "pipeline_confirmed_overlap|Advance Online|Forecast revenue|Revenue|cRow:34|pRow:19",
+      legacyAlertKey: "pipeline_confirmed_overlap|Advance Online|Forecast revenue|Revenue",
+      endClientName: "Forecast revenue",
+      jobName: "Revenue",
+      projectCode: "",
+      confirmedRow: 34,
+      pipelineRow: 19,
+    },
+    { clientId: CLIENT_ID, clientName: "Advance Online", entityLookups }
+  );
+
+  assert.equal(liveMar.subjectKey, `overlap:${cJobMar}:${pJobJan28}`);
+  assert.equal(snapMar.subjectKey, liveMar.subjectKey);
+  assert.equal(liveApr.subjectKey, `overlap:${cJobApr}:${pJobJan28}`);
+  assert.notEqual(liveMar.subjectKey, liveApr.subjectKey);
+
+  // Stale row pointing to an unrelated job MUST be rejected (not cross-linked)
+  const staleShifted = deriveAlertSubjectAndCondition(
+    {
+      alertType: "unreceived_expenses",
+      alertKey: "unreceived_expenses|Rascal Ventures|Old Client|Old Job",
+      legacyAlertKey: "unreceived_expenses|Rascal Ventures|Old Client|Old Job",
+      metadata: {
+        endClientName: "Old Client",
+        jobName: "Old Job",
+        confirmedRow: 40,
+      },
+    },
+    { clientId: CLIENT_ID, clientName: "Rascal Ventures", entityLookups }
+  );
+  assert.equal(staleShifted.entityFks.job_id, null);
+  assert.ok(staleShifted.subjectKey.startsWith("job_key:"));
+});

@@ -5189,6 +5189,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                   clientName: sbCtxCl.clientName || cl.clientName,
                   sweepItems: clItems,
                   hasActiveCrm: Boolean(cl._hasActiveCrm),
+                  clientMeta: clientMetaMap.get(cl.clientName) || null,
                 });
               } catch (clShadowErr) {
                 console.warn(`  ⚠️ [pulse_alerts shadow reconcile: ${cl.clientName}] warning:`, clShadowErr?.message || clShadowErr);

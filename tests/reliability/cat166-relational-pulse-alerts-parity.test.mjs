@@ -509,3 +509,82 @@ test("Cat166.6: Immediate deduplicated emails fire on parity mismatch, recovery,
   assert.equal(cfg.value.consecutiveCleanDays, 0);
   assert.equal(cfg.value.lastRunStatus, "mismatch");
 });
+
+test("Cat166.7: pending_automation status matches legacy evaluateAutomationStatus_ verbatim", async () => {
+  resetPulseAlertsSchemaStatusCache();
+  const sb = createInMemorySupabase(
+    {
+      clients: [
+        { id: CLIENT_ID, client_name: "Acme Ltd", status: "live", alerts_exec_mode: "shadow", metadata: { alerts_exec_mode: "shadow" } },
+      ],
+      pulse_jobs: [],
+      pulse_job_invoices: [],
+      pulse_job_expenses: [],
+      pulse_retainer_series: [],
+      pulse_retainer_periods: [],
+      pulse_outgoing_items: [],
+      pulse_contractor_entries: [],
+      pulse_employees: [],
+      accounting_invoices: [{ id: ACC_INV_ID, client_id: CLIENT_ID, invoice_number: "INV-200", external_id: "xero-200", record_kind: "invoice" }],
+      accounting_direct_costs: [],
+      crm_deals_raw: [],
+      pulse_alerts: [],
+      pma_tasks: [],
+      alert_memory: [],
+      system_config: [],
+    },
+    { strictSchema: true }
+  );
+
+  const detectedIso = "2026-12-20T18:00:00.000Z";
+  const detectedMs = Date.parse(detectedIso);
+  const sweepItem = {
+    clientName: "Acme Ltd",
+    alertType: "invoiceDashboardDiscr",
+    category: "discrepancy",
+    alerts: [
+      {
+        type: "invoice",
+        flagType: "invoiceDashboardDiscr",
+        clientName: "Acme Ltd",
+        summary: "Invoice INV-200 discrepancy",
+        entityMeta: { accountingId: ACC_INV_ID, domain: "inv", entityType: "accounting_invoice" },
+        data: { accounting: ["Client", "Job", "100", "83.33", "16.67", "INV-200"], confirmed: [], flags: ["1"] },
+      },
+    ],
+  };
+
+  // Automator last ran 1h BEFORE alert was detected -> hold as pending_automation
+  const r1 = await reconcileClientPulseAlerts(sb, {
+    clientId: CLIENT_ID,
+    clientName: "Acme Ltd",
+    nowIso: detectedIso,
+    clientMeta: { invFreq: "1 hr", invAutoLastRunMs: detectedMs - 3600_000 },
+    sweepItems: [sweepItem],
+  });
+  assert.equal(r1.created, 1);
+
+  const { data: rowPending } = await sb
+    .from("pulse_alerts")
+    .select("status")
+    .eq("client_id", CLIENT_ID)
+    .single();
+  assert.equal(rowPending.status, "pending_automation");
+
+  // Automator runs AFTER alert detection -> wakes to active
+  const r2 = await reconcileClientPulseAlerts(sb, {
+    clientId: CLIENT_ID,
+    clientName: "Acme Ltd",
+    nowIso: "2026-12-20T18:20:00.000Z",
+    clientMeta: { invFreq: "1 hr", invAutoLastRunMs: detectedMs + 600_000 },
+    sweepItems: [sweepItem],
+  });
+  assert.equal(r2.woken, 1);
+
+  const { data: rowActive } = await sb
+    .from("pulse_alerts")
+    .select("status")
+    .eq("client_id", CLIENT_ID)
+    .single();
+  assert.equal(rowActive.status, "active");
+});

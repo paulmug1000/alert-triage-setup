@@ -489,6 +489,47 @@ function evaluateTimestampNewer_(newTs, oldTs) {
   return String(newTs).trim() !== String(oldTs).trim();
 }
 
+function isValidAutomationFreq_(freq) {
+  if (!freq || typeof freq !== "string") return false;
+  const s = freq.trim();
+  if (s.startsWith("#") || s.toLowerCase().includes("loading") || s.toLowerCase().includes("error") || s.toLowerCase().includes("ref")) return false;
+  return /^\d+\s*(?:hr|hrs|min|mins|day|days)$/i.test(s);
+}
+
+/**
+ * Verbatim port of `evaluateAutomationStatus_` from `services/triageShared.js`,
+ * returning `"active"` (legacy `"cached"`) or `"pending_automation"`.
+ */
+function evaluatePulseAlertAutomationStatus_(alertType, category, clientMeta, detectedAtMs, firstSeenMs, nowMs = Date.now()) {
+  if (category !== "discrepancy" && category !== "proactive") return "active";
+  if (!clientMeta) return "active";
+
+  const baseTimeMs = detectedAtMs || firstSeenMs;
+  if ((nowMs - baseTimeMs) > 16 * 60 * 60 * 1000) return "active";
+
+  const invoiceDependent = ["revenue_mismatch", "retainer_invoice", "uninvoiced_revenue", "deleted_invoice"];
+  const expenseDependent = ["direct_costs_mismatch", "deleted_expense", "unreceived_expenses", "stale_unrecon_gap"];
+
+  let autoLastRun = 0;
+  if (alertType.startsWith("invoice") || invoiceDependent.includes(alertType)) {
+    if (clientMeta.invFreq !== undefined && !isValidAutomationFreq_(clientMeta.invFreq)) return "active";
+    autoLastRun = clientMeta.invAutoLastRunMs;
+  } else if (alertType.startsWith("crm") && alertType !== "crm_sync_blocked" && alertType !== "crm_data_auto_corrected") {
+    if (clientMeta.crmFreq !== undefined && !isValidAutomationFreq_(clientMeta.crmFreq)) return "active";
+    autoLastRun = clientMeta.crmAutoLastRunMs;
+  } else if (alertType.startsWith("expense") || alertType === "contractorsDashboardDiscr" || alertType === "passThroughDashboardDiscr" || expenseDependent.includes(alertType)) {
+    if (clientMeta.expFreq !== undefined && !isValidAutomationFreq_(clientMeta.expFreq)) return "active";
+    autoLastRun = clientMeta.expAutoLastRunMs;
+  } else {
+    return "active";
+  }
+
+  if (autoLastRun === 0) return "active";
+  if (autoLastRun >= (baseTimeMs - 60000)) return "active";
+
+  return "pending_automation";
+}
+
 /**
  * Reconciles a client's sweep results into `public.pulse_alerts` using dual-key
  * identity `(client_id, alert_type, subject_key)` and `condition_hash` tracking.
@@ -500,6 +541,7 @@ export async function reconcileClientPulseAlerts(
     clientName,
     sweepItems = [],
     hasActiveCrm = true,
+    clientMeta = null,
     failedProactiveTypes = new Set(),
     includeUncappedAdditions = true,
     nowIso = new Date().toISOString(),
@@ -693,15 +735,23 @@ export async function reconcileClientPulseAlerts(
       }
 
       if (!existing) {
+        const initialStatus = evaluatePulseAlertAutomationStatus_(
+          derived.alertType,
+          derived.category,
+          clientMeta,
+          nowMs,
+          null,
+          nowMs
+        );
         const newRow = buildRowFromDerived_(derived, {
-          status: "active",
+          status: initialStatus,
           alert_summary: summary,
           beyond_legacy_grid_cap: Boolean(alert?.beyondLegacyGridCap),
           payload: snapshotClean,
           first_seen_at: nowIso,
           last_seen_at: nowIso,
           last_rechecked_at: nowIso,
-          history: [{ at: nowIso, event: "created", status: "active" }],
+          history: [{ at: nowIso, event: "created", status: initialStatus }],
         });
         byTypeSubject.set(compositeKey, newRow);
         if (newRow.legacy_fingerprint_hash) byLegacyFp.set(newRow.legacy_fingerprint_hash, newRow);
@@ -737,7 +787,15 @@ export async function reconcileClientPulseAlerts(
 
       // Case 2: Auto-resolved regular alert returning (never revive alerts with an ignore reason)
       if (existing.status === "auto_resolved" && !existing.ignore_reason) {
-        existing.status = "active";
+        const revivedStatus = evaluatePulseAlertAutomationStatus_(
+          derived.alertType,
+          derived.category,
+          clientMeta,
+          nowMs,
+          null,
+          nowMs
+        );
+        existing.status = revivedStatus;
         existing.auto_resolved_reason = "";
         existing.alert_summary = summary;
         existing.condition_hash = derived.conditionHash;
@@ -753,7 +811,7 @@ export async function reconcileClientPulseAlerts(
         existing.history = appendHistoryEntry_(existing.history, {
           at: nowIso,
           event: "revived",
-          status: "active",
+          status: revivedStatus,
         });
         toUpsert.push(existing);
         resolvedCount.revived++;
@@ -795,7 +853,15 @@ export async function reconcileClientPulseAlerts(
             }
             : existing.previous_ack_info;
 
-          existing.status = "active";
+          const resurfacedStatus = evaluatePulseAlertAutomationStatus_(
+            derived.alertType,
+            derived.category,
+            clientMeta,
+            nowMs,
+            null,
+            nowMs
+          );
+          existing.status = resurfacedStatus;
           existing.previous_ignore_reason = prevIgnore || null;
           existing.previous_ack_info = prevAck || null;
           existing.condition_hash = derived.conditionHash;
@@ -807,7 +873,7 @@ export async function reconcileClientPulseAlerts(
           existing.history = appendHistoryEntry_(existing.history, {
             at: nowIso,
             event: "resurfaced_condition_changed",
-            status: "active",
+            status: resurfacedStatus,
           });
           toUpsert.push(existing);
           resolvedCount.revived++;
@@ -824,8 +890,9 @@ export async function reconcileClientPulseAlerts(
         continue;
       }
 
-      // Case 4: Active / snoozed / pending_automation — check snooze expiry
+      // Case 4: Active / snoozed / pending_automation — check snooze & pending_automation expiry
       let wokeSnooze = false;
+      let wokePendingAuto = false;
       if (existing.status === "snoozed") {
         const snoozeMs = existing.snoozed_until ? Date.parse(existing.snoozed_until) : NaN;
         if (!existing.snoozed_until || (Number.isFinite(snoozeMs) && snoozeMs <= nowMs)) {
@@ -841,10 +908,28 @@ export async function reconcileClientPulseAlerts(
           ];
           wokeSnooze = true;
         }
+      } else if (existing.status === "pending_automation") {
+        const firstSeenMs = existing.first_seen_at ? Date.parse(existing.first_seen_at) : null;
+        const detectedAtMs = existing.payload?.detectedAt
+          ? Date.parse(existing.payload.detectedAt)
+          : (firstSeenMs || nowMs);
+        const evalStatus = evaluatePulseAlertAutomationStatus_(
+          derived.alertType,
+          derived.category,
+          clientMeta,
+          Number.isFinite(detectedAtMs) ? detectedAtMs : nowMs,
+          Number.isFinite(firstSeenMs) ? firstSeenMs : null,
+          nowMs
+        );
+        if (evalStatus === "active") {
+          existing.status = "active";
+          wokePendingAuto = true;
+        }
       }
 
       const changed =
         wokeSnooze ||
+        wokePendingAuto ||
         existing.condition_hash !== derived.conditionHash ||
         existing.alert_summary !== summary ||
         existing.legacy_fingerprint_hash !== derived.legacyFingerprintHash ||
@@ -863,14 +948,14 @@ export async function reconcileClientPulseAlerts(
         existing.payload = {
           ...(existing.payload || {}),
           ...snapshotClean,
-          detectedAt: existing.first_seen_at || nowIso,
+          detectedAt: existing.payload?.detectedAt || existing.first_seen_at || nowIso,
         };
         existing.last_rechecked_at = nowIso;
         existing.last_seen_at = nowIso;
-        if (wokeSnooze) {
+        if (wokeSnooze || wokePendingAuto) {
           existing.history = appendHistoryEntry_(existing.history, {
             at: nowIso,
-            event: "snooze_expired",
+            event: wokeSnooze ? "snooze_expired" : "pending_automation_woken",
             status: "active",
           });
           resolvedCount.woken++;

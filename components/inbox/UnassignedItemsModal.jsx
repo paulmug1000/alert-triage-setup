@@ -18,6 +18,7 @@ import { useOptionalAppGlobals } from "../../hooks/useAppGlobals";
 import { useTriage } from "../../contexts/TriageContext";
 import { formatMoney as formatDeepMoney } from "../../services/deepDiveHelper";
 import { formatInvoiceDateDdMmmYy } from "../../utils/portalInvoicesHelpers";
+import { filterIgnoredItemsForInboxDomain } from "../../utils/ignoredAccountingItemsHelpers";
 
 const ROUND2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -116,6 +117,8 @@ export default function UnassignedItemsModal({
   isOpen = false,
   domain = "invoices", // "invoices" | "contractors" | "passthrough"
   items = [],
+  ignoredItems = [],
+  initialTab = "unassigned",
   jobsById = {},
   allItemsById = null,
   monthlyContractors = [],
@@ -161,6 +164,20 @@ export default function UnassignedItemsModal({
   const [mismatchPrompt, setMismatchPrompt] = useState(null);
   const [replacePrompt, setReplacePrompt] = useState(null);
 
+  // Permanently ignored items state
+  const [activeTab, setActiveTab] = useState("unassigned"); // "unassigned" | "ignored"
+  const [ignoredSearch, setIgnoredSearch] = useState("");
+  const [ignoreConfirmOpen, setIgnoreConfirmOpen] = useState(false);
+  const [ignoreReasonInput, setIgnoreReasonInput] = useState("");
+  const [ignoreSubmitting, setIgnoreSubmitting] = useState(false);
+  const [ignoreError, setIgnoreError] = useState("");
+  const [restoringKey, setRestoringKey] = useState("");
+
+  const domainIgnoredItems = useMemo(
+    () => filterIgnoredItemsForInboxDomain(ignoredItems, domain),
+    [ignoredItems, domain]
+  );
+
   // Reset modal state on open/close
   useEffect(() => {
     if (!isOpen) {
@@ -179,8 +196,22 @@ export default function UnassignedItemsModal({
       setIsPlacing(false);
       setMismatchPrompt(null);
       setReplacePrompt(null);
+      setActiveTab("unassigned");
+      setIgnoredSearch("");
+      setIgnoreConfirmOpen(false);
+      setIgnoreReasonInput("");
+      setIgnoreSubmitting(false);
+      setIgnoreError("");
+      setRestoringKey("");
       return;
     }
+    const wantIgnored =
+      initialTab === "ignored" && domainIgnoredItems.length > 0
+        ? "ignored"
+        : items.length === 0 && domainIgnoredItems.length > 0
+          ? "ignored"
+          : "unassigned";
+    setActiveTab(wantIgnored);
     if (items.length === 1 && items[0]?.id) {
       setSelectedKeys(new Set([items[0].id]));
     }
@@ -204,9 +235,12 @@ export default function UnassignedItemsModal({
     });
   }, [isOpen, items]);
 
-  const hasChildModal = Boolean(jobWorkspaceChildOpen || addModalOpen || mismatchPrompt || replacePrompt);
-  useModalEscape(Boolean(isOpen && !hasChildModal), () => !isPlacing && onClose?.(), {
+  const hasChildModal = Boolean(jobWorkspaceChildOpen || addModalOpen || mismatchPrompt || replacePrompt || ignoreConfirmOpen);
+  useModalEscape(Boolean(isOpen && !hasChildModal), () => !isPlacing && !ignoreSubmitting && onClose?.(), {
     priority: MODAL_ESCAPE_PRIORITY.MODAL,
+  });
+  useModalEscape(Boolean(isOpen && ignoreConfirmOpen), () => !ignoreSubmitting && setIgnoreConfirmOpen(false), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
   });
 
   const title = isInvoice
@@ -439,6 +473,121 @@ export default function UnassignedItemsModal({
     }
     checkPlaceholderAndRun(selectedContractor, selectedYm, selectedMonthMeta.label || selectedYm);
   };
+
+  const handleConfirmPermanentIgnore = useCallback(async () => {
+    if (ignoreSubmitting || selectedItems.length === 0) return;
+    setIgnoreSubmitting(true);
+    setIgnoreError("");
+    try {
+      const payloadItems = selectedItems.map((it) => {
+        if (isInvoice) {
+          const invKey = String(it.rawAccountingInvoiceNo || it.invoiceNo || it.externalId || "").replace(/^['#]+/, "").trim();
+          return {
+            itemType: "invoice",
+            itemKey: invKey,
+            externalId: String(it.externalId || it.invoiceId || "").trim(),
+            accountingRecordId: it.accountingInvoiceId || null,
+            displayRef: String(it.displayRef || it.invoiceNo || invKey).replace(/^['#]+/, "").trim(),
+            partyName: String(it.client || "").trim(),
+            description: String(it.displayDescription || it.reference || "").trim(),
+            txnDate: String(it.sendDate || "").trim(),
+            netAmount: Number(it.netAmount ?? it.amount) || 0,
+            grossAmount: Number(it.grossAmount ?? it.netAmount ?? it.amount) || 0,
+            currencyCode: String(it.currencyCode || "GBP").trim() || "GBP",
+            isCreditNote: Boolean(it.isCreditNote || (Number(it.netAmount ?? it.amount) || 0) < -0.005),
+          };
+        }
+        const dcKey = String(it.externalId || it.appId || it.appIdKey || "").replace(/^['#]+/, "").trim();
+        return {
+          itemType: "direct_cost",
+          itemKey: dcKey,
+          externalId: dcKey,
+          accountingRecordId: it.accountingDirectCostId || null,
+          displayRef: String(it.reference || it.supplier || dcKey).trim(),
+          partyName: String(it.supplier || "").trim(),
+          description: String(it.displayDescription || it.description || "").trim(),
+          txnDate: String(it.recDate || it.txnDate || "").trim(),
+          netAmount: Number(it.netAmount ?? it.amount) || 0,
+          grossAmount: Number(it.grossAmount ?? it.netAmount ?? it.amount) || 0,
+          currencyCode: String(it.currencyCode || "GBP").trim() || "GBP",
+          isCreditNote: Boolean(it.isCreditNote || (Number(it.netAmount ?? it.amount) || 0) < -0.005),
+          costSubtype: isContractors ? "contractors" : "passthrough",
+        };
+      });
+
+      const res = await fetch("/api/portal/ignored-items", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "ignore",
+          clientId,
+          clientName,
+          ignoreReason: ignoreReasonInput.trim(),
+          items: payloadItems,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || "Failed to ignore selected items.");
+      }
+
+      setIgnoreConfirmOpen(false);
+      setIgnoreReasonInput("");
+      setSelectedKeys(new Set());
+      setPendingPreselectedJob(null);
+      if (isMobile) setMobileStep("inbox");
+      if (clientId) {
+        appGlobals?.invalidateCachedClientData?.(clientId);
+      }
+      await onMutated?.();
+    } catch (err) {
+      setIgnoreError(err?.message || "Failed to ignore selected items.");
+    } finally {
+      setIgnoreSubmitting(false);
+    }
+  }, [ignoreSubmitting, selectedItems, isInvoice, isContractors, clientId, clientName, ignoreReasonInput, isMobile, appGlobals, onMutated]);
+
+  const handleRestoreIgnoredItem = useCallback(async (ignoredItem) => {
+    if (!ignoredItem || restoringKey) return;
+    const keyTag = `${ignoredItem.itemType}::${ignoredItem.itemKey}`;
+    setRestoringKey(keyTag);
+    setIgnoreError("");
+    try {
+      const res = await fetch("/api/portal/ignored-items", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "unignore",
+          clientId,
+          clientName,
+          itemType: ignoredItem.itemType,
+          itemKeys: [ignoredItem.itemKey],
+          ids: ignoredItem.id ? [ignoredItem.id] : [],
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || "Failed to restore item.");
+      }
+      if (clientId) {
+        appGlobals?.invalidateCachedClientData?.(clientId);
+      }
+      await onMutated?.();
+    } catch (err) {
+      setIgnoreError(err?.message || "Failed to restore item.");
+    } finally {
+      setRestoringKey("");
+    }
+  }, [restoringKey, clientId, clientName, appGlobals, onMutated]);
+
+  const filteredIgnoredItems = useMemo(() => {
+    const q = ignoredSearch.trim().toLowerCase();
+    if (!q) return domainIgnoredItems;
+    return domainIgnoredItems.filter((it) => {
+      const hay = `${it.displayRef || ""} ${it.partyName || ""} ${it.description || ""} ${it.ignoreReason || ""} ${it.ignoredByName || ""} ${it.ignoredBy || ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [domainIgnoredItems, ignoredSearch]);
 
   if (!isOpen) return null;
 
@@ -866,6 +1015,31 @@ export default function UnassignedItemsModal({
             </button>
           )}
 
+          {selectedItems.length > 0 && (
+            <button
+              type="button"
+              data-testid="unassigned-permanently-ignore-btn"
+              onClick={() => {
+                setIgnoreError("");
+                setIgnoreReasonInput("");
+                setIgnoreConfirmOpen(true);
+              }}
+              style={{
+                padding: "5px 10px",
+                borderRadius: "6px",
+                border: "1px solid #fecaca",
+                background: "#fef2f2",
+                color: "#b91c1c",
+                fontSize: "11.5px",
+                fontWeight: 700,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {selectedItems.length > 1 ? `Permanently ignore (${selectedItems.length})` : "Permanently ignore"}
+            </button>
+          )}
+
           {selectedItems.length > 0 && !isMobile && (
             <button
               type="button"
@@ -1169,18 +1343,18 @@ export default function UnassignedItemsModal({
           {/* Header */}
           <div
             style={{
-              padding: isMobile ? "10px 12px" : "11px 18px",
+              padding: isMobile ? "calc(10px + env(safe-area-inset-top, 0px)) 12px 10px" : "11px 18px",
               background: "#ffffff",
               borderBottom: "1px solid #e2e8f0",
               display: "flex",
-              alignItems: "center",
+              alignItems: isMobile ? "flex-start" : "center",
               justifyContent: "space-between",
               gap: "10px",
-              flexWrap: "wrap",
+              flexWrap: "nowrap",
               flexShrink: 0,
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", minWidth: 0 }}>
+            <div style={{ flex: "1 1 0%", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", minWidth: 0 }}>
               {isMobile && mobileStep === "destination" && (
                 <button
                   type="button"
@@ -1211,50 +1385,180 @@ export default function UnassignedItemsModal({
                 </span>
               )}
               <span style={{ fontSize: "12px", color: "#64748b", fontWeight: 600 }}>
-                {`${items.length} remaining · ${formatDeepMoney(totalUnassignedNet, 2, currencySymbol, thousandsSeparator)} excl. VAT`}
+                {activeTab === "ignored"
+                  ? `${domainIgnoredItems.length} ignored`
+                  : `${items.length} remaining · ${formatDeepMoney(totalUnassignedNet, 2, currencySymbol, thousandsSeparator)} excl. VAT`}
               </span>
+              {(domainIgnoredItems.length > 0 || activeTab === "ignored") && (
+                <div style={{ display: "inline-flex", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "7px", padding: "2px", gap: "2px" }}>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("unassigned")}
+                    style={{
+                      padding: "3px 10px",
+                      borderRadius: "5px",
+                      border: "none",
+                      background: activeTab === "unassigned" ? "#0047AB" : "transparent",
+                      color: activeTab === "unassigned" ? "#ffffff" : "#334155",
+                      fontSize: "11.5px",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {`Unassigned (${items.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("ignored")}
+                    style={{
+                      padding: "3px 10px",
+                      borderRadius: "5px",
+                      border: "none",
+                      background: activeTab === "ignored" ? "#334155" : "transparent",
+                      color: activeTab === "ignored" ? "#ffffff" : "#334155",
+                      fontSize: "11.5px",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {`Ignored (${domainIgnoredItems.length})`}
+                  </button>
+                </div>
+              )}
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <button
-                type="button"
-                onClick={() => onClose?.()}
-                style={{
-                  padding: isMobile ? "7px 12px" : "6px 14px",
-                  borderRadius: "7px",
-                  border: "none",
-                  background: "#0047AB",
-                  color: "#ffffff",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  cursor: "pointer",
-                }}
-              >
-                Done
-              </button>
-              <button
-                type="button"
-                onClick={() => onClose?.()}
-                aria-label="Close modal"
-                style={{
-                  width: isMobile ? "38px" : "30px",
-                  height: isMobile ? "38px" : "30px",
-                  borderRadius: "7px",
-                  border: "1px solid #cbd5e1",
-                  background: "#ffffff",
-                  color: "#475569",
-                  fontSize: "16px",
-                  lineHeight: 1,
-                  cursor: "pointer",
-                }}
-              >
-                ✕
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => onClose?.()}
+              aria-label="Close modal"
+              style={{
+                width: isMobile ? "38px" : "30px",
+                height: isMobile ? "38px" : "30px",
+                borderRadius: "7px",
+                border: "1px solid #cbd5e1",
+                background: "#ffffff",
+                color: "#475569",
+                fontSize: "16px",
+                lineHeight: 1,
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+                cursor: "pointer",
+              }}
+            >
+              ✕
+            </button>
           </div>
 
           {/* Empty / loading states */}
-          {isLoading && items.length === 0 ? (
+          {activeTab === "ignored" ? (
+            <div style={{ flex: "1 1 auto", display: "flex", flexDirection: "column", minHeight: 0, overflow: "hidden", background: "#ffffff" }}>
+              <div style={{ padding: isMobile ? "10px 12px" : "10px 18px", borderBottom: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", flexShrink: 0 }}>
+                <div style={{ fontSize: "12.5px", color: "#475569" }}>
+                  Items permanently hidden from the unassigned inbox and missing-item alerts. Restoring an item returns it to the inbox.
+                </div>
+                <DeferredSearchInput
+                  value={ignoredSearch}
+                  onChange={(e) => setIgnoredSearch(e.target.value)}
+                  showClearButton
+                  placeholder="Search ignored items..."
+                  style={{ flex: "0 1 260px", padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff" }}
+                />
+              </div>
+              {ignoreError && (
+                <div style={{ margin: "10px 18px 0", padding: "8px 12px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12.5px" }}>
+                  {ignoreError}
+                </div>
+              )}
+              <div style={{ flex: "1 1 auto", overflowY: "auto", padding: isMobile ? "10px 12px" : "12px 18px", minHeight: 0 }}>
+                {filteredIgnoredItems.length === 0 ? (
+                  <div style={{ padding: "40px 16px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+                    {domainIgnoredItems.length === 0 ? "No permanently ignored items for this client." : "No ignored items match your search."}
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                    {filteredIgnoredItems.map((it) => {
+                      const keyTag = `${it.itemType}::${it.itemKey}`;
+                      const isRestoring = restoringKey === keyTag;
+                      const ignoredDateLabel = it.ignoredAt
+                        ? new Date(it.ignoredAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })
+                        : "";
+                      return (
+                        <div
+                          key={it.id || keyTag}
+                          style={{
+                            border: "1px solid #e2e8f0",
+                            background: "#f8fafc",
+                            borderRadius: "9px",
+                            padding: "11px 14px",
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: "10px",
+                          }}
+                        >
+                          <div style={{ minWidth: 0, flex: "1 1 260px" }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }}>
+                              <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                                {it.partyName || (it.itemType === "invoice" ? "Unknown client" : "Unknown supplier")}
+                              </span>
+                              {it.displayRef && (
+                                <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>
+                                  {it.itemType === "invoice" ? `#${it.displayRef}` : it.displayRef}
+                                </span>
+                              )}
+                              {it.isCreditNote && (
+                                <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#fee2e2", color: "#991b1b" }}>
+                                  Credit note
+                                </span>
+                              )}
+                              <span style={{ fontSize: "12.5px", fontWeight: 700, color: it.netAmount < -0.005 ? "#b91c1c" : "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+                                {formatDeepMoney(it.netAmount, 2, currencySymbol, thousandsSeparator)}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px" }}>
+                              {[it.txnDate ? formatPulseShortDate(it.txnDate) : "", it.description].filter(Boolean).join(" · ")}
+                            </div>
+                            <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "3px" }}>
+                              {`Ignored${ignoredDateLabel ? ` ${ignoredDateLabel}` : ""}${it.ignoredByName || it.ignoredBy ? ` by ${it.ignoredByName || it.ignoredBy}` : ""}`}
+                              {it.ignoreReason ? ` — Reason: ${it.ignoreReason}` : ""}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={Boolean(restoringKey)}
+                            onClick={() => handleRestoreIgnoredItem(it)}
+                            style={{
+                              padding: "6px 12px",
+                              borderRadius: "6px",
+                              border: "1px solid #cbd5e1",
+                              background: "#ffffff",
+                              color: "#0047AB",
+                              fontSize: "12px",
+                              fontWeight: 700,
+                              cursor: restoringKey ? "not-allowed" : "pointer",
+                              opacity: isRestoring ? 0.65 : 1,
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "6px",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {isRestoring && <Spinner size={11} color="#0047AB" />}
+                            <span>{isRestoring ? "Restoring..." : "Restore to inbox"}</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : isLoading && items.length === 0 ? (
             <div style={{ flex: "1 1 auto", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "10px", color: "#64748b", fontSize: "13px" }}>
               <Spinner size={22} color="#0047AB" />
               <span>Loading unassigned items...</span>
@@ -1296,6 +1600,17 @@ export default function UnassignedItemsModal({
                       {`${selectedItems.length} selected · ${formatDeepMoney(selectedTotalNet, 2, currencySymbol, thousandsSeparator)}`}
                     </div>
                     <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIgnoreError("");
+                          setIgnoreReasonInput("");
+                          setIgnoreConfirmOpen(true);
+                        }}
+                        style={{ minHeight: "40px", padding: "0 12px", borderRadius: "7px", border: "1px solid rgba(254,202,202,0.8)", background: "rgba(185,28,28,0.88)", color: "#ffffff", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
+                      >
+                        Ignore
+                      </button>
                       {isContractors && (
                         <button
                           type="button"
@@ -1446,6 +1761,131 @@ export default function UnassignedItemsModal({
           });
         }}
       />
+
+      {ignoreConfirmOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm permanent ignore"
+          onClick={() => !ignoreSubmitting && setIgnoreConfirmOpen(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.58)",
+            zIndex: 10080,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+            fontFamily: "var(--font-pulse-sans)",
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: "#ffffff",
+              borderRadius: "12px",
+              width: "min(94vw, 480px)",
+              padding: "20px 22px",
+              boxShadow: "0 20px 44px rgba(15, 23, 42, 0.28)",
+              border: "1px solid #cbd5e1",
+              display: "flex",
+              flexDirection: "column",
+              gap: "12px",
+            }}
+          >
+            <div>
+              <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+                {selectedItems.length === 1
+                  ? `Permanently ignore ${isInvoice ? "invoice" : "bill"}`
+                  : `Permanently ignore ${selectedItems.length} ${isInvoice ? "invoices" : "bills"}`}
+              </h3>
+              <p style={{ margin: "6px 0 0", fontSize: "12.5px", color: "#475569", lineHeight: 1.45 }}>
+                {selectedItems.length === 1 ? "This item" : "These items"} will be hidden from the unassigned inbox and suppressed from missing-item alerts, even after future accounting syncs. You can restore {selectedItems.length === 1 ? "it" : "them"} later from the Ignored tab.
+              </p>
+            </div>
+
+            <div style={{ maxHeight: "120px", overflowY: "auto", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "8px 10px", display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px" }}>
+              {selectedItems.map((it) => (
+                <div key={it.id} style={{ display: "flex", justifyContent: "space-between", gap: "8px" }}>
+                  <span style={{ color: "#0f172a", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {isInvoice
+                      ? `${it.client || "Unknown client"}${it.displayRef || it.invoiceNo ? ` · #${String(it.displayRef || it.invoiceNo).replace(/^#/, "")}` : ""}`
+                      : `${it.supplier || "Unknown supplier"}${it.reference ? ` · ${it.reference}` : ""}`}
+                  </span>
+                  <span style={{ color: "#334155", fontWeight: 700, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                    {formatDeepMoney(Number(it.netAmount ?? it.amount) || 0, 2, currencySymbol, thousandsSeparator)}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div>
+              <label htmlFor="permanent-ignore-reason" style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                Reason (optional)
+              </label>
+              <textarea
+                id="permanent-ignore-reason"
+                value={ignoreReasonInput}
+                onChange={(e) => setIgnoreReasonInput(e.target.value)}
+                rows={3}
+                placeholder="e.g. Credit applied to pre-Pulse invoices"
+                autoFocus
+                style={{
+                  width: "100%",
+                  boxSizing: "border-box",
+                  padding: "8px 10px",
+                  borderRadius: "7px",
+                  border: "1px solid #cbd5e1",
+                  fontSize: "12.5px",
+                  fontFamily: "inherit",
+                  resize: "vertical",
+                }}
+              />
+            </div>
+
+            {ignoreError && (
+              <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12px" }}>
+                {ignoreError}
+              </div>
+            )}
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "2px" }}>
+              <button
+                type="button"
+                disabled={ignoreSubmitting}
+                onClick={() => setIgnoreConfirmOpen(false)}
+                style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-permanent-ignore-btn"
+                disabled={ignoreSubmitting}
+                onClick={handleConfirmPermanentIgnore}
+                style={{
+                  padding: "7px 14px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background: "#b91c1c",
+                  color: "#ffffff",
+                  fontSize: "12.5px",
+                  fontWeight: 700,
+                  cursor: ignoreSubmitting ? "not-allowed" : "pointer",
+                  opacity: ignoreSubmitting ? 0.65 : 1,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                }}
+              >
+                {ignoreSubmitting && <Spinner size={12} color="#ffffff" />}
+                <span>{ignoreSubmitting ? "Ignoring..." : "Confirm permanent ignore"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 

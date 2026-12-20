@@ -1338,7 +1338,7 @@ export function useTriageEngine({
     }
   };
 
-  const ignoreAlert = async () => {
+  const ignoreAlert = async ({ alsoIgnoreInInbox = false } = {}) => {
     const alert = clientAlerts[currentClientAlertIndex];
     try {
       setIsIgnoring(true);
@@ -1351,6 +1351,7 @@ export function useTriageEngine({
           action: "ignore_alert",
           alert,
           ignoreReason,
+          ...(alsoIgnoreInInbox ? { alsoIgnoreInInbox: true } : {}),
           ...(ignoreReviewAfterDate ? { reviewAfterDate: ignoreReviewAfterDate } : {}),
           sessionId,
         }),

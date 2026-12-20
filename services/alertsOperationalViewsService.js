@@ -16,6 +16,7 @@ import {
   assembleUnifiedPortalInvoices,
   parseInvoiceDateToYmd,
 } from "../utils/portalInvoicesHelpers.js";
+import { loadIgnoredAccountingItemsBatchForClients } from "./ignoredAccountingItemsService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/alertsOperationalViewsService.js must never run in browser code.");
@@ -332,6 +333,7 @@ export function evaluateOverdueInvoicesByClient_({
   jobInvoices = [],
   accountingInvoices = [],
   tenantKeyInfoById = new Map(),
+  ignoredInvoicesByClientId = new Map(),
   todayDate = new Date(),
 } = {}) {
   const today = todayDate instanceof Date && !isNaN(todayDate.getTime())
@@ -519,6 +521,10 @@ export function evaluateOverdueInvoicesByClient_({
       thousandsSeparator,
       todayYmd,
       pulseStartYmd,
+      ignoredInvoices:
+        ignoredInvoicesByClientId instanceof Map
+          ? (ignoredInvoicesByClientId.get(clientId) || [])
+          : [],
     });
 
     let count = 0;
@@ -825,12 +831,19 @@ export async function handleGetOverdueInvoices(req, res, sessionUser) {
       if (row?.client_id) tenantKeyInfoById.set(row.client_id, row);
     }
 
+    const ignoredInvoicesByClientId = await loadIgnoredAccountingItemsBatchForClients(targetClientIds, {
+      itemType: "invoice",
+      supabase: sb,
+      tkiByClientId: tenantKeyInfoById,
+    }).catch(() => new Map());
+
     const evaluated = evaluateOverdueInvoicesByClient_({
       clients: targetClients,
       jobs: jobsRes.data || [],
       jobInvoices: jiRes.data || [],
       accountingInvoices: invRes.data || [],
       tenantKeyInfoById,
+      ignoredInvoicesByClientId,
       todayDate: new Date(),
     });
 

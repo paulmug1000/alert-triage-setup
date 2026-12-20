@@ -114,6 +114,7 @@ export default function AlertSelectionView({
   const [alertPriorityFilter, setAlertPriorityFilter] = useState("all");
   const [alertTypeFilter, setAlertTypeFilter] = useState("all");
   const [bulkReviewAfterDate, setBulkReviewAfterDate] = useState("");
+  const [bulkAlsoIgnoreInInbox, setBulkAlsoIgnoreInInbox] = useState(false);
 
   const { allClientsMap, invalidateCachedClientData } = useAppGlobals();
 
@@ -1469,6 +1470,31 @@ export default function AlertSelectionView({
     return clientAlerts.filter(a => bulkSelected.has(a.fingerprintHash || `${a.flagType || a.type}-${a.sheetName}-${a.rowNumber}`));
   };
 
+  useEffect(() => {
+    if (!showBulkIgnoreModal) {
+      setBulkAlsoIgnoreInInbox(false);
+      return;
+    }
+    const selectedAlertsForIgn = clientAlerts.filter((a) =>
+      bulkSelected.has(a.fingerprintHash || `${a.flagType || a.type}-${a.sheetName}-${a.rowNumber}`)
+    );
+    const missingInboxAlerts = selectedAlertsForIgn.filter((a) => {
+      const t = String(a?.flagType || a?.alertType || a?.type || "");
+      const isInvOrDc =
+        t === "invoiceDashboardDiscr" ||
+        t === "invoice" ||
+        t === "contractorsDashboardDiscr" ||
+        t === "passThroughDashboardDiscr" ||
+        t === "expenseDashboardDiscr" ||
+        t === "expense";
+      return isInvOrDc && Array.isArray(a?.data?.flags) && String(a.data.flags[0] || "").trim() === "1";
+    });
+    const hasDraft = missingInboxAlerts.some(
+      (a) => String(a?.summary?.status || a?.data?.accounting?.[9] || a?.data?.accounting?.[5] || "").trim().toLowerCase() === "draft"
+    );
+    setBulkAlsoIgnoreInInbox(Boolean(missingInboxAlerts.length > 0 && !hasDraft));
+  }, [showBulkIgnoreModal, clientAlerts, bulkSelected]);
+
   const bulkIgnore = async () => {
     const alerts = getBulkSelectedAlerts();
     if (!alerts.length) return;
@@ -1481,12 +1507,17 @@ export default function AlertSelectionView({
           action: "bulk_ignore_alerts",
           alerts,
           ignoreReason: bulkIgnoreReason,
+          ...(bulkAlsoIgnoreInInbox ? { alsoIgnoreInInbox: true } : {}),
           ...(bulkReviewAfterDate ? { reviewAfterDate: bulkReviewAfterDate } : {}),
           sessionId,
         }),
       });
       const data = await res.json();
       if (!data.success) { setAcceptError(data.error || "Bulk ignore failed"); return; }
+      if (bulkAlsoIgnoreInInbox) {
+        const cid = selectedClient?.clientId || allClientsMap?.[selectedClient?.clientName]?.clientId;
+        if (cid) invalidateCachedClientData?.(cid);
+      }
 
       const hashesToRemove = new Set(alerts.map(a => a.fingerprintHash || `${a.flagType || a.type}-${a.sheetName}-${a.rowNumber}`));
       const updatedAlerts = clientAlerts.filter(a => !hashesToRemove.has(a.fingerprintHash || `${a.flagType || a.type}-${a.sheetName}-${a.rowNumber}`));
@@ -1532,6 +1563,7 @@ export default function AlertSelectionView({
       setShowBulkIgnoreModal(false);
       setBulkIgnoreReason("");
       setBulkReviewAfterDate("");
+      setBulkAlsoIgnoreInInbox(false);
 
       if (updatedAlerts.length === 0 && allNoActionResolved()) {
         handlePostClear([], resolvedNoActionFlags);
@@ -5313,8 +5345,44 @@ export default function AlertSelectionView({
                   </button>
                 )}
               </div>
+              {(() => {
+                const selectedAlertsForIgn = getBulkSelectedAlerts();
+                const missingInboxAlerts = selectedAlertsForIgn.filter((a) => {
+                  const t = String(a?.flagType || a?.alertType || a?.type || "");
+                  const isInvOrDc =
+                    t === "invoiceDashboardDiscr" ||
+                    t === "invoice" ||
+                    t === "contractorsDashboardDiscr" ||
+                    t === "passThroughDashboardDiscr" ||
+                    t === "expenseDashboardDiscr" ||
+                    t === "expense";
+                  return isInvOrDc && Array.isArray(a?.data?.flags) && String(a.data.flags[0] || "").trim() === "1";
+                });
+                if (missingInboxAlerts.length === 0) return null;
+                const hasDraft = missingInboxAlerts.some(
+                  (a) => String(a?.summary?.status || a?.data?.accounting?.[9] || a?.data?.accounting?.[5] || "").trim().toLowerCase() === "draft"
+                );
+                return (
+                  <label style={{ marginTop: "10px", display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12.5px", color: "#334155", cursor: "pointer", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                    <input
+                      type="checkbox"
+                      checked={bulkAlsoIgnoreInInbox}
+                      onChange={(e) => setBulkAlsoIgnoreInInbox(e.target.checked)}
+                      style={{ marginTop: "2px", cursor: "pointer" }}
+                    />
+                    <span>
+                      <strong>Also permanently hide from the unassigned inbox</strong>
+                      <span style={{ display: "block", fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                        {hasDraft
+                          ? "One or more selected items are Draft — leave unticked if you still expect to assign them once issued."
+                          : "Removes these items from Invoices / Direct costs inbox and KPI counts until restored."}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })()}
               <div style={styles.modalButtons}>
-                <button className="triage-btn" disabled={bulkSubmitting} onClick={() => setShowBulkIgnoreModal(false)} style={styles.buttonSecondary}>Cancel</button>
+                <button className="triage-btn" disabled={bulkSubmitting} onClick={() => { setShowBulkIgnoreModal(false); setBulkAlsoIgnoreInInbox(false); }} style={styles.buttonSecondary}>Cancel</button>
                 <button className="triage-btn" onClick={bulkIgnore} disabled={bulkSubmitting}
                   style={{
                     background: "#dc2626", color: "white", border: "none", borderRadius: "6px",

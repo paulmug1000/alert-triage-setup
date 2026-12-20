@@ -2492,17 +2492,18 @@ export default function OptionAJobAssignModal({
       >
         <div
           style={{
-            padding: isMobile ? "12px 14px" : "14px 20px",
+            padding: isMobile ? "calc(12px + env(safe-area-inset-top, 0px)) 14px 12px" : "14px 20px",
             background: "#0047AB",
             color: "#ffffff",
             display: "flex",
             justifyContent: "space-between",
-            alignItems: "center",
+            alignItems: isMobile ? "flex-start" : "center",
             gap: "12px",
+            flexWrap: "nowrap",
             flexShrink: 0,
           }}
         >
-          <div style={{ minWidth: 0 }}>
+          <div style={{ flex: "1 1 0%", minWidth: 0 }}>
             <h3 style={{ margin: 0, fontSize: isMobile ? "15px" : "16px", fontWeight: 700 }}>
               {`Assign ${itemList.length} ${itemList.length === 1 ? (isInvoice ? "invoice" : "bill") : isInvoice ? "invoices" : "bills"} to a job`}
             </h3>
@@ -2527,6 +2528,9 @@ export default function OptionAJobAssignModal({
               fontSize: "16px",
               width: isMobile ? "40px" : "30px",
               height: isMobile ? "40px" : "30px",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
               cursor: "pointer",
               flexShrink: 0,
             }}

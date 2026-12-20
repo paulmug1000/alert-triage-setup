@@ -63,6 +63,7 @@ export const RELATIONAL_DOMAIN_TABLES = Object.freeze({
     "pulse_retainer_periods",
     "pulse_retainer_series",
     "pulse_sheet_bridge_layout_map",
+    "pulse_ignored_accounting_items",
     "accounting_invoices",
   ]),
   dir: Object.freeze([
@@ -75,6 +76,7 @@ export const RELATIONAL_DOMAIN_TABLES = Object.freeze({
     "pulse_sheet_bridge_layout_map",
     "pulse_outgoing_items",
     "pulse_ye_journal_treatments",
+    "pulse_ignored_accounting_items",
     "pulse_contractor_entries",
     "pulse_job_commissions",
     "pulse_job_commission_instalments",
@@ -185,6 +187,7 @@ export const CLIENT_PROBE_TABLES_BY_KIND = Object.freeze({
     "pulse_job_invoices",
     "pulse_retainer_periods",
     "pulse_retainer_series",
+    "pulse_ignored_accounting_items",
     "tenant_key_info",
   ]),
   expenses: Object.freeze([
@@ -192,6 +195,7 @@ export const CLIENT_PROBE_TABLES_BY_KIND = Object.freeze({
     "pulse_job_expenses",
     "pulse_outgoing_items",
     "pulse_ye_journal_treatments",
+    "pulse_ignored_accounting_items",
     "pulse_contractor_entries",
     "bank_recon_periods",
     "bank_recon_items",

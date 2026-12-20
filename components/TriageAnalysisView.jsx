@@ -7,7 +7,7 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTasks } from "../contexts/TaskContext";
 import { useAuth } from "../hooks/useAuth";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
-import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms, formatSeenTimestamp, isPlaceholderExpense, isPlaceholderInvoice, parseSheetDate, validateDateRange, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, getExpenseSourceTypeInfo, formatSignedGbp, normalizeMissingInvoiceLineItems } from "../utils/helpers";
+import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms, formatSeenTimestamp, isPlaceholderExpense, isPlaceholderInvoice, parseSheetDate, validateDateRange, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, getExpenseSourceTypeInfo, formatSignedGbp, normalizeMissingInvoiceLineItems, formatOutgoingsAssignmentMonth } from "../utils/helpers";
 import JobMatchCard, { buildJobsFromRows } from "./JobMatchCard";
 import ExploreJobsModal from "./ExploreJobsModal";
 import OutgoingsContractorPickerModal from "./OutgoingsContractorPickerModal";
@@ -74,6 +74,7 @@ export default function TriageAnalysisView({
   const [isCheckingCell, setIsCheckingCell] = useState(false);
   const [activeOptionIdx, setActiveOptionIdx] = useState(null);
   const [manualSplitExpandedByAlert, setManualSplitExpandedByAlert] = useState({});
+  const [alsoIgnoreInInbox, setAlsoIgnoreInInbox] = useState(false);
 
   React.useEffect(() => {
     setRevenueMatchPromptModal(null);
@@ -198,6 +199,28 @@ export default function TriageAnalysisView({
   const expSourceInfo = isExpenseType ? getExpenseSourceTypeInfo(alert, alert?.accountingTool) : null;
   const isInvoiceType = alert?.type === "invoice" || alert?.flagType === "invoiceDashboardDiscr" || alert?.sheetName === "InvComp";
   const isCrmType = alert?.type === "crm" || alert?.sheetName === "CRMComp" || Boolean(alert?.alertType?.startsWith("crm")) || Boolean(alert?.flagType?.startsWith("crm"));
+  const isCurrentAlertMissingInboxItem = Boolean(
+    (isInvoiceType || isExpenseType) &&
+      Array.isArray(alertFlags) &&
+      String(alertFlags[0] || "").trim() === "1"
+  );
+  const isCurrentAlertDraft = Boolean(
+    String(
+      alert?.summary?.status ||
+        (isInvoiceType ? alert?.data?.accounting?.[9] : alert?.data?.accounting?.[5]) ||
+        ""
+    )
+      .trim()
+      .toLowerCase() === "draft"
+  );
+
+  React.useEffect(() => {
+    if (showIgnoreModal) {
+      setAlsoIgnoreInInbox(Boolean(isCurrentAlertMissingInboxItem && !isCurrentAlertDraft));
+    } else {
+      setAlsoIgnoreInInbox(false);
+    }
+  }, [showIgnoreModal, isCurrentAlertMissingInboxItem, isCurrentAlertDraft]);
 
   const handleResolveAlertAfterPlacement = async (targetAlert, description) => {
     const alertId = `${targetAlert.sheetName}-${targetAlert.rowNumber}`;
@@ -2474,6 +2497,14 @@ export default function TriageAnalysisView({
                               (option.jobRow || targetJobName)
                             );
 
+                            const assignedMonthLabel =
+                              option.matchType === "category" && option.outgoingsData
+                                ? formatOutgoingsAssignmentMonth(
+                                    option.outgoingsData,
+                                    alert?.summary?.date || alert?.data?.accounting?.[0] || ""
+                                  )
+                                : "";
+
                             // Format clean user-facing title in sentence case
                             let rawTitle = cleanUserFacingText(option.title || "");
                             rawTitle = rawTitle.replace(/^IGNORE\s*[-—:]\s*/i, "Ignore discrepancy — ");
@@ -2533,7 +2564,7 @@ export default function TriageAnalysisView({
                                   justifyContent: "space-between",
                                   gap: "8px",
                                   flexWrap: "wrap",
-                                  marginBottom: singleExplanation ? "10px" : "0"
+                                  marginBottom: assignedMonthLabel ? "6px" : (singleExplanation ? "10px" : "0")
                                 }}>
                                   <span style={{
                                     flex: "1 1 200px",
@@ -2626,6 +2657,34 @@ export default function TriageAnalysisView({
                                     )}
                                   </div>
                                 </div>
+
+                                {assignedMonthLabel && (
+                                  <div
+                                    style={{
+                                      display: "flex",
+                                      alignItems: "center",
+                                      gap: "6px",
+                                      flexWrap: "wrap",
+                                      marginBottom: singleExplanation ? "2px" : "0",
+                                      fontSize: "12.5px",
+                                    }}
+                                  >
+                                    <span style={{ color: "#64748b", fontWeight: "500" }}>Assigned month:</span>
+                                    <span
+                                      style={{
+                                        display: "inline-block",
+                                        background: "#ecfdf5",
+                                        border: "1px solid #a7f3d0",
+                                        padding: "1px 8px",
+                                        borderRadius: "4px",
+                                        fontWeight: "600",
+                                        color: "#065f46",
+                                      }}
+                                    >
+                                      {assignedMonthLabel}
+                                    </span>
+                                  </div>
+                                )}
 
                                 {/* Single, clean explanation section that outlines what this option entails */}
                                 {singleExplanation && (
@@ -3183,15 +3242,38 @@ export default function TriageAnalysisView({
                   </button>
                 )}
               </div>
+              {isCurrentAlertMissingInboxItem && (
+                <label style={{ marginTop: "10px", display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12.5px", color: "#334155", cursor: "pointer", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                  <input
+                    type="checkbox"
+                    checked={alsoIgnoreInInbox}
+                    onChange={(e) => setAlsoIgnoreInInbox(e.target.checked)}
+                    style={{ marginTop: "2px", cursor: "pointer" }}
+                  />
+                  <span>
+                    <strong>Also permanently hide from the unassigned inbox</strong>
+                    <span style={{ display: "block", fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                      {isCurrentAlertDraft
+                        ? "This item is a Draft — leave unticked if you still expect to assign it once issued."
+                        : "Removes this item from the unassigned inbox and KPI counts until restored."}
+                    </span>
+                  </span>
+                </label>
+              )}
               <div style={styles.modalButtons}>
                 <button className="triage-btn"
-                  onClick={() => { setShowIgnoreModal(false); setIgnoreReason(""); setIgnoreReviewAfterDate(""); }}
+                  onClick={() => { setShowIgnoreModal(false); setIgnoreReason(""); setIgnoreReviewAfterDate(""); setAlsoIgnoreInInbox(false); }}
                   style={styles.buttonSecondary}
                 >
                   Cancel
                 </button>
                 <button className="triage-btn"
-                  onClick={ignoreAlert}
+                  onClick={async () => {
+                    await ignoreAlert({ alsoIgnoreInInbox: Boolean(isCurrentAlertMissingInboxItem && alsoIgnoreInInbox) });
+                    if (isCurrentAlertMissingInboxItem && alsoIgnoreInInbox && (targetClientId || targetClientName)) {
+                      invalidateCachedClientData?.(targetClientId || targetClientName);
+                    }
+                  }}
                   disabled={isIgnoring}
                   style={{ ...styles.ignoreButton, opacity: isIgnoring ? 0.5 : 1 }}
                 >

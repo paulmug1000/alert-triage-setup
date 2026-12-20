@@ -43,6 +43,7 @@ import PortalDirectCostDetailModal from "./PortalDirectCostDetailModal";
 import OutgoingsEditVendorModal from "../OutgoingsEditVendorModal";
 import ContractorCategoriesModal from "../ContractorCategoriesModal";
 import UnassignedItemsModal, { UnassignedAssignButton } from "../inbox/UnassignedItemsModal";
+import { filterIgnoredItemsForInboxDomain } from "../../utils/ignoredAccountingItemsHelpers";
 import OptionAJobAssignModal from "../inbox/OptionAJobAssignModal";
 import {
   doesContractorMatchSelectedBills,
@@ -461,6 +462,7 @@ export default function PortalOutgoingsView({
   const contractorsSubModeExplicitRef = useRef(Boolean(initialSubMode === "jobs" || initialSubMode === "monthly"));
   const [selectedContractorBillKeys, setSelectedContractorBillKeys] = useState(() => new Set());
   const [unassignedContractorModalOpen, setUnassignedContractorModalOpen] = useState(false);
+  const [unassignedContractorModalTab, setUnassignedContractorModalTab] = useState("unassigned");
   const [trayDetailItemId, setTrayDetailItemId] = useState(null);
   const [jobAssignModalState, setJobAssignModalState] = useState(null);
   const [addContractorSeed, setAddContractorSeed] = useState(null); // { name, vat }
@@ -782,6 +784,16 @@ export default function PortalOutgoingsView({
   const unassignedContractorBillsNetTotal = useMemo(
     () => unassignedContractorBills.reduce((sum, b) => sum + (Number(b.netAmount ?? b.amount) || 0), 0),
     [unassignedContractorBills]
+  );
+  const ignoredContractorBills = useMemo(
+    () =>
+      canManageContractors
+        ? filterIgnoredItemsForInboxDomain(
+            Array.isArray(directCostsData?.ignoredItems) ? directCostsData.ignoredItems : [],
+            "contractors"
+          )
+        : [],
+    [canManageContractors, directCostsData?.ignoredItems]
   );
 
   const selectedContractorBills = useMemo(
@@ -6273,8 +6285,36 @@ export default function PortalOutgoingsView({
           netTotal={unassignedContractorBillsNetTotal}
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
-          onClick={() => setUnassignedContractorModalOpen(true)}
+          onClick={() => {
+            setUnassignedContractorModalTab("unassigned");
+            setUnassignedContractorModalOpen(true);
+          }}
         />
+      )}
+      {canManageContractors && unassignedContractorBills.length === 0 && ignoredContractorBills.length > 0 && (
+        <button
+          type="button"
+          onClick={() => {
+            setUnassignedContractorModalTab("ignored");
+            setUnassignedContractorModalOpen(true);
+          }}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "6px",
+            padding: "5px 11px",
+            borderRadius: "999px",
+            border: "1px solid #cbd5e1",
+            background: "#f8fafc",
+            color: "#475569",
+            fontSize: "12px",
+            fontWeight: 600,
+            cursor: "pointer",
+            whiteSpace: "nowrap",
+          }}
+        >
+          {`Ignored (${ignoredContractorBills.length})`}
+        </button>
       )}
     </div>
   );
@@ -6291,11 +6331,42 @@ export default function PortalOutgoingsView({
               netTotal={unassignedContractorBillsNetTotal}
               currencySymbol={currencySymbol}
               thousandsSeparator={thousandsSeparator}
-              onClick={() => setUnassignedContractorModalOpen(true)}
+              onClick={() => {
+                setUnassignedContractorModalTab("unassigned");
+                setUnassignedContractorModalOpen(true);
+              }}
             />
           </div>
         )
-        : null;
+        : canManageContractors && ignoredContractorBills.length > 0
+          ? (
+            <div style={{ display: "flex", justifyContent: "flex-end", width: "100%" }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setUnassignedContractorModalTab("ignored");
+                  setUnassignedContractorModalOpen(true);
+                }}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  padding: "5px 11px",
+                  borderRadius: "999px",
+                  border: "1px solid #cbd5e1",
+                  background: "#f8fafc",
+                  color: "#475569",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {`Ignored (${ignoredContractorBills.length})`}
+              </button>
+            </div>
+          )
+          : null;
 
   const renderFySelector = () => (
     <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
@@ -7133,6 +7204,8 @@ export default function PortalOutgoingsView({
                   isOpen={unassignedContractorModalOpen}
                   domain="contractors"
                   items={unassignedContractorBills}
+                  ignoredItems={directCostsData?.ignoredItems || []}
+                  initialTab={unassignedContractorModalTab}
                   jobsById={directCostsJobsById}
                   allItemsById={allDirectCostsById}
                   monthlyContractors={normalizeMonthlyContractorsList(

@@ -34,6 +34,8 @@ import {
   escapeIlikeExact,
   resolveDirectCostPlaceholderVat,
 } from "../utils/helpers.js";
+import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
+import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "../utils/ignoredAccountingItemsHelpers.js";
 import {
   isUserAuthorizedForClient,
   matchesClientName,
@@ -1014,10 +1016,11 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
       try {
         const supabase = getSupabaseAdmin();
         if (supabase) {
-          const [cfgData, allLocks, invDisc] = await Promise.all([
+          const [cfgData, allLocks, invDisc, ignoredInvRows] = await Promise.all([
             loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
             readRelationalSequenceLocksForClient(sbCtx, { supabase }),
             loadRelationalDiscrepancies(sbCtx, { domain: "inv", side: "app_vs_pulse", onlyFlagged: true }),
+            loadIgnoredAccountingItemsForClient(sbCtx.clientId, { itemType: "invoice", supabase }).catch(() => []),
           ]);
 
           if (allLocks.invoice?.locked) {
@@ -1056,6 +1059,7 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
           if (!dbInvRes?.error) {
             const dbInvRows = dbInvRes.data || [];
             const invFormatRule = String(cfgData?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
+            const ignoredInvLookup = buildIgnoredItemsLookup(ignoredInvRows || [], "invoice", invFormatRule);
             const exactInvMap = new Map();
             for (const dbRow of dbInvRows) {
               const rawNo = String(dbRow?.invoice_number ?? "").replace(/^'/, "").trim().toLowerCase();
@@ -1088,6 +1092,9 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
               const snap = dRow.app_snapshot || {};
               const invoiceNo = String(snap.invNo || dRow.entity_key || "").trim();
               if (!invoiceNo) continue;
+              if (findIgnoredAccountingItemMatch(ignoredInvLookup, { id: dRow.accounting_id, invoiceNo }, invFormatRule)) {
+                continue;
+              }
               const client = String(snap.client || "").trim();
               const job = String(snap.job || "").trim();
               const invoiceAmt = parseFloat(String(snap.gross || "0").replace(/,/g, "")) || 0;
@@ -1133,10 +1140,11 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
         const supabase = getSupabaseAdmin();
         if (supabase) {
           const { loadPersistedOrEvaluateMasterComparisonTab } = await import("./nativeMasterComparisonService.js");
-          const [cfgData2, allLocks, invCompGrid] = await Promise.all([
+          const [cfgData2, allLocks, invCompGrid, ignoredInvRows2] = await Promise.all([
             loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
             readRelationalSequenceLocksForClient(sbCtx, { supabase }),
             loadPersistedOrEvaluateMasterComparisonTab(sbCtx, "InvComp"),
+            loadIgnoredAccountingItemsForClient(sbCtx.clientId, { itemType: "invoice", supabase }).catch(() => []),
           ]);
 
           if (allLocks.invoice?.locked) {
@@ -1179,6 +1187,7 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
             if (!dbInvRes?.error) {
               const dbInvRows = dbInvRes.data || [];
               const invFormatRule = String(cfgData2?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
+              const ignoredInvLookup2 = buildIgnoredItemsLookup(ignoredInvRows2 || [], "invoice", invFormatRule);
               const exactInvMap = new Map();
               for (const dbRow of dbInvRows) {
                 const rawNo = String(dbRow?.invoice_number ?? "").replace(/^'/, "").trim().toLowerCase();
@@ -1210,7 +1219,9 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
               for (const row of nativeRows) {
                 if (!row || row.length === 0) continue;
                 const entry = buildInboxEntry(row, lookupNativeMeta);
-                if (entry) inbox.push(entry);
+                if (entry && !findIgnoredAccountingItemMatch(ignoredInvLookup2, entry, invFormatRule)) {
+                  inbox.push(entry);
+                }
               }
 
               const payload = { success: true, inbox };

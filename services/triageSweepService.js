@@ -17,6 +17,8 @@ import {
   findPreviousIgnoreReason,
   normaliseArrayForFingerprint,
 } from "./alertMemory.js";
+import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
+import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "../utils/ignoredAccountingItemsHelpers.js";
 import {
   checkRetainerInvoices_,
   checkCRMWipe_,
@@ -952,10 +954,11 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
         await ensureFreshMasterComparisons(sheets, { spreadsheetId, clientName: sbCtx.clientName });
         const supabase = getSupabaseAdmin();
         if (supabase) {
-          const [invDisc, cfgData, tki, dbInvRes] = await Promise.all([
+          const [invDisc, cfgData, tki, ignoredInvRows, dbInvRes] = await Promise.all([
             loadRelationalDiscrepancies(sbCtx, { domain: "inv", side: "app_vs_pulse", onlyFlagged: true }),
             loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
             loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+            loadIgnoredAccountingItemsForClient(sbCtx.clientId, { itemType: "invoice", supabase }).catch(() => []),
             !Array.isArray(cachedInvFromApp)
               ? (async () => {
                 const rows = [];
@@ -1012,6 +1015,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
 
           const invDiscCfg = tki?.automation_config?.invoices?.discrepancies || {};
           const isInvRuleIgnore = (k) => String(invDiscCfg[k] || "").trim().toLowerCase() === "ignore";
+          const ignoredInvLookup = buildIgnoredItemsLookup(ignoredInvRows, "invoice", invFormatRuleRel);
           const relAlerts = [];
           for (const dRow of invDisc?.rows || []) {
             const f = dRow.discrepancy_flags || {};
@@ -1026,6 +1030,22 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
             }
             const app = dRow.app_snapshot || {};
             const p = dRow.pulse_snapshot || {};
+            if (effMissing && !effClient && !effAmount && !effSentDate && !effPayDate && !effStatus) {
+              const matchedDbForIgn = dRow.accounting_id ? dbInvById.get(dRow.accounting_id) : null;
+              if (
+                findIgnoredAccountingItemMatch(
+                  ignoredInvLookup,
+                  {
+                    id: dRow.accounting_id,
+                    invoiceNo: app.invNo || dRow.entity_key,
+                    externalId: matchedDbForIgn?.external_id || "",
+                  },
+                  invFormatRuleRel
+                )
+              ) {
+                continue;
+              }
+            }
             const row0 = 5 + (Number(dRow.row_index) || 0);
             if (typeof preStartCut === "number") {
               const sentSer = toSerialOrNull(app.sentDate);
@@ -1341,10 +1361,11 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
         await ensureFreshMasterComparisons(sheets, { spreadsheetId, clientName: sbCtx.clientName });
         const supabase = getSupabaseAdmin();
         if (supabase) {
-          const [dirDisc, cfgData, tki] = await Promise.all([
+          const [dirDisc, cfgData, tki, ignoredDcRows] = await Promise.all([
             loadRelationalDiscrepancies(sbCtx, { domain: "dir", side: "app_vs_pulse", onlyFlagged: true }),
             loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
             loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+            loadIgnoredAccountingItemsForClient(sbCtx.clientId, { itemType: "direct_cost", supabase }).catch(() => []),
           ]);
           let cfgRel = categoryConfig;
           if (!cfgRel) {
@@ -1368,6 +1389,7 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
 
           const expDiscCfg = tki?.automation_config?.expenses?.discrepancies || {};
           const isExpRuleIgnore = (k) => String(expDiscCfg[k] || "").trim().toLowerCase() === "ignore";
+          const ignoredDcLookup = buildIgnoredItemsLookup(ignoredDcRows, "direct_cost");
           const relAlerts = [];
           for (const dRow of dirDisc?.rows || []) {
             const f = dRow.discrepancy_flags || {};
@@ -1383,6 +1405,16 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
             }
             const app = dRow.app_snapshot || {};
             const p = dRow.pulse_snapshot || {};
+            if (effMissing && !effDesc && !effNet && !effVat && !effRec && !effPay && !effStatus) {
+              if (
+                findIgnoredAccountingItemMatch(ignoredDcLookup, {
+                  id: dRow.accounting_id,
+                  externalId: app.txId || dRow.entity_key,
+                })
+              ) {
+                continue;
+              }
+            }
             const row0 = 6 + (Number(dRow.row_index) || 0);
             const accounting = [
               app.recDate ?? "", app.desc ?? "", app.net ?? "", app.ref ?? "", app.account ?? "",

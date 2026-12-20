@@ -79,6 +79,11 @@ export default async function handler(req, res) {
         }),
     });
 
+    const canManageIgnored = Boolean(sessionUser.isAdmin || sessionUser.role === "Admin" || sessionUser.role === "ClientManager");
+    const responseData = canManageIgnored
+      ? result.data
+      : { ...result.data, ignoredItems: [] };
+
     return res.status(200).json({
       success: true,
       ...(auth.clientId ? { clientId: auth.clientId } : {}),
@@ -86,7 +91,7 @@ export default async function handler(req, res) {
       fromMemory: result.fromMemory,
       fromRedis: result.fromRedis,
       staleRevalidating: result.staleRevalidating,
-      data: result.data,
+      data: responseData,
       cachedAt: result.cachedAt,
     });
   } catch (err) {

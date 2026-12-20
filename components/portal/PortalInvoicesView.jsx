@@ -191,6 +191,7 @@ export default function PortalInvoicesView({
 
   const [selectedModalRef, setSelectedModalRef] = useState(null); // { id, invoiceNo }
   const [unassignedModalOpen, setUnassignedModalOpen] = useState(() => Boolean(isModalOverlay || (initialFilter === "unassigned" && canAssignInvoices)));
+  const [unassignedModalTab, setUnassignedModalTab] = useState("unassigned");
   const [assignModalCtx, setAssignModalCtx] = useState(null); // { items, preselectedJob }
   const [newJobModalInv, setNewJobModalInv] = useState(null);
   const tableScrollRef = useRef(null);
@@ -275,6 +276,10 @@ export default function PortalInvoicesView({
   const unassignedInboxNetTotal = useMemo(
     () => unassignedInboxItems.reduce((sum, inv) => sum + (Number(inv.netAmount ?? inv.amount) || 0), 0),
     [unassignedInboxItems]
+  );
+  const ignoredInvoices = useMemo(
+    () => (canAssignInvoices && Array.isArray(data?.ignoredItems) ? data.ignoredItems : []),
+    [canAssignInvoices, data?.ignoredItems]
   );
   const hasPrePulseInvoices = useMemo(
     () => Boolean(data?.hasPrePulseInvoices || allInvoices.some((inv) => Boolean(inv?.isPrePulse))),
@@ -1056,6 +1061,8 @@ export default function PortalInvoicesView({
           isOpen={unassignedModalOpen}
           domain="invoices"
           items={unassignedInboxItems}
+          ignoredItems={ignoredInvoices}
+          initialTab={unassignedModalTab}
           jobsById={jobsById}
           allItemsById={allInvoicesById}
           crmTool={data?.crmTool || "None"}
@@ -1236,8 +1243,36 @@ export default function PortalInvoicesView({
               netTotal={unassignedInboxNetTotal}
               currencySymbol={currencySymbol}
               thousandsSeparator={thousandsSeparator}
-              onClick={() => setUnassignedModalOpen(true)}
+              onClick={() => {
+                setUnassignedModalTab("unassigned");
+                setUnassignedModalOpen(true);
+              }}
             />
+          )}
+          {canAssignInvoices && unassignedInboxItems.length === 0 && ignoredInvoices.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setUnassignedModalTab("ignored");
+                setUnassignedModalOpen(true);
+              }}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                padding: "5px 11px",
+                borderRadius: "999px",
+                border: "1px solid #cbd5e1",
+                background: "#f8fafc",
+                color: "#475569",
+                fontSize: "12px",
+                fontWeight: 600,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {`Ignored (${ignoredInvoices.length})`}
+            </button>
           )}
           {embedded && !pmaHeaderActionsEl && (
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>

@@ -2297,6 +2297,13 @@ export default function CrossCheckView({
                           <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#b91c1c" }}>
                             Unmatched accounting invoices (in accounting, not in Pulse)
                           </div>
+                          {Number(invDet.ignoredAccountingOnlyCount || 0) > 0 && (
+                            <div style={{ marginBottom: "6px", padding: "7px 10px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", color: "#334155", fontSize: "11.5px" }}>
+                              {invDet.ignoredAccountingOnlyCount} {invDet.ignoredAccountingOnlyCount === 1 ? "item" : "items"} totalling{" "}
+                              <strong>{fmtMoney(invDet.ignoredAccountingOnlyTotal || 0, currency)}</strong>{" "}
+                              {invDet.ignoredAccountingOnlyCount === 1 ? "is" : "are"} permanently ignored in Pulse. These remain included in accounting totals for faithful reconciliation against your accounting software.
+                            </div>
+                          )}
                           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
                             <thead>
                               <tr style={{ background: "#fef2f2", borderBottom: "1px solid #fecaca" }}>
@@ -2309,7 +2316,7 @@ export default function CrossCheckView({
                             </thead>
                             <tbody>
                               {acctOnly.map((ai, idx) => (
-                                <tr key={ai.id || `${ai.invoiceNumber}-${idx}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                                <tr key={ai.id || `${ai.invoiceNumber}-${idx}`} style={{ borderBottom: "1px solid #f1f5f9", background: ai.isIgnoredInPulse ? "#f8fafc" : undefined }}>
                                   <td style={{ padding: "5px 6px", fontWeight: 600 }}>
                                     <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                                       <span>{ai.invoiceNumber}</span>
@@ -2318,10 +2325,20 @@ export default function CrossCheckView({
                                           Credit note
                                         </span>
                                       )}
+                                      {ai.isIgnoredInPulse && (
+                                        <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#e2e8f0", color: "#334155" }}>
+                                          Ignored in Pulse
+                                        </span>
+                                      )}
                                     </div>
                                     {ai.isCreditNote && Array.isArray(ai.allocatedInvoiceNumbers) && ai.allocatedInvoiceNumbers.length > 0 && (
                                       <div style={{ fontSize: "10.5px", fontWeight: 500, color: "#64748b", marginTop: "2px" }}>
                                         Allocated to: {ai.allocatedInvoiceNumbers.map((n) => `#${n}`).join(", ")}
+                                      </div>
+                                    )}
+                                    {ai.isIgnoredInPulse && ai.ignoreReason && (
+                                      <div style={{ fontSize: "10.5px", fontWeight: 500, color: "#64748b", marginTop: "2px" }}>
+                                        Reason: {ai.ignoreReason}
                                       </div>
                                     )}
                                   </td>

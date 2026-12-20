@@ -8,6 +8,7 @@ import {
   isNoEndDateSentinel,
 } from "./helpers.js";
 import { parseMoney } from "../services/deepDiveHelper.js";
+import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "./ignoredAccountingItemsHelpers.js";
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTH_NAME_INDEX = {
@@ -432,11 +433,13 @@ export function assembleUnifiedPortalInvoices({
   thousandsSeparator = ",",
   todayYmd = getTodayLocalIsoDate(),
   pulseStartYmd = "",
+  ignoredInvoices = [],
 } = {}) {
   const cleanToday = parseInvoiceDateToYmd(todayYmd) || getTodayLocalIsoDate();
   const cleanPulseStart = parseInvoiceDateToYmd(pulseStartYmd);
   const baseCurrency = String(tenantCurrencyCode || "GBP").trim().toUpperCase() || "GBP";
   const safeVatRate = Number.isFinite(Number(tenantVatRate)) ? Math.max(0, Number(tenantVatRate)) : 0.2;
+  const ignoredInvLookup = buildIgnoredItemsLookup(ignoredInvoices, "invoice", invFormatRule);
 
   // 1. Index accounting invoices (excluding voided/deleted when configured)
   const visibleAcctRows = [];
@@ -1094,6 +1097,8 @@ export function assembleUnifiedPortalInvoices({
     // Also guard against ref-only collisions if already matched by another acct row with same number
     const refKey = `ref:${normalizeInvRefKey(acct.invoiceNumber)}`;
     if (realInvoiceGroups.has(refKey)) continue;
+    // Suppress permanently ignored accounting invoices / credit notes from unassigned inbox & KPIs
+    if (findIgnoredAccountingItemMatch(ignoredInvLookup, acct, invFormatRule)) continue;
 
     finalizeInvoiceRow({
       id: `unassigned:${acct.id || normalizeInvRefKey(acct.invoiceNumber)}`,

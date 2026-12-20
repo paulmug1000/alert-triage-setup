@@ -41,7 +41,10 @@ import {
   computeSpreadFyMonthlyShares,
   normalizeYeAccountKey,
 } from "../../utils/yeJournalHelpers.js";
-import { computeExpenseTransactionBreakdownEdits_ } from "../../services/nativeOutgoingsSyncService.js";
+import {
+  buildOutgoingsCategoryChangeLines_,
+  computeExpenseTransactionBreakdownEdits_,
+} from "../../services/nativeOutgoingsSyncService.js";
 import {
   buildKnownPlAccountNamesSet,
   classifyJournalAccountBucket,
@@ -848,5 +851,250 @@ test("Cat158: YE manual journal treatments & per-FY depreciation", async () => {
   assert.equal(shouldAutoAcknowledgeYeRelatedAlert(incRetro1386, { ...fullAckOpts, openedFromAlert: false }), false);
   assert.equal(shouldAutoAcknowledgeYeRelatedAlert(incRetro1386, { ...fullAckOpts, allModalLinesActioned: false }), false);
 
-  return "All Cat158 checks passed (QB sign fix, boundary spread math, auto-hold vs legacy, per-FY depreciation, Eleven parity, pre-0059 fallback, fixed-vs-actual depreciation alert, BS/Payroll/FY0 guards, fingerprint check & YE alert auto-ack).";
+  // 11. `checkPendingYeJournals_` filters out BS / Payroll / Fixed Asset / pre-FY1 / non-known-P&L pending rows
+  const mixedPendingRows = [
+    {
+      period_ym: "2026-06",
+      period_role: "fy_end",
+      line_key: "7171::director's current account::0",
+      account_name: "Director's current account",
+      doc_number: "Payroll June 26",
+      signed_net_amount: -1020.7,
+      pl_bucket: "overheads",
+      treatment: "pending",
+    },
+    {
+      period_ym: "2026-06",
+      period_role: "fy_end",
+      line_key: "7171::paye control::0",
+      account_name: "PAYE Control",
+      doc_number: "Payroll June 26",
+      signed_net_amount: -26.8,
+      pl_bucket: "overheads",
+      treatment: "pending",
+    },
+    {
+      period_ym: "2026-06",
+      period_role: "fy_end",
+      line_key: "7191::vat control::0",
+      account_name: "VAT Control",
+      doc_number: "7191",
+      signed_net_amount: 9560.1,
+      pl_bucket: "overheads",
+      treatment: "pending",
+    },
+    {
+      period_ym: "2026-06",
+      period_role: "fy_end",
+      line_key: "7654::creditors::0",
+      account_name: "Creditors",
+      doc_number: "YE Adjustment",
+      signed_net_amount: -569.4,
+      pl_bucket: "overheads",
+      treatment: "pending",
+    },
+    {
+      period_ym: "2026-06",
+      period_role: "fy_end",
+      line_key: "7654::computer equipment accumulated depreciation brought forward::0",
+      account_name: "Computer equipment accumulated depreciation brought forward",
+      doc_number: "YE Adjustment",
+      signed_net_amount: -1,
+      pl_bucket: "depreciation",
+      treatment: "pending",
+    },
+    {
+      period_ym: "2026-06",
+      period_role: "fy_end",
+      line_key: "7654::tax (5344)::0",
+      account_name: "Tax (5344)",
+      doc_number: "YE Adjustment",
+      signed_net_amount: 3388.15,
+      pl_bucket: "overheads",
+      treatment: "pending",
+    },
+    {
+      period_ym: "2025-06",
+      period_role: "fy_end",
+      line_key: "6000::insurance::0",
+      account_name: "Insurance",
+      doc_number: "Prior FY0",
+      signed_net_amount: -100,
+      pl_bucket: "overheads",
+      treatment: "pending",
+    },
+  ];
+  const filterPlLines = [
+    { account_name: "Insurance", row_kind: "account" },
+    { account_name: "Accountancy", row_kind: "account" },
+  ];
+  const bogusOnlyAlerts = await checkPendingYeJournals_({
+    clientId: "c1",
+    clientName: "Incredibble",
+    tenantKeyInfo: incredibbleTki,
+    plLinesOverride: filterPlLines,
+    outgoingItemsOverride: [{ name: "Insurance" }, { name: "Accountancy" }],
+    treatmentsOverride: mixedPendingRows,
+  });
+  assert.equal(bogusOnlyAlerts.length, 0, "Expected zero alerts when only BS/Payroll/FY0/non-P&L rows are pending");
+
+  const mixedWithGenuine = [
+    ...mixedPendingRows,
+    {
+      period_ym: "2026-06",
+      period_role: "fy_end",
+      line_key: "7654::accountancy::0",
+      account_name: "Accountancy",
+      doc_number: "YE Adjustment",
+      signed_net_amount: -150,
+      pl_bucket: "overheads",
+      treatment: "pending",
+    },
+  ];
+  const filteredAlerts = await checkPendingYeJournals_({
+    clientId: "c1",
+    clientName: "Incredibble",
+    tenantKeyInfo: incredibbleTki,
+    plLinesOverride: filterPlLines,
+    outgoingItemsOverride: [{ name: "Insurance" }, { name: "Accountancy" }],
+    treatmentsOverride: mixedWithGenuine,
+  });
+  assert.equal(filteredAlerts.length, 1);
+  assert.equal(filteredAlerts[0].metadata.periodYm, "2026-06");
+  assert.equal(filteredAlerts[0].metadata.lineCount, 1);
+  assert.equal(filteredAlerts[0].metadata.lines[0].accountName, "Accountancy");
+
+  // 12. Diff logs do NOT mislabel multi-line manual journals or YE-SPREAD lines as "Moved to <OtherCat>"
+  const accountancyCat = { name: "Accountancy", normName: "accountancy", isDepreciation: false };
+  const diffLines = buildOutgoingsCategoryChangeLines_(
+    accountancyCat,
+    "2026-06",
+    65.0,
+    202.5,
+    [
+      {
+        d: "30-Jun-26",
+        c: "Accountancy",
+        s: "Year-end journal spread (1/12 of FY)",
+        r: "YE-SPREAD",
+        n: -12.5,
+        g: -12.5,
+        u: false,
+      },
+    ],
+    {
+      prevTxnsByMonth: new Map([
+        [
+          "2026-06",
+          [
+            {
+              d: "30-Jun-26",
+              c: "Accountancy",
+              s: "YE Adjustment journal",
+              r: "Manual Journal - YE Adjustment",
+              n: -150,
+              g: -150,
+              u: false,
+            },
+          ],
+        ],
+      ]),
+      globalAddedPool: [
+        {
+          d: "30-Jun-26",
+          c: "Subcontractors",
+          normCat: "subcontractors",
+          monthKey: "2026-06",
+          s: "YE Adjustment journal",
+          r: "Manual Journal - YE Adjustment",
+          n: 569.4,
+          g: 569.4,
+          u: false,
+        },
+        {
+          d: "30-Jun-26",
+          c: "Subcontractors",
+          normCat: "subcontractors",
+          monthKey: "2026-06",
+          s: "YE Adjustment journal",
+          r: "Manual Journal - YE Adjustment",
+          n: -150,
+          g: -150,
+          u: false,
+        },
+      ],
+      globalRemovedPool: [
+        {
+          d: "30-Jun-26",
+          c: "Subcontractors",
+          normCat: "subcontractors",
+          monthKey: "2026-06",
+          s: "Year-end journal spread (1/12 of FY)",
+          r: "YE-SPREAD",
+          n: -12.5,
+          g: -12.5,
+          u: false,
+        },
+      ],
+    }
+  );
+  assert.ok(
+    diffLines.some((l) => l.includes("Removed: YE Adjustment journal [Ref: Manual Journal - YE Adjustment]")),
+    `Expected clean Removed line for manual journal, got: ${JSON.stringify(diffLines)}`
+  );
+  assert.ok(
+    diffLines.some((l) => l.includes("Added: Year-end journal spread (1/12 of FY) [Ref: YE-SPREAD]")),
+    `Expected clean Added line for YE-SPREAD, got: ${JSON.stringify(diffLines)}`
+  );
+  assert.ok(
+    !diffLines.some((l) => /Moved (to|from) Subcontractors/i.test(l)),
+    `Manual journal / YE-SPREAD must not log as Moved to/from Subcontractors, got: ${JSON.stringify(diffLines)}`
+  );
+
+  // Normal bill recategorisation still logs "Moved to Subcontractors"
+  const normalMoveLines = buildOutgoingsCategoryChangeLines_(
+    accountancyCat,
+    "2026-06",
+    200,
+    0,
+    [],
+    {
+      prevTxnsByMonth: new Map([
+        [
+          "2026-06",
+          [
+            {
+              d: "15-Jun-26",
+              c: "Accountancy",
+              s: "Acme Advisory",
+              r: "INV-404",
+              n: 200,
+              g: 200,
+              u: false,
+            },
+          ],
+        ],
+      ]),
+      globalAddedPool: [
+        {
+          d: "15-Jun-26",
+          c: "Subcontractors",
+          normCat: "subcontractors",
+          monthKey: "2026-06",
+          s: "Acme Advisory",
+          r: "INV-404",
+          n: 200,
+          g: 200,
+          u: false,
+        },
+      ],
+      globalRemovedPool: [],
+    }
+  );
+  assert.ok(
+    normalMoveLines.some((l) => l.includes("Moved to Subcontractors: Acme Advisory [Ref: INV-404]")),
+    `Expected normal bill recategorisation to keep Moved to Subcontractors label, got: ${JSON.stringify(normalMoveLines)}`
+  );
+
+  return "All Cat158 checks passed (QB sign fix, boundary spread math, auto-hold vs legacy, per-FY depreciation, Eleven parity, pre-0059 fallback, fixed-vs-actual depreciation alert, BS/Payroll/FY0 guards, fingerprint check, YE alert auto-ack, checkPendingYeJournals_ filtering & journal diff labels).";
 });

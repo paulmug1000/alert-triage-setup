@@ -18,6 +18,7 @@ import { preloadClientRelationalInputsBundle } from "./relationalInputsService.j
 import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { getExternalSheetLinksMapForClient } from "./externalSheetLinksService.js";
+import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { hasActiveAccountingIntegration, getTodayLocalIsoDate, isJobCostingStyle, isPlaceholderExpense } from "../utils/helpers.js";
 import {
@@ -557,6 +558,7 @@ export async function buildPortalDirectCostsPayload({
   let outgoingsAppIdSet = new Set();
   let monthlyContractors = [];
   let availableContractorMonths = [];
+  let ignoredDirectCosts = [];
 
   const canUseRelationalJobs = Boolean(
     sbCtx?.clientId && sbCtx?.jobsMode === "relational" && sbCtx?.jobsReadMode === "relational"
@@ -564,7 +566,7 @@ export async function buildPortalDirectCostsPayload({
 
   if (sbCtx?.clientId) {
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
-    const [tkiRes, relBundleRes, extLinksRes, masterBundleRes, inputsBundleRes, reconRes] = await Promise.all([
+    const [tkiRes, relBundleRes, extLinksRes, masterBundleRes, inputsBundleRes, reconRes, ignoredDcRes] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
       canUseRelationalJobs
         ? preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true }).catch(() => null)
@@ -580,9 +582,11 @@ export async function buildPortalDirectCostsPayload({
             .then((r) => r?.data || [])
             .catch(() => [])
         : Promise.resolve([]),
+      loadIgnoredAccountingItemsForClient(sbCtx.clientId, { itemType: "direct_cost" }).catch(() => []),
     ]);
 
     tki = tkiRes;
+    ignoredDirectCosts = Array.isArray(ignoredDcRes) ? ignoredDcRes : [];
 
     if (relBundleRes) {
       const hasConf = Boolean(
@@ -754,6 +758,7 @@ export async function buildPortalDirectCostsPayload({
     thousandsSeparator,
     todayYmd,
     pulseStartYmd,
+    ignoredDirectCosts,
   });
 
   const jobsById = Object.create(null);
@@ -783,6 +788,7 @@ export async function buildPortalDirectCostsPayload({
     todayYmd,
     items: assembled.items,
     unassignedContractorItems: assembled.unassignedContractorItems || [],
+    ignoredItems: ignoredDirectCosts,
     jobEntriesCount: assembled.jobEntriesCount,
     unassignedCount: assembled.unassignedCount,
     jobsById,

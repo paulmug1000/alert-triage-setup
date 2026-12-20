@@ -1019,9 +1019,14 @@ export function buildPlSyncDiffContext_(
 ) {
   const normCatFn = (s) => String(s || "").replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
   const normStrFn = (s) => String(s || "").toLowerCase().trim();
+  const isGenericJournalOrYeRef = (r) => {
+    const v = String(r || "").trim();
+    if (!v) return false;
+    return /^manual\s+journal(?:\s*[-–:]|$)/i.test(v) || /^ye[-_]/i.test(v);
+  };
   const normRefFn = (r) => {
     const v = String(r || "").trim();
-    if (!v || v === "UNRECON" || v === "P&L" || v.toLowerCase() === "manual journal") return "";
+    if (!v || v === "UNRECON" || v === "P&L" || isGenericJournalOrYeRef(v)) return "";
     return v.toLowerCase();
   };
 
@@ -1206,9 +1211,14 @@ export function buildOutgoingsCategoryChangeLines_(
 ) {
   const normCatFn = (s) => String(s || "").replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
   const normStrFn = (s) => String(s || "").toLowerCase().trim();
+  const isGenericJournalOrYeRef = (r) => {
+    const v = String(r || "").trim();
+    if (!v) return false;
+    return /^manual\s+journal(?:\s*[-–:]|$)/i.test(v) || /^ye[-_]/i.test(v);
+  };
   const normRefFn = (r) => {
     const v = String(r || "").trim();
-    if (!v || v === "UNRECON" || v === "P&L" || v.toLowerCase() === "manual journal") return "";
+    if (!v || v === "UNRECON" || v === "P&L" || isGenericJournalOrYeRef(v)) return "";
     return v.toLowerCase();
   };
   const fmtSigned = (val) => formatOutgoingsSignedCurrency_(val);
@@ -1376,11 +1386,12 @@ export function buildOutgoingsCategoryChangeLines_(
   }
 
   const findCrossPoolMatch = (txn, pool) => {
-    if (!Array.isArray(pool) || txn.r === "P&L") return null;
+    if (!Array.isArray(pool) || txn.r === "P&L" || isGenericJournalOrYeRef(txn.r)) return null;
     const tRef = normRefFn(txn.r);
     if (tRef) {
       const m1 = pool.find((cand) => {
         if (cand.monthKey === monthKey && cand.normCat === cat.normName) return false;
+        if (isGenericJournalOrYeRef(cand.r)) return false;
         const cRef = normRefFn(cand.r);
         return cRef === tRef && (Math.abs(cand.n - txn.n) < 0.01 || isSimilarPayee(cand.s, txn.s));
       });
@@ -1388,12 +1399,14 @@ export function buildOutgoingsCategoryChangeLines_(
     }
     const m2 = pool.find((cand) => {
       if (cand.monthKey === monthKey && cand.normCat === cat.normName) return false;
+      if (isGenericJournalOrYeRef(cand.r)) return false;
       return Boolean(normStrFn(txn.s) && normStrFn(cand.s) === normStrFn(txn.s) && cand.d === txn.d && Math.abs(cand.n - txn.n) < 0.01);
     });
     if (m2) return m2;
 
     const m3 = pool.find((cand) => {
       if (cand.monthKey === monthKey && cand.normCat === cat.normName) return false;
+      if (isGenericJournalOrYeRef(cand.r)) return false;
       return Boolean(normStrFn(txn.s) && normStrFn(cand.s) === normStrFn(txn.s) && Math.abs(cand.n - txn.n) < 0.01);
     });
     if (m3) return m3;
@@ -1401,6 +1414,7 @@ export function buildOutgoingsCategoryChangeLines_(
     if (txn.u) {
       const m4 = pool.find((cand) => {
         if (cand.monthKey === monthKey && cand.normCat === cat.normName) return false;
+        if (isGenericJournalOrYeRef(cand.r)) return false;
         return !cand.u && cand.monthKey === monthKey && (Math.abs(cand.g - txn.g) < 0.01 || Math.abs(cand.n - txn.n) < 0.01) && (cand.d === txn.d || isSimilarPayee(cand.s, txn.s));
       });
       if (m4) return m4;

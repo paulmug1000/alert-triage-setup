@@ -26,6 +26,7 @@ import {
   getExpenseSourceTypeInfo,
   formatSignedGbp,
   parseYearMonth,
+  formatOutgoingsAssignmentMonth,
   isNoEndDateSentinel,
   isJobCostingStyle,
   isVariableRetainerRow,
@@ -2597,6 +2598,15 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
       const nextBlankOGRow2 = lastVendorRow2 < 109 ? lastVendorRow2 + 2 : null;
       console.log(`  Outgoings vendor matches: ${vendorMatches.length}`);
 
+      const expMonthYm = parseYearMonth(expenseDate);
+      const expMonthIso = expMonthYm
+        ? `${expMonthYm.year}-${String(expMonthYm.month).padStart(2, "0")}`
+        : (expenseDate ? expenseDate.slice(3) : "");
+      const expMonthDisplay = formatOutgoingsAssignmentMonth(
+        { expenseMonth: expMonthIso, recDate: expenseDate },
+        expenseDate
+      );
+
       for (const vm of vendorMatches.slice(0, 2)) {
         // Find the best available expense slot for this vendor across candidateJobs
         // For outgoings match, we use outgoingsData block - no slot write needed
@@ -2618,15 +2628,12 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             matchConfidence: "Medium",
             placeholderMatch: "N/A - Outgoings vendor assignment",
             budgetFit: "YES",
-            reasonForChoice: `Vendor name "${vm.vendorName}" matches expense description word(s). VAT: ${vm.chargesVAT}.`,
+            reasonForChoice: `Vendor name "${vm.vendorName}" matches expense description word(s).${expMonthDisplay ? ` Will be assigned to ${expMonthDisplay}.` : ""} VAT: ${vm.chargesVAT}.`,
             discrepancies: "None",
           },
           outgoingsData: {
             categoryName: vm.vendorName,
-            expenseMonth: (() => {
-              const ym = parseYearMonth(expenseDate);
-              return ym ? `${ym.year}-${String(ym.month).padStart(2, "0")}` : (expenseDate ? expenseDate.slice(3) : "");
-            })(),
+            expenseMonth: expMonthIso,
             transactionId: alert.summary?.transactionId || "",
             amount: expenseAmount,
             description: expenseDescription || expenseRef,
@@ -2635,7 +2642,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             payDate: "",
             vatCharged: vatYesNo,
           },
-          recommendedActions: [`Assign expense to Outgoings vendor "${vm.vendorName}"`],
+          recommendedActions: [`Assign expense to Outgoings vendor "${vm.vendorName}"${expMonthDisplay ? ` for ${expMonthDisplay}` : ""}`],
         });
       }
 
@@ -2872,15 +2879,12 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             matchConfidence: "Low",
             placeholderMatch: "N/A - new vendor",
             budgetFit: "YES",
-            reasonForChoice: `No existing Outgoings vendor matched this expense. A new vendor will be created using the expense description as the vendor name. Review the vendor name before accepting.`,
+            reasonForChoice: `No existing Outgoings vendor matched this expense. A new vendor will be created using the expense description as the vendor name${expMonthDisplay ? ` and this expense will be assigned to ${expMonthDisplay}` : ""}. Review the vendor name before accepting.`,
             discrepancies: "New vendor - confirm name and VAT setting are correct",
           },
           outgoingsData: {
             categoryName: guessedVendorName,
-            expenseMonth: (() => {
-              const ym = parseYearMonth(expenseDate);
-              return ym ? `${ym.year}-${String(ym.month).padStart(2, "0")}` : (expenseDate ? expenseDate.slice(3) : "");
-            })(),
+            expenseMonth: expMonthIso,
             transactionId: alert.summary?.transactionId || "",
             amount: expenseAmount,
             description: expenseDescription || expenseRef,
@@ -2891,7 +2895,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           },
           recommendedActions: [
             `Create new Outgoings vendor "${guessedVendorName}"`,
-            `Assign this expense to the new vendor`,
+            `Assign this expense to the new vendor${expMonthDisplay ? ` for ${expMonthDisplay}` : ""}`,
           ],
           isNewVendor: true,
           newVendorRow: nextBlankOGRow2,

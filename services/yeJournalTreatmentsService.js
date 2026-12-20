@@ -594,6 +594,85 @@ async function autoAcknowledgeRelatedYeAlertsInMemory_(
 }
 
 /**
+ * Immediately resolves active cached `ye_journal_review` alerts for any boundary
+ * period where self-healing purged bogus `pending` rows down to zero. Never
+ * creates new rows when no matching cached alert exists.
+ */
+async function resolveClearedCachedYeReviewAlerts_(
+  ctx,
+  candidatePeriodYms = [],
+  remainingValidTreatments = [],
+  { supabase = null } = {}
+) {
+  const clientName = String(ctx?.clientName || "").trim();
+  const sb = supabase || getSupabaseAdmin();
+  if (!clientName || !sb) return [];
+
+  const remainingPendingYms = new Set(
+    (Array.isArray(remainingValidTreatments) ? remainingValidTreatments : [])
+      .filter((r) => r && String(r.treatment || "").toLowerCase() === "pending")
+      .map((r) => String(r.period_ym || "").trim())
+      .filter((ym) => YM_RE.test(ym))
+  );
+  const clearedYms = [...new Set(
+    (Array.isArray(candidatePeriodYms) ? candidatePeriodYms : [])
+      .map((ym) => String(ym || "").trim())
+      .filter((ym) => YM_RE.test(ym) && !remainingPendingYms.has(ym))
+  )];
+  if (clearedYms.length === 0) return [];
+  const clearedYmSet = new Set(clearedYms);
+
+  const resolvedKeys = [];
+  try {
+    const { data: cachedRows, error } = await sb
+      .from("alert_memory")
+      .select("id, alert_summary, data_snapshot")
+      .eq("client_name", clientName)
+      .eq("alert_type", "ye_journal_review")
+      .eq("status", "cached")
+      .limit(20);
+    if (error || !Array.isArray(cachedRows) || cachedRows.length === 0) return [];
+
+    const ymsToResolve = new Set();
+    for (const row of cachedRows) {
+      let snap = null;
+      try {
+        snap = typeof row?.data_snapshot === "string"
+          ? JSON.parse(row.data_snapshot)
+          : row?.data_snapshot;
+      } catch {
+        snap = null;
+      }
+      const metaYm = String(snap?.metadata?.periodYm || "").trim();
+      const keyParts = String(snap?.alertKey || "").split("|");
+      const keyYm = keyParts.length >= 3 ? keyParts[2].trim() : "";
+      const matchedYm = clearedYmSet.has(metaYm)
+        ? metaYm
+        : (clearedYmSet.has(keyYm) ? keyYm : "");
+      if (matchedYm) ymsToResolve.add(matchedYm);
+    }
+    if (ymsToResolve.size === 0) return [];
+
+    const { resolveSingleProactiveAlertInMemoryAndCache } = await import("./alertState.js");
+    for (const ym of ymsToResolve) {
+      const alertKey = `ye_journal_review|${clientName}|${ym}`;
+      await resolveSingleProactiveAlertInMemoryAndCache({
+        sheets: null,
+        clientName,
+        alertType: "ye_journal_review",
+        alertKey,
+        resolution: "Auto-resolved after clearing non-operating journal lines",
+        isSystemAuthorized: true,
+      });
+      resolvedKeys.push(alertKey);
+    }
+  } catch (err) {
+    console.warn(`[yeJournalTreatments] Non-fatal cached YE alert resolve warning (${clientName}):`, err?.message || err);
+  }
+  return resolvedKeys;
+}
+
+/**
  * Removes untouched bogus `pending` treatment records (Balance Sheet / non-P&L /
  * pre-FY1 / already-synced lines) without ever touching user-decided rows.
  */
@@ -883,6 +962,12 @@ export async function reconcileBoundaryJournalsDuringOutgoingsSync({
     await deleteBogusPendingYeTreatments_(ctx, bogusPendingToPurge, { supabase }).catch((err) => {
       console.warn(`[yeJournalTreatments] Failed purging bogus pending lines (${ctx?.clientName || ""}):`, err?.message || err);
     });
+    await resolveClearedCachedYeReviewAlerts_(
+      ctx,
+      bogusPendingToPurge.map((r) => r.period_ym),
+      effectiveTreatments,
+      { supabase }
+    ).catch(() => {});
   }
 
   if (!dryRun && toPersist.length > 0 && ctx?.clientId) {
@@ -1080,6 +1165,12 @@ export async function getClientYeJournalsOverview(
 
   if (bogusRows.length > 0) {
     await deleteBogusPendingYeTreatments_(ctx, bogusRows, { supabase: sb }).catch(() => {});
+    await resolveClearedCachedYeReviewAlerts_(
+      ctx,
+      bogusRows.map((r) => r.period_ym),
+      cleanExisting,
+      { supabase: sb }
+    ).catch(() => {});
     const hadActiveImpact = bogusRows.some((t) => YE_JOURNAL_ACTIVE_BUCKETS.has(t.pl_bucket));
     if (hadActiveImpact) {
       try {

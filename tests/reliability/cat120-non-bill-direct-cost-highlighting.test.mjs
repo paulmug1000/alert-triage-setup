@@ -72,12 +72,18 @@ test("Cat120.1: getExpenseSourceTypeInfo classifies bills vs non-bills across Xe
   assert.equal(qbJournal.badgeLabel, "Manual journal · not a bill");
   assert.ok(qbJournal.whereToFindHint.includes("QuickBooks"));
 
-  // QB Purchase & Deposit
+  // QB Purchase (normal QuickBooks expense — no non-bill warning)
   const qbPurchase = getExpenseSourceTypeInfo("Purchase", "QuickBooks");
-  assert.equal(qbPurchase.isNonBill, true);
+  assert.equal(qbPurchase.isNonBill, false);
+  assert.equal(qbPurchase.isBill, false);
   assert.equal(qbPurchase.label, "Purchase");
-  assert.equal(qbPurchase.badgeLabel, "Purchase · not a bill");
-  assert.ok(qbPurchase.whereToFindHint.includes("Expenses"));
+  assert.equal(qbPurchase.badgeLabel, "");
+  assert.equal(qbPurchase.whereToFindHint, "");
+
+  const purchaseNoTool = getExpenseSourceTypeInfo("Purchase");
+  assert.equal(purchaseNoTool.isNonBill, false);
+  assert.equal(purchaseNoTool.label, "Purchase");
+  assert.equal(purchaseNoTool.badgeLabel, "");
 
   const qbDeposit = getExpenseSourceTypeInfo("Deposit", "QuickBooks");
   assert.equal(qbDeposit.isNonBill, true);
@@ -116,8 +122,16 @@ test("Cat120.1: getExpenseSourceTypeInfo classifies bills vs non-bills across Xe
     provider: "quickbooks",
     entityType: "Purchase",
   });
-  assert.equal(fromDetail.isNonBill, true);
-  assert.equal(fromDetail.badgeLabel, "Purchase · not a bill");
+  assert.equal(fromDetail.isNonBill, false);
+  assert.equal(fromDetail.label, "Purchase");
+  assert.equal(fromDetail.badgeLabel, "");
+
+  const fromDepositDetail = getExpenseSourceTypeInfo({
+    provider: "quickbooks",
+    entityType: "Deposit",
+  });
+  assert.equal(fromDepositDetail.isNonBill, true);
+  assert.equal(fromDepositDetail.badgeLabel, "Bank deposit · not a bill");
 });
 
 test("Cat120.2: buildDirCompSummary carries sourceType without mutating summary string or buildAlertFingerprint", () => {

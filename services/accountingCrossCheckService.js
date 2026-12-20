@@ -44,6 +44,8 @@ import { checkEmployeeAdjustmentsSchemaStatus } from "./employeeAdjustmentsSchem
 import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
 import { assertValidQBRealmId } from "./nativeConnectorUtils.js";
 import { loadClientYeJournalTreatments } from "./yeJournalTreatmentsService.js";
+import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
+import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "../utils/ignoredAccountingItemsHelpers.js";
 import { parseFyStartMonth1 } from "../utils/depreciationTreatmentHelpers.js";
 import { computeEffectiveYeJournalDeltasByYm } from "../utils/yeJournalHelpers.js";
 
@@ -713,7 +715,12 @@ function contactNamesOverlap_(nameA, nameB) {
   return a.tokens.some((tok) => b.tokens.includes(tok));
 }
 
-function buildMonthInvoiceComparison_(monthPulseInvs = [], acctInvsMonth = [], isQbTool = false) {
+function buildMonthInvoiceComparison_(
+  monthPulseInvs = [],
+  acctInvsMonth = [],
+  isQbTool = false,
+  { ignoredInvLookup = null, invFormatRule = "" } = {}
+) {
   const pulseGroupMap = createSafeMap_();
   const pulseGroups = [];
   let unkeyedCounter = 0;
@@ -753,6 +760,7 @@ function buildMonthInvoiceComparison_(monthPulseInvs = [], acctInvsMonth = [], i
     return {
       idx,
       id: ai.id || null,
+      externalId: String(ai.external_id || "").trim(),
       invoiceNumber: rawNum,
       contactName: String(ai.contact_name || "").trim(),
       issueDate: parseToIsoDate_(ai.issue_date) || String(ai.issue_date || ""),
@@ -866,9 +874,18 @@ function buildMonthInvoiceComparison_(monthPulseInvs = [], acctInvsMonth = [], i
   }
 
   const accountingOnlyInvoices = [];
+  let ignoredAccountingOnlyCount = 0;
+  let ignoredAccountingOnlyTotal = 0;
   for (let aIdx = 0; aIdx < acctList.length; aIdx++) {
     if (matchedAcctIdx.has(aIdx)) continue;
     const a = acctList[aIdx];
+    const ignoredMatch = ignoredInvLookup
+      ? findIgnoredAccountingItemMatch(ignoredInvLookup, a, invFormatRule)
+      : null;
+    if (ignoredMatch) {
+      ignoredAccountingOnlyCount += 1;
+      ignoredAccountingOnlyTotal = round2_(ignoredAccountingOnlyTotal + a.amountHome);
+    }
     accountingOnlyInvoices.push({
       id: a.id,
       invoiceNumber: a.invoiceNumber || "(No number)",
@@ -880,6 +897,14 @@ function buildMonthInvoiceComparison_(monthPulseInvs = [], acctInvsMonth = [], i
       currencyCode: a.currencyCode,
       amountOriginal: a.amountOriginal,
       amountHome: a.amountHome,
+      ...(ignoredMatch
+        ? {
+            isIgnoredInPulse: true,
+            ignoreReason: ignoredMatch.ignoreReason || "",
+            ignoredAt: ignoredMatch.ignoredAt || "",
+            ignoredBy: ignoredMatch.ignoredByName || ignoredMatch.ignoredBy || "",
+          }
+        : {}),
     });
   }
   accountingOnlyInvoices.sort((a, b) => Math.abs(b.amountHome) - Math.abs(a.amountHome));
@@ -906,6 +931,8 @@ function buildMonthInvoiceComparison_(monthPulseInvs = [], acctInvsMonth = [], i
     accountingOnlyInvoices: accountingOnlyInvoices.slice(0, 50),
     pulseOnlyInvoices: pulseOnlyInvoices.slice(0, 50),
     amountMismatches: amountMismatches.slice(0, 50),
+    ignoredAccountingOnlyCount,
+    ignoredAccountingOnlyTotal,
   };
 }
 
@@ -1444,6 +1471,7 @@ export async function evaluateClientAccountingCrossCheck(
     employeesRes,
     nbToFindRes,
     yeTreatments,
+    ignoredInvoices,
   ] = await Promise.all([
     loadTenantKeyInfo(ctx.clientId, { supabase: sb }).catch(() => ({})),
     loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({})),
@@ -1583,9 +1611,16 @@ export async function evaluateClientAccountingCrossCheck(
       .then((r) => r)
       .catch(() => ({ data: null })),
     loadClientYeJournalTreatments(ctx, { supabase: sb }).catch(() => []),
+    loadIgnoredAccountingItemsForClient(ctx.clientId, { itemType: "invoice", supabase: sb }).catch(() => []),
   ]);
 
   const safeTki = tki || {};
+  const ccInvFormatRule = String(
+    safeTki?.automation_config?.invoiceNumberFormatting ||
+    connCfg?.inv_app_list_meta?.headerRows?.[0]?.[5] ||
+    ""
+  ).trim();
+  const ignoredInvLookup = buildIgnoredItemsLookup(ignoredInvoices || [], "invoice", ccInvFormatRule);
   const fyCount = Math.max(3, Number(safeTki?.fy_count) || 3);
   const fyCalendar = computeFyCalendar(safeTki?.fy_start_date || "", { fyCount });
   const currentLondonYm = getLondonCurrentYm_(nowDate);
@@ -2705,7 +2740,10 @@ export async function evaluateClientAccountingCrossCheck(
     const plIncomeAccounts = Object.values(pl?.incomeAccountsMap || {}).sort(
       (a, b) => Math.abs(b.amount) - Math.abs(a.amount)
     );
-    const invSyncComp = buildMonthInvoiceComparison_(monthPulseInvs, acctInvsMonth, isQbTool);
+    const invSyncComp = buildMonthInvoiceComparison_(monthPulseInvs, acctInvsMonth, isQbTool, {
+      ignoredInvLookup,
+      invFormatRule: ccInvFormatRule,
+    });
     const acctStaffAccountsList = Object.values(pl?.staffAccountsMap || {});
     const salRollup = !isYear0 && calIdx >= 0 ? salariesResult?.monthlyRollups?.[calIdx] || null : null;
     const pulseProfitShareRelease = !isYear0 ? round2_(outgProfitShareReleaseByYm[ym] || 0) : 0;
@@ -2744,6 +2782,8 @@ export async function evaluateClientAccountingCrossCheck(
         accountingOnlyInvoices: invSyncComp.accountingOnlyInvoices,
         pulseOnlyInvoices: invSyncComp.pulseOnlyInvoices,
         amountMismatches: invSyncComp.amountMismatches,
+        ignoredAccountingOnlyCount: invSyncComp.ignoredAccountingOnlyCount || 0,
+        ignoredAccountingOnlyTotal: invSyncComp.ignoredAccountingOnlyTotal || 0,
         pulseInvoiceCount: monthPulseInvs.length,
         accountingInvoiceCount: acctInvsMonth.length,
         pulseInvoices: monthPulseInvs.slice(0, 50).map((i) => ({

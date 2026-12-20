@@ -7,6 +7,7 @@ import {
   isNoEndDateSentinel,
 } from "./helpers.js";
 import { isContractorCategoryHeader } from "./contractorCategoriesHelpers.js";
+import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "./ignoredAccountingItemsHelpers.js";
 import { parseMoney, extractDirectCostVendorInfo } from "../services/deepDiveHelper.js";
 import {
   parseInvoiceDateToYmd,
@@ -292,11 +293,13 @@ export function assembleUnifiedPortalDirectCosts({
   thousandsSeparator = ",",
   todayYmd = getTodayLocalIsoDate(),
   pulseStartYmd = "",
+  ignoredDirectCosts = [],
 } = {}) {
   const cleanToday = parseInvoiceDateToYmd(todayYmd) || getTodayLocalIsoDate();
   const cleanPulseStart = parseInvoiceDateToYmd(pulseStartYmd);
   const baseCurrency = String(tenantCurrencyCode || "GBP").trim().toUpperCase() || "GBP";
   const safeVatRate = Number.isFinite(Number(tenantVatRate)) ? Math.max(0, Number(tenantVatRate)) : 0.2;
+  const ignoredDcLookup = buildIgnoredItemsLookup(ignoredDirectCosts, "direct_cost");
   const effMode =
     String(directCostsMode || "Pass-through").trim().toLowerCase().includes("pass")
       ? "Pass-through"
@@ -1023,6 +1026,8 @@ export function assembleUnifiedPortalDirectCosts({
     if (acct.appIdKey && matchedAppKeys.has(acct.appIdKey)) continue;
     // Exclude bills already assigned to Monthly contractor rows on Outgoings
     if (acct.appIdKey && outgoingsKeys.has(acct.appIdKey)) continue;
+    // Suppress permanently ignored direct cost bills from unassigned inbox & KPIs
+    if (findIgnoredAccountingItemMatch(ignoredDcLookup, acct)) continue;
 
     // In Pass-through mode, route pass-through bills to main items and contractor-category bills to unassignedContractorItems
     let targetArr = unifiedRows;

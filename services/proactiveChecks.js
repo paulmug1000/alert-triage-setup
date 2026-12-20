@@ -21,6 +21,7 @@ import {
   detectConsistentActualDepreciationUnderFixedMode,
   normalizeDepreciationTreatmentConfig,
   formatYmShortLabel,
+  parseFyStartYm,
 } from "../utils/depreciationTreatmentHelpers.js";
 import {
   extractDirectCostSupplierPayees,
@@ -8786,15 +8787,90 @@ export async function checkTaxPotShortfalls_({
  * Month 1 (`fy_start_reverse`) period that has manual journal lines auto-held
  * (`treatment = "pending"`) out of Pulse Outgoings pending PMA review.
  */
-export async function checkPendingYeJournals_({ clientId, clientName, treatmentsOverride = null } = {}) {
+export async function checkPendingYeJournals_({
+  supabase = null,
+  clientId,
+  clientName,
+  isSetupClient = false,
+  tenantKeyInfo = null,
+  plLinesOverride = null,
+  outgoingItemsOverride = null,
+  treatmentsOverride = null,
+} = {}) {
   try {
-    if (!clientId || !clientName) return [];
+    if (!clientId || !clientName || isSetupClient) return [];
+    const sb = supabase || (treatmentsOverride === null && isSupabaseConfigured() ? getSupabaseAdmin() : null);
     let rows = Array.isArray(treatmentsOverride) ? treatmentsOverride : null;
     if (rows === null) {
       const { loadClientYeJournalTreatments } = await import("./yeJournalTreatmentsService.js");
-      rows = await loadClientYeJournalTreatments({ clientId, clientName }).catch(() => []);
+      rows = await loadClientYeJournalTreatments({ clientId, clientName }, { supabase: sb }).catch(() => []);
     }
-    const pending = (rows || []).filter((r) => r && String(r.treatment || "").toLowerCase() === "pending");
+    const rawPending = (rows || []).filter((r) => r && String(r.treatment || "").toLowerCase() === "pending");
+    if (rawPending.length === 0) return [];
+
+    const [{
+      classifyJournalAccountBucket,
+      buildKnownPlAccountNamesSet,
+    }, { YE_JOURNAL_ACTIVE_BUCKETS }] = await Promise.all([
+      import("./yeJournalTreatmentsService.js"),
+      import("../utils/yeJournalHelpers.js"),
+    ]);
+
+    let tki = tenantKeyInfo;
+    let plLines = Array.isArray(plLinesOverride) ? plLinesOverride : null;
+    let outItems = Array.isArray(outgoingItemsOverride) ? outgoingItemsOverride : null;
+
+    if (treatmentsOverride === null && sb) {
+      const loads = [];
+      if (!tki) {
+        loads.push(
+          import("./tenantKeyInfoService.js")
+            .then(({ loadTenantKeyInfo }) => loadTenantKeyInfo(clientId, { supabase: sb }))
+            .then((res) => { tki = res || null; })
+            .catch(() => { tki = null; })
+        );
+      }
+      if (plLines === null) {
+        loads.push(
+          sb
+            .from("accounting_pl_lines")
+            .select("account_name, row_kind")
+            .eq("client_id", clientId)
+            .limit(1000)
+            .then((res) => { plLines = !res?.error && Array.isArray(res?.data) ? res.data : []; })
+            .catch(() => { plLines = []; })
+        );
+      }
+      if (outItems === null) {
+        loads.push(
+          sb
+            .from("pulse_outgoing_items")
+            .select("name")
+            .eq("client_id", clientId)
+            .limit(500)
+            .then((res) => { outItems = !res?.error && Array.isArray(res?.data) ? res.data : []; })
+            .catch(() => { outItems = []; })
+        );
+      }
+      if (loads.length > 0) await Promise.all(loads);
+    }
+
+    const fy1StartYm = parseFyStartYm(tki?.fy_start_date);
+    const knownPlAccountNames = buildKnownPlAccountNamesSet({
+      plLines: plLines || [],
+      outgoingItems: outItems || [],
+      tenantKeyInfo: tki,
+    });
+    const pending = rawPending.filter((r) => {
+      const ym = String(r.period_ym || "").trim();
+      if (fy1StartYm && ym && ym < fy1StartYm) return false;
+      const storedBucket = String(r.pl_bucket || "").trim().toLowerCase();
+      if (storedBucket && !YE_JOURNAL_ACTIVE_BUCKETS.has(storedBucket)) return false;
+      const reBucket = classifyJournalAccountBucket(r.account_name, tki, {
+        knownPlAccountNames: knownPlAccountNames.size > 0 ? knownPlAccountNames : null,
+      });
+      return YE_JOURNAL_ACTIVE_BUCKETS.has(reBucket);
+    });
     if (pending.length === 0) return [];
 
     const byYm = new Map();

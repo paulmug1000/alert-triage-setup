@@ -984,4 +984,14 @@ test("Cat151.12: Retainer monthly assignment metrics, open-only month pills, fix
   assert.ok(invViewHookSrc.includes("effectiveBypass = Boolean(bypassCache || cached?.isStale)"), "useInvoices must bypass server cache when client cache entry is stale");
   const invViewSrc = readRel("components/InvoicesView.jsx");
   assert.ok(invViewSrc.includes("subscribeClientDataChanged"), "InvoicesView must subscribe to cross-view client data changes");
+
+  // Header close button must stay pinned top-right on mobile portrait without a duplicate header "Done" button
+  const headerStart = unassignedSrc.indexOf("{/* Header */}");
+  const headerEnd = unassignedSrc.indexOf("{/* Empty / loading states */}");
+  assert.ok(headerStart !== -1 && headerEnd !== -1 && headerEnd > headerStart, "UnassignedItemsModal header markers must exist");
+  const headerSlice = unassignedSrc.slice(headerStart, headerEnd);
+  assert.ok(headerSlice.includes('flexWrap: "nowrap"'), "UnassignedItemsModal header must use flexWrap: nowrap so close button stays top-right");
+  assert.ok(headerSlice.includes('aria-label="Close modal"') && headerSlice.includes("flexShrink: 0"), "UnassignedItemsModal header close button must not shrink");
+  assert.equal(/\bDone\b/.test(headerSlice), false, "UnassignedItemsModal header must not render a duplicate Done button");
+  assert.ok(unassignedSrc.slice(headerEnd).includes("Done"), "UnassignedItemsModal empty state should keep its Done button");
 });

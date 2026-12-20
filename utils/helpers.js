@@ -743,6 +743,24 @@ export function parseYearMonth(val) {
   return null;
 }
 
+const EXPENSE_MONTH_SHORT_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/**
+ * Formats the target assignment month (e.g. "Dec 2026") for an Outgoings/contractor
+ * triage option using the exact same precedence as writeOutgoingsExpense /
+ * writeOutgoingsExpenseDirect: parseYearMonth(outgoingsData.expenseMonth || outgoingsData.recDate || fallbackDate).
+ */
+export function formatOutgoingsAssignmentMonth(outgoingsData, fallbackDate = "") {
+  if (!outgoingsData || typeof outgoingsData !== "object") return "";
+  const raw = outgoingsData.expenseMonth || outgoingsData.recDate || fallbackDate || "";
+  const ym = parseYearMonth(raw);
+  if (ym && ym.month >= 1 && ym.month <= 12 && ym.year) {
+    return `${EXPENSE_MONTH_SHORT_NAMES[ym.month - 1]} ${ym.year}`;
+  }
+  const trimmed = String(outgoingsData.expenseMonth || "").trim();
+  return trimmed || "";
+}
+
 export function getAlertSummary(alert) {
   if (alert.type === "invoice" || alert.flagType === "invoiceDashboardDiscr") {
     const inv = alert.summary;
@@ -1402,12 +1420,10 @@ export function getExpenseSourceTypeInfo(rawSourceTypeOrObj, accountingTool = ""
       raw: rawVal,
       normalized,
       label: "Purchase",
-      badgeLabel: "Purchase · not a bill",
-      isNonBill: true,
+      badgeLabel: "",
+      isNonBill: false,
       isBill: false,
-      whereToFindHint: isQb
-        ? "Recorded as a Purchase (Expense / Cheque / Card) in QuickBooks rather than a Bill — check Expenses rather than Bills."
-        : "Recorded as a direct purchase transaction rather than a supplier bill.",
+      whereToFindHint: "",
     };
   }
 

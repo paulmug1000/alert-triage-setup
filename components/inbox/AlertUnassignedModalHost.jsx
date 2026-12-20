@@ -147,6 +147,7 @@ export default function AlertUnassignedModalHost({
         isOpen={true}
         domain={mode}
         items={unassignedItems}
+        ignoredItems={Array.isArray(payload?.ignoredItems) ? payload.ignoredItems : []}
         jobsById={payload?.jobsById || {}}
         allItemsById={allItemsById}
         monthlyContractors={payload?.monthlyContractors || []}

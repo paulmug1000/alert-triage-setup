@@ -119,6 +119,8 @@ export default function PortalInvoiceDetailModal({
   const [placeholderChoicePrompt, setPlaceholderChoicePrompt] = useState(null);
   const [removeConfirmJob, setRemoveConfirmJob] = useState(null);
   const [showNewJobModal, setShowNewJobModal] = useState(false);
+  const [ignoreConfirmOpen, setIgnoreConfirmOpen] = useState(false);
+  const [ignoreReasonInput, setIgnoreReasonInput] = useState("");
 
   // Inline edit state for attached invoice slots & focused Days to pay editor
   const [isEditingDaysToPay, setIsEditingDaysToPay] = useState(false);
@@ -150,6 +152,8 @@ export default function PortalInvoiceDetailModal({
     setPlaceholderChoicePrompt(null);
     setRemoveConfirmJob(null);
     setShowNewJobModal(false);
+    setIgnoreConfirmOpen(false);
+    setIgnoreReasonInput("");
     setIsEditingDaysToPay(false);
     setIsEditingSlot(false);
     setActionError("");
@@ -191,6 +195,10 @@ export default function PortalInvoiceDetailModal({
       }
       if (removeConfirmJob) {
         setRemoveConfirmJob(null);
+        return true;
+      }
+      if (ignoreConfirmOpen) {
+        setIgnoreConfirmOpen(false);
         return true;
       }
       if (isEditingDaysToPay && !isDaysDirty) {
@@ -736,6 +744,57 @@ export default function PortalInvoiceDetailModal({
       await onMutated?.();
     } catch (err) {
       setActionError(sanitizeSpreadsheetTerms(err?.message || "Failed to remove invoice from job."));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleConfirmPermanentIgnore = async () => {
+    if (!invoice || actionBusy) return;
+    const invKey = String(invoice.rawAccountingInvoiceNo || invoice.invoiceNo || invoice.externalId || "").replace(/^['#]+/, "").trim();
+    if (!invKey) {
+      setActionError("Unable to determine invoice reference to ignore.");
+      return;
+    }
+    setActionBusy(true);
+    setActionError("");
+    try {
+      const res = await fetch("/api/portal/ignored-items", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "ignore",
+          clientId,
+          clientName,
+          ignoreReason: ignoreReasonInput.trim(),
+          items: [
+            {
+              itemType: "invoice",
+              itemKey: invKey,
+              externalId: String(invoice.externalId || invoice.invoiceId || "").trim(),
+              accountingRecordId: invoice.accountingInvoiceId || null,
+              displayRef: String(invoice.displayRef || invoice.invoiceNo || invKey).replace(/^['#]+/, "").trim(),
+              partyName: String(invoice.client || "").trim(),
+              description: String(invoice.displayDescription || invoice.reference || "").trim(),
+              txnDate: String(invoice.sendDate || "").trim(),
+              netAmount: Number(invoice.netAmount ?? invoice.amount) || 0,
+              grossAmount: Number(invoice.grossAmount ?? invoice.netAmount ?? invoice.amount) || 0,
+              currencyCode: String(invoice.currencyCode || "GBP").trim() || "GBP",
+              isCreditNote: Boolean(invoice.isCreditNote || (Number(invoice.netAmount ?? invoice.amount) || 0) < -0.005),
+            },
+          ],
+        }),
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.success) {
+        throw new Error(resData?.error || "Failed to ignore invoice.");
+      }
+      setIgnoreConfirmOpen(false);
+      setIgnoreReasonInput("");
+      await onMutated?.();
+      onClose?.();
+    } catch (err) {
+      setActionError(sanitizeSpreadsheetTerms(err?.message || "Failed to ignore invoice."));
     } finally {
       setActionBusy(false);
     }
@@ -1399,7 +1458,60 @@ export default function PortalInvoiceDetailModal({
                 >
                   Create new job
                 </button>
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => {
+                    setPickerMode(null);
+                    setActionError("");
+                    setIgnoreConfirmOpen((v) => !v);
+                  }}
+                  style={{
+                    padding: "6px 12px",
+                    borderRadius: "6px",
+                    border: "1px solid #fecaca",
+                    background: "#fef2f2",
+                    color: "#b91c1c",
+                    fontSize: "12.5px",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  Permanently ignore
+                </button>
               </div>
+              {ignoreConfirmOpen && (
+                <div style={{ width: "100%", marginTop: "6px", padding: "10px 12px", background: "#ffffff", border: "1px solid #fecaca", borderRadius: "7px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <div style={{ fontSize: "12px", color: "#475569", lineHeight: 1.4 }}>
+                    Hide this {invoice.isCreditNote ? "credit note" : "invoice"} from the unassigned inbox and missing-item alerts, even after future accounting syncs. You can restore it later from the Ignored tab.
+                  </div>
+                  <textarea
+                    value={ignoreReasonInput}
+                    onChange={(e) => setIgnoreReasonInput(e.target.value)}
+                    rows={2}
+                    placeholder="Reason for ignoring (optional)..."
+                    style={{ width: "100%", boxSizing: "border-box", padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", fontFamily: "inherit", resize: "vertical" }}
+                  />
+                  <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => setIgnoreConfirmOpen(false)}
+                      style={{ padding: "5px 11px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={handleConfirmPermanentIgnore}
+                      style={{ padding: "5px 11px", borderRadius: "6px", border: "none", background: "#b91c1c", color: "#ffffff", fontSize: "12px", fontWeight: 700, cursor: actionBusy ? "not-allowed" : "pointer", opacity: actionBusy ? 0.65 : 1 }}
+                    >
+                      {actionBusy ? "Ignoring..." : "Confirm permanent ignore"}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

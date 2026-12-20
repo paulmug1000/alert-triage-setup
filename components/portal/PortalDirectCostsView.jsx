@@ -37,6 +37,7 @@ import {
 } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 import { usePortalTableViewportMaxHeight } from "../../hooks/usePortalTableViewportMaxHeight";
+import { filterIgnoredItemsForInboxDomain } from "../../utils/ignoredAccountingItemsHelpers";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
@@ -141,6 +142,7 @@ export default function PortalDirectCostsView({
 
   const [selectedModalRef, setSelectedModalRef] = useState(null); // { id, appIdKey }
   const [unassignedModalOpen, setUnassignedModalOpen] = useState(() => Boolean(initialFilter === "unassigned" && canAssignDirectCosts));
+  const [unassignedModalTab, setUnassignedModalTab] = useState("unassigned");
   const [assignModalState, setAssignModalState] = useState(null);
   const tableScrollRef = useRef(null);
   const pendingAllTimeScrollRef = useRef(false);
@@ -252,6 +254,16 @@ export default function PortalDirectCostsView({
   const unassignedTrayNetTotal = useMemo(
     () => unassignedTrayItems.reduce((sum, it) => sum + (Number(it.netAmount ?? it.amount) || 0), 0),
     [unassignedTrayItems]
+  );
+  const domainIgnoredItems = useMemo(
+    () =>
+      canAssignDirectCosts
+        ? filterIgnoredItemsForInboxDomain(
+            Array.isArray(data?.ignoredItems) ? data.ignoredItems : [],
+            isContractorsSection ? "contractors" : "passthrough"
+          )
+        : [],
+    [canAssignDirectCosts, data?.ignoredItems, isContractorsSection]
   );
   const hasPrePulseItems = useMemo(
     () => Boolean(data?.hasPrePulseItems || allItems.some((it) => Boolean(it?.isPrePulse))),
@@ -704,6 +716,8 @@ export default function PortalDirectCostsView({
           isOpen={unassignedModalOpen}
           domain={isContractorsSection ? "contractors" : "passthrough"}
           items={unassignedTrayItems}
+          ignoredItems={data?.ignoredItems || []}
+          initialTab={unassignedModalTab}
           jobsById={jobsById}
           allItemsById={allItemsById}
           monthlyContractors={monthlyContractors}
@@ -1114,8 +1128,36 @@ export default function PortalDirectCostsView({
               netTotal={unassignedTrayNetTotal}
               currencySymbol={currencySymbol}
               thousandsSeparator={thousandsSeparator}
-              onClick={() => setUnassignedModalOpen(true)}
+              onClick={() => {
+                setUnassignedModalTab("unassigned");
+                setUnassignedModalOpen(true);
+              }}
             />
+          )}
+          {canAssignDirectCosts && !hideEmbeddedInboxTray && unassignedTrayItems.length === 0 && domainIgnoredItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setUnassignedModalTab("ignored");
+                setUnassignedModalOpen(true);
+              }}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                padding: "5px 11px",
+                borderRadius: "999px",
+                border: "1px solid #cbd5e1",
+                background: "#f8fafc",
+                color: "#475569",
+                fontSize: "12px",
+                fontWeight: 600,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {`Ignored (${domainIgnoredItems.length})`}
+            </button>
           )}
           {rightActionsSlot ? (
             rightActionsSlot

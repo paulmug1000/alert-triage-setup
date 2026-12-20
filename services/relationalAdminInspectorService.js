@@ -427,6 +427,14 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     orderBy: [{ col: "period_ym", ascending: false }, { col: "journal_id", ascending: true }],
     searchCols: ["period_ym", "doc_number", "account_name", "narration", "treatment"],
   }),
+  pulse_ignored_accounting_items: Object.freeze({
+    group: "External ingestion & comparisons",
+    scope: "client_id",
+    label: "Ignored accounting items",
+    cols: "id, client_id, item_type, item_key, external_id, display_ref, party_name, txn_date, net_amount, gross_amount, currency_code, is_credit_note, cost_subtype, ignore_reason, ignored_by, ignored_at, updated_at",
+    orderBy: [{ col: "ignored_at", ascending: false }],
+    searchCols: ["item_key", "display_ref", "party_name", "ignore_reason", "ignored_by"],
+  }),
   pulse_crm_overrides: Object.freeze({
     group: "External ingestion & comparisons",
     scope: "client_id",

@@ -1549,7 +1549,13 @@ export async function runRelationalProactiveChecksForClient(
     checkUnconfiguredInitialTaxPlaceholders_({ clientId: ctx?.clientId, clientName }),
     checkSubZeroCashDips_({ clientId: ctx?.clientId, clientName }),
     checkTaxPotShortfalls_({ clientId: ctx?.clientId, clientName }),
-    checkPendingYeJournals_({ clientId: ctx?.clientId, clientName }),
+    checkPendingYeJournals_({
+      clientId: ctx?.clientId,
+      clientName,
+      tenantKeyInfo: relBundle.tenantKeyInfo,
+      plLinesOverride: relBundle.accountingPlLines,
+      outgoingItemsOverride: relBundle.outgoingItems,
+    }),
     checkFixedDepreciationActuals_({
       clientId: ctx?.clientId,
       clientName,

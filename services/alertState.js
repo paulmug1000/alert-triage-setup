@@ -1601,7 +1601,7 @@ export async function handleIgnoreAlert(req, res, sheets) {
 }
 
 export async function handleBulkIgnoreAlerts(req, res, sheets) {
-  const { alerts: alertsToIgnore, ignoreReason, reviewAfterDate, sessionId, automationCommanderSheetId: acId } = req.body;
+  const { alerts: alertsToIgnore, ignoreReason, reviewAfterDate, alsoIgnoreInInbox, sessionId, automationCommanderSheetId: acId } = req.body;
   if (!alertsToIgnore?.length || !acId) return res.status(400).json({ success: false, error: "Missing alerts or acId" });
   const cleanReviewAfterDate = /^\d{4}-\d{2}-\d{2}$/.test(String(reviewAfterDate || "").trim())
     ? String(reviewAfterDate).trim()
@@ -1635,6 +1635,7 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
       const crmIdentitySnap = alert.type === "crm" ? extractCrmComparisonSnapshot(alert) : null;
       const dataSnapshot = JSON.stringify({
         alertType: alert.type || alert.flagType || "", invoiceNo: alert.summary?.invoiceNo || "",
+        transactionId: String(alert.summary?.transactionId || alert.summary?.appId || alert.data?.accounting?.[6] || ""),
         amount: String(alert.summary?.amount || ""), vatIncluded: String(alert.summary?.vatIncluded || ""),
         status: String(alert.summary?.status || ""), sentDate: String(alert.summary?.sentDate || ""),
         datePaid: String(alert.summary?.datePaid || ""), client: String(alert.summary?.client || ""),
@@ -1645,6 +1646,7 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
         ignoredByEmail,
         ignoredByName,
         ...(cleanReviewAfterDate ? { reviewAfterDate: cleanReviewAfterDate } : {}),
+        ...(alsoIgnoreInInbox ? { permanentlyIgnoredInInbox: true } : {}),
       });
       if (memoryRow && (!memoryRow.clientName || !alert.clientName || matchesClientName(alert.clientName, memoryRow.clientName))) {
         rowsToUpdate.push({ rowIndex: memoryRow.rowIndex, row: { ...memoryRow, status: "ignored", ignoreReason: ignoreReason || "", dataSnapshot } });
@@ -1688,6 +1690,106 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
     }
     invalidatePrecomputedMemoryCache();
 
+    // Optional: also permanently hide missing invoice/expense items from the unassigned inbox
+    let inboxIgnoredCount = 0;
+    if (alsoIgnoreInInbox) {
+      try {
+        const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
+        const { ignoreAccountingItemsForClient } = await import("./ignoredAccountingItemsService.js");
+        const byClient = new Map();
+        for (const alert of alertsToIgnore) {
+          const rawType = String(alert?.flagType || alert?.alertType || alert?.type || "");
+          const isInv = rawType === "invoiceDashboardDiscr" || rawType === "invoice";
+          const isDc =
+            rawType === "contractorsDashboardDiscr" ||
+            rawType === "passThroughDashboardDiscr" ||
+            rawType === "expenseDashboardDiscr" ||
+            rawType === "expense";
+          if (!isInv && !isDc) continue;
+          const flagsArr = alert?.data?.flags;
+          if (!Array.isArray(flagsArr) || String(flagsArr[0] || "").trim() !== "1") continue;
+
+          const cName = String(alert?.clientName || "").trim();
+          if (!cName) continue;
+          if (!byClient.has(cName)) {
+            byClient.set(cName, {
+              clientName: cName,
+              spreadsheetId: alert.masterSheetId || alert.clientId || "",
+              items: [],
+            });
+          }
+          const grp = byClient.get(cName);
+          if (!grp.spreadsheetId && (alert.masterSheetId || alert.clientId)) {
+            grp.spreadsheetId = alert.masterSheetId || alert.clientId;
+          }
+
+          if (isInv) {
+            const invNo = String(alert?.summary?.invoiceNo || alert?.data?.accounting?.[5] || "").replace(/^['#]+/, "").trim();
+            if (!invNo) continue;
+            const netNum = parseFloat(String(alert?.data?.accounting?.[3] || alert?.summary?.amount || "0").replace(/[£$€,\s]/g, "")) || 0;
+            const grossNum = parseFloat(String(alert?.data?.accounting?.[2] || netNum).replace(/[£$€,\s]/g, "")) || netNum;
+            grp.items.push({
+              itemType: "invoice",
+              itemKey: invNo,
+              accountingRecordId: alert?.entityMeta?.accountingId || null,
+              displayRef: invNo,
+              partyName: String(alert?.summary?.client || alert?.data?.accounting?.[0] || "").trim(),
+              description: String(alert?.summary?.job || alert?.data?.accounting?.[1] || "").trim(),
+              txnDate: String(alert?.summary?.sentDate || alert?.data?.accounting?.[6] || "").trim(),
+              netAmount: netNum,
+              grossAmount: grossNum,
+              currencyCode: String(alert?.data?.accounting?.[10] || "GBP").trim() || "GBP",
+              isCreditNote: Boolean(alert?.isCreditNote || alert?.summary?.isCreditNote || netNum < -0.005),
+            });
+          } else {
+            const txId = String(alert?.summary?.transactionId || alert?.summary?.appId || alert?.data?.accounting?.[6] || "").replace(/^['#]+/, "").trim();
+            if (!txId) continue;
+            const netNum = parseFloat(String(alert?.data?.accounting?.[2] || alert?.summary?.amount || "0").replace(/[£$€,\s]/g, "")) || 0;
+            const grossNum = parseFloat(String(alert?.data?.accounting?.[9] || netNum).replace(/[£$€,\s]/g, "")) || netNum;
+            grp.items.push({
+              itemType: "direct_cost",
+              itemKey: txId,
+              externalId: txId,
+              accountingRecordId: alert?.entityMeta?.accountingId || null,
+              displayRef: String(alert?.data?.accounting?.[3] || txId).trim(),
+              partyName: String(alert?.summary?.supplier || alert?.data?.accounting?.[1] || "").trim(),
+              description: String(alert?.data?.accounting?.[1] || "").trim(),
+              txnDate: String(alert?.summary?.recDate || alert?.data?.accounting?.[0] || "").trim(),
+              netAmount: netNum,
+              grossAmount: grossNum,
+              currencyCode: "GBP",
+              isCreditNote: netNum < -0.005,
+              costSubtype: rawType === "passThroughDashboardDiscr" ? "passthrough" : "contractors",
+            });
+          }
+        }
+        for (const grp of byClient.values()) {
+          if (grp.items.length === 0) continue;
+          const sbCtx = await resolveSupabaseSheetContext({
+            clientName: grp.clientName,
+            spreadsheetId: grp.spreadsheetId,
+          }).catch(() => null);
+          if (!sbCtx?.clientId) continue;
+          const ignRes = await ignoreAccountingItemsForClient({
+            clientId: sbCtx.clientId,
+            clientName: sbCtx.clientName || grp.clientName,
+            clientSheetId: sbCtx.clientSheetId || "",
+            masterSheetId: sbCtx.masterSheetId || "",
+            items: grp.items,
+            ignoreReason: ignoreReason || "",
+            sessionUser,
+            sheets,
+            acSheetId: acId,
+            skipAlertSync: true,
+            skipActivityLog: true,
+          });
+          inboxIgnoredCount += ignRes.ignoredCount || 0;
+        }
+      } catch (inboxIgnErr) {
+        console.warn("[handleBulkIgnoreAlerts] alsoIgnoreInInbox warning:", inboxIgnErr?.message || inboxIgnErr);
+      }
+    }
+
     const firstAlert = alertsToIgnore[0];
     const alertCat = (() => {
       const t = String(firstAlert?.type || firstAlert?.flagType || "").toLowerCase();
@@ -1708,7 +1810,7 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
       userEmail: sessionUser?.email || "",
     });
 
-    return res.status(200).json({ success: true, count: alertsToIgnore.length });
+    return res.status(200).json({ success: true, count: alertsToIgnore.length, inboxIgnoredCount });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
   }

@@ -16,6 +16,7 @@ import { buildPortalJobsDirectFromBundle } from "./relationalJobReadService.js";
 import { preloadClientRelationalMasterBundle } from "./relationalMasterService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { getExternalSheetLinksMapForClient } from "./externalSheetLinksService.js";
+import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
 import { normalizeAccountingInvoiceDbRow } from "./sharedHelpers.js";
 import { hasActiveAccountingIntegration, getTodayLocalIsoDate, isJobCostingStyle } from "../utils/helpers.js";
 import {
@@ -89,22 +90,25 @@ export async function buildPortalInvoicesPayload({
   let invFormatRule = "";
   let excludeDeleted = true;
   let tki = null;
+  let ignoredInvoices = [];
 
   const canUseRelationalJobs = Boolean(
     sbCtx?.clientId && sbCtx?.jobsMode === "relational" && sbCtx?.jobsReadMode === "relational"
   );
 
   if (sbCtx?.clientId) {
-    const [tkiRes, relBundleRes, extLinksRes, masterBundleRes] = await Promise.all([
+    const [tkiRes, relBundleRes, extLinksRes, masterBundleRes, ignoredInvRes] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
       canUseRelationalJobs
         ? preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true }).catch(() => null)
         : Promise.resolve(null),
       getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} })),
       preloadClientRelationalMasterBundle(sbCtx, { tables: ["invoices"] }).catch(() => null),
+      loadIgnoredAccountingItemsForClient(sbCtx.clientId, { itemType: "invoice" }).catch(() => []),
     ]);
 
     tki = tkiRes;
+    ignoredInvoices = Array.isArray(ignoredInvRes) ? ignoredInvRes : [];
     invFormatRule = String(tki?.automation_config?.invoiceNumberFormatting || "").trim();
 
     if (relBundleRes) {
@@ -220,6 +224,7 @@ export async function buildPortalInvoicesPayload({
     thousandsSeparator,
     todayYmd,
     pulseStartYmd,
+    ignoredInvoices,
   });
   const hasPrePulseInvoices = invoices.some((inv) => Boolean(inv?.isPrePulse));
 
@@ -249,6 +254,7 @@ export async function buildPortalInvoicesPayload({
     fyEndYmd: fyBounds.fyEndYmd,
     todayYmd,
     invoices,
+    ignoredItems: ignoredInvoices,
     jobsById,
   };
 }

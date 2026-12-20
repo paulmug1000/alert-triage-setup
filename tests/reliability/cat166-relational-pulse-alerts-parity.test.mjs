@@ -938,3 +938,126 @@ test("Cat166.9: 1-to-N CRM deal (RSC-296) against 5 Confirmed jobs stays distinc
   assert.equal(parity.parityReport.results[0].matched, true);
   assert.equal(parity.parityReport.results[0].mismatchCount, 0);
 });
+
+test("Cat166.10: Proactive accepted alerts ignore prose-only changes and revive only on >£1.00 numeric shift", async () => {
+  resetPulseAlertsSchemaStatusCache();
+  const baseAlert = {
+    clientName: "Acme Ltd",
+    alertType: "uninvoiced_revenue",
+    alertKey: "uninvoiced_revenue|Acme Ltd|P-7",
+    stableJobKey: "cust|job|code:p-7",
+    summary: "Completed job has uninvoiced revenue",
+    detail: "Ended 30 days ago — £1,000.00 uninvoiced",
+    revenue: 1000,
+    totalInvoiced: 0,
+    uninvoicedAmount: 1000,
+    metadata: { jobUuid: JOB_ID, projectCode: "P-7", revenue: 1000, totalInvoiced: 0, uninvoicedAmount: 1000 },
+  };
+  const dBase = deriveAlertSubjectAndCondition(baseAlert, { clientId: CLIENT_ID, clientName: "Acme Ltd" });
+
+  const sb = createInMemorySupabase(
+    {
+      clients: [
+        { id: CLIENT_ID, client_name: "Acme Ltd", status: "live", alerts_exec_mode: "shadow", metadata: { alerts_exec_mode: "shadow" } },
+      ],
+      pulse_jobs: [
+        { id: JOB_ID, client_id: CLIENT_ID, tab_type: "confirmed", customer_name: "Cust", job_name: "Job", project_code: "P-7" },
+      ],
+      pulse_job_invoices: [],
+      pulse_job_expenses: [],
+      pulse_retainer_series: [],
+      pulse_retainer_periods: [],
+      pulse_outgoing_items: [],
+      pulse_contractor_entries: [],
+      pulse_employees: [],
+      accounting_invoices: [],
+      accounting_direct_costs: [],
+      crm_deals_raw: [],
+      pulse_alerts: [
+        {
+          id: "abababab-abab-4bab-8bab-abababababab",
+          client_id: CLIENT_ID,
+          client_name: "Acme Ltd",
+          category: "proactive",
+          alert_type: "uninvoiced_revenue",
+          subject_key: dBase.subjectKey,
+          condition_hash: dBase.conditionHash,
+          handled_condition_hash: dBase.conditionHash,
+          legacy_fingerprint_hash: dBase.legacyFingerprintHash,
+          status: "accepted",
+          ignore_reason: "",
+          review_after_date: "",
+          snoozed_until: null,
+          task_note: "",
+          further_notes: [],
+          beyond_legacy_grid_cap: false,
+          was_accepted: false,
+          first_seen_at: "2026-12-01T10:00:00.000Z",
+          last_seen_at: "2026-12-01T10:00:00.000Z",
+          actioned_at: "2026-12-01T12:00:00.000Z",
+          actioned_by_name: "Paul",
+          payload: baseAlert,
+          history: [],
+        },
+      ],
+      pma_tasks: [],
+      alert_memory: [],
+      system_config: [],
+    },
+    { strictSchema: true }
+  );
+
+  // 1. Prose-only change ("30 days ago" -> "45 days ago") and £0.50 rounding stays accepted
+  await reconcileClientPulseAlerts(sb, {
+    clientId: CLIENT_ID,
+    clientName: "Acme Ltd",
+    nowIso: "2026-12-16T10:00:00.000Z",
+    sweepItems: [
+      {
+        clientName: "Acme Ltd",
+        alertType: "uninvoiced_revenue",
+        category: "proactive",
+        alerts: [
+          {
+            ...baseAlert,
+            detail: "Ended 45 days ago — £1,000.50 uninvoiced",
+            uninvoicedAmount: 1000.5,
+            metadata: { ...baseAlert.metadata, uninvoicedAmount: 1000.5 },
+          },
+        ],
+      },
+    ],
+  });
+  const { data: afterProse } = await sb.from("pulse_alerts").select("status").eq("client_id", CLIENT_ID).single();
+  assert.equal(afterProse.status, "accepted");
+
+  // 2. Real financial change (£1,000 -> £2,500) revives to active with exact changeReason
+  await reconcileClientPulseAlerts(sb, {
+    clientId: CLIENT_ID,
+    clientName: "Acme Ltd",
+    nowIso: "2026-12-20T10:00:00.000Z",
+    sweepItems: [
+      {
+        clientName: "Acme Ltd",
+        alertType: "uninvoiced_revenue",
+        category: "proactive",
+        alerts: [
+          {
+            ...baseAlert,
+            detail: "Ended 49 days ago — £2,500.00 uninvoiced",
+            revenue: 2500,
+            uninvoicedAmount: 2500,
+            metadata: { ...baseAlert.metadata, revenue: 2500, uninvoicedAmount: 2500 },
+          },
+        ],
+      },
+    ],
+  });
+  const { data: afterShift } = await sb
+    .from("pulse_alerts")
+    .select("status, previous_ack_info")
+    .eq("client_id", CLIENT_ID)
+    .single();
+  assert.equal(afterShift.status, "active");
+  assert.ok(afterShift.previous_ack_info?.changeReason?.includes("£1,000.00 to £2,500.00"));
+});

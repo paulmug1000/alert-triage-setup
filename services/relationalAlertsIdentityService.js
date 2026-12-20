@@ -367,7 +367,7 @@ function resolveEntityFks_(src, entityLookups = null, alertType = "") {
   if (!fks.job_id && entityLookups.jobByCode instanceof Map && projCode) {
     fks.job_id = asUuidOrNull_(entityLookups.jobByCode.get(`${tabKey}|${projCode}`));
   }
-  if (!fks.job_id && entityLookups.jobByRow instanceof Map) {
+  if (!fks.job_id && entityLookups.jobByRow instanceof Map && !(custName && jobName)) {
     const rowNum = Number(meta.confirmedRow || meta.rowNum || src.confirmedRow || 0);
     if (Number.isInteger(rowNum) && rowNum >= 2) {
       fks.job_id = asUuidOrNull_(entityLookups.jobByRow.get(`${tabKey}|${rowNum}`));
@@ -565,7 +565,9 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
     }
 
     case "retainer_invoice_due": {
-      const expDate = normaliseForFingerprint(String(meta.expectedDate || src.expectedDate || meta.expectedByDate || ""));
+      const expDate = normaliseForFingerprint(
+        String(meta.expectedDate || src.expectedDate || meta.expectedByDate || src.expectedByDate || "")
+      );
       if (fks.retainer_series_id) return `retainer_inv:${fks.retainer_series_id}:${expDate || "due"}`;
       if (fks.job_id) return `retainer_inv:${fks.job_id}:${expDate || "due"}`;
       return `retainer_inv_key:${sha16_(stripClientNameSegment_(src.alertKey || summaryText, effectiveClientName))}`;

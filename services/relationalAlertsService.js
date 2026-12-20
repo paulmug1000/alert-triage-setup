@@ -524,6 +524,87 @@ function buildRowFromDerived_(derived, fields = {}) {
   };
 }
 
+const PROACTIVE_REVIVAL_NUMERIC_TOLERANCE = 1.00;
+
+const PROACTIVE_NUMERIC_REVIVAL_FIELDS = [
+  { key: "revenue", label: "revenue" },
+  { key: "totalInvoiced", label: "invoiced total" },
+  { key: "directCosts", label: "direct cost budget" },
+  { key: "totalExpenses", label: "recorded expenses" },
+  { key: "uninvoicedAmount", label: "uninvoiced amount" },
+  { key: "unreceivedAmount", label: "unreceived amount" },
+  { key: "childExp", label: "child expenses" },
+  { key: "expectedForRow", label: "expected total" },
+];
+
+function parseProactiveNumericVal_(val) {
+  if (val === undefined || val === null) return NaN;
+  const cleaned = String(val).replace(/[£$€,\s]/g, "").trim();
+  if (!cleaned) return NaN;
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : NaN;
+}
+
+function fmtProactiveGbp_(num) {
+  const abs = Math.abs(num).toLocaleString("en-GB", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return num < 0 ? `-£${abs}` : `£${abs}`;
+}
+
+function evaluateProactiveAcceptedSituationChange_(
+  alert,
+  oldSnap,
+  { isLegacyMatch = false, tolerance = PROACTIVE_REVIVAL_NUMERIC_TOLERANCE } = {}
+) {
+  const safeAlert = alert && typeof alert === "object" ? alert : {};
+  const safeOld = oldSnap && typeof oldSnap === "object" ? oldSnap : {};
+  const changes = [];
+
+  const hasFiguresInSnapshot = PROACTIVE_NUMERIC_REVIVAL_FIELDS.some(({ key }) => {
+    const v = safeOld[key] ?? safeOld.metadata?.[key];
+    return v !== undefined && v !== null && String(v).trim() !== "";
+  });
+
+  if (isLegacyMatch && !hasFiguresInSnapshot) {
+    return {
+      situationChanged: true,
+      changes: ["Previous acknowledgement did not record saved figures"],
+    };
+  }
+
+  for (const { key, label } of PROACTIVE_NUMERIC_REVIVAL_FIELDS) {
+    const newRaw = safeAlert[key] ?? safeAlert.metadata?.[key];
+    const oldRaw = safeOld[key] ?? safeOld.metadata?.[key];
+    if (newRaw === undefined || newRaw === null || oldRaw === undefined || oldRaw === null) continue;
+    const newTrim = String(newRaw).trim();
+    const oldTrim = String(oldRaw).trim();
+    if (!newTrim || !oldTrim) continue;
+
+    const newNum = parseProactiveNumericVal_(newRaw);
+    const oldNum = parseProactiveNumericVal_(oldRaw);
+    if (Number.isFinite(newNum) && Number.isFinite(oldNum)) {
+      if (Math.abs(newNum - oldNum) > tolerance) {
+        changes.push(`${label} changed from ${fmtProactiveGbp_(oldNum)} to ${fmtProactiveGbp_(newNum)}`);
+      }
+    } else if (newTrim !== oldTrim) {
+      changes.push(`${label} changed from ${oldTrim} to ${newTrim}`);
+    }
+  }
+
+  const newDate = String(safeAlert.expectedByDate ?? safeAlert.metadata?.expectedByDate ?? "").trim();
+  const oldDate = String(safeOld.expectedByDate ?? safeOld.metadata?.expectedByDate ?? "").trim();
+  if (newDate && oldDate && newDate !== oldDate) {
+    changes.push(`expected invoice date changed from ${oldDate} to ${newDate}`);
+  }
+
+  return {
+    situationChanged: changes.length > 0,
+    changes,
+  };
+}
+
 function evaluateTimestampNewer_(newTs, oldTs) {
   if (!newTs) return false;
   if (!oldTs) return true;
@@ -945,38 +1026,52 @@ export async function reconcileClientPulseAlerts(
         continue;
       }
 
-      // Case 3: Ignored or accepted alert — check `condition_hash` / AutoLog timestamps
+      // Case 3: Ignored or accepted alert — match triageSweepService.js verbatim
       if (existing.status === "ignored" || existing.status === "accepted" || existing.ignore_reason) {
         let situationChanged = false;
+        let revivalChanges = [];
         const oldPayload = existing.payload && typeof existing.payload === "object" ? existing.payload : {};
+        const isLegacyMatch = Boolean(
+          existing.legacy_fingerprint_hash &&
+          alert?._fingerprint &&
+          existing.legacy_fingerprint_hash !== alert._fingerprint &&
+          existing.legacy_fingerprint_hash === alert?._legacyFingerprint
+        );
 
         if (derived.alertType === "autolog_error" || derived.alertType === "infinite_loop") {
-          const newerTs = evaluateTimestampNewer_(alert.timestamp, oldPayload.timestamp);
-          const higherOcc =
-            alert.occurrenceCount &&
-            oldPayload.occurrenceCount &&
-            Number(alert.occurrenceCount) > Number(oldPayload.occurrenceCount);
-          situationChanged = Boolean(newerTs || higherOcc);
+          if (isLegacyMatch && !oldPayload.timestamp && !oldPayload.occurrenceCount) {
+            situationChanged = true;
+          } else {
+            const newerTs = evaluateTimestampNewer_(alert.timestamp, oldPayload.timestamp);
+            const higherOcc =
+              alert.occurrenceCount &&
+              oldPayload.occurrenceCount &&
+              Number(alert.occurrenceCount) > Number(oldPayload.occurrenceCount);
+            situationChanged = Boolean(newerTs || higherOcc);
+          }
         } else if (derived.category === "info") {
-          situationChanged = evaluateTimestampNewer_(alert.timestamp, oldPayload.timestamp);
-        } else if (
-          existing.handled_condition_hash &&
-          derived.conditionHash &&
-          existing.handled_condition_hash !== derived.conditionHash &&
-          existing.status === "accepted"
-        ) {
-          situationChanged = true;
+          if (isLegacyMatch && !oldPayload.timestamp) {
+            situationChanged = true;
+          } else {
+            situationChanged = evaluateTimestampNewer_(alert.timestamp, oldPayload.timestamp);
+          }
+        } else if (derived.category === "proactive" && existing.status === "accepted") {
+          const evalRes = evaluateProactiveAcceptedSituationChange_(alert, oldPayload, { isLegacyMatch });
+          situationChanged = evalRes.situationChanged;
+          revivalChanges = evalRes.changes;
         }
 
         if (situationChanged) {
           const prevIgnore = existing.ignore_reason
             ? { ignoreReason: existing.ignore_reason, changeReason: "underlying data updated" }
             : existing.previous_ignore_reason;
-          const prevAck = existing.status === "accepted"
+          const rawReason = revivalChanges.length > 0 ? revivalChanges.join("; ") : "Underlying figures changed";
+          const changeReason = rawReason.charAt(0).toUpperCase() + rawReason.slice(1);
+          const prevAck = derived.category === "proactive" && existing.status === "accepted"
             ? {
               acknowledgedAt: existing.actioned_at || existing.last_seen_at || "",
               acknowledgedBy: existing.actioned_by_name || existing.actioned_by_email || "",
-              changeReason: "Underlying condition changed",
+              changeReason,
             }
             : existing.previous_ack_info;
 

@@ -68,11 +68,12 @@ function shouldReplaceBackfillCandidate_(prev, next) {
   const nextSticky = isSticky(next);
   if (nextSticky !== prevSticky) return nextSticky;
 
-  const isAcceptedOrResolved = (x) =>
-    x.status === "auto_resolved" ||
-    x.status === "snoozed_resolved" ||
-    (x.status === "accepted" && !String(x.ignore_reason || "").trim());
-  if (isAcceptedOrResolved(prev) && isAcceptedOrResolved(next)) {
+  const isResolvedStatus = (x) =>
+    x.status === "auto_resolved" || x.status === "snoozed_resolved";
+  if (
+    (prev._isLegacyGenericV1Accepted && isResolvedStatus(next)) ||
+    (next._isLegacyGenericV1Accepted && isResolvedStatus(prev))
+  ) {
     return (Date.parse(next.last_seen_at) || 0) >= (Date.parse(prev.last_seen_at) || 0);
   }
 
@@ -285,6 +286,10 @@ async function run() {
       actioned_by_name: String(snap.actionedByName || snap.ignoredByName || ""),
       action_kind: String(snap.actionKind || ""),
       action_taken: String(snap.actionTaken || ""),
+      _isLegacyGenericV1Accepted:
+        ["invoice", "crm", "expense"].includes(String(row.alert_type || "").trim()) &&
+        pulseStatus === "accepted" &&
+        !String(row.ignore_reason || "").trim(),
     };
 
     const dedupeKey = `${candidate.client_id}|${candidate.alert_type}|${candidate.subject_key}`;
@@ -301,7 +306,9 @@ async function run() {
     }
   }
 
-  const canonicalRows = Array.from(dedupedByKey.values());
+  const canonicalRows = Array.from(dedupedByKey.values()).map(
+    ({ _isLegacyGenericV1Accepted, ...clean }) => clean
+  );
   const byStatus = {};
   for (const r of canonicalRows) {
     byStatus[r.status] = (byStatus[r.status] || 0) + 1;

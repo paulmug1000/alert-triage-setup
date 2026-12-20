@@ -306,12 +306,15 @@ function shouldReplaceCanonicalAlert_(prev, next) {
   const nextSticky = isSticky(next);
   if (nextSticky !== prevSticky) return nextSticky;
 
-  // Un-ignored accepted -> auto_resolved is a normal progression: prefer newer lastSeen
-  const isAcceptedOrResolved = (x) =>
-    x.status === "auto_resolved" ||
-    x.status === "snoozed_resolved" ||
-    (x.status === "accepted" && !x.ignoreReason);
-  if (isAcceptedOrResolved(prev) && isAcceptedOrResolved(next)) {
+  // Only allow newer auto_resolved to override an older orphaned v1 generic
+  // ('invoice'/'crm'/'expense') accepted row; modern/proactive accepted rows
+  // keep priority over auto_resolved per triageSweepService.js:4762.
+  const isResolvedStatus = (x) =>
+    x.status === "auto_resolved" || x.status === "snoozed_resolved";
+  if (
+    (prev.isLegacyGenericV1Accepted && isResolvedStatus(next)) ||
+    (next.isLegacyGenericV1Accepted && isResolvedStatus(prev))
+  ) {
     return (next.lastSeenMs || 0) >= (prev.lastSeenMs || 0);
   }
 

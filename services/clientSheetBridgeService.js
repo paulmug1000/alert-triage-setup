@@ -52,6 +52,7 @@ import {
 } from "./formulaOverrideHelper.js";
 import { isCanonicalCashBlueprintFormula } from "./calcEngine/statementsCalc.js";
 import { colIdxForMonth36 } from "./calcEngine/outgoingsCalc.js";
+import { computePipelineBridge3SlotAdjustedGrids } from "./calcEngine/pureRelationalCalcEngine.js";
 import {
   isEmployeeCommissionExpenseLabel,
   isEmployeeCommissionOutgoingRow,
@@ -7539,7 +7540,7 @@ export async function verifyBridgedClientsParity({
               minDataRowIdx: 3,
               tolerance: 0.5,
             });
-            const cashDiffs = compareHeadlineTabGrid_("Cash", gCashVals, sCashVals, {
+            let cashDiffs = compareHeadlineTabGrid_("Cash", gCashVals, sCashVals, {
               maxRows: 76,
               minColIdx: 1,
               maxCols: 37,
@@ -7547,12 +7548,34 @@ export async function verifyBridgedClientsParity({
               minDataRowIdx: 3,
               tolerance: 0.5,
             });
+            let pipelineBridgeOverflowJobsCount = 0;
+            let pipelineOverflowAdjustedCellsCount = 0;
+            if (mainDashDiffs.length === 0 && cashDiffs.length > 0 && ctx?.clientId) {
+              const overflowAdj = await computePipelineBridge3SlotAdjustedGrids({
+                clientId: ctx.clientId,
+                supaCashGrid: sCashVals,
+              }).catch(() => null);
+              if (overflowAdj?.applied && Array.isArray(overflowAdj.cashValuesGrid)) {
+                pipelineBridgeOverflowJobsCount = overflowAdj.overflowJobsCount;
+                pipelineOverflowAdjustedCellsCount = overflowAdj.adjustedCellsCount;
+                cashDiffs = compareHeadlineTabGrid_("Cash", gCashVals, overflowAdj.cashValuesGrid, {
+                  maxRows: 76,
+                  minColIdx: 1,
+                  maxCols: 37,
+                  headerRowIdx: 0,
+                  minDataRowIdx: 3,
+                  tolerance: 0.5,
+                });
+              }
+            }
 
             return {
               driveMeta,
               gCashVals,
               dashDiffs: mainDashDiffs,
               cashDiffs,
+              pipelineBridgeOverflowJobsCount,
+              pipelineOverflowAdjustedCellsCount,
             };
           };
 
@@ -7634,6 +7657,12 @@ export async function verifyBridgedClientsParity({
             cashMismatchCount: cashDiffs.length,
             totalMismatchCount,
             sampleMismatches: [...dashDiffs.slice(0, 6), ...cashDiffs.slice(0, 6)].slice(0, 10),
+            ...(pair.pipelineBridgeOverflowJobsCount > 0
+              ? {
+                  pipelineBridgeOverflowJobsCount: pair.pipelineBridgeOverflowJobsCount,
+                  pipelineOverflowAdjustedCellsCount: pair.pipelineOverflowAdjustedCellsCount,
+                }
+              : {}),
             error: null,
           };
         } catch (clientErr) {

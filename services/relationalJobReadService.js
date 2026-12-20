@@ -68,6 +68,66 @@ if (typeof window !== "undefined") {
 }
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function resolveRetainerMetaFromSeriesOrTag_(
+  relJob,
+  rawSplitAe,
+  seriesById,
+  { rowRevNum = null, rowDcNum = null } = {}
+) {
+  const series =
+    relJob?.retainer_series_id && seriesById instanceof Map
+      ? seriesById.get(relJob.retainer_series_id) || null
+      : null;
+  const tagMeta = parseVariableRetainerTag(rawSplitAe);
+  if (series) {
+    const sType = String(series.series_type || "").trim().toLowerCase();
+    if (sType === "fixed") {
+      return { isVariableRetainer: false, varRetainerMeta: null, series };
+    }
+    if (sType === "variable") {
+      const baseRev =
+        series.base_revenue !== undefined && series.base_revenue !== null && series.base_revenue !== ""
+          ? Number(series.base_revenue)
+          : (tagMeta?.baseRev ?? 0);
+      const baseDC =
+        series.base_direct_costs !== undefined && series.base_direct_costs !== null && series.base_direct_costs !== ""
+          ? Number(series.base_direct_costs)
+          : (tagMeta?.baseDC ?? 0);
+      const sendDay =
+        series.invoice_send_day !== undefined && series.invoice_send_day !== null && series.invoice_send_day !== ""
+          ? Number(series.invoice_send_day)
+          : (tagMeta?.sendDay ?? 28);
+      const endDate = series.end_date || tagMeta?.endDate || "31-Dec-2050";
+      const noEndDate =
+        series.no_end_date !== undefined && series.no_end_date !== null
+          ? Boolean(series.no_end_date)
+          : Boolean(tagMeta?.noEndDate);
+      const overrideRev = tagMeta
+        ? Boolean(tagMeta.overrideRev)
+        : (rowRevNum !== null && Math.abs(rowRevNum - baseRev) > 0.005);
+      const overrideDc = tagMeta
+        ? Boolean(tagMeta.overrideDc)
+        : (rowDcNum !== null && Math.abs(rowDcNum - baseDC) > 0.005);
+      return {
+        isVariableRetainer: true,
+        varRetainerMeta: {
+          ...(tagMeta || {}),
+          seriesName: series.series_name || tagMeta?.seriesName || "",
+          baseRev,
+          baseDC,
+          sendDay,
+          endDate,
+          noEndDate,
+          overrideRev,
+          overrideDc,
+        },
+        series,
+      };
+    }
+  }
+  return { isVariableRetainer: Boolean(tagMeta), varRetainerMeta: tagMeta, series: null };
+}
 const ALLOWED_LOOKBACK_MONTHS = new Set([3, 6, 12]);
 const SHORT_MONTHS_LC = {
   jan: 0,
@@ -773,16 +833,30 @@ export function buildPortalJobsDirectFromBundle(
     const projectRetainer = getByH(cells, ["project / retainer", "proj / ret"]) || "Project";
     const isRetainer = projectRetainer.toLowerCase().includes("retainer");
     const rawSplitAe = getByH(cells, ["revunevensplit"]) || (cells[30] !== undefined ? String(cells[30]) : "");
-    const varRetainerMeta = isRetainer ? parseVariableRetainerTag(rawSplitAe) : null;
-    const isVariableRetainer = Boolean(isRetainer && varRetainerMeta);
+    const retResolved = isRetainer
+      ? resolveRetainerMetaFromSeriesOrTag_(rec.relJob, rawSplitAe, relLookup?.seriesById, {
+          rowRevNum: parseMoneyLocal_(revenue),
+          rowDcNum: parseMoneyLocal_(directCosts),
+        })
+      : { isVariableRetainer: false, varRetainerMeta: null, series: null };
+    const varRetainerMeta = retResolved.varRetainerMeta;
+    const isVariableRetainer = Boolean(isRetainer && retResolved.isVariableRetainer);
     const isFixedRetainer = isRetainer && !isVariableRetainer;
 
     let nextRowNum = rowNum + 1;
     const childRows = [];
-    const hasIdentityForChildren = Boolean(client) || Boolean(jobName);
+    const hasIdentityForChildren = Boolean(client) || Boolean(jobName) || Boolean(rec.relJob?.id);
     while (hasIdentityForChildren && nextRowNum <= realLastRowNum) {
       const nextRec = rowsByNum.get(nextRowNum);
       if (!nextRec) break;
+      if (rec.relJob?.id && nextRec.relJob?.id) {
+        if (nextRec.relJob.id === rec.relJob.id && nextRec.offset > 0) {
+          childRows.push({ cells: nextRec.cells, rowNum: nextRowNum });
+          nextRowNum++;
+          continue;
+        }
+        break;
+      }
       const nc = nextRec.cells;
       const nextClient = getByH(nc, "client");
       const nextJobName = getByH(nc, ["job name", "job"]);
@@ -1343,9 +1417,12 @@ function buildAssignmentJobsDirectFromBundle_(
 
     if (!passesFilter) continue;
 
-    const vrMeta = parseVariableRetainerTag(getCellRawStr_(cells, 30));
-    const isVarRet = String(getCellRawStr_(cells, 35) || "").toLowerCase().includes("retainer") && Boolean(vrMeta);
     const relJob = rowsByNum?.get(parentRowNum)?.relJob || relLookup?.jobsByTabAndRow?.get(`confirmed:${parentRowNum}`) || null;
+    const retResolvedAsg = String(getCellRawStr_(cells, 35) || "").toLowerCase().includes("retainer")
+      ? resolveRetainerMetaFromSeriesOrTag_(relJob, getCellRawStr_(cells, 30), relLookup?.seriesById)
+      : { isVariableRetainer: false, varRetainerMeta: null };
+    const vrMeta = retResolvedAsg.varRetainerMeta;
+    const isVarRet = retResolvedAsg.isVariableRetainer;
     const extLinks = (relJob?.id && extLinksMap?.byJobId?.[relJob.id]) || extLinksMap?.byTabRow?.[`Confirmed:${parentRowNum}`] || null;
     if (relJob) enrichWorkspaceJobRowsWithRelLookup_(jobRows, relJob, relLookup, parentRowNum);
     if (extLinks && jobRows[0]) jobRows[0].externalSheetLinks = extLinks;
@@ -1583,9 +1660,12 @@ export function buildAllClientJobsDirectFromBundle(
         if (parentCopiedVal === "yes" || parentCopiedVal === "y") continue;
       }
 
-      const vrMeta = parseVariableRetainerTag(getCellRawStr_(cells, 30));
-      const isVarRet = String(getCellRawStr_(cells, 35) || "").toLowerCase().includes("retainer") && Boolean(vrMeta);
       const relJob = rowsByNum?.get(parentRowNum)?.relJob || relLookup?.jobsByTabAndRow?.get(`${currentTab.toLowerCase()}:${parentRowNum}`) || null;
+      const retResolvedTab = String(getCellRawStr_(cells, 35) || "").toLowerCase().includes("retainer")
+        ? resolveRetainerMetaFromSeriesOrTag_(relJob, getCellRawStr_(cells, 30), relLookup?.seriesById)
+        : { isVariableRetainer: false, varRetainerMeta: null };
+      const vrMeta = retResolvedTab.varRetainerMeta;
+      const isVarRet = retResolvedTab.isVariableRetainer;
       const extLinks =
         (relJob?.id && extLinksMap?.byJobId?.[relJob.id]) ||
         extLinksMap?.byTabRow?.[`${currentTab}:${parentRowNum}`] ||
@@ -1772,7 +1852,10 @@ export function buildRetainerJobsDirectFromBundle(relBundle) {
       continue;
     }
     const isRetainer = type.toLowerCase().includes("retainer");
-    if (!isRetainer || !revenue || parseVariableRetainerTag(row[30])) {
+    const retCheckFixed = isRetainer
+      ? resolveRetainerMetaFromSeriesOrTag_(rec.relJob, row[30], relLookup?.seriesById)
+      : { isVariableRetainer: false };
+    if (!isRetainer || !revenue || retCheckFixed.isVariableRetainer) {
       ri++;
       continue;
     }
@@ -1846,8 +1929,16 @@ export function buildRetainerJobsDirectFromBundle(relBundle) {
     const client = String(row[0] || "").trim();
     const jobName = String(row[1] || "").trim();
     const type = String(row[35] || "").trim();
-    const vrMeta = parseVariableRetainerTag(row[30]);
-    if (!client || !type.toLowerCase().includes("retainer") || !vrMeta) {
+    const rowRevNum = parseFloat(String(row[32] || "").replace(/[£$€,\s]/g, ""));
+    const rowDcNum = parseFloat(String(row[33] || "").replace(/[£$€,\s]/g, ""));
+    const retResolvedVr = type.toLowerCase().includes("retainer")
+      ? resolveRetainerMetaFromSeriesOrTag_(rec.relJob, row[30], relLookup?.seriesById, {
+          rowRevNum: Number.isFinite(rowRevNum) ? rowRevNum : null,
+          rowDcNum: Number.isFinite(rowDcNum) ? rowDcNum : null,
+        })
+      : { isVariableRetainer: false, varRetainerMeta: null, series: null };
+    const vrMeta = retResolvedVr.varRetainerMeta;
+    if (!client || !type.toLowerCase().includes("retainer") || !retResolvedVr.isVariableRetainer || !vrMeta) {
       vri++;
       continue;
     }
@@ -1871,13 +1962,16 @@ export function buildRetainerJobsDirectFromBundle(relBundle) {
         break;
       }
     }
-    const seriesName = vrMeta.seriesName || jobName.replace(/\s*-\s*[A-Za-z]{3}\s+\d{4}$/, "").trim() || jobName;
+    const seriesName = retResolvedVr.series?.series_name || vrMeta.seriesName || jobName.replace(/\s*-\s*[A-Za-z]{3}\s+\d{4}$/, "").trim() || jobName;
     const cKey = client.toLowerCase();
     const sKey = seriesName.toLowerCase();
     if (!PROTOTYPE_KEYS.has(cKey) && !PROTOTYPE_KEYS.has(sKey)) {
-      const mapKey = `${cKey}|||${sKey}`;
+      const mapKey = rec.relJob?.retainer_series_id ? `series:${rec.relJob.retainer_series_id}` : `${cKey}|||${sKey}`;
       if (!Object.prototype.hasOwnProperty.call(seriesMap, mapKey)) {
-        seriesMap[mapKey] = { client, seriesName, months: [] };
+        seriesMap[mapKey] = { client, seriesName, series: retResolvedVr.series || null, months: [] };
+      }
+      if (!seriesMap[mapKey].series && retResolvedVr.series) {
+        seriesMap[mapKey].series = retResolvedVr.series;
       }
       seriesMap[mapKey].months.push({
         rowNum: monthRowNum,
@@ -1947,25 +2041,29 @@ export function buildRetainerJobsDirectFromBundle(relBundle) {
       };
     });
 
-    const baseRev = meta.baseRev ?? 0;
-    const baseDC = meta.baseDC ?? 0;
+    const seriesRec = group.series || null;
+    const baseRev = seriesRec?.base_revenue !== undefined && seriesRec?.base_revenue !== null ? Number(seriesRec.base_revenue) : (meta.baseRev ?? 0);
+    const baseDC = seriesRec?.base_direct_costs !== undefined && seriesRec?.base_direct_costs !== null ? Number(seriesRec.base_direct_costs) : (meta.baseDC ?? 0);
+    const resolvedSendDay = seriesRec?.invoice_send_day !== undefined && seriesRec?.invoice_send_day !== null ? Number(seriesRec.invoice_send_day) : (meta.sendDay || 28);
+    const resolvedEndDate = seriesRec?.end_date || meta.endDate || "31-Dec-2050";
+    const resolvedNoEndDate = seriesRec?.no_end_date !== undefined && seriesRec?.no_end_date !== null ? Boolean(seriesRec.no_end_date) : Boolean(meta.noEndDate);
     jobs.push({
-      client: group.client,
-      jobName: group.seriesName,
-      seriesName: group.seriesName,
-      projectCode: String(latest?.cells?.[2] || first?.cells?.[2] || "").trim(),
+      client: seriesRec?.customer_name || group.client,
+      jobName: seriesRec?.series_name || group.seriesName,
+      seriesName: seriesRec?.series_name || group.seriesName,
+      projectCode: String(seriesRec?.project_code || latest?.cells?.[2] || first?.cells?.[2] || "").trim(),
       revenue: `£${Number(baseRev || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
       directCosts: `£${Number(baseDC || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
       baseRevenue: baseRev,
       baseDirectCosts: baseDC,
-      sendDay: meta.sendDay || 28,
-      startDate: first ? getCellRawStr_(first.cells, 37) : "",
-      endDate: meta.endDate || "31-Dec-2050",
-      noEndDate: Boolean(meta.noEndDate),
-      vat: String(latest?.cells?.[34] || first?.cells?.[34] || "Yes").trim(),
+      sendDay: resolvedSendDay,
+      startDate: seriesRec?.start_date || (first ? getCellRawStr_(first.cells, 37) : ""),
+      endDate: resolvedEndDate,
+      noEndDate: resolvedNoEndDate,
+      vat: String(seriesRec?.vat_applicable || latest?.cells?.[34] || first?.cells?.[34] || "Yes").trim(),
       projectRetainer: "Retainer",
-      leadSrc: String(latest?.cells?.[4] || first?.cells?.[4] || "").trim(),
-      prodLine: String(latest?.cells?.[36] || first?.cells?.[36] || "").trim(),
+      leadSrc: String(seriesRec?.lead_source || latest?.cells?.[4] || first?.cells?.[4] || "").trim(),
+      prodLine: String(seriesRec?.product_line || latest?.cells?.[36] || first?.cells?.[36] || "").trim(),
       parentRowNum: first ? first.rowNum : 2,
       ...(firstRelJob ? { jobUuid: firstRelJob.id, retainerSeriesId: firstRelJob.retainer_series_id || null } : {}),
       isCompleted,

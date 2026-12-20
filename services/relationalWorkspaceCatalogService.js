@@ -8,7 +8,6 @@ import {
   canonicalizeInvoiceStatus,
   canonicalizeExpenseStatus,
   stripSheetTextEscape,
-  formatTextForSheetUserEntered,
   isPlaceholderInvoice,
   isPlaceholderExpense,
   parseVariableRetainerTag,
@@ -80,6 +79,10 @@ import {
   isOverridableJobCostingDefaultFormula_,
   recordNonJobFormulaOverrides_,
 } from "./formulaOverrideHelper.js";
+import {
+  applyPureEntityFormulaAwareValue_,
+  executePureJobMutationDirect_,
+} from "./relationalJobWriteEngine.js";
 import {
   applyA1BatchToVirtualGrid_,
   clearSlotNotesInVirtualGrid_,
@@ -1595,7 +1598,7 @@ export async function createJobFromInvoiceDirect({
       .maybeSingle();
     nextSortOrder = (Number(maxSortRow?.sort_order) || 0) + 1;
   } else {
-    const allocatedRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", 1, 2, 50000);
+    const allocatedRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", 1, 2, 500000);
     newRow = allocatedRows[0];
     nextSortOrder = newRow;
   }
@@ -1885,55 +1888,106 @@ export async function markPipelineAlreadyConfirmedDirect({
   const realPRow = parseValidSheetRow_(job.sheet_row_num);
   const rowDelta = realPRow !== null && !Number.isNaN(parsedOrigRow) && parsedOrigRow >= 2 ? realPRow - parsedOrigRow : 0;
 
-  const reconcRes = await reconcileAndPersistJobSlotsDirect_({
+  const reconcRes = await executePureJobMutationDirect_({
     sbCtx,
     supabase,
     tabName: "Pipeline",
     job,
     normalizeKind: null,
     repackSlots: false,
-    mutateProjectedGridFn: async ({ headerRow, formulasGrid, writeCell }) => {
-      const isJC = isJobCostingStyle({ headers: headerRow });
-      let likelihoodColIdx = 39; // AN
-      let copiedColIdx = 107; // DD
-      const lIdx = headerRow.findIndex((h) => {
-        const s = String(h || "").trim().toLowerCase();
-        return s === "% likel." || s === "% likelihood" || s === "% likely" || s === "likelihood";
-      });
-      if (lIdx !== -1) likelihoodColIdx = lIdx;
-      const cIdx = headerRow.findIndex((h) => {
-        const s = String(h || "").trim().toLowerCase();
-        return s.includes("copied") || s.includes("conf?");
-      });
-      if (cIdx !== -1) copiedColIdx = cIdx;
-
-      if (isJC && isJobCostingColJLikelihoodFormula(formulasGrid?.[1]?.[likelihoodColIdx] || job.custom_formulas?.["0:39"])) {
-        writeCell(1, 9, "100%");
-      } else {
-        writeCell(1, likelihoodColIdx, "100%");
-      }
-      writeCell(1, copiedColIdx, "Yes");
+    mutateEntitiesFn: async ({ job: stateJob, isJobCosting }) => {
+      const isJC = Boolean(stateJob.is_job_costing) || Boolean(isJobCosting);
+      const nextScalars = { ...(stateJob.raw_scalars && typeof stateJob.raw_scalars === "object" ? stateJob.raw_scalars : {}) };
+      const nextForms = { ...(stateJob.custom_formulas && typeof stateJob.custom_formulas === "object" ? stateJob.custom_formulas : {}) };
+      const nextFieldForms = { ...(stateJob.field_formulas && typeof stateJob.field_formulas === "object" ? stateJob.field_formulas : {}) };
+      const nextSemForms = stateJob.semantic_formulas && typeof stateJob.semantic_formulas === "object" ? { ...stateJob.semantic_formulas } : {};
+      stateJob.copied_to_confirmed = "Yes";
+      nextScalars["107"] = "Yes";
+      stateJob.likelihood_pct = 1;
+      nextScalars["39"] = 1;
+      stateJob.jc_likelihood_input = null;
+      delete nextScalars["9"];
+      delete nextForms["0:9"];
+      delete nextForms["fg:0:9"];
+      delete nextForms["0:39"];
+      delete nextForms["fg:0:39"];
+      delete nextForms["0:107"];
+      delete nextForms["fg:0:107"];
+      delete nextFieldForms.jc_likelihood_input;
+      delete nextFieldForms.likelihood_pct;
+      delete nextFieldForms.copied_to_confirmed;
+      delete nextSemForms.jc_likelihood_input;
+      delete nextSemForms.likelihood_pct;
+      delete nextSemForms.copied_to_confirmed;
+      stateJob.raw_scalars = nextScalars;
+      stateJob.custom_formulas = nextForms;
+      stateJob.field_formulas = nextFieldForms;
+      stateJob.semantic_formulas = nextSemForms;
 
       if (Array.isArray(updates) && updates.length > 0) {
         const ALLOWED_UPDATE_COLS = new Set(["A", "B", "C", "D", "E", "F", "G", "H", "I", "K", "Q", "R", "T", "V", "AB", "AE", "AG", "AH", "AI", "AJ", "AK", "AL", "AM", "AN", "DD"]);
         const PIPE_TEXT_COLS = new Set(["A", "B", "C", "E", "H", "AB", "AE", "AI", "AJ", "AK"]);
+        const PIPE_FIELD_KEY_TO_COL = {
+          customer_name: "A", customerName: "A", client: "A",
+          job_name: "B", jobName: "B",
+          project_code: "C", projectCode: "C",
+          date_confirmed: "D", dateConfirmed: "D",
+          lead_source: "E", leadSource: "E",
+          uneven_split: "AE", unevenSplit: "AE",
+          revenue: "AG", direct_costs: "AH", directCosts: "AH",
+          vat_applicable: "AI", vatApplicable: "AI", vat: "AI",
+          job_type: "AJ", jobType: "AJ",
+          product_line: "AK", productLine: "AK",
+          start_date: "AL", startDate: "AL",
+          end_date: "AM", endDate: "AM",
+          likelihood_pct: "AN", likelihoodPct: "AN",
+          copied_to_confirmed: "DD", copiedToConfirmed: "DD",
+        };
+        const COL_TO_ENTITY_FIELD = {
+          A: "customer_name", B: "job_name", C: "project_code", D: "date_confirmed",
+          E: "lead_source", F: "jc_start_date", G: "jc_end_date", H: "notes",
+          I: "jc_job_revenue", K: "jc_contractor_costs", Q: "jc_external_costs",
+          R: "recharged_expenses", AE: "uneven_split", AG: "revenue",
+          AH: "direct_costs", AI: "vat_applicable", AJ: "job_type",
+          AK: "product_line", AL: "start_date", AM: "end_date",
+          AN: "likelihood_pct", DD: "copied_to_confirmed",
+        };
         for (const u of updates) {
-          const match = String(u?.cellRef || "").trim().toUpperCase().match(/^([A-Z]{1,2})(\d{1,4})$/);
+          if (u?.value === undefined) continue;
+          const match = String(u?.cellRef || "").trim().toUpperCase().match(/^([A-Z]{1,2})(\d{1,7})$/);
+          const mappedCol = !match && u?.fieldKey ? (PIPE_FIELD_KEY_TO_COL[String(u.fieldKey).trim()] || "") : "";
           const shiftedMatchRow = match ? parseInt(match[2], 10) + rowDelta : NaN;
-          const isTargetParentUpdate = realPRow !== null ? shiftedMatchRow === realPRow : (Number.isNaN(parsedOrigRow) || parseInt(match?.[2] || "", 10) === parsedOrigRow);
-          if (match && ALLOWED_UPDATE_COLS.has(match[1]) && isTargetParentUpdate && u.value !== undefined) {
-            let targetCol = match[1];
-            if (isJC) {
-              if (targetCol === "AL") targetCol = "F";
-              else if (targetCol === "AM") targetCol = "G";
-              else if (targetCol === "AG") targetCol = "I";
-              else if (targetCol === "AH") targetCol = "K";
-            }
-            const colIdx = colLetterToNum(targetCol) - 1;
-            const safeVal = typeof u.value === "number"
-              ? (PIPE_TEXT_COLS.has(targetCol) ? formatTextForSheetUserEntered(u.value) : u.value)
-              : (PIPE_TEXT_COLS.has(targetCol) ? formatTextForSheetUserEntered(String(u.value)) : sanitizeFormulaInput(String(u.value)));
-            writeCell(1, colIdx, safeVal);
+          const isTargetParentUpdate = mappedCol
+            ? true
+            : (realPRow !== null ? shiftedMatchRow === realPRow : (Number.isNaN(parsedOrigRow) || parseInt(match?.[2] || "", 10) === parsedOrigRow));
+          const rawCol = match ? match[1] : mappedCol;
+          if (!rawCol || !ALLOWED_UPDATE_COLS.has(rawCol) || !isTargetParentUpdate) continue;
+          let targetCol = rawCol;
+          if (isJC) {
+            if (targetCol === "AL") targetCol = "F";
+            else if (targetCol === "AM") targetCol = "G";
+            else if (targetCol === "AG") targetCol = "I";
+            else if (targetCol === "AH") targetCol = "K";
+          }
+          const colIdx = colLetterToNum(targetCol) - 1;
+          const safeVal = typeof u.value === "number"
+            ? (PIPE_TEXT_COLS.has(targetCol) ? String(u.value) : u.value)
+            : sanitizeFormulaInput(stripSheetTextEscape(String(u.value)));
+          const fName = COL_TO_ENTITY_FIELD[targetCol] || "";
+          if (fName) {
+            applyPureEntityFormulaAwareValue_({
+              entityKind: "job",
+              entity: stateJob,
+              fieldName: fName,
+              coordKey: String(colIdx),
+              rawInput: safeVal,
+              parsedValue: safeVal,
+              tabName: "Pipeline",
+              isJobCosting: isJC,
+              parentRow1: realPRow ?? 2,
+            });
+          } else {
+            stateJob.raw_scalars = { ...(stateJob.raw_scalars || {}), [String(colIdx)]: safeVal };
           }
         }
       }
@@ -1959,9 +2013,10 @@ export async function markPipelineAlreadyConfirmedDirect({
     if (Array.isArray(updates) && updates.length > 0 && resolvedPipeFieldLocks) {
       const lockedFieldValues = {};
       for (const u of updates) {
-        const match = String(u?.cellRef || "").trim().toUpperCase().match(/^([A-Z]{1,2})(\d{1,4})$/);
-        if (!match || u.value === undefined) continue;
-        const fk = resolveCrmFieldKeyForCol("Pipeline", match[1]);
+        const match = String(u?.cellRef || "").trim().toUpperCase().match(/^([A-Z]{1,2})(\d{1,7})$/);
+        const colKey = match ? match[1] : "";
+        if ((!match && !u?.fieldKey) || u.value === undefined) continue;
+        const fk = colKey ? resolveCrmFieldKeyForCol("Pipeline", colKey) : String(u.fieldKey).trim();
         if (fk && fk !== "other" && fk !== "likelihood" && resolvedPipeFieldLocks[fk] !== false) {
           lockedFieldValues[fk] = u.value;
         }

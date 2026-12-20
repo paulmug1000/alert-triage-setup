@@ -855,12 +855,19 @@ test("S2.5 Pipeline >3 overflow invoices exclude overflow streams from calc roll
   const rollups = computeCalcsRollups({ confirmedVectors: confVectors, pipelineVectors: pipeVectors, tenantKeyInfo, fyCalendar });
 
   // m=6 is 2026-10, m=7 is 2026-11
+  // Decision #1 (Phase 12 Stage 3): all 1:N Pipeline >3 items are included by default across all modes
   assert.equal(rollups[6].pipeline_cash_in, 3500 * 1.2);
   assert.equal(rollups[6].pipeline_output_vat_on_inv_sent, 3500 * 0.2);
-  assert.equal(rollups[7].pipeline_cash_in, 0);
-  assert.equal(rollups[7].pipeline_output_vat_on_inv_sent, 0);
+  assert.equal(rollups[7].pipeline_cash_in, 16000 * 1.2);
+  assert.equal(rollups[7].pipeline_output_vat_on_inv_sent, 16000 * 0.2);
   assert.equal(rollups[6].confirmed_cash_in, 3000 * 1.2);
   assert.equal(rollups[7].confirmed_cash_in, 1000 * 1.2);
+
+  // Explicit opt-out (`allowPipelineOverflow: false`) preserves legacy 3-slot Sheet emulation when requested
+  const legacyPipeVectors = computeJobVectors({ jobs, invoices, expenses: [], retainerPeriods: [], tenantKeyInfo, tabType: "pipeline", asOfDate: "2026-10-01", allowPipelineOverflow: false });
+  const legacyRollups = computeCalcsRollups({ confirmedVectors: confVectors, pipelineVectors: legacyPipeVectors, tenantKeyInfo, fyCalendar });
+  assert.equal(legacyRollups[7].pipeline_cash_in, 0);
+  assert.equal(legacyRollups[7].pipeline_output_vat_on_inv_sent, 0);
 });
 
 test("S2.6 cross-job peer inv_ref resolves intra-job semantic formulas in the target peer job scope", async () => {

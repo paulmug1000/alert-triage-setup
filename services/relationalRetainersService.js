@@ -1016,13 +1016,24 @@ async function loadConfirmedRetainerContextDirect_(
     resolveStage2WriteMode_(sbCtx) === "pure_entity"
       ? loadRetainerEntityTabMeta_(supabase, sbCtx, "Confirmed", { isJcHint: Boolean(job.is_job_costing) })
       : getLiveClientTabGrid_(sbCtx, "Confirmed"),
-    supabase
-      .from("pulse_sheet_bridge_layout_map")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("tab_name", "Confirmed")
-      .or(`entity_id.eq.${job.id},parent_entity_id.eq.${job.id}`)
-      .limit(5000),
+    (async () => {
+      const rows = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase
+          .from("pulse_sheet_bridge_layout_map")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .eq("tab_name", "Confirmed")
+          .or(`entity_id.eq.${job.id},parent_entity_id.eq.${job.id}`)
+          .order("id", { ascending: true })
+          .range(from, from + 999);
+        if (error) return { data: [], error };
+        if (!data || data.length === 0) break;
+        rows.push(...data);
+        if (data.length < 1000) break;
+      }
+      return { data: rows, error: null };
+    })(),
   ]);
 
   if (invRes.error) throw new Error(`Failed loading retainer invoices for ${job.id}: ${invRes.error.message}`);
@@ -3951,7 +3962,7 @@ export async function createFixedRetainerJobDirect({
   });
 
   const rowsToCreate = plan?.rowsToCreate || 0;
-  const allocatedRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", 1 + rowsToCreate, 2, 50000);
+  const allocatedRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", 1 + rowsToCreate, 2, 500000);
   const newParentRowNum = allocatedRows[0];
 
   const todayFormatted = toSheetDateFormat(dateConfirmed || new Date());
@@ -4643,14 +4654,14 @@ export async function applyRetainerSplitInvoiceDirect({
   if (!clientSheetId || difference === undefined) {
     return { handled: false };
   }
-  if (parsedMissingRow !== null && (Number.isNaN(parsedMissingRow) || parsedMissingRow < 2 || parsedMissingRow > 5000)) {
+  if (parsedMissingRow !== null && (Number.isNaN(parsedMissingRow) || parsedMissingRow < 2 || parsedMissingRow > 1000000)) {
     return { handled: true, success: false, statusCode: 400, error: "Invalid missingRowNum parameter." };
   }
   if (!jobUuid && !retainerSeriesId && !retainerPeriodId && (!jobName || !parentRowNum || !parsedMissingRow)) {
     return { handled: false };
   }
   const parsedExistingRow = existingConfirmedRow ? parseInt(existingConfirmedRow, 10) : null;
-  if (existingConfirmedRow && (Number.isNaN(parsedExistingRow) || parsedExistingRow < 2 || parsedExistingRow > 5000)) {
+  if (existingConfirmedRow && (Number.isNaN(parsedExistingRow) || parsedExistingRow < 2 || parsedExistingRow > 1000000)) {
     return { handled: true, success: false, statusCode: 400, error: "Invalid existingConfirmedRow" };
   }
 
@@ -4900,7 +4911,7 @@ export async function applyRetainerSplitInvoiceDirect({
   const monthStartStr = retMod.retFmtDate(monthStart);
   const monthEndStr = retMod.retFmtDate(monthEnd);
   const vatYesNo = (parseFloat(vatAmount) || 0) > 0 ? "Yes" : "No";
-  const allocatedRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", 1, 2, 50000);
+  const allocatedRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", 1, 2, 500000);
   const newRowNum = allocatedRows[0];
 
   const vGrid = [ctx.headerRow];
@@ -5557,7 +5568,7 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
     Math.ceil(initInvs.length / 3) - 1,
     Math.ceil(targetExpWriteList.length / 3) - 1
   );
-  const allocatedRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", monthEntries.length + overflowCount, 2, 50000);
+  const allocatedRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", monthEntries.length + overflowCount, 2, 500000);
 
   const seriesId = await syncVariableRetainerSeriesRecordDirect_(supabase, sbCtx, {
     customerName: clientSafe,
@@ -6259,7 +6270,7 @@ export async function updateVariableRetainerBaseDirect({
 
     if (targetLastVal > lastKeptVal) {
       const toGrow = targetLastVal - lastKeptVal;
-      const allocatedGrowRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", toGrow, 2, 50000);
+      const allocatedGrowRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", toGrow, 2, 500000);
       const aeTagNew = formatVariableRetainerTag({
         seriesName: targetSeries.seriesName,
         baseRev: newBaseRev,
@@ -7632,7 +7643,7 @@ export async function saveVariableRetainerSeriesDirect({
     const lastKeptVal = lastKept.m.mMonthVal;
     if (targetLastVal > lastKeptVal) {
       const toGrow = targetLastVal - lastKeptVal;
-      const allocatedGrowRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", toGrow, 2, 5000);
+      const allocatedGrowRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", toGrow, 2, 500000);
       const aeTagNew = formatVariableRetainerTag({
         seriesName: newSeriesName,
         baseRev: newBaseRev,

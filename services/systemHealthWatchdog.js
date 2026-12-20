@@ -1984,6 +1984,128 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     });
   }
 
+  const phase12Stage3JobsFkIssues = [];
+  const pipelineBridgeOverflowSummary = [];
+  try {
+    const fetchAllPaged_ = async (table, cols) => {
+      const out = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await client
+          .from(table)
+          .select(cols)
+          .order("id", { ascending: true })
+          .range(from, from + 999);
+        if (error) throw error;
+        if (!data || data.length === 0) break;
+        out.push(...data);
+        if (data.length < 1000) break;
+      }
+      return out;
+    };
+    const [allJobs, allSeries, allInvs, allExps, allPeriods] = await Promise.all([
+      fetchAllPaged_("pulse_jobs", "id, client_id, tab_type, retainer_series_id, likelihood_pct, copied_to_confirmed, job_name, customer_name"),
+      fetchAllPaged_("pulse_retainer_series", "id, client_id"),
+      fetchAllPaged_("pulse_job_invoices", "id, client_id, job_id"),
+      fetchAllPaged_("pulse_job_expenses", "id, client_id, job_id"),
+      fetchAllPaged_("pulse_retainer_periods", "id, client_id, job_id, retainer_series_id"),
+    ]);
+    const activeById = new Map(activeClients.map((c) => [c.id, c]));
+    const jobIdsByClient = new Map();
+    const seriesIdsByClient = new Map();
+    for (const j of allJobs) {
+      if (!activeById.has(j.client_id)) continue;
+      if (!jobIdsByClient.has(j.client_id)) jobIdsByClient.set(j.client_id, new Set());
+      jobIdsByClient.get(j.client_id).add(j.id);
+    }
+    for (const s of allSeries) {
+      if (!activeById.has(s.client_id)) continue;
+      if (!seriesIdsByClient.has(s.client_id)) seriesIdsByClient.set(s.client_id, new Set());
+      seriesIdsByClient.get(s.client_id).add(s.id);
+    }
+    const fkByClient = new Map();
+    const ensureFk_ = (cid) => {
+      const cName = activeById.get(cid)?.client_name || cid;
+      if (!fkByClient.has(cid)) {
+        fkByClient.set(cid, {
+          clientName: cName,
+          orphanInvoiceJobFkCount: 0,
+          orphanExpenseJobFkCount: 0,
+          orphanPeriodJobFkCount: 0,
+          brokenRetainerSeriesFkCount: 0,
+        });
+      }
+      return fkByClient.get(cid);
+    };
+    const invCountByJob = new Map();
+    for (const inv of allInvs) {
+      if (!activeById.has(inv.client_id)) continue;
+      if (!inv.job_id || !jobIdsByClient.get(inv.client_id)?.has(inv.job_id)) {
+        ensureFk_(inv.client_id).orphanInvoiceJobFkCount++;
+      } else {
+        invCountByJob.set(inv.job_id, (invCountByJob.get(inv.job_id) || 0) + 1);
+      }
+    }
+    const expCountByJob = new Map();
+    for (const exp of allExps) {
+      if (!activeById.has(exp.client_id)) continue;
+      if (!exp.job_id || !jobIdsByClient.get(exp.client_id)?.has(exp.job_id)) {
+        ensureFk_(exp.client_id).orphanExpenseJobFkCount++;
+      } else {
+        expCountByJob.set(exp.job_id, (expCountByJob.get(exp.job_id) || 0) + 1);
+      }
+    }
+    for (const p of allPeriods) {
+      if (!activeById.has(p.client_id)) continue;
+      if (!p.job_id || !jobIdsByClient.get(p.client_id)?.has(p.job_id)) {
+        ensureFk_(p.client_id).orphanPeriodJobFkCount++;
+      }
+      if (p.retainer_series_id && !seriesIdsByClient.get(p.client_id)?.has(p.retainer_series_id)) {
+        ensureFk_(p.client_id).brokenRetainerSeriesFkCount++;
+      }
+    }
+    const overflowByClient = new Map();
+    for (const j of allJobs) {
+      const cl = activeById.get(j.client_id);
+      if (!cl) continue;
+      if (j.retainer_series_id && !seriesIdsByClient.get(j.client_id)?.has(j.retainer_series_id)) {
+        ensureFk_(j.client_id).brokenRetainerSeriesFkCount++;
+      }
+      const isLiveBridge = String(cl.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === "live";
+      if (
+        isLiveBridge &&
+        String(j.tab_type || "").toLowerCase() === "pipeline" &&
+        String(j.copied_to_confirmed || "").trim().toLowerCase() !== "yes" &&
+        (Number(j.likelihood_pct) || 0) > 0
+      ) {
+        const ic = invCountByJob.get(j.id) || 0;
+        const ec = expCountByJob.get(j.id) || 0;
+        if (ic > 3 || ec > 3) {
+          if (!overflowByClient.has(cl.client_name)) overflowByClient.set(cl.client_name, { clientName: cl.client_name, overflowJobCount: 0, jobs: [] });
+          const oRec = overflowByClient.get(cl.client_name);
+          oRec.overflowJobCount++;
+          if (oRec.jobs.length < 5) oRec.jobs.push({ jobId: j.id, jobName: j.job_name || "", invoiceCount: ic, expenseCount: ec });
+        }
+      }
+    }
+    for (const rec of fkByClient.values()) {
+      const tot =
+        rec.orphanInvoiceJobFkCount +
+        rec.orphanExpenseJobFkCount +
+        rec.orphanPeriodJobFkCount +
+        rec.brokenRetainerSeriesFkCount;
+      if (tot > 0) phase12Stage3JobsFkIssues.push(rec);
+    }
+    for (const rec of overflowByClient.values()) {
+      pipelineBridgeOverflowSummary.push(rec);
+    }
+  } catch (p12s3Err) {
+    telemetryErrors.push({
+      clientName: "ALL",
+      check: "phase12_stage3_jobs_fk_integrity",
+      error: String(p12s3Err?.message || p12s3Err).slice(0, 200),
+    });
+  }
+
   const nextValue = {
     checkedAt: new Date().toISOString(),
     clientsEvaluated: activeClients.length,
@@ -2001,6 +2123,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     pulseAlertsIntegrityIssues,
     phase12Stage2Schema,
     phase12Stage2IntegrityIssues,
+    phase12Stage3JobsFkIssues,
+    pipelineBridgeOverflowSummary,
     stuckRepackClients,
     telemetryErrors,
   };
@@ -3124,6 +3248,33 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
           const parts = [];
           if (Number(p.corruptMetaCount) > 0) parts.push(`corruptMeta=${p.corruptMetaCount}`);
           if (Number(p.unmigratedCashMonthsCount) > 0) parts.push(`unmigratedCashMonths=${p.unmigratedCashMonthsCount}`);
+          return `${p.clientName}: ${parts.join(", ")}`;
+        })
+        .join("; "),
+    });
+  }
+
+  // 22. Phase 12 Stage 3 jobs & retainers relational FK integrity
+  const p12s3Issues = (
+    Array.isArray(integrityTelemetry?.phase12Stage3JobsFkIssues)
+      ? integrityTelemetry.phase12Stage3JobsFkIssues
+      : []
+  ).filter((p) => p?.clientName && !isTestWatchdogClient_(p.clientName));
+  if (p12s3Issues.length > 0) {
+    issues.push({
+      id: "phase12_stage3_jobs_fk_integrity",
+      severity: "critical",
+      immediateEmail: true,
+      needsEmail: true,
+      title: "Jobs and retainers relational foreign key mismatch",
+      detail: p12s3Issues
+        .slice(0, 5)
+        .map((p) => {
+          const parts = [];
+          if (Number(p.orphanInvoiceJobFkCount) > 0) parts.push(`orphanInv=${p.orphanInvoiceJobFkCount}`);
+          if (Number(p.orphanExpenseJobFkCount) > 0) parts.push(`orphanExp=${p.orphanExpenseJobFkCount}`);
+          if (Number(p.orphanPeriodJobFkCount) > 0) parts.push(`orphanPeriod=${p.orphanPeriodJobFkCount}`);
+          if (Number(p.brokenRetainerSeriesFkCount) > 0) parts.push(`brokenSeries=${p.brokenRetainerSeriesFkCount}`);
           return `${p.clientName}: ${parts.join(", ")}`;
         })
         .join("; "),

@@ -1445,14 +1445,62 @@ function isProtectedJobColumn_(tabName, colIdx0) {
   );
 }
 
-function resolveValidatedJobEditCoord_(tabName, { cellRef, colLetter, rowNum, fallbackRowNum, allowNullRow = false } = {}) {
+const SEMANTIC_JOB_FIELD_TO_COL = Object.freeze({
+  customer_name: "A",
+  customerName: "A",
+  client: "A",
+  job_name: "B",
+  jobName: "B",
+  project_code: "C",
+  projectCode: "C",
+  date_confirmed: "D",
+  dateConfirmed: "D",
+  lead_source: "E",
+  leadSource: "E",
+  uneven_split: "AE",
+  unevenSplit: "AE",
+  revenue: "AG",
+  direct_costs: "AH",
+  directCosts: "AH",
+  recharged_expenses: "R",
+  rechargedExpenses: "R",
+  vat_applicable: "AI",
+  vatApplicable: "AI",
+  vat: "AI",
+  job_type: "AJ",
+  jobType: "AJ",
+  projectRetainer: "AJ",
+  product_line: "AK",
+  productLine: "AK",
+  start_date: "AL",
+  startDate: "AL",
+  end_date: "AM",
+  endDate: "AM",
+  likelihood_pct: "AN",
+  likelihoodPct: "AN",
+  likelihood: "AN",
+  copied_to_confirmed: "DD",
+  copiedToConfirmed: "DD",
+});
+
+function resolveValidatedJobEditCoord_(tabName, { cellRef, colLetter, fieldKey, rowNum, fallbackRowNum, allowNullRow = false } = {}) {
   let colLetters = "";
   let resolvedRowNum = NaN;
 
   const hasCellRef = cellRef !== undefined && cellRef !== null && String(cellRef).trim() !== "";
+  if (!hasCellRef && (!colLetter || !String(colLetter).trim()) && fieldKey) {
+    const cleanFk = String(fieldKey).trim();
+    const mapped = Object.prototype.hasOwnProperty.call(SEMANTIC_JOB_FIELD_TO_COL, cleanFk)
+      ? SEMANTIC_JOB_FIELD_TO_COL[cleanFk]
+      : "";
+    if (!mapped) {
+      return { ok: false, error: `Unsupported job fieldKey: ${cleanFk}` };
+    }
+    colLetter = mapped;
+  }
   if (hasCellRef) {
     const cleanCellRef = String(cellRef).trim().toUpperCase();
-    if (!/^[A-Z]{1,2}\d{1,4}$/.test(cleanCellRef)) {
+    if (!/^[A-Z]{1,2}\d{1,7}$/.test(cleanCellRef)) {
       return { ok: false, error: `Invalid cell reference: ${cleanCellRef}` };
     }
     colLetters = cleanCellRef.replace(/[0-9]/g, "");
@@ -1481,8 +1529,8 @@ function resolveValidatedJobEditCoord_(tabName, { cellRef, colLetter, rowNum, fa
   const isNullAllowed = allowNullRow && !hasCellRef && !Number.isInteger(resolvedRowNum);
   if (isNullAllowed) {
     resolvedRowNum = null;
-  } else if (!Number.isInteger(resolvedRowNum) || resolvedRowNum < 2 || resolvedRowNum > 5000) {
-    return { ok: false, error: "Row number must be between 2 and 5000." };
+  } else if (!Number.isInteger(resolvedRowNum) || resolvedRowNum < 2 || resolvedRowNum > 1000000) {
+    return { ok: false, error: "Row number must be between 2 and 1000000." };
   }
 
   const colIdx0 = colLetters.split("").reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
@@ -1499,7 +1547,23 @@ function resolveValidatedJobEditCoord_(tabName, { cellRef, colLetter, rowNum, fa
   };
 }
 
-async function isClientUnevenSplitEnabled_(sheets, sheetIdClean) {
+async function isClientUnevenSplitEnabled_(sheets, sheetIdClean, { clientName = "", clientId = "" } = {}) {
+  try {
+    const sbCtx = await resolveSupabaseSheetContext({
+      spreadsheetId: sheetIdClean,
+      clientName,
+    }).catch(() => null);
+    const resolvedClientId = clientId || sbCtx?.clientId || "";
+    if (resolvedClientId) {
+      const tki = await loadTenantKeyInfo(resolvedClientId).catch(() => null);
+      if (tki && tki.uneven_split !== undefined && tki.uneven_split !== null && String(tki.uneven_split).trim() !== "") {
+        return String(tki.uneven_split).trim().toLowerCase() === "yes";
+      }
+    }
+  } catch {
+    // Fallback to Sheets when Supabase lookup is unavailable
+  }
+  if (!sheets) return false;
   try {
     const resp = await withRetry(() =>
       sheets.spreadsheets.values.get({
@@ -1594,14 +1658,14 @@ function isColumnLockedByCrmLegacy_(crmLock, tabName, colLetters) {
 }
 
 export async function handleUpdateJobField(req, res, sheets) {
-  const { clientSheetId, tabName, cellRef, value, colLetter, rowNum, fieldName, endClientName, jobName, jobUuid, rowOffset } = req.body;
-  if (!clientSheetId || !tabName || (!cellRef && !colLetter)) {
+  const { clientSheetId, tabName, cellRef, value, colLetter, fieldKey, rowNum, fieldName, endClientName, jobName, jobUuid, rowOffset } = req.body;
+  if (!clientSheetId || !tabName || (!cellRef && !colLetter && !fieldKey)) {
     return res.status(400).json({ success: false, error: "Missing required fields" });
   }
   if (tabName !== "Confirmed" && tabName !== "Pipeline") {
     return res.status(400).json({ success: false, error: "Invalid tabName. Must be Confirmed or Pipeline." });
   }
-  const coord = resolveValidatedJobEditCoord_(tabName, { cellRef, colLetter, rowNum, allowNullRow: Boolean(jobUuid) });
+  const coord = resolveValidatedJobEditCoord_(tabName, { cellRef, colLetter, fieldKey, rowNum, allowNullRow: Boolean(jobUuid) });
   if (!coord.ok) {
     return res.status(400).json({ success: false, error: coord.error });
   }
@@ -2145,8 +2209,8 @@ export async function handleUpdateJobFields(req, res, sheets) {
   let targetRowNum = null;
   if (rowNum !== undefined && rowNum !== null && String(rowNum).trim() !== "") {
     targetRowNum = parseInt(String(rowNum), 10);
-    if (!Number.isInteger(targetRowNum) || targetRowNum < 2 || targetRowNum > 5000) {
-      return res.status(400).json({ success: false, error: "Invalid rowNum parameter (must be between 2 and 5000)." });
+    if (!Number.isInteger(targetRowNum) || targetRowNum < 2 || targetRowNum > 1000000) {
+      return res.status(400).json({ success: false, error: "Invalid rowNum parameter (must be between 2 and 1000000)." });
     }
   }
 
@@ -2155,6 +2219,7 @@ export async function handleUpdateJobFields(req, res, sheets) {
     const coord = resolveValidatedJobEditCoord_(tabName, {
       cellRef: u?.cellRef,
       colLetter: u?.colLetter,
+      fieldKey: u?.fieldKey,
       rowNum: u?.rowNum,
       fallbackRowNum: targetRowNum,
       allowNullRow: Boolean(jobUuid),
@@ -2167,7 +2232,12 @@ export async function handleUpdateJobFields(req, res, sheets) {
     if (Number.isInteger(uParsedOff) && uParsedOff >= 0) {
       coord.rowOffset = uParsedOff;
     }
-    normalizedUpdates.push({ ...u, _coord: coord });
+    normalizedUpdates.push({
+      ...u,
+      colLetter: coord.colLetters,
+      ...(coord.rowNum !== null ? { rowNum: coord.rowNum, cellRef: coord.cellRef } : {}),
+      _coord: coord,
+    });
   }
 
   try {
@@ -4568,7 +4638,7 @@ export async function handleAddNewJob(req, res, sheets) {
 export async function handleMarkPipelineCopied(req, res, sheets) {
   const { clientSheetId: pipeClientSheetId, pipelineRow, jobUuid } = req.body;
   let parsedPipeRow = parseInt(pipelineRow, 10);
-  if (!pipeClientSheetId || (!jobUuid && (!pipelineRow || isNaN(parsedPipeRow) || parsedPipeRow < 2 || parsedPipeRow > 5000))) {
+  if (!pipeClientSheetId || (!jobUuid && (!pipelineRow || isNaN(parsedPipeRow) || parsedPipeRow < 2 || parsedPipeRow > 1000000))) {
     return res.status(400).json({ success: false, error: "Missing or invalid clientSheetId or pipelineRow" });
   }
 
@@ -4586,7 +4656,7 @@ export async function handleMarkPipelineCopied(req, res, sheets) {
         parsedPipeRow = anchor.parentRowNum;
       }
     }
-    if (!jobUuid && (!parsedPipeRow || isNaN(parsedPipeRow) || parsedPipeRow < 2 || parsedPipeRow > 5000)) {
+    if (!jobUuid && (!parsedPipeRow || isNaN(parsedPipeRow) || parsedPipeRow < 2 || parsedPipeRow > 1000000)) {
       return res.status(400).json({ success: false, error: "Missing or invalid clientSheetId or pipelineRow" });
     }
 
@@ -4603,7 +4673,7 @@ export async function handleMarkPipelineCopied(req, res, sheets) {
       await invalidatePmaClientCache(sheetIdClean, null, ["jobs", "retainers", "cash"]);
       return res.status(200).json({ success: true });
     }
-    if (Number.isNaN(parsedPipeRow) || parsedPipeRow < 2 || parsedPipeRow > 5000) {
+    if (Number.isNaN(parsedPipeRow) || parsedPipeRow < 2 || parsedPipeRow > 1000000) {
       return res.status(404).json({ success: false, error: "Pipeline job not found." });
     }
 

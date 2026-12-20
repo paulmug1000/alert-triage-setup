@@ -1564,6 +1564,20 @@ export async function executePureJobMutationDirect_({
   if (mutRes?.shortCircuitResult) return mutRes.shortCircuitResult;
 
   const nextState = mutRes?.state || state;
+  if (
+    mutRes?.unlinkExternalRevenue ||
+    mutRes?.formulaOverridesToAdd ||
+    typeof mutRes?.matchContractorToBills === "boolean" ||
+    mutRes?.explicitColKWritten
+  ) {
+    nextState.job.extra_fields = mergePreservedJobExtraFieldsLocal_(job.extra_fields, nextState.job.extra_fields, {
+      unlinkExternalRevenue: Boolean(mutRes?.unlinkExternalRevenue),
+      formulaOverridesToAdd: mutRes?.formulaOverridesToAdd || null,
+      matchContractorToBills:
+        typeof mutRes?.matchContractorToBills === "boolean" ? mutRes.matchContractorToBills : undefined,
+      explicitColKWritten: Boolean(mutRes?.explicitColKWritten),
+    });
+  }
   const realParentRow = parseValidSheetRow_(nextState.job?.sheet_row_num) ?? 2;
 
   const evalOut = syncAndEvaluatePureJobFormulas_({

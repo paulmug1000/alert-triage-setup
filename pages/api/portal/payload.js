@@ -117,6 +117,9 @@ export default async function handler(req, res) {
       }
     }
 
+    const isSysAdmin = Boolean(
+      !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin")
+    );
     const safePayload = redactPortalPayloadForUser(result.data, sessionUser);
     const safePerformanceData = bundledPerformanceData
       ? redactPortalPerformanceForUser(bundledPerformanceData, sessionUser)
@@ -130,6 +133,7 @@ export default async function handler(req, res) {
       fromRedis: result.fromRedis,
       staleRevalidating: result.staleRevalidating,
       payload: safePayload && auth.clientId ? { ...safePayload, clientId: auth.clientId } : safePayload,
+      ...(isSysAdmin ? { meta: { sheetBridgeMode: result.sheetBridgeMode || auth.sheetBridgeMode || "live" } } : {}),
       ...(safePerformanceData
         ? {
             performanceData: auth.clientId

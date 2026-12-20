@@ -426,10 +426,10 @@ export default function DirectCostsEditModal({
           targetJobClient: targetJob.client,
           targetJobName: targetJob.jobName,
           ...(targetJob?.jobUuid ? { targetJobUuid: targetJob.jobUuid } : {}),
-          targetRowNum: foundTargetRowNum || targetJobLastRow,
+          ...(foundTargetRowNum || targetJobLastRow ? { targetRowNum: foundTargetRowNum || targetJobLastRow } : {}),
           targetSlotNum: foundTargetSlotNum || 1,
           createNewRow,
-          targetJobLastRow,
+          ...(targetJobLastRow ? { targetJobLastRow } : {}),
           updateTargetBudget,
           newTargetBudget,
           moveAllSiblingTranches,
@@ -650,6 +650,38 @@ export default function DirectCostsEditModal({
             overscrollBehavior: "contain",
           }}
         >
+        {isAdmin &&
+          !viewingDetails &&
+          !movingExpense &&
+          String(effectiveTabName || "").toLowerCase() === "pipeline" &&
+          String(client?.sheetBridgeMode || job?.sheetBridgeMode || "live").toLowerCase() !== "off" &&
+          (() => {
+            const activeExpCount = (job?.rows || []).reduce(
+              (acc, r) =>
+                acc +
+                (r.expenseSlots || []).filter(
+                  (s) => s && (String(s.transactionId || "").trim() || String(s.description || "").trim() || parseFloat(stripCurrency(s.amount)) > 0)
+                ).length,
+              0
+            );
+            if (activeExpCount <= 3) return null;
+            return (
+              <div
+                style={{
+                  marginBottom: "12px",
+                  padding: "8px 12px",
+                  borderRadius: "8px",
+                  background: "#fffbeb",
+                  border: "1px solid #fde68a",
+                  color: "#92400e",
+                  fontSize: "12px",
+                  lineHeight: 1.4,
+                }}
+              >
+                Pulse includes all {activeExpCount} pipeline direct costs in cash flow and VAT. Paired Google Sheets only display the first 3 direct costs per pipeline row.
+              </div>
+            );
+          })()}
         {!viewingDetails && !movingExpense && canViewDetails && (
           <div
             style={{

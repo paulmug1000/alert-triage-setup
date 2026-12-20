@@ -597,10 +597,11 @@ export function computeJobVectors({
   invoices = [],
   expenses = [],
   retainerPeriods = [],
+  retainerSeries = [],
   tenantKeyInfo = {},
   tabType = "confirmed",
   asOfDate = null,
-  allowPipelineOverflow = false,
+  allowPipelineOverflow = true,
 } = {}) {
   const isPipeline = String(tabType || "confirmed").toLowerCase() === "pipeline";
   const todaySerial = asOfDate !== null && asOfDate !== undefined
@@ -622,6 +623,9 @@ export function computeJobVectors({
     invoices,
     expenses,
     retainerPeriods
+  );
+  const seriesById = new Map(
+    (retainerSeries || []).filter((s) => s?.id).map((s) => [s.id, s])
   );
 
   const sortedJobs = [...(jobs || [])]
@@ -772,8 +776,11 @@ export function computeJobVectors({
     const jobPeriods = [...(periodsByJobId.get(job.id) || [])].sort(
       (a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0)
     );
-    const isFixedScheduleRetainer =
-      !isPipeline && isRetainer && !/^\[varret/i.test(String(job.uneven_split || "").trim());
+    const linkedSeries = job.retainer_series_id ? seriesById.get(job.retainer_series_id) : null;
+    const isVariableRetainer = linkedSeries
+      ? String(linkedSeries.series_type || "").toLowerCase() === "variable"
+      : /^\[varret/i.test(String(job.uneven_split || "").trim());
+    const isFixedScheduleRetainer = !isPipeline && isRetainer && !isVariableRetainer;
 
     const periodKeyByOffset = new Map();
     jobPeriods.forEach((p, idx) => {
@@ -796,9 +803,9 @@ export function computeJobVectors({
 
     const isPipelineOverflowItem_ = (row, sortedIdx) => {
       if (!isPipeline) return false;
-      // When bridge_mode = 'off' (allowPipelineOverflow), explicit 1:N Pipeline items stream beyond 3 slots;
-      // otherwise preserve verbatim Google Sheet PipeCalcs 3-slot parent row parity.
-      if (allowPipelineOverflow && !row?.is_placeholder) return false;
+      // Decision #1 (Phase 12 Stage 3): Include all 1:N Pipeline items in Cashflow and VAT
+      // across all modes. Only exclude >3 items if a caller explicitly passes allowPipelineOverflow: false.
+      if (allowPipelineOverflow) return false;
       const hasRo = row.row_offset !== null && row.row_offset !== undefined && row.row_offset !== "";
       if (hasRo) return (Number(row.row_offset) || 0) > 0 || (Number(row.slot_index) || 0) >= 3;
       return sortedIdx >= 3;

@@ -204,7 +204,7 @@ describe("Cat67 — Phase 7–10 Forensic Audit Wave B (Jobs, Portal, Catalog & 
     assert.match(jobsCoreSrc, /_externalLinks/);
     assert.match(jobsCoreSrc, /relinkNotesForJobChange/);
     assert.match(jobsCoreSrc, /NO_END_DATE_SHEET_VALUE/);
-    assert.match(jobsCoreSrc, /allocateSheetRowsAtomic\(sbCtx, tabType, 1 \+ childRowCount, minTabRow, 50000\)/);
+    assert.match(jobsCoreSrc, /allocateSheetRowsAtomic\(sbCtx, tabType, 1 \+ childRowCount, minTabRow, 500000\)/);
     assert.doesNotMatch(jobsCoreSrc, /on this row/i);
 
     const wsJobsSrc = readRel("services/workspacesJobsService.js");

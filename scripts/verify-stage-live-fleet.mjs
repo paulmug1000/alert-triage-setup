@@ -116,7 +116,12 @@ async function run() {
   const [
     { getSupabaseAdmin, fetchAllPagedRows },
     { parseSheetDate },
-    { recalculateClientPureRelational, comparePureRelationalWithStored },
+    {
+      DAG_VECTORS_VERSION,
+      recalculateClientPureRelational,
+      comparePureRelationalWithStored,
+      runPureRelationalCalculation,
+    },
     { detectClientDuplicateJobsAndCrmBurst },
     { verifyClientCashflowInvariants },
   ] = await Promise.all([
@@ -400,10 +405,35 @@ async function run() {
         cachedCalcByClientId.set(c.id, { inputs, result });
         const cmp = comparePureRelationalWithStored({ inputs, result, tolerance: 0.01 });
         if (!cmp.ok) {
-          const first = cmp.diffs[0];
-          bad.push(
-            `${c.client_name}: ${cmp.diffCount} cell drift(s) (first=${first.tab}!R${first.rowNum}@${first.period} exp=${first.expected} act=${first.actual})`
-          );
+          const storedDagV = Number(inputs?._dagState?.domain_vectors?.v) || 0;
+          const overflowJobs = result?.meta?.pipelineBridgeOverflowJobs || [];
+          let verifiedPreCutover3Slot = false;
+          if (storedDagV < DAG_VECTORS_VERSION && overflowJobs.length > 0) {
+            const res3Slot = runPureRelationalCalculation(inputs, {
+              useStoredRollupDate: true,
+              allowPipelineOverflow: false,
+            });
+            const cmp3Slot = comparePureRelationalWithStored({ inputs, result: res3Slot, tolerance: 0.01 });
+            const res1NPass2 = runPureRelationalCalculation(inputs, {
+              useStoredRollupDate: true,
+              allowPipelineOverflow: true,
+            });
+            const deterministic1N =
+              JSON.stringify(result.vatResult?.rows) === JSON.stringify(res1NPass2.vatResult?.rows) &&
+              JSON.stringify(result.cashResult?.rows) === JSON.stringify(res1NPass2.cashResult?.rows);
+            if (cmp3Slot.ok && deterministic1N) {
+              verifiedPreCutover3Slot = true;
+              console.log(
+                `   ℹ️ [L8] ${c.client_name}: pre-cutover stored snapshot (dv.v=${storedDagV}) matches 3-slot baseline (0 drift); ${cmp.diffCount} cell(s) across ${overflowJobs.length} Pipeline >3 job(s) ready for Decision #1 1:N recalculation.`
+              );
+            }
+          }
+          if (!verifiedPreCutover3Slot) {
+            const first = cmp.diffs[0];
+            bad.push(
+              `${c.client_name}: ${cmp.diffCount} cell drift(s) (first=${first.tab}!R${first.rowNum}@${first.period} exp=${first.expected} act=${first.actual})`
+            );
+          }
         }
       } catch (err) {
         bad.push(`${c.client_name}: recalc error: ${err?.message || String(err)}`);

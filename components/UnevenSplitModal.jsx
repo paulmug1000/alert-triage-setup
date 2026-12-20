@@ -116,7 +116,8 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
   lockedMonthsRef.current = lockedMonths;
 
   const baselineRef = useRef("");
-  const lastRowNumRef = useRef(jobRow.rowNum);
+  const currentJobIdentity = jobRow.jobUuid || jobRow.rowNum;
+  const lastJobIdentityRef = useRef(currentJobIdentity);
   const serializeSplitState = (activeFlag, lockedObj) =>
     JSON.stringify({
       isActive: Boolean(activeFlag),
@@ -130,8 +131,8 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
   }
 
   useEffect(() => {
-    if (lastRowNumRef.current !== jobRow.rowNum) {
-      lastRowNumRef.current = jobRow.rowNum;
+    if (lastJobIdentityRef.current !== currentJobIdentity) {
+      lastJobIdentityRef.current = currentJobIdentity;
       const rev = parseFloat(String(jobRow.revenue || "0").replace(/[£$€,\s]/g, "")) || 0;
       const parsed = parseSplitString(jobRow.unevenSplit, months, rev);
       const nextActive = String(jobRow.unevenSplit || "").toLowerCase().startsWith("[split]");
@@ -141,7 +142,7 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
       setServerError("");
       baselineRef.current = serializeSplitState(nextActive, parsed);
     }
-  }, [jobRow.rowNum, jobRow.unevenSplit, months, jobRow.revenue]);
+  }, [currentJobIdentity, jobRow.unevenSplit, months, jobRow.revenue]);
 
   useModalEscape(true, onClose, {
     isSaving: Boolean(saving),
@@ -202,9 +203,7 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
 
       const updates = [
         {
-          colLetter: "AE",
-          rowNum: jobRow.rowNum,
-          cellRef: `AE${jobRow.rowNum}`,
+          fieldKey: "uneven_split",
           fieldName: "Revenue split",
           value: splitStr
         }
@@ -213,18 +212,14 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
       if (jobRow.hasDraftDates) {
         if (jobRow.startDate) {
           updates.push({
-            colLetter: "AL",
-            rowNum: jobRow.rowNum,
-            cellRef: `AL${jobRow.rowNum}`,
+            fieldKey: "start_date",
             fieldName: "Start date",
             value: formatToSheet(jobRow.startDate)
           });
         }
         if (jobRow.endDate) {
           updates.push({
-            colLetter: "AM",
-            rowNum: jobRow.rowNum,
-            cellRef: `AM${jobRow.rowNum}`,
+            fieldKey: "end_date",
             fieldName: "End date",
             value: formatToSheet(jobRow.endDate)
           });
@@ -233,9 +228,7 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
 
       if (jobRow.hasDraftRevenue && jobRow.revenue !== undefined) {
         updates.push({
-          colLetter: "AG",
-          rowNum: jobRow.rowNum,
-          cellRef: `AG${jobRow.rowNum}`,
+          fieldKey: "revenue",
           fieldName: "Revenue",
           value: parseFloat(String(jobRow.revenue).replace(/[£$€,\s]/g, "")) || 0
         });
@@ -253,7 +246,8 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
           clientId: client?.clientId || "",
           clientName: client?.clientName || client?.name || "",
           tabName,
-          rowNum: jobRow.rowNum,
+          ...(jobRow.jobUuid ? { jobUuid: jobRow.jobUuid } : {}),
+          ...(jobRow.rowNum !== undefined && jobRow.rowNum !== null ? { rowNum: jobRow.rowNum } : {}),
           endClientName: jobRow.client,
           jobName: jobRow.jobName,
           isRetainer: isFixedRetainer,

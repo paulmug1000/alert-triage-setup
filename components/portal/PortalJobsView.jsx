@@ -234,6 +234,7 @@ export default function PortalJobsView({
   user = null,
   isAdmin: isAdminProp = false,
   isSysAdmin: isSysAdminProp = false,
+  sheetBridgeMode = "live",
   embedded = false,
   syncUrl = true,
   showKpis = true,
@@ -881,6 +882,53 @@ export default function PortalJobsView({
           }
           return i !== promptInfo.idx;
         });
+        syncEditingJobBaselineRef.current = true;
+        setEditingJob((prev) => (prev ? { ...prev, invoices: updatedInvoices } : prev));
+        setMovingPromptInvoice(null);
+        if (onRefresh) onRefresh();
+        return;
+      }
+
+      if (editingJob?.jobUuid && targetJob?.jobUuid) {
+        const srcTabName = String(editingJob?.type || "Confirmed");
+        const slotNumber = Number(inv.slotNumber || inv.num || (promptInfo.idx ?? 0) + 1);
+        const res = await fetch("/api/portal/assign-job-items", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clientId,
+            clientName,
+            action: "move_slot",
+            itemType: "invoice",
+            tabName: srcTabName,
+            sourceJob: {
+              jobUuid: editingJob.jobUuid,
+              rowNumber: inv.monthRowNumber || editingJob.rowNumber,
+              client: editingJob.client || "",
+              jobName: editingJob.jobName || "",
+            },
+            targetJob: {
+              jobUuid: targetJob.jobUuid,
+              rowNumber: targetJob.rowNumber,
+              lastRowNumber: targetJob.lastRowNumber || targetJob.rowNumber,
+              client: targetJob.client || "",
+              jobName: targetJob.jobName || "",
+            },
+            invoice: {
+              ...inv,
+              invoiceUuid: inv.invoiceUuid || null,
+              rowNumber: inv.monthRowNumber || editingJob.rowNumber,
+              slotNumber,
+            },
+            moveAllSiblingTranches: Boolean(promptInfo.isComposite),
+          }),
+        });
+        const resData = await res.json().catch(() => ({}));
+        if (!res.ok || !resData?.success) {
+          throw new Error(resData?.error || "Failed to move invoice to target job");
+        }
+        targetSaved = true;
+        const updatedInvoices = (editingJob?.invoices || []).filter((_, i) => i !== promptInfo.idx);
         syncEditingJobBaselineRef.current = true;
         setEditingJob((prev) => (prev ? { ...prev, invoices: updatedInvoices } : prev));
         setMovingPromptInvoice(null);
@@ -9635,6 +9683,25 @@ export default function PortalJobsView({
 
                           {(!isPipelineModalJob || pipelineInvoicesExpanded) && (
                             <>
+                              {isSysAdmin &&
+                                isPipelineModalJob &&
+                                String(sheetBridgeMode || "live").toLowerCase() !== "off" &&
+                                (editingJob?.invoices || []).filter((it) => it && !it._deleted && (String(it.ref || "").trim() || parseFloat(String(it.amount || "").replace(/[£$€,\s]/g, "")) > 0)).length > 3 && (
+                                  <div
+                                    style={{
+                                      marginBottom: "8px",
+                                      padding: "7px 10px",
+                                      borderRadius: "6px",
+                                      background: "#fffbeb",
+                                      border: "1px solid #fde68a",
+                                      color: "#92400e",
+                                      fontSize: "11.5px",
+                                      lineHeight: 1.4,
+                                    }}
+                                  >
+                                    Pulse includes all {(editingJob?.invoices || []).filter((it) => it && !it._deleted && (String(it.ref || "").trim() || parseFloat(String(it.amount || "").replace(/[£$€,\s]/g, "")) > 0)).length} pipeline invoices in cash flow and VAT. Paired Google Sheets only display the first 3 invoices per pipeline row.
+                                  </div>
+                                )}
                               {isPipelineModalJob && renderRecurrenceBanner()}
                               {showPipelineAutoInvCard ? (
                                 <div
@@ -11031,6 +11098,25 @@ export default function PortalJobsView({
 
                             {(!isPipelineModalJob || pipelineExpensesExpanded) && (
                               <>
+                                {isSysAdmin &&
+                                  isPipelineModalJob &&
+                                  String(sheetBridgeMode || "live").toLowerCase() !== "off" &&
+                                  (editingJob?.directExpenses || []).filter((it) => it && !it._deleted && (String(it.appId || "").trim() || String(it.desc || "").trim() || parseFloat(String(it.amount || "").replace(/[£$€,\s]/g, "")) > 0)).length > 3 && (
+                                    <div
+                                      style={{
+                                        marginBottom: "8px",
+                                        padding: "7px 10px",
+                                        borderRadius: "6px",
+                                        background: "#fffbeb",
+                                        border: "1px solid #fde68a",
+                                        color: "#92400e",
+                                        fontSize: "11.5px",
+                                        lineHeight: 1.4,
+                                      }}
+                                    >
+                                      Pulse includes all {(editingJob?.directExpenses || []).filter((it) => it && !it._deleted && (String(it.appId || "").trim() || String(it.desc || "").trim() || parseFloat(String(it.amount || "").replace(/[£$€,\s]/g, "")) > 0)).length} pipeline direct costs in cash flow and VAT. Paired Google Sheets only display the first 3 direct costs per pipeline row.
+                                    </div>
+                                  )}
                                 {isPipelineModalJob && renderRecurrenceBanner()}
                                 {showPipelineAutoExpCard ? (
                                   <div

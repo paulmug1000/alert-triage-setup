@@ -1791,6 +1791,7 @@ export async function runParityMonitorWorkerSuite({
     invariantsRep,
     alertsParityRep,
     typedMetaRep,
+    jobsFkRep,
     jobsDbRep,
     inputsDbRep,
     jobsReadRep,
@@ -1861,6 +1862,70 @@ export async function runParityMonitorWorkerSuite({
         }),
       };
     }),
+    runSuiteSafe_("Jobs & retainers FK integrity", suiteFailures, async () => {
+      const sb = getSupabaseAdmin();
+      if (!sb) return { results: [] };
+      const fetchAll_ = async (table, cols) => {
+        const out = [];
+        for (let from = 0; ; from += 1000) {
+          const { data, error } = await sb.from(table).select(cols).order("id", { ascending: true }).range(from, from + 999);
+          if (error) throw error;
+          if (!data || data.length === 0) break;
+          out.push(...data);
+          if (data.length < 1000) break;
+        }
+        return out;
+      };
+      const [{ data: clRows }, allJobs, allSeries, allInvs, allExps, allPeriods] = await Promise.all([
+        sb.from("clients").select("id, client_name, status, metadata").order("client_name", { ascending: true }),
+        fetchAll_("pulse_jobs", "id, client_id, retainer_series_id"),
+        fetchAll_("pulse_retainer_series", "id, client_id"),
+        fetchAll_("pulse_job_invoices", "id, client_id, job_id"),
+        fetchAll_("pulse_job_expenses", "id, client_id, job_id"),
+        fetchAll_("pulse_retainer_periods", "id, client_id, job_id, retainer_series_id"),
+      ]);
+      const act = (clRows || []).filter((c) => Boolean(c?.client_name) && isActiveClientRow(c));
+      const jobIdsByClient = new Map();
+      const seriesIdsByClient = new Map();
+      for (const j of allJobs) {
+        if (!jobIdsByClient.has(j.client_id)) jobIdsByClient.set(j.client_id, new Set());
+        jobIdsByClient.get(j.client_id).add(j.id);
+      }
+      for (const s of allSeries) {
+        if (!seriesIdsByClient.has(s.client_id)) seriesIdsByClient.set(s.client_id, new Set());
+        seriesIdsByClient.get(s.client_id).add(s.id);
+      }
+      const diffsByClient = new Map();
+      const pushDiff_ = (cid, tab, cell, field) => {
+        if (!diffsByClient.has(cid)) diffsByClient.set(cid, []);
+        diffsByClient.get(cid).push({ tab, cell, field, expected: "valid FK", actual: "orphan/missing" });
+      };
+      for (const inv of allInvs) {
+        if (!inv.job_id || !jobIdsByClient.get(inv.client_id)?.has(inv.job_id)) pushDiff_(inv.client_id, "pulse_job_invoices", inv.id, "job_id");
+      }
+      for (const exp of allExps) {
+        if (!exp.job_id || !jobIdsByClient.get(exp.client_id)?.has(exp.job_id)) pushDiff_(exp.client_id, "pulse_job_expenses", exp.id, "job_id");
+      }
+      for (const p of allPeriods) {
+        if (!p.job_id || !jobIdsByClient.get(p.client_id)?.has(p.job_id)) pushDiff_(p.client_id, "pulse_retainer_periods", p.id, "job_id");
+        if (p.retainer_series_id && !seriesIdsByClient.get(p.client_id)?.has(p.retainer_series_id)) pushDiff_(p.client_id, "pulse_retainer_periods", p.id, "retainer_series_id");
+      }
+      for (const j of allJobs) {
+        if (j.retainer_series_id && !seriesIdsByClient.get(j.client_id)?.has(j.retainer_series_id)) pushDiff_(j.client_id, "pulse_jobs", j.id, "retainer_series_id");
+      }
+      return {
+        results: act.map((c) => {
+          const diffs = diffsByClient.get(c.id) || [];
+          return {
+            clientName: c.client_name,
+            matched: diffs.length === 0,
+            mismatchCount: diffs.length,
+            totalMismatchCount: diffs.length,
+            sampleMismatches: diffs.slice(0, 5),
+          };
+        }),
+      };
+    }),
     hasUnretiredClients
       ? runSuiteSafe_("Jobs DB", suiteFailures, () => verifyRelationalJobsParity({ source: "db", onlyActive: true }))
       : noopSuite,
@@ -1915,6 +1980,7 @@ export async function runParityMonitorWorkerSuite({
       invariantsRep,
       alertsParityRep,
       typedMetaRep,
+      jobsFkRep,
       phase7aDiscRep,
     },
   };
@@ -2257,6 +2323,7 @@ async function runFullActiveClientsParityCheck_({
     invariantsRep = { results: [] },
     alertsParityRep = { results: [] },
     typedMetaRep = { results: [] },
+    jobsFkRep = { results: [] },
     phase7aDiscRep = { results: [] },
   } = relReports;
 
@@ -2294,6 +2361,7 @@ async function runFullActiveClientsParityCheck_({
   const invariantsMap = indexSuiteResultsByClient_(invariantsRep);
   const alertsParityMap = indexSuiteResultsByClient_(alertsParityRep);
   const typedMetaMap = indexSuiteResultsByClient_(typedMetaRep);
+  const jobsFkMap = indexSuiteResultsByClient_(jobsFkRep);
   const phase7aDiscMap = indexSuiteResultsByClient_(phase7aDiscRep);
 
   const activeNames = (sheetReport?.results || []).map((r) => r?.clientName).filter(Boolean);
@@ -2508,6 +2576,7 @@ async function runFullActiveClientsParityCheck_({
     const inv = invariantsMap.get(name) || null;
     const aPar = alertsParityMap.get(name) || null;
     const tMeta = typedMetaMap.get(name) || null;
+    const jFk = jobsFkMap.get(name) || null;
     const p7a = phase7aDiscMap.get(name) || null;
 
     const suites = [
@@ -2528,6 +2597,7 @@ async function runFullActiveClientsParityCheck_({
       { label: "Accounting invariants", rec: inv, isRead: false },
       { label: "Relational alerts", rec: aPar, isRead: false },
       { label: "Typed metadata & bank balances", rec: tMeta, isRead: false },
+      { label: "Jobs & retainers FK integrity", rec: jFk, isRead: false },
       { label: "Phase 7A discrepancies", rec: p7a, isRead: false },
     ];
 

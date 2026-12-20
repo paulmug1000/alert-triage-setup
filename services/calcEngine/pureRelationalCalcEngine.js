@@ -275,7 +275,9 @@ const CASH_ROW_LABELS = Object.freeze({
   76: "Closing bank balance",
 });
 
-const DAG_VECTORS_VERSION = 2;
+export const DAG_VECTORS_VERSION = 3;
+const RETAINER_SERIES_SELECT_COLS =
+  "id, client_id, tab_type, series_type, series_key, series_name, base_revenue, base_direct_costs, billing_interval_months, invoice_send_day, start_date, end_date, no_end_date";
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function isBlankMetricCell_(v) {
@@ -1440,6 +1442,7 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
           invoices,
           expenses,
           retainerPeriods,
+          retainerSeries,
           employees,
           employeeAdjustments,
           outgoingItems,
@@ -1458,6 +1461,7 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
           needJobs ? fetchPaginatedByClientId_(supabase, "pulse_job_invoices", clientId) : Promise.resolve([]),
           needJobs ? fetchPaginatedByClientId_(supabase, "pulse_job_expenses", clientId) : Promise.resolve([]),
           needJobs ? fetchPaginatedByClientId_(supabase, "pulse_retainer_periods", clientId) : Promise.resolve([]),
+          needJobs ? fetchPaginatedByClientId_(supabase, "pulse_retainer_series", clientId, RETAINER_SERIES_SELECT_COLS) : Promise.resolve([]),
           needEmployees ? fetchPaginatedByClientId_(supabase, "pulse_employees", clientId) : Promise.resolve([]),
           (needEmployees || needBudget) && adjStatus.schemaReady
             ? fetchPaginatedByClientId_(supabase, "pulse_employee_adjustments", clientId, EMP_ADJ_SELECT_COLS)
@@ -1495,6 +1499,7 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
           invoices,
           expenses,
           retainerPeriods,
+          retainerSeries,
           employees,
           employeeAdjustments,
           outgoingItems,
@@ -1534,6 +1539,7 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
     invoices,
     expenses,
     retainerPeriods,
+    retainerSeries,
     employees,
     outgoingItems,
     contractorEntries,
@@ -1552,6 +1558,7 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
     fetchPaginatedByClientId_(supabase, "pulse_job_invoices", clientId),
     fetchPaginatedByClientId_(supabase, "pulse_job_expenses", clientId),
     fetchPaginatedByClientId_(supabase, "pulse_retainer_periods", clientId),
+    fetchPaginatedByClientId_(supabase, "pulse_retainer_series", clientId, RETAINER_SERIES_SELECT_COLS),
     fetchPaginatedByClientId_(supabase, "pulse_employees", clientId),
     fetchPaginatedByClientId_(supabase, "pulse_outgoing_items", clientId),
     fetchPaginatedByClientId_(supabase, "pulse_contractor_entries", clientId),
@@ -1627,6 +1634,7 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
     invoices,
     expenses,
     retainerPeriods,
+    retainerSeries,
     employees,
     outgoingItems,
     contractorEntries,
@@ -1660,6 +1668,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     invoices = [],
     expenses = [],
     retainerPeriods = [],
+    retainerSeries = [],
     employees = [],
     employeeAdjustments = [],
     outgoingItems = [],
@@ -1718,8 +1727,11 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     ? expandDirtyDagClosure_(options.dirtyDomains, { nbToFindRow })
     : inputs?._dagClosure || null;
   const dv = unpackDomainVectorsFromStorage_(inputs?._dagState?.domain_vectors);
+  const effectiveAllowPipelineOverflow =
+    options.allowPipelineOverflow !== undefined ? Boolean(options.allowPipelineOverflow) : true;
   const canHydrateDag = Boolean(
-    requestedClosure &&
+    effectiveAllowPipelineOverflow === true &&
+      requestedClosure &&
       !requestedClosure.isFull &&
       dv &&
       dv.v === DAG_VECTORS_VERSION &&
@@ -1754,6 +1766,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       invoices,
       expenses,
       retainerPeriods,
+      retainerSeries,
       tenantKeyInfo,
       tabType: "confirmed",
     });
@@ -1766,11 +1779,40 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       invoices,
       expenses,
       retainerPeriods,
+      retainerSeries,
       tenantKeyInfo,
       tabType: "pipeline",
       asOfDate: refDateIso,
-      allowPipelineOverflow: String(inputs?.clientRow?.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === "off",
+      allowPipelineOverflow: effectiveAllowPipelineOverflow,
     });
+  }
+
+  const pipelineBridgeOverflowJobs = [];
+  if (String(inputs?.clientRow?.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === "live") {
+    const invCountByJob = new Map();
+    for (const inv of invoices || []) {
+      if (inv?.job_id) invCountByJob.set(inv.job_id, (invCountByJob.get(inv.job_id) || 0) + 1);
+    }
+    const expCountByJob = new Map();
+    for (const exp of expenses || []) {
+      if (exp?.job_id) expCountByJob.set(exp.job_id, (expCountByJob.get(exp.job_id) || 0) + 1);
+    }
+    for (const j of jobs || []) {
+      if (String(j?.tab_type || "").toLowerCase() !== "pipeline") continue;
+      if (String(j?.copied_to_confirmed || "").trim().toLowerCase() === "yes") continue;
+      if ((Number(j?.likelihood_pct) || 0) <= 0) continue;
+      const invoiceCount = invCountByJob.get(j.id) || 0;
+      const expenseCount = expCountByJob.get(j.id) || 0;
+      if (invoiceCount > 3 || expenseCount > 3) {
+        pipelineBridgeOverflowJobs.push({
+          jobId: j.id,
+          jobName: j.job_name || "",
+          customerName: j.customer_name || "",
+          invoiceCount,
+          expenseCount,
+        });
+      }
+    }
   }
 
   let calcsRollups = dv?.calcsRollups || null;
@@ -2126,7 +2168,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     year0Result,
     dagClosureUsed: closure,
     hydratedFromDag: canHydrateDag,
-    meta: { vatOverrides, cashStaticMeta, perfMeta, dashboardMeta, gpByPlMeta },
+    meta: { vatOverrides, cashStaticMeta, perfMeta, dashboardMeta, gpByPlMeta, pipelineBridgeOverflowJobs },
   };
 }
 
@@ -3531,6 +3573,7 @@ async function executeRecalculateClientPureRelational_({
   dirtyDomains = null,
   skipCommissionsSync = false,
   skipBudgetSalarySync = false,
+  allowPipelineOverflow = true,
   readConcurrency = 8,
   writeConcurrency = 4,
 } = {}) {
@@ -3600,6 +3643,7 @@ async function executeRecalculateClientPureRelational_({
       : Boolean(persist && stage5Status.stage5Ready);
 
   const resolvedName = clientName || inputs.clientName;
+  const effectiveAllowOverflow = persist ? true : Boolean(allowPipelineOverflow);
   const result = runPureRelationalCalculation(inputs, {
     asOfDate,
     useStoredRollupDate,
@@ -3607,6 +3651,7 @@ async function executeRecalculateClientPureRelational_({
     fyCount,
     forwardYearsAfterCurrent,
     dirtyDomains: effectiveDirtyDomains,
+    allowPipelineOverflow: effectiveAllowOverflow,
     ...(salariesSummaryOverrides ? { salariesSummaryOverrides } : {}),
   });
 
@@ -5565,4 +5610,125 @@ export function comparePureRelationalWithStored({ inputs, result, tolerance = 0.
   }
 
   return { ok: diffs.length === 0, diffCount: diffs.length, maxDiffByTab, diffs };
+}
+
+/**
+ * Projects stored v2.990+ (Decision #1, 1:N Pipeline >3 items) `VAT` and `Cash` grids
+ * back to Google Sheet 3-slot `PipeCalcs` formula equivalence for live Google Sheet parity
+ * checks without relaxing cell tolerances.
+ */
+export async function computePipelineBridge3SlotAdjustedGrids({
+  clientId,
+  supaVatGrid = null,
+  supaCashGrid = null,
+} = {}) {
+  if (!clientId || (!supaVatGrid && !supaCashGrid)) {
+    return {
+      applied: false,
+      storedDagV: 0,
+      overflowJobsCount: 0,
+      adjustedCellsCount: 0,
+      vatValuesGrid: supaVatGrid,
+      cashValuesGrid: supaCashGrid,
+    };
+  }
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    return {
+      applied: false,
+      storedDagV: 0,
+      overflowJobsCount: 0,
+      adjustedCellsCount: 0,
+      vatValuesGrid: supaVatGrid,
+      cashValuesGrid: supaCashGrid,
+    };
+  }
+  const inputs = await loadPureRelationalInputs(supabase, clientId);
+  const storedDagV =
+    Number(unpackDomainVectorsFromStorage_(inputs?._dagState?.domain_vectors)?.v ?? inputs?._dagState?.domain_vectors?.v) || 0;
+  const res1N = runPureRelationalCalculation(inputs, {
+    useStoredRollupDate: true,
+    allowPipelineOverflow: true,
+  });
+  const overflowJobs = res1N?.meta?.pipelineBridgeOverflowJobs || [];
+  if (storedDagV < DAG_VECTORS_VERSION || overflowJobs.length === 0) {
+    return {
+      applied: false,
+      storedDagV,
+      overflowJobsCount: overflowJobs.length,
+      adjustedCellsCount: 0,
+      vatValuesGrid: supaVatGrid,
+      cashValuesGrid: supaCashGrid,
+    };
+  }
+
+  const res3Slot = runPureRelationalCalculation(inputs, {
+    useStoredRollupDate: true,
+    allowPipelineOverflow: false,
+  });
+  const winFyOffset = Math.max(0, Number(res1N?.bridgeOffsetYears) || 0);
+  const wStart = winFyOffset * 12;
+  let adjustedCellsCount = 0;
+
+  const vatValuesGrid = Array.isArray(supaVatGrid)
+    ? supaVatGrid.map((r) => (Array.isArray(r) ? [...r] : r))
+    : supaVatGrid;
+  if (Array.isArray(vatValuesGrid)) {
+    const vatTotCols = [19, 34, 49];
+    const sumSlice_ = (arr, s, e) => arr.slice(s, e).reduce((acc, v) => acc + toNumOrZero(v), 0);
+    for (const [rKey, arr1N] of Object.entries(res1N.vatResult?.rows || {})) {
+      const rNum = Number(rKey.slice(1));
+      const r0 = rNum - 1;
+      if (!Array.isArray(vatValuesGrid[r0])) continue;
+      const arr3 = res3Slot.vatResult?.rows?.[rKey] || [];
+      for (let m = 0; m < 36; m++) {
+        const col0 = 6 + Math.floor(m / 12) * 15 + (m % 12);
+        const delta = toNumOrZero(arr3[wStart + m]) - toNumOrZero(arr1N[wStart + m]);
+        if (Math.abs(delta) > 1e-9) {
+          vatValuesGrid[r0][col0] = toNumOrZero(vatValuesGrid[r0][col0]) + delta;
+          adjustedCellsCount++;
+        }
+      }
+      for (let fy = 0; fy < 3; fy++) {
+        const col0 = vatTotCols[fy];
+        const delta =
+          sumSlice_(arr3, wStart + fy * 12, wStart + fy * 12 + 12) -
+          sumSlice_(arr1N, wStart + fy * 12, wStart + fy * 12 + 12);
+        if (Math.abs(delta) > 1e-9 && vatValuesGrid[r0]?.[col0] !== "" && vatValuesGrid[r0]?.[col0] !== undefined) {
+          vatValuesGrid[r0][col0] = toNumOrZero(vatValuesGrid[r0][col0]) + delta;
+          adjustedCellsCount++;
+        }
+      }
+    }
+  }
+
+  const cashValuesGrid = Array.isArray(supaCashGrid)
+    ? supaCashGrid.map((r) => (Array.isArray(r) ? [...r] : r))
+    : supaCashGrid;
+  if (Array.isArray(cashValuesGrid)) {
+    for (const [rKey, arr1N] of Object.entries(res1N.cashResult?.rows || {})) {
+      const rNum = Number(rKey.slice(1));
+      if (rNum === 23 || rNum === 65) continue;
+      const r0 = rNum - 1;
+      if (!Array.isArray(cashValuesGrid[r0])) continue;
+      const arr3 = res3Slot.cashResult?.rows?.[rKey] || [];
+      for (let m = 0; m < 36; m++) {
+        const col0 = 1 + m;
+        const delta = toNumOrZero(arr3[wStart + m]) - toNumOrZero(arr1N[wStart + m]);
+        if (Math.abs(delta) > 1e-9) {
+          cashValuesGrid[r0][col0] = toNumOrZero(cashValuesGrid[r0][col0]) + delta;
+          adjustedCellsCount++;
+        }
+      }
+    }
+  }
+
+  return {
+    applied: adjustedCellsCount > 0,
+    storedDagV,
+    overflowJobsCount: overflowJobs.length,
+    adjustedCellsCount,
+    vatValuesGrid,
+    cashValuesGrid,
+  };
 }

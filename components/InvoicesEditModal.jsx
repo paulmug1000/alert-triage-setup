@@ -504,10 +504,10 @@ export default function InvoicesEditModal({
           targetJobClient: targetJob.client,
           targetJobName: targetJob.jobName,
           ...(targetJob?.jobUuid ? { targetJobUuid: targetJob.jobUuid } : {}),
-          targetRowNum: foundTargetRowNum || targetJobLastRow,
+          ...(foundTargetRowNum || targetJobLastRow ? { targetRowNum: foundTargetRowNum || targetJobLastRow } : {}),
           targetSlotNum: foundTargetSlotNum || 1,
           createNewRow,
-          targetJobLastRow,
+          ...(targetJobLastRow ? { targetJobLastRow } : {}),
           updateTargetRevenue,
           newTargetRevenue,
           invoice: {
@@ -804,6 +804,36 @@ export default function InvoicesEditModal({
             overscrollBehavior: "contain",
           }}
         >
+        {isAdmin &&
+          !viewingDetails &&
+          !movingInvoice &&
+          String(tabName || editSlot?.tabName || "").toLowerCase() === "pipeline" &&
+          String(invoicesClient?.sheetBridgeMode || job?.sheetBridgeMode || "live").toLowerCase() !== "off" &&
+          (() => {
+            const activeInvCount = (job?.rows || []).reduce(
+              (acc, r) =>
+                acc +
+                (r.invoiceSlots || []).filter((s) => s && (String(s.ref || "").trim() || parseFloat(stripCurrency(s.amount)) > 0)).length,
+              0
+            );
+            if (activeInvCount <= 3) return null;
+            return (
+              <div
+                style={{
+                  marginBottom: "12px",
+                  padding: "8px 12px",
+                  borderRadius: "8px",
+                  background: "#fffbeb",
+                  border: "1px solid #fde68a",
+                  color: "#92400e",
+                  fontSize: "12px",
+                  lineHeight: 1.4,
+                }}
+              >
+                Pulse includes all {activeInvCount} pipeline invoices in cash flow and VAT. Paired Google Sheets only display the first 3 invoices per pipeline row.
+              </div>
+            );
+          })()}
         {!viewingDetails && !movingInvoice && canViewDetails && (
           <div
             style={{

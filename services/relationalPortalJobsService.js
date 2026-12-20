@@ -1990,7 +1990,7 @@ export async function savePortalJobDirect({
     if (isClientSheetBridgeOff(sbCtx)) {
       targetParentRow = minTabRow;
     } else {
-      const allocated = await allocateSheetRowsAtomic(sbCtx, targetTabType, 1 + totalChildRowsNeeded, minTabRow, 50000);
+      const allocated = await allocateSheetRowsAtomic(sbCtx, targetTabType, 1 + totalChildRowsNeeded, minTabRow, 500000);
       targetParentRow = allocated[0];
     }
   }
@@ -2607,7 +2607,33 @@ export async function confirmPortalJobDirect({
 
   const isJobCosting = Boolean(pipeJob.is_job_costing) || isJobCostingStyle({ headers: confHeaderRow });
   const isRetainer = String(parentValRow[35] || pipeJob.job_type || "").trim().toLowerCase().includes("retainer");
-  const varRetMeta = isRetainer ? parseVariableRetainerTag(parentValRow[30] || pipeJob.uneven_split) : null;
+  let varRetMeta = null;
+  if (isRetainer) {
+    const tagMeta = parseVariableRetainerTag(parentValRow[30] || pipeJob.uneven_split);
+    let linkedSeries = null;
+    if (pipeJob.retainer_series_id) {
+      const { data: sRow } = await supabase
+        .from("pulse_retainer_series")
+        .select("id, series_type, series_name, base_revenue, base_direct_costs, invoice_send_day, end_date, no_end_date")
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", pipeJob.retainer_series_id)
+        .maybeSingle();
+      linkedSeries = sRow || null;
+    }
+    if (linkedSeries && String(linkedSeries.series_type || "").toLowerCase() === "variable") {
+      varRetMeta = {
+        ...(tagMeta || {}),
+        seriesName: linkedSeries.series_name || tagMeta?.seriesName || "",
+        baseRev: Number(linkedSeries.base_revenue ?? tagMeta?.baseRev ?? 0),
+        baseDC: Number(linkedSeries.base_direct_costs ?? tagMeta?.baseDC ?? 0),
+        sendDay: Number(linkedSeries.invoice_send_day ?? tagMeta?.sendDay ?? 28),
+        endDate: linkedSeries.end_date || tagMeta?.endDate || "31-Dec-2050",
+        noEndDate: linkedSeries.no_end_date !== undefined ? Boolean(linkedSeries.no_end_date) : Boolean(tagMeta?.noEndDate),
+      };
+    } else if (!linkedSeries) {
+      varRetMeta = tagMeta;
+    }
+  }
 
   const markPipelineCopiedHelper_ = async () => {
     const nextScalars = { ...(pipeJob.raw_scalars || {}), "107": "Yes" };
@@ -2778,7 +2804,7 @@ export async function confirmPortalJobDirect({
   const shouldProvisionRetainer = isRetainer && childRowsData.length === 0;
   let targetParentRow = 2;
   if (!isClientSheetBridgeOff(sbCtx)) {
-    const allocated = await allocateSheetRowsAtomic(sbCtx, "confirmed", 1 + childRowsData.length, 2, 50000);
+    const allocated = await allocateSheetRowsAtomic(sbCtx, "confirmed", 1 + childRowsData.length, 2, 500000);
     targetParentRow = allocated[0];
   }
 
@@ -3274,7 +3300,7 @@ export async function unconfirmPortalJobDirect({
     if (isClientSheetBridgeOff(sbCtx)) {
       targetPipelineRow = 6;
     } else {
-      const allocated = await allocateSheetRowsAtomic(sbCtx, "pipeline", 1 + confirmedChildRowsData.length, 6, 50000);
+      const allocated = await allocateSheetRowsAtomic(sbCtx, "pipeline", 1 + confirmedChildRowsData.length, 6, 500000);
       targetPipelineRow = allocated[0];
     }
   }

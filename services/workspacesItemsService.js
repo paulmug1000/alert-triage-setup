@@ -1930,7 +1930,7 @@ export async function handleMoveInvoiceToJob(req, res, sheets) {
   if (!clientSheetId || !invoice) {
     return res.status(400).json({ success: false, error: "Missing clientSheetId or invoice" });
   }
-  if (!sourceInvoiceUuid && (!sourceRowNum || !sourceSlotNum)) {
+  if (!sourceInvoiceUuid && !sourceJobUuid && (!sourceRowNum || !sourceSlotNum)) {
     return res.status(400).json({ success: false, error: "Missing sourceRowNum or sourceSlotNum" });
   }
 
@@ -2404,7 +2404,7 @@ export async function handleMoveExpenseToJob(req, res, sheets) {
   if (!clientSheetId || !expense) {
     return res.status(400).json({ success: false, error: "Missing clientSheetId or expense" });
   }
-  if (!sourceExpenseUuid && (!sourceRowNum || !sourceSlotNum)) {
+  if (!sourceExpenseUuid && !sourceJobUuid && (!sourceRowNum || !sourceSlotNum)) {
     return res.status(400).json({ success: false, error: "Missing sourceRowNum or sourceSlotNum" });
   }
 

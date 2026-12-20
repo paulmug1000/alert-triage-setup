@@ -147,12 +147,13 @@ async function run() {
     }
 
     // Paginated loads of ALL relational inputs & rollup baseline for this client
-    const [jobs, invoices, expenses, retainerPeriods, employees, outgoingItems, contractorEntries, baselineRollups, nbToFindRow, cfRows] =
+    const [jobs, invoices, expenses, retainerPeriods, retainerSeries, employees, outgoingItems, contractorEntries, baselineRollups, nbToFindRow, cfRows, dagStateRow] =
       await Promise.all([
         fetchAllPaginated(sb, "pulse_jobs", "*", (q) => q.eq("client_id", c.id)),
         fetchAllPaginated(sb, "pulse_job_invoices", "*", (q) => q.eq("client_id", c.id)),
         fetchAllPaginated(sb, "pulse_job_expenses", "*", (q) => q.eq("client_id", c.id)),
         fetchAllPaginated(sb, "pulse_retainer_periods", "*", (q) => q.eq("client_id", c.id)),
+        fetchAllPaginated(sb, "pulse_retainer_series", "*", (q) => q.eq("client_id", c.id)),
         fetchAllPaginated(sb, "pulse_employees", "*", (q) => q.eq("client_id", c.id)),
         fetchAllPaginated(sb, "pulse_outgoing_items", "*", (q) => q.eq("client_id", c.id)),
         fetchAllPaginated(sb, "pulse_contractor_entries", "*", (q) => q.eq("client_id", c.id)),
@@ -169,6 +170,13 @@ async function run() {
           .eq("client_id", c.id)
           .in("row_index", [8, 12, 54])
           .then((r) => r.data || []),
+        sb
+          .from("pulse_calc_dag_states")
+          .select("domain_vectors")
+          .eq("client_id", c.id)
+          .eq("scenario_id", "base")
+          .maybeSingle()
+          .then((r) => r.data || null),
       ]);
 
     const salBp = null;
@@ -201,9 +209,53 @@ async function run() {
 
     // Determine rollup snapshot reference date (`updated_at`) for exact PipeCalcs `TODAY()` parity
     const refDateIso = baselineRollups[0]?.updated_at ? String(baselineRollups[0].updated_at).slice(0, 10) : null;
-    const confirmedVectors = computeJobVectors({ jobs, invoices, expenses, retainerPeriods, tenantKeyInfo: tki, tabType: "confirmed" });
-    const pipelineVectors = computeJobVectors({ jobs, invoices, expenses, retainerPeriods, tenantKeyInfo: tki, tabType: "pipeline", asOfDate: refDateIso });
+    const storedDagV = Number(dagStateRow?.domain_vectors?.v) || 0;
+    const storedUsesPipelineOverflow =
+      storedDagV >= 3 || String(c?.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === "off";
+    const confirmedVectors = computeJobVectors({ jobs, invoices, expenses, retainerPeriods, retainerSeries, tenantKeyInfo: tki, tabType: "confirmed" });
+    const pipelineVectors = computeJobVectors({
+      jobs,
+      invoices,
+      expenses,
+      retainerPeriods,
+      retainerSeries,
+      tenantKeyInfo: tki,
+      tabType: "pipeline",
+      asOfDate: refDateIso,
+      allowPipelineOverflow: storedUsesPipelineOverflow,
+    });
     const calcsRollups = computeCalcsRollups({ confirmedVectors, pipelineVectors, tenantKeyInfo: tki, fyCalendar });
+    if (!storedUsesPipelineOverflow) {
+      const pipeVec1N = computeJobVectors({
+        jobs,
+        invoices,
+        expenses,
+        retainerPeriods,
+        retainerSeries,
+        tenantKeyInfo: tki,
+        tabType: "pipeline",
+        asOfDate: refDateIso,
+        allowPipelineOverflow: true,
+      });
+      const calcs1N = computeCalcsRollups({ confirmedVectors, pipelineVectors: pipeVec1N, tenantKeyInfo: tki, fyCalendar });
+      let hasOverflowRecovery = false;
+      for (let m = 0; m < 36; m++) {
+        if (
+          Math.abs(toNum(calcs1N[m]?.pipeline_cash_in) - toNum(calcsRollups[m]?.pipeline_cash_in)) > 0.01 ||
+          Math.abs(
+            toNum(calcs1N[m]?.pipeline_output_vat_on_inv_sent) - toNum(calcsRollups[m]?.pipeline_output_vat_on_inv_sent)
+          ) > 0.01
+        ) {
+          hasOverflowRecovery = true;
+          break;
+        }
+      }
+      if (hasOverflowRecovery) {
+        notes.push(
+          `Phase 12 Stage 3 Decision #1 recovers 1:N Pipeline >3 cashflow/VAT on next recalculation (stored dv.v=${storedDagV})`
+        );
+      }
+    }
     const { recoveryRow226ByMonth } = computeRechargedExpensesByMonth({ confirmedJobs: jobs, confirmedInvoices: invoices, fyCalendar });
     const { contractorCashByMonth } = computeContractorCashScheduleFromEntries({
       contractorEntries,
@@ -567,6 +619,7 @@ async function run() {
       res9a2 = runPureRelationalCalculation(inputs9a2, {
         asOfDate: refDateIso,
         salariesSummaryOverrides: salSummaryOverrides,
+        allowPipelineOverflow: storedUsesPipelineOverflow,
       });
       const cmp = comparePureRelationalWithStored({ inputs: inputs9a2, result: res9a2, tolerance: 0.01 });
       maxPerfDiff = cmp.maxDiffByTab.Performance || 0;
@@ -800,7 +853,7 @@ async function run() {
         }
         return j;
       });
-      const cfConfVec = computeJobVectors({ jobs: cfJobs, invoices, expenses, retainerPeriods, tenantKeyInfo: tki, tabType: "confirmed" });
+      const cfConfVec = computeJobVectors({ jobs: cfJobs, invoices, expenses, retainerPeriods, retainerSeries, tenantKeyInfo: tki, tabType: "confirmed" });
       const cfCalcs = computeCalcsRollups({ confirmedVectors: cfConfVec, pipelineVectors, tenantKeyInfo: tki, fyCalendar });
       let maxCfCalcs = 0;
       for (let m = 0; m < 36; m++) {
@@ -831,6 +884,7 @@ async function run() {
         const res9a2Cf = runPureRelationalCalculation(inputs9a2Cf, {
           asOfDate: refDateIso,
           salariesSummaryOverrides: salSummaryOverrides,
+          allowPipelineOverflow: storedUsesPipelineOverflow,
         });
         // Preserve booked metrics coerced via arithmetic (`=EO-rech`) in legacy blueprint
         for (let m = 0; m < 36; m++) {

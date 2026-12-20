@@ -24,6 +24,7 @@ import {
 import { isClientRecordInSetupMode } from "./masterSyncEngine.js";
 import { getLatestBridgeSourceUpdatedAtMs_ } from "./clientSheetBridgeService.js";
 import { loadRelationalFinancialGrids } from "./relationalFinancialViewHelper.js";
+import { computePipelineBridge3SlotAdjustedGrids } from "./calcEngine/pureRelationalCalcEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/phase9BurnInWatchdogService.js must never run in browser code.");
@@ -306,32 +307,67 @@ export async function runLiveGoogleSheetsParityCheck({
         sheetGrids[tabSpecs[tIdx].tabName] = sheetResp?.data?.valueRanges?.[tIdx]?.values || [];
       }
 
-      const diffs = [];
-      const diffsByTab = {};
-      for (const spec of tabSpecs) {
-        const sGrid = sheetGrids[spec.tabName] || [];
-        const rGrid = relRes?.tabs?.[spec.tabName]?.values_grid || [];
-        let tabDiffCount = 0;
-        for (const row1 of spec.rows) {
-          const r0 = row1 - 1;
-          const isRatio = spec.ratios.has(row1);
-          for (const col0 of spec.cols) {
-            const beforeLen = diffs.length;
-            pushCellDiff_({
-              diffs,
-              tabName: spec.tabName,
-              row1,
-              col0,
-              expectedVal: sGrid[r0]?.[col0],
-              actualVal: rGrid[r0]?.[col0],
-              tolerance,
-              ratioTolerance,
-              isRatio,
-            });
-            if (diffs.length > beforeLen) tabDiffCount++;
+      let diffs = [];
+      let diffsByTab = {};
+      const evalSpecsWithGrids_ = (vatOverride = null, cashOverride = null) => {
+        const nextDiffs = [];
+        const nextByTab = {};
+        for (const spec of tabSpecs) {
+          const sGrid = sheetGrids[spec.tabName] || [];
+          const rGrid =
+            spec.tabName === "VAT" && vatOverride
+              ? vatOverride
+              : spec.tabName === "Cash" && cashOverride
+                ? cashOverride
+                : relRes?.tabs?.[spec.tabName]?.values_grid || [];
+          let tabDiffCount = 0;
+          for (const row1 of spec.rows) {
+            const r0 = row1 - 1;
+            const isRatio = spec.ratios.has(row1);
+            for (const col0 of spec.cols) {
+              const beforeLen = nextDiffs.length;
+              pushCellDiff_({
+                diffs: nextDiffs,
+                tabName: spec.tabName,
+                row1,
+                col0,
+                expectedVal: sGrid[r0]?.[col0],
+                actualVal: rGrid[r0]?.[col0],
+                tolerance,
+                ratioTolerance,
+                isRatio,
+              });
+              if (nextDiffs.length > beforeLen) tabDiffCount++;
+            }
           }
+          if (tabDiffCount > 0) nextByTab[spec.tabName] = tabDiffCount;
         }
-        if (tabDiffCount > 0) diffsByTab[spec.tabName] = tabDiffCount;
+        return { nextDiffs, nextByTab };
+      };
+
+      ({ nextDiffs: diffs, nextByTab: diffsByTab } = evalSpecsWithGrids_());
+      let pipelineBridgeOverflowJobsCount = 0;
+      let pipelineOverflowAdjustedCellsCount = 0;
+      if (
+        diffs.length > 0 &&
+        !diffsByTab.Performance &&
+        !diffsByTab.Dashboard &&
+        !diffsByTab.GPbyPL &&
+        ctx?.clientId
+      ) {
+        const overflowAdj = await computePipelineBridge3SlotAdjustedGrids({
+          clientId: ctx.clientId,
+          supaVatGrid: relRes?.tabs?.VAT?.values_grid || null,
+          supaCashGrid: relRes?.tabs?.Cash?.values_grid || null,
+        }).catch(() => null);
+        if (overflowAdj?.applied) {
+          pipelineBridgeOverflowJobsCount = overflowAdj.overflowJobsCount;
+          pipelineOverflowAdjustedCellsCount = overflowAdj.adjustedCellsCount;
+          ({ nextDiffs: diffs, nextByTab: diffsByTab } = evalSpecsWithGrids_(
+            overflowAdj.vatValuesGrid,
+            overflowAdj.cashValuesGrid
+          ));
+        }
       }
 
       const maxDiff = diffs.reduce((mx, d) => (typeof d.diff === "number" && d.diff > mx ? d.diff : mx), 0);
@@ -345,6 +381,9 @@ export async function runLiveGoogleSheetsParityCheck({
         diffsByTab,
         maxDiff: Number(maxDiff.toFixed(6)),
         sampleDiffs: diffs.slice(0, 12),
+        ...(pipelineBridgeOverflowJobsCount > 0
+          ? { pipelineBridgeOverflowJobsCount, pipelineOverflowAdjustedCellsCount }
+          : {}),
         error: null,
       });
     } catch (err) {

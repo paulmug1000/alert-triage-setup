@@ -47,6 +47,8 @@ import { recordCrmFieldOverrides } from "./crmOverridesService.js";
 import { extractCrmFieldMappingsFromTki, resolveCrmFieldKeyForCol, resolveCrmTabFieldLocks } from "../utils/crmSyncPermissions.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import {
+  applyPureEntityFormulaAwareValue_,
+  executePureJobMutationDirect_,
   reconcileJobPureEntityAdapter_,
   syncAndEvaluatePureJobFormulas_,
   syncRetainerPeriodsFromJobSave_,
@@ -715,7 +717,7 @@ export async function updateJobFieldDirect({
   const isProvisioningRetainer =
     tabName === "Confirmed" && rowOffset === 0 && targetCol === "AJ" && String(safeValue || "").trim().toLowerCase() === "retainer";
   if (isProvisioningRetainer) {
-    const reconcAj = await reconcileAndPersistJobSlotsDirect_({
+    const reconcAj = await executePureJobMutationDirect_({
       sbCtx,
       supabase,
       tabName: "Confirmed",
@@ -723,8 +725,18 @@ export async function updateJobFieldDirect({
       normalizeKind: null,
       repackSlots: false,
       skipCommit: Boolean(!parseVariableRetainerTag(job.uneven_split || job.raw_scalars?.["30"])),
-      mutateProjectedGridFn: async ({ writeCell }) => {
-        writeCell(1, 35, safeValue);
+      mutateEntitiesFn: async ({ job: stateJob, isJobCosting }) => {
+        applyPureEntityFormulaAwareValue_({
+          entityKind: "job",
+          entity: stateJob,
+          fieldName: "job_type",
+          coordKey: "35",
+          rawInput: safeValue,
+          parsedValue: safeValue,
+          tabName: "Confirmed",
+          isJobCosting,
+          parentRow1: parseValidSheetRow_(stateJob.sheet_row_num) ?? 2,
+        });
         return {
           ...(hasFormulaOverridesToAdd ? { formulaOverridesToAdd: overridesToRecord } : {}),
         };
@@ -3408,7 +3420,7 @@ export async function addNewJobDirect({
   if (bridgeOff) {
     allocatedRows = [minTabRow];
   } else {
-    allocatedRows = await allocateSheetRowsAtomic(sbCtx, tabType, 1 + childRowCount, minTabRow, 50000);
+    allocatedRows = await allocateSheetRowsAtomic(sbCtx, tabType, 1 + childRowCount, minTabRow, 500000);
   }
   const targetRow = allocatedRows[0];
   const r0Parent = targetRow - 1;
@@ -4653,7 +4665,7 @@ export async function removePlaceholderInvoicesFromJobDirect({
     clientId: sbCtx.clientId,
   }).catch(() => null);
 
-  const reconcRes = await reconcileAndPersistJobSlotsDirect_({
+  const reconcRes = await executePureJobMutationDirect_({
     sbCtx,
     supabase,
     tabName,
@@ -4661,41 +4673,34 @@ export async function removePlaceholderInvoicesFromJobDirect({
     normalizeKind: "invoice",
     tolerances,
     repackSlots: true,
-    mutateProjectedGridFn: async ({ group, valuesGrid, notesGrid, writeCell }) => {
-      const width = tabName === "Confirmed" ? 7 : 5;
+    mutateEntitiesFn: async ({ invoices }) => {
       let removedManualCount = 0;
       let removedAutoCount = 0;
       let removedTotalCount = 0;
       let notesChanged = false;
 
-      for (const vRowNum of group.allRowNums) {
-        const r0 = vRowNum - 1;
-        const vRow = valuesGrid[r0] || [];
-        for (const baseCol of [41, 48, 55]) {
-          const amt = parseFloat(String(vRow[baseCol] ?? "").replace(/[£$€,\s]/g, "")) || 0;
-          const ref = String(vRow[baseCol + 1] ?? "").trim();
-          const sent = String(vRow[baseCol + 2] ?? "").trim();
-          const status = String(vRow[baseCol + 4] ?? "").trim();
-          const rech = tabName === "Confirmed"
-            ? (parseFloat(String(vRow[baseCol + 5] ?? "").replace(/[£$€,\s]/g, "")) || 0)
-            : 0;
+      for (let idx = invoices.length - 1; idx >= 0; idx--) {
+        const inv = invoices[idx];
+        const amt = Number(inv?.amount) || 0;
+        const ref = String(inv?.invoice_ref ?? "").trim();
+        const sent = String(inv?.send_date ?? "").trim();
+        const status = String(inv?.status ?? "").trim();
+        const rech = tabName === "Confirmed" ? (Number(inv?.of_which_recharged) || 0) : 0;
 
-          if (!ref && Math.abs(amt) < 0.005 && Math.abs(rech) < 0.005 && !sent && !status) {
-            continue;
-          }
+        if (!ref && Math.abs(amt) < 0.005 && Math.abs(rech) < 0.005 && !sent && !status) {
+          continue;
+        }
 
-          const cls = classifyRevenueMismatchInvoiceSlot(ref, status);
-          if (cls.isPlaceholder) {
-            for (let k = 0; k < width; k++) {
-              writeCell(r0, baseCol + k, "");
-            }
-            if (clearSlotNotesInVirtualGrid_(notesGrid, r0, baseCol, width)) {
-              notesChanged = true;
-            }
-            removedTotalCount++;
-            if (cls.isManualPlaceholder) removedManualCount++;
-            else removedAutoCount++;
-          }
+        const cls = classifyRevenueMismatchInvoiceSlot(ref, status);
+        if (cls.isPlaceholder || Boolean(inv?.is_placeholder && !ref)) {
+          const hadNotes =
+            (inv?.cell_notes && Object.values(inv.cell_notes).some((v) => String(v || "").trim() !== "")) ||
+            (inv?.field_notes && Object.values(inv.field_notes).some((v) => String(v || "").trim() !== ""));
+          if (hadNotes) notesChanged = true;
+          invoices.splice(idx, 1);
+          removedTotalCount++;
+          if (cls.isManualPlaceholder) removedManualCount++;
+          else removedAutoCount++;
         }
       }
 
@@ -4718,7 +4723,6 @@ export async function removePlaceholderInvoicesFromJobDirect({
         removedAutoCount,
         removedTotalCount,
         notesChanged,
-        pruneEmptyChildRows: true,
       };
     },
   });

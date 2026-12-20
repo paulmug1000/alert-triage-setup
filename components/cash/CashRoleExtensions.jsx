@@ -58,6 +58,7 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
     clientName = "",
     currencySymbol = "£",
     thousandsSeparator = ",",
+    usesNbToFind = true,
     onRefresh,
     onMetaLoaded,
   },
@@ -490,6 +491,7 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
         initialTargetRowKey={adjModalState.initialTargetRowKey || ""}
         initialCategoryKey={adjModalState.initialCategoryKey || ""}
         initialMonthKey={adjModalState.initialMonthKey || ""}
+        usesNbToFind={usesNbToFind}
         onSaved={handleAnySaved}
       />
 

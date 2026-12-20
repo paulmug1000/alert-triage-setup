@@ -2498,6 +2498,240 @@ export default function VATView({
               {renderTaxBillsCard("corp_tax")}
             </div>
           )}
+
+          {/* ── 3. TAX SAVINGS ACCOUNT SUMMARY & ANALYSIS ── */}
+          {(() => {
+            const pot = vatData?.taxPotSummary;
+            const shouldShow = Boolean(
+              vatData?.isTransfersMode ||
+              pot?.hasSavedTaxReserveBalance ||
+              (Array.isArray(pot?.configuredTaxReserveAccounts) && pot.configuredTaxReserveAccounts.length > 0)
+            );
+            if (!shouldShow) return null;
+
+            const adequacy = pot?.adequacy || null;
+            const accounts = Array.isArray(pot?.accounts) ? pot.accounts : [];
+            const hasSavedBal = Boolean(pot?.hasSavedTaxReserveBalance);
+            const accruedItems = Array.isArray(adequacy?.accruedItems) ? adequacy.accruedItems : [];
+            const taxReserveCash = Number(adequacy?.taxReserveCash || 0);
+            const accruedTotal = Number(adequacy?.accruedUnpaidTotal || 0);
+            const accruedVat = Number(adequacy?.accruedUnpaidVat || 0);
+            const accruedCt = Number(adequacy?.accruedUnpaidCorpTax || 0);
+            const diff = Number(adequacy?.surplusOrShortfall || 0);
+            const coverPct = Number.isFinite(Number(adequacy?.coverRatioPct)) ? Number(adequacy.coverRatioPct) : 0;
+            const status = !hasSavedBal ? "awaiting" : (adequacy?.status || "clear");
+
+            const statusBorder = status === "shortfall" ? "#fecaca" : status === "awaiting" ? "#e2e8f0" : "#bbf7d0";
+            const statusBg = status === "shortfall" ? "#fef2f2" : status === "awaiting" ? "#f8fafc" : "#f0fdf4";
+            const statusText = status === "shortfall" ? "#b91c1c" : status === "awaiting" ? "#475569" : "#166534";
+
+            return (
+              <div style={{ marginTop: "24px", paddingTop: "24px", borderTop: "1px solid #e2e8f0" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", marginBottom: "14px", flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                    <h2 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#0f172a" }}>
+                      Tax savings account summary &amp; analysis
+                    </h2>
+                    <span
+                      style={{
+                        fontSize: "11px",
+                        fontWeight: 700,
+                        padding: "2px 9px",
+                        borderRadius: "999px",
+                        background: vatData.isTransfersMode ? "#fef3c7" : "#f1f5f9",
+                        color: vatData.isTransfersMode ? "#92400e" : "#475569",
+                        border: vatData.isTransfersMode ? "1px solid #fde68a" : "1px solid #e2e8f0",
+                      }}
+                    >
+                      {vatData.isTransfersMode ? "Transfers mode" : "Standard mode"}
+                    </span>
+                    {pot?.asOfLabel && (
+                      <span
+                        style={{
+                          fontSize: "11px",
+                          fontWeight: 600,
+                          padding: "2px 9px",
+                          borderRadius: "999px",
+                          background: "#eff6ff",
+                          color: "#1d4ed8",
+                          border: "1px solid #bfdbfe",
+                        }}
+                      >
+                        As of {pot.asOfLabel}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Summary KPI strip */}
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px", marginBottom: "14px" }}>
+                  <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "12px 14px" }}>
+                    <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", marginBottom: "4px" }}>
+                      Set aside in tax accounts
+                    </div>
+                    <div style={{ fontSize: "1.25rem", fontWeight: 800, color: hasSavedBal ? "#0f172a" : "#94a3b8", fontVariantNumeric: "tabular-nums" }}>
+                      {hasSavedBal ? formatMoney(taxReserveCash) : "Not yet recorded"}
+                    </div>
+                    <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "3px" }}>
+                      {accounts.length > 0
+                        ? `${accounts.length} tax reserve ${accounts.length === 1 ? "account" : "accounts"} tracked`
+                        : "No tax reserve accounts configured"}
+                    </div>
+                  </div>
+
+                  <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "12px 14px" }}>
+                    <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", marginBottom: "4px" }}>
+                      Accrued unpaid tax needed
+                    </div>
+                    <div style={{ fontSize: "1.25rem", fontWeight: 800, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
+                      {adequacy ? formatMoney(accruedTotal) : "—"}
+                    </div>
+                    <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "3px" }}>
+                      VAT {formatMoney(accruedVat)} · Corporation tax {formatMoney(accruedCt)}
+                    </div>
+                  </div>
+
+                  <div style={{ background: statusBg, border: `1px solid ${statusBorder}`, borderRadius: "10px", padding: "12px 14px" }}>
+                    <div style={{ fontSize: "12px", fontWeight: 700, color: statusText, marginBottom: "4px" }}>
+                      Funding status
+                    </div>
+                    <div style={{ fontSize: "1.25rem", fontWeight: 800, color: statusText, fontVariantNumeric: "tabular-nums" }}>
+                      {status === "awaiting"
+                        ? "Awaiting closing balance"
+                        : status === "shortfall"
+                          ? `-${formatMoney(Math.abs(diff))} shortfall`
+                          : status === "clear"
+                            ? "All accrued tax covered"
+                            : `+${formatMoney(Math.max(0, diff))} cover`}
+                    </div>
+                    <div style={{ fontSize: "11.5px", color: status === "awaiting" ? "#64748b" : statusText, marginTop: "3px" }}>
+                      {status === "awaiting"
+                        ? "Save a month-end balance in EoM Cash balances or Cash → Bank balances"
+                        : status === "shortfall"
+                          ? `${coverPct}% of accrued tax covered`
+                          : status === "clear"
+                            ? "No unpaid VAT or Corporation tax accrued"
+                            : `${coverPct}% funded`}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Two-column detail breakdown */}
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: "14px" }}>
+                  {/* Left: Tax reserve accounts */}
+                  <div style={{ background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "8px", overflow: "hidden" }}>
+                    <div style={{ padding: "10px 14px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                      Tax reserve accounts
+                    </div>
+                    {accounts.length === 0 ? (
+                      <div style={{ padding: "16px 14px", fontSize: "12.5px", color: "#64748b" }}>
+                        No tax reserve accounts are configured yet. Add dedicated tax savings accounts in Client settings → Accounting → Bank accounts.
+                      </div>
+                    ) : (
+                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                        <thead>
+                          <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
+                            <th style={{ padding: "7px 14px", textAlign: "left", fontWeight: 700 }}>Account</th>
+                            <th style={{ padding: "7px 14px", textAlign: "right", fontWeight: 700 }}>Closing balance</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {accounts.map((acc, idx) => (
+                            <tr key={`${acc.id || acc.name}_${idx}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                              <td style={{ padding: "8px 14px", fontWeight: 600, color: "#0f172a" }}>
+                                {acc.name}
+                              </td>
+                              <td style={{ padding: "8px 14px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: acc.hasSavedBalance ? "#0f172a" : "#94a3b8", fontWeight: acc.hasSavedBalance ? 600 : 400 }}>
+                                {acc.hasSavedBalance && acc.balance !== null ? formatMoney(acc.balance) : "Not yet recorded"}
+                              </td>
+                            </tr>
+                          ))}
+                          <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1" }}>
+                            <td style={{ padding: "8px 14px", fontWeight: 700, color: "#0f172a" }}>Total set aside</td>
+                            <td style={{ padding: "8px 14px", textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums", color: hasSavedBal ? "#0f172a" : "#94a3b8" }}>
+                              {hasSavedBal ? formatMoney(taxReserveCash) : "—"}
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+
+                  {/* Right: Accrued unpaid tax breakdown */}
+                  <div style={{ background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "8px", overflow: "hidden" }}>
+                    <div style={{ padding: "10px 14px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                      Accrued unpaid tax breakdown
+                    </div>
+                    {accruedItems.length === 0 ? (
+                      <div style={{ padding: "16px 14px", fontSize: "12.5px", color: "#64748b" }}>
+                        {`No unpaid VAT or Corporation tax accrued${pot?.asOfLabel ? ` as of ${pot.asOfLabel}` : ""}.`}
+                      </div>
+                    ) : (
+                      <div style={{ overflowX: "auto" }}>
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                          <thead>
+                            <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
+                              <th style={{ padding: "7px 10px", textAlign: "left", fontWeight: 700 }}>Tax</th>
+                              <th style={{ padding: "7px 10px", textAlign: "left", fontWeight: 700 }}>Period</th>
+                              <th style={{ padding: "7px 10px", textAlign: "left", fontWeight: 700 }}>Due</th>
+                              <th style={{ padding: "7px 10px", textAlign: "left", fontWeight: 700 }}>Basis</th>
+                              <th style={{ padding: "7px 12px", textAlign: "right", fontWeight: 700 }}>Amount needed</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {accruedItems.map((it) => (
+                              <tr key={`${it.taxType}_${it.periodKey}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                                <td style={{ padding: "7px 10px", whiteSpace: "nowrap" }}>
+                                  <span
+                                    style={{
+                                      fontSize: "10.5px",
+                                      fontWeight: 700,
+                                      padding: "2px 6px",
+                                      borderRadius: "4px",
+                                      background: it.taxType === "vat" ? "#eff6ff" : "#fef3c7",
+                                      color: it.taxType === "vat" ? "#1d4ed8" : "#92400e",
+                                    }}
+                                  >
+                                    {it.taxType === "vat" ? "VAT" : "Corp tax"}
+                                  </span>
+                                </td>
+                                <td style={{ padding: "7px 10px", fontWeight: 600, color: "#0f172a", whiteSpace: "nowrap" }}>
+                                  {it.periodLabel}
+                                </td>
+                                <td style={{ padding: "7px 10px", color: "#334155", whiteSpace: "nowrap" }}>
+                                  {it.dueLabel || "—"}
+                                </td>
+                                <td style={{ padding: "7px 10px", color: "#64748b" }}>
+                                  {it.basisLabel}
+                                </td>
+                                <td style={{ padding: "7px 12px", textAlign: "right", fontWeight: 600, fontVariantNumeric: "tabular-nums", color: "#0f172a", whiteSpace: "nowrap" }}>
+                                  {formatMoney(it.accruedAmount)}
+                                </td>
+                              </tr>
+                            ))}
+                            <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1" }}>
+                              <td colSpan={4} style={{ padding: "8px 10px", fontWeight: 700, color: "#0f172a" }}>
+                                Total accrued unpaid tax
+                              </td>
+                              <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums", color: "#0047AB", whiteSpace: "nowrap" }}>
+                                {formatMoney(accruedTotal)}
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {!vatData.isTransfersMode && (
+                  <p style={{ margin: "10px 0 0", fontSize: "12px", color: "#64748b" }}>
+                    Tax payment method is currently set to Standard. Switch to Transfers mode in Client settings to exclude tax reserve balances from operating cashflow and enable automatic shortfall alerts.
+                  </p>
+                )}
+              </div>
+            );
+          })()}
         </>
       )}
 

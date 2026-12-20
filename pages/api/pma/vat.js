@@ -116,6 +116,31 @@ export function redactTaxesPayloadForNonAdmin(data) {
           },
         }
       : {}),
+    ...(data.taxPotSummary && typeof data.taxPotSummary === "object"
+      ? {
+          taxPotSummary: {
+            ...data.taxPotSummary,
+            configuredTaxReserveAccounts: (data.taxPotSummary.configuredTaxReserveAccounts || []).map((a) => ({
+              ...a,
+              name: sanitizeSpreadsheetTerms(a?.name || ""),
+            })),
+            accounts: (data.taxPotSummary.accounts || []).map((a) => ({
+              ...a,
+              name: sanitizeSpreadsheetTerms(a?.name || ""),
+            })),
+            adequacy: data.taxPotSummary.adequacy
+              ? {
+                  ...data.taxPotSummary.adequacy,
+                  accruedItems: (data.taxPotSummary.adequacy.accruedItems || []).map((it) => ({
+                    ...it,
+                    periodLabel: sanitizeSpreadsheetTerms(it?.periodLabel || ""),
+                    basisLabel: sanitizeSpreadsheetTerms(it?.basisLabel || ""),
+                  })),
+                }
+              : null,
+          },
+        }
+      : {}),
   };
 }
 

@@ -28,7 +28,9 @@ import { loadTenantKeyInfo, upsertTenantKeyInfo, invalidateTenantKeyInfoCache } 
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { invalidateClientMetricSeriesCache } from "./metricSeriesService.js";
 import { normalizeCorpTaxConfig } from "../utils/corpTaxCalcHelper.js";
-import { loadClientTaxBillsSchedule } from "./taxBillsService.js";
+import { loadClientTaxBillsSchedule, computeTaxPotAdequacySummary } from "./taxBillsService.js";
+import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
+import { resolveOperatingCashAccounts, formatPulseMonthYm } from "../utils/cashflowHorizonAndBasisHelper.js";
 
 const MONTH_NAMES = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -765,13 +767,100 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         }),
       ];
 
-      const taxBillsData = sbCtx?.clientId
-        ? await loadClientTaxBillsSchedule({
-            clientId: sbCtx.clientId,
-            clientName: sbCtx.clientName || clientName || "",
-            clientSheetId: cleanClientId,
-            bypassSeriesCache: Boolean(bypassCache),
-          }).catch(() => null)
+      const [taxBillsData, tkiForPot, bankBd] = sbCtx?.clientId
+        ? await Promise.all([
+            loadClientTaxBillsSchedule({
+              clientId: sbCtx.clientId,
+              clientName: sbCtx.clientName || clientName || "",
+              clientSheetId: cleanClientId,
+              bypassSeriesCache: Boolean(bypassCache),
+            }).catch(() => null),
+            loadTenantKeyInfo(sbCtx.clientId, { bypassCache: Boolean(bypassCache) }).catch(() => null),
+            getClientCashBankBreakdowns(sbCtx.clientName || clientName || "").catch(() => null),
+          ])
+        : [null, null, null];
+
+      const isTransfersModeFlag = Boolean(
+        taxBillsData?.isTransfersMode ??
+        String(tkiForPot?.tax_payment_method || "Standard").trim().toLowerCase().startsWith("transfer")
+      );
+      const normPotKey_ = (s) => String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+      const configuredTaxReserveAccounts = (
+        Array.isArray(tkiForPot?.key_info_extra?.trackedTaxReserveAccounts)
+          ? tkiForPot.key_info_extra.trackedTaxReserveAccounts
+          : []
+      )
+        .filter((a) => a?.name && String(a.name).trim())
+        .map((a) => ({
+          name: String(a.name).trim(),
+          id: String(a.id || a.accountId || "").trim(),
+        }));
+      const configuredBanksForPot = [
+        ...(Array.isArray(tkiForPot?.bank_account_details) ? tkiForPot.bank_account_details : []),
+        ...configuredTaxReserveAccounts.map((a) => ({ ...a, accountRole: "tax_reserve" })),
+      ];
+      const bdMonths = bankBd?.months && typeof bankBd.months === "object"
+        ? Object.keys(bankBd.months).sort()
+        : [];
+      const latestBdYm = bdMonths.length > 0 ? bdMonths[bdMonths.length - 1] : "";
+      const latestBdAccounts = latestBdYm ? (bankBd.months[latestBdYm]?.accounts || []) : [];
+      const potSplit = resolveOperatingCashAccounts(latestBdAccounts, {
+        isTransfersMode: isTransfersModeFlag,
+        configuredBankAccounts: configuredBanksForPot,
+      });
+      const savedTaxReserveRows = potSplit.allAccounts.filter((a) => a.accountRole === "tax_reserve");
+      const hasSavedTaxReserveBalance = savedTaxReserveRows.length > 0;
+      const mergedTaxAccounts = [];
+      const seenTaxIds = new Set();
+      const seenTaxNames = new Set();
+      for (const cfg of configuredTaxReserveAccounts) {
+        const cfgIdL = cfg.id.toLowerCase();
+        const cfgNm = normPotKey_(cfg.name);
+        const savedMatch = savedTaxReserveRows.find(
+          (sa) =>
+            (cfgIdL && sa.accountId && String(sa.accountId).trim().toLowerCase() === cfgIdL) ||
+            (cfgNm && normPotKey_(sa.name) === cfgNm)
+        );
+        if (cfgIdL) seenTaxIds.add(cfgIdL);
+        if (cfgNm) seenTaxNames.add(cfgNm);
+        mergedTaxAccounts.push({
+          name: cfg.name,
+          id: cfg.id,
+          balance: savedMatch ? Math.round((Number(savedMatch.amount) || 0) * 100) / 100 : null,
+          hasSavedBalance: Boolean(savedMatch),
+        });
+      }
+      for (const sa of savedTaxReserveRows) {
+        const sidL = String(sa.accountId || "").trim().toLowerCase();
+        const snm = normPotKey_(sa.name);
+        if ((sidL && seenTaxIds.has(sidL)) || (snm && seenTaxNames.has(snm))) continue;
+        if (sidL) seenTaxIds.add(sidL);
+        if (snm) seenTaxNames.add(snm);
+        mergedTaxAccounts.push({
+          name: sa.name,
+          id: sa.accountId || "",
+          balance: Math.round((Number(sa.amount) || 0) * 100) / 100,
+          hasSavedBalance: true,
+        });
+      }
+      const hasTaxReserveAccount = configuredTaxReserveAccounts.length > 0 || hasSavedTaxReserveBalance;
+      const taxPotSummary = sbCtx?.clientId
+        ? {
+            isTransfersMode: isTransfersModeFlag,
+            configuredTaxReserveAccounts,
+            asOfYm: latestBdYm,
+            asOfLabel: latestBdYm ? formatPulseMonthYm(latestBdYm) : "",
+            hasSavedTaxReserveBalance,
+            accounts: mergedTaxAccounts,
+            adequacy: taxBillsData
+              ? computeTaxPotAdequacySummary({
+                  taxSchedule: taxBillsData,
+                  asOfYm: latestBdYm,
+                  taxReserveCash: potSplit.taxReserveTotal,
+                  hasTaxReserveAccount,
+                })
+              : null,
+          }
         : null;
 
       const unifiedByFy =
@@ -792,8 +881,9 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         vatScheme,
         otherScheme,
         vatQuarters,
-        taxPaymentMethod: taxBillsData?.taxPaymentMethod || "Standard",
-        isTransfersMode: Boolean(taxBillsData?.isTransfersMode),
+        taxPaymentMethod: taxBillsData?.taxPaymentMethod || tkiForPot?.tax_payment_method || "Standard",
+        isTransfersMode: isTransfersModeFlag,
+        taxPotSummary,
         currencySymbol,
         thousandsSeparator,
         fyConfigs: enrichedFyConfigs,

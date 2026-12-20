@@ -821,6 +821,7 @@ export const PROACTIVE_TYPE_LABELS = {
   stale_cash_recon_carryover: "Cleared cash recon carry-over",
   unconfigured_initial_tax_placeholder: "Initial tax estimate unconfirmed",
   sub_zero_cash_dip: "Projected sub-zero cash balance",
+  tax_pot_shortfall: "Tax savings pot shortfall",
 };
 
 export const KNOWN_PROACTIVE_ALERT_TYPES = new Set(Object.keys(PROACTIVE_TYPE_LABELS));
@@ -2872,6 +2873,20 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
         ? `${worstVal < 0 ? "-" : ""}£${Math.abs(Math.round(worstVal)).toLocaleString("en-GB")}`
         : "below £0";
       return `Projected cash balance dips below zero${exclOnly ? " excluding pipeline" : ""} (${amtStr}${whenLbl ? ` on ${whenLbl}` : ""})`;
+    }
+    case "tax_pot_shortfall": {
+      const shortfallVal = Math.abs(Number(m.shortfall ?? alert.shortfall ?? m.surplusOrShortfall ?? alert.surplusOrShortfall));
+      const sym = String(m.currencySymbol || alert.currencySymbol || "£").trim() || "£";
+      const asOfYm = String(m.asOfYm || alert.asOfYm || "").trim();
+      const shortStr = Number.isFinite(shortfallVal)
+        ? `${sym}${Math.round(shortfallVal).toLocaleString("en-GB")}`
+        : "";
+      const asOfMatch = /^(\d{4})-(\d{2})$/.exec(asOfYm);
+      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const asOfLbl = asOfMatch
+        ? `${months[Math.max(0, Math.min(11, parseInt(asOfMatch[2], 10) - 1))]} ${asOfMatch[1].slice(-2)}`
+        : "";
+      return `Tax savings pot shortfall${shortStr ? ` (${shortStr} short${asOfLbl ? ` as of ${asOfLbl}` : ""})` : ""}`;
     }
     default:
       return isAdmin ? (alert.heading || "Proactive alert") : sanitizeSpreadsheetTerms(alert.heading || "Proactive alert");
@@ -6283,6 +6298,7 @@ const ACTION_REQUIRED_ALERT_TYPES = new Set([
   "commission_payable_on_payment",
   "unconfigured_initial_tax_placeholder",
   "sub_zero_cash_dip",
+  "tax_pot_shortfall",
   "invoiceDashboardDiscr",
   "contractorsDashboardDiscr",
   "passThroughDashboardDiscr",

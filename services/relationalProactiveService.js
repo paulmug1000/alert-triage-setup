@@ -70,6 +70,7 @@ import {
   checkStaleCashReconCarryovers_,
   checkUnconfiguredInitialTaxPlaceholders_,
   checkSubZeroCashDips_,
+  checkTaxPotShortfalls_,
   checkPendingYeJournals_,
   checkFixedDepreciationActuals_,
   deduplicateProactiveJobAlerts_,
@@ -1514,6 +1515,7 @@ export async function runRelationalProactiveChecksForClient(
     staleCarryoverAlerts,
     unconfTaxAlerts,
     subZeroCashAlerts,
+    taxPotShortfallAlerts,
     pendingYeJournalAlerts,
     fixedDepActualsAlerts,
   ] = await Promise.all([
@@ -1546,6 +1548,7 @@ export async function runRelationalProactiveChecksForClient(
     checkStaleCashReconCarryovers_(ctx?.clientId, clientName),
     checkUnconfiguredInitialTaxPlaceholders_({ clientId: ctx?.clientId, clientName }),
     checkSubZeroCashDips_({ clientId: ctx?.clientId, clientName }),
+    checkTaxPotShortfalls_({ clientId: ctx?.clientId, clientName }),
     checkPendingYeJournals_({ clientId: ctx?.clientId, clientName }),
     checkFixedDepreciationActuals_({
       clientId: ctx?.clientId,
@@ -1582,6 +1585,7 @@ export async function runRelationalProactiveChecksForClient(
     ...staleCarryoverAlerts,
     ...unconfTaxAlerts,
     ...subZeroCashAlerts,
+    ...taxPotShortfallAlerts,
     ...pendingYeJournalAlerts,
     ...fixedDepActualsAlerts,
   ];
@@ -1760,6 +1764,7 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
     checkStaleCashReconCarryovers_(ctx?.clientId, clientName),
     checkUnconfiguredInitialTaxPlaceholders_({ clientId: ctx?.clientId, clientName }),
     checkSubZeroCashDips_({ clientId: ctx?.clientId, clientName }),
+    checkTaxPotShortfalls_({ clientId: ctx?.clientId, clientName }),
     checkPendingYeJournals_({ clientId: ctx?.clientId, clientName }),
     checkFixedDepreciationActuals_({ clientId: ctx?.clientId, clientName }),
   ]);

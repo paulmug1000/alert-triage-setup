@@ -136,6 +136,61 @@ export function parseBasisKeyToScenarioState(rawBasis = "") {
   return { scenarioKey: "excl_pipeline", pipelineSubKey: "weighted" };
 }
 
+function hasActiveNbOnlyAdjustment_(adjustmentItemsByMonth) {
+  if (!adjustmentItemsByMonth || typeof adjustmentItemsByMonth !== "object") return false;
+  for (const ym of Object.keys(adjustmentItemsByMonth)) {
+    if (ym === "__proto__" || ym === "constructor" || ym === "prototype") continue;
+    const bucket = adjustmentItemsByMonth[ym];
+    if (!bucket || typeof bucket !== "object") continue;
+    for (const catKey of Object.keys(bucket)) {
+      if (catKey === "__proto__" || catKey === "constructor" || catKey === "prototype") continue;
+      const list = bucket[catKey];
+      if (!Array.isArray(list)) continue;
+      for (const it of list) {
+        if (!it || it.supersededByRecon || it.isActive === false || it.is_active === false) continue;
+        const scope = String(it.pipelineScope || it.pipeline_scope || "").trim().toLowerCase();
+        if (scope === "nb_only") return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Determines whether a cashflow payload uses "New business to find" (NB to find).
+ * Checks explicit server `hasNBToFind`, warm cached `nbCashSeries`, and active `nb_only` adjustments.
+ */
+export function doesCashPayloadUseNbToFind(data) {
+  if (!data || typeof data !== "object") return false;
+  if (typeof data.hasNBToFind === "boolean") {
+    return data.hasNBToFind || hasActiveNbOnlyAdjustment_(data.adjustmentItemsByMonth);
+  }
+  const nb = data.nbCashSeries;
+  if (nb && typeof nb === "object") {
+    if (nb.hasAnyNb === true) return true;
+    const ser = nb.series;
+    if (ser && typeof ser === "object") {
+      const checkKeys = ["nb_net_cash_delta", "nb_cash_in", "nb_direct_costs_out", "nb_vat_delta"];
+      for (const key of checkKeys) {
+        const arr = ser[key];
+        if (Array.isArray(arr) && arr.some((v) => Math.abs(Number(v) || 0) >= 0.005)) {
+          return true;
+        }
+      }
+    }
+  }
+  return hasActiveNbOnlyAdjustment_(data.adjustmentItemsByMonth);
+}
+
+/**
+ * Returns the forecast scenario selector options visible for the active client.
+ */
+export function getAvailableCashScenarioOptions(usesNbToFind = true) {
+  return usesNbToFind
+    ? CASH_SCENARIO_OPTIONS
+    : CASH_SCENARIO_OPTIONS.filter((opt) => opt.key !== "incl_new_business");
+}
+
 export const VALID_BANK_ACCOUNT_ROLES = new Set(["operating", "tax_reserve", "savings"]);
 export const VALID_CASH_RESERVE_MODES = new Set(["none", "fixed", "months_of_overheads"]);
 

@@ -36,6 +36,8 @@ import {
   buildAvailableCashHorizons,
   sliceCashDataForHorizon,
   computeCashBasisSeries,
+  doesCashPayloadUseNbToFind,
+  getAvailableCashScenarioOptions,
   resolveEffectiveCashReserveAmount,
   formatCashReserveBasisText,
   formatCashAdjustmentDisplayMeta,
@@ -45,7 +47,6 @@ import {
   parseBasisKeyToScenarioState,
   CASH_HORIZON_DEFAULT,
   CASH_BASIS_DEFAULT,
-  CASH_SCENARIO_OPTIONS,
   CASH_PIPELINE_BASIS_OPTIONS,
 } from "../../utils/cashflowHorizonAndBasisHelper";
 import {
@@ -161,15 +162,15 @@ export default function CashflowView({
         const isCompareBasis = basisKey === "compare";
         const scopeMatch =
           scope === "nb_only"
-            ? scenarioKey === "incl_new_business"
+            ? effectiveScenarioKey === "incl_new_business"
             : scope === "excl_only"
               ? isCompareBasis
                 ? !isIncl
-                : scenarioKey === "excl_pipeline"
+                : effectiveScenarioKey === "excl_pipeline"
               : scope === "incl_only"
                 ? isCompareBasis
                   ? isIncl
-                  : scenarioKey !== "excl_pipeline"
+                  : effectiveScenarioKey !== "excl_pipeline"
                 : true;
         if (!scopeMatch) continue;
         if (it.sourceKind === "tax_bill") {
@@ -239,7 +240,16 @@ export default function CashflowView({
   const [horizonKey, setHorizonKey] = useState(CASH_HORIZON_DEFAULT);
   const [scenarioKey, setScenarioKey] = useState("excl_pipeline");
   const [pipelineSubKey, setPipelineSubKey] = useState("weighted");
-  const basisKey = resolveEffectiveBasisKey(scenarioKey, pipelineSubKey);
+  const usesNbToFind = doesCashPayloadUseNbToFind(data);
+  const availableScenarioOptions = getAvailableCashScenarioOptions(usesNbToFind);
+  const effectiveScenarioKey =
+    !usesNbToFind && scenarioKey === "incl_new_business" ? "incl_pipeline" : scenarioKey;
+  const basisKey = resolveEffectiveBasisKey(effectiveScenarioKey, pipelineSubKey);
+  useEffect(() => {
+    if (data && !usesNbToFind && scenarioKey === "incl_new_business") {
+      setScenarioKey("incl_pipeline");
+    }
+  }, [data, usesNbToFind, scenarioKey]);
   const [weeklyData, setWeeklyData] = useState(null);
   const [weeklyLoading, setWeeklyLoading] = useState(false);
   const [weeklyError, setWeeklyError] = useState("");
@@ -408,11 +418,15 @@ export default function CashflowView({
     const rawBasis = String(sp.get("basis") || "").trim().toLowerCase();
     if (rawBasis) {
       const parsed = parseBasisKeyToScenarioState(rawBasis);
-      setScenarioKey(parsed.scenarioKey);
+      setScenarioKey(
+        !usesNbToFind && parsed.scenarioKey === "incl_new_business"
+          ? "incl_pipeline"
+          : parsed.scenarioKey
+      );
       setPipelineSubKey(parsed.pipelineSubKey);
     }
     setUrlHydratedKey(hydrateKey);
-  }, [dataReady, urlHydratedKey, hydrateKey]);
+  }, [dataReady, urlHydratedKey, hydrateKey, usesNbToFind]);
 
   useEffect(() => {
     if (!dataReady || urlHydratedKey !== hydrateKey) return;
@@ -610,7 +624,6 @@ export default function CashflowView({
   const inclRows = activeData.includingPipeline || [];
   const availableHorizons = buildAvailableCashHorizons(data);
   const bankPotSummary = data?.treasuryMeta?.bankPotSummary || null;
-  const taxPotAdequacy = data?.treasuryMeta?.taxPotAdequacy || managerMeta?.taxPotAdequacy || null;
   const activeReserveConfig =
     managerMeta?.cashReserveConfig ||
     data?.treasuryMeta?.cashReserveConfig ||
@@ -1444,10 +1457,10 @@ export default function CashflowView({
   });
 
   const useHighProbPipeline =
-    (scenarioKey === "incl_pipeline" || scenarioKey === "incl_new_business") &&
+    (effectiveScenarioKey === "incl_pipeline" || effectiveScenarioKey === "incl_new_business") &&
     pipelineSubKey === "high_prob";
-  const isHighProbSelected = scenarioKey === "incl_pipeline" && pipelineSubKey === "high_prob";
-  const isNbSelected = scenarioKey === "incl_new_business";
+  const isHighProbSelected = effectiveScenarioKey === "incl_pipeline" && pipelineSubKey === "high_prob";
+  const isNbSelected = effectiveScenarioKey === "incl_new_business";
   const isNbHighProbSelected = isNbSelected && pipelineSubKey === "high_prob";
 
   const basisModel = computeCashBasisSeries({
@@ -1512,9 +1525,9 @@ export default function CashflowView({
   const fullPlanBasis = useHighProbPipeline ? fullPlanHighProbBasis : fullPlanWeightedBasis;
 
   const weeklyBasisKey =
-    scenarioKey === "excl_pipeline"
+    effectiveScenarioKey === "excl_pipeline"
       ? "confirmed"
-      : scenarioKey === "incl_pipeline"
+      : effectiveScenarioKey === "incl_pipeline"
         ? pipelineSubKey === "high_prob"
           ? "high_prob"
           : "weighted"
@@ -1747,10 +1760,10 @@ export default function CashflowView({
   const allNums = [
     ...chartExclNums,
     ...chartInclNums,
-    ...chartNbNums,
+    ...(usesNbToFind ? chartNbNums : []),
     ...(hasMonthlySandbox ? baseExclClosingNums : []),
     ...(hasMonthlySandbox ? (useHighProbPipeline ? highProbBasis.closingNums : baseInclClosingNums) : []),
-    ...(hasMonthlySandbox ? fullPlanBasis.closingNums : []),
+    ...(usesNbToFind && hasMonthlySandbox ? fullPlanBasis.closingNums : []),
     ...(reserveThreshold && reserveThreshold > 0 ? [reserveThreshold] : []),
   ];
   const rawMax = Math.max(...allNums, 10000);
@@ -2048,6 +2061,7 @@ export default function CashflowView({
           clientName={clientName}
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
+          usesNbToFind={usesNbToFind}
           onRefresh={handleRefreshAll}
           onMetaLoaded={setManagerMeta}
         />
@@ -2229,33 +2243,6 @@ export default function CashflowView({
               <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {cashKpis.latestClosing.monthLabel}
               </div>
-              {taxPotAdequacy && (taxPotAdequacy.hasTaxReserveAccount || Math.abs(taxPotAdequacy.taxReserveCash || 0) > 0.01) ? (
-                <div
-                  title={`Tax pot: ${formatMoney(taxPotAdequacy.taxReserveCash)} vs ${formatMoney(taxPotAdequacy.accruedUnpaidTotal)} accrued unpaid tax (VAT ${formatMoney(taxPotAdequacy.accruedUnpaidVat)} + Corp tax ${formatMoney(taxPotAdequacy.accruedUnpaidCorpTax)})`}
-                  style={{
-                    fontSize: "11px",
-                    fontWeight: 600,
-                    color: taxPotAdequacy.status === "shortfall" ? "#b91c1c" : "#047857",
-                    lineHeight: "15px",
-                    whiteSpace: "nowrap",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                  }}
-                >
-                  Tax pot: {formatShortMoney(taxPotAdequacy.taxReserveCash)} ·{" "}
-                  {taxPotAdequacy.status === "shortfall"
-                    ? `${formatShortMoney(taxPotAdequacy.surplusOrShortfall)} shortfall`
-                    : `${formatSignedMoney(Math.max(0, taxPotAdequacy.surplusOrShortfall))} cover`}
-                </div>
-              ) : bankPotSummary?.hasRoleSplit ? (
-                <div
-                  title={`Operating: ${formatMoney(bankPotSummary.operatingCash)} · Tax reserve: ${formatMoney(bankPotSummary.taxReserveCash)}${Math.abs(bankPotSummary.savingsCash || 0) > 0.01 ? ` · Savings: ${formatMoney(bankPotSummary.savingsCash)}` : ""}`}
-                  style={{ fontSize: "11px", color: "#475569", lineHeight: "15px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
-                >
-                  Op: {formatShortMoney(bankPotSummary.operatingCash)} · Tax pot: {formatShortMoney(bankPotSummary.taxReserveCash)}
-                  {Math.abs(bankPotSummary.savingsCash || 0) > 0.01 ? ` · Savings: ${formatShortMoney(bankPotSummary.savingsCash)}` : ""}
-                </div>
-              ) : null}
             </div>
 
             <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
@@ -2594,8 +2581,8 @@ export default function CashflowView({
               flexWrap: "wrap",
             }}
           >
-            {CASH_SCENARIO_OPTIONS.map((opt) => {
-              const active = scenarioKey === opt.key;
+            {availableScenarioOptions.map((opt) => {
+              const active = effectiveScenarioKey === opt.key;
               const activeColor =
                 opt.key === "excl_pipeline"
                   ? "#7e22ce"
@@ -2633,7 +2620,7 @@ export default function CashflowView({
             })}
           </div>
 
-          {(scenarioKey === "incl_pipeline" || scenarioKey === "incl_new_business") && (
+          {(effectiveScenarioKey === "incl_pipeline" || effectiveScenarioKey === "incl_new_business") && (
             <div
               role="group"
               aria-label="Pipeline confidence"
@@ -2891,7 +2878,7 @@ export default function CashflowView({
         <WeeklyCashflowView
           weeklyData={sandboxWeekly}
           baselineWeeklyData={sandboxWeekly?.hasSandboxOverlay ? activeWeeklyModel : null}
-          activeScenarioKey={scenarioKey}
+          activeScenarioKey={effectiveScenarioKey}
           activeScenarioLabel={basisModel.label}
           isLoading={weeklyLoading}
           error={weeklyError}
@@ -4001,6 +3988,7 @@ export default function CashflowView({
                     </span>
                   </div>
 
+                  {usesNbToFind && (
                   <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                     <span
                       style={{
@@ -4015,6 +4003,7 @@ export default function CashflowView({
                       Including new business
                     </span>
                   </div>
+                  )}
 
                   {reserveThreshold && reserveThreshold > 0 && (
                     <div
@@ -4188,7 +4177,7 @@ export default function CashflowView({
 
                   {/* Area Gradient Glows under curves (green NB before orange incl. pipeline so orange sits above) */}
                   {exclArea && <path d={exclArea} fill="url(#cfExclGrad)" />}
-                  {hasNewBusinessSeriesDiff && nbArea && <path d={nbArea} fill="url(#cfNbGrad)" />}
+                  {usesNbToFind && hasNewBusinessSeriesDiff && nbArea && <path d={nbArea} fill="url(#cfNbGrad)" />}
                   {inclArea && <path d={inclArea} fill="url(#cfInclGrad)" />}
 
                   {/* Hover guide line */}
@@ -4231,7 +4220,7 @@ export default function CashflowView({
                       strokeLinecap="round"
                     />
                   )}
-                  {baselineNbPath && (
+                  {usesNbToFind && baselineNbPath && (
                     <path
                       d={baselineNbPath}
                       fill="none"
@@ -4256,27 +4245,29 @@ export default function CashflowView({
                     d={exclPath}
                     fill="none"
                     stroke="#9900ff"
-                    strokeWidth={scenarioKey === "excl_pipeline" ? "3.2" : "2.4"}
+                    strokeWidth={effectiveScenarioKey === "excl_pipeline" ? "3.2" : "2.4"}
                     strokeOpacity="1"
                     strokeLinecap="round"
                   />
 
                   {/* Including New Business Line (Teal Solid — painted beneath orange Including Pipeline) */}
+                  {usesNbToFind && (
                   <path
                     d={nbPath}
                     fill="none"
                     stroke="#0d9488"
-                    strokeWidth={hasNewBusinessSeriesDiff && scenarioKey === "incl_new_business" ? "3.2" : "2.4"}
+                    strokeWidth={hasNewBusinessSeriesDiff && effectiveScenarioKey === "incl_new_business" ? "3.2" : "2.4"}
                     strokeOpacity="1"
                     strokeLinecap="round"
                   />
+                  )}
 
                   {/* Including Pipeline Line (Amber Solid — painted on top so zero-NB curves stay orange) */}
                   <path
                     d={inclPath}
                     fill="none"
                     stroke="#e69138"
-                    strokeWidth={scenarioKey === "incl_pipeline" || (!hasNewBusinessSeriesDiff && scenarioKey === "incl_new_business") ? "3.2" : "2.4"}
+                    strokeWidth={effectiveScenarioKey === "incl_pipeline" || (usesNbToFind && !hasNewBusinessSeriesDiff && effectiveScenarioKey === "incl_new_business") ? "3.2" : "2.4"}
                     strokeOpacity="1"
                     strokeLinecap="round"
                   />
@@ -4293,7 +4284,7 @@ export default function CashflowView({
                     const stepW = (svgWidth - padLeft - padRight) / Math.max(1, rollingMonths.length - 1);
                     const hitX = Math.max(padLeft - 8, cx - stepW / 2);
                     const hitW = Math.min(svgWidth - padRight + 8 - hitX, stepW);
-                    const hoverY = Math.min(cyEx, cyIn, cyNb);
+                    const hoverY = usesNbToFind ? Math.min(cyEx, cyIn, cyNb) : Math.min(cyEx, cyIn);
 
                     return (
                       <g key={idx}>
@@ -4305,6 +4296,7 @@ export default function CashflowView({
                           stroke="#ffffff"
                           strokeWidth="1.8"
                         />
+                        {usesNbToFind && (
                         <circle
                           cx={cx}
                           cy={cyNb}
@@ -4313,6 +4305,7 @@ export default function CashflowView({
                           stroke="#ffffff"
                           strokeWidth="1.8"
                         />
+                        )}
                         <circle
                           cx={cx}
                           cy={cyIn}
@@ -4422,12 +4415,14 @@ export default function CashflowView({
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: "6px", color: hoveredPoint.inVal < 0 ? "#fca5a5" : "#fde68a" }}>
                       <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: hoveredPoint.inVal < 0 ? "#dc2626" : "#e69138" }} />
-                      <span>{isHighProbSelected ? "Incl. pipeline (all 75%+)" : "Incl. pipeline"}: <strong>{formatMoney(hoveredPoint.inVal)}</strong></span>
+                      <span>{useHighProbPipeline ? "Incl. pipeline (all 75%+)" : "Incl. pipeline"}: <strong>{formatMoney(hoveredPoint.inVal)}</strong></span>
                     </div>
+                    {usesNbToFind && (
                     <div style={{ display: "flex", alignItems: "center", gap: "6px", color: hoveredPoint.nbVal < 0 ? "#fca5a5" : "#5eead4" }}>
                       <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: hoveredPoint.nbVal < 0 ? "#dc2626" : "#0d9488" }} />
                       <span>Incl. new business: <strong>{formatMoney(hoveredPoint.nbVal)}</strong></span>
                     </div>
+                    )}
                     {hoveredPoint.idx === 0 && bankPotSummary?.hasRoleSplit && (
                       <div style={{ fontSize: "10px", color: "#cbd5e1", borderTop: "1px solid rgba(255, 255, 255, 0.12)", paddingTop: "3px" }}>
                         Op: {formatMoney(bankPotSummary.operatingCash)} · Tax pot: {formatMoney(bankPotSummary.taxReserveCash)}
@@ -4452,7 +4447,6 @@ export default function CashflowView({
             left: `${toolbarTip.left}px`,
             top: `${toolbarTip.top}px`,
             transform: toolbarTip.showBelow ? "translate(-50%, 0)" : "translate(-50%, -100%)",
-            width: "max-content",
             maxWidth: "260px",
             background: "#0f172a",
             color: "#ffffff",

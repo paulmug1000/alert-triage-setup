@@ -139,6 +139,7 @@ export default function CashAdjustmentModal({
   initialTargetRowKey = "",
   initialCategoryKey = "",
   initialMonthKey = "",
+  usesNbToFind = true,
   onSaved,
 }) {
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
@@ -572,8 +573,14 @@ export default function CashAdjustmentModal({
                   style={inputStyle}
                 >
                   <option value="both">All scenarios</option>
-                  <option value="incl_only">Including pipeline &amp; new business</option>
-                  <option value="nb_only">Including new business only</option>
+                  {usesNbToFind ? (
+                    <option value="incl_only">Including pipeline &amp; new business</option>
+                  ) : (
+                    <option value="incl_only">Including pipeline only</option>
+                  )}
+                  {(usesNbToFind || pipelineScope === "nb_only") && (
+                    <option value="nb_only">Including new business only</option>
+                  )}
                   <option value="excl_only">Excluding pipeline only</option>
                 </select>
               </div>

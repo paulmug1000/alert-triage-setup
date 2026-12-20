@@ -16,7 +16,7 @@ import { checkCommissionsSchemaStatus } from "./commissionsSchemaStatus.js";
 import { checkCashAdjustmentsSchemaStatus } from "./cashAdjustmentsSchemaStatus.js";
 import { resolveComposableCategoryMeta, SENSITIVE_TARGET_ROW_KEYS } from "./cashAdjustmentsCompiler.js";
 import { buildClientWeeklyCashflow } from "./weeklyCashflowEngine.js";
-import { formatPulseDateDmy, formatPulseMonthYm } from "../utils/cashflowHorizonAndBasisHelper.js";
+import { formatPulseDateDmy, formatPulseMonthYm, resolveOperatingCashAccounts } from "../utils/cashflowHorizonAndBasisHelper.js";
 import {
   detectConsistentActualDepreciationUnderFixedMode,
   normalizeDepreciationTreatmentConfig,
@@ -8618,6 +8618,165 @@ export async function checkSubZeroCashDips_({
     });
   } catch (err) {
     console.warn(`Error in checkSubZeroCashDips_ for ${clientName}:`, err?.message || err);
+    return [];
+  }
+}
+
+function fmtTaxPotMoney_(val, currencySymbol = "£") {
+  const num = Number(val) || 0;
+  const abs = Math.abs(Math.round(num));
+  return `${num < 0 ? "-" : ""}${currencySymbol || "£"}${abs.toLocaleString("en-GB")}`;
+}
+
+/**
+ * Pure evaluator for the Transfers-mode tax savings pot shortfall proactive alert.
+ */
+export function evaluateTaxPotShortfallAlert({
+  clientId = null,
+  clientName = "",
+  taxPotAdequacy = null,
+  isTransfersMode = false,
+  hasSavedTaxReserveEntry = true,
+  currencySymbol = "£",
+} = {}) {
+  if (!isTransfersMode || !hasSavedTaxReserveEntry || !taxPotAdequacy) return [];
+  if (!taxPotAdequacy.hasTaxReserveAccount || taxPotAdequacy.status !== "shortfall") return [];
+  const surplusOrShortfall = Number(taxPotAdequacy.surplusOrShortfall) || 0;
+  const accruedUnpaidTotal = Number(taxPotAdequacy.accruedUnpaidTotal) || 0;
+  if (!(surplusOrShortfall < -0.5) || !(accruedUnpaidTotal > 0.01)) return [];
+
+  const asOfYm = String(taxPotAdequacy.asOfYm || "").trim();
+  const asOfLabel = asOfYm ? formatPulseMonthYm(asOfYm) : "latest balance";
+  const taxReserveCash = round2(Number(taxPotAdequacy.taxReserveCash) || 0);
+  const accruedUnpaidVat = round2(Number(taxPotAdequacy.accruedUnpaidVat) || 0);
+  const accruedUnpaidCorpTax = round2(Number(taxPotAdequacy.accruedUnpaidCorpTax) || 0);
+  const cleanTotal = round2(accruedUnpaidTotal);
+  const shortfall = round2(Math.abs(surplusOrShortfall));
+  const coverRatioPct = Number.isFinite(Number(taxPotAdequacy.coverRatioPct))
+    ? Number(taxPotAdequacy.coverRatioPct)
+    : 0;
+  const sym = String(currencySymbol || "£").trim() || "£";
+  const taxesUrl = `/pma?nav=taxes&client=${encodeURIComponent(clientName || "")}`;
+  const alertKey = `tax_pot_shortfall|${clientName}|${asOfYm || "latest"}`;
+  const heading = `Tax savings pot shortfall (${fmtTaxPotMoney_(shortfall, sym)} short as of ${asOfLabel})`;
+  const detail = `Saved tax reserve balance is ${fmtTaxPotMoney_(taxReserveCash, sym)} against ${fmtTaxPotMoney_(cleanTotal, sym)} accrued unpaid tax (VAT ${fmtTaxPotMoney_(accruedUnpaidVat, sym)} + Corporation tax ${fmtTaxPotMoney_(accruedUnpaidCorpTax, sym)}), leaving a shortfall of ${fmtTaxPotMoney_(shortfall, sym)} (${coverRatioPct}% covered). Review the tax savings summary on the Taxes page.`;
+
+  return [
+    {
+      alertType: "tax_pot_shortfall",
+      alertKey,
+      clientId,
+      clientName,
+      asOfYm,
+      taxReserveCash,
+      accruedUnpaidVat,
+      accruedUnpaidCorpTax,
+      accruedUnpaidTotal: cleanTotal,
+      shortfall,
+      surplusOrShortfall: round2(surplusOrShortfall),
+      coverRatioPct,
+      currencySymbol: sym,
+      taxesUrl,
+      heading,
+      detail,
+      metadata: {
+        clientId,
+        asOfYm,
+        taxReserveCash,
+        accruedUnpaidVat,
+        accruedUnpaidCorpTax,
+        accruedUnpaidTotal: cleanTotal,
+        shortfall,
+        surplusOrShortfall: round2(surplusOrShortfall),
+        coverRatioPct,
+        currencySymbol: sym,
+        taxesUrl,
+      },
+    },
+  ];
+}
+
+/**
+ * Proactive check detecting Transfers-mode tax savings pot shortfalls against
+ * accrued unpaid VAT + Corporation tax up to the latest saved month-end balance.
+ * Requires a saved month-end entry containing at least one `tax_reserve` account
+ * so newly configured accounts do not trigger false 100% shortfalls before entry.
+ */
+export async function checkTaxPotShortfalls_({
+  supabase = null,
+  clientId = null,
+  clientName = "",
+  isSetupClient = false,
+} = {}) {
+  if (!clientId || isSetupClient || !isSupabaseConfigured()) return [];
+
+  try {
+    const sb = supabase || getSupabaseAdmin();
+    if (!sb) return [];
+
+    const { data: clRow } = await sb
+      .from("clients")
+      .select("id, status")
+      .eq("id", clientId)
+      .maybeSingle();
+    const st = String(clRow?.status || "active").trim().toLowerCase();
+    if (["inactive", "archived", "setup", "offboarded"].includes(st)) return [];
+
+    const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+    const tki = await loadTenantKeyInfo(clientId, { supabase: sb }).catch(() => null);
+    const isTransfersMode = String(tki?.tax_payment_method || "Standard")
+      .trim()
+      .toLowerCase()
+      .startsWith("transfer");
+    if (!isTransfersMode) return [];
+
+    const { getClientCashBankBreakdowns } = await import("./cashBankBreakdownService.js");
+    const bankBd = await getClientCashBankBreakdowns(clientName).catch(() => null);
+    const bdMonths = bankBd?.months && typeof bankBd.months === "object"
+      ? Object.keys(bankBd.months).sort()
+      : [];
+    const latestBdYm = bdMonths.length > 0 ? bdMonths[bdMonths.length - 1] : "";
+    const latestBdAccounts = latestBdYm ? (bankBd.months[latestBdYm]?.accounts || []) : [];
+    if (!latestBdYm || latestBdAccounts.length === 0) return [];
+
+    const configuredBanks = [
+      ...(Array.isArray(tki?.bank_account_details) ? tki.bank_account_details : []),
+      ...(Array.isArray(tki?.key_info_extra?.trackedTaxReserveAccounts)
+        ? tki.key_info_extra.trackedTaxReserveAccounts.map((a) => ({ ...a, accountRole: "tax_reserve" }))
+        : []),
+    ];
+    const split = resolveOperatingCashAccounts(latestBdAccounts, {
+      isTransfersMode: true,
+      configuredBankAccounts: configuredBanks,
+    });
+    const hasSavedTaxReserveEntry = split.allAccounts.some((a) => a.accountRole === "tax_reserve");
+    if (!hasSavedTaxReserveEntry) return [];
+
+    const { loadClientTaxBillsSchedule, computeTaxPotAdequacySummary } = await import("./taxBillsService.js");
+    const taxSchedule = await loadClientTaxBillsSchedule({
+      clientId,
+      clientName,
+      clientSheetId: "",
+    }).catch(() => null);
+    if (!taxSchedule) return [];
+
+    const adequacy = computeTaxPotAdequacySummary({
+      taxSchedule,
+      asOfYm: latestBdYm,
+      taxReserveCash: split.taxReserveTotal,
+      hasTaxReserveAccount: true,
+    });
+
+    return evaluateTaxPotShortfallAlert({
+      clientId,
+      clientName,
+      taxPotAdequacy: adequacy,
+      isTransfersMode: true,
+      hasSavedTaxReserveEntry: true,
+      currencySymbol: tki?.currency_symbol || "£",
+    });
+  } catch (err) {
+    console.warn(`Error in checkTaxPotShortfalls_ for ${clientName}:`, err?.message || err);
     return [];
   }
 }

@@ -917,8 +917,17 @@ export function computeTaxPotAdequacySummary({
     : fallbackAsOf;
 
   const cleanReserve = round2(Number(taxReserveCash) || 0);
+  const accruedItems = [];
+  const fmtYmShort_ = (ym) => {
+    const m = /^(\d{4})-(\d{2})$/.exec(String(ym || "").trim());
+    if (!m) return String(ym || "").trim() || "—";
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const idx = parseInt(m[2], 10) - 1;
+    return idx >= 0 && idx < 12 ? `${months[idx]} ${m[1].slice(-2)}` : ym;
+  };
+  const asOfLabel = fmtYmShort_(effectiveAsOfYm);
 
-  const computeUnpaidForList = (bills = []) => {
+  const computeUnpaidForList = (bills = [], taxType = "vat") => {
     let unpaid = 0;
     for (const bill of bills || []) {
       if (!bill || bill.isPlaceholder) continue;
@@ -927,35 +936,79 @@ export function computeTaxPotAdequacySummary({
       const dueYm = String(bill.existingBill?.defaultDueYm || bill.defaultDueYm || "").trim();
       if (!startYm || startYm > effectiveAsOfYm) continue;
 
+      const periodKey = String(bill.periodKey || startYm);
+      const periodLabel = String(bill.periodLabel || `${fmtYmShort_(startYm)}${endYm && endYm !== startYm ? `–${fmtYmShort_(endYm)}` : ""}`);
+      const dueLabel = String(bill.defaultDueLabel || (dueYm ? fmtYmShort_(dueYm) : "—"));
+
       if (bill.existingBill) {
         const status = String(bill.existingBill.status || "").trim().toLowerCase();
         if (status === "paid") continue;
         const sched = Array.isArray(bill.existingBill.paymentSchedule)
           ? bill.existingBill.paymentSchedule
           : [];
+        let itemAmt = 0;
+        let nextDueYm = dueYm;
         if (sched.length > 0) {
           let futureSum = 0;
+          const futureYms = [];
           for (const leg of sched) {
             const pYm = String(leg?.payment_ym || "").trim();
             const amt = Number(leg?.amount) || 0;
-            if (pYm && pYm > effectiveAsOfYm && amt > 0) futureSum += amt;
+            if (pYm && pYm > effectiveAsOfYm && amt > 0) {
+              futureSum += amt;
+              futureYms.push(pYm);
+            }
           }
-          unpaid += futureSum;
+          itemAmt = round2(futureSum);
+          if (futureYms.length > 0) {
+            futureYms.sort();
+            nextDueYm = futureYms[0];
+          }
         } else if (dueYm && dueYm > effectiveAsOfYm) {
-          unpaid += Math.max(0, Number(bill.existingBill.actualAmount) || 0);
+          itemAmt = round2(Math.max(0, Number(bill.existingBill.actualAmount) || 0));
+        }
+        if (itemAmt > 0.005) {
+          unpaid += itemAmt;
+          accruedItems.push({
+            taxType,
+            periodKey,
+            periodLabel,
+            dueYm: nextDueYm,
+            dueLabel: nextDueYm ? fmtYmShort_(nextDueYm) : dueLabel,
+            status: "actual_unpaid",
+            accruedAmount: itemAmt,
+            totalBillAmount: round2(Math.max(0, Number(bill.existingBill.actualAmount) || 0)),
+            basisLabel: "Confirmed bill",
+          });
         }
         continue;
       }
 
       if (endYm && endYm <= effectiveAsOfYm) {
         if (dueYm && dueYm > effectiveAsOfYm) {
-          unpaid += Math.max(0, Number(bill.modelledAmount) || 0);
+          const itemAmt = round2(Math.max(0, Number(bill.modelledAmount) || 0));
+          if (itemAmt > 0.005) {
+            unpaid += itemAmt;
+            accruedItems.push({
+              taxType,
+              periodKey,
+              periodLabel,
+              dueYm,
+              dueLabel,
+              status: "completed_unpaid",
+              accruedAmount: itemAmt,
+              totalBillAmount: itemAmt,
+              basisLabel: "Completed period (not yet due)",
+            });
+          }
         }
       } else if (startYm <= effectiveAsOfYm && (!endYm || effectiveAsOfYm < endYm)) {
         const monthlyMap = bill.monthlyAccrualsByYm && typeof bill.monthlyAccrualsByYm === "object"
           ? bill.monthlyAccrualsByYm
           : null;
         const elapsedYms = enumerateYmRange_(startYm, effectiveAsOfYm);
+        let itemAmt = 0;
+        let basisLabel = `Accrued to ${asOfLabel}`;
         if (monthlyMap && elapsedYms.some((ym) => Object.prototype.hasOwnProperty.call(monthlyMap, ym))) {
           let acc = 0;
           for (const ym of elapsedYms) {
@@ -963,19 +1016,41 @@ export function computeTaxPotAdequacySummary({
               acc += Number(monthlyMap[ym]) || 0;
             }
           }
-          unpaid += Math.max(0, acc);
+          itemAmt = round2(Math.max(0, acc));
         } else if (endYm && Number.isFinite(Number(bill.modelledAmount)) && Number(bill.modelledAmount) > 0) {
           const totalMonthsInPeriod = Math.max(1, enumerateYmRange_(startYm, endYm).length);
           const ratio = Math.min(1, elapsedYms.length / totalMonthsInPeriod);
-          unpaid += Math.max(0, Number(bill.modelledAmount) * ratio);
+          itemAmt = round2(Math.max(0, Number(bill.modelledAmount) * ratio));
+          basisLabel = `Pro-rated to ${asOfLabel} (${elapsedYms.length}/${totalMonthsInPeriod} mo)`;
+        }
+        if (itemAmt > 0.005) {
+          unpaid += itemAmt;
+          accruedItems.push({
+            taxType,
+            periodKey,
+            periodLabel,
+            dueYm,
+            dueLabel,
+            status: "accruing",
+            accruedAmount: itemAmt,
+            totalBillAmount: Number.isFinite(Number(bill.modelledAmount)) ? round2(Math.max(0, Number(bill.modelledAmount))) : null,
+            basisLabel,
+          });
         }
       }
     }
     return round2(unpaid);
   };
 
-  const accruedUnpaidVat = computeUnpaidForList(taxSchedule?.vatBills || []);
-  const accruedUnpaidCorpTax = computeUnpaidForList(taxSchedule?.corpTaxBills || []);
+  const accruedUnpaidVat = computeUnpaidForList(taxSchedule?.vatBills || [], "vat");
+  const accruedUnpaidCorpTax = computeUnpaidForList(taxSchedule?.corpTaxBills || [], "corp_tax");
+  accruedItems.sort((a, b) => {
+    const dueA = a.dueYm || "9999-99";
+    const dueB = b.dueYm || "9999-99";
+    if (dueA !== dueB) return dueA.localeCompare(dueB);
+    if (a.taxType !== b.taxType) return a.taxType === "vat" ? -1 : 1;
+    return String(a.periodKey || "").localeCompare(String(b.periodKey || ""));
+  });
   const accruedUnpaidTotal = round2(accruedUnpaidVat + accruedUnpaidCorpTax);
   const surplusOrShortfall = round2(cleanReserve - accruedUnpaidTotal);
   const coverRatioPct =
@@ -1001,6 +1076,7 @@ export function computeTaxPotAdequacySummary({
     surplusOrShortfall,
     coverRatioPct,
     status,
+    accruedItems,
   };
 }
 

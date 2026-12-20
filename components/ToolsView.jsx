@@ -197,6 +197,7 @@ export default function ToolsView({
 
   const [eomNbExcludeModal, setEomNbExcludeModal] = useState(null); // { taskId, clientName, clientId }
   const [eomNbExcludeMode, setEomNbExcludeMode] = useState("target"); // "target" | "both"
+  const [eomIsTransfersModeByClient, setEomIsTransfersModeByClient] = useState({});
   const [reconWorkflowMode, setReconWorkflowMode] = useState(() => {
     if (typeof window === "undefined") return "classic";
     try {
@@ -487,6 +488,7 @@ export default function ToolsView({
         setEomBankAccountsByClient(map);
         setEomBankAccountDetailsByClient(d.accountDetailsByClient || {});
         setEomCurrencySymbolByClient(d.currencySymbolByClient || {});
+        setEomIsTransfersModeByClient(d.isTransfersModeByClient || {});
         setEomBankAccountsLoadedAt(d.loadedAt || "");
         if (showLoading) {
           const clientsProcessed = Object.keys(map).length;
@@ -902,11 +904,34 @@ export default function ToolsView({
     try {
       for (const client of cleanQueue) {
         const fetched = eomCashAutofetchResults[client.clientName];
-        const included = (fetched.accounts || []).filter((a) => a.included);
-        const bankBreakdown = included.map((a) => ({
-          name: a.accountName,
-          amount: Math.round(Number(a.hasStatementBalance ? a.statementBalance : a.closingXeroBalance || 0) * 100) / 100,
-        }));
+        const cfgDetails = (eomBankAccountDetailsByClient && eomBankAccountDetailsByClient[client.clientName]) || [];
+        const taxReserveCfg = cfgDetails.filter((d) => d?.accountRole === "tax_reserve");
+        const normMatchKey = (s) => String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+        const isTaxReserveFetched = (a) => {
+          if (a?.accountRole === "tax_reserve") return true;
+          const aid = String(a?.accountId || "").trim().toLowerCase();
+          const anm = normMatchKey(a?.accountName);
+          return taxReserveCfg.some(
+            (tr) => (aid && tr?.id && String(tr.id).trim().toLowerCase() === aid) || (anm && normMatchKey(tr?.name) === anm)
+          );
+        };
+        const selectedForSave = [];
+        const seenKeys = new Set();
+        for (const a of fetched.accounts || []) {
+          const isTr = isTaxReserveFetched(a);
+          if (!a.included && !isTr) continue;
+          const dedupeKey = String(a.accountId || "").trim().toLowerCase() || normMatchKey(a.accountName);
+          if (dedupeKey && seenKeys.has(dedupeKey)) continue;
+          if (dedupeKey) seenKeys.add(dedupeKey);
+          const role = isTr ? "tax_reserve" : (a.accountRole === "savings" ? "savings" : "operating");
+          selectedForSave.push({
+            name: a.accountName,
+            ...(a.accountId ? { accountId: a.accountId } : {}),
+            accountRole: role,
+            amount: Math.round(Number(a.hasStatementBalance ? a.statementBalance : a.closingXeroBalance || 0) * 100) / 100,
+          });
+        }
+        const bankBreakdown = selectedForSave;
         const amounts = bankBreakdown.map((b) => b.amount);
         const r = await fetch("/api/triage", {
           method: "POST",
@@ -1047,6 +1072,7 @@ export default function ToolsView({
       return {
         name,
         ...(detailMatch?.id ? { accountId: detailMatch.id } : {}),
+        ...(detailMatch?.accountRole ? { accountRole: detailMatch.accountRole } : {}),
         amount: val === "" || val === null || val === undefined ? 0 : parseFloat(val) || 0,
       };
     });
@@ -4377,6 +4403,28 @@ export default function ToolsView({
             return sum + (Number.isFinite(parsed) ? parsed : 0);
           }, 0) * 100
         ) / 100;
+        const isTaxReserveAccountName = (accountName) => {
+          const dm = accountDetails.find(
+            (d) => String(d?.name || "").trim().toLowerCase() === String(accountName || "").trim().toLowerCase()
+          );
+          return dm?.accountRole === "tax_reserve";
+        };
+        const hasTaxReserveRow = accounts.some(isTaxReserveAccountName);
+        const isTransfersForClient = Boolean(eomIsTransfersModeByClient?.[eomCashEntryClient]);
+        const operatingTotal = Math.round(
+          accounts.reduce((sum, accountName) => {
+            if (isTaxReserveAccountName(accountName)) return sum;
+            const parsed = parseFloat(eomCashEntryAmounts[accountName]);
+            return sum + (Number.isFinite(parsed) ? parsed : 0);
+          }, 0) * 100
+        ) / 100;
+        const taxReserveTotal = Math.round(
+          accounts.reduce((sum, accountName) => {
+            if (!isTaxReserveAccountName(accountName)) return sum;
+            const parsed = parseFloat(eomCashEntryAmounts[accountName]);
+            return sum + (Number.isFinite(parsed) ? parsed : 0);
+          }, 0) * 100
+        ) / 100;
 
         return (
           <div>
@@ -4521,6 +4569,21 @@ export default function ToolsView({
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap", marginBottom: "4px" }}>
                       <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                         <label style={{ fontSize: "12px", color: "#475569", fontWeight: "600" }}>{accountName}</label>
+                        {isTaxReserveAccountName(accountName) && (
+                          <span
+                            style={{
+                              padding: "1px 7px",
+                              borderRadius: "999px",
+                              fontSize: "10.5px",
+                              fontWeight: 600,
+                              background: "#fef3c7",
+                              color: "#92400e",
+                              border: "1px solid #fde68a",
+                            }}
+                          >
+                            Tax reserve
+                          </span>
+                        )}
                         {matchedInfo && toolLabel && (
                           <span
                             style={{
@@ -4615,7 +4678,24 @@ export default function ToolsView({
                 );
               })}
 
-              {accounts.length > 1 && (
+              {hasTaxReserveRow && isTransfersForClient ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: "6px", paddingTop: "10px", marginTop: "6px", borderTop: "1px solid #f1f5f9" }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                    <div>
+                      <span>Operating closing balance</span>
+                      <span style={{ marginLeft: "8px", fontSize: "11px", fontWeight: 500, color: "#64748b" }}>Included in operating cashflow</span>
+                    </div>
+                    <span>{formatBalanceBtnAmount(operatingTotal, currencySymbol)}</span>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "12.5px", fontWeight: 600, color: "#92400e" }}>
+                    <div>
+                      <span>Tax reserve balance</span>
+                      <span style={{ marginLeft: "8px", fontSize: "11px", fontWeight: 500, color: "#64748b" }}>Excluded from operating cashflow · tracked for tax pot cover</span>
+                    </div>
+                    <span>{formatBalanceBtnAmount(taxReserveTotal, currencySymbol)}</span>
+                  </div>
+                </div>
+              ) : accounts.length > 1 && (
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingTop: "10px", marginTop: "6px", borderTop: "1px solid #f1f5f9", fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
                   <span>Total closing balance</span>
                   <span>{formatBalanceBtnAmount(liveTotal, currencySymbol)}</span>

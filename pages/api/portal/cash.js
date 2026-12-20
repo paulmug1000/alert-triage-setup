@@ -20,6 +20,7 @@ import { getClientCashBankBreakdowns } from "../../../services/cashBankBreakdown
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import { fetchAllPagedRows } from "../../../services/supabaseClient.js";
 import {
+  doesCashPayloadUseNbToFind,
   normalizeCashReserveConfig,
   summarizeBankAccountsByRole,
 } from "../../../utils/cashflowHorizonAndBasisHelper.js";
@@ -589,6 +590,7 @@ export async function buildPortalCashPayload({
     isTransfersMode,
     mode,
     directCostsMode,
+    hasNBToFind: doesCashPayloadUseNbToFind({ adjustmentItemsByMonth }),
     taxBillMetaByMonth,
     adjustmentItemsByMonth,
     ...(unscheduledJobsWarning ? { unscheduledJobsWarning } : {}),

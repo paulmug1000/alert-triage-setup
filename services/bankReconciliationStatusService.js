@@ -456,6 +456,7 @@ export async function fetchClientBankReconciliationStatus({
   );
 
   let cashAcctPairs = [];
+  let taxReserveAcctPairs = [];
   let nonCashAcctPairs = [];
   let currencySymbol = "£";
 
@@ -466,13 +467,23 @@ export async function fetchClientBankReconciliationStatus({
         currencySymbol = String(tki.currency_symbol).trim() || "£";
       }
       cashAcctPairs = (Array.isArray(tki.bank_account_details) ? tki.bank_account_details : [])
-        .map((a) => ({ name: String(a?.name || "").trim(), id: String(a?.id || "").trim() }))
+        .map((a) => ({
+          name: String(a?.name || "").trim(),
+          id: String(a?.id || "").trim(),
+          ...(a?.accountRole === "savings" ? { accountRole: "savings" } : {}),
+        }))
         .filter((p) => p.name || p.id);
       if (cashAcctPairs.length === 0 && Array.isArray(tki.tracked_bank_accounts)) {
         cashAcctPairs = tki.tracked_bank_accounts
           .map((n) => ({ name: String(n || "").trim(), id: "" }))
           .filter((p) => p.name);
       }
+      taxReserveAcctPairs = (Array.isArray(tki?.key_info_extra?.trackedTaxReserveAccounts) ? tki.key_info_extra.trackedTaxReserveAccounts : [])
+        .map((a) => ({
+          name: String(typeof a === "string" ? a : a?.name || "").trim(),
+          id: String(typeof a === "string" ? "" : a?.id || a?.accountId || "").trim(),
+        }))
+        .filter((p) => p.name || p.id);
       nonCashAcctPairs = (Array.isArray(tki.tracked_non_cash_accounts) ? tki.tracked_non_cash_accounts : [])
         .map((a) => ({
           name: String(typeof a === "string" ? a : a?.name || "").trim(),
@@ -559,13 +570,32 @@ export async function fetchClientBankReconciliationStatus({
 
   const nonCashIds = new Set(nonCashAcctPairs.map((p) => p.id.toLowerCase()).filter(Boolean));
   const nonCashNames = new Set(nonCashAcctPairs.map((p) => normalizeStr_(p.name)).filter(Boolean));
+  const taxReserveIds = new Set(taxReserveAcctPairs.map((p) => p.id.toLowerCase()).filter(Boolean));
+  const taxReserveNames = new Set(taxReserveAcctPairs.map((p) => normalizeStr_(p.name)).filter(Boolean));
+  const savingsIds = new Set(cashAcctPairs.filter((p) => p.accountRole === "savings").map((p) => p.id.toLowerCase()).filter(Boolean));
+  const savingsNames = new Set(cashAcctPairs.filter((p) => p.accountRole === "savings").map((p) => normalizeStr_(p.name)).filter(Boolean));
   const cashIds = new Set(cashAcctPairs.map((p) => p.id.toLowerCase()).filter(Boolean));
   const cashNames = new Set(cashAcctPairs.map((p) => normalizeStr_(p.name)).filter(Boolean));
+
+  const isTaxReserveAccount = (acc) => {
+    const idL = String(acc.accountId || "").trim().toLowerCase();
+    const nameN = normalizeStr_(acc.accountName);
+    return Boolean((idL && taxReserveIds.has(idL)) || (nameN && taxReserveNames.has(nameN)));
+  };
+
+  const resolveAccountRoleTag = (acc) => {
+    if (isTaxReserveAccount(acc)) return "tax_reserve";
+    const idL = String(acc.accountId || "").trim().toLowerCase();
+    const nameN = normalizeStr_(acc.accountName);
+    if ((idL && savingsIds.has(idL)) || (nameN && savingsNames.has(nameN))) return "savings";
+    return "operating";
+  };
 
   const isAccountIncludedByDefault = (acc) => {
     const idL = String(acc.accountId || "").trim().toLowerCase();
     const nameN = normalizeStr_(acc.accountName);
     if ((idL && nonCashIds.has(idL)) || (nameN && nonCashNames.has(nameN))) return false;
+    if (isTaxReserveAccount(acc)) return false;
     if (cashIds.size > 0 || cashNames.size > 0) {
       return (idL && cashIds.has(idL)) || (nameN && cashNames.has(nameN));
     }
@@ -615,6 +645,7 @@ export async function fetchClientBankReconciliationStatus({
         hasStatementBalance: a.hasStatementBalance,
         isReconciled: a.isReconciled,
         included,
+        accountRole: resolveAccountRoleTag(a),
       };
     });
 
@@ -666,6 +697,7 @@ export async function fetchClientBankReconciliationStatus({
     const mappedAccounts = parsed.map((a) => ({
       ...a,
       included: isAccountIncludedByDefault(a),
+      accountRole: resolveAccountRoleTag(a),
     }));
 
     const activeQbAccounts = mappedAccounts.filter((a) => a.included);

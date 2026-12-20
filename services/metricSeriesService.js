@@ -60,6 +60,7 @@ import {
   resolveFyUseBudgetMode,
   parseFiniteTargetNumber,
 } from "../utils/clientTargetsHelper.js";
+import { doesCashPayloadUseNbToFind } from "../utils/cashflowHorizonAndBasisHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -1789,6 +1790,28 @@ export function buildPortalCashPayloadFromSeries({
     return sectionRows;
   };
 
+  const hasNonZeroArr_ = (arr) =>
+    Array.isArray(arr) && arr.some((v) => Math.abs(toNumOrZero(v)) >= 0.005);
+  const dashScopeRows = series.scopes?.dashboard?.rowsByKey || {};
+  const dashFyTotals = Array.isArray(series.scopes?.dashboard?.fyTotalsByFy)
+    ? series.scopes.dashboard.fyTotalsByFy
+    : [];
+  const nbScopeRows = series.scopes?.nb_to_find?.rowsByKey || {};
+  const useTargetsFlag =
+    String(series.inputs?.nbToFindRow?.use_targets || "").trim().toLowerCase() === "yes";
+  const hasNBToFind = Boolean(
+    series.nbCashSeries?.hasAnyNb === true ||
+      hasNonZeroArr_(dashScopeRows.R6) ||
+      dashFyTotals.some((fy) => Math.abs(toNumOrZero(fy?.R6)) >= 0.005) ||
+      hasNonZeroArr_(nbScopeRows.R18) ||
+      hasNonZeroArr_(nbScopeRows.R23) ||
+      (useTargetsFlag &&
+        (hasNonZeroArr_(nbScopeRows.R10) ||
+          hasNonZeroArr_(nbScopeRows.R12) ||
+          hasNonZeroArr_(nbScopeRows.R18))) ||
+      doesCashPayloadUseNbToFind({ adjustmentItemsByMonth })
+  );
+
   return {
     _horizonV: 4,
     _cachedAt: new Date().toISOString(),
@@ -1806,6 +1829,7 @@ export function buildPortalCashPayloadFromSeries({
     isTransfersMode,
     mode,
     directCostsMode,
+    hasNBToFind,
     ...(series.nbCashSeries ? { nbCashSeries: series.nbCashSeries } : {}),
     taxBillMetaByMonth: taxBillMetaByMonth || {},
     adjustmentItemsByMonth: adjustmentItemsByMonth || {},

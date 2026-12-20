@@ -127,6 +127,8 @@ test("Cat166.3: reconcileClientPulseAlerts lifecycle + strictSchema validation (
       ],
       pulse_job_invoices: [],
       pulse_job_expenses: [],
+      pulse_retainer_series: [],
+      pulse_retainer_periods: [],
       pulse_outgoing_items: [],
       pulse_contractor_entries: [],
       pulse_employees: [],
@@ -284,6 +286,8 @@ test("Cat166.4: 21-day burn-in streak resets on mismatch and gates relational_re
       pulse_jobs: [],
       pulse_job_invoices: [],
       pulse_job_expenses: [],
+      pulse_retainer_series: [],
+      pulse_retainer_periods: [],
       pulse_outgoing_items: [],
       pulse_contractor_entries: [],
       pulse_employees: [],
@@ -315,4 +319,56 @@ test("Cat166.4: 21-day burn-in streak resets on mismatch and gates relational_re
   assert.equal(parity.success, true);
   assert.equal(parity.parityReport.matchedClientsCount, 1);
   assert.equal(parity.parityReport.mismatchClientsCount, 0);
+});
+
+test("Cat166.5: Deleted job preserves subject_key while nulling FK; churned CRM deal re-links by external_id", () => {
+  const deletedJobId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const oldCrmDealId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const liveCrmDealId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const entityLookups = {
+    crmByExtId: new Map([["hubspot-deal-99", liveCrmDealId]]),
+    liveIds: {
+      job_id: new Set(),
+      secondary_job_id: new Set(),
+      job_invoice_id: new Set(),
+      job_expense_id: new Set(),
+      retainer_series_id: new Set(),
+      retainer_period_id: new Set(),
+      outgoing_item_id: new Set(),
+      contractor_entry_id: new Set(),
+      employee_id: new Set(),
+      accounting_invoice_id: new Set(),
+      accounting_direct_cost_id: new Set(),
+      crm_deal_id: new Set([liveCrmDealId]),
+    },
+  };
+
+  const deletedJobDerived = deriveAlertSubjectAndCondition(
+    {
+      clientName: "Acme Ltd",
+      alertType: "uninvoiced_revenue",
+      alertKey: "uninvoiced_revenue|Acme Ltd|P-OLD",
+      summary: "Deleted job alert",
+      metadata: { jobUuid: deletedJobId },
+    },
+    { clientId: CLIENT_ID, clientName: "Acme Ltd", entityLookups }
+  );
+  assert.equal(deletedJobDerived.subjectKey, `job:${deletedJobId}`);
+  assert.equal(deletedJobDerived.entityFks.job_id, null);
+  assert.deepEqual(deletedJobDerived.staleFksCleared, ["job_id"]);
+
+  const churnedCrmDerived = deriveAlertSubjectAndCondition(
+    {
+      clientName: "Acme Ltd",
+      type: "crm",
+      flagType: "crmPipeAppDiscr",
+      mode: "Pipeline",
+      entityMeta: { crmDealId: oldCrmDealId },
+      data: { crmData: ["Acme", "Retainer Deal", "hubspot-deal-99"], sheetData: [] },
+    },
+    { clientId: CLIENT_ID, clientName: "Acme Ltd", entityLookups }
+  );
+  assert.equal(churnedCrmDerived.subjectKey, "crm_ext:pipe:hubspot-deal-99");
+  assert.equal(churnedCrmDerived.entityFks.crm_deal_id, liveCrmDealId);
+  assert.deepEqual(churnedCrmDerived.staleFksCleared, []);
 });

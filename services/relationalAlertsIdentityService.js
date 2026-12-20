@@ -670,6 +670,100 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName) {
  * Derives canonical dual-key identity + typed entity FKs + legacy hash bridge
  * for any discrepancy, informational, or proactive alert object.
  */
+const ENTITY_FK_COLS = [
+  "job_id",
+  "secondary_job_id",
+  "job_invoice_id",
+  "job_expense_id",
+  "retainer_series_id",
+  "retainer_period_id",
+  "outgoing_item_id",
+  "contractor_entry_id",
+  "employee_id",
+  "accounting_invoice_id",
+  "accounting_direct_cost_id",
+  "crm_deal_id",
+];
+
+function sanitizeAndRelinkEntityFks_(rawFks, src, entityLookups) {
+  const fks = { ...rawFks };
+  const staleFksCleared = [];
+  const liveIds = entityLookups?.liveIds;
+  if (!liveIds || typeof liveIds !== "object") {
+    return { entityFks: fks, staleFksCleared };
+  }
+
+  const meta = src.metadata || {};
+
+  // Attempt re-linking churned ingestion FKs by stable external identifier before nulling
+  if (
+    fks.crm_deal_id &&
+    liveIds.crm_deal_id instanceof Set &&
+    !liveIds.crm_deal_id.has(fks.crm_deal_id) &&
+    entityLookups.crmByExtId instanceof Map
+  ) {
+    const crmExt = normStr_(src.data?.crmData?.[2] || meta.crmDealExternalId || "");
+    if (crmExt && !POSITIONAL_CRM_ID_RE.test(crmExt)) {
+      const relinked = asUuidOrNull_(entityLookups.crmByExtId.get(crmExt));
+      if (relinked && liveIds.crm_deal_id.has(relinked)) {
+        fks.crm_deal_id = relinked;
+      }
+    }
+  }
+
+  if (
+    fks.accounting_direct_cost_id &&
+    liveIds.accounting_direct_cost_id instanceof Set &&
+    !liveIds.accounting_direct_cost_id.has(fks.accounting_direct_cost_id) &&
+    entityLookups.accDirByExtId instanceof Map
+  ) {
+    const txId = normRef_(
+      src.summary?.transactionId ||
+      src.summary?.appId ||
+      src.appId ||
+      meta.appId ||
+      (src.type === "expense" || src.sheetName === "DirComp" ? src.data?.accounting?.[6] : "")
+    );
+    if (txId) {
+      const relinked = asUuidOrNull_(entityLookups.accDirByExtId.get(txId));
+      if (relinked && liveIds.accounting_direct_cost_id.has(relinked)) {
+        fks.accounting_direct_cost_id = relinked;
+      }
+    }
+  }
+
+  if (
+    fks.accounting_invoice_id &&
+    liveIds.accounting_invoice_id instanceof Set &&
+    !liveIds.accounting_invoice_id.has(fks.accounting_invoice_id) &&
+    entityLookups.accInvByNumber instanceof Map
+  ) {
+    const invNo = normRef_(
+      src.summary?.invoiceNo ||
+      src.invoiceNo ||
+      meta.invoiceNo ||
+      (src.type === "invoice" || src.sheetName === "InvComp" ? src.data?.accounting?.[5] : "")
+    );
+    if (invNo) {
+      const relinked = asUuidOrNull_(entityLookups.accInvByNumber.get(invNo));
+      if (relinked && liveIds.accounting_invoice_id.has(relinked)) {
+        fks.accounting_invoice_id = relinked;
+      }
+    }
+  }
+
+  for (const col of ENTITY_FK_COLS) {
+    const val = fks[col];
+    const set = liveIds[col];
+    if (val && set instanceof Set && !set.has(val)) {
+      fks[col] = null;
+      staleFksCleared.push(col);
+    }
+  }
+
+  return { entityFks: fks, staleFksCleared };
+}
+
 export function deriveAlertSubjectAndCondition(
   alert,
   {
@@ -687,8 +781,14 @@ export function deriveAlertSubjectAndCondition(
     alertTypeOverride,
     categoryOverride
   );
-  const entityFks = resolveEntityFks_(src, entityLookups);
-  const subjectKey = buildSubjectKey_(src, alertType, category, entityFks, effectiveClientName);
+  const rawEntityFks = resolveEntityFks_(src, entityLookups);
+  // Derive subjectKey from raw historical FKs first so identity never shifts on entity deletion
+  const subjectKey = buildSubjectKey_(src, alertType, category, rawEntityFks, effectiveClientName);
+  const { entityFks, staleFksCleared } = sanitizeAndRelinkEntityFks_(
+    rawEntityFks,
+    src,
+    entityLookups
+  );
   const conditionHash = buildConditionHash_(src, alertType, category);
 
   const legacyAlertKey = String(src.legacyAlertKey || src.metadata?.legacyAlertKey || src.alertKey || "");
@@ -719,5 +819,6 @@ export function deriveAlertSubjectAndCondition(
     legacyFingerprintHash,
     legacyAlertKey,
     entityFks,
+    staleFksCleared,
   };
 }

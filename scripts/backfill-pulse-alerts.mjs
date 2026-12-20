@@ -174,6 +174,7 @@ async function run() {
     employee_id: 0,
     outgoing_item_id: 0,
   };
+  const staleFksClearedCounts = {};
 
   for (const row of memRows) {
     const cl = clientsByLower.get(String(row.client_name).trim().toLowerCase());
@@ -206,6 +207,11 @@ async function run() {
 
     if (!Object.prototype.hasOwnProperty.call(ALERT_TYPE_MANIFEST, derived.alertType)) {
       unknownAlertTypes.set(derived.alertType, (unknownAlertTypes.get(derived.alertType) || 0) + 1);
+    }
+    if (Array.isArray(derived.staleFksCleared)) {
+      for (const col of derived.staleFksCleared) {
+        staleFksClearedCounts[col] = (staleFksClearedCounts[col] || 0) + 1;
+      }
     }
 
     const nowIso = new Date().toISOString();
@@ -292,6 +298,9 @@ async function run() {
   console.log(`  Canonical pulse_alerts rows: ${canonicalRows.length} (duplicates collapsed: ${memRows.length - canonicalRows.length})`);
   console.log(`  Status breakdown:`, byStatus);
   console.log(`  Resolved entity FKs:`, fkCounts);
+  if (Object.keys(staleFksClearedCounts).length > 0) {
+    console.log(`  Cleared historical deleted-entity FKs (set to NULL):`, staleFksClearedCounts);
+  }
   console.log(`  pma_tasks eligible for FK link: ${tasksToLink.length}`);
 
   if (unknownAlertTypes.size > 0) {

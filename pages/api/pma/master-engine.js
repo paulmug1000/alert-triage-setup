@@ -129,6 +129,7 @@ import { verifyRelationalProactiveParity, setClientProactiveExecMode } from "../
 import {
   verifyRelationalAlertsParity,
   getAlertsBurnInTelemetryStatus,
+  collectAndPersistAlertsBurnInTelemetry,
 } from "../../../services/alertsParityWatchdogService.js";
 import { setClientAlertsExecMode } from "../../../services/relationalAlertsService.js";
 import {
@@ -1891,6 +1892,18 @@ export default async function handler(req, res) {
         clientName: allClients ? null : (cleanClient || null),
         onlyActive,
       });
+      if (
+        (allClients && onlyActive) ||
+        Number(result?.parityReport?.mismatchClientsCount || 0) > 0 ||
+        Number(result?.parityReport?.errorClientsCount || 0) > 0
+      ) {
+        const burnRes = await collectAndPersistAlertsBurnInTelemetry({
+          triggerSource: "pma_parity_suite",
+        }).catch(() => null);
+        if (burnRes && !burnRes.skipped) {
+          result.burnInStatus = burnRes;
+        }
+      }
       return res.status(200).json(result);
     }
 

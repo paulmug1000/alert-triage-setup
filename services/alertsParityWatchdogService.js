@@ -19,6 +19,8 @@
  * ============================================================================
  */
 
+import nodemailer from "nodemailer";
+import { createHash } from "crypto";
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { checkPulseAlertsSchemaStatus } from "./pulseAlertsSchemaStatus.js";
 import {
@@ -31,6 +33,7 @@ import {
   mapLegacyStatusToPulseAlertStatus,
 } from "./relationalAlertsService.js";
 import { isActiveClientRow } from "../utils/helpers.js";
+import { logPmaActivity } from "./pmaLogger.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -40,6 +43,145 @@ if (typeof window !== "undefined") {
 
 export const ALERTS_BURNIN_TELEMETRY_KEY = "pulse_alerts_burnin_telemetry";
 export { ALERTS_SHADOW_BURNIN_REQUIRED_DAYS };
+
+const PARITY_EMAIL_REMINDER_COOLDOWN_MS = 6 * 3600 * 1000;
+const RUNTIME_ERROR_EMAIL_COOLDOWN_MS = 30 * 60 * 1000;
+
+function escapeHtml_(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function sha16_(str) {
+  return createHash("sha256").update(String(str || "")).digest("hex").slice(0, 16);
+}
+
+function buildAlertsParityIncidentFingerprint_(sampleMismatches = []) {
+  if (!Array.isArray(sampleMismatches) || sampleMismatches.length === 0) return "";
+  const normalized = sampleMismatches
+    .map((m) => ({
+      clientName: String(m?.clientName || ""),
+      error: m?.error ? String(m.error).slice(0, 200) : "",
+      mismatchCount: Number(m?.mismatchCount || 0),
+      samples: (Array.isArray(m?.samples) ? m.samples : [])
+        .map((s) => `${s?.kind || ""}|${s?.key || ""}|${s?.legacyStatus || ""}|${s?.relationalStatus || ""}`)
+        .sort(),
+    }))
+    .sort((a, b) => a.clientName.localeCompare(b.clientName));
+  return sha16_(JSON.stringify(normalized));
+}
+
+function buildAlertsParityEmailHtml_({ title, intro, items = [], triggerSource = "", checkedAt = "", appUrl = "" }) {
+  const rowsHtml = items.length > 0
+    ? items
+      .map((item) => {
+        const heading = escapeHtml_(item.heading || "");
+        const detail = escapeHtml_(item.detail || "");
+        const accent = item.severity === "ok" ? "#059669" : "#b91c1c";
+        return `
+          <div style="background:#ffffff;border:1px solid #e5e7eb;border-left:4px solid ${accent};border-radius:6px;padding:12px 14px;margin-bottom:10px;">
+            <div style="font-size:13px;font-weight:700;color:#111827;margin-bottom:4px;">${heading}</div>
+            <div style="font-size:12px;color:#374151;line-height:1.45;white-space:pre-wrap;">${detail}</div>
+          </div>`;
+      })
+      .join("")
+    : "";
+
+  const metaParts = [];
+  if (triggerSource) metaParts.push(`Trigger: ${triggerSource}`);
+  if (checkedAt) metaParts.push(checkedAt);
+
+  return `
+    <div style="font-family:'Kumbh Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:640px;margin:0 auto;background:#f9fafb;padding:24px;border-radius:10px;color:#1f2937;">
+      <div style="background:#1a1a2e;color:#ffffff;padding:18px 24px;border-radius:8px 8px 0 0;">
+        <div style="font-size:16px;font-weight:700;">${escapeHtml_(title)}</div>
+        <div style="font-size:12px;color:#94a3b8;">${escapeHtml_(metaParts.join(" · "))}</div>
+      </div>
+      <div style="background:#f3f4f6;padding:20px 24px;border:1px solid #e5e7eb;border-top:none;">
+        <p style="font-size:14px;color:#374151;line-height:1.5;margin-top:0;">${escapeHtml_(intro)}</p>
+        ${rowsHtml}
+        <div style="text-align:center;margin:24px 0 8px 0;">
+          <a href="${escapeHtml_(appUrl)}/pma" target="_blank" style="background:#0066cc;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:11px 24px;border-radius:6px;display:inline-block;">
+            Open Pulse Management Area
+          </a>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function sendAlertsParityEmail_({
+  subject,
+  text,
+  html,
+  recipientOverride = "",
+  dryRunEmail = false,
+  sendMailFn = null,
+}) {
+  if (dryRunEmail) return { emailed: false, reason: "dry_run" };
+  const emailUser = process.env.PMA_EMAIL_USER || "pulse@pulsedashboard.co.uk";
+  const emailPass = process.env.PMA_EMAIL_APP_PASSWORD;
+  const recipient = String(
+    recipientOverride || process.env.WATCHDOG_ALERT_EMAIL || process.env.DAILY_ALERTS_RECIPIENT || ""
+  ).trim();
+
+  if (typeof sendMailFn === "function") {
+    await sendMailFn({
+      from: `"Pulse" <${emailUser}>`,
+      to: recipient || "watchdog@example.com",
+      subject,
+      text,
+      html,
+    });
+    return { emailed: true };
+  }
+
+  if (!recipient || !emailPass) {
+    console.warn("[alertsParityWatchdog] Skipping parity alert email (WATCHDOG_ALERT_EMAIL/DAILY_ALERTS_RECIPIENT or PMA_EMAIL_APP_PASSWORD not configured).");
+    return { emailed: false, reason: "missing_config" };
+  }
+
+  const transporter = nodemailer.createTransport({
+    host: "smtp.gmail.com",
+    port: 465,
+    secure: true,
+    auth: { user: emailUser, pass: emailPass },
+  });
+  await transporter.sendMail({
+    from: `"Pulse" <${emailUser}>`,
+    to: recipient,
+    subject,
+    text,
+    html,
+  });
+  return { emailed: true };
+}
+
+function getAppBaseUrl_() {
+  return String(process.env.APP_BASE_URL || "https://app.pulsedashboard.co.uk").replace(/\/+$/, "");
+}
+
+function formatMismatchSamplesText_(samples = []) {
+  if (!Array.isArray(samples) || samples.length === 0) return "";
+  return samples
+    .slice(0, 5)
+    .map((s) => {
+      if (s?.kind === "status_mismatch" || s?.kind === "missing_in_relational" || s?.kind === "extra_in_relational") {
+        return `  - ${s.kind}: ${s.key} (legacy=${s.legacyStatus}, relational=${s.relationalStatus})`;
+      }
+      if (s?.kind === "ignore_metadata_mismatch") {
+        return `  - ${s.kind}: ${s.key} (legacy=${JSON.stringify(s.legacy)}, relational=${JSON.stringify(s.relational)})`;
+      }
+      if (s?.kind === "snooze_metadata_mismatch") {
+        return `  - ${s.kind}: ${s.key} (tsMismatch=${Boolean(s.tsMismatch)}, legacyNotes=${s.legacyNotes}, relationalNotes=${s.relationalNotes})`;
+      }
+      return `  - ${s?.kind || "mismatch"}: ${s?.key || s?.alertType || ""}`;
+    })
+    .join("\n");
+}
 
 function getLondonDateStr_(date = new Date()) {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -452,6 +594,9 @@ export async function verifyRelationalAlertsParity({
 export async function collectAndPersistAlertsBurnInTelemetry({
   triggerSource = "cron",
   supabase: injectedSb = null,
+  recipientOverride = "",
+  dryRunEmail = false,
+  sendMailFn = null,
 } = {}) {
   const sb = injectedSb || getSupabaseAdmin();
   if (!sb) throw new Error("Supabase is not configured.");
@@ -469,7 +614,7 @@ export async function collectAndPersistAlertsBurnInTelemetry({
         clientName: r.clientName,
         error: r.error || null,
         mismatchCount: r.mismatchCount,
-        samples: (r.sampleMismatches || []).slice(0, 3),
+        samples: (r.sampleMismatches || []).slice(0, 5),
       });
     }
   }
@@ -479,25 +624,150 @@ export async function collectAndPersistAlertsBurnInTelemetry({
     .select("value")
     .eq("key", ALERTS_BURNIN_TELEMETRY_KEY)
     .maybeSingle();
+  const prevTelemetry = prevRow?.value && typeof prevRow.value === "object" ? prevRow.value : null;
 
-  const nextTelemetry = computeBurnInStreakSummary_(prevRow?.value || null, {
-    evaluatedAt: new Date().toISOString(),
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const appUrl = getAppBaseUrl_();
+
+  const nextTelemetry = computeBurnInStreakSummary_(prevTelemetry, {
+    evaluatedAt: nowIso,
     shadowClientsChecked: report.shadowClientsChecked,
     mismatchClientsCount: report.parityReport.mismatchClientsCount,
     errorClientsCount: report.parityReport.errorClientsCount,
     sampleMismatches,
   });
 
-  await sb.from("system_config").upsert({
-    key: ALERTS_BURNIN_TELEMETRY_KEY,
-    value: {
-      ...nextTelemetry,
-      triggerSource,
-      shadowClientsChecked: report.shadowClientsChecked,
+  const failedCount =
+    Number(report.parityReport.mismatchClientsCount || 0) +
+    Number(report.parityReport.errorClientsCount || 0);
+  const incidentFingerprint =
+    failedCount > 0 ? buildAlertsParityIncidentFingerprint_(sampleMismatches) : "";
+  const prevFp = String(prevTelemetry?.activeIncidentFingerprint || "");
+  const prevEmailAt = prevTelemetry?.lastAlertEmailSentAt || null;
+  const prevEmailMs = prevEmailAt ? Date.parse(String(prevEmailAt)) : 0;
+
+  let emailed = false;
+  let emailSubject = "";
+  let activeIncidentFingerprint = prevFp;
+  let lastAlertEmailSentAt = prevEmailAt;
+
+  if (failedCount > 0 && incidentFingerprint) {
+    const isNewIncident = prevFp !== incidentFingerprint;
+    const cooldownElapsed =
+      !prevEmailMs || !Number.isFinite(prevEmailMs) || nowMs - prevEmailMs >= PARITY_EMAIL_REMINDER_COOLDOWN_MS;
+
+    activeIncidentFingerprint = incidentFingerprint;
+    if (isNewIncident || cooldownElapsed) {
+      emailSubject = `Pulse alerts shadow parity: ${failedCount} client ${failedCount === 1 ? "issue" : "issues"} detected`;
+      const intro = `Parity verification between legacy alert memory and relational pulse_alerts reported issues for ${failedCount} client${failedCount === 1 ? "" : "s"}. The 21-day burn-in streak has been reset to 0. Live reads remain on legacy.`;
+      const items = sampleMismatches.slice(0, 10).map((m) => ({
+        severity: "error",
+        heading: m.error
+          ? `${m.clientName}: parity read error`
+          : `${m.clientName}: ${m.mismatchCount} parity ${m.mismatchCount === 1 ? "mismatch" : "mismatches"}`,
+        detail: m.error
+          ? String(m.error)
+          : formatMismatchSamplesText_(m.samples) || `${m.mismatchCount} mismatch(es) detected.`,
+      }));
+      const emailText =
+        `${intro}\n\n` +
+        items.map((it) => `- ${it.heading}\n${it.detail}`).join("\n\n") +
+        `\n\nTrigger: ${triggerSource}\nChecked at: ${nowIso}\nOpen Pulse Management Area: ${appUrl}/pma`;
+      const emailHtml = buildAlertsParityEmailHtml_({
+        title: "Pulse alerts shadow parity alert",
+        intro,
+        items,
+        triggerSource,
+        checkedAt: nowIso,
+        appUrl,
+      });
+
+      const sendRes = await sendAlertsParityEmail_({
+        subject: emailSubject,
+        text: emailText,
+        html: emailHtml,
+        recipientOverride,
+        dryRunEmail,
+        sendMailFn,
+      }).catch((err) => {
+        console.warn("[alertsParityWatchdog] Failed sending parity alert email:", err?.message || err);
+        return { emailed: false, error: err?.message || String(err) };
+      });
+
+      if (sendRes.emailed) {
+        emailed = true;
+        lastAlertEmailSentAt = nowIso;
+        await logPmaActivity({
+          user: "Pulse System",
+          action: "Alerts Shadow Parity Alert",
+          summary: emailSubject,
+          details: { triggerSource, checkedAt: nowIso, sampleMismatches: sampleMismatches.slice(0, 5) },
+        }).catch(() => {});
+      }
+    }
+  } else if (failedCount === 0 && report.shadowClientsChecked > 0) {
+    if (prevFp && prevEmailAt) {
+      emailSubject = "Pulse alerts shadow parity: all parity issues resolved";
+      const intro = `All ${report.shadowClientsChecked} active shadow client(s) now match between legacy alert memory and relational pulse_alerts. The 21-day burn-in streak is now ${nextTelemetry.consecutiveCleanDays}/${nextTelemetry.requiredCleanDays} clean day(s).`;
+      const emailText = `${intro}\n\nTrigger: ${triggerSource}\nChecked at: ${nowIso}\nOpen Pulse Management Area: ${appUrl}/pma`;
+      const emailHtml = buildAlertsParityEmailHtml_({
+        title: "Pulse alerts shadow parity recovered",
+        intro,
+        items: [
+          {
+            severity: "ok",
+            heading: "All active shadow clients matched",
+            detail: `Clients checked: ${report.shadowClientsChecked}. Mismatches: 0. Errors: 0.`,
+          },
+        ],
+        triggerSource,
+        checkedAt: nowIso,
+        appUrl,
+      });
+
+      const sendRes = await sendAlertsParityEmail_({
+        subject: emailSubject,
+        text: emailText,
+        html: emailHtml,
+        recipientOverride,
+        dryRunEmail,
+        sendMailFn,
+      }).catch((err) => {
+        console.warn("[alertsParityWatchdog] Failed sending parity recovery email:", err?.message || err);
+        return { emailed: false, error: err?.message || String(err) };
+      });
+      if (sendRes.emailed) {
+        emailed = true;
+        await logPmaActivity({
+          user: "Pulse System",
+          action: "Alerts Shadow Parity Resolved",
+          summary: emailSubject,
+          details: { triggerSource, checkedAt: nowIso, shadowClientsChecked: report.shadowClientsChecked },
+        }).catch(() => {});
+      }
+    }
+    activeIncidentFingerprint = "";
+    lastAlertEmailSentAt = null;
+  }
+
+  await sb.from("system_config").upsert(
+    {
+      key: ALERTS_BURNIN_TELEMETRY_KEY,
+      value: {
+        ...nextTelemetry,
+        triggerSource,
+        shadowClientsChecked: report.shadowClientsChecked,
+        activeIncidentFingerprint,
+        lastAlertEmailSentAt,
+        lastRuntimeErrorFp: prevTelemetry?.lastRuntimeErrorFp || "",
+        lastRuntimeErrorEmailAt: prevTelemetry?.lastRuntimeErrorEmailAt || null,
+      },
+      description: "Tracks consecutive clean days for the 21-day relational pulse_alerts shadow burn-in",
+      updated_by: "System (Alerts Watchdog)",
     },
-    description: "Tracks consecutive clean days for the 21-day relational pulse_alerts shadow burn-in",
-    updated_by: "System (Alerts Watchdog)",
-  });
+    { onConflict: "key" }
+  );
 
   return {
     skipped: false,
@@ -505,5 +775,140 @@ export async function collectAndPersistAlertsBurnInTelemetry({
     shadowClientsChecked: report.shadowClientsChecked,
     mismatchClientsCount: report.parityReport.mismatchClientsCount,
     errorClientsCount: report.parityReport.errorClientsCount,
+    emailed,
+    emailSubject,
   };
+}
+
+/**
+ * Records a shadow reconciliation or dual-write runtime error, resets the
+ * 21-day burn-in streak, and sends a deduplicated immediate alert email
+ * (30-minute cooldown per unique source/client/error).
+ */
+export async function notifyShadowAlertsRuntimeError({
+  clientName = "",
+  source = "shadow_sync",
+  errorMessage = "",
+  supabase: injectedSb = null,
+  recipientOverride = "",
+  dryRunEmail = false,
+  sendMailFn = null,
+} = {}) {
+  try {
+    const sb = injectedSb || getSupabaseAdmin();
+    if (!sb) return { skipped: true, reason: "no_supabase" };
+
+    const cleanClient = String(clientName || "").trim();
+    const cleanSource = String(source || "shadow_sync").trim();
+    const cleanError = String(errorMessage || "Unknown shadow alerts error").trim().slice(0, 500);
+    const errFp = sha16_(`${cleanSource}|${cleanClient.toLowerCase()}|${cleanError}`);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const appUrl = getAppBaseUrl_();
+
+    const { data: prevRow } = await sb
+      .from("system_config")
+      .select("value")
+      .eq("key", ALERTS_BURNIN_TELEMETRY_KEY)
+      .maybeSingle();
+    const prevTelemetry = prevRow?.value && typeof prevRow.value === "object" ? prevRow.value : null;
+
+    const prevFp = String(prevTelemetry?.lastRuntimeErrorFp || "");
+    const prevEmailMs = prevTelemetry?.lastRuntimeErrorEmailAt
+      ? Date.parse(String(prevTelemetry.lastRuntimeErrorEmailAt))
+      : 0;
+    const cooldownElapsed =
+      !prevEmailMs || !Number.isFinite(prevEmailMs) || nowMs - prevEmailMs >= RUNTIME_ERROR_EMAIL_COOLDOWN_MS;
+    const shouldEmail = prevFp !== errFp || cooldownElapsed;
+
+    const resetTelemetry = computeBurnInStreakSummary_(prevTelemetry, {
+      evaluatedAt: nowIso,
+      shadowClientsChecked: Math.max(1, Number(prevTelemetry?.shadowClientsChecked || 0)),
+      mismatchClientsCount: 0,
+      errorClientsCount: 1,
+      sampleMismatches: [
+        {
+          clientName: cleanClient || "unknown",
+          error: `[${cleanSource}] ${cleanError}`,
+          mismatchCount: 1,
+          samples: [],
+        },
+      ],
+    });
+
+    let emailed = false;
+    let emailSubject = "";
+    let lastRuntimeErrorEmailAt = prevTelemetry?.lastRuntimeErrorEmailAt || null;
+
+    if (shouldEmail) {
+      emailSubject = `Pulse alerts shadow sync error: ${cleanClient || cleanSource}`;
+      const intro = `A shadow write or reconciliation error occurred while mirroring alert state into relational pulse_alerts. Live reads and legacy writes were not blocked, and the 21-day burn-in streak has been reset to 0.`;
+      const emailText =
+        `${intro}\n\n` +
+        `Client: ${cleanClient || "N/A"}\n` +
+        `Source: ${cleanSource}\n` +
+        `Error: ${cleanError}\n` +
+        `Time: ${nowIso}\n\n` +
+        `Open Pulse Management Area: ${appUrl}/pma`;
+      const emailHtml = buildAlertsParityEmailHtml_({
+        title: "Pulse alerts shadow sync error",
+        intro,
+        items: [
+          {
+            severity: "error",
+            heading: `${cleanClient || "Global"} (${cleanSource})`,
+            detail: cleanError,
+          },
+        ],
+        triggerSource: cleanSource,
+        checkedAt: nowIso,
+        appUrl,
+      });
+
+      const sendRes = await sendAlertsParityEmail_({
+        subject: emailSubject,
+        text: emailText,
+        html: emailHtml,
+        recipientOverride,
+        dryRunEmail,
+        sendMailFn,
+      }).catch((err) => {
+        console.warn("[notifyShadowAlertsRuntimeError] Failed sending email:", err?.message || err);
+        return { emailed: false, error: err?.message || String(err) };
+      });
+      if (sendRes.emailed) {
+        emailed = true;
+        lastRuntimeErrorEmailAt = nowIso;
+        await logPmaActivity({
+          user: "Pulse System",
+          action: "Alerts Shadow Sync Error",
+          summary: emailSubject,
+          details: { clientName: cleanClient, source: cleanSource, error: cleanError, at: nowIso },
+        }).catch(() => {});
+      }
+    }
+
+    await sb.from("system_config").upsert(
+      {
+        key: ALERTS_BURNIN_TELEMETRY_KEY,
+        value: {
+          ...resetTelemetry,
+          triggerSource: cleanSource,
+          shadowClientsChecked: Number(prevTelemetry?.shadowClientsChecked || 0),
+          activeIncidentFingerprint: prevTelemetry?.activeIncidentFingerprint || "",
+          lastAlertEmailSentAt: emailed ? nowIso : (prevTelemetry?.lastAlertEmailSentAt || null),
+          lastRuntimeErrorFp: errFp,
+          lastRuntimeErrorEmailAt,
+        },
+        description: "Tracks consecutive clean days for the 21-day relational pulse_alerts shadow burn-in",
+        updated_by: "System (Alerts Watchdog)",
+      },
+      { onConflict: "key" }
+    );
+
+    return { skipped: false, emailed, emailSubject };
+  } catch (err) {
+    console.warn("[notifyShadowAlertsRuntimeError] warning:", err?.message || err);
+    return { skipped: true, error: err?.message || String(err) };
+  }
 }

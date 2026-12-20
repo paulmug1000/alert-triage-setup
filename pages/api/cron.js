@@ -186,7 +186,7 @@ export default async function handler(req, res) {
         const resAlerts = await collectAndPersistAlertsBurnInTelemetry({ triggerSource: "cron_isolated" });
         await ensureRedisConnected().catch(() => { });
         if (redisClient?.isOpen) {
-          await redisClient.set(ALERTS_BURNIN_CRON_LAST_KEY, new Date().toISOString(), { EX: 72000 }).catch(() => { });
+          await redisClient.set(ALERTS_BURNIN_CRON_LAST_KEY, new Date().toISOString(), { EX: 1800 }).catch(() => { });
         }
         console.log(
           `CRON (isolated): Alerts shadow burn-in skipped=${Boolean(resAlerts?.skipped)} cleanDays=${resAlerts?.consecutiveCleanDays || 0}/${resAlerts?.requiredCleanDays || 21} shadowClients=${resAlerts?.shadowClientsChecked || 0} mismatches=${resAlerts?.mismatchClientsCount || 0}.`
@@ -1518,7 +1518,7 @@ export default async function handler(req, res) {
         if (shouldRunAlertsBurnIn) {
           const resAlerts = await collectAndPersistAlertsBurnInTelemetry({ triggerSource: "cron_housekeeping" });
           if (redisClient?.isOpen && !resAlerts?.skipped) {
-            await redisClient.set(ALERTS_BURNIN_CRON_LAST_KEY, new Date().toISOString(), { EX: 72000 }).catch(() => { });
+            await redisClient.set(ALERTS_BURNIN_CRON_LAST_KEY, new Date().toISOString(), { EX: 1800 }).catch(() => { });
           }
           if (!resAlerts?.skipped) {
             console.log(

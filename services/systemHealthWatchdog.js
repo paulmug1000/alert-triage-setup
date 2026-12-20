@@ -25,6 +25,7 @@ import { isClientRecordInSetupMode } from "./masterSyncEngine.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { isEmptyGhostFormulaSlot_ } from "./phase8BridgeLayoutService.js";
 import { PHASE9_BURNIN_TELEMETRY_KEY } from "./phase9BurnInWatchdogService.js";
+import { ALERTS_BURNIN_TELEMETRY_KEY } from "./alertsParityWatchdogService.js";
 import {
   readSequenceLocksFromFlags,
   parseSequenceLockTimestampMs,
@@ -1915,6 +1916,7 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
           INTEGRITY_TELEMETRY_KEY,
           CIRCUIT_BREAKER_TELEMETRY_KEY,
           PHASE9_BURNIN_TELEMETRY_KEY,
+          ALERTS_BURNIN_TELEMETRY_KEY,
           GLOBAL_EXECUTION_CONTROLS_KEY,
         ])
       : Promise.resolve({ data: [] }),
@@ -2678,6 +2680,48 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
       detail: hrsAgo !== null
         ? `Last live Google Sheet parity telemetry was recorded ${hrsAgo} hours ago (expected every 24 hours).`
         : "Daily Google Sheet parity telemetry is missing its checkedAt timestamp.",
+    });
+  }
+
+  // 13b. Relational pulse_alerts 21-day shadow parity & freshness
+  const alertsBurnIn = sysMap.get(ALERTS_BURNIN_TELEMETRY_KEY) || null;
+  if (alertsBurnIn?.lastRunStatus === "mismatch") {
+    const directEmailed = Boolean(alertsBurnIn?.lastAlertEmailSentAt);
+    const mismatchList = Array.isArray(alertsBurnIn?.lastMismatches) ? alertsBurnIn.lastMismatches : [];
+    const mismatchSummary = mismatchList.length > 0
+      ? mismatchList
+        .slice(0, 5)
+        .map((m) =>
+          m?.error
+            ? `${m.clientName || "Unknown"}: ${m.error}`
+            : `${m?.clientName || "Unknown"} (${m?.mismatchCount || 0} mismatch(es))`
+        )
+        .join("; ")
+      : "One or more clients reported alerts shadow parity drift or a sync error.";
+    issues.push({
+      id: "alerts_shadow_parity_drift",
+      severity: "critical",
+      immediateEmail: !directEmailed,
+      needsEmail: !directEmailed,
+      title: "Alerts shadow parity drift or error detected",
+      detail: mismatchSummary,
+    });
+  }
+  const alertsCheckedMs = parseTimestampMs_(alertsBurnIn?.lastRunAt);
+  if (
+    Number(alertsBurnIn?.shadowClientsChecked || 0) > 0 &&
+    (!alertsCheckedMs || now - alertsCheckedMs > 6 * 3600 * 1000)
+  ) {
+    const hrsAgo = alertsCheckedMs > 0 ? Math.round((now - alertsCheckedMs) / 3600000) : null;
+    issues.push({
+      id: "alerts_shadow_monitor_stale",
+      severity: "warning",
+      immediateEmail: true,
+      needsEmail: true,
+      title: "Alerts shadow parity check is overdue",
+      detail: hrsAgo !== null
+        ? `Last relational alerts shadow parity check ran ${hrsAgo} hours ago (expected every 30 minutes).`
+        : "Relational alerts shadow parity telemetry is missing its lastRunAt timestamp.",
     });
   }
 

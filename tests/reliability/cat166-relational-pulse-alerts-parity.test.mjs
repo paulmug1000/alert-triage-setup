@@ -17,6 +17,8 @@ import {
   ALERTS_BURNIN_TELEMETRY_KEY,
   computeBurnInStreakSummary_,
   verifyRelationalAlertsParity,
+  collectAndPersistAlertsBurnInTelemetry,
+  notifyShadowAlertsRuntimeError,
 } from "../../services/alertsParityWatchdogService.js";
 import { resetPulseAlertsSchemaStatusCache } from "../../services/pulseAlertsSchemaStatus.js";
 
@@ -371,4 +373,139 @@ test("Cat166.5: Deleted job preserves subject_key while nulling FK; churned CRM 
   assert.equal(churnedCrmDerived.subjectKey, "crm_ext:pipe:hubspot-deal-99");
   assert.equal(churnedCrmDerived.entityFks.crm_deal_id, liveCrmDealId);
   assert.deepEqual(churnedCrmDerived.staleFksCleared, []);
+});
+
+test("Cat166.6: Immediate deduplicated emails fire on parity mismatch, recovery, and runtime errors", async () => {
+  resetPulseAlertsSchemaStatusCache();
+  const sentEmails = [];
+  const sendMailFn = async (msg) => {
+    sentEmails.push(msg);
+  };
+  const fp = "fp-inv-100-parity";
+  const sb = createInMemorySupabase(
+    {
+      clients: [
+        { id: CLIENT_ID, client_name: "Acme Ltd", status: "live", alerts_exec_mode: "shadow", metadata: { alerts_exec_mode: "shadow" } },
+      ],
+      pulse_jobs: [],
+      pulse_job_invoices: [],
+      pulse_job_expenses: [],
+      pulse_retainer_series: [],
+      pulse_retainer_periods: [],
+      pulse_outgoing_items: [],
+      pulse_contractor_entries: [],
+      pulse_employees: [],
+      accounting_invoices: [{ id: ACC_INV_ID, client_id: CLIENT_ID, invoice_number: "INV-100", external_id: "xero-100", record_kind: "invoice" }],
+      accounting_direct_costs: [],
+      crm_deals_raw: [],
+      pulse_alerts: [
+        {
+          id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+          client_id: CLIENT_ID,
+          client_name: "Acme Ltd",
+          category: "discrepancy",
+          alert_type: "invoiceDashboardDiscr",
+          subject_key: `acc_inv:${ACC_INV_ID}`,
+          legacy_fingerprint_hash: fp,
+          status: "active",
+          ignore_reason: "",
+          review_after_date: "",
+          snoozed_until: null,
+          task_note: "",
+          further_notes: [],
+          beyond_legacy_grid_cap: false,
+        },
+      ],
+      pma_tasks: [],
+      alert_memory: [
+        {
+          id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+          fingerprint_hash: fp,
+          alert_type: "invoiceDashboardDiscr",
+          client_name: "Acme Ltd",
+          alert_summary: "Invoice INV-100 mismatch",
+          status: "cached",
+          ignore_reason: "",
+          last_seen: "2026-12-20T10:00:00.000Z",
+          data_snapshot: JSON.stringify({
+            type: "invoice",
+            flagType: "invoiceDashboardDiscr",
+            entityMeta: { accountingId: ACC_INV_ID, domain: "inv", entityType: "accounting_invoice" },
+          }),
+          category: "discrepancy",
+        },
+      ],
+      system_config: [],
+    },
+    { strictSchema: true }
+  );
+
+  // 1. Clean run -> 0 emails, 1/21 clean day
+  const cleanRes = await collectAndPersistAlertsBurnInTelemetry({
+    triggerSource: "test",
+    supabase: sb,
+    sendMailFn,
+  });
+  assert.equal(cleanRes.emailed, false);
+  assert.equal(cleanRes.consecutiveCleanDays, 1);
+  assert.equal(sentEmails.length, 0);
+
+  // 2. Introduce status mismatch -> immediate email + streak reset to 0
+  await sb
+    .from("pulse_alerts")
+    .update({ status: "ignored", ignore_reason: "Drift" })
+    .eq("client_id", CLIENT_ID);
+  const mismatchRes = await collectAndPersistAlertsBurnInTelemetry({
+    triggerSource: "test",
+    supabase: sb,
+    sendMailFn,
+  });
+  assert.equal(mismatchRes.emailed, true);
+  assert.equal(mismatchRes.consecutiveCleanDays, 0);
+  assert.equal(mismatchRes.emailSubject, "Pulse alerts shadow parity: 1 client issue detected");
+  assert.equal(sentEmails.length, 1);
+  assert.ok(sentEmails[0].html.includes("/pma"));
+  assert.ok(sentEmails[0].text.includes("/pma"));
+
+  // 3. Repeat identical mismatch inside cooldown -> deduplicated (no duplicate email)
+  const repeatRes = await collectAndPersistAlertsBurnInTelemetry({
+    triggerSource: "test",
+    supabase: sb,
+    sendMailFn,
+  });
+  assert.equal(repeatRes.emailed, false);
+  assert.equal(sentEmails.length, 1);
+
+  // 4. Resolve mismatch -> recovery email sent
+  await sb
+    .from("pulse_alerts")
+    .update({ status: "active", ignore_reason: "" })
+    .eq("client_id", CLIENT_ID);
+  const recoveredRes = await collectAndPersistAlertsBurnInTelemetry({
+    triggerSource: "test",
+    supabase: sb,
+    sendMailFn,
+  });
+  assert.equal(recoveredRes.emailed, true);
+  assert.equal(recoveredRes.emailSubject, "Pulse alerts shadow parity: all parity issues resolved");
+  assert.equal(sentEmails.length, 2);
+
+  // 5. Runtime shadow sync error -> immediate email + streak reset to 0
+  const errRes = await notifyShadowAlertsRuntimeError({
+    clientName: "Acme Ltd",
+    source: "triage_sweep_reconcile",
+    errorMessage: "Simulated FK failure",
+    supabase: sb,
+    sendMailFn,
+  });
+  assert.equal(errRes.emailed, true);
+  assert.equal(errRes.emailSubject, "Pulse alerts shadow sync error: Acme Ltd");
+  assert.equal(sentEmails.length, 3);
+  const { data: cfg } = await sb
+    .from("system_config")
+    .select("value")
+    .eq("key", ALERTS_BURNIN_TELEMETRY_KEY)
+    .maybeSingle();
+  assert.equal(cfg.value.consecutiveCleanDays, 0);
+  assert.equal(cfg.value.lastRunStatus, "mismatch");
 });

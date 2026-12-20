@@ -5183,12 +5183,25 @@ export async function handleRunFlagSweep(req, res, sheets) {
               if (!sbCtxCl?.clientId) continue;
               const mode = getClientAlertsExecMode(sbCtxCl);
               if (mode === "legacy") continue;
-              await reconcileClientPulseAlerts(sbAlerts, {
-                clientId: sbCtxCl.clientId,
-                clientName: sbCtxCl.clientName || cl.clientName,
-                sweepItems: clItems,
-                hasActiveCrm: Boolean(cl._hasActiveCrm),
-              });
+              try {
+                await reconcileClientPulseAlerts(sbAlerts, {
+                  clientId: sbCtxCl.clientId,
+                  clientName: sbCtxCl.clientName || cl.clientName,
+                  sweepItems: clItems,
+                  hasActiveCrm: Boolean(cl._hasActiveCrm),
+                });
+              } catch (clShadowErr) {
+                console.warn(`  ⚠️ [pulse_alerts shadow reconcile: ${cl.clientName}] warning:`, clShadowErr?.message || clShadowErr);
+                await import("./alertsParityWatchdogService.js")
+                  .then(({ notifyShadowAlertsRuntimeError }) =>
+                    notifyShadowAlertsRuntimeError({
+                      clientName: sbCtxCl.clientName || cl.clientName,
+                      source: "triage_sweep_reconcile",
+                      errorMessage: clShadowErr?.message || String(clShadowErr),
+                    })
+                  )
+                  .catch(() => {});
+              }
             }
           }
         }
@@ -5230,6 +5243,12 @@ export async function handleRunFlagSweep(req, res, sheets) {
         errorDetails: sweepErrorDetails,
         categoriesRun: categoriesRunStr,
       });
+      try {
+        const { collectAndPersistAlertsBurnInTelemetry } = await import("./alertsParityWatchdogService.js");
+        await collectAndPersistAlertsBurnInTelemetry({ triggerSource: "post_sweep" });
+      } catch (apErr) {
+        console.warn("  ⚠️ [post-sweep alerts parity] warning:", apErr?.message || apErr);
+      }
     }
 
     const elapsedS = Math.round((Date.now() - sweepStart) / 1000);

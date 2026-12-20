@@ -974,13 +974,23 @@ export async function mirrorIgnoreAlertsToPulseAlerts({
     }
 
     for (let i = 0; i < batch.length; i += 200) {
-      await sb
+      const { error } = await sb
         .from("pulse_alerts")
         .upsert(batch.slice(i, i + 200), { onConflict: "client_id,alert_type,subject_key" });
+      if (error) throw new Error(error.message);
     }
     return { skipped: false, mirrored: batch.length };
   } catch (err) {
     console.warn("[mirrorIgnoreAlertsToPulseAlerts] warning:", err?.message || err);
+    await import("./alertsParityWatchdogService.js")
+      .then(({ notifyShadowAlertsRuntimeError }) =>
+        notifyShadowAlertsRuntimeError({
+          clientName: alerts?.[0]?.clientName || "",
+          source: "mirrorIgnoreAlertsToPulseAlerts",
+          errorMessage: err?.message || String(err),
+        })
+      )
+      .catch(() => {});
     return { skipped: true, error: err?.message || String(err) };
   }
 }
@@ -1007,10 +1017,20 @@ export async function mirrorUnignoreAlertToPulseAlerts({ fingerprintHash = "", c
       const cl = await resolveClientRow_(sb, { clientName });
       if (cl?.id) q = q.eq("client_id", cl.id);
     }
-    await q;
+    const { error } = await q;
+    if (error) throw new Error(error.message);
     return { skipped: false };
   } catch (err) {
     console.warn("[mirrorUnignoreAlertToPulseAlerts] warning:", err?.message || err);
+    await import("./alertsParityWatchdogService.js")
+      .then(({ notifyShadowAlertsRuntimeError }) =>
+        notifyShadowAlertsRuntimeError({
+          clientName,
+          source: "mirrorUnignoreAlertToPulseAlerts",
+          errorMessage: err?.message || String(err),
+        })
+      )
+      .catch(() => {});
     return { skipped: true, error: err?.message || String(err) };
   }
 }
@@ -1049,7 +1069,7 @@ export async function mirrorAcceptedAlertToPulseAlerts({
         }
       );
       const effSummary = summary || (typeof alert.summary === "string" ? alert.summary : alert.summary?.summary || alert.heading || "");
-      await sb.from("pulse_alerts").upsert(
+      const { error: upsertErr } = await sb.from("pulse_alerts").upsert(
         buildRowFromDerived_(derived, {
           status: "accepted",
           handled_condition_hash: derived.conditionHash,
@@ -1064,10 +1084,11 @@ export async function mirrorAcceptedAlertToPulseAlerts({
         }),
         { onConflict: "client_id,alert_type,subject_key" }
       );
+      if (upsertErr) throw new Error(upsertErr.message);
       return { skipped: false };
     }
 
-    await sb
+    const { error: updErr } = await sb
       .from("pulse_alerts")
       .update({
         status: "accepted",
@@ -1079,9 +1100,19 @@ export async function mirrorAcceptedAlertToPulseAlerts({
         last_rechecked_at: nowIso,
       })
       .eq("legacy_fingerprint_hash", fingerprintHash);
+    if (updErr) throw new Error(updErr.message);
     return { skipped: false };
   } catch (err) {
     console.warn("[mirrorAcceptedAlertToPulseAlerts] warning:", err?.message || err);
+    await import("./alertsParityWatchdogService.js")
+      .then(({ notifyShadowAlertsRuntimeError }) =>
+        notifyShadowAlertsRuntimeError({
+          clientName: clientName || alert?.clientName || "",
+          source: "mirrorAcceptedAlertToPulseAlerts",
+          errorMessage: err?.message || String(err),
+        })
+      )
+      .catch(() => {});
     return { skipped: true, error: err?.message || String(err) };
   }
 }
@@ -1125,14 +1156,15 @@ export async function mirrorSnoozeTaskMutationToPulseAlerts({
         payload: safeJsonParse_(alert.dataSnapshot, alert),
         last_rechecked_at: nowIso,
       });
-      const { data: savedAlert } = await sb
+      const { data: savedAlert, error: upsertErr } = await sb
         .from("pulse_alerts")
         .upsert(rowPayload, { onConflict: "client_id,alert_type,subject_key" })
         .select("id")
         .maybeSingle();
+      if (upsertErr) throw new Error(upsertErr.message);
 
       if (schema.tasksFkReady && savedAlert?.id && derived.legacyFingerprintHash) {
-        await sb
+        const { error: taskLinkErr } = await sb
           .from("pma_tasks")
           .update({
             client_id: cl.id,
@@ -1141,6 +1173,7 @@ export async function mirrorSnoozeTaskMutationToPulseAlerts({
             snoozed_until_ts: snoozedTs,
           })
           .eq("fingerprint_hash", derived.legacyFingerprintHash);
+        if (taskLinkErr) throw new Error(taskLinkErr.message);
       }
       return { skipped: false };
     }
@@ -1148,18 +1181,20 @@ export async function mirrorSnoozeTaskMutationToPulseAlerts({
     if (hashes.length === 0) return { skipped: true };
 
     if (op === "unsnooze") {
-      await sb
+      const { error: unsnoozeErr } = await sb
         .from("pulse_alerts")
         .update({ status: "active", snoozed_until: null, last_rechecked_at: nowIso })
         .in("legacy_fingerprint_hash", hashes);
+      if (unsnoozeErr) throw new Error(unsnoozeErr.message);
       if (schema.tasksFkReady) {
-        await sb
+        const { error: taskUnsnoozeErr } = await sb
           .from("pma_tasks")
           .update({ snoozed_until_ts: null })
           .in("fingerprint_hash", hashes);
+        if (taskUnsnoozeErr) throw new Error(taskUnsnoozeErr.message);
       }
     } else if (op === "resolve") {
-      await sb
+      const { error: resolveErr } = await sb
         .from("pulse_alerts")
         .update({
           status: "snoozed_resolved",
@@ -1170,6 +1205,7 @@ export async function mirrorSnoozeTaskMutationToPulseAlerts({
           last_rechecked_at: nowIso,
         })
         .in("legacy_fingerprint_hash", hashes);
+      if (resolveErr) throw new Error(resolveErr.message);
     } else if (op === "note" && noteText) {
       const { data: existing } = await fetchAllPagedRows(() =>
         sb
@@ -1187,16 +1223,26 @@ export async function mirrorSnoozeTaskMutationToPulseAlerts({
             authorName: String(sessionUser?.name || sessionUser?.email || "User"),
           },
         ];
-        await sb
+        const { error: noteErr } = await sb
           .from("pulse_alerts")
           .update({ further_notes: nextNotes, last_rechecked_at: nowIso })
           .eq("id", r.id);
+        if (noteErr) throw new Error(noteErr.message);
       }
     }
 
     return { skipped: false };
   } catch (err) {
     console.warn("[mirrorSnoozeTaskMutationToPulseAlerts] warning:", err?.message || err);
+    await import("./alertsParityWatchdogService.js")
+      .then(({ notifyShadowAlertsRuntimeError }) =>
+        notifyShadowAlertsRuntimeError({
+          clientName: clientName || alert?.clientName || "",
+          source: `mirrorSnoozeTaskMutationToPulseAlerts:${op}`,
+          errorMessage: err?.message || String(err),
+        })
+      )
+      .catch(() => {});
     return { skipped: true, error: err?.message || String(err) };
   }
 }
@@ -1246,10 +1292,11 @@ export async function mirrorReopenUnassignedToPulseAlerts({
           .order("id", { ascending: true })
       );
       if (rows?.length) {
-        await sb
+        const { error: invErr } = await sb
           .from("pulse_alerts")
           .update({ status: "auto_resolved", auto_resolved_reason: "Unassigned from job", last_rechecked_at: nowIso })
           .in("id", rows.map((r) => r.id));
+        if (invErr) throw new Error(invErr.message);
         reopened += rows.length;
       }
     }
@@ -1265,16 +1312,26 @@ export async function mirrorReopenUnassignedToPulseAlerts({
           .order("id", { ascending: true })
       );
       if (rows?.length) {
-        await sb
+        const { error: expErr } = await sb
           .from("pulse_alerts")
           .update({ status: "auto_resolved", auto_resolved_reason: "Unassigned from job/outgoings", last_rechecked_at: nowIso })
           .in("id", rows.map((r) => r.id));
+        if (expErr) throw new Error(expErr.message);
         reopened += rows.length;
       }
     }
     return { skipped: false, reopened };
   } catch (err) {
     console.warn("[mirrorReopenUnassignedToPulseAlerts] warning:", err?.message || err);
+    await import("./alertsParityWatchdogService.js")
+      .then(({ notifyShadowAlertsRuntimeError }) =>
+        notifyShadowAlertsRuntimeError({
+          clientName,
+          source: "mirrorReopenUnassignedToPulseAlerts",
+          errorMessage: err?.message || String(err),
+        })
+      )
+      .catch(() => {});
     return { skipped: true, error: err?.message || String(err) };
   }
 }
@@ -1346,6 +1403,10 @@ export async function setClientAlertsExecMode(
     .update(updatePayload)
     .eq("id", cl.id);
   if (updErr) throw new Error(`Failed updating alerts_exec_mode: ${updErr.message}`);
+
+  await import("./masterEngineCore.js")
+    .then(({ invalidateSheetContextCache }) => invalidateSheetContextCache())
+    .catch(() => {});
 
   return {
     success: true,

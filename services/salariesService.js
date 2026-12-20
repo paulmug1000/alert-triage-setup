@@ -23,6 +23,7 @@ import { getSheetsClient, withRetry, getSheetGid, extractSheetIdFromUrl } from "
 import { logPmaActivity } from "./pmaLogger.js";
 import { sanitizeFormulaInput, formatTextForSheetUserEntered, unwrapSheetId } from "./userPermissions.js";
 import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
+import { readEntityMetaField } from "./phase12SchemaStatus.js";
 import { redisClient } from "./redisClient.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { scheduleWaitUntil_ } from "./alertState.js";
@@ -719,10 +720,8 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         );
 
         const relEmp = relLookup?.employeesByRow?.get(emp.sheetRow) || emp._relEmp || null;
-        const fcOvMap =
-          relEmp?.raw_scalars?._forecastOverrideMonths && typeof relEmp.raw_scalars._forecastOverrideMonths === "object"
-            ? relEmp.raw_scalars._forecastOverrideMonths
-            : null;
+        const rawFcOv = readEntityMetaField(relEmp, "_forecastOverrideMonths");
+        const fcOvMap = rawFcOv && typeof rawFcOv === "object" ? rawFcOv : null;
         const isForecastOverride = Boolean(
           hasAct && isoMonth && fcOvMap && Object.prototype.hasOwnProperty.call(fcOvMap, isoMonth)
         );
@@ -764,10 +763,8 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           ? formatSalaryTwoDecCurrency_(empNetNum, monthCurrencySym)
           : "";
 
-        const commMap =
-          relEmp?.raw_scalars?._commissionForecastByYm && typeof relEmp.raw_scalars._commissionForecastByYm === "object"
-            ? relEmp.raw_scalars._commissionForecastByYm
-            : null;
+        const rawCommMap = readEntityMetaField(relEmp, "_commissionForecastByYm");
+        const commMap = rawCommMap && typeof rawCommMap === "object" ? rawCommMap : null;
         const commEntry =
           !isActual && isoMonth && commMap && Object.prototype.hasOwnProperty.call(commMap, isoMonth)
             ? commMap[isoMonth]
@@ -878,7 +875,8 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           return 0;
         };
         const hasAct = isoMonth ? ["salary", "ee_nic", "er_nic", "student_loan", "ee_pension", "er_pension", "paye"].some((sk) => ymOv[`${isoMonth}:${sk}`] !== undefined && ymOv[`${isoMonth}:${sk}`] !== "") : false;
-        const fcOvMap = oe.raw_scalars?._forecastOverrideMonths && typeof oe.raw_scalars._forecastOverrideMonths === "object" ? oe.raw_scalars._forecastOverrideMonths : null;
+        const rawFcOvOe = readEntityMetaField(oe, "_forecastOverrideMonths");
+        const fcOvMap = rawFcOvOe && typeof rawFcOvOe === "object" ? rawFcOvOe : null;
         const isForecastOverride = Boolean(hasAct && isoMonth && fcOvMap && Object.prototype.hasOwnProperty.call(fcOvMap, isoMonth));
         const isActual = Boolean(hasAct && !isForecastOverride);
         const empSalaryNum = pickSub("salary");
@@ -891,10 +889,8 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         const hasAny = Math.abs(empSalaryNum) + Math.abs(empEeNicNum) + Math.abs(empErNicNum) + Math.abs(empPayeNum) > 0;
         const empNetNum = hasAny ? computeSalaryNetPaymentNumeric_(empSalaryNum, empEeNicNum, empStudLoanNum, empEePenNum, empPayeNum) : 0;
         const fmtVal = (v) => (hasAny ? formatSalaryTwoDecCurrency_(v, monthCurrencySym) : "");
-        const commMapOv =
-          oe.raw_scalars?._commissionForecastByYm && typeof oe.raw_scalars._commissionForecastByYm === "object"
-            ? oe.raw_scalars._commissionForecastByYm
-            : null;
+        const rawCommMapOv = readEntityMetaField(oe, "_commissionForecastByYm");
+        const commMapOv = rawCommMapOv && typeof rawCommMapOv === "object" ? rawCommMapOv : null;
         const commEntryOv =
           !isActual && isoMonth && commMapOv && Object.prototype.hasOwnProperty.call(commMapOv, isoMonth)
             ? commMapOv[isoMonth]

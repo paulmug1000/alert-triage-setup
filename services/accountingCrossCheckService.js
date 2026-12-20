@@ -20,6 +20,7 @@
  */
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { checkPhase12Stage2SchemaStatus, extractCreditNoteMetaFromInvoiceRow, readEntityMetaField } from "./phase12SchemaStatus.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import {
@@ -664,13 +665,7 @@ function convertInvoiceAmountToHome_(rawAmt, ai, isQbTool = false) {
 function parseCreditNoteMeta_(ai) {
   const typeUpper = String(ai?.invoice_type || "").trim().toUpperCase();
   const isCreditNoteType = typeUpper === "ACCRECCREDIT" || typeUpper === "CREDITMEMO";
-  let meta = null;
-  if (Array.isArray(ai?.raw_row) && ai.raw_row[19]) {
-    try {
-      const parsed = typeof ai.raw_row[19] === "string" ? JSON.parse(ai.raw_row[19]) : ai.raw_row[19];
-      if (parsed && typeof parsed === "object") meta = parsed;
-    } catch {}
-  }
+  const meta = extractCreditNoteMetaFromInvoiceRow(ai);
   const isCreditNote = Boolean(isCreditNoteType || meta?.isCreditNote || toNum_(ai?.sub_total) < -0.004);
   const allocatedInvoiceNumbers = Array.isArray(meta?.allocatedInvoiceNumbers)
     ? meta.allocatedInvoiceNumbers.map((x) => String(x || "").trim()).filter(Boolean)
@@ -1446,6 +1441,13 @@ export async function evaluateClientAccountingCrossCheck(
   const ctx = { clientId: clientRow.id, clientName: clientRow.client_name };
   const plArchiveKey = getCrossCheckPlArchiveConfigKey(ctx.clientId, ctx.clientName);
 
+  const p12Status = await checkPhase12Stage2SchemaStatus({ supabase: sb });
+  const ccAcctInvCols = p12Status.creditNoteMetaReady
+    ? "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, credit_note_meta, raw_row"
+    : "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, raw_row";
+  const ccEmpCols = p12Status.employeesMetadataReady
+    ? "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, metadata, raw_scalars, custom_formulas, field_formulas"
+    : "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, raw_scalars, custom_formulas, field_formulas";
   const [
     tki,
     connCfg,
@@ -1505,7 +1507,7 @@ export async function evaluateClientAccountingCrossCheck(
     fetchAllPages_(() =>
       sb
         .from("accounting_invoices")
-        .select("id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, raw_row")
+        .select(ccAcctInvCols)
         .eq("client_id", ctx.clientId)
         .eq("record_kind", "invoice")
         .order("id", { ascending: true })
@@ -1595,9 +1597,7 @@ export async function evaluateClientAccountingCrossCheck(
     loadClientCrossCheckSignoffs(ctx.clientId, { clientName: ctx.clientName, supabase: sb }).catch(() => []),
     sb
       .from("pulse_employees")
-      .select(
-        "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, raw_scalars, custom_formulas, field_formulas"
-      )
+      .select(ccEmpCols)
       .eq("client_id", ctx.clientId)
       .order("sheet_row_num", { ascending: true })
       .limit(500)
@@ -1709,16 +1709,14 @@ export async function evaluateClientAccountingCrossCheck(
       }
 
       const payoutEmployees = pulseEmployees.map((emp) => {
-        if (!emp?.raw_scalars?._isSystemCommissionRow) return emp;
+        if (!readEntityMetaField(emp, "_isSystemCommissionRow")) return emp;
         const bKey =
-          emp?.raw_scalars?._commissionDeliveryBucket === "non_delivery" || toNum_(emp.delivery_pct) < 0.5
+          readEntityMetaField(emp, "_commissionDeliveryBucket") === "non_delivery" || toNum_(emp.delivery_pct) < 0.5
             ? "non_delivery"
             : "delivery";
         const splitBucket = actualSplitByBucketYm[bKey] || createSafeMap_();
-        const actMeta =
-          emp?.raw_scalars?._actualCommissionByYm && typeof emp.raw_scalars._actualCommissionByYm === "object"
-            ? emp.raw_scalars._actualCommissionByYm
-            : {};
+        const rawActMeta = readEntityMetaField(emp, "_actualCommissionByYm");
+        const actMeta = rawActMeta && typeof rawActMeta === "object" ? rawActMeta : {};
         const nextYmOv = createSafeMap_();
         const yms = new Set([...Object.keys(splitBucket), ...Object.keys(actMeta)]);
         for (const aYm of yms) {
@@ -1841,7 +1839,14 @@ export async function evaluateClientAccountingCrossCheck(
     }
     const fy1Ym = calMonths[0]?.ym || "";
     if (fy1Ym && /^\d{4}-\d{2}$/.test(fy1Ym)) {
-      const [y1, m1] = fy1Ym.split("-").map(Number);
+      const p12Status = await checkPhase12Stage2SchemaStatus({ supabase: sb });
+  const ccAcctInvCols = p12Status.creditNoteMetaReady
+    ? "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, credit_note_meta, raw_row"
+    : "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, raw_row";
+  const ccEmpCols = p12Status.employeesMetadataReady
+    ? "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, metadata, raw_scalars, custom_formulas, field_formulas"
+    : "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, raw_scalars, custom_formulas, field_formulas";
+  const [y1, m1] = fy1Ym.split("-").map(Number);
       const y0Entries = [];
       for (let i = 12; i >= 1; i--) {
         const dt = new Date(Date.UTC(y1, m1 - 1 - i, 1));
@@ -3100,7 +3105,14 @@ export async function evaluateClientAccountingCrossCheck(
   let priorFyEndYm = "";
   let last12StartYm = "";
   if (latestClosedYm && /^\d{4}-\d{2}$/.test(latestClosedYm)) {
-    const [ly, lm] = latestClosedYm.split("-").map(Number);
+    const p12Status = await checkPhase12Stage2SchemaStatus({ supabase: sb });
+  const ccAcctInvCols = p12Status.creditNoteMetaReady
+    ? "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, credit_note_meta, raw_row"
+    : "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, raw_row";
+  const ccEmpCols = p12Status.employeesMetadataReady
+    ? "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, metadata, raw_scalars, custom_formulas, field_formulas"
+    : "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, raw_scalars, custom_formulas, field_formulas";
+  const [ly, lm] = latestClosedYm.split("-").map(Number);
     const fyStartYr = lm >= fyStartMonth ? ly : ly - 1;
     currentFyStartYm = `${fyStartYr}-${String(fyStartMonth).padStart(2, "0")}`;
     priorFyStartYm = `${fyStartYr - 1}-${String(fyStartMonth).padStart(2, "0")}`;
@@ -3439,7 +3451,14 @@ export async function refreshFleetMissingCrossCheckData({
     };
 
     try {
-      const [tki, connCfg, plLines, preEval] = await Promise.all([
+      const p12Status = await checkPhase12Stage2SchemaStatus({ supabase: sb });
+  const ccAcctInvCols = p12Status.creditNoteMetaReady
+    ? "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, credit_note_meta, raw_row"
+    : "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, raw_row";
+  const ccEmpCols = p12Status.employeesMetadataReady
+    ? "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, metadata, raw_scalars, custom_formulas, field_formulas"
+    : "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, raw_scalars, custom_formulas, field_formulas";
+  const [tki, connCfg, plLines, preEval] = await Promise.all([
         loadTenantKeyInfo(ctx.clientId, { supabase: sb }).catch(() => ({})),
         loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({})),
         fetchAllPages_(() =>
@@ -3618,6 +3637,13 @@ export async function inspectAccountingNonInvoiceRevenueEntries(
     ctx = { clientId: cl.id, clientName: cl.client_name };
   }
 
+  const p12Status = await checkPhase12Stage2SchemaStatus({ supabase: sb });
+  const ccAcctInvCols = p12Status.creditNoteMetaReady
+    ? "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, credit_note_meta, raw_row"
+    : "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, raw_row";
+  const ccEmpCols = p12Status.employeesMetadataReady
+    ? "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, metadata, raw_scalars, custom_formulas, field_formulas"
+    : "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, raw_scalars, custom_formulas, field_formulas";
   const [tki, acctInvoices] = await Promise.all([
     loadTenantKeyInfo(ctx.clientId, { supabase: sb }).catch(() => ({})),
     fetchAllPages_(() =>
@@ -3697,7 +3723,14 @@ export async function inspectAccountingNonInvoiceRevenueEntries(
     };
 
     const dateFilter = `Date%3e%3dDateTime(${yr},${mo},1)%20AND%20Date%3c%3dDateTime(${yr},${mo},${lastDd})`;
-    const [accResp, cnResp, mjResp, btResp] = await Promise.all([
+    const p12Status = await checkPhase12Stage2SchemaStatus({ supabase: sb });
+  const ccAcctInvCols = p12Status.creditNoteMetaReady
+    ? "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, credit_note_meta, raw_row"
+    : "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, raw_row";
+  const ccEmpCols = p12Status.employeesMetadataReady
+    ? "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, metadata, raw_scalars, custom_formulas, field_formulas"
+    : "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, raw_scalars, custom_formulas, field_formulas";
+  const [accResp, cnResp, mjResp, btResp] = await Promise.all([
       fetchJsonSafe_(
         doFetch,
         `https://api.xero.com/api.xro/2.0/Accounts?where=Class%3d%3d%22REVENUE%22`,
@@ -3845,7 +3878,14 @@ export async function inspectAccountingNonInvoiceRevenueEntries(
         isRealFetch
       );
 
-    const [accResp, cmResp, srResp, jeResp] = await Promise.all([
+    const p12Status = await checkPhase12Stage2SchemaStatus({ supabase: sb });
+  const ccAcctInvCols = p12Status.creditNoteMetaReady
+    ? "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, credit_note_meta, raw_row"
+    : "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, raw_row";
+  const ccEmpCols = p12Status.employeesMetadataReady
+    ? "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, metadata, raw_scalars, custom_formulas, field_formulas"
+    : "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, raw_scalars, custom_formulas, field_formulas";
+  const [accResp, cmResp, srResp, jeResp] = await Promise.all([
       qbQuery(`SELECT Id, Name, AccountType FROM Account WHERE AccountType IN ('Income', 'Other Income') MAXRESULTS 500`),
       qbQuery(`SELECT * FROM CreditMemo WHERE TxnDate >= '${firstDay}' AND TxnDate <= '${lastDay}' MAXRESULTS 500`),
       qbQuery(`SELECT * FROM SalesReceipt WHERE TxnDate >= '${firstDay}' AND TxnDate <= '${lastDay}' MAXRESULTS 500`),

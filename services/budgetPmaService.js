@@ -7682,10 +7682,15 @@ async function captureBudgetFyApprovedSnapshot_(supabase, sbCtx, { budRows = [],
         return picked;
       };
       const rn = Number(r.sheet_row_num);
-      const hasPctByFy =
-        r.raw_scalars?._pctByFy &&
-        typeof r.raw_scalars._pctByFy === "object" &&
-        Object.prototype.hasOwnProperty.call(r.raw_scalars._pctByFy, fyStartYm);
+      const pctByFySrc =
+        r.metadata?._pctByFy && typeof r.metadata._pctByFy === "object"
+          ? r.metadata._pctByFy
+          : r.raw_scalars?._pctByFy && typeof r.raw_scalars._pctByFy === "object"
+            ? r.raw_scalars._pctByFy
+            : null;
+      const hasPctByFy = Boolean(
+        pctByFySrc && Object.prototype.hasOwnProperty.call(pctByFySrc, fyStartYm)
+      );
       sharedRowsSlice.push({
         id: r.id,
         sheet_row_num: Number.isInteger(rn) ? rn : null,
@@ -7696,7 +7701,7 @@ async function captureBudgetFyApprovedSnapshot_(supabase, sbCtx, { budRows = [],
               making_up_cos_pct: r.making_up_cos_pct ?? 0,
             }
           : {}),
-        ...(hasPctByFy ? { pctByFyVal: r.raw_scalars._pctByFy[fyStartYm] } : {}),
+        ...(hasPctByFy ? { pctByFyVal: pctByFySrc[fyStartYm] } : {}),
         monthValuesByCol,
         monthYmValuesByYm,
         fyTotal: r.fy_totals?.[String(totalCol)] ?? null,

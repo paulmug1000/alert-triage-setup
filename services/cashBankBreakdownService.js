@@ -175,7 +175,7 @@ export async function getClientCashBankBreakdowns(clientName, options = {}) {
       if (relErr && throwOnError) {
         throw new Error(`pulse_cash_bank_balances read failed: ${relErr.message}`);
       }
-      if (!relErr && Array.isArray(relRows)) {
+      if (!relErr && Array.isArray(relRows) && (relRows.length > 0 || forceSource === "relational")) {
         const months = createSafeMap_();
         for (const row of relRows) {
           const mKey = String(row?.period_ym || "").trim();
@@ -290,13 +290,6 @@ export async function saveClientCashBankBreakdownMonth({
     throw new Error("Supabase is not configured.");
   }
 
-  const existing = await getClientCashBankBreakdowns(cleanName, { forceSource: "system_config" });
-  const nextMonths = {};
-  for (const [k, v] of Object.entries(existing.months || {})) {
-    if (FORBIDDEN_KEYS.has(k) || !MONTH_KEY_RE.test(k)) continue;
-    nextMonths[k] = v;
-  }
-
   const nowIso = new Date().toISOString();
   const entry = {
     monthKey: cleanMonth,
@@ -307,54 +300,54 @@ export async function saveClientCashBankBreakdownMonth({
     updatedAt: nowIso,
     updatedBy: String(updatedBy || "System").slice(0, 160),
   };
+
+  // Atomic per-month row upsert in pulse_cash_bank_balances (eliminates concurrent system_config blob clobbering)
+  const clRow = await resolveClientBankBalanceMeta_(sb, cleanName);
+  if (clRow?.id) {
+    const { error: relErr } = await sb
+      .from("pulse_cash_bank_balances")
+      .upsert(
+        {
+          client_id: clRow.id,
+          client_name: clRow.client_name,
+          period_ym: cleanMonth,
+          source: entry.source,
+          basis: entry.basis,
+          total_balance: finalTotal,
+          accounts: cleanAccounts,
+          updated_by: entry.updatedBy,
+        },
+        { onConflict: "client_id,period_ym" }
+      );
+    if (relErr) {
+      throw new Error(`Failed to persist relational cash bank balance: ${relErr.message}`);
+    }
+    invalidateBankReconStatusCache(cleanName, cleanMonth);
+    return entry;
+  }
+
+  // Fallback only when no matching `clients` row exists (e.g. unseeded legacy unit test)
+  const existing = await getClientCashBankBreakdowns(cleanName, { forceSource: "system_config" });
+  const nextMonths = {};
+  for (const [k, v] of Object.entries(existing.months || {})) {
+    if (FORBIDDEN_KEYS.has(k) || !MONTH_KEY_RE.test(k)) continue;
+    nextMonths[k] = v;
+  }
   nextMonths[cleanMonth] = entry;
 
-  const [{ error }, clRow] = await Promise.all([
-    sb.from("system_config").upsert({
-      key: configKey,
-      value: {
-        clientName: cleanName,
-        updatedAt: nowIso,
-        months: nextMonths,
-      },
-      description: "Per-month bank balance breakdowns for Cash Row 36",
-      updated_by: String(updatedBy || "System").slice(0, 160),
-    }),
-    resolveClientBankBalanceMeta_(sb, cleanName),
-  ]);
+  const { error } = await sb.from("system_config").upsert({
+    key: configKey,
+    value: {
+      clientName: cleanName,
+      updatedAt: nowIso,
+      months: nextMonths,
+    },
+    description: "Per-month bank balance breakdowns for Cash Row 36",
+    updated_by: String(updatedBy || "System").slice(0, 160),
+  });
 
   if (error) {
     throw new Error(`Failed to save cash bank breakdown: ${error.message}`);
-  }
-
-  if (clRow?.id) {
-    const strictRel = Boolean(clRow.isPureRelational || clRow.inputsMode === "relational");
-    try {
-      const { error: relErr } = await sb
-        .from("pulse_cash_bank_balances")
-        .upsert(
-          {
-            client_id: clRow.id,
-            client_name: clRow.client_name,
-            period_ym: cleanMonth,
-            source: entry.source,
-            basis: entry.basis,
-            total_balance: finalTotal,
-            accounts: cleanAccounts,
-            updated_by: entry.updatedBy,
-          },
-          { onConflict: "client_id,period_ym" }
-        );
-      if (relErr) {
-        if (strictRel) {
-          throw new Error(`Failed to persist relational cash bank balance: ${relErr.message}`);
-        }
-        console.warn("[cashBankBreakdownService] Relational upsert warning:", relErr.message);
-      }
-    } catch (relEx) {
-      if (strictRel) throw relEx;
-      console.warn("[cashBankBreakdownService] Relational upsert exception:", relEx?.message);
-    }
   }
 
   invalidateBankReconStatusCache(cleanName, cleanMonth);

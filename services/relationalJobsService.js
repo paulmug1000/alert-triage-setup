@@ -26,6 +26,7 @@ import { invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
 import { buildJobNoteKey } from "../utils/pulseNotesKeys.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
+import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import {
   splitEntityFormulasAndNotes,
   extractFixedRetainerPeriodsForJob,
@@ -759,7 +760,9 @@ export function computeLiveJobParentAndChildRollupCols({
   for (const m of mappedExpMeta || []) {
     const it = m?.item;
     if (!it) continue;
-    const rawAmt = Array.isArray(it.raw_cells) && it.raw_cells.length > 1 ? it.raw_cells[1] : it.amount;
+    const rawAmt = it.amount !== null && it.amount !== undefined && it.amount !== ""
+      ? it.amount
+      : (Array.isArray(it.raw_cells) && it.raw_cells.length > 1 ? it.raw_cells[1] : 0);
     sumExp += parseNumericOrDefault_(rawAmt, 0);
   }
 
@@ -1133,34 +1136,37 @@ function applySlotToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, slot
   const rawCells = Array.isArray(slotRec.raw_cells) ? slotRec.raw_cells : [];
   const customFormulas = slotRec.custom_formulas && typeof slotRec.custom_formulas === "object" ? slotRec.custom_formulas : {};
   const cellNotes = slotRec.cell_notes && typeof slotRec.cell_notes === "object" ? slotRec.cell_notes : {};
-
-  let fallbackArr = null;
-  if (rawCells.length === 0) {
-    fallbackArr = slotDef.startCol >= 75
-      ? [
-        slotRec.description || "",
-        slotRec.amount ?? "",
-        slotRec.vat_applicable || "",
-        slotRec.received_date || "",
-        slotRec.days_to_pay ?? "",
-        slotRec.status || "",
-        slotRec.external_app_id || "",
-      ]
-      : [
-        slotRec.amount ?? "",
-        slotRec.invoice_ref || "",
-        slotRec.send_date || "",
-        slotRec.days_to_pay ?? "",
-        slotRec.status || "",
-        slotRec.of_which_recharged ?? "",
-        slotRec.cost_month || "",
-      ];
-  }
+  const isExpense = slotDef.startCol >= 75;
+  const typedArr = isExpense
+    ? [
+      slotRec.description ?? "",
+      slotRec.amount ?? "",
+      slotRec.vat_applicable ?? "",
+      slotRec.received_date ?? "",
+      slotRec.days_to_pay ?? "",
+      slotRec.status ?? "",
+      slotRec.external_app_id ?? "",
+    ]
+    : [
+      slotRec.amount ?? "",
+      slotRec.invoice_ref ?? "",
+      slotRec.send_date ?? "",
+      slotRec.days_to_pay ?? "",
+      slotRec.status ?? "",
+      slotRec.of_which_recharged ?? "",
+      slotRec.cost_month ?? "",
+    ];
+  const dateRelIdx = isExpense ? 3 : 2;
 
   for (let rel = 0; rel < slotDef.colCount; rel++) {
     const c = slotDef.startCol + rel;
     const relKey = String(rel);
-    const val = rawCells.length > 0 ? (rawCells[rel] ?? "") : (fallbackArr[rel] ?? "");
+    const val = pickTypedOverRawValue({
+      typedVal: typedArr[rel],
+      rawVal: rawCells[rel],
+      hasRaw: rawCells.length > rel && rawCells[rel] !== undefined && rawCells[rel] !== null && rawCells[rel] !== "",
+      isDateCol: rel === dateRelIdx,
+    });
     const formulaStr = Object.prototype.hasOwnProperty.call(customFormulas, relKey) ? customFormulas[relKey] : undefined;
     const fgKey = `fg:${rel}`;
     const fgOverride = Object.prototype.hasOwnProperty.call(customFormulas, fgKey) ? customFormulas[fgKey] : undefined;
@@ -1344,15 +1350,17 @@ export function projectRelationalModelToTabGrid({
         const noteStr = Object.prototype.hasOwnProperty.call(cellNotes, key) ? cellNotes[key] : "";
         let scalarVal = "";
         if (off === 0) {
-          if (Object.prototype.hasOwnProperty.call(rawScalars, String(c))) {
-            scalarVal = rawScalars[String(c)];
-          } else if (
-            Object.prototype.hasOwnProperty.call(scalarFallback, c) &&
-            isNonEmptyCell_(scalarFallback[c]) &&
-            !((c === 17 || c === 32 || c === 33) && Number(scalarFallback[c]) === 0)
-          ) {
-            scalarVal = scalarFallback[c];
-          }
+          const hasRaw = Object.prototype.hasOwnProperty.call(rawScalars, String(c));
+          const hasTyped = Object.prototype.hasOwnProperty.call(scalarFallback, c);
+          scalarVal = hasTyped
+            ? pickTypedOverRawValue({
+                typedVal: scalarFallback[c],
+                rawVal: hasRaw ? rawScalars[String(c)] : "",
+                hasRaw,
+                isDateCol: c === 3 || c === 37 || c === 38,
+                suppressZeroWithoutRaw: c === 17 || c === 32 || c === 33,
+              })
+            : (hasRaw ? rawScalars[String(c)] : "");
         } else if (Object.prototype.hasOwnProperty.call(extraFields, key)) {
           scalarVal = extraFields[key];
         }

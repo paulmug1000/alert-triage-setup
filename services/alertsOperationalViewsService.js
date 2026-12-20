@@ -17,6 +17,7 @@ import {
   parseInvoiceDateToYmd,
 } from "../utils/portalInvoicesHelpers.js";
 import { loadIgnoredAccountingItemsBatchForClients } from "./ignoredAccountingItemsService.js";
+import { checkPhase12Stage2SchemaStatus, extractCreditNoteMetaFromInvoiceRow } from "./phase12SchemaStatus.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/alertsOperationalViewsService.js must never run in browser code.");
@@ -201,7 +202,7 @@ export function evaluateOverdueInvoicesRows_({
     if (inv.record_kind && inv.record_kind !== "invoice") continue;
 
     const invType = String(inv.invoice_type || "").trim().toUpperCase();
-    const cnMeta = parseCnMetaJson_(inv.raw_row);
+    const cnMeta = extractCreditNoteMetaFromInvoiceRow(inv);
     if (invType === "ACCRECCREDIT" || invType === "CREDITMEMO" || cnMeta?.isCreditNote) continue;
 
     const statusUpper = String(inv.status || "").trim().toUpperCase();
@@ -783,6 +784,10 @@ export async function handleGetOverdueInvoices(req, res, sessionUser) {
     }
 
     const targetClientIds = targetClients.map(c => c.id);
+    const p12Status = await checkPhase12Stage2SchemaStatus({ supabase: sb });
+    const acctInvCols = p12Status.creditNoteMetaReady
+      ? "id, client_id, client_name, external_id, invoice_number, contact_name, description, reference, tracking_category, issue_date, due_date, fully_paid_date, status, invoice_type, record_kind, sub_total, tax_total, total, amount_paid, amount_due, recharged_amount, currency_code, currency_rate, line_items, credit_note_meta, raw_row"
+      : "id, client_id, client_name, external_id, invoice_number, contact_name, description, reference, tracking_category, issue_date, due_date, fully_paid_date, status, invoice_type, record_kind, sub_total, tax_total, total, amount_paid, amount_due, recharged_amount, currency_code, currency_rate, line_items, raw_row";
 
     const [tkiRes, invRes, jobsRes, jiRes] = await Promise.all([
       fetchAllPagedRows(
@@ -797,7 +802,7 @@ export async function handleGetOverdueInvoices(req, res, sessionUser) {
         () =>
           sb
             .from("accounting_invoices")
-            .select("id, client_id, client_name, external_id, invoice_number, contact_name, description, reference, tracking_category, issue_date, due_date, fully_paid_date, status, invoice_type, record_kind, sub_total, tax_total, total, amount_paid, amount_due, recharged_amount, currency_code, currency_rate, line_items, raw_row")
+            .select(acctInvCols)
             .in("client_id", targetClientIds)
             .eq("record_kind", "invoice")
             .order("id", { ascending: true }),
@@ -886,6 +891,10 @@ export async function handleGetStalePipelineJobs(req, res, sessionUser) {
 
     const clientMapById = new Map(targetClients.map(c => [c.id, c]));
     const targetClientIds = targetClients.map(c => c.id);
+    const p12Status = await checkPhase12Stage2SchemaStatus({ supabase: sb });
+    const acctInvCols = p12Status.creditNoteMetaReady
+      ? "id, client_id, client_name, external_id, invoice_number, contact_name, description, reference, tracking_category, issue_date, due_date, fully_paid_date, status, invoice_type, record_kind, sub_total, tax_total, total, amount_paid, amount_due, recharged_amount, currency_code, currency_rate, line_items, credit_note_meta, raw_row"
+      : "id, client_id, client_name, external_id, invoice_number, contact_name, description, reference, tracking_category, issue_date, due_date, fully_paid_date, status, invoice_type, record_kind, sub_total, tax_total, total, amount_paid, amount_due, recharged_amount, currency_code, currency_rate, line_items, raw_row";
 
     const [jobsRes, tkiRes] = await Promise.all([
       fetchAllPagedRows(

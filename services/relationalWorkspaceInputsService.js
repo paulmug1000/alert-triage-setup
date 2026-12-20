@@ -27,6 +27,7 @@ import {
   resolveSupabaseSheetContext,
 } from "./masterEngineService.js";
 import { markClientRelationalInputsDirty } from "./calcEngine/pureRelationalCalcEngine.js";
+import { readEntityMetaField } from "./phase12SchemaStatus.js";
 import { scheduleBackgroundClientRecompute_ } from "./masterEngineRecomputeService.js";
 import {
   upsertTenantKeyInfo,
@@ -428,9 +429,12 @@ const SALARIES_FORECAST_SUBCOL_KEYS = [
   "paye",
 ];
 
-export function readForecastOverrideMonths_(rawScalars) {
+export function readForecastOverrideMonths_(entityOrRawScalars) {
   const out = {};
-  const src = rawScalars && typeof rawScalars === "object" ? rawScalars._forecastOverrideMonths : null;
+  const src =
+    entityOrRawScalars && typeof entityOrRawScalars === "object" && (entityOrRawScalars.metadata || entityOrRawScalars.raw_scalars)
+      ? readEntityMetaField(entityOrRawScalars, "_forecastOverrideMonths")
+      : (entityOrRawScalars && typeof entityOrRawScalars === "object" ? entityOrRawScalars._forecastOverrideMonths : null);
   if (!src || typeof src !== "object" || Array.isArray(src)) return out;
   for (const [k, v] of Object.entries(src)) {
     if (PROTOTYPE_KEYS.has(k) || !YM_KEY_RE.test(k)) continue;

@@ -22,6 +22,7 @@
  */
 
 import { getSupabaseAdmin, fetchAllPagedRows, isSupabaseConfigured } from "./supabaseClient.js";
+import { readEntityMetaField } from "./phase12SchemaStatus.js";
 
 async function runChunkedParallel_(items, concurrency, fn) {
   const list = Array.isArray(items) ? items : [];
@@ -158,9 +159,12 @@ function getSystemCommissionBucket(emp) {
   return toNum(emp?.delivery_pct, 1) < 0.5 ? "non_delivery" : "delivery";
 }
 
-function readCommissionActualByYmMap(rawScalars) {
+function readCommissionActualByYmMap(entityOrRawScalars) {
   const out = {};
-  const src = rawScalars && typeof rawScalars === "object" ? rawScalars._actualCommissionByYm : null;
+  const src =
+    entityOrRawScalars && typeof entityOrRawScalars === "object" && (entityOrRawScalars.metadata || entityOrRawScalars.raw_scalars)
+      ? readEntityMetaField(entityOrRawScalars, "_actualCommissionByYm")
+      : (entityOrRawScalars && typeof entityOrRawScalars === "object" ? entityOrRawScalars._actualCommissionByYm : null);
   if (!src || typeof src !== "object" || Array.isArray(src)) return out;
   for (const [k, v] of Object.entries(src)) {
     if (isPrototypeSafeKey(k) && ISO_YM_RE.test(k) && v) {
@@ -170,9 +174,12 @@ function readCommissionActualByYmMap(rawScalars) {
   return out;
 }
 
-function readPayrollSplitByYmMap(rawScalars) {
+function readPayrollSplitByYmMap(entityOrRawScalars) {
   const out = {};
-  const src = rawScalars && typeof rawScalars === "object" ? rawScalars._payrollCommissionSplitByYm : null;
+  const src =
+    entityOrRawScalars && typeof entityOrRawScalars === "object" && (entityOrRawScalars.metadata || entityOrRawScalars.raw_scalars)
+      ? readEntityMetaField(entityOrRawScalars, "_payrollCommissionSplitByYm")
+      : (entityOrRawScalars && typeof entityOrRawScalars === "object" ? entityOrRawScalars._payrollCommissionSplitByYm : null);
   if (!src || typeof src !== "object" || Array.isArray(src)) return out;
   for (const [k, v] of Object.entries(src)) {
     if (isPrototypeSafeKey(k) && ISO_YM_RE.test(k) && v && typeof v === "object" && !Array.isArray(v)) {
@@ -625,9 +632,12 @@ function resolveEmployeeMonthlyBaseSalaryForecast(emp, mInfo) {
   return round2(baseMonthly);
 }
 
-function isEmployeeForecastOverrideMap(rawScalars) {
+function isEmployeeForecastOverrideMap(entityOrRawScalars) {
   const out = {};
-  const src = rawScalars && typeof rawScalars === "object" ? rawScalars._forecastOverrideMonths : null;
+  const src =
+    entityOrRawScalars && typeof entityOrRawScalars === "object" && (entityOrRawScalars.metadata || entityOrRawScalars.raw_scalars)
+      ? readEntityMetaField(entityOrRawScalars, "_forecastOverrideMonths")
+      : (entityOrRawScalars && typeof entityOrRawScalars === "object" ? entityOrRawScalars._forecastOverrideMonths : null);
   if (!src || typeof src !== "object" || Array.isArray(src)) return out;
   for (const [k, v] of Object.entries(src)) {
     if (isPrototypeSafeKey(k) && ISO_YM_RE.test(k) && v && typeof v === "object" && !Array.isArray(v)) {
@@ -637,9 +647,12 @@ function isEmployeeForecastOverrideMap(rawScalars) {
   return out;
 }
 
-function readCommissionForecastByYmMap(rawScalars) {
+function readCommissionForecastByYmMap(entityOrRawScalars) {
   const out = {};
-  const src = rawScalars && typeof rawScalars === "object" ? rawScalars._commissionForecastByYm : null;
+  const src =
+    entityOrRawScalars && typeof entityOrRawScalars === "object" && (entityOrRawScalars.metadata || entityOrRawScalars.raw_scalars)
+      ? readEntityMetaField(entityOrRawScalars, "_commissionForecastByYm")
+      : (entityOrRawScalars && typeof entityOrRawScalars === "object" ? entityOrRawScalars._commissionForecastByYm : null);
   if (!src || typeof src !== "object" || Array.isArray(src)) return out;
   for (const [k, v] of Object.entries(src)) {
     if (isPrototypeSafeKey(k) && ISO_YM_RE.test(k) && v && typeof v === "object" && !Array.isArray(v)) {
@@ -649,9 +662,12 @@ function readCommissionForecastByYmMap(rawScalars) {
   return out;
 }
 
-function readCommissionProjectedByYmMap(rawScalars) {
+function readCommissionProjectedByYmMap(entityOrRawScalars) {
   const out = {};
-  const src = rawScalars && typeof rawScalars === "object" ? rawScalars._commissionProjectedByYm : null;
+  const src =
+    entityOrRawScalars && typeof entityOrRawScalars === "object" && (entityOrRawScalars.metadata || entityOrRawScalars.raw_scalars)
+      ? readEntityMetaField(entityOrRawScalars, "_commissionProjectedByYm")
+      : (entityOrRawScalars && typeof entityOrRawScalars === "object" ? entityOrRawScalars._commissionProjectedByYm : null);
   if (!src || typeof src !== "object" || Array.isArray(src)) return out;
   for (const [k, v] of Object.entries(src)) {
     if (isPrototypeSafeKey(k) && ISO_YM_RE.test(k)) {

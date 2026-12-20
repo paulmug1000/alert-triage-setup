@@ -15,6 +15,7 @@
  */
 
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
+import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import {
   preloadClientRelationalJobsBundle,
   buildPhase8PlacedJobsList_,
@@ -480,15 +481,17 @@ export function buildTypedJobReadRecordsFromBundle(
         const k = `${off}:${c}`;
         let val = "";
         if (off === 0) {
-          if (Object.prototype.hasOwnProperty.call(rawScalars, String(c))) {
-            val = rawScalars[String(c)];
-          } else if (
-            Object.prototype.hasOwnProperty.call(scalarFallback, c) &&
-            isNonEmptyCell_(scalarFallback[c]) &&
-            !((c === 17 || c === 32 || c === 33) && Number(scalarFallback[c]) === 0)
-          ) {
-            val = scalarFallback[c];
-          }
+          const hasRaw = Object.prototype.hasOwnProperty.call(rawScalars, String(c));
+          const hasTyped = Object.prototype.hasOwnProperty.call(scalarFallback, c);
+          val = hasTyped
+            ? pickTypedOverRawValue({
+                typedVal: scalarFallback[c],
+                rawVal: hasRaw ? rawScalars[String(c)] : "",
+                hasRaw,
+                isDateCol: c === 3 || c === 37 || c === 38,
+                suppressZeroWithoutRaw: c === 17 || c === 32 || c === 33,
+              })
+            : (hasRaw ? rawScalars[String(c)] : "");
         } else if (Object.prototype.hasOwnProperty.call(extraFields, k)) {
           val = extraFields[k];
         }
@@ -497,9 +500,11 @@ export function buildTypedJobReadRecordsFromBundle(
       if (!Number.isInteger(maxColLimit) || 107 <= maxColLimit) {
         const val107 =
           off === 0
-            ? Object.prototype.hasOwnProperty.call(rawScalars, "107")
-              ? rawScalars["107"]
-              : scalarFallback[107]
+            ? pickTypedOverRawValue({
+                typedVal: scalarFallback[107],
+                rawVal: Object.prototype.hasOwnProperty.call(rawScalars, "107") ? rawScalars["107"] : "",
+                hasRaw: Object.prototype.hasOwnProperty.call(rawScalars, "107"),
+              })
             : Object.prototype.hasOwnProperty.call(extraFields, `${off}:107`)
               ? extraFields[`${off}:107`]
               : "";
@@ -528,7 +533,12 @@ export function buildTypedJobReadRecordsFromBundle(
         for (let rel = 0; rel < def.colCount; rel++) {
           const c = def.startCol + rel;
           if (Number.isInteger(maxColLimit) && c > maxColLimit) continue;
-          const v = rawCells.length > 0 ? (rawCells[rel] ?? "") : (fallback[rel] ?? "");
+          const v = pickTypedOverRawValue({
+            typedVal: fallback[rel],
+            rawVal: rawCells[rel],
+            hasRaw: rawCells.length > rel && rawCells[rel] !== undefined && rawCells[rel] !== null && rawCells[rel] !== "",
+            isDateCol: rel === 2,
+          });
           if (isNonEmptyCell_(v)) rawCellsMap[c] = v;
         }
         const invNote0 = inv.cell_notes?.["0"] || pin?.sheet_cell_notes?.["0"];
@@ -555,7 +565,12 @@ export function buildTypedJobReadRecordsFromBundle(
         for (let rel = 0; rel < def.colCount; rel++) {
           const c = def.startCol + rel;
           if (Number.isInteger(maxColLimit) && c > maxColLimit) continue;
-          const v = rawCells.length > 0 ? (rawCells[rel] ?? "") : (fallback[rel] ?? "");
+          const v = pickTypedOverRawValue({
+            typedVal: fallback[rel],
+            rawVal: rawCells[rel],
+            hasRaw: rawCells.length > rel && rawCells[rel] !== undefined && rawCells[rel] !== null && rawCells[rel] !== "",
+            isDateCol: rel === 3,
+          });
           if (isNonEmptyCell_(v)) rawCellsMap[c] = v;
         }
         const expNote0 = exp.cell_notes?.["0"] || pin?.sheet_cell_notes?.["0"];

@@ -12,6 +12,7 @@ import { invalidatePmaClientCache } from "./cacheService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSupabaseAdmin, fetchAllPagedRows, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
+import { checkPhase12Stage2SchemaStatus, extractCreditNoteMetaFromInvoiceRow } from "./phase12SchemaStatus.js";
 import { checkCommissionsSchemaStatus } from "./commissionsSchemaStatus.js";
 import { checkCashAdjustmentsSchemaStatus } from "./cashAdjustmentsSchemaStatus.js";
 import { resolveComposableCategoryMeta, SENSITIVE_TARGET_ROW_KEYS } from "./cashAdjustmentsCompiler.js";
@@ -7266,20 +7267,13 @@ export async function handleQuickAdjustProactiveJob(sheets, {
 
 const CREDIT_NOTE_EXCLUDED_STATUSES_ = new Set(["VOIDED", "DELETED", "PAID", "DRAFT", "SUBMITTED"]);
 
-function parseCreditNoteMetaJson_(rawRow) {
-  if (!Array.isArray(rawRow) || rawRow.length < 20) return null;
-  const rawMeta = rawRow[19];
-  if (!rawMeta) return null;
-  if (typeof rawMeta === "object" && !Array.isArray(rawMeta)) return rawMeta;
-  if (typeof rawMeta === "string" && rawMeta.trim().startsWith("{")) {
-    try {
-      const parsed = JSON.parse(rawMeta);
-      return parsed && typeof parsed === "object" ? parsed : null;
-    } catch {
-      return null;
-    }
+function parseCreditNoteMetaJson_(rowOrRawRow) {
+  if (rowOrRawRow && typeof rowOrRawRow === "object" && !Array.isArray(rowOrRawRow)) {
+    return extractCreditNoteMetaFromInvoiceRow(rowOrRawRow);
   }
-  return null;
+  const rawRow = rowOrRawRow;
+  if (!Array.isArray(rawRow) || rawRow.length < 20) return null;
+  return extractCreditNoteMetaFromInvoiceRow({ raw_row: rawRow });
 }
 
 function normalizeCreditNoteRefForMatch_(raw) {
@@ -7359,11 +7353,15 @@ export async function checkUnallocatedCreditNotes_(
       if (!sb || !isSupabaseConfigured()) return [];
       const sbCtx = await resolveSupabaseSheetContext({ clientName, clientSheetId, masterSheetId }).catch(() => null);
       if (!sbCtx?.clientId) return [];
+      const p12Status = await checkPhase12Stage2SchemaStatus({ supabase: sb });
+      const invSelectCols = p12Status.creditNoteMetaReady
+        ? "id, external_id, invoice_number, contact_name, description, reference, issue_date, status, invoice_type, total, amount_due, currency_code, credit_note_meta, raw_row"
+        : "id, external_id, invoice_number, contact_name, description, reference, issue_date, status, invoice_type, total, amount_due, currency_code, raw_row";
       const { data: fetched, error: fetchErr } = await fetchAllPagedRows(
         () =>
           sb
             .from("accounting_invoices")
-            .select("id, external_id, invoice_number, contact_name, description, reference, issue_date, status, invoice_type, total, amount_due, currency_code, raw_row")
+            .select(invSelectCols)
             .eq("client_id", sbCtx.clientId)
             .eq("record_kind", "invoice")
             .order("id", { ascending: true }),
@@ -7382,7 +7380,7 @@ export async function checkUnallocatedCreditNotes_(
     for (const row of rows) {
       if (!row || typeof row !== "object") continue;
       const invType = String(row.invoice_type || "").trim().toUpperCase();
-      const cnMeta = parseCreditNoteMetaJson_(row.raw_row);
+      const cnMeta = parseCreditNoteMetaJson_(row);
       const isCreditNote = invType === "ACCRECCREDIT" || invType === "CREDITMEMO" || Boolean(cnMeta?.isCreditNote);
       if (!isCreditNote) continue;
 

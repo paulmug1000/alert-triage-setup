@@ -206,6 +206,7 @@ test("Cat9.2: isNoEndDateSentinel(55153) & reconcileAndPersistJobSlotsDirect_ ev
       sheet_child_row_count: 1,
       retainer_series_id: retSeriesId,
       is_job_costing: true,
+      job_name: "JC Fixed Retainer",
       job_type: "Retainer",
       vat_applicable: "Yes",
       revenue: 500,

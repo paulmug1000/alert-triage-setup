@@ -1790,6 +1790,7 @@ export async function runParityMonitorWorkerSuite({
     natSyncRep,
     invariantsRep,
     alertsParityRep,
+    typedMetaRep,
     jobsDbRep,
     inputsDbRep,
     jobsReadRep,
@@ -1814,6 +1815,52 @@ export async function runParityMonitorWorkerSuite({
         return r?.parityReport || { results: [] };
       })
       : noopSuite,
+    runSuiteSafe_("Typed metadata & bank balances", suiteFailures, async () => {
+      const sb = getSupabaseAdmin();
+      if (!sb) return { results: [] };
+      const { data: clRows } = await sb.from("clients").select("id, client_name, status, metadata").order("client_name", { ascending: true });
+      const act = (clRows || []).filter((c) => Boolean(c?.client_name) && isActiveClientRow(c));
+      const normMap = new Map(
+        act.map((c) => [String(c.client_name || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_"), c])
+      );
+      const [{ data: cfgRows }, { data: balRows }] = await Promise.all([
+        sb.from("system_config").select("key, value").like("key", "cash_bank_breakdowns:%").limit(200),
+        sb.from("pulse_cash_bank_balances").select("client_id, period_ym, total_balance").range(0, 4999),
+      ]);
+      const balByKey = new Map((balRows || []).map((r) => [`${r.client_id}::${r.period_ym}`, Number(r.total_balance)]));
+      const missingByClient = new Map();
+      for (const cfg of cfgRows || []) {
+        const suffix = String(cfg?.key || "").slice("cash_bank_breakdowns:".length);
+        const cl = normMap.get(suffix);
+        if (!cl?.id) continue;
+        const months = cfg?.value?.months && typeof cfg.value.months === "object" ? cfg.value.months : {};
+        for (const [ym, entry] of Object.entries(months)) {
+          if (!/^\d{4}-\d{2}$/.test(ym) || !Array.isArray(entry?.accounts) || entry.accounts.length === 0) continue;
+          if (!balByKey.has(`${cl.id}::${ym}`)) {
+            if (!missingByClient.has(cl.client_name)) missingByClient.set(cl.client_name, []);
+            missingByClient.get(cl.client_name).push({
+              tab: "pulse_cash_bank_balances",
+              cell: ym,
+              field: "total_balance",
+              expected: Number(entry.total) || 0,
+              actual: "missing",
+            });
+          }
+        }
+      }
+      return {
+        results: act.map((c) => {
+          const diffs = missingByClient.get(c.client_name) || [];
+          return {
+            clientName: c.client_name,
+            matched: diffs.length === 0,
+            mismatchCount: diffs.length,
+            totalMismatchCount: diffs.length,
+            sampleMismatches: diffs.slice(0, 5),
+          };
+        }),
+      };
+    }),
     hasUnretiredClients
       ? runSuiteSafe_("Jobs DB", suiteFailures, () => verifyRelationalJobsParity({ source: "db", onlyActive: true }))
       : noopSuite,
@@ -1867,6 +1914,7 @@ export async function runParityMonitorWorkerSuite({
       natSyncRep,
       invariantsRep,
       alertsParityRep,
+      typedMetaRep,
       phase7aDiscRep,
     },
   };
@@ -2208,6 +2256,7 @@ async function runFullActiveClientsParityCheck_({
     natSyncRep = { results: [] },
     invariantsRep = { results: [] },
     alertsParityRep = { results: [] },
+    typedMetaRep = { results: [] },
     phase7aDiscRep = { results: [] },
   } = relReports;
 
@@ -2244,6 +2293,7 @@ async function runFullActiveClientsParityCheck_({
   const natSyncMap = indexSuiteResultsByClient_(natSyncRep);
   const invariantsMap = indexSuiteResultsByClient_(invariantsRep);
   const alertsParityMap = indexSuiteResultsByClient_(alertsParityRep);
+  const typedMetaMap = indexSuiteResultsByClient_(typedMetaRep);
   const phase7aDiscMap = indexSuiteResultsByClient_(phase7aDiscRep);
 
   const activeNames = (sheetReport?.results || []).map((r) => r?.clientName).filter(Boolean);
@@ -2457,6 +2507,7 @@ async function runFullActiveClientsParityCheck_({
     const nSync = natSyncMap.get(name) || null;
     const inv = invariantsMap.get(name) || null;
     const aPar = alertsParityMap.get(name) || null;
+    const tMeta = typedMetaMap.get(name) || null;
     const p7a = phase7aDiscMap.get(name) || null;
 
     const suites = [
@@ -2476,6 +2527,7 @@ async function runFullActiveClientsParityCheck_({
       { label: "Native sync & logs", rec: nSync, isRead: false },
       { label: "Accounting invariants", rec: inv, isRead: false },
       { label: "Relational alerts", rec: aPar, isRead: false },
+      { label: "Typed metadata & bank balances", rec: tMeta, isRead: false },
       { label: "Phase 7A discrepancies", rec: p7a, isRead: false },
     ];
 

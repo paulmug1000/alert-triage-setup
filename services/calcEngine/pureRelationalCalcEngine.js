@@ -25,6 +25,7 @@ import { redisClient, ensureRedisConnected } from "../redisClient.js";
 import { checkStage3SchemaStatus, serializeOutgoingPeriodTransactionsJson } from "../stage3SchemaStatus.js";
 import { checkStage5SchemaStatus } from "../stage5SchemaStatus.js";
 import { checkEmployeeAdjustmentsSchemaStatus } from "../employeeAdjustmentsSchemaStatus.js";
+import { checkPhase12Stage2SchemaStatus, resetPhase12Stage2SchemaStatusCache } from "../phase12SchemaStatus.js";
 
 const EMP_ADJ_SELECT_COLS =
   "id, client_id, client_name, scope, employee_id, budget_item_id, sheet_row_num, fy_start_ym, adjustment_type, label, start_date, end_date, enabled, config, note";
@@ -3022,6 +3023,109 @@ function buildContinuousMetricSeriesRows_({
       }
     }
   }
+  if (scopes.has("outgoings") && result.outgoingsResult && typeof result.outgoingsResult === "object") {
+    const outgSrc =
+      result.outgoingsResult.rows && typeof result.outgoingsResult.rows === "object"
+        ? result.outgoingsResult.rows
+        : result.outgoingsResult;
+    const OUTG_SCOPE_LABELS = {
+      R111: "Making up cost of sales",
+      R113: "Total contractors",
+      R114: "Total contractors (including making up CoS)",
+      R120: "Delivery dividends",
+      R121: "Non-delivery dividends",
+      R225: "Recharged expenses forecast",
+      R226: "Recharged expenses recovery",
+      R227: "Total delivery overheads",
+      R228: "Total non-delivery overheads",
+      R242: "Contractors cash",
+      R246: "Other cost of sales cash",
+      R247: "VAT-inclusive contractors cash",
+      R250: "Other overheads cash",
+      R273: "Non-operating income total",
+      R293: "Non-operating expenses total",
+      R304: "Other non-operating income cash",
+      R305: "Other non-operating expenses cash",
+    };
+    const outgLabelMap = new Map(Object.entries(OUTG_SCOPE_LABELS).map(([k, v]) => [Number(k.slice(1)), v]));
+    const outgRowsFiltered = {};
+    for (const k of Object.keys(OUTG_SCOPE_LABELS)) {
+      if (Array.isArray(outgSrc[k])) outgRowsFiltered[k] = outgSrc[k];
+    }
+    const outgFyTotals = Array.isArray(result.outgoingsResult.fyTotals)
+      ? result.outgoingsResult.fyTotals
+      : Array.from({ length: fyCount }, (_, fy) => {
+          const s = fy * 12;
+          const e = s + 12;
+          const out = {};
+          for (const [rKey, arrN] of Object.entries(outgRowsFiltered)) {
+            if (Array.isArray(arrN)) {
+              out[rKey] = Math.round(arrN.slice(s, e).reduce((acc, v) => acc + toNumOrZero(v), 0) * 100) / 100;
+            }
+          }
+          return out;
+        });
+    emitRowSeries("outgoings", outgRowsFiltered, outgFyTotals, outgLabelMap);
+  }
+  if (scopes.has("salaries") && result.salariesResult && typeof result.salariesResult === "object") {
+    if (Array.isArray(result.salariesResult.monthlyRollups) && result.salariesResult.monthlyRollups.length > 0) {
+      const SAL_ROLLUP_FIELDS = [
+        ["R60", "grossStaffCost", 60, "Gross staff cost"],
+        ["O60", "deliveryGrossStaffCost", 60, "Delivery gross staff cost"],
+        ["Q60", "nonDeliveryGrossStaffCost", 60, "Non-delivery gross staff cost"],
+        ["R62", "netDeliveryStaffCost", 62, "Net delivery staff cost"],
+        ["R63", "netNonDeliveryStaffCost", 63, "Net non-delivery staff cost"],
+        ["R65", "eaAnnualReset", 65, "EA annual reset"],
+        ["R66", "eaAvailable", 66, "EA available"],
+        ["R67", "eaClaimed", 67, "EA claimed"],
+        ["R68", "erNicPayable", 68, "Employer NIC payable"],
+        ["R69", "eaRemaining", 69, "EA remaining"],
+        ["R71", "hmrcPayable", 71, "HMRC payable"],
+        ["R73", "netPayCash", 73, "Net pay cash"],
+        ["R74", "hmrcCash", 74, "HMRC cash"],
+        ["R75", "pensionCash", 75, "Pension cash"],
+        ["R77", "totalSalariesCash", 77, "Total salaries cash"],
+        ["emp_comm_gross", "empCommGrossStaffCost", null, "Employee commission gross cost"],
+        ["emp_comm_net_del", "empCommNetDeliveryStaffCost", null, "Employee commission net delivery cost"],
+        ["emp_comm_net_non_del", "empCommNetNonDeliveryStaffCost", null, "Employee commission net non-delivery cost"],
+      ];
+      for (const mr of result.salariesResult.monthlyRollups) {
+        const ym = mr?.ym || fyMonths[mr?.monthIndex]?.ym;
+        if (!ym) continue;
+        for (const [mKey, prop, rNum, lbl] of SAL_ROLLUP_FIELDS) {
+          const val = mr[prop];
+          if (val !== undefined && val !== null && val !== "" && Number.isFinite(Number(val))) {
+            pushCell("salaries", mKey, "", ym, rNum, lbl, Number(val));
+          }
+        }
+      }
+      for (let fy = 0; fy < fyCount; fy++) {
+        const fyStartYm = fyMonths[fy * 12]?.ym;
+        if (!fyStartYm) continue;
+        const fyKey = `FY:${fyStartYm}`;
+        const slice = result.salariesResult.monthlyRollups.slice(fy * 12, fy * 12 + 12);
+        if (slice.length === 0) continue;
+        for (const [mKey, prop, rNum, lbl] of SAL_ROLLUP_FIELDS) {
+          let sum = 0;
+          let hasNum = false;
+          for (const mr of slice) {
+            const v = mr?.[prop];
+            if (v !== undefined && v !== null && v !== "" && Number.isFinite(Number(v))) {
+              sum += Number(v);
+              hasNum = true;
+            }
+          }
+          if (hasNum) pushCell("salaries", mKey, "", fyKey, rNum, lbl, Math.round(sum * 100) / 100);
+        }
+      }
+    } else if (result.salariesResult.rows && typeof result.salariesResult.rows === "object") {
+      const salLabelMap = new Map();
+      for (const rKey of Object.keys(result.salariesResult.rows)) {
+        if (/^R\d+$/.test(rKey)) salLabelMap.set(Number(rKey.slice(1)), `Salaries ${rKey}`);
+      }
+      emitRowSeries("salaries", result.salariesResult.rows, result.salariesResult.fyTotals, salLabelMap);
+    }
+  }
 
   return [...dedup.values()];
 }
@@ -3078,6 +3182,14 @@ async function persistStage5ContinuousArtifacts_({
   if (closure.isFull || closure.runBudget) scopes.add("budget");
   if (closure.isFull || closure.runNb) scopes.add("nb_to_find");
   if (closure.isFull || closure.runYear0) scopes.add("year0");
+
+  if (closure.isFull || closure.runOutgoings || closure.runSalaries) {
+    const p12Status = await checkPhase12Stage2SchemaStatus({ supabase });
+    if (p12Status?.metricSeriesOutgoingsSalariesReady) {
+      if (closure.isFull || closure.runOutgoings) scopes.add("outgoings");
+      if (closure.isFull || closure.runSalaries) scopes.add("salaries");
+    }
+  }
 
   const desiredSeries = buildContinuousMetricSeriesRows_({
     clientId,
@@ -3248,14 +3360,40 @@ async function persistStage5ContinuousArtifacts_({
   };
 
   const cappedWriteConcurrency = Math.min(3, Math.max(1, Number(writeConcurrency) || 3));
+  const upsertMetricSeriesSafe_ = async () => {
+    try {
+      await upsertInChunks_(
+        supabase,
+        "pulse_metric_series",
+        seriesUpserts,
+        "client_id,scenario_id,statement_scope,metric_key,product_line_key,period_ym",
+        { concurrency: cappedWriteConcurrency }
+      );
+    } catch (msErr) {
+      const msg = String(msErr?.message || msErr || "");
+      const code = String(msErr?.code || "");
+      if (
+        (code === "23514" || msg.includes("23514") || msg.includes("statement_scope")) &&
+        seriesUpserts.some((r) => r.statement_scope === "outgoings" || r.statement_scope === "salaries")
+      ) {
+        resetPhase12Stage2SchemaStatusCache();
+        const filtered = seriesUpserts.filter(
+          (r) => r.statement_scope !== "outgoings" && r.statement_scope !== "salaries"
+        );
+        await upsertInChunks_(
+          supabase,
+          "pulse_metric_series",
+          filtered,
+          "client_id,scenario_id,statement_scope,metric_key,product_line_key,period_ym",
+          { concurrency: cappedWriteConcurrency }
+        );
+      } else {
+        throw msErr;
+      }
+    }
+  };
   await Promise.all([
-    upsertInChunks_(
-      supabase,
-      "pulse_metric_series",
-      seriesUpserts,
-      "client_id,scenario_id,statement_scope,metric_key,product_line_key,period_ym",
-      { concurrency: cappedWriteConcurrency }
-    ),
+    upsertMetricSeriesSafe_(),
     deleteIdsInChunks_(supabase, "pulse_metric_series", clientId, staleSeriesIds),
     upsertInChunks_(
       supabase,
@@ -3817,6 +3955,9 @@ async function executeRecalculateClientPureRelational_({
         fy0_total: hasCompTotal
           ? (typeof compTot === "number" && Number.isFinite(compTot) ? compTot : null)
           : (prev.fy0_total ?? null),
+        ...(Object.prototype.hasOwnProperty.call(prev, "breakdown_label") ? { breakdown_label: prev.breakdown_label ?? "" } : {}),
+        ...(Object.prototype.hasOwnProperty.call(prev, "breakdown_months") ? { breakdown_months: Array.isArray(prev.breakdown_months) ? prev.breakdown_months : [] } : {}),
+        ...(Object.prototype.hasOwnProperty.call(prev, "breakdown_total") ? { breakdown_total: prev.breakdown_total ?? null } : {}),
         raw_row: rawRow,
         updated_at: nowIso,
       });

@@ -23,6 +23,7 @@ import { checkAllGASLocks } from "./sharedHelpers.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../utils/helpers.js";
 import { buildInvCompLeftRows } from "./relationalComparisonEngine.js";
+import { readEntityMetaField } from "./phase12SchemaStatus.js";
 import { projectPhase8ModelToTabGrid, buildCanonicalJobTabHeaderRow, buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
 import {
   extractUncappedQuarantinedPlCategories_,
@@ -527,10 +528,8 @@ export function buildSalaryCheckData_({
     const hasNonMetaScalars = Object.keys(rawScalars).some((k) => !k.startsWith("_"));
     const useScalarFallback = !hasNonMetaScalars && Object.keys(monthlyOverrides).length === 0;
 
-    const fcOvMap =
-      rawScalars._forecastOverrideMonths && typeof rawScalars._forecastOverrideMonths === "object"
-        ? rawScalars._forecastOverrideMonths
-        : null;
+    const rawFcOv = readEntityMetaField(emp, "_forecastOverrideMonths");
+    const fcOvMap = rawFcOv && typeof rawFcOv === "object" ? rawFcOv : null;
     const forecastOverrideCols = new Set();
     if (fcOvMap && salLookup?.baseYmToCol instanceof Map) {
       for (const ym of Object.keys(fcOvMap)) {

@@ -103,6 +103,10 @@ export default async function handler(req, res) {
 
       const entityKey = String(req.query.entityKey || "").trim();
       const parentEntityKey = String(req.query.parentEntityKey || "").trim();
+      const jobId = String(req.query.jobId || "").trim();
+      const employeeId = String(req.query.employeeId || "").trim();
+      const outgoingItemId = String(req.query.outgoingItemId || "").trim();
+      const contractorEntryId = String(req.query.contractorEntryId || "").trim();
       const entityType = String(req.query.entityType || "").trim();
       const noteId = String(req.query.noteId || "").trim();
       const filter = String(req.query.filter || "all").trim();
@@ -112,6 +116,10 @@ export default async function handler(req, res) {
         clientName: verifiedClientName,
         entityKey,
         parentEntityKey,
+        jobId,
+        employeeId,
+        outgoingItemId,
+        contractorEntryId,
         includeChildren,
         entityType,
         noteId,

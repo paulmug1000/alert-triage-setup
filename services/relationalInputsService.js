@@ -27,6 +27,7 @@ import {
 } from "./masterEngineService.js";
 import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
+import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
 import { isActiveClientRow, isCashCellEditable, isPlaceholderExpense, mapWithConcurrency, parseAccountingFloat, toSheetDateFormat } from "../utils/helpers.js";
@@ -709,9 +710,6 @@ export function projectEmployeesToSalariesGrid({
       strictYmWindow,
     });
 
-    const hasNonMetaScalars = Object.keys(rawScalars).some((k) => !k.startsWith("_"));
-    const useScalarFallback = !hasNonMetaScalars;
-
     const scalarFallback = {
       0: emp.employee_name || "",
       1: emp.role_title || "",
@@ -726,11 +724,13 @@ export function projectEmployeesToSalariesGrid({
 
     for (let c = 0; c <= 8; c++) {
       const k = String(c);
-      const val = Object.prototype.hasOwnProperty.call(rawScalars, k)
-        ? rawScalars[k]
-        : useScalarFallback
-          ? scalarFallback[c]
-          : "";
+      const hasRaw = Object.prototype.hasOwnProperty.call(rawScalars, k);
+      const val = pickTypedOverRawValue({
+        typedVal: scalarFallback[c],
+        rawVal: hasRaw ? rawScalars[k] : "",
+        hasRaw,
+        isDateCol: c === 4 || c === 5,
+      });
       const fStr = Object.prototype.hasOwnProperty.call(customFormulas, k) ? customFormulas[k] : undefined;
       const fgOverride = Object.prototype.hasOwnProperty.call(customFormulas, `fg:${k}`) ? customFormulas[`fg:${k}`] : undefined;
       const nStr = Object.prototype.hasOwnProperty.call(cellNotes, k) ? cellNotes[k] : "";
@@ -1293,8 +1293,6 @@ export function projectOutgoingItemsToGrid({
       strictYmWindow,
     });
 
-    const useScalarFallback = !Object.keys(rawScalars).some((k) => !k.startsWith("_"));
-
     const isHeaderRow = it.row_type === "header";
     const scalarFallback = {
       0: it.name || "",
@@ -1307,14 +1305,22 @@ export function projectOutgoingItemsToGrid({
     for (let c = 0; c <= 5; c++) {
       const k = String(c);
       const hasRaw = Object.prototype.hasOwnProperty.call(rawScalars, k);
+      const isDivRow = it.section === "dividend" || rowNum === 118 || rowNum === 119;
+      const isExplicitBlankZeroCol4 =
+        c === 4 && hasRaw && rawScalars[k] === "" && Number(scalarFallback[4] || 0) === 0;
       const val =
-        isHeaderRow && c >= 1 && c <= 3
+        (isHeaderRow && c >= 1 && c <= 3) ||
+        (isDivRow && c >= 1 && c <= 3 && (!hasRaw || rawScalars[k] === "")) ||
+        (isDivRow && c === 4 && !hasRaw && Number(scalarFallback[4] || 0) === 0) ||
+        isExplicitBlankZeroCol4
           ? ""
-          : hasRaw
-            ? rawScalars[k]
-            : useScalarFallback && c <= 4
-              ? scalarFallback[c]
-              : "";
+          : c <= 4
+            ? pickTypedOverRawValue({
+                typedVal: scalarFallback[c],
+                rawVal: hasRaw ? rawScalars[k] : "",
+                hasRaw,
+              })
+            : (hasRaw ? rawScalars[k] : "");
       const fStr = Object.prototype.hasOwnProperty.call(customFormulas, k) ? customFormulas[k] : undefined;
       const fgOverride = Object.prototype.hasOwnProperty.call(customFormulas, `fg:${k}`) ? customFormulas[`fg:${k}`] : undefined;
       const nStr = Object.prototype.hasOwnProperty.call(cellNotes, k) ? cellNotes[k] : "";
@@ -2222,8 +2228,6 @@ export function projectBudgetItemsToGrid({
       strictYmWindow,
     });
 
-    const useScalarFallback = !Object.keys(rawScalars).some((k) => !k.startsWith("_"));
-
     const scalarFallback = {
       0: it.name || "",
       1: it.section === "salary" ? (it.equiv_salary ?? "") : (it.section === "making_up_cos" ? (it.making_up_cos_pct ?? "") : ""),
@@ -2235,7 +2239,12 @@ export function projectBudgetItemsToGrid({
     for (let c = 0; c <= 4; c++) {
       const k = String(c);
       const hasRaw = Object.prototype.hasOwnProperty.call(rawScalars, k);
-      let val = hasRaw ? rawScalars[k] : useScalarFallback ? scalarFallback[c] : "";
+      let val = pickTypedOverRawValue({
+        typedVal: scalarFallback[c],
+        rawVal: hasRaw ? rawScalars[k] : "",
+        hasRaw,
+        isDateCol: c === 2 || c === 3,
+      });
       if (perFy && it.section === "making_up_cos" && c === 1) {
         val = resolveMakingUpCosPctForFy(it, fyStartYms[0] || "", true);
       }

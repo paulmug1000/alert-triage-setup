@@ -25,6 +25,10 @@ import {
   loadTenantConnectorConfig,
   patchTenantConnectorConfig,
 } from "./stage6SchemaStatus.js";
+import {
+  checkPhase12Stage2SchemaStatus,
+  parseJsonObjectCell_,
+} from "./phase12SchemaStatus.js";
 
 export const PHASE4_RAW_INGESTION_TABS = [
   "InvFromApp",
@@ -642,10 +646,14 @@ export async function syncMasterIngestionRowsAdaptive_(
   const { checkPhase8efSchemaStatus } = await import("./phase8BridgeLayoutService.js");
   const status = await checkPhase8efSchemaStatus();
   let stripMonthlyOverrides = false;
+  let stripCreditNoteMeta = false;
   if (table === "time_entries_raw") {
     const { checkStage4SchemaStatus } = await import("./stage4SchemaStatus.js");
     const s4 = await checkStage4SchemaStatus({ supabase });
     stripMonthlyOverrides = !s4?.timeOverridesReady;
+  } else if (table === "accounting_invoices") {
+    const p12 = await checkPhase12Stage2SchemaStatus({ supabase });
+    stripCreditNoteMeta = !p12?.creditNoteMetaReady;
   }
 
   let stripBillDetails = false;
@@ -663,6 +671,10 @@ export async function syncMasterIngestionRowsAdaptive_(
       if (stripMonthlyOverrides) {
         const { monthly_overrides: _mo, ...withoutMo } = next;
         next = withoutMo;
+      }
+      if (stripCreditNoteMeta) {
+        const { credit_note_meta: _cnm, ...withoutCnm } = next;
+        next = withoutCnm;
       }
       return next;
     });
@@ -744,6 +756,7 @@ export function parseInvFromAppGrid({ clientId, clientName, grid = [] }) {
   const cRate = findColByHeader_(headers, ["currencyrate", "rate"], 16);
   const cRech = findColByHeader_(headers, ["rechargedamount"], 17);
   const cLines = findColByHeader_(headers, ["linebreakdown"], 18);
+  const cCnMeta = findColByHeader_(headers, ["creditnotemeta"], 19);
 
   const nowIso = new Date().toISOString();
   const rows = [];
@@ -782,6 +795,7 @@ export function parseInvFromAppGrid({ clientId, clientName, grid = [] }) {
       recharged_amount: cRech >= 0 ? num_(raw[cRech]) : 0,
       draft_amount: 0,
       line_items: cLines >= 0 ? parseJsonArraySafe_(raw[cLines]) : [],
+      credit_note_meta: cCnMeta >= 0 ? parseJsonObjectCell_(raw[cCnMeta]) : null,
       raw_row: raw,
       synced_at: nowIso,
     });

@@ -743,3 +743,39 @@ export function roundHalfAwayFromZero(num, decimals = 0) {
   const rounded = Math.floor(scaled + 0.5) / factor;
   return n < 0 ? -rounded : rounded;
 }
+
+/**
+ * Resolves typed SQL column value ahead of legacy `raw_scalars` / `raw_cells` mirror.
+ * Preserves numeric Excel date serials when `rawVal` represents the exact same calendar
+ * day as `typedVal` so Sheet Bridge `UNFORMATTED_VALUE` parity stays lossless.
+ */
+export function pickTypedOverRawValue({
+  typedVal,
+  rawVal,
+  hasRaw = false,
+  isDateCol = false,
+  suppressZeroWithoutRaw = false,
+} = {}) {
+  const hasTyped = typedVal !== undefined && typedVal !== null && typedVal !== "";
+  const rawPresent = hasRaw || (rawVal !== undefined && rawVal !== null && rawVal !== "");
+  if (hasTyped) {
+    if (suppressZeroWithoutRaw && Number(typedVal) === 0 && !rawPresent) {
+      return "";
+    }
+    if (isDateCol && typeof rawVal === "number" && Number.isFinite(rawVal)) {
+      const typedSerial = toSerialOrNull(typedVal);
+      if (typedSerial !== null && Math.floor(typedSerial) === Math.floor(rawVal)) {
+        return rawVal;
+      }
+    }
+    if (typeof rawVal === "string" && /^\s*-?\d+(?:\.\d+)?%\s*$/.test(rawVal)) {
+      const rawPctFrac = parseFloat(rawVal) / 100;
+      const typedNum = typeof typedVal === "number" ? typedVal : (typeof typedVal === "string" && /^\s*-?\d+(?:\.\d+)?\s*$/.test(typedVal) ? Number(typedVal) : NaN);
+      if (Number.isFinite(rawPctFrac) && Number.isFinite(typedNum) && Math.abs(typedNum - rawPctFrac) < 1e-9) {
+        return rawVal;
+      }
+    }
+    return typedVal;
+  }
+  return rawPresent ? rawVal : "";
+}

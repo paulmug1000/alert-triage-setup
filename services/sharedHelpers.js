@@ -12,6 +12,7 @@ import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { readRelationalSequenceLocksForClient } from "./automators/sequenceLockService.js";
+import { extractCreditNoteMetaFromInvoiceRow } from "./phase12SchemaStatus.js";
 
 function hasNonZeroMoney_(val) {
   if (val === undefined || val === null || val === "") return false;
@@ -1064,17 +1065,7 @@ export function normalizeAccountingInvoiceDbRow(row, { accountingTool = "", base
       invoiceType: rawType,
     });
   const isCreditNoteType = upperType === "ACCRECCREDIT" || upperType === "CREDITMEMO";
-  let creditNoteMeta = null;
-  const rawMetaCell = Array.isArray(row.raw_row) ? row.raw_row[19] : null;
-  if (rawMetaCell && typeof rawMetaCell === "string" && rawMetaCell.replace(/^'/, "").trim().startsWith("{")) {
-    try {
-      creditNoteMeta = JSON.parse(rawMetaCell.replace(/^'/, "").trim());
-    } catch (_) {
-      creditNoteMeta = null;
-    }
-  } else if (rawMetaCell && typeof rawMetaCell === "object") {
-    creditNoteMeta = rawMetaCell;
-  }
+  const creditNoteMeta = extractCreditNoteMetaFromInvoiceRow(row);
   const isCreditNote = Boolean(isCreditNoteType || creditNoteMeta?.isCreditNote);
 
   const subTotal = round2(parseInvDetailNum_(row.sub_total, 0));

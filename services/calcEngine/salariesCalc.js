@@ -415,7 +415,7 @@ export function computeSalariesRollups({
     id: emp.id || null,
     sheetRowNum: Number(emp.sheet_row_num) || 0,
     employeeName: String(emp.employee_name || "").trim(),
-    isSystemCommissionRow: Boolean(emp?.raw_scalars?._isSystemCommissionRow),
+    isSystemCommissionRow: Boolean(emp?.metadata?._isSystemCommissionRow ?? emp?.raw_scalars?._isSystemCommissionRow),
     fteSalary: resolveEmployeeScalar_(emp, "fte_salary", emp.fte_salary, 0),
     fte: resolveEmployeeScalar_(emp, "fte", emp.fte, 0),
     deliveryPct: resolveEmployeeScalar_(emp, "delivery_pct", emp.delivery_pct, 0),
@@ -482,7 +482,8 @@ export function computeSalariesRollups({
       }
 
       const hasManualBaseSalaryOverride =
-        ctx.emp?.raw_scalars?._forecastOverrideMonths?.[mInfo.ym]?.manualBaseSalary !== undefined;
+        (ctx.emp?.metadata?._forecastOverrideMonths?.[mInfo.ym]?.manualBaseSalary ??
+          ctx.emp?.raw_scalars?._forecastOverrideMonths?.[mInfo.ym]?.manualBaseSalary) !== undefined;
       if (ctx.isSystemCommissionRow) {
         const empGross =
           (Number(eff.salary) || 0) +

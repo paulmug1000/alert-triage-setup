@@ -462,6 +462,10 @@ export async function getClientNoteSummaries({ clientName, includeRestricted = t
   const empty = {
     byEntityKey: {},
     byParentKey: {},
+    byJobId: {},
+    byEmployeeId: {},
+    byOutgoingItemId: {},
+    byContractorEntryId: {},
     jobChildNotesByParent: {},
     totalCount: 0,
     openNotifyCount: 0,
@@ -476,7 +480,7 @@ export async function getClientNoteSummaries({ clientName, includeRestricted = t
     let query = sb
       .from("pulse_notes")
       .select(
-        "id, entity_type, entity_key, parent_entity_key, entity_label, context_meta, visibility_scope, body, notify_manager, status, author_name, author_email, client_unread_reply, created_at"
+        "id, job_id, employee_id, outgoing_item_id, contractor_entry_id, entity_type, entity_key, parent_entity_key, entity_label, context_meta, visibility_scope, body, notify_manager, status, author_name, author_email, client_unread_reply, created_at"
       )
       .ilike("client_name", escapeIlikeExact(clientName))
       .is("deleted_at", null)
@@ -502,15 +506,31 @@ export async function getClientNoteSummaries({ clientName, includeRestricted = t
 
   const byEntityKey = Object.create(null);
   const byParentKey = Object.create(null);
+  const byJobId = Object.create(null);
+  const byEmployeeId = Object.create(null);
+  const byOutgoingItemId = Object.create(null);
+  const byContractorEntryId = Object.create(null);
   const jobChildNotesByParent = Object.create(null);
   let totalCount = 0;
   let openNotifyCount = 0;
   let unreadReplyCount = 0;
 
+  const addFkBucket_ = (map, fkVal, row) => {
+    const clean = String(fkVal || "").trim();
+    if (!clean || !UUID_REGEX.test(clean)) return;
+    if (!map[clean]) map[clean] = buildSummaryBucket();
+    addNoteToBucket(map[clean], row);
+  };
+
   for (const r of rows || []) {
     totalCount += 1;
     if (r.notify_manager && r.status === "open") openNotifyCount += 1;
     if (r.client_unread_reply) unreadReplyCount += 1;
+
+    addFkBucket_(byJobId, r.job_id, r);
+    addFkBucket_(byEmployeeId, r.employee_id, r);
+    addFkBucket_(byOutgoingItemId, r.outgoing_item_id, r);
+    addFkBucket_(byContractorEntryId, r.contractor_entry_id, r);
 
     const ek = String(r.entity_key || "");
     if (ek && ek !== "__proto__" && ek !== "constructor" && ek !== "prototype") {
@@ -545,6 +565,10 @@ export async function getClientNoteSummaries({ clientName, includeRestricted = t
   return {
     byEntityKey: { ...byEntityKey },
     byParentKey: { ...byParentKey },
+    byJobId: { ...byJobId },
+    byEmployeeId: { ...byEmployeeId },
+    byOutgoingItemId: { ...byOutgoingItemId },
+    byContractorEntryId: { ...byContractorEntryId },
     jobChildNotesByParent: { ...jobChildNotesByParent },
     totalCount,
     openNotifyCount,
@@ -591,6 +615,10 @@ export async function listClientNotes({
   entityKey = "",
   entityKeys = null,
   parentEntityKey = "",
+  jobId = "",
+  employeeId = "",
+  outgoingItemId = "",
+  contractorEntryId = "",
   includeChildren = false,
   entityType = "",
   noteId = "",
@@ -604,6 +632,17 @@ export async function listClientNotes({
   const sb = getSupabaseAdmin();
   if (!sb) return { notes: [] };
 
+  const cleanJobId = UUID_REGEX.test(String(jobId || "").trim()) ? String(jobId).trim() : "";
+  const cleanEmployeeId = UUID_REGEX.test(String(employeeId || "").trim()) ? String(employeeId).trim() : "";
+  const cleanOutgoingItemId = UUID_REGEX.test(String(outgoingItemId || "").trim()) ? String(outgoingItemId).trim() : "";
+  const cleanContractorEntryId = UUID_REGEX.test(String(contractorEntryId || "").trim()) ? String(contractorEntryId).trim() : "";
+  const fkFilters = [
+    ...(cleanJobId ? [["job_id", cleanJobId]] : []),
+    ...(cleanEmployeeId ? [["employee_id", cleanEmployeeId]] : []),
+    ...(cleanOutgoingItemId ? [["outgoing_item_id", cleanOutgoingItemId]] : []),
+    ...(cleanContractorEntryId ? [["contractor_entry_id", cleanContractorEntryId]] : []),
+  ];
+
   const selectWithReplies = "*, pulse_note_replies(*)";
   const applyBaseFilters = (q) => {
     let next = q
@@ -616,37 +655,55 @@ export async function listClientNotes({
     return next;
   };
 
-  if (!noteId && !(Array.isArray(entityKeys) && entityKeys.length > 0) && includeChildren && parentEntityKey) {
-    // Fetch direct parent entity notes AND child notes under parentEntityKey in parallel (with embedded replies)
-    const cleanKey = String(parentEntityKey).trim();
-    const runChildPair = (selectCols) =>
-      Promise.all([
-        applyBaseFilters(sb.from("pulse_notes").select(selectCols)).eq("entity_key", cleanKey).limit(100),
-        applyBaseFilters(sb.from("pulse_notes").select(selectCols)).eq("parent_entity_key", cleanKey).limit(150),
-      ]);
+  if (!noteId && !(Array.isArray(entityKeys) && entityKeys.length > 0) && (fkFilters.length > 0 || (includeChildren && parentEntityKey))) {
+    const cleanKey = String(parentEntityKey || "").trim();
+    const cleanEntityKey = String(entityKey || "").trim();
+    const runParallel = (selectCols) => {
+      const queries = [];
+      for (const [col, val] of fkFilters) {
+        let q = applyBaseFilters(sb.from("pulse_notes").select(selectCols)).eq(col, val).limit(150);
+        if (entityType && ALL_NOTE_ENTITY_TYPES.has(entityType)) q = q.eq("entity_type", entityType);
+        if (filter === "notified") q = q.eq("notify_manager", true);
+        else if (filter === "open") q = q.eq("notify_manager", true).eq("status", "open");
+        else if (filter === "unread") q = q.eq("client_unread_reply", true);
+        else if (filter === "resolved") q = q.eq("status", "resolved");
+        queries.push(q);
+      }
+      if (includeChildren && cleanKey) {
+        queries.push(applyBaseFilters(sb.from("pulse_notes").select(selectCols)).eq("entity_key", cleanKey).limit(100));
+        queries.push(applyBaseFilters(sb.from("pulse_notes").select(selectCols)).eq("parent_entity_key", cleanKey).limit(150));
+      } else {
+        if (cleanEntityKey) {
+          queries.push(applyBaseFilters(sb.from("pulse_notes").select(selectCols)).eq("entity_key", cleanEntityKey).limit(100));
+        }
+        if (cleanKey) {
+          queries.push(applyBaseFilters(sb.from("pulse_notes").select(selectCols)).eq("parent_entity_key", cleanKey).limit(150));
+        }
+      }
+      return Promise.all(queries);
+    };
 
-    let [{ data: directRows, error: e1 }, { data: childRows, error: e2 }] = await runChildPair(selectWithReplies);
+    let results = await runParallel(selectWithReplies);
     let usedFallback = false;
-    if ((e1 && isEmbeddedRelationError(e1)) || (e2 && isEmbeddedRelationError(e2))) {
+    if (results.some((r) => r?.error && isEmbeddedRelationError(r.error))) {
       usedFallback = true;
-      [{ data: directRows, error: e1 }, { data: childRows, error: e2 }] = await runChildPair("*");
+      results = await runParallel("*");
     }
-
-    if (e1) {
-      if (isMissingTableError(e1)) return { notes: [], migrationRequired: true };
-      throw e1;
-    }
-    if (e2) {
-      if (isMissingTableError(e2)) return { notes: [], migrationRequired: true };
-      throw e2;
+    for (const r of results) {
+      if (r?.error) {
+        if (isMissingTableError(r.error)) return { notes: [], migrationRequired: true };
+        throw r.error;
+      }
     }
 
     const seen = new Set();
     const merged = [];
-    for (const r of [...(directRows || []), ...(childRows || [])]) {
-      if (!seen.has(r.id)) {
-        seen.add(r.id);
-        merged.push(r);
+    for (const r of results) {
+      for (const row of r?.data || []) {
+        if (!seen.has(row.id)) {
+          seen.add(row.id);
+          merged.push(row);
+        }
       }
     }
     merged.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));

@@ -27,6 +27,7 @@ import { isEmptyGhostFormulaSlot_ } from "./phase8BridgeLayoutService.js";
 import { PHASE9_BURNIN_TELEMETRY_KEY } from "./phase9BurnInWatchdogService.js";
 import { ALERTS_BURNIN_TELEMETRY_KEY } from "./alertsParityWatchdogService.js";
 import { checkPulseAlertsSchemaStatus } from "./pulseAlertsSchemaStatus.js";
+import { checkPhase12Stage2SchemaStatus } from "./phase12SchemaStatus.js";
 import { getClientAlertsExecMode } from "./relationalAlertsService.js";
 import {
   readSequenceLocksFromFlags,
@@ -1899,6 +1900,90 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     // Relational KeyInfo presence check (`master_key_info_grid` retired)
   }
 
+  // Stage 2 (Migration 0063 + cash_bank_breakdowns:* -> pulse_cash_bank_balances) integrity check
+  const phase12Stage2Schema = await checkPhase12Stage2SchemaStatus({ supabase: client }).catch(() => ({
+    configured: false,
+    schemaReady: false,
+  }));
+  const phase12Stage2IntegrityIssues = [];
+  const issueByClient12 = new Map();
+  const ensureClient12_ = (cName) => {
+    if (!issueByClient12.has(cName)) {
+      issueByClient12.set(cName, {
+        clientName: cName,
+        corruptMetaCount: 0,
+        unmigratedCashMonthsCount: 0,
+      });
+    }
+    return issueByClient12.get(cName);
+  };
+  const isCorruptObj_ = (val) => val !== null && val !== undefined && (typeof val !== "object" || Array.isArray(val));
+
+  try {
+    if (phase12Stage2Schema.schemaReady) {
+      for (const c of activeClients) {
+        const cName = c.client_name;
+        const [empM, outgM, budM, cnM] = await Promise.all([
+          safeWatchdogQuery_(() => client.from("pulse_employees").select("id, metadata").eq("client_id", c.id).limit(500)),
+          safeWatchdogQuery_(() => client.from("pulse_outgoing_items").select("id, metadata").eq("client_id", c.id).limit(500)),
+          safeWatchdogQuery_(() => client.from("pulse_budget_items").select("id, metadata").eq("client_id", c.id).limit(500)),
+          safeWatchdogQuery_(() =>
+            client.from("accounting_invoices").select("id, credit_note_meta").eq("client_id", c.id).eq("record_kind", "invoice").limit(500)
+          ),
+        ]);
+        let badCount = 0;
+        for (const r of empM?.data || []) if (isCorruptObj_(r?.metadata)) badCount++;
+        for (const r of outgM?.data || []) if (isCorruptObj_(r?.metadata)) badCount++;
+        for (const r of budM?.data || []) if (isCorruptObj_(r?.metadata)) badCount++;
+        for (const r of cnM?.data || []) if (isCorruptObj_(r?.credit_note_meta)) badCount++;
+        if (badCount > 0) {
+          ensureClient12_(cName).corruptMetaCount += badCount;
+        }
+      }
+    }
+
+    const activeClientByNorm = new Map(
+      activeClients.map((c) => [String(c.client_name || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_"), c])
+    );
+    const [legacyBdRes, relBalRes] = await Promise.all([
+      safeWatchdogQuery_(() =>
+        client.from("system_config").select("key, value").like("key", "cash_bank_breakdowns:%").limit(200)
+      ),
+      safeWatchdogQuery_(() =>
+        client.from("pulse_cash_bank_balances").select("client_id, period_ym").range(0, 4999)
+      ),
+    ]);
+    const existingBalKeys = new Set(
+      (relBalRes?.data || []).map((r) => `${r.client_id}::${r.period_ym}`)
+    );
+    for (const cfg of legacyBdRes?.data || []) {
+      const suffix = String(cfg?.key || "").slice("cash_bank_breakdowns:".length);
+      const cl = activeClientByNorm.get(suffix);
+      if (!cl?.id) continue;
+      const months = cfg?.value?.months && typeof cfg.value.months === "object" ? cfg.value.months : {};
+      let missing = 0;
+      for (const [ym, entry] of Object.entries(months)) {
+        if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+        if (!Array.isArray(entry?.accounts) || entry.accounts.length === 0) continue;
+        if (!existingBalKeys.has(`${cl.id}::${ym}`)) missing++;
+      }
+      if (missing > 0) {
+        ensureClient12_(cl.client_name).unmigratedCashMonthsCount += missing;
+      }
+    }
+    for (const rec of issueByClient12.values()) {
+      if (rec.corruptMetaCount > 0 || rec.unmigratedCashMonthsCount > 0) {
+        phase12Stage2IntegrityIssues.push(rec);
+      }
+    }
+  } catch (p12Err) {
+    telemetryErrors.push({
+      clientName: "ALL",
+      check: "phase12_stage2_metadata_integrity",
+      error: String(p12Err?.message || p12Err).slice(0, 200),
+    });
+  }
+
   const nextValue = {
     checkedAt: new Date().toISOString(),
     clientsEvaluated: activeClients.length,
@@ -1914,6 +1999,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     bridgeCapacityOverflowClients,
     forensicIntegrityIssues,
     pulseAlertsIntegrityIssues,
+    phase12Stage2Schema,
+    phase12Stage2IntegrityIssues,
     stuckRepackClients,
     telemetryErrors,
   };
@@ -3012,6 +3099,32 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
           if (Number(p.overduePendingCount) > 0) parts.push(`overduePending=${p.overduePendingCount}`);
           if (Number(p.corruptCachedOptionsCount) > 0) parts.push(`corruptOpts=${p.corruptCachedOptionsCount}`);
           return `${p.clientName} [${p.mode || "shadow"}]: ${parts.join(", ")}`;
+        })
+        .join("; "),
+    });
+  }
+
+  // 21. Phase 12 Stage 2 typed metadata JSON & cash_bank_breakdowns migration integrity
+  const p12Issues = (
+    Array.isArray(integrityTelemetry?.phase12Stage2IntegrityIssues)
+      ? integrityTelemetry.phase12Stage2IntegrityIssues
+      : []
+  ).filter((p) => p?.clientName && !isTestWatchdogClient_(p.clientName));
+  if (p12Issues.length > 0) {
+    const hasCorrupt = p12Issues.some((p) => Number(p.corruptMetaCount) > 0);
+    issues.push({
+      id: "phase12_stage2_metadata_integrity",
+      severity: hasCorrupt ? "critical" : "warning",
+      immediateEmail: hasCorrupt,
+      needsEmail: true,
+      title: "Typed metadata or bank balance storage drift detected",
+      detail: p12Issues
+        .slice(0, 5)
+        .map((p) => {
+          const parts = [];
+          if (Number(p.corruptMetaCount) > 0) parts.push(`corruptMeta=${p.corruptMetaCount}`);
+          if (Number(p.unmigratedCashMonthsCount) > 0) parts.push(`unmigratedCashMonths=${p.unmigratedCashMonthsCount}`);
+          return `${p.clientName}: ${parts.join(", ")}`;
         })
         .join("; "),
     });

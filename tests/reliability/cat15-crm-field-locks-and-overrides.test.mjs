@@ -429,6 +429,7 @@ test("Cat15.2 CRMComp Left Revenue (row 61) & Right End Date (row 77) ignore rul
   ];
   confJob.revenue = 4200;
   confJob.end_date = "2026-12-15";
+  confJob.raw_scalars = { ...(confJob.raw_scalars || {}), "32": 4200, "38": "2026-12-15" };
 
   // 1) Ignore Left Revenue (row 61, col 4 = "Ignore") and Right End Date (row 77, col 4 = "Ignore")
   const { harness } = makeStrictHarness(fixture, {

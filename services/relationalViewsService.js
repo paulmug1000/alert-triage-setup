@@ -20,6 +20,7 @@ import { colLetterToNum } from "./sheetUtils.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { stripManagedBonusNoteLines } from "../utils/salaryBonusImport.js";
+import { checkPhase12Stage2SchemaStatus, readEntityMetaField } from "./phase12SchemaStatus.js";
 import {
   applyNormalizedCellWrite_,
   colIdxToLetter_,
@@ -1018,9 +1019,10 @@ export async function updateViewCellDirect({
           String(ymLookups?.Budget?.colToYm?.get(21) || "").trim(),
           String(ymLookups?.Budget?.colToYm?.get(36) || "").trim(),
         ];
+        const rawPctByFy = readEntityMetaField(existing, "_pctByFy");
         let perFyEnabled = Boolean(
           (scalarMapped && scalarMapped.fyIdx > 0) ||
-          (rawScalars._pctByFy && typeof rawScalars._pctByFy === "object")
+          (rawPctByFy && typeof rawPctByFy === "object")
         );
         if (!perFyEnabled) {
           const [nbRes, budFlagRes] = await Promise.all([
@@ -1040,8 +1042,8 @@ export async function updateViewCellDirect({
             0
           );
           const nextPctByFy =
-            rawScalars._pctByFy && typeof rawScalars._pctByFy === "object"
-              ? { ...rawScalars._pctByFy }
+            rawPctByFy && typeof rawPctByFy === "object"
+              ? { ...rawPctByFy }
               : {};
           for (const fyYm of fyStartYms) {
             if (fyYm && !Object.prototype.hasOwnProperty.call(nextPctByFy, fyYm)) {
@@ -1050,6 +1052,13 @@ export async function updateViewCellDirect({
           }
           nextPctByFy[targetFyYm] = newFrac;
           rawScalars._pctByFy = nextPctByFy;
+          const p12Bud = await checkPhase12Stage2SchemaStatus({ supabase });
+          if (p12Bud.budgetItemsMetadataReady) {
+            updatePatch.metadata = {
+              ...(existing.metadata && typeof existing.metadata === "object" ? existing.metadata : {}),
+              _pctByFy: nextPctByFy,
+            };
+          }
           if (targetFyIdx === 0) {
             applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Budget", r0, 1, normalizedSafeValue);
             updatePatch.making_up_cos_pct = newFrac;

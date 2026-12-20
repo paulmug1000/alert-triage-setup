@@ -42,6 +42,7 @@ import { sanitizeFormulaInput } from "./userPermissions.js";
 import { calculateUkTieredCorpTax } from "../utils/helpers.js";
 import { computeUkCorporationTaxAnnual, normalizeCorpTaxConfig } from "../utils/corpTaxCalcHelper.js";
 import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
+import { checkPhase12Stage2SchemaStatus, extractYear0BreakdownFromRow } from "./phase12SchemaStatus.js";
 import { loadTenantKeyInfo, checkPhase9FoundationSchemaStatus, invalidateTenantKeyInfoCache } from "./tenantKeyInfoService.js";
 import { compileA1FormulaToSemantic } from "./semanticFormulaService.js";
 import { isCanonicalCashBlueprintFormula, computeVatQuarterIndex } from "./calcEngine/statementsCalc.js";
@@ -159,11 +160,15 @@ export async function autoSeedInitialTaxEstimatesFromYear0_({
   if (!sb || !clientId) return { seeded: false, reason: "no_client" };
 
   try {
+    const p12Status = await checkPhase12Stage2SchemaStatus({ supabase: sb });
+    const y0Cols = p12Status.year0BreakdownReady
+      ? "row_index, line_label, fy0_months, breakdown_label, breakdown_months, breakdown_total, raw_row"
+      : "row_index, line_label, fy0_months, raw_row";
     const [tki, y0Res, adjRes, vatRes, billsRes, seriesRes] = await Promise.all([
       loadTenantKeyInfo(clientId, { supabase: sb }).catch(() => null),
       sb
         .from("pulse_year0_lines")
-        .select("row_index, line_label, fy0_months, raw_row")
+        .select(y0Cols)
         .eq("client_id", clientId)
         .order("row_index", { ascending: true }),
       sb
@@ -1222,8 +1227,11 @@ function buildYear0SummaryFromRelationalRows_(y0Rows = [], isIncomeMode = false,
   };
   const readBd12 = (row1) => {
     const rec = byR.get(row1);
-    const src = Array.isArray(rec?.raw_row) && rec.raw_row.length >= 68
-      ? rec.raw_row.slice(56, 68)
+    if (!rec) return Array.from({ length: 12 }, () => 0);
+    const bd = extractYear0BreakdownFromRow(rec);
+    const hasAnyBd = bd.months12.some((v) => v !== "" && v !== null && v !== undefined);
+    const src = hasAnyBd
+      ? bd.months12
       : (Array.isArray(rec?.fy0_months) ? rec.fy0_months : []);
     return Array.from({ length: 12 }, (_, m) => round2(parseYear0Number(src[m])));
   };
@@ -1322,6 +1330,10 @@ export async function loadInitialTaxSetupData({ clientName, masterSheetId }) {
 
   if (usePureRelReads) {
     const sb = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+    const p12Status = sb ? await checkPhase12Stage2SchemaStatus({ supabase: sb }) : { year0BreakdownReady: false };
+    const y0Cols = p12Status.year0BreakdownReady
+      ? "row_index, line_label, fy0_months, breakdown_label, breakdown_months, breakdown_total, raw_row"
+      : "row_index, line_label, fy0_months, raw_row";
     const [tki, finRes, adjRows, y0Rows, authRes, tbRows] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId),
       loadRelationalFinancialGrids(sbCtx, ["Cash", "VAT", "Performance"]),
@@ -1336,7 +1348,7 @@ export async function loadInitialTaxSetupData({ clientName, masterSheetId }) {
       sb
         ? sb
             .from("pulse_year0_lines")
-            .select("row_index, line_label, fy0_months, raw_row")
+            .select(y0Cols)
             .eq("client_id", sbCtx.clientId)
             .order("row_index", { ascending: true })
             .then((r) => (r.error ? [] : r.data || []))

@@ -54,6 +54,7 @@ import {
   resolveSupabaseSheetContext,
 } from "./masterEngineService.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { checkPhase12Stage2SchemaStatus, extractYear0BreakdownFromRow } from "./phase12SchemaStatus.js";
 import {
   invalidateTenantKeyInfoCache,
   loadTenantKeyInfo,
@@ -958,11 +959,15 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
     if (!supabase) throw new Error("Supabase admin client unavailable.");
 
+    const p12Status = await checkPhase12Stage2SchemaStatus({ supabase });
+    const y0Cols = p12Status.year0BreakdownReady
+      ? "row_index, breakdown_label, breakdown_months, breakdown_total, raw_row"
+      : "row_index, raw_row";
     const [tki, y0Res, inpBundle, finRes] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId),
       supabase
         .from("pulse_year0_lines")
-        .select("row_index, raw_row")
+        .select(y0Cols)
         .eq("client_id", sbCtx.clientId)
         .in("row_index", [35, 49]),
       preloadClientRelationalInputsBundle(sbCtx, {
@@ -1003,9 +1008,10 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
 
     const y0RowsByIdx = new Map((y0Res?.error ? [] : y0Res?.data || []).map((r) => [Number(r.row_index), r]));
     const readY0DivRow = (row1) => {
-      const dbRaw = y0RowsByIdx.get(row1)?.raw_row;
-      const gRow = Array.isArray(dbRaw) && dbRaw.length >= 68 ? dbRaw : [];
-      return Array.from({ length: 12 }, (_, m) => parseYear0Number(gRow[56 + m]));
+      const rec = y0RowsByIdx.get(row1);
+      if (!rec) return Array.from({ length: 12 }, () => 0);
+      const bd = extractYear0BreakdownFromRow(rec);
+      return Array.from({ length: 12 }, (_, m) => parseYear0Number(bd.months12[m]));
     };
     y0CosDiv = readY0DivRow(35);
     y0NonDiv = readY0DivRow(49);

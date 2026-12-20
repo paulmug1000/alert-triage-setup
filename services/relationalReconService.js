@@ -29,7 +29,7 @@ import {
   loadTenantReconMeta,
   patchTenantReconMeta,
 } from "./stage6SchemaStatus.js";
-import { compactGrid2D, ymdToSerial } from "./utils/sheetPrimitives.js";
+import { compactGrid2D, pickTypedOverRawValue, ymdToSerial } from "./utils/sheetPrimitives.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { checkStage4SchemaStatus } from "./stage4SchemaStatus.js";
 import { tokenizeText, VALID_RECON_CATEGORIES } from "./bankTransactionsService.js";
@@ -607,27 +607,23 @@ export function projectReconPeriodToGrid(period, items = []) {
     if (!Number.isInteger(r0) || r0 < 0) continue;
     const hasRaw = Array.isArray(it.raw_row) && it.raw_row.length > 0;
     if (it.item_type === "reconciled" && r0 >= 2) {
-      const raw = hasRaw
-        ? it.raw_row
-        : [
-            "",
-            it.txn_date || "",
-            it.account_name || "",
-            it.payee || "",
-            it.particulars || "",
-            "",
-            it.reference || "",
-            "",
-            Number(it.out_amount) || "",
-            Number(it.in_amount) || "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            it.category || "",
-          ];
+      const raw = hasRaw ? [...it.raw_row] : new Array(17).fill("");
+      while (raw.length < 17) raw.push("");
+      const overlay = (idx, typedVal, isDateCol = false) => {
+        if (typedVal !== undefined && typedVal !== null && typedVal !== "") {
+          raw[idx] = pickTypedOverRawValue({ typedVal, rawVal: raw[idx], hasRaw: raw[idx] !== "" && raw[idx] != null, isDateCol });
+        }
+      };
+      overlay(1, it.txn_date, true);
+      overlay(2, it.account_name);
+      overlay(3, it.payee);
+      overlay(4, it.particulars);
+      overlay(6, it.reference);
+      if (it.out_amount !== undefined && it.out_amount !== null && Number(it.out_amount) !== 0) raw[8] = Number(it.out_amount);
+      else if (!hasRaw) raw[8] = "";
+      if (it.in_amount !== undefined && it.in_amount !== null && Number(it.in_amount) !== 0) raw[9] = Number(it.in_amount);
+      else if (!hasRaw) raw[9] = "";
+      overlay(16, it.category);
       while (grid.length <= r0) grid.push([]);
       for (let c = 0; c < raw.length && c <= 16; c++) {
         while (grid[r0].length <= c) grid[r0].push("");
@@ -635,23 +631,29 @@ export function projectReconPeriodToGrid(period, items = []) {
       }
     } else if (it.item_type === "unreconciled" && r0 >= 3) {
       const isQbPeriod = /quickbooks/i.test(String(period?.platform_tag || period?.accounting_platform || ""));
-      const raw = hasRaw
-        ? it.raw_row
-        : [
-            it.account_name || "",
-            it.is_non_cash || it.metadata?.isNonCash ? "Non-cash" : "",
-            it.txn_date || "",
-            it.payee || "",
-            it.particulars || "",
-            isQbPeriod
-              ? (Number(it.out_amount) || 0) - (Number(it.in_amount) || 0)
-              : (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0),
-            "",
-            "",
-            "",
-            it.category || "",
-            it.vat_applies || "No",
-          ];
+      const raw = hasRaw ? [...it.raw_row] : new Array(11).fill("");
+      while (raw.length < 11) raw.push("");
+      const overlay = (idx, typedVal, isDateCol = false) => {
+        if (typedVal !== undefined && typedVal !== null && typedVal !== "") {
+          raw[idx] = pickTypedOverRawValue({ typedVal, rawVal: raw[idx], hasRaw: raw[idx] !== "" && raw[idx] != null, isDateCol });
+        }
+      };
+      overlay(0, it.account_name);
+      if (it.is_non_cash || it.metadata?.isNonCash) raw[1] = "Non-cash";
+      overlay(2, it.txn_date, true);
+      overlay(3, it.payee);
+      overlay(4, it.particulars);
+      if (
+        (it.in_amount !== undefined && it.in_amount !== null && Number(it.in_amount) !== 0) ||
+        (it.out_amount !== undefined && it.out_amount !== null && Number(it.out_amount) !== 0) ||
+        !hasRaw
+      ) {
+        raw[5] = isQbPeriod
+          ? (Number(it.out_amount) || 0) - (Number(it.in_amount) || 0)
+          : (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0);
+      }
+      overlay(9, it.category);
+      overlay(10, it.vat_applies || (!hasRaw ? "No" : ""));
       while (grid.length <= r0) grid.push([]);
       for (let c = 0; c < raw.length && c <= 10; c++) {
         const destC = 81 + c;

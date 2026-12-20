@@ -297,12 +297,35 @@ export async function getAlertsBurnInTelemetryStatus({ supabase: injectedSb = nu
   }
 }
 
+function shouldReplaceCanonicalAlert_(prev, next) {
+  const isSticky = (x) =>
+    x.status === "ignored" ||
+    x.status === "snoozed" ||
+    (x.status === "accepted" && Boolean(x.ignoreReason));
+  const prevSticky = isSticky(prev);
+  const nextSticky = isSticky(next);
+  if (nextSticky !== prevSticky) return nextSticky;
+
+  // Un-ignored accepted -> auto_resolved is a normal progression: prefer newer lastSeen
+  const isAcceptedOrResolved = (x) =>
+    x.status === "auto_resolved" ||
+    x.status === "snoozed_resolved" ||
+    (x.status === "accepted" && !x.ignoreReason);
+  if (isAcceptedOrResolved(prev) && isAcceptedOrResolved(next)) {
+    return (next.lastSeenMs || 0) >= (prev.lastSeenMs || 0);
+  }
+
+  const pDiff = statusPriority_(next.status) - statusPriority_(prev.status);
+  return pDiff > 0 || (pDiff === 0 && (next.lastSeenMs || 0) >= (prev.lastSeenMs || 0));
+}
+
 function buildCanonicalLegacyProjection_(clientRow, memRows = [], lookups = null) {
   const byKey = new Map();
   for (const r of memRows) {
     if (r.alert_type === "flag_cleared") continue;
     const snap = safeJsonParse_(r.data_snapshot, {});
     const status = mapLegacyStatusToPulseAlertStatus(r.status || "cached");
+    const ignoreReason = String(r.ignore_reason || "").trim();
     const derived = deriveAlertSubjectAndCondition(
       {
         ...snap,
@@ -326,7 +349,11 @@ function buildCanonicalLegacyProjection_(clientRow, memRows = [], lookups = null
       alertType: derived.alertType,
       subjectKey: derived.subjectKey,
       status,
-      ignoreReason: String(r.ignore_reason || "").trim(),
+      ignoreReason,
+      isLegacyGenericV1Accepted:
+        ["invoice", "crm", "expense"].includes(String(r.alert_type || "").trim()) &&
+        status === "accepted" &&
+        !ignoreReason,
       reviewAfterDate: /^\d{4}-\d{2}-\d{2}$/.test(String(snap.reviewAfterDate || "").trim())
         ? String(snap.reviewAfterDate).trim()
         : "",
@@ -337,13 +364,8 @@ function buildCanonicalLegacyProjection_(clientRow, memRows = [], lookups = null
       lastSeenMs: Date.parse(String(r.last_seen || "")) || 0,
     };
     const prev = byKey.get(key);
-    if (!prev) {
+    if (!prev || shouldReplaceCanonicalAlert_(prev, item)) {
       byKey.set(key, item);
-    } else {
-      const pDiff = statusPriority_(item.status) - statusPriority_(prev.status);
-      if (pDiff > 0 || (pDiff === 0 && item.lastSeenMs >= prev.lastSeenMs)) {
-        byKey.set(key, item);
-      }
     }
   }
   return byKey;
@@ -370,6 +392,7 @@ function diffLegacyVsRelationalMaps_(legacyMap, pulseRows = []) {
       notesCount:
         (r.task_note ? 1 : 0) +
         (Array.isArray(r.further_notes) ? r.further_notes.length : 0),
+      wasAccepted: Boolean(r.was_accepted),
     });
   }
 
@@ -386,6 +409,10 @@ function diffLegacyVsRelationalMaps_(legacyMap, pulseRows = []) {
     if (!legTracked && !relTracked) continue;
 
     if (legTracked && !relTracked) {
+      // Orphaned v1 generic 'invoice'/'crm'/'expense' accepted rows cleanly auto-resolved in pulse_alerts
+      if (leg.isLegacyGenericV1Accepted && rel?.status === "auto_resolved" && rel?.wasAccepted) {
+        continue;
+      }
       diffs.push({
         kind: "missing_in_relational",
         key,
@@ -514,7 +541,7 @@ export async function verifyRelationalAlertsParity({
         sb
           .from("pulse_alerts")
           .select(
-            "id, alert_type, subject_key, status, ignore_reason, review_after_date, snoozed_until, task_note, further_notes, beyond_legacy_grid_cap"
+            "id, alert_type, subject_key, status, ignore_reason, review_after_date, snoozed_until, task_note, further_notes, beyond_legacy_grid_cap, was_accepted"
           )
           .eq("client_id", cl.id)
           .order("id", { ascending: true })

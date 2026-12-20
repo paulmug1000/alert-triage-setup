@@ -4514,12 +4514,27 @@ export async function handleRunFlagSweep(req, res, sheets) {
       }
 
       const allExpenseFreshHashesByClient = new Map();
+      const allCrmFreshHashesByClient = new Map();
       for (const item of sweepItems) {
         if (item.alertType === "contractorsDashboardDiscr" || item.alertType === "passThroughDashboardDiscr") {
           if (!allExpenseFreshHashesByClient.has(item.clientName)) {
             allExpenseFreshHashesByClient.set(item.clientName, new Set());
           }
           const s = allExpenseFreshHashesByClient.get(item.clientName);
+          (item.alerts || []).forEach(a => {
+            if (a._fingerprint) s.add(a._fingerprint);
+            if (a._legacyFingerprint) s.add(a._legacyFingerprint);
+          });
+        } else if (
+          item.alertType === "crmPipeAppDiscr" ||
+          item.alertType === "crmConfAppDiscr" ||
+          item.alertType === "crmPipeDashDiscr" ||
+          item.alertType === "crmConfDashDiscr"
+        ) {
+          if (!allCrmFreshHashesByClient.has(item.clientName)) {
+            allCrmFreshHashesByClient.set(item.clientName, new Set());
+          }
+          const s = allCrmFreshHashesByClient.get(item.clientName);
           (item.alerts || []).forEach(a => {
             if (a._fingerprint) s.add(a._fingerprint);
             if (a._legacyFingerprint) s.add(a._legacyFingerprint);
@@ -4582,6 +4597,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
             }
           });
           const clientExpHashes = allExpenseFreshHashesByClient.get(item.clientName);
+          const clientCrmHashes = allCrmFreshHashesByClient.get(item.clientName);
           const staleRows = memoryRows.filter(r => {
             if (r.clientName !== item.clientName) return false;
             const isEligibleStatus = (
@@ -4596,6 +4612,12 @@ export async function handleRunFlagSweep(req, res, sheets) {
             }
             if ((item.alertType === "contractorsDashboardDiscr" || item.alertType === "passThroughDashboardDiscr") && (r.alertType === "expenseDashboardDiscr" || r.alertType === "expense")) {
               return !(clientExpHashes && clientExpHashes.has(r.fingerprintHash));
+            }
+            if (item.alertType === "invoiceDashboardDiscr" && r.alertType === "invoice") {
+              return !freshHashes.has(r.fingerprintHash);
+            }
+            if ((item.alertType === "crmPipeAppDiscr" || item.alertType === "crmConfAppDiscr") && r.alertType === "crm") {
+              return !(clientCrmHashes && clientCrmHashes.has(r.fingerprintHash));
             }
             return false;
           });

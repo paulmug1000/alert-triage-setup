@@ -466,8 +466,8 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName) {
       const extId = normStr_(src.data?.crmData?.[2] || meta.crmDealExternalId || "");
       if (extId && !POSITIONAL_CRM_ID_RE.test(extId)) return `crm_ext:${mode}:${extId}`;
       if (fks.crm_deal_id) return `crm_deal_id:${mode}:${fks.crm_deal_id}`;
-      const comp = normStr_(src.data?.crmData?.[0] || src.data?.sheetData?.[0] || "");
-      const deal = normStr_(src.data?.crmData?.[1] || src.data?.sheetData?.[1] || "");
+      const comp = normStr_(src.data?.crmData?.[0] || src.crmEndClient || src.data?.sheetData?.[0] || "");
+      const deal = normStr_(src.data?.crmData?.[1] || src.crmJobName || src.data?.sheetData?.[1] || "");
       if (comp || deal) return `crm_deal:${mode}:${sha16_(`${comp}|${deal}`)}`;
       return `crm_app_hash:${mode}:${sha16_(summaryText)}`;
     }
@@ -477,8 +477,8 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName) {
       if (fks.job_id) return `job_crm:${mode}:${fks.job_id}`;
       const code = normStr_(src.data?.sheetData?.[0] || src.data?.crmData?.[2] || meta.projectCode || "");
       if (code && code !== "-" && code !== "n/a") return `job_crm_code:${mode}:${code}`;
-      const cust = normStr_(src.data?.sheetData?.[1] || src.data?.crmData?.[0] || "");
-      const job = normStr_(src.data?.sheetData?.[2] || src.data?.crmData?.[1] || "");
+      const cust = normStr_(src.data?.sheetData?.[1] || src.crmEndClient || src.data?.crmData?.[0] || "");
+      const job = normStr_(src.data?.sheetData?.[2] || src.crmJobName || src.data?.crmData?.[1] || "");
       if (cust || job) return `job_crm_name:${mode}:${sha16_(`${cust}|${job}`)}`;
       return `job_crm_hash:${mode}:${sha16_(summaryText)}`;
     }

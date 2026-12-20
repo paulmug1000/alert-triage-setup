@@ -588,3 +588,228 @@ test("Cat166.7: pending_automation status matches legacy evaluateAutomationStatu
     .single();
   assert.equal(rowActive.status, "active");
 });
+
+test("Cat166.8: Prefix-stripped invoice key migration, crmEndClient/crmJobName matching, and v1 accepted->auto_resolved", async () => {
+  resetPulseAlertsSchemaStatusCache();
+  const fpInv = "fp-rv-1193-legacy";
+  const fpCrmIgnored = "fp-crm-ignored-legacy";
+  const rvInvId = "99999999-9999-4999-8999-119311931193";
+  const crmAutoResolvedId = "77777777-7777-4777-8777-777777777777";
+  const crmIgnoredId = "88888888-8888-4888-8888-888888888888";
+
+  const rvSweepAlert = {
+    type: "invoice",
+    flagType: "invoiceDashboardDiscr",
+    clientName: "Rascal Test",
+    summary: "Invoice RV-1193",
+    _fingerprint: fpInv,
+    entityMeta: { accountingId: rvInvId, domain: "inv", entityType: "accounting_invoice" },
+    data: { accounting: ["Client", "Job", "1250", "1050", "200", "RV-1193"], confirmed: [], flags: ["", "", "1"] },
+  };
+  const rvDerived = deriveAlertSubjectAndCondition(rvSweepAlert, { clientId: CLIENT_ID, clientName: "Rascal Test" });
+
+  const sb = createInMemorySupabase(
+    {
+      clients: [
+        { id: CLIENT_ID, client_name: "Rascal Test", status: "live", alerts_exec_mode: "shadow", metadata: { alerts_exec_mode: "shadow" } },
+      ],
+      pulse_jobs: [],
+      pulse_job_invoices: [],
+      pulse_job_expenses: [],
+      pulse_retainer_series: [],
+      pulse_retainer_periods: [],
+      pulse_outgoing_items: [],
+      pulse_contractor_entries: [],
+      pulse_employees: [],
+      accounting_invoices: [
+        { id: rvInvId, client_id: CLIENT_ID, invoice_number: "RV-1193", external_id: "xero-rv-1193", record_kind: "invoice" },
+      ],
+      accounting_direct_costs: [],
+      crm_deals_raw: [],
+      pulse_alerts: [
+        {
+          id: "66666666-6666-4666-8666-119311931193",
+          client_id: CLIENT_ID,
+          client_name: "Rascal Test",
+          category: "discrepancy",
+          alert_type: "invoiceDashboardDiscr",
+          subject_key: "acc_inv_no:1193",
+          condition_hash: rvDerived.conditionHash,
+          handled_condition_hash: rvDerived.conditionHash,
+          legacy_fingerprint_hash: fpInv,
+          status: "accepted",
+          ignore_reason: "",
+          review_after_date: "",
+          snoozed_until: null,
+          task_note: "",
+          further_notes: [],
+          beyond_legacy_grid_cap: false,
+          was_accepted: false,
+          first_seen_at: "2026-11-08T10:00:00.000Z",
+          last_seen_at: "2026-11-08T12:00:00.000Z",
+          payload: {},
+          history: [],
+        },
+        {
+          id: crmAutoResolvedId,
+          client_id: CLIENT_ID,
+          client_name: "Rascal Test",
+          category: "discrepancy",
+          alert_type: "crmConfAppDiscr",
+          subject_key: "crm_deal:conf:dummy",
+          condition_hash: "old-c",
+          handled_condition_hash: "",
+          legacy_fingerprint_hash: "fp-other-crm",
+          status: "auto_resolved",
+          ignore_reason: "",
+          review_after_date: "",
+          snoozed_until: null,
+          task_note: "",
+          further_notes: [],
+          beyond_legacy_grid_cap: false,
+          was_accepted: false,
+          first_seen_at: "2026-12-15T10:00:00.000Z",
+          last_seen_at: "2026-12-16T10:00:00.000Z",
+          payload: {},
+          history: [],
+        },
+        {
+          id: crmIgnoredId,
+          client_id: CLIENT_ID,
+          client_name: "Rascal Test",
+          category: "discrepancy",
+          alert_type: "crmConfAppDiscr",
+          subject_key: "crm_app_hash:conf:legacy",
+          condition_hash: "ign-c",
+          handled_condition_hash: "ign-c",
+          legacy_fingerprint_hash: fpCrmIgnored,
+          status: "ignored",
+          ignore_reason: "Correct in pulse",
+          review_after_date: "",
+          snoozed_until: null,
+          task_note: "",
+          further_notes: [],
+          beyond_legacy_grid_cap: false,
+          was_accepted: false,
+          first_seen_at: "2026-11-08T10:00:00.000Z",
+          last_seen_at: "2026-12-03T10:00:00.000Z",
+          payload: {},
+          history: [],
+        },
+        {
+          id: "55555555-5555-4555-8555-555555555555",
+          client_id: CLIENT_ID,
+          client_name: "Rascal Test",
+          category: "discrepancy",
+          alert_type: "invoiceDashboardDiscr",
+          subject_key: "acc_inv_no:0063",
+          condition_hash: "v1-c",
+          handled_condition_hash: "",
+          legacy_fingerprint_hash: "fp-v1-0063",
+          status: "auto_resolved",
+          ignore_reason: "",
+          review_after_date: "",
+          snoozed_until: null,
+          task_note: "",
+          further_notes: [],
+          beyond_legacy_grid_cap: false,
+          was_accepted: true,
+          first_seen_at: "2026-04-27T00:00:00.000Z",
+          last_seen_at: "2026-04-27T00:00:00.000Z",
+          payload: {},
+          history: [],
+        },
+      ],
+      pma_tasks: [],
+      alert_memory: [
+        {
+          id: "12121212-1212-4121-8121-121212121212",
+          fingerprint_hash: "fp-v1-0063",
+          alert_type: "invoice",
+          client_name: "Rascal Test",
+          alert_summary: "Invoice 0063 • GBP6000.00",
+          status: "accepted",
+          ignore_reason: "",
+          last_seen: "2026-04-27T00:00:00.000Z",
+          data_snapshot: "",
+          category: "discrepancy",
+        },
+      ],
+      system_config: [],
+    },
+    { strictSchema: true }
+  );
+
+  // 1. Live crmEndClient/crmJobName produces the same subjectKey as data.crmData
+  const crmFromUi = deriveAlertSubjectAndCondition(
+    {
+      clientName: "Rascal Test",
+      alertType: "crmConfAppDiscr",
+      crmEndClient: "KFC Youth Foundation",
+      crmJobName: "KFCYF website",
+    },
+    { clientId: CLIENT_ID, clientName: "Rascal Test" }
+  );
+  const crmFromLive = deriveAlertSubjectAndCondition(
+    {
+      clientName: "Rascal Test",
+      alertType: "crmConfAppDiscr",
+      data: { crmData: ["KFC Youth Foundation", "KFCYF website", ""], sheetData: [] },
+    },
+    { clientId: CLIENT_ID, clientName: "Rascal Test" }
+  );
+  assert.equal(crmFromUi.subjectKey, crmFromLive.subjectKey);
+
+  // 2. Sweep with RV-1193 UUID + legacy fingerprint migrates acc_inv_no:1193 in place without reviving
+  //    and keeps crmIgnoredId ignored (not overwritten by crmAutoResolvedId).
+  await sb
+    .from("pulse_alerts")
+    .update({ subject_key: crmFromLive.subjectKey })
+    .eq("id", crmAutoResolvedId);
+
+  const nowIso = "2026-12-20T18:55:00.000Z";
+  await reconcileClientPulseAlerts(sb, {
+    clientId: CLIENT_ID,
+    clientName: "Rascal Test",
+    nowIso,
+    clientMeta: { invFreq: "1 hr", invAutoLastRunMs: Date.parse(nowIso) - 3600_000, crmFreq: "1 hr", crmAutoLastRunMs: Date.parse(nowIso) - 3600_000 },
+    sweepItems: [
+      {
+        clientName: "Rascal Test",
+        alertType: "invoiceDashboardDiscr",
+        category: "discrepancy",
+        alerts: [rvSweepAlert],
+      },
+      {
+        clientName: "Rascal Test",
+        alertType: "crmConfAppDiscr",
+        category: "discrepancy",
+        alerts: [
+          {
+            type: "crm",
+            flagType: "crmConfAppDiscr",
+            clientName: "Rascal Test",
+            summary: "CRM KFCYF",
+            _fingerprint: fpCrmIgnored,
+            data: { crmData: ["KFC Youth Foundation", "KFCYF website", ""], sheetData: [] },
+          },
+        ],
+      },
+    ],
+  });
+
+  const { data: afterRows } = await sb.from("pulse_alerts").select("id, alert_type, subject_key, status");
+  const invRows = afterRows.filter((r) => r.alert_type === "invoiceDashboardDiscr" && r.id === "66666666-6666-4666-8666-119311931193");
+  assert.equal(invRows.length, 1);
+  assert.equal(invRows[0].subject_key, `acc_inv:${rvInvId}`);
+  assert.equal(invRows[0].status, "accepted");
+
+  const ignRow = afterRows.find((r) => r.id === crmIgnoredId);
+  assert.equal(ignRow.status, "ignored");
+
+  // 3. Parity verifier matches orphaned v1 'invoice' accepted row against auto_resolved (was_accepted=true)
+  const parityRes = await verifyRelationalAlertsParity({ clientName: "Rascal Test", onlyActive: false, supabase: sb });
+  const r0 = parityRes.parityReport.results[0];
+  const v1Diff = (r0.sampleMismatches || []).find((m) => m.key === "invoiceDashboardDiscr|acc_inv_no:0063");
+  assert.equal(v1Diff, undefined);
+});

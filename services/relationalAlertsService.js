@@ -49,6 +49,16 @@ function normRef_(val) {
   return normStr_(val).replace(/^#/, "");
 }
 
+function stripRefPrefix_(val) {
+  return normRef_(val).replace(/^[a-z]+[-/\s_]*/i, "");
+}
+
+function reconcileStatusPriority_(status) {
+  if (status === "ignored" || status === "accepted" || status === "snoozed") return 3;
+  if (status === "active" || status === "pending_automation") return 2;
+  return 1;
+}
+
 function safeJsonParse_(raw, fallback = {}) {
   if (!raw) return fallback;
   if (typeof raw === "object") return raw;
@@ -279,6 +289,13 @@ export async function loadClientAlertEntityLookups(sb, clientId) {
     const r = normRef_(ji.invoice_ref);
     if (r && !empty.jobInvByRef.has(r)) empty.jobInvByRef.set(r, ji.id);
   }
+  for (const ji of jobInvsRes?.data || []) {
+    const r = normRef_(ji.invoice_ref);
+    const stripped = stripRefPrefix_(r);
+    if (stripped && stripped !== r && /\d/.test(stripped) && !empty.jobInvByRef.has(stripped)) {
+      empty.jobInvByRef.set(stripped, ji.id);
+    }
+  }
   for (const je of jobExpsRes?.data || []) {
     if (je.id) empty.liveIds.job_expense_id.add(je.id);
     const ext = normRef_(je.external_app_id);
@@ -321,6 +338,23 @@ export async function loadClientAlertEntityLookups(sb, clientId) {
     const ext = normRef_(ai.external_id);
     if (no && !empty.accInvByNumber.has(no)) empty.accInvByNumber.set(no, ai.id);
     if (ext && !empty.accInvByNumber.has(ext)) empty.accInvByNumber.set(ext, ai.id);
+  }
+  // Fallback pass: index stripped numeric suffixes (e.g. "1193" -> "RV-1193") without clobbering exact matches
+  for (const ai of accInvs) {
+    if (normStr_(ai.record_kind) !== "invoice") continue;
+    const no = normRef_(ai.invoice_number);
+    const stripped = stripRefPrefix_(no);
+    if (stripped && stripped !== no && /\d/.test(stripped) && !empty.accInvByNumber.has(stripped)) {
+      empty.accInvByNumber.set(stripped, ai.id);
+    }
+  }
+  for (const ai of accInvs) {
+    if (normStr_(ai.record_kind) === "invoice") continue;
+    const no = normRef_(ai.invoice_number);
+    const stripped = stripRefPrefix_(no);
+    if (stripped && stripped !== no && /\d/.test(stripped) && !empty.accInvByNumber.has(stripped)) {
+      empty.accInvByNumber.set(stripped, ai.id);
+    }
   }
   for (const ad of accDirsRes?.data || []) {
     if (ad.id) empty.liveIds.accounting_direct_cost_id.add(ad.id);
@@ -603,23 +637,35 @@ export async function reconcileClientPulseAlerts(
     }
   }
 
-  // Merge uncapped additions into sweepItems without mutating caller input
-  const effItems = [...(sweepItems || [])];
-  if (uncappedExtras.length > 0) {
-    const salItemIdx = effItems.findIndex((it) => it.alertType === "salary_forecast_in_actual_month");
-    if (salItemIdx >= 0) {
-      effItems[salItemIdx] = {
-        ...effItems[salItemIdx],
-        alerts: [...(effItems[salItemIdx].alerts || []), ...uncappedExtras],
-      };
+  // Merge uncapped additions into sweepItems and coalesce by alertType so each runs in one atomic pass
+  const effItemsMap = new Map();
+  for (const it of sweepItems || []) {
+    if (!it?.alertType) continue;
+    const prev = effItemsMap.get(it.alertType);
+    if (!prev) {
+      effItemsMap.set(it.alertType, { ...it, alerts: [...(it.alerts || [])] });
     } else {
-      effItems.push({
+      prev.alerts.push(...(it.alerts || []));
+    }
+  }
+  if (uncappedExtras.length > 0) {
+    const prevSal = effItemsMap.get("salary_forecast_in_actual_month");
+    if (prevSal) {
+      prevSal.alerts.push(...uncappedExtras);
+    } else {
+      effItemsMap.set("salary_forecast_in_actual_month", {
         clientName,
         alertType: "salary_forecast_in_actual_month",
         category: "proactive",
-        alerts: uncappedExtras,
+        alerts: [...uncappedExtras],
       });
     }
+  }
+  const effItems = Array.from(effItemsMap.values());
+
+  // Record original subject_key on loaded rows so in-place migrations update by PK
+  for (const row of existingRows) {
+    row._origSubjectKey = row.subject_key;
   }
 
   // 1. Auto-resolve inactive CRM discrepancies
@@ -664,6 +710,7 @@ export async function reconcileClientPulseAlerts(
     }
 
     const freshKeys = new Set();
+    const claimedExistingRows = new Set();
     const derivedAlerts = (item.alerts || []).map((alert) => {
       const derived = deriveAlertSubjectAndCondition(alert, {
         clientId,
@@ -673,8 +720,77 @@ export async function reconcileClientPulseAlerts(
         entityLookups: lookups,
       });
       freshKeys.add(`${derived.alertType}|${derived.subjectKey}`);
-      return { alert, derived };
+      return { alert, derived, existing: null };
     });
+
+    // Pre-match & claim best existing row per alert BEFORE auto-resolve so legacy fingerprint
+    // matches (e.g. acc_inv_no:1193 -> acc_inv:<uuid> or crm_app_hash -> crm_deal) never
+    // get auto-resolved and revived in the same pass.
+    for (const entry of derivedAlerts) {
+      const { alert, derived } = entry;
+      const fpSet = new Set();
+      if (derived.legacyFingerprintHash) fpSet.add(derived.legacyFingerprintHash);
+      if (alert?._legacyFingerprint) fpSet.add(String(alert._legacyFingerprint).trim());
+      if (Array.isArray(alert?._matchedLegacyFingerprints)) {
+        for (const h of alert._matchedLegacyFingerprints) {
+          if (h) fpSet.add(String(h).trim());
+        }
+      }
+
+      const candidates = existingRows.filter((row) => {
+        if (claimedExistingRows.has(row)) return false;
+        if (row.alert_type !== derived.alertType) return false;
+        if (row.subject_key === derived.subjectKey) return true;
+        if (row.legacy_fingerprint_hash && fpSet.has(row.legacy_fingerprint_hash)) return true;
+        return false;
+      });
+
+      if (candidates.length === 0) continue;
+
+      candidates.sort((a, b) => {
+        const pd = reconcileStatusPriority_(b.status) - reconcileStatusPriority_(a.status);
+        if (pd !== 0) return pd;
+        const exactDiff = (b.subject_key === derived.subjectKey ? 1 : 0) - (a.subject_key === derived.subjectKey ? 1 : 0);
+        if (exactDiff !== 0) return exactDiff;
+        return (Date.parse(String(b.last_seen_at || "")) || 0) - (Date.parse(String(a.last_seen_at || "")) || 0);
+      });
+
+      const winner = candidates[0];
+      entry.existing = winner;
+      claimedExistingRows.add(winner);
+
+      // Supersede lower-priority duplicate active/pending rows sharing the same identity
+      for (const dup of candidates.slice(1)) {
+        claimedExistingRows.add(dup);
+        if (dup.status === "active" || dup.status === "pending_automation") {
+          dup.status = "auto_resolved";
+          dup.auto_resolved_reason = "Superseded by handled alert row";
+          dup.last_rechecked_at = nowIso;
+          dup.history = appendHistoryEntry_(dup.history, {
+            at: nowIso,
+            event: "superseded_duplicate",
+            status: "auto_resolved",
+          });
+          toUpsert.push(dup);
+          resolvedCount.autoResolved++;
+        }
+      }
+    }
+
+    const migrateSubjectKeyIfSafe_ = (row, nextSubjectKey) => {
+      if (!row || !nextSubjectKey || row.subject_key === nextSubjectKey) return false;
+      const ownedByOther = existingRows.some(
+        (other) =>
+          other !== row &&
+          other.alert_type === row.alert_type &&
+          other.subject_key === nextSubjectKey
+      );
+      if (ownedByOther) return false;
+      byTypeSubject.delete(`${row.alert_type}|${row.subject_key}`);
+      row.subject_key = nextSubjectKey;
+      byTypeSubject.set(`${row.alert_type}|${row.subject_key}`, row);
+      return true;
+    };
 
     const isAutoResolvableType =
       item.category === "discrepancy" ||
@@ -685,6 +801,7 @@ export async function reconcileClientPulseAlerts(
     if (isAutoResolvableType) {
       for (const row of existingRows) {
         if (row.alert_type !== item.alertType) continue;
+        if (claimedExistingRows.has(row)) continue;
         const compositeKey = `${row.alert_type}|${row.subject_key}`;
         if (freshKeys.has(compositeKey)) continue;
         const eligible =
@@ -716,12 +833,9 @@ export async function reconcileClientPulseAlerts(
       }
     }
 
-    for (const { alert, derived } of derivedAlerts) {
+    for (const { alert, derived, existing: preMatched } of derivedAlerts) {
       const compositeKey = `${derived.alertType}|${derived.subjectKey}`;
-      const existing =
-        byTypeSubject.get(compositeKey) ||
-        (derived.legacyFingerprintHash ? byLegacyFp.get(derived.legacyFingerprintHash) : null) ||
-        null;
+      const existing = preMatched || null;
 
       const rawSummary = typeof alert.summary === "object" && alert.summary !== null
         ? alert.summary.summary
@@ -755,6 +869,7 @@ export async function reconcileClientPulseAlerts(
         });
         byTypeSubject.set(compositeKey, newRow);
         if (newRow.legacy_fingerprint_hash) byLegacyFp.set(newRow.legacy_fingerprint_hash, newRow);
+        existingRows.push(newRow);
         toUpsert.push(newRow);
         resolvedCount.created++;
         continue;
@@ -773,6 +888,7 @@ export async function reconcileClientPulseAlerts(
               system: true,
             },
           ];
+          migrateSubjectKeyIfSafe_(existing, derived.subjectKey);
           existing.alert_summary = summary;
           existing.condition_hash = derived.conditionHash;
           existing.legacy_fingerprint_hash = derived.legacyFingerprintHash;
@@ -795,6 +911,7 @@ export async function reconcileClientPulseAlerts(
           null,
           nowMs
         );
+        migrateSubjectKeyIfSafe_(existing, derived.subjectKey);
         existing.status = revivedStatus;
         existing.auto_resolved_reason = "";
         existing.alert_summary = summary;
@@ -861,6 +978,7 @@ export async function reconcileClientPulseAlerts(
             null,
             nowMs
           );
+          migrateSubjectKeyIfSafe_(existing, derived.subjectKey);
           existing.status = resurfacedStatus;
           existing.previous_ignore_reason = prevIgnore || null;
           existing.previous_ack_info = prevAck || null;
@@ -877,15 +995,19 @@ export async function reconcileClientPulseAlerts(
           });
           toUpsert.push(existing);
           resolvedCount.revived++;
-        } else if (
-          existing.legacy_fingerprint_hash !== derived.legacyFingerprintHash ||
-          existing.condition_hash !== derived.conditionHash
-        ) {
-          existing.legacy_fingerprint_hash = derived.legacyFingerprintHash;
-          existing.condition_hash = derived.conditionHash;
-          existing.last_rechecked_at = nowIso;
-          toUpsert.push(existing);
-          resolvedCount.updated++;
+        } else {
+          const migratedKey = migrateSubjectKeyIfSafe_(existing, derived.subjectKey);
+          if (
+            migratedKey ||
+            existing.legacy_fingerprint_hash !== derived.legacyFingerprintHash ||
+            existing.condition_hash !== derived.conditionHash
+          ) {
+            existing.legacy_fingerprint_hash = derived.legacyFingerprintHash;
+            existing.condition_hash = derived.conditionHash;
+            existing.last_rechecked_at = nowIso;
+            toUpsert.push(existing);
+            resolvedCount.updated++;
+          }
         }
         continue;
       }
@@ -927,7 +1049,9 @@ export async function reconcileClientPulseAlerts(
         }
       }
 
+      const migratedKeyActive = migrateSubjectKeyIfSafe_(existing, derived.subjectKey);
       const changed =
+        migratedKeyActive ||
         wokeSnooze ||
         wokePendingAuto ||
         existing.condition_hash !== derived.conditionHash ||
@@ -967,7 +1091,8 @@ export async function reconcileClientPulseAlerts(
     }
   }
 
-  // Deduplicate by (client_id, alert_type, subject_key) before batch upsert
+  // Deduplicate by (client_id, alert_type, subject_key) and update in-place migrated rows by PK
+  const inPlaceUpdates = [];
   const deduped = [];
   const seenKey = new Set();
   for (let i = toUpsert.length - 1; i >= 0; i--) {
@@ -975,8 +1100,23 @@ export async function reconcileClientPulseAlerts(
     const k = `${row.client_id}|${row.alert_type}|${row.subject_key}`;
     if (seenKey.has(k)) continue;
     seenKey.add(k);
-    const { id: _ignoreId, ...upsertPayload } = row;
-    deduped.push(sanitizeAlertRowFks_(upsertPayload, lookups));
+    const { id: rowId, _origSubjectKey, ...rawPayload } = row;
+    const cleanPayload = sanitizeAlertRowFks_(rawPayload, lookups);
+    if (rowId && _origSubjectKey && _origSubjectKey !== row.subject_key) {
+      inPlaceUpdates.push({ id: rowId, payload: cleanPayload });
+    } else {
+      deduped.push(cleanPayload);
+    }
+  }
+
+  for (const upd of inPlaceUpdates) {
+    const { error } = await sb
+      .from("pulse_alerts")
+      .update(upd.payload)
+      .eq("id", upd.id);
+    if (error) {
+      throw new Error(`pulse_alerts in-place subject_key migration failed (${clientName}): ${error.message}`);
+    }
   }
 
   for (let i = 0; i < deduped.length; i += 200) {
@@ -991,7 +1131,7 @@ export async function reconcileClientPulseAlerts(
 
   return {
     skipped: false,
-    upserted: deduped.length,
+    upserted: deduped.length + inPlaceUpdates.length,
     uncappedAdditions: uncappedExtras.length,
     ...resolvedCount,
   };

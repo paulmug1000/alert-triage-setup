@@ -59,6 +59,28 @@ function statusPriority(pulseStatus) {
   return 1;
 }
 
+function shouldReplaceBackfillCandidate_(prev, next) {
+  const isSticky = (x) =>
+    x.status === "ignored" ||
+    x.status === "snoozed" ||
+    (x.status === "accepted" && Boolean(String(x.ignore_reason || "").trim()));
+  const prevSticky = isSticky(prev);
+  const nextSticky = isSticky(next);
+  if (nextSticky !== prevSticky) return nextSticky;
+
+  const isAcceptedOrResolved = (x) =>
+    x.status === "auto_resolved" ||
+    x.status === "snoozed_resolved" ||
+    (x.status === "accepted" && !String(x.ignore_reason || "").trim());
+  if (isAcceptedOrResolved(prev) && isAcceptedOrResolved(next)) {
+    return (Date.parse(next.last_seen_at) || 0) >= (Date.parse(prev.last_seen_at) || 0);
+  }
+
+  const pDiff = statusPriority(next.status) - statusPriority(prev.status);
+  const tDiff = (Date.parse(next.last_seen_at) || 0) - (Date.parse(prev.last_seen_at) || 0);
+  return pDiff > 0 || (pDiff === 0 && tDiff >= 0);
+}
+
 function safeJson(raw, fallback = {}) {
   if (!raw) return fallback;
   if (typeof raw === "object") return raw;
@@ -269,13 +291,13 @@ async function run() {
     const prev = dedupedByKey.get(dedupeKey);
     if (!prev) {
       dedupedByKey.set(dedupeKey, candidate);
-    } else {
-      const pDiff = statusPriority(candidate.status) - statusPriority(prev.status);
-      const tDiff =
-        (Date.parse(candidate.last_seen_at) || 0) - (Date.parse(prev.last_seen_at) || 0);
-      if (pDiff > 0 || (pDiff === 0 && tDiff >= 0)) {
-        dedupedByKey.set(dedupeKey, candidate);
+    } else if (shouldReplaceBackfillCandidate_(prev, candidate)) {
+      if (candidate.status === "auto_resolved" && (prev.status === "accepted" || prev.was_accepted)) {
+        candidate.was_accepted = true;
       }
+      dedupedByKey.set(dedupeKey, candidate);
+    } else if (prev.status === "auto_resolved" && (candidate.status === "accepted" || candidate.was_accepted)) {
+      prev.was_accepted = true;
     }
   }
 
@@ -322,6 +344,33 @@ async function run() {
       .from("pulse_alerts")
       .upsert(chunk, { onConflict: "client_id,alert_type,subject_key" });
     if (error) throw new Error(`Batch upsert failed at offset ${i}: ${error.message}`);
+  }
+
+  // Prune obsolete duplicate subject_key rows for the backfilled client(s) (non-uncapped only)
+  const targetClientIds = opts.client
+    ? [...uniqueClientIds]
+    : [...new Set((clientsRes?.data || []).map((c) => c.id).filter(Boolean))];
+  if (targetClientIds.length > 0) {
+    let prunedCount = 0;
+    const { data: existingAll } = await fetchAllPagedRows(() =>
+      sb
+        .from("pulse_alerts")
+        .select("id, client_id, alert_type, subject_key, beyond_legacy_grid_cap")
+        .in("client_id", targetClientIds)
+        .order("id", { ascending: true })
+    );
+    const obsoleteIds = (existingAll || [])
+      .filter((r) => !r.beyond_legacy_grid_cap && !dedupedByKey.has(`${r.client_id}|${r.alert_type}|${r.subject_key}`))
+      .map((r) => r.id);
+    for (let i = 0; i < obsoleteIds.length; i += 200) {
+      const idChunk = obsoleteIds.slice(i, i + 200);
+      const { error: delErr } = await sb.from("pulse_alerts").delete().in("id", idChunk);
+      if (delErr) throw new Error(`Failed pruning obsolete rows at offset ${i}: ${delErr.message}`);
+      prunedCount += idChunk.length;
+    }
+    if (prunedCount > 0) {
+      console.log(`  Pruned ${prunedCount} obsolete duplicate subject_key row(s).`);
+    }
   }
 
   if (schema.tasksFkReady && tasksToLink.length > 0) {

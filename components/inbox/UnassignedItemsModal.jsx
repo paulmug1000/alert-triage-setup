@@ -229,22 +229,50 @@ export default function UnassignedItemsModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
-  // Auto-select single item when list drops to 1 while open
+  // Auto-select single item when list drops to 1 while open (never wipe during active prompt/save/loading)
+  const itemsByIdRef = useRef(new Map());
+  useEffect(() => {
+    const m = new Map();
+    for (const it of items) {
+      if (it?.id) m.set(it.id, it);
+    }
+    itemsByIdRef.current = m;
+  }, [items]);
+
   useEffect(() => {
     if (!isOpen) return;
+    if (isPlacing || Boolean(replacePrompt) || Boolean(mismatchPrompt) || (isLoading && items.length === 0)) {
+      return;
+    }
     setSelectedKeys((prev) => {
       const liveIds = new Set(items.map((it) => it.id));
+      const appIdToLiveId = new Map();
+      for (const it of items) {
+        const key = String(it?.rawAppId || it?.appId || "").trim().toLowerCase();
+        if (key && it?.id && !appIdToLiveId.has(key)) appIdToLiveId.set(key, it.id);
+      }
       const next = new Set();
+      let remapped = false;
       for (const id of prev) {
-        if (liveIds.has(id)) next.add(id);
+        if (liveIds.has(id)) {
+          next.add(id);
+        } else {
+          const prevItem = itemsByIdRef.current.get(id);
+          const appKey = String(prevItem?.rawAppId || prevItem?.appId || "").trim().toLowerCase();
+          const matchedId = appKey ? appIdToLiveId.get(appKey) : "";
+          if (matchedId) {
+            next.add(matchedId);
+            remapped = true;
+          }
+        }
       }
       if (next.size === 0 && items.length === 1 && items[0]?.id) {
         next.add(items[0].id);
         return next;
       }
-      return next.size === prev.size ? prev : next;
+      return !remapped && next.size === prev.size ? prev : next;
     });
-  }, [isOpen, items]);
+  }, [isOpen, items, isLoading, isPlacing, replacePrompt, mismatchPrompt]);
 
   const isBusySaving = Boolean(isPlacing || jobWorkspaceSaving);
   const hasChildModal = Boolean(
@@ -409,21 +437,14 @@ export default function UnassignedItemsModal({
   };
 
   const runExecuteContractor = useCallback(
-    async ({ contractor, periodYm, existingBlocks, mode = "add" }) => {
-      if (isPlacing || selectedItems.length === 0) return;
+    async ({ contractor, periodYm, existingBlocks, bills = null, mode = "add" }) => {
+      const targetBills = bills?.length > 0 ? bills : selectedItems;
+      if (isPlacing || !targetBills.length) return { success: false, error: isPlacing ? "" : "No bill selected." };
       setIsPlacing(true);
       try {
         const res = await executeMonthlyContractorBillPlacement({
-          clientId,
-          clientName,
-          contractor,
-          periodYm,
-          existingBlocks,
-          bills: selectedItems,
-          mode,
-          appGlobals,
-          triageCtx,
-          isSysAdmin,
+          clientId, clientName, contractor, periodYm, existingBlocks,
+          bills: targetBills, mode, thousandsSeparator, appGlobals, triageCtx, isSysAdmin,
         });
         if (res?.success) {
           await onMutated?.();
@@ -432,15 +453,17 @@ export default function UnassignedItemsModal({
           setSelectedKeys(new Set());
           if (isMobile) setMobileStep("inbox");
         }
+        return res;
       } finally {
         setIsPlacing(false);
       }
     },
-    [isPlacing, selectedItems, clientId, clientName, appGlobals, triageCtx, isSysAdmin, isMobile, onMutated]
+    [isPlacing, selectedItems, clientId, clientName, thousandsSeparator, appGlobals, triageCtx, isSysAdmin, isMobile, onMutated]
   );
 
   const checkPlaceholderAndRun = useCallback(
-    (contractor, periodYm, monthLabel) => {
+    (contractor, periodYm, monthLabel, explicitBills = null) => {
+      const targetBills = Array.isArray(explicitBills) && explicitBills.length > 0 ? explicitBills : selectedItems;
       const monthState = resolveEffectiveContractorMonthState(
         contractor,
         periodYm,
@@ -453,7 +476,7 @@ export default function UnassignedItemsModal({
           periodYm,
           monthLabel,
           existingBlocks: monthState.effectiveBlocks,
-          bills: selectedItems,
+          bills: targetBills,
           placeholderTotal: monthState.placeholderTotal,
         });
         return;
@@ -462,6 +485,7 @@ export default function UnassignedItemsModal({
         contractor,
         periodYm,
         existingBlocks: monthState.effectiveBlocks,
+        bills: targetBills,
         mode: "add",
       });
     },
@@ -1905,7 +1929,7 @@ export default function UnassignedItemsModal({
           if (!mismatchPrompt) return;
           const ctx = mismatchPrompt;
           setMismatchPrompt(null);
-          checkPlaceholderAndRun(ctx.contractor, ctx.periodYm, ctx.monthLabel);
+          checkPlaceholderAndRun(ctx.contractor, ctx.periodYm, ctx.monthLabel, ctx.bills);
         }}
       />
 
@@ -1916,11 +1940,12 @@ export default function UnassignedItemsModal({
         saving={isPlacing}
         onCancel={() => setReplacePrompt(null)}
         onSelectMode={(mode) => {
-          if (!replacePrompt) return;
-          runExecuteContractor({
+          if (!replacePrompt) return { success: false, error: "Placeholder prompt closed." };
+          return runExecuteContractor({
             contractor: replacePrompt.contractor,
             periodYm: replacePrompt.periodYm,
             existingBlocks: replacePrompt.existingBlocks,
+            bills: replacePrompt.bills,
             mode,
           });
         }}

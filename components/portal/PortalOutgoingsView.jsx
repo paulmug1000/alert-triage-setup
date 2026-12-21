@@ -3014,6 +3014,7 @@ export default function PortalOutgoingsView({
           existingBlocks,
           bills,
           mode,
+          thousandsSeparator,
           appGlobals,
           triageCtx,
           isSysAdmin,
@@ -3029,11 +3030,12 @@ export default function PortalOutgoingsView({
             return next;
           });
         }
+        return res;
       } finally {
         setIsPlacingBill(false);
       }
     },
-    [isPlacingBill, clientId, clientName, appGlobals, triageCtx, isSysAdmin, onRefresh, onRefreshDirectCosts]
+    [isPlacingBill, clientId, clientName, thousandsSeparator, appGlobals, triageCtx, isSysAdmin, onRefresh, onRefreshDirectCosts]
   );
 
   const checkPlaceholderAndExecutePlacement = useCallback(
@@ -7931,8 +7933,8 @@ export default function PortalOutgoingsView({
         saving={isPlacingBill}
         onCancel={() => setContractorReplacePrompt(null)}
         onSelectMode={(mode) => {
-          if (!contractorReplacePrompt) return;
-          executePlacementWithMode({ ...contractorReplacePrompt, mode });
+          if (!contractorReplacePrompt) return { success: false, error: "Placeholder prompt closed." };
+          return executePlacementWithMode({ ...contractorReplacePrompt, mode });
         }}
       />
 

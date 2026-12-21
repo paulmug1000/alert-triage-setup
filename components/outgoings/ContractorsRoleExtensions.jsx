@@ -224,18 +224,21 @@ export async function executeMonthlyContractorBillPlacement({
   existingBlocks = [],
   bills = [],
   mode = "add",
+  thousandsSeparator = ",",
   appGlobals = null,
   triageCtx = null,
   isSysAdmin = false,
 }) {
-  if (!clientId || !contractor?.outgoingItemUuid || !periodYm || !Array.isArray(bills) || bills.length === 0) {
-    return { success: false, error: "Missing contractor placement details." };
+  if ((!clientId && !clientName) || !contractor?.outgoingItemUuid || !periodYm || !Array.isArray(bills) || bills.length === 0) {
+    const errMsg = "Missing contractor placement details. Please close and re-open the assignment modal.";
+    toast.error(errMsg, { id: "contractor-bill-place" });
+    return { success: false, error: errMsg };
   }
 
-  const placedTotal = ROUND2(bills.reduce((s, b) => s + (Number(b.netAmount ?? b.amount) || 0), 0));
+  const placedTotal = ROUND2(bills.reduce((s, b) => s + parseContractorMoney(b.netAmount ?? b.amount, thousandsSeparator), 0));
   const newBlocks = bills.map((bill) => ({
     appId: bill.rawAppId || bill.appId,
-    amount: ROUND2(bill.netAmount ?? bill.amount ?? 0),
+    amount: ROUND2(parseContractorMoney(bill.netAmount ?? bill.amount ?? 0, thousandsSeparator)),
     status: String(bill.status || "").trim().toLowerCase() === "paid" ? "Paid" : "Received",
     recDate: bill.recDate ? toSheetDateFormat(bill.recDate) || bill.recDate : "",
     payDate: bill.paidDate ? toSheetDateFormat(bill.paidDate) || bill.paidDate : "",
@@ -257,7 +260,7 @@ export async function executeMonthlyContractorBillPlacement({
     let remainingToDeduct = placedTotal;
     const adjustedPlaceholders = [];
     for (const pb of placeholderBlocks) {
-      const pbAmt = ROUND2(pb?.amount || 0);
+      const pbAmt = ROUND2(parseContractorMoney(pb?.amount, thousandsSeparator));
       if (remainingToDeduct > 0.004) {
         if (pbAmt > remainingToDeduct + 0.004) {
           adjustedPlaceholders.push({ ...pb, amount: ROUND2(pbAmt - remainingToDeduct) });
@@ -304,7 +307,9 @@ export async function executeMonthlyContractorBillPlacement({
       bills.forEach((b) => {
         if (b.appId) appGlobals.addAssignedAppId?.(b.appId, clientName);
       });
-      appGlobals.invalidateCachedClientData?.(clientId);
+      if (clientId || clientName) {
+        appGlobals.invalidateCachedClientData?.(clientId || clientName);
+      }
     }
     if (triageCtx) {
       if (typeof triageCtx.setClientAlerts === "function") {
@@ -463,21 +468,29 @@ export function ContractorPlaceholderReplaceModal({
   currencySymbol = "£",
   thousandsSeparator = ",",
   saving = false,
+  error = "",
   onSelectMode,
   onCancel,
 }) {
   const mobileViewport = useMobileVisualViewport(Boolean(prompt));
-  const [pendingMode, setPendingMode] = useState("");
+  const [selectedMode, setSelectedMode] = useState("");
+  const [submitError, setSubmitError] = useState("");
+  const promptKey = prompt
+    ? `${prompt.contractor?.outgoingItemUuid || prompt.contractor?.name || ""}::${prompt.periodYm || ""}`
+    : "";
   useEffect(() => {
-    if (!saving) setPendingMode("");
-  }, [saving, prompt]);
+    setSelectedMode("");
+    setSubmitError("");
+  }, [promptKey]);
   useModalEscape(Boolean(prompt), () => {
     if (!saving) onCancel?.();
   }, { priority: MODAL_ESCAPE_PRIORITY.CONFIRM });
 
   if (!prompt) return null;
 
-  const placedTotal = ROUND2((prompt.bills || []).reduce((s, b) => s + (Number(b.netAmount ?? b.amount) || 0), 0));
+  const placedTotal = ROUND2(
+    (prompt.bills || []).reduce((s, b) => s + parseContractorMoney(b.netAmount ?? b.amount, thousandsSeparator), 0)
+  );
   const placeholderTotal = ROUND2(prompt.placeholderTotal || 0);
   const existingBlocks = Array.isArray(prompt.existingBlocks) ? prompt.existingBlocks : [];
   const realExistingTotal = ROUND2(
@@ -503,6 +516,48 @@ export function ContractorPlaceholderReplaceModal({
     });
     return n < -0.004 ? `-${currencySymbol}${str}` : `${currencySymbol}${str}`;
   };
+
+  const displayError = String(error || submitError || "").trim();
+
+  const handleConfirm = async () => {
+    if (!selectedMode || saving) return;
+    setSubmitError("");
+    try {
+      const res = await onSelectMode?.(selectedMode);
+      if (res && res.success === false && res.error) {
+        setSubmitError(res.error);
+      }
+    } catch (err) {
+      setSubmitError(err?.message || "Failed to place bill.");
+    }
+  };
+
+  const options = [];
+  if (placeholderTotal > 0.004 && placedTotal > 0) {
+    options.push({
+      mode: "use_up",
+      title: "Use up placeholder",
+      titleColor: "#15803d",
+      bg: "#f0fdf4",
+      description: isPartialUseUp
+        ? `Deduct ${fmt(placedTotal)} from the ${fmt(placeholderTotal)} placeholder (${fmt(remainder)} remaining) — month total stays ${fmt(totalAfterUseUp)}`
+        : `Consume the full ${fmt(placeholderTotal)} placeholder (${fmt(0)} remaining)${overage > 0.004 ? ` — extra ${fmt(overage)} brings month total to ${fmt(totalAfterUseUp)}` : ` — month total stays ${fmt(totalAfterUseUp)}`}`,
+    });
+  }
+  options.push({
+    mode: "replace",
+    title: "Replace placeholder",
+    titleColor: "#0047AB",
+    bg: "#eff6ff",
+    description: `Remove the ${fmt(placeholderTotal)} forecast placeholder and record the bill(s) — month total becomes ${fmt(totalAfterReplace)}`,
+  });
+  options.push({
+    mode: "add",
+    title: "Add alongside",
+    titleColor: "#334155",
+    bg: "#f8fafc",
+    description: `Keep the ${fmt(placeholderTotal)} forecast placeholder on top of the bill(s) — month total becomes ${fmt(totalAfterAdd)}`,
+  });
 
   const modalContent = (
     <div
@@ -573,119 +628,123 @@ export function ContractorPlaceholderReplaceModal({
           </div>
         )}
 
-        <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginBottom: "16px" }}>
-          {placeholderTotal > 0.004 && placedTotal > 0 && (
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => {
-                setPendingMode("use_up");
-                onSelectMode?.("use_up");
-              }}
-              style={{
-                textAlign: "left",
-                padding: "11px 13px",
-                minHeight: "48px",
-                borderRadius: "8px",
-                border: "1.5px solid #86efac",
-                background: "#f0fdf4",
-                color: "#0f172a",
-                cursor: saving ? "wait" : "pointer",
-                opacity: saving && pendingMode && pendingMode !== "use_up" ? 0.55 : 1,
-              }}
-            >
-              <div style={{ fontSize: "13px", fontWeight: 700, color: "#15803d" }}>
-                {saving && pendingMode === "use_up" ? (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                    <Spinner size={12} color="#15803d" />
-                    <span>Saving...</span>
-                  </span>
-                ) : (
-                  "Use up placeholder"
-                )}
-              </div>
-              <div style={{ fontSize: "11.5px", color: "#334155", marginTop: "2px", lineHeight: 1.35 }}>
-                {isPartialUseUp
-                  ? `Deduct ${fmt(placedTotal)} from the ${fmt(placeholderTotal)} placeholder (${fmt(remainder)} remaining) — month total stays ${fmt(totalAfterUseUp)}`
-                  : `Consume the full ${fmt(placeholderTotal)} placeholder (${fmt(0)} remaining)${overage > 0.004 ? ` — extra ${fmt(overage)} brings month total to ${fmt(totalAfterUseUp)}` : ` — month total stays ${fmt(totalAfterUseUp)}`}`}
-              </div>
-            </button>
-          )}
-
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => {
-              setPendingMode("replace");
-              onSelectMode?.("replace");
-            }}
+        {displayError && (
+          <div
+            role="alert"
             style={{
-              textAlign: "left",
-              padding: "11px 13px",
-              minHeight: "48px",
-              borderRadius: "8px",
-              border: "1px solid #93c5fd",
-              background: "#eff6ff",
-              color: "#0f172a",
-              cursor: saving ? "wait" : "pointer",
-              opacity: saving && pendingMode && pendingMode !== "replace" ? 0.55 : 1,
+              padding: "9px 12px",
+              marginBottom: "12px",
+              borderRadius: "7px",
+              background: "#fef2f2",
+              border: "1px solid #fecaca",
+              color: "#b91c1c",
+              fontSize: "12.5px",
+              fontWeight: 600,
+              lineHeight: 1.4,
             }}
           >
-            <div style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>
-              {saving && pendingMode === "replace" ? (
-                <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                  <Spinner size={12} color="#0047AB" />
-                  <span>Saving...</span>
-                </span>
-              ) : (
-                "Replace placeholder"
-              )}
-            </div>
-            <div style={{ fontSize: "11.5px", color: "#334155", marginTop: "2px", lineHeight: 1.35 }}>
-              {`Remove the ${fmt(placeholderTotal)} forecast placeholder and record the bill(s) — month total becomes ${fmt(totalAfterReplace)}`}
-            </div>
-          </button>
+            {displayError}
+          </div>
+        )}
 
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => {
-              setPendingMode("add");
-              onSelectMode?.("add");
-            }}
-            style={{
-              textAlign: "left",
-              padding: "11px 13px",
-              minHeight: "48px",
-              borderRadius: "8px",
-              border: "1px solid #e2e8f0",
-              background: "#f8fafc",
-              color: "#0f172a",
-              cursor: saving ? "wait" : "pointer",
-              opacity: saving && pendingMode && pendingMode !== "add" ? 0.55 : 1,
-            }}
-          >
-            <div style={{ fontSize: "13px", fontWeight: 700, color: "#334155" }}>
-              {saving && pendingMode === "add" ? (
-                <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                  <Spinner size={12} color="#334155" />
-                  <span>Saving...</span>
+        <div
+          role="radiogroup"
+          aria-label="Forecast placeholder options"
+          style={{ display: "flex", flexDirection: "column", gap: "8px", marginBottom: "16px" }}
+        >
+          {options.map((opt) => {
+            const isSelected = selectedMode === opt.mode;
+            return (
+              <button
+                key={opt.mode}
+                type="button"
+                role="radio"
+                aria-checked={isSelected}
+                data-testid={`contractor-placeholder-option-${opt.mode}`}
+                disabled={saving}
+                onClick={() => {
+                  setSelectedMode(opt.mode);
+                  setSubmitError("");
+                }}
+                style={{
+                  textAlign: "left",
+                  padding: "11px 13px",
+                  minHeight: "48px",
+                  borderRadius: "8px",
+                  border: isSelected ? "2.5px solid #0f172a" : "1.5px solid #cbd5e1",
+                  boxShadow: isSelected ? "0 0 0 1px #0f172a, 0 4px 12px rgba(15, 23, 42, 0.12)" : "none",
+                  background: isSelected ? opt.bg : "#f8fafc",
+                  color: "#0f172a",
+                  cursor: saving ? "wait" : "pointer",
+                  opacity: saving && !isSelected ? 0.55 : 1,
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: "10px",
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: "18px",
+                    height: "18px",
+                    borderRadius: "50%",
+                    border: isSelected ? "1.5px solid #0f172a" : "1.5px solid #94a3b8",
+                    background: isSelected ? "#0f172a" : "#ffffff",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                    marginTop: "1px",
+                    boxSizing: "border-box",
+                  }}
+                >
+                  {isSelected && (
+                    <span
+                      style={{
+                        width: "6px",
+                        height: "6px",
+                        borderRadius: "50%",
+                        background: "#ffffff",
+                      }}
+                    />
+                  )}
                 </span>
-              ) : (
-                "Add alongside"
-              )}
-            </div>
-            <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", lineHeight: 1.35 }}>
-              {`Keep the ${fmt(placeholderTotal)} forecast placeholder on top of the bill(s) — month total becomes ${fmt(totalAfterAdd)}`}
-            </div>
-          </button>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                    <span style={{ fontSize: "13px", fontWeight: 700, color: opt.titleColor }}>
+                      {opt.title}
+                    </span>
+                    {isSelected && (
+                      <span
+                        style={{
+                          background: "#0f172a",
+                          color: "#ffffff",
+                          fontSize: "10.5px",
+                          fontWeight: 700,
+                          padding: "2px 7px",
+                          borderRadius: "999px",
+                          lineHeight: 1.2,
+                          flexShrink: 0,
+                        }}
+                      >
+                        Selected
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: "11.5px", color: "#334155", marginTop: "3px", lineHeight: 1.35 }}>
+                    {opt.description}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
         </div>
 
-        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
           <button
             type="button"
             disabled={saving}
-            onClick={() => onCancel?.()}
+            onClick={() => !saving && onCancel?.()}
             style={{
               padding: "8px 16px",
               minHeight: "38px",
@@ -695,10 +754,40 @@ export function ContractorPlaceholderReplaceModal({
               color: "#475569",
               fontSize: "12.5px",
               fontWeight: 600,
-              cursor: "pointer",
+              cursor: saving ? "not-allowed" : "pointer",
             }}
           >
             Cancel
+          </button>
+          <button
+            type="button"
+            data-testid="contractor-placeholder-confirm-btn"
+            disabled={!selectedMode || saving}
+            onClick={handleConfirm}
+            style={{
+              padding: "8px 18px",
+              minHeight: "38px",
+              borderRadius: "6px",
+              border: "none",
+              background: !selectedMode ? "#94a3b8" : "#0047AB",
+              color: "#ffffff",
+              fontSize: "12.5px",
+              fontWeight: 700,
+              cursor: !selectedMode ? "not-allowed" : saving ? "wait" : "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: "6px",
+            }}
+          >
+            {saving ? (
+              <>
+                <Spinner size={12} color="#ffffff" />
+                <span>Saving...</span>
+              </>
+            ) : (
+              "Confirm"
+            )}
           </button>
         </div>
       </div>

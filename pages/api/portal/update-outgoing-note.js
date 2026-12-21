@@ -66,7 +66,7 @@ export default async function handler(req, res) {
 
   const effItemUuid = outgoingItemUuid || outgoingItemId || null;
   const effPeriodYm = String(periodYm || monthKey || "").trim();
-  if ((!String(reqClientId || "").trim() && !String(clientSheetId || "").trim()) || (!sheetRow && !effItemUuid) || (!colLetter && !effPeriodYm)) {
+  if ((!String(reqClientId || "").trim() && !String(clientSheetId || "").trim() && !String(clientName || "").trim()) || (!sheetRow && !effItemUuid) || (!colLetter && !effPeriodYm)) {
     return res.status(400).json({ success: false, error: "Missing required fields" });
   }
   if (blocks !== undefined && (!Array.isArray(blocks) || blocks.length > 200)) {

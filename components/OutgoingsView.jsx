@@ -148,7 +148,9 @@ export default function OutgoingsView({
   useEffect(() => {
     if (managedClient) {
       userClearedRef.current = false;
-      const resolved = resolveClient(managedClient) || managedClient;
+      const baseResolved = resolveClient(managedClient) || managedClient;
+      const fallbackCid = baseResolved?.clientId || getClientId(baseResolved);
+      const resolved = fallbackCid && !baseResolved?.clientId ? { ...baseResolved, clientId: fallbackCid } : baseResolved;
       if (
         prevManagedRef.current !== managedClient ||
         (resolved?.clientId && selectedClient?.clientId !== resolved.clientId)
@@ -172,8 +174,13 @@ export default function OutgoingsView({
 
     if (selectedClient && !selectedClient.clientId) {
       const upgraded = resolveClient(selectedClient);
+      const fallbackCid = upgraded?.clientId || getClientId(upgraded || selectedClient);
       if (upgraded?.clientId) {
         setSelectedClient(upgraded);
+        return;
+      }
+      if (fallbackCid) {
+        setSelectedClient({ ...(upgraded || selectedClient), clientId: fallbackCid });
         return;
       }
     }
@@ -199,7 +206,7 @@ export default function OutgoingsView({
     if (!selectedClient && !userClearedRef.current && Array.isArray(allOutgoingsClients) && allOutgoingsClients.length === 1) {
       setSelectedClient(allOutgoingsClients[0]);
     }
-  }, [managedClient, initialClient, allOutgoingsClients, selectedClient, resolveClient]);
+  }, [managedClient, initialClient, allOutgoingsClients, selectedClient, resolveClient, getClientId]);
 
   const activeCid = getClientId(selectedClient);
 
@@ -432,6 +439,8 @@ export default function OutgoingsView({
   }, [allOutgoingsClients, isPassThroughScreen]);
 
   const pageTitle = isPassThroughScreen ? "Pass-through costs" : "Contractors";
+  const resolvedRenderClientId =
+    activeCid || selectedClient?.clientId || effectiveDcData?.clientId || effectiveKeyData?.clientId || "";
 
   return (
     <>
@@ -565,18 +574,18 @@ export default function OutgoingsView({
         )}
 
         {!noClient && (
-          selectedClient?.clientId ? (
+          resolvedRenderClientId || selectedClient?.clientName ? (
             <PulseNotesProvider
-              key={`notes-${selectedClient.clientId}`}
+              key={`notes-${resolvedRenderClientId || selectedClient.clientName}`}
               clientName={selectedClient.clientName || ""}
-              clientId={selectedClient.clientId}
+              clientId={resolvedRenderClientId}
               user={auth?.user}
               isReadOnly={isReadOnly}
               onNavigateToView={null}
             >
               {isPassThroughScreen ? (
                 <PortalDirectCostsView
-                  key={`pma-pt-${selectedClient.clientId}`}
+                  key={`pma-pt-${resolvedRenderClientId || selectedClient.clientName}`}
                   mode="passthrough"
                   embedded={true}
                   hideTitleBar={true}
@@ -592,7 +601,7 @@ export default function OutgoingsView({
                     onFilterChange?.(clean);
                   }}
                   clientName={selectedClient.clientName || "Client"}
-                  clientId={selectedClient.clientId}
+                  clientId={resolvedRenderClientId}
                   data={effectiveDcData}
                   isLoading={dcLoading}
                   error={dcError}
@@ -607,7 +616,7 @@ export default function OutgoingsView({
                 />
               ) : (
                 <PortalOutgoingsView
-                  key={`pma-contr-${selectedClient.clientId}`}
+                  key={`pma-contr-${resolvedRenderClientId || selectedClient.clientName}`}
                   category="contractors"
                   surface="pma"
                   showKpis={false}
@@ -617,7 +626,7 @@ export default function OutgoingsView({
                   initialSubModeSeq={initialNavSeq}
                   isPassThroughMode={isPassThroughClient}
                   clientName={selectedClient.clientName || "Client"}
-                  clientId={selectedClient.clientId}
+                  clientId={resolvedRenderClientId}
                   data={effectiveKeyData}
                   isLoading={keyLoading}
                   error={keyError}

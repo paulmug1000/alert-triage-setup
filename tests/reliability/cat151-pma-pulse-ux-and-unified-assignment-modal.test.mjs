@@ -1023,7 +1023,8 @@ test("Cat151.14: Invoice, contractor expense, and pass-through placement modals 
   const extSrc = readRel("components/outgoings/ContractorsRoleExtensions.jsx");
   assert.ok(extSrc.includes("toast.loading("), "executeMonthlyContractorBillPlacement must fire immediate toast.loading");
   const replaceIdx = extSrc.indexOf("export function ContractorPlaceholderReplaceModal(");
-  const replaceSlice = extSrc.slice(replaceIdx, replaceIdx + 6500);
+  const makingUpIdx = extSrc.indexOf("export function MakingUpCosInlineTargetEditor(");
+  const replaceSlice = extSrc.slice(replaceIdx, makingUpIdx);
   assert.ok(replaceSlice.includes("<span>Saving...</span>") && replaceSlice.includes("<Spinner"), "ContractorPlaceholderReplaceModal must render Spinner + Saving... feedback");
   const mismatchIdx = extSrc.indexOf("export function VendorMismatchConfirmModal(");
   const mismatchSlice = extSrc.slice(mismatchIdx, replaceIdx);
@@ -1165,5 +1166,192 @@ test("Cat151.15: Expandable contractor month details (real bills + explicit/synt
     for (const tok of forbiddenTokens) {
       assert.ok(!src.includes(tok), `${label} must not contain forbidden token ${tok}`);
     }
+  }
+});
+
+test("Cat151.16: ANRPR replace-placeholder no-op fix & explicit selection + Confirm button in ContractorPlaceholderReplaceModal", async () => {
+  const extSrc = readRel("components/outgoings/ContractorsRoleExtensions.jsx");
+  const unassignedSrc = readRel("components/inbox/UnassignedItemsModal.jsx");
+  const portalOutSrc = readRel("components/portal/PortalOutgoingsView.jsx");
+  const outWrapSrc = readRel("components/OutgoingsView.jsx");
+  const apiSrc = readRel("pages/api/portal/update-outgoing-note.js");
+
+  // 1. Source wiring checks
+  assert.ok(
+    unassignedSrc.includes("checkPlaceholderAndRun(ctx.contractor, ctx.periodYm, ctx.monthLabel, ctx.bills)"),
+    "UnassignedItemsModal must forward ctx.bills from VendorMismatchConfirmModal"
+  );
+  assert.ok(
+    unassignedSrc.includes("bills: replacePrompt.bills") &&
+      unassignedSrc.includes("return runExecuteContractor({"),
+    "UnassignedItemsModal must forward replacePrompt.bills and return promise from onSelectMode"
+  );
+  assert.ok(
+    unassignedSrc.includes("if (isPlacing || Boolean(replacePrompt) || Boolean(mismatchPrompt) || (isLoading && items.length === 0))"),
+    "UnassignedItemsModal must not prune selectedKeys while prompts or saves are active"
+  );
+  assert.ok(
+    portalOutSrc.includes("return executePlacementWithMode({ ...contractorReplacePrompt, mode });") &&
+      portalOutSrc.includes("return res;"),
+    "PortalOutgoingsView must return placement result to ContractorPlaceholderReplaceModal"
+  );
+  assert.ok(
+    outWrapSrc.includes("const resolvedRenderClientId =") &&
+      outWrapSrc.includes("clientId={resolvedRenderClientId}"),
+    "OutgoingsView must pass resolvedRenderClientId to child views"
+  );
+  assert.ok(
+    apiSrc.includes('!String(reqClientId || "").trim() && !String(clientSheetId || "").trim() && !String(clientName || "").trim()'),
+    "update-outgoing-note API must accept clientName when clientId is absent"
+  );
+
+  // Rule 13 forbidden tokens & emoji checks on touched UI files
+  const emojiRegex = /[\u{1F300}-\u{1FAFF}]/u;
+  for (const [label, src] of [
+    ["ContractorsRoleExtensions.jsx", extSrc],
+    ["UnassignedItemsModal.jsx", unassignedSrc],
+    ["PortalOutgoingsView.jsx", portalOutSrc],
+  ]) {
+    assert.ok(!emojiRegex.test(src), `${label} must not contain decorative emojis`);
+    for (const tok of ["clientSheetId", "masterSheetId", "reconSheetId", "sheetRow", "colLetter"]) {
+      assert.ok(!src.includes(tok), `${label} must not contain forbidden token ${tok}`);
+    }
+  }
+
+  // 2. Behavioral test: ContractorPlaceholderReplaceModal two-step select + Confirm
+  const stateSlots = [];
+  let cursor = 0;
+  const fakeReact = {
+    createElement: (type, props, ...children) => ({ type, props: { ...(props || {}), children } }),
+    Fragment: Symbol("Fragment"),
+    useState: (init) => {
+      const idx = cursor++;
+      if (!(idx in stateSlots)) stateSlots[idx] = typeof init === "function" ? init() : init;
+      const setState = (val) => {
+        stateSlots[idx] = typeof val === "function" ? val(stateSlots[idx]) : val;
+      };
+      return [stateSlots[idx], setState];
+    },
+    useEffect: () => {},
+  };
+  const findNodes = (node, pred, out = []) => {
+    if (!node || typeof node !== "object") return out;
+    if (Array.isArray(node)) {
+      node.forEach((n) => findNodes(n, pred, out));
+      return out;
+    }
+    if (pred(node)) out.push(node);
+    if (node.props?.children) findNodes(node.props.children, pred, out);
+    return out;
+  };
+  const toastCalls = [];
+  const fakeToast = {
+    loading: (msg, opts) => toastCalls.push({ kind: "loading", msg, opts }),
+    success: (msg, opts) => toastCalls.push({ kind: "success", msg, opts }),
+    error: (msg, opts) => toastCalls.push({ kind: "error", msg, opts }),
+  };
+
+  const extMod = loadJsxModule(path.join(ROOT, "components/outgoings/ContractorsRoleExtensions.jsx"), {
+    react: fakeReact,
+    "react-dom": { createPortal: (el) => el },
+    "../Spinner": () => null,
+    "../../hooks/useModalEscape": { useModalEscape: () => {}, MODAL_ESCAPE_PRIORITY: { CONFIRM: 3 } },
+    "../../hooks/useMobileVisualViewport": { useMobileVisualViewport: () => null },
+    "../../utils/toastManager": { toast: fakeToast },
+  });
+
+  const selectedCalls = [];
+  const promptObj = {
+    contractor: { outgoingItemUuid: "3b7808f8-7c52-464f-bbba-fe510397e0a2", name: "Flavia FC" },
+    periodYm: "2026-12",
+    monthLabel: "Dec 26",
+    placeholderTotal: 335,
+    existingBlocks: [
+      { appId: "4155", amount: "855", status: "Paid", description: "Flavia 141" },
+      { appId: "PLACE-EXP-Dec-26-Flavi-3954", amount: "335", status: "", description: "Placeholder Entry - Flavia FC" },
+      { appId: "4181-L0001", amount: "810", status: "Paid", description: "Flavia 143" },
+    ],
+    bills: [{ appId: "4193-L0001", netAmount: 630, supplier: "Flavia" }],
+  };
+  const renderModal = (onSelectMode) => {
+    cursor = 0;
+    return extMod.ContractorPlaceholderReplaceModal({
+      prompt: promptObj,
+      currencySymbol: "£",
+      thousandsSeparator: ",",
+      saving: false,
+      onSelectMode,
+      onCancel: () => {},
+    });
+  };
+
+  const onSelectMode = async (mode) => {
+    selectedCalls.push(mode);
+    return { success: false, error: "Simulated API failure" };
+  };
+
+  // Initially nothing selected & Confirm disabled
+  let tree = renderModal(onSelectMode);
+  let confirmBtn = findNodes(tree, (n) => n.props?.["data-testid"] === "contractor-placeholder-confirm-btn")[0];
+  let replaceBtn = findNodes(tree, (n) => n.props?.["data-testid"] === "contractor-placeholder-option-replace")[0];
+  assert.ok(confirmBtn, "Confirm button must exist");
+  assert.equal(confirmBtn.props.disabled, true, "Confirm must be disabled until an option is selected");
+  assert.equal(replaceBtn.props.role, "radio");
+  assert.equal(replaceBtn.props["aria-checked"], false);
+
+  // Clicking "Replace placeholder" selects it with thick black outline, does NOT submit yet
+  replaceBtn.props.onClick();
+  assert.equal(selectedCalls.length, 0, "Clicking an option card must NOT submit immediately");
+  tree = renderModal(onSelectMode);
+  replaceBtn = findNodes(tree, (n) => n.props?.["data-testid"] === "contractor-placeholder-option-replace")[0];
+  confirmBtn = findNodes(tree, (n) => n.props?.["data-testid"] === "contractor-placeholder-confirm-btn")[0];
+  assert.equal(replaceBtn.props["aria-checked"], true);
+  assert.equal(replaceBtn.props.style.border, "2.5px solid #0f172a");
+  assert.equal(confirmBtn.props.disabled, false);
+
+  // Clicking Confirm fires onSelectMode("replace") and renders inline error alert on failure
+  await confirmBtn.props.onClick();
+  assert.deepEqual(selectedCalls, ["replace"]);
+  tree = renderModal(onSelectMode);
+  const alertBanner = findNodes(tree, (n) => n.props?.role === "alert")[0];
+  assert.ok(alertBanner, "Inline error banner must render when placement returns failure");
+  assert.ok(String(alertBanner.props.children).includes("Simulated API failure"));
+
+  // 3. executeMonthlyContractorBillPlacement: never silent on missing details; allows clientName without clientId; parses formatted amounts
+  const missingRes = await extMod.executeMonthlyContractorBillPlacement({
+    clientId: "",
+    clientName: "",
+    contractor: null,
+    periodYm: "2026-12",
+    bills: [],
+  });
+  assert.equal(missingRes.success, false);
+  assert.ok(toastCalls.some((c) => c.kind === "error"), "Missing placement details must emit toast.error");
+
+  const origFetch = globalThis.fetch;
+  let capturedBody = null;
+  globalThis.fetch = async (url, init) => {
+    capturedBody = { url, body: JSON.parse(init.body) };
+    return { ok: true, json: async () => ({ success: true }) };
+  };
+  try {
+    const okRes = await extMod.executeMonthlyContractorBillPlacement({
+      clientId: "",
+      clientName: "ANRPR",
+      contractor: { outgoingItemUuid: "3b7808f8-7c52-464f-bbba-fe510397e0a2", name: "Flavia FC" },
+      periodYm: "2026-12",
+      existingBlocks: [{ appId: "PLACE-EXP-Dec-26-Flavi-3954", amount: "1,000.00", status: "", description: "Placeholder Entry" }],
+      bills: [{ appId: "4193-L0001", netAmount: "630.00", supplier: "Flavia" }],
+      mode: "use_up",
+      thousandsSeparator: ",",
+    });
+    assert.equal(okRes.success, true);
+    assert.equal(capturedBody.url, "/api/portal/update-outgoing-note");
+    assert.equal(capturedBody.body.clientName, "ANRPR");
+    assert.equal(capturedBody.body.blocks.length, 2);
+    assert.equal(capturedBody.body.blocks[0].amount, 370);
+    assert.equal(capturedBody.body.blocks[1].amount, 630);
+  } finally {
+    globalThis.fetch = origFetch;
   }
 });

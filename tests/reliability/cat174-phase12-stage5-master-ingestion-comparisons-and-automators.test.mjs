@@ -80,18 +80,33 @@ export function runTests(test) {
     assert.equal(plRow[1], 500);
     assert.equal(plRow[2], 600);
 
+    // crm_deals_raw.raw_row preserves raw DataFromCRM verbatim (never overwritten by post-CRMList typed columns)
     const crmRow = synthesizeCrmDealRow(
       {
-        company_name: "New Co",
-        deal_name: "New Deal",
-        revenue: 9000,
-        raw_row: ["Old Co", "Old Deal", 1000],
+        company_name: "Next 15",
+        lead_source: "WBF - Website Benchmark Form",
+        likelihood: "0.8",
+        raw_row: ["Next 15 ", "Website Benchmark Form", 80],
       },
-      ["Company Name", "Deal Name", "Revenue"]
+      ["Company Name", "Lead Source", "Likelihood"]
     );
-    assert.equal(crmRow[0], "New Co");
-    assert.equal(crmRow[1], "New Deal");
-    assert.equal(crmRow[2], 9000);
+    assert.deepEqual(crmRow, ["Next 15 ", "Website Benchmark Form", 80]);
+
+    const crmFromPayload = synthesizeCrmDealRow(
+      {
+        company_name: "Next 15",
+        lead_source: "WBF - Website Benchmark Form",
+        likelihood: "0.8",
+        raw_row: [],
+        raw_payload: {
+          "Company Name": "Next 15 ",
+          "Lead Source": "Website Benchmark Form",
+          Likelihood: 80,
+        },
+      },
+      ["Company Name", "Lead Source", "Likelihood"]
+    );
+    assert.deepEqual(crmFromPayload, ["Next 15 ", "Website Benchmark Form", 80]);
 
     const timeRow = synthesizeTimeEntryRow({
       entry_kind: "staff_config",

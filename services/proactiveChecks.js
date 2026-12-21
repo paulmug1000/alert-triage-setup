@@ -6419,15 +6419,24 @@ export async function checkExternalSheetSyncErrors_(clientId, clientName, client
 /**
  * Admin-only background safety watchdog: inspects closed historical months
  * from cached Postgres snapshots (`evaluateClientAccountingCrossCheck`) and
- * raises one consolidated alert per `(clientName, periodYm)` whenever an
- * unsigned-off (or post-sign-off drifted) discrepancy exceeds £1.00 across:
+ * raises one consolidated alert per `(clientName, periodYm)` ONLY when an
+ * item previously signed off by an admin has subsequently drifted beyond
+ * £1.00 (`status === "drifted_since_signoff"`) across:
  *   - Invoiced revenue vs accounting P&L
  *   - Unexplained operating profit bridge variance
  *   - Closing bank balance vs Balance Sheet
  *   - Dividends vs Balance Sheet equity movement
  */
-export async function checkAccountingCrossCheckDrift_(clientId, clientName) {
+export async function checkAccountingCrossCheckDrift_(clientIdOrObj, clientNameArg) {
   const alerts = [];
+  const clientId =
+    clientIdOrObj && typeof clientIdOrObj === "object"
+      ? clientIdOrObj.clientId
+      : clientIdOrObj;
+  const clientName =
+    clientIdOrObj && typeof clientIdOrObj === "object"
+      ? (clientIdOrObj.clientName || clientNameArg || "")
+      : (clientNameArg || "");
   if (!clientId) return alerts;
   try {
     const {
@@ -6461,7 +6470,7 @@ export async function checkAccountingCrossCheckDrift_(clientId, clientName) {
       for (const spec of WATCHED_CHECKS) {
         const cell = m.cells?.[spec.key];
         if (!cell) continue;
-        if (cell.status !== "unexplained_variance" && cell.status !== "drifted_since_signoff") continue;
+        if (cell.status !== "drifted_since_signoff") continue;
         const absVar = Math.abs(Number(cell.variance) || 0);
         if (absVar <= CROSS_CHECK_TOLERANCE) continue;
         issues.push({
@@ -6518,7 +6527,7 @@ export async function checkAccountingCrossCheckDrift_(clientId, clientName) {
     if (
       last12Div?.bsCount >= 3 &&
       divInfo &&
-      (divInfo.status === "unexplained_variance" || divInfo.status === "drifted_since_signoff")
+      divInfo.status === "drifted_since_signoff"
     ) {
       const targetVar = Math.abs(divInfo.combinedVariance) < Math.abs(divInfo.variance)
         ? divInfo.combinedVariance

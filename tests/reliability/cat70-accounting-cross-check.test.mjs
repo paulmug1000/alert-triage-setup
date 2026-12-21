@@ -623,11 +623,9 @@ test("Cat70.3: Manual revenue journal (> £1.00) triggers invoiced_vs_acct_reven
   assert.equal(may.cells.operating_profit_residual.variance, 500);
   assert.equal(res.drilldownsByYm["2026-05"].invoicedRevenueDetail.nonInvoicePlRevenue, 500);
 
+  // Unsigned unexplained_variance stays in /pma?nav=crosscheck without raising a proactive alert
   const alerts = await checkAccountingCrossCheckDrift_(f.clientId, f.clientName);
-  assert.equal(alerts.length, 1);
-  assert.equal(alerts[0].alertType, "accounting_cross_check_drift");
-  assert.equal(alerts[0].periodYm, "2026-05");
-  assert.ok(alerts[0].issues.some((i) => i.key === "invoiced_vs_acct_revenue"));
+  assert.equal(alerts.length, 0);
 });
 
 test("Cat70.4: Sign-off suppresses watchdog alerts within £1.00 drift and re-triggers when variance drifts > £1.00", async () => {
@@ -638,9 +636,9 @@ test("Cat70.4: Sign-off suppresses watchdog alerts within £1.00 drift and re-tr
     supabaseOptions: { strictSchema: true },
   });
 
-  // Before sign-off: £25 bank variance triggers alert
+  // Before sign-off: unsigned £25 bank variance does NOT raise a proactive alert
   const alertsBefore = await checkAccountingCrossCheckDrift_(f.clientId, f.clientName);
-  assert.equal(alertsBefore.length, 1);
+  assert.equal(alertsBefore.length, 0);
 
   // Sign off the £25.00 bank variance
   await saveCrossCheckSignoff({
@@ -688,7 +686,16 @@ test("Cat70.4: Sign-off suppresses watchdog alerts within £1.00 drift and re-tr
   assert.equal(alertsRedrifted.length, 1);
   assert.ok(alertsRedrifted[0].detail.includes("drifted since sign-off"));
 
-  // Clear sign-off restores unsigned state cleanly
+  const alertsRedriftedObj = await checkAccountingCrossCheckDrift_({
+    clientId: f.clientId,
+    clientName: f.clientName,
+  });
+  assert.equal(alertsRedriftedObj.length, 1);
+  assert.equal(alertsRedriftedObj[0].alertType, "accounting_cross_check_drift");
+  assert.equal(alertsRedriftedObj[0].periodYm, "2026-05");
+  assert.ok(alertsRedriftedObj[0].detail.includes("drifted since sign-off"));
+
+  // Clear sign-off restores unsigned state cleanly (no proactive alert)
   await clearCrossCheckSignoff({
     clientId: f.clientId,
     clientName: f.clientName,
@@ -701,6 +708,8 @@ test("Cat70.4: Sign-off suppresses watchdog alerts within £1.00 drift and re-tr
     { includeYear0: false, nowDate: new Date("2026-12-11T10:00:00Z") }
   );
   assert.equal(evalCleared.months[0].cells.closing_bank_balance.status, "unexplained_variance");
+  const alertsAfterClear = await checkAccountingCrossCheckDrift_(f.clientId, f.clientName);
+  assert.equal(alertsAfterClear.length, 0);
 });
 
 test("Cat70.5: Admin-only security isolation for alerts, NavShell, and /api/pma/cross-check (403 for non-admins)", () => {

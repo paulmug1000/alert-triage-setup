@@ -514,42 +514,9 @@ export function synthesizeCrmDealRow(rec, headers = []) {
       : null;
 
   if (hasRaw) {
-    const out = [...rec.raw_row];
-    if (Array.isArray(headers) && headers.length > 0) {
-      const normHdr = (h) => String(h ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
-      const hdrs = headers.map(normHdr);
-      const overlay = (aliases, typedVal, isDateCol = false) => {
-        if (typedVal === undefined || typedVal === null || typedVal === "") return;
-        for (const a of aliases) {
-          const idx = hdrs.indexOf(a);
-          if (idx >= 0) {
-            while (out.length <= idx) out.push("");
-            out[idx] = pickTypedOverRawValue({
-              typedVal,
-              rawVal: out[idx],
-              isDateCol,
-              suppressZeroWithoutRaw: true,
-            });
-            return;
-          }
-        }
-      };
-      overlay(["companyname", "company", "client", "clientname", "organization"], rec.company_name);
-      overlay(["dealname", "title", "jobname", "job", "projectname"], rec.deal_name);
-      overlay(["projectcode", "dealcode", "jobcode", "code"], rec.project_code);
-      overlay(["revenue", "value", "amount", "dealvalue"], rec.revenue);
-      overlay(["directcosts", "externalcosts", "costs"], rec.direct_costs);
-      overlay(["startdate", "expectedstartdate"], rec.start_date, true);
-      overlay(["enddate", "expectedenddate"], rec.end_date, true);
-      overlay(["likelihood", "probability"], rec.likelihood);
-      overlay(["status", "stage", "dealstage"], rec.status);
-      overlay(["dealtype", "type"], rec.deal_type);
-      overlay(["leadsource", "source"], rec.lead_source);
-      overlay(["dateadded", "createddate", "addtime"], rec.date_added, true);
-      overlay(["productline", "service", "category"], rec.product_line);
-      overlay(["externalid", "dealid", "id"], rec.external_id);
-    }
-    return out;
+    // Preserve unsorted, unmapped DataFromCRM raw_row verbatim so downstream
+    // CRMList lookup/trim/scaling formulas never run twice on post-CRMList typed columns.
+    return [...rec.raw_row];
   }
 
   if (Array.isArray(headers) && headers.length > 0 && payload) {

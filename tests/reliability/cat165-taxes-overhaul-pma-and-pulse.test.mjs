@@ -1045,3 +1045,113 @@ test("Cat165.15: Calendar FY label helper and whole-codebase elimination of inte
   assert.equal(readRel("components/CrossCheckView.jsx").includes("pre-FY1 historical jobs"), false);
   assert.equal(readRel("services/taxSetupService.js").includes('"FY1 VAT forecast"'), false);
 });
+
+test("Cat165.16: Default-collapsed Taxes sections, £0 corporation tax row in accrued breakdown, and hover/click popovers", () => {
+  // 1. £0 corporation tax row retained in accruing in-progress FY and completed unpaid FY
+  const zeroCtSchedule = {
+    vatBills: [],
+    corpTaxBills: [
+      {
+        taxType: "corp_tax",
+        periodKey: "2024-07..2025-06",
+        periodStartYm: "2024-07",
+        periodEndYm: "2025-06",
+        periodLabel: "FY25 (Jul 24 – Jun 25)",
+        defaultDueYm: "2026-03",
+        modelledAmount: 0,
+        monthlyAccrualsByYm: { "2024-07": 0, "2024-08": 0 },
+        existingBill: null,
+      },
+      {
+        taxType: "corp_tax",
+        periodKey: "2025-07..2026-06",
+        periodStartYm: "2025-07",
+        periodEndYm: "2026-06",
+        periodLabel: "FY26 (Jul 25 – Jun 26)",
+        defaultDueYm: "2027-03",
+        modelledAmount: 0,
+        monthlyAccrualsByYm: { "2025-07": 100, "2025-08": -150, "2025-09": 0 },
+        existingBill: null,
+      },
+    ],
+  };
+
+  const zeroRes = computeTaxPotAdequacySummary({
+    taxSchedule: zeroCtSchedule,
+    asOfYm: "2025-09",
+    taxReserveCash: 500,
+    hasTaxReserveAccount: true,
+  });
+  assert.equal(zeroRes.adequacySchemaVersion, 2);
+  assert.equal(zeroRes.accruedUnpaidCorpTax, 0);
+  assert.equal(zeroRes.status, "clear");
+  assert.equal(zeroRes.accruedItems.length, 2, "Both completed and accruing £0 Corp tax rows must appear");
+  assert.equal(zeroRes.accruedItems[0].accruedAmount, 0);
+  assert.equal(zeroRes.accruedItems[1].accruedAmount, 0);
+  assert.equal(zeroRes.accruedItems[1].breakdownLines.length, 3);
+  assert.ok(String(zeroRes.accruedItems[1].breakdownNote || "").includes("net negative"));
+
+  // 2. Non-zero breakdown lines sum accurately and survive portal redaction with zero sheet coords
+  const nonZeroSchedule = {
+    vatBills: [
+      {
+        taxType: "vat",
+        periodKey: "2026-09..2026-11",
+        periodStartYm: "2026-09",
+        periodEndYm: "2026-11",
+        periodLabel: "Sep–Nov 26",
+        defaultDueYm: "2027-01",
+        modelledAmount: 18000,
+        monthlyAccrualsByYm: { "2026-09": 5000, "2026-10": 6000, "2026-11": 7000 },
+        existingBill: null,
+      },
+    ],
+    corpTaxBills: [
+      {
+        taxType: "corp_tax",
+        periodKey: "2026-07..2027-06",
+        periodStartYm: "2026-07",
+        periodEndYm: "2027-06",
+        periodLabel: "FY27 (Jul 26 – Jun 27)",
+        defaultDueYm: "2028-03",
+        modelledAmount: 30000,
+        monthlyAccrualsByYm: { "2026-07": 2000, "2026-08": 2500, "2026-09": 3000, "2026-10": 1500, "2026-11": 1000 },
+        existingBill: null,
+      },
+    ],
+  };
+  const nonZeroRes = computeTaxPotAdequacySummary({
+    taxSchedule: nonZeroSchedule,
+    asOfYm: "2026-11",
+    taxReserveCash: 20000,
+    hasTaxReserveAccount: true,
+  });
+  const vatLineSum = nonZeroRes.accruedItems[0].breakdownLines.reduce((a, l) => a + l.amount, 0);
+  const ctLineSum = nonZeroRes.accruedItems[1].breakdownLines.reduce((a, l) => a + l.amount, 0);
+  assert.equal(vatLineSum, 18000);
+  assert.equal(ctLineSum, 10000);
+
+  const payload = makeSampleTaxesPayload(true);
+  payload.taxPotSummary.adequacy = nonZeroRes;
+  const redacted = redactPortalTaxesPayloadForUser(payload, { email: "u@t.com", role: "ClientUser", isClientUser: true });
+  assert.deepEqual(redacted.taxPotSummary.adequacy.accruedItems[0].breakdownLines, nonZeroRes.accruedItems[0].breakdownLines);
+  assert.deepEqual(redacted.taxPotSummary.adequacy.accruedItems[1].breakdownLines, nonZeroRes.accruedItems[1].breakdownLines);
+
+  // 3. Static UI checks in VATView.jsx
+  const vatSrc = readRel("components/VATView.jsx");
+  for (const stateDecl of [
+    "const [showVatTotalSection, setShowVatTotalSection] = useState(false);",
+    "const [showVatBillsSection, setShowVatBillsSection] = useState(false);",
+    "const [showCorpTaxBillsSection, setShowCorpTaxBillsSection] = useState(false);",
+    "const [showHmrcScheduleSection, setShowHmrcScheduleSection] = useState(false);",
+  ]) {
+    assert.ok(vatSrc.includes(stateDecl), `Missing default-collapsed state: ${stateDecl}`);
+  }
+  assert.ok(
+    vatSrc.includes('const isCollapsible = Boolean(canManageTaxes && keyPrefix === "primary" && section.key === "total");'),
+    "Only Admin/CM primary VAT total table should start collapsed"
+  );
+  assert.ok(vatSrc.includes("createPortal") && vatSrc.includes("taxHoverPopover"), "Must render portalized hover popover");
+  assert.ok(vatSrc.includes("Hover or click amounts for breakdown"), "Must hint users that amounts support hover/click breakdown");
+  assert.equal((vatSrc.match(/className="portal-kpi-grid"/g) || []).length, 1, "Must keep exactly 1 .portal-kpi-grid");
+});

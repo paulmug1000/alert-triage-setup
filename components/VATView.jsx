@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import EditClientSelector from "./EditClientSelector";
 import { PmaVatSkeleton } from "./Skeleton";
@@ -81,6 +82,7 @@ function isCompleteTaxesPayload_(data) {
     !(data.paymentSchedule || []).some((r) => /^(?:FY\s*[0-5]|Year\s*0)\b/i.test(String(r?.periodLabel || ""))) &&
     !(data.taxBills?.corpTaxBills || []).some((b) => /^(?:FY\s*[0-5]|Year\s*0)\b/i.test(String(b?.periodLabel || ""))) &&
     !(data.fyConfigs || []).some((f) => isInternalFySlotLabel(f?.label)) &&
+    (!data.isTransfersMode || !data.taxPotSummary?.adequacy || data.taxPotSummary.adequacy.adequacySchemaVersion === 2) &&
     Array.isArray(data.paymentSchedule) &&
     data.paymentScheduleHorizonMonths === 18
   );
@@ -190,6 +192,13 @@ export default function VATView({
   const [showInitialTaxModal, setShowInitialTaxModal] = useState(false);
   const [reapplyingType, setReapplyingType] = useState(null);
   const [showAllVatBillFys, setShowAllVatBillFys] = useState(false);
+  const [showVatTotalSection, setShowVatTotalSection] = useState(false);
+  const [showVatBillsSection, setShowVatBillsSection] = useState(false);
+  const [showCorpTaxBillsSection, setShowCorpTaxBillsSection] = useState(false);
+  const [showHmrcScheduleSection, setShowHmrcScheduleSection] = useState(false);
+  const [taxHoverPopover, setTaxHoverPopover] = useState(null);
+  const taxPopoverCloseTimerRef = useRef(null);
+  const taxPopoverRef = useRef(null);
   const [ctRateModeDraft, setCtRateModeDraft] = useState("auto_uk");
   const [ctManualRateDraft, setCtManualRateDraft] = useState("");
   const [ctAssocDraft, setCtAssocDraft] = useState("0");
@@ -211,11 +220,78 @@ export default function VATView({
   const [fyUrlHydratedKey, setFyUrlHydratedKey] = useState("");
   activeClientIdRef.current = getClientId(effectiveClient);
 
+  const cancelTaxPopoverClose = useCallback(() => {
+    if (taxPopoverCloseTimerRef.current) {
+      clearTimeout(taxPopoverCloseTimerRef.current);
+      taxPopoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleTaxPopoverClose = useCallback(() => {
+    cancelTaxPopoverClose();
+    taxPopoverCloseTimerRef.current = setTimeout(() => {
+      setTaxHoverPopover((prev) => (prev?.pinned ? prev : null));
+    }, 150);
+  }, [cancelTaxPopoverClose]);
+
+  const openTaxBreakdownPopover = useCallback((el, config, { pin = false } = {}) => {
+    if (!el || !config) return;
+    cancelTaxPopoverClose();
+    const rect = el.getBoundingClientRect();
+    setTaxHoverPopover((prev) => {
+      if (pin && prev?.pinned && prev?.key === config.key) {
+        return null;
+      }
+      if (!pin && prev?.pinned) {
+        return prev;
+      }
+      return {
+        ...config,
+        rect: {
+          top: rect.top,
+          bottom: rect.bottom,
+          left: rect.left,
+          right: rect.right,
+          width: rect.width,
+        },
+        pinned: Boolean(pin),
+      };
+    });
+  }, [cancelTaxPopoverClose]);
+
+  useEffect(() => {
+    return () => cancelTaxPopoverClose();
+  }, [cancelTaxPopoverClose]);
+
+  useEffect(() => {
+    if (!taxHoverPopover?.pinned) return undefined;
+    const onDocClick = (e) => {
+      if (taxPopoverRef.current && taxPopoverRef.current.contains(e.target)) return;
+      if (e.target?.closest?.("[data-tax-popover-trigger]")) return;
+      setTaxHoverPopover(null);
+    };
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") setTaxHoverPopover(null);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [taxHoverPopover?.pinned]);
+
   useEffect(() => {
     setShowAllVatBillFys(false);
+    setShowVatTotalSection(false);
+    setShowVatBillsSection(false);
+    setShowCorpTaxBillsSection(false);
+    setShowHmrcScheduleSection(false);
     setShowOtherVatScheme(false);
     setCtConfigFeedback(null);
     setActivePopover(null);
+    setTaxHoverPopover(null);
+    cancelTaxPopoverClose();
     setShowTransferForm(false);
     setTransferAmountDraft("");
     setTransferDateDraft("");
@@ -223,10 +299,11 @@ export default function VATView({
     setTransferRefDraft("");
     setDeletingTransferId(null);
     setFyUrlHydratedKey("");
-  }, [effectiveClient?.clientId, effectiveClient?.clientName]);
+  }, [effectiveClient?.clientId, effectiveClient?.clientName, cancelTaxPopoverClose]);
 
   useEffect(() => {
     setActivePopover(null);
+    setTaxHoverPopover(null);
   }, [selectedFyIdx]);
 
   // Sync client selection from managedClient or initialClient (PMA mode only)
@@ -858,6 +935,8 @@ export default function VATView({
     );
     const hasTbc = schedule.some((row) => row.amount === null || row.amount === undefined);
     const isTransfers = Boolean(vatData?.isTransfersMode);
+    const isExpanded = showHmrcScheduleSection;
+    const toggleSchedule = () => setShowHmrcScheduleSection((prev) => !prev);
 
     const card = (
       <div
@@ -870,18 +949,43 @@ export default function VATView({
         }}
       >
         <div
+          role="button"
+          tabIndex={0}
+          aria-expanded={isExpanded}
+          onClick={toggleSchedule}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              toggleSchedule();
+            }
+          }}
           style={{
             padding: "10px 14px",
             background: "#f8fafc",
-            borderBottom: "1px solid #e2e8f0",
+            borderBottom: isExpanded ? "1px solid #e2e8f0" : "none",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
             flexWrap: "wrap",
             gap: "8px",
+            cursor: "pointer",
+            userSelect: "none",
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="#475569"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              style={{ transform: isExpanded ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s ease", flexShrink: 0 }}
+            >
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
             <h3 style={{ margin: 0, fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
               {embedded ? "HMRC payment schedule (next 18 months)" : "Upcoming HMRC payments"}
             </h3>
@@ -901,14 +1005,29 @@ export default function VATView({
               </span>
             )}
           </div>
-          <span style={{ fontSize: "11.5px", color: "#64748b", fontWeight: 500 }}>
-            {schedule.length === 0
-              ? "No upcoming payments"
-              : `${schedule.length} ${schedule.length === 1 ? "payment" : "payments"} due`}
-          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <span style={{ fontSize: "11.5px", color: "#64748b", fontWeight: 500, fontVariantNumeric: "tabular-nums" }}>
+              {schedule.length === 0
+                ? "No upcoming payments"
+                : `${schedule.length} ${schedule.length === 1 ? "payment" : "payments"} due${!isExpanded ? ` · ${formatMoney(totalNumeric)}${hasTbc ? " + TBC" : ""}` : ""}`}
+            </span>
+            <span
+              style={{
+                fontSize: "11px",
+                fontWeight: 600,
+                padding: "2px 9px",
+                borderRadius: "999px",
+                background: "#eff6ff",
+                color: "#0047AB",
+                border: "1px solid #bfdbfe",
+              }}
+            >
+              {isExpanded ? "Hide" : "Show"}
+            </span>
+          </div>
         </div>
 
-        {schedule.length === 0 ? (
+        {isExpanded && (schedule.length === 0 ? (
           <div style={{ padding: "16px 14px", fontSize: "12.5px", color: "#64748b" }}>
             No upcoming VAT or corporation tax payments due in the next 18 months.
           </div>
@@ -1112,7 +1231,7 @@ export default function VATView({
               </div>
             </div>
           </>
-        )}
+        ))}
       </div>
     );
 
@@ -1163,6 +1282,9 @@ export default function VATView({
     const hasInitialPeriod = allBills.some((b) => Boolean(b.isInitialSlot || b.isYear0));
     const outOfSyncBills = allBills.filter((b) => b.syncStatus === "out_of_sync");
     const overriddenBills = allBills.filter((b) => b.syncStatus === "reconciled_override");
+    const isExpanded = isVat ? showVatBillsSection : showCorpTaxBillsSection;
+    const toggleExpanded = () =>
+      isVat ? setShowVatBillsSection((prev) => !prev) : setShowCorpTaxBillsSection((prev) => !prev);
 
     return (
       <div
@@ -1176,18 +1298,43 @@ export default function VATView({
         }}
       >
         <div
+          role="button"
+          tabIndex={0}
+          aria-expanded={isExpanded}
+          onClick={toggleExpanded}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              toggleExpanded();
+            }
+          }}
           style={{
             padding: "11px 16px",
             background: "#f8fafc",
-            borderBottom: "1px solid #e2e8f0",
+            borderBottom: isExpanded ? "1px solid #e2e8f0" : "none",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
             flexWrap: "wrap",
             gap: "10px",
+            cursor: "pointer",
+            userSelect: "none",
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="#475569"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              style={{ transform: isExpanded ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s ease", flexShrink: 0 }}
+            >
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
             <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
               {isVat ? "VAT bills & payment schedule" : "Corporation tax bills & payment schedule"}
             </h3>
@@ -1203,6 +1350,34 @@ export default function VATView({
             >
               {confirmedCount} confirmed
             </span>
+            {!isExpanded && unconfirmedInitialBills.length > 0 && !isTransfers && (
+              <span
+                style={{
+                  fontSize: "11px",
+                  fontWeight: 700,
+                  padding: "2px 8px",
+                  borderRadius: "12px",
+                  background: "#fef3c7",
+                  color: "#92400e",
+                }}
+              >
+                {unconfirmedInitialBills.length} to confirm
+              </span>
+            )}
+            {!isExpanded && outOfSyncBills.length > 0 && (
+              <span
+                style={{
+                  fontSize: "11px",
+                  fontWeight: 700,
+                  padding: "2px 8px",
+                  borderRadius: "12px",
+                  background: "#fee2e2",
+                  color: "#b91c1c",
+                }}
+              >
+                {outOfSyncBills.length} out of sync
+              </span>
+            )}
             {isTransfers && (
               <span
                 style={{
@@ -1221,10 +1396,13 @@ export default function VATView({
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            {!isTransfers && canEditCorpTax && hasInitialPeriod && (
+            {isExpanded && !isTransfers && canEditCorpTax && hasInitialPeriod && (
               <button
                 type="button"
-                onClick={() => setShowInitialTaxModal(true)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowInitialTaxModal(true);
+                }}
                 style={{
                   padding: "4px 10px",
                   borderRadius: "6px",
@@ -1239,11 +1417,14 @@ export default function VATView({
                 Initial tax estimates
               </button>
             )}
-            {outOfSyncBills.length > 0 && canEditCorpTax && schemaReady && (
+            {isExpanded && outOfSyncBills.length > 0 && canEditCorpTax && schemaReady && (
               <button
                 type="button"
                 disabled={reapplyingType === taxType}
-                onClick={() => handleReapplyTaxBills(taxType)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleReapplyTaxBills(taxType);
+                }}
                 style={{
                   padding: "4px 10px",
                   borderRadius: "6px",
@@ -1258,10 +1439,13 @@ export default function VATView({
                 {reapplyingType === taxType ? "Re-applying..." : "Re-apply to cash"}
               </button>
             )}
-            {isVat && allBills.length > 0 && (
+            {isExpanded && isVat && allBills.length > 0 && (
               <button
                 type="button"
-                onClick={() => setShowAllVatBillFys((prev) => !prev)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowAllVatBillFys((prev) => !prev);
+                }}
                 style={{
                   padding: "4px 10px",
                   borderRadius: "6px",
@@ -1276,9 +1460,24 @@ export default function VATView({
                 {showAllVatBillFys ? "Show current financial year only" : "Show all periods"}
               </button>
             )}
+            <span
+              style={{
+                fontSize: "11px",
+                fontWeight: 600,
+                padding: "2px 9px",
+                borderRadius: "999px",
+                background: "#eff6ff",
+                color: "#0047AB",
+                border: "1px solid #bfdbfe",
+              }}
+            >
+              {isExpanded ? "Hide" : "Show"}
+            </span>
           </div>
         </div>
 
+        {isExpanded && (
+          <>
         {!schemaReady && isSysAdmin && (
           <div style={{ padding: "10px 16px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "12px", color: "#92400e" }}>
             Migration 0044 (`pulse_tax_bills`) is not yet applied in the database. Apply migration 0044 before saving actual bills.
@@ -1527,6 +1726,8 @@ export default function VATView({
             </tbody>
           </table>
         </div>
+          </>
+        )}
       </div>
     );
   };
@@ -1655,6 +1856,10 @@ export default function VATView({
       canManageTaxes,
       isAlternativeScheme: keyPrefix === "other",
     });
+    const isCollapsible = Boolean(canManageTaxes && keyPrefix === "primary" && section.key === "total");
+    const isExpanded = !isCollapsible || showVatTotalSection;
+    const totalRowObj = section.rows?.find((r) => r?.isTotalRow) || section.rows?.[section.rows.length - 1] || null;
+    const collapsedFyTotal = totalRowObj?.fyData?.[currentFy.id]?.total;
 
     return (
       <div
@@ -1670,22 +1875,75 @@ export default function VATView({
       >
         {/* Card section header */}
         <div
+          role={isCollapsible ? "button" : undefined}
+          tabIndex={isCollapsible ? 0 : undefined}
+          aria-expanded={isCollapsible ? isExpanded : undefined}
+          onClick={isCollapsible ? () => setShowVatTotalSection((prev) => !prev) : undefined}
+          onKeyDown={isCollapsible ? (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              setShowVatTotalSection((prev) => !prev);
+            }
+          } : undefined}
           style={{
             padding: "10px 16px",
-            background: "#ffffff",
-            borderBottom: "1px solid #e2e8f0",
+            background: isCollapsible ? "#f8fafc" : "#ffffff",
+            borderBottom: isExpanded ? "1px solid #e2e8f0" : "none",
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
             gap: "12px",
+            cursor: isCollapsible ? "pointer" : "default",
+            userSelect: isCollapsible ? "none" : "auto",
+            flexWrap: "wrap",
           }}
         >
-          <h3 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
-            {sectionTitle}
-          </h3>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {isCollapsible && (
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="#475569"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{ transform: isExpanded ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s ease", flexShrink: 0 }}
+              >
+                <polyline points="9 18 15 12 9 6" />
+              </svg>
+            )}
+            <h3 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
+              {sectionTitle}
+            </h3>
+          </div>
+          {isCollapsible && (
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              {!isExpanded && Number.isFinite(Number(collapsedFyTotal)) && (
+                <span style={{ fontSize: "11.5px", color: "#64748b", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+                  {currentFy.label} total: {formatMoney(Number(collapsedFyTotal))}
+                </span>
+              )}
+              <span
+                style={{
+                  fontSize: "11px",
+                  fontWeight: 600,
+                  padding: "2px 9px",
+                  borderRadius: "999px",
+                  background: "#eff6ff",
+                  color: "#0047AB",
+                  border: "1px solid #bfdbfe",
+                }}
+              >
+                {isExpanded ? "Hide" : "Show"}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Responsive monthly matrix table */}
+        {isExpanded && (
         <div style={{ overflowX: "auto" }}>
           <table
             data-sum-currency={currencySymbol}
@@ -1928,6 +2186,7 @@ export default function VATView({
             </tbody>
           </table>
         </div>
+        )}
       </div>
     );
   };
@@ -3290,6 +3549,148 @@ export default function VATView({
                     ? "#c2410c"
                     : "#b91c1c";
 
+            const setAsidePopoverCfg = {
+              key: "kpi_set_aside",
+              title: "Set aside in tax accounts",
+              subtitle: pot?.asOfLabel ? `Balance bridge since ${pot.asOfLabel}` : "Effective tax reserve balance",
+              lines: [
+                ...(accounts.length > 0
+                  ? accounts.map((acc) => ({
+                      label: `${acc.name}${pot?.asOfLabel ? ` (${pot.asOfLabel} close)` : ""}`,
+                      amount: acc.hasSavedBalance && acc.balance !== null ? Number(acc.balance) : 0,
+                      isInfo: !acc.hasSavedBalance,
+                      displayText: acc.hasSavedBalance && acc.balance !== null ? undefined : "Not recorded",
+                    }))
+                  : [{ label: pot?.asOfLabel ? `${pot.asOfLabel} closing balance` : "Closing balance", amount: closingReserveCash }]),
+                ...transferItems.map((it) => {
+                  const isPending = Boolean(it.isPendingTransfer || it.source === "pending");
+                  return {
+                    label: isPending
+                      ? `Pending transfer (${it.reference || "to be made"})`
+                      : `${it.transferDate ? formatUkFullDate(it.transferDate) : it.transferYm} (${sourceBadgeLabel_(it)})`,
+                    amount: Number(it.amount) || 0,
+                    signedPrefix: "+",
+                  };
+                }),
+                ...(paidAfterAsOfOutflow > 0.005
+                  ? [{
+                      label: pot?.asOfLabel ? `Tax bills paid since ${pot.asOfLabel}` : "Tax bills paid since close",
+                      amount: -paidAfterAsOfOutflow,
+                    }]
+                  : []),
+              ],
+              totalLabel: "Effective tax pot",
+              totalAmount: hasEffectiveReserve ? taxReserveCash : null,
+            };
+
+            const accruedKpiPopoverCfg = {
+              key: "kpi_accrued_total",
+              title: "Accrued unpaid tax liability",
+              subtitle: pot?.asOfLabel ? `Unpaid VAT & corporation tax as of ${pot.asOfLabel}` : "Unpaid VAT & corporation tax",
+              lines: accruedItems.length > 0
+                ? accruedItems.map((it) => ({
+                    label: `${it.taxType === "vat" ? "VAT" : "Corp tax"} · ${it.periodLabel}`,
+                    amount: Number(it.accruedAmount) || 0,
+                  }))
+                : [{ label: "No unpaid tax accrued", amount: 0 }],
+              totalLabel: "Total accrued unpaid tax",
+              totalAmount: accruedTotal,
+            };
+
+            const fundingPopoverCfg = {
+              key: "kpi_funding_status",
+              title: "Funding status",
+              subtitle: "Effective tax pot vs. accrued unpaid tax",
+              lines: [
+                { label: "Effective tax pot", amount: hasEffectiveReserve ? taxReserveCash : 0 },
+                { label: "Accrued unpaid tax liability", amount: -accruedTotal },
+                {
+                  label: diff < -0.005 ? "Shortfall" : diff > 0.005 ? "Excess" : "Difference",
+                  amount: diff,
+                  signedPrefix: diff > 0.005 ? "+" : "",
+                },
+              ],
+              note: "Green when > 90% funded, orange when > 75% funded, red when 75% or below.",
+              totalLabel: "Coverage",
+              totalDisplayText:
+                status === "awaiting"
+                  ? "Awaiting balance"
+                  : status === "clear"
+                    ? "100% funded"
+                    : `${coverPct}% funded`,
+            };
+
+            const nextTransferPopoverCfg = nextTransfer?.hasData
+              ? {
+                  key: "kpi_next_transfer",
+                  title: "Next month's forecast transfer",
+                  subtitle: nextTransfer.sourceMonthLabel
+                    ? `${nextTransfer.targetMonthLabel || "Next month"} transfer (for ${nextTransfer.sourceMonthLabel})`
+                    : `${nextTransfer.targetMonthLabel || "Next month"} forecast`,
+                  lines: [
+                    { label: "VAT", amount: Number(nextTransfer.vatAmount) || 0 },
+                    { label: "Corporation tax", amount: Number(nextTransfer.corpTaxAmount) || 0 },
+                    ...(Math.abs(Number(nextTransfer.rebalanceAmount) || 0) >= 0.005
+                      ? [{
+                          label: "Scheduled rebalance adjustment",
+                          amount: Number(nextTransfer.rebalanceAmount) || 0,
+                          signedPrefix: Number(nextTransfer.rebalanceAmount) > 0 ? "+" : "",
+                        }]
+                      : []),
+                  ],
+                  note: "Forward-looking estimate only. Not included in Effective tax pot or Funding status.",
+                  totalLabel: "Total forecast transfer",
+                  totalAmount: Number(nextTransfer.totalAmount) || 0,
+                }
+              : null;
+
+            const makeAccruedRowPopoverCfg = (it) => {
+              const rawLines = Array.isArray(it.breakdownLines) && it.breakdownLines.length > 0
+                ? it.breakdownLines
+                : [{ label: it.basisLabel || it.periodLabel, amount: Number(it.accruedAmount) || 0 }];
+              return {
+                key: `accrued_${it.taxType}_${it.periodKey}`,
+                title: `${it.taxType === "vat" ? "VAT" : "Corporation tax"} · ${it.periodLabel}`,
+                subtitle: `${it.dueLabel ? `Due ${it.dueLabel} · ` : ""}${it.basisLabel || "Breakdown"}`,
+                lines: rawLines,
+                note: it.breakdownNote || "",
+                totalLabel: "Amount needed",
+                totalAmount: Number(it.accruedAmount) || 0,
+              };
+            };
+
+            const totalAccruedPopoverCfg = {
+              key: "accrued_table_total",
+              title: "Total accrued unpaid tax",
+              subtitle: pot?.asOfLabel ? `Combined unpaid total as of ${pot.asOfLabel}` : "Combined unpaid tax",
+              lines: [
+                { label: "VAT accrued unpaid", amount: accruedVat },
+                { label: "Corporation tax accrued unpaid", amount: accruedCt },
+              ],
+              totalLabel: "Total accrued unpaid tax",
+              totalAmount: accruedTotal,
+            };
+
+            const bindPopover = (cfg) =>
+              cfg
+                ? {
+                    "data-tax-popover-trigger": "true",
+                    tabIndex: 0,
+                    onMouseEnter: (e) => openTaxBreakdownPopover(e.currentTarget, cfg, { pin: false }),
+                    onMouseLeave: scheduleTaxPopoverClose,
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      openTaxBreakdownPopover(e.currentTarget, cfg, { pin: true });
+                    },
+                    onKeyDown: (e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        openTaxBreakdownPopover(e.currentTarget, cfg, { pin: true });
+                      }
+                    },
+                  }
+                : {};
+
             return (
               <div style={{ marginTop: "24px", paddingTop: "22px", borderTop: "1px solid #e2e8f0" }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", marginBottom: "14px", flexWrap: "wrap" }}>
@@ -3302,9 +3703,15 @@ export default function VATView({
 
                 {/* Summary KPI strip */}
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px", marginBottom: "14px" }}>
-                  <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "12px 14px" }}>
-                    <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", marginBottom: "4px" }}>
-                      Set aside in tax accounts
+                  <div
+                    {...bindPopover(setAsidePopoverCfg)}
+                    style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "12px 14px", cursor: "help" }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", marginBottom: "4px" }}>
+                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                        Set aside in tax accounts
+                      </span>
+                      <span style={{ fontSize: "11px", color: "#94a3b8", lineHeight: 1 }} aria-hidden="true">ⓘ</span>
                     </div>
                     <div style={{ fontSize: "1.25rem", fontWeight: 800, color: hasEffectiveReserve ? "#0f172a" : "#94a3b8", fontVariantNumeric: "tabular-nums" }}>
                       {hasEffectiveReserve ? formatMoney(taxReserveCash) : "Not yet recorded"}
@@ -3323,9 +3730,15 @@ export default function VATView({
                     </div>
                   </div>
 
-                  <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "12px 14px" }}>
-                    <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", marginBottom: "4px" }}>
-                      Accrued unpaid tax liability
+                  <div
+                    {...bindPopover(accruedKpiPopoverCfg)}
+                    style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "12px 14px", cursor: "help" }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", marginBottom: "4px" }}>
+                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                        Accrued unpaid tax liability
+                      </span>
+                      <span style={{ fontSize: "11px", color: "#94a3b8", lineHeight: 1 }} aria-hidden="true">ⓘ</span>
                     </div>
                     <div style={{ fontSize: "1.25rem", fontWeight: 800, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
                       {adequacy ? formatMoney(accruedTotal) : "—"}
@@ -3335,9 +3748,15 @@ export default function VATView({
                     </div>
                   </div>
 
-                  <div style={{ background: statusBg, border: `1px solid ${statusBorder}`, borderRadius: "10px", padding: "12px 14px" }}>
-                    <div style={{ fontSize: "12px", fontWeight: 700, color: statusText, marginBottom: "4px" }}>
-                      Funding status
+                  <div
+                    {...bindPopover(fundingPopoverCfg)}
+                    style={{ background: statusBg, border: `1px solid ${statusBorder}`, borderRadius: "10px", padding: "12px 14px", cursor: "help" }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", marginBottom: "4px" }}>
+                      <span style={{ fontSize: "12px", fontWeight: 700, color: statusText }}>
+                        Funding status
+                      </span>
+                      <span style={{ fontSize: "11px", color: statusText, opacity: 0.7, lineHeight: 1 }} aria-hidden="true">ⓘ</span>
                     </div>
                     <div style={{ fontSize: "1.25rem", fontWeight: 800, color: statusText, fontVariantNumeric: "tabular-nums" }}>
                       {status === "awaiting"
@@ -3361,7 +3780,16 @@ export default function VATView({
                     </div>
                   </div>
 
-                  <div style={{ background: "#f8fbff", border: "1px solid #bfdbfe", borderRadius: "10px", padding: "12px 14px" }}>
+                  <div
+                    {...bindPopover(nextTransferPopoverCfg)}
+                    style={{
+                      background: "#f8fbff",
+                      border: "1px solid #bfdbfe",
+                      borderRadius: "10px",
+                      padding: "12px 14px",
+                      cursor: nextTransferPopoverCfg ? "help" : "default",
+                    }}
+                  >
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", flexWrap: "wrap", marginBottom: "4px" }}>
                       <span style={{ fontSize: "12px", fontWeight: 700, color: "#1e3a8a" }}>
                         Next month&apos;s forecast transfer
@@ -3397,6 +3825,9 @@ export default function VATView({
                         >
                           Forecast
                         </span>
+                        {nextTransferPopoverCfg && (
+                          <span style={{ fontSize: "11px", color: "#64748b", lineHeight: 1 }} aria-hidden="true">ⓘ</span>
+                        )}
                       </span>
                     </div>
                     <div style={{ fontSize: "1.25rem", fontWeight: 800, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
@@ -3858,8 +4289,26 @@ export default function VATView({
 
                   {/* Right: Accrued unpaid tax breakdown */}
                   <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", overflow: "hidden", boxShadow: "0 1px 3px rgba(0,0,0,0.06)" }}>
-                    <div style={{ padding: "10px 14px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
-                      Accrued unpaid tax breakdown
+                    <div
+                      style={{
+                        padding: "10px 14px",
+                        background: "#f8fafc",
+                        borderBottom: "1px solid #e2e8f0",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "8px",
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                        Accrued unpaid tax breakdown
+                      </span>
+                      {accruedItems.length > 0 && (
+                        <span style={{ fontSize: "11px", color: "#64748b" }}>
+                          Hover or click amounts for breakdown
+                        </span>
+                      )}
                     </div>
                     {accruedItems.length === 0 ? (
                       <div style={{ padding: "16px 14px", fontSize: "12.5px", color: "#64748b" }}>
@@ -3905,7 +4354,16 @@ export default function VATView({
                                     {it.basisLabel}
                                   </td>
                                   <td style={{ padding: "7px 12px", textAlign: "right", fontWeight: 600, fontVariantNumeric: "tabular-nums", color: "#0f172a", whiteSpace: "nowrap" }}>
-                                    {formatMoney(it.accruedAmount)}
+                                    <span
+                                      {...bindPopover(makeAccruedRowPopoverCfg(it))}
+                                      style={{
+                                        cursor: "help",
+                                        borderBottom: "1px dotted #94a3b8",
+                                        paddingBottom: "1px",
+                                      }}
+                                    >
+                                      {formatMoney(it.accruedAmount)}
+                                    </span>
                                   </td>
                                 </tr>
                               ))}
@@ -3914,7 +4372,16 @@ export default function VATView({
                                   Total accrued unpaid tax
                                 </td>
                                 <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums", color: "#0047AB", whiteSpace: "nowrap" }}>
-                                  {formatMoney(accruedTotal)}
+                                  <span
+                                    {...bindPopover(totalAccruedPopoverCfg)}
+                                    style={{
+                                      cursor: "help",
+                                      borderBottom: "1px dotted #0047AB",
+                                      paddingBottom: "1px",
+                                    }}
+                                  >
+                                    {formatMoney(accruedTotal)}
+                                  </span>
                                 </td>
                               </tr>
                             </tbody>
@@ -3951,7 +4418,16 @@ export default function VATView({
                                   </span>
                                   <span style={{ fontWeight: 600, color: "#0f172a" }}>{it.periodLabel}</span>
                                 </div>
-                                <span style={{ fontWeight: 700, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
+                                <span
+                                  {...bindPopover(makeAccruedRowPopoverCfg(it))}
+                                  style={{
+                                    fontWeight: 700,
+                                    color: "#0047AB",
+                                    fontVariantNumeric: "tabular-nums",
+                                    cursor: "help",
+                                    borderBottom: "1px dotted #0047AB",
+                                  }}
+                                >
                                   {formatMoney(it.accruedAmount)}
                                 </span>
                               </div>
@@ -3975,7 +4451,15 @@ export default function VATView({
                             }}
                           >
                             <span style={{ color: "#0f172a" }}>Total accrued unpaid tax</span>
-                            <span style={{ color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
+                            <span
+                              {...bindPopover(totalAccruedPopoverCfg)}
+                              style={{
+                                color: "#0047AB",
+                                fontVariantNumeric: "tabular-nums",
+                                cursor: "help",
+                                borderBottom: "1px dotted #0047AB",
+                              }}
+                            >
                               {formatMoney(accruedTotal)}
                             </span>
                           </div>
@@ -4007,6 +4491,154 @@ export default function VATView({
         disableJobLinks
         onClose={() => setActivePopover(null)}
       />
+
+      {taxHoverPopover && typeof document !== "undefined" && createPortal(
+        (() => {
+          const popWidth = Math.min(340, Math.max(240, window.innerWidth - 24));
+          const r = taxHoverPopover.rect || { top: 0, bottom: 0, left: 0, width: 0 };
+          const pad = 12;
+          const spaceBelow = window.innerHeight - r.bottom - pad;
+          const spaceAbove = r.top - pad;
+          const openAbove = spaceBelow < 220 && spaceAbove > spaceBelow;
+          let left = r.left + r.width / 2 - popWidth / 2;
+          if (left < pad) left = pad;
+          if (left + popWidth > window.innerWidth - pad) left = Math.max(pad, window.innerWidth - popWidth - pad);
+          const posStyle = openAbove
+            ? { bottom: `${Math.max(pad, window.innerHeight - r.top + 8)}px`, left: `${left}px` }
+            : { top: `${Math.max(pad, r.bottom + 8)}px`, left: `${left}px` };
+
+          return (
+            <div
+              ref={taxPopoverRef}
+              role="tooltip"
+              onMouseEnter={cancelTaxPopoverClose}
+              onMouseLeave={scheduleTaxPopoverClose}
+              style={{
+                position: "fixed",
+                ...posStyle,
+                width: `${popWidth}px`,
+                zIndex: 10050,
+                background: "#ffffff",
+                border: "1px solid #cbd5e1",
+                borderRadius: "10px",
+                boxShadow: "0 12px 30px rgba(15, 23, 42, 0.16)",
+                overflow: "hidden",
+                fontFamily: "var(--font-pulse-sans)",
+              }}
+            >
+              <div
+                style={{
+                  padding: "9px 12px",
+                  background: "#f8fafc",
+                  borderBottom: "1px solid #e2e8f0",
+                  display: "flex",
+                  alignItems: "flex-start",
+                  justifyContent: "space-between",
+                  gap: "8px",
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: "12px", fontWeight: 700, color: "#0f172a" }}>
+                    {taxHoverPopover.title}
+                  </div>
+                  {taxHoverPopover.subtitle && (
+                    <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
+                      {taxHoverPopover.subtitle}
+                    </div>
+                  )}
+                </div>
+                {taxHoverPopover.pinned && (
+                  <button
+                    type="button"
+                    aria-label="Close breakdown"
+                    onClick={() => setTaxHoverPopover(null)}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      color: "#64748b",
+                      cursor: "pointer",
+                      fontSize: "14px",
+                      lineHeight: 1,
+                      padding: "0 2px",
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+
+              <div style={{ maxHeight: "220px", overflowY: "auto", padding: "6px 12px" }}>
+                {(taxHoverPopover.lines || []).map((line, idx) => {
+                  const hasAmt = line.displayText === undefined && Number.isFinite(Number(line.amount));
+                  const amtNum = hasAmt ? Number(line.amount) : 0;
+                  const formatted = hasAmt
+                    ? `${line.signedPrefix || ""}${formatMoney(amtNum)}`
+                    : line.displayText || "—";
+                  return (
+                    <div
+                      key={`${line.label}_${idx}`}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "baseline",
+                        gap: "12px",
+                        padding: "4px 0",
+                        borderBottom: idx < (taxHoverPopover.lines || []).length - 1 ? "1px solid #f1f5f9" : "none",
+                        fontSize: "11.5px",
+                      }}
+                    >
+                      <span style={{ color: line.isInfo ? "#64748b" : "#334155", fontStyle: line.isInfo ? "italic" : "normal" }}>
+                        {line.label}
+                      </span>
+                      <span
+                        style={{
+                          fontVariantNumeric: "tabular-nums",
+                          fontWeight: line.isInfo ? 500 : 600,
+                          color: line.isInfo ? "#64748b" : amtNum < -0.005 ? "#b91c1c" : "#0f172a",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {formatted}
+                      </span>
+                    </div>
+                  );
+                })}
+                {taxHoverPopover.note && (
+                  <div style={{ fontSize: "10.5px", color: "#64748b", paddingTop: "6px", lineHeight: 1.35 }}>
+                    {taxHoverPopover.note}
+                  </div>
+                )}
+              </div>
+
+              {(taxHoverPopover.totalLabel || taxHoverPopover.totalDisplayText) && (
+                <div
+                  style={{
+                    padding: "8px 12px",
+                    background: "#f8fafc",
+                    borderTop: "1px solid #cbd5e1",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "10px",
+                    fontSize: "12px",
+                    fontWeight: 700,
+                  }}
+                >
+                  <span style={{ color: "#0f172a" }}>{taxHoverPopover.totalLabel || "Total"}</span>
+                  <span style={{ color: "#0047AB", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                    {taxHoverPopover.totalDisplayText
+                      ? taxHoverPopover.totalDisplayText
+                      : taxHoverPopover.totalAmount === null || taxHoverPopover.totalAmount === undefined
+                        ? "—"
+                        : formatMoney(Number(taxHoverPopover.totalAmount))}
+                  </span>
+                </div>
+              )}
+            </div>
+          );
+        })(),
+        document.body
+      )}
 
       <FormulaOverrideConfirmModal
         isOpen={Boolean(formulaOverridePrompt)}

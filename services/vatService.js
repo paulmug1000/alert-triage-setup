@@ -445,6 +445,7 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         !(p.paymentSchedule || []).some((r) => /^(?:FY\s*[0-5]|Year\s*0)\b/i.test(String(r?.periodLabel || ""))) &&
         !(p.taxBills?.corpTaxBills || []).some((b) => /^(?:FY\s*[0-5]|Year\s*0)\b/i.test(String(b?.periodLabel || ""))) &&
         !(p.fyConfigs || []).some((f) => isInternalFySlotLabel(f?.label)) &&
+        (!p.isTransfersMode || !p.taxPotSummary?.adequacy || p.taxPotSummary.adequacy.adequacySchemaVersion === 2) &&
         Array.isArray(p.paymentSchedule) &&
         p.paymentScheduleHorizonMonths === 18 &&
         typeof p.showTaxesInPortal === "boolean"

@@ -14,6 +14,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { Resvg } from "@resvg/resvg-js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
+import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { getSlidesClient, getSheetsClient } from "./sheetsClient.js";
 import {
@@ -72,7 +73,7 @@ const MGMT_REP_YEAR_MONTH_BANDS = [
   { fyIndex: 3, startCol: 36, count: 12, totalCol: 49 },
 ];
 
-function buildStatementRawGrid_(rows, maxRows, maxCols, { year0 = false, statementKind = "dashboard" } = {}) {
+export function buildStatementRawGrid_(rows, maxRows, maxCols, { year0 = false, statementKind = "dashboard" } = {}) {
   const grid = Array.from({ length: maxRows }, () => []);
   for (const r of rows || []) {
     const rowIdx = Number(r?.row_index);
@@ -80,43 +81,46 @@ function buildStatementRawGrid_(rows, maxRows, maxCols, { year0 = false, stateme
     const r0 = rowIdx - 1;
     const rawArr = Array.isArray(r.raw_row) ? r.raw_row : [];
     const out = rawArr.slice(0, maxCols).map((v) => (v === undefined || v === null ? "" : v));
-    const setIfBlank = (c, v) => {
+    const isHeaderRow = rowIdx <= 3;
+    const setTyped = (c, v) => {
       if (c >= maxCols || v === undefined || v === null || v === "") return;
       while (out.length <= c) out.push("");
-      if (out[c] === "" || out[c] === null || out[c] === undefined) out[c] = v;
+      if (isHeaderRow && out[c] !== "" && out[c] !== null && out[c] !== undefined) return;
+      if (Number(v) === 0 && out[c] !== "" && out[c] !== null && out[c] !== undefined && Number.isNaN(Number(out[c]))) return;
+      out[c] = v;
     };
-    setIfBlank(0, r.line_label);
+    setTyped(0, r.line_label);
     if (year0) {
       if (Array.isArray(r.fy0_months)) {
-        for (let m = 0; m < 12; m++) setIfBlank(6 + m, r.fy0_months[m]);
+        for (let m = 0; m < 12; m++) setTyped(6 + m, r.fy0_months[m]);
       }
-      setIfBlank(19, r.fy0_total);
+      setTyped(19, r.fy0_total);
     } else if (statementKind === "cash") {
       if (Array.isArray(r.fy1_months)) {
-        for (let m = 0; m < 12; m++) setIfBlank(1 + m, r.fy1_months[m]);
+        for (let m = 0; m < 12; m++) setTyped(1 + m, r.fy1_months[m]);
       }
-      setIfBlank(13, r.fy1_total);
+      setTyped(13, r.fy1_total);
       if (Array.isArray(r.fy2_months)) {
-        for (let m = 0; m < 12; m++) setIfBlank(14 + m, r.fy2_months[m]);
+        for (let m = 0; m < 12; m++) setTyped(14 + m, r.fy2_months[m]);
       }
-      setIfBlank(26, r.fy2_total);
+      setTyped(26, r.fy2_total);
       if (Array.isArray(r.fy3_months)) {
-        for (let m = 0; m < 12; m++) setIfBlank(27 + m, r.fy3_months[m]);
+        for (let m = 0; m < 12; m++) setTyped(27 + m, r.fy3_months[m]);
       }
-      setIfBlank(39, r.fy3_total);
+      setTyped(39, r.fy3_total);
     } else {
       if (Array.isArray(r.fy1_months)) {
-        for (let m = 0; m < 12; m++) setIfBlank(6 + m, r.fy1_months[m]);
+        for (let m = 0; m < 12; m++) setTyped(6 + m, r.fy1_months[m]);
       }
-      setIfBlank(19, r.fy1_total);
+      setTyped(19, r.fy1_total);
       if (Array.isArray(r.fy2_months)) {
-        for (let m = 0; m < 12; m++) setIfBlank(21 + m, r.fy2_months[m]);
+        for (let m = 0; m < 12; m++) setTyped(21 + m, r.fy2_months[m]);
       }
-      setIfBlank(34, r.fy2_total);
+      setTyped(34, r.fy2_total);
       if (Array.isArray(r.fy3_months)) {
-        for (let m = 0; m < 12; m++) setIfBlank(36 + m, r.fy3_months[m]);
+        for (let m = 0; m < 12; m++) setTyped(36 + m, r.fy3_months[m]);
       }
-      setIfBlank(49, r.fy3_total);
+      setTyped(49, r.fy3_total);
     }
     grid[r0] = out;
   }
@@ -894,6 +898,16 @@ export async function computeNativeMgmtRepForClient({
   let relJobsBundle = null;
   let relTki = null;
   let relSheetFyStart = "";
+  const outOverflowExpenseRows1 = [];
+  const budOverflowExpenseRows1 = [];
+  const mgmtRepEntities = {
+    overheadTableRows: [],
+    monthActiveClients: [],
+    ytdActiveClients: [],
+    bookingsByLeadSource: [],
+    pipelineByLeadSource: [],
+    staffUtilisationRows: [],
+  };
 
   if (useRelational && ctx?.clientId) {
     const [
@@ -958,7 +972,7 @@ export async function computeNativeMgmtRepForClient({
       fetchAllMgmtRepPages_((from, to) =>
         sb
           .from("pulse_outgoing_items")
-          .select("sheet_row_num, name, vat_applicable, invoice_timing, payment_timing, delivery_pct, monthly_amounts, monthly_ym_amounts, fy_totals, raw_scalars")
+          .select("sheet_row_num, section, name, vat_applicable, invoice_timing, payment_timing, delivery_pct, monthly_amounts, monthly_ym_amounts, fy_totals, raw_scalars")
           .eq("client_id", ctx.clientId)
           .order("sheet_row_num", { ascending: true })
           .range(from, to)
@@ -1069,6 +1083,7 @@ export async function computeNativeMgmtRepForClient({
       dividend: [117, 118],
       expense: [125, 222],
     };
+    let nextOutOverflowR0 = 320;
     for (const it of outUnpinned) {
       const sec = String(it?.section || "expense").trim().toLowerCase();
       const isDep = sec === "expense" && /^depreciation\s+expense$/i.test(String(it?.name || "").trim());
@@ -1085,13 +1100,17 @@ export async function computeNativeMgmtRepForClient({
         }
         if (slot === -1 && sec === "expense" && !outOccupied.has(223)) slot = 223;
       }
-      if (slot !== -1) {
-        outOccupied.add(slot);
-        outPlaced.push({ it, r0: slot });
+      if (slot === -1) {
+        slot = nextOutOverflowR0++;
+        if (sec === "expense") outOverflowExpenseRows1.push(slot + 1);
       }
+      outOccupied.add(slot);
+      while (rawOut.length <= slot) rawOut.push([]);
+      outPlaced.push({ it, r0: slot });
     }
     for (const { it, r0 } of outPlaced) {
-      if (r0 < 0 || r0 >= 235) continue;
+      if (r0 < 0) continue;
+      while (rawOut.length <= r0) rawOut.push([]);
       const rs = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
       const semM = it.monthly_ym_amounts && Object.keys(it.monthly_ym_amounts).length > 0 && ymLookups?.Outgoings?.ymToCol
         ? layoutMod.convertYmMapToColMap(it.monthly_ym_amounts, ymLookups.Outgoings.ymToCol)
@@ -1099,7 +1118,15 @@ export async function computeNativeMgmtRepForClient({
       const mergedM = { ...(it.monthly_amounts || {}), ...(semM || {}) };
       const scalarFallback = { 0: it.name || "", 1: it.vat_applicable || "", 2: it.invoice_timing || "", 3: it.payment_timing || "", 4: it.delivery_pct ?? "" };
       for (let c = 0; c <= 5; c++) {
-        const v = Object.prototype.hasOwnProperty.call(rs, String(c)) ? rs[String(c)] : scalarFallback[c];
+        const hasRawKey = Object.prototype.hasOwnProperty.call(rs, String(c));
+        const v = c <= 4
+          ? pickTypedOverRawValue({
+              typedVal: scalarFallback[c],
+              rawVal: rs[String(c)],
+              hasRaw: hasRawKey,
+              suppressZeroWithoutRaw: c === 4,
+            })
+          : (hasRawKey ? rs[String(c)] : "");
         if (v !== undefined && v !== null && v !== "") {
           while (rawOut[r0].length <= c) rawOut[r0].push("");
           rawOut[r0][c] = v;
@@ -1166,6 +1193,7 @@ export async function computeNativeMgmtRepForClient({
       expenses: [148, 250],
       expense: [148, 250],
     };
+    let nextBudOverflowR0 = 330;
     for (const { it, isPerFyIt, fyIdx } of budUnpinned) {
       const sec = String(it?.section || "expenses").trim().toLowerCase();
       const [rMin, rMax] = budSecRanges[sec] || [148, 250];
@@ -1177,13 +1205,17 @@ export async function computeNativeMgmtRepForClient({
           break;
         }
       }
-      if (slot !== -1) {
-        occSet.add(slot);
-        budPlaced.push({ it, r0: slot, isPerFyIt, fyIdx });
+      if (slot === -1) {
+        slot = nextBudOverflowR0++;
+        if (sec === "expense" || sec === "expenses") budOverflowExpenseRows1.push(slot + 1);
       }
+      occSet.add(slot);
+      while (rawBud.length <= slot) rawBud.push([]);
+      budPlaced.push({ it, r0: slot, isPerFyIt, fyIdx });
     }
     for (const { it, r0, isPerFyIt, fyIdx } of budPlaced) {
-      if (r0 < 0 || r0 >= 325) continue;
+      if (r0 < 0) continue;
+      while (rawBud.length <= r0) rawBud.push([]);
       const metaCols = isPerFyIt ? budMod.getBudgetFyMetaCols(fyIdx, true) : budMod.getBudgetFyMetaCols(0, false);
       const rs = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
       const semM = it.monthly_ym_values && Object.keys(it.monthly_ym_values).length > 0 && ymLookups?.Budget?.ymToCol
@@ -1198,7 +1230,14 @@ export async function computeNativeMgmtRepForClient({
         4: it.delivery_pct ?? "",
       };
       for (let c = 0; c <= 4; c++) {
-        const v = Object.prototype.hasOwnProperty.call(rs, String(c)) ? rs[String(c)] : scalarFallback[c];
+        const hasRawKey = Object.prototype.hasOwnProperty.call(rs, String(c));
+        const v = pickTypedOverRawValue({
+          typedVal: scalarFallback[c],
+          rawVal: rs[String(c)],
+          hasRaw: hasRawKey,
+          isDateCol: c === 2 || c === 3,
+          suppressZeroWithoutRaw: c === 1 || c === 4,
+        });
         const targetC =
           c === 0
             ? metaCols.nameCol
@@ -1248,10 +1287,10 @@ export async function computeNativeMgmtRepForClient({
 
     dashGrid = sliceAndFormatMgmtRepGrid_(rawDash, "Dashboard", 150, 67, { formatted: true, notesGrid: dashNotes });
     dashUnfmt = sliceAndFormatMgmtRepGrid_(rawDash, "Dashboard", 150, 67, { formatted: false });
-    budgetGrid = sliceAndFormatMgmtRepGrid_(rawBud, "Budget", 325, budPerFy ? 77 : 67, { formatted: true });
-    budgetUnfmt = sliceAndFormatMgmtRepGrid_(rawBud, "Budget", 325, budPerFy ? 77 : 67, { formatted: false });
-    outgoingsGrid = sliceAndFormatMgmtRepGrid_(rawOut, "Outgoings", 235, 55, { formatted: true });
-    outgoingsUnfmt = sliceAndFormatMgmtRepGrid_(rawOut, "Outgoings", 235, 55, { formatted: false });
+    budgetGrid = sliceAndFormatMgmtRepGrid_(rawBud, "Budget", Math.max(325, rawBud.length), budPerFy ? 77 : 67, { formatted: true });
+    budgetUnfmt = sliceAndFormatMgmtRepGrid_(rawBud, "Budget", Math.max(325, rawBud.length), budPerFy ? 77 : 67, { formatted: false });
+    outgoingsGrid = sliceAndFormatMgmtRepGrid_(rawOut, "Outgoings", Math.max(235, rawOut.length), 55, { formatted: true });
+    outgoingsUnfmt = sliceAndFormatMgmtRepGrid_(rawOut, "Outgoings", Math.max(235, rawOut.length), 55, { formatted: false });
     cashGrid = sliceAndFormatMgmtRepGrid_(rawCash, "Cash", 80, 71, { formatted: true, notesGrid: cashNotes });
     cashUnfmt = sliceAndFormatMgmtRepGrid_(rawCash, "Cash", 80, 71, { formatted: false });
 
@@ -2016,9 +2055,12 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
     setCell(371, 29, mHeader); // Col AC (29)
     for (let c = 1; c <= 5; c++) setCell(370, c, "");
 
-    // Build VLOOKUP map from Budget!A149:BO253 (first match per category, case-insensitive)
+    // Build VLOOKUP map from Budget!A149:BO253 (+ overflow unpinned expense rows)
     const budgetByCatLower = new Map();
-    for (let r1 = 149; r1 <= 253; r1++) {
+    const budScanRows = [];
+    for (let r1 = 149; r1 <= 253; r1++) budScanRows.push(r1);
+    for (const r1 of budOverflowExpenseRows1) budScanRows.push(r1);
+    for (const r1 of budScanRows) {
       const bCat = String(getCell(budgetGrid, r1, 1) || getCell(budgetUnfmt, r1, 1) || "").trim();
       if (!bCat) continue;
       const key = bCat.toLowerCase();
@@ -2027,9 +2069,13 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
       }
     }
 
-    // Compact Outgoings!A125:BC228 where LEN(Outgoings!A125:A228) > 0
+    // Compact Outgoings!A125:BC224 + overflow unpinned expenses + totals 225..228
     const filteredOutgoings = [];
-    for (let outR = 125; outR <= 228; outR++) {
+    const outScanRows = [];
+    for (let outR = 125; outR <= 224; outR++) outScanRows.push(outR);
+    for (const outR of outOverflowExpenseRows1) outScanRows.push(outR);
+    for (let outR = 225; outR <= 228; outR++) outScanRows.push(outR);
+    for (const outR of outScanRows) {
       const rawCat = String(getCell(outgoingsGrid, outR, 1) || "").trim();
       if (!rawCat) continue;
       filteredOutgoings.push({
@@ -2091,17 +2137,20 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
     const curOccByNorm = new Map();
 
     const maxOvhRows = 122; // MgmtRep rows 372..493
-    for (let i = 0; i < maxOvhRows; i++) {
+    const ovhLoopCount = Math.max(maxOvhRows, filteredOutgoings.length);
+    for (let i = 0; i < ovhLoopCount; i++) {
       const mgmtR = 372 + i;
       const entry = filteredOutgoings[i];
 
       if (!entry) {
-        setCell(mgmtR, 1, "");
-        setCell(mgmtR, 2, "");
-        setCell(mgmtR, 3, "");
-        setCell(mgmtR, 4, "");
-        setCell(mgmtR, 5, "");
-        setCell(mgmtR, 6, "FALSE");
+        if (i < maxOvhRows) {
+          setCell(mgmtR, 1, "");
+          setCell(mgmtR, 2, "");
+          setCell(mgmtR, 3, "");
+          setCell(mgmtR, 4, "");
+          setCell(mgmtR, 5, "");
+          setCell(mgmtR, 6, "FALSE");
+        }
         continue;
       }
 
@@ -2137,11 +2186,16 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
         rightPctStr = pct;
       }
 
-      setCell(mgmtR, 1, catName);
-      setCell(mgmtR, 2, formatCurrencyGBP(actVal));
-      setCell(mgmtR, 3, hasBudget ? formatCurrencyGBP(budVal) : "");
-      setCell(mgmtR, 4, formatCurrencyGBP(varGbp));
-      setCell(mgmtR, 5, leftPctStr);
+      const actFmtStr = formatCurrencyGBP(actVal);
+      const budFmtStr = hasBudget ? formatCurrencyGBP(budVal) : "";
+      const varFmtStr = formatCurrencyGBP(varGbp);
+      if (i < maxOvhRows) {
+        setCell(mgmtR, 1, catName);
+        setCell(mgmtR, 2, actFmtStr);
+        setCell(mgmtR, 3, budFmtStr);
+        setCell(mgmtR, 4, varFmtStr);
+        setCell(mgmtR, 5, leftPctStr);
+      }
 
       let isChecked = false;
       const defaultChecked = isDefaultOverheadRowChecked_({
@@ -2152,10 +2206,8 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
       });
       if (isTotalRow) {
         isChecked = false;
-        setCell(mgmtR, 6, "FALSE");
       } else if (overrideIsArray) {
         isChecked = overrideArraySet.has(anchorKey);
-        setCell(mgmtR, 6, isChecked ? "TRUE" : "FALSE");
       } else if (overrideIsMap) {
         if (overrideMapLower.has(anchorKey)) {
           isChecked = overrideMapLower.get(anchorKey);
@@ -2164,14 +2216,22 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
         } else {
           isChecked = isTemplateFallback ? defaultChecked : Boolean(prevCheckedByAnchor.get(anchorKey));
         }
-        setCell(mgmtR, 6, isChecked ? "TRUE" : "FALSE");
       } else if (hasSavedCheckedList) {
         isChecked = savedCheckedSet.has(anchorKey);
-        setCell(mgmtR, 6, isChecked ? "TRUE" : "FALSE");
       } else {
         isChecked = isTemplateFallback ? defaultChecked : Boolean(prevCheckedByAnchor.get(anchorKey));
+      }
+      if (i < maxOvhRows) {
         setCell(mgmtR, 6, isChecked ? "TRUE" : "FALSE");
       }
+      mgmtRepEntities.overheadTableRows.push([
+        catName,
+        actFmtStr,
+        budFmtStr,
+        varFmtStr,
+        leftPctStr,
+        isChecked ? "TRUE" : "FALSE",
+      ]);
 
       if (isChecked) {
         checkedActSum += actVal;
@@ -2804,6 +2864,12 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
     setCell(1446, 3, formatCurrencyGBP(mthProjTotal));
     setCell(1447, 3, formatCurrencyGBP(mthRetTotal));
 
+    mgmtRepEntities.monthActiveClients = monthActiveClients.map((c) => ({
+      name: c.name,
+      project: c.confProj[targetM],
+      retainer: c.confRet[targetM],
+      total: c.confProj[targetM] + c.confRet[targetM],
+    }));
     for (let i = 0; i < 201; i++) {
       const r1 = 1450 + i;
       if (i < monthActiveClients.length) {
@@ -2840,6 +2906,15 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
     setCell(1446, 9, formatCurrencyGBP(ytdProjTotal));
     setCell(1447, 9, formatCurrencyGBP(ytdRetTotal));
 
+    mgmtRepEntities.ytdActiveClients = ytdActiveClients.map((c) => {
+      let cpYtd = 0;
+      let crYtd = 0;
+      for (let m = 0; m <= targetM; m++) {
+        cpYtd += c.confProj[m];
+        crYtd += c.confRet[m];
+      }
+      return { name: c.name, project: cpYtd, retainer: crYtd, total: cpYtd + crYtd };
+    });
     for (let i = 0; i < 201; i++) {
       const r1 = 1450 + i;
       if (i < ytdActiveClients.length) {
@@ -2897,11 +2972,24 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
     const NO_LEAD_SOURCE_KEY = "__no_lead_source_captured__";
     const PROTOTYPE_LEAD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-    // Extract 41 lead sources from KeyInfo!G32:G72 (col 7, rows 32..72)
+    // Extract lead sources from typed relTki.lead_sources / standard_lead_sources (uncapped beyond 41), fallback to KeyInfo!G32:G72
     const rawSources = [];
-    for (let r1 = 32; r1 <= 72; r1++) {
-      const s = String(getCell(keyInfoGrid, r1, 7) || "").trim();
-      rawSources.push(s);
+    const typedLeadSources =
+      Array.isArray(relTki?.lead_sources) && relTki.lead_sources.length > 0
+        ? relTki.lead_sources
+        : Array.isArray(relTki?.standard_lead_sources) && relTki.standard_lead_sources.length > 0
+          ? relTki.standard_lead_sources
+          : null;
+    if (typedLeadSources) {
+      for (const s of typedLeadSources) {
+        rawSources.push(String(s || "").trim());
+      }
+      while (rawSources.length < 41) rawSources.push("");
+    } else {
+      for (let r1 = 32; r1 <= 72; r1++) {
+        const s = String(getCell(keyInfoGrid, r1, 7) || "").trim();
+        rawSources.push(s);
+      }
     }
 
     const configuredFullLower = new Set();
@@ -3033,16 +3121,29 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
       setCell(rawStartRow1, 14, "TOTAL");
       setCell(filter12HeaderRow1, 14, "TOTAL");
 
-      // 2. Populate raw 41 rows (placing "No lead source captured" in the last blank slot if > 0)
+      // 2. Populate raw 41 rows (placing "No lead source captured" in the last blank — or zero-total — slot if > 0)
       const rawTableRows = [...sourceRows];
       if (noLeadSourceRow.total12 > 0) {
-        for (let i = rawTableRows.length - 1; i >= 0; i--) {
+        let placedNoLead = false;
+        const capIdx = Math.min(40, rawTableRows.length - 1);
+        for (let i = capIdx; i >= 0; i--) {
           if (!rawTableRows[i]?.shortLabel) {
             rawTableRows[i] = noLeadSourceRow;
+            placedNoLead = true;
             break;
           }
         }
+        if (!placedNoLead) {
+          for (let i = capIdx; i >= 0; i--) {
+            if ((rawTableRows[i]?.total12 || 0) === 0) {
+              rawTableRows[i] = noLeadSourceRow;
+              break;
+            }
+          }
+        }
       }
+      if (rawStartRow1 === 1917) mgmtRepEntities.bookingsByLeadSource = allSourceRows;
+      else if (rawStartRow1 === 2223) mgmtRepEntities.pipelineByLeadSource = allSourceRows;
       for (let i = 0; i < 41; i++) {
         const r1 = rawStartRow1 + 1 + i;
         const sr = rawTableRows[i];
@@ -3278,12 +3379,16 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
         utilTargetAch: "",
       };
       const tcHasIncludeCol = hasTimeCompIncludeColumn_(timeCompGrid);
+      const maxTcR0 = Number.isInteger(timeCompGrid._maxStaffRow0)
+        ? Math.min(timeCompGrid._maxStaffRow0, timeCompGrid.length - 1)
+        : Math.min(61, timeCompGrid.length - 1);
       const empRows = [];
-      for (let r0 = 11; r0 < Math.min(timeCompGrid.length, 62); r0++) {
+      for (let r0 = 11; r0 <= maxTcR0; r0++) {
         if (!isTimeCompStaffRowIncluded_(timeCompGrid[r0], { hasIncludeColumn: tcHasIncludeCol })) continue;
         const emp = extractEmpRow(r0);
         if (emp) empRows.push(emp);
       }
+      mgmtRepEntities.staffUtilisationRows = empRows;
 
       const stack = [
         ...(empRows.length > 0 ? empRows : [{ name: "", billable: "", totalLogged: "", actualWorking: "", missingHrs: "", utilPct: "", utilTarget: "", utilTargetAch: "" }]),
@@ -3321,6 +3426,7 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
 
   const resultObj = {
     mgmtGrid,
+    mgmtRepEntities,
     charts,
     chartIdMap,
     targetYm,

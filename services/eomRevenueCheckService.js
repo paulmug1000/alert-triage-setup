@@ -525,7 +525,7 @@ export async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId,
       throw new Error("Could not load relational accounting invoices.");
     }
     const built = buildBaseRawMasterTabsFromBundle(mBundle, ["RevFromApp"]);
-    rfaResp = { data: { values: (built?.RevFromApp || []).slice(1, 5000) } };
+    rfaResp = { data: { values: (built?.RevFromApp || []).slice(1) } };
     if (hasValidMonth) {
       if (!jobsBundle) {
         throw new Error("Could not load relational Confirmed/Pipeline jobs data.");

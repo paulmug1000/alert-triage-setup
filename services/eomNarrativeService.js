@@ -8,6 +8,7 @@ import { getAllClients, DEFAULT_AC_SHEET_ID } from "./workspaces.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
+import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import { loadTenantKeyInfo, computeDualFyCalendars } from "./tenantKeyInfoService.js";
 import { stripChartSpeakerNoteCodes } from "../config/mgmtRepChartCodes.js";
 import {
@@ -1042,32 +1043,62 @@ export async function fetchOverheadTransactionContext_(sheets, {
             const d = formatCellForDisplay("recon", yyMm, r0, c0, val);
             return d !== "" ? d : String(val);
           };
-          const expGrid = Array.from({ length: 160 }, () => []);
-          const bankGrid = Array.from({ length: 198 }, () => []);
+          const maxUnrecR0 = reconItems
+            .filter((it) => it.item_type === "unreconciled")
+            .reduce((mx, it) => Math.max(mx, (Number(it.row_index) || 0) - 1), 3);
+          const maxRecR0 = reconItems
+            .filter((it) => it.item_type === "reconciled")
+            .reduce((mx, it) => Math.max(mx, (Number(it.row_index) || 0) - 1), 2);
+          const expGrid = Array.from({ length: Math.max(160, maxUnrecR0 + 1) }, () => []);
+          const bankGrid = Array.from({ length: Math.max(198, maxRecR0 - 1) }, () => []);
           for (const it of reconItems) {
             const rowNum = Number(it.row_index);
             const r0 = rowNum - 1;
             if (!Number.isInteger(r0) || r0 < 0) continue;
-            const raw = Array.isArray(it.raw_row) ? it.raw_row : [];
-            if (it.item_type === "unreconciled" && r0 >= 3 && r0 <= 159) {
-              const vals = raw.length > 0
-                ? raw
-                : [
-                    "", "", it.txn_date || "", it.payee || "", it.particulars || "",
-                    (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0),
-                    "", "", "", it.category || "", "", "",
-                    (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0),
-                  ];
-              expGrid[r0] = Array.from({ length: 15 }, (_, c) => fmtCell(r0, 81 + c, vals[c]));
-            } else if (it.item_type === "reconciled" && r0 >= 2 && r0 <= 199) {
-              const vals = raw.length > 0
-                ? raw
-                : [
-                    "", it.txn_date || "", "", it.payee || "", it.particulars || "",
-                    "", it.reference || "", "", Number(it.out_amount) || "",
-                    Number(it.in_amount) || "", "", "", "", "", "", "", it.category || "",
-                  ];
-              bankGrid[r0 - 2] = Array.from({ length: 17 }, (_, c) => fmtCell(r0, c, vals[c]));
+            const raw = Array.isArray(it.raw_row) ? [...it.raw_row] : [];
+            const merge_ = (typedVal, rawVal, isDateCol = false) =>
+              pickTypedOverRawValue({ typedVal, rawVal, hasRaw: rawVal !== "" && rawVal !== undefined && rawVal !== null, isDateCol });
+            if (it.item_type === "unreconciled" && r0 >= 3) {
+              const signedAmt = (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0);
+              const vals = [
+                raw[0] ?? "",
+                raw[1] ?? "",
+                merge_(it.txn_date, raw[2], true),
+                merge_(it.payee, raw[3]),
+                merge_(it.particulars, raw[4]),
+                signedAmt !== 0 || raw[5] === undefined || raw[5] === "" ? signedAmt : raw[5],
+                raw[6] ?? "",
+                raw[7] ?? "",
+                raw[8] ?? "",
+                merge_(it.category, raw[9]),
+                raw[10] ?? "",
+                raw[11] ?? "",
+                raw[12] ?? (signedAmt !== 0 ? signedAmt : ""),
+                raw[13] ?? "",
+                raw[14] ?? "",
+              ];
+              expGrid[r0] = vals.map((v, c) => fmtCell(r0, 81 + c, v));
+            } else if (it.item_type === "reconciled" && r0 >= 2) {
+              const vals = [
+                raw[0] ?? "",
+                merge_(it.txn_date, raw[1], true),
+                raw[2] ?? "",
+                merge_(it.payee, raw[3]),
+                merge_(it.particulars, raw[4]),
+                raw[5] ?? "",
+                merge_(it.reference, raw[6]),
+                raw[7] ?? "",
+                Number(it.out_amount) || raw[8] || "",
+                Number(it.in_amount) || raw[9] || "",
+                raw[10] ?? "",
+                raw[11] ?? "",
+                raw[12] ?? "",
+                raw[13] ?? "",
+                raw[14] ?? "",
+                raw[15] ?? "",
+                merge_(it.category, raw[16]),
+              ];
+              bankGrid[r0 - 2] = vals.map((v, c) => fmtCell(r0, c, v));
             }
           }
           expRows = expGrid;

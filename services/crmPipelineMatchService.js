@@ -239,10 +239,10 @@ export async function scanBlankCodePipelineMatches({ clientName, masterSheetId }
       reconstructRelationalMasterTabFromBundle(masterBundle, "CRMList", supaCtx),
       reconstructRelationalMasterTabFromBundle(masterBundle, "CRMComp", supaCtx),
     ]);
-    dataFromCrmRows = Array.isArray(dfcGrid) ? dfcGrid.slice(0, 500) : [];
+    dataFromCrmRows = Array.isArray(dfcGrid) ? dfcGrid : [];
     crmListMappedHeaders = Array.isArray(crmListGrid?.[1]) ? crmListGrid[1].slice(27, 40) : [];
     crmCompRows = Array.isArray(crmCompGrid)
-      ? crmCompGrid.slice(4, 500).map((r) => (Array.isArray(r) ? r.slice(0, 13) : []))
+      ? crmCompGrid.slice(4).map((r) => (Array.isArray(r) ? r.slice(0, 13) : []))
       : [];
   } else {
     const activeSheets = await ensureSheets();

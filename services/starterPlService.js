@@ -1019,12 +1019,18 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
     const outgGrid = reconstructRelationalTabFromBundle(inpBundle, "Outgoings")?.valuesGrid || [];
     outgoingsHdrs = outgGrid[0] || [];
     hasExistingOutgoings = (inpBundle?.outgoingItems || []).some((it) => {
-      const rn = Number(it.sheet_row_num);
-      return ((rn >= 13 && rn <= 30) || (rn >= 126 && rn <= 145)) && String(it.name || "").trim() !== "";
+      if (it?.is_system_row) return false;
+      const rn = it.sheet_row_num == null ? null : Number(it.sheet_row_num);
+      const sec = String(it.section || "").trim().toLowerCase();
+      const inRange = rn === null
+        ? (sec === "contractor" || sec === "expense")
+        : ((rn >= 13 && rn <= 30) || (rn >= 126 && rn <= 145));
+      return inRange && String(it.name || "").trim() !== "";
     });
     hasExistingSalaries = (inpBundle?.employees || []).some((emp) => {
-      const rn = Number(emp.sheet_row_num);
-      return rn >= 4 && rn <= 10 && String(emp.employee_name || emp.name || emp.raw_scalars?.["0"] || "").trim() !== "";
+      if (emp?.raw_scalars?._isSystemCommissionRow) return false;
+      const rn = emp.sheet_row_num == null ? null : Number(emp.sheet_row_num);
+      return (rn === null || (rn >= 4 && rn <= 10)) && String(emp.employee_name || emp.name || emp.raw_scalars?.["0"] || "").trim() !== "";
     });
 
     const projClientKi = projectTenantKeyInfoToClientKeyInfoGrid(tki || {});

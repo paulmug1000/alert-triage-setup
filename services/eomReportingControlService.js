@@ -2008,49 +2008,60 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
     const rawB1 = mgmtGrid?.[0]?.[1];
     currentMonthFormatted = typeof rawB1 === "number" ? formatSerialDateIfNumeric(rawB1) : String(rawB1 || "").trim();
     rawG2 = mgmtGrid?.[1]?.[6];
-    const slicedBlock = [];
-    for (let r0 = 370; r0 <= 492; r0++) {
-      slicedBlock.push((mgmtGrid[r0] || []).slice(0, 6));
-    }
+    const uncappedOvhRows = Array.isArray(computed?.mgmtRepEntities?.overheadTableRows) && computed.mgmtRepEntities.overheadTableRows.length > 0
+      ? computed.mgmtRepEntities.overheadTableRows
+      : null;
+    const slicedBlock = uncappedOvhRows
+      ? [(mgmtGrid[370] || []).slice(0, 6), ...uncappedOvhRows]
+      : Array.from({ length: 123 }, (_, i) => (mgmtGrid[370 + i] || []).slice(0, 6));
     fmtRows = slicedBlock;
     unfmtRows = slicedBlock;
 
-    if (supaCtx?.clientId || clientSheetId) {
-      const { projectRelationalTabsForBridge } = await import("./sheetBridge/sheetBridgeProjector.js");
-      const clientRecs = await projectRelationalTabsForBridge(supaCtx, ["Outgoings", "Budget"], {
-        valuesOnly: true,
-        includeNotes: false,
-      }).catch((e) => {
-        console.warn(`readAndParseOverheadExpenses_ relational Outgoings/Budget warning for ${clientSheetId}:`, e.message);
-        return null;
-      });
-      const outGrid = clientRecs?.Outgoings?.values_grid || [];
-      const budGrid = clientRecs?.Budget?.values_grid || [];
-      const outHdrUnfmt = (outGrid[0] || []).slice(0, 55);
-      const outHdrFmt = outHdrUnfmt.map((h) => (typeof h === "number" ? formatSerialDateIfNumeric(h) : h));
-      const outRowsUnfmt = outGrid.slice(124, 228).map((r) => (Array.isArray(r) ? r.slice(0, 55) : []));
-      const outRowsFmt = outRowsUnfmt;
-      const budgetRowsUnfmt = budGrid.slice(148, 253).map((r) => (Array.isArray(r) ? r.slice(0, 67) : []));
-
+    if (supaCtx?.clientId) {
+      const [{ preloadClientRelationalInputsBundle }, { loadTenantKeyInfo }] = await Promise.all([
+        import("./relationalInputsService.js"),
+        import("./tenantKeyInfoService.js"),
+      ]);
+      const [inputsBundle, tki] = await Promise.all([
+        preloadClientRelationalInputsBundle(supaCtx, { includeOutgoings: true, includeBudget: true }).catch((e) => {
+          console.warn(`readAndParseOverheadExpenses_ relational inputs warning for ${supaCtx.clientName}:`, e.message);
+          return null;
+        }),
+        loadTenantKeyInfo(supaCtx.clientId).catch(() => null),
+      ]);
+      const fyMonths = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
+      const targetYm =
+        (reportMonthKey && /^\d{4}-\d{2}$/.test(String(reportMonthKey)) ? String(reportMonthKey) : null) ||
+        parseOutgoingsHeaderMonthKey_(currentMonthFormatted) ||
+        "";
       let g2Col1 = Number.isFinite(Number(rawG2)) && Number(rawG2) >= 1 ? Math.round(Number(rawG2)) : -1;
-      if (g2Col1 <= 0 && currentMonthFormatted) {
-        const targetKey = parseOutgoingsHeaderMonthKey_(currentMonthFormatted);
-        if (targetKey) {
-          for (let c = 0; c < outHdrUnfmt.length; c++) {
-            const k = parseOutgoingsHeaderMonthKey_(outHdrFmt[c]) || parseOutgoingsHeaderMonthKey_(outHdrUnfmt[c]);
-            if (k === targetKey) {
-              g2Col1 = c + 1;
-              break;
-            }
-          }
+      let resolvedPeriodYm = targetYm;
+      if (g2Col1 <= 0 && targetYm && fyMonths.length > 0) {
+        const mIdx = fyMonths.findIndex((m) => String(m?.ym || "").slice(0, 7) === targetYm);
+        if (mIdx >= 0) {
+          g2Col1 = 6 + Math.floor(mIdx / 12) * 15 + (mIdx % 12) + 1;
         }
       }
+      if (!resolvedPeriodYm && g2Col1 > 0 && fyMonths.length > 0) {
+        const col0 = g2Col1 - 1;
+        const mIdx =
+          col0 >= 6 && col0 <= 17 ? col0 - 6 :
+          col0 >= 21 && col0 <= 32 ? 12 + (col0 - 21) :
+          col0 >= 36 && col0 <= 47 ? 24 + (col0 - 36) : -1;
+        if (mIdx >= 0 && fyMonths[mIdx]?.ym) resolvedPeriodYm = String(fyMonths[mIdx].ym).slice(0, 7);
+      }
+      const g2Col0 = g2Col1 - 1;
 
-      if (g2Col1 > 0) {
-        for (let r = 0; r < outRowsUnfmt.length; r++) {
-          const fR = outRowsFmt[r] || [];
-          const uR = outRowsUnfmt[r] || [];
-          const rawCat = String(uR[0] ?? "").trim();
+      if (inputsBundle && (resolvedPeriodYm || g2Col0 >= 0)) {
+        const expItems = (inputsBundle.outgoingItems || [])
+          .filter((it) => String(it?.section || "").trim().toLowerCase() === "expense")
+          .sort((a, b) => {
+            const sa = a.sheet_row_num != null ? Number(a.sheet_row_num) : (10000 + (Number(a.sort_order) || 0));
+            const sb = b.sheet_row_num != null ? Number(b.sheet_row_num) : (10000 + (Number(b.sort_order) || 0));
+            return sa - sb;
+          });
+        for (const it of expItems) {
+          const rawCat = String(it?.name ?? "").trim();
           if (!rawCat) continue;
           const isTotal = /^total other expenses/i.test(rawCat);
           const isNonDelTotal = /total other expenses\s*-\s*non-del/i.test(rawCat) || /^total other expenses$/i.test(rawCat);
@@ -2058,9 +2069,16 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
           let delInfo;
           if (isDelTotal) delInfo = { deliveryPct: "100%", isDelivery: true };
           else if (isNonDelTotal || isTotal) delInfo = { deliveryPct: "0%", isDelivery: false };
-          else if (/^recharged expenses/i.test(rawCat) && (uR[4] === "" || uR[4] === undefined || uR[4] === null)) delInfo = { deliveryPct: "100%", isDelivery: true };
-          else delInfo = parseDeliveryPctInfo_(fR[4], uR[4]);
-          const rawActCell = uR[g2Col1 - 1];
+          else if (/^recharged expenses/i.test(rawCat) && (it.delivery_pct === null || it.delivery_pct === undefined || it.delivery_pct === "")) {
+            delInfo = { deliveryPct: "100%", isDelivery: true };
+          } else {
+            const dVal = it.delivery_pct !== null && it.delivery_pct !== undefined && it.delivery_pct !== "" ? Number(it.delivery_pct) : null;
+            delInfo = parseDeliveryPctInfo_(dVal, dVal);
+          }
+          const rawActCell =
+            resolvedPeriodYm && it.monthly_ym_amounts && Object.prototype.hasOwnProperty.call(it.monthly_ym_amounts, resolvedPeriodYm)
+              ? it.monthly_ym_amounts[resolvedPeriodYm]
+              : (g2Col0 >= 0 && it.monthly_amounts ? it.monthly_amounts[String(g2Col0)] : undefined);
           const unroundedActual = (rawActCell === "" || rawActCell === undefined || rawActCell === null) ? 0 : (parseNumericValue_(rawActCell) ?? 0);
           const entry = {
             category: rawCat,
@@ -2073,13 +2091,39 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
           if (!outgoingsQueuesByCat.has(entry.categoryLower)) outgoingsQueuesByCat.set(entry.categoryLower, []);
           outgoingsQueuesByCat.get(entry.categoryLower).push(entry);
         }
+        const rollRows = inputsBundle?.nbRecord?.outgoings_rollups?.rows || {};
+        for (const r0 of [224, 225, 226, 227]) {
+          const rObj = rollRows[String(r0)];
+          if (!rObj || typeof rObj !== "object") continue;
+          const rawCat = String(rObj["0"] ?? "").trim();
+          if (!rawCat) continue;
+          const isDelTotal = /total other expenses\s*-\s*delivery/i.test(rawCat);
+          const rawActCell = g2Col0 >= 0 ? rObj[String(g2Col0)] : undefined;
+          const unroundedActual = (rawActCell === "" || rawActCell === undefined || rawActCell === null) ? 0 : (parseNumericValue_(rawActCell) ?? 0);
+          const entry = {
+            category: rawCat,
+            categoryLower: rawCat.toLowerCase(),
+            unroundedActual,
+            deliveryPct: isDelTotal ? "100%" : "0%",
+            isDelivery: isDelTotal,
+          };
+          outgoingsEntries.push(entry);
+          if (!outgoingsQueuesByCat.has(entry.categoryLower)) outgoingsQueuesByCat.set(entry.categoryLower, []);
+          outgoingsQueuesByCat.get(entry.categoryLower).push(entry);
+        }
         hasUnroundedBudget = true;
-        for (let r = 0; r < budgetRowsUnfmt.length; r++) {
-          const bRow = budgetRowsUnfmt[r] || [];
-          const bCat = String(bRow[0] ?? "").trim();
+        for (const bIt of inputsBundle.budgetItems || []) {
+          const bSec = String(bIt?.section || "").trim().toLowerCase();
+          if (bSec !== "expense" && bSec !== "expenses") continue;
+          const bCat = String(bIt?.name ?? "").trim();
           if (!bCat) continue;
           const bKey = bCat.toLowerCase();
-          if (!budgetByCatLower.has(bKey)) budgetByCatLower.set(bKey, bRow[g2Col1 - 1]);
+          if (budgetByCatLower.has(bKey)) continue;
+          const rawBudVal =
+            resolvedPeriodYm && bIt.monthly_ym_values && Object.prototype.hasOwnProperty.call(bIt.monthly_ym_values, resolvedPeriodYm)
+              ? bIt.monthly_ym_values[resolvedPeriodYm]
+              : (g2Col0 >= 0 && bIt.monthly_values ? bIt.monthly_values[String(g2Col0)] : undefined);
+          budgetByCatLower.set(bKey, rawBudVal);
         }
       }
     }
@@ -2630,7 +2674,9 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
         persistToSupabase: false,
       });
       const mgmtGrid = computed?.mgmtGrid || [];
-      rawRows = mgmtGrid.slice(371, 493).map((r) => (Array.isArray(r) ? r.slice(0, 6) : []));
+      rawRows = Array.isArray(computed?.mgmtRepEntities?.overheadTableRows) && computed.mgmtRepEntities.overheadTableRows.length > 0
+        ? computed.mgmtRepEntities.overheadTableRows
+        : mgmtGrid.slice(371, 493).map((r) => (Array.isArray(r) ? r.slice(0, 6) : []));
     } else {
       const sheetsApi = sheets || (await getSheetsClient());
       // Read MgmtRep!A372:F493 (from Supabase virtual grid or Google Sheet) to build the exact 122-row boolean column
@@ -2649,14 +2695,15 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
     const checkedCategoriesMap = Object.create(null);
     const checkedDisplayByAnchor = new Map();
 
-    for (let i = 0; i < 122; i++) {
+    const loopCount = Math.max(122, rawRows.length);
+    for (let i = 0; i < loopCount; i++) {
       const sheetRow = 372 + i;
       const r = rawRows[i] || [];
       const cat = String(r[0] ?? "").trim();
       const isTotal = /^total other expenses/i.test(cat);
 
       if (!cat || isTotal) {
-        colFValues.push([false]);
+        if (i < 122) colFValues.push([false]);
         continue;
       }
 
@@ -2676,7 +2723,7 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
         val = Boolean(r[5] === true || String(r[5] || "").toUpperCase() === "TRUE");
       }
 
-      colFValues.push([val]);
+      if (i < 122) colFValues.push([val]);
       if (!FORBIDDEN_ALLOWLIST_KEYS.has(anchorKey)) {
         checkedCategoriesMap[anchorKey] = val;
       }

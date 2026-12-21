@@ -1046,8 +1046,8 @@ export async function saveSetupBankAccounts({
             console.warn("⚠️ saveSetupBankAccounts tenant_key_info sync warning:", tkiErr.message);
           }),
           syncBankAccountsToReconKeyInfoGrid(sb, flushCtx.clientId, {
-            cashDetails: cleanCashDetails.slice(0, 10),
-            nonCashDetails: cleanNonCashDetails.slice(0, 6),
+            cashDetails: cleanCashDetails,
+            nonCashDetails: cleanNonCashDetails,
             clientName: flushTargetClient,
           }).catch((reconErr) => {
             console.warn("⚠️ saveSetupBankAccounts pulse_recon_configs sync warning:", reconErr.message);

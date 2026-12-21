@@ -2152,6 +2152,21 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     });
   }
 
+  // Phase 12 Stage 7: EoM/MgmtRep & setup integrity + telemetry
+  let phase12Stage7Issues = [];
+  let stage7EomSetupSummary = null;
+  try {
+    const s7Audit = await auditPhase12Stage7EomAndSetupIntegrity({ supabase: client });
+    phase12Stage7Issues = Array.isArray(s7Audit?.issues) ? s7Audit.issues : [];
+    stage7EomSetupSummary = s7Audit?.summary || null;
+  } catch (p12s7Err) {
+    telemetryErrors.push({
+      clientName: "ALL",
+      check: "phase12_stage7_eom_setup_integrity",
+      error: String(p12s7Err?.message || p12s7Err).slice(0, 200),
+    });
+  }
+
   const nextValue = {
     checkedAt: new Date().toISOString(),
     clientsEvaluated: activeClients.length,
@@ -2177,6 +2192,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     stage5MasterAutomatorsSummary,
     phase12Stage6Issues,
     stage6ReconSummary,
+    phase12Stage7Issues,
+    stage7EomSetupSummary,
     stuckRepackClients,
     telemetryErrors,
   };
@@ -3423,6 +3440,35 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
     });
   }
 
+  // 26. Phase 12 Stage 7 EoM reporting & client setup integrity
+  const p12s7Issues = (
+    Array.isArray(integrityTelemetry?.phase12Stage7Issues)
+      ? integrityTelemetry.phase12Stage7Issues
+      : []
+  ).filter((p) => p?.clientName && !isTestWatchdogClient_(p.clientName));
+  if (p12s7Issues.length > 0) {
+    issues.push({
+      id: "phase12_stage7_eom_setup_integrity",
+      severity: "critical",
+      immediateEmail: true,
+      needsEmail: true,
+      title: "EoM reporting or client setup metadata integrity mismatch",
+      detail: p12s7Issues
+        .slice(0, 5)
+        .map((p) => {
+          const parts = [];
+          if (Number(p.missingTypedYear0BreakdownCount) > 0) {
+            parts.push(`missingYear0Bd=${p.missingTypedYear0BreakdownCount}`);
+          }
+          if (Number(p.mismatchedBankAccountDetailsCount) > 0) {
+            parts.push(`bankDetailsTrunc=${p.mismatchedBankAccountDetailsCount}`);
+          }
+          return `${p.clientName}: ${parts.join(", ")}`;
+        })
+        .join("; "),
+    });
+  }
+
   const summary = {
     healthy: issues.length === 0,
     checkedAt: new Date(now).toISOString(),
@@ -3435,6 +3481,7 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
     stage4InputsBudgetSummary: integrityTelemetry?.stage4InputsBudgetSummary || null,
     stage5MasterAutomatorsSummary: integrityTelemetry?.stage5MasterAutomatorsSummary || null,
     stage6ReconSummary: integrityTelemetry?.stage6ReconSummary || null,
+    stage7EomSetupSummary: integrityTelemetry?.stage7EomSetupSummary || null,
     api500Count: api500Issue ? api500Issue.totalCount : 0,
     api500LatestAt: api500Issue ? api500Issue.latestAt : null,
     globalControls,
@@ -4319,6 +4366,152 @@ export async function auditPhase12Stage6ReconIntegrity({ supabase = null } = {})
       orphanReconItemFkCount,
       invalidReconItemTypeCount,
       driftedPlAdjustmentsPeriodsCount,
+    },
+  };
+}
+
+/**
+ * Phase 12 Stage 7: Read-only audit of EoM / MgmtRep & client setup metadata integrity.
+ * Checks:
+ *   1. `pulse_year0_lines` rows with populated `raw_row[55..68]` (BD:BQ) but empty typed
+ *      `breakdown_label` and empty `breakdown_months`.
+ *   2. `tenant_key_info` rows where `bank_account_details` is non-empty yet shorter than
+ *      `tracked_bank_accounts` (legacy 10-account truncation signature).
+ */
+export async function auditPhase12Stage7EomAndSetupIntegrity({ supabase = null } = {}) {
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) {
+    return {
+      ok: true,
+      issues: [],
+      results: [],
+      summary: {
+        checkedClientsCount: 0,
+        year0LinesWithTypedBreakdownCount: 0,
+        missingTypedYear0BreakdownCount: 0,
+        overflowLeadSourceClientsCount: 0,
+        overflowBankAccountClientsCount: 0,
+        mismatchedBankAccountDetailsCount: 0,
+      },
+    };
+  }
+
+  const fetchAll_ = async (table, cols) => {
+    const out = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await sb
+        .from(table)
+        .select(cols)
+        .order("id", { ascending: true })
+        .range(from, from + 999);
+      if (error) throw new Error(`${table} query failed: ${error.message}`);
+      if (!Array.isArray(data) || data.length === 0) break;
+      out.push(...data);
+      if (data.length < 1000) break;
+    }
+    return out;
+  };
+
+  const [clRes, y0Rows, tkiRes] = await Promise.all([
+    sb.from("clients").select("id, client_name, status, metadata").order("client_name", { ascending: true }),
+    fetchAll_("pulse_year0_lines", "id, client_id, row_index, breakdown_label, breakdown_months, breakdown_total, raw_row"),
+    sb.from("tenant_key_info").select("client_id, tracked_bank_accounts, bank_account_details, lead_sources"),
+  ]);
+  if (clRes?.error) throw new Error(`clients query failed: ${clRes.error.message}`);
+  const activeClients = (clRes?.data || []).filter((c) => Boolean(c?.client_name) && isActiveClientRow(c));
+  const activeById = new Map(activeClients.map((c) => [c.id, c]));
+
+  const issuesByClient = new Map();
+  const ensureIssueRec_ = (clientId) => {
+    const cl = activeById.get(clientId);
+    if (!cl) return null;
+    if (!issuesByClient.has(clientId)) {
+      issuesByClient.set(clientId, {
+        clientId,
+        clientName: cl.client_name,
+        missingTypedYear0BreakdownCount: 0,
+        mismatchedBankAccountDetailsCount: 0,
+      });
+    }
+    return issuesByClient.get(clientId);
+  };
+
+  let year0LinesWithTypedBreakdownCount = 0;
+  let missingTypedYear0BreakdownCount = 0;
+  for (const r of y0Rows) {
+    if (!r?.client_id || !activeById.has(r.client_id)) continue;
+    const hasTypedMonths = Array.isArray(r.breakdown_months) && r.breakdown_months.some((v) => v !== "" && v !== null && v !== undefined);
+    const hasTypedLabel = Boolean(String(r.breakdown_label || "").trim());
+    if (hasTypedMonths || hasTypedLabel) {
+      year0LinesWithTypedBreakdownCount++;
+      continue;
+    }
+    const raw = Array.isArray(r.raw_row) ? r.raw_row : [];
+    const hasRawBd = raw.slice(55, 69).some((v) => v !== "" && v !== null && v !== undefined);
+    if (hasRawBd) {
+      missingTypedYear0BreakdownCount++;
+      const rec = ensureIssueRec_(r.client_id);
+      if (rec) rec.missingTypedYear0BreakdownCount++;
+    }
+  }
+
+  let overflowLeadSourceClientsCount = 0;
+  let overflowBankAccountClientsCount = 0;
+  let mismatchedBankAccountDetailsCount = 0;
+  for (const t of tkiRes?.data || []) {
+    if (!t?.client_id || !activeById.has(t.client_id)) continue;
+    const leads = Array.isArray(t.lead_sources) ? t.lead_sources : [];
+    if (leads.length > 41) overflowLeadSourceClientsCount++;
+    const tracked = Array.isArray(t.tracked_bank_accounts) ? t.tracked_bank_accounts.filter((x) => String(x || "").trim()) : [];
+    const details = Array.isArray(t.bank_account_details) ? t.bank_account_details.filter((x) => String(x?.name || "").trim()) : [];
+    if (tracked.length > 10) overflowBankAccountClientsCount++;
+    if (details.length > 0 && details.length < tracked.length) {
+      mismatchedBankAccountDetailsCount++;
+      const rec = ensureIssueRec_(t.client_id);
+      if (rec) rec.mismatchedBankAccountDetailsCount++;
+    }
+  }
+
+  const issues = [...issuesByClient.values()].filter(
+    (r) => r.missingTypedYear0BreakdownCount > 0 || r.mismatchedBankAccountDetailsCount > 0
+  );
+  const results = activeClients.map((c) => {
+    const rec = issuesByClient.get(c.id);
+    const diffs = [];
+    if (rec?.missingTypedYear0BreakdownCount > 0) {
+      diffs.push({
+        tab: "pulse_year0_lines",
+        cell: "breakdown_months",
+        field: `missing_typed (${rec.missingTypedYear0BreakdownCount})`,
+      });
+    }
+    if (rec?.mismatchedBankAccountDetailsCount > 0) {
+      diffs.push({
+        tab: "tenant_key_info",
+        cell: "bank_account_details",
+        field: `truncated_details (${rec.mismatchedBankAccountDetailsCount})`,
+      });
+    }
+    return {
+      clientName: c.client_name,
+      matched: diffs.length === 0,
+      mismatchCount: diffs.length,
+      totalMismatchCount: diffs.length,
+      sampleMismatches: diffs,
+    };
+  });
+
+  return {
+    ok: issues.length === 0,
+    issues,
+    results,
+    summary: {
+      checkedClientsCount: activeClients.length,
+      year0LinesWithTypedBreakdownCount,
+      missingTypedYear0BreakdownCount,
+      overflowLeadSourceClientsCount,
+      overflowBankAccountClientsCount,
+      mismatchedBankAccountDetailsCount,
     },
   };
 }

@@ -290,7 +290,21 @@ export async function suggestCrmMappings({ clientName, masterSheetId }) {
     rawRows = Array.isArray(dfcGrid) ? dfcGrid.slice(0, 150) : [];
 
     const crmRow2 = bundle?.config?.crm_list_config?.headerRows?.[1];
-    if (Array.isArray(crmRow2)) {
+    const hasTkiMappings = Boolean(
+      tki?.crm_field_mappings &&
+      typeof tki.crm_field_mappings === "object" &&
+      Object.values(tki.crm_field_mappings).some((m) => String(m?.crmField || "").trim())
+    );
+    if (hasTkiMappings) {
+      const fm = tki.crm_field_mappings;
+      existingMappedCols = CRM_LIST_FIELD_KEYS_ORDER.map((k) => String(fm[k]?.crmField || "").trim());
+      existingFormatRules = CRM_LIST_FIELD_KEYS_ORDER.map((k) => String(fm[k]?.formatRule || "").trim());
+      const jd = tki.automation_config?.crmJobDefinitions || {};
+      existingConfirmedLikelihood = String(jd.confirmedLikelihood || "").trim();
+      existingConfirmedStatus = String(jd.confirmedStatus || "").trim();
+      existingConfirmedOperator = String(jd.confirmedOperator || "Or").trim();
+      existingPipelineExcluded = String(jd.pipelineExcludedStatuses || "").trim();
+    } else if (Array.isArray(crmRow2)) {
       for (let c = 27; c <= 39; c++) existingMappedCols.push(String(crmRow2[c] || "").trim());
       for (let c = 0; c <= 12; c++) existingFormatRules.push(String(crmRow2[c] || "").trim());
       existingConfirmedLikelihood = String(crmRow2[107] || "").trim();

@@ -119,6 +119,7 @@ export async function pullBudgetSetupData({ clientName, masterSheetId }) {
     pensMax: 4189,
     pensErRate: 0.03,
   };
+  let inpBundle = null;
 
   if (usePureRelReads) {
     const [tki, relBundle, finRes] = await Promise.all([
@@ -131,6 +132,7 @@ export async function pullBudgetSetupData({ clientName, masterSheetId }) {
       }),
       loadRelationalFinancialGrids(sbCtx, ["Dashboard", "Performance"]),
     ]);
+    inpBundle = relBundle;
 
     startDate = parseYear0Date(tki?.fy_start_date);
     if (!startDate) throw new Error("A valid start date is required in KeyInfo!B2.");
@@ -388,7 +390,7 @@ export async function pullBudgetSetupData({ clientName, masterSheetId }) {
       monthlyValues[m.monthKey] = v;
       total += Math.abs(v);
     });
-    if (total === 0 && rawContractors.length >= 14) continue;
+    if (total === 0 && !usePureRelReads && rawContractors.length >= 14) continue;
     rawContractors.push({
       id: `bud-con-${rawContractors.length + 1}`,
       name,
@@ -397,10 +399,36 @@ export async function pullBudgetSetupData({ clientName, masterSheetId }) {
       totalAbs: total,
     });
   }
+  if (usePureRelReads && Array.isArray(inpBundle?.outgoingItems)) {
+    for (const it of inpBundle.outgoingItems) {
+      if (String(it?.section || "").trim().toLowerCase() !== "contractor") continue;
+      if (it?.sheet_row_num !== null && it?.sheet_row_num !== undefined) continue;
+      const name = String(it?.name || "").trim();
+      if (!name || /total contractor|making up cos/i.test(name)) continue;
+      const delRaw = parseYear0Number(it?.delivery_pct);
+      const deliveryPct = it?.delivery_pct === null || it?.delivery_pct === undefined || it?.delivery_pct === ""
+        ? 100
+        : round2(delRaw <= 1 ? delRaw * 100 : delRaw);
+      const monthlyValues = {};
+      let total = 0;
+      fy1Months.forEach((m, idx) => {
+        const v = round2(parseYear0Number(it?.monthly_ym_amounts?.[m.monthKey] ?? it?.monthly_amounts?.[String(6 + idx)]));
+        monthlyValues[m.monthKey] = v;
+        total += Math.abs(v);
+      });
+      rawContractors.push({
+        id: `bud-con-${rawContractors.length + 1}`,
+        name,
+        deliveryPct,
+        monthlyValues,
+        totalAbs: total,
+      });
+    }
+  }
 
-  // Budget!127..140 has 14 contractor slots; consolidate overflow cleanly if > 14
+  // Budget!127..140 has 14 contractor slots on Google Sheets; keep all contractors individually in pure-relational mode
   let contractorRows = rawContractors;
-  if (rawContractors.length > 14) {
+  if (!usePureRelReads && rawContractors.length > 14) {
     const sorted = [...rawContractors].sort((a, b) => b.totalAbs - a.totalAbs);
     const top13 = sorted.slice(0, 13);
     const rest = sorted.slice(13);
@@ -438,6 +466,26 @@ export async function pullBudgetSetupData({ clientName, masterSheetId }) {
       deliveryPct,
       monthlyValues,
     });
+  }
+  if (usePureRelReads && Array.isArray(inpBundle?.outgoingItems)) {
+    for (const it of inpBundle.outgoingItems) {
+      if (String(it?.section || "").trim().toLowerCase() !== "expense") continue;
+      if (it?.sheet_row_num !== null && it?.sheet_row_num !== undefined) continue;
+      const name = String(it?.name || "").trim();
+      if (!name || /^recharged expenses|^total\b|^non-operating|^profit share/i.test(name) || isSystemManagedCommissionExpenseLabel(name)) continue;
+      const delRaw = parseYear0Number(it?.delivery_pct);
+      const deliveryPct = round2(delRaw <= 1 && delRaw > 0 ? delRaw * 100 : delRaw);
+      const monthlyValues = {};
+      fy1Months.forEach((m, idx) => {
+        monthlyValues[m.monthKey] = round2(parseYear0Number(it?.monthly_ym_amounts?.[m.monthKey] ?? it?.monthly_amounts?.[String(6 + idx)]));
+      });
+      expenseRows.push({
+        id: `bud-exp-${expenseRows.length + 1}`,
+        name,
+        deliveryPct,
+        monthlyValues,
+      });
+    }
   }
 
   return {

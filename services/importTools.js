@@ -787,15 +787,23 @@ export async function writeTimeDataToSheet_(sheets, masterSheetId, extractedData
     const selCols = s4Status?.timeOverridesReady
       ? "id, sheet_row_num, staff_name, raw_row, monthly_overrides"
       : "id, sheet_row_num, staff_name, raw_row";
-    const { data: cfgRows, error: cfgErr } = await sb
-      .from("time_entries_raw")
-      .select(selCols)
-      .eq("client_id", supaCtx.clientId)
-      .eq("entry_kind", "staff_config");
-    if (cfgErr) throw new Error(`Failed loading native TimeComp rows: ${cfgErr.message}`);
+    const cfgRows = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error: cfgErr } = await sb
+        .from("time_entries_raw")
+        .select(selCols)
+        .eq("client_id", supaCtx.clientId)
+        .eq("entry_kind", "staff_config")
+        .order("id", { ascending: true })
+        .range(from, from + 999);
+      if (cfgErr) throw new Error(`Failed loading native TimeComp rows: ${cfgErr.message}`);
+      if (!Array.isArray(data) || data.length === 0) break;
+      cfgRows.push(...data);
+      if (data.length < 1000) break;
+    }
     const byRow = new Map();
     const byName = new Map();
-    for (const r of cfgRows || []) {
+    for (const r of cfgRows) {
       const rNum = Number(r.sheet_row_num);
       if (Number.isInteger(rNum)) byRow.set(rNum, r);
       const sNm = String(r.staff_name || r.raw_row?.[0] || "").trim().toLowerCase();
@@ -804,10 +812,14 @@ export async function writeTimeDataToSheet_(sheets, masterSheetId, extractedData
     const nowIso = new Date().toISOString();
     const semanticTargetYm = targetMonthKey || monthStrToEomKey_(targetMonthStr) || "";
     const hasValidSemanticYm = /^\d{4}-\d{2}$/.test(String(semanticTargetYm));
-    const insertedStaffRows = [];
+    const insertedPinnedStaffRows = [];
+    const insertedOverflowStaffRows = [];
     await Promise.all(
       nativeUpdates.map(async (u) => {
-        const rec = byRow.get(u.sheetRow) || byName.get(String(u.staffName || "").trim().toLowerCase());
+        const nameKey = String(u.staffName || "").trim().toLowerCase();
+        const rec = u.sheetRow > 62
+          ? (byName.get(nameKey) || byRow.get(u.sheetRow))
+          : (byRow.get(u.sheetRow) || byName.get(nameKey));
         const nextRaw = Array.isArray(rec?.raw_row) ? [...rec.raw_row] : [u.staffName || "", 1, 0, "", true];
         while (nextRaw.length <= startColIdx0 + 1) nextRaw.push("");
         nextRaw[startColIdx0] = u.vals[0];
@@ -825,17 +837,20 @@ export async function writeTimeDataToSheet_(sheets, masterSheetId, extractedData
         }
 
         if (!rec?.id) {
-          insertedStaffRows.push({
+          const isOverflowStaff = u.sheetRow > 62;
+          const rowPayload = {
             client_id: supaCtx.clientId,
             client_name: supaCtx.clientName || clientName || "",
             entry_kind: "staff_config",
-            sheet_row_num: u.sheetRow,
+            sheet_row_num: isOverflowStaff ? null : u.sheetRow,
             staff_name: u.staffName || "",
             is_included: true,
             raw_row: nextRaw,
             ...(s4Status?.timeOverridesReady ? { monthly_overrides: baseOv } : {}),
             synced_at: nowIso,
-          });
+          };
+          if (isOverflowStaff) insertedOverflowStaffRows.push(rowPayload);
+          else insertedPinnedStaffRows.push(rowPayload);
           return;
         }
         const patch = { synced_at: nowIso };
@@ -854,12 +869,19 @@ export async function writeTimeDataToSheet_(sheets, masterSheetId, extractedData
         updateCount++;
       })
     );
-    if (insertedStaffRows.length > 0) {
+    if (insertedPinnedStaffRows.length > 0) {
       const { error: insErr } = await sb
         .from("time_entries_raw")
-        .upsert(insertedStaffRows, { onConflict: "client_id,entry_kind,sheet_row_num" });
+        .upsert(insertedPinnedStaffRows, { onConflict: "client_id,entry_kind,sheet_row_num" });
       if (insErr) throw new Error(`Failed inserting native TimeComp rows: ${insErr.message}`);
-      updateCount += insertedStaffRows.length;
+      updateCount += insertedPinnedStaffRows.length;
+    }
+    if (insertedOverflowStaffRows.length > 0) {
+      const { error: ovErr } = await sb
+        .from("time_entries_raw")
+        .insert(insertedOverflowStaffRows);
+      if (ovErr) throw new Error(`Failed inserting overflow native TimeComp rows: ${ovErr.message}`);
+      updateCount += insertedOverflowStaffRows.length;
     }
     invalidateClientRelationalMasterCache(supaCtx.clientName);
     invalidateMgmtRepCache(supaCtx.clientName);
@@ -1726,19 +1748,29 @@ export async function handleProcessTimeDocument(req, res, sheets) {
     let allEmployeeNames = [];
     if (supaCtx?.clientId && supaCtx?.masterComputeMode === "native" && isSupabaseConfigured()) {
       const tcGrid = await loadPersistedOrEvaluateMasterComparisonTab(supaCtx, "TimeComp");
-      allEmployeeNames = (Array.isArray(tcGrid) ? tcGrid.slice(11, 62) : []).map((r) => String(r?.[0] || "").trim());
+      const maxStaffR0 = Number.isInteger(tcGrid?._maxStaffRow0)
+        ? Math.min(tcGrid._maxStaffRow0, (tcGrid?.length || 0) - 1)
+        : Math.min(61, (tcGrid?.length || 0) - 1);
+      allEmployeeNames = (Array.isArray(tcGrid) && maxStaffR0 >= 11 ? tcGrid.slice(11, maxStaffR0 + 1) : []).map((r) => String(r?.[0] || "").trim());
       if (allEmployeeNames.filter(Boolean).length === 0) {
         const sbEmp = getSupabaseAdmin();
         if (sbEmp) {
-          const { data: fallbackEmps } = await sbEmp
-            .from("pulse_employees")
-            .select("employee_name, raw_scalars, sheet_row_num")
-            .eq("client_id", supaCtx.clientId)
-            .order("sheet_row_num", { ascending: true })
-            .order("id", { ascending: true });
+          const fallbackEmps = [];
+          for (let from = 0; ; from += 1000) {
+            const { data } = await sbEmp
+              .from("pulse_employees")
+              .select("employee_name, raw_scalars, sheet_row_num")
+              .eq("client_id", supaCtx.clientId)
+              .order("sheet_row_num", { ascending: true, nullsFirst: false })
+              .order("id", { ascending: true })
+              .range(from, from + 999);
+            if (!Array.isArray(data) || data.length === 0) break;
+            fallbackEmps.push(...data);
+            if (data.length < 1000) break;
+          }
           const seen = new Set();
           allEmployeeNames = [];
-          for (const emp of fallbackEmps || []) {
+          for (const emp of fallbackEmps) {
             if (emp?.raw_scalars?._isSystemCommissionRow) continue;
             const nm = String(emp?.employee_name || "").trim();
             if (!nm || seen.has(nm.toLowerCase())) continue;

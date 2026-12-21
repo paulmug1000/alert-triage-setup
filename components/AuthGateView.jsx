@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { useRouter } from "next/router";
 import Spinner from "./Spinner";
 import { sanitizeAuthReturnTo } from "../utils/portalUrlState";
+import { isNativeCapacitorApp, startNativeSystemOAuth } from "../utils/capacitorBridge";
 
 function buildOauthStartUrl(basePath) {
   const rawNext = typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}` : "";
@@ -67,6 +68,25 @@ export default function AuthGateView({
   const router = useRouter();
   const [oauthError, setOauthError] = useState("");
   const [redirectingProvider, setRedirectingProvider] = useState(null);
+  const [isNativeApp, setIsNativeApp] = useState(false);
+
+  useEffect(() => {
+    setIsNativeApp(isNativeCapacitorApp());
+  }, []);
+
+  const launchOauthProvider = (providerLabel, basePath) => {
+    setRedirectingProvider(providerLabel);
+    const startUrl = buildOauthStartUrl(basePath);
+    if (isNativeCapacitorApp()) {
+      startNativeSystemOAuth(startUrl, {
+        onBrowserClosed: () => setRedirectingProvider(null),
+      }).catch(() => {
+        setRedirectingProvider(null);
+      });
+      return;
+    }
+    window.location.href = startUrl;
+  };
 
   const queryOauthError = (() => {
     const qErr = router?.query?.auth_error;
@@ -319,10 +339,7 @@ export default function AuthGateView({
           <button
             type="button"
             className="no-click-spinner"
-            onClick={() => {
-              setRedirectingProvider("Microsoft");
-              window.location.href = buildOauthStartUrl("/api/auth/oauth/microsoft");
-            }}
+            onClick={() => launchOauthProvider("Microsoft", "/api/auth/oauth/microsoft")}
             disabled={redirectingProvider !== null}
             style={{
               display: "flex",
@@ -375,10 +392,7 @@ export default function AuthGateView({
           <button
             type="button"
             className="no-click-spinner"
-            onClick={() => {
-              setRedirectingProvider("Google");
-              window.location.href = buildOauthStartUrl("/api/auth/oauth/google");
-            }}
+            onClick={() => launchOauthProvider("Google", "/api/auth/oauth/google")}
             disabled={redirectingProvider !== null}
             style={{
               display: "flex",
@@ -821,10 +835,14 @@ export default function AuthGateView({
             borderTop: "1px solid rgba(255, 255, 255, 0.2)",
             textAlign: "center",
             fontSize: "12px",
-            color: "rgba(255, 255, 255, 0.7)",
-            letterSpacing: "0.3px"
+            color: "rgba(255, 255, 255, 0.8)",
+            letterSpacing: "0.2px",
+            lineHeight: "1.45"
           }}
         >
+          {isNativeApp
+            ? "Sign in with your existing Pulse account. Access is managed by your account administrator."
+            : ""}
         </div>
       </div>
 

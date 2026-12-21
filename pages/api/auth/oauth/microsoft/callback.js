@@ -5,6 +5,7 @@ import {
   getTrustedClientIp,
   checkRateLimit,
 } from "../../../../../services/authService";
+import { issueMobileOAuthTicket } from "../../../../../services/mobileAuthService";
 import { resolveCanonicalOAuthHost } from "../../../../../utils/helpers";
 import { sanitizeAuthReturnTo } from "../../../../../utils/portalUrlState";
 
@@ -44,6 +45,8 @@ export default async function handler(req, res) {
   ]);
 
   const statePayload = verifySignedOAuthState(String(state || ""));
+  const isMobileFlow = Boolean(statePayload?.mobile === true && statePayload?.mc);
+  const authBasePath = isMobileFlow ? "/mobile-auth-callback" : "/pma";
   if (
     !statePayload ||
     !statePayload.nonce ||
@@ -58,7 +61,7 @@ export default async function handler(req, res) {
 
   if (error) {
     console.warn("⚠️ Microsoft OAuth error:", String(error), String(error_description || ""));
-    res.redirect("/pma?auth_error=oauth_denied");
+    res.redirect(`${authBasePath}?auth_error=oauth_denied`);
     return;
   }
 
@@ -232,7 +235,7 @@ export default async function handler(req, res) {
 
     if (!result.success) {
       console.warn(`⛔ Access denied for Microsoft user ${email}:`, result.message);
-      res.redirect(`/pma?auth_error=unauthorized&email=${encodeURIComponent(email)}&provider=Microsoft`);
+      res.redirect(`${authBasePath}?auth_error=unauthorized&email=${encodeURIComponent(email)}&provider=Microsoft`);
       return;
     }
 
@@ -245,11 +248,22 @@ export default async function handler(req, res) {
       (!result.user?.isAdmin && userRole !== "ClientManager");
 
     const safeReturnTo = sanitizeAuthReturnTo(statePayload?.returnTo || "", { allowPma: !isPulseOnly });
-    res.redirect(safeReturnTo || (isPulseOnly ? "/pulse" : "/pma"));
+    const destination = safeReturnTo || (isPulseOnly ? "/pulse" : "/pma");
+    if (isMobileFlow) {
+      const ticket = await issueMobileOAuthTicket({
+        email,
+        provider: "Microsoft",
+        mobileChallenge: statePayload.mc,
+        returnTo: destination,
+      });
+      res.redirect(`/mobile-auth-callback?ticket=${encodeURIComponent(ticket)}`);
+      return;
+    }
+    res.redirect(destination);
     return;
   } catch (err) {
     console.error("❌ Microsoft OAuth callback exception:", err?.message || err);
-    res.redirect("/pma?auth_error=oauth_callback_failed");
+    res.redirect(`${authBasePath}?auth_error=oauth_callback_failed`);
     return;
   }
 }

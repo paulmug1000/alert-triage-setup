@@ -5384,7 +5384,7 @@ export default function BudgetView({
             </div>
           </div>
 
-          <div style={{ overflowX: "auto", width: "100%" }}>
+          <div style={{ overflowX: "auto", width: "100%", contain: "layout style" }}>
             <table
               data-sum-currency={currencySymbol}
               data-sum-thousands={thousandsSeparator}

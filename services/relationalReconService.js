@@ -13,6 +13,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { waitUntil } from "@vercel/functions";
+import { createBoundedMap } from "../utils/boundedLruMap.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import {
   resolveSupabaseSheetContext,
@@ -89,7 +90,9 @@ export function isReconPeriodComplete(period) {
 
 let _cachedMigration0015Sql = null;
 let _schemaReadyCache = { ready: null, checkedAt: 0 };
-const _reconBundleCache = new Map();
+const _reconBundleCache = createBoundedMap(15, {
+  isExpired: (e) => !e || e.expiresAt <= Date.now(),
+});
 const RECON_BUNDLE_TTL_MS = 15000;
 const _pendingReconReconcileByClient = new Map();
 const _inFlightReconReconcileByClient = new Map();

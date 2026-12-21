@@ -108,7 +108,7 @@ import {
   getTriageRefreshStatus, setTriageRefreshStatus, runBackgroundTriageRefresh, getBaseUrlFromReq
 } from "../../services/triageEngine";
 import { getSystemHealthSummary, checkAndNotifySystemHealth, collectAndPersistSystemIntegrityTelemetry, invalidateSystemHealthCache } from "../../services/systemHealthWatchdog";
-import { installApi500TelemetryHook, clearApi500Telemetry } from "../../services/apiErrorTelemetryService";
+import { installApi500TelemetryHook, clearApi500Telemetry, clearUiCrashTelemetry } from "../../services/apiErrorTelemetryService";
 import { getClientViewData, handleUpdateViewCell, handleSpreadViewRow, handleUpdateCellNote } from "../../services/viewsService";
 import {
   getCashflowReconData,
@@ -725,6 +725,7 @@ export default async function handler(req, res) {
       "get_precomputed",
       "get_system_health",
       "clear_api_500_errors",
+      "clear_ui_client_crashes",
       "rerun_health_checks",
       "get_reporting_allowlists",
       "get_overdue_invoices",
@@ -830,6 +831,7 @@ export default async function handler(req, res) {
         "get_ignored_alerts",
         "unignore_alert",
         "clear_api_500_errors",
+        "clear_ui_client_crashes",
         "rerun_health_checks"
       ]);
       if (ADMIN_ONLY_TRIAGE_ACTIONS.has(action) && !sessionUser.isAdmin) {
@@ -2241,6 +2243,20 @@ export default async function handler(req, res) {
         bypassCache: Boolean(req.body?.bustCache === true || req.query?.bustCache === "true"),
       });
       return res.status(200).json({ success: true, systemHealth });
+    } else if (action === "clear_ui_client_crashes") {
+      if (!isCronAuthorized && (!sessionUser || sessionUser.isReadOnly || !(sessionUser.isAdmin || sessionUser.role === "Admin"))) {
+        return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required" });
+      }
+      const cleared = await clearUiCrashTelemetry();
+      invalidateSystemHealthCache();
+      const systemHealth = await getSystemHealthSummary({ bypassCache: true });
+      logPmaActivity({
+        user: sessionUser?.email || "System",
+        action: "Clear browser interface errors",
+        summary: "Cleared browser interface error watchdog alerts",
+        details: { clearedAt: cleared.clearedAt },
+      }).catch(() => { });
+      return res.status(200).json({ success: true, clearedAt: cleared.clearedAt, systemHealth });
     } else if (action === "clear_api_500_errors") {
       if (!isCronAuthorized && (!sessionUser || sessionUser.isReadOnly || !(sessionUser.isAdmin || sessionUser.role === "Admin"))) {
         return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required" });

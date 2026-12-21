@@ -11,6 +11,8 @@ import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { usePortalHelp } from "../../contexts/PortalHelpContext";
 import { PORTAL_NAV_SECTION_VIEWS, getPortalNavSectionForView } from "../../utils/portalUrlState";
 import { toast } from "../../utils/toastManager";
+import MobileProfileControls from "../mobile/MobileProfileControls";
+import { isNativeCapacitorApp, triggerLightHaptic } from "../../utils/capacitorBridge";
 
 export default function PortalShell({
   clientName,
@@ -55,7 +57,21 @@ export default function PortalShell({
   const [googleSheetAutoOpenPicker, setGoogleSheetAutoOpenPicker] = useState(false);
   const [googleSheetConnectedAccount, setGoogleSheetConnectedAccount] = useState("");
   const [excelModalOpen, setExcelModalOpen] = useState(false);
+  const [isNativeApp, setIsNativeApp] = useState(false);
   const handledOauthRef = useRef("");
+
+  useEffect(() => {
+    setIsNativeApp(isNativeCapacitorApp());
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onOpenNotes = () => {
+      try { openAllNotes(); } catch { }
+    };
+    window.addEventListener("pulse:open-notes-drawer", onOpenNotes);
+    return () => window.removeEventListener("pulse:open-notes-drawer", onOpenNotes);
+  }, [openAllNotes]);
 
   const getToolDisplayName = (tool) => {
     const t = String(tool || "").trim().toLowerCase();
@@ -331,6 +347,7 @@ export default function PortalShell({
           position: "sticky",
           top: 0,
           zIndex: 1000,
+          paddingTop: "env(safe-area-inset-top, 0px)",
           boxShadow: "0 2px 8px rgba(0, 0, 0, 0.2)"
         }}
       >
@@ -1250,6 +1267,8 @@ export default function PortalShell({
                     Help centre
                   </a>
 
+                  <MobileProfileControls user={user} />
+
                   <div
                     style={{
                       padding: "0.5rem 1rem",
@@ -1530,10 +1549,95 @@ export default function PortalShell({
 
       {/* Main Content Area */}
       <main style={{ flex: 1, width: "100%", padding: 0 }}>
-        <div className="portal-main-content-wrapper" style={{ width: "100%", maxWidth: "1440px", margin: "0 auto", padding: "1.5rem 2rem 6.5rem", boxSizing: "border-box" }}>
+        <div
+          className={`portal-main-content-wrapper${isNativeApp ? " portal-main-has-native-tabs" : ""}`}
+          style={{ width: "100%", maxWidth: "1440px", margin: "0 auto", padding: "1.5rem 2rem 6.5rem", boxSizing: "border-box" }}
+        >
           {children}
         </div>
       </main>
+
+      {isNativeApp && (
+        <nav
+          className="portal-native-bottom-tabs"
+          aria-label="Primary navigation"
+          style={{
+            position: "fixed",
+            left: 0,
+            right: 0,
+            bottom: 0,
+            zIndex: 999,
+            background: "#ffffff",
+            borderTop: "1px solid #cbd5e1",
+            paddingBottom: "env(safe-area-inset-bottom, 0px)",
+            boxShadow: "0 -2px 10px rgba(15, 23, 42, 0.08)",
+            display: "flex",
+            alignItems: "stretch",
+            justifyContent: "space-around",
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => { triggerLightHaptic(); handleNavClick("month"); }}
+            style={nativeTabBtnStyle(activeView === "month")}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 10.5L12 3l9 7.5" />
+              <path d="M5 9.5V21h14V9.5" />
+            </svg>
+            <span>Home</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => { triggerLightHaptic(); handleNavClick("dashboard"); }}
+            style={nativeTabBtnStyle(isViewInGroup(PORTAL_NAV_SECTION_VIEWS.perf))}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="18" y1="20" x2="18" y2="10" />
+              <line x1="12" y1="20" x2="12" y2="4" />
+              <line x1="6" y1="20" x2="6" y2="14" />
+            </svg>
+            <span>Performance</span>
+          </button>
+          {hasCash && (
+            <button
+              type="button"
+              onClick={() => { triggerLightHaptic(); handleNavClick("cash"); }}
+              style={nativeTabBtnStyle(isViewInGroup(PORTAL_NAV_SECTION_VIEWS.cash))}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="2" y="6" width="20" height="12" rx="2" />
+                <circle cx="12" cy="12" r="2.5" />
+              </svg>
+              <span>Cash</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => { triggerLightHaptic(); handleNavClick("jobs"); }}
+            style={nativeTabBtnStyle(isViewInGroup(PORTAL_NAV_SECTION_VIEWS.keyData))}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <line x1="3" y1="10" x2="21" y2="10" />
+              <line x1="9" y1="10" x2="9" y2="20" />
+            </svg>
+            <span>Key data</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => { triggerLightHaptic(); toggleMobileMenu(); }}
+            style={nativeTabBtnStyle(mobileMenuOpen)}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="4" y1="7" x2="20" y2="7" />
+              <line x1="4" y1="12" x2="20" y2="12" />
+              <line x1="4" y1="17" x2="20" y2="17" />
+            </svg>
+            <span>Menu</span>
+          </button>
+        </nav>
+      )}
 
       {googleSheetModalOpen && (
         <GoogleSheetLinkModal
@@ -1627,6 +1731,14 @@ export default function PortalShell({
         @media (min-width: 901px) and (min-height: 521px), (min-width: 961px) {
           .portal-mobile-toggle {
             display: none !important;
+          }
+          .portal-native-bottom-tabs {
+            display: none !important;
+          }
+        }
+        @media (max-width: 900px) {
+          .portal-main-has-native-tabs {
+            padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px)) !important;
           }
         }
         @media (max-width: 768px) {
@@ -1796,4 +1908,22 @@ const mobileSubItemStyle = (isActive) => ({
   textDecoration: "none",
   display: "block",
   boxSizing: "border-box"
+});
+
+const nativeTabBtnStyle = (isActive) => ({
+  flex: 1,
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "3px",
+  padding: "8px 4px",
+  background: "none",
+  border: "none",
+  color: isActive ? "#0047AB" : "#64748b",
+  fontSize: "10.5px",
+  fontWeight: isActive ? 700 : 500,
+  fontFamily: "inherit",
+  cursor: "pointer",
+  minHeight: "54px",
 });

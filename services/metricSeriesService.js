@@ -18,6 +18,7 @@ import { checkStage5SchemaStatus } from "./stage5SchemaStatus.js";
 import { normalizeOutgoingPeriodTransactionEntry } from "./stage3SchemaStatus.js";
 import { getCashLineSemanticMeta } from "../utils/cashRowKeys.js";
 import { getBudgetLineSemanticMeta } from "../utils/budgetRowKeys.js";
+import { createBoundedMap } from "../utils/boundedLruMap.js";
 import {
   computeFyCalendar,
   computeDualFyCalendars,
@@ -69,9 +70,19 @@ if (typeof window !== "undefined") {
 }
 
 const SERIES_CACHE_TTL_MS = 5000;
-const _seriesCache = new Map();
-const _inFlightSeries = new Map();
 const _cacheKeysByClient = new Map();
+const _seriesCache = createBoundedMap(120, {
+  isExpired: (e) => !e || e.expiry <= Date.now(),
+  onEvict: (evictedKey) => {
+    for (const [cid, set] of _cacheKeysByClient) {
+      if (set.has(evictedKey)) {
+        set.delete(evictedKey);
+        if (set.size === 0) _cacheKeysByClient.delete(cid);
+      }
+    }
+  },
+});
+const _inFlightSeries = new Map();
 
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);

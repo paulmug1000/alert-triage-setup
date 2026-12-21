@@ -1018,7 +1018,7 @@ export async function runDemoClientClosingBalanceUpdate({
 
   await createClientSnapshot({
     clientName: canonicalName,
-    triggerType: "manual",
+    triggerType: "auto_pre_write",
     label: `Pre-closing balance update (${prevYm})`,
     createdBy: actor,
   });
@@ -1243,7 +1243,7 @@ export async function runDemoClientRefresh({
   // 1. Pre-write Format v2 snapshot safety net
   const preBackup = await createClientSnapshot({
     clientName: canonicalName,
-    triggerType: "manual",
+    triggerType: "auto_pre_write",
     label: `Pre-demo refresh (${dataset.currentYm}, ${safeMode})`,
     createdBy: actor,
   });

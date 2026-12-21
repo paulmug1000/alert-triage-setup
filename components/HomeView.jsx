@@ -99,6 +99,8 @@ export default function HomeView({
   onRerunHealthChecks,
   clearingApi500Errors = false,
   onClearApi500Errors,
+  clearingUiClientCrashes = false,
+  onClearUiClientCrashes,
   executionControls = null,
   savingExecutionControl = null,
   executionControlsError = "",
@@ -496,6 +498,28 @@ export default function HomeView({
                     <div style={{ fontWeight: "700", color: "#0F172A" }}>{iss.title}</div>
                     <div style={{ color: "#475569", marginTop: "2px" }}>{iss.detail}</div>
                   </div>
+                  {iss.id === "ui_client_crashes" && typeof onClearUiClientCrashes === "function" && (
+                    <button
+                      type="button"
+                      className="triage-btn"
+                      disabled={clearingUiClientCrashes}
+                      onClick={() => onClearUiClientCrashes()}
+                      style={{
+                        background: "#FFFFFF",
+                        color: "#991B1B",
+                        border: "1px solid #FCA5A5",
+                        borderRadius: "6px",
+                        padding: "5px 10px",
+                        fontSize: "12px",
+                        fontWeight: "600",
+                        cursor: clearingUiClientCrashes ? "wait" : "pointer",
+                        whiteSpace: "nowrap",
+                        flexShrink: 0,
+                      }}
+                    >
+                      {clearingUiClientCrashes ? "Clearing..." : "Clear"}
+                    </button>
+                  )}
                   {iss.id === "api_500_errors" && typeof onClearApi500Errors === "function" && (
                     <button
                       type="button"

@@ -5,6 +5,7 @@ import {
   getTrustedClientIp,
   checkRateLimit,
 } from "../../../../../services/authService";
+import { issueMobileOAuthTicket } from "../../../../../services/mobileAuthService";
 import { resolveCanonicalOAuthHost } from "../../../../../utils/helpers";
 import { sanitizeAuthReturnTo } from "../../../../../utils/portalUrlState";
 
@@ -44,6 +45,8 @@ export default async function handler(req, res) {
   ]);
 
   const statePayload = verifySignedOAuthState(String(state || ""));
+  const isMobileFlow = Boolean(statePayload?.mobile === true && statePayload?.mc);
+  const authBasePath = isMobileFlow ? "/mobile-auth-callback" : "/pma";
   if (
     !statePayload ||
     !statePayload.nonce ||
@@ -58,12 +61,12 @@ export default async function handler(req, res) {
 
   if (error) {
     console.warn("⚠️ Google OAuth error:", String(error));
-    res.redirect("/pma?auth_error=oauth_denied");
+    res.redirect(`${authBasePath}?auth_error=oauth_denied`);
     return;
   }
 
   if (!code) {
-    res.redirect("/pma?auth_error=missing_code");
+    res.redirect(`${authBasePath}?auth_error=missing_code`);
     return;
   }
 
@@ -71,7 +74,7 @@ export default async function handler(req, res) {
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
   if (!clientId || !clientSecret) {
     console.error("❌ Missing GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET in environment");
-    res.redirect("/pma?auth_error=server_configuration_error");
+    res.redirect(`${authBasePath}?auth_error=server_configuration_error`);
     return;
   }
 
@@ -173,7 +176,7 @@ export default async function handler(req, res) {
 
     if (!result.success) {
       console.warn(`⛔ Access denied for Google user ${email}:`, result.message);
-      res.redirect(`/pma?auth_error=unauthorized&email=${encodeURIComponent(email)}&provider=Google`);
+      res.redirect(`${authBasePath}?auth_error=unauthorized&email=${encodeURIComponent(email)}&provider=Google`);
       return;
     }
 
@@ -186,11 +189,22 @@ export default async function handler(req, res) {
       (!result.user?.isAdmin && userRole !== "ClientManager");
 
     const safeReturnTo = sanitizeAuthReturnTo(statePayload?.returnTo || "", { allowPma: !isPulseOnly });
-    res.redirect(safeReturnTo || (isPulseOnly ? "/pulse" : "/pma"));
+    const destination = safeReturnTo || (isPulseOnly ? "/pulse" : "/pma");
+    if (isMobileFlow) {
+      const ticket = await issueMobileOAuthTicket({
+        email,
+        provider: "Google",
+        mobileChallenge: statePayload.mc,
+        returnTo: destination,
+      });
+      res.redirect(`/mobile-auth-callback?ticket=${encodeURIComponent(ticket)}`);
+      return;
+    }
+    res.redirect(destination);
     return;
   } catch (err) {
     console.error("❌ Google OAuth callback exception:", err?.message || err);
-    res.redirect("/pma?auth_error=oauth_callback_failed");
+    res.redirect(`${authBasePath}?auth_error=oauth_callback_failed`);
     return;
   }
 }

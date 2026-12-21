@@ -200,10 +200,28 @@ export function TaskProvider({ children, managedClient }) {
   }, [managedClient?.clientId, managedClient?.clientName, refreshTaskCount]);
 
   useEffect(() => {
+    const FIVE_MINUTES = 5 * 60 * 1000;
     const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       refreshTaskCount(false);
-    }, 5 * 60 * 1000);
-    return () => clearInterval(interval);
+    }, FIVE_MINUTES);
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        const elapsed = Date.now() - (lastFetchedAtRef.current || 0);
+        if (elapsed >= FIVE_MINUTES) {
+          refreshTaskCount(false);
+        }
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    return () => {
+      clearInterval(interval);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
   }, [refreshTaskCount]);
 
   const value = {

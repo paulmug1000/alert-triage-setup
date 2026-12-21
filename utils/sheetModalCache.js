@@ -2,20 +2,29 @@ import { COMPARISON_SHEET_SPECS } from "./masterComparisonSheetSpec";
 import { CLIENT_SHEET_SPECS } from "./clientSheetSpecs";
 import { getReconTabSpec } from "./reconSheetSpecs";
 import { TIME_COMP_SPEC } from "./timeCompSheetSpec";
+import { createBoundedMap } from "./boundedLruMap";
 
-export const COMPARISON_TAB_CACHE = new Map();
+export const COMPARISON_TAB_CACHE = createBoundedMap(20, {
+  isExpired: (e) => !e || Date.now() - (e.cachedAt || 0) >= COMPARISON_CACHE_TTL_MS,
+});
 const COMPARISON_INFLIGHT = new Map();
 export const COMPARISON_CACHE_TTL_MS = 60000;
 export const COMPARISON_STALE_REFRESH_MS = 15000;
 
-export const VIRTUAL_TAB_CACHE = new Map();
+export const VIRTUAL_TAB_CACHE = createBoundedMap(20, {
+  isExpired: (e) => !e || Date.now() - (e.cachedAt || 0) >= VIRTUAL_CACHE_TTL_MS,
+});
 const VIRTUAL_INFLIGHT = new Map();
 export const VIRTUAL_CACHE_TTL_MS = 60000;
 
-export const CLIENT_KEYINFO_CACHE = new Map();
+export const CLIENT_KEYINFO_CACHE = createBoundedMap(30, {
+  isExpired: (e) => !e || Date.now() - (e.cachedAt || 0) >= KEYINFO_CACHE_TTL_MS,
+});
 export const KEYINFO_CACHE_TTL_MS = 300000;
 
-export const RECON_DATA_CACHE = new Map();
+export const RECON_DATA_CACHE = createBoundedMap(25, {
+  isExpired: (e) => !e || Date.now() - (e.cachedAt || 0) >= RECON_DATA_TTL_MS,
+});
 export const RECON_DATA_TTL_MS = 300000;
 
 function normalizeComparisonGridPayload(data) {

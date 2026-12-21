@@ -1,18 +1,22 @@
 import { createClient } from "redis";
 
-// Safely parse and log the Redis URL to verify the host, port, and protocol (masks password)
-try {
-  const parsedUrl = new URL(process.env.REDIS_URL || "");
-  console.log(`🔍 DEBUG: Redis Config - Protocol: ${parsedUrl.protocol}, Host: ${parsedUrl.hostname}, Port: ${parsedUrl.port}`);
-} catch (e) {
-  console.log(`🔍 DEBUG: Failed to parse REDIS_URL. Value might be undefined or malformed.`);
+// Safely parse and log the Redis URL only when REDIS_DEBUG=true (masks password)
+if (process.env.REDIS_DEBUG === "true") {
+  try {
+    const parsedUrl = new URL(process.env.REDIS_URL || "");
+    console.log(`Redis config - protocol: ${parsedUrl.protocol}, host: ${parsedUrl.hostname}, port: ${parsedUrl.port}`);
+  } catch (e) {
+    console.log("Redis config - failed to parse REDIS_URL (undefined or malformed).");
+  }
 }
 
-// Create Redis client using a global singleton to prevent 
+const IS_SERVERLESS = Boolean(process.env.VERCEL);
+
+// Create Redis client using a global singleton to prevent
 // connection leaks during Next.js Fast Refresh hot reloads.
 export const redisClient = global._redisClient || createClient({
   url: process.env.REDIS_URL,
-  pingInterval: 30000,
+  ...(IS_SERVERLESS ? {} : { pingInterval: 30000 }),
   socket: {
     family: 4,
     keepAlive: 5000,

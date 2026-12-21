@@ -25,6 +25,7 @@ import {
   parseA1Range,
 } from "./masterEngineService.js";
 import { compactGrid2D } from "./utils/sheetPrimitives.js";
+import { createBoundedMap } from "../utils/boundedLruMap.js";
 import { formatGridForDisplay } from "./utils/sheetValueUtils.js";
 import {
   buildPortalPayloadFromGrids,
@@ -59,7 +60,9 @@ export function isManagedFinancialTab(tabName) {
 
 let _cachedMigration0016Sql = null;
 let _schemaReadyCache = { ready: null, checkedAt: 0 };
-const _financialsBundleCache = new Map();
+const _financialsBundleCache = createBoundedMap(15, {
+  isExpired: (e) => !e || e.expiresAt <= Date.now(),
+});
 const FINANCIALS_BUNDLE_TTL_MS = 15000;
 const _pendingFinancialsReconcileByClient = new Map();
 const _inFlightFinancialsReconcileByClient = new Map();

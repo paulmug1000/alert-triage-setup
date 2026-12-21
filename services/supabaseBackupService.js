@@ -14,13 +14,111 @@
  */
 
 import zlib from "zlib";
+import { Readable } from "stream";
+import { promisify } from "util";
 import { createHash, randomUUID } from "crypto";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { invalidateMasterEngineCache } from "./masterEngineService.js";
+import { getDriveClient, getServiceAccountPoolEmails } from "./sheetsClient.js";
 import { escapeIlikeExact } from "../utils/helpers.js";
 
+const gzipAsync = promisify(zlib.gzip);
+const gunzipAsync = promisify(zlib.gunzip);
 const MAX_ZLIB_OUTPUT_BYTES = 50 * 1024 * 1024;
+const AUTO_SNAPSHOT_MAX_LOG_ROWS = 250;
+const CONTROL_PLANE_CLIENT_NAME = "__CONTROL_PLANE__";
+const PRUNABLE_AUTO_TRIGGER_TYPES = new Set([
+  "daily_auto",
+  "pre_restore",
+  "auto_pre_write",
+  "control_plane_auto",
+]);
+const DRIVE_FOLDER_ID_RE = /^[A-Za-z0-9_-]{10,120}$/;
+
+/**
+ * Extracts and validates a Google Drive folder ID from either a full Drive folder URL
+ * or a raw folder ID string. Empty string clears the setting.
+ */
+export function extractDriveFolderId(input) {
+  const raw = String(input ?? "").trim();
+  if (!raw) return "";
+  const urlMatch = raw.match(/\/folders\/([A-Za-z0-9_-]{10,120})/);
+  if (urlMatch && urlMatch[1]) {
+    return urlMatch[1];
+  }
+  const idParamMatch = raw.match(/[?&]id=([A-Za-z0-9_-]{10,120})/);
+  if (idParamMatch && idParamMatch[1]) {
+    return idParamMatch[1];
+  }
+  if (DRIVE_FOLDER_ID_RE.test(raw)) {
+    return raw;
+  }
+  throw new Error("Invalid Google Drive folder URL or ID.");
+}
+
+function resolveEffectiveDriveVaultFolderId_(policy = null) {
+  const candidate = String(policy?.driveVaultFolderId || process.env.BACKUP_DRIVE_VAULT_FOLDER_ID || "").trim();
+  if (!candidate) return "";
+  try {
+    return extractDriveFolderId(candidate);
+  } catch {
+    return "";
+  }
+}
+
+async function mirrorSnapshotToDriveVault_({ folderId, fileName, compressedBuffer, description = "" }) {
+  if (!folderId || !compressedBuffer) return null;
+  try {
+    const drive = await getDriveClient({ pool: "background" }).catch(() => getDriveClient());
+    if (!drive?.files?.create) {
+      return { driveMirrorError: "Google Drive client unavailable." };
+    }
+    const res = await drive.files.create({
+      supportsAllDrives: true,
+      requestBody: {
+        name: fileName,
+        parents: [folderId],
+        mimeType: "application/gzip",
+        description: String(description || "").slice(0, 300),
+      },
+      media: {
+        mimeType: "application/gzip",
+        body: Readable.from(compressedBuffer),
+      },
+      fields: "id, name",
+    });
+    const driveFileId = String(res?.data?.id || "").trim();
+    if (!driveFileId) {
+      return { driveMirrorError: "Drive upload returned no file ID." };
+    }
+    return {
+      driveFileId,
+      driveMirroredAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    const msg = String(err?.message || err || "Unknown Drive mirror error").slice(0, 180);
+    console.warn(`[supabaseBackupService] Off-site Drive mirror warning (${fileName}):`, msg);
+    return { driveMirrorError: msg };
+  }
+}
+
+async function deleteMirroredDriveSnapshot_(driveFileId) {
+  const cleanId = String(driveFileId || "").trim();
+  if (!cleanId) return;
+  try {
+    const drive = await getDriveClient({ pool: "background" }).catch(() => getDriveClient());
+    if (!drive?.files?.delete) return;
+    await drive.files.delete({
+      fileId: cleanId,
+      supportsAllDrives: true,
+    });
+  } catch (err) {
+    const status = err?.code || err?.status || err?.response?.status;
+    if (Number(status) === 404) return;
+    console.warn(`[supabaseBackupService] Off-site Drive delete warning (${cleanId}):`, err?.message || err);
+  }
+}
 const BACKUP_INDEX_LOCK_KEY = "pulse:lock:backup_index";
 const RELEASE_BACKUP_LOCK_LUA =
   "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
@@ -228,7 +326,7 @@ function computeRelationalClientTabCount_(tableCounts = {}) {
   return bpCount > 0 ? bpCount : 0;
 }
 
-export async function collectClientRelationalSnapshotData(sb, clientRow) {
+export async function collectClientRelationalSnapshotData(sb, clientRow, { maxLogRows = null } = {}) {
   const clientId = clientRow?.id;
   const clientName = String(clientRow?.client_name || "").trim();
   if (!sb || !clientId) {
@@ -253,6 +351,9 @@ export async function collectClientRelationalSnapshotData(sb, clientRow) {
           let rows = await fetchPaginatedEq_(sb, table, "client_id", clientId, orderCol);
           if (table === "pulse_automation_logs" || table === "pulse_execution_logs") {
             rows = sortChronologicalLogs_(table, rows);
+            if (Number.isInteger(maxLogRows) && maxLogRows > 0 && rows.length > maxLogRows) {
+              rows = rows.slice(rows.length - maxLogRows);
+            }
           }
           return { table, rows };
         } catch (readErr) {
@@ -373,6 +474,7 @@ const BACKUP_POLICY_CONFIG_KEY = "supabase_backup_policy";
 const DEFAULT_BACKUP_POLICY = {
   autoDailyEnabled: true,
   retentionDays: 14,
+  driveVaultFolderId: "",
   lastDailyBackupDate: null,
   lastDailyBackupAt: null,
   lastDailyBackupCount: 0,
@@ -471,6 +573,9 @@ export async function updateBackupPolicy(patch = {}, updatedBy = "Admin") {
     ...(patch.retentionDays !== undefined
       ? { retentionDays: Math.max(1, Math.min(90, Number(patch.retentionDays) || 14)) }
       : {}),
+    ...(patch.driveVaultFolderId !== undefined
+      ? { driveVaultFolderId: extractDriveFolderId(patch.driveVaultFolderId) }
+      : {}),
     ...(patch.lastDailyBackupDate !== undefined ? { lastDailyBackupDate: patch.lastDailyBackupDate } : {}),
     ...(patch.lastDailyBackupAt !== undefined ? { lastDailyBackupAt: patch.lastDailyBackupAt } : {}),
     ...(patch.lastDailyBackupCount !== undefined ? { lastDailyBackupCount: patch.lastDailyBackupCount } : {}),
@@ -507,6 +612,9 @@ export async function listClientSnapshots({ clientName = null } = {}) {
 
   const totalCompressedBytes = sorted.reduce((acc, s) => acc + (Number(s.compressedBytes) || 0), 0);
   const totalRawBytes = sorted.reduce((acc, s) => acc + (Number(s.rawBytes) || 0), 0);
+  const poolEmails = getServiceAccountPoolEmails?.() || [];
+  const serviceAccountEmail =
+    poolEmails[0] || "alert-triage-backend@automation-commander.iam.gserviceaccount.com";
 
   return {
     snapshots: filtered,
@@ -515,6 +623,8 @@ export async function listClientSnapshots({ clientName = null } = {}) {
     totalCompressedBytes,
     totalRawBytes,
     policy,
+    serviceAccountEmail,
+    driveVaultConfigured: Boolean(resolveEffectiveDriveVaultFolderId_(policy)),
   };
 }
 
@@ -563,7 +673,10 @@ export async function createClientSnapshot({
     throw new Error(`Client "${canonicalName}" not found in clients registry.`);
   }
 
-  const relData = await collectClientRelationalSnapshotData(sb, clientRow);
+  const isAutoLeanSnapshot = triggerType === "daily_auto" || triggerType === "auto_pre_write";
+  const relData = await collectClientRelationalSnapshotData(sb, clientRow, {
+    maxLogRows: isAutoLeanSnapshot ? AUTO_SNAPSHOT_MAX_LOG_ROWS : null,
+  });
   const snapshotPayload = {
     formatVersion: 2,
     snapshotId,
@@ -590,7 +703,7 @@ export async function createClientSnapshot({
   };
 
   const rawBuffer = Buffer.from(JSON.stringify(snapshotPayload), "utf8");
-  const compressedBuffer = zlib.gzipSync(rawBuffer, { level: zlib.constants.Z_BEST_SPEED });
+  const compressedBuffer = await gzipAsync(rawBuffer, { level: zlib.constants.Z_BEST_SPEED });
 
   const { error: uploadErr } = await sb.storage
     .from(BACKUP_BUCKET)
@@ -601,6 +714,18 @@ export async function createClientSnapshot({
 
   if (uploadErr) {
     throw new Error(`Could not upload snapshot to Supabase Storage: ${uploadErr.message}`);
+  }
+
+  let driveMirrorMeta = null;
+  const policy = await getBackupPolicy(sb).catch(() => DEFAULT_BACKUP_POLICY);
+  const vaultFolderId = resolveEffectiveDriveVaultFolderId_(policy);
+  if (vaultFolderId && (triggerType === "daily_auto" || triggerType === "manual")) {
+    driveMirrorMeta = await mirrorSnapshotToDriveVault_({
+      folderId: vaultFolderId,
+      fileName: `${slug}__${safeTs}_${snapshotId}.json.gz`,
+      compressedBuffer,
+      description: `Pulse client backup (${canonicalName}, ${triggerType})`,
+    });
   }
 
   const entry = {
@@ -614,6 +739,7 @@ export async function createClientSnapshot({
     ...metaExtras,
     rawBytes: rawBuffer.length,
     compressedBytes: compressedBuffer.length,
+    ...(driveMirrorMeta || {}),
   };
 
   await withBackupIndexLock_(async () => {
@@ -668,10 +794,137 @@ export async function getSnapshotCompressedBase64ById(snapshotId) {
 export async function getSnapshotPayloadById(snapshotId) {
   const { entry, compressedBase64 } = await getSnapshotCompressedBase64ById(snapshotId);
   const compressedBuf = Buffer.from(compressedBase64, "base64");
-  const rawJson = zlib.gunzipSync(compressedBuf, { maxOutputLength: MAX_ZLIB_OUTPUT_BYTES }).toString("utf8");
+  const rawBuf = await gunzipAsync(compressedBuf, { maxOutputLength: MAX_ZLIB_OUTPUT_BYTES });
+  const rawJson = rawBuf.toString("utf8");
   const payload = JSON.parse(rawJson);
 
   return { entry, payload };
+}
+
+/**
+ * Captures a global control-plane snapshot (`clients`, `users`, encrypted `tenant_integrations`,
+ * and `system_config` excluding the backup catalogue itself) for disaster recovery.
+ */
+export async function createControlPlaneSnapshot({
+  triggerType = "control_plane_auto",
+  label = "",
+  createdBy = "System",
+} = {}) {
+  const sb = getSupabaseAdmin();
+  if (!sb) throw new Error("Supabase admin client is not configured.");
+
+  await ensureBackupBucket_(sb);
+
+  const fetchAllOrdered = async (table, orderCol = "id") => {
+    const rows = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await sb
+        .from(table)
+        .select("*")
+        .order(orderCol, { ascending: true })
+        .range(from, from + 999);
+      if (error) throw new Error(`Control-plane snapshot read failed on ${table}: ${error.message}`);
+      if (!Array.isArray(data) || data.length === 0) break;
+      rows.push(...data);
+      if (data.length < 1000) break;
+    }
+    return rows;
+  };
+
+  const [clientsRows, usersRows, integrationsRows, sysConfigRows] = await Promise.all([
+    fetchAllOrdered("clients", "id"),
+    fetchAllOrdered("users", "id"),
+    fetchAllOrdered("tenant_integrations", "id"),
+    fetchAllOrdered("system_config", "key"),
+  ]);
+
+  const filteredSysConfig = sysConfigRows.filter((r) => r?.key !== BACKUP_INDEX_CONFIG_KEY);
+  const nowIso = new Date().toISOString();
+  const snapshotId = `cp_${Date.now()}_${randomUUID().slice(0, 8)}`;
+  const safeTs = nowIso.replace(/[:.]/g, "-");
+  const storagePath = `snapshots/__control_plane__/${safeTs}_${snapshotId}.json.gz`;
+
+  const tableCounts = {
+    clients: clientsRows.length,
+    users: usersRows.length,
+    tenant_integrations: integrationsRows.length,
+    system_config: filteredSysConfig.length,
+  };
+  const totalRelationalRows = Object.values(tableCounts).reduce((a, b) => a + b, 0);
+
+  const snapshotPayload = {
+    formatVersion: 2,
+    snapshotKind: "control_plane",
+    snapshotId,
+    clientName: CONTROL_PLANE_CLIENT_NAME,
+    createdAt: nowIso,
+    createdBy,
+    triggerType,
+    label: String(label || `Global control-plane backup (${getTodayUkDateStr_()})`).trim(),
+    controlPlaneTables: {
+      clients: clientsRows,
+      users: usersRows,
+      tenant_integrations: integrationsRows,
+      system_config: filteredSysConfig,
+    },
+    tableCounts,
+    totalRelationalRows,
+    tabs: [],
+  };
+
+  const rawBuffer = Buffer.from(JSON.stringify(snapshotPayload), "utf8");
+  const compressedBuffer = await gzipAsync(rawBuffer, { level: zlib.constants.Z_BEST_SPEED });
+
+  const { error: uploadErr } = await sb.storage
+    .from(BACKUP_BUCKET)
+    .upload(storagePath, compressedBuffer, {
+      contentType: "application/gzip",
+      upsert: true,
+    });
+  if (uploadErr) {
+    throw new Error(`Could not upload control-plane snapshot: ${uploadErr.message}`);
+  }
+
+  let driveMirrorMeta = null;
+  const policy = await getBackupPolicy(sb).catch(() => DEFAULT_BACKUP_POLICY);
+  const vaultFolderId = resolveEffectiveDriveVaultFolderId_(policy);
+  if (vaultFolderId) {
+    driveMirrorMeta = await mirrorSnapshotToDriveVault_({
+      folderId: vaultFolderId,
+      fileName: `control-plane__${safeTs}_${snapshotId}.json.gz`,
+      compressedBuffer,
+      description: `Pulse global control-plane backup (${triggerType})`,
+    });
+  }
+
+  const entry = {
+    id: snapshotId,
+    clientName: CONTROL_PLANE_CLIENT_NAME,
+    snapshotKind: "control_plane",
+    storagePath,
+    createdAt: nowIso,
+    createdBy,
+    triggerType,
+    label: snapshotPayload.label,
+    formatVersion: 2,
+    totalRelationalRows,
+    tableCounts,
+    masterTabCount: 0,
+    reconTabCount: 0,
+    clientTabCount: 0,
+    tabsByRole: { master: [], recon: [], client: [] },
+    rawBytes: rawBuffer.length,
+    compressedBytes: compressedBuffer.length,
+    ...(driveMirrorMeta || {}),
+  };
+
+  await withBackupIndexLock_(async () => {
+    const currentIndex = await readBackupIndex_(sb);
+    const nextIndex = [entry, ...currentIndex.filter((s) => s.id !== snapshotId)];
+    await writeBackupIndex_(sb, nextIndex, createdBy);
+  });
+
+  return entry;
 }
 
 /**
@@ -692,7 +945,10 @@ export async function importLocalSnapshotToCloud({
   let payload = uploadedPayload;
   if (!payload && uploadedCompressedBase64) {
     const buf = Buffer.from(uploadedCompressedBase64, "base64");
-    const rawStr = buf[0] === 0x1f && buf[1] === 0x8b ? zlib.gunzipSync(buf, { maxOutputLength: MAX_ZLIB_OUTPUT_BYTES }).toString("utf8") : buf.toString("utf8");
+    const rawStr =
+      buf[0] === 0x1f && buf[1] === 0x8b
+        ? (await gunzipAsync(buf, { maxOutputLength: MAX_ZLIB_OUTPUT_BYTES })).toString("utf8")
+        : buf.toString("utf8");
     payload = JSON.parse(rawStr);
   }
 
@@ -807,7 +1063,7 @@ export async function importLocalSnapshotToCloud({
   }
 
   const rawBuffer = Buffer.from(JSON.stringify(normalizedPayload), "utf8");
-  const compressedBuffer = zlib.gzipSync(rawBuffer, { level: zlib.constants.Z_BEST_SPEED });
+  const compressedBuffer = await gzipAsync(rawBuffer, { level: zlib.constants.Z_BEST_SPEED });
 
   const { error: uploadErr } = await sb.storage
     .from(BACKUP_BUCKET)
@@ -880,6 +1136,11 @@ export async function restoreClientSnapshot({
 
   if (!payload || (payload.formatVersion !== 2 && !Array.isArray(payload.tabs))) {
     throw new Error("Invalid snapshot format: missing tabs array or formatVersion 2 tables.");
+  }
+  if (payload.snapshotKind === "control_plane" || sourceEntry?.snapshotKind === "control_plane") {
+    throw new Error(
+      "Control-plane snapshots contain global registry/user/integration tables and must be exported/restored manually rather than via per-client workbook restore."
+    );
   }
 
   const targetClientName = String(clientNameOverride || payload.clientName || "").trim();
@@ -993,7 +1254,9 @@ export async function restoreClientSnapshot({
       preservedContractorDcFks = ceSnap.filter((r) => Boolean(r.accounting_direct_cost_id));
     }
 
-    // 1. Delete existing rows in reverse topological order (child tables before parents)
+    // 1. Delete existing rows in reverse topological order (wrapped with automatic pre-restore rollback)
+    let restoredRowsCount = 0;
+    try {
     if (allowedDomains.has("client")) {
       if (hasNotesInSnapshot) {
         const existingNotes = await fetchPaginatedEq_(sb, "pulse_notes", "client_id", clientId, "id").catch(() => []);
@@ -1173,7 +1436,6 @@ export async function restoreClientSnapshot({
 
     // 2. Insert restored rows in forward topological order (parents before children)
     const nowIsoV2 = new Date().toISOString();
-    let restoredRowsCount = 0;
     const restoredParentIds = {
       pulse_jobs: new Set(),
       pulse_retainer_periods: new Set(),
@@ -1432,6 +1694,26 @@ export async function restoreClientSnapshot({
         });
       }
     }
+    } catch (restoreErr) {
+      if (preRestoreSnapshot?.id && createPreRestoreBackup) {
+        console.warn(
+          `[supabaseBackupService] Restore failed mid-way for ${canonicalClient}; rolling back from ${preRestoreSnapshot.id}: ${restoreErr?.message || restoreErr}`
+        );
+        await restoreClientSnapshot({
+          snapshotId: preRestoreSnapshot.id,
+          clientNameOverride: canonicalClient,
+          scope,
+          createPreRestoreBackup: false,
+          restoredBy: `${restoredBy} (auto-rollback)`,
+          skipSheetBridgeSync: true,
+        }).catch((rbErr) => {
+          console.error(
+            `[supabaseBackupService] Auto-rollback from ${preRestoreSnapshot.id} failed for ${canonicalClient}: ${rbErr?.message || rbErr}`
+          );
+        });
+      }
+      throw restoreErr;
+    }
 
     invalidateMasterEngineCache(canonicalClient, null, null, { invalidateSheetContext: true });
     await Promise.all([
@@ -1526,6 +1808,9 @@ export async function deleteClientSnapshot({ snapshotId, deletedBy = "Admin" } =
       console.warn("[supabaseBackupService] Storage remove warning:", err.message);
     });
   }
+  if (target.driveFileId) {
+    await deleteMirroredDriveSnapshot_(target.driveFileId);
+  }
 
   return { deletedSnapshot: target, remainingCount };
 }
@@ -1619,14 +1904,34 @@ export async function runDailyAutoBackupSweep({
       }
     }
 
-    // Prune automated daily snapshots older than retentionDays (never auto-delete manual snapshots)
+    // Capture once-per-day global control-plane snapshot (users, clients, encrypted integrations, system_config)
+    const hasControlPlaneToday = currentIndex.some(
+      (s) =>
+        s.snapshotKind === "control_plane" &&
+        String(s.createdAt || "").slice(0, 10) === todayStr
+    );
+    if (force || !hasControlPlaneToday) {
+      try {
+        const cpSnap = await createControlPlaneSnapshot({
+          triggerType: "control_plane_auto",
+          label: `Automated daily control-plane snapshot (${todayStr})`,
+          createdBy: triggeredBy,
+        });
+        createdSnapshots.push(cpSnap);
+      } catch (cpErr) {
+        console.warn("[supabaseBackupService] Daily control-plane backup error:", cpErr.message);
+        errors.push({ clientName: CONTROL_PLANE_CLIENT_NAME, error: cpErr.message });
+      }
+    }
+
+    // Prune automated snapshots older than retentionDays (never auto-delete manual snapshots)
     const retentionDays = Math.max(1, Number(policy.retentionDays) || 14);
     const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
     const expiredAutoSnapshots = await withBackupIndexLock_(async () => {
       const updatedIndex = await readBackupIndex_(sb);
       const expired = updatedIndex.filter(
         (s) =>
-          (s.triggerType === "daily_auto" || s.triggerType === "pre_restore") &&
+          PRUNABLE_AUTO_TRIGGER_TYPES.has(String(s.triggerType || "")) &&
           new Date(s.createdAt || 0).getTime() < cutoffMs
       );
       if (expired.length > 0) {
@@ -1641,6 +1946,11 @@ export async function runDailyAutoBackupSweep({
       const pathsToRemove = expiredAutoSnapshots.map((s) => s.storagePath).filter(Boolean);
       if (pathsToRemove.length > 0) {
         await sb.storage.from(BACKUP_BUCKET).remove(pathsToRemove).catch(() => { });
+      }
+      for (const expSnap of expiredAutoSnapshots) {
+        if (expSnap?.driveFileId) {
+          await deleteMirroredDriveSnapshot_(expSnap.driveFileId);
+        }
       }
     }
 

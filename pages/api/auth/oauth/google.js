@@ -32,7 +32,16 @@ export default async function handler(req, res) {
     .digest("base64url");
 
   const returnTo = sanitizeAuthReturnTo(typeof req.query?.next === "string" ? req.query.next : "", { allowPma: true });
-  const signedState = createSignedOAuthState(returnTo ? { nonce, returnTo } : { nonce });
+  const isMobile = req.query?.mobile === "1";
+  const mc =
+    typeof req.query?.mc === "string" && /^[A-Za-z0-9_-]{43,128}$/.test(req.query.mc)
+      ? req.query.mc
+      : "";
+  const signedState = createSignedOAuthState({
+    nonce,
+    ...(returnTo ? { returnTo } : {}),
+    ...(isMobile && mc ? { mobile: true, mc } : {}),
+  });
 
   const useSecureCookie = proto === "https";
   res.setHeader("Set-Cookie", [

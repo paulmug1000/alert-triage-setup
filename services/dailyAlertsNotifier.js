@@ -1,5 +1,5 @@
 import { SYSTEM_VERSION } from "../config/version.js";
-import nodemailer from "nodemailer";
+import { getSharedMailTransporter } from "./mailTransport.js";
 import { createHash } from "crypto";
 import { getAllUsers, canAccessPma, canViewSalariesAndDividends, getCanonicalAcSheetId } from "./userPermissions.js";
 import { readAlertMemory, ensureAlertMemoryTab, readHandledAlertHashes, buildAlertFingerprint } from "./alertMemory.js";
@@ -587,15 +587,7 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
 
   let transporter = null;
   if (emailPass) {
-    transporter = nodemailer.createTransport({
-      host: "smtp.gmail.com",
-      port: 465,
-      secure: true,
-      auth: {
-        user: emailUser,
-        pass: emailPass
-      }
-    });
+    transporter = getSharedMailTransporter({ user: emailUser, pass: emailPass });
   }
 
   const results = {
@@ -1086,12 +1078,7 @@ export async function checkAndNotifyTabErrors({
     const textBody = errorDetails.join("\n");
 
     if (!dryRunEmail && emailPass && recipient) {
-      const transporter = nodemailer.createTransport({
-        host: "smtp.gmail.com",
-        port: 465,
-        secure: true,
-        auth: { user: emailUser, pass: emailPass },
-      });
+      const transporter = getSharedMailTransporter({ user: emailUser, pass: emailPass });
       await transporter.sendMail({
         from: `"Pulse" <${emailUser}>`,
         to: recipient,
@@ -3343,12 +3330,7 @@ export async function checkAndNotifyClientParity({
         `\n\nOpen Pulse Management Area: ${appUrl}/pma`;
 
       if (!dryRunEmail && emailPass && recipient) {
-        const transporter = nodemailer.createTransport({
-          host: "smtp.gmail.com",
-          port: 465,
-          secure: true,
-          auth: { user: emailUser, pass: emailPass },
-        });
+        const transporter = getSharedMailTransporter({ user: emailUser, pass: emailPass });
         await transporter.sendMail({
           from: `"Pulse" <${emailUser}>`,
           to: recipient,

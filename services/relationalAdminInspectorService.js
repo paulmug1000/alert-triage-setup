@@ -654,6 +654,22 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     orderBy: [{ col: "key", ascending: true }],
     searchCols: ["key", "description", "updated_by"],
   }),
+  mobile_device_sessions: Object.freeze({
+    group: "Logs, users & system",
+    scope: "global",
+    label: "Mobile device sessions",
+    cols: "id, user_email, auth_provider, platform, device_name, last_used_at, expires_at, revoked_at, created_at, updated_at",
+    orderBy: [{ col: "last_used_at", ascending: false }],
+    searchCols: ["user_email", "auth_provider", "platform", "device_name"],
+  }),
+  mobile_push_devices: Object.freeze({
+    group: "Logs, users & system",
+    scope: "global",
+    label: "Mobile push devices",
+    cols: "id, user_email, platform, app_version, notifications_enabled, last_seen_at, disabled_at, created_at, updated_at",
+    orderBy: [{ col: "last_seen_at", ascending: false }],
+    searchCols: ["user_email", "platform", "app_version"],
+  }),
 });
 
 export function getInspectableRelationalCatalog() {

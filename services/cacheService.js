@@ -8,10 +8,22 @@
  * ============================================================================
  */
 
+import { safeCloneCacheValue } from "../utils/boundedLruMap.js";
+
 class MemoryCache {
-  constructor(defaultTtlSeconds = 60) {
+  constructor(defaultTtlSeconds = 60, maxEntries = 250) {
     this.defaultTtlSeconds = defaultTtlSeconds;
+    this.maxEntries = Math.max(10, Math.trunc(Number(maxEntries) || 250));
+    this._writesSinceSweep = 0;
     this.cache = new Map();
+  }
+
+  _sweepExpired(now = Date.now()) {
+    for (const [k, entry] of this.cache) {
+      if (!entry || now > entry.expiry) {
+        this.cache.delete(k);
+      }
+    }
   }
 
   get(key) {
@@ -28,8 +40,11 @@ class MemoryCache {
       this.cache.delete(key);
       return null;
     }
+    // Promote hit to most-recently-used tail
+    this.cache.delete(key);
+    this.cache.set(key, entry);
     return {
-      value: entry.value,
+      value: safeCloneCacheValue(entry.value),
       storedAt: entry.storedAt || 0,
       expiry: entry.expiry,
     };
@@ -38,9 +53,22 @@ class MemoryCache {
   set(key, value, ttlSeconds = this.defaultTtlSeconds, minStoredAt = 0) {
     if (!key) return;
     const now = Date.now();
+    if (this.cache.has(key)) {
+      this.cache.delete(key);
+    }
+    this._writesSinceSweep += 1;
+    if (this._writesSinceSweep >= 32 || this.cache.size >= this.maxEntries) {
+      this._writesSinceSweep = 0;
+      this._sweepExpired(now);
+    }
+    while (this.cache.size >= this.maxEntries) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.cache.delete(oldestKey);
+    }
     const storedAt = minStoredAt > 0 ? Math.max(now, minStoredAt + 1) : now;
     this.cache.set(key, {
-      value,
+      value: safeCloneCacheValue(value),
       storedAt,
       expiry: now + Math.max(1, ttlSeconds) * 1000,
     });

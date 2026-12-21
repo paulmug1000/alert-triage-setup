@@ -49,6 +49,7 @@ import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
 import { evalSafeArithmeticFormula_ } from "./calcEngine/outgoingsCalc.js";
 import { reconcileConfiguredAndSavedBankAccounts } from "../utils/bankAccountMatchHelpers.js";
+import { createBoundedMap } from "../utils/boundedLruMap.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -61,7 +62,9 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_UNRECONCILED_ITEMS_RETURNED = 200;
 const MONTH_KEY_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
 
-const _reconStatusCache = new Map();
+const _reconStatusCache = createBoundedMap(100, {
+  isExpired: (e) => !e || Date.now() - e.cachedAt >= CACHE_TTL_MS,
+});
 
 function round2_(n) {
   return Math.round((Number(n) || 0) * 100) / 100;

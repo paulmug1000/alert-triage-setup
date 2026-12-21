@@ -1,6 +1,9 @@
 import React from "react";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
+const REPORTED_CRASH_KEYS = new Set();
+const MAX_REPORTED_CRASH_KEYS = 20;
+
 export default class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
@@ -21,6 +24,39 @@ export default class ErrorBoundary extends React.Component {
 
   componentDidCatch(error, errorInfo) {
     console.error("ErrorBoundary caught UI error:", error, errorInfo);
+    if (typeof window === "undefined") return;
+    const msg = error?.message ? String(error.message) : "UI render error";
+    const isChunkError =
+      error?.name === "ChunkLoadError" ||
+      /ChunkLoadError|Loading chunk \d+ failed|Failed to fetch dynamically imported module/i.test(msg);
+    if (isChunkError) return;
+    const route = String(window.location?.pathname || "/").slice(0, 160);
+    const dedupeKey = `${route}::${msg.slice(0, 80)}`;
+    if (REPORTED_CRASH_KEYS.has(dedupeKey)) return;
+    if (REPORTED_CRASH_KEYS.size >= MAX_REPORTED_CRASH_KEYS) {
+      const oldest = REPORTED_CRASH_KEYS.values().next().value;
+      if (oldest !== undefined) REPORTED_CRASH_KEYS.delete(oldest);
+    }
+    REPORTED_CRASH_KEYS.add(dedupeKey);
+    const componentStackTop = String(errorInfo?.componentStack || "")
+      .trim()
+      .split("\n")[0]
+      ?.trim()
+      .slice(0, 120) || "";
+    try {
+      fetch("/api/client-error", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        keepalive: true,
+        body: JSON.stringify({
+          route,
+          message: msg.slice(0, 180),
+          componentStackTop,
+        }),
+      }).catch(() => {});
+    } catch {
+      // Non-blocking crash beacon
+    }
   }
 
   handleReset = () => {

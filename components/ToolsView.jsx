@@ -6,6 +6,7 @@ import Skeleton from "./Skeleton";
 import { useEoM } from "../hooks/useEoM";
 import { useTools } from "../hooks/useTools";
 import { eomWorkMonthToTargetMonth, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { createBoundedMap } from "../utils/boundedLruMap";
 import { reconcileConfiguredAndSavedBankAccounts } from "../utils/bankAccountMatchHelpers";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTriage } from "../contexts/TriageContext";
@@ -41,7 +42,7 @@ const ReportingTab = dynamic(() => import("./ReportingTab"), {
   loading: () => <div style={{ padding: "24px", fontSize: "13px", color: "#666" }}>Loading reporting...</div>,
 });
 
-const _eomBootstrapCacheByMonth = new Map();
+const _eomBootstrapCacheByMonth = createBoundedMap(12);
 
 function getCurrentCalendarWorkMonthKey() {
   const now = new Date();

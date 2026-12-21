@@ -882,16 +882,37 @@ function TriageSystemContent({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthenticated, authChecking, isPulseOnly, currentAuthEmail, sessionId]);
 
-  // Background reload of latest cached triage data every 15 minutes if left open
+  // Background reload of latest cached triage data every 15 minutes while tab is visible
+  const lastBgReloadRef = useRef(Date.now());
   useEffect(() => {
     if (!isAuthenticated || authChecking || isPulseOnly) return;
     const FIFTEEN_MINUTES = 15 * 60 * 1000;
-    const interval = setInterval(() => {
-      console.log("⏰ 15-minute background refresh: reloading cached triage data...");
+    const runBgReload = () => {
+      lastBgReloadRef.current = Date.now();
+      console.log("15-minute background refresh: reloading cached triage data...");
       reloadFromCache?.(true);
       refreshTaskCount?.(true);
+    };
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      runBgReload();
     }, FIFTEEN_MINUTES);
-    return () => clearInterval(interval);
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        if (Date.now() - lastBgReloadRef.current >= FIFTEEN_MINUTES) {
+          runBgReload();
+        }
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    return () => {
+      clearInterval(interval);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
   }, [isAuthenticated, authChecking, isPulseOnly, reloadFromCache, refreshTaskCount]);
 
   // Refresh cached alerts in background when navigating back to the Alerts view
@@ -2014,6 +2035,8 @@ function TriageSystemContent({
           onRerunHealthChecks={isAdmin ? triageEngine.rerunHealthChecks : undefined}
           clearingApi500Errors={triageEngine.clearingApi500Errors}
           onClearApi500Errors={isAdmin ? triageEngine.clearApi500Errors : undefined}
+          clearingUiClientCrashes={triageEngine.clearingUiClientCrashes}
+          onClearUiClientCrashes={isAdmin ? triageEngine.clearUiClientCrashes : undefined}
           executionControls={isAdmin ? executionControls : null}
           savingExecutionControl={isAdmin ? savingExecutionControl : null}
           executionControlsError={isAdmin ? executionControlsError : ""}

@@ -28,6 +28,12 @@ export const API_500_MAX_EVENTS = 100;
 export const API_500_TTL_SECS = 24 * 3600;
 export const API_500_LOOKBACK_MS = 2 * 3600 * 1000;
 
+export const UI_CRASH_EVENTS_REDIS_KEY = "pulse:watchdog:ui_crash_events";
+export const UI_CRASH_ACK_REDIS_KEY = "pulse:watchdog:ui_crash_acked_at";
+export const UI_CRASH_MAX_EVENTS = 50;
+export const UI_CRASH_TTL_SECS = 24 * 3600;
+export const UI_CRASH_LOOKBACK_MS = 2 * 3600 * 1000;
+
 const MAX_IN_MEMORY_EVENTS = 25;
 const SAFE_ACTION_RE = /^[a-zA-Z0-9_.:-]{1,64}$/;
 const UUID_SEGMENT_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
@@ -36,6 +42,8 @@ const LONG_TOKEN_SEGMENT_RE = /(?:^|\/)[A-Za-z0-9_-]{24,}(?=\/|$)/g;
 const _resTelemetryState = new WeakMap();
 const _inMemoryFallbackEvents = [];
 let _inMemoryAckedAtMs = 0;
+const _inMemoryUiCrashEvents = [];
+let _inMemoryUiCrashAckedAtMs = 0;
 
 /**
  * Returns true when interactive/backend API 5xx telemetry recording is enabled.
@@ -463,4 +471,203 @@ export function installApi500TelemetryHook(req, res, sessionUser = undefined) {
       captureResponse_(null, `Unhandled server error (HTTP ${res.statusCode || 500})`);
     });
   }
+}
+
+/**
+ * Persists a single sanitized browser UI crash event into Redis (or bounded L1 fallback).
+ */
+export async function recordUiCrashEvent(event, { forceRecord = false } = {}) {
+  if (!forceRecord && !isApi500TelemetryEnabled()) {
+    return false;
+  }
+
+  const normalized = {
+    at: event?.at ? String(event.at) : new Date().toISOString(),
+    route: normalizeApiRoute_(event?.route || "/"),
+    component: sanitizeApi500ErrorMessage_(event?.component || "").slice(0, 80),
+    error: sanitizeApi500ErrorMessage_(event?.error || "UI render error"),
+    role: String(event?.role || "Anonymous").trim().slice(0, 32) || "Anonymous",
+    release: String(event?.release || SYSTEM_VERSION).trim().slice(0, 24),
+  };
+
+  try {
+    await ensureRedisConnected(400).catch(() => false);
+    if (redisClient?.isOpen && typeof redisClient.lPush === "function") {
+      const serialized = JSON.stringify(normalized);
+      await withRedisTimeout(async () => {
+        await redisClient.lPush(UI_CRASH_EVENTS_REDIS_KEY, serialized);
+        if (typeof redisClient.lTrim === "function") {
+          await redisClient.lTrim(UI_CRASH_EVENTS_REDIS_KEY, 0, UI_CRASH_MAX_EVENTS - 1);
+        }
+        if (typeof redisClient.expire === "function") {
+          await redisClient.expire(UI_CRASH_EVENTS_REDIS_KEY, UI_CRASH_TTL_SECS);
+        }
+      }, 1500, "ui_crash_record");
+      return true;
+    }
+
+    _inMemoryUiCrashEvents.unshift(normalized);
+    if (_inMemoryUiCrashEvents.length > MAX_IN_MEMORY_EVENTS) {
+      _inMemoryUiCrashEvents.length = MAX_IN_MEMORY_EVENTS;
+    }
+    return true;
+  } catch (err) {
+    console.warn("[Api500Telemetry] Failed recording UI crash event:", err?.message || err);
+    return false;
+  }
+}
+
+/**
+ * Reads recorded browser UI crash events and latest admin acknowledgement timestamp.
+ */
+export async function readUiCrashTelemetryState() {
+  try {
+    await ensureRedisConnected(400).catch(() => false);
+    if (redisClient?.isOpen && typeof redisClient.lRange === "function") {
+      const [rawList, ackRaw] = await withRedisTimeout(
+        () =>
+          Promise.all([
+            redisClient.lRange(UI_CRASH_EVENTS_REDIS_KEY, 0, UI_CRASH_MAX_EVENTS - 1),
+            typeof redisClient.get === "function" ? redisClient.get(UI_CRASH_ACK_REDIS_KEY) : Promise.resolve(null),
+          ]),
+        1500,
+        "ui_crash_read"
+      );
+      const events = [];
+      for (const raw of Array.isArray(rawList) ? rawList : []) {
+        if (!raw) continue;
+        try {
+          const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+          if (parsed && typeof parsed === "object") events.push(parsed);
+        } catch {
+          // Ignore malformed ring-buffer entries
+        }
+      }
+      return { events, ackedAtMs: parseTimestampMs_(ackRaw) };
+    }
+  } catch (err) {
+    console.warn("[Api500Telemetry] Failed reading UI crash telemetry state:", err?.message || err);
+  }
+
+  return {
+    events: [..._inMemoryUiCrashEvents],
+    ackedAtMs: _inMemoryUiCrashAckedAtMs,
+  };
+}
+
+/**
+ * Clears recorded browser UI crash events and sets an acknowledgement timestamp.
+ */
+export async function clearUiCrashTelemetry({ now = Date.now() } = {}) {
+  const nowIso = new Date(now).toISOString();
+  _inMemoryUiCrashEvents.length = 0;
+  _inMemoryUiCrashAckedAtMs = now;
+
+  try {
+    await ensureRedisConnected(400).catch(() => false);
+    if (redisClient?.isOpen) {
+      await withRedisTimeout(async () => {
+        if (typeof redisClient.del === "function") {
+          await redisClient.del(UI_CRASH_EVENTS_REDIS_KEY);
+        }
+        if (typeof redisClient.set === "function") {
+          await redisClient.set(UI_CRASH_ACK_REDIS_KEY, nowIso, { EX: UI_CRASH_TTL_SECS });
+        }
+      }, 1500, "ui_crash_clear");
+    }
+  } catch (err) {
+    console.warn("[Api500Telemetry] Failed clearing Redis UI crash telemetry:", err?.message || err);
+  }
+
+  return { clearedAt: nowIso };
+}
+
+/**
+ * Resets in-memory UI crash fallback buffers for isolated unit/reliability tests.
+ */
+export function _resetUiCrashFallbackForTest() {
+  _inMemoryUiCrashEvents.length = 0;
+  _inMemoryUiCrashAckedAtMs = 0;
+}
+
+/**
+ * Evaluates Watchdog UI crash events (`ui_client_crashes`) over a 2-hour rolling window.
+ */
+export function evaluateUiCrashEvents_({
+  events = [],
+  now = Date.now(),
+  ackedAtMs = 0,
+  lookbackMs = UI_CRASH_LOOKBACK_MS,
+} = {}) {
+  const futureGuardMs = now + 5 * 60 * 1000;
+  const recent = [];
+
+  for (const ev of Array.isArray(events) ? events : []) {
+    if (!ev || typeof ev !== "object") continue;
+    const atMs = parseTimestampMs_(ev.at);
+    if (!atMs || atMs > futureGuardMs) continue;
+    if (ackedAtMs > 0 && atMs <= ackedAtMs) continue;
+    if (now - atMs > lookbackMs) continue;
+    recent.push({ ...ev, atMs });
+  }
+
+  if (recent.length === 0) return null;
+
+  const groupMap = new Map();
+  let latestOverallMs = 0;
+  let latestOverallAt = "";
+
+  for (const ev of recent) {
+    const route = normalizeApiRoute_(ev.route || "/");
+    const errText = sanitizeApi500ErrorMessage_(ev.error || "UI render error");
+    const label = `${route}`;
+
+    if (ev.atMs >= latestOverallMs) {
+      latestOverallMs = ev.atMs;
+      latestOverallAt = ev.at || new Date(ev.atMs).toISOString();
+    }
+
+    let grp = groupMap.get(label);
+    if (!grp) {
+      grp = {
+        label,
+        count: 0,
+        latestAtMs: 0,
+        latestError: "",
+        component: "",
+      };
+      groupMap.set(label, grp);
+    }
+    grp.count += 1;
+    if (ev.atMs >= grp.latestAtMs) {
+      grp.latestAtMs = ev.atMs;
+      grp.latestError = errText;
+      if (ev.component) grp.component = sanitizeApi500ErrorMessage_(ev.component).slice(0, 80);
+    }
+  }
+
+  const groups = [...groupMap.values()].sort(
+    (a, b) => b.count - a.count || b.latestAtMs - a.latestAtMs
+  );
+  const totalCount = recent.length;
+  const distinctRoutes = groups.length;
+  const isCritical = totalCount >= 3;
+  const topSamples = groups.slice(0, 4).map((g) => {
+    const compPart = g.component ? ` (${g.component})` : "";
+    return `${g.label}${compPart} ×${g.count} — ${g.latestError}`;
+  });
+  const remainder = groups.length > 4 ? ` (+${groups.length - 4} more)` : "";
+  const windowHours = Math.max(1, Math.round(lookbackMs / 3600000));
+
+  return {
+    id: "ui_client_crashes",
+    severity: isCritical ? "critical" : "warning",
+    immediateEmail: isCritical,
+    needsEmail: true,
+    title: `${totalCount} browser interface error${totalCount === 1 ? "" : "s"} recorded across ${distinctRoutes} ${distinctRoutes === 1 ? "route" : "routes"} in the last ${windowHours}h`,
+    detail: `${topSamples.join("; ")}${remainder}`,
+    totalCount,
+    distinctRoutes,
+    latestAt: latestOverallAt,
+  };
 }

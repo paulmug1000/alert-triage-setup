@@ -19,6 +19,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
+import { createBoundedMap } from "../utils/boundedLruMap.js";
 import {
   resolveSupabaseSheetContext,
   invalidateMasterEngineCache,
@@ -164,7 +165,9 @@ export function normalizeMasterComparisonDomains(domains) {
   return normalized;
 }
 
-const _masterCompCache = new Map();
+const _masterCompCache = createBoundedMap(15, {
+  isExpired: (e) => !e || e.expiresAt <= Date.now(),
+});
 const MASTER_COMP_TTL_MS = 15000;
 const _inFlightMasterCompCompute = new Map();
 const _clientCompQueueMap = new Map();

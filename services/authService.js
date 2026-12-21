@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import nodemailer from "nodemailer";
+import { getSharedMailTransporter } from "./mailTransport.js";
 import jwt from "jsonwebtoken";
 import { redisClient, ensureRedisConnected, withRedisTimeout } from "./redisClient.js";
 import { getAllUsers, getUserByEmail, updateUserLastLogin, getCanonicalAcSheetId, isUserAuthorizedForClient, isReadOnlySession, USER_REVOKED_AT_PREFIX } from "./userPermissions.js";
@@ -124,6 +124,21 @@ export function verifySignedOAuthState(stateToken, maxAgeMs = 15 * 60 * 1000) {
 export function isBlockedOtpRole(role) {
   const r = String(role || "").toLowerCase().trim();
   return r === "admin" || r === "clientmanager" || r === "client manager";
+}
+
+/**
+ * Checks whether an email matches the strictly scoped App Store / Play Store
+ * reviewer demo account. Active only when APP_STORE_REVIEW_ENABLED === "true"
+ * and a 6-digit APP_STORE_REVIEW_OTP_CODE is configured.
+ */
+export function isAppStoreReviewerAccount(email) {
+  if (process.env.APP_STORE_REVIEW_ENABLED !== "true") return false;
+  const reviewEmail = String(process.env.APP_STORE_REVIEW_EMAIL || "").trim().toLowerCase();
+  const reviewCode = String(process.env.APP_STORE_REVIEW_OTP_CODE || "").trim();
+  if (!reviewEmail || !/^\d{6}$/.test(reviewCode)) return false;
+  const normalizedEmail = String(email || "").trim().toLowerCase();
+  if (!normalizedEmail) return false;
+  return safeCompareSecret(normalizedEmail, reviewEmail);
 }
 
 function safeCompareCode(a, b) {
@@ -378,6 +393,16 @@ export async function sendOtp(email, _ignoredAcId, clientIp) {
     };
   }
 
+  if (isAppStoreReviewerAccount(normalizedEmail)) {
+    try {
+      await redisClient.set(cooldownKey, "1", { EX: COOLDOWN_SECS });
+    } catch { }
+    return {
+      success: true,
+      message: "If this email address is registered, a verification code has been sent. Please check your inbox."
+    };
+  }
+
   // Generate 6-digit numeric OTP code using cryptographically secure PRNG (CWE-330)
   const code = crypto.randomInt(100000, 1000000).toString();
   const allowLocalDevCode = process.env.NODE_ENV !== "production" && !process.env.VERCEL;
@@ -440,15 +465,7 @@ export async function sendOtp(email, _ignoredAcId, clientIp) {
 
   if (emailPass) {
     try {
-      const transporter = nodemailer.createTransport({
-        host: "smtp.gmail.com",
-        port: 465,
-        secure: true,
-        auth: {
-          user: emailUser,
-          pass: emailPass
-        }
-      });
+      const transporter = getSharedMailTransporter({ user: emailUser, pass: emailPass });
 
       await transporter.sendMail({
         from: `"Pulse" <${emailUser}>`,
@@ -522,6 +539,50 @@ export async function verifyOtp(email, code, _ignoredAcId, res, clientIp = "-") 
 
   const otpKey = `pma_otp:${normalizedEmail}`;
   const attemptsKey = `pma_otp_attempts:${normalizedEmail}`;
+
+  // Strictly scoped App Store / Play Store reviewer sandbox OTP (never allowed for staff roles)
+  if (isAppStoreReviewerAccount(normalizedEmail)) {
+    let priorAttempts = 0;
+    try {
+      if (redisClient?.isOpen) {
+        priorAttempts = parseInt((await redisClient.get(attemptsKey)) || "0", 10) || 0;
+      }
+    } catch { }
+    if (priorAttempts >= 5) {
+      return {
+        success: false,
+        message: "Too many failed attempts. Please request a new verification code."
+      };
+    }
+    const reviewUser = await getUserByEmail(normalizedEmail, null, automationCommanderSheetId).catch(() => null);
+    if (!reviewUser || reviewUser.status === "Suspended" || isBlockedOtpRole(reviewUser.role) || reviewUser.isAdmin) {
+      return {
+        success: false,
+        message: "Verification code has expired or is invalid. Please request a new code."
+      };
+    }
+    const expectedReviewCode = String(process.env.APP_STORE_REVIEW_OTP_CODE || "").trim();
+    if (safeCompareSecret(enteredCode, expectedReviewCode)) {
+      try {
+        if (redisClient?.isOpen) await redisClient.del(attemptsKey).catch(() => { });
+      } catch { }
+      return await createSessionForVerifiedEmail(normalizedEmail, res, "EmailOTP", automationCommanderSheetId, clientIp);
+    }
+    let failedCount = priorAttempts + 1;
+    try {
+      if (redisClient?.isOpen) {
+        failedCount = await redisClient.incr(attemptsKey);
+        if (failedCount === 1) await redisClient.expire(attemptsKey, 900);
+      }
+    } catch { }
+    const remaining = Math.max(0, 5 - failedCount);
+    return {
+      success: false,
+      message: remaining > 0
+        ? `Invalid verification code. You have ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.`
+        : "Too many failed attempts. Please request a new verification code."
+    };
+  }
 
   // Status codes: 1 = matched & deleted, -1 = missing/expired, -2 = locked out (>= 5), 0 = wrong code
   let status = -1;

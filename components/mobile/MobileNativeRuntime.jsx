@@ -1,0 +1,399 @@
+import React, { useEffect, useState, useRef, useCallback } from "react";
+import { useRouter } from "next/router";
+import {
+  isNativeCapacitorApp,
+  getCapacitorPlugin,
+  syncNativeStatusBar,
+  closeNativeBrowser,
+  consumePendingOAuthVerifier,
+  isBiometricLockEnabled,
+  verifyBiometricIdentity,
+  readKeychainDeviceToken,
+  saveKeychainDeviceToken,
+  clearKeychainDeviceToken,
+  setBiometricLockEnabled,
+  openIntegrationInSystemBrowser,
+  cleanupMobileSessionOnLogout,
+} from "../../utils/capacitorBridge";
+import { toast } from "../../utils/toastManager";
+
+const BACKGROUND_LOCK_AFTER_MS = 5 * 60 * 1000;
+
+function extractCallbackParams(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    const isAuthCallback =
+      parsed.pathname === "/mobile-auth-callback" ||
+      parsed.pathname.startsWith("/mobile-auth-callback/") ||
+      (parsed.protocol === "pulsedashboard:" && parsed.host === "auth-callback");
+    if (isAuthCallback) {
+      return {
+        type: "auth-callback",
+        ticket: parsed.searchParams.get("ticket") || "",
+        authError: parsed.searchParams.get("auth_error") || "",
+        email: parsed.searchParams.get("email") || "",
+        provider: parsed.searchParams.get("provider") || "",
+      };
+    }
+    if (
+      parsed.hostname === "app.pulsedashboard.co.uk" &&
+      (parsed.pathname === "/pma" ||
+        parsed.pathname.startsWith("/pma/") ||
+        parsed.pathname === "/pulse" ||
+        parsed.pathname.startsWith("/pulse/"))
+    ) {
+      return {
+        type: "deep-link",
+        path: `${parsed.pathname}${parsed.search}`,
+      };
+    }
+  } catch { }
+  return null;
+}
+
+export default function MobileNativeRuntime() {
+  const router = useRouter();
+  const [isNative, setIsNative] = useState(false);
+  const [isOffline, setIsOffline] = useState(false);
+  const [isLocked, setIsLocked] = useState(false);
+  const [unlocking, setUnlocking] = useState(false);
+  const backgroundedAtRef = useRef(0);
+
+  // Register lightweight offline service worker (strictly caches static assets & /offline.html)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (!("serviceWorker" in navigator)) return;
+    if (process.env.NODE_ENV !== "production" && !isNativeCapacitorApp()) return;
+    navigator.serviceWorker.register("/sw.js").catch(() => { });
+  }, []);
+
+  useEffect(() => {
+    if (!isNativeCapacitorApp()) return;
+    setIsNative(true);
+
+    const SplashScreen = getCapacitorPlugin("SplashScreen");
+    if (SplashScreen && typeof SplashScreen.hide === "function") {
+      SplashScreen.hide().catch(() => { });
+    }
+
+    if (isBiometricLockEnabled()) {
+      setIsLocked(true);
+    }
+  }, []);
+
+  // Sync native status bar color with active area (PMA sage #A2C4C9 vs Pulse blue #0047AB)
+  useEffect(() => {
+    if (!isNative) return;
+    const isPma =
+      String(router.pathname || "").toLowerCase().startsWith("/pma") ||
+      String(router.pathname || "") === "/triage" ||
+      String(router.pathname || "") === "/alerts";
+    const isSignedIn =
+      typeof window !== "undefined" && Boolean(window.__PULSE_SESSION_USER__);
+    syncNativeStatusBar({ isPma: isPma && isSignedIn });
+  }, [isNative, router.pathname]);
+
+  const handleBiometricUnlock = useCallback(async () => {
+    if (unlocking) return;
+    setUnlocking(true);
+    try {
+      const ok = await verifyBiometricIdentity("Unlock Pulse");
+      if (!ok) return;
+
+      // Refresh expired session transparently via hardware-Keychain device token
+      const sessionRes = await fetch("/api/auth/session").catch(() => null);
+      const sessionJson = sessionRes?.ok ? await sessionRes.json().catch(() => null) : null;
+      if (!sessionJson?.authenticated) {
+        const stored = await readKeychainDeviceToken();
+        if (stored?.deviceToken) {
+          const refreshRes = await fetch("/api/auth/mobile-session", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "refresh_session",
+              deviceToken: stored.deviceToken,
+            }),
+          });
+          const refreshData = await refreshRes.json().catch(() => null);
+          if (refreshRes.ok && refreshData?.success && refreshData?.deviceToken) {
+            await saveKeychainDeviceToken(refreshData.user?.email || stored.email, refreshData.deviceToken);
+            if (typeof window !== "undefined" && refreshData.user) {
+              window.__PULSE_SESSION_USER__ = refreshData.user;
+            }
+            setIsLocked(false);
+            window.location.reload();
+            return;
+          }
+          await clearKeychainDeviceToken();
+          setBiometricLockEnabled(false);
+          setIsLocked(false);
+          toast.error("Your device session expired. Please sign in again.");
+          window.location.href = "/pma";
+          return;
+        }
+      }
+      setIsLocked(false);
+    } finally {
+      setUnlocking(false);
+    }
+  }, [unlocking]);
+
+  useEffect(() => {
+    if (!isNative) return;
+    const cleanups = [];
+
+    const App = getCapacitorPlugin("App");
+    const Network = getCapacitorPlugin("Network");
+    const PushNotifications = getCapacitorPlugin("PushNotifications");
+
+    if (Network && typeof Network.getStatus === "function") {
+      Network.getStatus()
+        .then((s) => setIsOffline(s?.connected === false))
+        .catch(() => { });
+      if (typeof Network.addListener === "function") {
+        Network.addListener("networkStatusChange", (s) => {
+          setIsOffline(s?.connected === false);
+        })
+          .then((h) => cleanups.push(() => h?.remove?.()))
+          .catch(() => { });
+      }
+    }
+
+    if (App && typeof App.addListener === "function") {
+      App.addListener("appStateChange", ({ isActive }) => {
+        if (!isActive) {
+          backgroundedAtRef.current = Date.now();
+        } else if (
+          isBiometricLockEnabled() &&
+          backgroundedAtRef.current > 0 &&
+          Date.now() - backgroundedAtRef.current > BACKGROUND_LOCK_AFTER_MS
+        ) {
+          setIsLocked(true);
+        }
+      })
+        .then((h) => cleanups.push(() => h?.remove?.()))
+        .catch(() => { });
+
+      App.addListener("appUrlOpen", async ({ url }) => {
+        if (!url) return;
+        const parsed = extractCallbackParams(url);
+        if (!parsed) return;
+
+        if (parsed.type === "deep-link" && parsed.path) {
+          router.push(parsed.path);
+          return;
+        }
+
+        if (parsed.type === "auth-callback") {
+          await closeNativeBrowser();
+          if (parsed.authError) {
+            const q = new URLSearchParams({ auth_error: parsed.authError });
+            if (parsed.email) q.set("email", parsed.email);
+            if (parsed.provider) q.set("provider", parsed.provider);
+            window.location.href = `/pma?${q.toString()}`;
+            return;
+          }
+          if (!parsed.ticket) return;
+          const mobileVerifier = consumePendingOAuthVerifier();
+          if (!mobileVerifier) {
+            toast.error("Sign-in session could not be verified. Please try again.");
+            return;
+          }
+          try {
+            const res = await fetch("/api/auth/mobile-session", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "exchange_oauth_ticket",
+                ticket: parsed.ticket,
+                mobileVerifier,
+              }),
+            });
+            const data = await res.json().catch(() => null);
+            if (res.ok && data?.success) {
+              if (typeof window !== "undefined" && data.user) {
+                window.__PULSE_SESSION_USER__ = data.user;
+              }
+              window.location.href = data.returnTo || "/pma";
+            } else {
+              toast.error(data?.error || "Unable to complete sign-in.");
+            }
+          } catch {
+            toast.error("Network error completing sign-in.");
+          }
+        }
+      })
+        .then((h) => cleanups.push(() => h?.remove?.()))
+        .catch(() => { });
+    }
+
+    if (PushNotifications && typeof PushNotifications.addListener === "function") {
+      PushNotifications.addListener("pushNotificationActionPerformed", (event) => {
+        const data = event?.notification?.data || {};
+        const route = data.route === "/pulse" ? "/pulse" : "/pma";
+        const clientName = String(data.clientName || "").trim();
+        if (route === "/pulse") {
+          const url = clientName
+            ? `/pulse?client=${encodeURIComponent(clientName)}`
+            : "/pulse";
+          router.push(url).then(() => {
+            if (data.openNotes === "1") {
+              setTimeout(() => {
+                window.dispatchEvent(new CustomEvent("pulse:open-notes-drawer"));
+              }, 350);
+            }
+          });
+        } else {
+          const url = clientName
+            ? `/pma?manage=${encodeURIComponent(clientName)}`
+            : "/pma";
+          router.push(url);
+        }
+      })
+        .then((h) => cleanups.push(() => h?.remove?.()))
+        .catch(() => { });
+    }
+
+    // Intercept clicks on external integration OAuth links so they run in OS system browser
+    const handleDocumentClick = (e) => {
+      const anchor = e.target?.closest?.("a[href]");
+      if (!anchor) return;
+      const href = anchor.getAttribute("href") || "";
+      if (!/^\/api\/integrations\/[a-z0-9_-]+\/connect/i.test(href)) return;
+      e.preventDefault();
+      openIntegrationInSystemBrowser(href).catch((err) => {
+        toast.error(err?.message || "Unable to open external connection.");
+      });
+    };
+    document.addEventListener("click", handleDocumentClick);
+
+    return () => {
+      document.removeEventListener("click", handleDocumentClick);
+      for (const fn of cleanups) {
+        try { fn(); } catch { }
+      }
+    };
+  }, [isNative, router]);
+
+  if (!isNative) return null;
+
+  return (
+    <>
+      {isOffline && (
+        <div
+          role="status"
+          style={{
+            position: "fixed",
+            top: 0,
+            left: 0,
+            right: 0,
+            zIndex: 99998,
+            background: "#92400e",
+            color: "#ffffff",
+            padding: "calc(env(safe-area-inset-top, 0px) + 8px) 16px 8px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "12px",
+            fontSize: "13px",
+            fontWeight: 600,
+          }}
+        >
+          <span>You are offline. Reconnecting automatically when signal returns.</span>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            style={{
+              background: "rgba(255, 255, 255, 0.2)",
+              color: "#ffffff",
+              border: "1px solid rgba(255, 255, 255, 0.4)",
+              borderRadius: "6px",
+              padding: "4px 10px",
+              fontSize: "12px",
+              fontWeight: 600,
+              cursor: "pointer",
+              whiteSpace: "nowrap",
+            }}
+          >
+            Retry now
+          </button>
+        </div>
+      )}
+
+      {isLocked && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 99999,
+            background: "#0047AB",
+            color: "#ffffff",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "2rem 1.5rem",
+            textAlign: "center",
+          }}
+        >
+          <div
+            style={{
+              fontSize: "1.4rem",
+              fontWeight: 700,
+              letterSpacing: "1px",
+              marginBottom: "1.25rem",
+            }}
+          >
+            PULSE
+          </div>
+          <h1 style={{ fontSize: "1.35rem", fontWeight: 600, margin: "0 0 0.5rem 0" }}>
+            Pulse is locked
+          </h1>
+          <p style={{ fontSize: "0.95rem", opacity: 0.9, margin: "0 0 1.75rem 0", maxWidth: "280px" }}>
+            Use biometrics or your device passcode to unlock your dashboard.
+          </p>
+          <button
+            type="button"
+            disabled={unlocking}
+            onClick={handleBiometricUnlock}
+            style={{
+              width: "100%",
+              maxWidth: "280px",
+              padding: "0.9rem 1.25rem",
+              borderRadius: "8px",
+              border: "none",
+              background: "#ffffff",
+              color: "#0047AB",
+              fontSize: "0.95rem",
+              fontWeight: 700,
+              cursor: unlocking ? "wait" : "pointer",
+              marginBottom: "0.75rem",
+            }}
+          >
+            {unlocking ? "Checking identity..." : "Unlock with biometrics"}
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              await cleanupMobileSessionOnLogout();
+              await fetch("/api/auth/logout", { method: "POST" }).catch(() => { });
+              setIsLocked(false);
+              window.location.href = "/pma";
+            }}
+            style={{
+              background: "none",
+              border: "none",
+              color: "rgba(255, 255, 255, 0.85)",
+              textDecoration: "underline",
+              fontSize: "0.875rem",
+              cursor: "pointer",
+              padding: "0.5rem",
+            }}
+          >
+            Sign out
+          </button>
+        </div>
+      )}
+    </>
+  );
+}

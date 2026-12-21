@@ -10,7 +10,7 @@
  *   from pulse@pulsedashboard.co.uk.
  */
 
-import nodemailer from "nodemailer";
+import { getSharedMailTransporter } from "../../../services/mailTransport.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
 import {
@@ -279,15 +279,7 @@ export default async function handler(req, res) {
         });
       }
 
-      const transporter = nodemailer.createTransport({
-        host: "smtp.gmail.com",
-        port: 465,
-        secure: true,
-        auth: {
-          user: emailUser,
-          pass: emailPass,
-        },
-      });
+      const transporter = getSharedMailTransporter({ user: emailUser, pass: emailPass });
 
       await transporter.sendMail({
         from: `"The Pulse Team" <${emailUser}>`,

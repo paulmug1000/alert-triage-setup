@@ -2,5 +2,19 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "regions": [
     "lhr1"
-  ]
+  ],
+  "functions": {
+    "pages/api/cron.js": {
+      "memory": 1792
+    },
+    "pages/api/triage.js": {
+      "memory": 1792
+    },
+    "pages/api/pma/master-engine.js": {
+      "memory": 1792
+    },
+    "pages/api/pma/control-plane.js": {
+      "memory": 1536
+    }
+  }
 }

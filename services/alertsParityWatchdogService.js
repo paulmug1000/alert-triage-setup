@@ -19,7 +19,7 @@
  * ============================================================================
  */
 
-import nodemailer from "nodemailer";
+import { getSharedMailTransporter } from "./mailTransport.js";
 import { createHash } from "crypto";
 import { SYSTEM_VERSION } from "../config/version.js";
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
@@ -145,12 +145,7 @@ async function sendAlertsParityEmail_({
     return { emailed: false, reason: "missing_config" };
   }
 
-  const transporter = nodemailer.createTransport({
-    host: "smtp.gmail.com",
-    port: 465,
-    secure: true,
-    auth: { user: emailUser, pass: emailPass },
-  });
+  const transporter = getSharedMailTransporter({ user: emailUser, pass: emailPass });
   await transporter.sendMail({
     from: `"Pulse" <${emailUser}>`,
     to: recipient,

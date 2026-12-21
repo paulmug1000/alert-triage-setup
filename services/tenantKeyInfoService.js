@@ -19,6 +19,7 @@
 import path from "path";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { CLIENT_KEY_INFO_STATIC_TEMPLATE } from "./sheetBridge/clientKeyInfoStaticTemplateData.js";
+import { createBoundedMap, safeCloneCacheValue } from "../utils/boundedLruMap.js";
 import {
   DEFAULT_STALE_PUSH_DAYS,
   parseStalePushDays,
@@ -132,7 +133,9 @@ export const MONTHLY_36_BAND_COLS = Object.freeze([
 
 const MONTHLY_36_BAND_MAP = new Map(MONTHLY_36_BAND_COLS.map((col, idx) => [col, idx]));
 
-const _tenantKeyInfoCache = new Map();
+const _tenantKeyInfoCache = createBoundedMap(150, {
+  isExpired: (e) => !e || Date.now() >= e.expiresAt,
+});
 let _schemaStatusCache = { value: null, expiresAt: 0 };
 let _horizonSchemaStatusCache = { value: null, expiresAt: 0 };
 
@@ -1353,7 +1356,7 @@ export async function loadTenantKeyInfo(clientNameOrId, { bypassCache = false, s
   if (!bypassCache && !supabase) {
     const cached = _tenantKeyInfoCache.get(cacheKey);
     if (cached && now < cached.expiresAt) {
-      return cached.value;
+      return safeCloneCacheValue(cached.value);
     }
   }
 

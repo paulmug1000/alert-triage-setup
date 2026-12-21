@@ -3845,7 +3845,7 @@ export default function PortalOutgoingsView({
           width: "100%",
         }}
       >
-        <div data-portal-scroll-wrap="true" style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
+        <div data-portal-scroll-wrap="true" style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%", contain: "layout style" }}>
           <table
             style={{
               width: "100%",

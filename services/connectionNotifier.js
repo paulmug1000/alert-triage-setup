@@ -7,7 +7,7 @@
  * whenever a client tool connection (Accounting or CRM) is authorised.
  */
 
-import nodemailer from "nodemailer";
+import { getSharedMailTransporter } from "./mailTransport.js";
 import { getAllUsers, matchesClientName, DEFAULT_AC_SHEET_ID } from "./userPermissions.js";
 import { getClientSetupStatusForPortal } from "./setupService.js";
 import { logPmaActivity } from "./pmaLogger.js";
@@ -234,15 +234,7 @@ ${appUrl}/pma?nav=integrations&client=${encodeURIComponent(clientName)}
   }
 
   try {
-    const transporter = nodemailer.createTransport({
-      host: "smtp.gmail.com",
-      port: 465,
-      secure: true,
-      auth: {
-        user: emailUser,
-        pass: emailPass
-      }
-    });
+    const transporter = getSharedMailTransporter({ user: emailUser, pass: emailPass });
 
     await transporter.sendMail({
       from: `"Pulse Notifications" <${emailUser}>`,

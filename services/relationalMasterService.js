@@ -20,6 +20,7 @@ import {
 } from "./masterEngineService.js";
 import { compactGrid2D, pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
+import { createBoundedMap } from "../utils/boundedLruMap.js";
 import {
   checkStage6SchemaStatus,
   loadTenantConnectorConfig,
@@ -61,7 +62,9 @@ export const ALL_PHASE4_MASTER_TABS = [
 
 let _cachedMigration0014Sql = null;
 let _schemaReadyCache = { ready: null, checkedAt: 0 };
-const _masterBundleCache = new Map();
+const _masterBundleCache = createBoundedMap(15, {
+  isExpired: (e) => !e || e.expiresAt <= Date.now(),
+});
 const _inFlightMasterBundle = new Map();
 const MASTER_BUNDLE_TTL_MS = 15000;
 const ALL_MASTER_BUNDLE_TABLES = Object.freeze([

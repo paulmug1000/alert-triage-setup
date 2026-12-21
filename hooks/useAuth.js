@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import { cleanupMobileSessionOnLogout } from "../utils/capacitorBridge";
 
 export function useAuth(initialUser = null) {
   const hasUrlAuthError =
@@ -191,6 +192,9 @@ export function useAuth(initialUser = null) {
    * Log out and clear session
    */
   const logout = async () => {
+    try {
+      await cleanupMobileSessionOnLogout();
+    } catch {}
     try {
       await fetch("/api/auth/logout", { method: "POST" });
     } catch {}

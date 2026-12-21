@@ -1,4 +1,4 @@
-import nodemailer from "nodemailer";
+import { getSharedMailTransporter } from "./mailTransport.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import {
   getAllUsers,
@@ -9,6 +9,7 @@ import {
 } from "./userPermissions.js";
 import { logPulseActivity } from "./pulseLogger.js";
 import { logPmaActivity } from "./pmaLogger.js";
+import { sendMobilePushToUsers } from "./mobilePushService.js";
 import { escapeIlikeExact, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import {
   ALL_NOTE_ENTITY_TYPES,
@@ -167,12 +168,7 @@ function createEmailTransporter() {
   if (!emailPass) {
     return { transporter: null, emailUser, appUrl };
   }
-  const transporter = nodemailer.createTransport({
-    host: "smtp.gmail.com",
-    port: 465,
-    secure: true,
-    auth: { user: emailUser, pass: emailPass },
-  });
+  const transporter = getSharedMailTransporter({ user: emailUser, pass: emailPass });
   return { transporter, emailUser, appUrl };
 }
 
@@ -1201,7 +1197,27 @@ export async function createPulseNote({
     ? sendManagerNoteNotificationEmail({ note: mappedNote, recipients })
     : Promise.resolve();
 
-  const bgPromise = Promise.all([logTask, emailTask]);
+  const pushTask =
+    shouldNotify && recipients.length > 0
+      ? sendMobilePushToUsers(
+          recipients.map((r) => r.email),
+          {
+            title: `New note · ${canonicalClientName}`,
+            body:
+              visibilityScope === "restricted_salary"
+                ? `${mappedNote.authorName || "A user"} sent a note on a restricted item.`
+                : `${mappedNote.authorName || "A user"} sent a note on ${mappedNote.entityLabel}.`,
+            data: {
+              route: "/pma",
+              clientName: canonicalClientName,
+              noteId: String(mappedNote.id || ""),
+            },
+            sanitizeForNonAdmin: false,
+          }
+        ).catch(() => { })
+      : Promise.resolve();
+
+  const bgPromise = Promise.all([logTask, emailTask, pushTask]);
   if (typeof scheduleBg === "function") {
     scheduleBg(bgPromise);
   } else {
@@ -1329,17 +1345,51 @@ export async function addPulseNoteReply({ sessionUser, noteId, body, scheduleBg 
         isResolvedNotice: false,
       })
     );
+    tasks.push(
+      sendMobilePushToUsers([existing.author_email], {
+        title: `Reply on Pulse · ${existing.client_name}`,
+        body:
+          existing.visibility_scope === "restricted_salary"
+            ? `${actorName} replied to your note on a restricted item.`
+            : `${actorName} replied to your note on ${mappedNote.entityLabel}.`,
+        data: {
+          route: "/pulse",
+          clientName: existing.client_name,
+          openNotes: "1",
+          noteId: String(existing.id || ""),
+        },
+        sanitizeForNonAdmin: true,
+      }).catch(() => { })
+    );
   } else if (!staffReply && existing.notify_manager) {
     tasks.push(
-      resolveManagerRecipientsForClient(existing.client_name).then((recipients) =>
-        sendManagerNoteNotificationEmail({
+      resolveManagerRecipientsForClient(existing.client_name).then(async (recipients) => {
+        await sendManagerNoteNotificationEmail({
           note: mappedNote,
           recipients,
           replyBody: cleanBody,
           replyAuthorName: actorName,
           isFollowUpReply: true,
-        })
-      )
+        });
+        if (recipients.length > 0) {
+          await sendMobilePushToUsers(
+            recipients.map((r) => r.email),
+            {
+              title: `Note reply · ${existing.client_name}`,
+              body:
+                existing.visibility_scope === "restricted_salary"
+                  ? `${actorName} replied to a restricted note.`
+                  : `${actorName} replied to a note on ${mappedNote.entityLabel}.`,
+              data: {
+                route: "/pma",
+                clientName: existing.client_name,
+                noteId: String(existing.id || ""),
+              },
+              sanitizeForNonAdmin: false,
+            }
+          ).catch(() => { });
+        }
+      })
     );
   }
 

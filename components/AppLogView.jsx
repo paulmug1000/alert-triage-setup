@@ -5,17 +5,34 @@ import { useAppLog } from "../hooks/useAppLog";
 export default function AppLogView() {
   const { appLogData, appLogLoading, appLogLoadedAt, loadAppLog } = useAppLog();
 
-  // Auto-refresh App Log every 15 minutes while on the App Log screen
+  // Auto-refresh App Log every 15 minutes while visible on the App Log screen
   useEffect(() => {
+    const FIFTEEN_MINUTES = 15 * 60 * 1000;
     if (!appLogLoadedAt) {
       loadAppLog();
-    } else if (!appLogLoading && Date.now() - appLogLoadedAt > 15 * 60 * 1000) {
+    } else if (!appLogLoading && Date.now() - appLogLoadedAt > FIFTEEN_MINUTES) {
       loadAppLog();
     }
     const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       if (!appLogLoading) loadAppLog();
-    }, 15 * 60 * 1000);
-    return () => clearInterval(interval);
+    }, FIFTEEN_MINUTES);
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        if (!appLogLoading && Date.now() - (appLogLoadedAt || 0) > FIFTEEN_MINUTES) {
+          loadAppLog();
+        }
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    return () => {
+      clearInterval(interval);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
   }, [appLogLoadedAt, appLogLoading, loadAppLog]);
 
   const colLabels = ["A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P","Q","R","S","T","U","V"];

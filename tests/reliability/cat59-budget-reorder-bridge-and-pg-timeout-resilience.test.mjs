@@ -357,11 +357,15 @@ test("Cat59.4: Contention smoothing contracts in pureRelationalCalcEngine, relat
   assert.match(proBlock, /Wave 3/);
 
   const cronSrc = fs.readFileSync(path.join(appRoot, "pages/api/cron.js"), "utf8");
+  const helperStart = cronSrc.indexOf("async function waitForQuietWindowBeforeIntegrity_");
+  const helperBlock = cronSrc.slice(helperStart, helperStart + 900);
+  assert.match(helperBlock, /MASTER_SYNC_INFLIGHT_KEY/);
+  assert.match(helperBlock, /SHEET_BRIDGE_INFLIGHT_KEY/);
+  assert.match(helperBlock, /PARITY_MONITOR_INFLIGHT_KEY/);
   const intStart = cronSrc.indexOf("if (integrityInflightAcquired)");
-  const intBlock = cronSrc.slice(intStart, intStart + 900);
-  assert.match(intBlock, /MASTER_SYNC_INFLIGHT_KEY/);
-  assert.match(intBlock, /SHEET_BRIDGE_INFLIGHT_KEY/);
-  assert.match(intBlock, /PARITY_MONITOR_INFLIGHT_KEY/);
+  const intBlock = cronSrc.slice(intStart, intStart + 1500);
+  assert.match(intBlock, /waitForQuietWindowBeforeIntegrity_/);
+  assert.match(cronSrc.slice(cronSrc.indexOf("if (onlyIntegrityCheck)"), cronSrc.indexOf("if (onlyIntegrityCheck)") + 600), /waitForQuietWindowBeforeIntegrity_/);
 });
 
 test("Cat59.5: packDomainVectorsForStorage_ and unpackDomainVectorsFromStorage_ losslessly compress domain_vectors with backward-compatible pass-through across readers", () => {

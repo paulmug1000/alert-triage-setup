@@ -38,6 +38,9 @@ const PUBLIC_AUTH_ROUTES = new Set([
   "auth/verify-code.js",
   "auth/logout.js",
   "auth/sso-verify.js",
+  "auth/mobile-bridge.js",
+  "well-known/apple-app-site-association.js",
+  "well-known/assetlinks.js",
   "dev-login.js",
 ]);
 
@@ -56,6 +59,13 @@ test("Cat0: every Next.js API route enforces authentication, CSRF origin, portal
       }
       if (relPath === "auth/sso-verify.js") {
         assert.match(src, /410/, "sso-verify must remain retired (410)");
+      }
+      if (relPath === "auth/mobile-bridge.js") {
+        assert.match(src, /consumeMobileBrowserBridgeTicket/, "mobile-bridge must consume a single-use ticket");
+        assert.match(src, /checkRateLimit/, "mobile-bridge must enforce rate limiting");
+      }
+      if (relPath.startsWith("well-known/")) {
+        assert.doesNotMatch(src, /POST|PUT|PATCH|DELETE/, `${relPath} must remain read-only`);
       }
       continue;
     }

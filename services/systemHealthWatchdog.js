@@ -18,7 +18,7 @@
  * cached status to PMA Admins (`getSystemHealthSummary`).
  */
 
-import nodemailer from "nodemailer";
+import { getSharedMailTransporter } from "./mailTransport.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { isClientRecordInSetupMode } from "./masterSyncEngine.js";
@@ -42,7 +42,12 @@ import {
   normalizeGlobalExecutionControls,
 } from "./globalExecutionControlsService.js";
 import { buildJobContentSignature } from "./crmWriteCircuitBreaker.js";
-import { readApi500TelemetryState, evaluateApi500Events_ } from "./apiErrorTelemetryService.js";
+import {
+  readApi500TelemetryState,
+  evaluateApi500Events_,
+  readUiCrashTelemetryState,
+  evaluateUiCrashEvents_,
+} from "./apiErrorTelemetryService.js";
 import { verifyClientCashflowInvariants } from "./cashflowInvariantsService.js";
 import { SYSTEM_VERSION } from "../config/version.js";
 import {
@@ -2377,7 +2382,7 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
   const sb = sbOverride || getSupabaseAdmin();
   if (!sbOverride) await ensureRedisConnected().catch(() => { });
 
-  const [preRawRes, statusRawRes, sysCfgRes, clientsRes, setupRes, schedRes, masterCfgRes, execLogRes, crmAutoLogRes, api500State] = await Promise.all([
+  const [preRawRes, statusRawRes, sysCfgRes, clientsRes, setupRes, schedRes, masterCfgRes, execLogRes, crmAutoLogRes, api500State, uiCrashState] = await Promise.all([
     redisClient?.isOpen ? redisClient.get(PRECOMPUTED_KEY).catch(() => null) : Promise.resolve(null),
     redisClient?.isOpen ? redisClient.get(PMA_TRIAGE_REFRESH_STATUS_KEY).catch(() => null) : Promise.resolve(null),
     sb
@@ -2429,6 +2434,7 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
         ).catch(() => ({ data: [] }))
       : Promise.resolve({ data: [] }),
     readApi500TelemetryState().catch(() => ({ events: [], ackedAtMs: 0 })),
+    readUiCrashTelemetryState().catch(() => ({ events: [], ackedAtMs: 0 })),
   ]);
 
   const sysMap = new Map();
@@ -3360,6 +3366,16 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
     issues.push(api500Issue);
   }
 
+  // 18b. Recent browser UI ErrorBoundary crashes (2h rolling window)
+  const uiCrashIssue = evaluateUiCrashEvents_({
+    events: uiCrashState?.events || [],
+    now,
+    ackedAtMs: uiCrashState?.ackedAtMs || 0,
+  });
+  if (uiCrashIssue) {
+    issues.push(uiCrashIssue);
+  }
+
   // 19. Relational forensic invariants (orphan accounting/retainer FKs & scalar vs _computed drift)
   const forensicIssues = (
     Array.isArray(integrityTelemetry?.forensicIntegrityIssues)
@@ -3879,12 +3895,7 @@ export async function checkAndNotifySystemHealth({
       `\n\nOpen Pulse Management Area: ${appUrl}/pma`;
 
     if (!dryRunEmail && emailPass && recipient) {
-      const transporter = nodemailer.createTransport({
-        host: "smtp.gmail.com",
-        port: 465,
-        secure: true,
-        auth: { user: emailUser, pass: emailPass },
-      });
+      const transporter = getSharedMailTransporter({ user: emailUser, pass: emailPass });
       await transporter.sendMail({
         from: `"Pulse" <${emailUser}>`,
         to: recipient,

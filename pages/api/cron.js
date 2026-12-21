@@ -12,7 +12,7 @@ import { safeCompareSecret } from "../../services/authService";
 import { getSupabaseAdmin } from "../../services/supabaseClient";
 import { redisClient, ensureRedisConnected } from "../../services/redisClient";
 import { getCanonicalAcSheetId } from "../../services/userPermissions";
-import { runDailyAutoBackupSweep } from "../../services/supabaseBackupService";
+import { runDailyAutoBackupSweep, getBackupPolicy } from "../../services/supabaseBackupService";
 import { dispatchDueNativeMasterSyncs } from "../../services/masterSyncEngine";
 import { getSheetsClient } from "../../services/sheetsClient";
 import { sendDailyAlertsSummary, checkAndNotifyTabErrors, checkAndNotifyClientParity, runParityMonitorWorkerSuite } from "../../services/dailyAlertsNotifier";
@@ -60,12 +60,64 @@ const PHASE9_BURNIN_CRON_LAST_KEY = "pulse:cron:phase9_burnin_last";
 const PHASE9_BURNIN_INFLIGHT_KEY = "pulse:cron:phase9_burnin_inflight";
 const EXTERNAL_SHEET_LINKS_CRON_LAST_KEY = "pulse:cron:external_sheet_links_last";
 const EXTERNAL_SHEET_LINKS_INFLIGHT_KEY = "pulse:cron:external_sheet_links_inflight";
+const DAILY_BACKUP_INFLIGHT_KEY = "pulse:cron:daily_backup_inflight";
 const PIPELINE_SNAPSHOTS_INFLIGHT_KEY = "pulse:cron:pipeline_snapshots_inflight";
 const PIPELINE_SNAPSHOTS_STATE_KEY = "weekly_pipeline_snapshot_state";
 const CASHFLOW_SNAPSHOTS_INFLIGHT_KEY = "pulse:cron:cashflow_snapshots_inflight";
 const CASHFLOW_SNAPSHOTS_STATE_KEY = "monthly_cashflow_snapshot_state";
 const DEMO_REFRESH_INFLIGHT_KEY = "pulse:cron:demo_refresh_inflight";
 const ALERTS_BURNIN_CRON_LAST_KEY = "pulse:cron:alerts_burnin_last";
+
+async function waitForQuietWindowBeforeIntegrity_({ maxWaitMs = 60_000 } = {}) {
+  await ensureRedisConnected().catch(() => { });
+  if (!redisClient?.isOpen) return;
+  const deadline = Date.now() + Math.max(0, Number(maxWaitMs) || 60_000);
+  while (Date.now() < deadline) {
+    const [syncActive, bridgeActive, parityActive] = await Promise.all([
+      redisClient.get(MASTER_SYNC_INFLIGHT_KEY).catch(() => null),
+      redisClient.get(SHEET_BRIDGE_INFLIGHT_KEY).catch(() => null),
+      redisClient.get(PARITY_MONITOR_INFLIGHT_KEY).catch(() => null),
+    ]);
+    if (!syncActive && !bridgeActive && !parityActive) break;
+    const sleepMs = Math.min(5000, Math.max(500, deadline - Date.now()));
+    await new Promise((resolve) => setTimeout(resolve, sleepMs));
+  }
+}
+
+async function waitForQuietWindowBeforeParity_({ startMs = Date.now(), skipWait = false } = {}) {
+  if (skipWait) return;
+  const safeStartMs = Number.isFinite(Number(startMs)) && Number(startMs) > 0 ? Number(startMs) : Date.now();
+  const maxWaitCutoffMs = safeStartMs + 195_000;
+  const minElapsedAfterStartMs = 45_000;
+  const sbSettle = getSupabaseAdmin();
+  await ensureRedisConnected().catch(() => { });
+  while (Date.now() < maxWaitCutoffMs) {
+    const elapsedMs = Date.now() - safeStartMs;
+    const [syncActive, bridgeActive, activeSchedRes] = await Promise.all([
+      redisClient?.isOpen ? redisClient.get(MASTER_SYNC_INFLIGHT_KEY).catch(() => null) : Promise.resolve(null),
+      redisClient?.isOpen ? redisClient.get(SHEET_BRIDGE_INFLIGHT_KEY).catch(() => null) : Promise.resolve(null),
+      sbSettle
+        ? Promise.resolve(sbSettle.from("sync_schedules").select("client_name, flags")).catch(() => ({ data: [] }))
+        : Promise.resolve({ data: [] }),
+    ]);
+    const nowPollMs = Date.now();
+    const hasActiveTenantSeq = (activeSchedRes?.data || []).some((row) => {
+      const since = row?.flags?.in_flight_since;
+      if (!since) return false;
+      const ms = Date.parse(String(since));
+      return Number.isFinite(ms) && nowPollMs - ms >= 0 && nowPollMs - ms <= 300_000;
+    });
+    if (elapsedMs >= minElapsedAfterStartMs && !syncActive && !bridgeActive && !hasActiveTenantSeq) {
+      break;
+    }
+    const sleepMs = Math.min(8000, Math.max(500, maxWaitCutoffMs - Date.now()));
+    if (sleepMs <= 0) break;
+    await new Promise((resolve) => setTimeout(resolve, sleepMs));
+  }
+  if (Date.now() < maxWaitCutoffMs - 15_000) {
+    await new Promise((resolve) => setTimeout(resolve, 12_000));
+  }
+}
 
 export default async function handler(req, res) {
   installApi500TelemetryHook(req, res);
@@ -179,6 +231,70 @@ export default async function handler(req, res) {
   const onlyAlertsParity = Boolean(
     req.body?.onlyAlertsParity === true || req.query?.onlyAlertsParity === "true"
   );
+  const onlyDailyBackup = Boolean(
+    req.body?.onlyDailyBackup === true || req.query?.onlyDailyBackup === "true"
+  );
+  const onlyExternalSheetLinks = Boolean(
+    req.body?.onlyExternalSheetLinks === true || req.query?.onlyExternalSheetLinks === "true"
+  );
+
+  if (onlyDailyBackup) {
+    const isolatedBackupTask = (async () => {
+      try {
+        const backupRes = await runDailyAutoBackupSweep({
+          force: forceAll,
+          triggeredBy: `System (cron_isolated)`,
+        });
+        if (!backupRes?.skipped) {
+          console.log(
+            `CRON (isolated): Completed daily Supabase backup sweep (${backupRes.snapshotsCreated} created, ${backupRes.expiredSnapshotsPruned} expired pruned)`
+          );
+        }
+      } catch (bkErr) {
+        console.warn("CRON (isolated daily backup) warning:", bkErr?.message || bkErr);
+      } finally {
+        await ensureRedisConnected().catch(() => { });
+        if (redisClient?.isOpen) {
+          await redisClient.del(DAILY_BACKUP_INFLIGHT_KEY).catch(() => { });
+        }
+      }
+    })();
+    waitUntil(isolatedBackupTask);
+    return;
+  }
+
+  if (onlyExternalSheetLinks) {
+    const isolatedExtTask = (async () => {
+      try {
+        const extControls = await getGlobalExecutionControls({ bypassCache: true });
+        if (!extControls.automationsEnabled) {
+          console.log("CRON (isolated): Skipping external Google Sheet links sync (global Automations toggle is off).");
+          return;
+        }
+        const extRes = await syncAllExternalSheetLinks();
+        await ensureRedisConnected().catch(() => { });
+        if (redisClient?.isOpen) {
+          await redisClient
+            .set(EXTERNAL_SHEET_LINKS_CRON_LAST_KEY, new Date().toISOString(), { EX: 3300 })
+            .catch(() => { });
+        }
+        if ((extRes?.checked || 0) > 0) {
+          console.log(
+            `CRON (isolated): External Google Sheet links sync checked ${extRes.checked} field(s) (updated=${extRes.updated || 0}, errors=${extRes.errors || 0}).`
+          );
+        }
+      } catch (extErr) {
+        console.warn("CRON (isolated external sheet links) warning:", extErr?.message || extErr);
+      } finally {
+        await ensureRedisConnected().catch(() => { });
+        if (redisClient?.isOpen) {
+          await redisClient.del(EXTERNAL_SHEET_LINKS_INFLIGHT_KEY).catch(() => { });
+        }
+      }
+    })();
+    waitUntil(isolatedExtTask);
+    return;
+  }
 
   if (onlyAlertsParity) {
     const isolatedAlertsParityTask = (async () => {
@@ -200,8 +316,11 @@ export default async function handler(req, res) {
   }
 
   if (onlyParityMonitor) {
+    const parityStartMs = Number(req.body?.cronStartMs || req.query?.cronStartMs || 0) || Date.now();
+    const skipWait = Boolean(req.body?.forceParityCheck === true || req.query?.forceParityCheck === "true");
     const isolatedParityTask = (async () => {
       try {
+        await waitForQuietWindowBeforeParity_({ startMs: parityStartMs, skipWait });
         const parityRes = await checkAndNotifyClientParity({
           triggerSource: "cron_isolated",
           baseUrl,
@@ -299,8 +418,12 @@ export default async function handler(req, res) {
   }
 
   if (onlyIntegrityCheck) {
+    const skipIntegrityWait = Boolean(req.body?.forceIntegrityCheck === true || req.query?.forceIntegrityCheck === "true");
     const isolatedIntegrityTask = (async () => {
       try {
+        if (!skipIntegrityWait) {
+          await waitForQuietWindowBeforeIntegrity_({ maxWaitMs: 60_000 });
+        }
         const integrityRes = await collectAndPersistSystemIntegrityTelemetry();
         await ensureRedisConnected().catch(() => { });
         if (redisClient?.isOpen) {
@@ -703,26 +826,17 @@ export default async function handler(req, res) {
             integrityInflightAcquired = lockRes === "OK";
           }
           if (integrityInflightAcquired) {
-            if (!forceIntegrityCheck && redisClient?.isOpen) {
-              const integrityWaitDeadline = Date.now() + 60_000;
-              while (Date.now() < integrityWaitDeadline) {
-                const [syncActive, bridgeActive, parityActive] = await Promise.all([
-                  redisClient.get(MASTER_SYNC_INFLIGHT_KEY).catch(() => null),
-                  redisClient.get(SHEET_BRIDGE_INFLIGHT_KEY).catch(() => null),
-                  redisClient.get(PARITY_MONITOR_INFLIGHT_KEY).catch(() => null),
-                ]);
-                if (!syncActive && !bridgeActive && !parityActive) break;
-                const sleepMs = Math.min(5000, Math.max(500, integrityWaitDeadline - Date.now()));
-                await new Promise((resolve) => setTimeout(resolve, sleepMs));
-              }
-            }
             let dispatchedIsolatedIntegrity = false;
             try {
               const dispRes = await fetch(`${baseUrl}/api/cron?onlyIntegrityCheck=true`, {
                 method: "POST",
                 headers: cronHeaders,
                 redirect: "manual",
-                body: JSON.stringify({ onlyIntegrityCheck: true, secret: cronSecret }),
+                body: JSON.stringify({
+                  onlyIntegrityCheck: true,
+                  forceIntegrityCheck,
+                  secret: cronSecret,
+                }),
               });
               if (dispRes && dispRes.ok) {
                 dispatchedIsolatedIntegrity = true;
@@ -735,6 +849,9 @@ export default async function handler(req, res) {
             }
             if (!dispatchedIsolatedIntegrity) {
               try {
+                if (!forceIntegrityCheck) {
+                  await waitForQuietWindowBeforeIntegrity_({ maxWaitMs: 60_000 });
+                }
                 const integrityRes = await collectAndPersistSystemIntegrityTelemetry();
                 if (redisClient?.isOpen) {
                   await redisClient
@@ -911,19 +1028,69 @@ export default async function handler(req, res) {
         console.warn("⚠️ CRON: Non-fatal error in daily alerts summary email:", dailyErr.message);
       }
 
-      // Run automated daily Supabase workbook snapshot sweep (once per UK calendar day)
+      // Run automated daily Supabase workbook snapshot sweep in an isolated worker (once per UK calendar day)
       try {
-        const backupRes = await runDailyAutoBackupSweep({
-          force: false,
-          triggeredBy: `System (${triggerSource})`,
-        });
-        if (!backupRes?.skipped) {
-          console.log(
-            `📦 CRON: Completed daily Supabase backup sweep (${backupRes.snapshotsCreated} created, ${backupRes.expiredSnapshotsPruned} expired pruned)`
-          );
+        const ukDateBackupStr = new Intl.DateTimeFormat("en-CA", {
+          timeZone: "Europe/London",
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        }).format(new Date());
+        const backupPolicy = await getBackupPolicy().catch(() => ({ autoDailyEnabled: true, lastDailyBackupDate: null }));
+        const backupDue = Boolean(
+          forceAll ||
+          (backupPolicy?.autoDailyEnabled !== false && backupPolicy?.lastDailyBackupDate !== ukDateBackupStr)
+        );
+        if (backupDue) {
+          await ensureRedisConnected().catch(() => { });
+          let backupLockAcquired = true;
+          if (redisClient?.isOpen && !forceAll) {
+            const locked = await redisClient
+              .set(DAILY_BACKUP_INFLIGHT_KEY, triggerSource, { NX: true, EX: 900 })
+              .catch(() => null);
+            backupLockAcquired = locked === "OK";
+          }
+          if (backupLockAcquired) {
+            let dispatchedBackup = false;
+            try {
+              const bkDispRes = await fetch(`${baseUrl}/api/cron?onlyDailyBackup=true`, {
+                method: "POST",
+                headers: cronHeaders,
+                redirect: "manual",
+                body: JSON.stringify({ onlyDailyBackup: true, forceAll, secret: cronSecret }),
+              });
+              if (bkDispRes && bkDispRes.ok) {
+                dispatchedBackup = true;
+                console.log(`CRON: Dispatched isolated daily Supabase backup sweep (${ukDateBackupStr}).`);
+              } else {
+                console.warn(`CRON: Isolated daily backup dispatch returned HTTP ${bkDispRes?.status}; falling back inline.`);
+              }
+            } catch (bkDispErr) {
+              console.warn(`CRON: Isolated daily backup self-dispatch failed (${bkDispErr.message}); falling back inline.`);
+            }
+            if (!dispatchedBackup) {
+              try {
+                const backupRes = await runDailyAutoBackupSweep({
+                  force: forceAll,
+                  triggeredBy: `System (${triggerSource})`,
+                });
+                if (!backupRes?.skipped) {
+                  console.log(
+                    `CRON: Completed inline daily Supabase backup sweep (${backupRes.snapshotsCreated} created, ${backupRes.expiredSnapshotsPruned} expired pruned)`
+                  );
+                }
+              } finally {
+                if (redisClient?.isOpen) {
+                  await redisClient.del(DAILY_BACKUP_INFLIGHT_KEY).catch(() => { });
+                }
+              }
+            }
+          } else {
+            console.log("CRON: Daily backup sweep already in-flight; skipping overlapping trigger.");
+          }
         }
       } catch (bkErr) {
-        console.warn("⚠️ CRON: Non-fatal error in daily Supabase backup sweep:", bkErr.message);
+        console.warn("CRON: Non-fatal error in daily Supabase backup sweep:", bkErr.message);
       }
 
       // Dispatch isolated daily Phase 9 burn-in parity check (once per UK calendar day after 04:00 UK)
@@ -1299,6 +1466,7 @@ export default async function handler(req, res) {
 
             if (retLockAcquired) {
               let prunedActivityLogs = 0;
+              let prunedAiUsageLogs = 0;
               if (sbRetention) {
                 const cutoff180d = new Date(Date.now() - 180 * 86400000).toISOString();
                 const { count, error: actDelErr } = await sbRetention
@@ -1306,14 +1474,29 @@ export default async function handler(req, res) {
                   .delete({ count: "exact" })
                   .lt("logged_at", cutoff180d);
                 if (actDelErr) {
-                  console.warn("⚠️ CRON: activity_logs retention prune warning:", actDelErr.message);
+                  console.warn("CRON: activity_logs retention prune warning:", actDelErr.message);
                 } else {
                   prunedActivityLogs = count || 0;
+                }
+
+                const cutoff365d = new Date(Date.now() - 365 * 86400000).toISOString();
+                const { count: aiCount, error: aiDelErr } = await sbRetention
+                  .from("ai_usage_logs")
+                  .delete({ count: "exact" })
+                  .lt("created_at", cutoff365d);
+                if (aiDelErr) {
+                  const msg = String(aiDelErr.message || "");
+                  const code = String(aiDelErr.code || "");
+                  if (code !== "42P01" && code !== "PGRST205" && !/does not exist|schema cache/i.test(msg)) {
+                    console.warn("CRON: ai_usage_logs retention prune warning:", aiDelErr.message);
+                  }
+                } else {
+                  prunedAiUsageLogs = aiCount || 0;
                 }
               }
 
               const compactRes = await compactAlertMemory(sheets, acId).catch((err) => {
-                console.warn("⚠️ CRON: compactAlertMemory retention warning:", err.message);
+                console.warn("CRON: compactAlertMemory retention warning:", err.message);
                 return { originalRows: 0, keptRows: 0, prunedRows: 0, optionsClearedCount: 0 };
               });
 
@@ -1324,6 +1507,7 @@ export default async function handler(req, res) {
                     lastRunDate: ukDateRetStr,
                     lastRunAt: new Date().toISOString(),
                     prunedActivityLogs,
+                    prunedAiUsageLogs,
                     alertMemoryOriginalRows: compactRes?.originalRows || 0,
                     alertMemoryKeptRows: compactRes?.keptRows || 0,
                     alertMemoryPrunedRows: compactRes?.prunedRows || 0,
@@ -1372,21 +1556,40 @@ export default async function handler(req, res) {
               extLockAcquired = locked === "OK";
             }
             if (extLockAcquired) {
+              let dispatchedExt = false;
               try {
-                const extRes = await syncAllExternalSheetLinks();
-                if (redisClient?.isOpen) {
-                  await redisClient
-                    .set(EXTERNAL_SHEET_LINKS_CRON_LAST_KEY, new Date().toISOString(), { EX: 3300 })
-                    .catch(() => { });
+                const extDispRes = await fetch(`${baseUrl}/api/cron?onlyExternalSheetLinks=true`, {
+                  method: "POST",
+                  headers: cronHeaders,
+                  redirect: "manual",
+                  body: JSON.stringify({ onlyExternalSheetLinks: true, secret: cronSecret }),
+                });
+                if (extDispRes && extDispRes.ok) {
+                  dispatchedExt = true;
+                  console.log("CRON: Dispatched isolated external Google Sheet links sync worker.");
+                } else {
+                  console.warn(`CRON: Isolated external sheet links dispatch returned HTTP ${extDispRes?.status}; falling back inline.`);
                 }
-                if ((extRes?.checked || 0) > 0) {
-                  console.log(
-                    `CRON: External Google Sheet links sync checked ${extRes.checked} field(s) (updated=${extRes.updated || 0}, errors=${extRes.errors || 0}).`
-                  );
-                }
-              } finally {
-                if (redisClient?.isOpen) {
-                  await redisClient.del(EXTERNAL_SHEET_LINKS_INFLIGHT_KEY).catch(() => { });
+              } catch (extDispErr) {
+                console.warn(`CRON: Isolated external sheet links self-dispatch failed (${extDispErr.message}); falling back inline.`);
+              }
+              if (!dispatchedExt) {
+                try {
+                  const extRes = await syncAllExternalSheetLinks();
+                  if (redisClient?.isOpen) {
+                    await redisClient
+                      .set(EXTERNAL_SHEET_LINKS_CRON_LAST_KEY, new Date().toISOString(), { EX: 3300 })
+                      .catch(() => { });
+                  }
+                  if ((extRes?.checked || 0) > 0) {
+                    console.log(
+                      `CRON: External Google Sheet links sync checked ${extRes.checked} field(s) (updated=${extRes.updated || 0}, errors=${extRes.errors || 0}).`
+                    );
+                  }
+                } finally {
+                  if (redisClient?.isOpen) {
+                    await redisClient.del(EXTERNAL_SHEET_LINKS_INFLIGHT_KEY).catch(() => { });
+                  }
                 }
               }
             }
@@ -1422,48 +1625,18 @@ export default async function handler(req, res) {
             inflightAcquired = lockRes === "OK";
           }
           if (inflightAcquired) {
-            if (!forceParityCheck) {
-              const maxWaitCutoffMs = cronStartMs + 195_000;
-              const minElapsedAfterStartMs = 45_000;
-              const sbSettle = getSupabaseAdmin();
-              while (Date.now() < maxWaitCutoffMs) {
-                const elapsedMs = Date.now() - cronStartMs;
-                const [syncActive, bridgeActive, activeSchedRes] = await Promise.all([
-                  redisClient?.isOpen ? redisClient.get(MASTER_SYNC_INFLIGHT_KEY).catch(() => null) : Promise.resolve(null),
-                  redisClient?.isOpen ? redisClient.get(SHEET_BRIDGE_INFLIGHT_KEY).catch(() => null) : Promise.resolve(null),
-                  sbSettle
-                    ? Promise.resolve(sbSettle.from("sync_schedules").select("client_name, flags")).catch(() => ({ data: [] }))
-                    : Promise.resolve({ data: [] }),
-                ]);
-                const nowPollMs = Date.now();
-                const hasActiveTenantSeq = (activeSchedRes?.data || []).some((row) => {
-                  const since = row?.flags?.in_flight_since;
-                  if (!since) return false;
-                  const ms = Date.parse(String(since));
-                  return Number.isFinite(ms) && nowPollMs - ms >= 0 && nowPollMs - ms <= 300_000;
-                });
-                if (elapsedMs >= minElapsedAfterStartMs && !syncActive && !bridgeActive && !hasActiveTenantSeq) {
-                  break;
-                }
-                const sleepMs = Math.min(8000, Math.max(500, maxWaitCutoffMs - Date.now()));
-                if (sleepMs <= 0) break;
-                await new Promise((resolve) => setTimeout(resolve, sleepMs));
-              }
-              if (Date.now() < maxWaitCutoffMs - 15_000) {
-                await new Promise((resolve) => setTimeout(resolve, 12_000));
-              }
-              console.log(
-                `CRON: Automators & sheet bridge settled after ${Math.round((Date.now() - cronStartMs) / 1000)}s; dispatching isolated hourly parity monitor.`
-              );
-            }
-
             let dispatchedIsolated = false;
             try {
               const dispatchRes = await fetch(`${baseUrl}/api/cron?onlyParityMonitor=true`, {
                 method: "POST",
                 headers: cronHeaders,
                 redirect: "manual",
-                body: JSON.stringify({ onlyParityMonitor: true, secret: cronSecret }),
+                body: JSON.stringify({
+                  onlyParityMonitor: true,
+                  cronStartMs,
+                  forceParityCheck,
+                  secret: cronSecret,
+                }),
               });
               if (dispatchRes && dispatchRes.ok) {
                 dispatchedIsolated = true;
@@ -1476,6 +1649,7 @@ export default async function handler(req, res) {
             }
             if (!dispatchedIsolated) {
               try {
+                await waitForQuietWindowBeforeParity_({ startMs: cronStartMs, skipWait: forceParityCheck });
                 const parityRes = await checkAndNotifyClientParity({
                   triggerSource: "cron_fallback",
                   baseUrl,

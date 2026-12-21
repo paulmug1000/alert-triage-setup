@@ -22,6 +22,7 @@ import {
   isVirtualSupabaseSheetId,
 } from "./masterEngineService.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
+import { createBoundedMap } from "../utils/boundedLruMap.js";
 import {
   renderMgmtRepChartsFromGrid,
   buildMgmtRepChartIdMapFromGrid,
@@ -39,7 +40,9 @@ if (typeof window !== "undefined") {
 }
 
 const MGMT_REP_L1_TTL_MS = 5000;
-const _mgmtRepL1Cache = new Map();
+const _mgmtRepL1Cache = createBoundedMap(15, {
+  isExpired: (e) => !e || e.expiresAt <= Date.now(),
+});
 
 export function invalidateMgmtRepCache(clientName = "") {
   const clean = String(clientName || "").trim().toLowerCase();

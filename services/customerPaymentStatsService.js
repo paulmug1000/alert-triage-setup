@@ -18,6 +18,7 @@
  */
 
 import { fetchAllPagedRows } from "./supabaseClient.js";
+import { createBoundedMap } from "../utils/boundedLruMap.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -27,7 +28,9 @@ if (typeof window !== "undefined") {
 
 const STATS_CACHE_TTL_MS = 60_000;
 const STATS_CACHE_PREFIX = "cust_pay_stats_v2:";
-const _statsCache = new Map();
+const _statsCache = createBoundedMap(100, {
+  isExpired: (e) => !e || Date.now() - e.ts >= STATS_CACHE_TTL_MS,
+});
 const MS_PER_DAY = 86_400_000;
 const CORPORATE_SUFFIX_TOKENS = new Set([
   "limited",

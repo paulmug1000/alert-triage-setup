@@ -19,6 +19,7 @@ import fs from "fs";
 import path from "path";
 import { SYSTEM_VERSION } from "../config/version.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { createBoundedMap } from "../utils/boundedLruMap.js";
 import {
   resolveSupabaseSheetContext,
   invalidateSheetContextCache,
@@ -134,7 +135,9 @@ export const VALID_COMPARISON_EXEC_MODES = Object.freeze(["grid_virtual", "shado
 
 let _cachedMigration0023Sql = null;
 let _phase7aSchemaCache = { value: null, expiresAt: 0 };
-const _discrepancyCache = new Map();
+const _discrepancyCache = createBoundedMap(15, {
+  isExpired: (e) => !e || Date.now() >= e.expiresAt,
+});
 const DISCREPANCY_CACHE_TTL_MS = 15000;
 const _clientDiscrepancyQueues = new Map();
 
@@ -4588,7 +4591,51 @@ function buildDiscrepancyDomainWriteRows_(domainResult, computedAt) {
   return [...flaggedRows, metaWithCount].map((r) => ({ ...r, computed_at: computedAt }));
 }
 
-async function replaceDomainDiscrepanciesRows_(supabase, clientId, domain, crmMode, rows) {
+let _atomicDiscrepancyRpcState = { available: null, checkedAt: 0 };
+const ATOMIC_RPC_REPROBE_MS = 5 * 60 * 1000;
+
+export function _resetAtomicDiscrepancyRpcStateForTest() {
+  _atomicDiscrepancyRpcState = { available: null, checkedAt: 0 };
+}
+
+export async function replaceDomainDiscrepanciesRows_(supabase, clientId, domain, crmMode, rows) {
+  const s4 = await checkStage4SchemaStatus({ supabase });
+  let includeEntityCols = Boolean(s4?.discrepancyEntityReady);
+  const fallbackComputedAt = new Date().toISOString();
+  const normalizedRows = Array.isArray(rows)
+    ? rows.map((r) => normalizeDiscrepancyRowForInsert_(r, fallbackComputedAt, { includeEntityCols }))
+    : [];
+
+  // Prefer atomic transactional PostgreSQL RPC when Migration 0065 is installed
+  const rpcCanTry =
+    typeof supabase?.rpc === "function" &&
+    includeEntityCols &&
+    (_atomicDiscrepancyRpcState.available !== false ||
+      Date.now() - _atomicDiscrepancyRpcState.checkedAt > ATOMIC_RPC_REPROBE_MS);
+
+  if (rpcCanTry) {
+    const { error: rpcErr } = await supabase.rpc("replace_client_domain_discrepancies_tx", {
+      p_client_id: clientId,
+      p_domain: domain,
+      p_crm_mode: crmMode ?? null,
+      p_rows: normalizedRows,
+    });
+    if (!rpcErr) {
+      _atomicDiscrepancyRpcState = { available: true, checkedAt: Date.now() };
+      return;
+    }
+    const errCode = String(rpcErr.code || "");
+    const errMsg = String(rpcErr.message || "");
+    const isMissingRpc =
+      errCode === "PGRST202" ||
+      errCode === "42883" ||
+      /replace_client_domain_discrepancies_tx|schema cache|could not find the function|does not exist/i.test(errMsg);
+    if (!isMissingRpc) {
+      throw new Error(`Atomic pulse_discrepancies replace failed (${domain}/${crmMode}): ${errMsg}`);
+    }
+    _atomicDiscrepancyRpcState = { available: false, checkedAt: Date.now() };
+  }
+
   let delQuery = supabase
     .from("pulse_discrepancies")
     .delete()
@@ -4600,15 +4647,10 @@ async function replaceDomainDiscrepanciesRows_(supabase, clientId, domain, crmMo
   const { error: delErr } = await delQuery;
   if (delErr) throw new Error(`Failed clearing pulse_discrepancies (${domain}/${crmMode}): ${delErr.message}`);
 
-  if (!Array.isArray(rows) || rows.length === 0) return;
-  const s4 = await checkStage4SchemaStatus({ supabase });
-  let includeEntityCols = Boolean(s4?.discrepancyEntityReady);
-  const fallbackComputedAt = new Date().toISOString();
+  if (normalizedRows.length === 0) return;
   const CHUNK_SIZE = 500;
-  for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
-    let chunk = rows.slice(i, i + CHUNK_SIZE).map((r) =>
-      normalizeDiscrepancyRowForInsert_(r, fallbackComputedAt, { includeEntityCols })
-    );
+  for (let i = 0; i < normalizedRows.length; i += CHUNK_SIZE) {
+    let chunk = normalizedRows.slice(i, i + CHUNK_SIZE);
     let { error: insErr } = await supabase.from("pulse_discrepancies").insert(chunk);
     if (insErr && includeEntityCols && isMissingStage4SchemaError(insErr)) {
       includeEntityCols = false;

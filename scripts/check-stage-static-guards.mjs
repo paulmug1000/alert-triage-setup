@@ -120,6 +120,10 @@ const SERVER_ONLY_IMPORTS = [
   "employeeBonusesSchemaStatus",
   "employeeBonusesService",
   "btbTasksService",
+  "mailTransport",
+  "mobileSchemaStatus",
+  "mobileAuthService",
+  "mobilePushService",
 ];
 
 const STAGE3_AUTOMATOR_FORBIDDEN_TOKENS = [

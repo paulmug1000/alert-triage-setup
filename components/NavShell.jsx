@@ -9,6 +9,7 @@ import { MonthViewSkeleton } from "./Skeleton";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useModalScrollLock } from "../hooks/useModalScrollLock";
 import { usePmaHelp } from "../contexts/PmaHelpContext";
+import MobileProfileControls from "./mobile/MobileProfileControls";
 
 // Global styles injected once - handles :hover/:active which React inline styles can't do
 const GLOBAL_STYLES = `
@@ -126,7 +127,7 @@ const GLOBAL_STYLES = `
     background: #A2C4C9;
     border-bottom: 1px solid #8ab0b6;
     color: #0047AB;
-    padding: 10px max(32px, calc((100% - 1440px) / 2 + 32px));
+    padding: calc(10px + env(safe-area-inset-top, 0px)) max(32px, calc((100% - 1440px) / 2 + 32px)) 10px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -181,7 +182,7 @@ const GLOBAL_STYLES = `
 
   @media (max-width: 768px) {
     .pma-topbar {
-      padding: 10px 16px;
+      padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
     }
   }
 
@@ -193,7 +194,7 @@ const GLOBAL_STYLES = `
       grid-template-rows: auto auto;
       row-gap: 8px;
       column-gap: 8px;
-      padding: 8px 16px;
+      padding: calc(8px + env(safe-area-inset-top, 0px)) 16px 8px;
     }
     .pma-topbar-brand {
       grid-column: 1 / 2;
@@ -274,7 +275,7 @@ const GLOBAL_STYLES = `
   /* Extra small screens (e.g. 320px - 360px) */
   @media (max-width: 360px) {
     .pma-topbar {
-      padding: 6px 8px;
+      padding: calc(6px + env(safe-area-inset-top, 0px)) 8px 6px;
       row-gap: 6px;
       column-gap: 6px;
     }
@@ -1241,6 +1242,8 @@ export default function NavShell({
                     <span>Help centre</span>
                     <span aria-hidden="true">→</span>
                   </button>
+
+                  <MobileProfileControls user={user} />
 
                   <div
                     style={{

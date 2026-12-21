@@ -98,13 +98,8 @@ async function sendRetiredSheetAlertEmail_({ spreadsheetId, matchedRange, caller
     const sheetLabel = getRetiredControlPlaneSheetLabel_(spreadsheetId);
     const envName = process.env.VERCEL_ENV || process.env.NODE_ENV || "unknown";
 
-    const { default: nodemailer } = await import("nodemailer");
-    const transporter = nodemailer.createTransport({
-      host: "smtp.gmail.com",
-      port: 465,
-      secure: true,
-      auth: { user: emailUser, pass: emailPass },
-    });
+    const { getSharedMailTransporter } = await import("./mailTransport.js");
+    const transporter = getSharedMailTransporter({ user: emailUser, pass: emailPass });
 
     await transporter.sendMail({
       from: `"Pulse" <${emailUser}>`,

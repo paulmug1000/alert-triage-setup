@@ -4,6 +4,7 @@ import { Kumbh_Sans } from "next/font/google";
 import ErrorBoundary from "../components/ErrorBoundary";
 import ModalEscapeHost from "../components/ModalEscapeHost";
 import ToastHost from "../components/ToastHost";
+import MobileNativeRuntime from "../components/mobile/MobileNativeRuntime";
 import { AppGlobalsProvider } from "../hooks/useAppGlobals";
 
 const kumbhSans = Kumbh_Sans({
@@ -227,6 +228,7 @@ export default function App({ Component, pageProps }) {
           </ErrorBoundary>
           <ModalEscapeHost />
           <ToastHost />
+          <MobileNativeRuntime />
         </AppGlobalsProvider>
       </div>
     </>

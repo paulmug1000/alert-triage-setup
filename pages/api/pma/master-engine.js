@@ -1771,6 +1771,7 @@ export default async function handler(req, res) {
         {
           autoDailyEnabled: req.body?.autoDailyEnabled,
           retentionDays: req.body?.retentionDays,
+          ...(req.body?.driveVaultFolderId !== undefined ? { driveVaultFolderId: req.body.driveVaultFolderId } : {}),
         },
         sessionUser?.email || "Admin"
       );

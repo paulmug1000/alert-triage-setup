@@ -49,6 +49,7 @@ export function useTriageEngine({
   const [checkingSystemHealth, setCheckingSystemHealth] = useState(false);
   const [rerunningHealthChecks, setRerunningHealthChecks] = useState(false);
   const [clearingApi500Errors, setClearingApi500Errors] = useState(false);
+  const [clearingUiClientCrashes, setClearingUiClientCrashes] = useState(false);
   const latestSystemHealthReqIdRef = useRef(0);
   const rerunningHealthChecksRef = useRef(false);
   const isAdminUser = Boolean(user && !user.isReadOnly && (user.isAdmin || user.role === "Admin"));
@@ -1575,6 +1576,28 @@ export function useTriageEngine({
     return null;
   }, [isAdminUser]);
 
+  const clearUiClientCrashes = useCallback(async () => {
+    if (!isAdminUser) return null;
+    try {
+      setClearingUiClientCrashes(true);
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "clear_ui_client_crashes" }),
+      });
+      const data = await res.json();
+      if (res.ok && data?.success && data.systemHealth && isMountedRef.current) {
+        setSystemHealth(data.systemHealth);
+        return data.systemHealth;
+      }
+    } catch (err) {
+      console.warn("Failed to clear browser interface errors:", err.message);
+    } finally {
+      if (isMountedRef.current) setClearingUiClientCrashes(false);
+    }
+    return null;
+  }, [isAdminUser]);
+
   const clearApi500Errors = useCallback(async () => {
     if (!isAdminUser) return null;
     try {
@@ -1625,6 +1648,7 @@ export function useTriageEngine({
     systemHealth, setSystemHealth, checkingSystemHealth, refreshSystemHealth,
     rerunningHealthChecks, rerunHealthChecks,
     clearingApi500Errors, clearApi500Errors,
+    clearingUiClientCrashes, clearUiClientCrashes,
     acknowledgedNoAction, setAcknowledgedNoAction, triageComplete, setTriageComplete,
     claudeAnalysis, setClaudeAnalysis, isAnalyzing, setIsAnalyzing, refreshStatus, setRefreshStatus,
     clientsWithFlags, setClientsWithFlags, selectedClient, setSelectedClient, clientAlerts, setClientAlerts,

@@ -64,10 +64,14 @@ export default function SupabaseBackupManagerPanel({
   const [policy, setPolicy] = useState({
     autoDailyEnabled: true,
     retentionDays: 14,
+    driveVaultFolderId: "",
     lastDailyBackupDate: null,
     lastDailyBackupAt: null,
     lastDailyBackupCount: 0,
   });
+  const [driveVaultDraft, setDriveVaultDraft] = useState("");
+  const [serviceAccountEmail, setServiceAccountEmail] = useState("");
+  const [driveVaultConfigured, setDriveVaultConfigured] = useState(false);
 
   const [showAllClients, setShowAllClients] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -93,7 +97,12 @@ export default function SupabaseBackupManagerPanel({
     if (typeof data?.allSnapshotsCount === "number") setAllSnapshotsCount(data.allSnapshotsCount);
     if (typeof data?.totalCompressedBytes === "number") setTotalCompressedBytes(data.totalCompressedBytes);
     if (typeof data?.totalRawBytes === "number") setTotalRawBytes(data.totalRawBytes);
-    if (data?.policy) setPolicy(data.policy);
+    if (typeof data?.serviceAccountEmail === "string") setServiceAccountEmail(data.serviceAccountEmail);
+    if (typeof data?.driveVaultConfigured === "boolean") setDriveVaultConfigured(data.driveVaultConfigured);
+    if (data?.policy) {
+      setPolicy(data.policy);
+      setDriveVaultDraft(data.policy.driveVaultFolderId || "");
+    }
   }, []);
 
   const loadBackups = useCallback(
@@ -380,6 +389,16 @@ export default function SupabaseBackupManagerPanel({
       const data = await res.json();
       if (data.success) {
         applyBackupResponse(data);
+        if (onFeedback && patch.driveVaultFolderId !== undefined) {
+          onFeedback({
+            type: "success",
+            text: data.policy?.driveVaultFolderId
+              ? "Saved off-site Google Drive vault folder."
+              : "Cleared off-site Google Drive vault folder.",
+          });
+        }
+      } else if (onFeedback) {
+        onFeedback({ type: "error", text: data.error || "Could not update backup policy." });
       }
     } catch (err) {
       if (onFeedback) onFeedback({ type: "error", text: err.message });
@@ -428,6 +447,12 @@ export default function SupabaseBackupManagerPanel({
   const formatTriggerBadge = (type) => {
     if (type === "daily_auto") {
       return { label: "Daily auto", bg: "#dbeafe", color: "#1e40af" };
+    }
+    if (type === "control_plane_auto") {
+      return { label: "Control plane auto", bg: "#e0e7ff", color: "#3730a3" };
+    }
+    if (type === "auto_pre_write") {
+      return { label: "Auto pre-write", bg: "#fef9c3", color: "#854d0e" };
     }
     if (type === "pre_restore") {
       return { label: "Pre-restore safety", bg: "#fef3c7", color: "#92400e" };
@@ -573,6 +598,80 @@ export default function SupabaseBackupManagerPanel({
             ) : (
               "Backup all Supabase clients now"
             )}
+          </button>
+        </div>
+      </div>
+
+      {/* Off-site Google Drive vault folder configuration */}
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: "10px",
+          flexWrap: "wrap",
+          marginBottom: "10px",
+          padding: "8px 10px",
+          background: "#ffffff",
+          border: "1px solid #e2e8f0",
+          borderRadius: "6px",
+        }}
+      >
+        <div style={{ flex: "1 1 320px", minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+            <span style={{ fontSize: "11px", fontWeight: "700", color: "#0f172a" }}>
+              Off-site Google Drive vault folder
+            </span>
+            <span
+              style={{
+                fontSize: "10px",
+                fontWeight: "600",
+                padding: "1px 6px",
+                borderRadius: "999px",
+                background: driveVaultConfigured ? "#dcfce7" : "#f1f5f9",
+                color: driveVaultConfigured ? "#166534" : "#475569",
+              }}
+            >
+              {driveVaultConfigured ? "Mirror active" : "Not configured"}
+            </span>
+          </div>
+          <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
+            Share a locked Google Drive folder or Shared Drive with{" "}
+            {serviceAccountEmail ? <code>{serviceAccountEmail}</code> : "the Pulse service account"} as Editor / Content manager.
+          </div>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "6px", flex: "1 1 280px" }}>
+          <input
+            type="text"
+            value={driveVaultDraft}
+            onChange={(e) => setDriveVaultDraft(e.target.value)}
+            placeholder="Paste Google Drive folder URL or ID..."
+            style={{
+              flex: "1 1 200px",
+              padding: "5px 9px",
+              fontSize: "11px",
+              borderRadius: "5px",
+              border: "1px solid #cbd5e1",
+              background: "#fff",
+            }}
+          />
+          <button
+            type="button"
+            disabled={updatingPolicy}
+            onClick={() => handleUpdatePolicy({ driveVaultFolderId: driveVaultDraft })}
+            style={{
+              padding: "5px 10px",
+              fontSize: "11px",
+              fontWeight: "600",
+              borderRadius: "5px",
+              border: "1px solid #cbd5e1",
+              background: "#f8fafc",
+              color: "#0f172a",
+              cursor: updatingPolicy ? "wait" : "pointer",
+              whiteSpace: "nowrap",
+            }}
+          >
+            Save folder
           </button>
         </div>
       </div>
@@ -888,7 +987,23 @@ export default function SupabaseBackupManagerPanel({
                       {snap.createdAt ? new Date(snap.createdAt).toLocaleString("en-GB") : "—"}
                     </td>
                     <td style={{ padding: "6px 10px", fontWeight: "700", color: "#0f172a" }}>
-                      {snap.clientName}
+                      {snap.clientName === "__CONTROL_PLANE__" ? "Control plane" : snap.clientName}
+                      {snap.driveFileId && (
+                        <span
+                          title={`Mirrored to Google Drive (${snap.driveFileId})`}
+                          style={{
+                            marginLeft: "6px",
+                            fontSize: "9px",
+                            fontWeight: "600",
+                            padding: "1px 5px",
+                            borderRadius: "4px",
+                            background: "#dcfce7",
+                            color: "#166534",
+                          }}
+                        >
+                          Drive
+                        </span>
+                      )}
                     </td>
                     <td style={{ padding: "6px 10px" }}>
                       <span
@@ -928,7 +1043,8 @@ export default function SupabaseBackupManagerPanel({
                       <div style={{ display: "inline-flex", gap: "5px", alignItems: "center" }}>
                         <button
                           type="button"
-                          disabled={Boolean(restoringId)}
+                          disabled={Boolean(restoringId) || snap.snapshotKind === "control_plane"}
+                          title={snap.snapshotKind === "control_plane" ? "Export control-plane snapshots for disaster recovery" : "Restore snapshot"}
                           onClick={() => setConfirmRestoreSnap(snap)}
                           style={{
                             padding: "3px 8px",
@@ -936,9 +1052,9 @@ export default function SupabaseBackupManagerPanel({
                             fontWeight: "600",
                             borderRadius: "4px",
                             border: "1px solid #93c5fd",
-                            background: isRestoring ? "#dbeafe" : "#eff6ff",
-                            color: "#1e40af",
-                            cursor: restoringId ? "wait" : "pointer",
+                            background: snap.snapshotKind === "control_plane" ? "#f1f5f9" : isRestoring ? "#dbeafe" : "#eff6ff",
+                            color: snap.snapshotKind === "control_plane" ? "#94a3b8" : "#1e40af",
+                            cursor: snap.snapshotKind === "control_plane" ? "not-allowed" : restoringId ? "wait" : "pointer",
                           }}
                         >
                           {isRestoring ? "Restoring..." : "Restore"}

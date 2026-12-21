@@ -439,6 +439,7 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         Array.isArray(p.fyConfigs) &&
         Boolean(p.kpiSummary) &&
         Boolean(p.kpiSummary.nextMonthForecastTransfer) &&
+        Boolean(p.kpiSummary.upcomingHmrcPayments12m) &&
         Array.isArray(p.paymentSchedule) &&
         p.paymentScheduleHorizonMonths === 18 &&
         typeof p.showTaxesInPortal === "boolean"

@@ -295,7 +295,7 @@ test("Cat162.5: CashflowView KPI card cleaned, VATView renders bottom tax saving
   assert.equal(cashSrc.includes("shortfall"), false, "CashflowView must not show shortfall inside KPI card");
 
   const vatSrc = fs.readFileSync(path.join(ROOT, "components/VATView.jsx"), "utf8");
-  assert.ok(vatSrc.includes("Tax savings account summary &amp; analysis"), "VATView must render tax savings summary heading");
+  assert.ok(vatSrc.includes("Tax transfers overview"), "VATView must render tax transfers overview heading");
   assert.ok(vatSrc.includes("Accrued unpaid tax breakdown"), "VATView must render accrued unpaid tax breakdown table");
   assert.ok(vatSrc.includes("Set aside in tax accounts"), "VATView must render set aside KPI card");
   assert.ok(vatSrc.includes("Funding status"), "VATView must render funding status KPI card");

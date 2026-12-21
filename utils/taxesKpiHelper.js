@@ -651,6 +651,38 @@ function computeCorpTaxYtd_({ fyConfigs, defaultFyIndex, corpTax, taxBills, toda
   };
 }
 
+function computeUpcomingHmrcPayments12m_({ taxBills, isTransfersMode, todayYm }) {
+  const rows = buildHmrcPaymentSchedule({
+    taxBills,
+    isTransfersMode,
+    todayYm,
+    monthsAhead: 12,
+  });
+  let totalAmount = 0;
+  let vatAmount = 0;
+  let corpTaxAmount = 0;
+  let tbcCount = 0;
+  for (const r of rows) {
+    if (r.amount !== null && r.amount !== undefined && Number.isFinite(Number(r.amount))) {
+      const amt = Number(r.amount);
+      totalAmount += amt;
+      if (r.taxType === "vat") vatAmount += amt;
+      else corpTaxAmount += amt;
+    } else if (r.needsConfirmation) {
+      tbcCount += 1;
+    }
+  }
+  return {
+    totalAmount: round2_(totalAmount),
+    vatAmount: round2_(vatAmount),
+    corpTaxAmount: round2_(corpTaxAmount),
+    paymentCount: rows.length,
+    tbcCount,
+    monthsAhead: 12,
+    hasData: rows.length > 0,
+  };
+}
+
 /**
  * Computes the coordinate-free, note-free, role-safe KPI summary attached to
  * `/api/pma/vat` and `/api/portal/taxes` payloads.
@@ -723,6 +755,11 @@ export function computeTaxesKpiSummary({
       totalAmount: nextRaw.totalAmount,
       hasData: nextRaw.hasData,
     },
+    upcomingHmrcPayments12m: computeUpcomingHmrcPayments12m_({
+      taxBills,
+      isTransfersMode: transfersFlag,
+      todayYm: cleanTodayYm,
+    }),
   };
 }
 
@@ -743,31 +780,10 @@ export function buildTaxesKpiCards({
     return universalFormatMoney(norm, 2, currencySymbol, thousandsSeparator);
   };
 
-  // Card 1: Next VAT return
-  const nvr = summary?.nextVatReturn || null;
-  const card1 = {
-    key: "next_vat_return",
-    title: "Next VAT return",
-    periodBadge: nvr?.periodLabel || "",
-    value: nvr ? fmt(nvr.amount) : "—",
-    valueColor: nvr?.isRefund ? "#15803d" : "#0f172a",
-    borderColor: "#e2e8f0",
-    inlinePill: nvr
-      ? nvr.isRefund
-        ? { text: "Refund", bg: "#dcfce7", color: "#166534" }
-        : nvr.isConfirmed
-          ? { text: "Confirmed", bg: "#dbeafe", color: "#1d4ed8" }
-          : { text: "Estimate", bg: "#f1f5f9", color: "#475569" }
-      : null,
-    subtitle: nvr
-      ? `${nvr.vatScheme || vatData?.vatScheme || "Accrual"} VAT${nvr.dueLabel ? ` · Due ${nvr.dueLabel}` : ""}`
-      : "No upcoming VAT return scheduled",
-  };
-
-  // Card 2: Next VAT payment
+  // Card 1: Next VAT payment
   const nvp = summary?.nextVatPayment || null;
   const vpInst = nvp && nvp.instalmentCount > 1 ? `Instalment ${nvp.instalmentIndex}/${nvp.instalmentCount}` : "";
-  const card2 = {
+  const card1 = {
     key: "next_vat_payment",
     title: "Next VAT payment",
     periodBadge: nvp?.dueLabel || "",
@@ -775,10 +791,10 @@ export function buildTaxesKpiCards({
     valueColor: nvp?.isRefund ? "#15803d" : "#0f172a",
     borderColor: "#e2e8f0",
     inlinePill: nvp
-      ? isTransfers
-        ? { text: "Paid via tax pot", bg: "#fef3c7", color: "#92400e" }
-        : nvp.isRefund
-          ? { text: "Refund", bg: "#dcfce7", color: "#166534" }
+      ? nvp.isRefund
+        ? { text: "Refund", bg: "#dcfce7", color: "#166534" }
+        : isTransfers
+          ? { text: "Paid via tax pot", bg: "#fef3c7", color: "#92400e" }
           : vpInst
             ? { text: vpInst, bg: "#eff6ff", color: "#1d4ed8" }
             : nvp.isConfirmed
@@ -790,10 +806,10 @@ export function buildTaxesKpiCards({
       : "No upcoming VAT payment scheduled",
   };
 
-  // Card 3: Next corporation tax payment
+  // Card 2: Next corporation tax payment
   const ncp = summary?.nextCorpTaxPayment || null;
   const cpInst = ncp && ncp.instalmentCount > 1 ? `Instalment ${ncp.instalmentIndex}/${ncp.instalmentCount}` : "";
-  const card3 = {
+  const card2 = {
     key: "next_corp_tax_payment",
     title: "Next corporation tax payment",
     periodBadge: ncp?.dueLabel || "",
@@ -820,7 +836,28 @@ export function buildTaxesKpiCards({
       : "No upcoming corporation tax payment",
   };
 
-  // Card 4: Mode-aware (Standard vs Transfers)
+  // Card 3: Corporation tax YTD liability (both modes)
+  const ytd = summary?.corpTaxYtd || null;
+  const card3 = {
+    key: "corp_tax_ytd",
+    title: "Corporation tax YTD liability",
+    periodBadge: ytd?.ytdRangeLabel || ytd?.fyLabel || "",
+    value: ytd ? fmt(ytd.amount) : "—",
+    valueColor: "#0f172a",
+    borderColor: "#e2e8f0",
+    inlinePill: ytd
+      ? {
+          text: `${Number(ytd.effectiveRatePct || 0).toFixed(1)}% rate`,
+          bg: "#eff6ff",
+          color: "#1d4ed8",
+        }
+      : null,
+    subtitle: ytd
+      ? `Full year: ${fmt(ytd.fullYearAmount)}${ytd.dueLabel ? ` · Due ${ytd.dueLabel}` : ""}`
+      : "No active financial year data",
+  };
+
+  // Card 4: Mode-aware (Transfers vs Standard)
   let card4;
   if (isTransfers) {
     const mt = summary?.monthlyTransferThisMonth || null;
@@ -843,24 +880,25 @@ export function buildTaxesKpiCards({
         : "No prior month tax accrual available",
     };
   } else {
-    const ytd = summary?.corpTaxYtd || null;
+    const up = summary?.upcomingHmrcPayments12m || null;
+    const allTbc = Boolean(up?.hasData && up.paymentCount === up.tbcCount && Math.abs(up.totalAmount) < 0.005);
     card4 = {
-      key: "corp_tax_ytd",
-      title: "Corporation tax YTD liability",
-      periodBadge: ytd?.ytdRangeLabel || ytd?.fyLabel || "",
-      value: ytd ? fmt(ytd.amount) : "—",
-      valueColor: "#0f172a",
+      key: "upcoming_hmrc_payments_12m",
+      title: "Total HMRC payments due",
+      periodBadge: "Next 12 months",
+      value: !up || !up.hasData ? "—" : allTbc ? "TBC" : fmt(up.totalAmount),
+      valueColor: allTbc ? "#92400e" : up?.totalAmount < -0.005 ? "#15803d" : "#0f172a",
       borderColor: "#e2e8f0",
-      inlinePill: ytd
+      inlinePill: up?.hasData
         ? {
-            text: `${Number(ytd.effectiveRatePct || 0).toFixed(1)}% rate`,
+            text: `${up.paymentCount} ${up.paymentCount === 1 ? "payment" : "payments"}`,
             bg: "#eff6ff",
             color: "#1d4ed8",
           }
         : null,
-      subtitle: ytd
-        ? `Full year: ${fmt(ytd.fullYearAmount)}${ytd.dueLabel ? ` · Due ${ytd.dueLabel}` : ""}`
-        : "No active financial year data",
+      subtitle: up?.hasData
+        ? `VAT ${fmt(up.vatAmount)} · Corp tax ${fmt(up.corpTaxAmount)}${up.tbcCount > 0 ? ` · ${up.tbcCount} TBC` : ""}`
+        : "No HMRC payments due in next 12 months",
     };
   }
 

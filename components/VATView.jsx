@@ -75,6 +75,7 @@ function isCompleteTaxesPayload_(data) {
     Array.isArray(data.fyConfigs) &&
     Boolean(data.kpiSummary) &&
     Boolean(data.kpiSummary.nextMonthForecastTransfer) &&
+    Boolean(data.kpiSummary.upcomingHmrcPayments12m) &&
     Array.isArray(data.paymentSchedule) &&
     data.paymentScheduleHorizonMonths === 18
   );

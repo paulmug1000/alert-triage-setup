@@ -379,10 +379,23 @@ test("Cat165.5: computeTaxesKpiSummary and buildTaxesKpiCards handle Standard, T
   assert.equal(stdSummary.corpTaxYtd.amount, 1800); // 3 Actual months * 600
   assert.equal(stdSummary.corpTaxYtd.fullYearAmount, 7200);
 
+  assert.deepEqual(stdSummary.upcomingHmrcPayments12m, {
+    totalAmount: 3200,
+    vatAmount: 3200,
+    corpTaxAmount: 0,
+    paymentCount: 3,
+    tbcCount: 1,
+    monthsAhead: 12,
+    hasData: true,
+  });
+
   const stdCards = buildTaxesKpiCards({ vatData: { isTransfersMode: false, vatScheme: "Accrual", kpiSummary: stdSummary } });
   assert.equal(stdCards.length, 4);
-  assert.deepEqual(stdCards.map((c) => c.key), ["next_vat_return", "next_vat_payment", "next_corp_tax_payment", "corp_tax_ytd"]);
-  assert.equal(stdCards[2].value, "TBC");
+  assert.deepEqual(stdCards.map((c) => c.key), ["next_vat_payment", "next_corp_tax_payment", "corp_tax_ytd", "upcoming_hmrc_payments_12m"]);
+  assert.equal(stdCards[1].value, "TBC");
+  assert.equal(stdCards[2].value, "£1,800.00");
+  assert.equal(stdCards[3].value, "£3,200.00");
+  assert.equal(stdCards[3].inlinePill.text, "3 payments");
 
   // Estimate VAT return reconciles modelled + pipelineVatDiff to match VAT total table
   const estFixture = makeFixture(false);
@@ -402,8 +415,9 @@ test("Cat165.5: computeTaxesKpiSummary and buildTaxesKpiCards handle Standard, T
 
   const txCards = buildTaxesKpiCards({ vatData: { isTransfersMode: true, vatScheme: "Accrual", kpiSummary: txSummary } });
   assert.equal(txCards.length, 4);
-  assert.deepEqual(txCards.map((c) => c.key), ["next_vat_return", "next_vat_payment", "next_corp_tax_payment", "monthly_transfer_required"]);
+  assert.deepEqual(txCards.map((c) => c.key), ["next_vat_payment", "next_corp_tax_payment", "corp_tax_ytd", "monthly_transfer_required"]);
   assert.equal(txCards[0].inlinePill.text, "Refund");
+  assert.equal(txCards[2].value, "£1,800.00");
   assert.equal(txCards[3].value, "£2,150.00");
 
   // KPI summary survives portal redaction intact with zero sheet coordinates

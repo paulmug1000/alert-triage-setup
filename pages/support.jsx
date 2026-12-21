@@ -125,7 +125,7 @@ export default function SupportPage() {
                 Email our team with your name, agency name, and a short summary of your question. We typically reply within one business day (Monday to Friday, UK business hours).
               </p>
               <a
-                href="mailto:hello@pulsedashboard.co.uk?subject=Pulse%20app%20support"
+                href="mailto:support@pulsedashboard.co.uk?subject=Pulse%20app%20support"
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
@@ -139,7 +139,7 @@ export default function SupportPage() {
                   textDecoration: "none",
                 }}
               >
-                Email hello@pulsedashboard.co.uk
+                Email support@pulsedashboard.co.uk
               </a>
             </section>
 
@@ -169,8 +169,8 @@ export default function SupportPage() {
                   <h3 style={faqHeadingStyle}>Account access and permissions</h3>
                   <p style={faqBodyStyle}>
                     Pulse accounts are provisioned and managed by your account administrator. If you need access to a new workspace, updated permissions, or a replacement invite, contact your account administrator or email{" "}
-                    <a href="mailto:hello@pulsedashboard.co.uk" style={linkStyle}>
-                      hello@pulsedashboard.co.uk
+                    <a href="mailto:support@pulsedashboard.co.uk" style={linkStyle}>
+                      support@pulsedashboard.co.uk
                     </a>
                     .
                   </p>
@@ -187,8 +187,8 @@ export default function SupportPage() {
                   <h3 style={faqHeadingStyle}>Account removal and data requests</h3>
                   <p style={faqBodyStyle}>
                     To deactivate an account, revoke mobile device access, or ask a question about your data, contact your account administrator or email{" "}
-                    <a href="mailto:hello@pulsedashboard.co.uk" style={linkStyle}>
-                      hello@pulsedashboard.co.uk
+                    <a href="mailto:support@pulsedashboard.co.uk" style={linkStyle}>
+                      support@pulsedashboard.co.uk
                     </a>
                     . You can also review our{" "}
                     <a href="https://pulsedashboard.co.uk" style={linkStyle} target="_blank" rel="noreferrer">

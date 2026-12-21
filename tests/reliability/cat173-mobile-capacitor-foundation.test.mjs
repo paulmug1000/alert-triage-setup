@@ -319,6 +319,6 @@ test("Cat173.9: Brand store assets are opaque 24-bit RGB, iOS is iPhone-only, an
   assert.ok(!plist.includes("UISupportedInterfaceOrientations~ipad"), "iPad orientation block should be removed");
 
   const supportPage = readAppFile("pages/support.jsx");
-  assert.ok(supportPage.includes("hello@pulsedashboard.co.uk"), "Support page must list hello@pulsedashboard.co.uk");
+  assert.ok(supportPage.includes("support@pulsedashboard.co.uk"), "Support page must list support@pulsedashboard.co.uk");
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(supportPage), "Support page must contain zero emojis");
 });

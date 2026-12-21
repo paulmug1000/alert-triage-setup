@@ -15,7 +15,7 @@ function formatOauthErrorMessage(err, errEmail, provider) {
   if (err === "unauthorized") {
     const accountLabel = provider ? `${provider} account` : "account";
     const emailSuffix = errEmail ? ` (${errEmail})` : "";
-    return `Access denied: The ${accountLabel}${emailSuffix} is not authorised to access Pulse. Please contact hello@pulsedashboard.co.uk with any queries.`;
+    return `Access denied: The ${accountLabel}${emailSuffix} is not authorised to access Pulse. Please contact support@pulsedashboard.co.uk with any queries.`;
   }
   if (err === "access_denied" || err === "consent_required") {
     return "Sign-in was cancelled or consent was not granted. Please try again.";

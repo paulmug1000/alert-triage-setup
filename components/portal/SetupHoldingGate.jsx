@@ -185,7 +185,7 @@ export default function SetupHoldingGate({
       } else if (status === "error") {
         setLocalFeedback({
           type: "error",
-          message: `Could not complete the connection to ${displayName}${err ? `: ${err}` : ""}. Please try again below or email hello@pulsedashboard.co.uk if you need help.`
+          message: `Could not complete the connection to ${displayName}${err ? `: ${err}` : ""}. Please try again below or email support@pulsedashboard.co.uk if you need help.`
         });
       }
 
@@ -891,14 +891,14 @@ export default function SetupHoldingGate({
                 >
                   Pulse is currently being set up - please check back later or email{" "}
                   <a
-                    href="mailto:hello@pulsedashboard.co.uk"
+                    href="mailto:support@pulsedashboard.co.uk"
                     style={{
                       color: "#0047AB",
                       fontWeight: 600,
                       textDecoration: "none"
                     }}
                   >
-                    hello@pulsedashboard.co.uk
+                    support@pulsedashboard.co.uk
                   </a>{" "}
                   with any queries.
                 </p>
@@ -1087,14 +1087,14 @@ export default function SetupHoldingGate({
                 >
                   Thank you! Your tools have been connected successfully. Pulse is still in setup mode while our team finalises your dashboard configuration. Please check back later or email{" "}
                   <a
-                    href="mailto:hello@pulsedashboard.co.uk"
+                    href="mailto:support@pulsedashboard.co.uk"
                     style={{
                       color: "#0047AB",
                       fontWeight: 600,
                       textDecoration: "none"
                     }}
                   >
-                    hello@pulsedashboard.co.uk
+                    support@pulsedashboard.co.uk
                   </a>{" "}
                   with any queries.
                 </p>

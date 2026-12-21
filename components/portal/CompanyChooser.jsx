@@ -159,8 +159,8 @@ export default function CompanyChooser({
               </h3>
               <p style={{ margin: 0, fontSize: "0.9rem", color: "#64748b" }}>
                 There are currently no companies assigned to your account. Please contact{" "}
-                <a href="mailto:hello@pulsedashboard.co.uk" style={{ color: "#0047AB", textDecoration: "underline" }}>
-                  hello@pulsedashboard.co.uk
+                <a href="mailto:support@pulsedashboard.co.uk" style={{ color: "#0047AB", textDecoration: "underline" }}>
+                  support@pulsedashboard.co.uk
                 </a>{" "}
                 with any questions.
               </p>

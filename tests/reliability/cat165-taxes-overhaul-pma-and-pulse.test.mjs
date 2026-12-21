@@ -1082,14 +1082,16 @@ test("Cat165.16: Default-collapsed Taxes sections, £0 corporation tax row in ac
     taxReserveCash: 500,
     hasTaxReserveAccount: true,
   });
-  assert.equal(zeroRes.adequacySchemaVersion, 2);
+  assert.equal(zeroRes.adequacySchemaVersion, 3);
   assert.equal(zeroRes.accruedUnpaidCorpTax, 0);
   assert.equal(zeroRes.status, "clear");
   assert.equal(zeroRes.accruedItems.length, 2, "Both completed and accruing £0 Corp tax rows must appear");
   assert.equal(zeroRes.accruedItems[0].accruedAmount, 0);
   assert.equal(zeroRes.accruedItems[1].accruedAmount, 0);
+  assert.equal(zeroRes.accruedItems[1].rawAccruedTotal, -50);
   assert.equal(zeroRes.accruedItems[1].breakdownLines.length, 3);
   assert.ok(String(zeroRes.accruedItems[1].breakdownNote || "").includes("net negative"));
+  assert.ok(readRel("components/VATView.jsx").includes("rawAccruedTotal") && readRel("components/VATView.jsx").includes("Cumulative monthly accruals are net negative (${formatMoney(netNegVal)})"));
 
   // 2. Non-zero breakdown lines sum accurately and survive portal redaction with zero sheet coords
   const nonZeroSchedule = {

@@ -23,7 +23,10 @@ import {
   isCrmDrivenTab,
   getCrmDisplayName,
   getRetainerRowMonthLabel,
+  resolveFixedRetainerPeriodTargetRevenue,
+  resolveFixedRetainerPeriodTargetDirectCosts,
 } from "../../utils/helpers";
+import { evaluateRetainerDirectCostPlacementPrompt } from "../../utils/retainerPlacementPromptHelpers";
 import { canUserOverrideCrm } from "../../utils/crmSyncPermissions";
 import { formatInvoiceDateDdMmmYy } from "../../utils/portalInvoicesHelpers";
 import {
@@ -338,10 +341,28 @@ export function getFixedRetainerPeriodRows(rawJob, itemType = "invoice", thousan
       ? parseMoney(job.revenue, thousandsSeparator) || 0
       : parseMoney(job.directCosts, thousandsSeparator) || 0;
 
+  const retainerPeriodsList = Array.isArray(job.retainerPeriods)
+    ? job.retainerPeriods
+    : Array.isArray(job.retainer_periods)
+      ? job.retainer_periods
+      : [];
+  const jobExtraObj =
+    job.extraFields ||
+    job.extra_fields ||
+    (job.periodRevenueOverrides || job.periodDirectCostOverrides
+      ? {
+          ...(job.periodRevenueOverrides ? { _periodRevenueOverrides: job.periodRevenueOverrides } : {}),
+          ...(job.periodDirectCostOverrides ? { _periodDirectCostOverrides: job.periodDirectCostOverrides } : {}),
+        }
+      : null);
+
   return rawPeriodRows.map((r, pIdx) => {
     const monthLabel = getRetainerRowMonthLabel(r, pIdx, job) || `Month ${pIdx + 1}`;
     const slotDate = r.invoiceSlots?.[0]?.sentDate || r.expenseSlots?.[0]?.date || "";
     const monthKey = toAssignmentMonthKey(slotDate) || projectYmOffset(job.startDate, pIdx);
+    const periodRow =
+      retainerPeriodsList.find((p) => Number(p?.periodIndex ?? p?.period_index) === pIdx) || null;
+    const rowOffset = job.rows.length > 1 && !parentHasSlots ? pIdx + 1 : 0;
 
     if (itemType === "invoice") {
       const slots = Array.isArray(r.invoiceSlots) ? r.invoiceSlots : [];
@@ -364,10 +385,21 @@ export function getFixedRetainerPeriodRows(rawJob, itemType = "invoice", thousan
         }
       }
       committedAmount = ROUND2(committedAmount);
+      const revTarget = resolveFixedRetainerPeriodTargetRevenue({
+        baseMonthlyRevenue: baseMonthlyLimit,
+        rowInterval: 1,
+        period: periodRow,
+        jobExtraFields: jobExtraObj,
+        periodIndex: pIdx,
+        rowOffset,
+        periodYm: monthKey,
+      });
       const limitAmount = ROUND2(
-        !hasReal && slotForecastAmt > baseMonthlyLimit
-          ? slotForecastAmt
-          : baseMonthlyLimit + rowRecharged
+        revTarget.isOverridden
+          ? revTarget.targetRevenue + rowRecharged
+          : !hasReal && slotForecastAmt > baseMonthlyLimit
+            ? slotForecastAmt
+            : baseMonthlyLimit + rowRecharged
       );
       return {
         row: r,
@@ -393,7 +425,21 @@ export function getFixedRetainerPeriodRows(rawJob, itemType = "invoice", thousan
       }
     }
     committedAmount = ROUND2(committedAmount);
-    const limitAmount = ROUND2(baseMonthlyLimit);
+    const invSlots = Array.isArray(r.invoiceSlots) ? r.invoiceSlots : [];
+    const hasActivePeriodInvoice =
+      rowOffset === 0 ||
+      invSlots.some((s) => isInvoiceSlotReal(s) || Math.abs(parseMoney(s?.amount, thousandsSeparator) || 0) > 0.005);
+    const dcTarget = resolveFixedRetainerPeriodTargetDirectCosts({
+      baseMonthlyDirectCosts: baseMonthlyLimit,
+      rowInterval: 1,
+      hasActivePeriodInvoice,
+      period: periodRow,
+      jobExtraFields: jobExtraObj,
+      periodIndex: pIdx,
+      rowOffset,
+      periodYm: monthKey,
+    });
+    const limitAmount = ROUND2(dcTarget.isOverridden ? dcTarget.targetDirectCosts : baseMonthlyLimit);
     return {
       row: r,
       rowNum: r.rowNum,
@@ -914,6 +960,15 @@ export function JobAssignmentWorkspace({
       newJobName = undefined,
       updateJobBudget = false,
       newJobBudget = undefined,
+      keepJobBudget = false,
+      updatePeriodDirectCost = false,
+      newPeriodDirectCosts = undefined,
+      retainerPeriodIndex = null,
+      retainerRowOffset = null,
+      retainerPeriodYm = "",
+      retainerPeriodId = null,
+      retainerFeeMode = "",
+      newRetainerMonthlyFee = undefined,
       invoiceConfigs = null,
       crmOverride = false,
       overrideNote = "",
@@ -986,6 +1041,31 @@ export function JobAssignmentWorkspace({
           ...(updateJobName && newJobName ? { updateJobName: true, newJobName } : {}),
           updateJobBudget: Boolean(updateJobBudget),
           ...(updateJobBudget && Number.isFinite(Number(newJobBudget)) ? { newJobBudget: Number(newJobBudget) } : {}),
+          ...(keepJobBudget ? { keepJobBudget: true } : {}),
+          ...(updatePeriodDirectCost && Number.isFinite(Number(newPeriodDirectCosts))
+            ? {
+                updatePeriodDirectCost: true,
+                newPeriodDirectCosts: Number(newPeriodDirectCosts),
+                retainerPeriodIndex,
+                retainerRowOffset,
+                retainerPeriodYm: String(retainerPeriodYm || ""),
+                retainerPeriodId: retainerPeriodId || null,
+              }
+            : {}),
+          ...(retainerFeeMode
+            ? {
+                retainerFeeMode: String(retainerFeeMode),
+                ...(Number.isFinite(Number(newRetainerMonthlyFee))
+                  ? {
+                      newRetainerMonthlyFee: Number(newRetainerMonthlyFee),
+                      retainerPeriodIndex,
+                      retainerRowOffset,
+                      retainerPeriodYm: String(retainerPeriodYm || ""),
+                      retainerPeriodId: retainerPeriodId || null,
+                    }
+                  : {}),
+              }
+            : {}),
           ...(replacePlaceholderSlot ? { replacePlaceholderSlot } : {}),
           ...(keepManualPlaceholders ? { keepManualPlaceholders: true } : {}),
         };
@@ -1079,24 +1159,56 @@ export function JobAssignmentWorkspace({
   );
 
   const continueDirectCostAfterPlaceholder = useCallback(
-    (job, replacePlaceholderSlot, keepManualPlaceholders, targetRowNumber = null, crmOpts = null) => {
+    (job, replacePlaceholderSlot, keepManualPlaceholders, targetRowNumber = null, crmOpts = null, monthLabel = "") => {
       if (!job) return;
-      if (!job.isRetainer && itemsNetTotal > 0) {
-        const budget = parseMoney(job.directCosts, thousandsSeparator) || 0;
-        const committedSoFar = resolveJobCommittedDirectCosts(job, thousandsSeparator);
-        const projected = ROUND2(committedSoFar + itemsNetTotal);
-        if (budget >= 0 && projected > budget + 0.01) {
+      if (itemsNetTotal > 0) {
+        const retainerDcEval = evaluateRetainerDirectCostPlacementPrompt({
+          job,
+          incomingNetAmount: itemsNetTotal,
+          targetRowNum: targetRowNumber,
+          replacePlaceholderSlot,
+          itemMonthKeys: normalizedItems
+            .map((it) => toAssignmentMonthKey(it.recDate || it.txnDate))
+            .filter(Boolean),
+          monthLabelHint: monthLabel,
+          thousandsSeparator,
+        });
+        if (retainerDcEval?.shouldPrompt) {
           setOverrunPrompt({
             job,
             targetRowNumber,
             replacePlaceholderSlot,
             keepManualPlaceholders,
-            currentLimit: budget,
-            committedSoFar,
-            projectedTotal: projected,
+            currentLimit: retainerDcEval.currentBudget,
+            committedSoFar: retainerDcEval.committedSoFar,
+            projectedTotal: retainerDcEval.projectedTotal,
             crmOpts,
+            retainerEval: retainerDcEval,
           });
           return;
+        }
+        const isRetainerJob = Boolean(
+          job.isRetainer ||
+            job.isVariableRetainer ||
+            String(job.projectRetainer || "").toLowerCase().includes("retainer")
+        );
+        if (!isRetainerJob) {
+          const budget = parseMoney(job.directCosts, thousandsSeparator) || 0;
+          const committedSoFar = resolveJobCommittedDirectCosts(job, thousandsSeparator);
+          const projected = ROUND2(committedSoFar + itemsNetTotal);
+          if (budget >= 0 && projected > budget + 0.01) {
+            setOverrunPrompt({
+              job,
+              targetRowNumber,
+              replacePlaceholderSlot,
+              keepManualPlaceholders,
+              currentLimit: budget,
+              committedSoFar,
+              projectedTotal: projected,
+              crmOpts,
+            });
+            return;
+          }
         }
       }
       executeBatchAssign({
@@ -1109,7 +1221,7 @@ export function JobAssignmentWorkspace({
         overrideNote: crmOpts?.overrideNote || "",
       });
     },
-    [itemsNetTotal, thousandsSeparator, executeBatchAssign]
+    [itemsNetTotal, normalizedItems, thousandsSeparator, executeBatchAssign]
   );
 
   const handlePickJob = useCallback(
@@ -1156,11 +1268,11 @@ export function JobAssignmentWorkspace({
             monthLabel,
             manualPlaceholders: manualPhs,
             onChosen: (slot, keepManual) =>
-              continueDirectCostAfterPlaceholder(job, slot, keepManual, targetRowNumber, crmOpts),
+              continueDirectCostAfterPlaceholder(job, slot, keepManual, targetRowNumber, crmOpts, monthLabel),
           });
           return;
         }
-        continueDirectCostAfterPlaceholder(job, null, false, targetRowNumber, crmOpts);
+        continueDirectCostAfterPlaceholder(job, null, false, targetRowNumber, crmOpts, monthLabel);
       };
 
       if (isPipe) {
@@ -1649,76 +1761,134 @@ export function JobAssignmentWorkspace({
         </div>
       )}
 
-      {/* Overrun inline confirmation for direct costs */}
-      {overrunPrompt && (
-        <div style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: "14px", overflowY: "auto" }}>
-          <div style={{ background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "8px", padding: "14px 16px" }}>
-            <div style={{ fontSize: "14px", fontWeight: 700, color: "#92400e", marginBottom: "6px" }}>
-              Direct costs budget overrun
+      {/* Overrun / period budget inline confirmation for direct costs */}
+      {overrunPrompt && (() => {
+        const re = overrunPrompt.retainerEval || null;
+        const isUnderrun = Boolean(re?.isUnderrun);
+        return (
+          <div style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: "14px", overflowY: "auto" }}>
+            <div
+              style={{
+                background: isUnderrun ? "#eff6ff" : "#fffbeb",
+                border: isUnderrun ? "1px solid #bfdbfe" : "1px solid #fde68a",
+                borderRadius: "8px",
+                padding: "14px 16px",
+              }}
+            >
+              <div style={{ fontSize: "14px", fontWeight: 700, color: isUnderrun ? "#1e3a8a" : "#92400e", marginBottom: "6px" }}>
+                {re
+                  ? isUnderrun
+                    ? `Direct cost is lower than ${re.periodLabel} budget`
+                    : `Direct cost exceeds ${re.periodLabel} budget`
+                  : "Direct costs budget overrun"}
+              </div>
+              <div style={{ fontSize: "13px", color: isUnderrun ? "#1e40af" : "#78350f", lineHeight: 1.45 }}>
+                {re ? (
+                  isUnderrun ? (
+                    <>
+                      Assigning this {normalizedItems.length === 1 ? "bill" : "batch"} to{" "}
+                      <strong>{overrunPrompt.job.client} — {overrunPrompt.job.jobName} ({re.periodLabel})</strong> brings committed direct costs for {re.periodLabel} to{" "}
+                      <strong>{formatDeepMoney(re.projectedTotal, 2, currencySymbol, thousandsSeparator)}</strong>, against the current {re.periodLabel} budget of{" "}
+                      <strong>{formatDeepMoney(re.currentBudget, 2, currencySymbol, thousandsSeparator)}</strong>. If no further bills are expected for {re.periodLabel}, you can cap this month&apos;s budget at{" "}
+                      <strong>{formatDeepMoney(re.projectedTotal, 2, currencySymbol, thousandsSeparator)}</strong> to remove the{" "}
+                      <strong>{formatDeepMoney(re.remainingPlaceholderIfKept, 2, currencySymbol, thousandsSeparator)}</strong> remaining placeholder.
+                    </>
+                  ) : (
+                    <>
+                      Assigning this {normalizedItems.length === 1 ? "bill" : "batch"} to{" "}
+                      <strong>{overrunPrompt.job.client} — {overrunPrompt.job.jobName} ({re.periodLabel})</strong> brings committed direct costs for {re.periodLabel} to{" "}
+                      <strong>{formatDeepMoney(re.projectedTotal, 2, currencySymbol, thousandsSeparator)}</strong>, which exceeds the current {re.periodLabel} budget of{" "}
+                      <strong>{formatDeepMoney(re.currentBudget, 2, currencySymbol, thousandsSeparator)}</strong>.
+                    </>
+                  )
+                ) : (
+                  <>
+                    Assigning this {normalizedItems.length === 1 ? "bill" : "batch"} to{" "}
+                    <strong>{overrunPrompt.job.client} — {overrunPrompt.job.jobName}</strong> brings total committed direct costs to{" "}
+                    <strong>{formatDeepMoney(overrunPrompt.projectedTotal, 2, currencySymbol, thousandsSeparator)}</strong>, which exceeds the current direct costs budget of{" "}
+                    <strong>{formatDeepMoney(overrunPrompt.currentLimit, 2, currencySymbol, thousandsSeparator)}</strong>.
+                  </>
+                )}
+              </div>
             </div>
-            <div style={{ fontSize: "13px", color: "#78350f", lineHeight: 1.45 }}>
-              Assigning this {normalizedItems.length === 1 ? "bill" : "batch"} to{" "}
-              <strong>{overrunPrompt.job.client} — {overrunPrompt.job.jobName}</strong> brings total committed direct costs to{" "}
-              <strong>{formatDeepMoney(overrunPrompt.projectedTotal, 2, currencySymbol, thousandsSeparator)}</strong>, which exceeds the current direct costs budget of{" "}
-              <strong>{formatDeepMoney(overrunPrompt.currentLimit, 2, currencySymbol, thousandsSeparator)}</strong>.
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setOverrunPrompt(null)}
+                style={{ padding: "8px 14px", minHeight: isMobile ? "44px" : undefined, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() =>
+                  executeBatchAssign({
+                    job: overrunPrompt.job,
+                    targetRowNumber: overrunPrompt.targetRowNumber,
+                    replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot,
+                    keepManualPlaceholders: overrunPrompt.keepManualPlaceholders,
+                    updateJobBudget: false,
+                    keepJobBudget: Boolean(re),
+                    crmOverride: Boolean(overrunPrompt.crmOpts?.crmOverride),
+                    overrideNote: overrunPrompt.crmOpts?.overrideNote || "",
+                  })
+                }
+                style={{ padding: "8px 14px", minHeight: isMobile ? "44px" : undefined, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#f8fafc", color: "#1e293b", fontSize: "13px", fontWeight: 600, cursor: saving ? "wait" : "pointer", display: "inline-flex", alignItems: "center", gap: "6px" }}
+              >
+                {saving ? (
+                  <>
+                    <Spinner size={12} color="#1e293b" />
+                    <span>Saving...</span>
+                  </>
+                ) : re ? (
+                  `Keep ${re.periodLabel} budget at ${formatDeepMoney(re.currentBudget, 2, currencySymbol, thousandsSeparator)}`
+                ) : (
+                  "Keep current budget"
+                )}
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() =>
+                  executeBatchAssign({
+                    job: overrunPrompt.job,
+                    targetRowNumber: overrunPrompt.targetRowNumber,
+                    replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot,
+                    keepManualPlaceholders: overrunPrompt.keepManualPlaceholders,
+                    ...(re?.retainerKind === "fixed"
+                      ? {
+                          updateJobBudget: false,
+                          updatePeriodDirectCost: true,
+                          newPeriodDirectCosts: re.projectedTotal,
+                          retainerPeriodIndex: re.periodIndex,
+                          retainerRowOffset: re.rowOffset,
+                          retainerPeriodYm: re.periodYm,
+                          retainerPeriodId: re.retainerPeriodId || null,
+                        }
+                      : {
+                          updateJobBudget: true,
+                          newJobBudget: overrunPrompt.projectedTotal,
+                        }),
+                    crmOverride: Boolean(overrunPrompt.crmOpts?.crmOverride),
+                    overrideNote: overrunPrompt.crmOpts?.overrideNote || "",
+                  })
+                }
+                style={{ padding: "8px 16px", minHeight: isMobile ? "44px" : undefined, borderRadius: "6px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "13px", fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "6px" }}
+              >
+                {saving ? (
+                  <><Spinner size={12} color="#ffffff" /> Saving...</>
+                ) : re ? (
+                  `${isUnderrun ? "Set" : "Update"} ${re.periodLabel} budget to ${formatDeepMoney(re.projectedTotal, 2, currencySymbol, thousandsSeparator)}`
+                ) : (
+                  `Update budget to ${formatDeepMoney(overrunPrompt.projectedTotal, 2, currencySymbol, thousandsSeparator)}`
+                )}
+              </button>
             </div>
           </div>
-          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", justifyContent: "flex-end" }}>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => setOverrunPrompt(null)}
-              style={{ padding: "8px 14px", minHeight: isMobile ? "44px" : undefined, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}
-            >
-              Back
-            </button>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() =>
-                executeBatchAssign({
-                  job: overrunPrompt.job,
-                  targetRowNumber: overrunPrompt.targetRowNumber,
-                  replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot,
-                  keepManualPlaceholders: overrunPrompt.keepManualPlaceholders,
-                  updateJobBudget: false,
-                  crmOverride: Boolean(overrunPrompt.crmOpts?.crmOverride),
-                  overrideNote: overrunPrompt.crmOpts?.overrideNote || "",
-                })
-              }
-              style={{ padding: "8px 14px", minHeight: isMobile ? "44px" : undefined, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#f8fafc", color: "#1e293b", fontSize: "13px", fontWeight: 600, cursor: saving ? "wait" : "pointer", display: "inline-flex", alignItems: "center", gap: "6px" }}
-            >
-              {saving ? (
-                <>
-                  <Spinner size={12} color="#1e293b" />
-                  <span>Saving...</span>
-                </>
-              ) : (
-                "Keep current budget"
-              )}
-            </button>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() =>
-                executeBatchAssign({
-                  job: overrunPrompt.job,
-                  targetRowNumber: overrunPrompt.targetRowNumber,
-                  replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot,
-                  keepManualPlaceholders: overrunPrompt.keepManualPlaceholders,
-                  updateJobBudget: true,
-                  newJobBudget: overrunPrompt.projectedTotal,
-                  crmOverride: Boolean(overrunPrompt.crmOpts?.crmOverride),
-                  overrideNote: overrunPrompt.crmOpts?.overrideNote || "",
-                })
-              }
-              style={{ padding: "8px 16px", minHeight: isMobile ? "44px" : undefined, borderRadius: "6px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "13px", fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "6px" }}
-            >
-              {saving ? <><Spinner size={12} color="#ffffff" /> Saving...</> : `Update budget to ${formatDeepMoney(overrunPrompt.projectedTotal, 2, currencySymbol, thousandsSeparator)}`}
-            </button>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Pipeline CRM-aware confirmation for direct costs */}
       {!overrunPrompt && pipelineConfirmCtx && (
@@ -2415,6 +2585,16 @@ export function JobAssignmentWorkspace({
               newJobRecharged: opts?.newJobRecharged,
               keepJobRevenue: Boolean(opts?.keepJobRevenue),
               unlinkExternalRevenue: Boolean(opts?.unlinkExternalRevenue),
+              ...(opts?.retainerFeeMode
+                ? {
+                    retainerFeeMode: opts.retainerFeeMode,
+                    newRetainerMonthlyFee: opts.newRetainerMonthlyFee,
+                    retainerPeriodIndex: opts.retainerPeriodIndex,
+                    retainerRowOffset: opts.retainerRowOffset,
+                    retainerPeriodYm: opts.retainerPeriodYm,
+                    retainerPeriodId: opts.retainerPeriodId,
+                  }
+                : {}),
               updateClientName: Boolean(opts?.updateClientName),
               newClientName: opts?.newClientName,
               updateJobName: Boolean(opts?.updateJobName),

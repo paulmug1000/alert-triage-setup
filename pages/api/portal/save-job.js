@@ -540,7 +540,9 @@ export default async function handler(req, res) {
     bodyAction === "convert_job_to_variable_retainer";
   const isFixedRetainerModalAction =
     bodyAction === "change_retainer_monthly_amount" ||
-    bodyAction === "change_retainer_send_dates";
+    bodyAction === "change_retainer_send_dates" ||
+    bodyAction === "update_fixed_retainer_period_direct_cost" ||
+    bodyAction === "update_fixed_retainer_period_revenue";
   const isDelegatedRetainerAction = isVarRetainerAction || isFixedRetainerModalAction;
 
   if ((!String(reqClientId || "").trim() && !String(rawClientSheetId || "").trim()) || (!job && !isDelegatedRetainerAction)) {
@@ -618,6 +620,117 @@ export default async function handler(req, res) {
       const safeRes = makeSafeVarRes_();
       if (bodyAction === "change_retainer_send_dates") {
         return await handleChangeRetainerSendDates(delegatedReq, safeRes, sheets);
+      }
+      if (bodyAction === "update_fixed_retainer_period_direct_cost") {
+        const {
+          jobUuid: pJobUuid = null,
+          retainerSeriesId: pSeriesId = null,
+          retainerPeriodId: pPeriodId = null,
+          periodIndex: pPeriodIdx = null,
+          rowOffset: pRowOffset = null,
+          periodYm: pPeriodYm = "",
+          newPeriodDirectCosts: pNewDc,
+          resetToBase: pResetToBase = false,
+        } = bodyPayload;
+        const { updateFixedRetainerPeriodDirectCostDirect } = await import("../../../services/relationalRetainersService.js");
+        const directRes = await updateFixedRetainerPeriodDirectCostDirect({
+          clientId: auth.clientId || null,
+          clientSheetId,
+          clientName: verifiedClientName || clientName || "",
+          tabName: "Confirmed",
+          jobUuid: pJobUuid || null,
+          retainerSeriesId: pSeriesId || null,
+          retainerPeriodId: pPeriodId || null,
+          periodIndex: pPeriodIdx,
+          rowOffset: pRowOffset,
+          rowNum: mappedParentRowNum,
+          periodYm: pPeriodYm,
+          newPeriodDirectCosts: pNewDc,
+          resetToBase: Boolean(pResetToBase),
+          isSysAdmin: isPortalAdmin,
+          userEmail: sessionUser?.email || "",
+        });
+        if (!directRes?.handled || !directRes?.success) {
+          const rawErr = directRes?.error || "Failed to update period direct cost budget.";
+          return res.status(directRes?.statusCode || 400).json({
+            success: false,
+            error: isPortalAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
+          });
+        }
+        await logPulseActivity(sheets, {
+          clientName: verifiedClientName || directRes.clientName || "",
+          category: "JOB",
+          action: pResetToBase ? "RETAINER_PERIOD_DC_RESET" : "RETAINER_PERIOD_DC_UPDATED",
+          summary: pResetToBase
+            ? `Reset period direct cost budget (${directRes.periodYm || "period"}) to retainer monthly default`
+            : `Updated period direct cost budget (${directRes.periodYm || "period"}) to £${Number(directRes.periodDirectCosts || 0).toFixed(2)}`,
+          details: {
+            jobUuid: directRes.jobUuid,
+            retainerPeriodId: directRes.retainerPeriodId,
+            periodYm: directRes.periodYm,
+            periodDirectCosts: directRes.periodDirectCosts,
+            resetToBase: Boolean(pResetToBase),
+          },
+          user: sessionUser?.name || sessionUser?.email || "",
+        }).catch(() => {});
+        const { handled: _h, statusCode: _s, ...payload } = directRes;
+        return res.status(200).json(isPortalAdmin ? payload : { ...payload, rowOffset: undefined });
+      }
+      if (bodyAction === "update_fixed_retainer_period_revenue") {
+        const {
+          jobUuid: pJobUuid = null,
+          retainerSeriesId: pSeriesId = null,
+          retainerPeriodId: pPeriodId = null,
+          periodIndex: pPeriodIdx = null,
+          rowOffset: pRowOffset = null,
+          periodYm: pPeriodYm = "",
+          newPeriodRevenue: pNewRev,
+          resetToBase: pResetToBase = false,
+        } = bodyPayload;
+        const { updateFixedRetainerPeriodRevenueDirect } = await import("../../../services/relationalRetainersService.js");
+        const directRes = await updateFixedRetainerPeriodRevenueDirect({
+          clientId: auth.clientId || null,
+          clientSheetId,
+          clientName: verifiedClientName || clientName || "",
+          tabName: "Confirmed",
+          jobUuid: pJobUuid || null,
+          retainerSeriesId: pSeriesId || null,
+          retainerPeriodId: pPeriodId || null,
+          periodIndex: pPeriodIdx,
+          rowOffset: pRowOffset,
+          rowNum: mappedParentRowNum,
+          periodYm: pPeriodYm,
+          newPeriodRevenue: pNewRev,
+          resetToBase: Boolean(pResetToBase),
+          isSysAdmin: isPortalAdmin,
+          userEmail: sessionUser?.email || "",
+        });
+        if (!directRes?.handled || !directRes?.success) {
+          const rawErr = directRes?.error || "Failed to update period retainer fee.";
+          return res.status(directRes?.statusCode || 400).json({
+            success: false,
+            error: isPortalAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
+          });
+        }
+        await logPulseActivity(sheets, {
+          clientName: verifiedClientName || directRes.clientName || "",
+          category: "JOB",
+          action: pResetToBase ? "RETAINER_PERIOD_REV_RESET" : "RETAINER_PERIOD_REV_UPDATED",
+          summary: pResetToBase
+            ? `Reset period retainer fee (${directRes.periodYm || "period"}) to monthly default`
+            : `Updated period retainer fee (${directRes.periodYm || "period"}) to £${Number(directRes.periodRevenue || 0).toFixed(2)}`,
+          details: {
+            jobUuid: directRes.jobUuid,
+            retainerPeriodId: directRes.retainerPeriodId,
+            periodYm: directRes.periodYm,
+            periodRevenue: directRes.periodRevenue,
+            mode: directRes.mode || "in_place",
+            resetToBase: Boolean(pResetToBase),
+          },
+          user: sessionUser?.name || sessionUser?.email || "",
+        }).catch(() => {});
+        const { handled: _h, statusCode: _s, ...payload } = directRes;
+        return res.status(200).json(isPortalAdmin ? payload : { ...payload, rowOffset: undefined });
       }
       if (bodyAction === "change_retainer_monthly_amount") {
         const canOverrideForAmt = canUserOverrideCrm(sessionUser) || isPortalAdmin;
@@ -1827,8 +1940,13 @@ export default async function handler(req, res) {
         const expYm = parsedExpDate ? parsedExpDate.getFullYear() * 12 + parsedExpDate.getMonth() : null;
 
         let targetChildIdx = -1;
+        // Priority 0: honor explicit billing period offset so rolled-forward placeholder dates stay on their own period
+        const explicitOff = Number(exp?.rowOffset);
+        if (Number.isInteger(explicitOff) && explicitOff >= 1 && explicitOff <= childExpenses.length && childSlotCounts[explicitOff - 1] < 3) {
+          targetChildIdx = explicitOff - 1;
+        }
         // Priority 1: exact month match with open slot (< 3)
-        if (expYm !== null) {
+        if (targetChildIdx === -1 && expYm !== null) {
           targetChildIdx = childMonthYms.findIndex((ym, idx) => ym === expYm && childSlotCounts[idx] < 3);
         }
         // Priority 2: nearest month child row with open slot (< 3)

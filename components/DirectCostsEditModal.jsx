@@ -18,7 +18,12 @@ import {
   groupAssignmentJobsForDisplay,
   getVisibleVarSeriesMonths,
   formatAssignmentMonthYear,
+  toAssignmentMonthKey,
 } from "../utils/jobItemsHelpers";
+import {
+  isConfirmedFixedRetainerJob,
+  evaluateRetainerDirectCostPlacementPrompt,
+} from "../utils/retainerPlacementPromptHelpers";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import DateInput from "./DateInput";
@@ -55,6 +60,8 @@ export default function DirectCostsEditModal({
   const [saving, setSaving] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [viewingDetails, setViewingDetails] = useState(false);
+  const [showPeriodBudgetEditor, setShowPeriodBudgetEditor] = useState(false);
+  const [periodBudgetInput, setPeriodBudgetInput] = useState("");
 
   // Move expense state
   const [movingExpense, setMovingExpense] = useState(false);
@@ -99,6 +106,45 @@ export default function DirectCostsEditModal({
     (isAutoPlaceholder(transactionId) ||
       (!String(transactionId || "").trim() && /^placeholder/i.test(String(description || "").trim())));
   const isAutoLocked = isPlaceholder && isAuto;
+
+  const fixedRetainerPeriodCtx = useMemo(() => {
+    if (effectiveTabName !== "Confirmed") return null;
+    const isFixedRet =
+      Boolean(job?.isFixedRetainer || String(job?.projectRetainer || job?.rows?.[0]?.projectRetainer || "").toLowerCase().includes("retainer")) &&
+      !job?.isVariableRetainer &&
+      !job?.isVariableRetainerSeries;
+    if (!isFixedRet) return null;
+    const rowsArr = Array.isArray(job?.rows) ? job.rows : [];
+    const parentRowNum = Number(rowsArr[0]?.rowNum) || 0;
+    const childRowNum = Number(rowNum) || 0;
+    if (parentRowNum <= 0 || childRowNum <= parentRowNum) return null;
+    const periodRowOffset = childRowNum - parentRowNum;
+    const periodIndex = periodRowOffset - 1;
+    const childRowObj = rowsArr.find((r) => Number(r?.rowNum) === childRowNum) || null;
+    const periodLabel = getRetainerRowMonthLabel(childRowObj || {}, periodIndex, job) || "this period";
+    let committedTotal = 0;
+    for (const s of childRowObj?.expenseSlots || []) {
+      if (!s) continue;
+      const sTx = String(s.transactionId || "").trim();
+      const sDesc = String(s.description || "").trim();
+      const sSt = String(s.status || "").trim();
+      if (!isPlaceholderExpense(sTx, sDesc, sSt) && sSt.toLowerCase() !== "draft") {
+        committedTotal += parseFloat(stripCurrency(s.amount)) || 0;
+      }
+    }
+    committedTotal = Math.round(committedTotal * 100) / 100;
+    const ovEntry = job?.periodDirectCostOverrides?.[String(periodIndex)] || null;
+    return {
+      parentRowNum,
+      childRowNum,
+      periodRowOffset,
+      periodIndex,
+      periodLabel,
+      committedTotal,
+      overrideEntry: ovEntry,
+      isOverridden: Boolean(ovEntry),
+    };
+  }, [effectiveTabName, job, rowNum]);
 
   const isLocked = Boolean(
     hasAccounting &&
@@ -317,6 +363,64 @@ export default function DirectCostsEditModal({
     }
   };
 
+  const doUpdatePeriodBudget = async ({ newAmount, resetToBase = false } = {}) => {
+    if (isReadOnly || !fixedRetainerPeriodCtx) return;
+    let parsedAmt = 0;
+    if (!resetToBase) {
+      const cleaned = parseFloat(String(newAmount ?? "").replace(/[£$€,\s]/g, ""));
+      if (!Number.isFinite(cleaned) || cleaned < 0) {
+        alert("Please enter a valid non-negative direct cost budget.");
+        return;
+      }
+      parsedAmt = Math.round(cleaned * 100) / 100;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_fixed_retainer_period_direct_cost",
+          clientId: client?.clientId || "",
+          clientName: client?.clientName || client?.name || "",
+          tabName: "Confirmed",
+          jobUuid: editSlot.jobUuid || job?.jobUuid || null,
+          retainerSeriesId: job?.retainerSeriesId || null,
+          retainerPeriodId: fixedRetainerPeriodCtx.overrideEntry?.retainerPeriodId || null,
+          rowNum: fixedRetainerPeriodCtx.parentRowNum,
+          rowOffset: fixedRetainerPeriodCtx.periodRowOffset,
+          periodIndex: fixedRetainerPeriodCtx.periodIndex,
+          periodYm: fixedRetainerPeriodCtx.overrideEntry?.ym || "",
+          ...(resetToBase ? { resetToBase: true } : { newPeriodDirectCosts: parsedAmt }),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        const rawErr = data.error || "Failed to update period direct cost budget.";
+        alert(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+        return;
+      }
+      if (client?.clientId && invalidateCachedClientData) {
+        invalidateCachedClientData(client.clientId, "outgoings_inbox");
+      }
+      if (client?.clientId && typeof onMarkPullPending === "function") {
+        onMarkPullPending(client.clientId);
+      }
+      onExpenseDeleted?.({
+        rowNum,
+        slotNum,
+        transactionId: String(slot?.transactionId || transactionId || "").trim(),
+        resData: data,
+      });
+      onClose();
+    } catch (e) {
+      const errMsg = e?.message || "Failed to update period direct cost budget.";
+      alert(isAdmin ? errMsg : sanitizeSpreadsheetTerms(errMsg));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const doDelete = async () => {
     if (isReadOnly) return;
     setSaving(true);
@@ -378,7 +482,12 @@ export default function DirectCostsEditModal({
     }
   };
 
-  const executeMove = async (targetJob, updateTargetBudget = false, newTargetBudget = undefined) => {
+  const executeMove = async (
+    targetJob,
+    updateTargetBudget = false,
+    newTargetBudget = undefined,
+    extraRetainerOpts = null
+  ) => {
     if (isReadOnly) return;
     setSaving(true);
     setBudgetPrompt(null);
@@ -432,6 +541,16 @@ export default function DirectCostsEditModal({
           ...(targetJobLastRow ? { targetJobLastRow } : {}),
           updateTargetBudget,
           newTargetBudget,
+          ...(extraRetainerOpts?.updatePeriodDirectCost
+            ? {
+                updatePeriodDirectCost: true,
+                newPeriodDirectCosts: extraRetainerOpts.newPeriodDirectCosts,
+                retainerPeriodIndex: extraRetainerOpts.retainerPeriodIndex,
+                retainerRowOffset: extraRetainerOpts.retainerRowOffset,
+                retainerPeriodYm: extraRetainerOpts.retainerPeriodYm,
+                retainerPeriodId: extraRetainerOpts.retainerPeriodId || null,
+              }
+            : {}),
           moveAllSiblingTranches,
           expense: {
             description: isLocked ? (slot.description || description) : description,
@@ -483,6 +602,38 @@ export default function DirectCostsEditModal({
 
   const handleSelectTargetJob = (targetJob) => {
     setSelectedTargetJob(targetJob);
+    const retainerDcEval = evaluateRetainerDirectCostPlacementPrompt({
+      job: targetJob,
+      incomingNetAmount: fullExpenseAmount,
+      itemMonthKeys: [toAssignmentMonthKey(date)].filter(Boolean),
+    });
+    if (retainerDcEval?.shouldPrompt) {
+      setBudgetPrompt({
+        targetJobName: targetJob.jobName,
+        projectedTotal: retainerDcEval.projectedTotal,
+        currentBudget: retainerDcEval.currentBudget,
+        retainerEval: retainerDcEval,
+        onConfirmYes: () =>
+          retainerDcEval.retainerKind === "fixed"
+            ? executeMove(targetJob, false, undefined, {
+                updatePeriodDirectCost: true,
+                newPeriodDirectCosts: retainerDcEval.projectedTotal,
+                retainerPeriodIndex: retainerDcEval.periodIndex,
+                retainerRowOffset: retainerDcEval.rowOffset,
+                retainerPeriodYm: retainerDcEval.periodYm,
+                retainerPeriodId: retainerDcEval.retainerPeriodId || null,
+              })
+            : executeMove(targetJob, true, retainerDcEval.projectedTotal),
+        onConfirmNo: () => executeMove(targetJob, false),
+      });
+      return;
+    }
+
+    if (isConfirmedFixedRetainerJob(targetJob)) {
+      executeMove(targetJob, false);
+      return;
+    }
+
     const targetBudget = parseFloat(String(targetJob.rows?.[0]?.directCosts || "0").replace(/[£$€,\s]/g, "")) || 0;
 
     let targetRealCostsTotal = 0;
@@ -728,15 +879,37 @@ export default function DirectCostsEditModal({
           </div>
         )}
 
-        {/* DIRECT COSTS BUDGET INCREASE PROMPT */}
-        {budgetPrompt && (
+        {/* DIRECT COSTS BUDGET INCREASE / PERIOD OVERRIDE PROMPT */}
+        {budgetPrompt && (() => {
+          const re = budgetPrompt.retainerEval || null;
+          const isUnderrun = Boolean(re?.isUnderrun);
+          return (
           <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "14px", marginBottom: "16px" }}>
             <div style={{ fontSize: "13.5px", fontWeight: "600", color: "#1e40af", marginBottom: "6px" }}>
-              Increase job direct costs to match?
+              {re
+                ? isUnderrun
+                  ? `Set ${re.periodLabel} direct costs budget to match?`
+                  : `Increase ${re.periodLabel} direct costs budget to match?`
+                : "Increase job direct costs to match?"}
             </div>
             <div style={{ fontSize: "12.5px", color: "#334155", lineHeight: "1.5", marginBottom: "12px" }}>
-              Moving this expense brings total direct costs on <strong>&ldquo;{budgetPrompt.targetJobName}&rdquo;</strong> to <strong>£{budgetPrompt.projectedTotal.toFixed(2)}</strong>, which exceeds its current direct costs budget of <strong>£{budgetPrompt.currentBudget.toFixed(2)}</strong>.
-              <br />Would you like to increase the job&apos;s direct costs budget to match?
+              {re ? (
+                isUnderrun ? (
+                  <>
+                    Moving this expense brings {re.periodLabel} direct costs on <strong>&ldquo;{budgetPrompt.targetJobName}&rdquo;</strong> to <strong>£{re.projectedTotal.toFixed(2)}</strong>, against the current {re.periodLabel} budget of <strong>£{re.currentBudget.toFixed(2)}</strong>.
+                    <br />If no more bills are expected for {re.periodLabel}, set this month&apos;s budget to remove the £{re.remainingPlaceholderIfKept.toFixed(2)} placeholder.
+                  </>
+                ) : (
+                  <>
+                    Moving this expense brings {re.periodLabel} direct costs on <strong>&ldquo;{budgetPrompt.targetJobName}&rdquo;</strong> to <strong>£{re.projectedTotal.toFixed(2)}</strong>, which exceeds the current {re.periodLabel} budget of <strong>£{re.currentBudget.toFixed(2)}</strong>.
+                  </>
+                )
+              ) : (
+                <>
+                  Moving this expense brings total direct costs on <strong>&ldquo;{budgetPrompt.targetJobName}&rdquo;</strong> to <strong>£{budgetPrompt.projectedTotal.toFixed(2)}</strong>, which exceeds its current direct costs budget of <strong>£{budgetPrompt.currentBudget.toFixed(2)}</strong>.
+                  <br />Would you like to increase the job&apos;s direct costs budget to match?
+                </>
+              )}
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", flexWrap: "wrap" }}>
               <button
@@ -753,7 +926,7 @@ export default function DirectCostsEditModal({
                 disabled={saving}
                 style={{ padding: "6px 12px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "12px", fontWeight: "600", cursor: "pointer", color: "#334155" }}
               >
-                No, keep current budget
+                {re ? `Keep ${re.periodLabel} budget` : "No, keep current budget"}
               </button>
               <button
                 type="button"
@@ -761,11 +934,14 @@ export default function DirectCostsEditModal({
                 disabled={saving}
                 style={{ padding: "6px 14px", background: "#2563eb", border: "none", borderRadius: "5px", fontSize: "12px", fontWeight: "600", color: "#ffffff", cursor: "pointer" }}
               >
-                Yes, increase direct costs
+                {re
+                  ? `${isUnderrun ? "Set" : "Update"} ${re.periodLabel} budget to £${re.projectedTotal.toFixed(2)}`
+                  : "Yes, increase direct costs"}
               </button>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {viewingDetails ? (
           <div>
@@ -1032,19 +1208,79 @@ export default function DirectCostsEditModal({
                 background: "#f5f3ff",
                 border: "1px solid #ddd6fe",
                 borderRadius: "6px",
-                padding: "8px 12px",
+                padding: "10px 12px",
                 marginBottom: "14px",
                 display: "flex",
-                alignItems: "center",
+                flexDirection: "column",
                 gap: "8px",
                 lineHeight: "1.4"
               }}>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#6366f1" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                  <circle cx="12" cy="12" r="10" />
-                  <line x1="12" y1="16" x2="12" y2="12" />
-                  <line x1="12" y1="8" x2="12.01" y2="8" />
-                </svg>
-                <span>This is an automatic placeholder expense, and the details are locked. To enable editing, click the &quot;Placeholder - auto&quot; button to convert it to a manual placeholder.</span>
+                <div style={{ display: "flex", alignItems: "flex-start", gap: "8px" }}>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#6366f1" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginTop: "1px" }}>
+                    <circle cx="12" cy="12" r="10" />
+                    <line x1="12" y1="16" x2="12" y2="12" />
+                    <line x1="12" y1="8" x2="12.01" y2="8" />
+                  </svg>
+                  <span>This is an automatic placeholder expense, and the details are locked. To enable editing, click the &quot;Placeholder - auto&quot; button to convert it to a manual placeholder.</span>
+                </div>
+                {fixedRetainerPeriodCtx && !isReadOnly && (
+                  <div style={{ paddingTop: "8px", borderTop: "1px solid #ddd6fe", display: "flex", flexDirection: "column", gap: "6px" }}>
+                    <div style={{ fontWeight: "600", color: "#312e81", fontSize: "11.5px" }}>
+                      Period direct cost budget ({fixedRetainerPeriodCtx.periodLabel})
+                    </div>
+                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => doUpdatePeriodBudget({ newAmount: fixedRetainerPeriodCtx.committedTotal })}
+                        style={{ padding: "5px 10px", borderRadius: "5px", border: "none", background: "#4f46e5", color: "#ffffff", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                      >
+                        Set {fixedRetainerPeriodCtx.periodLabel} budget to £{fixedRetainerPeriodCtx.committedTotal.toFixed(2)}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => {
+                          setPeriodBudgetInput(String(fixedRetainerPeriodCtx.committedTotal));
+                          setShowPeriodBudgetEditor((v) => !v);
+                        }}
+                        style={{ padding: "5px 10px", borderRadius: "5px", border: "1px solid #c7d2fe", background: "#ffffff", color: "#4338ca", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                      >
+                        Set custom budget…
+                      </button>
+                      {fixedRetainerPeriodCtx.isOverridden && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => doUpdatePeriodBudget({ resetToBase: true })}
+                          style={{ padding: "5px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                        >
+                          Reset to monthly default
+                        </button>
+                      )}
+                    </div>
+                    {showPeriodBudgetEditor && (
+                      <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap", marginTop: "2px" }}>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={periodBudgetInput}
+                          onChange={(e) => setPeriodBudgetInput(e.target.value)}
+                          style={{ ...inputStyle, width: "130px", padding: "5px 8px", fontSize: "12.5px" }}
+                        />
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => doUpdatePeriodBudget({ newAmount: periodBudgetInput })}
+                          style={{ padding: "5px 10px", borderRadius: "5px", border: "none", background: "#0066cc", color: "#ffffff", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                        >
+                          Apply
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1218,9 +1454,11 @@ export default function DirectCostsEditModal({
                   Delete expense from this job?
                 </div>
                 <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "12px", lineHeight: "1.4" }}>
-                  {isLocked
-                    ? "Would you prefer to move this expense to another job instead? Deleting a synced expense from this job will unassign it and return it to your unmatched expenses list."
-                    : "Would you prefer to move this expense to another job instead?"}
+                  {isAutoLocked && fixedRetainerPeriodCtx
+                    ? `This automatic placeholder fills the remaining ${fixedRetainerPeriodCtx.periodLabel} retainer budget. To remove it permanently, lower the ${fixedRetainerPeriodCtx.periodLabel} direct cost budget.`
+                    : isLocked
+                      ? "Would you prefer to move this expense to another job instead? Deleting a synced expense from this job will unassign it and return it to your unmatched expenses list."
+                      : "Would you prefer to move this expense to another job instead?"}
                 </div>
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", justifyContent: "flex-end" }}>
                   <button
@@ -1231,6 +1469,16 @@ export default function DirectCostsEditModal({
                   >
                     Cancel
                   </button>
+                  {isAutoLocked && fixedRetainerPeriodCtx && !isReadOnly && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => doUpdatePeriodBudget({ newAmount: fixedRetainerPeriodCtx.committedTotal })}
+                      style={{ padding: "7px 12px", background: "#4f46e5", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "12.5px", color: "#ffffff", fontWeight: "600" }}
+                    >
+                      Set {fixedRetainerPeriodCtx.periodLabel} budget to £{fixedRetainerPeriodCtx.committedTotal.toFixed(2)}
+                    </button>
+                  )}
                   {canMoveSlot && (
                     <button
                       type="button"

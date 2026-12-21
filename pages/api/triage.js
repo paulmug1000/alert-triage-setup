@@ -323,6 +323,8 @@ export default async function handler(req, res) {
       change_retainer_start_date: ["retainers", "jobs", "invoices", "cash"],
       change_retainer_end_date: ["retainers", "jobs", "invoices", "cash"],
       change_retainer_monthly_amount: ["retainers", "jobs", "invoices", "cash"],
+      update_fixed_retainer_period_direct_cost: ["retainers", "jobs", "invoices", "outgoings", "cash", "views", "dashboard"],
+      update_fixed_retainer_period_revenue: ["retainers", "jobs", "invoices", "cash", "views", "dashboard"],
       change_retainer_send_dates: ["retainers", "jobs", "invoices", "cash"],
       create_retainer_job: ["retainers", "jobs", "invoices", "cash"],
       tidy_up_retainers: ["retainers", "jobs", "invoices", "cash"],
@@ -1246,8 +1248,19 @@ export default async function handler(req, res) {
             unassignKeys,
             updateJobRevenue: Boolean(b.updateJobRevenue),
             newJobRevenue: b.newJobRevenue,
+            keepJobRevenue: Boolean(b.keepJobRevenue),
+            unlinkExternalRevenue: Boolean(b.unlinkExternalRevenue),
             updateJobBudget: Boolean(b.updateJobBudget),
             newJobBudget: b.newJobBudget,
+            keepJobBudget: Boolean(b.keepJobBudget),
+            updatePeriodDirectCost: Boolean(b.updatePeriodDirectCost),
+            newPeriodDirectCosts: b.newPeriodDirectCosts,
+            retainerPeriodIndex: b.retainerPeriodIndex ?? null,
+            retainerRowOffset: b.retainerRowOffset ?? null,
+            retainerPeriodYm: String(b.retainerPeriodYm || ""),
+            retainerPeriodId: b.retainerPeriodId || null,
+            retainerFeeMode: String(b.retainerFeeMode || ""),
+            newRetainerMonthlyFee: b.newRetainerMonthlyFee,
             userEmail: sessionUser?.email || "PMA User",
             automationCommanderSheetId,
             sessionId: b.sessionId || null,
@@ -1266,8 +1279,19 @@ export default async function handler(req, res) {
           targetJob: b.targetJob,
           updateJobRevenue: Boolean(b.updateJobRevenue),
           newJobRevenue: b.newJobRevenue,
+          keepJobRevenue: Boolean(b.keepJobRevenue),
+          unlinkExternalRevenue: Boolean(b.unlinkExternalRevenue),
           updateJobBudget: Boolean(b.updateJobBudget),
           newJobBudget: b.newJobBudget,
+          keepJobBudget: Boolean(b.keepJobBudget),
+          updatePeriodDirectCost: Boolean(b.updatePeriodDirectCost),
+          newPeriodDirectCosts: b.newPeriodDirectCosts,
+          retainerPeriodIndex: b.retainerPeriodIndex ?? null,
+          retainerRowOffset: b.retainerRowOffset ?? null,
+          retainerPeriodYm: String(b.retainerPeriodYm || ""),
+          retainerPeriodId: b.retainerPeriodId || null,
+          retainerFeeMode: String(b.retainerFeeMode || ""),
+          newRetainerMonthlyFee: b.newRetainerMonthlyFee,
           userEmail: sessionUser?.email || "PMA User",
           automationCommanderSheetId,
           sessionId: b.sessionId || null,
@@ -1311,6 +1335,145 @@ export default async function handler(req, res) {
       return await handleChangeRetainerEndDate(req, res, sheets);
     } else if (action === "change_retainer_monthly_amount") {
       return await handleChangeRetainerMonthlyAmount(req, res, sheets);
+    } else if (action === "update_fixed_retainer_period_direct_cost") {
+      if (isReadOnlySession(sessionUser)) {
+        return res.status(403).json({ success: false, error: "Read-only session cannot modify retainer periods." });
+      }
+      const {
+        clientId: pClientId,
+        clientName: pClientName,
+        clientSheetId: pClientSheetId,
+        masterSheetId: pMasterSheetId,
+        tabName: pTabName = "Confirmed",
+        jobUuid: pJobUuid,
+        retainerSeriesId: pSeriesId,
+        retainerPeriodId: pPeriodId,
+        periodIndex: pPeriodIdx,
+        rowOffset: pRowOffset,
+        rowNum: pRowNum,
+        periodYm: pPeriodYm,
+        newPeriodDirectCosts: pNewDc,
+        resetToBase: pResetToBase = false,
+      } = req.body || {};
+      const authorized = await checkTriageClientAuth(sheets, sessionUser, pClientName, [pClientSheetId, pMasterSheetId]);
+      if (!authorized) {
+        return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
+      }
+      const isSysAdmin = Boolean(!isReadOnlySession(sessionUser) && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
+      const { updateFixedRetainerPeriodDirectCostDirect } = await import("../../services/relationalRetainersService.js");
+      const directRes = await updateFixedRetainerPeriodDirectCostDirect({
+        clientId: pClientId || null,
+        clientSheetId: pClientSheetId || "",
+        masterSheetId: pMasterSheetId || "",
+        clientName: pClientName || "",
+        tabName: pTabName || "Confirmed",
+        jobUuid: pJobUuid || null,
+        retainerSeriesId: pSeriesId || null,
+        retainerPeriodId: pPeriodId || null,
+        periodIndex: pPeriodIdx,
+        rowOffset: pRowOffset,
+        rowNum: pRowNum,
+        periodYm: pPeriodYm || "",
+        newPeriodDirectCosts: pNewDc,
+        resetToBase: Boolean(pResetToBase),
+        isSysAdmin,
+        userEmail: sessionUser?.email || "",
+      });
+      if (!directRes?.handled || !directRes?.success) {
+        const rawErr = directRes?.error || "Failed to update period direct cost budget.";
+        return res.status(directRes?.statusCode || 400).json({
+          success: false,
+          error: isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
+        });
+      }
+      logPmaActivity(sheets, {
+        automationCommanderSheetId: req.body?.automationCommanderSheetId,
+        clientName: directRes.clientName || pClientName || "",
+        category: "RETAINER",
+        action: pResetToBase ? "Retainer Period Direct Cost Reset" : "Retainer Period Direct Cost Updated",
+        summary: pResetToBase
+          ? `Reset period direct cost budget (${directRes.periodYm || "period"}) to retainer monthly default`
+          : `Updated period direct cost budget (${directRes.periodYm || "period"}) to £${Number(directRes.periodDirectCosts || 0).toFixed(2)}`,
+        details: {
+          jobUuid: directRes.jobUuid,
+          retainerPeriodId: directRes.retainerPeriodId,
+          periodYm: directRes.periodYm,
+          periodDirectCosts: directRes.periodDirectCosts,
+          resetToBase: Boolean(pResetToBase),
+        },
+        user: sessionUser?.email || "",
+      }).catch(() => {});
+      return res.status(200).json(directRes);
+    } else if (action === "update_fixed_retainer_period_revenue") {
+      if (isReadOnlySession(sessionUser)) {
+        return res.status(403).json({ success: false, error: "Read-only session cannot modify retainer periods." });
+      }
+      const {
+        clientId: pClientId,
+        clientName: pClientName,
+        clientSheetId: pClientSheetId,
+        masterSheetId: pMasterSheetId,
+        tabName: pTabName = "Confirmed",
+        jobUuid: pJobUuid,
+        retainerSeriesId: pSeriesId,
+        retainerPeriodId: pPeriodId,
+        periodIndex: pPeriodIdx,
+        rowOffset: pRowOffset,
+        rowNum: pRowNum,
+        periodYm: pPeriodYm,
+        newPeriodRevenue: pNewRev,
+        resetToBase: pResetToBase = false,
+      } = req.body || {};
+      const authorized = await checkTriageClientAuth(sheets, sessionUser, pClientName, [pClientSheetId, pMasterSheetId]);
+      if (!authorized) {
+        return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
+      }
+      const isSysAdmin = Boolean(!isReadOnlySession(sessionUser) && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
+      const { updateFixedRetainerPeriodRevenueDirect } = await import("../../services/relationalRetainersService.js");
+      const directRes = await updateFixedRetainerPeriodRevenueDirect({
+        clientId: pClientId || null,
+        clientSheetId: pClientSheetId || "",
+        masterSheetId: pMasterSheetId || "",
+        clientName: pClientName || "",
+        tabName: pTabName || "Confirmed",
+        jobUuid: pJobUuid || null,
+        retainerSeriesId: pSeriesId || null,
+        retainerPeriodId: pPeriodId || null,
+        periodIndex: pPeriodIdx,
+        rowOffset: pRowOffset,
+        rowNum: pRowNum,
+        periodYm: pPeriodYm || "",
+        newPeriodRevenue: pNewRev,
+        resetToBase: Boolean(pResetToBase),
+        isSysAdmin,
+        userEmail: sessionUser?.email || "",
+      });
+      if (!directRes?.handled || !directRes?.success) {
+        const rawErr = directRes?.error || "Failed to update period retainer fee.";
+        return res.status(directRes?.statusCode || 400).json({
+          success: false,
+          error: isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
+        });
+      }
+      logPmaActivity(sheets, {
+        automationCommanderSheetId: req.body?.automationCommanderSheetId,
+        clientName: directRes.clientName || pClientName || "",
+        category: "RETAINER",
+        action: pResetToBase ? "Retainer Period Fee Reset" : "Retainer Period Fee Updated",
+        summary: pResetToBase
+          ? `Reset period retainer fee (${directRes.periodYm || "period"}) to monthly default`
+          : `Updated period retainer fee (${directRes.periodYm || "period"}) to £${Number(directRes.periodRevenue || 0).toFixed(2)}`,
+        details: {
+          jobUuid: directRes.jobUuid,
+          retainerPeriodId: directRes.retainerPeriodId,
+          periodYm: directRes.periodYm,
+          periodRevenue: directRes.periodRevenue,
+          mode: directRes.mode || "in_place",
+          resetToBase: Boolean(pResetToBase),
+        },
+        user: sessionUser?.email || "",
+      }).catch(() => {});
+      return res.status(200).json(directRes);
     } else if (action === "change_retainer_send_dates") {
       return await handleChangeRetainerSendDates(req, res, sheets);
     } else if (action === "create_retainer_job") {
@@ -2621,6 +2784,7 @@ export default async function handler(req, res) {
         clientName, clientSheetId, masterSheetId, alertType, mode, jobUuid, confirmedRow,
         endClientName, jobName, projectCode, includeRecharged, newFeeRevenue, newRechargedExpenses,
         newDirectCosts, newStartDate, crmOverride, crmOverrideNote, confirmFormulaOverride,
+        retainerPeriodId, periodIndex, rowOffset, periodYm,
         sessionId, alertKey, fingerprintHash,
       } = req.body || {};
       const authorized = await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId, masterSheetId]);
@@ -2648,6 +2812,10 @@ export default async function handler(req, res) {
         crmOverride: Boolean(crmOverride),
         crmOverrideNote,
         confirmFormulaOverride: Boolean(confirmFormulaOverride),
+        retainerPeriodId,
+        periodIndex,
+        rowOffset,
+        periodYm,
         isSysAdmin,
         canOverrideCrm,
         userEmail: sessionUser?.email || "user",

@@ -31,6 +31,7 @@ export default function PortalShell({
   hasTaxes = false,
   hasLeadSourceAnalysis = false,
   hasCommissions = false,
+  hasNBToFindMenu = false,
   isPassThroughMode = false,
   setupStatus = null,
   onPreviewSetup = null,
@@ -785,14 +786,16 @@ export default function PortalShell({
                       )}
                     </>
                   )}
-                  <a
-                    href={getPortalViewHref("nbtofind")}
-                    className={`portal-dropdown-item${activeView === "nbtofind" ? " is-active" : ""}`}
-                    onClick={(e) => handleLinkClick(e, "nbtofind")}
-                    style={dropdownItemStyle(activeView === "nbtofind")}
-                  >
-                    New business to find
-                  </a>
+                  {hasNBToFindMenu && (
+                    <a
+                      href={getPortalViewHref("nbtofind")}
+                      className={`portal-dropdown-item${activeView === "nbtofind" ? " is-active" : ""}`}
+                      onClick={(e) => handleLinkClick(e, "nbtofind")}
+                      style={dropdownItemStyle(activeView === "nbtofind")}
+                    >
+                      New business to find
+                    </a>
+                  )}
                   {hasTaxes && (
                     <a
                       href={getPortalViewHref("taxes")}
@@ -1604,9 +1607,11 @@ export default function PortalShell({
                         )}
                       </>
                     )}
-                    <a href={getPortalViewHref("nbtofind")} onClick={(e) => handleLinkClick(e, "nbtofind")} style={mobileSubItemStyle(activeView === "nbtofind")}>
-                      New business to find
-                    </a>
+                    {hasNBToFindMenu && (
+                      <a href={getPortalViewHref("nbtofind")} onClick={(e) => handleLinkClick(e, "nbtofind")} style={mobileSubItemStyle(activeView === "nbtofind")}>
+                        New business to find
+                      </a>
+                    )}
                     {hasTaxes && (
                       <a href={getPortalViewHref("taxes")} onClick={(e) => handleLinkClick(e, "taxes")} style={mobileSubItemStyle(activeView === "taxes")}>
                         Taxes

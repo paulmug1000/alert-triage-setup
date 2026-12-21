@@ -22,6 +22,9 @@ import {
   isPlaceholderInvoice,
   isPlaceholderExpense,
   resolveDirectCostPlaceholderVat,
+  resolveFixedRetainerPeriodTargetDirectCosts,
+  resolveFixedRetainerPeriodTargetRevenue,
+  inferRetainerDirectCostVatOverride,
 } from "../../utils/helpers.js";
 
 if (typeof window !== "undefined") {
@@ -598,6 +601,15 @@ export function rebalanceJobInvoicePlaceholders({
     const intervalMonths = retDetectIntervalMonths(childDates, job?.job_type || "Retainer") || 1;
     let changed = false;
 
+    const periodById = new Map();
+    const periodByRowOffset = new Map();
+    for (const p of sortedPeriods) {
+      if (p?.id) periodById.set(p.id, p);
+      const metaOff = Number(p?.metadata?.sourceRowOffset);
+      const pOff = Number.isInteger(metaOff) && metaOff >= 1 ? metaOff : (Number(p?.period_index) || 0) + 1;
+      periodByRowOffset.set(pOff, p);
+    }
+
     const firstByPeriod = new Map();
     for (const inv of curInvs) {
       const key = inv.retainer_period_id ? `p:${inv.retainer_period_id}` : `o:${Number(inv.row_offset) || 0}`;
@@ -609,7 +621,25 @@ export function rebalanceJobInvoicePlaceholders({
       const sent = normalizeStr_(inv.send_date);
       const st = normalizeStr_(inv.status);
       const rech1 = parseMoney_(inv.of_which_recharged);
-      const targetGross = round2_(effectiveRev * intervalMonths + rech1);
+      const invOff = Number(inv.row_offset) || 0;
+      const period =
+        (inv.retainer_period_id && periodById.get(inv.retainer_period_id)) ||
+        (invOff >= 1 ? periodByRowOffset.get(invOff) : null) ||
+        null;
+      const pIdx = period && Number.isInteger(Number(period.period_index))
+        ? Number(period.period_index)
+        : (invOff >= 1 ? invOff - 1 : 0);
+      const pYm = String(period?.period_ym || "").trim();
+      const revTarget = resolveFixedRetainerPeriodTargetRevenue({
+        baseMonthlyRevenue: effectiveRev,
+        rowInterval: intervalMonths,
+        period,
+        jobExtraFields: job?.extra_fields,
+        periodIndex: pIdx,
+        rowOffset: invOff,
+        periodYm: pYm,
+      });
+      const targetGross = round2_(revTarget.targetRevenue + rech1);
       const isPh = !ref || isPlaceholderInvoice(ref, st);
       const isSentOrPaid = ["sent", "paid"].includes(st.toLowerCase());
       if (isPh && !isSentOrPaid && (amt > 0 || sent) && Math.abs(amt - targetGross) > 0.005) {
@@ -944,7 +974,9 @@ export function rebalanceJobExpensePlaceholders({
     ];
 
     let changed = false;
-    for (const { period: p, pOff } of childBuckets) {
+    const parentRev = parseMoney_(job?.revenue);
+    for (let bIdx = 0; bIdx < childBuckets.length; bIdx++) {
+      const { period: p, pOff } = childBuckets[bIdx];
       const pInvs = p
         ? (invoices || []).filter((i) => i.retainer_period_id === p.id || (!i.retainer_period_id && Number(i.row_offset) === pOff))
         : (invoices || []).filter((i) => !i.retainer_period_id && Number(i.row_offset) === pOff);
@@ -965,13 +997,43 @@ export function rebalanceJobExpensePlaceholders({
         }
       }
 
-      const rowGap = Math.max(0, round2_(effectiveBudget - rowRealAndManual));
       const rowInv1 = pInvs[0] || null;
       const rowInvAmt = parseMoney_(rowInv1?.amount);
+      const rowInvRech = parseMoney_(rowInv1?.of_which_recharged);
       const rawInv1Send = rowInv1?.send_date || "";
 
       const parsedInv1Send = rawInv1Send ? parseSheetDate(rawInv1Send) : null;
       const isValidInv1Send = parsedInv1Send instanceof Date && !Number.isNaN(parsedInv1Send.getTime());
+
+      let rowInterval = 1;
+      const nextBucket = childBuckets[bIdx + 1];
+      if (nextBucket && isValidInv1Send) {
+        const nextInvs = nextBucket.period
+          ? (invoices || []).filter((i) => i.retainer_period_id === nextBucket.period.id || (!i.retainer_period_id && Number(i.row_offset) === nextBucket.pOff))
+          : (invoices || []).filter((i) => !i.retainer_period_id && Number(i.row_offset) === nextBucket.pOff);
+        const nextSendRaw = nextInvs[0]?.send_date || "";
+        const d2 = nextSendRaw ? parseSheetDate(nextSendRaw) : null;
+        if (d2 instanceof Date && !Number.isNaN(d2.getTime())) {
+          const diffM = (d2.getFullYear() - parsedInv1Send.getFullYear()) * 12 + (d2.getMonth() - parsedInv1Send.getMonth());
+          if (diffM > 0) rowInterval = diffM;
+        }
+      } else if (parentRev > 0 && rowInvAmt > 0) {
+        const netInv = Math.max(0, rowInvAmt - rowInvRech);
+        if (netInv > 0) rowInterval = Math.max(1, Math.round(netInv / parentRev));
+      }
+
+      const periodTarget = resolveFixedRetainerPeriodTargetDirectCosts({
+        baseMonthlyDirectCosts: effectiveBudget,
+        rowInterval,
+        hasActivePeriodInvoice: rowInvAmt > 0,
+        period: p,
+        jobExtraFields: job?.extra_fields,
+        periodIndex: p ? Number(p.period_index) : pOff - 1,
+        rowOffset: pOff,
+        periodYm: p?.period_ym || "",
+      });
+      const rowGap = Math.max(0, round2_(periodTarget.targetDirectCosts - rowRealAndManual));
+
       const sendYm = isValidInv1Send ? parsedInv1Send.getFullYear() * 12 + parsedInv1Send.getMonth() : -1;
       let invDateSource =
         isValidInv1Send && (startYm === -1 || sendYm >= startYm)
@@ -989,7 +1051,12 @@ export function rebalanceJobExpensePlaceholders({
         invDateSource = new Date(now.getFullYear(), now.getMonth(), 5);
       }
       const periodVat = normalizeStr_(p?.metadata?.childCols?.["34"] ?? p?.vat_applicable) || parentVat;
+      const inferredVat = inferRetainerDirectCostVatOverride({
+        periodExpenses: rowNonAutos,
+        allJobExpenses: curExps,
+      });
       const defaultExpVat = resolveDirectCostPlaceholderVat({
+        directCostVatOverride: inferredVat,
         defaultDirectCostVat: tolerances?.defaultDirectCostVat,
         jobVat: periodVat === "Yes" || periodVat === "No" ? periodVat : parentVat,
       });
@@ -997,7 +1064,7 @@ export function rebalanceJobExpensePlaceholders({
       outExps.push(...rowNonAutos);
 
       if (rowAutos.length === 0) {
-        if (effectiveBudget > 0 && rowInvAmt > 0 && rowGap > 0.01 && rowNonAutos.length < 3) {
+        if (periodTarget.targetDirectCosts > 0 && (rowInvAmt > 0 || periodTarget.isOverridden) && rowGap > 0.01 && rowNonAutos.length < 3) {
           const targetId = generateAutoPlaceholderRef("PLACE-EXP");
           const targetDt = toSheetDateFormat(invDateSource);
           const nextExp = {
@@ -1033,8 +1100,10 @@ export function rebalanceJobExpensePlaceholders({
         changed = true; // Drops all rowAutos
       } else {
         const primary = { ...rowAutos[0] };
-        if (Math.abs(parseMoney_(primary.amount) - rowGap) > 0.01 || rowAutos.length > 1) {
+        const shouldSyncVat = Boolean(rowNonAutos.length > 0 && (inferredVat === "No" || inferredVat === "Yes") && primary.vat_applicable !== inferredVat);
+        if (Math.abs(parseMoney_(primary.amount) - rowGap) > 0.01 || rowAutos.length > 1 || shouldSyncVat) {
           primary.amount = rowGap;
+          if (shouldSyncVat) primary.vat_applicable = inferredVat;
           primary.raw_cells = buildCompatRawCellsForExpense(primary);
           changed = true;
         }

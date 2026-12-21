@@ -35,6 +35,7 @@ import {
   isContractorCategoryHeader,
   resolveContractorCategoryName,
 } from "../../utils/contractorCategoriesHelpers";
+import { evaluateRetainerDirectCostPlacementPrompt } from "../../utils/retainerPlacementPromptHelpers";
 import {
   buildJobExpenseNoteKey,
   buildJobExpenseNoteLabel,
@@ -73,6 +74,12 @@ function computeSimpleDirectCostJobMatchScore(item, job) {
   if (jobName && hay.includes(jobName)) score += 35;
   if (jobClient && hay.includes(jobClient)) score += 25;
   return Math.min(100, score);
+}
+
+function extractPlaceholderPeriodSuffix(sib) {
+  const raw = String(sib?.displayDescription || "").trim();
+  const match = /\(([^()]+)\)\s*$/.exec(raw);
+  return match ? match[1].trim() : "";
 }
 
 function resolveJobCommittedDirectCosts(job, thousandsSep = ",") {
@@ -155,6 +162,8 @@ export default function PortalDirectCostDetailModal({
   // Inline edit state for Days to pay & manual/placeholder expense slots
   const [isEditingDaysToPay, setIsEditingDaysToPay] = useState(false);
   const [isEditingSlot, setIsEditingSlot] = useState(false);
+  const [editingPeriodBudgetJobId, setEditingPeriodBudgetJobId] = useState(null);
+  const [periodBudgetInput, setPeriodBudgetInput] = useState("");
   const [editJobId, setEditJobId] = useState("");
   const [editDesc, setEditDesc] = useState("");
   const [editAmount, setEditAmount] = useState("");
@@ -186,6 +195,8 @@ export default function PortalDirectCostDetailModal({
     setInspectContractorBillTarget(null);
     setIsEditingDaysToPay(false);
     setIsEditingSlot(false);
+    setEditingPeriodBudgetJobId(null);
+    setPeriodBudgetInput("");
     setActionError("");
     setActionSuccess("");
   }, []);
@@ -286,6 +297,10 @@ export default function PortalDirectCostDetailModal({
       }
       if (isEditingSlot && !isSlotDirty) {
         setIsEditingSlot(false);
+        return true;
+      }
+      if (editingPeriodBudgetJobId) {
+        setEditingPeriodBudgetJobId(null);
         return true;
       }
       return false;
@@ -438,6 +453,59 @@ export default function PortalDirectCostDetailModal({
     }
   };
 
+  const handleSavePeriodDirectCostBudget = async (attJob, { newAmount, resetToBase = false } = {}) => {
+    const ps = attJob?.matchedPeriodSummary;
+    if (!attJob || !ps || isReadOnly) return;
+
+    let parsedAmount = 0;
+    if (!resetToBase) {
+      const cleaned = parseFloat(String(newAmount ?? "").replace(/[£$€,\s]/g, ""));
+      if (!Number.isFinite(cleaned) || cleaned < 0) {
+        setActionError("Please enter a valid non-negative direct cost budget.");
+        return;
+      }
+      parsedAmount = ROUND2(cleaned);
+    }
+
+    setActionBusy(true);
+    setActionError("");
+    try {
+      const res = await fetch("/api/portal/save-job", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_fixed_retainer_period_direct_cost",
+          clientId,
+          clientName,
+          jobUuid: attJob.jobUuid || null,
+          retainerSeriesId: attJob.retainerSeriesId || null,
+          retainerPeriodId: ps.retainerPeriodId || null,
+          periodIndex: ps.periodIndex,
+          rowOffset: ps.rowOffset,
+          periodYm: ps.periodYm || "",
+          ...(resetToBase ? { resetToBase: true } : { newPeriodDirectCosts: parsedAmount }),
+        }),
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.success) {
+        throw new Error(resData?.error || "Failed to update period direct cost budget.");
+      }
+      setEditingPeriodBudgetJobId(null);
+      setDeleteConfirmJob(null);
+      setIsEditingSlot(false);
+      setActionSuccess(
+        resetToBase
+          ? `Reset ${ps.periodLabel} direct cost budget to ${fmtCurrency(ps.basePeriodBudget, currencySymbol, thousandsSeparator)}.`
+          : `Updated ${ps.periodLabel} direct cost budget to ${fmtCurrency(parsedAmount, currencySymbol, thousandsSeparator)}.`
+      );
+      await onMutated?.();
+    } catch (err) {
+      setActionError(sanitizeSpreadsheetTerms(err?.message || "Failed to update period direct cost budget."));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const handleSaveSlotEdits = async (attJob) => {
     const rawJob = jobsById?.[attJob.jobId];
     if (!rawJob) {
@@ -506,6 +574,13 @@ export default function PortalDirectCostDetailModal({
     {
       updateJobBudget = false,
       newJobBudget = undefined,
+      keepJobBudget = false,
+      updatePeriodDirectCost = false,
+      newPeriodDirectCosts = undefined,
+      retainerPeriodIndex = null,
+      retainerRowOffset = null,
+      retainerPeriodYm = "",
+      retainerPeriodId = null,
       replacePlaceholderSlot = null,
       keepManualPlaceholders = false,
     } = {}
@@ -550,6 +625,17 @@ export default function PortalDirectCostDetailModal({
                 ...(replacePlaceholderSlot ? { replacePlaceholderSlot } : {}),
                 ...(keepManualPlaceholders ? { keepManualPlaceholders: true } : {}),
                 ...(updateJobBudget && newJobBudget !== undefined ? { updateJobBudget: true, newJobBudget } : {}),
+                ...(keepJobBudget ? { keepJobBudget: true } : {}),
+                ...(updatePeriodDirectCost && newPeriodDirectCosts !== undefined
+                  ? {
+                      updatePeriodDirectCost: true,
+                      newPeriodDirectCosts,
+                      retainerPeriodIndex,
+                      retainerRowOffset,
+                      retainerPeriodYm: String(retainerPeriodYm || ""),
+                      retainerPeriodId: retainerPeriodId || null,
+                    }
+                  : {}),
               }
             : {
                 action: "batch_assign",
@@ -567,6 +653,17 @@ export default function PortalDirectCostDetailModal({
                 ...(replacePlaceholderSlot ? { replacePlaceholderSlot } : {}),
                 ...(keepManualPlaceholders ? { keepManualPlaceholders: true } : {}),
                 ...(updateJobBudget && newJobBudget !== undefined ? { updateJobBudget: true, newJobBudget } : {}),
+                ...(keepJobBudget ? { keepJobBudget: true } : {}),
+                ...(updatePeriodDirectCost && newPeriodDirectCosts !== undefined
+                  ? {
+                      updatePeriodDirectCost: true,
+                      newPeriodDirectCosts,
+                      retainerPeriodIndex,
+                      retainerRowOffset,
+                      retainerPeriodYm: String(retainerPeriodYm || ""),
+                      retainerPeriodId: retainerPeriodId || null,
+                    }
+                  : {}),
               };
 
         const res = await fetch("/api/portal/assign-job-items", {
@@ -616,6 +713,25 @@ export default function PortalDirectCostDetailModal({
           throw new Error(targetData?.error || "Failed to add direct cost to destination job.");
         }
 
+        if (updatePeriodDirectCost && newPeriodDirectCosts !== undefined) {
+          await fetch("/api/portal/save-job", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "update_fixed_retainer_period_direct_cost",
+              clientId,
+              clientName,
+              jobUuid: targetJobObj.jobUuid || null,
+              retainerSeriesId: targetJobObj.retainerSeriesId || null,
+              retainerPeriodId: retainerPeriodId || null,
+              periodIndex: retainerPeriodIndex,
+              rowOffset: retainerRowOffset,
+              periodYm: String(retainerPeriodYm || ""),
+              newPeriodDirectCosts,
+            }),
+          }).catch(() => {});
+        }
+
         if (srcRawJob) {
           const removeIndices = new Set(srcSlots.map((s) => s.slotIndex));
           const remaining = (srcRawJob.directExpenses || []).filter((_, idx) => !removeIndices.has(idx));
@@ -658,19 +774,43 @@ export default function PortalDirectCostDetailModal({
     { replacePlaceholderSlot = null, keepManualPlaceholders = false } = {}
   ) => {
     const targetJobObj = candidate.job;
-    const isRetainer = String(targetJobObj.projectRetainer || "").toLowerCase().includes("retainer");
     const costNet = Number(item?.netAmount) || 0;
-    if (!isRetainer && costNet > 0 && candidate.budget >= 0) {
-      const projected = ROUND2(candidate.committedSoFar + costNet);
-      if (projected > candidate.budget + 0.01) {
+    if (costNet > 0) {
+      const retainerDcEval = evaluateRetainerDirectCostPlacementPrompt({
+        job: targetJobObj,
+        incomingNetAmount: costNet,
+        replacePlaceholderSlot,
+        itemMonthKeys: item?.recDate ? [item.recDate.slice(0, 7)] : [],
+        thousandsSeparator,
+      });
+      if (retainerDcEval?.shouldPrompt) {
         setOverrunPrompt({
           candidate,
-          projectedTotal: projected,
-          currentBudget: candidate.budget,
+          projectedTotal: retainerDcEval.projectedTotal,
+          currentBudget: retainerDcEval.currentBudget,
           replacePlaceholderSlot,
           keepManualPlaceholders,
+          retainerEval: retainerDcEval,
         });
         return;
+      }
+      const isRetainer = Boolean(
+        targetJobObj.isRetainer ||
+          targetJobObj.isVariableRetainer ||
+          String(targetJobObj.projectRetainer || "").toLowerCase().includes("retainer")
+      );
+      if (!isRetainer && candidate.budget >= 0) {
+        const projected = ROUND2(candidate.committedSoFar + costNet);
+        if (projected > candidate.budget + 0.01) {
+          setOverrunPrompt({
+            candidate,
+            projectedTotal: projected,
+            currentBudget: candidate.budget,
+            replacePlaceholderSlot,
+            keepManualPlaceholders,
+          });
+          return;
+        }
       }
     }
     executeAssignOrMoveToJob(targetJobObj, {
@@ -2031,11 +2171,14 @@ export default function PortalDirectCostDetailModal({
                 </div>
               )}
 
-              {overrunPrompt ? (
+              {overrunPrompt ? (() => {
+                const re = overrunPrompt.retainerEval || null;
+                const isUnderrun = Boolean(re?.isUnderrun);
+                return (
                 <div
                   style={{
-                    background: "#fffbeb",
-                    border: "1px solid #fcd34d",
+                    background: isUnderrun ? "#eff6ff" : "#fffbeb",
+                    border: isUnderrun ? "1px solid #bfdbfe" : "1px solid #fcd34d",
                     borderRadius: "8px",
                     padding: "12px",
                     display: "flex",
@@ -2043,10 +2186,29 @@ export default function PortalDirectCostDetailModal({
                     gap: "10px",
                   }}
                 >
-                  <div style={{ fontSize: "12.5px", color: "#92400e", lineHeight: 1.45 }}>
-                    Adding this cost to <strong>{overrunPrompt.candidate.job.jobName}</strong> will bring committed direct costs to{" "}
-                    <strong>{fmtCurrency(overrunPrompt.projectedTotal, currencySymbol, thousandsSeparator)}</strong>, which exceeds the current direct costs budget of{" "}
-                    <strong>{fmtCurrency(overrunPrompt.currentBudget, currencySymbol, thousandsSeparator)}</strong>.
+                  <div style={{ fontSize: "12.5px", color: isUnderrun ? "#1e3a8a" : "#92400e", lineHeight: 1.45 }}>
+                    {re ? (
+                      isUnderrun ? (
+                        <>
+                          Adding this cost to <strong>{overrunPrompt.candidate.job.jobName} ({re.periodLabel})</strong> brings committed direct costs for {re.periodLabel} to{" "}
+                          <strong>{fmtCurrency(re.projectedTotal, currencySymbol, thousandsSeparator)}</strong>, against the current {re.periodLabel} budget of{" "}
+                          <strong>{fmtCurrency(re.currentBudget, currencySymbol, thousandsSeparator)}</strong>. If no more bills are expected for {re.periodLabel}, cap this month&apos;s budget to remove the{" "}
+                          <strong>{fmtCurrency(re.remainingPlaceholderIfKept, currencySymbol, thousandsSeparator)}</strong> remaining placeholder.
+                        </>
+                      ) : (
+                        <>
+                          Adding this cost to <strong>{overrunPrompt.candidate.job.jobName} ({re.periodLabel})</strong> brings committed direct costs for {re.periodLabel} to{" "}
+                          <strong>{fmtCurrency(re.projectedTotal, currencySymbol, thousandsSeparator)}</strong>, which exceeds the current {re.periodLabel} budget of{" "}
+                          <strong>{fmtCurrency(re.currentBudget, currencySymbol, thousandsSeparator)}</strong>.
+                        </>
+                      )
+                    ) : (
+                      <>
+                        Adding this cost to <strong>{overrunPrompt.candidate.job.jobName}</strong> will bring committed direct costs to{" "}
+                        <strong>{fmtCurrency(overrunPrompt.projectedTotal, currencySymbol, thousandsSeparator)}</strong>, which exceeds the current direct costs budget of{" "}
+                        <strong>{fmtCurrency(overrunPrompt.currentBudget, currencySymbol, thousandsSeparator)}</strong>.
+                      </>
+                    )}
                   </div>
                   <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                     <button
@@ -2054,8 +2216,20 @@ export default function PortalDirectCostDetailModal({
                       disabled={actionBusy}
                       onClick={() =>
                         executeAssignOrMoveToJob(overrunPrompt.candidate.job, {
-                          updateJobBudget: true,
-                          newJobBudget: overrunPrompt.projectedTotal,
+                          ...(re?.retainerKind === "fixed"
+                            ? {
+                                updateJobBudget: false,
+                                updatePeriodDirectCost: true,
+                                newPeriodDirectCosts: re.projectedTotal,
+                                retainerPeriodIndex: re.periodIndex,
+                                retainerRowOffset: re.rowOffset,
+                                retainerPeriodYm: re.periodYm,
+                                retainerPeriodId: re.retainerPeriodId || null,
+                              }
+                            : {
+                                updateJobBudget: true,
+                                newJobBudget: overrunPrompt.projectedTotal,
+                              }),
                           replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot || null,
                           keepManualPlaceholders: Boolean(overrunPrompt.keepManualPlaceholders),
                         })
@@ -2071,7 +2245,9 @@ export default function PortalDirectCostDetailModal({
                         cursor: "pointer",
                       }}
                     >
-                      Update direct costs budget to {fmtCurrency(overrunPrompt.projectedTotal, currencySymbol, thousandsSeparator)}
+                      {re
+                        ? `${isUnderrun ? "Set" : "Update"} ${re.periodLabel} budget to ${fmtCurrency(re.projectedTotal, currencySymbol, thousandsSeparator)}`
+                        : `Update direct costs budget to ${fmtCurrency(overrunPrompt.projectedTotal, currencySymbol, thousandsSeparator)}`}
                     </button>
                     <button
                       type="button"
@@ -2079,6 +2255,7 @@ export default function PortalDirectCostDetailModal({
                       onClick={() =>
                         executeAssignOrMoveToJob(overrunPrompt.candidate.job, {
                           updateJobBudget: false,
+                          keepJobBudget: Boolean(re),
                           replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot || null,
                           keepManualPlaceholders: Boolean(overrunPrompt.keepManualPlaceholders),
                         })
@@ -2094,7 +2271,9 @@ export default function PortalDirectCostDetailModal({
                         cursor: "pointer",
                       }}
                     >
-                      Keep current budget
+                      {re
+                        ? `Keep ${re.periodLabel} budget at ${fmtCurrency(re.currentBudget, currencySymbol, thousandsSeparator)}`
+                        : "Keep current budget"}
                     </button>
                     <button
                       type="button"
@@ -2114,7 +2293,8 @@ export default function PortalDirectCostDetailModal({
                     </button>
                   </div>
                 </div>
-              ) : (
+                );
+              })() : (
                 <>
                   <DeferredSearchInput
                     type="text"
@@ -2254,9 +2434,39 @@ export default function PortalDirectCostDetailModal({
                   .map((sid) => allItemsById?.get(sid))
                   .filter(Boolean);
                 const isThisEditing = isEditingSlot && editJobId === attJob.jobId;
+                const isThisEditingPeriodBudget = editingPeriodBudgetJobId === attJob.jobId;
                 const isThisRemoving = removeConfirmJob === attJob.jobId;
                 const isThisDeleting = deleteConfirmJob === attJob.jobId;
                 const canEditManualSlot = !isReadOnly && !isAccountingLocked;
+                const ps = attJob.matchedPeriodSummary || null;
+                const td = attJob.retainerToDateSummary || null;
+                const isFixedRetainerAutoPlaceholder = Boolean(
+                  item.isPlaceholder &&
+                  item.isAutoPlaceholder &&
+                  attJob.isFixedRetainer &&
+                  attJob.type === "Confirmed" &&
+                  ps
+                );
+                const primaryBudgetLabel =
+                  attJob.isFixedRetainer && ps
+                    ? `${ps.periodLabel} direct costs budget`
+                    : attJob.isVariableRetainer
+                      ? `${attJob.varPeriodLabel || "Current month"} direct costs budget`
+                      : "Job direct costs budget";
+                const primaryBudget =
+                  attJob.isFixedRetainer && ps ? ROUND2(ps.effectivePeriodBudget || 0) : dcBudget;
+                const primaryCommitted =
+                  attJob.isFixedRetainer && ps ? ROUND2(ps.periodCommittedDirectCosts || 0) : committedTotal;
+                const primaryRemaining =
+                  attJob.isFixedRetainer && ps
+                    ? ROUND2(ps.periodRemainingBudget ?? (primaryBudget - primaryCommitted))
+                    : remainingBudget;
+                const primaryPct =
+                  primaryBudget > 0
+                    ? Math.min(100, Math.max(0, ROUND2((primaryCommitted / primaryBudget) * 100)))
+                    : primaryCommitted > 0.01
+                      ? 100
+                      : 0;
 
                 return (
                   <div
@@ -2353,11 +2563,20 @@ export default function PortalDirectCostDetailModal({
                             {viewInJobsLabel}
                           </button>
                         )}
-                        {canEditManualSlot && !isThisEditing && (
+                        {canEditManualSlot && !isThisEditing && !isThisEditingPeriodBudget && (
                           <button
                             type="button"
                             disabled={actionBusy}
-                            onClick={() => startEditingAttachedJob(attJob)}
+                            onClick={() => {
+                              if (isFixedRetainerAutoPlaceholder) {
+                                setPeriodBudgetInput(String(ps.effectivePeriodBudget ?? 0));
+                                setIsEditingSlot(false);
+                                setDeleteConfirmJob(null);
+                                setEditingPeriodBudgetJobId(attJob.jobId);
+                              } else {
+                                startEditingAttachedJob(attJob);
+                              }
+                            }}
                             style={{
                               padding: "4px 9px",
                               borderRadius: "6px",
@@ -2441,50 +2660,257 @@ export default function PortalDirectCostDetailModal({
 
                     {/* Inline Remove / Delete Confirmation */}
                     {(isThisRemoving || isThisDeleting) && (
+                      isThisDeleting && isFixedRetainerAutoPlaceholder ? (
+                        <div
+                          style={{
+                            padding: "12px 14px",
+                            background: "#fef2f2",
+                            borderBottom: "1px solid #fecaca",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: "10px",
+                          }}
+                        >
+                          <div style={{ fontSize: "12.5px", color: "#991b1b", lineHeight: 1.45 }}>
+                            <strong>This automatic placeholder fills the remaining {ps.periodLabel} retainer budget</strong>{" "}
+                            ({fmtCurrency(ps.effectivePeriodBudget, currencySymbol, thousandsSeparator)}).
+                            To remove it permanently, lower the {ps.periodLabel} expected direct costs budget.
+                          </div>
+                          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() =>
+                                handleSavePeriodDirectCostBudget(attJob, {
+                                  newAmount: ps.periodCommittedDirectCosts,
+                                })
+                              }
+                              style={{
+                                padding: "6px 12px",
+                                borderRadius: "6px",
+                                border: "none",
+                                background: "#dc2626",
+                                color: "#ffffff",
+                                fontSize: "12px",
+                                fontWeight: 700,
+                                cursor: "pointer",
+                              }}
+                            >
+                              {actionBusy
+                                ? "Updating..."
+                                : `Set ${ps.periodLabel} budget to ${fmtCurrency(ps.periodCommittedDirectCosts, currencySymbol, thousandsSeparator)} & remove placeholder`}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => {
+                                setDeleteConfirmJob(null);
+                                setPeriodBudgetInput(String(ps.periodCommittedDirectCosts ?? 0));
+                                setEditingPeriodBudgetJobId(attJob.jobId);
+                              }}
+                              style={{
+                                padding: "6px 11px",
+                                borderRadius: "6px",
+                                border: "1px solid #93c5fd",
+                                background: "#ffffff",
+                                color: "#0047AB",
+                                fontSize: "12px",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Set custom {ps.periodLabel} budget…
+                            </button>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => setDeleteConfirmJob(null)}
+                              style={{
+                                padding: "6px 10px",
+                                borderRadius: "6px",
+                                border: "1px solid #cbd5e1",
+                                background: "#ffffff",
+                                color: "#475569",
+                                fontSize: "12px",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div
+                          style={{
+                            padding: "10px 14px",
+                            background: "#fef2f2",
+                            borderBottom: "1px solid #fecaca",
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: "8px",
+                          }}
+                        >
+                          <span style={{ fontSize: "12.5px", color: "#991b1b", fontWeight: 600 }}>
+                            {item.isPlaceholder
+                              ? `Delete this placeholder cost from "${attJob.displayJobName || attJob.jobName}"?`
+                              : `Remove this cost from "${attJob.displayJobName || attJob.jobName}"?${isAccountingLocked ? " It will return to unassigned bills." : ""}`}
+                          </span>
+                          <div style={{ display: "flex", gap: "8px" }}>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => handleRemoveFromJob(attJob)}
+                              style={{
+                                padding: "5px 10px",
+                                borderRadius: "6px",
+                                border: "none",
+                                background: "#dc2626",
+                                color: "#ffffff",
+                                fontSize: "12px",
+                                fontWeight: 700,
+                                cursor: "pointer",
+                              }}
+                            >
+                              {actionBusy ? "Removing..." : "Confirm"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => {
+                                setRemoveConfirmJob(null);
+                                setDeleteConfirmJob(null);
+                              }}
+                              style={{
+                                padding: "5px 10px",
+                                borderRadius: "6px",
+                                border: "1px solid #cbd5e1",
+                                background: "#ffffff",
+                                color: "#475569",
+                                fontSize: "12px",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    )}
+
+                    {/* Inline Period Direct Cost Budget Editor (Fixed Retainer) */}
+                    {isThisEditingPeriodBudget && ps && (
                       <div
                         style={{
-                          padding: "10px 14px",
-                          background: "#fef2f2",
-                          borderBottom: "1px solid #fecaca",
+                          padding: "12px 14px",
+                          background: "#f0f7ff",
+                          borderBottom: "1px solid #bfdbfe",
                           display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          flexWrap: "wrap",
-                          gap: "8px",
+                          flexDirection: "column",
+                          gap: "10px",
                         }}
                       >
-                        <span style={{ fontSize: "12.5px", color: "#991b1b", fontWeight: 600 }}>
-                          {item.isPlaceholder
-                            ? `Delete this placeholder cost from "${attJob.displayJobName || attJob.jobName}"?`
-                            : `Remove this cost from "${attJob.displayJobName || attJob.jobName}"?${isAccountingLocked ? " It will return to unassigned bills." : ""}`}
-                        </span>
-                        <div style={{ display: "flex", gap: "8px" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                          <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0047AB" }}>
+                            {ps.periodLabel} expected direct costs (excl. VAT)
+                          </span>
+                          <span style={{ fontSize: "11.5px", color: "#475569" }}>
+                            Default monthly budget: <strong>{fmtCurrency(ps.basePeriodBudget, currencySymbol, thousandsSeparator)}</strong>
+                          </span>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "flex-end", gap: "8px", flexWrap: "wrap" }}>
+                          <div>
+                            <label
+                              htmlFor={`portal-dc-period-budget-${attJob.jobId}`}
+                              style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}
+                            >
+                              Budget for {ps.periodLabel}
+                            </label>
+                            <input
+                              id={`portal-dc-period-budget-${attJob.jobId}`}
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={periodBudgetInput}
+                              onChange={(e) => setPeriodBudgetInput(e.target.value)}
+                              style={{
+                                width: "145px",
+                                padding: "6px 8px",
+                                borderRadius: "6px",
+                                border: "1px solid #93c5fd",
+                                background: "#ffffff",
+                                fontSize: "13px",
+                                fontWeight: 600,
+                                boxSizing: "border-box",
+                              }}
+                            />
+                          </div>
                           <button
                             type="button"
                             disabled={actionBusy}
-                            onClick={() => handleRemoveFromJob(attJob)}
+                            onClick={() => setPeriodBudgetInput(String(ps.periodCommittedDirectCosts ?? 0))}
                             style={{
-                              padding: "5px 10px",
+                              padding: "6px 10px",
+                              borderRadius: "6px",
+                              border: "1px solid #cbd5e1",
+                              background: "#ffffff",
+                              color: "#0047AB",
+                              fontSize: "12px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                            }}
+                          >
+                            Match committed ({fmtCurrency(ps.periodCommittedDirectCosts, currencySymbol, thousandsSeparator)})
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() =>
+                              handleSavePeriodDirectCostBudget(attJob, { newAmount: periodBudgetInput })
+                            }
+                            style={{
+                              padding: "6px 12px",
                               borderRadius: "6px",
                               border: "none",
-                              background: "#dc2626",
+                              background: "#0047AB",
                               color: "#ffffff",
                               fontSize: "12px",
                               fontWeight: 700,
                               cursor: "pointer",
                             }}
                           >
-                            {actionBusy ? "Removing..." : "Confirm"}
+                            {actionBusy ? "Saving..." : `Save ${ps.periodLabel} budget`}
                           </button>
+                          {ps.isPeriodOverridden && (
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() =>
+                                handleSavePeriodDirectCostBudget(attJob, { resetToBase: true })
+                              }
+                              style={{
+                                padding: "6px 10px",
+                                borderRadius: "6px",
+                                border: "1px solid #cbd5e1",
+                                background: "#ffffff",
+                                color: "#334155",
+                                fontSize: "12px",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Reset to {fmtCurrency(ps.basePeriodBudget, currencySymbol, thousandsSeparator)}
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={actionBusy}
-                            onClick={() => {
-                              setRemoveConfirmJob(null);
-                              setDeleteConfirmJob(null);
-                            }}
+                            onClick={() => setEditingPeriodBudgetJobId(null)}
                             style={{
-                              padding: "5px 10px",
+                              padding: "6px 10px",
                               borderRadius: "6px",
                               border: "1px solid #cbd5e1",
                               background: "#ffffff",
@@ -2496,6 +2922,9 @@ export default function PortalDirectCostDetailModal({
                           >
                             Cancel
                           </button>
+                        </div>
+                        <div style={{ fontSize: "11.5px", color: "#475569" }}>
+                          Changing this only adjusts {ps.periodLabel}. Other billing periods keep the retainer&apos;s monthly budget.
                         </div>
                       </div>
                     )}
@@ -2719,33 +3148,140 @@ export default function PortalDirectCostDetailModal({
                     {/* Job Direct Cost Budget Progress & Sibling Costs */}
                     <div style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "12px" }}>
-                        <div style={{ color: "#475569" }}>
-                          Job direct costs budget:{" "}
-                          <strong style={{ color: "#0f172a" }}>
-                            {fmtCurrency(dcBudget, currencySymbol, thousandsSeparator)}
-                          </strong>
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", color: "#475569" }}>
+                          <span>
+                            {primaryBudgetLabel}:{" "}
+                            <strong style={{ color: "#0f172a" }}>
+                              {fmtCurrency(primaryBudget, currencySymbol, thousandsSeparator)}
+                            </strong>
+                          </span>
+                          {attJob.isFixedRetainer && ps?.isPeriodOverridden && (
+                            <span
+                              style={{
+                                padding: "1px 6px",
+                                borderRadius: "10px",
+                                fontSize: "10px",
+                                fontWeight: 700,
+                                background: "#fef3c7",
+                                color: "#92400e",
+                                border: "1px solid #fde68a",
+                              }}
+                            >
+                              Overridden
+                            </span>
+                          )}
                         </div>
                         <div style={{ color: "#475569" }}>
                           Committed:{" "}
                           <strong style={{ color: "#0047AB" }}>
-                            {fmtCurrency(committedTotal, currencySymbol, thousandsSeparator)}
+                            {fmtCurrency(primaryCommitted, currencySymbol, thousandsSeparator)}
                           </strong>
                           {" · "}
                           Remaining budget:{" "}
-                          <strong style={{ color: remainingBudget >= -0.01 ? "#15803d" : "#b91c1c" }}>
-                            {fmtCurrency(remainingBudget, currencySymbol, thousandsSeparator)}
+                          <strong style={{ color: primaryRemaining >= -0.01 ? "#15803d" : "#b91c1c" }}>
+                            {fmtCurrency(primaryRemaining, currencySymbol, thousandsSeparator)}
                           </strong>
                         </div>
                       </div>
                       <div style={{ width: "100%", height: "6px", background: "#f1f5f9", borderRadius: "3px", overflow: "hidden" }}>
                         <div
                           style={{
-                            width: `${committedPct}%`,
+                            width: `${primaryPct}%`,
                             height: "100%",
-                            background: committedTotal > dcBudget + 0.01 ? "#dc2626" : "#0047AB",
+                            background: primaryCommitted > primaryBudget + 0.01 ? "#dc2626" : "#0047AB",
                           }}
                         />
                       </div>
+
+                      {(td || (ps && !isReadOnly)) && (
+                        <div
+                          style={{
+                            padding: "7px 10px",
+                            borderRadius: "6px",
+                            background: "#f8fafc",
+                            border: "1px solid #e2e8f0",
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: "8px",
+                            fontSize: "11.5px",
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", color: "#475569" }}>
+                            {td ? (
+                              <span>
+                                Retainer to date ({td.rangeLabel} · {td.monthCount} {td.monthCount === 1 ? "month" : "months"}):{" "}
+                                <strong style={{ color: "#0f172a" }}>
+                                  {fmtCurrency(td.budgetToDate, currencySymbol, thousandsSeparator)}
+                                </strong>{" "}
+                                budget ·{" "}
+                                <strong style={{ color: "#0047AB" }}>
+                                  {fmtCurrency(td.committedToDate, currencySymbol, thousandsSeparator)}
+                                </strong>{" "}
+                                committed ·{" "}
+                                <strong style={{ color: td.remainingToDate >= -0.01 ? "#15803d" : "#b91c1c" }}>
+                                  {fmtCurrency(td.remainingToDate, currencySymbol, thousandsSeparator)}
+                                </strong>{" "}
+                                remaining
+                              </span>
+                            ) : attJob.isFixedRetainer && attJob.monthlyDcNum > 0 ? (
+                              <span>
+                                Scheduled monthly direct costs:{" "}
+                                <strong style={{ color: "#0f172a" }}>
+                                  {fmtCurrency(attJob.monthlyDcNum, currencySymbol, thousandsSeparator)}/mo
+                                </strong>
+                              </span>
+                            ) : null}
+                          </div>
+                          {ps && !isReadOnly && (
+                            <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                              <button
+                                type="button"
+                                disabled={actionBusy}
+                                onClick={() => {
+                                  setPeriodBudgetInput(String(ps.effectivePeriodBudget ?? 0));
+                                  setIsEditingSlot(false);
+                                  setDeleteConfirmJob(null);
+                                  setEditingPeriodBudgetJobId(attJob.jobId);
+                                }}
+                                style={{
+                                  background: "none",
+                                  border: "none",
+                                  padding: 0,
+                                  color: "#0047AB",
+                                  fontSize: "11.5px",
+                                  fontWeight: 600,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                Adjust period budget
+                              </button>
+                              {ps.isPeriodOverridden && (
+                                <button
+                                  type="button"
+                                  disabled={actionBusy}
+                                  onClick={() =>
+                                    handleSavePeriodDirectCostBudget(attJob, { resetToBase: true })
+                                  }
+                                  style={{
+                                    background: "none",
+                                    border: "none",
+                                    padding: 0,
+                                    color: "#475569",
+                                    fontSize: "11.5px",
+                                    fontWeight: 600,
+                                    cursor: "pointer",
+                                    textDecoration: "underline",
+                                  }}
+                                >
+                                  Reset to {fmtCurrency(ps.basePeriodBudget, currencySymbol, thousandsSeparator)}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {siblingItems.length > 0 && (
                         <div style={{ marginTop: "4px" }}>
@@ -2790,22 +3326,29 @@ export default function PortalDirectCostDetailModal({
                                     >
                                       <td style={{ padding: "8px 10px", verticalAlign: "middle", overflowWrap: "break-word" }}>
                                         {sib.isPlaceholder ? (
-                                          <span
-                                            style={{
-                                              display: "inline-flex",
-                                              alignItems: "center",
-                                              padding: "2px 8px",
-                                              borderRadius: "12px",
-                                              fontSize: "11px",
-                                              fontWeight: 600,
-                                              background: "#f5f3ff",
-                                              color: "#6b21a8",
-                                              border: "1px solid #ddd6fe",
-                                              whiteSpace: "nowrap",
-                                            }}
-                                          >
-                                            Placeholder
-                                          </span>
+                                          <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                            <span
+                                              style={{
+                                                display: "inline-flex",
+                                                alignItems: "center",
+                                                padding: "2px 8px",
+                                                borderRadius: "12px",
+                                                fontSize: "11px",
+                                                fontWeight: 600,
+                                                background: "#f5f3ff",
+                                                color: "#6b21a8",
+                                                border: "1px solid #ddd6fe",
+                                                whiteSpace: "nowrap",
+                                              }}
+                                            >
+                                              Placeholder
+                                            </span>
+                                            {extractPlaceholderPeriodSuffix(sib) && (
+                                              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 500, whiteSpace: "nowrap" }}>
+                                                {extractPlaceholderPeriodSuffix(sib)}
+                                              </span>
+                                            )}
+                                          </div>
                                         ) : (
                                           <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
                                             {sibTitle}

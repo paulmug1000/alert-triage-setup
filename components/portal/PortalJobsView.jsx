@@ -161,6 +161,7 @@ export default function PortalJobsView({
   const [retainerSubFilter, setRetainerSubFilter] = useState("all"); // 'all' | 'fixed' | 'variable' | 'no_end_date' | 'ending_soon' | 'no_renewal' | 'needs_attention'
   const [sendDatesTarget, setSendDatesTarget] = useState(null);
   const [splitPanelOpen, setSplitPanelOpen] = useState(false);
+  const [splitScope, setSplitScope] = useState("single_month");
   const [splitMonth, setSplitMonth] = useState("");
   const [splitNewAmount, setSplitNewAmount] = useState("");
   const [splitSaving, setSplitSaving] = useState(false);
@@ -2621,6 +2622,7 @@ export default function PortalJobsView({
     setVarItemMonthFilter("all");
     setShowVarMonthlyForecasts(false);
     setSplitPanelOpen(false);
+    setSplitScope("single_month");
     setSplitMonth("");
     setSplitNewAmount("");
     setSplitError("");
@@ -2678,6 +2680,7 @@ export default function PortalJobsView({
     setBulkMoveTargetJobKey("");
     setBulkMoveSearch("");
     setSplitPanelOpen(false);
+    setSplitScope("single_month");
     setSplitMonth("");
     setSplitNewAmount("");
     setSplitError("");
@@ -3186,42 +3189,60 @@ export default function PortalJobsView({
       return;
     }
     const parsedAmt = parseMoney(splitNewAmount, thousandsSeparator);
-    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
-      setSplitError("Please enter a valid positive monthly revenue amount.");
+    const isSingleMonth = splitScope === "single_month";
+    if (!Number.isFinite(parsedAmt) || (isSingleMonth ? parsedAmt < 0 : parsedAmt <= 0)) {
+      setSplitError(
+        isSingleMonth
+          ? "Please enter a valid non-negative fee amount (£0.00 to pause this month)."
+          : "Please enter a valid positive monthly revenue amount."
+      );
       return;
     }
 
     setSplitSaving(true);
     setSplitError("");
     try {
+      const requestBody = isSingleMonth
+        ? {
+            action: "update_fixed_retainer_period_revenue",
+            clientId,
+            clientName,
+            rowNumber: editingJob.rowNumber,
+            ...(editingJob.jobUuid ? { jobUuid: editingJob.jobUuid } : {}),
+            ...(editingJob.retainerSeriesId ? { retainerSeriesId: editingJob.retainerSeriesId } : {}),
+            periodYm: rawMonth,
+            newPeriodRevenue: parsedAmt,
+          }
+        : {
+            action: "change_retainer_monthly_amount",
+            clientId,
+            clientName,
+            client: editingJob.client || "",
+            jobName: editingJob.jobName || "",
+            rowNumber: editingJob.rowNumber,
+            code: editingJob.projectCode || "",
+            ...(editingJob.jobUuid ? { jobUuid: editingJob.jobUuid } : {}),
+            ...(editingJob.retainerSeriesId ? { retainerSeriesId: editingJob.retainerSeriesId } : {}),
+            changeMonth,
+            changeYear,
+            newMonthlyAmount: parsedAmt,
+            ...(canManageAdvanced && isCrmModalUnlocked
+              ? { crmOverride: true, ...(crmUnlockNote ? { crmOverrideNote: crmUnlockNote } : {}) }
+              : {}),
+          };
       const res = await fetch("/api/portal/save-job", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "change_retainer_monthly_amount",
-          clientId,
-          clientName,
-          client: editingJob.client || "",
-          jobName: editingJob.jobName || "",
-          rowNumber: editingJob.rowNumber,
-          code: editingJob.projectCode || "",
-          ...(editingJob.jobUuid ? { jobUuid: editingJob.jobUuid } : {}),
-          ...(editingJob.retainerSeriesId ? { retainerSeriesId: editingJob.retainerSeriesId } : {}),
-          changeMonth,
-          changeYear,
-          newMonthlyAmount: parsedAmt,
-          ...(canManageAdvanced && isCrmModalUnlocked
-            ? { crmOverride: true, ...(crmUnlockNote ? { crmOverrideNote: crmUnlockNote } : {}) }
-            : {}),
-        }),
+        body: JSON.stringify(requestBody),
       });
       const resData = await res.json().catch(() => ({}));
       if (!res.ok || !resData?.success) {
-        const rawErr = resData?.error || "Failed to split retainer.";
+        const rawErr = resData?.error || (isSingleMonth ? "Failed to update month fee." : "Failed to split retainer.");
         setSplitError(isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
         return;
       }
       setSplitPanelOpen(false);
+      setSplitScope("single_month");
       setSplitMonth("");
       setSplitNewAmount("");
       setEditingJob(null);
@@ -7228,6 +7249,7 @@ export default function PortalJobsView({
           setSplitMonth,
           setSplitNewAmount,
           setSplitPanelOpen,
+          setSplitScope,
           setVarItemMonthFilter,
           setViewingExpenseDetails,
           setViewingInvoiceDetails,
@@ -7242,6 +7264,7 @@ export default function PortalJobsView({
           splitNewAmount,
           splitPanelOpen,
           splitSaving,
+          splitScope,
           standardChargeOutRate,
           surface,
           syncEditingJobBaselineRef,

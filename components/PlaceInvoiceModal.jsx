@@ -6,6 +6,8 @@ import { useModalEscape } from "../hooks/useModalEscape";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import { extractSplitMonths } from "../services/splitHelper";
 import { isPlaceholderInvoice, isDraftInvoice, isVariableRetainerRow, evaluateInvoicePlacementDateMismatch } from "../utils/helpers";
+import { toAssignmentMonthKey } from "../utils/jobItemsHelpers";
+import { resolveFixedRetainerPlacementPeriod } from "../utils/retainerPlacementPromptHelpers";
 
 const parseMoney = (v) => {
   const n = parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
@@ -220,6 +222,11 @@ export default function PlaceInvoiceModal({
     return Boolean(isRetainer || isVarRetainer || typeStr.includes("retainer"));
   }, [isRetainer, isVarRetainer, job]);
 
+  const isFixedRetainer = useMemo(
+    () => Boolean(effectiveIsRetainer && !isVarRetainer),
+    [effectiveIsRetainer, isVarRetainer]
+  );
+
   const extRevLink = job?.externalSheetLinks?.revenue || job?.rows?.[0]?.externalSheetLinks?.revenue || null;
   const hasExtRevLink = Boolean(extRevLink?.spreadsheetId);
 
@@ -239,6 +246,7 @@ export default function PlaceInvoiceModal({
   const [rechargedUpdateMode, setRechargedUpdateMode] = useState("increase_recharged");
   const [remainingExcessChoice, setRemainingExcessChoice] = useState("increase_revenue");
   const [varRetRevenueChoice, setVarRetRevenueChoice] = useState("update_to_invoiced");
+  const [fixedRetRevenueChoice, setFixedRetRevenueChoice] = useState("this_month_only");
   const [creditRevenueChoice, setCreditRevenueChoice] = useState("reduce_revenue");
   const [confirmDateMismatch, setConfirmDateMismatch] = useState(false);
   const [updateClientName, setUpdateClientName] = useState(hasClientMismatch);
@@ -255,6 +263,7 @@ export default function PlaceInvoiceModal({
     rechMode,
     remChoice,
     varChoice,
+    fixedChoice,
     credChoice,
     dateMismatch,
     updClient,
@@ -280,6 +289,7 @@ export default function PlaceInvoiceModal({
       rechargedUpdateMode: rechMode,
       remainingExcessChoice: remChoice,
       varRetRevenueChoice: varChoice,
+      fixedRetRevenueChoice: fixedChoice,
       creditRevenueChoice: credChoice,
       confirmDateMismatch: Boolean(dateMismatch),
       updateClientName: Boolean(updClient),
@@ -329,6 +339,7 @@ export default function PlaceInvoiceModal({
     setRechargedUpdateMode("increase_recharged");
     setRemainingExcessChoice("increase_revenue");
     setVarRetRevenueChoice("update_to_invoiced");
+    setFixedRetRevenueChoice("this_month_only");
     setCreditRevenueChoice("reduce_revenue");
     setConfirmDateMismatch(false);
     setUpdateClientName(hasClientMismatch);
@@ -343,6 +354,7 @@ export default function PlaceInvoiceModal({
       "increase_recharged",
       "increase_revenue",
       "update_to_invoiced",
+      "this_month_only",
       "reduce_revenue",
       false,
       hasClientMismatch,
@@ -361,6 +373,7 @@ export default function PlaceInvoiceModal({
         rechargedUpdateMode,
         remainingExcessChoice,
         varRetRevenueChoice,
+        fixedRetRevenueChoice,
         creditRevenueChoice,
         confirmDateMismatch,
         updateClientName,
@@ -368,6 +381,25 @@ export default function PlaceInvoiceModal({
         newJobName
       ) !== baselineRef.current,
   });
+
+  const fixedTargetPeriod = useMemo(
+    () =>
+      isFixedRetainer && job && invoiceList.length > 0
+        ? resolveFixedRetainerPlacementPeriod({
+            job,
+            itemType: "invoice",
+            targetRowNum,
+            targetSlotNum,
+            replacePlaceholderSlot: slot,
+            itemMonthKeys: invoiceList
+              .map((inv) => toAssignmentMonthKey(inv?.sentDate || inv?.sendDate))
+              .filter(Boolean),
+            monthLabelHint: monthLabel || slotLabel,
+            thousandsSeparator,
+          })
+        : null,
+    [isFixedRetainer, job, targetRowNum, targetSlotNum, slot, invoiceList, monthLabel, slotLabel, thousandsSeparator]
+  );
 
   if (!isOpen || !job || invoiceList.length === 0) return null;
 
@@ -411,7 +443,9 @@ export default function PlaceInvoiceModal({
   const totalNonAutoRechgd = round2(otherNonAutoRechgd + ofWhichNum);
   const rechargedNeedsIncrease = ofWhichNum > 0.005 && totalNonAutoRechgd > jobRecharged + 0.01;
   const deltaRech = round2(totalNonAutoRechgd - jobRecharged);
+
   const canReclassifyFee =
+    !isFixedRetainer &&
     rechargedNeedsIncrease &&
     deltaRech > 0.005 &&
     jobFeeRevenue >= deltaRech &&
@@ -448,11 +482,35 @@ export default function PlaceInvoiceModal({
   );
   const varRetFeeDelta = round2(projectedFeeTotal - effectiveJobFee);
 
+  const expectedPeriodFee =
+    fixedTargetPeriod && !fixedTargetPeriod.spansMultiplePeriods
+      ? fixedTargetPeriod.expectedPeriodAmount
+      : jobFeeRevenue;
+  const projectedPeriodFee =
+    fixedTargetPeriod && !fixedTargetPeriod.spansMultiplePeriods
+      ? round2(fixedTargetPeriod.existingCommittedAmount + incomingFeeTotal)
+      : incomingFeeTotal;
+  const fixedRetFeeDelta = round2(projectedPeriodFee - expectedPeriodFee);
+  const impliedMonthlyRate =
+    fixedTargetPeriod && !fixedTargetPeriod.spansMultiplePeriods
+      ? round2(projectedPeriodFee / Math.max(1, fixedTargetPeriod.intervalMonths || 1))
+      : projectedPeriodFee;
+  const showFixedRetRevenuePrompt = Boolean(
+    isFixedRetainer &&
+    !isCreditNote &&
+    fixedTargetPeriod &&
+    !fixedTargetPeriod.spansMultiplePeriods &&
+    projectedPeriodFee > 0.005 &&
+    Math.abs(fixedRetFeeDelta) > 0.01
+  );
+
   const hasInitialExcessWithoutRecharged =
+    !isFixedRetainer &&
     !showVarRetRevenuePrompt &&
     !isCreditNote &&
     ofWhichNum <= 0.005 && jobBillable > 0 && projectedTotalInvoiced > jobBillable + 0.01;
   const hasRemainingExcessWithRecharged =
+    !isFixedRetainer &&
     !showVarRetRevenuePrompt &&
     !isCreditNote &&
     ofWhichNum > 0.005 && jobBillable > 0 && projectedTotalInvoiced > effectiveBillable + 0.01;
@@ -483,11 +541,14 @@ export default function PlaceInvoiceModal({
     setValidationError("");
   };
 
-  const handleSelectTreatExcessAsRecharged = () => {
+  const handleSelectTreatExcessAsRecharged = (customExcess = null) => {
     if (isMulti) return;
     const primaryInv = invoiceList[0];
     const primaryAmt = round2(parseMoney(primaryInv?.amount));
-    const excess = Math.min(Math.max(0, initialExcessOverBillable), primaryAmt);
+    const baseExcess = customExcess !== null && Number.isFinite(Number(customExcess))
+      ? Number(customExcess)
+      : initialExcessOverBillable;
+    const excess = Math.min(Math.max(0, round2(baseExcess)), primaryAmt);
     setExcessChoice("treat_as_recharged");
     updateInvState(primaryInv, 0, (cur) => ({
       ...cur,
@@ -564,7 +625,9 @@ export default function PlaceInvoiceModal({
       newJobRecharged = totalNonAutoRechgd;
     }
 
-    if (showVarRetRevenuePrompt) {
+    if (showFixedRetRevenuePrompt) {
+      keepJobRevenue = true;
+    } else if (showVarRetRevenuePrompt) {
       if (varRetRevenueChoice === "update_to_invoiced") {
         updateJobRevenue = true;
         newJobRevenue = round2(projectedFeeTotal + effectiveJobRecharged);
@@ -631,6 +694,24 @@ export default function PlaceInvoiceModal({
       newJobRevenue,
       keepJobRevenue,
       unlinkExternalRevenue,
+      ...(showFixedRetRevenuePrompt && fixedTargetPeriod
+        ? {
+            retainerFeeMode: fixedRetRevenueChoice,
+            ...(fixedRetRevenueChoice === "from_month_onward" &&
+            !stageOnly &&
+            !pipelinePromotion &&
+            fixedTargetPeriod.periodYm &&
+            impliedMonthlyRate > 0.005
+              ? {
+                  newRetainerMonthlyFee: impliedMonthlyRate,
+                  retainerPeriodIndex: fixedTargetPeriod.periodIndex,
+                  retainerRowOffset: fixedTargetPeriod.rowOffset,
+                  retainerPeriodYm: fixedTargetPeriod.periodYm,
+                  retainerPeriodId: fixedTargetPeriod.retainerPeriodId || null,
+                }
+              : {}),
+          }
+        : {}),
       updateClientName: Boolean(hasClientMismatch && updateClientName),
       newClientName: hasClientMismatch && updateClientName ? invoiceClientName : undefined,
       updateJobName: Boolean(allowJobNameEdit && updateJobName && String(newJobName || "").trim()),
@@ -1274,17 +1355,17 @@ export default function PlaceInvoiceModal({
                 </span>
               </label>
 
-              {!isMulti && ofWhichNum <= 0.005 && initialExcessOverBillable > 0.01 && initialExcessOverBillable <= invoiceAmount + 0.01 && (
+              {!isMulti && ofWhichNum <= 0.005 && varRetFeeDelta > 0.01 && varRetFeeDelta <= invoiceAmount + 0.01 && (
                 <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer", color: "#0f172a" }}>
                   <input
                     type="radio"
                     name="place_inv_var_ret_rev"
                     checked={false}
-                    onChange={handleSelectTreatExcessAsRecharged}
+                    onChange={() => handleSelectTreatExcessAsRecharged(varRetFeeDelta)}
                     style={{ marginTop: "2px", accentColor: "#2563eb" }}
                   />
                   <span>
-                    Treat <strong>{fmtGBP(initialExcessOverBillable)}</strong> excess as recharged expenses
+                    Treat <strong>{fmtGBP(varRetFeeDelta)}</strong> excess as recharged expenses
                   </span>
                 </label>
               )}
@@ -1302,6 +1383,74 @@ export default function PlaceInvoiceModal({
                   {hasExtRevLink ? " (keeps external sync active)" : ""}
                 </span>
               </label>
+            </div>
+          </div>
+        )}
+
+        {/* Fixed retainer period fee difference prompt */}
+        {showFixedRetRevenuePrompt && fixedTargetPeriod && (
+          <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "12px 14px", marginBottom: "14px", fontSize: "12.5px" }}>
+            <div style={{ fontWeight: "700", color: "#1e3a8a", marginBottom: "6px" }}>
+              {`Retainer fee differs from ${fixedTargetPeriod.periodLabel} expected amount`}
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "3px", color: "#475569" }}>
+              <span>{`Expected ${fixedTargetPeriod.periodLabel} fee:`}</span>
+              <strong style={{ color: "#0f172a" }}>{fmtGBP(expectedPeriodFee)}</strong>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px", color: "#1d4ed8" }}>
+              <span>Invoiced fee total:</span>
+              <strong>
+                {fmtGBP(projectedPeriodFee)} ({fixedRetFeeDelta >= 0 ? `+${fmtGBP(fixedRetFeeDelta)}` : fmtGBP(fixedRetFeeDelta)})
+              </strong>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer", color: "#0f172a" }}>
+                <input
+                  type="radio"
+                  name="place_inv_fixed_ret_rev"
+                  checked={fixedRetRevenueChoice === "this_month_only"}
+                  onChange={() => setFixedRetRevenueChoice("this_month_only")}
+                  style={{ marginTop: "2px", accentColor: "#2563eb" }}
+                />
+                <span>
+                  {`Record ${fmtGBP(projectedPeriodFee)} for ${fixedTargetPeriod.periodLabel} only (keep ongoing monthly fee at ${fmtGBP(jobFeeRevenue)}/mo)`}
+                </span>
+              </label>
+
+              {!stageOnly &&
+                !pipelinePromotion &&
+                fixedTargetPeriod.periodYm &&
+                impliedMonthlyRate > 0.005 &&
+                Math.abs(impliedMonthlyRate - jobFeeRevenue) > 0.01 && (
+                  <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer", color: "#0f172a" }}>
+                    <input
+                      type="radio"
+                      name="place_inv_fixed_ret_rev"
+                      checked={fixedRetRevenueChoice === "from_month_onward"}
+                      onChange={() => setFixedRetRevenueChoice("from_month_onward")}
+                      style={{ marginTop: "2px", accentColor: "#2563eb" }}
+                    />
+                    <span>
+                      {`Update ongoing monthly retainer fee to ${fmtGBP(impliedMonthlyRate)}/mo from ${fixedTargetPeriod.periodLabel} onward`}
+                    </span>
+                  </label>
+                )}
+
+              {!isMulti && ofWhichNum <= 0.005 && fixedRetFeeDelta > 0.01 && fixedRetFeeDelta <= invoiceAmount + 0.01 && (
+                <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer", color: "#0f172a" }}>
+                  <input
+                    type="radio"
+                    name="place_inv_fixed_ret_rev"
+                    checked={false}
+                    onChange={() => handleSelectTreatExcessAsRecharged(fixedRetFeeDelta)}
+                    style={{ marginTop: "2px", accentColor: "#2563eb" }}
+                  />
+                  <span>
+                    Treat <strong>{fmtGBP(fixedRetFeeDelta)}</strong> excess as recharged expenses
+                  </span>
+                </label>
+              )}
             </div>
           </div>
         )}

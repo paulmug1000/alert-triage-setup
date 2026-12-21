@@ -1140,6 +1140,7 @@ export function computeTaxPotAdequacySummary({
             const periodYms = enumerateYmRange_(startYm, endYm);
             const breakdownLines = [];
             let breakdownNote = "";
+            let rawAccruedTotal = null;
             if (monthlyMap && periodYms.some((ym) => Object.prototype.hasOwnProperty.call(monthlyMap, ym))) {
               let sumMonthly = 0;
               for (const ym of periodYms) {
@@ -1156,6 +1157,7 @@ export function computeTaxPotAdequacySummary({
               sumMonthly = round2(sumMonthly);
               if (Math.abs(sumMonthly - itemAmt) > 0.01) {
                 if (itemAmt <= 0.005 && isCorpTax) {
+                  if (sumMonthly < -0.005) rawAccruedTotal = sumMonthly;
                   breakdownNote = "Full-year corporation tax liability for this period is zero.";
                 } else {
                   breakdownLines.push({
@@ -1185,6 +1187,7 @@ export function computeTaxPotAdequacySummary({
               totalBillAmount: itemAmt,
               basisLabel: "Completed period (not yet due)",
               breakdownLines,
+              ...(rawAccruedTotal !== null ? { rawAccruedTotal } : {}),
               ...(breakdownNote ? { breakdownNote } : {}),
             });
           }
@@ -1198,6 +1201,7 @@ export function computeTaxPotAdequacySummary({
         let basisLabel = `Accrued to ${asOfLabel}`;
         const breakdownLines = [];
         let breakdownNote = "";
+        let rawAccruedTotal = null;
         if (monthlyMap && elapsedYms.some((ym) => Object.prototype.hasOwnProperty.call(monthlyMap, ym))) {
           let rawAcc = 0;
           for (const ym of elapsedYms) {
@@ -1214,6 +1218,7 @@ export function computeTaxPotAdequacySummary({
           rawAcc = round2(rawAcc);
           itemAmt = round2(Math.max(0, rawAcc));
           if (rawAcc < -0.005) {
+            rawAccruedTotal = rawAcc;
             breakdownNote = "Cumulative monthly accruals are net negative, so zero is required in the tax savings account.";
           } else if (itemAmt <= 0.005 && isCorpTax) {
             breakdownNote = "No corporation tax liability accrued to date for this period.";
@@ -1255,6 +1260,7 @@ export function computeTaxPotAdequacySummary({
             totalBillAmount: Number.isFinite(Number(bill.modelledAmount)) ? round2(Math.max(0, Number(bill.modelledAmount))) : null,
             basisLabel,
             breakdownLines,
+            ...(rawAccruedTotal !== null ? { rawAccruedTotal } : {}),
             ...(breakdownNote ? { breakdownNote } : {}),
           });
         }
@@ -1289,7 +1295,7 @@ export function computeTaxPotAdequacySummary({
         : "shortfall";
 
   return {
-    adequacySchemaVersion: 2,
+    adequacySchemaVersion: 3,
     asOfYm: effectiveAsOfYm,
     taxReserveCash: effectiveReserve,
     closingTaxReserveCash: cleanReserve,

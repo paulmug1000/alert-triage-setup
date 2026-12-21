@@ -2298,6 +2298,15 @@ export default function PortalPage({
   const hasTaxes = payload
     ? Boolean(payload.clientInfo?.hasTaxes ?? payload.hasTaxes)
     : false;
+  const hasNBToFindMenu = payload
+    ? Boolean(
+        payload.clientInfo?.hasNBToFindMenu ??
+          payload.hasNBToFindMenu ??
+          payload.clientInfo?.hasNBToFind ??
+          payload.hasNBToFind ??
+          false
+      )
+    : false;
   const parsePortalFlag = (val, fallback = false) => {
     if (val === undefined || val === null || val === "") return fallback;
     if (typeof val === "boolean") return val;
@@ -2353,11 +2362,12 @@ export default function PortalPage({
       hasBudget,
       hasLeadSourceAnalysis,
       hasCommissions,
+      hasNBToFindMenu,
       isPassThroughMode,
       isSeniorRestricted,
       isReadOnly,
     }),
-    [hasCash, hasBudget, hasLeadSourceAnalysis, hasCommissions, isPassThroughMode, isSeniorRestricted, isReadOnly]
+    [hasCash, hasBudget, hasLeadSourceAnalysis, hasCommissions, hasNBToFindMenu, isPassThroughMode, isSeniorRestricted, isReadOnly]
   );
 
   const [cachedCurrencySymbol, setCachedCurrencySymbol] = useState(null);
@@ -2472,6 +2482,13 @@ export default function PortalPage({
       fallbackViewToMonth();
     }
   }, [payload, hasCommissions, activeView, fallbackViewToMonth]);
+
+  // Guard New business to find view when hidden (unused: manual mode with all zeros)
+  useEffect(() => {
+    if (payload && !hasNBToFindMenu && activeView === "nbtofind") {
+      fallbackViewToMonth();
+    }
+  }, [payload, hasNBToFindMenu, activeView, fallbackViewToMonth]);
 
   // Redirect legacy ?view=dividends links into Salaries (expanded & scrolled to Dividends)
   useEffect(() => {
@@ -2708,6 +2725,7 @@ export default function PortalPage({
         hasTaxes={hasTaxes}
         hasLeadSourceAnalysis={hasLeadSourceAnalysis}
         hasCommissions={hasCommissions}
+        hasNBToFindMenu={hasNBToFindMenu}
         isPassThroughMode={isPassThroughMode}
         setupStatus={setupStatus}
         onPreviewSetup={isAdminOrManager ? () => setIsPreviewSetup(true) : null}
@@ -3257,7 +3275,7 @@ export default function PortalPage({
                 />
               )}
 
-              {activeView === "nbtofind" && (
+              {activeView === "nbtofind" && hasNBToFindMenu && (
                 <PortalNBToFindView
                   key={selectedClient?.clientId || "nbtofind"}
                   clientName={selectedClient?.clientName || "Client"}

@@ -326,6 +326,7 @@ function detectHasNBToFindFromGrids({
   year0Disp = [],
   year0Math = [],
   thousandsSeparator = ",",
+  includeYear0 = true,
 }) {
   let nbRowIdx = 5;
   if (!isNBToFindLabel(dashDisp[5]?.[0])) {
@@ -345,10 +346,12 @@ function detectHasNBToFindFromGrids({
     return false;
   };
 
-  for (let c = 0; c <= 11; c++) {
-    if (cellHasNonZero(year0Math, year0Disp, nbRowIdx, c)) return true;
+  if (includeYear0) {
+    for (let c = 0; c <= 11; c++) {
+      if (cellHasNonZero(year0Math, year0Disp, nbRowIdx, c)) return true;
+    }
+    if (cellHasNonZero(year0Math, year0Disp, nbRowIdx, 13)) return true;
   }
-  if (cellHasNonZero(year0Math, year0Disp, nbRowIdx, 13)) return true;
 
   for (const [startC, endC] of getDashboardMonthColRanges_(dashDisp)) {
     for (let c = startC; c <= endC; c++) {
@@ -433,6 +436,18 @@ export function buildPortalPayloadFromGrids({
     year0Math,
     thousandsSeparator,
   });
+  const hasNBToFindDashOnly = detectHasNBToFindFromGrids({
+    dashDisp,
+    dashMath,
+    year0Disp,
+    year0Math,
+    thousandsSeparator,
+    includeYear0: false,
+  });
+  const hasNBToFindMenu =
+    typeof featureFlags?.hasNBToFindMenu === "boolean"
+      ? featureFlags.hasNBToFindMenu
+      : hasNBToFindDashOnly;
   const numRows = showExtraRows ? 34 : 32;
 
   const zeroCcy = `${currencySymbol}0`;
@@ -705,6 +720,7 @@ export function buildPortalPayloadFromGrids({
     commissionsEnabled,
     showExpansionBreakdowns,
     hasNBToFind,
+    hasNBToFindMenu,
     mode,
     directCostsMode,
     isJobCosting,
@@ -728,6 +744,7 @@ export function buildPortalPayloadFromGrids({
       commissionsEnabled,
       showExpansionBreakdowns,
       hasNBToFind,
+      hasNBToFindMenu,
       mode,
       directCostsMode,
       isJobCosting,
@@ -820,6 +837,18 @@ export function buildPortalPerformanceFromGrids({
     year0Math,
     thousandsSeparator,
   });
+  const hasNBToFindDashOnly = detectHasNBToFindFromGrids({
+    dashDisp,
+    dashMath,
+    year0Disp,
+    year0Math,
+    thousandsSeparator,
+    includeYear0: false,
+  });
+  const hasNBToFindMenu =
+    typeof featureFlags?.hasNBToFindMenu === "boolean"
+      ? featureFlags.hasNBToFindMenu
+      : hasNBToFindDashOnly;
   const numRows = showExtraRows ? 34 : 32;
 
   const thresholds = thresholdsRaw.slice(0, 18).map((v) => {
@@ -1229,6 +1258,23 @@ export async function fetchAndBuildPortalHomeAndPerformance(
         })
       : null;
 
+    let gridNbFeatureFlags = featureFlags;
+    if (!builtFromSeries && sbCtx?.clientId && isSupabaseConfigured()) {
+      try {
+        const sb = getSupabaseAdmin();
+        if (sb) {
+          const { data: nbMetaRow } = await sb
+            .from("pulse_nb_to_find")
+            .select("use_targets")
+            .eq("client_id", sbCtx.clientId)
+            .maybeSingle();
+          if (String(nbMetaRow?.use_targets || "").trim().toLowerCase() === "yes") {
+            gridNbFeatureFlags = { ...featureFlags, hasNBToFindMenu: true };
+          }
+        }
+      } catch { }
+    }
+
     const payload =
       builtFromSeries?.payload ||
       buildPortalPayloadFromGrids({
@@ -1238,7 +1284,7 @@ export async function fetchAndBuildPortalHomeAndPerformance(
         year0Disp,
         year0Math,
         thresholdsRaw,
-        featureFlags,
+        featureFlags: gridNbFeatureFlags,
         clientName,
       });
 
@@ -1443,7 +1489,11 @@ export async function getCachedPortalHomeAndPerformance(rawOrWrappedClientSheetI
   }
 
   return {
-    payload: payload?._horizonV === 2 ? payload : null,
+    payload:
+      payload?._horizonV === 2 &&
+      (payload.hasNBToFindMenu !== undefined || payload.clientInfo?.hasNBToFindMenu !== undefined)
+        ? payload
+        : null,
     performanceData: performanceData?._horizonV === 2 ? performanceData : null,
   };
 }

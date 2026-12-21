@@ -5,7 +5,7 @@
  * - Strictly plain-English business-owner language.
  * - ZERO internal spreadsheet, tab, or cell coordinate terms anywhere in this file.
  * - Respects client feature flags (`hasCash`, `hasBudget`, `hasLeadSourceAnalysis`,
- *   `hasCommissions`, `isPassThroughMode`) and `isSeniorRestricted` permissions.
+ *   `hasCommissions`, `hasNBToFindMenu`, `isPassThroughMode`) and `isSeniorRestricted` permissions.
  */
 
 export const PORTAL_HELP_CATEGORIES = [
@@ -301,6 +301,7 @@ export const PORTAL_HELP_ARTICLES = [
     summary: "Understanding the revenue/income gap between secured work and your monthly targets.",
     screens: ["nbtofind"],
     targetView: "nbtofind",
+    requires: "hasNBToFindMenu",
     keywords: ["new business", "nb to find", "target", "gap", "sales"],
     sections: [
       {

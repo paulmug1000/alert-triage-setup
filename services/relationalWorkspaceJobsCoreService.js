@@ -4337,6 +4337,9 @@ export async function updateExpenseSlotDirect({
   jobClient = "",
   jobName = "",
   jobBudget = undefined,
+  updateJobBudget = false,
+  newJobBudget = undefined,
+  keepJobBudget = false,
   fromTriage = false,
   masterSheetId = "",
 }) {
@@ -4532,27 +4535,35 @@ export async function updateExpenseSlotDirect({
       }
 
       let varRetAutoBumpedDc = null;
-      if (effectiveTab === "Confirmed" && !deleteSlot && !isExpPlaceholder && isVariableRetainerRow(valuesGrid[1])) {
-        let realBillsTotal = 0;
-        for (const rn of group.allRowNums) {
-          const rArr = valuesGrid[rn - 1] || [];
-          for (const bCol of [75, 82, 89]) {
-            const dStr = String(rArr[bCol] ?? "").trim();
-            const aNum = parseFloat(String(rArr[bCol + 1] ?? "").replace(/[£$€,\s]/g, "")) || 0;
-            const stStr = String(rArr[bCol + 5] ?? "").trim().toLowerCase();
-            const idStr = String(rArr[bCol + 6] ?? "").trim();
-            if (aNum > 0 && ((!isPlaceholderExpense(idStr, dStr, stStr)) || stStr === "paid" || stStr === "received")) {
-              realBillsTotal += aNum;
+      if (effectiveTab === "Confirmed" && !deleteSlot && !isExpPlaceholder) {
+        const isJC = isJobCostingStyle({ headers: headerRow });
+        const dcCol = isJC ? 10 : 33;
+        const existingF = String(formulasGrid[1]?.[dcCol] ?? "").trim();
+        const isVarRet = isVariableRetainerRow(valuesGrid[1]);
+        if (updateJobBudget && newJobBudget !== undefined && (!isJC || !existingF.startsWith("="))) {
+          const parsedNewBudget = Math.max(0, Math.round((parseFloat(String(newJobBudget).replace(/[£$€,\s]/g, "")) || 0) * 100) / 100);
+          if (!existingF.startsWith("=")) {
+            varRetAutoBumpedDc = parsedNewBudget;
+            writeCell(1, dcCol, varRetAutoBumpedDc);
+            if (isJC) valuesGrid[1][33] = varRetAutoBumpedDc;
+          }
+        } else if (!keepJobBudget && isVarRet) {
+          let realBillsTotal = 0;
+          for (const rn of group.allRowNums) {
+            const rArr = valuesGrid[rn - 1] || [];
+            for (const bCol of [75, 82, 89]) {
+              const dStr = String(rArr[bCol] ?? "").trim();
+              const aNum = parseFloat(String(rArr[bCol + 1] ?? "").replace(/[£$€,\s]/g, "")) || 0;
+              const stStr = String(rArr[bCol + 5] ?? "").trim().toLowerCase();
+              const idStr = String(rArr[bCol + 6] ?? "").trim();
+              if (aNum > 0 && ((!isPlaceholderExpense(idStr, dStr, stStr)) || stStr === "paid" || stStr === "received")) {
+                realBillsTotal += aNum;
+              }
             }
           }
-        }
-        realBillsTotal = Math.round(realBillsTotal * 100) / 100;
-        const curDC = parseFloat(String(valuesGrid[1]?.[33] ?? "").replace(/[£$€,\s]/g, "")) || 0;
-        if (realBillsTotal > curDC + 0.01) {
-          const isJC = isJobCostingStyle({ headers: headerRow });
-          const dcCol = isJC ? 10 : 33;
-          const existingF = String(formulasGrid[1]?.[dcCol] ?? "").trim();
-          if (!existingF.startsWith("=")) {
+          realBillsTotal = Math.round(realBillsTotal * 100) / 100;
+          const curDC = parseFloat(String(valuesGrid[1]?.[33] ?? "").replace(/[£$€,\s]/g, "")) || 0;
+          if (realBillsTotal > curDC + 0.01 && !existingF.startsWith("=")) {
             varRetAutoBumpedDc = realBillsTotal;
             writeCell(1, dcCol, varRetAutoBumpedDc);
             if (isJC) valuesGrid[1][33] = varRetAutoBumpedDc;

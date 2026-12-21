@@ -80,6 +80,8 @@ import {
   isJobCostingStyle,
   parseStalePushDays,
   resolveDirectCostPlaceholderVat,
+  resolveFixedRetainerPeriodTargetDirectCosts,
+  inferRetainerDirectCostVatOverride,
 } from "../../utils/helpers.js";
 import {
   sumRealReceivedJobExpenses,
@@ -747,12 +749,28 @@ export function auditAllOutgoingsGapsOnRepo(
                 if (diffM > 0) rowInterval = diffM;
               }
             }
-            const baseRowTarget =
+            const periodRec = periodByOffset.get(off) || null;
+            const hasActivePeriodInv =
               off === 0
-                ? rawBudget
-                : (periodInv && parseMoneyLocal_(periodInv.amount) > 0 ? rawBudget : 0);
-            const periodTargetCost = baseRowTarget > 0 ? round2_(baseRowTarget * rowInterval) : 0;
+                ? true
+                : Boolean(periodInv && parseMoneyLocal_(periodInv.amount) > 0);
+            const periodTarget = resolveFixedRetainerPeriodTargetDirectCosts({
+              baseMonthlyDirectCosts: rawBudget,
+              rowInterval,
+              hasActivePeriodInvoice: hasActivePeriodInv,
+              period: periodRec,
+              jobExtraFields: job?.extra_fields,
+              periodIndex: periodRec ? Number(periodRec.period_index) : (off >= 1 ? off - 1 : 0),
+              rowOffset: off,
+              periodYm: periodRec?.period_ym || "",
+            });
+            const periodTargetCost = periodTarget.targetDirectCosts;
             const gapNeeded = hasDates ? periodTargetCost - realFilled : 0;
+            const periodNonAutos = slotExps.filter((e) => !classifyExpenseEntityTier(e).isAuto);
+            const inferredVat = inferRetainerDirectCostVatOverride({
+              periodExpenses: periodNonAutos,
+              allJobExpenses: exps,
+            });
             const startYm = hasDates ? startDate.getFullYear() * 12 + startDate.getMonth() : -1;
             const sendYm = parsedInvSend ? parsedInvSend.getFullYear() * 12 + parsedInvSend.getMonth() : -1;
             let invDateSource =
@@ -802,11 +820,17 @@ export function auditAllOutgoingsGapsOnRepo(
                 const daysMissing = existingAuto && (Number.isNaN(curDays) || curDays === 0);
                 if (existingAuto) {
                   nextManualIds.add(existingAuto.id);
-                  if (Math.abs(parseMoneyLocal_(existingAuto.amount) - amt) > 0.01 || dateChanged || daysMissing) {
+                  const shouldSyncVat = Boolean(
+                    periodNonAutos.length > 0 &&
+                    (inferredVat === "No" || inferredVat === "Yes") &&
+                    existingAuto.vat_applicable !== inferredVat
+                  );
+                  if (Math.abs(parseMoneyLocal_(existingAuto.amount) - amt) > 0.01 || dateChanged || daysMissing || shouldSyncVat) {
                     existingAuto.amount = amt;
                     clearExpenseAmountFormulas_(existingAuto);
                     if (dateChanged) existingAuto.received_date = formatShortDateLocal_(dateToWrite);
                     if (daysMissing) existingAuto.days_to_pay = 30;
+                    if (shouldSyncVat) existingAuto.vat_applicable = inferredVat;
                     repo.syncExpenseRawCells(existingAuto);
                     repo.upsertExpense(existingAuto);
                     rowUpdated = true;
@@ -830,6 +854,7 @@ export function auditAllOutgoingsGapsOnRepo(
                     slotIndex: freeSlot,
                     slotOrder: off * 3 + freeSlot,
                     retainerPeriodId: periodByOffset.get(off)?.id || null,
+                    vatApplicable: inferredVat || null,
                   });
                   nextManualIds.add(created.id);
                   repo.syncExpenseRawCells(created);

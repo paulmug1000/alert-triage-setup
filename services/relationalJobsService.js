@@ -48,6 +48,8 @@ import {
   formatLikelihood,
   isActiveClientRow,
   isJobCostingStyle,
+  normalizePeriodDirectCostOverridesMap,
+  normalizePeriodRevenueOverridesMap,
   isNoEndDateSentinel,
   isPlaceholderInvoice,
   isPlaceholderExpense,
@@ -89,7 +91,7 @@ export function extractJobAddedMeta(relJob) {
 export function mergePreservedGridExtraFields(matchedExtra, nextExtra) {
   const base = nextExtra && typeof nextExtra === "object" ? { ...nextExtra } : {};
   if (!matchedExtra || typeof matchedExtra !== "object") return base;
-  for (const key of ["_externalLinks", "_addedMeta", "_formulaOverrides", "_commissionCrmSkip", "_matchContractorToBills"]) {
+  for (const key of ["_externalLinks", "_addedMeta", "_formulaOverrides", "_commissionCrmSkip", "_matchContractorToBills", "_periodDirectCostOverrides", "_periodRevenueOverrides"]) {
     if (PROTOTYPE_KEYS.has(key)) continue;
     if (base[key] === undefined && matchedExtra[key] !== undefined && matchedExtra[key] !== null) {
       base[key] = matchedExtra[key];
@@ -2923,6 +2925,7 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
       seriesById: seriesTypeById,
       invoicesForJob: sourceJob.invoices,
       expensesForJob: sourceJob.expenses,
+      existingPeriods: (existingPeriods || []).filter((ep) => ep.job_id === jobRec.id),
     });
     for (const p of periods) {
       desiredPeriods.push({ ...p, _tabName: tabName, _parentRow: jobRec.sheet_row_num });
@@ -5520,6 +5523,15 @@ export function parsePortalJobsFromFormattedRows({
         projectRetainer,
         isVariableRetainer,
         ...(varRetainerMeta ? { varRetainerMeta } : {}),
+        ...(() => {
+          if (!isFixedRetainer || !relJob) return {};
+          const mergedDc = normalizePeriodDirectCostOverridesMap(relJob?.extra_fields?._periodDirectCostOverrides);
+          const mergedRev = normalizePeriodRevenueOverridesMap(relJob?.extra_fields?._periodRevenueOverrides);
+          return {
+            ...(Object.keys(mergedDc).length > 0 ? { periodDirectCostOverrides: mergedDc } : {}),
+            ...(Object.keys(mergedRev).length > 0 ? { periodRevenueOverrides: mergedRev } : {}),
+          };
+        })(),
         startDate,
         endDate,
         noEndDate: Boolean(relJob?.no_end_date || isNoEndDateSentinel(endDate)),

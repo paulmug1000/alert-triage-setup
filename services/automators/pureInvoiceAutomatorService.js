@@ -104,6 +104,7 @@ import {
   formatVarRetainerMonthJobName,
   parseAutoMatchDrafts,
   parseStalePushDays,
+  resolveFixedRetainerPeriodTargetRevenue,
 } from "../../utils/helpers.js";
 
 if (typeof window !== "undefined") {
@@ -1007,6 +1008,15 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
           pDate.setDate(Math.min(desiredDay, maxD));
           const rowOff = baseOffset + k;
           const periodIdx = rowOff - 1;
+          const periodYm = formatGasDate(pDate, "Europe/London", "yyyy-MM");
+          const periodRevTarget = resolveFixedRetainerPeriodTargetRevenue({
+            baseMonthlyRevenue: monthlyFee,
+            rowInterval: intervalMonths,
+            jobExtraFields: job.extra_fields,
+            periodIndex: periodIdx,
+            rowOffset: rowOff,
+            periodYm,
+          });
           job.extra_fields[`${rowOff}:0`] = job.customer_name || "";
           job.extra_fields[`${rowOff}:1`] = job.job_name || "";
           job.extra_fields[`${rowOff}:34`] = jobVat;
@@ -1018,14 +1028,15 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
             retainer_series_id: job.retainer_series_id || job.series_id || null,
             tab_type: job.tab_type || "confirmed",
             period_index: periodIdx,
-            period_ym: formatGasDate(pDate, "Europe/London", "yyyy-MM"),
+            period_ym: periodYm,
             customer_name: job.customer_name || "",
             job_name: job.job_name || "",
             vat_applicable: jobVat,
-            revenue: 0,
+            revenue: periodRevTarget.isOverridden ? periodRevTarget.targetRevenue : 0,
             direct_costs: 0,
             metadata: {
               sourceRowOffset: rowOff,
+              ...(periodRevTarget.isOverridden ? { revenueOverridden: true } : {}),
               childCols: {
                 "0": job.customer_name || "",
                 "1": job.job_name || "",
@@ -1039,7 +1050,7 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
             clientName: repo.clientName,
             job,
             period: periodRec,
-            amount: perInvoiceFee,
+            amount: periodRevTarget.isOverridden ? periodRevTarget.targetRevenue : perInvoiceFee,
             previousSendDate: formatShortDateLocal_(pDate),
             defaultDaysToPay: defaultDays,
             slotOrder: periodIdx,

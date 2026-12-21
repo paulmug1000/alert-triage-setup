@@ -3884,7 +3884,10 @@ export default function AlertSelectionView({
                                         <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {clientName && <div><strong>End client:</strong> {clientName}</div>}
                                           {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
-                                          {eDate && <div><strong>Job ended:</strong> {formatJobEndDateDisplay(eDate, eDate)}</div>}
+                                          {(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) && (m.periodLabel || alert.periodLabel) && (
+                                            <div><strong>Billing period:</strong> {m.periodLabel || alert.periodLabel}</div>
+                                          )}
+                                          {eDate && <div><strong>{(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) ? "Period ended:" : "Job ended:"}</strong> {formatJobEndDateDisplay(eDate, eDate)}</div>}
                                           {(() => {
                                             const budgetNum = parseFloat(dCosts || 0);
                                             const unrecNum = parseFloat(unrecAmt || 0);

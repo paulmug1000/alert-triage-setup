@@ -371,3 +371,84 @@ export function applyOptimisticNbRowUpdate(
     },
   };
 }
+
+/**
+ * Resolves whether the Pulse Portal "New business to find" menu item should be shown.
+ * - Target-driven modes ("Gap to budget" / "Gap to custom targets", i.e. use_targets === "Yes")
+ *   always show the menu even if current monthly gaps happen to be £0.
+ * - Manual monthly amounts mode hides the menu when every monthly NB figure across the FY
+ *   horizon is zero (excluding historical Year 0).
+ */
+export function resolveHasNBToFindMenu({
+  nbToFindRow = null,
+  nbScopeRows = null,
+  dashNbMonths = null,
+  dashNbFyTotals = null,
+  totalMonths = 0,
+  thousandsSeparator = ",",
+} = {}) {
+  const isYesVal = (v) => {
+    if (v === true) return true;
+    const s = String(v ?? "").trim().toLowerCase();
+    return s === "yes" || s === "true";
+  };
+  const isBlankVal = (v) => v === "" || v === null || v === undefined;
+  const isNonZeroVal = (v) => {
+    if (typeof v === "number") return Number.isFinite(v) && Math.abs(v) >= 0.005;
+    if (isBlankVal(v)) return false;
+    const parsed = parseNbAmount(v, thousandsSeparator);
+    return Number.isFinite(parsed) && Math.abs(parsed) >= 0.005;
+  };
+
+  const rows = nbScopeRows && typeof nbScopeRows === "object" ? nbScopeRows : {};
+  const hasExplicitSetting =
+    nbToFindRow &&
+    typeof nbToFindRow === "object" &&
+    nbToFindRow.use_targets !== undefined &&
+    nbToFindRow.use_targets !== null &&
+    String(nbToFindRow.use_targets).trim() !== "";
+
+  // 1. Target-based modes ("Gap to budget" / "Gap to custom targets") always show the menu
+  if (hasExplicitSetting) {
+    if (isYesVal(nbToFindRow.use_targets)) return true;
+  } else if (Array.isArray(rows.R14) && rows.R14.some((v) => !isBlankVal(v))) {
+    return true;
+  }
+
+  // 2. Manual monthly amounts mode: show if any monthly NB figure across the FY horizon is non-zero
+  const scanArrNonZero = (arr) => {
+    if (!Array.isArray(arr) || arr.length === 0) return false;
+    const limit = totalMonths > 0 ? Math.min(arr.length, totalMonths) : arr.length;
+    for (let i = 0; i < limit; i++) {
+      if (isNonZeroVal(arr[i])) return true;
+    }
+    return false;
+  };
+
+  if (scanArrNonZero(rows.R18) || scanArrNonZero(rows.R23)) return true;
+
+  // Fallback for sparse fixtures lacking computed R18/R23: check open-month R3/R5
+  const hasR18 = Array.isArray(rows.R18) && rows.R18.length > 0;
+  const hasR23 = Array.isArray(rows.R23) && rows.R23.length > 0;
+  const r25 = Array.isArray(rows.R25) ? rows.R25 : null;
+  const isMonthOpen = (idx) => !r25 || String(r25[idx] ?? "Yes").trim().toLowerCase() !== "no";
+
+  if (!hasR18 && Array.isArray(rows.R3)) {
+    const limit = totalMonths > 0 ? Math.min(rows.R3.length, totalMonths) : rows.R3.length;
+    for (let i = 0; i < limit; i++) {
+      if (isMonthOpen(i) && isNonZeroVal(rows.R3[i])) return true;
+    }
+  }
+  if (!hasR23 && Array.isArray(rows.R5)) {
+    const limit = totalMonths > 0 ? Math.min(rows.R5.length, totalMonths) : rows.R5.length;
+    for (let i = 0; i < limit; i++) {
+      if (isMonthOpen(i) && isNonZeroVal(rows.R5[i])) return true;
+    }
+  }
+
+  // Also check Dashboard FY1..fyCount NB row & totals (excludes Year0)
+  if (scanArrNonZero(dashNbMonths)) return true;
+  if (Array.isArray(dashNbFyTotals) && dashNbFyTotals.some(isNonZeroVal)) return true;
+
+  return false;
+}

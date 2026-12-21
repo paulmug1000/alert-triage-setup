@@ -4,7 +4,11 @@ import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import InvoiceDetailsModal from "./InvoiceDetailsModal";
 import ExpenseDetailsModal from "./ExpenseDetailsModal";
-import { getExpenseSourceTypeInfo, getStatusPill, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { getExpenseSourceTypeInfo, getStatusPill, sanitizeSpreadsheetTerms, getRetainerRowMonthLabel } from "../utils/helpers";
+import {
+  resolveFixedRetainerPlacementPeriod,
+  evaluateRetainerDirectCostPlacementPrompt,
+} from "../utils/retainerPlacementPromptHelpers";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
@@ -519,11 +523,26 @@ export default function AssignAccountingItemsModal({
       baseRealInv,
       baseRealDc,
       isRetainer: Boolean(targetJob?.isRetainer),
+      isVariableRetainer: Boolean(targetJob?.isVariableRetainer),
+      isFixedRetainer: Boolean(targetJob?.isRetainer && !targetJob?.isVariableRetainer),
       isJobCosting: Boolean(targetJob?.isJobCosting),
     };
   }, [targetJob, catalog]);
 
-  const executeBatchSave = async ({ increaseBudget = false, projectedTotal = undefined } = {}) => {
+  const executeBatchSave = async ({
+    increaseBudget = false,
+    projectedTotal = undefined,
+    keepJobRevenue = false,
+    keepJobBudget = false,
+    updatePeriodDirectCost = false,
+    newPeriodDirectCosts = undefined,
+    retainerPeriodIndex = null,
+    retainerRowOffset = null,
+    retainerPeriodYm = "",
+    retainerPeriodId = null,
+    retainerFeeMode = "",
+    newRetainerMonthlyFee = undefined,
+  } = {}) => {
     setSaving(true);
     setActionError("");
     setOverrunPrompt(null);
@@ -534,8 +553,34 @@ export default function AssignAccountingItemsModal({
         ...(isInvoice && increaseBudget && projectedTotal !== undefined
           ? { updateJobRevenue: true, newJobRevenue: projectedTotal }
           : {}),
+        ...(isInvoice && keepJobRevenue ? { keepJobRevenue: true } : {}),
+        ...(isInvoice && retainerFeeMode
+          ? {
+              retainerFeeMode,
+              ...(newRetainerMonthlyFee !== undefined
+                ? {
+                    newRetainerMonthlyFee,
+                    retainerPeriodIndex,
+                    retainerRowOffset,
+                    retainerPeriodYm: String(retainerPeriodYm || ""),
+                    retainerPeriodId: retainerPeriodId || null,
+                  }
+                : {}),
+            }
+          : {}),
         ...(!isInvoice && increaseBudget && projectedTotal !== undefined && !jobBudgets.isJobCosting
           ? { updateJobBudget: true, newJobBudget: projectedTotal }
+          : {}),
+        ...(!isInvoice && keepJobBudget ? { keepJobBudget: true } : {}),
+        ...(!isInvoice && updatePeriodDirectCost && newPeriodDirectCosts !== undefined
+          ? {
+              updatePeriodDirectCost: true,
+              newPeriodDirectCosts,
+              retainerPeriodIndex,
+              retainerRowOffset,
+              retainerPeriodYm: String(retainerPeriodYm || ""),
+              retainerPeriodId: retainerPeriodId || null,
+            }
           : {}),
       };
       const res = await callMutationEndpoint("batch_assign", payload);
@@ -571,6 +616,41 @@ export default function AssignAccountingItemsModal({
       return;
     }
 
+    if (isInvoice && jobBudgets.isVariableRetainer && pendingStats.assignCount > 0 && pendingStats.unassignCount === 0 && pendingStats.netDelta > 0.005) {
+      const projected = round2(jobBudgets.baseRealInv + pendingStats.netDelta);
+      if (Math.abs(projected - jobBudgets.billable) > 0.01) {
+        setOverrunPrompt({
+          kind: "var_retainer_revenue",
+          periodLabel: getRetainerRowMonthLabel(targetJob, 0, targetJob) || "this month",
+          projectedTotal: projected,
+          currentTotal: jobBudgets.billable,
+        });
+        return;
+      }
+    }
+
+    if (isInvoice && jobBudgets.isFixedRetainer && pendingStats.assignCount > 0 && pendingStats.unassignCount === 0 && pendingStats.netDelta > 0.005) {
+      const fixedPeriod = resolveFixedRetainerPlacementPeriod({
+        job: targetJob,
+        itemType: "invoice",
+        itemMonthKeys: pendingStats.assignItems.map((i) => i.monthKey).filter(Boolean),
+      });
+      if (fixedPeriod && !fixedPeriod.spansMultiplePeriods) {
+        const projectedPeriodFee = round2(fixedPeriod.existingCommittedAmount + pendingStats.assignSum);
+        if (Math.abs(projectedPeriodFee - fixedPeriod.expectedPeriodAmount) > 0.01) {
+          setOverrunPrompt({
+            kind: "fixed_retainer_revenue",
+            fixedPeriod,
+            periodLabel: fixedPeriod.periodLabel,
+            projectedTotal: projectedPeriodFee,
+            currentTotal: fixedPeriod.expectedPeriodAmount,
+            impliedMonthlyRate: round2(projectedPeriodFee / Math.max(1, fixedPeriod.intervalMonths || 1)),
+          });
+          return;
+        }
+      }
+    }
+
     if (isInvoice && !jobBudgets.isRetainer && jobBudgets.billable > 0) {
       const projected = round2(jobBudgets.baseRealInv + pendingStats.netDelta);
       if (pendingStats.assignCount > 0 && projected > jobBudgets.billable + 0.01) {
@@ -591,7 +671,40 @@ export default function AssignAccountingItemsModal({
       }
     }
 
-    if (!isInvoice && !jobBudgets.isJobCosting && jobBudgets.dcBudget > 0) {
+    if (!isInvoice && !jobBudgets.isJobCosting && jobBudgets.isVariableRetainer && pendingStats.assignCount > 0 && pendingStats.unassignCount === 0) {
+      const projected = round2(jobBudgets.baseRealDc + pendingStats.netDelta);
+      if ((jobBudgets.dcBudget >= 0 && projected > jobBudgets.dcBudget + 0.01) || (jobBudgets.dcBudget > 0.01 && projected < jobBudgets.dcBudget - 0.01)) {
+        setOverrunPrompt({
+          kind: projected < jobBudgets.dcBudget ? "retainer_dc_underrun" : "retainer_dc_overrun",
+          retainerKind: "variable",
+          periodLabel: getRetainerRowMonthLabel(targetJob, 0, targetJob) || "this month",
+          projectedTotal: projected,
+          currentTotal: jobBudgets.dcBudget,
+        });
+        return;
+      }
+    }
+
+    if (!isInvoice && !jobBudgets.isJobCosting && jobBudgets.isFixedRetainer && pendingStats.assignCount > 0 && pendingStats.unassignCount === 0) {
+      const retainerDcEval = evaluateRetainerDirectCostPlacementPrompt({
+        job: targetJob,
+        incomingNetAmount: pendingStats.assignSum,
+        itemMonthKeys: pendingStats.assignItems.map((i) => i.monthKey).filter(Boolean),
+      });
+      if (retainerDcEval?.shouldPrompt) {
+        setOverrunPrompt({
+          kind: retainerDcEval.isUnderrun ? "retainer_dc_underrun" : "retainer_dc_overrun",
+          retainerKind: "fixed",
+          retainerEval: retainerDcEval,
+          periodLabel: retainerDcEval.periodLabel,
+          projectedTotal: retainerDcEval.projectedTotal,
+          currentTotal: retainerDcEval.currentBudget,
+        });
+        return;
+      }
+    }
+
+    if (!isInvoice && !jobBudgets.isJobCosting && !jobBudgets.isFixedRetainer && !jobBudgets.isVariableRetainer && jobBudgets.dcBudget > 0) {
       const projected = round2(jobBudgets.baseRealDc + pendingStats.netDelta);
       if (pendingStats.assignCount > 0 && projected > jobBudgets.dcBudget + 0.01) {
         setOverrunPrompt({
@@ -612,7 +725,7 @@ export default function AssignAccountingItemsModal({
     const currentBase = isInvoice ? jobBudgets.baseRealInv : jobBudgets.baseRealDc;
     const currentLimit = isInvoice ? jobBudgets.billable : jobBudgets.dcBudget;
     const willExceed =
-      (isInvoice ? !jobBudgets.isRetainer : !jobBudgets.isJobCosting) &&
+      (isInvoice ? !jobBudgets.isRetainer : (!jobBudgets.isJobCosting && !jobBudgets.isFixedRetainer && !jobBudgets.isVariableRetainer)) &&
       currentLimit > 0 &&
       round2(currentBase + amt) > currentLimit + 0.01;
     setIncreaseBudgetOnMove(willExceed);
@@ -629,7 +742,7 @@ export default function AssignAccountingItemsModal({
       const projected = round2(currentBase + amt);
       const shouldIncrease =
         increaseBudgetOnMove &&
-        (isInvoice ? !jobBudgets.isRetainer : !jobBudgets.isJobCosting) &&
+        (isInvoice ? !jobBudgets.isRetainer : (!jobBudgets.isJobCosting && !jobBudgets.isFixedRetainer && !jobBudgets.isVariableRetainer)) &&
         currentLimit > 0 &&
         projected > currentLimit + 0.01;
 
@@ -1576,7 +1689,15 @@ export default function AssignAccountingItemsModal({
                 ? "Increase job revenue to match?"
                 : overrunPrompt.kind === "revenue_reduction"
                   ? "Reduce job revenue for credit note?"
-                  : "Increase job direct costs budget to match?"}
+                  : overrunPrompt.kind === "var_retainer_revenue"
+                    ? `Update ${overrunPrompt.periodLabel} revenue to match?`
+                    : overrunPrompt.kind === "fixed_retainer_revenue"
+                      ? `Retainer fee differs from ${overrunPrompt.periodLabel} expected amount`
+                      : overrunPrompt.kind === "retainer_dc_underrun"
+                        ? `Direct cost is lower than ${overrunPrompt.periodLabel} budget`
+                        : overrunPrompt.kind === "retainer_dc_overrun"
+                          ? `Direct cost exceeds ${overrunPrompt.periodLabel} budget`
+                          : "Increase job direct costs budget to match?"}
             </div>
             <div style={{ fontSize: "12px", color: "#334155", lineHeight: 1.45 }}>
               {overrunPrompt.kind === "revenue" ? (
@@ -1590,6 +1711,31 @@ export default function AssignAccountingItemsModal({
                   Assigning this credit note reduces net revenue by{" "}
                   <strong>{fmtMoney(Math.abs(overrunPrompt.currentTotal - overrunPrompt.projectedTotal), currencySymbol)}</strong>{" "}
                   (to <strong>{fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}</strong>). Choose whether this is a discount/write-off or a credit and re-invoice.
+                </>
+              ) : overrunPrompt.kind === "var_retainer_revenue" ? (
+                <>
+                  These changes bring {overrunPrompt.periodLabel} invoiced revenue to{" "}
+                  <strong>{fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}</strong>, compared with the current {overrunPrompt.periodLabel} revenue of{" "}
+                  <strong>{fmtMoney(overrunPrompt.currentTotal, currencySymbol)}</strong>.
+                </>
+              ) : overrunPrompt.kind === "fixed_retainer_revenue" ? (
+                <>
+                  This sets the {overrunPrompt.periodLabel} fee to{" "}
+                  <strong>{fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}</strong>, which differs from the expected{" "}
+                  <strong>{fmtMoney(overrunPrompt.currentTotal, currencySymbol)}</strong>.
+                </>
+              ) : overrunPrompt.kind === "retainer_dc_underrun" ? (
+                <>
+                  These changes bring {overrunPrompt.periodLabel} direct costs to{" "}
+                  <strong>{fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}</strong>, against the current {overrunPrompt.periodLabel} budget of{" "}
+                  <strong>{fmtMoney(overrunPrompt.currentTotal, currencySymbol)}</strong>. If no more bills are expected for {overrunPrompt.periodLabel}, set this month&apos;s budget to{" "}
+                  <strong>{fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}</strong> to remove the remaining placeholder.
+                </>
+              ) : overrunPrompt.kind === "retainer_dc_overrun" ? (
+                <>
+                  These changes bring {overrunPrompt.periodLabel} direct costs to{" "}
+                  <strong>{fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}</strong>, which exceeds the current {overrunPrompt.periodLabel} budget of{" "}
+                  <strong>{fmtMoney(overrunPrompt.currentTotal, currencySymbol)}</strong>.
                 </>
               ) : (
                 <>
@@ -1617,47 +1763,136 @@ export default function AssignAccountingItemsModal({
               >
                 Back
               </button>
-              <button
-                type="button"
-                onClick={() => executeBatchSave({ increaseBudget: false })}
-                disabled={saving}
-                style={{
-                  padding: "6px 12px",
-                  borderRadius: "6px",
-                  border: "1px solid #cbd5e1",
-                  background: "#f8fafc",
-                  color: "#1e293b",
-                  fontSize: "12px",
-                  fontWeight: 600,
-                  cursor: "pointer",
-                }}
-              >
-                Keep current ({fmtMoney(overrunPrompt.currentTotal, currencySymbol)})
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  executeBatchSave({
-                    increaseBudget: true,
-                    projectedTotal: overrunPrompt.projectedTotal,
-                  })
-                }
-                disabled={saving}
-                style={{
-                  padding: "6px 14px",
-                  borderRadius: "6px",
-                  border: "none",
-                  background: "#2563eb",
-                  color: "#ffffff",
-                  fontSize: "12px",
-                  fontWeight: 600,
-                  cursor: saving ? "wait" : "pointer",
-                }}
-              >
-                {overrunPrompt.kind === "revenue_reduction"
-                  ? `Reduce to ${fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}`
-                  : `Increase to ${fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}`}
-              </button>
+              {overrunPrompt.kind === "fixed_retainer_revenue" && overrunPrompt.fixedPeriod ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      executeBatchSave({
+                        increaseBudget: false,
+                        keepJobRevenue: true,
+                        retainerFeeMode: "this_month_only",
+                      })
+                    }
+                    disabled={saving}
+                    style={{
+                      padding: "6px 12px",
+                      borderRadius: "6px",
+                      border: "none",
+                      background: "#2563eb",
+                      color: "#ffffff",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: saving ? "wait" : "pointer",
+                    }}
+                  >
+                    {`Apply to ${overrunPrompt.periodLabel} only`}
+                  </button>
+                  {overrunPrompt.fixedPeriod.periodYm &&
+                    overrunPrompt.impliedMonthlyRate > 0.005 &&
+                    Math.abs(overrunPrompt.impliedMonthlyRate - overrunPrompt.fixedPeriod.baseMonthlyAmount) > 0.01 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          executeBatchSave({
+                            increaseBudget: false,
+                            keepJobRevenue: true,
+                            retainerFeeMode: "from_month_onward",
+                            newRetainerMonthlyFee: overrunPrompt.impliedMonthlyRate,
+                            retainerPeriodIndex: overrunPrompt.fixedPeriod.periodIndex,
+                            retainerRowOffset: overrunPrompt.fixedPeriod.rowOffset,
+                            retainerPeriodYm: overrunPrompt.fixedPeriod.periodYm,
+                            retainerPeriodId: overrunPrompt.fixedPeriod.retainerPeriodId || null,
+                          })
+                        }
+                        disabled={saving}
+                        style={{
+                          padding: "6px 12px",
+                          borderRadius: "6px",
+                          border: "1px solid #93c5fd",
+                          background: "#ffffff",
+                          color: "#1d4ed8",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          cursor: saving ? "wait" : "pointer",
+                        }}
+                      >
+                        {`Update ongoing fee to ${fmtMoney(overrunPrompt.impliedMonthlyRate, currencySymbol)}/mo from ${overrunPrompt.periodLabel}`}
+                      </button>
+                    )}
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      executeBatchSave({
+                        increaseBudget: false,
+                        keepJobRevenue: overrunPrompt.kind === "var_retainer_revenue",
+                        keepJobBudget: overrunPrompt.kind === "retainer_dc_underrun" || overrunPrompt.kind === "retainer_dc_overrun",
+                      })
+                    }
+                    disabled={saving}
+                    style={{
+                      padding: "6px 12px",
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5e1",
+                      background: "#f8fafc",
+                      color: "#1e293b",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {overrunPrompt.periodLabel
+                      ? `Keep ${overrunPrompt.periodLabel} at ${fmtMoney(overrunPrompt.currentTotal, currencySymbol)}`
+                      : `Keep current (${fmtMoney(overrunPrompt.currentTotal, currencySymbol)})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (overrunPrompt.retainerKind === "fixed" && overrunPrompt.retainerEval) {
+                        const re = overrunPrompt.retainerEval;
+                        executeBatchSave({
+                          increaseBudget: false,
+                          updatePeriodDirectCost: true,
+                          newPeriodDirectCosts: re.projectedTotal,
+                          retainerPeriodIndex: re.periodIndex,
+                          retainerRowOffset: re.rowOffset,
+                          retainerPeriodYm: re.periodYm,
+                          retainerPeriodId: re.retainerPeriodId || null,
+                        });
+                      } else {
+                        executeBatchSave({
+                          increaseBudget: true,
+                          projectedTotal: overrunPrompt.projectedTotal,
+                        });
+                      }
+                    }}
+                    disabled={saving}
+                    style={{
+                      padding: "6px 14px",
+                      borderRadius: "6px",
+                      border: "none",
+                      background: "#2563eb",
+                      color: "#ffffff",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: saving ? "wait" : "pointer",
+                    }}
+                  >
+                    {overrunPrompt.kind === "revenue_reduction"
+                      ? `Reduce to ${fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}`
+                      : overrunPrompt.kind === "retainer_dc_underrun"
+                        ? `Set ${overrunPrompt.periodLabel} budget to ${fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}`
+                        : overrunPrompt.kind === "retainer_dc_overrun"
+                          ? `Update ${overrunPrompt.periodLabel} budget to ${fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}`
+                          : overrunPrompt.kind === "var_retainer_revenue"
+                            ? `Update ${overrunPrompt.periodLabel} revenue to ${fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}`
+                            : `Increase to ${fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}`}
+                  </button>
+                </>
+              )}
             </div>
           </div>
         )}

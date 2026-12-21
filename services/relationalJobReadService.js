@@ -57,6 +57,8 @@ import {
   isNoEndDateSentinel,
   isPlaceholderExpense,
   isPlaceholderInvoice,
+  normalizePeriodDirectCostOverridesMap,
+  normalizePeriodRevenueOverridesMap,
   parseSheetDate,
   parseVariableRetainerTag,
 } from "../utils/helpers.js";
@@ -68,6 +70,56 @@ if (typeof window !== "undefined") {
 }
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function buildPeriodDirectCostOverridesForJob_(relJob, relLookup, isFixedRetainer) {
+  if (!relJob || !isFixedRetainer) return null;
+  const merged = normalizePeriodDirectCostOverridesMap(relJob?.extra_fields?._periodDirectCostOverrides);
+  const periodsByJobId = relLookup?.retainerPeriodsByJobId;
+  const periodsForJob =
+    periodsByJobId instanceof Map && relJob.id ? periodsByJobId.get(relJob.id) || [] : [];
+  for (const p of periodsForJob) {
+    if (!p || p.metadata?.directCostOverridden !== true) continue;
+    const pIdx = Number(p.period_index);
+    if (!Number.isInteger(pIdx) || pIdx < 0) continue;
+    const amt = Number(p.direct_costs);
+    if (!Number.isFinite(amt) || amt < 0) continue;
+    const metaOff = Number(p.metadata?.sourceRowOffset);
+    const rOff = Number.isInteger(metaOff) && metaOff >= 1 ? metaOff : pIdx + 1;
+    const ym = /^\d{4}-\d{2}$/.test(String(p.period_ym || "").trim()) ? String(p.period_ym).trim() : (merged[String(pIdx)]?.ym || "");
+    merged[String(pIdx)] = {
+      amount: Math.round(amt * 100) / 100,
+      ym,
+      rowOffset: rOff,
+      ...(p.id ? { retainerPeriodId: p.id } : {}),
+    };
+  }
+  return Object.keys(merged).length > 0 ? merged : null;
+}
+
+function buildPeriodRevenueOverridesForJob_(relJob, relLookup, isFixedRetainer) {
+  if (!relJob || !isFixedRetainer) return null;
+  const merged = normalizePeriodRevenueOverridesMap(relJob?.extra_fields?._periodRevenueOverrides);
+  const periodsByJobId = relLookup?.retainerPeriodsByJobId;
+  const periodsForJob =
+    periodsByJobId instanceof Map && relJob.id ? periodsByJobId.get(relJob.id) || [] : [];
+  for (const p of periodsForJob) {
+    if (!p || p.metadata?.revenueOverridden !== true) continue;
+    const pIdx = Number(p.period_index);
+    if (!Number.isInteger(pIdx) || pIdx < 0) continue;
+    const amt = Number(p.revenue);
+    if (!Number.isFinite(amt) || amt < 0) continue;
+    const metaOff = Number(p.metadata?.sourceRowOffset);
+    const rOff = Number.isInteger(metaOff) && metaOff >= 1 ? metaOff : pIdx + 1;
+    const ym = /^\d{4}-\d{2}$/.test(String(p.period_ym || "").trim()) ? String(p.period_ym).trim() : (merged[String(pIdx)]?.ym || "");
+    merged[String(pIdx)] = {
+      amount: Math.round(amt * 100) / 100,
+      ym,
+      rowOffset: rOff,
+      ...(p.id ? { retainerPeriodId: p.id } : {}),
+    };
+  }
+  return Object.keys(merged).length > 0 ? merged : null;
+}
 
 function resolveRetainerMetaFromSeriesOrTag_(
   relJob,
@@ -1158,6 +1210,14 @@ export function buildPortalJobsDirectFromBundle(
       isVariableRetainer,
       ...(varRetainerMeta ? { varRetainerMeta } : {}),
       ...(cleanExt ? { externalSheetLinks: cleanExt } : {}),
+      ...(() => {
+        const pOv = buildPeriodDirectCostOverridesForJob_(relJob, relLookup, isFixedRetainer);
+        const rOv = buildPeriodRevenueOverridesForJob_(relJob, relLookup, isFixedRetainer);
+        return {
+          ...(pOv ? { periodDirectCostOverrides: pOv } : {}),
+          ...(rOv ? { periodRevenueOverrides: rOv } : {}),
+        };
+      })(),
       startDate,
       endDate,
       noEndDate: Boolean(relJob?.no_end_date || isNoEndDateSentinel(endDate)),
@@ -1425,6 +1485,10 @@ function buildAssignmentJobsDirectFromBundle_(
     const isVarRet = retResolvedAsg.isVariableRetainer;
     const extLinks = (relJob?.id && extLinksMap?.byJobId?.[relJob.id]) || extLinksMap?.byTabRow?.[`Confirmed:${parentRowNum}`] || null;
     if (relJob) enrichWorkspaceJobRowsWithRelLookup_(jobRows, relJob, relLookup, parentRowNum);
+    const isFixedRetAsg =
+      String(getCellRawStr_(cells, 35) || "").toLowerCase().includes("retainer") && !isVarRet;
+    const asgPeriodOv = buildPeriodDirectCostOverridesForJob_(relJob, relLookup, isFixedRetAsg);
+    const asgPeriodRevOv = buildPeriodRevenueOverridesForJob_(relJob, relLookup, isFixedRetAsg);
     if (extLinks && jobRows[0]) jobRows[0].externalSheetLinks = extLinks;
     if (isVarRet && jobRows[0]) {
       jobRows[0].isVariableRetainer = true;
@@ -1438,6 +1502,8 @@ function buildAssignmentJobsDirectFromBundle_(
       ...(relJob ? { jobUuid: relJob.id, retainerSeriesId: relJob.retainer_series_id || null } : {}),
       isVariableRetainer: isVarRet,
       ...(vrMeta ? { varRetainerMeta: vrMeta } : {}),
+      ...(asgPeriodOv ? { periodDirectCostOverrides: asgPeriodOv } : {}),
+      ...(asgPeriodRevOv ? { periodRevenueOverrides: asgPeriodRevOv } : {}),
       ...(extLinks ? { externalSheetLinks: extLinks } : {}),
       rows: jobRows,
       [metricKey]: metricVal,
@@ -1698,6 +1764,16 @@ export function buildAllClientJobsDirectFromBundle(
         isVariableRetainer: isVarRet,
         ...(vrMeta ? { varRetainerMeta: vrMeta } : {}),
         ...(extLinks ? { externalSheetLinks: extLinks } : {}),
+        ...(() => {
+          const isFixedRetAll =
+            String(getCellRawStr_(cells, 35) || "").toLowerCase().includes("retainer") && !isVarRet;
+          const pOv = buildPeriodDirectCostOverridesForJob_(relJob, relLookup, isFixedRetAll);
+          const rOv = buildPeriodRevenueOverridesForJob_(relJob, relLookup, isFixedRetAll);
+          return {
+            ...(pOv ? { periodDirectCostOverrides: pOv } : {}),
+            ...(rOv ? { periodRevenueOverrides: rOv } : {}),
+          };
+        })(),
         rows: jobRows,
       });
     }

@@ -1787,12 +1787,16 @@ export async function savePortalJobDirect({
   const prevEndRaw = sourceJob ? (sourceJob.no_end_date ? NO_END_DATE_SHEET_VALUE : (sourceJob.end_date || sourceJob.jc_end_date || "")) : "";
   const prevEndStr = isNoEndDateSentinel(prevEndRaw) ? NO_END_DATE_SHEET_VALUE : toSheetDateFormat(prevEndRaw);
   const prevRevNum = sourceJob ? (Number(sourceJob.revenue) || Number(sourceJob.jc_job_revenue) || 0) : 0;
+  const prevDcNum = sourceJob ? (Number(sourceJob.direct_costs) || Number(sourceJob.jc_contractor_costs) || 0) : 0;
   const nextStartStr = toSheetDateFormat(workingJob.startDate);
   const nextEndStr =
     workingJob.noEndDate || isNoEndDateSentinel(workingJob.endDate)
       ? NO_END_DATE_SHEET_VALUE
       : toSheetDateFormat(workingJob.endDate);
   const nextRevNum = parseMoneyVal_(workingJob.revenue ?? workingJob.jobRevenue);
+  const nextDcNum = isJobCosting
+    ? parseMoneyVal_(workingJob.contractorCosts) + parseMoneyVal_(workingJob.externalCosts)
+    : parseMoneyVal_(workingJob.directCosts);
   const isEditingExistingConfirmedRetainer =
     isTargetConfirmed && isFixedRetainer && !isEffectiveNewTarget && wasPreviouslyFixedRetainer && existingChildCount > 0;
   const didPortalRetainerStartChange =
@@ -1801,6 +1805,8 @@ export async function savePortalJobDirect({
     isEditingExistingConfirmedRetainer && Boolean(nextEndStr && prevEndStr && nextEndStr !== prevEndStr);
   const didPortalRetainerRevChange =
     isEditingExistingConfirmedRetainer && nextRevNum > 0 && Math.abs(nextRevNum - prevRevNum) > 0.005;
+  const didPortalRetainerDcChange =
+    isEditingExistingConfirmedRetainer && Math.abs(nextDcNum - prevDcNum) > 0.005;
   const willSyncPortalRetainerSchedule = didPortalRetainerStartChange || didPortalRetainerEndChange;
 
   const parentInvoices = {};
@@ -1870,7 +1876,12 @@ export async function savePortalJobDirect({
       const parsedExpDate = exp.recDate ? parseSheetDate(exp.recDate) : null;
       const expYm = parsedExpDate ? parsedExpDate.getFullYear() * 12 + parsedExpDate.getMonth() : null;
       let targetChildIdx = -1;
-      if (expYm !== null) {
+      // Priority 0: honor explicit billing period offset so rolled-forward placeholder dates stay on their own period
+      const explicitOff = Number(exp?.rowOffset);
+      if (Number.isInteger(explicitOff) && explicitOff >= 1 && explicitOff <= childExpenses.length && childSlotCounts[explicitOff - 1] < 3) {
+        targetChildIdx = explicitOff - 1;
+      }
+      if (targetChildIdx === -1 && expYm !== null) {
         targetChildIdx = childMonthYms.findIndex((ym, idx) => ym === expYm && childSlotCounts[idx] < 3);
       }
       if (targetChildIdx === -1 && expYm !== null) {
@@ -2334,6 +2345,49 @@ export async function savePortalJobDirect({
         invoices: persistRes.persistedInvs,
         expenses: persistRes.persistedExps,
       });
+      if (didPortalRetainerDcChange && !willSyncPortalRetainerSchedule && !shouldProvisionRetainerSchedule) {
+        try {
+          const [{ runRebalanceAndNormalizeJobItems }, { data: perRows }] = await Promise.all([
+            import("./domain/jobItemsDomainService.js"),
+            supabase
+              .from("pulse_retainer_periods")
+              .select("*")
+              .eq("client_id", sbCtx.clientId)
+              .eq("job_id", savedJobId)
+              .order("period_index", { ascending: true }),
+          ]);
+          const tolsForRebal = await getToleranceValues(null, sbCtx.masterSheetId || masterSheetId || clientSheetId, {
+            clientName: sbCtx.clientName,
+            clientId: sbCtx.clientId,
+          }).catch(() => ({}));
+          const existingExpRows = persistRes.persistedExps || [];
+          const rebRes = runRebalanceAndNormalizeJobItems({
+            tabName: sheetName,
+            job: persistRes.savedJob,
+            retainerPeriods: perRows || [],
+            seriesRecord: null,
+            invoices: persistRes.persistedInvs || [],
+            expenses: existingExpRows,
+            tolerances: tolsForRebal,
+            kinds: ["expense"],
+            clientId: sbCtx.clientId,
+            clientName: sbCtx.clientName,
+          });
+          if (rebRes?.changed) {
+            const nextExps = rebRes.expenses || [];
+            const nextIds = new Set(nextExps.map((e) => e.id).filter(Boolean));
+            const delIds = existingExpRows.filter((e) => e?.id && !nextIds.has(e.id)).map((e) => e.id);
+            const exIds = new Set(existingExpRows.map((e) => e.id).filter(Boolean));
+            const toUpsert = nextExps.filter((e) => e?.id && exIds.has(e.id));
+            const toInsert = nextExps.filter((e) => !e?.id || !exIds.has(e.id));
+            if (toUpsert.length > 0) await supabase.from("pulse_job_expenses").upsert(toUpsert, { onConflict: "id" });
+            if (toInsert.length > 0) await supabase.from("pulse_job_expenses").insert(toInsert);
+            if (delIds.length > 0) await supabase.from("pulse_job_expenses").delete().eq("client_id", sbCtx.clientId).in("id", delIds);
+          }
+        } catch (rebErr) {
+          console.warn("[savePortalJobDirect] Non-fatal fixed retainer DC rebalance warning:", rebErr?.message || rebErr);
+        }
+      }
     }
     if (isSheetChange || totalChildRowsNeeded !== existingChildCount) {
       await repackClientBridgeLayoutMap(sbCtx, {

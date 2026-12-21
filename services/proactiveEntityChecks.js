@@ -25,6 +25,9 @@ import {
   toInputDateFormat,
   parseVariableRetainerTag,
   computeInclusiveRetainerMonths,
+  isNoEndDateSentinel,
+  resolveFixedRetainerPeriodTargetDirectCosts,
+  resolveFixedRetainerPeriodTargetRevenue,
 } from "../utils/helpers.js";
 import { colIndexToLetter } from "./sheetUtils.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
@@ -1158,14 +1161,46 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
         }
       }
 
+      const periodsForRetJob = sharedData?.relationalBundle?.retainerPeriodsByJobId instanceof Map
+        ? (sharedData.relationalBundle.retainerPeriodsByJobId.get(job.id) || [])
+        : [];
       let hasUnsentScheduled = false;
       let unsentSendDate = null;
+      let unsentExpectedPeriodAmount = expectedPeriodAmount;
       for (let k = 0; k < job.childBuckets.length; k++) {
         const cb = job.childBuckets[k];
         const rowHasRealInv = cb.invoices.some(
           (i) => i.invoiceRef && !isPlaceholderInvoice(i.invoiceRef)
         );
         if (rowHasRealInv) continue;
+
+        const matchedRetPeriod =
+          periodsForRetJob.find((p) => {
+            const metaOff = Number(p?.metadata?.sourceRowOffset);
+            return (Number.isInteger(metaOff) && metaOff === cb.rowOffset) || Number(p?.period_index) === k;
+          }) || null;
+        const firstBucketInv = cb.invoices.find((i) => i.slotIndex === 0) || cb.invoices[0] || null;
+        const schedBucketYm = (() => {
+          if (matchedRetPeriod?.period_ym && /^\d{4}-\d{2}$/.test(matchedRetPeriod.period_ym)) return matchedRetPeriod.period_ym;
+          let mVal = null;
+          if (anchorChildIdx !== -1 && anchorMonthVal !== null) mVal = anchorMonthVal - (anchorChildIdx - k) * intervalMonths;
+          else if (startDate) mVal = startDate.getFullYear() * 12 + startDate.getMonth() + k * intervalMonths;
+          if (mVal === null) return "";
+          const yr = Math.floor(mVal / 12);
+          const mo = ((mVal % 12) + 12) % 12;
+          return `${yr}-${String(mo + 1).padStart(2, "0")}`;
+        })();
+        const periodRevTarget = resolveFixedRetainerPeriodTargetRevenue({
+          baseMonthlyRevenue: monthlyRevenue,
+          rowInterval: intervalMonths,
+          period: matchedRetPeriod,
+          jobExtraFields: job.rawJob?.extra_fields,
+          periodIndex: matchedRetPeriod ? Number(matchedRetPeriod.period_index) : k,
+          rowOffset: cb.rowOffset,
+          periodYm: schedBucketYm,
+        });
+        if (periodRevTarget.isOverridden && periodRevTarget.targetRevenue <= 0.005) continue;
+        if (periodRevTarget.isOverridden && firstBucketInv && firstBucketInv.amountNum <= 0.005) continue;
 
         for (const inv of cb.invoices) {
           if (!inv.sendDateRaw || (inv.invoiceRef && !isPlaceholderInvoice(inv.invoiceRef))) continue;
@@ -1192,6 +1227,9 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
           if (effectiveSendDate2 < today) {
             hasUnsentScheduled = true;
             unsentSendDate = effectiveSendDate2;
+            unsentExpectedPeriodAmount = periodRevTarget.isOverridden
+              ? periodRevTarget.targetRevenue
+              : expectedPeriodAmount;
             break;
           }
         }
@@ -1215,7 +1253,7 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
           const match1Status = String(possibleMatch1.status || "").toLowerCase();
           const match1IsReal = match1Status === "sent" || match1Status === "paid";
           if (match1IsReal) {
-            const match1Differs = Math.abs(possibleMatch1.amount - expectedPeriodAmount) > 0.01;
+            const match1Differs = Math.abs(possibleMatch1.amount - unsentExpectedPeriodAmount) > 0.01;
             possibleMatchCase1 = match1Differs ? "changed" : "matches";
             if (match1Differs) {
               detail1 += `\nPossible match: invoice ${possibleMatch1.invoiceNo} for £${possibleMatch1.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch1.sentDate} (confidence: ${possibleMatch1.confidence})${possibleMatch1.attachedToRow ? " - already attached to a confirmed job in Pulse" : " - not yet attached to any confirmed job"}. This may mean the retainer value has changed.`;
@@ -1313,8 +1351,26 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
       const sentInvoiceRowCount =
         (sumEntityRealInvAmounts_(job.parentInvoices).netFeeTotal > 0 ? 1 : 0) +
         job.childBuckets.filter((cb) => sumEntityRealInvAmounts_(cb.invoices).netFeeTotal > 0).length;
+      const pausedPeriodCount = job.childBuckets.filter((cb, idx) => {
+        if (cb.invoices.some((i) => i.invoiceRef && !isPlaceholderInvoice(i.invoiceRef))) return false;
+        const matchedP =
+          periodsForRetJob.find((p) => {
+            const metaOff = Number(p?.metadata?.sourceRowOffset);
+            return (Number.isInteger(metaOff) && metaOff === cb.rowOffset) || Number(p?.period_index) === idx;
+          }) || null;
+        const t = resolveFixedRetainerPeriodTargetRevenue({
+          baseMonthlyRevenue: monthlyRevenue,
+          rowInterval: intervalMonths,
+          period: matchedP,
+          jobExtraFields: job.rawJob?.extra_fields,
+          periodIndex: matchedP ? Number(matchedP.period_index) : idx,
+          rowOffset: cb.rowOffset,
+          periodYm: matchedP?.period_ym || "",
+        });
+        return t.isOverridden && t.targetRevenue <= 0.005;
+      }).length;
       const allExpectedPeriodsSent =
-        expectedTotalPeriods > 0 && sentInvoiceRowCount >= expectedTotalPeriods;
+        expectedTotalPeriods > 0 && sentInvoiceRowCount + pausedPeriodCount >= expectedTotalPeriods;
 
       if (
         today > expectedBy &&
@@ -1675,12 +1731,31 @@ export function checkDirectCostsMismatchFromEntities_(clientName, sharedData) {
           });
         }
       } else {
+        const periodsForJob = sharedData?.relationalBundle?.retainerPeriodsByJobId instanceof Map
+          ? (sharedData.relationalBundle.retainerPeriodsByJobId.get(job.id) || [])
+          : [];
         for (let ci = 0; ci < job.childBuckets.length; ci++) {
           const cb = job.childBuckets[ci];
           const childExp = sumEntityExpAmounts_(cb.expenses);
           if (childExp === 0) continue;
           const mult = detectEntityPeriodMultiplier_(cb.invoices, revenueAmt);
-          const expectedForRow = directCostsAmt * mult;
+          const matchedPeriod =
+            periodsForJob.find((p) => {
+              const metaOff = Number(p?.metadata?.sourceRowOffset);
+              return (Number.isInteger(metaOff) && metaOff === cb.rowOffset) || Number(p?.period_index) === ci;
+            }) || null;
+          const hasActiveInv = cb.invoices.some((i) => i.amountNum > 0);
+          const periodTarget = resolveFixedRetainerPeriodTargetDirectCosts({
+            baseMonthlyDirectCosts: directCostsAmt,
+            rowInterval: mult,
+            hasActivePeriodInvoice: hasActiveInv,
+            period: matchedPeriod,
+            jobExtraFields: job.rawJob?.extra_fields,
+            periodIndex: matchedPeriod ? Number(matchedPeriod.period_index) : ci,
+            rowOffset: cb.rowOffset,
+            periodYm: matchedPeriod?.period_ym || "",
+          });
+          const expectedForRow = periodTarget.targetDirectCosts;
           const diffC = Math.abs(childExp - expectedForRow);
           if (diffC > TOLERANCE) {
             const exp0 = cb.expenses.find((e) => e.slotIndex === 0) || cb.expenses[0];
@@ -2506,19 +2581,233 @@ export function checkUnreceivedExpensesFromEntities_(clientName, sharedData) {
 
     const today = sharedData?.now instanceof Date ? new Date(sharedData.now) : new Date();
     today.setHours(0, 0, 0, 0);
+    const FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000;
     const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
     const TOLERANCE = 1.00;
 
     for (const job of confirmedJobs) {
       if (!job.revenueRaw || !job.startRaw || !job.endRaw) continue;
-      if (isFixedRetainerJob_(job)) continue;
-
       const directCostsAmt = parseMoney_(job.directCostsRaw);
       if (directCostsAmt <= 0) continue;
+      if (!job.jobName) continue;
+
+      const isFixedRet = isFixedRetainerJob_(job);
+      const stableKey = buildStableJobKey_(
+        job.customerName,
+        job.jobName,
+        job.projectCode,
+        job.startRaw,
+        job.endRaw
+      );
+
+      if (isFixedRet) {
+        const startDate = parseConfirmedDate_(job.startRaw);
+        const rawEndIsNoEnd = isNoEndDateSentinel(job.endRaw) || Boolean(job.rawJob?.no_end_date);
+        const jobEndDate = !rawEndIsNoEnd ? parseConfirmedDate_(job.endRaw) : null;
+        const jobEndFinite = Boolean(jobEndDate && jobEndDate.getFullYear() < 2035);
+        const revenueAmt = parseMoney_(job.revenueRaw);
+
+        if (job.childBuckets.length === 0) {
+          if (!jobEndFinite || today.getTime() - jobEndDate.getTime() <= FIVE_DAYS_MS) continue;
+          const periodTarget = resolveFixedRetainerPeriodTargetDirectCosts({
+            baseMonthlyDirectCosts: directCostsAmt,
+            rowInterval: 1,
+            hasActivePeriodInvoice: true,
+            jobExtraFields: job.rawJob?.extra_fields,
+            periodIndex: 0,
+            rowOffset: 0,
+          });
+          if (periodTarget.targetDirectCosts <= 0) continue;
+
+          let totalRealReceived = 0;
+          let placeholderCount = 0;
+          let placeholderTotal = 0;
+          for (const exp of job.parentExpenses) {
+            if (!isNonEmptyVal_(exp.amountRaw) || exp.amountNum === 0) continue;
+            if (isPlaceholderExpense(exp.externalAppId, exp.description, exp.status)) {
+              placeholderCount++;
+              placeholderTotal += exp.amountNum;
+            } else {
+              totalRealReceived += exp.amountNum;
+            }
+          }
+          const unreceived = Math.round((periodTarget.targetDirectCosts - totalRealReceived) * 100) / 100;
+          if (unreceived > TOLERANCE) {
+            const placeholderNote =
+              placeholderCount > 0
+                ? ` Note: ${placeholderCount} expense(s) totalling £${placeholderTotal.toFixed(2)} are placeholders - these are not counted as received.`
+                : "";
+            const endStr = fmtDateShort_(jobEndDate);
+            alerts.push({
+              alertType: "unreceived_expenses",
+              alertKey: `unreceived_expenses|${clientName}|${job.customerName || ""}|${stableKey}|unrec:${unreceived.toFixed(2)}|budget:${periodTarget.targetDirectCosts.toFixed(2)}|ph:${placeholderCount}`,
+              legacyAlertKey: `unreceived_expenses|${clientName}|${job.customerName || ""}|${stableKey}`,
+              stableJobKey: stableKey,
+              jobUuid: job.id || undefined,
+              isRetainer: true,
+              heading: "Completed retainer has unreceived expenses",
+              detail: `${job.customerName} | ${job.jobName}${job.projectCode ? ` [${job.projectCode}]` : ""}: job ended ${endStr}, direct cost budget = £${periodTarget.targetDirectCosts.toFixed(2)}, real received expenses (excl. estimates/gaps) = £${totalRealReceived.toFixed(2)} - £${unreceived.toFixed(2)} unreceived.${placeholderNote}`,
+              jobName: job.jobName,
+              endClientName: job.customerName,
+              projectCode: job.projectCode,
+              confirmedRow: job.baseRow,
+              directCosts: periodTarget.targetDirectCosts.toFixed(2),
+              baseMonthlyDirectCosts: directCostsAmt.toFixed(2),
+              endDate: endStr,
+              unreceivedAmount: String(unreceived.toFixed(2)),
+              placeholderCount: String(placeholderCount),
+              placeholderTotal: String(placeholderTotal.toFixed(2)),
+              metadata: {
+                jobClient: job.customerName,
+                jobName: job.jobName,
+                endClientName: job.customerName,
+                projectCode: job.projectCode,
+                confirmedRow: job.baseRow,
+                jobUuid: job.id || undefined,
+                isRetainer: true,
+                directCosts: periodTarget.targetDirectCosts.toFixed(2),
+                baseMonthlyDirectCosts: directCostsAmt.toFixed(2),
+                endDate: endStr,
+                unreceivedAmount: String(unreceived.toFixed(2)),
+                placeholderCount: String(placeholderCount),
+                placeholderTotal: String(placeholderTotal.toFixed(2)),
+                stableJobKey: stableKey,
+              },
+            });
+          }
+          continue;
+        }
+
+        if (!startDate) continue;
+        const periodsForJob = sharedData?.relationalBundle?.retainerPeriodsByJobId instanceof Map
+          ? (sharedData.relationalBundle.retainerPeriodsByJobId.get(job.id) || [])
+          : [];
+        const baseStartYmVal = startDate.getFullYear() * 12 + startDate.getMonth();
+        let cumulativePrevMonths = 0;
+
+        for (let ci = 0; ci < job.childBuckets.length; ci++) {
+          const cb = job.childBuckets[ci];
+          const mult = detectEntityPeriodMultiplier_(cb.invoices, revenueAmt);
+          const schedStartYmVal = baseStartYmVal + cumulativePrevMonths;
+          cumulativePrevMonths += mult;
+          const startYr = Math.floor(schedStartYmVal / 12);
+          const startMo0 = ((schedStartYmVal % 12) + 12) % 12;
+          const endYmVal = schedStartYmVal + mult - 1;
+          const endYr = Math.floor(endYmVal / 12);
+          const endMo0 = ((endYmVal % 12) + 12) % 12;
+
+          const monthEndDate = new Date(endYr, endMo0 + 1, 0);
+          monthEndDate.setHours(0, 0, 0, 0);
+          const isLastPeriod = ci === job.childBuckets.length - 1;
+          const periodEndDate =
+            isLastPeriod && jobEndFinite && jobEndDate > monthEndDate
+              ? jobEndDate
+              : monthEndDate;
+
+          if (today.getTime() - periodEndDate.getTime() <= FIVE_DAYS_MS) continue;
+
+          const periodYm = `${startYr}-${String(startMo0 + 1).padStart(2, "0")}`;
+          const periodLabel =
+            mult > 1
+              ? `${MONTHS_SHORT[startMo0]} ${startYr}–${MONTHS_SHORT[endMo0]} ${endYr}`
+              : `${MONTHS_SHORT[startMo0]} ${startYr}`;
+
+          const matchedPeriod =
+            periodsForJob.find((p) => {
+              const metaOff = Number(p?.metadata?.sourceRowOffset);
+              return (Number.isInteger(metaOff) && metaOff === cb.rowOffset) || Number(p?.period_index) === ci;
+            }) || null;
+
+          const hasActiveInv = cb.invoices.some((i) => i.amountNum > 0);
+          const periodTarget = resolveFixedRetainerPeriodTargetDirectCosts({
+            baseMonthlyDirectCosts: directCostsAmt,
+            rowInterval: mult,
+            hasActivePeriodInvoice: hasActiveInv,
+            period: matchedPeriod,
+            jobExtraFields: job.rawJob?.extra_fields,
+            periodIndex: matchedPeriod ? Number(matchedPeriod.period_index) : ci,
+            rowOffset: cb.rowOffset,
+            periodYm: matchedPeriod?.period_ym || periodYm,
+          });
+          if (periodTarget.targetDirectCosts <= 0) continue;
+
+          let totalRealReceived = 0;
+          let placeholderCount = 0;
+          let placeholderTotal = 0;
+          for (const exp of cb.expenses) {
+            if (!isNonEmptyVal_(exp.amountRaw) || exp.amountNum === 0) continue;
+            if (isPlaceholderExpense(exp.externalAppId, exp.description, exp.status)) {
+              placeholderCount++;
+              placeholderTotal += exp.amountNum;
+            } else {
+              totalRealReceived += exp.amountNum;
+            }
+          }
+
+          const unreceived = Math.round((periodTarget.targetDirectCosts - totalRealReceived) * 100) / 100;
+          if (unreceived > TOLERANCE) {
+            const placeholderNote =
+              placeholderCount > 0
+                ? ` Note: ${placeholderCount} expense(s) totalling £${placeholderTotal.toFixed(2)} are placeholders - these are not counted as received.`
+                : "";
+            const endStr = fmtDateShort_(periodEndDate);
+            const periodStableKey = `${stableKey}|period:${periodYm}`;
+            const periodIdxResolved = matchedPeriod ? Number(matchedPeriod.period_index) : ci;
+            alerts.push({
+              alertType: "unreceived_expenses",
+              alertKey: `unreceived_expenses|${clientName}|${job.customerName || ""}|${periodStableKey}|unrec:${unreceived.toFixed(2)}|budget:${periodTarget.targetDirectCosts.toFixed(2)}|ph:${placeholderCount}`,
+              legacyAlertKey: `unreceived_expenses|${clientName}|${job.customerName || ""}|${periodStableKey}`,
+              stableJobKey: periodStableKey,
+              jobUuid: job.id || undefined,
+              retainerPeriodId: matchedPeriod?.id || undefined,
+              isRetainer: true,
+              isFixedRetainerPeriod: true,
+              periodIndex: periodIdxResolved,
+              rowOffset: cb.rowOffset,
+              periodYm,
+              periodLabel,
+              baseMonthlyDirectCosts: directCostsAmt.toFixed(2),
+              heading: "Completed retainer period has unreceived expenses",
+              detail: `${job.customerName} | ${job.jobName}${job.projectCode ? ` [${job.projectCode}]` : ""} (${periodLabel}): period ended ${endStr}, direct cost budget = £${periodTarget.targetDirectCosts.toFixed(2)}, real received expenses (excl. estimates/gaps) = £${totalRealReceived.toFixed(2)} - £${unreceived.toFixed(2)} unreceived.${placeholderNote}`,
+              jobName: job.jobName,
+              endClientName: job.customerName,
+              projectCode: job.projectCode,
+              confirmedRow: cb.sheetRow,
+              directCosts: periodTarget.targetDirectCosts.toFixed(2),
+              endDate: endStr,
+              unreceivedAmount: String(unreceived.toFixed(2)),
+              placeholderCount: String(placeholderCount),
+              placeholderTotal: String(placeholderTotal.toFixed(2)),
+              metadata: {
+                jobClient: job.customerName,
+                jobName: job.jobName,
+                endClientName: job.customerName,
+                projectCode: job.projectCode,
+                confirmedRow: cb.sheetRow,
+                jobUuid: job.id || undefined,
+                retainerPeriodId: matchedPeriod?.id || undefined,
+                isRetainer: true,
+                isFixedRetainerPeriod: true,
+                periodIndex: periodIdxResolved,
+                rowOffset: cb.rowOffset,
+                periodYm,
+                periodLabel,
+                baseMonthlyDirectCosts: directCostsAmt.toFixed(2),
+                directCosts: periodTarget.targetDirectCosts.toFixed(2),
+                endDate: endStr,
+                unreceivedAmount: String(unreceived.toFixed(2)),
+                placeholderCount: String(placeholderCount),
+                placeholderTotal: String(placeholderTotal.toFixed(2)),
+                stableJobKey: periodStableKey,
+              },
+            });
+          }
+        }
+        continue;
+      }
 
       const endDate = parseConfirmedDate_(job.endRaw);
       if (!endDate || today.getTime() - endDate.getTime() <= TWO_WEEKS_MS) continue;
-      if (!job.jobName) continue;
 
       let totalRealReceived = 0;
       let placeholderCount = 0;
@@ -2539,13 +2828,6 @@ export function checkUnreceivedExpensesFromEntities_(clientName, sharedData) {
           placeholderCount > 0
             ? ` Note: ${placeholderCount} expense(s) totalling £${placeholderTotal.toFixed(2)} are placeholders - these are not counted as received.`
             : "";
-        const stableKey = buildStableJobKey_(
-          job.customerName,
-          job.jobName,
-          job.projectCode,
-          job.startRaw,
-          job.endRaw
-        );
         alerts.push({
           alertType: "unreceived_expenses",
           alertKey: `unreceived_expenses|${clientName}|${job.customerName || ""}|${stableKey}|unrec:${unreceived.toFixed(2)}|budget:${directCostsAmt.toFixed(2)}|ph:${placeholderCount}`,

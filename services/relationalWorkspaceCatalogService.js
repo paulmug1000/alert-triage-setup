@@ -2413,6 +2413,15 @@ export async function batchAssignOrUnassignJobItemsDirect({
   targetRowNumber = null,
   updateJobBudget = false,
   newJobBudget,
+  keepJobBudget = false,
+  updatePeriodDirectCost = false,
+  newPeriodDirectCosts,
+  retainerPeriodIndex = null,
+  retainerRowOffset = null,
+  retainerPeriodYm = "",
+  retainerPeriodId = null,
+  retainerFeeMode = "",
+  newRetainerMonthlyFee,
   replacePlaceholderSlot = null,
   keepManualPlaceholders = false,
   isSysAdmin = false,
@@ -2763,6 +2772,32 @@ export async function batchAssignOrUnassignJobItemsDirect({
     isSysAdmin
   );
 
+  let followUpResult = null;
+  if (
+    (itemType === "directCost" && updatePeriodDirectCost && newPeriodDirectCosts !== undefined && newPeriodDirectCosts !== null) ||
+    (itemType === "invoice" && retainerFeeMode === "from_month_onward" && Number(newRetainerMonthlyFee) > 0)
+  ) {
+    const { applyFixedRetainerPlacementFollowUpDirect } = await import("./relationalRetainersService.js");
+    followUpResult = await applyFixedRetainerPlacementFollowUpDirect({
+      clientId: sbCtx.clientId,
+      clientSheetId: sbCtx.clientSheetId || clientSheetId,
+      masterSheetId: sbCtx.masterSheetId || masterSheetId,
+      clientName: sbCtx.clientName || clientName,
+      jobUuid: reconcRes.job.id,
+      retainerSeriesId: reconcRes.job.retainer_series_id || null,
+      retainerPeriodId,
+      periodIndex: retainerPeriodIndex,
+      rowOffset: retainerRowOffset,
+      rowNum: targetRowNumber,
+      periodYm: retainerPeriodYm,
+      updatePeriodDirectCost: Boolean(updatePeriodDirectCost),
+      newPeriodDirectCosts,
+      retainerFeeMode: String(retainerFeeMode || ""),
+      newRetainerMonthlyFee,
+      isSysAdmin,
+    }).catch((err) => ({ success: false, error: err?.message || "Failed applying retainer period update." }));
+  }
+
   return {
     handled: true,
     success: true,
@@ -2776,6 +2811,8 @@ export async function batchAssignOrUnassignJobItemsDirect({
     matchedJobClient: reconcRes.job.customer_name || "",
     updatedInvoices: updatedArrays.invoices,
     updatedDirectExpenses: updatedArrays.directExpenses,
+    ...(followUpResult ? { retainerFollowUp: followUpResult } : {}),
+    ...(keepJobBudget ? { keptJobBudget: true } : {}),
     ...(isSysAdmin ? { childRowNumbers: realChildNums } : {}),
     ...(reconcRes.mutRes?.updatedRevenue !== undefined ? { updatedRevenue: reconcRes.mutRes.updatedRevenue } : {}),
     ...(reconcRes.mutRes?.updatedRechargedExpenses !== undefined ? { updatedRechargedExpenses: reconcRes.mutRes.updatedRechargedExpenses } : {}),
@@ -2807,6 +2844,15 @@ export async function moveAccountingItemToJobDirect({
   targetRowNumber = null,
   updateJobBudget = false,
   newJobBudget,
+  keepJobBudget = false,
+  updatePeriodDirectCost = false,
+  newPeriodDirectCosts,
+  retainerPeriodIndex = null,
+  retainerRowOffset = null,
+  retainerPeriodYm = "",
+  retainerPeriodId = null,
+  retainerFeeMode = "",
+  newRetainerMonthlyFee,
   replacePlaceholderSlot = null,
   keepManualPlaceholders = false,
   isSysAdmin = false,
@@ -3033,8 +3079,37 @@ export async function moveAccountingItemToJobDirect({
       updatedDirectExpenses: updatedArrays.directExpenses,
       ...(tgtReconcRes.mutRes?.updatedRevenue !== undefined ? { updatedRevenue: tgtReconcRes.mutRes.updatedRevenue } : {}),
       ...(tgtReconcRes.mutRes?.updatedDirectCosts !== undefined ? { updatedDirectCosts: tgtReconcRes.mutRes.updatedDirectCosts } : {}),
+      ...(keepJobBudget ? { keptJobBudget: true } : {}),
       clientName: sbCtx.clientName,
       masterSheetId: sbCtx.masterSheetId,
+      ...(await (async () => {
+        if (
+          (itemType === "directCost" && updatePeriodDirectCost && newPeriodDirectCosts !== undefined && newPeriodDirectCosts !== null) ||
+          (itemType === "invoice" && retainerFeeMode === "from_month_onward" && Number(newRetainerMonthlyFee) > 0)
+        ) {
+          const { applyFixedRetainerPlacementFollowUpDirect } = await import("./relationalRetainersService.js");
+          const fRes = await applyFixedRetainerPlacementFollowUpDirect({
+            clientId: sbCtx.clientId,
+            clientSheetId: sbCtx.clientSheetId || clientSheetId,
+            masterSheetId: sbCtx.masterSheetId || masterSheetId,
+            clientName: sbCtx.clientName || clientName,
+            jobUuid: tgtReconcRes.job.id,
+            retainerSeriesId: tgtReconcRes.job.retainer_series_id || null,
+            retainerPeriodId,
+            periodIndex: retainerPeriodIndex,
+            rowOffset: retainerRowOffset,
+            rowNum: targetRowNumber,
+            periodYm: retainerPeriodYm,
+            updatePeriodDirectCost: Boolean(updatePeriodDirectCost),
+            newPeriodDirectCosts,
+            retainerFeeMode: String(retainerFeeMode || ""),
+            newRetainerMonthlyFee,
+            isSysAdmin,
+          }).catch((err) => ({ success: false, error: err?.message || "Failed applying retainer period update." }));
+          return { retainerFollowUp: fRes };
+        }
+        return {};
+      })()),
     };
   }
 
@@ -3244,8 +3319,32 @@ export async function moveAccountingItemToJobDirect({
       expPayload,
       updatedDirectExpenses: updatedArrays.directExpenses,
       ...(tgtReconcRes.mutRes?.updatedDirectCosts !== undefined ? { updatedDirectCosts: tgtReconcRes.mutRes.updatedDirectCosts } : {}),
+      ...(keepJobBudget ? { keptJobBudget: true } : {}),
       clientName: sbCtx.clientName,
       masterSheetId: sbCtx.masterSheetId,
+      ...(await (async () => {
+        if (updatePeriodDirectCost && newPeriodDirectCosts !== undefined && newPeriodDirectCosts !== null) {
+          const { applyFixedRetainerPlacementFollowUpDirect } = await import("./relationalRetainersService.js");
+          const fRes = await applyFixedRetainerPlacementFollowUpDirect({
+            clientId: sbCtx.clientId,
+            clientSheetId: sbCtx.clientSheetId || clientSheetId,
+            masterSheetId: sbCtx.masterSheetId || masterSheetId,
+            clientName: sbCtx.clientName || clientName,
+            jobUuid: tgtReconcRes.job.id,
+            retainerSeriesId: tgtReconcRes.job.retainer_series_id || null,
+            retainerPeriodId,
+            periodIndex: retainerPeriodIndex,
+            rowOffset: retainerRowOffset,
+            rowNum: targetRowNumber,
+            periodYm: retainerPeriodYm,
+            updatePeriodDirectCost: true,
+            newPeriodDirectCosts,
+            isSysAdmin,
+          }).catch((err) => ({ success: false, error: err?.message || "Failed applying retainer period update." }));
+          return { retainerFollowUp: fRes };
+        }
+        return {};
+      })()),
     };
   }
 

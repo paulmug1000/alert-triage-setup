@@ -144,6 +144,7 @@ export default function PortalJobEditModal({ ctx }) {
     setSplitMonth,
     setSplitNewAmount,
     setSplitPanelOpen,
+    setSplitScope,
     setViewingExpenseDetails,
     setViewingInvoiceDetails,
     showVarMonthlyForecasts,
@@ -156,6 +157,7 @@ export default function PortalJobEditModal({ ctx }) {
     splitNewAmount,
     splitPanelOpen,
     splitSaving,
+    splitScope,
     standardChargeOutRate,
     surface,
     syncEditingJobBaselineRef,
@@ -1299,17 +1301,16 @@ export default function PortalJobEditModal({ ctx }) {
                                     type="button"
                                     onClick={() => {
                                       setSplitError("");
-                                      setSplitPanelOpen((open) => {
-                                        const next = !open;
-                                        if (next && !splitMonth) {
-                                          const baseYm = String(todayYmd || "").slice(0, 7);
-                                          setSplitMonth(baseYm);
-                                        }
-                                        return next;
-                                      });
+                                      if (!splitMonth) setSplitMonth(String(todayYmd || "").slice(0, 7));
+                                      if (splitPanelOpen && splitScope === "single_month") {
+                                        setSplitPanelOpen(false);
+                                      } else {
+                                        setSplitScope?.("single_month");
+                                        setSplitPanelOpen(true);
+                                      }
                                     }}
                                     style={{
-                                      background: splitPanelOpen ? "#eff6ff" : "#f8fafc",
+                                      background: splitPanelOpen && splitScope === "single_month" ? "#eff6ff" : "#f8fafc",
                                       border: "1px solid #bfdbfe",
                                       color: "#0047AB",
                                       fontSize: "11px",
@@ -1319,7 +1320,32 @@ export default function PortalJobEditModal({ ctx }) {
                                       cursor: "pointer",
                                     }}
                                   >
-                                    {splitPanelOpen ? "Hide split" : "Split retainer from month…"}
+                                    {splitPanelOpen && splitScope === "single_month" ? "Hide override" : "Override month fee…"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSplitError("");
+                                      if (!splitMonth) setSplitMonth(String(todayYmd || "").slice(0, 7));
+                                      if (splitPanelOpen && splitScope === "from_month_onward") {
+                                        setSplitPanelOpen(false);
+                                      } else {
+                                        setSplitScope?.("from_month_onward");
+                                        setSplitPanelOpen(true);
+                                      }
+                                    }}
+                                    style={{
+                                      background: splitPanelOpen && splitScope === "from_month_onward" ? "#eff6ff" : "#f8fafc",
+                                      border: "1px solid #bfdbfe",
+                                      color: "#0047AB",
+                                      fontSize: "11px",
+                                      fontWeight: 600,
+                                      padding: "2px 8px",
+                                      borderRadius: "5px",
+                                      cursor: "pointer",
+                                    }}
+                                  >
+                                    {splitPanelOpen && splitScope === "from_month_onward" ? "Hide split" : "Split retainer from month…"}
                                   </button>
                                 </div>
                                 {splitPanelOpen && (
@@ -1336,12 +1362,58 @@ export default function PortalJobEditModal({ ctx }) {
                                     }}
                                   >
                                     <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#0f172a" }}>
-                                      Split retainer fee from a chosen month
+                                      {splitScope === "single_month"
+                                        ? "Override a single unbilled month's fee"
+                                        : "Split retainer fee from a chosen month"}
+                                    </div>
+                                    <div style={{ display: "inline-flex", background: "#e2e8f0", padding: "2px", borderRadius: "6px", width: "fit-content", gap: "2px" }}>
+                                      <button
+                                        type="button"
+                                        disabled={splitSaving}
+                                        onClick={() => {
+                                          setSplitScope?.("single_month");
+                                          setSplitError("");
+                                        }}
+                                        style={{
+                                          padding: "3px 9px",
+                                          borderRadius: "5px",
+                                          border: "none",
+                                          background: splitScope === "single_month" ? "#ffffff" : "transparent",
+                                          color: splitScope === "single_month" ? "#0047AB" : "#475569",
+                                          fontSize: "11px",
+                                          fontWeight: 600,
+                                          cursor: "pointer",
+                                          boxShadow: splitScope === "single_month" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                                        }}
+                                      >
+                                        Single month only
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={splitSaving}
+                                        onClick={() => {
+                                          setSplitScope?.("from_month_onward");
+                                          setSplitError("");
+                                        }}
+                                        style={{
+                                          padding: "3px 9px",
+                                          borderRadius: "5px",
+                                          border: "none",
+                                          background: splitScope === "from_month_onward" ? "#ffffff" : "transparent",
+                                          color: splitScope === "from_month_onward" ? "#0047AB" : "#475569",
+                                          fontSize: "11px",
+                                          fontWeight: 600,
+                                          cursor: "pointer",
+                                          boxShadow: splitScope === "from_month_onward" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                                        }}
+                                      >
+                                        From this month onward
+                                      </button>
                                     </div>
                                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", alignItems: "end" }}>
                                       <div>
                                         <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "3px" }}>
-                                          Effective from month
+                                          {splitScope === "single_month" ? "Billing month" : "Effective from month"}
                                         </label>
                                         <input
                                           type="month"
@@ -1355,7 +1427,9 @@ export default function PortalJobEditModal({ ctx }) {
                                       </div>
                                       <div>
                                         <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "3px" }}>
-                                          New monthly revenue (excl. VAT)
+                                          {splitScope === "single_month"
+                                            ? "Fee for this month (excl. VAT, £0 to pause)"
+                                            : "New monthly revenue (excl. VAT)"}
                                         </label>
                                         <input
                                           type="text"
@@ -1411,7 +1485,9 @@ export default function PortalJobEditModal({ ctx }) {
                                           gap: "5px",
                                         }}
                                       >
-                                        {splitSaving ? <><Spinner size={12} color="#ffffff" style={{ marginRight: 0 }} /> Applying…</> : "Apply split"}
+                                        {splitSaving
+                                          ? <><Spinner size={12} color="#ffffff" style={{ marginRight: 0 }} /> Applying…</>
+                                          : (splitScope === "single_month" ? "Apply month fee" : "Apply split")}
                                       </button>
                                     </div>
                                   </div>

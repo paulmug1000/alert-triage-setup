@@ -53,6 +53,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
     movingPromptInvoice,
     onNavigateToDirectCost,
     onNavigateToInvoice,
+    onRefresh,
     openNotes,
     parseDate,
     pipelineCustomExpensesMode,
@@ -592,6 +593,114 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       </button>
                                     </div>
                                   )}
+                                  {!isPipelineFixedRetainerModal && !isPipelineModalJob && String(editingJob?.type || "").toLowerCase() === "confirmed" && String(editingJob?.projectRetainer || "").toLowerCase().includes("retainer") && !editingJob?.isVariableRetainer && !editingJob?.isVariableRetainerSeries && editingJob?.periodRevenueOverrides && Object.keys(editingJob.periodRevenueOverrides).length > 0 && (() => {
+                                    const SHORT_MO = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+                                    const formatPeriodYm = (ym, pIdx) => {
+                                      const m = /^(\d{4})-(\d{2})$/.exec(String(ym || "").trim());
+                                      if (m) {
+                                        const moIdx = parseInt(m[2], 10) - 1;
+                                        if (moIdx >= 0 && moIdx < 12) return `${SHORT_MO[moIdx]} ${m[1]}`;
+                                      }
+                                      return `Period ${Number(pIdx) + 1}`;
+                                    };
+                                    const entries = Object.entries(editingJob.periodRevenueOverrides)
+                                      .filter(([, v]) => v && Number.isFinite(Number(v.amount)))
+                                      .sort((a, b) => Number(a[0]) - Number(b[0]));
+                                    if (entries.length === 0) return null;
+                                    return (
+                                      <div
+                                        style={{
+                                          marginBottom: "8px",
+                                          padding: "8px 10px",
+                                          borderRadius: "6px",
+                                          background: "#fffbeb",
+                                          border: "1px solid #fde68a",
+                                          display: "flex",
+                                          flexDirection: "column",
+                                          gap: "5px",
+                                        }}
+                                      >
+                                        <div style={{ fontSize: "11px", fontWeight: 700, color: "#92400e" }}>
+                                          Custom period retainer fees
+                                        </div>
+                                        {entries.map(([key, ov]) => {
+                                          const pIdx = parseInt(key, 10);
+                                          const pLabel = formatPeriodYm(ov.ym, pIdx);
+                                          const pAmt = Number(ov.amount) || 0;
+                                          return (
+                                            <div
+                                              key={key}
+                                              style={{
+                                                display: "flex",
+                                                justifyContent: "space-between",
+                                                alignItems: "center",
+                                                flexWrap: "wrap",
+                                                gap: "8px",
+                                                fontSize: "11.5px",
+                                                color: "#78350f",
+                                              }}
+                                            >
+                                              <span>
+                                                {pLabel} retainer fee set to{" "}
+                                                <strong>{formatGBP(pAmt)}</strong>
+                                              </span>
+                                              {!isReadOnly && (
+                                                <button
+                                                  type="button"
+                                                  onClick={async () => {
+                                                    try {
+                                                      const res = await fetch("/api/portal/save-job", {
+                                                        method: "POST",
+                                                        headers: { "Content-Type": "application/json" },
+                                                        body: JSON.stringify({
+                                                          action: "update_fixed_retainer_period_revenue",
+                                                          clientId,
+                                                          clientName,
+                                                          jobUuid: editingJob.jobUuid || null,
+                                                          retainerSeriesId: editingJob.retainerSeriesId || null,
+                                                          retainerPeriodId: ov.retainerPeriodId || null,
+                                                          periodIndex: pIdx,
+                                                          rowOffset: ov.rowOffset ?? (pIdx + 1),
+                                                          periodYm: ov.ym || "",
+                                                          resetToBase: true,
+                                                        }),
+                                                      });
+                                                      const resData = await res.json().catch(() => ({}));
+                                                      if (!res.ok || !resData?.success) {
+                                                        alert(resData?.error || "Failed to reset period retainer fee.");
+                                                        return;
+                                                      }
+                                                      setEditingJob((prev) => {
+                                                        if (!prev?.periodRevenueOverrides) return prev;
+                                                        const next = { ...prev.periodRevenueOverrides };
+                                                        delete next[key];
+                                                        return { ...prev, periodRevenueOverrides: next };
+                                                      });
+                                                      await onRefresh?.();
+                                                    } catch (err) {
+                                                      alert(err?.message || "Failed to reset period retainer fee.");
+                                                    }
+                                                  }}
+                                                  style={{
+                                                    padding: "2px 8px",
+                                                    borderRadius: "5px",
+                                                    border: "1px solid #fcd34d",
+                                                    background: "#ffffff",
+                                                    color: "#92400e",
+                                                    fontSize: "11px",
+                                                    fontWeight: 600,
+                                                    cursor: "pointer",
+                                                  }}
+                                                >
+                                                  Reset
+                                                </button>
+                                              )}
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    );
+                                  })()}
                                   <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                       {groupInvoicesForDisplay(editingJob.invoices || [])
                         .filter((inv) => {
@@ -2019,6 +2128,114 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         </button>
                                       </div>
                                     )}
+                                    {!isPipelineFixedRetainerModal && !isPipelineModalJob && String(editingJob?.type || "").toLowerCase() === "confirmed" && String(editingJob?.projectRetainer || "").toLowerCase().includes("retainer") && !editingJob?.isVariableRetainer && !editingJob?.isVariableRetainerSeries && editingJob?.periodDirectCostOverrides && Object.keys(editingJob.periodDirectCostOverrides).length > 0 && (() => {
+                                      const SHORT_MO = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+                                      const formatPeriodYm = (ym, pIdx) => {
+                                        const m = /^(\d{4})-(\d{2})$/.exec(String(ym || "").trim());
+                                        if (m) {
+                                          const moIdx = parseInt(m[2], 10) - 1;
+                                          if (moIdx >= 0 && moIdx < 12) return `${SHORT_MO[moIdx]} ${m[1]}`;
+                                        }
+                                        return `Period ${Number(pIdx) + 1}`;
+                                      };
+                                      const entries = Object.entries(editingJob.periodDirectCostOverrides)
+                                        .filter(([, v]) => v && Number.isFinite(Number(v.amount)))
+                                        .sort((a, b) => Number(a[0]) - Number(b[0]));
+                                      if (entries.length === 0) return null;
+                                      return (
+                                        <div
+                                          style={{
+                                            marginBottom: "8px",
+                                            padding: "8px 10px",
+                                            borderRadius: "6px",
+                                            background: "#fffbeb",
+                                            border: "1px solid #fde68a",
+                                            display: "flex",
+                                            flexDirection: "column",
+                                            gap: "5px",
+                                          }}
+                                        >
+                                          <div style={{ fontSize: "11px", fontWeight: 700, color: "#92400e" }}>
+                                            Custom period direct cost budgets
+                                          </div>
+                                          {entries.map(([key, ov]) => {
+                                            const pIdx = parseInt(key, 10);
+                                            const pLabel = formatPeriodYm(ov.ym, pIdx);
+                                            const pAmt = Number(ov.amount) || 0;
+                                            return (
+                                              <div
+                                                key={key}
+                                                style={{
+                                                  display: "flex",
+                                                  justifyContent: "space-between",
+                                                  alignItems: "center",
+                                                  flexWrap: "wrap",
+                                                  gap: "8px",
+                                                  fontSize: "11.5px",
+                                                  color: "#78350f",
+                                                }}
+                                              >
+                                                <span>
+                                                  {pLabel} direct cost budget set to{" "}
+                                                  <strong>{formatGBP(pAmt)}</strong>
+                                                </span>
+                                                {!isReadOnly && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={async () => {
+                                                      try {
+                                                        const res = await fetch("/api/portal/save-job", {
+                                                          method: "POST",
+                                                          headers: { "Content-Type": "application/json" },
+                                                          body: JSON.stringify({
+                                                            action: "update_fixed_retainer_period_direct_cost",
+                                                            clientId,
+                                                            clientName,
+                                                            jobUuid: editingJob.jobUuid || null,
+                                                            retainerSeriesId: editingJob.retainerSeriesId || null,
+                                                            retainerPeriodId: ov.retainerPeriodId || null,
+                                                            periodIndex: pIdx,
+                                                            rowOffset: ov.rowOffset ?? (pIdx + 1),
+                                                            periodYm: ov.ym || "",
+                                                            resetToBase: true,
+                                                          }),
+                                                        });
+                                                        const resData = await res.json().catch(() => ({}));
+                                                        if (!res.ok || !resData?.success) {
+                                                          alert(resData?.error || "Failed to reset period direct cost budget.");
+                                                          return;
+                                                        }
+                                                        setEditingJob((prev) => {
+                                                          if (!prev?.periodDirectCostOverrides) return prev;
+                                                          const next = { ...prev.periodDirectCostOverrides };
+                                                          delete next[key];
+                                                          return { ...prev, periodDirectCostOverrides: next };
+                                                        });
+                                                        await onRefresh?.();
+                                                      } catch (err) {
+                                                        alert(err?.message || "Failed to reset period direct cost budget.");
+                                                      }
+                                                    }}
+                                                    style={{
+                                                      padding: "2px 8px",
+                                                      borderRadius: "5px",
+                                                      border: "1px solid #fcd34d",
+                                                      background: "#ffffff",
+                                                      color: "#92400e",
+                                                      fontSize: "11px",
+                                                      fontWeight: 600,
+                                                      cursor: "pointer",
+                                                    }}
+                                                  >
+                                                    Reset
+                                                  </button>
+                                                )}
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      );
+                                    })()}
                                     <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                       {groupExpensesForDisplay(editingJob.directExpenses || [])
                         .filter((exp) => {

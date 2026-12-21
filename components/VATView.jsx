@@ -82,7 +82,7 @@ function isCompleteTaxesPayload_(data) {
     !(data.paymentSchedule || []).some((r) => /^(?:FY\s*[0-5]|Year\s*0)\b/i.test(String(r?.periodLabel || ""))) &&
     !(data.taxBills?.corpTaxBills || []).some((b) => /^(?:FY\s*[0-5]|Year\s*0)\b/i.test(String(b?.periodLabel || ""))) &&
     !(data.fyConfigs || []).some((f) => isInternalFySlotLabel(f?.label)) &&
-    (!data.isTransfersMode || !data.taxPotSummary?.adequacy || data.taxPotSummary.adequacy.adequacySchemaVersion === 2) &&
+    (!data.isTransfersMode || !data.taxPotSummary?.adequacy || data.taxPotSummary.adequacy.adequacySchemaVersion === 3) &&
     Array.isArray(data.paymentSchedule) &&
     data.paymentScheduleHorizonMonths === 18
   );
@@ -3648,12 +3648,23 @@ export default function VATView({
               const rawLines = Array.isArray(it.breakdownLines) && it.breakdownLines.length > 0
                 ? it.breakdownLines
                 : [{ label: it.basisLabel || it.periodLabel, amount: Number(it.accruedAmount) || 0 }];
+              let note = it.breakdownNote || "";
+              const hasRawNeg = Number.isFinite(Number(it.rawAccruedTotal)) && Number(it.rawAccruedTotal) < -0.005;
+              const isNetNegNote = note.toLowerCase().includes("net negative");
+              if (hasRawNeg || isNetNegNote) {
+                const netNegVal = hasRawNeg
+                  ? Number(it.rawAccruedTotal)
+                  : rawLines.reduce((sum, l) => sum + (l?.isInfo ? 0 : (Number(l?.amount) || 0)), 0);
+                if (netNegVal < -0.005) {
+                  note = `Cumulative monthly accruals are net negative (${formatMoney(netNegVal)}), so zero is required in the tax savings account.`;
+                }
+              }
               return {
                 key: `accrued_${it.taxType}_${it.periodKey}`,
                 title: `${it.taxType === "vat" ? "VAT" : "Corporation tax"} · ${it.periodLabel}`,
                 subtitle: `${it.dueLabel ? `Due ${it.dueLabel} · ` : ""}${it.basisLabel || "Breakdown"}`,
                 lines: rawLines,
-                note: it.breakdownNote || "",
+                note,
                 totalLabel: "Amount needed",
                 totalAmount: Number(it.accruedAmount) || 0,
               };

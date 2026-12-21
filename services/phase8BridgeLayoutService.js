@@ -53,6 +53,8 @@ import {
   isActiveClientRow,
   isFixedScheduleRetainer,
   parseVariableRetainerTag,
+  resolveFixedRetainerPeriodDirectCostOverride,
+  resolveFixedRetainerPeriodRevenueOverride,
   toSheetDateFormat,
 } from "../utils/helpers.js";
 import {
@@ -1151,9 +1153,23 @@ export function extractFixedRetainerPeriodsForJob({
   seriesById = null,
   invoicesForJob = [],
   expensesForJob = [],
+  existingPeriods = null,
 }) {
   if (!job || !isFixedScheduleRetainerJob(job, seriesById)) {
     return { periods: [], invoicePeriodLinks: [], expensePeriodLinks: [] };
+  }
+
+  const existingPeriodByIdx = new Map();
+  const existingPeriodByYm = new Map();
+  for (const ep of Array.isArray(existingPeriods) ? existingPeriods : []) {
+    if (!ep) continue;
+    if (ep.period_index !== null && ep.period_index !== undefined && Number.isInteger(Number(ep.period_index))) {
+      existingPeriodByIdx.set(Number(ep.period_index), ep);
+    }
+    const epYm = String(ep.period_ym || "").trim();
+    if (/^\d{4}-\d{2}$/.test(epYm) && !existingPeriodByYm.has(epYm)) {
+      existingPeriodByYm.set(epYm, ep);
+    }
   }
 
   const childCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
@@ -1277,6 +1293,39 @@ export function extractFixedRetainerPeriodsForJob({
     const nextPeriodIdx = periods.length;
     offsetPeriodIndexMap.set(off, nextPeriodIdx);
 
+    const hasExplicitChildRev =
+      Object.prototype.hasOwnProperty.call(childCols, "32") &&
+      childCols["32"] !== null &&
+      childCols["32"] !== undefined &&
+      String(childCols["32"]).trim() !== "";
+    const hasExplicitChildDc =
+      Object.prototype.hasOwnProperty.call(childCols, "33") &&
+      childCols["33"] !== null &&
+      childCols["33"] !== undefined &&
+      String(childCols["33"]).trim() !== "";
+    const matchedExistingPeriod =
+      existingPeriodByIdx.get(nextPeriodIdx) ||
+      (derivedYm ? existingPeriodByYm.get(derivedYm) : null) ||
+      null;
+    const preservedRevOv = hasExplicitChildRev
+      ? { overridden: false, amount: null }
+      : resolveFixedRetainerPeriodRevenueOverride({
+          period: matchedExistingPeriod,
+          jobExtraFields: extra,
+          periodIndex: nextPeriodIdx,
+          rowOffset: off,
+          periodYm: derivedYm,
+        });
+    const preservedDcOv = hasExplicitChildDc
+      ? { overridden: false, amount: null }
+      : resolveFixedRetainerPeriodDirectCostOverride({
+          period: matchedExistingPeriod,
+          jobExtraFields: extra,
+          periodIndex: nextPeriodIdx,
+          rowOffset: off,
+          periodYm: derivedYm,
+        });
+
     const period = {
       client_id: job.client_id,
       client_name: job.client_name || "",
@@ -1296,12 +1345,12 @@ export function extractFixedRetainerPeriodsForJob({
         : "",
       start_date: parseCellDateText_(periodStartRaw),
       end_date: parseCellDateText_(periodEndRaw),
-      revenue: Object.prototype.hasOwnProperty.call(childCols, "32")
+      revenue: hasExplicitChildRev
         ? parseNumericOrDefault_(childCols["32"], 0)
-        : 0,
-      direct_costs: Object.prototype.hasOwnProperty.call(childCols, "33")
+        : (preservedRevOv.overridden ? preservedRevOv.amount : 0),
+      direct_costs: hasExplicitChildDc
         ? parseNumericOrDefault_(childCols["33"], 0)
-        : 0,
+        : (preservedDcOv.overridden ? preservedDcOv.amount : 0),
       vat_applicable: Object.prototype.hasOwnProperty.call(childCols, "34")
         ? String(childCols["34"] ?? "").trim()
         : "",
@@ -1319,6 +1368,8 @@ export function extractFixedRetainerPeriodsForJob({
       metadata: {
         sourceRowOffset: off,
         childCols,
+        ...(preservedRevOv.overridden ? { revenueOverridden: true } : {}),
+        ...(preservedDcOv.overridden ? { directCostOverridden: true } : {}),
         ...(Object.keys(sheetCellFormulas).length > 0 ? { sheetCellFormulas } : {}),
         ...(Object.keys(sheetCellNotes).length > 0 ? { sheetCellNotes } : {}),
       },

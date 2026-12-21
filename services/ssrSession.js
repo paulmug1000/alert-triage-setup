@@ -763,8 +763,10 @@ export async function getSsrInitialPortalData(req, sessionUser, query = {}) {
       initialPayload = memoryCache.get(payloadKey) || null;
       if (
         initialPayload &&
-        initialPayload.hasLeadSourceAnalysis === undefined &&
-        initialPayload.clientInfo?.hasLeadSourceAnalysis === undefined
+        ((initialPayload.hasLeadSourceAnalysis === undefined &&
+          initialPayload.clientInfo?.hasLeadSourceAnalysis === undefined) ||
+          (initialPayload.hasNBToFindMenu === undefined &&
+            initialPayload.clientInfo?.hasNBToFindMenu === undefined))
       ) {
         initialPayload = null;
       }
@@ -790,7 +792,8 @@ export async function getSsrInitialPortalData(req, sessionUser, query = {}) {
                 const parsedP = JSON.parse(rawP);
                 if (
                   parsedP &&
-                  (parsedP.hasLeadSourceAnalysis !== undefined || parsedP.clientInfo?.hasLeadSourceAnalysis !== undefined)
+                  (parsedP.hasLeadSourceAnalysis !== undefined || parsedP.clientInfo?.hasLeadSourceAnalysis !== undefined) &&
+                  (parsedP.hasNBToFindMenu !== undefined || parsedP.clientInfo?.hasNBToFindMenu !== undefined)
                 ) {
                   initialPayload = parsedP;
                   memoryCache.set(payloadKey, initialPayload, 60);

@@ -620,6 +620,9 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
       jobClient: jobClient || "",
       jobName: jobName || "",
       jobBudget: req.body.jobBudget,
+      updateJobBudget: Boolean(req.body.updateJobBudget),
+      newJobBudget: req.body.newJobBudget,
+      keepJobBudget: Boolean(req.body.keepJobBudget),
       fromTriage: Boolean(req.body.fromTriage),
       masterSheetId: masterIdClean,
     });
@@ -630,6 +633,30 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
           alreadyDeleted: true,
           message: directExpRes.message || "Expense was not found on this job. It appears to have already been removed.",
         });
+      }
+      if (
+        !deleteSlot &&
+        targetTab === "Confirmed" &&
+        req.body.updatePeriodDirectCost &&
+        req.body.newPeriodDirectCosts !== undefined &&
+        req.body.newPeriodDirectCosts !== null
+      ) {
+        const { applyFixedRetainerPlacementFollowUpDirect } = await import("./relationalRetainersService.js");
+        await applyFixedRetainerPlacementFollowUpDirect({
+          clientSheetId: sheetIdClean,
+          masterSheetId: masterIdClean || directExpRes.masterSheetId || "",
+          clientName: directExpRes.clientName || req.body.clientName || "",
+          jobUuid: directExpRes.jobUuid || jobUuid || null,
+          retainerPeriodId: req.body.retainerPeriodId || null,
+          periodIndex: req.body.retainerPeriodIndex ?? null,
+          rowOffset: req.body.retainerRowOffset ?? null,
+          rowNum: directExpRes.rowNum ?? actualRowNum ?? null,
+          periodYm: String(req.body.retainerPeriodYm || ""),
+          updatePeriodDirectCost: true,
+          newPeriodDirectCosts: req.body.newPeriodDirectCosts,
+          isSysAdmin: Boolean(req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"),
+          userEmail: req._liveSessionUser?.email || "",
+        }).catch((err) => console.error("Fixed retainer period DC follow-up failed:", err?.message || err));
       }
       await invalidatePmaClientCache(sheetIdClean, masterIdClean || directExpRes.masterSheetId, ["outgoings", "jobs", "retainers", "cash"]).catch(() => { });
       const tenantClient = directExpRes.clientName || req.body.clientName || "";
@@ -2034,6 +2061,28 @@ export async function handleMoveInvoiceToJob(req, res, sheets) {
       targetInvoiceUuid: targetInvoiceUuid || null,
     });
     if (directMoveRes?.handled) {
+      if (
+        targetTab === "Confirmed" &&
+        req.body.retainerFeeMode === "from_month_onward" &&
+        Number(req.body.newRetainerMonthlyFee) > 0
+      ) {
+        const { applyFixedRetainerPlacementFollowUpDirect } = await import("./relationalRetainersService.js");
+        await applyFixedRetainerPlacementFollowUpDirect({
+          clientSheetId: sheetIdClean,
+          masterSheetId: masterSheetId || directMoveRes.masterSheetId || "",
+          clientName: directMoveRes.clientName || req.body.clientName || "",
+          jobUuid: targetJobUuid || null,
+          retainerPeriodId: req.body.retainerPeriodId || null,
+          periodIndex: req.body.retainerPeriodIndex ?? null,
+          rowOffset: req.body.retainerRowOffset ?? null,
+          rowNum: directMoveRes.targetRowNum ?? targetRowNum ?? null,
+          periodYm: String(req.body.retainerPeriodYm || ""),
+          retainerFeeMode: "from_month_onward",
+          newRetainerMonthlyFee: req.body.newRetainerMonthlyFee,
+          isSysAdmin: Boolean(req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"),
+          userEmail: req._liveSessionUser?.email || "",
+        }).catch((err) => console.error("Fixed retainer fee follow-up on move failed:", err?.message || err));
+      }
       const invAmt = parseFloat(invoice.amount) || 0;
       const invRef = stripSheetTextEscape(invoice.invoiceNo || invoice.ref || "");
       await invalidatePmaClientCache(sheetIdClean, masterSheetId || directMoveRes.masterSheetId, ["invoices", "jobs", "retainers", "cash"]).catch(() => { });
@@ -2503,6 +2552,29 @@ export async function handleMoveExpenseToJob(req, res, sheets) {
       targetExpenseUuid: targetExpenseUuid || null,
     });
     if (directMoveRes?.handled) {
+      if (
+        targetTab === "Confirmed" &&
+        req.body.updatePeriodDirectCost &&
+        req.body.newPeriodDirectCosts !== undefined &&
+        req.body.newPeriodDirectCosts !== null
+      ) {
+        const { applyFixedRetainerPlacementFollowUpDirect } = await import("./relationalRetainersService.js");
+        await applyFixedRetainerPlacementFollowUpDirect({
+          clientSheetId: sheetIdClean,
+          masterSheetId: masterIdClean || directMoveRes.masterSheetId || "",
+          clientName: directMoveRes.clientName || req.body.clientName || "",
+          jobUuid: targetJobUuid || null,
+          retainerPeriodId: req.body.retainerPeriodId || null,
+          periodIndex: req.body.retainerPeriodIndex ?? null,
+          rowOffset: req.body.retainerRowOffset ?? null,
+          rowNum: directMoveRes.targetRowNum ?? targetRowNum ?? null,
+          periodYm: String(req.body.retainerPeriodYm || ""),
+          updatePeriodDirectCost: true,
+          newPeriodDirectCosts: req.body.newPeriodDirectCosts,
+          isSysAdmin: Boolean(req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"),
+          userEmail: req._liveSessionUser?.email || "",
+        }).catch((err) => console.error("Fixed retainer DC follow-up on move failed:", err?.message || err));
+      }
       const expAmt = Math.round((parseFloat(String(expense.amount ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
       const expLabel = String(expense.description || expense.transactionId || "Expense").trim();
       const effectiveMasterId = masterIdClean || directMoveRes.masterSheetId || "";
@@ -3305,6 +3377,29 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
           alreadyDeleted: true,
           message: directInvRes.message || "Invoice reference was not found on the Confirmed tab. It appears to have already been removed.",
         });
+      }
+      if (
+        !deleteSlot &&
+        targetTab === "Confirmed" &&
+        req.body.retainerFeeMode === "from_month_onward" &&
+        Number(req.body.newRetainerMonthlyFee) > 0
+      ) {
+        const { applyFixedRetainerPlacementFollowUpDirect } = await import("./relationalRetainersService.js");
+        await applyFixedRetainerPlacementFollowUpDirect({
+          clientSheetId: sheetIdClean,
+          masterSheetId: masterSheetId || directInvRes.masterSheetId || "",
+          clientName: directInvRes.clientName || req.body.clientName || "",
+          jobUuid: directInvRes.jobUuid || jobUuid || null,
+          retainerPeriodId: req.body.retainerPeriodId || null,
+          periodIndex: req.body.retainerPeriodIndex ?? null,
+          rowOffset: req.body.retainerRowOffset ?? null,
+          rowNum: directInvRes.rowNum ?? actualRowNum ?? null,
+          periodYm: String(req.body.retainerPeriodYm || ""),
+          retainerFeeMode: "from_month_onward",
+          newRetainerMonthlyFee: req.body.newRetainerMonthlyFee,
+          isSysAdmin: Boolean(req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"),
+          userEmail: req._liveSessionUser?.email || "",
+        }).catch((err) => console.error("Fixed retainer fee follow-up failed:", err?.message || err));
       }
       if (!directInvRes.didInvalidateCache) {
         await invalidatePmaClientCache(

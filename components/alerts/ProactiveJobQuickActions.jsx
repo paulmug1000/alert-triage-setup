@@ -49,6 +49,8 @@ export default function ProactiveJobQuickActions({
   const totalExpenses = parseFloat(m.totalExpenses ?? alert?.totalExpenses ?? 0) || 0;
   const unreceivedAmt = parseFloat(m.unreceivedAmount ?? alert?.unreceivedAmount ?? 0) || 0;
   const receivedExpenses = Math.max(0, Math.round((directCostsBudget - unreceivedAmt) * 100) / 100);
+  const isFixedRetainerPeriod = Boolean(m.isFixedRetainerPeriod || alert?.isFixedRetainerPeriod);
+  const periodLabel = String(m.periodLabel || alert?.periodLabel || "this period").trim();
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const initialStartIso = toInputDateFormat(m.startDate || alert?.startDate || "") || todayIso;
@@ -94,6 +96,10 @@ export default function ProactiveJobQuickActions({
       endClientName: m.endClientName || m.jobClient || alert?.endClientName || "",
       jobName: m.jobName || alert?.jobName || "",
       projectCode: m.projectCode || alert?.projectCode || "",
+      ...(m.retainerPeriodId || alert?.retainerPeriodId ? { retainerPeriodId: m.retainerPeriodId || alert?.retainerPeriodId } : {}),
+      ...(m.periodIndex !== undefined || alert?.periodIndex !== undefined ? { periodIndex: m.periodIndex ?? alert?.periodIndex } : {}),
+      ...(m.rowOffset !== undefined || alert?.rowOffset !== undefined ? { rowOffset: m.rowOffset ?? alert?.rowOffset } : {}),
+      ...(m.periodYm || alert?.periodYm ? { periodYm: m.periodYm || alert?.periodYm } : {}),
       sessionId: sessionId || undefined,
       alertKey: alert?.alertKey || undefined,
       fingerprintHash: alert?.fingerprintHash || undefined,
@@ -296,70 +302,151 @@ export default function ProactiveJobQuickActions({
       )}
 
       {(alertType === "direct_costs_mismatch" || alertType === "unreceived_expenses") && (
-        <>
-          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-            <button
-              type="button"
-              className="triage-btn"
-              disabled={isBusy}
-              onClick={() => submitAdjustment({
-                mode: alertType === "unreceived_expenses" ? "match_received_expenses" : "match_expenses_budget",
-              })}
-              style={{
-                fontSize: "11px", fontWeight: "600", padding: "4px 10px",
-                backgroundColor: "#2563eb", color: "#ffffff", border: "1px solid #1d4ed8", borderRadius: "5px",
-                cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
-              }}
-            >
-              {busyMode === "match_received_expenses" || busyMode === "match_expenses_budget"
-                ? "Updating..."
-                : alertType === "unreceived_expenses"
-                  ? `Match budget to received (${formatSignedGbp(receivedExpenses, { useCommas: true })})`
-                  : `Match budget to expenses (${formatSignedGbp(totalExpenses, { useCommas: true })})`}
-            </button>
-            {alertType === "unreceived_expenses" && directCostsBudget > 0.01 && receivedExpenses <= 0.01 && (
+        isFixedRetainerPeriod && alertType === "unreceived_expenses" ? (
+          <>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+              {receivedExpenses > 0.01 ? (
+                <button
+                  type="button"
+                  className="triage-btn"
+                  disabled={isBusy}
+                  onClick={() => submitAdjustment({ mode: "match_period_received_expenses" })}
+                  style={{
+                    fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                    backgroundColor: "#2563eb", color: "#ffffff", border: "1px solid #1d4ed8", borderRadius: "5px",
+                    cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
+                  }}
+                >
+                  {busyMode === "match_period_received_expenses"
+                    ? "Updating..."
+                    : `Cap ${periodLabel} direct costs at ${formatSignedGbp(receivedExpenses, { useCommas: true })}`}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="triage-btn"
+                  disabled={isBusy}
+                  onClick={() => submitAdjustment({ mode: "zero_period_direct_costs" })}
+                  style={{
+                    fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                    backgroundColor: "#2563eb", color: "#ffffff", border: "1px solid #1d4ed8", borderRadius: "5px",
+                    cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
+                  }}
+                >
+                  {busyMode === "zero_period_direct_costs"
+                    ? "Updating..."
+                    : `Set ${periodLabel} direct costs to £0.00`}
+                </button>
+              )}
               <button
                 type="button"
                 className="triage-btn"
                 disabled={isBusy}
-                onClick={() => submitAdjustment({ mode: "zero_direct_costs" })}
+                onClick={() => submitAdjustment({ mode: "match_received_expenses" })}
                 style={{
                   fontSize: "11px", fontWeight: "500", padding: "4px 9px",
                   backgroundColor: "#ffffff", color: "#334155", border: "1px solid #cbd5e1", borderRadius: "5px",
                   cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
                 }}
               >
-                {busyMode === "zero_direct_costs" ? "Updating..." : "Set direct costs to £0.00"}
+                {busyMode === "match_received_expenses"
+                  ? "Updating..."
+                  : `Update monthly direct costs to ${formatSignedGbp(receivedExpenses, { useCommas: true })}`}
               </button>
-            )}
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-            <span style={{ fontSize: "11px", color: "#475569", fontWeight: "500" }}>Custom direct cost budget:</span>
-            <div style={{ display: "inline-flex", alignItems: "center", border: "1px solid #cbd5e1", borderRadius: "5px", backgroundColor: "#ffffff", padding: "0 6px" }}>
-              <span style={{ fontSize: "11.5px", color: "#64748b", marginRight: "2px" }}>£</span>
-              <input
-                type="number" step="0.01" min="0"
-                value={customDirectCostsInput}
-                onChange={(e) => setCustomDirectCostsInput(e.target.value)}
-                disabled={isBusy}
-                style={{ width: "80px", border: "none", outline: "none", fontSize: "11.5px", padding: "3px 2px", backgroundColor: "transparent" }}
-              />
             </div>
-            <button
-              type="button"
-              className="triage-btn"
-              disabled={isBusy}
-              onClick={() => submitAdjustment({ mode: "custom_direct_costs", newDirectCosts: customDirectCostsInput })}
-              style={{
-                fontSize: "11px", fontWeight: "600", padding: "4px 10px",
-                backgroundColor: "#0f766e", color: "#ffffff", border: "1px solid #115e59", borderRadius: "5px",
-                cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
-              }}
-            >
-              {busyMode === "custom_direct_costs" ? "Saving..." : "Apply"}
-            </button>
-          </div>
-        </>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+              <span style={{ fontSize: "11px", color: "#475569", fontWeight: "500" }}>Custom {periodLabel} budget:</span>
+              <div style={{ display: "inline-flex", alignItems: "center", border: "1px solid #cbd5e1", borderRadius: "5px", backgroundColor: "#ffffff", padding: "0 6px" }}>
+                <span style={{ fontSize: "11.5px", color: "#64748b", marginRight: "2px" }}>£</span>
+                <input
+                  type="number" step="0.01" min="0"
+                  value={customDirectCostsInput}
+                  onChange={(e) => setCustomDirectCostsInput(e.target.value)}
+                  disabled={isBusy}
+                  style={{ width: "80px", border: "none", outline: "none", fontSize: "11.5px", padding: "3px 2px", backgroundColor: "transparent" }}
+                />
+              </div>
+              <button
+                type="button"
+                className="triage-btn"
+                disabled={isBusy}
+                onClick={() => submitAdjustment({ mode: "custom_period_direct_costs", newDirectCosts: customDirectCostsInput })}
+                style={{
+                  fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                  backgroundColor: "#0f766e", color: "#ffffff", border: "1px solid #115e59", borderRadius: "5px",
+                  cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
+                }}
+              >
+                {busyMode === "custom_period_direct_costs" ? "Saving..." : `Apply to ${periodLabel}`}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="triage-btn"
+                disabled={isBusy}
+                onClick={() => submitAdjustment({
+                  mode: alertType === "unreceived_expenses" ? "match_received_expenses" : "match_expenses_budget",
+                })}
+                style={{
+                  fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                  backgroundColor: "#2563eb", color: "#ffffff", border: "1px solid #1d4ed8", borderRadius: "5px",
+                  cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
+                }}
+              >
+                {busyMode === "match_received_expenses" || busyMode === "match_expenses_budget"
+                  ? "Updating..."
+                  : alertType === "unreceived_expenses"
+                    ? `Match budget to received (${formatSignedGbp(receivedExpenses, { useCommas: true })})`
+                    : `Match budget to expenses (${formatSignedGbp(totalExpenses, { useCommas: true })})`}
+              </button>
+              {alertType === "unreceived_expenses" && directCostsBudget > 0.01 && receivedExpenses <= 0.01 && (
+                <button
+                  type="button"
+                  className="triage-btn"
+                  disabled={isBusy}
+                  onClick={() => submitAdjustment({ mode: "zero_direct_costs" })}
+                  style={{
+                    fontSize: "11px", fontWeight: "500", padding: "4px 9px",
+                    backgroundColor: "#ffffff", color: "#334155", border: "1px solid #cbd5e1", borderRadius: "5px",
+                    cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
+                  }}
+                >
+                  {busyMode === "zero_direct_costs" ? "Updating..." : "Set direct costs to £0.00"}
+                </button>
+              )}
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+              <span style={{ fontSize: "11px", color: "#475569", fontWeight: "500" }}>Custom direct cost budget:</span>
+              <div style={{ display: "inline-flex", alignItems: "center", border: "1px solid #cbd5e1", borderRadius: "5px", backgroundColor: "#ffffff", padding: "0 6px" }}>
+                <span style={{ fontSize: "11.5px", color: "#64748b", marginRight: "2px" }}>£</span>
+                <input
+                  type="number" step="0.01" min="0"
+                  value={customDirectCostsInput}
+                  onChange={(e) => setCustomDirectCostsInput(e.target.value)}
+                  disabled={isBusy}
+                  style={{ width: "80px", border: "none", outline: "none", fontSize: "11.5px", padding: "3px 2px", backgroundColor: "transparent" }}
+                />
+              </div>
+              <button
+                type="button"
+                className="triage-btn"
+                disabled={isBusy}
+                onClick={() => submitAdjustment({ mode: "custom_direct_costs", newDirectCosts: customDirectCostsInput })}
+                style={{
+                  fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                  backgroundColor: "#0f766e", color: "#ffffff", border: "1px solid #115e59", borderRadius: "5px",
+                  cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
+                }}
+              >
+                {busyMode === "custom_direct_costs" ? "Saving..." : "Apply"}
+              </button>
+            </div>
+          </>
+        )
       )}
 
       {alertType === "uninvoiced_new_job" && (

@@ -89,6 +89,7 @@ export default async function handler(req, res) {
           p._horizonV === 2 &&
           (p.hasBudget !== undefined || p.clientInfo?.hasBudget !== undefined) &&
           (p.hasLeadSourceAnalysis !== undefined || p.clientInfo?.hasLeadSourceAnalysis !== undefined) &&
+          (p.hasNBToFindMenu !== undefined || p.clientInfo?.hasNBToFindMenu !== undefined) &&
           p.currMonth?.belowOperatingProfit !== undefined
         ),
       fetchFreshFn: async () => {

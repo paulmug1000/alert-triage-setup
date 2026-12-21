@@ -5,6 +5,8 @@ import {
   getExpenseSourceTypeInfo,
   getTodayLocalIsoDate,
   isNoEndDateSentinel,
+  normalizePeriodDirectCostOverridesMap,
+  resolveFixedRetainerPeriodTargetDirectCosts,
 } from "./helpers.js";
 import { isContractorCategoryHeader } from "./contractorCategoriesHelpers.js";
 import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "./ignoredAccountingItemsHelpers.js";
@@ -419,6 +421,7 @@ export function assembleUnifiedPortalDirectCosts({
       const rawExps = Array.isArray(job.directExpenses) ? job.directExpenses : [];
       const jStatsKey = String(job.jobUuid || job.id || `${job.type}:${job.rowNumber}:${job.jobName}`);
       let committedDirectCosts = 0;
+      const committedByRowOffset = new Map();
 
       for (let slotIdx = 0; slotIdx < rawExps.length; slotIdx++) {
         const exp = rawExps[slotIdx];
@@ -447,8 +450,19 @@ export function assembleUnifiedPortalDirectCosts({
           continue;
         }
 
+        const parentRowNumForSlot = Number(job.rowNumber) || 0;
+        const childRowNumForSlot = Number(exp.childRowNum) || 0;
+        const derivedRowOffset =
+          exp.rowOffset !== null && exp.rowOffset !== undefined && exp.rowOffset !== "" && Number.isFinite(Number(exp.rowOffset))
+            ? Number(exp.rowOffset)
+            : (exp.isChild && childRowNumForSlot > parentRowNumForSlot && parentRowNumForSlot > 0
+              ? childRowNumForSlot - parentRowNumForSlot
+              : null);
+
         if (!isPlaceholder && rawStatus.toLowerCase() !== "draft") {
           committedDirectCosts = round2(committedDirectCosts + slotAmt);
+          const slotRowOff = derivedRowOffset !== null ? derivedRowOffset : 0;
+          committedByRowOffset.set(slotRowOff, round2((committedByRowOffset.get(slotRowOff) || 0) + slotAmt));
         }
 
         const slotRecord = {
@@ -463,7 +477,8 @@ export function assembleUnifiedPortalDirectCosts({
           vendor: String(exp.vendor || "").trim(),
           costType: String(exp.costType || "").trim(),
           isChild: Boolean(exp.isChild),
-          rowOffset: Number.isFinite(Number(exp.rowOffset)) ? Number(exp.rowOffset) : null,
+          ...(childRowNumForSlot > 0 ? { childRowNum: childRowNumForSlot } : {}),
+          rowOffset: derivedRowOffset,
           expenseUuid: exp.expenseUuid || null,
           accountingDirectCostId: exp.accountingDirectCostId || null,
         };
@@ -541,6 +556,7 @@ export function assembleUnifiedPortalDirectCosts({
 
       jobCostStatsMap.set(jStatsKey, {
         committedDirectCosts,
+        committedByRowOffset,
         siblingIds: [],
       });
     }
@@ -553,14 +569,173 @@ export function assembleUnifiedPortalDirectCosts({
   const contractorOnlyUnassignedRows = [];
   const seriesSiblingMap = new Map();
 
+  const SHORT_MONTHS_PERIOD = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const currentMonthYm = cleanToday.slice(0, 7);
+
+  const formatRetainerToDateRangeLabel_ = (firstLabel, lastLabel) => {
+    const startPart = String(firstLabel || "").split("–")[0].trim();
+    const endPart = String(lastLabel || "").split("–").pop().trim();
+    if (!startPart || startPart === endPart) return startPart || endPart;
+    const m1 = /^([A-Za-z]{3})\s+(\d{4})$/.exec(startPart);
+    const m2 = /^([A-Za-z]{3})\s+(\d{4})$/.exec(endPart);
+    if (m1 && m2 && m1[2] === m2[2]) {
+      return `${m1[1]}–${m2[1]} ${m1[2]}`;
+    }
+    return `${startPart}–${endPart}`;
+  };
+
+  const formatYmMonthLabel_ = (ymdOrYm) => {
+    const m = /^(\d{4})-(\d{2})/.exec(String(ymdOrYm || "").trim());
+    if (!m) return "";
+    const mo = parseInt(m[2], 10);
+    if (mo < 1 || mo > 12) return "";
+    return `${SHORT_MONTHS_PERIOD[mo - 1]} ${m[1]}`;
+  };
+
+  const buildFixedRetainerPeriodSummaries_ = (job, baseMonthlyDc, committedByRowOffset) => {
+    const isFixedRet =
+      String(job.projectRetainer || "").toLowerCase().includes("retainer") &&
+      !job.isVariableRetainer &&
+      !job.isVariableRetainerSeries;
+    if (!isFixedRet || String(job.type || "Confirmed") !== "Confirmed") return null;
+
+    const rawInvs = Array.isArray(job.invoices) ? job.invoices : [];
+    const childRowNums = Array.isArray(job.childRowNumbers) ? job.childRowNumbers : [];
+    const rawExps = Array.isArray(job.directExpenses) ? job.directExpenses : [];
+    const overridesMap = normalizePeriodDirectCostOverridesMap(job.periodDirectCostOverrides);
+    const parentRowNum = Number(job.rowNumber) || 0;
+
+    // Determine all child period rowOffsets (1..N)
+    const offsetSet = new Set();
+    for (let i = 0; i < childRowNums.length; i++) {
+      const diff = Number(childRowNums[i]) - parentRowNum;
+      offsetSet.add(Number.isInteger(diff) && diff >= 1 ? diff : i + 1);
+    }
+    for (const inv of rawInvs) {
+      if (inv?.isChild && Number(inv.childRowNum) > parentRowNum && parentRowNum > 0) {
+        offsetSet.add(Number(inv.childRowNum) - parentRowNum);
+      }
+    }
+    for (const ex of rawExps) {
+      if (Number.isInteger(Number(ex?.rowOffset)) && Number(ex.rowOffset) >= 1) {
+        offsetSet.add(Number(ex.rowOffset));
+      }
+    }
+    for (const ov of Object.values(overridesMap)) {
+      if (Number.isInteger(Number(ov?.rowOffset)) && Number(ov.rowOffset) >= 1) {
+        offsetSet.add(Number(ov.rowOffset));
+      }
+    }
+    if (offsetSet.size === 0 && (rawInvs.length > 0 || rawExps.length > 0)) {
+      offsetSet.add(0);
+    }
+
+    const sortedOffsets = [...offsetSet].sort((a, b) => a - b);
+    if (sortedOffsets.length === 0) return null;
+
+    const startYmd = parseInvoiceDateToYmd(job.startDate);
+    const startMatch = startYmd ? /^(\d{4})-(\d{2})-/.exec(startYmd) : null;
+    const baseYmVal = startMatch
+      ? parseInt(startMatch[1], 10) * 12 + (parseInt(startMatch[2], 10) - 1)
+      : null;
+    const revNum = Number.isFinite(Number(job.revNum)) ? Number(job.revNum) : (parseMoney(job.revenue, thousandsSeparator) || 0);
+
+    const periodSummaries = [];
+    let cumMonths = 0;
+    for (let idx = 0; idx < sortedOffsets.length; idx++) {
+      const rOff = sortedOffsets[idx];
+      const pIdx = rOff === 0 ? 0 : rOff - 1;
+      const periodInv = rawInvs.find((inv) => {
+        if (!inv) return false;
+        if (rOff === 0) return !inv.isChild;
+        if (inv.isChild && parentRowNum > 0 && Number(inv.childRowNum) - parentRowNum === rOff) return true;
+        return false;
+      }) || rawInvs[idx] || null;
+      const invAmt = periodInv ? (parseMoney(periodInv.amount, thousandsSeparator) || 0) : 0;
+      const invRech = periodInv ? (parseMoney(periodInv.ofWhichRechgd, thousandsSeparator) || 0) : 0;
+      const netInv = Math.max(0, invAmt - invRech);
+      const rowInterval = revNum > 0 && netInv > 0 ? Math.max(1, Math.round(netInv / revNum)) : 1;
+
+      let periodYm = "";
+      let periodLabel = rOff === 0 ? "Period 1" : `Period ${rOff}`;
+      if (baseYmVal !== null) {
+        const sYmVal = baseYmVal + cumMonths;
+        const eYmVal = sYmVal + rowInterval - 1;
+        cumMonths += rowInterval;
+        const sYr = Math.floor(sYmVal / 12);
+        const sMo = ((sYmVal % 12) + 12) % 12;
+        const eYr = Math.floor(eYmVal / 12);
+        const eMo = ((eYmVal % 12) + 12) % 12;
+        periodYm = `${sYr}-${String(sMo + 1).padStart(2, "0")}`;
+        periodLabel =
+          rowInterval > 1
+            ? `${SHORT_MONTHS_PERIOD[sMo]} ${sYr}–${SHORT_MONTHS_PERIOD[eMo]} ${eYr}`
+            : `${SHORT_MONTHS_PERIOD[sMo]} ${sYr}`;
+      } else {
+        cumMonths += rowInterval;
+      }
+
+      const ovEntry = job.periodDirectCostOverrides?.[String(pIdx)] || null;
+      const hasActiveInv = Boolean(periodInv && invAmt > 0);
+      const target = resolveFixedRetainerPeriodTargetDirectCosts({
+        baseMonthlyDirectCosts: baseMonthlyDc,
+        rowInterval,
+        hasActivePeriodInvoice: hasActiveInv,
+        jobExtraFields: Object.keys(overridesMap).length > 0 ? { _periodDirectCostOverrides: overridesMap } : null,
+        periodIndex: pIdx,
+        rowOffset: rOff,
+        periodYm: ovEntry?.ym || periodYm,
+      });
+
+      const periodCommitted = round2(committedByRowOffset?.get(rOff) || 0);
+      periodSummaries.push({
+        periodIndex: pIdx,
+        rowOffset: rOff,
+        periodYm: ovEntry?.ym || periodYm,
+        periodLabel,
+        retainerPeriodId: ovEntry?.retainerPeriodId || null,
+        rowInterval,
+        basePeriodBudget: target.baseTargetDirectCosts,
+        effectivePeriodBudget: target.targetDirectCosts,
+        isPeriodOverridden: target.isOverridden,
+        periodCommittedDirectCosts: periodCommitted,
+        periodRemainingBudget: round2(target.targetDirectCosts - periodCommitted),
+      });
+    }
+    return periodSummaries;
+  };
+
   const attachJobSummary = (je) => {
     const { job } = je;
     const jStatsKey = String(job.jobUuid || job.id || `${job.type}:${job.rowNumber}:${job.jobName}`);
-    const dcNum = Number.isFinite(Number(job.dcNum))
+    const rawMonthlyDc = Number.isFinite(Number(job.dcNum))
       ? Number(job.dcNum)
       : (parseMoney(job.directCosts, thousandsSeparator) || 0);
-    const stats = jobCostStatsMap.get(jStatsKey) || { committedDirectCosts: 0 };
+    const stats = jobCostStatsMap.get(jStatsKey) || { committedDirectCosts: 0, committedByRowOffset: new Map() };
+    const isFixedRetainer =
+      String(job.projectRetainer || "").toLowerCase().includes("retainer") &&
+      !job.isVariableRetainer &&
+      !job.isVariableRetainerSeries;
+    const fixedRetainerPeriods = buildFixedRetainerPeriodSummaries_(job, rawMonthlyDc, stats.committedByRowOffset);
+    const dcNum =
+      fixedRetainerPeriods && fixedRetainerPeriods.length > 0
+        ? round2(fixedRetainerPeriods.reduce((sum, p) => sum + (p.effectivePeriodBudget || 0), 0))
+        : rawMonthlyDc;
     const remainingBudget = round2(dcNum - stats.committedDirectCosts);
+    const firstSlotRowOffset =
+      je.slots && je.slots.length > 0 && je.slots[0]?.rowOffset !== null && je.slots[0]?.rowOffset !== undefined && Number.isFinite(Number(je.slots[0]?.rowOffset))
+        ? Number(je.slots[0].rowOffset)
+        : null;
+    const firstSlotRecYm = je.slots?.[0]?.recDate ? String(je.slots[0].recDate).slice(0, 7) : "";
+    const matchedPeriodSummary = fixedRetainerPeriods
+      ? (firstSlotRowOffset !== null
+          ? fixedRetainerPeriods.find((p) => p.rowOffset === firstSlotRowOffset) || null
+          : null) ||
+        (/^\d{4}-\d{2}$/.test(firstSlotRecYm)
+          ? fixedRetainerPeriods.find((p) => p.periodYm === firstSlotRecYm) || null
+          : null) ||
+        (fixedRetainerPeriods.length === 1 ? fixedRetainerPeriods[0] : null)
+      : null;
 
     const seriesKey = job.isVariableRetainer
       ? `${String(job.client || "").trim().toLowerCase()}|||${resolveDisplayJobName(job).toLowerCase()}`
@@ -575,6 +750,66 @@ export function assembleUnifiedPortalDirectCosts({
       : (seriesBounds ? seriesBounds.endDate : parseInvoiceDateToYmd(job.endDate));
     const dateRangeLabel = formatJobDateRangeLabel({ startDate, endDate, noEndDate });
 
+    let varPeriodLabel = "";
+    let retainerToDateSummary = null;
+    if (isFixedRetainer && fixedRetainerPeriods && fixedRetainerPeriods.length > 0) {
+      const elapsedPeriods = fixedRetainerPeriods.filter(
+        (p) => p.periodYm && /^\d{4}-\d{2}$/.test(p.periodYm) && p.periodYm <= currentMonthYm
+      );
+      if (elapsedPeriods.length > 0) {
+        const budgetToDate = round2(elapsedPeriods.reduce((s, p) => s + (p.effectivePeriodBudget || 0), 0));
+        const committedToDate = round2(elapsedPeriods.reduce((s, p) => s + (p.periodCommittedDirectCosts || 0), 0));
+        retainerToDateSummary = {
+          periodCount: elapsedPeriods.length,
+          monthCount: elapsedPeriods.reduce((s, p) => s + Math.max(1, Number(p.rowInterval) || 1), 0),
+          rangeLabel: formatRetainerToDateRangeLabel_(
+            elapsedPeriods[0].periodLabel,
+            elapsedPeriods[elapsedPeriods.length - 1].periodLabel
+          ),
+          budgetToDate,
+          committedToDate,
+          remainingToDate: round2(budgetToDate - committedToDate),
+        };
+      }
+    } else if (job.isVariableRetainer && String(job.type || "Confirmed") === "Confirmed") {
+      varPeriodLabel = formatYmMonthLabel_(parseInvoiceDateToYmd(job.startDate));
+      const siblings = [...(varSeriesRowsMap.get(seriesKey) || [job])].sort((a, b) => {
+        const ya = parseInvoiceDateToYmd(a.startDate);
+        const yb = parseInvoiceDateToYmd(b.startDate);
+        if (ya && yb && ya !== yb) return ya < yb ? -1 : 1;
+        return (a.rowNumber || 0) - (b.rowNumber || 0);
+      });
+      const elapsedMonths = siblings.filter((m) => {
+        const ymd = parseInvoiceDateToYmd(m.startDate);
+        return ymd && ymd.slice(0, 7) <= currentMonthYm;
+      });
+      if (elapsedMonths.length > 0) {
+        const firstLabel = formatYmMonthLabel_(parseInvoiceDateToYmd(elapsedMonths[0].startDate));
+        const lastLabel = formatYmMonthLabel_(parseInvoiceDateToYmd(elapsedMonths[elapsedMonths.length - 1].startDate));
+        let budgetToDate = 0;
+        let committedToDate = 0;
+        for (const m of elapsedMonths) {
+          const mBudget = Number.isFinite(Number(m.dcNum))
+            ? Number(m.dcNum)
+            : (parseMoney(m.directCosts, thousandsSeparator) || 0);
+          const mStatsKey = String(m.jobUuid || m.id || `${m.type}:${m.rowNumber}:${m.jobName}`);
+          const mCommitted = jobCostStatsMap.get(mStatsKey)?.committedDirectCosts || 0;
+          budgetToDate += mBudget;
+          committedToDate += mCommitted;
+        }
+        budgetToDate = round2(budgetToDate);
+        committedToDate = round2(committedToDate);
+        retainerToDateSummary = {
+          periodCount: elapsedMonths.length,
+          monthCount: elapsedMonths.length,
+          rangeLabel: formatRetainerToDateRangeLabel_(firstLabel, lastLabel),
+          budgetToDate,
+          committedToDate,
+          remainingToDate: round2(budgetToDate - committedToDate),
+        };
+      }
+    }
+
     return {
       jobId: job.id || jStatsKey,
       statsKey: jStatsKey,
@@ -587,6 +822,7 @@ export function assembleUnifiedPortalDirectCosts({
       jobName: String(job.jobName || "").trim(),
       displayJobName: resolveDisplayJobName(job),
       projectRetainer: job.projectRetainer || "Project",
+      isFixedRetainer,
       isVariableRetainer: Boolean(job.isVariableRetainer),
       projectCode: job.projectCode || "",
       startDate,
@@ -594,7 +830,12 @@ export function assembleUnifiedPortalDirectCosts({
       noEndDate,
       dateRangeLabel,
       vat: job.vat || "Yes",
+      monthlyDcNum: rawMonthlyDc,
       dcNum,
+      ...(fixedRetainerPeriods ? { fixedRetainerPeriods } : {}),
+      ...(matchedPeriodSummary ? { matchedPeriodSummary } : {}),
+      ...(varPeriodLabel ? { varPeriodLabel } : {}),
+      ...(retainerToDateSummary ? { retainerToDateSummary } : {}),
       committedDirectCosts: stats.committedDirectCosts,
       remainingBudget,
       allocatedNetAmount: je.allocatedNetAmount,
@@ -961,12 +1202,12 @@ export function assembleUnifiedPortalDirectCosts({
   }
   const placeholderLabelOverrides = new Map();
   for (const entries of placeholderGroupsByJob.values()) {
-    if (entries.length < 2) continue;
     const sampleJob = entries[0].job;
     const isFixedRet =
       String(sampleJob.projectRetainer || "").toLowerCase().includes("retainer") &&
       !sampleJob.isVariableRetainer &&
       !sampleJob.isVariableRetainerSeries;
+    if (entries.length < 2 && !(isFixedRet && entries[0].slot.rowOffset >= 1)) continue;
     const startYmd = isFixedRet ? parseInvoiceDateToYmd(sampleJob.startDate) : "";
     const startMatch = startYmd ? /^(\d{4})-(\d{2})-/.exec(startYmd) : null;
     if (isFixedRet && startMatch) {
@@ -1736,5 +1977,54 @@ export function computePortalMakingUpCosRow({
     monthlyAmounts,
     hardZeroMonths,
     fyTotal,
+  };
+}
+
+/**
+ * Formats a contractor's delivery % and VAT status for inline display when expanded.
+ */
+export function resolveContractorDisplayMeta(item) {
+  let pctNum = null;
+  const rawDel = item?.deliveryPct;
+
+  if (rawDel !== null && rawDel !== undefined && String(rawDel).trim() !== "") {
+    if (typeof rawDel === "number" && Number.isFinite(rawDel)) {
+      pctNum = rawDel > 0 && rawDel <= 1 ? rawDel * 100 : rawDel;
+    } else {
+      const str = String(rawDel).trim();
+      const hasPct = str.includes("%");
+      const parsed = parseFloat(str.replace(/[%,\s]/g, ""));
+      if (Number.isFinite(parsed)) {
+        pctNum = !hasPct && parsed > 0 && parsed <= 1 && str.includes(".") ? parsed * 100 : parsed;
+      }
+    }
+  }
+
+  if (pctNum === null || !Number.isFinite(pctNum)) {
+    pctNum = item?.isDelivery === false ? 0 : 100;
+  }
+
+  const clamped = Math.max(0, Math.min(100, pctNum));
+  const roundedPct = Math.round(clamped * 100) / 100;
+  const deliveryPctLabel = `${roundedPct}%`;
+  const deliveryLabel = `Delivery: ${deliveryPctLabel}`;
+
+  const vatSource =
+    item?.vat !== undefined && item?.vat !== null && String(item.vat).trim() !== ""
+      ? item.vat
+      : item?.vatFlag !== undefined && item?.vatFlag !== null && String(item.vatFlag).trim() !== ""
+        ? item.vatFlag
+        : "Yes";
+  const rawVat = String(vatSource).trim().toLowerCase();
+  const isVatRegistered = !["no", "n", "false", "0", "exempt"].includes(rawVat);
+  const vatLabel = isVatRegistered ? "VAT registered" : "No VAT";
+
+  return {
+    deliveryPct: roundedPct,
+    deliveryPctLabel,
+    deliveryLabel,
+    isDelivery: roundedPct > 0,
+    isVatRegistered,
+    vatLabel,
   };
 }

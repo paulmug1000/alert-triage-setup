@@ -62,6 +62,7 @@ import {
   parseFiniteTargetNumber,
 } from "../utils/clientTargetsHelper.js";
 import { doesCashPayloadUseNbToFind } from "../utils/cashflowHorizonAndBasisHelper.js";
+import { resolveHasNBToFindMenu } from "../utils/nbToFindFillHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -1178,6 +1179,20 @@ export function buildPortalHomeAndPerformanceFromSeries({
     }
   }
 
+  const nbRow = series.inputs?.nbToFindRow || null;
+  const nbScopeRows =
+    series.nbToFindResult && Object.keys(series.nbToFindResult).length > 0
+      ? series.nbToFindResult
+      : series.scopes?.nb_to_find?.rowsByKey || {};
+  const hasNBToFindMenu = resolveHasNBToFindMenu({
+    nbToFindRow: nbRow,
+    nbScopeRows,
+    dashNbMonths: dashScope.rowsByKey[nbKey],
+    dashNbFyTotals: dashScope.fyTotalsByFy.map((fyMap) => fyMap?.[nbKey]),
+    totalMonths: fyCount * 12,
+    thousandsSeparator,
+  });
+
   // Build YYYY-MM lookup spanning Year0 + fyCount*12 Dashboard months
   const monthLookup = new Map();
   for (let m = 0; m < 12; m++) {
@@ -1386,6 +1401,7 @@ export function buildPortalHomeAndPerformanceFromSeries({
     commissionsEnabled,
     showExpansionBreakdowns,
     hasNBToFind,
+    hasNBToFindMenu,
     mode,
     directCostsMode,
     isJobCosting,
@@ -1409,6 +1425,7 @@ export function buildPortalHomeAndPerformanceFromSeries({
       commissionsEnabled,
       showExpansionBreakdowns,
       hasNBToFind,
+      hasNBToFindMenu,
       mode,
       directCostsMode,
       isJobCosting,
@@ -1516,11 +1533,6 @@ export function buildPortalHomeAndPerformanceFromSeries({
   }
   if (currentYearIdx === 1 && fallbackIdx > 1) currentYearIdx = fallbackIdx;
 
-  const nbRow = series.inputs?.nbToFindRow || null;
-  const nbScopeRows =
-    series.nbToFindResult && Object.keys(series.nbToFindResult).length > 0
-      ? series.nbToFindResult
-      : series.scopes?.nb_to_find?.rowsByKey || {};
   const nbTargetsConfig = nbRow ? normalizeTargetsConfig(nbRow?.budget_rollups?.targetsConfig) : null;
   const nbLegacyUseBudget = nbRow
     ? String(nbRow.use_budget_for_targets || "").trim().toLowerCase() === "yes"

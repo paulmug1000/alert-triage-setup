@@ -2254,11 +2254,15 @@ export async function handleChangeRetainerSendDates(req, res, sheets) {
 export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
   let {
     clientSheetId, client, clientName, jobName, parentRowNum, changeMonth, changeYear, newMonthlyAmount,
-    changeWholeRetainer,
+    changeWholeRetainer, singleMonthOnly = false,
     sourceInvoiceRef, sourceInvoiceSentDate, sourceInvoiceDaysToPay, sourceInvoiceStatus, sourceConfirmedRow,
     jobUuid, retainerSeriesId, retainerPeriodId,
   } = req.body;
-  if (!clientSheetId || !newMonthlyAmount || (!jobUuid && !retainerSeriesId && !retainerPeriodId && (!jobName || !parentRowNum))) {
+  const hasNewAmt =
+    newMonthlyAmount !== undefined &&
+    newMonthlyAmount !== null &&
+    String(newMonthlyAmount).trim() !== "";
+  if (!clientSheetId || !hasNewAmt || (!jobUuid && !retainerSeriesId && !retainerPeriodId && (!jobName || !parentRowNum))) {
     return res.status(400).json({ success: false, error: "Missing required fields" });
   }
   if (!changeWholeRetainer && (changeMonth === undefined || !changeYear)) {
@@ -2278,6 +2282,7 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
       changeYear,
       newMonthlyAmount,
       changeWholeRetainer: Boolean(changeWholeRetainer),
+      singleMonthOnly: Boolean(singleMonthOnly),
       sourceInvoiceRef,
       sourceInvoiceSentDate,
       sourceInvoiceDaysToPay,

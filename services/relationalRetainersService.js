@@ -99,6 +99,11 @@ import {
   ALLOWED_JOB_ADDED_SOURCES,
   buildJobAddedMeta,
   resolveDirectCostPlaceholderVat,
+  normalizePeriodDirectCostOverridesMap,
+  normalizePeriodRevenueOverridesMap,
+  resolveFixedRetainerPeriodTargetDirectCosts,
+  resolveFixedRetainerPeriodTargetRevenue,
+  checkFixedRetainerInPlaceRevenueAlignment,
 } from "../utils/helpers.js";
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -678,6 +683,7 @@ export async function syncFixedRetainerPeriodsAndSeriesDirect_(
     seriesById,
     invoicesForJob: invList,
     expensesForJob: expList,
+    existingPeriods: existingPeriodRows || [],
   });
 
   const desiredPeriods = extracted.periods || [];
@@ -1607,9 +1613,41 @@ export async function changeRetainerEndDateDirect({
     });
     if (!reconcRes?.handled) return { handled: false };
 
+    const existingDcOverrides = normalizePeriodDirectCostOverridesMap(reconcRes.job?.extra_fields?._periodDirectCostOverrides);
+    const existingRevOverrides = normalizePeriodRevenueOverridesMap(reconcRes.job?.extra_fields?._periodRevenueOverrides);
+    let endTrimmedJob = reconcRes.job;
+    if (Object.keys(existingDcOverrides).length > 0 || Object.keys(existingRevOverrides).length > 0) {
+      const keptCount = Math.max(0, childRows.length - toTrim.length);
+      const nextExtra = { ...(reconcRes.job.extra_fields || {}) };
+      if (Object.keys(existingDcOverrides).length > 0) {
+        const nextDcOverrides = {};
+        for (const [k, entry] of Object.entries(existingDcOverrides)) {
+          const pIdx = parseInt(k, 10);
+          if (Number.isInteger(pIdx) && pIdx >= 0 && pIdx < keptCount) nextDcOverrides[k] = entry;
+        }
+        if (Object.keys(nextDcOverrides).length > 0) nextExtra._periodDirectCostOverrides = nextDcOverrides;
+        else delete nextExtra._periodDirectCostOverrides;
+      }
+      if (Object.keys(existingRevOverrides).length > 0) {
+        const nextRevOverrides = {};
+        for (const [k, entry] of Object.entries(existingRevOverrides)) {
+          const pIdx = parseInt(k, 10);
+          if (Number.isInteger(pIdx) && pIdx >= 0 && pIdx < keptCount) nextRevOverrides[k] = entry;
+        }
+        if (Object.keys(nextRevOverrides).length > 0) nextExtra._periodRevenueOverrides = nextRevOverrides;
+        else delete nextExtra._periodRevenueOverrides;
+      }
+      await supabase
+        .from("pulse_jobs")
+        .update({ extra_fields: nextExtra })
+        .eq("id", job.id)
+        .eq("client_id", sbCtx.clientId);
+      endTrimmedJob = { ...reconcRes.job, extra_fields: nextExtra };
+    }
+
     await syncFixedRetainerPeriodsAndSeriesDirect_(supabase, sbCtx, {
       tabName: "Confirmed",
-      job: reconcRes.job,
+      job: endTrimmedJob,
       invoices: reconcRes.persistedInvs,
       expenses: reconcRes.persistedExps,
       billingIntervalMonths: intervalMonthsForOffset,
@@ -2248,9 +2286,60 @@ export async function changeRetainerStartDateDirect({
     });
     if (!reconcRes?.handled) return { handled: false };
 
+    const existingStartDcOverrides = normalizePeriodDirectCostOverridesMap(reconcRes.job?.extra_fields?._periodDirectCostOverrides);
+    const existingStartRevOverrides = normalizePeriodRevenueOverridesMap(reconcRes.job?.extra_fields?._periodRevenueOverrides);
+    let startShiftedJob = reconcRes.job;
+    if (Object.keys(existingStartDcOverrides).length > 0 || Object.keys(existingStartRevOverrides).length > 0) {
+      const relocs = Array.isArray(reconcRes.mutRes?.rowOffsetRelocations) ? reconcRes.mutRes.rowOffsetRelocations : [];
+      const toOffByFromOff = new Map(relocs.map((r) => [Number(r.fromOffset), Number(r.toOffset)]));
+      const sortedChildInvs = (reconcRes.persistedInvs || [])
+        .filter((i) => Number(i.row_offset) >= 1 && Number(i.slot_index) === 0)
+        .sort((a, b) => Number(a.row_offset) - Number(b.row_offset));
+      const remapOverrideMap_ = (existingMap) => {
+        const ovByYm = new Map();
+        for (const entry of Object.values(existingMap)) {
+          if (entry.ym && /^\d{4}-\d{2}$/.test(entry.ym)) ovByYm.set(entry.ym, entry);
+        }
+        const nextMap = {};
+        for (const ci of sortedChildInvs) {
+          const d = retMod.retParseSheetDate(ci.send_date);
+          const ym = d && !Number.isNaN(d.getTime()) ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}` : "";
+          const off = Number(ci.row_offset);
+          if (ym && ovByYm.has(ym)) {
+            nextMap[String(off - 1)] = { amount: ovByYm.get(ym).amount, ym, rowOffset: off };
+          }
+        }
+        if (Object.keys(nextMap).length === 0 && toOffByFromOff.size > 0) {
+          for (const [k, entry] of Object.entries(existingMap)) {
+            const oldOff = parseInt(k, 10) + 1;
+            const newOff = toOffByFromOff.has(oldOff) ? toOffByFromOff.get(oldOff) : oldOff;
+            if (newOff >= 1) nextMap[String(newOff - 1)] = { ...entry, rowOffset: newOff };
+          }
+        }
+        return nextMap;
+      };
+      const nextExtra = { ...(reconcRes.job.extra_fields || {}) };
+      if (Object.keys(existingStartDcOverrides).length > 0) {
+        const nextDcOverrides = remapOverrideMap_(existingStartDcOverrides);
+        if (Object.keys(nextDcOverrides).length > 0) nextExtra._periodDirectCostOverrides = nextDcOverrides;
+        else delete nextExtra._periodDirectCostOverrides;
+      }
+      if (Object.keys(existingStartRevOverrides).length > 0) {
+        const nextRevOverrides = remapOverrideMap_(existingStartRevOverrides);
+        if (Object.keys(nextRevOverrides).length > 0) nextExtra._periodRevenueOverrides = nextRevOverrides;
+        else delete nextExtra._periodRevenueOverrides;
+      }
+      await supabase
+        .from("pulse_jobs")
+        .update({ extra_fields: nextExtra })
+        .eq("id", job.id)
+        .eq("client_id", sbCtx.clientId);
+      startShiftedJob = { ...reconcRes.job, extra_fields: nextExtra };
+    }
+
     await syncFixedRetainerPeriodsAndSeriesDirect_(supabase, sbCtx, {
       tabName: "Confirmed",
-      job: reconcRes.job,
+      job: startShiftedJob,
       invoices: reconcRes.persistedInvs,
       expenses: reconcRes.persistedExps,
       billingIntervalMonths: intervalMonths,
@@ -2623,6 +2712,7 @@ export async function changeRetainerMonthlyAmountDirect({
   changeYear,
   newMonthlyAmount,
   changeWholeRetainer = false,
+  singleMonthOnly = false,
   sourceInvoiceRef = null,
   sourceInvoiceSentDate = null,
   sourceInvoiceDaysToPay = null,
@@ -2631,13 +2721,19 @@ export async function changeRetainerMonthlyAmountDirect({
   jobUuid = null,
   retainerSeriesId = null,
   retainerPeriodId = null,
+  allowPlacedTargetPeriod = false,
   isAdmin = false,
 }) {
   if (!clientSheetId || newMonthlyAmount === undefined || newMonthlyAmount === null || newMonthlyAmount === "") {
     return { handled: false };
   }
   const parsedAmount = parseFloat(newMonthlyAmount);
-  if (Number.isNaN(parsedAmount)) return { handled: false };
+  if (Number.isNaN(parsedAmount) || parsedAmount < 0) {
+    return { handled: true, success: false, statusCode: 400, error: "Monthly amount must be a valid non-negative number." };
+  }
+  if (!singleMonthOnly && parsedAmount <= 0) {
+    return { handled: true, success: false, statusCode: 400, error: "Monthly amount must be greater than zero." };
+  }
 
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
@@ -2694,7 +2790,14 @@ export async function changeRetainerMonthlyAmountDirect({
   // Mode A: Whole retainer update
   if (isWholeRetainerUpdate) {
     const allRowsForCheck = [{ rowNum: 2, row: parentRow }, ...childRows];
-    const blockedRow = allRowsForCheck.find((r) => retMod.retRowHasRealData(r.row));
+    const blockedRow = allowPlacedTargetPeriod
+      ? childRows.find((cr) => {
+          if (cr.rowOffset < 2) return false;
+          const refStr = String(cr.row?.[42] ?? "").trim();
+          const stStr = String(cr.row?.[45] ?? "").trim();
+          return Boolean(refStr && !isPlaceholderInvoice(refStr, stStr));
+        })
+      : allRowsForCheck.find((r) => retMod.retRowHasRealData(r.row));
     if (blockedRow) {
       return {
         handled: true,
@@ -2719,6 +2822,10 @@ export async function changeRetainerMonthlyAmountDirect({
       mutateProjectedGridFn: async ({ valuesGrid, formulasGrid, writeCell }) => {
         writeCell(1, revColIdx, parsedAmount);
         for (const cr of childRows) {
+          const refStr = String(cr.row?.[42] ?? "").trim();
+          const stStr = String(cr.row?.[45] ?? "").trim();
+          const isRealInv = Boolean(refStr && !isPlaceholderInvoice(refStr, stStr));
+          if (allowPlacedTargetPeriod && isRealInv) continue;
           const existingRech = retMod.retParseMoney(cr.row[46]);
           const grossAmt = Math.round((perInvoiceAmount + existingRech) * 100) / 100;
           writeCell(cr.rowNum - 1, 41, grossAmt);
@@ -2727,6 +2834,22 @@ export async function changeRetainerMonthlyAmountDirect({
       },
     });
     if (!reconcRes?.handled) return { handled: false };
+
+    if (
+      allowPlacedTargetPeriod &&
+      reconcRes.job?.extra_fields &&
+      typeof reconcRes.job.extra_fields === "object" &&
+      reconcRes.job.extra_fields._periodRevenueOverrides
+    ) {
+      const nextExtra = { ...reconcRes.job.extra_fields };
+      delete nextExtra._periodRevenueOverrides;
+      await supabase
+        .from("pulse_jobs")
+        .update({ extra_fields: nextExtra })
+        .eq("id", job.id)
+        .eq("client_id", sbCtx.clientId);
+      reconcRes.job = { ...reconcRes.job, extra_fields: nextExtra };
+    }
 
     await syncFixedRetainerPeriodsAndSeriesDirect_(supabase, sbCtx, {
       tabName: "Confirmed",
@@ -2827,8 +2950,95 @@ export async function changeRetainerMonthlyAmountDirect({
   const splitOffset = matchedRow.rowOffset; // >= 1
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const changeMonthLabel = `${months[changeMonth]} ${changeYear}`;
-  const baseJobName = effJobName.replace(/\s*\(\w{3} \d{4}-\)\s*$/, "").trim();
-  const newJobName = `${baseJobName} (${changeMonthLabel}-)`;
+  const baseJobName = effJobName.replace(/\s*\(\w{3} \d{4}-?\)\s*$/, "").trim();
+  const hasBeforePeriod = splitOffset > 1;
+  const hasAfterPeriod = splitOffset < childRows.length;
+  const nextPeriodStartVal = matchedRowPeriodStartVal + intervalMonths;
+  const nextPeriodYear = Math.floor(nextPeriodStartVal / 12);
+  const nextPeriodMonth = ((nextPeriodStartVal % 12) + 12) % 12;
+
+  if (singleMonthOnly) {
+    const targetInvRef = String(matchedRow.row[42] ?? "").trim();
+    const targetInvSt = String(matchedRow.row[45] ?? "").trim().toLowerCase();
+    if (
+      (targetInvRef && !isPlaceholderInvoice(targetInvRef, targetInvSt)) ||
+      targetInvSt.includes("sent") ||
+      targetInvSt.includes("paid")
+    ) {
+      return {
+        handled: true,
+        success: false,
+        statusCode: 400,
+        error: "This billing period already has a real invoice recorded. Update the invoice in your accounting software instead.",
+      };
+    }
+
+    // Single-period retainer: update in place (allows £0.00 pause)
+    if (!hasBeforePeriod && !hasAfterPeriod) {
+      return await changeRetainerMonthlyAmountDirect({
+        clientSheetId,
+        masterSheetId,
+        client,
+        clientName,
+        jobName,
+        parentRowNum,
+        changeMonth,
+        changeYear,
+        newMonthlyAmount: parsedAmount,
+        changeWholeRetainer: true,
+        singleMonthOnly: true,
+        jobUuid: job.id,
+        retainerSeriesId: job.retainer_series_id || null,
+        isAdmin,
+      });
+    }
+
+    // First period of multi-period retainer: peel Periods 2..N off at base fee, then update Period 1 in place
+    if (!hasBeforePeriod && hasAfterPeriod) {
+      const tailRes = await changeRetainerMonthlyAmountDirect({
+        clientSheetId,
+        masterSheetId,
+        client,
+        clientName,
+        jobName,
+        parentRowNum,
+        changeMonth: nextPeriodMonth,
+        changeYear: nextPeriodYear,
+        newMonthlyAmount: currentMonthlyRev,
+        changeWholeRetainer: false,
+        singleMonthOnly: false,
+        jobUuid: job.id,
+        retainerSeriesId: job.retainer_series_id || null,
+        isAdmin,
+      });
+      if (!tailRes?.success) return tailRes;
+      const headRes = await changeRetainerMonthlyAmountDirect({
+        clientSheetId,
+        masterSheetId,
+        client,
+        clientName,
+        jobName,
+        parentRowNum: null,
+        changeMonth,
+        changeYear,
+        newMonthlyAmount: parsedAmount,
+        changeWholeRetainer: true,
+        singleMonthOnly: true,
+        jobUuid: job.id,
+        retainerSeriesId: job.retainer_series_id || null,
+        isAdmin,
+      });
+      return {
+        ...(headRes || tailRes),
+        mode: "single_month_split",
+        singleMonthOnly: true,
+      };
+    }
+  }
+
+  const newJobName = singleMonthOnly
+    ? `${baseJobName} (${changeMonthLabel})`
+    : `${baseJobName} (${changeMonthLabel}-)`;
 
   const oldJobNewEndDate = new Date(changeYear, changeMonth, 0);
   const newJobStartDate = new Date(changeYear, changeMonth, 1);
@@ -3005,6 +3215,38 @@ export async function changeRetainerMonthlyAmountDirect({
     tabName: "Confirmed",
   });
 
+  const splitSourceDcOverrides = normalizePeriodDirectCostOverridesMap(job.extra_fields?._periodDirectCostOverrides);
+  const splitSourceRevOverrides = normalizePeriodRevenueOverridesMap(job.extra_fields?._periodRevenueOverrides);
+  const newJobDcOverrides = {};
+  const oldJobDcOverrides = {};
+  for (const [k, entry] of Object.entries(splitSourceDcOverrides)) {
+    const pIdx = parseInt(k, 10);
+    if (!Number.isInteger(pIdx) || pIdx < 0) continue;
+    if (pIdx < splitOffset - 1) {
+      oldJobDcOverrides[String(pIdx)] = entry;
+    } else {
+      const shiftedIdx = pIdx - (splitOffset - 1);
+      newJobDcOverrides[String(shiftedIdx)] = { ...entry, rowOffset: shiftedIdx + 1 };
+    }
+  }
+  const newJobRevOverrides = {};
+  const oldJobRevOverrides = {};
+  for (const [k, entry] of Object.entries(splitSourceRevOverrides)) {
+    const pIdx = parseInt(k, 10);
+    if (!Number.isInteger(pIdx) || pIdx < 0) continue;
+    if (pIdx < splitOffset - 1) {
+      oldJobRevOverrides[String(pIdx)] = entry;
+    } else {
+      const shiftedIdx = pIdx - (splitOffset - 1);
+      newJobRevOverrides[String(shiftedIdx)] = { ...entry, rowOffset: shiftedIdx + 1 };
+    }
+  }
+  const newJobExtraFields = {
+    ...(parsedNewJob.extra_fields || {}),
+    ...(Object.keys(newJobDcOverrides).length > 0 ? { _periodDirectCostOverrides: newJobDcOverrides } : {}),
+    ...(Object.keys(newJobRevOverrides).length > 0 ? { _periodRevenueOverrides: newJobRevOverrides } : {}),
+  };
+
   const { data: insertedNewJob, error: insNewErr } = await supabase
     .from("pulse_jobs")
     .insert({
@@ -3042,7 +3284,7 @@ export async function changeRetainerMonthlyAmountDirect({
       raw_scalars: parsedNewJob.raw_scalars || {},
       custom_formulas: parsedNewJob.custom_formulas || {},
       field_formulas: newJobSplit.fieldFormulas,
-      extra_fields: parsedNewJob.extra_fields || {},
+      extra_fields: newJobExtraFields,
       cell_notes: parsedNewJob.cell_notes || {},
       field_notes: newJobSplit.fieldNotes,
     })
@@ -3315,6 +3557,10 @@ export async function changeRetainerMonthlyAmountDirect({
     const colIdx = k.indexOf(":");
     if (colIdx > 0 && parseInt(k.slice(0, colIdx), 10) >= splitOffset) delete oldExtra[k];
   }
+  if (Object.keys(oldJobDcOverrides).length > 0) oldExtra._periodDirectCostOverrides = oldJobDcOverrides;
+  else delete oldExtra._periodDirectCostOverrides;
+  if (Object.keys(oldJobRevOverrides).length > 0) oldExtra._periodRevenueOverrides = oldJobRevOverrides;
+  else delete oldExtra._periodRevenueOverrides;
   const prunedOldNotes = job.cell_notes && typeof job.cell_notes === "object" ? { ...job.cell_notes } : {};
   for (const k of Object.keys(prunedOldNotes)) {
     if (PROTOTYPE_KEYS.has(k)) {
@@ -3514,6 +3760,26 @@ export async function changeRetainerMonthlyAmountDirect({
     .eq("client_id", sbCtx.clientId)
     .maybeSingle();
   if (finalNewErr) throw new Error(`Failed loading split retainer job row: ${finalNewErr.message}`);
+
+  if (singleMonthOnly && hasBeforePeriod && hasAfterPeriod && insertedNewJob?.id) {
+    const tailSplitRes = await changeRetainerMonthlyAmountDirect({
+      clientSheetId,
+      masterSheetId,
+      client,
+      clientName,
+      jobName: newJobName,
+      parentRowNum: null,
+      changeMonth: nextPeriodMonth,
+      changeYear: nextPeriodYear,
+      newMonthlyAmount: currentMonthlyRev,
+      changeWholeRetainer: false,
+      singleMonthOnly: false,
+      jobUuid: insertedNewJob.id,
+      retainerSeriesId: insertedNewJob.retainer_series_id || null,
+      isAdmin,
+    });
+    if (!tailSplitRes?.success) return tailSplitRes;
+  }
 
   return {
     handled: true,
@@ -8665,4 +8931,923 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
   };
+}
+
+/**
+ * Sets or resets a per-period direct cost budget override on a Confirmed fixed-schedule
+ * retainer billing period (`pulse_retainer_periods` + `pulse_jobs.extra_fields._periodDirectCostOverrides`)
+ * and immediately rebalances auto-placeholder direct costs for that period.
+ * Never writes child-row col `33` (`AH`) to paired Google Sheets.
+ */
+export async function updateFixedRetainerPeriodDirectCostDirect({
+  clientId = null,
+  clientSheetId = "",
+  masterSheetId = "",
+  clientName = "",
+  tabName = "Confirmed",
+  jobUuid = null,
+  retainerSeriesId = null,
+  retainerPeriodId = null,
+  periodIndex = null,
+  rowOffset = null,
+  rowNum = null,
+  periodYm = "",
+  newPeriodDirectCosts,
+  resetToBase = false,
+  isSysAdmin = false,
+  userEmail = "",
+} = {}) {
+  const { unwrapSheetId } = await import("./sheetTokenService.js");
+  const rawSheet = extractSheetIdFromUrl(clientSheetId) || clientSheetId || "";
+  const cleanSheetId = unwrapSheetId(rawSheet) || rawSheet;
+  const rawMaster = extractSheetIdFromUrl(masterSheetId) || masterSheetId || "";
+  const cleanMasterId = unwrapSheetId(rawMaster) || rawMaster;
+
+  const sbCtx = await resolveDirectWriteContext_({
+    clientId: clientId || null,
+    spreadsheetId: cleanSheetId || cleanMasterId,
+    clientName,
+  });
+  if (!sbCtx?.clientId) {
+    return { handled: false, success: false, statusCode: 404, error: "Client workspace not found." };
+  }
+  if (cleanMasterId && !sbCtx.masterSheetId) sbCtx.masterSheetId = cleanMasterId;
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    return { handled: false, success: false, statusCode: 500, error: "Database unavailable." };
+  }
+
+  let parsedAmt = 0;
+  if (!resetToBase) {
+    const num =
+      typeof newPeriodDirectCosts === "number"
+        ? newPeriodDirectCosts
+        : parseFloat(String(newPeriodDirectCosts ?? "").replace(/[£$€,\s]/g, ""));
+    if (!Number.isFinite(num) || num < 0 || num > 1e9) {
+      return {
+        handled: true,
+        success: false,
+        statusCode: 400,
+        error: "Direct cost budget must be a valid non-negative amount.",
+      };
+    }
+    parsedAmt = Math.round(num * 100) / 100;
+  }
+
+  const effectiveTab = String(tabName || "Confirmed").trim().toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
+  if (effectiveTab !== "Confirmed") {
+    return {
+      handled: true,
+      success: false,
+      statusCode: 400,
+      error: "Per-period direct cost overrides are only supported on confirmed retainers.",
+    };
+  }
+
+  const ctx = await loadConfirmedRetainerContextDirect_(supabase, sbCtx, {
+    jobUuid,
+    retainerSeriesId,
+    retainerPeriodId,
+    parentRowNum: rowNum,
+  });
+  if (!ctx?.job?.id) {
+    return {
+      handled: true,
+      success: false,
+      statusCode: 404,
+      error: "Could not locate the confirmed retainer job.",
+    };
+  }
+
+  const job = ctx.job;
+  const unevenTag = String(job.uneven_split || "").trim().toLowerCase();
+  const jtLower = String(job.job_type || "").trim().toLowerCase();
+  if (!jtLower.includes("retainer") || unevenTag.startsWith("[varret")) {
+    return {
+      handled: true,
+      success: false,
+      statusCode: 400,
+      error: "Per-period direct cost overrides apply only to fixed-schedule retainers.",
+    };
+  }
+
+  const [periodsRes, invRes, expRes, serRes, tolerances] = await Promise.all([
+    supabase
+      .from("pulse_retainer_periods")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", job.id)
+      .order("period_index", { ascending: true }),
+    supabase
+      .from("pulse_job_invoices")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", job.id)
+      .order("row_offset", { ascending: true })
+      .order("slot_index", { ascending: true }),
+    supabase
+      .from("pulse_job_expenses")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", job.id)
+      .order("row_offset", { ascending: true })
+      .order("slot_index", { ascending: true }),
+    job.retainer_series_id
+      ? supabase
+          .from("pulse_retainer_series")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .eq("id", job.retainer_series_id)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+    getToleranceValues(null, sbCtx.masterSheetId || cleanMasterId || cleanSheetId, {
+      clientName: sbCtx.clientName,
+      clientId: sbCtx.clientId,
+    }).catch(() => ({
+      retainerExpenseDay: 28,
+      defaultDaysToPay: 30,
+    })),
+  ]);
+
+  if (periodsRes.error) throw new Error(`Failed loading retainer periods: ${periodsRes.error.message}`);
+  if (invRes.error) throw new Error(`Failed loading retainer invoices: ${invRes.error.message}`);
+  if (expRes.error) throw new Error(`Failed loading retainer expenses: ${expRes.error.message}`);
+
+  const periodRows = periodsRes.data || [];
+  const jobInvs = invRes.data || [];
+  const jobExps = expRes.data || [];
+  const seriesRecord = serRes?.data || null;
+
+  const cleanReqYm = /^\d{4}-\d{2}$/.test(String(periodYm || "").trim()) ? String(periodYm).trim() : "";
+  let matchedPeriodRow = null;
+  let resolvedPeriodIndex = null;
+  let resolvedRowOffset = null;
+
+  if (retainerPeriodId) {
+    matchedPeriodRow = periodRows.find((p) => p.id === retainerPeriodId) || null;
+  }
+  if (!matchedPeriodRow && periodIndex !== null && periodIndex !== undefined && periodIndex !== "" && Number.isInteger(Number(periodIndex)) && Number(periodIndex) >= 0) {
+    matchedPeriodRow = periodRows.find((p) => Number(p.period_index) === Number(periodIndex)) || null;
+    if (!matchedPeriodRow) {
+      resolvedPeriodIndex = Number(periodIndex);
+      resolvedRowOffset = resolvedPeriodIndex + 1;
+    }
+  }
+  if (!matchedPeriodRow && rowOffset !== null && rowOffset !== undefined && rowOffset !== "" && Number.isInteger(Number(rowOffset))) {
+    const rOff = Number(rowOffset);
+    if (rOff >= 1) {
+      matchedPeriodRow =
+        periodRows.find((p) => Number(p.metadata?.sourceRowOffset) === rOff || Number(p.period_index) === rOff - 1) || null;
+      if (!matchedPeriodRow) {
+        resolvedRowOffset = rOff;
+        resolvedPeriodIndex = rOff - 1;
+      }
+    } else if (rOff === 0) {
+      resolvedRowOffset = 0;
+      resolvedPeriodIndex = 0;
+    }
+  }
+  if (!matchedPeriodRow && resolvedPeriodIndex === null && rowNum !== null && rowNum !== undefined && rowNum !== "") {
+    const rNumInt = parseInt(rowNum, 10);
+    const parentRowNum = parseValidRowNum_(job.sheet_row_num);
+    if (Number.isInteger(rNumInt) && parentRowNum !== null) {
+      const diff = rNumInt - parentRowNum;
+      if (diff >= 1) {
+        matchedPeriodRow =
+          periodRows.find((p) => Number(p.metadata?.sourceRowOffset) === diff || Number(p.period_index) === diff - 1) || null;
+        if (!matchedPeriodRow) {
+          resolvedRowOffset = diff;
+          resolvedPeriodIndex = diff - 1;
+        }
+      } else if (diff === 0 && periodRows.length === 0) {
+        resolvedRowOffset = 0;
+        resolvedPeriodIndex = 0;
+      }
+    }
+  }
+  if (!matchedPeriodRow && resolvedPeriodIndex === null && cleanReqYm) {
+    matchedPeriodRow = periodRows.find((p) => String(p.period_ym || "").trim() === cleanReqYm) || null;
+  }
+
+  if (matchedPeriodRow) {
+    resolvedPeriodIndex = Number(matchedPeriodRow.period_index);
+    const metaOff = Number(matchedPeriodRow.metadata?.sourceRowOffset);
+    resolvedRowOffset = Number.isInteger(metaOff) && metaOff >= 1 ? metaOff : resolvedPeriodIndex + 1;
+  }
+
+  if (resolvedPeriodIndex === null || !Number.isInteger(resolvedPeriodIndex) || resolvedPeriodIndex < 0) {
+    return {
+      handled: true,
+      success: false,
+      statusCode: 400,
+      error: "Could not resolve the target billing period for this retainer.",
+    };
+  }
+
+  const resolvedPeriodYm =
+    cleanReqYm ||
+    (/^\d{4}-\d{2}$/.test(String(matchedPeriodRow?.period_ym || "").trim())
+      ? String(matchedPeriodRow.period_ym).trim()
+      : "");
+
+  const nextExtra = job.extra_fields && typeof job.extra_fields === "object" ? { ...job.extra_fields } : {};
+  const nextOverrides = normalizePeriodDirectCostOverridesMap(nextExtra._periodDirectCostOverrides);
+  if (resetToBase) {
+    delete nextOverrides[String(resolvedPeriodIndex)];
+  } else {
+    nextOverrides[String(resolvedPeriodIndex)] = {
+      amount: parsedAmt,
+      ym: resolvedPeriodYm,
+      rowOffset: resolvedRowOffset,
+    };
+  }
+  if (Object.keys(nextOverrides).length > 0) {
+    nextExtra._periodDirectCostOverrides = nextOverrides;
+  } else {
+    delete nextExtra._periodDirectCostOverrides;
+  }
+
+  const { error: updJobErr } = await supabase
+    .from("pulse_jobs")
+    .update({ extra_fields: nextExtra })
+    .eq("id", job.id)
+    .eq("client_id", sbCtx.clientId);
+  if (updJobErr) throw new Error(`Failed updating retainer period override on job: ${updJobErr.message}`);
+
+  const updatedPeriods = periodRows.map((p) => {
+    if (!matchedPeriodRow || p.id !== matchedPeriodRow.id) return p;
+    const nextMeta = { ...(p.metadata && typeof p.metadata === "object" ? p.metadata : {}) };
+    if (resetToBase) {
+      delete nextMeta.directCostOverridden;
+    } else {
+      nextMeta.directCostOverridden = true;
+    }
+    return {
+      ...p,
+      direct_costs: resetToBase ? 0 : parsedAmt,
+      metadata: nextMeta,
+    };
+  });
+
+  if (matchedPeriodRow) {
+    const updPeriod = updatedPeriods.find((p) => p.id === matchedPeriodRow.id);
+    const { error: updPerErr } = await supabase
+      .from("pulse_retainer_periods")
+      .update({
+        direct_costs: updPeriod.direct_costs,
+        metadata: updPeriod.metadata,
+      })
+      .eq("id", matchedPeriodRow.id)
+      .eq("client_id", sbCtx.clientId);
+    if (updPerErr) throw new Error(`Failed updating retainer period direct cost: ${updPerErr.message}`);
+  }
+
+  const updatedJob = { ...job, extra_fields: nextExtra };
+
+  // Determine effective period target for response & rebalancing
+  const baseMonthlyDc = Number(job.is_job_costing ? (job.jc_contractor_costs ?? job.direct_costs) : job.direct_costs) || 0;
+  const targetInv = jobInvs.find((i) => Number(i.row_offset) === resolvedRowOffset && Number(i.slot_index) === 0) || null;
+  const targetPeriodSummary = resolveFixedRetainerPeriodTargetDirectCosts({
+    baseMonthlyDirectCosts: baseMonthlyDc,
+    rowInterval: 1,
+    hasActivePeriodInvoice: resolvedRowOffset === 0 ? true : Boolean(targetInv && Number(targetInv.amount) > 0),
+    period: matchedPeriodRow ? updatedPeriods.find((p) => p.id === matchedPeriodRow.id) : null,
+    jobExtraFields: nextExtra,
+    periodIndex: resolvedPeriodIndex,
+    rowOffset: resolvedRowOffset,
+    periodYm: resolvedPeriodYm,
+  });
+
+  const { runRebalanceAndNormalizeJobItems } = await import("./domain/jobItemsDomainService.js");
+  const rebRes = runRebalanceAndNormalizeJobItems({
+    tabName: "Confirmed",
+    job: updatedJob,
+    retainerPeriods: updatedPeriods,
+    seriesRecord,
+    invoices: jobInvs,
+    expenses: jobExps,
+    tolerances,
+    normalizeKind: "expense",
+    clientId: sbCtx.clientId,
+    clientName: sbCtx.clientName,
+  });
+
+  const nextExps = rebRes?.expenses || jobExps;
+  const existingIds = new Set(jobExps.map((e) => e.id).filter(Boolean));
+  const nextIds = new Set(nextExps.map((e) => e.id).filter(Boolean));
+  const prevById = new Map(jobExps.filter((e) => e?.id).map((e) => [e.id, e]));
+  const toDelete = jobExps.filter((e) => e?.id && !nextIds.has(e.id)).map((e) => e.id);
+  const toUpsert = nextExps.filter((e) => {
+    if (!e?.id || !existingIds.has(e.id)) return false;
+    const prev = prevById.get(e.id);
+    return (
+      Number(prev?.amount) !== Number(e.amount) ||
+      Number(prev?.row_offset) !== Number(e.row_offset) ||
+      Number(prev?.slot_index) !== Number(e.slot_index) ||
+      String(prev?.vat_applicable || "") !== String(e.vat_applicable || "") ||
+      String(prev?.received_date || "") !== String(e.received_date || "") ||
+      String(prev?.description || "") !== String(e.description || "")
+    );
+  });
+  const toInsert = nextExps.filter((e) => !e?.id || !existingIds.has(e.id));
+
+  if (toUpsert.length > 0) {
+    const { error: uErr } = await supabase.from("pulse_job_expenses").upsert(toUpsert, { onConflict: "id" });
+    if (uErr) throw new Error(`Failed updating rebalanced retainer expenses: ${uErr.message}`);
+  }
+  if (toInsert.length > 0) {
+    const { error: iErr } = await supabase.from("pulse_job_expenses").insert(toInsert);
+    if (iErr) throw new Error(`Failed inserting rebalanced retainer expenses: ${iErr.message}`);
+  }
+  if (toDelete.length > 0) {
+    const { error: dErr } = await supabase
+      .from("pulse_job_expenses")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .in("id", toDelete);
+    if (dErr) throw new Error(`Failed deleting removed retainer expenses: ${dErr.message}`);
+  }
+
+  await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, {
+    tabName: "Confirmed",
+    jobId: job.id,
+    repackSlots: false,
+  });
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
+    deferComparisonRecompute: true,
+  });
+
+  const [{ invalidatePmaClientCache }, { invalidateClientActivityCache }] = await Promise.all([
+    import("./cacheService.js"),
+    import("./activityService.js"),
+  ]);
+  await Promise.all([
+    invalidatePmaClientCache(
+      sbCtx.clientSheetId || cleanSheetId || null,
+      sbCtx.masterSheetId || cleanMasterId || null,
+      ["retainers", "jobs", "invoices", "outgoings", "cash", "views", "dashboard"]
+    ).catch(() => {}),
+    invalidateClientActivityCache(sbCtx.clientName || clientName).catch(() => {}),
+  ]);
+
+  return {
+    handled: true,
+    success: true,
+    clientName: sbCtx.clientName,
+    masterSheetId: sbCtx.masterSheetId,
+    jobUuid: job.id,
+    retainerPeriodId: matchedPeriodRow?.id || null,
+    periodIndex: resolvedPeriodIndex,
+    rowOffset: resolvedRowOffset,
+    periodYm: resolvedPeriodYm,
+    periodDirectCosts: targetPeriodSummary.targetDirectCosts,
+    isOverridden: !resetToBase,
+    baseMonthlyDirectCosts: baseMonthlyDc,
+    updatedBy: userEmail || "",
+  };
+}
+
+/**
+ * Updates (or resets) the expected pre-billing retainer fee (revenue) for a single
+ * billing period on a Confirmed fixed-schedule retainer.
+ * - When `resetToBase` is true or all periods stay aligned with physical Google Sheet
+ *   `ConfCalcs` / `jobVectors.js` half-away-from-zero cumulative month rounding, persists
+ *   in place on `pulse_jobs.extra_fields._periodRevenueOverrides`, `pulse_retainer_periods`,
+ *   and the period's unbilled primary invoice row.
+ * - Otherwise (e.g. £0.00 pause or <50% / >=150% swing), automatically carves that single
+ *   period into its own confirmed retainer segment via `changeRetainerMonthlyAmountDirect`
+ *   (`singleMonthOnly: true`) so both relational vectors and Google Sheets remain exact.
+ */
+export async function updateFixedRetainerPeriodRevenueDirect({
+  clientId = null,
+  clientSheetId = "",
+  masterSheetId = "",
+  clientName = "",
+  tabName = "Confirmed",
+  jobUuid = null,
+  retainerSeriesId = null,
+  retainerPeriodId = null,
+  periodIndex = null,
+  rowOffset = null,
+  rowNum = null,
+  periodYm = "",
+  newPeriodRevenue,
+  resetToBase = false,
+  isSysAdmin = false,
+  userEmail = "",
+} = {}) {
+  const { unwrapSheetId } = await import("./sheetTokenService.js");
+  const rawSheet = extractSheetIdFromUrl(clientSheetId) || clientSheetId || "";
+  const cleanSheetId = unwrapSheetId(rawSheet) || rawSheet;
+  const rawMaster = extractSheetIdFromUrl(masterSheetId) || masterSheetId || "";
+  const cleanMasterId = unwrapSheetId(rawMaster) || rawMaster;
+
+  const sbCtx = await resolveDirectWriteContext_({
+    clientId: clientId || null,
+    spreadsheetId: cleanSheetId || cleanMasterId,
+    clientName,
+  });
+  if (!sbCtx?.clientId) {
+    return { handled: false, success: false, statusCode: 404, error: "Client workspace not found." };
+  }
+  if (cleanMasterId && !sbCtx.masterSheetId) sbCtx.masterSheetId = cleanMasterId;
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    return { handled: false, success: false, statusCode: 500, error: "Database unavailable." };
+  }
+
+  let parsedAmt = 0;
+  if (!resetToBase) {
+    const num =
+      typeof newPeriodRevenue === "number"
+        ? newPeriodRevenue
+        : parseFloat(String(newPeriodRevenue ?? "").replace(/[£$€,\s]/g, ""));
+    if (!Number.isFinite(num) || num < 0 || num > 1e9) {
+      return {
+        handled: true,
+        success: false,
+        statusCode: 400,
+        error: "Retainer fee must be a valid non-negative amount.",
+      };
+    }
+    parsedAmt = Math.round(num * 100) / 100;
+  }
+
+  const effectiveTab = String(tabName || "Confirmed").trim().toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
+  if (effectiveTab !== "Confirmed") {
+    return {
+      handled: true,
+      success: false,
+      statusCode: 400,
+      error: "Per-period retainer fee overrides are only supported on confirmed retainers.",
+    };
+  }
+
+  const ctx = await loadConfirmedRetainerContextDirect_(supabase, sbCtx, {
+    jobUuid,
+    retainerSeriesId,
+    retainerPeriodId,
+    parentRowNum: rowNum,
+  });
+  if (!ctx?.job?.id) {
+    return {
+      handled: true,
+      success: false,
+      statusCode: 404,
+      error: "Could not locate the confirmed retainer job.",
+    };
+  }
+
+  const job = ctx.job;
+  const unevenTag = String(job.uneven_split || "").trim().toLowerCase();
+  const jtLower = String(job.job_type || "").trim().toLowerCase();
+  if (!jtLower.includes("retainer") || unevenTag.startsWith("[varret")) {
+    return {
+      handled: true,
+      success: false,
+      statusCode: 400,
+      error: "Per-period retainer fee overrides apply only to fixed-schedule retainers.",
+    };
+  }
+
+  const [periodsRes, invRes, serRes, tolerances, retMod] = await Promise.all([
+    supabase
+      .from("pulse_retainer_periods")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", job.id)
+      .order("period_index", { ascending: true }),
+    supabase
+      .from("pulse_job_invoices")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", job.id)
+      .order("row_offset", { ascending: true })
+      .order("slot_index", { ascending: true }),
+    job.retainer_series_id
+      ? supabase
+          .from("pulse_retainer_series")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .eq("id", job.retainer_series_id)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+    getToleranceValues(null, sbCtx.masterSheetId || cleanMasterId || cleanSheetId, {
+      clientName: sbCtx.clientName,
+      clientId: sbCtx.clientId,
+    }).catch(() => ({
+      retainerInvoiceDay: 28,
+      defaultDaysToPay: 30,
+    })),
+    import("./retainers.js"),
+  ]);
+
+  if (periodsRes.error) throw new Error(`Failed loading retainer periods: ${periodsRes.error.message}`);
+  if (invRes.error) throw new Error(`Failed loading retainer invoices: ${invRes.error.message}`);
+
+  const periodRows = periodsRes.data || [];
+  const jobInvs = invRes.data || [];
+  const seriesRecord = serRes?.data || null;
+
+  const cleanReqYm = /^\d{4}-\d{2}$/.test(String(periodYm || "").trim()) ? String(periodYm).trim() : "";
+  let matchedPeriodRow = null;
+  let resolvedPeriodIndex = null;
+  let resolvedRowOffset = null;
+
+  if (retainerPeriodId) {
+    matchedPeriodRow = periodRows.find((p) => p.id === retainerPeriodId) || null;
+  }
+  if (!matchedPeriodRow && periodIndex !== null && periodIndex !== undefined && periodIndex !== "" && Number.isInteger(Number(periodIndex)) && Number(periodIndex) >= 0) {
+    matchedPeriodRow = periodRows.find((p) => Number(p.period_index) === Number(periodIndex)) || null;
+    if (!matchedPeriodRow) {
+      resolvedPeriodIndex = Number(periodIndex);
+      resolvedRowOffset = resolvedPeriodIndex + 1;
+    }
+  }
+  if (!matchedPeriodRow && rowOffset !== null && rowOffset !== undefined && rowOffset !== "" && Number.isInteger(Number(rowOffset))) {
+    const rOff = Number(rowOffset);
+    if (rOff >= 1) {
+      matchedPeriodRow =
+        periodRows.find((p) => Number(p.metadata?.sourceRowOffset) === rOff || Number(p.period_index) === rOff - 1) || null;
+      if (!matchedPeriodRow) {
+        resolvedRowOffset = rOff;
+        resolvedPeriodIndex = rOff - 1;
+      }
+    }
+  }
+  if (!matchedPeriodRow && resolvedPeriodIndex === null && rowNum !== null && rowNum !== undefined && rowNum !== "") {
+    const rNumInt = parseInt(rowNum, 10);
+    const parentRowNum = parseValidRowNum_(job.sheet_row_num);
+    if (Number.isInteger(rNumInt) && parentRowNum !== null) {
+      const diff = rNumInt - parentRowNum;
+      if (diff >= 1) {
+        matchedPeriodRow =
+          periodRows.find((p) => Number(p.metadata?.sourceRowOffset) === diff || Number(p.period_index) === diff - 1) || null;
+        if (!matchedPeriodRow) {
+          resolvedRowOffset = diff;
+          resolvedPeriodIndex = diff - 1;
+        }
+      }
+    }
+  }
+  if (!matchedPeriodRow && resolvedPeriodIndex === null && cleanReqYm) {
+    matchedPeriodRow = periodRows.find((p) => String(p.period_ym || "").trim() === cleanReqYm) || null;
+  }
+
+  if (matchedPeriodRow) {
+    resolvedPeriodIndex = Number(matchedPeriodRow.period_index);
+    const metaOff = Number(matchedPeriodRow.metadata?.sourceRowOffset);
+    resolvedRowOffset = Number.isInteger(metaOff) && metaOff >= 1 ? metaOff : resolvedPeriodIndex + 1;
+  }
+  if (resolvedPeriodIndex === null || resolvedRowOffset === null) {
+    return {
+      handled: true,
+      success: false,
+      statusCode: 404,
+      error: "Could not locate the requested billing period on this retainer.",
+    };
+  }
+
+  const periodInvs = jobInvs.filter(
+    (inv) =>
+      (matchedPeriodRow?.id && inv.retainer_period_id === matchedPeriodRow.id) ||
+      Number(inv.row_offset) === resolvedRowOffset
+  );
+  const hasRealInvOnPeriod = periodInvs.some((inv) => {
+    const ref = String(inv?.invoice_ref || "").trim();
+    const st = String(inv?.status || "").trim().toLowerCase();
+    return (ref && !isPlaceholderInvoice(ref, st)) || st.includes("sent") || st.includes("paid");
+  });
+  if (hasRealInvOnPeriod) {
+    return {
+      handled: true,
+      success: false,
+      statusCode: 400,
+      error: "This billing period already has a real invoice recorded. Update the invoice in your accounting software instead.",
+    };
+  }
+
+  const baseMonthlyRev = Number(job.revenue) || Number(seriesRecord?.base_monthly_revenue) || 0;
+  const childDates = periodRows
+    .map((p) => jobInvs.find((i) => i.retainer_period_id === p.id || Number(i.row_offset) === (Number(p.metadata?.sourceRowOffset) || Number(p.period_index) + 1)))
+    .map((i) => retMod.retParseSheetDate(i?.send_date))
+    .filter(Boolean);
+  const intervalMonths = Math.max(
+    1,
+    Number(seriesRecord?.billing_interval_months) ||
+      retMod.retDetectIntervalMonths(childDates, job.job_type || "Retainer") ||
+      1
+  );
+  const basePeriodRevenue = Math.round(baseMonthlyRev * intervalMonths * 100) / 100;
+
+  let resolvedPeriodYm =
+    cleanReqYm ||
+    (matchedPeriodRow?.period_ym && /^\d{4}-\d{2}$/.test(String(matchedPeriodRow.period_ym).trim())
+      ? String(matchedPeriodRow.period_ym).trim()
+      : "");
+  if (!resolvedPeriodYm) {
+    const pSlot0 = periodInvs.find((i) => Number(i.slot_index) === 0) || periodInvs[0] || null;
+    const pDate = pSlot0 ? retMod.retParseSheetDate(pSlot0.send_date) : null;
+    if (pDate && !Number.isNaN(pDate.getTime())) {
+      resolvedPeriodYm = `${pDate.getFullYear()}-${String(pDate.getMonth() + 1).padStart(2, "0")}`;
+    } else if (job.start_date) {
+      const sD = retMod.retParseSheetDate(job.start_date);
+      if (sD && !Number.isNaN(sD.getTime())) {
+        const ymVal = sD.getFullYear() * 12 + sD.getMonth() + resolvedPeriodIndex * intervalMonths;
+        resolvedPeriodYm = `${Math.floor(ymVal / 12)}-${String((ymVal % 12) + 1).padStart(2, "0")}`;
+      }
+    }
+  }
+
+  // Build candidate period entries for Google Sheet ConfCalcs rounding alignment check
+  const candidateEntries = [];
+  const allIndices = new Set(periodRows.map((p) => Number(p.period_index)));
+  allIndices.add(resolvedPeriodIndex);
+  const sortedIndices = [...allIndices].sort((a, b) => a - b);
+  for (const pIdx of sortedIndices) {
+    const pRow = periodRows.find((p) => Number(p.period_index) === pIdx) || null;
+    const pMetaOff = Number(pRow?.metadata?.sourceRowOffset);
+    const pOff = Number.isInteger(pMetaOff) && pMetaOff >= 1 ? pMetaOff : pIdx + 1;
+    const pSlot0 = jobInvs.find(
+      (i) => ((pRow?.id && i.retainer_period_id === pRow.id) || Number(i.row_offset) === pOff) && Number(i.slot_index) === 0
+    ) || null;
+    let netFee;
+    if (pIdx === resolvedPeriodIndex) {
+      netFee = resetToBase ? basePeriodRevenue : parsedAmt;
+    } else if (pSlot0) {
+      netFee = Math.max(0, (Number(pSlot0.amount) || 0) - (Number(pSlot0.of_which_recharged) || 0));
+    } else {
+      const existingTarget = resolveFixedRetainerPeriodTargetRevenue({
+        baseMonthlyRevenue: baseMonthlyRev,
+        rowInterval: intervalMonths,
+        period: pRow,
+        jobExtraFields: job.extra_fields,
+        periodIndex: pIdx,
+        rowOffset: pOff,
+        periodYm: pRow?.period_ym || "",
+      });
+      netFee = existingTarget.targetRevenue;
+    }
+    candidateEntries.push({ netFee, rowInterval: intervalMonths });
+  }
+
+  const alignment = checkFixedRetainerInPlaceRevenueAlignment({
+    baseMonthlyRevenue: baseMonthlyRev,
+    periodEntries: candidateEntries,
+  });
+
+  // If overriding to a non-aligned amount (e.g. £0.00 pause or <50% / >=150%), carve out this period cleanly
+  if (!resetToBase && !alignment.aligned) {
+    const ymMatch = /^(\d{4})-(\d{2})$/.exec(resolvedPeriodYm);
+    if (!ymMatch) {
+      return {
+        handled: true,
+        success: false,
+        statusCode: 400,
+        error: "Could not determine the calendar month for this billing period.",
+      };
+    }
+    const splitRes = await changeRetainerMonthlyAmountDirect({
+      clientSheetId: sbCtx.clientSheetId || cleanSheetId,
+      masterSheetId: sbCtx.masterSheetId || cleanMasterId,
+      client: job.customer_name || "",
+      clientName: sbCtx.clientName || clientName,
+      jobName: job.job_name || "",
+      parentRowNum: parseValidRowNum_(job.sheet_row_num),
+      changeYear: parseInt(ymMatch[1], 10),
+      changeMonth: parseInt(ymMatch[2], 10) - 1,
+      newMonthlyAmount: parsedAmt,
+      changeWholeRetainer: false,
+      singleMonthOnly: true,
+      jobUuid: job.id,
+      retainerSeriesId: job.retainer_series_id || null,
+      retainerPeriodId: matchedPeriodRow?.id || null,
+      isAdmin: isSysAdmin,
+    });
+    if (!splitRes?.success) return splitRes;
+    return {
+      ...splitRes,
+      handled: true,
+      success: true,
+      mode: "single_month_split",
+      clientName: sbCtx.clientName,
+      masterSheetId: sbCtx.masterSheetId,
+      jobUuid: job.id,
+      retainerPeriodId: matchedPeriodRow?.id || null,
+      periodIndex: resolvedPeriodIndex,
+      rowOffset: resolvedRowOffset,
+      periodYm: resolvedPeriodYm,
+      periodRevenue: parsedAmt,
+      basePeriodRevenue,
+      isOverridden: true,
+      updatedBy: userEmail || "",
+    };
+  }
+
+  // In-place update (aligned override or resetToBase)
+  const effectiveTargetRev = resetToBase ? basePeriodRevenue : parsedAmt;
+  const nextExtra = job.extra_fields && typeof job.extra_fields === "object" ? { ...job.extra_fields } : {};
+  const nextOverrides = normalizePeriodRevenueOverridesMap(nextExtra._periodRevenueOverrides);
+  if (resetToBase) {
+    delete nextOverrides[String(resolvedPeriodIndex)];
+  } else {
+    nextOverrides[String(resolvedPeriodIndex)] = {
+      amount: parsedAmt,
+      ym: resolvedPeriodYm,
+      rowOffset: resolvedRowOffset,
+    };
+  }
+  if (Object.keys(nextOverrides).length > 0) {
+    nextExtra._periodRevenueOverrides = nextOverrides;
+  } else {
+    delete nextExtra._periodRevenueOverrides;
+  }
+
+  const { error: updJobErr } = await supabase
+    .from("pulse_jobs")
+    .update({ extra_fields: nextExtra })
+    .eq("id", job.id)
+    .eq("client_id", sbCtx.clientId);
+  if (updJobErr) throw new Error(`Failed updating retainer period revenue override on job: ${updJobErr.message}`);
+
+  if (matchedPeriodRow?.id) {
+    const nextMeta = matchedPeriodRow.metadata && typeof matchedPeriodRow.metadata === "object"
+      ? { ...matchedPeriodRow.metadata }
+      : {};
+    if (resetToBase) delete nextMeta.revenueOverridden;
+    else nextMeta.revenueOverridden = true;
+    const { error: updPeriodErr } = await supabase
+      .from("pulse_retainer_periods")
+      .update({
+        revenue: resetToBase ? 0 : parsedAmt,
+        metadata: nextMeta,
+      })
+      .eq("id", matchedPeriodRow.id)
+      .eq("client_id", sbCtx.clientId);
+    if (updPeriodErr) throw new Error(`Failed updating retainer period revenue: ${updPeriodErr.message}`);
+  }
+
+  const { buildCompatRawCellsForInvoice, buildRetainerPeriodPlaceholderInvoice } = await import(
+    "./domain/jobItemsDomainService.js"
+  );
+  const existingPrimaryInv = periodInvs.find((i) => Number(i.slot_index) === 0) || null;
+  if (existingPrimaryInv) {
+    const existingRech = Number(existingPrimaryInv.of_which_recharged) || 0;
+    const nextAmt = Math.round((effectiveTargetRev + existingRech) * 100) / 100;
+    const updatedInv = { ...existingPrimaryInv, amount: nextAmt };
+    updatedInv.raw_cells = buildCompatRawCellsForInvoice(updatedInv, true);
+    const { error: updInvErr } = await supabase
+      .from("pulse_job_invoices")
+      .update({ amount: nextAmt, raw_cells: updatedInv.raw_cells })
+      .eq("id", existingPrimaryInv.id)
+      .eq("client_id", sbCtx.clientId);
+    if (updInvErr) throw new Error(`Failed updating retainer period invoice amount: ${updInvErr.message}`);
+  } else {
+    const parsedDefDays = parseInt(String(tolerances?.defaultDaysToPay ?? "").replace(/[^\d.-]/g, ""), 10);
+    const defDays = !Number.isNaN(parsedDefDays) && parsedDefDays >= 0 && parsedDefDays <= 365 ? parsedDefDays : 30;
+    const sendDay = Math.min(28, Math.max(1, parseInt(tolerances?.retainerInvoiceDay, 10) || 28));
+    let sendDateStr = "";
+    const ymM = /^(\d{4})-(\d{2})$/.exec(resolvedPeriodYm);
+    if (ymM) {
+      const y = parseInt(ymM[1], 10);
+      const m0 = parseInt(ymM[2], 10) - 1;
+      const maxD = new Date(y, m0 + 1, 0).getDate();
+      sendDateStr = retMod.retFmtDate(new Date(y, m0, Math.min(sendDay, maxD)));
+    }
+    const created = buildRetainerPeriodPlaceholderInvoice({
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName,
+      job,
+      period: matchedPeriodRow,
+      previousSendDate: sendDateStr,
+      defaultDaysToPay: defDays,
+      slotOrder: resolvedPeriodIndex,
+      amount: effectiveTargetRev,
+      invoiceRef: "",
+    });
+    const { error: insInvErr } = await supabase.from("pulse_job_invoices").insert(created);
+    if (insInvErr) throw new Error(`Failed inserting retainer period placeholder invoice: ${insInvErr.message}`);
+  }
+
+  await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, {
+    tabName: "Confirmed",
+    jobId: job.id,
+    repackSlots: false,
+  });
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
+    deferComparisonRecompute: true,
+  });
+
+  const [{ invalidatePmaClientCache }, { invalidateClientActivityCache }] = await Promise.all([
+    import("./cacheService.js"),
+    import("./activityService.js"),
+  ]);
+  await Promise.all([
+    invalidatePmaClientCache(
+      sbCtx.clientSheetId || cleanSheetId || null,
+      sbCtx.masterSheetId || cleanMasterId || null,
+      ["retainers", "jobs", "invoices", "cash", "views", "dashboard"]
+    ).catch(() => {}),
+    invalidateClientActivityCache(sbCtx.clientName || clientName).catch(() => {}),
+  ]);
+
+  return {
+    handled: true,
+    success: true,
+    mode: "in_place",
+    clientName: sbCtx.clientName,
+    masterSheetId: sbCtx.masterSheetId,
+    jobUuid: job.id,
+    retainerPeriodId: matchedPeriodRow?.id || null,
+    periodIndex: resolvedPeriodIndex,
+    rowOffset: resolvedRowOffset,
+    periodYm: resolvedPeriodYm,
+    periodRevenue: effectiveTargetRev,
+    basePeriodRevenue,
+    isOverridden: !resetToBase,
+    updatedBy: userEmail || "",
+  };
+}
+
+/**
+ * Coordinates post-placement period-level updates on Confirmed fixed-schedule retainers:
+ *  - direct cost budget cap/increase for a single billing period (removes/rebalances PLACE-EXP)
+ *  - ongoing monthly fee update from a placed billing period onward
+ */
+export async function applyFixedRetainerPlacementFollowUpDirect({
+  clientId = null,
+  clientSheetId = "",
+  masterSheetId = "",
+  clientName = "",
+  jobUuid = null,
+  retainerSeriesId = null,
+  retainerPeriodId = null,
+  periodIndex = null,
+  rowOffset = null,
+  rowNum = null,
+  periodYm = "",
+  updatePeriodDirectCost = false,
+  newPeriodDirectCosts = undefined,
+  retainerFeeMode = "",
+  newRetainerMonthlyFee = undefined,
+  isSysAdmin = false,
+  userEmail = "",
+} = {}) {
+  if (updatePeriodDirectCost && newPeriodDirectCosts !== undefined && newPeriodDirectCosts !== null) {
+    return await updateFixedRetainerPeriodDirectCostDirect({
+      clientId,
+      clientSheetId,
+      masterSheetId,
+      clientName,
+      tabName: "Confirmed",
+      jobUuid,
+      retainerSeriesId,
+      retainerPeriodId,
+      periodIndex,
+      rowOffset,
+      rowNum,
+      periodYm,
+      newPeriodDirectCosts,
+      isSysAdmin,
+      userEmail,
+    });
+  }
+
+  const parsedNewFee = Number(newRetainerMonthlyFee);
+  if (
+    retainerFeeMode === "from_month_onward" &&
+    Number.isFinite(parsedNewFee) &&
+    parsedNewFee > 0
+  ) {
+    const ymMatch = String(periodYm || "").trim().match(/^(\d{4})-(\d{2})$/);
+    if (!ymMatch) {
+      return {
+        handled: true,
+        success: false,
+        statusCode: 400,
+        error: "Could not resolve the target billing month for the retainer fee update.",
+      };
+    }
+    const changeYear = Number(ymMatch[1]);
+    const changeMonth = Number(ymMatch[2]) - 1;
+    return await changeRetainerMonthlyAmountDirect({
+      clientSheetId,
+      masterSheetId,
+      clientName,
+      jobUuid,
+      retainerSeriesId,
+      retainerPeriodId,
+      changeMonth,
+      changeYear,
+      newMonthlyAmount: parsedNewFee,
+      changeWholeRetainer: false,
+      singleMonthOnly: false,
+      allowPlacedTargetPeriod: true,
+      isAdmin: isSysAdmin,
+    });
+  }
+
+  return { handled: false };
 }

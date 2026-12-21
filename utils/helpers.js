@@ -66,6 +66,395 @@ export function resolveDirectCostPlaceholderVat({
   return String(jobVat ?? "").trim().toLowerCase() === "no" ? "No" : "Yes";
 }
 
+const PERIOD_OVERRIDE_PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function round2PeriodDc_(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
+
+/**
+ * Normalizes a `_periodDirectCostOverrides` map into a plain prototype-safe object
+ * keyed by 0-based `String(periodIndex)` -> `{ amount, ym, rowOffset }`.
+ */
+export function normalizePeriodDirectCostOverridesMap(rawMap) {
+  const out = {};
+  if (!rawMap || typeof rawMap !== "object" || Array.isArray(rawMap)) return out;
+  for (const [rawKey, rawVal] of Object.entries(rawMap)) {
+    if (PERIOD_OVERRIDE_PROTO_KEYS.has(rawKey)) continue;
+    if (!/^\d+$/.test(String(rawKey).trim())) continue;
+    const pIdx = parseInt(String(rawKey).trim(), 10);
+    if (!Number.isInteger(pIdx) || pIdx < 0) continue;
+    let amountRaw;
+    let ym = "";
+    let rowOffset = pIdx + 1;
+    if (rawVal && typeof rawVal === "object" && !Array.isArray(rawVal)) {
+      amountRaw = rawVal.amount;
+      const candYm = String(rawVal.ym ?? rawVal.periodYm ?? "").trim();
+      if (/^\d{4}-\d{2}$/.test(candYm)) ym = candYm;
+      const candOff = Number(rawVal.rowOffset);
+      if (Number.isInteger(candOff) && candOff >= 0) rowOffset = candOff;
+    } else {
+      amountRaw = rawVal;
+    }
+    const parsedNum =
+      typeof amountRaw === "number"
+        ? amountRaw
+        : parseFloat(String(amountRaw ?? "").replace(/[£$€,\s]/g, ""));
+    if (!Number.isFinite(parsedNum) || parsedNum < 0) continue;
+    out[String(pIdx)] = {
+      amount: round2PeriodDc_(parsedNum),
+      ym,
+      rowOffset,
+    };
+  }
+  return out;
+}
+
+/**
+ * Resolves whether a fixed-retainer billing period has an explicit direct cost override,
+ * checking `pulse_retainer_periods` (`metadata.directCostOverridden === true`) first,
+ * then `pulse_jobs.extra_fields._periodDirectCostOverrides`.
+ */
+export function resolveFixedRetainerPeriodDirectCostOverride({
+  period = null,
+  jobExtraFields = null,
+  periodIndex = null,
+  rowOffset = null,
+  periodYm = "",
+} = {}) {
+  const cleanYm = /^\d{4}-\d{2}$/.test(String(periodYm || "").trim())
+    ? String(periodYm).trim()
+    : (/^\d{4}-\d{2}$/.test(String(period?.period_ym || "").trim()) ? String(period.period_ym).trim() : "");
+
+  if (period && period.metadata && period.metadata.directCostOverridden === true) {
+    const rawDc = period.direct_costs;
+    const parsedDc = typeof rawDc === "number" ? rawDc : parseFloat(String(rawDc ?? "").replace(/[£$€,\s]/g, ""));
+    if (Number.isFinite(parsedDc) && parsedDc >= 0) {
+      return { overridden: true, amount: round2PeriodDc_(parsedDc) };
+    }
+  }
+
+  const normalized = normalizePeriodDirectCostOverridesMap(jobExtraFields?._periodDirectCostOverrides);
+  const keys = Object.keys(normalized);
+  if (keys.length === 0) return { overridden: false, amount: null };
+
+  let effPeriodIdx = null;
+  if (periodIndex !== null && periodIndex !== undefined && periodIndex !== "" && Number.isInteger(Number(periodIndex)) && Number(periodIndex) >= 0) {
+    effPeriodIdx = Number(periodIndex);
+  } else if (period && period.period_index !== null && period.period_index !== undefined && Number.isInteger(Number(period.period_index)) && Number(period.period_index) >= 0) {
+    effPeriodIdx = Number(period.period_index);
+  } else if (rowOffset !== null && rowOffset !== undefined && rowOffset !== "" && Number.isInteger(Number(rowOffset)) && Number(rowOffset) >= 1) {
+    effPeriodIdx = Number(rowOffset) - 1;
+  }
+
+  if (effPeriodIdx !== null && Object.prototype.hasOwnProperty.call(normalized, String(effPeriodIdx))) {
+    const entry = normalized[String(effPeriodIdx)];
+    if (!entry.ym || !cleanYm || entry.ym === cleanYm) {
+      return { overridden: true, amount: entry.amount };
+    }
+  }
+
+  if (cleanYm) {
+    for (const k of keys) {
+      const entry = normalized[k];
+      if (entry.ym && entry.ym === cleanYm) {
+        return { overridden: true, amount: entry.amount };
+      }
+    }
+  }
+
+  return { overridden: false, amount: null };
+}
+
+/**
+ * Resolves the effective direct cost target for a fixed-retainer period, honoring any
+ * per-period override before falling back to `baseMonthlyDirectCosts * rowInterval`.
+ */
+export function resolveFixedRetainerPeriodTargetDirectCosts({
+  baseMonthlyDirectCosts = 0,
+  rowInterval = 1,
+  hasActivePeriodInvoice = true,
+  period = null,
+  jobExtraFields = null,
+  periodIndex = null,
+  rowOffset = null,
+  periodYm = "",
+} = {}) {
+  const baseNum =
+    typeof baseMonthlyDirectCosts === "number"
+      ? baseMonthlyDirectCosts
+      : parseFloat(String(baseMonthlyDirectCosts ?? "").replace(/[£$€,\s]/g, ""));
+  const safeBase = Number.isFinite(baseNum) && baseNum > 0 ? baseNum : 0;
+  const mult = Math.max(1, Number(rowInterval) || 1);
+  const baseTarget =
+    Number(rowOffset) === 0
+      ? round2PeriodDc_(safeBase)
+      : (hasActivePeriodInvoice ? round2PeriodDc_(safeBase * mult) : 0);
+
+  const ov = resolveFixedRetainerPeriodDirectCostOverride({
+    period,
+    jobExtraFields,
+    periodIndex,
+    rowOffset,
+    periodYm,
+  });
+
+  if (ov.overridden) {
+    return {
+      targetDirectCosts: ov.amount,
+      isOverridden: true,
+      baseTargetDirectCosts: baseTarget,
+    };
+  }
+  return {
+    targetDirectCosts: baseTarget,
+    isOverridden: false,
+    baseTargetDirectCosts: baseTarget,
+  };
+}
+
+/**
+ * Normalizes a `_periodRevenueOverrides` map into a plain prototype-safe object
+ * keyed by 0-based `String(periodIndex)` -> `{ amount, ym, rowOffset }`.
+ */
+export function normalizePeriodRevenueOverridesMap(rawMap) {
+  const out = {};
+  if (!rawMap || typeof rawMap !== "object" || Array.isArray(rawMap)) return out;
+  for (const [rawKey, rawVal] of Object.entries(rawMap)) {
+    if (PERIOD_OVERRIDE_PROTO_KEYS.has(rawKey)) continue;
+    if (!/^\d+$/.test(String(rawKey).trim())) continue;
+    const pIdx = parseInt(String(rawKey).trim(), 10);
+    if (!Number.isInteger(pIdx) || pIdx < 0) continue;
+    let amountRaw;
+    let ym = "";
+    let rowOffset = pIdx + 1;
+    if (rawVal && typeof rawVal === "object" && !Array.isArray(rawVal)) {
+      amountRaw = rawVal.amount;
+      const candYm = String(rawVal.ym ?? rawVal.periodYm ?? "").trim();
+      if (/^\d{4}-\d{2}$/.test(candYm)) ym = candYm;
+      const candOff = Number(rawVal.rowOffset);
+      if (Number.isInteger(candOff) && candOff >= 0) rowOffset = candOff;
+    } else {
+      amountRaw = rawVal;
+    }
+    const parsedNum =
+      typeof amountRaw === "number"
+        ? amountRaw
+        : parseFloat(String(amountRaw ?? "").replace(/[£$€,\s]/g, ""));
+    if (!Number.isFinite(parsedNum) || parsedNum < 0) continue;
+    out[String(pIdx)] = {
+      amount: round2PeriodDc_(parsedNum),
+      ym,
+      rowOffset,
+    };
+  }
+  return out;
+}
+
+/**
+ * Resolves whether a fixed-retainer billing period has an explicit pre-billing revenue override,
+ * checking `pulse_retainer_periods` (`metadata.revenueOverridden === true`) first,
+ * then `pulse_jobs.extra_fields._periodRevenueOverrides`.
+ */
+export function resolveFixedRetainerPeriodRevenueOverride({
+  period = null,
+  jobExtraFields = null,
+  periodIndex = null,
+  rowOffset = null,
+  periodYm = "",
+} = {}) {
+  const cleanYm = /^\d{4}-\d{2}$/.test(String(periodYm || "").trim())
+    ? String(periodYm).trim()
+    : (/^\d{4}-\d{2}$/.test(String(period?.period_ym || "").trim()) ? String(period.period_ym).trim() : "");
+
+  if (period && period.metadata && period.metadata.revenueOverridden === true) {
+    const rawRev = period.revenue;
+    const parsedRev = typeof rawRev === "number" ? rawRev : parseFloat(String(rawRev ?? "").replace(/[£$€,\s]/g, ""));
+    if (Number.isFinite(parsedRev) && parsedRev >= 0) {
+      return { overridden: true, amount: round2PeriodDc_(parsedRev) };
+    }
+  }
+
+  const normalized = normalizePeriodRevenueOverridesMap(jobExtraFields?._periodRevenueOverrides);
+  const keys = Object.keys(normalized);
+  if (keys.length === 0) return { overridden: false, amount: null };
+
+  let effPeriodIdx = null;
+  if (periodIndex !== null && periodIndex !== undefined && periodIndex !== "" && Number.isInteger(Number(periodIndex)) && Number(periodIndex) >= 0) {
+    effPeriodIdx = Number(periodIndex);
+  } else if (period && period.period_index !== null && period.period_index !== undefined && Number.isInteger(Number(period.period_index)) && Number(period.period_index) >= 0) {
+    effPeriodIdx = Number(period.period_index);
+  } else if (rowOffset !== null && rowOffset !== undefined && rowOffset !== "" && Number.isInteger(Number(rowOffset)) && Number(rowOffset) >= 1) {
+    effPeriodIdx = Number(rowOffset) - 1;
+  }
+
+  if (effPeriodIdx !== null && Object.prototype.hasOwnProperty.call(normalized, String(effPeriodIdx))) {
+    const entry = normalized[String(effPeriodIdx)];
+    if (!entry.ym || !cleanYm || entry.ym === cleanYm) {
+      return { overridden: true, amount: entry.amount };
+    }
+  }
+
+  if (rowOffset !== null && rowOffset !== undefined && rowOffset !== "" && Number.isInteger(Number(rowOffset)) && Number(rowOffset) >= 0) {
+    const targetOff = Number(rowOffset);
+    for (const k of keys) {
+      const entry = normalized[k];
+      if (entry.rowOffset === targetOff && (!entry.ym || !cleanYm || entry.ym === cleanYm)) {
+        return { overridden: true, amount: entry.amount };
+      }
+    }
+  }
+
+  if (cleanYm) {
+    for (const k of keys) {
+      const entry = normalized[k];
+      if (entry.ym && entry.ym === cleanYm) {
+        return { overridden: true, amount: entry.amount };
+      }
+    }
+  }
+
+  return { overridden: false, amount: null };
+}
+
+/**
+ * Resolves the effective expected fee (revenue) for a fixed-retainer period, honoring any
+ * per-period override before falling back to `baseMonthlyRevenue * rowInterval`.
+ */
+export function resolveFixedRetainerPeriodTargetRevenue({
+  baseMonthlyRevenue = 0,
+  rowInterval = 1,
+  period = null,
+  jobExtraFields = null,
+  periodIndex = null,
+  rowOffset = null,
+  periodYm = "",
+} = {}) {
+  const baseNum =
+    typeof baseMonthlyRevenue === "number"
+      ? baseMonthlyRevenue
+      : parseFloat(String(baseMonthlyRevenue ?? "").replace(/[£$€,\s]/g, ""));
+  const safeBase = Number.isFinite(baseNum) && baseNum > 0 ? baseNum : 0;
+  const mult = Math.max(1, Number(rowInterval) || 1);
+  const baseTargetRevenue = round2PeriodDc_(safeBase * mult);
+
+  const ov = resolveFixedRetainerPeriodRevenueOverride({
+    period,
+    jobExtraFields,
+    periodIndex,
+    rowOffset,
+    periodYm,
+  });
+
+  if (ov.overridden) {
+    return {
+      targetRevenue: ov.amount,
+      baseTargetRevenue,
+      isOverridden: true,
+    };
+  }
+  return {
+    targetRevenue: baseTargetRevenue,
+    baseTargetRevenue,
+    isOverridden: false,
+  };
+}
+
+/**
+ * Checks whether proposed per-period net fees stay aligned with physical Google Sheet
+ * `ConfCalcs` / `jobVectors.js` half-away-from-zero cumulative month rounding.
+ */
+export function checkFixedRetainerInPlaceRevenueAlignment({
+  baseMonthlyRevenue = 0,
+  periodEntries = [],
+} = {}) {
+  const base = Number(baseMonthlyRevenue);
+  if (!(base > 0) || !Array.isArray(periodEntries) || periodEntries.length === 0) {
+    return { aligned: false, reason: "non_positive_base_revenue" };
+  }
+  const roundHalfAway = (x) => (x < 0 ? -Math.round(-x) : Math.round(x));
+  let cumPrevNet = 0;
+  let expectedPrevMonths = 0;
+  for (const entry of periodEntries) {
+    const netFee = Number(entry?.netFee);
+    const interval = Math.max(1, Number(entry?.rowInterval) || 1);
+    if (!(netFee > 0)) {
+      return { aligned: false, reason: "zero_period_fee" };
+    }
+    const prevM = roundHalfAway(cumPrevNet / base);
+    if (prevM !== expectedPrevMonths) {
+      return { aligned: false, reason: "cumulative_month_shift" };
+    }
+    const es = Math.max(1, roundHalfAway(netFee / base));
+    if (es !== interval) {
+      return { aligned: false, reason: "period_span_shift" };
+    }
+    cumPrevNet += netFee;
+    expectedPrevMonths += interval;
+  }
+  return { aligned: true, reason: "" };
+}
+
+function readExplicitExpenseVatChoice_(exp) {
+  const raw = String(exp?.vat_applicable ?? exp?.vat ?? "").trim().toLowerCase();
+  if (raw === "yes") return "Yes";
+  if (raw === "no") return "No";
+  return "";
+}
+
+function isNonEmptyExpenseForVat_(exp) {
+  if (!exp) return false;
+  const amtRaw = exp.amount;
+  const amt = typeof amtRaw === "number" ? amtRaw : parseFloat(String(amtRaw ?? "").replace(/[£$€,\s]/g, ""));
+  const id = String(exp.external_app_id ?? exp.appId ?? exp.transactionId ?? "").trim();
+  const desc = String(exp.description ?? exp.desc ?? "").trim();
+  return (Number.isFinite(amt) && Math.abs(amt) >= 0.005) || Boolean(id) || Boolean(desc);
+}
+
+function isPlaceholderLikeForVat_(exp) {
+  if (!exp) return true;
+  if (exp.is_placeholder === true || exp.isPlaceholder === true) return true;
+  const id = String(exp.external_app_id ?? exp.appId ?? exp.transactionId ?? "").trim();
+  const desc = String(exp.description ?? exp.desc ?? "").trim();
+  const st = String(exp.status ?? "").trim();
+  return isPlaceholderExpense(id, desc, st);
+}
+
+/**
+ * Infers a uniform explicit VAT choice ("Yes" | "No" | "") for a fixed-retainer
+ * auto-placeholder direct cost from existing bills on the same period or sibling periods.
+ */
+export function inferRetainerDirectCostVatOverride({
+  periodExpenses = [],
+  allJobExpenses = [],
+} = {}) {
+  const findUniformVat = (list, filterFn) => {
+    const vals = new Set();
+    for (const exp of Array.isArray(list) ? list : []) {
+      if (!isNonEmptyExpenseForVat_(exp) || !filterFn(exp)) continue;
+      const v = readExplicitExpenseVatChoice_(exp);
+      if (v) vals.add(v);
+    }
+    if (vals.size === 1) return [...vals][0];
+    return "";
+  };
+
+  // Tier 1: non-auto (real or manual placeholder) bills in the same period
+  const tier1 = findUniformVat(periodExpenses, (e) => !isPlaceholderLikeForVat_(e));
+  if (tier1) return tier1;
+
+  // Tier 2: non-auto bills across the whole retainer job
+  const tier2 = findUniformVat(allJobExpenses, (e) => !isPlaceholderLikeForVat_(e));
+  if (tier2) return tier2;
+
+  // Tier 3: existing placeholder bills across the whole retainer job if uniformly "No"
+  const tier3 = findUniformVat(allJobExpenses, (e) => isPlaceholderLikeForVat_(e));
+  if (tier3 === "No") return "No";
+
+  return "";
+}
+
 export function stripCurrency(v, thousandsSeparator = ",") {
   if (v === null || v === undefined) return "";
   const s = String(v).trim();
@@ -2701,6 +3090,12 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
     case "uninvoiced_revenue":
       return "Completed job has uninvoiced revenue remaining";
     case "unreceived_expenses":
+      if (m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) {
+        const pLbl = m.periodLabel || alert.periodLabel || "";
+        return pLbl
+          ? `Completed retainer billing period (${pLbl}) has unreceived direct cost budget remaining`
+          : "Completed retainer billing period has unreceived direct cost budget remaining";
+      }
       return "Completed job has unreceived direct cost budget remaining";
     case "stale_unrecon_gap":
       return "Placeholder expense received date is overdue and has not been reconciled";

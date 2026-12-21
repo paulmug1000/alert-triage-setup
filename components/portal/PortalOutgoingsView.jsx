@@ -9,7 +9,11 @@ import { formatMoney, parseMoney, buildExpenseCategoryDeepDiveData } from "../..
 import { buildPortalExpensesCommissionViewModel } from "../../utils/commissionExpenseFolding";
 import { downloadCsv, isPlaceholderExpense, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { toast, dismissToast } from "../../utils/toastManager";
-import { computeMonthlyContractorsKpis, computePortalMakingUpCosRow } from "../../utils/portalDirectCostsHelpers";
+import {
+  computeMonthlyContractorsKpis,
+  computePortalMakingUpCosRow,
+  resolveContractorDisplayMeta,
+} from "../../utils/portalDirectCostsHelpers";
 import { computeExpensesOverheadsKpis } from "../../utils/portalKeyDataKpis";
 import {
   groupContractorsWithCategories,
@@ -636,13 +640,22 @@ export default function PortalOutgoingsView({
       const itemKey = getOutgoingItemKey(it);
       const update = localContractorUpdates[itemKey] || localContractorUpdates[it.name];
       if (update) {
+        const nextDeliveryPct =
+          update.deliveryPct !== undefined && update.deliveryPct !== null && update.deliveryPct !== ""
+            ? update.deliveryPct
+            : it.deliveryPct;
+        const hasDeliveryUpdate =
+          update.deliveryPct !== undefined && update.deliveryPct !== null && update.deliveryPct !== "";
         return {
           ...it,
           name: update.name || it.name,
           vat: update.vatFlag || update.vat || it.vat,
           invoiceTiming: update.invTiming || update.invoiceTiming || it.invoiceTiming,
           paymentTiming: update.payTiming || update.paymentTiming || it.paymentTiming,
-          deliveryPct: update.deliveryPct || it.deliveryPct,
+          deliveryPct: nextDeliveryPct,
+          ...(hasDeliveryUpdate
+            ? { isDelivery: resolveContractorDisplayMeta({ deliveryPct: nextDeliveryPct, isDelivery: it.isDelivery }).isDelivery }
+            : {}),
           categoryName: update.categoryName !== undefined ? update.categoryName : it.categoryName,
         };
       }
@@ -683,13 +696,17 @@ export default function PortalOutgoingsView({
       const itemKey = getOutgoingItemKey(it);
       const update = localContractorUpdates[itemKey] || localContractorUpdates[it.name];
       if (update) {
+        const nextDeliveryPct =
+          update.deliveryPct !== undefined && update.deliveryPct !== null && update.deliveryPct !== ""
+            ? update.deliveryPct
+            : it.deliveryPct;
         return {
           ...it,
           name: update.name || it.name,
           vat: update.vatFlag || update.vat || it.vat,
           invoiceTiming: update.invTiming || update.invoiceTiming || it.invoiceTiming,
           paymentTiming: update.payTiming || update.paymentTiming || it.paymentTiming,
-          deliveryPct: update.deliveryPct || it.deliveryPct,
+          deliveryPct: nextDeliveryPct,
           ...(update.isDelivery !== undefined ? { isDelivery: Boolean(update.isDelivery) } : {}),
         };
       }
@@ -3996,6 +4013,22 @@ export default function PortalOutgoingsView({
                     item._subRows.length > 0 &&
                     expandedRows.has(itemKey || idx);
 
+                  const isContractorRowExpanded =
+                    category === "contractors" &&
+                    !isEditing &&
+                    expandedRows.has(itemKey || idx);
+
+                  const openEditContractor = () =>
+                    setEditingContractor({
+                      outgoingItemUuid: item.outgoingItemUuid || null,
+                      name: item.name,
+                      vatFlag: item.vat || "Yes",
+                      invTiming: item.invoiceTiming || "Next",
+                      payTiming: item.paymentTiming || "Next",
+                      deliveryPct: item.deliveryPct || "100%",
+                      categoryName: resolveContractorCategoryName(item),
+                    });
+
                   return (
                     <React.Fragment key={itemKey || idx}>
                       <tr
@@ -4139,17 +4172,7 @@ export default function PortalOutgoingsView({
                           )}
                           {category === "contractors" && !isReadOnly ? (
                             <span
-                              onClick={() =>
-                                setEditingContractor({
-                                  outgoingItemUuid: item.outgoingItemUuid || null,
-                                  name: item.name,
-                                  vatFlag: item.vat || "Yes",
-                                  invTiming: item.invoiceTiming || "Next",
-                                  payTiming: item.paymentTiming || "Next",
-                                  deliveryPct: item.deliveryPct || "100%",
-                                  categoryName: resolveContractorCategoryName(item),
-                                })
-                              }
+                              onClick={openEditContractor}
                               style={{
                                 cursor: "pointer",
                                 textDecoration: "underline",
@@ -4327,6 +4350,82 @@ export default function PortalOutgoingsView({
                             </button>
                           )}
                         </div>
+                        {isContractorRowExpanded && (() => {
+                          const contractorMeta = resolveContractorDisplayMeta(item);
+                          const pillBaseStyle = {
+                            display: "inline-flex",
+                            alignItems: "center",
+                            fontSize: "10px",
+                            fontWeight: 600,
+                            lineHeight: 1.3,
+                            padding: "1px 6px",
+                            borderRadius: "999px",
+                          };
+                          const deliveryStyle = contractorMeta.isDelivery
+                            ? { ...pillBaseStyle, background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd" }
+                            : { ...pillBaseStyle, background: "#f1f5f9", color: "#475569", border: "1px solid #cbd5e1" };
+                          const vatStyle = contractorMeta.isVatRegistered
+                            ? { ...pillBaseStyle, background: "#f8fafc", color: "#334155", border: "1px solid #cbd5e1" }
+                            : { ...pillBaseStyle, background: "#fffbeb", color: "#92400e", border: "1px solid #fde68a" };
+                          const detailContainerStyle = {
+                            display: "flex",
+                            flexWrap: "wrap",
+                            alignItems: "center",
+                            gap: "4px",
+                            marginTop: "5px",
+                            paddingLeft: isGroupedContractors ? "26px" : "18px",
+                            whiteSpace: "normal",
+                            maxWidth: "100%",
+                            opacity: isUnusedRow ? 0.85 : 1,
+                          };
+                          const pillsContent = (
+                            <>
+                              <span data-testid="contractor-detail-delivery" style={deliveryStyle}>
+                                {contractorMeta.deliveryLabel}
+                              </span>
+                              <span data-testid="contractor-detail-vat" style={vatStyle}>
+                                {contractorMeta.vatLabel}
+                              </span>
+                            </>
+                          );
+                          if (!isReadOnly) {
+                            return (
+                              <button
+                                type="button"
+                                data-testid="contractor-expanded-details"
+                                data-pma-sum-ignore="true"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openEditContractor();
+                                }}
+                                title="Click to edit contractor details"
+                                style={{
+                                  ...detailContainerStyle,
+                                  background: "none",
+                                  border: "none",
+                                  paddingTop: 0,
+                                  paddingRight: 0,
+                                  paddingBottom: 0,
+                                  cursor: "pointer",
+                                  textAlign: "left",
+                                  fontFamily: "inherit",
+                                }}
+                              >
+                                {pillsContent}
+                              </button>
+                            );
+                          }
+                          return (
+                            <div
+                              data-testid="contractor-expanded-details"
+                              data-pma-sum-ignore="true"
+                              title={`${contractorMeta.deliveryLabel} · ${contractorMeta.vatLabel}`}
+                              style={detailContainerStyle}
+                            >
+                              {pillsContent}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* Delivery % column for Dividends */}
@@ -4524,7 +4623,6 @@ export default function PortalOutgoingsView({
                       {/* 12 monthly columns */}
                       {monthHeaders.map((mLabel, mIdx) => {
                         const colIdx = hasDeliveryPctCol ? mIdx + 1 : mIdx;
-                        const isRowExpanded = category === "contractors" && !isEditing && expandedRows.has(itemKey || idx);
                         const isMonthLockedForNonAdmin = !isAdmin && Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]);
                         const isCommissionLocked =
                           category === "expenses" &&
@@ -4561,7 +4659,7 @@ export default function PortalOutgoingsView({
                           : null;
                         const cellNum = parseMoney(val, thousandsSeparator);
 
-                        if (category === "contractors" && isRowExpanded) {
+                        if (isContractorRowExpanded) {
                           const monthBlocks = optimisticBlocks[selectedYear]?.[itemKey]?.[mIdx] ?? item.monthlyBlocks?.[selectedYear]?.[mIdx] ?? [];
                           const periodYm = outgoingsData?.monthYms?.[selectedYear]?.[mIdx] || resolveContractorPeriodYm(mLabel);
                           const cCellKey = buildCellNoteKey(item.name, mLabel);

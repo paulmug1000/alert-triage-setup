@@ -26,6 +26,8 @@ import {
   buildAlertRemovalIds,
   getDiscrepancyAlertIdentityKey,
 } from "../utils/alertIdentityKeys";
+import { toAssignmentMonthKey } from "../utils/jobItemsHelpers";
+import { evaluateRetainerDirectCostPlacementPrompt } from "../utils/retainerPlacementPromptHelpers";
 
 export default function TriageAnalysisView({
   styles, setScreen, getFlagName, setActiveNav,
@@ -404,8 +406,18 @@ export default function TriageAnalysisView({
       const txnId = alert.summary?.transactionId || alert.data?.accounting?.[6] || "";
       const status = alert.summary?.status || alert.data?.accounting?.[5] || "Received";
 
+      const retainerDcEval = evaluateRetainerDirectCostPlacementPrompt({
+        job: jobRow,
+        incomingNetAmount: amt,
+        targetRowNum,
+        replacePlaceholderSlot: slot,
+        itemMonthKeys: [toAssignmentMonthKey(date)].filter(Boolean),
+        monthLabelHint: slotLabel,
+      });
+
       setPlacementPrompt({
         type: "expense_job",
+        job: jobRow,
         jobClient: jobRow.client || selectedClient?.clientName,
         jobName: jobRow.jobName,
         projectCode: jobRow.projectCode || "",
@@ -422,7 +434,9 @@ export default function TriageAnalysisView({
         vat,
         transactionId: txnId,
         status,
-        daysToPay: 30
+        daysToPay: 30,
+        retainerDcEval: retainerDcEval?.shouldPrompt ? retainerDcEval : null,
+        retainerBudgetChoice: retainerDcEval?.isOverrun ? "update" : "keep",
       });
     } else {
       const invNo = alert.summary?.invoiceNo || alert.data?.accounting?.[5] || "";
@@ -664,6 +678,20 @@ export default function TriageAnalysisView({
             newJobRevenue: confirmObj.newJobRevenue,
             keepJobRevenue: Boolean(confirmObj.keepJobRevenue),
             unlinkExternalRevenue: Boolean(confirmObj.unlinkExternalRevenue),
+            ...(confirmObj.retainerFeeMode
+              ? {
+                  retainerFeeMode: confirmObj.retainerFeeMode,
+                  ...(confirmObj.newRetainerMonthlyFee !== undefined
+                    ? {
+                        newRetainerMonthlyFee: confirmObj.newRetainerMonthlyFee,
+                        retainerPeriodIndex: confirmObj.retainerPeriodIndex,
+                        retainerRowOffset: confirmObj.retainerRowOffset,
+                        retainerPeriodYm: confirmObj.retainerPeriodYm,
+                        retainerPeriodId: confirmObj.retainerPeriodId,
+                      }
+                    : {}),
+                }
+              : {}),
             updateJobRecharged: Boolean(confirmObj.updateJobRecharged),
             newJobRecharged: confirmObj.newJobRecharged,
             invoice: {
@@ -708,6 +736,23 @@ export default function TriageAnalysisView({
             createNewRow: Boolean(placementPrompt.createNewRow),
             jobClient: placementPrompt.jobClient,
             jobName: placementPrompt.jobName,
+            ...(placementPrompt.retainerDcEval
+              ? placementPrompt.retainerBudgetChoice === "update"
+                ? placementPrompt.retainerDcEval.retainerKind === "fixed"
+                  ? {
+                      updatePeriodDirectCost: true,
+                      newPeriodDirectCosts: placementPrompt.retainerDcEval.projectedTotal,
+                      retainerPeriodIndex: placementPrompt.retainerDcEval.periodIndex,
+                      retainerRowOffset: placementPrompt.retainerDcEval.rowOffset,
+                      retainerPeriodYm: placementPrompt.retainerDcEval.periodYm,
+                      retainerPeriodId: placementPrompt.retainerDcEval.retainerPeriodId || null,
+                    }
+                  : {
+                      updateJobBudget: true,
+                      newJobBudget: placementPrompt.retainerDcEval.projectedTotal,
+                    }
+                : { keepJobBudget: true }
+              : {}),
             expense: {
               description: placementPrompt.description,
               amount: parseFloat(placementPrompt.amount) || 0,
@@ -3713,6 +3758,63 @@ export default function TriageAnalysisView({
                         <div style={{ fontWeight: "500", color: "#334155" }}>{placementPrompt.status || "Received"}</div>
                       </div>
                     </div>
+                    {placementPrompt.retainerDcEval && (() => {
+                      const re = placementPrompt.retainerDcEval;
+                      const isUnderrun = Boolean(re.isUnderrun);
+                      return (
+                        <div
+                          style={{
+                            marginTop: "8px",
+                            padding: "10px 12px",
+                            borderRadius: "6px",
+                            background: isUnderrun ? "#eff6ff" : "#fffbeb",
+                            border: isUnderrun ? "1px solid #bfdbfe" : "1px solid #fcd34d",
+                            fontSize: "12px",
+                            color: isUnderrun ? "#1e3a8a" : "#92400e",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: "6px",
+                          }}
+                        >
+                          <div style={{ fontWeight: 700 }}>
+                            {isUnderrun
+                              ? `Direct cost is lower than ${re.periodLabel} budget`
+                              : `Direct cost exceeds ${re.periodLabel} budget`}
+                          </div>
+                          <div>
+                            {`Committed for ${re.periodLabel}: £${re.projectedTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} vs budget £${re.currentBudget.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                          </div>
+                          <label style={{ display: "flex", alignItems: "flex-start", gap: "7px", cursor: "pointer", color: "#0f172a" }}>
+                            <input
+                              type="radio"
+                              name="triage_exp_retainer_budget"
+                              checked={placementPrompt.retainerBudgetChoice === "keep"}
+                              onChange={() => setPlacementPrompt((prev) => (prev ? { ...prev, retainerBudgetChoice: "keep" } : prev))}
+                              style={{ marginTop: "2px", accentColor: "#2563eb" }}
+                            />
+                            <span>
+                              {isUnderrun
+                                ? `Keep ${re.periodLabel} budget at £${re.currentBudget.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (leave £${re.remainingPlaceholderIfKept.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} placeholder)`
+                                : `Keep ${re.periodLabel} budget at £${re.currentBudget.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                            </span>
+                          </label>
+                          <label style={{ display: "flex", alignItems: "flex-start", gap: "7px", cursor: "pointer", color: "#0f172a" }}>
+                            <input
+                              type="radio"
+                              name="triage_exp_retainer_budget"
+                              checked={placementPrompt.retainerBudgetChoice === "update"}
+                              onChange={() => setPlacementPrompt((prev) => (prev ? { ...prev, retainerBudgetChoice: "update" } : prev))}
+                              style={{ marginTop: "2px", accentColor: "#2563eb" }}
+                            />
+                            <span>
+                              {isUnderrun
+                                ? `Set ${re.periodLabel} budget to £${re.projectedTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (no more bills expected)`
+                                : `Update ${re.periodLabel} budget to £${re.projectedTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                            </span>
+                          </label>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 

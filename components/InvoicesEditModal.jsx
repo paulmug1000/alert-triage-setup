@@ -4,7 +4,7 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/u
 import { useModalEscape } from "../hooks/useModalEscape";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
-import { stripCurrency, isPlaceholderInvoice, isDraftInvoice, isFixedScheduleRetainer, hasActiveAccountingIntegration, INVOICE_STATUS_OPTIONS, canonicalizeInvoiceStatus, calculatePaymentDate, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { stripCurrency, isPlaceholderInvoice, isDraftInvoice, isFixedScheduleRetainer, hasActiveAccountingIntegration, INVOICE_STATUS_OPTIONS, canonicalizeInvoiceStatus, calculatePaymentDate, sanitizeSpreadsheetTerms, getRetainerRowMonthLabel } from "../utils/helpers";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import { extractSplitMonths } from "../services/splitHelper";
 import { useAuth } from "../hooks/useAuth";
@@ -14,6 +14,12 @@ import InvoicesNewJobModal from "./InvoicesNewJobModal";
 import { InvoiceDetailsContent } from "./InvoiceDetailsModal";
 import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderInvoiceRef } from "./PlaceholderPill";
 import { useCustomerPaymentStatsHint } from "../utils/useCustomerPaymentStatsHint";
+import { toAssignmentMonthKey } from "../utils/jobItemsHelpers";
+import {
+  isConfirmedFixedRetainerJob,
+  isConfirmedVariableRetainerMonthJob,
+  resolveFixedRetainerPlacementPeriod,
+} from "../utils/retainerPlacementPromptHelpers";
 
 export default function InvoicesEditModal({
   editSlot,
@@ -43,6 +49,8 @@ export default function InvoicesEditModal({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [showNewJobModal, setShowNewJobModal] = useState(false);
   const [viewingDetails, setViewingDetails] = useState(false);
+  const [showPeriodRevEditor, setShowPeriodRevEditor] = useState(false);
+  const [periodRevInput, setPeriodRevInput] = useState("");
 
   // Accounting integration status and locking
   const hasAccounting = useMemo(() => {
@@ -74,6 +82,86 @@ export default function InvoicesEditModal({
 
   const isAuto = isPlaceholder && isAutoPlaceholder(invoiceNo);
   const isAutoLocked = isPlaceholder && isAuto;
+
+  const fixedRetainerPeriodRevCtx = useMemo(() => {
+    if (String(tabName || "Confirmed") !== "Confirmed" || !isPlaceholder || editSlot?.createNewRow) return null;
+    const isFixedRet =
+      Boolean(job?.isFixedRetainer || String(job?.projectRetainer || job?.rows?.[0]?.projectRetainer || "").toLowerCase().includes("retainer")) &&
+      !job?.isVariableRetainer &&
+      !job?.isVariableRetainerSeries;
+    if (!isFixedRet) return null;
+    const rowsArr = Array.isArray(job?.rows) ? job.rows : [];
+    const parentRowNum = Number(rowsArr[0]?.rowNum) || 0;
+    const childRowNum = Number(rowNum) || 0;
+    if (parentRowNum <= 0 || childRowNum <= parentRowNum) return null;
+    const periodRowOffset = childRowNum - parentRowNum;
+    const periodIndex = periodRowOffset - 1;
+    const childRowObj = rowsArr.find((r) => Number(r?.rowNum) === childRowNum) || null;
+    const periodLabel = getRetainerRowMonthLabel(childRowObj || {}, periodIndex, job) || "this period";
+    const ovEntry = job?.periodRevenueOverrides?.[String(periodIndex)] || null;
+    return {
+      parentRowNum,
+      childRowNum,
+      periodRowOffset,
+      periodIndex,
+      periodLabel,
+      overrideEntry: ovEntry,
+      isOverridden: Boolean(ovEntry),
+    };
+  }, [tabName, isPlaceholder, editSlot?.createNewRow, job, rowNum]);
+
+  const doUpdatePeriodRevenue = async ({ newAmount, resetToBase = false } = {}) => {
+    if (!fixedRetainerPeriodRevCtx || auth.user?.isReadOnly) return;
+    let parsedAmt = 0;
+    if (!resetToBase) {
+      const cleaned = parseFloat(String(newAmount ?? "").replace(/[£$€,\s]/g, ""));
+      if (!Number.isFinite(cleaned) || cleaned < 0) {
+        alert("Please enter a valid non-negative retainer fee.");
+        return;
+      }
+      parsedAmt = Math.round(cleaned * 100) / 100;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_fixed_retainer_period_revenue",
+          clientId: invoicesClient?.clientId || "",
+          clientName: invoicesClient?.clientName || invoicesClient?.name || "",
+          tabName: "Confirmed",
+          jobUuid: editSlot.jobUuid || job?.jobUuid || null,
+          retainerSeriesId: job?.retainerSeriesId || null,
+          retainerPeriodId: fixedRetainerPeriodRevCtx.overrideEntry?.retainerPeriodId || null,
+          rowNum: fixedRetainerPeriodRevCtx.parentRowNum,
+          rowOffset: fixedRetainerPeriodRevCtx.periodRowOffset,
+          periodIndex: fixedRetainerPeriodRevCtx.periodIndex,
+          periodYm: fixedRetainerPeriodRevCtx.overrideEntry?.ym || "",
+          ...(resetToBase ? { resetToBase: true } : { newPeriodRevenue: parsedAmt }),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        const rawErr = data.error || "Failed to update period retainer fee.";
+        alert(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+        return;
+      }
+      if (invoicesClient?.clientId && invalidateCachedClientData) {
+        invalidateCachedClientData(invoicesClient.clientId, "invoices_inbox");
+      }
+      if (invoicesClient?.clientId && typeof onMarkPullPending === "function") {
+        onMarkPullPending(invoicesClient.clientId);
+      }
+      onInvoiceDeleted?.({ rowNum, slotNum, ref: String(slot?.ref || invoiceNo || "").trim(), resData: data });
+      onClose();
+    } catch (e) {
+      const errMsg = e?.message || "Failed to update period retainer fee.";
+      alert(isAdmin ? errMsg : sanitizeSpreadsheetTerms(errMsg));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const isLocked = Boolean(
     hasAccounting &&
@@ -446,7 +534,7 @@ export default function InvoicesEditModal({
       return;
     }
 
-    if (jobBillable > 0 && newAmtNum !== oldAmtNum) {
+    if (!isFixedRetainer && jobBillable > 0 && newAmtNum !== oldAmtNum) {
       const projectedTotal = Math.round((jobRealInvoicedTotal - oldAmtNum + newAmtNum) * 100) / 100;
       if (projectedTotal > jobBillable + 0.01) {
         setRevenuePrompt({
@@ -463,7 +551,12 @@ export default function InvoicesEditModal({
   };
 
   // Move invoice to destination job
-  const executeMove = async (targetJob, updateTargetRevenue = false, newTargetRevenue = undefined) => {
+  const executeMove = async (
+    targetJob,
+    updateTargetRevenue = false,
+    newTargetRevenue = undefined,
+    extraRetainerOpts = null
+  ) => {
     setSaving(true);
     setRevenuePrompt(null);
     try {
@@ -510,6 +603,20 @@ export default function InvoicesEditModal({
           ...(targetJobLastRow ? { targetJobLastRow } : {}),
           updateTargetRevenue,
           newTargetRevenue,
+          ...(extraRetainerOpts?.retainerFeeMode
+            ? {
+                retainerFeeMode: extraRetainerOpts.retainerFeeMode,
+                ...(extraRetainerOpts.newRetainerMonthlyFee !== undefined
+                  ? {
+                      newRetainerMonthlyFee: extraRetainerOpts.newRetainerMonthlyFee,
+                      retainerPeriodIndex: extraRetainerOpts.retainerPeriodIndex,
+                      retainerRowOffset: extraRetainerOpts.retainerRowOffset,
+                      retainerPeriodYm: extraRetainerOpts.retainerPeriodYm,
+                      retainerPeriodId: extraRetainerOpts.retainerPeriodId || null,
+                    }
+                  : {}),
+              }
+            : {}),
           invoice: {
             invoiceNo,
             amount: parseFloat(amount) || 0,
@@ -580,11 +687,53 @@ export default function InvoicesEditModal({
   const handleSelectTargetJob = (targetJob) => {
     setSelectedTargetJob(targetJob);
     const invAmtNum = parseFloat(amount) || 0;
+    const invRechNum = isConfirmedTab ? (parseFloat(ofWhichRechgd) || 0) : 0;
     const targetRevenue = parseFloat(String(targetJob.rows?.[0]?.revenue || "0").replace(/[£$€,\s]/g, "")) || 0;
     const targetRecharged = isConfirmedTab
       ? (parseFloat(String(targetJob.rows?.[0]?.rechargedExpenses || "0").replace(/[£$€,\s]/g, "")) || 0)
       : 0;
     const targetBillable = Math.round((targetRevenue + targetRecharged) * 100) / 100;
+
+    if (isConfirmedFixedRetainerJob(targetJob)) {
+      const fixedPeriod = resolveFixedRetainerPlacementPeriod({
+        job: targetJob,
+        itemType: "invoice",
+        itemMonthKeys: [toAssignmentMonthKey(sentDate)].filter(Boolean),
+      });
+      if (fixedPeriod && !fixedPeriod.spansMultiplePeriods && invAmtNum > 0.005) {
+        const invFee = Math.max(0, Math.round((invAmtNum - invRechNum) * 100) / 100);
+        const projectedPeriodFee = Math.round((fixedPeriod.existingCommittedAmount + invFee) * 100) / 100;
+        if (Math.abs(projectedPeriodFee - fixedPeriod.expectedPeriodAmount) > 0.01) {
+          const impliedMonthlyRate = Math.round((projectedPeriodFee / Math.max(1, fixedPeriod.intervalMonths || 1)) * 100) / 100;
+          setRevenuePrompt({
+            type: "fixed_retainer_move",
+            targetJobName: targetJob.jobName,
+            periodLabel: fixedPeriod.periodLabel,
+            projectedTotal: projectedPeriodFee,
+            currentRevenue: fixedPeriod.expectedPeriodAmount,
+            impliedMonthlyRate,
+            canUpdateOngoing: Boolean(
+              fixedPeriod.periodYm &&
+              impliedMonthlyRate > 0.005 &&
+              Math.abs(impliedMonthlyRate - fixedPeriod.baseMonthlyAmount) > 0.01
+            ),
+            onConfirmYes: () =>
+              executeMove(targetJob, false, undefined, {
+                retainerFeeMode: "from_month_onward",
+                newRetainerMonthlyFee: impliedMonthlyRate,
+                retainerPeriodIndex: fixedPeriod.periodIndex,
+                retainerRowOffset: fixedPeriod.rowOffset,
+                retainerPeriodYm: fixedPeriod.periodYm,
+                retainerPeriodId: fixedPeriod.retainerPeriodId || null,
+              }),
+            onConfirmNo: () => executeMove(targetJob, false, undefined, { retainerFeeMode: "this_month_only" }),
+          });
+          return;
+        }
+      }
+      executeMove(targetJob, false);
+      return;
+    }
 
     // Calculate current real invoiced total on target job
     let targetInvoicedTotal = 0;
@@ -597,6 +746,23 @@ export default function InvoicesEditModal({
     });
 
     const projectedTotal = Math.round((targetInvoicedTotal + invAmtNum) * 100) / 100;
+    if (isConfirmedVariableRetainerMonthJob(targetJob)) {
+      if (invAmtNum > 0.005 && Math.abs(projectedTotal - targetBillable) > 0.01) {
+        setRevenuePrompt({
+          type: "var_retainer_move",
+          targetJobName: targetJob.jobName,
+          periodLabel: getRetainerRowMonthLabel(targetJob.rows?.[0] || targetJob, 0, targetJob) || "this month",
+          projectedTotal,
+          currentRevenue: targetBillable,
+          onConfirmYes: () => executeMove(targetJob, true, projectedTotal),
+          onConfirmNo: () => executeMove(targetJob, false),
+        });
+        return;
+      }
+      executeMove(targetJob, false);
+      return;
+    }
+
     if (targetBillable > 0 && projectedTotal > targetBillable) {
       setRevenuePrompt({
         type: "move",
@@ -924,13 +1090,27 @@ export default function InvoicesEditModal({
         {revenuePrompt && (
           <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "14px", marginBottom: "16px" }}>
             <div style={{ fontSize: "13.5px", fontWeight: "600", color: "#1e40af", marginBottom: "6px" }}>
-              {revenuePrompt.type === "full_revenue_match" ? "Update job revenue to match?" : "Increase job revenue to match?"}
+              {revenuePrompt.type === "full_revenue_match"
+                ? "Update job revenue to match?"
+                : revenuePrompt.type === "fixed_retainer_move"
+                  ? `Retainer fee differs from ${revenuePrompt.periodLabel} expected amount`
+                  : revenuePrompt.type === "var_retainer_move"
+                    ? `Update ${revenuePrompt.periodLabel} revenue to match?`
+                    : "Increase job revenue to match?"}
             </div>
             <div style={{ fontSize: "12.5px", color: "#334155", lineHeight: "1.5", marginBottom: "12px" }}>
               {revenuePrompt.type === "full_revenue_match" ? (
                 <>
                   This invoice currently makes up the full fee revenue of this job (<strong>£{revenuePrompt.currentRevenue.toFixed(2)}</strong>). Updating it changes the fee revenue portion to <strong>£{revenuePrompt.newJobRevenue.toFixed(2)}</strong>.
                   <br />Would you like to update the job&apos;s revenue to <strong>£{revenuePrompt.newJobRevenue.toFixed(2)}</strong> to match?
+                </>
+              ) : revenuePrompt.type === "fixed_retainer_move" ? (
+                <>
+                  Moving this invoice to <strong>&ldquo;{revenuePrompt.targetJobName}&rdquo; ({revenuePrompt.periodLabel})</strong> sets the {revenuePrompt.periodLabel} fee to <strong>£{revenuePrompt.projectedTotal.toFixed(2)}</strong>, which differs from the expected <strong>£{revenuePrompt.currentRevenue.toFixed(2)}</strong>.
+                </>
+              ) : revenuePrompt.type === "var_retainer_move" ? (
+                <>
+                  Moving this invoice to <strong>&ldquo;{revenuePrompt.targetJobName}&rdquo; ({revenuePrompt.periodLabel})</strong> takes {revenuePrompt.periodLabel} revenue to <strong>£{revenuePrompt.projectedTotal.toFixed(2)}</strong>, compared with the current <strong>£{revenuePrompt.currentRevenue.toFixed(2)}</strong>.
                 </>
               ) : revenuePrompt.type === "move" ? (
                 <>
@@ -944,7 +1124,7 @@ export default function InvoicesEditModal({
                 </>
               )}
             </div>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", flexWrap: "wrap" }}>
               <button
                 type="button"
                 onClick={() => setRevenuePrompt(null)}
@@ -959,16 +1139,28 @@ export default function InvoicesEditModal({
                 disabled={saving}
                 style={{ padding: "6px 12px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "12px", fontWeight: "600", cursor: "pointer", color: "#334155" }}
               >
-                No, keep current revenue
+                {revenuePrompt.type === "fixed_retainer_move"
+                  ? `Apply to ${revenuePrompt.periodLabel} only`
+                  : revenuePrompt.type === "var_retainer_move"
+                    ? `Keep ${revenuePrompt.periodLabel} revenue`
+                    : "No, keep current revenue"}
               </button>
-              <button
-                type="button"
-                onClick={revenuePrompt.onConfirmYes}
-                disabled={saving}
-                style={{ padding: "6px 14px", background: "#2563eb", border: "none", borderRadius: "5px", fontSize: "12px", fontWeight: "600", color: "#ffffff", cursor: "pointer" }}
-              >
-                {revenuePrompt.type === "full_revenue_match" ? "Yes, update revenue" : "Yes, increase revenue"}
-              </button>
+              {(revenuePrompt.type !== "fixed_retainer_move" || revenuePrompt.canUpdateOngoing) && (
+                <button
+                  type="button"
+                  onClick={revenuePrompt.onConfirmYes}
+                  disabled={saving}
+                  style={{ padding: "6px 14px", background: "#2563eb", border: "none", borderRadius: "5px", fontSize: "12px", fontWeight: "600", color: "#ffffff", cursor: "pointer" }}
+                >
+                  {revenuePrompt.type === "full_revenue_match"
+                    ? "Yes, update revenue"
+                    : revenuePrompt.type === "fixed_retainer_move"
+                      ? `Update ongoing fee to £${revenuePrompt.impliedMonthlyRate.toFixed(2)}/mo`
+                      : revenuePrompt.type === "var_retainer_move"
+                        ? `Update ${revenuePrompt.periodLabel} revenue`
+                        : "Yes, increase revenue"}
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -1198,6 +1390,75 @@ export default function InvoicesEditModal({
                         <span style={{ color: "#64748b" }}>{isAdmin ? " (other slot)" : " (other entry)"}</span>
                       )}
                     </div>
+                  </div>
+                )}
+              </div>
+            )}
+            {fixedRetainerPeriodRevCtx && !auth.user?.isReadOnly && (
+              <div style={{
+                fontSize: "12px",
+                color: "#1e3a8a",
+                background: "#eff6ff",
+                border: "1px solid #bfdbfe",
+                borderRadius: "6px",
+                padding: "9px 12px",
+                marginBottom: "14px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "6px",
+              }}>
+                <div style={{ fontWeight: "600", fontSize: "11.5px" }}>
+                  Period retainer fee ({fixedRetainerPeriodRevCtx.periodLabel})
+                </div>
+                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      setPeriodRevInput(String(stripCurrency(slot.amount) || "0"));
+                      setShowPeriodRevEditor((v) => !v);
+                    }}
+                    style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #93c5fd", background: "#ffffff", color: "#1d4ed8", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                  >
+                    Override {fixedRetainerPeriodRevCtx.periodLabel} fee…
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => doUpdatePeriodRevenue({ newAmount: 0 })}
+                    style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                  >
+                    Pause (£0.00)
+                  </button>
+                  {fixedRetainerPeriodRevCtx.isOverridden && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => doUpdatePeriodRevenue({ resetToBase: true })}
+                      style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                    >
+                      Reset to monthly default
+                    </button>
+                  )}
+                </div>
+                {showPeriodRevEditor && (
+                  <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap", marginTop: "2px" }}>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={periodRevInput}
+                      onChange={(e) => setPeriodRevInput(e.target.value)}
+                      style={{ ...inputStyle, width: "130px", padding: "5px 8px", fontSize: "12.5px" }}
+                    />
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => doUpdatePeriodRevenue({ newAmount: periodRevInput })}
+                      style={{ padding: "5px 10px", borderRadius: "5px", border: "none", background: "#0066cc", color: "#ffffff", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                    >
+                      Apply
+                    </button>
                   </div>
                 )}
               </div>

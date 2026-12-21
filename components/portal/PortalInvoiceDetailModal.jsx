@@ -19,7 +19,13 @@ import {
   sanitizeSpreadsheetTerms,
   isPlaceholderInvoice,
   canonicalizeInvoiceStatus,
+  getRetainerRowMonthLabel,
 } from "../../utils/helpers";
+import {
+  isConfirmedFixedRetainerJob,
+  isConfirmedVariableRetainerMonthJob,
+  resolveFixedRetainerPlacementPeriod,
+} from "../../utils/retainerPlacementPromptHelpers";
 import {
   addDaysToYmd,
   formatInvoiceDateDdMmmYy,
@@ -126,6 +132,8 @@ export default function PortalInvoiceDetailModal({
   // Inline edit state for attached invoice slots & focused Days to pay editor
   const [isEditingDaysToPay, setIsEditingDaysToPay] = useState(false);
   const [isEditingSlot, setIsEditingSlot] = useState(false);
+  const [editingPeriodRevJobId, setEditingPeriodRevJobId] = useState(null);
+  const [periodRevInput, setPeriodRevInput] = useState("");
   const [editJobId, setEditJobId] = useState("");
   const [editDays, setEditDays] = useState("30");
   const [editSendDate, setEditSendDate] = useState("");
@@ -157,6 +165,8 @@ export default function PortalInvoiceDetailModal({
     setIgnoreReasonInput("");
     setIsEditingDaysToPay(false);
     setIsEditingSlot(false);
+    setEditingPeriodRevJobId(null);
+    setPeriodRevInput("");
     setActionError("");
     setActionSuccess("");
   }, []);
@@ -405,6 +415,57 @@ export default function PortalInvoiceDetailModal({
     }
   };
 
+  const handleSavePeriodRevenue = async (attJob, { newAmount, resetToBase = false } = {}) => {
+    const prs = attJob?.matchedPeriodRevenueSummary;
+    if (!attJob || !prs || isReadOnly) return;
+
+    let parsedAmount = 0;
+    if (!resetToBase) {
+      const cleaned = parseFloat(String(newAmount ?? "").replace(/[£$€,\s]/g, ""));
+      if (!Number.isFinite(cleaned) || cleaned < 0) {
+        setActionError("Please enter a valid non-negative retainer fee.");
+        return;
+      }
+      parsedAmount = ROUND2(cleaned);
+    }
+
+    setActionBusy(true);
+    setActionError("");
+    try {
+      const res = await fetch("/api/portal/save-job", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_fixed_retainer_period_revenue",
+          clientId,
+          clientName,
+          jobUuid: attJob.jobUuid || null,
+          retainerSeriesId: attJob.retainerSeriesId || null,
+          retainerPeriodId: prs.retainerPeriodId || null,
+          periodIndex: prs.periodIndex,
+          rowOffset: prs.rowOffset,
+          periodYm: prs.periodYm || "",
+          ...(resetToBase ? { resetToBase: true } : { newPeriodRevenue: parsedAmount }),
+        }),
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.success) {
+        throw new Error(resData?.error || "Failed to update period retainer fee.");
+      }
+      setEditingPeriodRevJobId(null);
+      setActionSuccess(
+        resetToBase
+          ? `Reset ${prs.periodLabel} retainer fee to ${fmtCurrency(prs.basePeriodRevenue, currencySymbol, thousandsSeparator)}.`
+          : `Updated ${prs.periodLabel} retainer fee to ${fmtCurrency(parsedAmount, currencySymbol, thousandsSeparator)}.`
+      );
+      await onMutated?.();
+    } catch (err) {
+      setActionError(sanitizeSpreadsheetTerms(err?.message || "Failed to update period retainer fee."));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const handleSaveSlotEdits = async (attJob) => {
     const rawJob = jobsById?.[attJob.jobId];
     if (!rawJob) {
@@ -468,7 +529,19 @@ export default function PortalInvoiceDetailModal({
 
   const executeAssignOrMoveToJob = async (
     targetJobObj,
-    { updateJobRevenue = false, newJobRevenue = undefined, replacePlaceholderSlot = null, keepManualPlaceholders = false } = {}
+    {
+      updateJobRevenue = false,
+      newJobRevenue = undefined,
+      keepJobRevenue = false,
+      retainerFeeMode = "",
+      newRetainerMonthlyFee = undefined,
+      retainerPeriodIndex = null,
+      retainerRowOffset = null,
+      retainerPeriodYm = "",
+      retainerPeriodId = null,
+      replacePlaceholderSlot = null,
+      keepManualPlaceholders = false,
+    } = {}
   ) => {
     if (!targetJobObj || !invoice) return;
     setActionBusy(true);
@@ -507,6 +580,21 @@ export default function PortalInvoiceDetailModal({
                 itemKey: moveItemKey,
                 targetJob: targetPayload,
                 ...(updateJobRevenue && newJobRevenue !== undefined ? { updateJobRevenue: true, newJobRevenue } : {}),
+                ...(keepJobRevenue ? { keepJobRevenue: true } : {}),
+                ...(retainerFeeMode
+                  ? {
+                      retainerFeeMode,
+                      ...(newRetainerMonthlyFee !== undefined
+                        ? {
+                            newRetainerMonthlyFee,
+                            retainerPeriodIndex,
+                            retainerRowOffset,
+                            retainerPeriodYm: String(retainerPeriodYm || ""),
+                            retainerPeriodId: retainerPeriodId || null,
+                          }
+                        : {}),
+                    }
+                  : {}),
               }
             : {
                 action: "batch_assign",
@@ -522,6 +610,21 @@ export default function PortalInvoiceDetailModal({
                 ],
                 unassignKeys: [],
                 ...(updateJobRevenue && newJobRevenue !== undefined ? { updateJobRevenue: true, newJobRevenue } : {}),
+                ...(keepJobRevenue ? { keepJobRevenue: true } : {}),
+                ...(retainerFeeMode
+                  ? {
+                      retainerFeeMode,
+                      ...(newRetainerMonthlyFee !== undefined
+                        ? {
+                            newRetainerMonthlyFee,
+                            retainerPeriodIndex,
+                            retainerRowOffset,
+                            retainerPeriodYm: String(retainerPeriodYm || ""),
+                            retainerPeriodId: retainerPeriodId || null,
+                          }
+                        : {}),
+                    }
+                  : {}),
                 ...(replacePlaceholderSlot ? { replacePlaceholderSlot } : {}),
                 ...(keepManualPlaceholders ? { keepManualPlaceholders: true } : {}),
               };
@@ -612,19 +715,60 @@ export default function PortalInvoiceDetailModal({
     { replacePlaceholderSlot = null, keepManualPlaceholders = false } = {}
   ) => {
     const targetJobObj = candidate.job;
-    const isRetainer = String(targetJobObj.projectRetainer || "").toLowerCase().includes("retainer");
     const invNet = Number(invoice?.netAmount) || 0;
-    if (!isRetainer && candidate.billable > 0 && invNet > 0) {
-      const projected = ROUND2(candidate.invoicedSoFar + invNet);
-      if (projected > candidate.billable + 0.01) {
-        setOverrunPrompt({
-          candidate,
-          projectedTotal: projected,
-          currentBillable: candidate.billable,
+    if (invNet > 0.005) {
+      if (isConfirmedVariableRetainerMonthJob(targetJobObj)) {
+        const projected = ROUND2(candidate.invoicedSoFar + invNet);
+        if (Math.abs(projected - candidate.billable) > 0.01) {
+          setOverrunPrompt({
+            candidate,
+            projectedTotal: projected,
+            currentBillable: candidate.billable,
+            replacePlaceholderSlot,
+            keepManualPlaceholders,
+            retainerKind: "variable",
+            periodLabel: getRetainerRowMonthLabel(targetJobObj, 0, targetJobObj) || "this month",
+          });
+          return;
+        }
+      } else if (isConfirmedFixedRetainerJob(targetJobObj)) {
+        const fixedPeriod = resolveFixedRetainerPlacementPeriod({
+          job: targetJobObj,
+          itemType: "invoice",
           replacePlaceholderSlot,
-          keepManualPlaceholders,
+          itemMonthKeys: invoice?.sendDate ? [invoice.sendDate.slice(0, 7)] : [],
+          thousandsSeparator,
         });
-        return;
+        if (fixedPeriod && !fixedPeriod.spansMultiplePeriods) {
+          const invFee = Math.max(0, ROUND2(invNet - (Number(invoice?.rechargedAmount) || 0)));
+          const projectedPeriodFee = ROUND2(fixedPeriod.existingCommittedAmount + invFee);
+          if (Math.abs(projectedPeriodFee - fixedPeriod.expectedPeriodAmount) > 0.01) {
+            setOverrunPrompt({
+              candidate,
+              projectedTotal: projectedPeriodFee,
+              currentBillable: fixedPeriod.expectedPeriodAmount,
+              replacePlaceholderSlot,
+              keepManualPlaceholders,
+              retainerKind: "fixed",
+              fixedPeriod,
+              periodLabel: fixedPeriod.periodLabel,
+              impliedMonthlyRate: ROUND2(projectedPeriodFee / Math.max(1, fixedPeriod.intervalMonths || 1)),
+            });
+            return;
+          }
+        }
+      } else if (candidate.billable > 0) {
+        const projected = ROUND2(candidate.invoicedSoFar + invNet);
+        if (projected > candidate.billable + 0.01) {
+          setOverrunPrompt({
+            candidate,
+            projectedTotal: projected,
+            currentBillable: candidate.billable,
+            replacePlaceholderSlot,
+            keepManualPlaceholders,
+          });
+          return;
+        }
       }
     }
     executeAssignOrMoveToJob(targetJobObj, {
@@ -1584,8 +1728,8 @@ export default function PortalInvoiceDetailModal({
               {overrunPrompt ? (
                 <div
                   style={{
-                    background: "#fffbeb",
-                    border: "1px solid #fcd34d",
+                    background: overrunPrompt.retainerKind === "fixed" ? "#eff6ff" : "#fffbeb",
+                    border: overrunPrompt.retainerKind === "fixed" ? "1px solid #bfdbfe" : "1px solid #fcd34d",
                     borderRadius: "8px",
                     padding: "12px",
                     display: "flex",
@@ -1593,59 +1737,146 @@ export default function PortalInvoiceDetailModal({
                     gap: "10px",
                   }}
                 >
-                  <div style={{ fontSize: "12.5px", color: "#92400e", lineHeight: 1.45 }}>
-                    Adding this invoice to <strong>{overrunPrompt.candidate.job.jobName}</strong> will take invoiced total to{" "}
-                    <strong>{fmtCurrency(overrunPrompt.projectedTotal, currencySymbol, thousandsSeparator)}</strong>, which exceeds the current job billable total of{" "}
-                    <strong>{fmtCurrency(overrunPrompt.currentBillable, currencySymbol, thousandsSeparator)}</strong>.
+                  <div style={{ fontSize: "12.5px", color: overrunPrompt.retainerKind === "fixed" ? "#1e3a8a" : "#92400e", lineHeight: 1.45 }}>
+                    {overrunPrompt.retainerKind === "fixed" && overrunPrompt.fixedPeriod ? (
+                      <>
+                        Adding this invoice to <strong>{overrunPrompt.candidate.job.jobName} ({overrunPrompt.periodLabel})</strong> sets the {overrunPrompt.periodLabel} fee to{" "}
+                        <strong>{fmtCurrency(overrunPrompt.projectedTotal, currencySymbol, thousandsSeparator)}</strong>, which differs from the expected{" "}
+                        <strong>{fmtCurrency(overrunPrompt.currentBillable, currencySymbol, thousandsSeparator)}</strong>.
+                      </>
+                    ) : overrunPrompt.retainerKind === "variable" ? (
+                      <>
+                        Adding this invoice to <strong>{overrunPrompt.candidate.job.jobName} ({overrunPrompt.periodLabel})</strong> takes {overrunPrompt.periodLabel} revenue to{" "}
+                        <strong>{fmtCurrency(overrunPrompt.projectedTotal, currencySymbol, thousandsSeparator)}</strong>, which differs from the current{" "}
+                        <strong>{fmtCurrency(overrunPrompt.currentBillable, currencySymbol, thousandsSeparator)}</strong>.
+                      </>
+                    ) : (
+                      <>
+                        Adding this invoice to <strong>{overrunPrompt.candidate.job.jobName}</strong> will take invoiced total to{" "}
+                        <strong>{fmtCurrency(overrunPrompt.projectedTotal, currencySymbol, thousandsSeparator)}</strong>, which exceeds the current job billable total of{" "}
+                        <strong>{fmtCurrency(overrunPrompt.currentBillable, currencySymbol, thousandsSeparator)}</strong>.
+                      </>
+                    )}
                   </div>
                   <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                    <button
-                      type="button"
-                      disabled={actionBusy}
-                      onClick={() =>
-                        executeAssignOrMoveToJob(overrunPrompt.candidate.job, {
-                          updateJobRevenue: true,
-                          newJobRevenue: overrunPrompt.projectedTotal,
-                          replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot || null,
-                          keepManualPlaceholders: Boolean(overrunPrompt.keepManualPlaceholders),
-                        })
-                      }
-                      style={{
-                        padding: "6px 12px",
-                        borderRadius: "6px",
-                        border: "none",
-                        background: "#0047AB",
-                        color: "#ffffff",
-                        fontSize: "12px",
-                        fontWeight: 700,
-                        cursor: "pointer",
-                      }}
-                    >
-                      Increase job revenue to {fmtCurrency(overrunPrompt.projectedTotal, currencySymbol, thousandsSeparator)}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={actionBusy}
-                      onClick={() =>
-                        executeAssignOrMoveToJob(overrunPrompt.candidate.job, {
-                          updateJobRevenue: false,
-                          replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot || null,
-                          keepManualPlaceholders: Boolean(overrunPrompt.keepManualPlaceholders),
-                        })
-                      }
-                      style={{
-                        padding: "6px 12px",
-                        borderRadius: "6px",
-                        border: "1px solid #cbd5e1",
-                        background: "#ffffff",
-                        color: "#334155",
-                        fontSize: "12px",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      Keep current job revenue
-                    </button>
+                    {overrunPrompt.retainerKind === "fixed" && overrunPrompt.fixedPeriod ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() =>
+                            executeAssignOrMoveToJob(overrunPrompt.candidate.job, {
+                              updateJobRevenue: false,
+                              keepJobRevenue: true,
+                              retainerFeeMode: "this_month_only",
+                              replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot || null,
+                              keepManualPlaceholders: Boolean(overrunPrompt.keepManualPlaceholders),
+                            })
+                          }
+                          style={{
+                            padding: "6px 12px",
+                            borderRadius: "6px",
+                            border: "none",
+                            background: "#0047AB",
+                            color: "#ffffff",
+                            fontSize: "12px",
+                            fontWeight: 700,
+                            cursor: "pointer",
+                          }}
+                        >
+                          {`Apply to ${overrunPrompt.periodLabel} only`}
+                        </button>
+                        {overrunPrompt.fixedPeriod.periodYm &&
+                          overrunPrompt.impliedMonthlyRate > 0.005 &&
+                          Math.abs(overrunPrompt.impliedMonthlyRate - overrunPrompt.fixedPeriod.baseMonthlyAmount) > 0.01 && (
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() =>
+                                executeAssignOrMoveToJob(overrunPrompt.candidate.job, {
+                                  updateJobRevenue: false,
+                                  keepJobRevenue: true,
+                                  retainerFeeMode: "from_month_onward",
+                                  newRetainerMonthlyFee: overrunPrompt.impliedMonthlyRate,
+                                  retainerPeriodIndex: overrunPrompt.fixedPeriod.periodIndex,
+                                  retainerRowOffset: overrunPrompt.fixedPeriod.rowOffset,
+                                  retainerPeriodYm: overrunPrompt.fixedPeriod.periodYm,
+                                  retainerPeriodId: overrunPrompt.fixedPeriod.retainerPeriodId || null,
+                                  replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot || null,
+                                  keepManualPlaceholders: Boolean(overrunPrompt.keepManualPlaceholders),
+                                })
+                              }
+                              style={{
+                                padding: "6px 12px",
+                                borderRadius: "6px",
+                                border: "1px solid #93c5fd",
+                                background: "#ffffff",
+                                color: "#1d4ed8",
+                                fontSize: "12px",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                              }}
+                            >
+                              {`Update ongoing fee to ${fmtCurrency(overrunPrompt.impliedMonthlyRate, currencySymbol, thousandsSeparator)}/mo from ${overrunPrompt.periodLabel}`}
+                            </button>
+                          )}
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() =>
+                            executeAssignOrMoveToJob(overrunPrompt.candidate.job, {
+                              updateJobRevenue: true,
+                              newJobRevenue: overrunPrompt.projectedTotal,
+                              replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot || null,
+                              keepManualPlaceholders: Boolean(overrunPrompt.keepManualPlaceholders),
+                            })
+                          }
+                          style={{
+                            padding: "6px 12px",
+                            borderRadius: "6px",
+                            border: "none",
+                            background: "#0047AB",
+                            color: "#ffffff",
+                            fontSize: "12px",
+                            fontWeight: 700,
+                            cursor: "pointer",
+                          }}
+                        >
+                          {overrunPrompt.retainerKind === "variable"
+                            ? `Update ${overrunPrompt.periodLabel} revenue to ${fmtCurrency(overrunPrompt.projectedTotal, currencySymbol, thousandsSeparator)}`
+                            : `Increase job revenue to ${fmtCurrency(overrunPrompt.projectedTotal, currencySymbol, thousandsSeparator)}`}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() =>
+                            executeAssignOrMoveToJob(overrunPrompt.candidate.job, {
+                              updateJobRevenue: false,
+                              keepJobRevenue: overrunPrompt.retainerKind === "variable",
+                              replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot || null,
+                              keepManualPlaceholders: Boolean(overrunPrompt.keepManualPlaceholders),
+                            })
+                          }
+                          style={{
+                            padding: "6px 12px",
+                            borderRadius: "6px",
+                            border: "1px solid #cbd5e1",
+                            background: "#ffffff",
+                            color: "#334155",
+                            fontSize: "12px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          {overrunPrompt.retainerKind === "variable"
+                            ? `Keep ${overrunPrompt.periodLabel} revenue at ${fmtCurrency(overrunPrompt.currentBillable, currencySymbol, thousandsSeparator)}`
+                            : "Keep current job revenue"}
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       disabled={actionBusy}
@@ -1896,8 +2127,50 @@ export default function PortalInvoiceDetailModal({
               </div>
 
               {invoice.attachedJobs.map((attJob) => {
-                const totalBillable = ROUND2((attJob.revNum || 0) + (attJob.rechargedExpenses || 0));
-                const invoicedPct = totalBillable > 0 ? Math.min(100, Math.max(0, ROUND2((attJob.invoicedTotal / totalBillable) * 100))) : 0;
+                const prs = attJob.matchedPeriodRevenueSummary || null;
+                const td = attJob.retainerToDateRevenueSummary || null;
+                const primaryRevLabel =
+                  attJob.isFixedRetainer && prs
+                    ? `${prs.periodLabel} retainer fee`
+                    : attJob.isVariableRetainer
+                      ? `${attJob.varPeriodLabel || "Current month"} retainer fee`
+                      : "Job revenue";
+                const primaryRev =
+                  attJob.isFixedRetainer && prs
+                    ? ROUND2(prs.effectivePeriodRevenue || 0)
+                    : ROUND2(attJob.revNum || 0);
+                const primaryRech =
+                  attJob.isFixedRetainer && prs
+                    ? ROUND2(prs.periodRecharged || 0)
+                    : ROUND2(attJob.rechargedExpenses || 0);
+                const primaryDc =
+                  attJob.isFixedRetainer && prs
+                    ? ROUND2(prs.periodDirectCosts ?? attJob.dcNum ?? 0)
+                    : ROUND2(attJob.dcNum || 0);
+                const primaryBillable =
+                  attJob.isFixedRetainer && prs
+                    ? ROUND2(prs.periodBillable ?? (primaryRev + primaryRech))
+                    : ROUND2(primaryRev + primaryRech);
+                const primaryInvoiced =
+                  attJob.isFixedRetainer && prs
+                    ? ROUND2(prs.periodInvoicedTotal || 0)
+                    : ROUND2(attJob.invoicedTotal || 0);
+                const primaryLeftToInv =
+                  attJob.isFixedRetainer && prs
+                    ? ROUND2(prs.periodLeftToInvoice ?? Math.max(0, primaryBillable - primaryInvoiced))
+                    : attJob.isVariableRetainer
+                      ? Math.max(0, ROUND2(attJob.leftToInvoice ?? (primaryBillable - primaryInvoiced)))
+                      : ROUND2(attJob.leftToInvoice ?? (primaryBillable - primaryInvoiced));
+                const invoicedPct =
+                  primaryBillable > 0
+                    ? Math.min(100, Math.max(0, ROUND2((primaryInvoiced / primaryBillable) * 100)))
+                    : prs?.isPeriodOverridden && primaryBillable === 0
+                      ? 100
+                      : 0;
+                const canAdjustFixedPeriodFee = Boolean(
+                  invoice.isPlaceholder && attJob.isFixedRetainer && attJob.type === "Confirmed" && prs
+                );
+                const isEditingThisRev = editingPeriodRevJobId === attJob.jobId;
                 const siblingIds = invoice.siblingInvoiceIdsByJob?.[attJob.jobId] || [];
                 const siblingInvoices = siblingIds
                   .map((sid) => allInvoicesById?.get(sid))
@@ -2273,37 +2546,54 @@ export default function PortalInvoiceDetailModal({
                     {/* Job Financial Progress */}
                     <div style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "12px" }}>
-                        <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", color: "#475569" }}>
-                          <span>
-                            Job revenue:{" "}
-                            <strong style={{ color: "#0f172a" }}>
-                              {fmtCurrency(attJob.revNum, currencySymbol, thousandsSeparator)}
-                            </strong>
+                        <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", alignItems: "center", color: "#475569" }}>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                            <span>
+                              {primaryRevLabel}:{" "}
+                              <strong style={{ color: "#0f172a" }}>
+                                {fmtCurrency(primaryRev, currencySymbol, thousandsSeparator)}
+                              </strong>
+                            </span>
+                            {attJob.isFixedRetainer && prs?.isPeriodOverridden && (
+                              <span
+                                style={{
+                                  padding: "1px 6px",
+                                  borderRadius: "10px",
+                                  fontSize: "10px",
+                                  fontWeight: 700,
+                                  background: "#fef3c7",
+                                  color: "#92400e",
+                                  border: "1px solid #fde68a",
+                                }}
+                              >
+                                Overridden
+                              </span>
+                            )}
                           </span>
-                          {attJob.rechargedExpenses > 0 && (
+                          {primaryRech > 0 && (
                             <span>
                               Recharged:{" "}
                               <strong style={{ color: "#0f172a" }}>
-                                {fmtCurrency(attJob.rechargedExpenses, currencySymbol, thousandsSeparator)}
+                                {fmtCurrency(primaryRech, currencySymbol, thousandsSeparator)}
                               </strong>
                             </span>
                           )}
                           <span>
                             Direct costs:{" "}
                             <strong style={{ color: "#0f172a" }}>
-                              {fmtCurrency(attJob.dcNum, currencySymbol, thousandsSeparator)}
+                              {fmtCurrency(primaryDc, currencySymbol, thousandsSeparator)}
                             </strong>
                           </span>
                         </div>
                         <div style={{ color: "#475569" }}>
                           Invoiced:{" "}
                           <strong style={{ color: "#0047AB" }}>
-                            {fmtCurrency(attJob.invoicedTotal, currencySymbol, thousandsSeparator)}
+                            {fmtCurrency(primaryInvoiced, currencySymbol, thousandsSeparator)}
                           </strong>
                           {" · "}
                           Left to invoice:{" "}
-                          <strong style={{ color: attJob.leftToInvoice > 0.01 ? "#b45309" : "#15803d" }}>
-                            {fmtCurrency(attJob.leftToInvoice, currencySymbol, thousandsSeparator)}
+                          <strong style={{ color: primaryLeftToInv > 0.01 ? "#b45309" : "#15803d" }}>
+                            {fmtCurrency(primaryLeftToInv, currencySymbol, thousandsSeparator)}
                           </strong>
                         </div>
                       </div>
@@ -2316,6 +2606,112 @@ export default function PortalInvoiceDetailModal({
                           }}
                         />
                       </div>
+
+                      {(td || (canAdjustFixedPeriodFee && !isReadOnly)) && (
+                        <div
+                          style={{
+                            padding: "7px 10px",
+                            borderRadius: "6px",
+                            background: "#f8fafc",
+                            border: "1px solid #e2e8f0",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: "8px",
+                            fontSize: "11.5px",
+                          }}
+                        >
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", color: "#475569" }}>
+                              {td ? (
+                                <span>
+                                  Retainer to date ({td.rangeLabel} · {td.monthCount} {td.monthCount === 1 ? "month" : "months"}):{" "}
+                                  <strong style={{ color: "#0f172a" }}>
+                                    {fmtCurrency(td.billableToDate, currencySymbol, thousandsSeparator)}
+                                  </strong>{" "}
+                                  expected ·{" "}
+                                  <strong style={{ color: "#0047AB" }}>
+                                    {fmtCurrency(td.invoicedToDate, currencySymbol, thousandsSeparator)}
+                                  </strong>{" "}
+                                  invoiced ·{" "}
+                                  <strong style={{ color: td.leftToInvoiceToDate > 0.01 ? "#b45309" : "#15803d" }}>
+                                    {fmtCurrency(td.leftToInvoiceToDate, currencySymbol, thousandsSeparator)}
+                                  </strong>{" "}
+                                  left to invoice
+                                </span>
+                              ) : attJob.isFixedRetainer && attJob.revNum > 0 ? (
+                                <span>
+                                  Scheduled monthly retainer fee:{" "}
+                                  <strong style={{ color: "#0f172a" }}>
+                                    {fmtCurrency(attJob.revNum, currencySymbol, thousandsSeparator)}/mo
+                                  </strong>
+                                </span>
+                              ) : null}
+                            </div>
+                            {canAdjustFixedPeriodFee && !isReadOnly && (
+                              <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                                <button
+                                  type="button"
+                                  disabled={actionBusy}
+                                  onClick={() => {
+                                    setPeriodRevInput(String(prs.effectivePeriodRevenue ?? 0));
+                                    setEditingPeriodRevJobId(isEditingThisRev ? null : attJob.jobId);
+                                  }}
+                                  style={{ background: "none", border: "none", padding: 0, color: "#0047AB", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                                >
+                                  {isEditingThisRev ? "Cancel" : "Adjust period fee"}
+                                </button>
+                                {prs.isPeriodOverridden && (
+                                  <button
+                                    type="button"
+                                    disabled={actionBusy}
+                                    onClick={() => handleSavePeriodRevenue(attJob, { resetToBase: true })}
+                                    style={{ background: "none", border: "none", padding: 0, color: "#475569", fontSize: "11.5px", fontWeight: 600, cursor: "pointer", textDecoration: "underline" }}
+                                  >
+                                    Reset to {fmtCurrency(prs.basePeriodRevenue, currencySymbol, thousandsSeparator)}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          {canAdjustFixedPeriodFee && isEditingThisRev && (
+                            <div style={{ display: "flex", alignItems: "flex-end", gap: "8px", flexWrap: "wrap", paddingTop: "6px", borderTop: "1px solid #e2e8f0" }}>
+                              <div>
+                                <label
+                                  htmlFor={`portal-inv-period-rev-${attJob.jobId}`}
+                                  style={{ display: "block", fontSize: "10.5px", fontWeight: 600, color: "#475569", marginBottom: "3px" }}
+                                >
+                                  Fee for {prs.periodLabel} (excl. VAT, £0 to pause)
+                                </label>
+                                <input
+                                  id={`portal-inv-period-rev-${attJob.jobId}`}
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={periodRevInput}
+                                  onChange={(e) => setPeriodRevInput(e.target.value)}
+                                  style={{ width: "145px", padding: "5px 8px", borderRadius: "6px", border: "1px solid #93c5fd", background: "#ffffff", fontSize: "12.5px", fontWeight: 600 }}
+                                />
+                              </div>
+                              <button
+                                type="button"
+                                disabled={actionBusy}
+                                onClick={() => handleSavePeriodRevenue(attJob, { newAmount: 0 })}
+                                style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                              >
+                                Pause (£0.00)
+                              </button>
+                              <button
+                                type="button"
+                                disabled={actionBusy}
+                                onClick={() => handleSavePeriodRevenue(attJob, { newAmount: periodRevInput })}
+                                style={{ padding: "5px 12px", borderRadius: "6px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "11.5px", fontWeight: 700, cursor: "pointer" }}
+                              >
+                                {actionBusy ? "Saving..." : `Save ${prs.periodLabel} fee`}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {/* Sibling Invoices on This Job */}
                       {siblingInvoices.length > 0 && (

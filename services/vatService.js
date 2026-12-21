@@ -29,6 +29,7 @@ import { getSupabaseAdmin } from "./supabaseClient.js";
 import { invalidateClientMetricSeriesCache } from "./metricSeriesService.js";
 import { normalizeCorpTaxConfig } from "../utils/corpTaxCalcHelper.js";
 import { computeTaxesKpiSummary, buildHmrcPaymentSchedule } from "../utils/taxesKpiHelper.js";
+import { deriveCalendarFyLabelFromEndYm, resolveCalendarFyLabel, isInternalFySlotLabel } from "../utils/fyLabelHelper.js";
 import { loadClientTaxBillsSchedule, computeTaxPotAdequacySummary } from "./taxBillsService.js";
 import { loadClientTaxPotTransfers } from "./taxTransfersService.js";
 import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
@@ -440,6 +441,10 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         Boolean(p.kpiSummary) &&
         Boolean(p.kpiSummary.nextMonthForecastTransfer) &&
         Boolean(p.kpiSummary.upcomingHmrcPayments12m) &&
+        !(p.kpiSummary?.nextCorpTaxPayment?.periodLabel && /^(?:FY\s*[0-5]|Year\s*0)\b/i.test(String(p.kpiSummary.nextCorpTaxPayment.periodLabel))) &&
+        !(p.paymentSchedule || []).some((r) => /^(?:FY\s*[0-5]|Year\s*0)\b/i.test(String(r?.periodLabel || ""))) &&
+        !(p.taxBills?.corpTaxBills || []).some((b) => /^(?:FY\s*[0-5]|Year\s*0)\b/i.test(String(b?.periodLabel || ""))) &&
+        !(p.fyConfigs || []).some((f) => isInternalFySlotLabel(f?.label)) &&
         Array.isArray(p.paymentSchedule) &&
         p.paymentScheduleHorizonMonths === 18 &&
         typeof p.showTaxesInPortal === "boolean"
@@ -490,7 +495,9 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
               const fyStarts = [6, 21, 36];
               const fyTotals = [19, 34, 49];
               for (let f = 0; f < 3; f++) {
-                formattedRows[0][fyTotals[f]] = `FY${f + 1}`;
+                const endMo = fyMonths[f * 12 + 11];
+                const fyLbl = deriveCalendarFyLabelFromEndYm(endMo?.ym || endMo, `FY${f + 1}`);
+                formattedRows[0][fyTotals[f]] = `${fyLbl} total`;
                 for (let j = 0; j < 12; j++) {
                   const lbl = String(fyMonths[f * 12 + j]?.label || "").trim();
                   if (lbl) formattedRows[0][fyStarts[f] + j] = lbl;
@@ -590,8 +597,6 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
 
       const fyConfigs = fyDefs.map((def, fIdx) => {
         const rawTotalHeader = String(row1[def.totalCol] || "").trim();
-        const fyLabel = rawTotalHeader ? rawTotalHeader.replace(/\s*total$/i, "").trim() : `FY${fIdx + 1}`;
-        const totalHeaderLabel = rawTotalHeader || `${fyLabel} total`;
         const monthCols = [];
 
         for (let j = 0; j < def.count; j++) {
@@ -637,6 +642,16 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
           firstMo && Number.isInteger(firstMo.year) && Number.isInteger(firstMo.monthIdx)
             ? `${firstMo.year}-${String(firstMo.monthIdx + 1).padStart(2, "0")}`
             : "";
+        const fyLabel = resolveCalendarFyLabel({
+          rawHeader: rawTotalHeader,
+          months: monthCols,
+          fyStartYm,
+          fallback: `FY${fIdx + 1}`,
+        });
+        const totalHeaderLabel =
+          rawTotalHeader && !isInternalFySlotLabel(rawTotalHeader)
+            ? rawTotalHeader
+            : `${fyLabel} total`;
 
         return {
           index: def.index,

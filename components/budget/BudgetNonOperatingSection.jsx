@@ -19,7 +19,7 @@ export default function BudgetNonOperatingSection({
   selectedClient,
   selectedFyIdx = 0,
   fyStartYm = "",
-  activeFyLabel = "FY1",
+  activeFyLabel = "",
   monthHeaders = [],
   fyConfigs = [],
   isAdmin = false,

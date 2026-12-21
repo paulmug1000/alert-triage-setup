@@ -27,6 +27,7 @@ import {
   isSystemManagedCommissionOutgoingRow,
 } from "../utils/outgoingFyVisibilityHelpers.js";
 import { getBudgetFyMetaCols, isBudgetPerFyEnabled } from "../utils/budgetCalcHelper.js";
+import { resolveCalendarFyLabel } from "../utils/fyLabelHelper.js";
 import { extractOutgoingCashSchedule } from "../utils/outgoingsCashScheduleHelpers.js";
 import { setOutgoingItemsFyVisibilityDirect } from "./outgoingFyVisibilityService.js";
 import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
@@ -466,6 +467,12 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
       }
       fy.monthCols = monthCols;
       fy.fyStartYm = monthCols[0]?.isoMonth || "";
+      fy.label = resolveCalendarFyLabel({
+        rawHeader: fy.label,
+        months: monthCols,
+        fyStartYm: fy.fyStartYm,
+        fallback: fy.label,
+      });
     });
 
     // Parse Expense Rows (Rows 126 to 226, i.e. indices 0 to 100 in rowData; 225 & 226 are non-editable system rows)
@@ -857,6 +864,12 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
       }
       fy.monthCols = monthCols;
       fy.fyStartYm = monthCols[0]?.isoMonth || "";
+      fy.label = resolveCalendarFyLabel({
+        rawHeader: fy.label,
+        months: monthCols,
+        fyStartYm: fy.fyStartYm,
+        fallback: fy.label,
+      });
     });
 
     const buildEmptyFyEntry_ = (fy) => ({

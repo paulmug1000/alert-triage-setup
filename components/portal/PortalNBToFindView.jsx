@@ -18,6 +18,7 @@ import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
 import { downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { computeNbToFindKpis } from "../../utils/portalKeyDataKpis";
+import { resolveCalendarFyLabel } from "../../utils/fyLabelHelper";
 import {
   NB_FIELD_KEY_TO_LEGACY_ROW,
   NB_LEGACY_ROW_TO_FIELD_KEY,
@@ -167,16 +168,25 @@ export default function PortalNBToFindView({
     if (Array.isArray(activeDetail?.fyConfigs) && activeDetail.fyConfigs.length > 0) {
       return activeDetail.fyConfigs;
     }
-    return [1, 2, 3].map((yr) => ({
-      index: yr - 1,
-      id: `fy${yr}`,
-      label: nbData?.fyLabels?.[yr] || data?.fyLabels?.[yr] || `FY${yr}`,
-      fyStartYm: nbData?.monthYms?.[yr]?.[0] || "",
-      monthCols: (nbData?.headers?.[yr] || data?.headers?.[yr] || []).map((lbl, idx) => ({
+    return [1, 2, 3].map((yr) => {
+      const monthCols = (nbData?.headers?.[yr] || data?.headers?.[yr] || []).map((lbl, idx) => ({
         label: lbl,
         isoMonth: nbData?.monthYms?.[yr]?.[idx] || data?.monthYms?.[yr]?.[idx] || null,
-      })),
-    }));
+      }));
+      const fyStartYm = nbData?.monthYms?.[yr]?.[0] || "";
+      return {
+        index: yr - 1,
+        id: `fy${yr}`,
+        label: resolveCalendarFyLabel({
+          rawHeader: nbData?.fyLabels?.[yr] || data?.fyLabels?.[yr] || "",
+          months: monthCols,
+          fyStartYm,
+          fallback: `FY${yr}`,
+        }),
+        fyStartYm,
+        monthCols,
+      };
+    });
   }, [activeDetail, nbData, data]);
 
   const currentFy = fyConfigs[selectedYear - 1] || fyConfigs[0] || null;
@@ -185,7 +195,12 @@ export default function PortalNBToFindView({
   const fyLabels = useMemo(() => {
     const out = {};
     fyConfigs.forEach((fy, idx) => {
-      out[idx + 1] = fy?.label || `FY${idx + 1}`;
+      out[idx + 1] = resolveCalendarFyLabel({
+        rawHeader: fy?.label || "",
+        months: fy?.monthCols,
+        fyStartYm: fy?.fyStartYm || "",
+        fallback: `FY${idx + 1}`,
+      });
     });
     return out;
   }, [fyConfigs]);

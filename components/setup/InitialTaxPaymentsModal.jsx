@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
 import { calculateUkTieredCorpTax } from "../../utils/helpers";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { deriveCalendarFyLabelFromEndYm } from "../../utils/fyLabelHelper";
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -189,6 +190,12 @@ export default function InitialTaxPaymentsModal({
   if (!isOpen) return null;
 
   const currency = data?.currency || "GBP";
+  const priorFyLabel = data?.priorFyLabel || deriveCalendarFyLabelFromEndYm(data?.corpTax?.bsAsOfDate, "prior FY");
+  const openingFyLabel = (() => {
+    if (data?.openingFyLabel) return data.openingFyLabel;
+    const m = /^(\d{4})-/.exec(String(data?.corpTax?.bsAsOfDate || "").trim());
+    return m ? `FY${String(Number(m[1]) + 1).slice(-2)}` : "opening FY";
+  })();
   const canSave = Boolean(data && !loading && !saving);
 
   return (
@@ -237,7 +244,7 @@ export default function InitialTaxPaymentsModal({
               Update initial tax payment amounts — {clientName}
             </h2>
             <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#64748B" }}>
-              Review and confirm the initial Year 0 corporation tax payment and opening quarter VAT payment estimate(s) for the cash forecast.
+              Review and confirm the initial prior-year corporation tax payment and opening quarter VAT payment estimate(s) for the cash forecast.
             </p>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -379,7 +386,7 @@ export default function InitialTaxPaymentsModal({
                           <div style={{ fontSize: "11px", color: "#64748B", marginTop: "4px" }}>
                             {(data.corpTax?.bsMatchedAccounts || []).length > 0
                               ? data.corpTax.bsMatchedAccounts.map((a) => `${a.name}: ${formatMoney(a.balance, currency)}`).join(" · ")
-                              : "No corporation tax provision account found at Year 0 end."}
+                              : `No corporation tax provision account found at ${priorFyLabel} end.`}
                           </div>
                         </div>
                         {data.corpTax?.bsProvision !== null && data.corpTax?.bsProvision !== undefined && (
@@ -407,7 +414,7 @@ export default function InitialTaxPaymentsModal({
                       <div style={{ padding: "12px 14px", borderRadius: "8px", backgroundColor: "#EFF6FF", border: "1px solid #BFDBFE", display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "8px" }}>
                         <div>
                           <div style={{ fontSize: "12px", fontWeight: 700, color: "#1E3A8A" }}>
-                            Year 0 P&amp;L UK tiered estimate
+                            {priorFyLabel} P&amp;L UK tiered estimate
                           </div>
                           <div style={{ fontSize: "18px", fontWeight: 700, color: "#1E40AF", marginTop: "4px" }}>
                             {formatMoney(liveTieredCorpTax.tax, currency)}
@@ -644,7 +651,7 @@ export default function InitialTaxPaymentsModal({
                             {(slot.monthBreakdown || []).map((mb) => (
                               <tr key={mb.monthKey} style={{ borderBottom: "1px solid #F1F5F9" }}>
                                 <td style={{ padding: "5px 10px", fontWeight: 600, color: "#1E293B" }}>
-                                  {mb.shortLabel} {mb.isYear0 ? "(Year 0)" : "(FY1)"}
+                                  {mb.shortLabel} ({mb.isYear0 ? priorFyLabel : openingFyLabel})
                                 </td>
                                 <td style={{ padding: "5px 10px", color: "#64748B" }}>{mb.sourceLabel}</td>
                                 <td style={{ padding: "5px 10px", textAlign: "right", fontWeight: 600, color: "#0F172A" }}>

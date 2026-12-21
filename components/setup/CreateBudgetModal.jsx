@@ -6,6 +6,7 @@ import {
   parseStarterPlDate,
 } from "../../utils/starterPlCalc";
 import { handleAlwaysRenderedGridKeyDown } from "../../utils/spreadsheetNav";
+import { deriveCalendarFyLabelFromMonths } from "../../utils/fyLabelHelper";
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -162,6 +163,7 @@ export default function CreateBudgetModal({
 
   const currency = data?.currency || "GBP";
   const fy1Months = useMemo(() => data?.fy1Months || [], [data]);
+  const fy1Label = useMemo(() => deriveCalendarFyLabelFromMonths(fy1Months, ""), [fy1Months]);
   const histSet = useMemo(() => new Set(data?.historicalMonthKeys || []), [data]);
   const isIncomeMode = Boolean(data?.isIncomeMode);
   const directCostsAreContractors = !isIncomeMode && data?.directCostsMode === "Contractors";
@@ -602,7 +604,7 @@ export default function CreateBudgetModal({
             <div style={{ display: "flex", flexDirection: "column", alignItems: "center", padding: "56px 0", gap: "12px" }}>
               <Spinner size="md" />
               <div style={{ fontSize: "13px", color: "#64748B" }}>
-                Building FY1 budget grid from setup figures...
+                Building budget grid from setup figures...
               </div>
             </div>
           ) : data ? (
@@ -671,7 +673,7 @@ export default function CreateBudgetModal({
                           borderLeft: "2px solid #CBD5E1",
                         }}
                       >
-                        FY1 total
+                        {fy1Label ? `${fy1Label} total` : "Full-year total"}
                       </th>
                     </tr>
                   </thead>
@@ -1120,7 +1122,7 @@ export default function CreateBudgetModal({
           }}
         >
           <div style={{ fontSize: "12px", color: "#64748B" }}>
-            {salaryRows.length} salary row(s) · {contractorRows.length} contractor(s) · {expenseRows.length} expense line(s) · FY1 Revenue {formatMoney(budgetSummary.totals.revTotal, currency, 0)} · Operating profit {formatMoney(budgetSummary.totals.operatingProfit, currency, 0)}
+            {salaryRows.length} salary row(s) · {contractorRows.length} contractor(s) · {expenseRows.length} expense line(s) · {fy1Label ? `${fy1Label} revenue` : "Full-year revenue"} {formatMoney(budgetSummary.totals.revTotal, currency, 0)} · Operating profit {formatMoney(budgetSummary.totals.operatingProfit, currency, 0)}
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
             <button

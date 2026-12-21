@@ -23,6 +23,7 @@ import {
   formatPulseVatSectionTitle,
   formatUkFullDate,
 } from "../utils/taxesKpiHelper";
+import { isInternalFySlotLabel } from "../utils/fyLabelHelper";
 import { downloadCsv, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import {
   readPortalSearchParams,
@@ -76,6 +77,10 @@ function isCompleteTaxesPayload_(data) {
     Boolean(data.kpiSummary) &&
     Boolean(data.kpiSummary.nextMonthForecastTransfer) &&
     Boolean(data.kpiSummary.upcomingHmrcPayments12m) &&
+    !(data.kpiSummary?.nextCorpTaxPayment?.periodLabel && /^(?:FY\s*[0-5]|Year\s*0)\b/i.test(String(data.kpiSummary.nextCorpTaxPayment.periodLabel))) &&
+    !(data.paymentSchedule || []).some((r) => /^(?:FY\s*[0-5]|Year\s*0)\b/i.test(String(r?.periodLabel || ""))) &&
+    !(data.taxBills?.corpTaxBills || []).some((b) => /^(?:FY\s*[0-5]|Year\s*0)\b/i.test(String(b?.periodLabel || ""))) &&
+    !(data.fyConfigs || []).some((f) => isInternalFySlotLabel(f?.label)) &&
     Array.isArray(data.paymentSchedule) &&
     data.paymentScheduleHorizonMonths === 18
   );

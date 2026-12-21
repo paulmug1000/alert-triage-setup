@@ -220,7 +220,7 @@ export function buildMonthlyContractorCostsGridModel({
 
   const maxFyIdx = Math.max(0, fyGroups.length - 1);
   const activeFyIdx = Math.min(Math.max(0, Number(selectedFyIdx) || 0), maxFyIdx);
-  const activeFy = fyGroups[activeFyIdx] || { fyIndex: 1, fyLabel: "FY1", months: [] };
+  const activeFy = fyGroups[activeFyIdx] || { fyIndex: 1, fyLabel: "", months: [] };
   const months = activeFy.months;
 
   const q = String(search || "").trim().toLowerCase();

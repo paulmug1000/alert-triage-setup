@@ -7,6 +7,7 @@ import BelowOperatingProfitToggle, {
 } from "./BelowOperatingProfitToggle";
 import { getMarginThresholdColor } from "../../utils/marginThresholds";
 import { findPerformanceRowForBudgetVariance } from "../../utils/budgetCalcHelper";
+import { resolveCalendarFyLabel } from "../../utils/fyLabelHelper";
 import { formatMoney as universalFormatMoney, parseMoney as universalParseMoney, hasNBToFindInPerformance, hasNBToFindInBudget } from "../../services/deepDiveHelper";
 import {
   getAvailableGroupDimensions,
@@ -106,18 +107,20 @@ export default function BudgetVarianceView({
 
   const activeFyLabel = useMemo(() => {
     const curYearObj = data?.years?.[selectedYearIdx];
-    if (curYearObj?.fyLabel) return curYearObj.fyLabel;
-    if (curYearObj?.fyTotalLabel) {
-      const cleaned = curYearObj.fyTotalLabel.replace(/\s*total/i, "").trim();
-      if (cleaned && !cleaned.toLowerCase().includes("fy")) return `FY${cleaned}`;
-      if (cleaned) return cleaned;
-    }
-    const fyFromPerf = allFYData?.years?.[selectedYearIdx + 1]?.fyLabel || allFYData?.years?.[selectedYearIdx]?.fyLabel;
-    if (fyFromPerf) return fyFromPerf;
-    const fyFromKeyData = keyData?.outgoings?.fyLabels?.[selectedYearIdx + 1];
-    if (fyFromKeyData) return fyFromKeyData;
-    return `FY${26 + selectedYearIdx}`;
-  }, [data, selectedYearIdx, allFYData, keyData]);
+    const headerMonths = curYearObj?.headerMonths || allFYData?.years?.[selectedYearIdx + 1]?.headerMonths || activeYear?.headerMonths;
+    const rawCandidate =
+      curYearObj?.fyLabel ||
+      (curYearObj?.fyTotalLabel ? curYearObj.fyTotalLabel.replace(/\s*total/i, "").trim() : "") ||
+      allFYData?.years?.[selectedYearIdx + 1]?.fyLabel ||
+      allFYData?.years?.[selectedYearIdx]?.fyLabel ||
+      keyData?.outgoings?.fyLabels?.[selectedYearIdx + 1] ||
+      "";
+    return resolveCalendarFyLabel({
+      rawHeader: rawCandidate,
+      months: headerMonths,
+      fallback: `FY${26 + selectedYearIdx}`,
+    });
+  }, [data, selectedYearIdx, allFYData, keyData, activeYear?.headerMonths]);
 
   // Default to previous calendar month
   const defaultMonthIdx = useMemo(() => {
@@ -148,21 +151,21 @@ export default function BudgetVarianceView({
     const out = [];
     for (let idx = 0; idx <= maxBudgetYearIdx; idx++) {
       const curYearObj = data?.years?.[idx];
-      let lbl = "";
-      if (curYearObj?.fyLabel) {
-        lbl = curYearObj.fyLabel;
-      } else if (curYearObj?.fyTotalLabel) {
-        const cleaned = curYearObj.fyTotalLabel.replace(/\s*total/i, "").trim();
-        lbl = cleaned && !cleaned.toLowerCase().includes("fy") ? `FY${cleaned}` : cleaned;
-      }
-      if (!lbl) {
-        lbl =
-          allFYData?.years?.[idx + 1]?.fyLabel ||
-          allFYData?.years?.[idx]?.fyLabel ||
-          keyData?.outgoings?.fyLabels?.[idx + 1] ||
-          `FY${26 + idx}`;
-      }
-      out.push(lbl);
+      const headerMonths = curYearObj?.headerMonths || allFYData?.years?.[idx + 1]?.headerMonths;
+      const rawCandidate =
+        curYearObj?.fyLabel ||
+        (curYearObj?.fyTotalLabel ? curYearObj.fyTotalLabel.replace(/\s*total/i, "").trim() : "") ||
+        allFYData?.years?.[idx + 1]?.fyLabel ||
+        allFYData?.years?.[idx]?.fyLabel ||
+        keyData?.outgoings?.fyLabels?.[idx + 1] ||
+        "";
+      out.push(
+        resolveCalendarFyLabel({
+          rawHeader: rawCandidate,
+          months: headerMonths,
+          fallback: `FY${26 + idx}`,
+        })
+      );
     }
     return out;
   }, [maxBudgetYearIdx, data?.years, allFYData?.years, keyData?.outgoings?.fyLabels]);

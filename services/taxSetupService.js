@@ -38,6 +38,7 @@ import {
   isVirtualSupabaseSheetId,
 } from "./masterEngineService.js";
 import { logPmaActivity } from "./pmaLogger.js";
+import { deriveCalendarFyLabelFromEndYm } from "../utils/fyLabelHelper.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { calculateUkTieredCorpTax } from "../utils/helpers.js";
 import { computeUkCorporationTaxAnnual, normalizeCorpTaxConfig } from "../utils/corpTaxCalcHelper.js";
@@ -1666,6 +1667,9 @@ export async function loadInitialTaxSetupData({ clientName, masterSheetId }) {
     let pnlCombinedTotal = 0;
     let pnlRevTotal = 0;
     let pnlCostTotal = 0;
+    const priorFyLabel = deriveCalendarFyLabelFromEndYm(year0EndStr, "Prior FY");
+    const openingFyEndDate = new Date(startDate.getFullYear(), startDate.getMonth() + 11, 1);
+    const openingFyLabel = `FY${String(openingFyEndDate.getFullYear()).slice(-2)}`;
     const monthBreakdown = spec.coveredMonths.map((cm) => {
       const txnRow = acctVatTxns?.byMonth?.[cm.monthKey] || null;
       const vatTabAmt = cm.fy1Index !== null && cm.fy1Index >= 0 && cm.fy1Index <= 2 ? vatTabMonthlyNet[cm.fy1Index] : 0;
@@ -1677,14 +1681,14 @@ export async function loadInitialTaxSetupData({ clientName, masterSheetId }) {
       const fallbackAmt = cm.isYear0 ? pnlYear0Amt : vatTabAmt;
 
       let txnOrSheetAmt = fallbackAmt;
-      let sourceLabel = cm.isYear0 ? "Year 0 P&L × VAT rate" : "Projected VAT forecast";
+      let sourceLabel = cm.isYear0 ? `${priorFyLabel} P&L × VAT rate` : "Projected VAT forecast";
       if (txnRow && cm.toDateStr <= todayStr) {
         txnOrSheetAmt = txnRow.netVat;
         sourceLabel = `${acctVatTxns.source} (${txnRow.txnCount})`;
         txnAvailableCount += 1;
       } else if (!cm.isYear0 && vatTabAmt !== 0) {
         txnOrSheetAmt = vatTabAmt;
-        sourceLabel = "FY1 VAT forecast";
+        sourceLabel = `${openingFyLabel} VAT forecast`;
       }
 
       txnCombinedTotal = round2(txnCombinedTotal + txnOrSheetAmt);
@@ -1743,6 +1747,8 @@ export async function loadInitialTaxSetupData({ clientName, masterSheetId }) {
     clientName: clientName || "",
     currency,
     currencySymbol,
+    priorFyLabel: deriveCalendarFyLabelFromEndYm(year0EndStr, "Prior FY"),
+    openingFyLabel: `FY${String(new Date(startDate.getFullYear(), startDate.getMonth() + 11, 1).getFullYear()).slice(-2)}`,
     accountingTool: auth?.tool || year0Data?.accountingTool || "",
     hasAccountingConnection: Boolean(auth),
     taxPaymentMethod,
@@ -1819,7 +1825,7 @@ async function syncInitialTaxSetupToTaxBills_({
         period_key: ctPeriodKey,
         period_start_ym: y0StartYm,
         period_end_ym: y0EndYm,
-        period_label: `Year 0 (${shortMonthLabel(y0StartDate)} – ${shortMonthLabel(y0EndDate)})`,
+        period_label: `${deriveCalendarFyLabelFromEndYm(y0EndYm, "Prior FY")} (${shortMonthLabel(y0StartDate)} – ${shortMonthLabel(y0EndDate)})`,
         default_due_ym: y0DueYm,
         actual_amount: ctVal,
         modelled_amount_snapshot: ctVal,

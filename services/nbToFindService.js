@@ -38,6 +38,7 @@ import {
   canUseRelationalFinancialViewReads,
   loadRelationalKeyInfoContext,
 } from "./relationalFinancialViewHelper.js";
+import { deriveCalendarFyLabelFromEndYm, resolveCalendarFyLabel, isInternalFySlotLabel } from "../utils/fyLabelHelper.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import {
@@ -177,7 +178,8 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
             const fyStarts = [6, 21, 36];
             const fyTotals = [19, 34, 49];
             for (let f = 0; f < 3; f++) {
-              rows[0][fyTotals[f]] = `FY${f + 1}`;
+              const endMo = fyMonths[f * 12 + 11];
+              rows[0][fyTotals[f]] = deriveCalendarFyLabelFromEndYm(endMo?.ym || endMo, `FY${f + 1}`);
               for (let j = 0; j < 12; j++) {
                 const lbl = String(fyMonths[f * 12 + j]?.label || "").trim();
                 if (lbl) rows[0][fyStarts[f] + j] = lbl;
@@ -311,24 +313,26 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
         fy.fyStartYm = monthCols[0]?.isoMonth || "";
       });
 
-      // If any FY header label is still a generic fallback (e.g. "FY3") while siblings use "FY26"/"FY27",
-      // derive the matching two-digit FY label from the FY end month (monthCols[11].isoMonth).
-      const hasTwoDigitFySibling = fyConfigs.some((f) => /^FY\s*\d{2}$/i.test(String(f.label || "").trim()));
+      // Ensure every FY header displays a real calendar FY label (e.g. "FY26" or "FY 25/26")
+      // instead of internal positional slot names ("FY1", "FY2", "FY3").
       const hasSplitFySibling = fyConfigs.some((f) => /^FY\s*\d{2}\/\d{2}$/i.test(String(f.label || "").trim()));
-      if (hasTwoDigitFySibling || hasSplitFySibling) {
-        fyConfigs.forEach((fy) => {
-          if (!/^FY[123]$/i.test(String(fy.label || "").trim())) return;
-          const endIso = fy.monthCols?.[11]?.isoMonth || "";
-          const startIso = fy.monthCols?.[0]?.isoMonth || "";
-          const endMatch = /^(\d{4})-/.exec(endIso);
-          const startMatch = /^(\d{4})-/.exec(startIso);
-          if (hasSplitFySibling && startMatch && endMatch) {
-            fy.label = `FY ${startMatch[1].slice(2)}/${endMatch[1].slice(2)}`;
-          } else if (hasTwoDigitFySibling && endMatch) {
-            fy.label = `FY${endMatch[1].slice(2)}`;
-          }
-        });
-      }
+      fyConfigs.forEach((fy) => {
+        if (!isInternalFySlotLabel(fy.label)) return;
+        const endIso = fy.monthCols?.[11]?.isoMonth || "";
+        const startIso = fy.monthCols?.[0]?.isoMonth || "";
+        const endMatch = /^(\d{4})-/.exec(endIso);
+        const startMatch = /^(\d{4})-/.exec(startIso);
+        if (hasSplitFySibling && startMatch && endMatch) {
+          fy.label = `FY ${startMatch[1].slice(2)}/${endMatch[1].slice(2)}`;
+        } else {
+          fy.label = resolveCalendarFyLabel({
+            rawHeader: fy.label,
+            months: fy.monthCols,
+            fyStartYm: fy.fyStartYm,
+            fallback: fy.label,
+          });
+        }
+      });
 
       // Extract cell A9 (Use targets?), cell A12 (Use budget for income targets?) and cell A21 (NB direct costs as a percentage?)
       const cellA9 = String(rows[8]?.[0] || "").trim(); // Row 9, index 8

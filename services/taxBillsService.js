@@ -38,6 +38,7 @@ import { extractSheetIdFromUrl, colIndexToLetter } from "./sheetUtils.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { loadClientContinuousMetricSeries } from "./metricSeriesService.js";
 import { buildUnifiedCorpTaxByFyFromSeries, normalizeCorpTaxConfig } from "../utils/corpTaxCalcHelper.js";
+import { deriveCalendarFyLabelFromEndYm, sanitizeInternalFyPeriodLabel } from "../utils/fyLabelHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/taxBillsService.js must never run in browser code.");
@@ -183,7 +184,13 @@ function normalizeBillRow_(row) {
     periodKey: row.period_key,
     periodStartYm: row.period_start_ym,
     periodEndYm: row.period_end_ym,
-    periodLabel: row.period_label || "",
+    periodLabel:
+      row.tax_type === "corp_tax"
+        ? sanitizeInternalFyPeriodLabel(row.period_label || "", {
+            periodStartYm: row.period_start_ym,
+            periodEndYm: row.period_end_ym,
+          })
+        : row.period_label || "",
     defaultDueYm: row.default_due_ym,
     actualAmount: round2(Number(row.actual_amount) || 0),
     modelledAmountSnapshot:
@@ -805,7 +812,8 @@ export function buildClientTaxObligationPeriods({
     if (!periodStartYm || !periodEndYm) continue;
 
     const periodKey = `${periodStartYm}..${periodEndYm}`;
-    const periodLabel = isYear0 ? `Year 0 (${formatYmLabel(periodStartYm)} – ${formatYmLabel(periodEndYm)})` : `FY${fyIdx + 1} (${formatYmLabel(periodStartYm)} – ${formatYmLabel(periodEndYm)})`;
+    const fyShort = deriveCalendarFyLabelFromEndYm(periodEndYm, isYear0 ? "Prior FY" : `FY${fyIdx + 1}`);
+    const periodLabel = `${fyShort} (${formatYmLabel(periodStartYm)} – ${formatYmLabel(periodEndYm)})`;
     const dueMonthIdx = (fyIdx + 1) * 12 + 8; // Month 9 of the following FY
     const defaultDueYm = months[dueMonthIdx]?.ym || addMonthsToYm(periodEndYm, 9);
 
@@ -1033,7 +1041,11 @@ export function computeTaxPotAdequacySummary({
       if (!startYm || startYm > effectiveAsOfYm) continue;
 
       const periodKey = String(bill.periodKey || startYm);
-      const periodLabel = String(bill.periodLabel || `${fmtYmShort_(startYm)}${endYm && endYm !== startYm ? `–${fmtYmShort_(endYm)}` : ""}`);
+      const rawPeriodLabel = String(bill.periodLabel || `${fmtYmShort_(startYm)}${endYm && endYm !== startYm ? `–${fmtYmShort_(endYm)}` : ""}`);
+      const periodLabel =
+        taxType === "corp_tax"
+          ? sanitizeInternalFyPeriodLabel(rawPeriodLabel, { periodStartYm: startYm, periodEndYm: endYm })
+          : rawPeriodLabel;
       const dueLabel = String(bill.defaultDueLabel || (dueYm ? fmtYmShort_(dueYm) : "—"));
 
       if (bill.existingBill) {
@@ -1792,7 +1804,11 @@ export async function upsertClientTaxBill({
     ? String(payload.status || "confirmed").trim()
     : "confirmed";
   const modelledSnapshot = toFiniteNumOrNull(payload.modelledAmountSnapshot ?? payload.modelled_amount_snapshot);
-  const periodLabel = String(payload.periodLabel || payload.period_label || "").trim().slice(0, 120);
+  const rawPeriodLabel = String(payload.periodLabel || payload.period_label || "").trim().slice(0, 120);
+  const periodLabel =
+    taxType === "corp_tax"
+      ? sanitizeInternalFyPeriodLabel(rawPeriodLabel, { periodStartYm, periodEndYm }).slice(0, 120)
+      : rawPeriodLabel;
   const source = String(payload.source || "Client").trim().slice(0, 80);
   const reference = String(payload.reference || "").trim().slice(0, 120);
   const notes = String(payload.notes || "").trim().slice(0, 1000);

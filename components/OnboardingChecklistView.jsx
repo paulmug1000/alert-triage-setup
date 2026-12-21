@@ -1181,7 +1181,7 @@ export default function OnboardingChecklistView({
                   {isUserAdmin ? "StarterPL setup & cost forecasting" : "Opening P&L setup & cost forecasting"}
                 </span>
                 <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#3B82F6" }}>
-                  Pulls historical P&amp;L categories, allocates contractor bills across months, estimates employee salaries, sets dividends in lieu of salary, and builds your FY1 and FY2 forecast.
+                  Pulls historical P&amp;L categories, allocates contractor bills across months, estimates employee salaries, sets dividends in lieu of salary, and builds your multi-year forecast.
                 </p>
               </div>
               <button
@@ -1213,7 +1213,7 @@ export default function OnboardingChecklistView({
                   Create budget
                 </span>
                 <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#3B82F6" }}>
-                  Populates the FY1 budget from Confirmed + Pipeline + NB to find revenue, Staff salaries (actuals + forecast), Dividends, Contractors, and Other expenses with live editing.
+                  Populates the opening financial year budget from Confirmed + Pipeline + NB to find revenue, Staff salaries (actuals + forecast), Dividends, Contractors, and Other expenses with live editing.
                 </p>
               </div>
               <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
@@ -2017,7 +2017,7 @@ export default function OnboardingChecklistView({
         onClose={() => setShowCreateBudgetModal(false)}
         onCompleted={() => {
           handleAutoCompleteTask("p3_other_expenses");
-          setFeedback({ type: "success", message: "FY1 budget saved." });
+          setFeedback({ type: "success", message: "Budget saved." });
           onClientsChanged?.();
         }}
       />

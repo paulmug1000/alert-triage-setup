@@ -13,6 +13,7 @@ import {
   DeepDiveEngine,
   isNBToFindLabel,
 } from "./deepDiveHelper.js";
+import { resolveCalendarFyLabel } from "../utils/fyLabelHelper.js";
 
 const MONTHS_MAP = {
   jan: 0,
@@ -1493,10 +1494,11 @@ function buildBudgetSnapshotAt({
     typedYear?.headerMonths ||
     performanceData?.years?.[budgetYearIdx + 1]?.headerMonths ||
     [];
-  const fyLabel =
-    typedYear?.fyLabel ||
-    performanceData?.years?.[budgetYearIdx + 1]?.fyLabel ||
-    `FY${26 + budgetYearIdx}`;
+  const fyLabel = resolveCalendarFyLabel({
+    rawHeader: typedYear?.fyLabel || performanceData?.years?.[budgetYearIdx + 1]?.fyLabel,
+    months: headerMonths,
+    fallback: `FY${26 + budgetYearIdx}`,
+  });
 
   if (typedRows.length > 0) {
     const matched = typedRows.find((r) => {

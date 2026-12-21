@@ -3028,7 +3028,7 @@ export async function previewPullLatestEmployees({
   const fyStartMonth = cal?.months?.[fyIdx * 12] || null;
   const fyStartSerial = fyStartMonth?.startSerial ?? null;
   const fyStartDateFormatted = fyStartSerial ? formatBudgetDateDMmmYy(fyStartSerial) : "";
-  const fyLabel = `FY${fyIdx + 1}`;
+  const fyLabel = resolveBudgetFyLabel_(fyIdx, { cal, fyStartYm: fyCtx.fyStartYm });
   const taxTable = extractPayrollTaxTable(tki?.payroll_tax_tables);
 
   const budgetSalaryItems = filterBudgetRowsForFy_(budItems, {
@@ -4662,7 +4662,8 @@ await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
 
   const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
   const cleanMonthLbl = stripSheetTextEscape(String(targetMonthLabel || "").trim().slice(0, 40));
-  const destLabel = isPartialMonthCopy && cleanMonthLbl ? `${cleanMonthLbl} (FY${fyIdx + 1})` : `FY${fyIdx + 1}`;
+  const targetFyLabel = formatCleanFyLabel(rebuilt?.fyConfigs?.[fyIdx]?.label, resolveBudgetFyLabel_(fyIdx, { fyStartYm: rebuilt?.fyConfigs?.[fyIdx]?.months?.[0]?.parsed?.isoMonth || "" }));
+  const destLabel = isPartialMonthCopy && cleanMonthLbl ? `${cleanMonthLbl} (${targetFyLabel})` : targetFyLabel;
   logPmaActivity(null, {
     clientName: sbCtx.clientName,
     category: "BUDGET",
@@ -5988,7 +5989,7 @@ await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     clientName: sbCtx.clientName,
     category: "BUDGET",
     action: "Budget Spreadsheet Imported",
-    summary: `Imported budget spreadsheet into FY${cleanFyIdx + 1} (${summary.expensesUpdated} expense, ${summary.contractorsUpdated} contractor)`,
+    summary: `Imported budget spreadsheet into ${formatCleanFyLabel(rebuilt?.fyConfigs?.[cleanFyIdx]?.label, `FY${cleanFyIdx + 1}`)} (${summary.expensesUpdated} expense, ${summary.contractorsUpdated} contractor)`,
     details: { fyIdx: cleanFyIdx, mode: overwriteMode, clearUnlisted, ...summary, userEmail },
   }).catch(() => {});
 

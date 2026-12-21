@@ -2193,7 +2193,7 @@ export function CopyBudgetSectionModal({
   const rulesCheckboxTouchedRef = useRef(false);
 
   const sourceOption = useMemo(
-    () => sourceOptions.find((o) => o.idx === sourceFyIdx) || sourceOptions[0] || { idx: 0, label: "FY1" },
+    () => sourceOptions.find((o) => o.idx === sourceFyIdx) || sourceOptions[0] || { idx: 0, label: "" },
     [sourceOptions, sourceFyIdx]
   );
 

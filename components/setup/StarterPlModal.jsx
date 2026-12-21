@@ -16,6 +16,7 @@ import {
   parseFyStartMonth1,
   resolveMonthlyDepreciationForYm,
 } from "../../utils/depreciationTreatmentHelpers";
+import { deriveCalendarFyLabelFromMonths } from "../../utils/fyLabelHelper";
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -309,6 +310,8 @@ export default function StarterPlModal({
     () => outgoingsMonths.filter((m) => Number(m.fyIndex) === 2),
     [outgoingsMonths]
   );
+  const fy1Label = useMemo(() => deriveCalendarFyLabelFromMonths(fy1Months, "First FY"), [fy1Months]);
+  const fy2Label = useMemo(() => deriveCalendarFyLabelFromMonths(fy2Months, "Next FY"), [fy2Months]);
   const checkedSet = useMemo(() => new Set(checkedMonthKeys), [checkedMonthKeys]);
   const checkedMonths = useMemo(
     () => outgoingsMonths.filter((m) => Number(m.fyIndex) === 1 && checkedSet.has(m.monthKey)),
@@ -2628,8 +2631,8 @@ export default function StarterPlModal({
                     </div>
                     <div style={{ display: "inline-flex", borderRadius: "7px", overflow: "hidden", border: "1px solid #CBD5E1" }}>
                       {[
-                        { id: 1, label: "Year 1 (actuals + forecast)" },
-                        { id: 2, label: "Year 2 (forecast)" },
+                        { id: 1, label: `${fy1Label} (actuals + forecast)` },
+                        { id: 2, label: `${fy2Label} (forecast)` },
                       ].map((yr) => (
                         <button
                           key={yr.id}

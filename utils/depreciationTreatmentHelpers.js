@@ -14,6 +14,8 @@
  * ============================================================================
  */
 
+import { deriveCalendarFyLabelFromEndYm } from "./fyLabelHelper.js";
+
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTH_NAME_TO_1 = {
@@ -231,7 +233,7 @@ export function buildDepreciationFyList(fyStartDateRaw, { fyCount = 3 } = {}) {
     const fyEndYm = addMonthsToYm(fyStartYm, 11);
     out.push({
       fyIndex: i + 1,
-      fyLabel: `FY${i + 1}`,
+      fyLabel: deriveCalendarFyLabelFromEndYm(fyEndYm, `FY${i + 1}`),
       fyStartYm,
       fyEndYm,
       rangeLabel: formatFyRangeLabel(fyStartYm),

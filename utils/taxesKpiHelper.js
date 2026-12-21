@@ -19,6 +19,7 @@
  */
 
 import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper.js";
+import { resolveCalendarFyLabel, sanitizeInternalFyPeriodLabel } from "./fyLabelHelper.js";
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const YM_RE = /^\d{4}-\d{2}$/;
@@ -207,6 +208,13 @@ function collectUnpaidLegs_(bill, { isTransfersMode = false, useTotalVat = false
 
   const isVat = bill.taxType === "vat";
   const taxType = isVat ? "vat" : "corp_tax";
+  const safePeriodLabel =
+    taxType === "corp_tax"
+      ? sanitizeInternalFyPeriodLabel(bill.periodLabel || "", {
+          periodStartYm: bill.periodStartYm || "",
+          periodEndYm: bill.periodEndYm || "",
+        })
+      : String(bill.periodLabel || "");
   const hasModelled = bill.modelledAmount !== null && bill.modelledAmount !== undefined && Number.isFinite(Number(bill.modelledAmount));
   const modelledAmt = hasModelled
     ? round2_(Number(bill.modelledAmount) + (isVat && useTotalVat ? Number(bill.pipelineVatDiff) || 0 : 0))
@@ -250,7 +258,7 @@ function collectUnpaidLegs_(bill, { isTransfersMode = false, useTotalVat = false
               needsConfirmation: false,
               instalmentIndex: idx + 1,
               instalmentCount: sched.length,
-              periodLabel: String(bill.periodLabel || ""),
+              periodLabel: safePeriodLabel,
               periodStartYm: String(bill.periodStartYm || ""),
               taxType,
             };
@@ -273,7 +281,7 @@ function collectUnpaidLegs_(bill, { isTransfersMode = false, useTotalVat = false
           needsConfirmation: false,
           instalmentIndex: 1,
           instalmentCount: 1,
-          periodLabel: String(bill.periodLabel || ""),
+          periodLabel: safePeriodLabel,
           periodStartYm: String(bill.periodStartYm || ""),
           taxType,
         },
@@ -300,7 +308,7 @@ function collectUnpaidLegs_(bill, { isTransfersMode = false, useTotalVat = false
         needsConfirmation: true,
         instalmentIndex: 1,
         instalmentCount: 1,
-        periodLabel: String(bill.periodLabel || ""),
+        periodLabel: safePeriodLabel,
         periodStartYm: String(bill.periodStartYm || ""),
         taxType,
       },
@@ -320,7 +328,7 @@ function collectUnpaidLegs_(bill, { isTransfersMode = false, useTotalVat = false
       needsConfirmation: Boolean(bill.needsInitialConfirmation),
       instalmentIndex: 1,
       instalmentCount: 1,
-      periodLabel: String(bill.periodLabel || ""),
+      periodLabel: safePeriodLabel,
       periodStartYm: String(bill.periodStartYm || ""),
       taxType,
     },
@@ -642,7 +650,12 @@ function computeCorpTaxYtd_({ fyConfigs, defaultFyIndex, corpTax, taxBills, toda
     amount: round2_(ytdSum),
     fullYearAmount,
     effectiveRatePct: Number.isFinite(Number(unified.effectiveRatePct)) ? Math.round(Number(unified.effectiveRatePct) * 10) / 10 : 0,
-    fyLabel: String(activeFy.label || ""),
+    fyLabel: resolveCalendarFyLabel({
+      rawHeader: activeFy.label,
+      months: monthCols,
+      fyStartYm: activeFy.fyStartYm,
+      fallback: String(activeFy.label || ""),
+    }),
     ytdRangeLabel,
     ytdMonthsCount: endIdx >= 0 ? endIdx + 1 : 0,
     isActualBased,

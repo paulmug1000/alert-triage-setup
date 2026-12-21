@@ -28,6 +28,7 @@ import { redisClient } from "./redisClient.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { scheduleWaitUntil_ } from "./alertState.js";
 import { parseSheetDate, toInputDateFormat, toSheetDateFormat, stripSheetTextEscape } from "../utils/helpers.js";
+import { deriveCalendarFyLabelFromEndYm, resolveCalendarFyLabel } from "../utils/fyLabelHelper.js";
 import {
   DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
   extractPayrollTaxTable,
@@ -158,28 +159,25 @@ export function buildDividendsSectionFromRaw_({
     };
   };
   const fyConfigs = [
-    {
-      fyIndex: 0,
-      label: String(outgoingsHeaders[19] || "FY1").replace(/total/i, "").trim() || "FY1",
-      totalColIdx: 19,
-      totalColLetter: "T",
-      monthCols: Array.from({ length: 12 }, (_, i) => buildDivMonthCol(6 + i, i)),
-    },
-    {
-      fyIndex: 1,
-      label: String(outgoingsHeaders[34] || "FY2").replace(/total/i, "").trim() || "FY2",
-      totalColIdx: 34,
-      totalColLetter: "AI",
-      monthCols: Array.from({ length: 12 }, (_, i) => buildDivMonthCol(21 + i, i)),
-    },
-    {
-      fyIndex: 2,
-      label: String(outgoingsHeaders[49] || "FY3").replace(/total/i, "").trim() || "FY3",
-      totalColIdx: 49,
-      totalColLetter: "AX",
-      monthCols: Array.from({ length: 12 }, (_, i) => buildDivMonthCol(36 + i, i)),
-    },
-  ];
+    { fyIndex: 0, totalColIdx: 19, totalColLetter: "T", startCol: 6 },
+    { fyIndex: 1, totalColIdx: 34, totalColLetter: "AI", startCol: 21 },
+    { fyIndex: 2, totalColIdx: 49, totalColLetter: "AX", startCol: 36 },
+  ].map(({ fyIndex, totalColIdx, totalColLetter, startCol }) => {
+    const monthCols = Array.from({ length: 12 }, (_, i) => buildDivMonthCol(startCol + i, i));
+    const label = resolveCalendarFyLabel({
+      rawHeader: outgoingsHeaders[totalColIdx],
+      months: monthCols,
+      fyStartYm: monthCols[0]?.isoMonth || "",
+      fallback: `FY${fyIndex + 1}`,
+    });
+    return {
+      fyIndex,
+      label,
+      totalColIdx,
+      totalColLetter,
+      monthCols,
+    };
+  });
 
   // Find default FY matching current date
   const now = new Date();
@@ -329,7 +327,8 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
               const fyStarts = [6, 21, 36];
               const fyTotals = [19, 34, 49];
               for (let f = 0; f < 3; f++) {
-                outgoingsHeaders[fyTotals[f]] = `FY${f + 1}`;
+                const endMo = fyMonths[f * 12 + 11];
+                outgoingsHeaders[fyTotals[f]] = deriveCalendarFyLabelFromEndYm(endMo?.ym || endMo, `FY${f + 1}`);
                 for (let j = 0; j < 12; j++) {
                   const lbl = String(fyMonths[f * 12 + j]?.label || "").trim();
                   if (lbl) outgoingsHeaders[fyStarts[f] + j] = lbl;

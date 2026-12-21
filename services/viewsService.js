@@ -4,6 +4,7 @@ import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
 import { isUserAuthorizedForClient, sanitizeFormulaInput, verifyUserAuthorizedForSheet, isReadOnlySession, canViewSalariesAndDividends, unwrapSheetId } from "./userPermissions.js";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers.js";
+import { resolveCalendarFyLabel } from "../utils/fyLabelHelper.js";
 import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
@@ -444,6 +445,11 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
           }
           return { colIdx, label, parsed };
         });
+        fy.label = resolveCalendarFyLabel({
+          rawHeader: fy.label,
+          months: fy.months,
+          fallback: fy.label,
+        });
       });
 
       return saveAndReturn({
@@ -556,6 +562,11 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
             defaultFyIndex = idx;
           }
           return { colIdx, label, parsed };
+        });
+        fy.label = resolveCalendarFyLabel({
+          rawHeader: fy.label,
+          months: fy.months,
+          fallback: fy.label,
         });
       });
 
@@ -796,6 +807,11 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
           const label = row0[colIdx];
           const parsed = parseMonthHeader(label);
           return { colIdx, label, parsed };
+        });
+        fy.label = resolveCalendarFyLabel({
+          rawHeader: fy.label,
+          months: fy.months,
+          fallback: fy.label,
         });
       });
       const defaultFyIndex = computeBudgetDefaultFyIndex(fyConfigs, now);

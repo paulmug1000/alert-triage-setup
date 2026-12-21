@@ -15,7 +15,17 @@ import {
   isBankInterestInflow,
 } from "../../utils/taxesKpiHelper.js";
 import { mergeTaxPotTransfers } from "../../services/taxTransfersService.js";
-import { computeTaxPotAdequacySummary } from "../../services/taxBillsService.js";
+import { computeTaxPotAdequacySummary, buildClientTaxObligationPeriods } from "../../services/taxBillsService.js";
+import { computeFyCalendar } from "../../services/tenantKeyInfoService.js";
+import { buildDepreciationFyList } from "../../utils/depreciationTreatmentHelpers.js";
+import {
+  isInternalFySlotLabel,
+  deriveCalendarFyLabelFromEndYm,
+  deriveCalendarFyLabelFromStartYm,
+  deriveCalendarFyLabelFromMonths,
+  resolveCalendarFyLabel,
+  sanitizeInternalFyPeriodLabel,
+} from "../../utils/fyLabelHelper.js";
 
 const ROOT = fs.existsSync(path.join(process.cwd(), "components"))
   ? process.cwd()
@@ -906,4 +916,132 @@ test("Cat165.14: Next month's forecast transfer includes rebalance adjustments, 
   assert.ok(titleIdx > 0 && kpiIdx > titleIdx, ".portal-kpi-grid must follow .portal-title-row");
   assert.ok(subbarIdx > kpiIdx, ".portal-subbar-row (FY selector + VAT/Quarters/Transfers pills) must sit BELOW .portal-kpi-grid");
   assert.ok(vatSectionIdx > subbarIdx, ".portal-subbar-row must sit above the VAT section");
+});
+
+test("Cat165.15: Calendar FY label helper and whole-codebase elimination of internal FY0/FY1/FY2/Year 0 user-facing labels", () => {
+  // 1. Pure helper checks
+  assert.equal(isInternalFySlotLabel("FY1"), true);
+  assert.equal(isInternalFySlotLabel("FY2 total"), true);
+  assert.equal(isInternalFySlotLabel("FY3"), true);
+  assert.equal(isInternalFySlotLabel("Year 0"), true);
+  assert.equal(isInternalFySlotLabel("Total"), true);
+  assert.equal(isInternalFySlotLabel("FY26"), false);
+  assert.equal(isInternalFySlotLabel("FY26 total"), false);
+  assert.equal(isInternalFySlotLabel("FY 25/26"), false);
+
+  assert.equal(deriveCalendarFyLabelFromEndYm("2026-03"), "FY26");
+  assert.equal(deriveCalendarFyLabelFromEndYm("2026-06-30"), "FY26");
+  assert.equal(deriveCalendarFyLabelFromEndYm("Jun 27"), "FY27");
+  assert.equal(deriveCalendarFyLabelFromStartYm("2025-07"), "FY26");
+  assert.equal(deriveCalendarFyLabelFromStartYm("2025-04"), "FY26");
+  assert.equal(deriveCalendarFyLabelFromStartYm("2026-01"), "FY26");
+  assert.equal(
+    deriveCalendarFyLabelFromMonths([{ isoMonth: "2025-07", label: "Jul 25" }, { isoMonth: "2026-06", label: "Jun 26" }]),
+    "FY26"
+  );
+  assert.equal(
+    resolveCalendarFyLabel({ rawHeader: "FY1 total", fyStartYm: "2025-07", fallback: "FY1" }),
+    "FY26"
+  );
+  assert.equal(
+    resolveCalendarFyLabel({ rawHeader: "FY 25/26", fyStartYm: "2025-04", fallback: "FY1" }),
+    "FY 25/26"
+  );
+  assert.equal(
+    sanitizeInternalFyPeriodLabel("FY1 (Jul 25 – Jun 26)", { periodStartYm: "2025-07", periodEndYm: "2026-06" }),
+    "FY26 (Jul 25 – Jun 26)"
+  );
+  assert.equal(
+    sanitizeInternalFyPeriodLabel("Year 0 (Apr 24 – Mar 25)", { periodStartYm: "2024-04", periodEndYm: "2025-03" }),
+    "FY25 (Apr 24 – Mar 25)"
+  );
+  assert.equal(
+    sanitizeInternalFyPeriodLabel("FY1", { periodStartYm: "2025-04", periodEndYm: "2026-03" }),
+    "FY26"
+  );
+
+  // 2. buildClientTaxObligationPeriods emits real calendar FY labels (Incredibble July start)
+  const fyCal = computeFyCalendar("2025-07-01", { fyCount: 3 });
+  const sched = buildClientTaxObligationPeriods({
+    tenantKeyInfo: { tax_payment_method: "Standard", vat_payment_scheme: "Accrual" },
+    fyCalendar: fyCal,
+    bridgeFyCalendar: fyCal,
+    taxBills: [
+      {
+        id: "stale-bill-1",
+        tax_type: "corp_tax",
+        period_key: "2025-07..2026-06",
+        period_start_ym: "2025-07",
+        period_end_ym: "2026-06",
+        period_label: "FY1 (Jul 25 – Jun 26)",
+        default_due_ym: "2027-03",
+        actual_amount: 15000,
+        cashflow_mode: "standard",
+        payment_schedule: [{ id: "i1", payment_ym: "2027-03", amount: 15000 }],
+        status: "confirmed",
+      },
+    ],
+  });
+  assert.equal(sched.corpTaxBills[0].periodLabel, "FY25 (Jul 24 – Jun 25)");
+  assert.equal(sched.corpTaxBills[1].periodLabel, "FY26 (Jul 25 – Jun 26)");
+  assert.equal(sched.corpTaxBills[1].existingBill.periodLabel, "FY26 (Jul 25 – Jun 26)");
+  assert.equal(sched.corpTaxBills[2].periodLabel, "FY27 (Jul 26 – Jun 27)");
+  assert.equal(sched.corpTaxBills.some((b) => /\b(FY[0-3]|Year 0)\b/i.test(b.periodLabel)), false);
+
+  // 3. KPI Card 2, HMRC payment schedule, and adequacy breakdown heal legacy "FY1" / "Year 0" period labels
+  const legacyTaxBills = {
+    vatBills: [],
+    corpTaxBills: [
+      {
+        taxType: "corp_tax",
+        periodKey: "2024-07..2025-06",
+        periodStartYm: "2024-07",
+        periodEndYm: "2025-06",
+        periodLabel: "Year 0 (Jul 24 – Jun 25)",
+        defaultDueYm: "2026-03",
+        modelledAmount: 9000,
+        existingBill: null,
+      },
+      {
+        taxType: "corp_tax",
+        periodKey: "2025-07..2026-06",
+        periodStartYm: "2025-07",
+        periodEndYm: "2026-06",
+        periodLabel: "FY1 (Jul 25 – Jun 26)",
+        defaultDueYm: "2027-03",
+        modelledAmount: 14000,
+        existingBill: null,
+      },
+    ],
+  };
+  const healedSummary = computeTaxesKpiSummary({
+    fyConfigs: [{ id: "fy1", label: "FY1", fyStartYm: "2025-07", monthCols: [{ year: 2025, monthIdx: 6, label: "Jul 25" }, { year: 2026, monthIdx: 5, label: "Jun 26" }] }],
+    taxBills: legacyTaxBills,
+    todayYm: "2026-12",
+  });
+  assert.equal(healedSummary.nextCorpTaxPayment.periodLabel, "FY26 (Jul 25 – Jun 26)");
+  const healedSchedule = buildHmrcPaymentSchedule({ taxBills: legacyTaxBills, todayYm: "2026-12" });
+  assert.equal(healedSchedule[0].periodLabel, "FY26 (Jul 25 – Jun 26)");
+  const healedAdequacy = computeTaxPotAdequacySummary({
+    taxSchedule: legacyTaxBills,
+    asOfYm: "2025-11",
+    taxReserveCash: 10000,
+    hasTaxReserveAccount: true,
+  });
+  assert.equal(healedAdequacy.accruedItems[0].periodLabel, "FY25 (Jul 24 – Jun 25)");
+  assert.equal(healedAdequacy.accruedItems[1].periodLabel, "FY26 (Jul 25 – Jun 26)");
+
+  // 4. buildDepreciationFyList emits calendar FY labels
+  const depFys = buildDepreciationFyList("1-Jul-2025", { fyCount: 3 });
+  assert.deepEqual(depFys.map((f) => f.fyLabel), ["FY26", "FY27", "FY28"]);
+
+  // 5. Static source checks on fixed user-facing copy
+  assert.equal(readRel("components/setup/CreateBudgetModal.jsx").includes("FY1 total"), false);
+  assert.equal(readRel("components/setup/CreateBudgetModal.jsx").includes("FY1 Revenue"), false);
+  assert.equal(readRel("components/setup/InitialTaxPaymentsModal.jsx").includes('"(FY1)"'), false);
+  assert.equal(readRel("components/setup/InitialTaxPaymentsModal.jsx").includes('"(Year 0)"'), false);
+  assert.equal(readRel("components/OnboardingChecklistView.jsx").includes("FY1 budget saved."), false);
+  assert.equal(readRel("components/ClientSettingsView.jsx").includes("non-April FY1"), false);
+  assert.equal(readRel("components/CrossCheckView.jsx").includes("pre-FY1 historical jobs"), false);
+  assert.equal(readRel("services/taxSetupService.js").includes('"FY1 VAT forecast"'), false);
 });

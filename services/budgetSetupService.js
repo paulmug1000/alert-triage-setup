@@ -31,6 +31,7 @@ import { logPmaActivity } from "./pmaLogger.js";
 import { sanitizeFormulaInput, stripSheetTextEscape } from "./userPermissions.js";
 import { toSheetDateFormat } from "../utils/helpers.js";
 import { isSystemManagedCommissionExpenseLabel } from "../utils/outgoingFyVisibilityHelpers.js";
+import { deriveCalendarFyLabelFromMonths } from "../utils/fyLabelHelper.js";
 import {
   computeBudgetEmployeeCostPm,
   parseStarterPlDate,
@@ -949,11 +950,12 @@ export async function saveBudgetSetupData({
       }
     }
     await invalidatePmaClientCache(cleanClientId, cleanMasterId, ["budget", "performance", "dashboard", "views", "all"]).catch(() => {});
+    const createdFyLabel = deriveCalendarFyLabelFromMonths(fy1Months, "Opening FY");
     await logPmaActivity(null, {
       clientName: resolvedClientName,
       category: "SETUP",
       action: "BUDGET_CREATED",
-      summary: `Created FY1 Budget (${salWrittenCount} salary row(s), ${conWrittenCount} contractor(s), ${expWrittenCount} expense line(s), Making up CoS ${round2(makingUpCosPct)}%)`,
+      summary: `Created ${createdFyLabel} budget (${salWrittenCount} salary row(s), ${conWrittenCount} contractor(s), ${expWrittenCount} expense line(s), Making up CoS ${round2(makingUpCosPct)}%)`,
       details: { makingUpCosPct },
     }).catch(() => {});
 
@@ -1118,11 +1120,12 @@ export async function saveBudgetSetupData({
   }
   await invalidatePmaClientCache(cleanClientId, cleanMasterId, ["budget", "performance", "dashboard", "views", "all"]).catch(() => {});
 
+  const createdFyLabel = deriveCalendarFyLabelFromMonths(fy1Months, "Opening FY");
   await logPmaActivity(sheets, {
     clientName: clientName || "",
     category: "SETUP",
     action: "BUDGET_CREATED",
-    summary: `Created FY1 Budget (${finalSal.length} salary row(s), ${finalCons.length} contractor(s), ${finalExps.length} expense line(s), Making up CoS ${round2(makingUpCosPct)}%)`,
+    summary: `Created ${createdFyLabel} budget (${finalSal.length} salary row(s), ${finalCons.length} contractor(s), ${finalExps.length} expense line(s), Making up CoS ${round2(makingUpCosPct)}%)`,
     details: { makingUpCosPct },
   }).catch(() => {});
 

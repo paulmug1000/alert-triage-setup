@@ -1,3 +1,5 @@
+import { resolveCalendarFyLabel } from "./fyLabelHelper.js";
+
 const MONTH_INDEX_BY_SHORT = Object.freeze({
   jan: 0,
   feb: 1,
@@ -161,7 +163,7 @@ export function groupMonthsByFy(months = [], fyConfigs = []) {
       : mapped && Number.isInteger(mapped.fyIndex)
         ? mapped.fyIndex
         : fallbackFyIdx;
-    const label =
+    const rawLabel =
       (m?.fyLabel && String(m.fyLabel).trim()) ||
       (mapped?.label && String(mapped.label).trim()) ||
       (fyConfigs?.[fyIndex]?.label && String(fyConfigs[fyIndex].label).trim()) ||
@@ -170,7 +172,7 @@ export function groupMonthsByFy(months = [], fyConfigs = []) {
     if (!groupMap.has(fyIndex)) {
       groupMap.set(fyIndex, {
         fyIndex,
-        label,
+        label: rawLabel,
         monthIndices: [],
         months: [],
         actualMonthIndices: [],
@@ -199,6 +201,11 @@ export function groupMonthsByFy(months = [], fyConfigs = []) {
       }
       return {
         ...g,
+        label: resolveCalendarFyLabel({
+          rawHeader: g.label,
+          months: g.months,
+          fallback: g.label,
+        }),
         quarters,
       };
     });

@@ -20,6 +20,7 @@
 
 import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin } from "../supabaseClient.js";
+import { deriveCalendarFyLabelFromEndYm } from "../../utils/fyLabelHelper.js";
 import {
   resolveSupabaseSheetContext,
   isVirtualSupabaseSheetId,
@@ -172,7 +173,7 @@ function summarizeFyLabels_(fyCalendar) {
     labels.push({
       fyIndex: fy,
       fyNumber: fy + 1,
-      label: `FY${fy + 1}`,
+      label: deriveCalendarFyLabelFromEndYm(last.ym, `FY${fy + 1}`),
       startYm: first.ym,
       endYm: last.ym,
       rangeLabel: `${first.label} - ${last.label}`,

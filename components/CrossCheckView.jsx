@@ -1768,7 +1768,7 @@ export default function CrossCheckView({
                 </h2>
                 <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
                   Audited {completedAudit.checkedCount} completed confirmed jobs where delivery ended on or before {clientData?.latestClosedYm || "latest closed month"}
-                  {(completedAudit.excludedPreHorizonCount || 0) > 0 && ` · Excluded ${completedAudit.excludedPreHorizonCount} pre-FY1 historical jobs`}
+                  {(completedAudit.excludedPreHorizonCount || 0) > 0 && ` · Excluded ${completedAudit.excludedPreHorizonCount} pre-horizon historical jobs`}
                   {(completedAudit.awaitingInvoiceCount || 0) > 0 && ` · ${completedAudit.awaitingInvoiceCount} awaiting invoice`}.
                 </div>
               </div>

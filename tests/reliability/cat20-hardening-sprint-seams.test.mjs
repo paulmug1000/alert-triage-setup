@@ -804,12 +804,19 @@ test("Cat20.6: All 8 non-job PMA editor views wire FormulaOverrideConfirmModal, 
   ];
   const adminOnlyViews = ["EditableSheetEditor.jsx", "ToolsView.jsx"];
 
+  const readEditorSource = (file) =>
+    file === "BudgetView.jsx"
+      ? ["BudgetView.jsx", "budget/BudgetLowerSectionsAndModals.jsx", "budget/BudgetEditableCells.jsx"]
+          .map((r) => fs.readFileSync(path.join(viewsDir, r), "utf8"))
+          .join("\n")
+      : fs.readFileSync(path.join(viewsDir, file), "utf8");
+
   for (const file of [...broadenedAdminViews, ...adminOnlyViews]) {
-    const src = fs.readFileSync(path.join(viewsDir, file), "utf8");
+    const src = readEditorSource(file);
     const modalTag = file === "portal/PortalNBToFindView.jsx" ? "<NBFormulaOverrideModal" : "<FormulaOverrideConfirmModal";
     const expectedImport = file === "portal/PortalNBToFindView.jsx"
       ? "NBFormulaOverrideModal"
-      : file.includes("/")
+      : file.includes("/") || file === "BudgetView.jsx"
         ? "import FormulaOverrideConfirmModal from \"../FormulaOverrideConfirmModal\""
         : "import FormulaOverrideConfirmModal from \"./FormulaOverrideConfirmModal\"";
     assert.ok(
@@ -831,7 +838,7 @@ test("Cat20.6: All 8 non-job PMA editor views wire FormulaOverrideConfirmModal, 
   }
 
   for (const file of broadenedAdminViews) {
-    const src = fs.readFileSync(path.join(viewsDir, file), "utf8");
+    const src = readEditorSource(file);
     assert.ok(
       src.includes("isAdmin={isSysAdmin}") || src.includes("isSysAdmin={isSysAdmin}"),
       `${file} gates override modal spreadsheet details behind isSysAdmin (Rule 13)`

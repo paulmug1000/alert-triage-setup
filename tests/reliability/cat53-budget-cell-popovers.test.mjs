@@ -414,8 +414,8 @@ test("Cat53.4: Security, cache version, and UI contracts for Pulse & PMA Budget 
   const skelIdx = portalBudgetSrc.indexOf("return <BudgetSkeleton />;");
   assert.ok(emptyIdx !== -1 && skelIdx !== -1 && emptyIdx < skelIdx);
 
-  const pmaBudgetSrc = readRel("components/BudgetView.jsx");
-  assert.match(pmaBudgetSrc, /import DeepDivePopover from "\.\/portal\/DeepDivePopover"/);
+  const pmaBudgetSrc = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
+  assert.match(pmaBudgetSrc, /import DeepDivePopover from "\.\.?\/portal\/DeepDivePopover"/);
   assert.match(pmaBudgetSrc, /buildBudgetDeepDiveData/);
   const pmaDdMatches = [...pmaBudgetSrc.matchAll(/addDataRow\([^;]+?"(staffDel|expDel|staffNonDel|expNonDel)"/g)].map(
     (m) => m[1]

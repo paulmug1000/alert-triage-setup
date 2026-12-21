@@ -384,7 +384,7 @@ test("Cat148.4: Unified Batch 2 & 3 UI & PMA wrappers enforce role gating, hide 
     "PortalOutgoingsView must wire unified UnassignedItemsModal, UnassignedAssignButton, Making up CoS admin controls, and 3-way contractor placeholder modal"
   );
 
-  const portalJobs = readRel("components/portal/PortalJobsView.jsx");
+  const portalJobs = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.ok(
     portalJobs.includes("{!isReadOnly && canManageAdvanced && hasAccounting && editingJob.type === \"Confirmed\""),
     "PortalJobsView must gate accounting Assign invoice / Assign direct cost buttons to canManageAdvanced"

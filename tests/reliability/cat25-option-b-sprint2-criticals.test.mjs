@@ -190,7 +190,7 @@ test("FE-P-C3: InvoicesNewJobModal and PortalJobsView use secured /api/portal/cr
   assert.match(invModalSrc, /sanitizeSpreadsheetTerms/);
   assert.match(invModalSrc, /!auth\.user\?\.isReadOnly && \(auth\.user\?\.isAdmin/);
 
-  const jobsViewSrc = readRel("components/portal/PortalJobsView.jsx");
+  const jobsViewSrc = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.match(jobsViewSrc, /surface="portal"/);
   assert.match(jobsViewSrc, /setEditingJob\(\(prev\) => \(prev \? \{ \.\.\.prev, invoices: previousInvoices \} : prev\)\)/);
 
@@ -232,6 +232,6 @@ test("FE-P-C4 + FE-M-C1 + FE-M-C2: Portal budget empty state, StarterPlModal wiz
   assert.match(wizardMatch[1], /num:\s*2/);
   assert.match(wizardMatch[1], /num:\s*5/);
 
-  const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");
+  const portalJobsSrc = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.match(portalJobsSrc, /<InvoiceCostMonthControl[\s\S]*?onChange=/);
 });

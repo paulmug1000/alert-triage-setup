@@ -410,7 +410,7 @@ test("Cat123.3: Expansion trees and node cell popovers preserve jobTarget on lea
 
 test("Cat123.4: Portal modal host wiring, Scenarios/Budget opt-out, View in jobs link, and UI hygiene", () => {
   const portalIdx = readRel("pages/portal/index.jsx");
-  const portalJobs = readRel("components/portal/PortalJobsView.jsx");
+  const portalJobs = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   const scenariosSrc = readRel("components/portal/ScenariosView.jsx");
   const budgetSrc = readRel("components/portal/BudgetView.jsx");
   const popoverSrc = readRel("components/portal/DeepDivePopover.jsx");

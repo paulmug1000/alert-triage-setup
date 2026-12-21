@@ -356,9 +356,9 @@ test("Cat45-5: Security, test anchors, and UI invariants on pages/api/pma/budget
   assert.ok(apiSrc.includes("sanitizeSpreadsheetTerms"), "API must sanitize non-admin errors");
   assert.ok(apiSrc.includes("add_salary_employee") && apiSrc.includes("delete_salary_employee") && apiSrc.includes("add_contractor"));
 
-  const viewSrc = readRel("components/BudgetView.jsx");
+  const viewSrc = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   // Existing test anchors preserved
-  assert.ok(viewSrc.includes('import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal"'));
+  assert.ok(viewSrc.includes('import FormulaOverrideConfirmModal from "../FormulaOverrideConfirmModal"'));
   assert.ok(viewSrc.includes("requiresFormulaOverride"));
   assert.ok(viewSrc.includes("confirmFormulaOverride: true"));
   assert.ok(viewSrc.includes("isAdmin={isSysAdmin}"));
@@ -923,7 +923,7 @@ test("Cat45-9: saveBudgetBatch preserves numeric drag-fill values on expense row
     apiSrc.includes('action === "reorder_expense_rows"') && apiSrc.includes("orderedSheetRows.length > 103"),
     "budget.js API must support bounded reorder_expense_rows action"
   );
-  const uiSrc = readRel("components/BudgetView.jsx");
+  const uiSrc = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   assert.ok(
     uiSrc.includes("budget-exp-grip-") &&
       uiSrc.includes('action: "reorder_expense_rows"') &&

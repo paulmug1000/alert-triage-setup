@@ -297,7 +297,7 @@ test("Phase 8: Budget spreadsheet parser & row clearing patch keep fixed sheet_r
   assert.match(budgetModalSrc, /\buseModalEscape\s*\(/);
 
   // BudgetView removes Cost/mth column, formats Del % as %, and narrows Name column by 10%
-  const budgetViewSrc = fs.readFileSync(path.join(ROOT, "components/BudgetView.jsx"), "utf8");
+  const budgetViewSrc = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   assert.equal(budgetViewSrc.includes("<span>Cost/mth</span>"), false);
   assert.ok(
     budgetViewSrc.includes("colSpan={isAdmin ? (isSalaryParityFy ? 22 : 20) : (isSalaryParityFy ? 20 : 18)}")
@@ -358,7 +358,7 @@ test("Nuanced iPhone auto-zoom guard and PMA Jobs date/likelihood layout hardeni
 });
 
 test("Budget month-header Copy from expenses option and single-month targetMonthIndices safety", async () => {
-  const budgetViewSrc = fs.readFileSync(path.join(ROOT, "components/BudgetView.jsx"), "utf8");
+  const budgetViewSrc = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   assert.ok(budgetViewSrc.includes("Copy from expenses ({expColMenu.label})"));
   assert.ok(budgetViewSrc.includes("targetMonthIdx={pullCurrentExpensesTarget?.monthIdx ?? null}"));
 
@@ -702,7 +702,7 @@ test("Ready-mode cell navigation & commit-without-auto-edit across Pulse & PMA g
   assert.ok(portalSalSrc.includes('<PortalOutgoingsView'));
   assert.ok(portalSalSrc.includes('category="dividends"'));
 
-  const budSrc = fs.readFileSync(path.join(ROOT, "components/BudgetView.jsx"), "utf8");
+  const budSrc = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   assert.ok(budSrc.includes("editableOpts?.selectAllOnFocus !== false"));
 
   const sheetEdSrc = fs.readFileSync(path.join(ROOT, "components/EditableSheetEditor.jsx"), "utf8");

@@ -12,7 +12,7 @@ const { computeNbToFindKpis } = require(path.join(ROOT, "utils/portalKeyDataKpis
 const { assembleUnifiedPortalDirectCosts } = require(path.join(ROOT, "utils/portalDirectCostsHelpers.js"));
 
 test("Cat150.1: Split retainer card aligns inputs and Confirmed Fixed Retainers allow editing invoicing frequency when uninvoiced", () => {
-  const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");
+  const portalJobsSrc = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.ok(
     portalJobsSrc.includes('gridTemplateColumns: "1fr 1fr", gap: "8px", alignItems: "end"'),
     "Split retainer inline card must align grid inputs on bottom edge"
@@ -37,7 +37,7 @@ test("Cat150.2: PMA nav=jobs syncs type and mode params with canonical /pma pref
   assert.ok(jobsViewSrc.includes("initialType={initialType}"));
   assert.ok(jobsViewSrc.includes("initialMode={initialMode}"));
 
-  const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");
+  const portalJobsSrc = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.ok(portalJobsSrc.includes('initialType = ""') && portalJobsSrc.includes('initialMode = ""'));
   assert.ok(portalJobsSrc.includes("type: jobTypeFilter"));
 

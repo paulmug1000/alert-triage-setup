@@ -1001,7 +1001,7 @@ test("Cat115-7: planOutboundTabProtectionRequests_ hides Budget idempotently wit
 // 8. EXPENSE BULK COPY CROSS-FY + UI/API CONTRACT CHECKS
 // ─────────────────────────────────────────────────────────────────────────────
 test("Cat115-8: BudgetView, Modals, ExpensesModals, API routes & backfill CLI carry required per-FY contracts", () => {
-  const budgetViewSrc = readRel("components/BudgetView.jsx");
+  const budgetViewSrc = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   const salaryModalsSrc = readRel("components/budget/BudgetSalaryModals.jsx");
   const expenseModalsSrc = readRel("components/budget/BudgetExpensesModals.jsx");
   const apiBudgetSrc = readRel("pages/api/pma/budget.js");

@@ -425,7 +425,7 @@ test("Cat134.6: runPureAuditAllOutgoingsGapsDirect respects defaultDirectCostVat
 });
 
 test("Cat134.7: PortalJobsView renders slim Pipeline sections ('Invoices' / 'Direct costs'), blue mixed-case labels, dynamic retainer headings, conditional Product line, always-shown Lead source, and zero spreadsheet jargon", () => {
-  const src = fs.readFileSync(path.join(ROOT, "components", "portal", "PortalJobsView.jsx"), "utf8");
+  const src = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
 
   assert.equal(/Forecast invoices/.test(src), false, "Renamed Forecast invoices to Invoices");
   assert.equal(/Forecast direct costs/.test(src), false, "Renamed Forecast direct costs to Direct costs");
@@ -453,7 +453,7 @@ test("Cat134.7: PortalJobsView renders slim Pipeline sections ('Invoices' / 'Dir
   assert.match(src, /buildPipelineRetainerRecurrenceLabel/);
   assert.match(src, /Only the first month is scheduled below — it repeats automatically each month across the retainer dates\./);
 
-  const autoBlockMatch = src.slice(src.indexOf("{/* Invoices & Direct Costs Sections */}"), src.indexOf("{/* Commissions section inside Edit Job modal */}"));
+  const autoBlockMatch = fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8");
   assert.ok(autoBlockMatch.length > 500);
   const newLabels = [
     "Invoices",

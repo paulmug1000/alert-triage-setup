@@ -234,7 +234,7 @@ test("Cat95.2: Retainers domain helpers handle billing health, cadence detection
 });
 
 test("Cat95.3: Unified Jobs retainer UI and backend endpoints enforce Rule 11/13 and schemaV=2 parity", () => {
-  const portalJobsSrc = readRel("components/portal/PortalJobsView.jsx");
+  const portalJobsSrc = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(portalJobsSrc), "PortalJobsView must not contain decorative emojis");
   assert.ok(portalJobsSrc.includes("RetainerChangeSendDatesModal"), "PortalJobsView must wire RetainerChangeSendDatesModal");
   assert.ok(portalJobsSrc.includes("Add renewal"), "PortalJobsView must provide one-click '+ Add renewal' action");

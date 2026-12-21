@@ -316,6 +316,9 @@ test("Cat110.7: All Modal and Drawer components (except pure wrappers/host) use 
     "SalariesBreakdownDrawer.jsx",
     "TaxTransferBreakdownDrawer.jsx",
     "AlertUnassignedModalHost.jsx",
+    "BudgetLowerSectionsAndModals.jsx",
+    "PortalJobEditModal.jsx",
+    "PortalJobModalItemsSection.jsx",
   ]);
   const componentsDir = path.join(ROOT, "components");
   const modalFiles = collectFiles(

@@ -388,9 +388,9 @@ test("Cat88.5: static security, onboarding, Bridge, and Rule 11/13 contracts", (
   const nbView = read("components/portal/PortalNBToFindView.jsx");
   assert.match(nbView, /\.\.\.\(newBudget !== undefined \? \{ useBudgetForIncomeTargets: newBudget \} : \{\}\)/);
 
-  const budgetView = read("components/BudgetView.jsx");
+  const budgetView = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   const startIdx = budgetView.indexOf('data-testid="budget-targets-section"');
-  const endIdx = budgetView.indexOf("SPREAD MODAL", startIdx);
+  const endIdx = budgetView.indexOf("<style jsx>", startIdx);
   assert.ok(startIdx > 0 && endIdx > startIdx, "Targets section should exist before Spread modal");
   const targetsJsx = budgetView.slice(startIdx, endIdx);
   for (const forbidden of ["sheet", "tab", "cell", "Row 88", "NBtoFind", "Dashboard"]) {

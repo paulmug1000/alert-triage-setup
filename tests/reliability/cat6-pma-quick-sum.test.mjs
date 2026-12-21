@@ -274,7 +274,12 @@ test("Quick-Sum is mounted strictly in PMA (not Pulse Portal) and core grids + i
     "components/Year0EditView.jsx",
     "components/CashflowReconTab.jsx",
   ]) {
-    const src = fs.readFileSync(path.join(ROOT, coreGridRel), "utf8");
+    const src =
+      coreGridRel === "components/BudgetView.jsx"
+        ? ["components/BudgetView.jsx", "components/budget/BudgetLowerSectionsAndModals.jsx", "components/budget/BudgetEditableCells.jsx"]
+            .map((r) => fs.readFileSync(path.join(ROOT, r), "utf8"))
+            .join("\n")
+        : fs.readFileSync(path.join(ROOT, coreGridRel), "utf8");
     assert.equal(src.includes("data-sum-value"), true, `${coreGridRel} must expose data-sum-value`);
   }
 
@@ -290,7 +295,12 @@ test("Quick-Sum is mounted strictly in PMA (not Pulse Portal) and core grids + i
     "components/BudgetView.jsx",
     "components/portal/PortalNBToFindView.jsx",
   ]) {
-    const src = fs.readFileSync(path.join(ROOT, ignoreRel), "utf8");
+    const src =
+      ignoreRel === "components/BudgetView.jsx"
+        ? ["components/BudgetView.jsx", "components/budget/BudgetLowerSectionsAndModals.jsx", "components/budget/BudgetEditableCells.jsx"]
+            .map((r) => fs.readFileSync(path.join(ROOT, r), "utf8"))
+            .join("\n")
+        : fs.readFileSync(path.join(ROOT, ignoreRel), "utf8");
     assert.equal(src.includes("data-pma-sum-ignore"), true, `${ignoreRel} must expose data-pma-sum-ignore`);
   }
 });

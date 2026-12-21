@@ -205,7 +205,7 @@ test("Cat47.5: Shared modals support dual clientId/pulseClientId props and Porta
   const excelModal = readRel("components/integrations/ExcelLinkModal.jsx");
   assert.match(excelModal, /pulseClientId/, "ExcelLinkModal must accept pulseClientId to avoid Azure clientId collision");
 
-  const jobsPortal = readRel("components/portal/PortalJobsView.jsx");
+  const jobsPortal = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.match(jobsPortal, /const isPersistedEditingJob = Boolean\(editingJob\?\.jobUuid \|\| editingJob\?\.rowNumber\);/);
   assert.match(jobsPortal, /onClick=\{\(\) => isPersistedEditingJob && setAssignModalType\("invoice"\)\}/);
   assert.match(jobsPortal, /onClick=\{\(\) => isPersistedEditingJob && setAssignModalType\("directCost"\)\}/);

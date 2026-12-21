@@ -448,7 +448,7 @@ test("Cat130-6: Static UI contracts verify collapsed-by-default toggle across al
     assert.match(src, /const \[showBelowOpProfit,\s*setShowBelowOpProfit\]\s*=\s*useState\(false\)/, `${rel} must collapse Below operating profit by default`);
   }
 
-  const pmaBudSrc = fs.readFileSync(path.join(PMS_ROOT, "components/BudgetView.jsx"), "utf8");
+  const pmaBudSrc = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   assert.ok(pmaBudSrc.includes("BudgetNonOperatingSection"), "PMA BudgetView must wire BudgetNonOperatingSection");
 
   const vatSrc = fs.readFileSync(path.join(PMS_ROOT, "components/VATView.jsx"), "utf8");

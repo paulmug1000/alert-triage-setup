@@ -368,7 +368,7 @@ test("Cat113-7: UI surfaces & Portal API implement required controls without Rul
   const salMatrixSrc = readRel("components/salaries/SalariesMonthlyMatrix.jsx");
   const portalSalSrc = readRel("components/portal/PortalSalariesView.jsx");
   const portalBudSrc = readRel("components/portal/BudgetView.jsx");
-  const pmaBudSrc = readRel("components/BudgetView.jsx");
+  const pmaBudSrc = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   const modalsSrc = readRel("components/budget/BudgetSalaryModals.jsx");
   const portalSalApiSrc = readRel("pages/api/portal/salaries.js");
 

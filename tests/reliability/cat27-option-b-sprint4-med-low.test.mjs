@@ -126,7 +126,7 @@ test("API2-M2..M5 & API2-L1: Wave 2 setup & integrations contracts hold", () => 
 });
 
 test("FE-P-M1..M6 & FE-P-L2: Wave 3 Pulse Portal contracts hold", () => {
-  const jobsPortal = readRel("components/portal/PortalJobsView.jsx");
+  const jobsPortal = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.doesNotMatch(jobsPortal, /\(slot /);
   assert.match(jobsPortal, /\(invoice /);
 
@@ -172,7 +172,7 @@ test("FE-W-M1..M6 & FE-W-L1..L3: Wave 4 PMA Core Views & Hooks contracts hold", 
   assert.ok(roGuards >= 9, `Expected >=9 isReadOnly guards in CashflowWorkbenchView, got ${roGuards}`);
 
   const jobs = readRel("components/JobsView.jsx");
-  const portalJobs = readRel("components/portal/PortalJobsView.jsx");
+  const portalJobs = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.match(jobs, /isReadOnly=\{Boolean\(auth\?\.user\?\.isReadOnly\)\}/);
   assert.match(portalJobs, /setExtLinkModalTarget\(\{[\s\S]*?rowNum/);
   assert.match(portalJobs, /const isReadOnly = Boolean\(isReadOnlyProp \|\| user\?\.isReadOnly\);/);
@@ -180,7 +180,7 @@ test("FE-W-M1..M6 & FE-W-L1..L3: Wave 4 PMA Core Views & Hooks contracts hold", 
   const pmaJobHost = readRel("components/jobs/PmaJobModalHost.jsx");
   assert.match(pmaJobHost, /isReadOnly=\{isReadOnly\}/);
 
-  assert.match(readRel("components/BudgetView.jsx"), /invalidateCachedClientData\(targetKey,\s*"budget"\)/);
+  assert.match((fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8")), /invalidateCachedClientData\(targetKey,\s*"budget"\)/);
   assert.match(readRel("components/OutgoingsView.jsx"), /invalidateCachedClientData\?\.\(activeCid,\s*\["portal_key_data",\s*"portal_direct_costs"\]\)/);
   assert.match(readRel("components/CashEditView.jsx"), /invalidateCachedClientData\(targetCleanId,\s*"cash"\)/);
   assert.doesNotMatch(readRel("components/CashEditView.jsx"), /£0/);

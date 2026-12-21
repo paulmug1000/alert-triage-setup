@@ -131,7 +131,7 @@ test("Cat149.4: Variable retainer display rate helper resolves current-month ove
 });
 
 test("Cat149.5: PortalJobsView enforces Stage 7B forbidden-token ban and exposes unified retainer controls", () => {
-  const src = readRel("components/portal/PortalJobsView.jsx");
+  const src = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.equal(
     /\b(parentRowNum|sheetRow|rowIndex|colLetter|colIndex|clientSheetId|masterSheetId|reconSheetId)\b/.test(src),
     false,

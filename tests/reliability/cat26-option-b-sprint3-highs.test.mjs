@@ -209,7 +209,7 @@ test("FE-P-H2, FE-P-H4, FE-P-H5: ContractorExpenseModal locks, PortalJobsView ro
   assert.ok(modal.includes("parseMoney(amount, thousandsSeparator)"));
   assert.ok(!modal.includes('parseFloat(String(amount).replace(/[£$€'));
 
-  const jobsView = readRel("components/portal/PortalJobsView.jsx");
+  const jobsView = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.ok(jobsView.includes("removeRes.ok || !removeData?.success"), "Second save-job status verified before closing");
   assert.ok(!jobsView.includes("parseFloat(stripCurrency("), "All parseFloat(stripCurrency) calls replaced by parseMoney");
   assert.ok(!jobsView.includes("${currencySymbol}{formatSummaryNum"), "Broken template interpolation fixed");
@@ -217,7 +217,7 @@ test("FE-P-H2, FE-P-H4, FE-P-H5: ContractorExpenseModal locks, PortalJobsView ro
 
 test("FE-W-H1..H5: JobsView move check, retry-loop guards, recon error card, OutgoingsView rollback, sticky client resolution", () => {
   const jobsView = readRel("components/JobsView.jsx");
-  const portalJobsView = readRel("components/portal/PortalJobsView.jsx");
+  const portalJobsView = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.ok(jobsView.includes("<PortalJobsView"), "JobsView embeds unified PortalJobsView");
   assert.ok(portalJobsView.includes("!moveRes.ok || !moveData?.success"), "handleMoveInvoicesThenDelete / remove invoice aborts on failed move");
   assert.ok(jobsView.includes('typeof initialClient === "string"'));
@@ -270,7 +270,7 @@ test("FE-W-H6 & FE-W-H7: Request-sequence guards across workspaces & enforced is
   assert.ok(cashEdit.includes("const readOnly = !isAdmin"), "CashEditView passes readOnly = !isAdmin to CashRow and CellNoteModal");
   assert.ok(cashEdit.includes("if (!isAdmin) return"), "CashEditView enforces !isAdmin in key/double-click/drag/commit handlers");
 
-  const budEdit = readRel("components/BudgetView.jsx");
+  const budEdit = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   assert.ok(budEdit.includes("if (!isAdmin) return null;"), "BudgetView gates getEditableOpts by isAdmin");
   assert.ok(budEdit.includes("{isAdmin && r.isEditable &&"), "BudgetView gates Spread button & Editable badge by isAdmin");
   assert.ok(budEdit.includes("isAdmin && isEditingCosTarget"), "BudgetView gates CoS target editor by isAdmin");

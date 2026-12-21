@@ -2137,6 +2137,21 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     });
   }
 
+  // Phase 12 Stage 6: Bank recon & cashflow recon integrity + telemetry
+  let phase12Stage6Issues = [];
+  let stage6ReconSummary = null;
+  try {
+    const s6Audit = await auditPhase12Stage6ReconIntegrity({ supabase: client });
+    phase12Stage6Issues = Array.isArray(s6Audit?.issues) ? s6Audit.issues : [];
+    stage6ReconSummary = s6Audit?.summary || null;
+  } catch (p12s6Err) {
+    telemetryErrors.push({
+      clientName: "ALL",
+      check: "phase12_stage6_recon_integrity",
+      error: String(p12s6Err?.message || p12s6Err).slice(0, 200),
+    });
+  }
+
   const nextValue = {
     checkedAt: new Date().toISOString(),
     clientsEvaluated: activeClients.length,
@@ -2160,6 +2175,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     stage4InputsBudgetSummary,
     phase12Stage5Issues,
     stage5MasterAutomatorsSummary,
+    phase12Stage6Issues,
+    stage6ReconSummary,
     stuckRepackClients,
     telemetryErrors,
   };
@@ -3374,6 +3391,38 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
     });
   }
 
+  // 25. Phase 12 Stage 6 bank recon & cashflow recon integrity
+  const p12s6Issues = (
+    Array.isArray(integrityTelemetry?.phase12Stage6Issues)
+      ? integrityTelemetry.phase12Stage6Issues
+      : []
+  ).filter((p) => p?.clientName && !isTestWatchdogClient_(p.clientName));
+  if (p12s6Issues.length > 0) {
+    issues.push({
+      id: "phase12_stage6_recon_integrity",
+      severity: "critical",
+      immediateEmail: true,
+      needsEmail: true,
+      title: "Bank reconciliation or P&L adjustments integrity mismatch",
+      detail: p12s6Issues
+        .slice(0, 5)
+        .map((p) => {
+          const parts = [];
+          if (Number(p.orphanReconItemFkCount) > 0) {
+            parts.push(`orphanReconItem=${p.orphanReconItemFkCount}`);
+          }
+          if (Number(p.invalidReconItemTypeCount) > 0) {
+            parts.push(`invalidType=${p.invalidReconItemTypeCount}`);
+          }
+          if (Number(p.driftedPlAdjustmentsPeriodsCount) > 0) {
+            parts.push(`plAdjDrift=${p.driftedPlAdjustmentsPeriodsCount}`);
+          }
+          return `${p.clientName}: ${parts.join(", ")}`;
+        })
+        .join("; "),
+    });
+  }
+
   const summary = {
     healthy: issues.length === 0,
     checkedAt: new Date(now).toISOString(),
@@ -3385,6 +3434,7 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
     phase9BurnInCheckedAt: burnInTelemetry?.checkedAt || null,
     stage4InputsBudgetSummary: integrityTelemetry?.stage4InputsBudgetSummary || null,
     stage5MasterAutomatorsSummary: integrityTelemetry?.stage5MasterAutomatorsSummary || null,
+    stage6ReconSummary: integrityTelemetry?.stage6ReconSummary || null,
     api500Count: api500Issue ? api500Issue.totalCount : 0,
     api500LatestAt: api500Issue ? api500Issue.latestAt : null,
     globalControls,
@@ -4062,6 +4112,213 @@ export async function auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase 
       overflowJobsCompClientsCount: overflowJobClients.size,
       quarantinedPlCategoriesCount,
       overflowQuarantinedPlCategoriesCount,
+    },
+  };
+}
+
+/**
+ * Phase 12 Stage 6: Read-only audit of bank reconciliation & cashflow recon integrity.
+ * Checks:
+ *   1. `bank_recon_items` with orphan `period_id` (missing from active `bank_recon_periods`)
+ *      or invalid `item_type` (outside `reconciled`, `unreconciled`, `non_cash`, `pl_add`).
+ *   2. Completed `bank_recon_periods` (`is_complete = true`) where non-zero `pl_adds_json`
+ *      category count mismatches `pulse_pl_adjustments` row count for `(client_id, month_key)`.
+ */
+export async function auditPhase12Stage6ReconIntegrity({ supabase = null } = {}) {
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) {
+    return {
+      ok: true,
+      issues: [],
+      results: [],
+      summary: {
+        checkedClientsCount: 0,
+        reconPeriodsCount: 0,
+        completedPeriodsCount: 0,
+        reconciledTxnsCount: 0,
+        unreconciledTxnsCount: 0,
+        overflowTxnPeriodsCount: 0,
+        orphanReconItemFkCount: 0,
+        invalidReconItemTypeCount: 0,
+        driftedPlAdjustmentsPeriodsCount: 0,
+      },
+    };
+  }
+
+  const fetchAll_ = async (table, cols) => {
+    const out = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await sb
+        .from(table)
+        .select(cols)
+        .order("id", { ascending: true })
+        .range(from, from + 999);
+      if (error) throw new Error(`${table} query failed: ${error.message}`);
+      if (!Array.isArray(data) || data.length === 0) break;
+      out.push(...data);
+      if (data.length < 1000) break;
+    }
+    return out;
+  };
+
+  const [clRes, periods, items, plAdjs] = await Promise.all([
+    sb.from("clients").select("id, client_name, status, metadata").order("client_name", { ascending: true }),
+    fetchAll_("bank_recon_periods", "id, client_id, month_key, is_complete, pl_adds_json"),
+    fetchAll_("bank_recon_items", "id, client_id, period_id, month_key, item_type"),
+    fetchAll_("pulse_pl_adjustments", "id, client_id, month_key, account_name, amount"),
+  ]);
+  if (clRes?.error) throw new Error(`clients query failed: ${clRes.error.message}`);
+  const activeClients = (clRes?.data || []).filter((c) => Boolean(c?.client_name) && isActiveClientRow(c));
+  const activeById = new Map(activeClients.map((c) => [c.id, c]));
+
+  const periodIdsByClient = new Map();
+  let reconPeriodsCount = 0;
+  let completedPeriodsCount = 0;
+  for (const p of periods) {
+    if (!p?.client_id || !activeById.has(p.client_id)) continue;
+    reconPeriodsCount++;
+    if (p.is_complete) completedPeriodsCount++;
+    if (!periodIdsByClient.has(p.client_id)) periodIdsByClient.set(p.client_id, new Set());
+    periodIdsByClient.get(p.client_id).add(p.id);
+  }
+
+  const issuesByClient = new Map();
+  const ensureIssueRec_ = (clientId) => {
+    const cl = activeById.get(clientId);
+    if (!cl) return null;
+    if (!issuesByClient.has(clientId)) {
+      issuesByClient.set(clientId, {
+        clientId,
+        clientName: cl.client_name,
+        orphanReconItemFkCount: 0,
+        invalidReconItemTypeCount: 0,
+        driftedPlAdjustmentsPeriodsCount: 0,
+      });
+    }
+    return issuesByClient.get(clientId);
+  };
+
+  const validItemTypes = new Set(["reconciled", "unreconciled", "non_cash", "pl_add"]);
+  const recCountsByPeriod = new Map();
+  const unrecCountsByPeriod = new Map();
+  let reconciledTxnsCount = 0;
+  let unreconciledTxnsCount = 0;
+  let orphanReconItemFkCount = 0;
+  let invalidReconItemTypeCount = 0;
+  for (const it of items) {
+    if (!it?.client_id || !activeById.has(it.client_id)) continue;
+    const validPeriodIds = periodIdsByClient.get(it.client_id);
+    if (it.period_id && (!validPeriodIds || !validPeriodIds.has(it.period_id))) {
+      orphanReconItemFkCount++;
+      const rec = ensureIssueRec_(it.client_id);
+      if (rec) rec.orphanReconItemFkCount++;
+    }
+    const iType = String(it.item_type || "");
+    if (!validItemTypes.has(iType)) {
+      invalidReconItemTypeCount++;
+      const rec = ensureIssueRec_(it.client_id);
+      if (rec) rec.invalidReconItemTypeCount++;
+    }
+    const pk = `${it.client_id}:${it.month_key}`;
+    if (iType === "reconciled") {
+      reconciledTxnsCount++;
+      recCountsByPeriod.set(pk, (recCountsByPeriod.get(pk) || 0) + 1);
+    } else if (iType === "unreconciled") {
+      unreconciledTxnsCount++;
+      unrecCountsByPeriod.set(pk, (unrecCountsByPeriod.get(pk) || 0) + 1);
+    }
+  }
+
+  let overflowTxnPeriodsCount = 0;
+  const allPeriodKeys = new Set([...recCountsByPeriod.keys(), ...unrecCountsByPeriod.keys()]);
+  for (const pk of allPeriodKeys) {
+    if ((recCountsByPeriod.get(pk) || 0) > 148 || (unrecCountsByPeriod.get(pk) || 0) > 57) {
+      overflowTxnPeriodsCount++;
+    }
+  }
+
+  const adjCountByPeriod = new Map();
+  for (const a of plAdjs) {
+    if (!a?.client_id || !activeById.has(a.client_id)) continue;
+    const acc = String(a.account_name || "").trim();
+    const amt = Number(a.amount) || 0;
+    if (!acc && amt === 0) continue;
+    const pk = `${a.client_id}:${a.month_key}`;
+    adjCountByPeriod.set(pk, (adjCountByPeriod.get(pk) || 0) + 1);
+  }
+
+  let driftedPlAdjustmentsPeriodsCount = 0;
+  for (const p of periods) {
+    if (!p?.client_id || !activeById.has(p.client_id) || !p.is_complete) continue;
+    const plJson = Array.isArray(p.pl_adds_json) ? p.pl_adds_json : [];
+    const expectedCount = plJson.filter((e) => {
+      const acc = String(e?.accountName || "").trim();
+      const rawAmt = e?.amount;
+      const amtNum = typeof rawAmt === "number" ? rawAmt : parseFloat(String(rawAmt || "").replace(/[£$€,\s]/g, "")) || 0;
+      return Boolean(acc || amtNum !== 0);
+    }).length;
+    const pk = `${p.client_id}:${p.month_key}`;
+    const actualCount = adjCountByPeriod.get(pk) || 0;
+    if (expectedCount !== actualCount) {
+      driftedPlAdjustmentsPeriodsCount++;
+      const rec = ensureIssueRec_(p.client_id);
+      if (rec) rec.driftedPlAdjustmentsPeriodsCount++;
+    }
+  }
+
+  const issues = [...issuesByClient.values()].filter(
+    (r) =>
+      r.orphanReconItemFkCount > 0 ||
+      r.invalidReconItemTypeCount > 0 ||
+      r.driftedPlAdjustmentsPeriodsCount > 0
+  );
+  const results = activeClients.map((c) => {
+    const rec = issuesByClient.get(c.id);
+    const diffs = [];
+    if (rec?.orphanReconItemFkCount > 0) {
+      diffs.push({
+        tab: "bank_recon_items",
+        cell: "period_id",
+        field: `orphan_fk (${rec.orphanReconItemFkCount})`,
+      });
+    }
+    if (rec?.invalidReconItemTypeCount > 0) {
+      diffs.push({
+        tab: "bank_recon_items",
+        cell: "item_type",
+        field: `invalid_enum (${rec.invalidReconItemTypeCount})`,
+      });
+    }
+    if (rec?.driftedPlAdjustmentsPeriodsCount > 0) {
+      diffs.push({
+        tab: "pulse_pl_adjustments",
+        cell: "pl_adds_json",
+        field: `count_drift (${rec.driftedPlAdjustmentsPeriodsCount})`,
+      });
+    }
+    return {
+      clientName: c.client_name,
+      matched: diffs.length === 0,
+      mismatchCount: diffs.length,
+      totalMismatchCount: diffs.length,
+      sampleMismatches: diffs,
+    };
+  });
+
+  return {
+    ok: issues.length === 0,
+    issues,
+    results,
+    summary: {
+      checkedClientsCount: activeClients.length,
+      reconPeriodsCount,
+      completedPeriodsCount,
+      reconciledTxnsCount,
+      unreconciledTxnsCount,
+      overflowTxnPeriodsCount,
+      orphanReconItemFkCount,
+      invalidReconItemTypeCount,
+      driftedPlAdjustmentsPeriodsCount,
     },
   };
 }

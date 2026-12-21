@@ -160,7 +160,18 @@ export async function syncBankAccountsToReconKeyInfoGrid(
     }
   }
 
-  await patchTenantReconMeta(clientId, { key_info_grid: grid }, { supabase, clientName });
+  const patchPayload = { key_info_grid: grid };
+  if (Array.isArray(cashDetails) || Array.isArray(nonCashDetails)) {
+    const prevMeta = reconMeta?.bank_accounts_meta && typeof reconMeta.bank_accounts_meta === "object"
+      ? reconMeta.bank_accounts_meta
+      : {};
+    patchPayload.bank_accounts_meta = {
+      cashDetails: Array.isArray(cashDetails) ? cashDetails : (Array.isArray(prevMeta.cashDetails) ? prevMeta.cashDetails : []),
+      nonCashDetails: Array.isArray(nonCashDetails) ? nonCashDetails : (Array.isArray(prevMeta.nonCashDetails) ? prevMeta.nonCashDetails : []),
+    };
+  }
+
+  await patchTenantReconMeta(clientId, patchPayload, { supabase, clientName });
 
   if (clientName) {
     invalidateClientRelationalReconCache(clientName);
@@ -697,14 +708,25 @@ export function computeReconLearningMapFromItems({
     if (!latestSet.has(str_(it.month_key))) continue;
     if (it.item_type && it.item_type !== "reconciled") continue;
     const rowIdx = Number(it.row_index) || 0;
-    if (rowIdx < 3 || rowIdx > 150) continue; // Matches A3:Q150 verbatim
+    if (rowIdx < 3) continue; // Phase 12 Stage 6: uncapped beyond row 150
 
     const r = Array.isArray(it.raw_row) ? it.raw_row : [];
-    const cat = String((r.length > 16 && r[16]) || it.category || "").trim();
+    const cat = String(
+      pickTypedOverRawValue({
+        typedVal: it.category,
+        rawVal: r.length > 16 ? r[16] : "",
+      }) || ""
+    ).trim();
     if (!cat || !VALID_RECON_CATEGORIES.includes(cat)) continue;
 
-    const outVal = r.length > 8 && r[8] !== "" && r[8] !== undefined ? parseFloat(r[8]) || 0 : Number(it.out_amount) || 0;
-    const inVal = r.length > 9 && r[9] !== "" && r[9] !== undefined ? parseFloat(r[9]) || 0 : Number(it.in_amount) || 0;
+    const rawOut = r.length > 8 && r[8] !== "" && r[8] !== undefined ? parseFloat(r[8]) || 0 : 0;
+    const rawIn = r.length > 9 && r[9] !== "" && r[9] !== undefined ? parseFloat(r[9]) || 0 : 0;
+    const outVal = it.out_amount !== undefined && it.out_amount !== null && Number(it.out_amount) !== 0
+      ? Number(it.out_amount)
+      : rawOut;
+    const inVal = it.in_amount !== undefined && it.in_amount !== null && Number(it.in_amount) !== 0
+      ? Number(it.in_amount)
+      : rawIn;
     if (outVal === 0 && inVal === 0) continue;
     if (outVal > 0 && inVal === 0 && cat === "Revenue") continue;
     if (
@@ -715,10 +737,12 @@ export function computeReconLearningMapFromItems({
       continue;
     }
 
-    const text =
-      r.length > 0
-        ? `${r[1] || ""} ${r[3] || ""} ${r[4] || ""} ${r[5] || ""} ${r[6] || ""}`
-        : `${it.txn_date || ""} ${it.payee || ""} ${it.particulars || ""} ${it.reference || ""}`;
+    const txnDateStr = pickTypedOverRawValue({ typedVal: it.txn_date, rawVal: r[1], isDateCol: true });
+    const payeeStr = pickTypedOverRawValue({ typedVal: it.payee, rawVal: r[3] });
+    const partStr = pickTypedOverRawValue({ typedVal: it.particulars, rawVal: r[4] });
+    const refExtraStr = r[5] || "";
+    const refStr = pickTypedOverRawValue({ typedVal: it.reference, rawVal: r[6] });
+    const text = `${txnDateStr || ""} ${payeeStr || ""} ${partStr || ""} ${refExtraStr} ${refStr || ""}`;
     const tokens = tokenizeText(text);
 
     for (const word of tokens) {
@@ -2774,7 +2798,268 @@ function parseNumericLocal_(val) {
 }
 
 /**
- * Direct SQL writer for `updateReconTransactionCategory`.
+ * Phase 12 Stage 6: Direct entity recomputation of `bank_recon_periods` summary
+ * (`actuals_summary`, `pl_adds_json`, `plAdjustmentRows`, `period_frame` cells for
+ * `U3:X17`, `CZ3:DA*`, `CR1`/`CR2`, `DA1`) and `cp_flag_value` on unreconciled items
+ * without reconstructing/re-parsing a full 105-column 2D sheet grid.
+ */
+export function recomputeReconPeriodSummaryFromItems_({
+  period,
+  items = [],
+  accountingPlatformOverride = null,
+  completionOverride = undefined,
+} = {}) {
+  const cleanMonthKey = str_(period?.month_key);
+  const isoMonth =
+    str_(period?.iso_month) ||
+    (/^\d{4}$/.test(cleanMonthKey) ? `20${cleanMonthKey.slice(0, 2)}-${cleanMonthKey.slice(2, 4)}` : "");
+  const frame =
+    period?.period_frame && typeof period.period_frame === "object"
+      ? structuredClone(period.period_frame)
+      : { hasDa1: false, headerRows: [[], []], sparseCells: [] };
+  const headerRows = Array.isArray(frame.headerRows)
+    ? frame.headerRows.map((r) => (Array.isArray(r) ? [...r] : []))
+    : [[], []];
+  while (headerRows.length < 2) headerRows.push([]);
+  const sparseMap = new Map();
+  for (const entry of Array.isArray(frame.sparseCells) ? frame.sparseCells : []) {
+    if (!Array.isArray(entry) || entry.length < 3) continue;
+    sparseMap.set(`${entry[0]}:${entry[1]}`, [entry[0], entry[1], entry[2]]);
+  }
+  const setSparse_ = (r0, c0, val) => {
+    if (r0 < 2) {
+      while (headerRows[r0].length <= c0) headerRows[r0].push("");
+      headerRows[r0][c0] = val;
+    } else if (val === "" || val === null || val === undefined) {
+      sparseMap.delete(`${r0}:${c0}`);
+    } else {
+      sparseMap.set(`${r0}:${c0}`, [r0, c0, val]);
+    }
+  };
+  const getSparse_ = (r0, c0) => {
+    if (r0 < 2) return headerRows[r0]?.[c0] ?? "";
+    const entry = sparseMap.get(`${r0}:${c0}`);
+    return entry ? entry[2] : "";
+  };
+
+  let rawDa1 = str_(period?.raw_da1 || period?.platform_tag || headerRows[0]?.[104] || "");
+  let hasDa1 = Boolean(rawDa1 || frame.hasDa1);
+  if (accountingPlatformOverride !== null && accountingPlatformOverride !== undefined) {
+    rawDa1 = String(accountingPlatformOverride).toLowerCase().includes("quick") ? "Quickbooks" : "Xero";
+    hasDa1 = true;
+    setSparse_(0, 104, rawDa1);
+  }
+  const accountingPlatform = rawDa1.toLowerCase().includes("quick") ? "Quickbooks" : "Xero";
+  const isQb = accountingPlatform.toLowerCase().includes("quick");
+  const mult = isQb ? -1 : 1;
+
+  let isComplete = Boolean(period?.is_complete);
+  let rawCr2Val =
+    period?.raw_cr2 && Object.prototype.hasOwnProperty.call(period.raw_cr2, "value")
+      ? period.raw_cr2.value
+      : (period?.completion_value ?? headerRows[1]?.[95] ?? null);
+  if (completionOverride !== undefined) {
+    isComplete = Boolean(completionOverride);
+    rawCr2Val = isComplete;
+    setSparse_(0, 95, "Month ready:");
+    setSparse_(1, 95, isComplete);
+  }
+
+  // 1. Reconciled totals -> actuals_summary + U3:X17 sparse cells
+  const categoryTotals = new Map();
+  for (const it of items || []) {
+    if (it?.item_type !== "reconciled") continue;
+    const raw = Array.isArray(it.raw_row) ? it.raw_row : [];
+    const cat = String(pickTypedOverRawValue({ typedVal: it.category, rawVal: raw[16] }) || "").trim().toLowerCase();
+    if (!cat) continue;
+    const outVal = it.out_amount !== undefined && it.out_amount !== null
+      ? Number(it.out_amount) || 0
+      : parseFloat(String(raw[8] || "0").replace(/[£,\s]/g, "")) || 0;
+    const inVal = it.in_amount !== undefined && it.in_amount !== null
+      ? Number(it.in_amount) || 0
+      : parseFloat(String(raw[9] || "0").replace(/[£,\s]/g, "")) || 0;
+    const cur = categoryTotals.get(cat) || { out: 0, in: 0 };
+    cur.out += outVal;
+    cur.in += inVal;
+    categoryTotals.set(cat, cur);
+  }
+
+  const prevActuals = period?.actuals_summary && typeof period.actuals_summary === "object" ? period.actuals_summary : {};
+  const nextActuals = {};
+  let totalOut = 0;
+  let totalIn = 0;
+  let totalNet = 0;
+  for (let r0 = 2; r0 <= 15; r0++) {
+    const catName = str_(getSparse_(r0, 20));
+    if (!catName || catName.toLowerCase() === "total") continue;
+    const entry = categoryTotals.get(catName.toLowerCase()) || { out: 0, in: 0 };
+    const outVal = Math.round(entry.out * 100) / 100;
+    const inVal = Math.round(entry.in * 100) / 100;
+    const netVal = Math.round((inVal - outVal) * 100) / 100;
+    setSparse_(r0, 21, outVal);
+    setSparse_(r0, 22, inVal);
+    setSparse_(r0, 23, netVal);
+    totalOut += outVal;
+    totalIn += inVal;
+    totalNet += netVal;
+    nextActuals[catName] = {
+      out: String(outVal),
+      in: String(inVal),
+      net: netVal,
+      formattedNet: String(netVal),
+    };
+  }
+  if (Object.keys(nextActuals).length === 0 && Object.keys(prevActuals).length > 0) {
+    for (const catName of Object.keys(prevActuals)) {
+      const entry = categoryTotals.get(catName.toLowerCase()) || { out: 0, in: 0 };
+      const outVal = Math.round(entry.out * 100) / 100;
+      const inVal = Math.round(entry.in * 100) / 100;
+      const netVal = Math.round((inVal - outVal) * 100) / 100;
+      totalOut += outVal;
+      totalIn += inVal;
+      totalNet += netVal;
+      nextActuals[catName] = {
+        out: String(outVal),
+        in: String(inVal),
+        net: netVal,
+        formattedNet: String(netVal),
+      };
+    }
+  }
+  if (str_(getSparse_(16, 20)).toLowerCase() === "total" || (Number(period?.row_count) || 0) > 16) {
+    setSparse_(16, 20, "Total");
+    setSparse_(16, 21, Math.round(totalOut * 100) / 100);
+    setSparse_(16, 22, Math.round(totalIn * 100) / 100);
+    setSparse_(16, 23, Math.round(totalNet * 100) / 100);
+  }
+
+  // 2. Unreconciled cp_flag_value + CZ:DA P&L Adds (uncapped beyond row 120)
+  const plCategorySums = new Map();
+  const origCatNameByLower = new Map();
+  const updatedUnreconItems = [];
+  for (const it of items || []) {
+    if (it?.item_type !== "unreconciled") continue;
+    const raw = Array.isArray(it.raw_row) ? it.raw_row : [];
+    const origCat = String(pickTypedOverRawValue({ typedVal: it.category, rawVal: raw[9] }) || "").trim();
+    const catLower = origCat.toLowerCase();
+    const rawAmtStr = raw.length > 5 ? String(raw[5] ?? "").trim() : "";
+    const hasTypedAmt =
+      (it.in_amount !== undefined && it.in_amount !== null && Number(it.in_amount) !== 0) ||
+      (it.out_amount !== undefined && it.out_amount !== null && Number(it.out_amount) !== 0);
+    const signedAmt = rawAmtStr !== ""
+      ? num_(rawAmtStr)
+      : (isQb ? (Number(it.out_amount) || 0) - (Number(it.in_amount) || 0) : (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0));
+    if (!origCat && !rawAmtStr && !hasTypedAmt) {
+      if (it.cp_flag_value !== null && it.cp_flag_value !== "") {
+        updatedUnreconItems.push({ ...it, cp_flag_value: null, raw_cp: { value: null } });
+      }
+      continue;
+    }
+    const vatStr = String(pickTypedOverRawValue({ typedVal: it.vat_applies, rawVal: raw[10] }) || "").trim().toLowerCase();
+    const cpVal = Math.round(-(vatStr === "yes" ? signedAmt / 1.2 : signedAmt) * 100) / 100;
+    const r0 = (Number(it.row_index) || 0) - 1;
+    if (r0 >= 3) setSparse_(r0, 93, cpVal);
+    if (String(it.cp_flag_value ?? "") !== String(cpVal)) {
+      updatedUnreconItems.push({ ...it, cp_flag_value: String(cpVal), raw_cp: { value: cpVal } });
+    }
+    if (catLower) {
+      if (!origCatNameByLower.has(catLower)) origCatNameByLower.set(catLower, origCat);
+      plCategorySums.set(catLower, (plCategorySums.get(catLower) || 0) + cpVal);
+    }
+  }
+
+  const prevPlAdds = Array.isArray(period?.pl_adds_json) ? period.pl_adds_json : [];
+  const existingCzRows = new Map();
+  let maxCzR0 = Math.max(119, (Number(period?.row_count) || 0) - 1);
+  for (const [k, entry] of sparseMap.entries()) {
+    const [r0, c0, val] = entry;
+    if (c0 === 103 && r0 >= 2 && str_(val)) {
+      existingCzRows.set(r0, str_(val));
+      if (r0 > maxCzR0) maxCzR0 = r0;
+    }
+    void k;
+  }
+  for (const entry of prevPlAdds) {
+    const rn = Number(entry?.rowNum);
+    const acc = str_(entry?.accountName);
+    if (Number.isInteger(rn) && rn >= 3 && acc && !existingCzRows.has(rn - 1)) {
+      existingCzRows.set(rn - 1, acc);
+      if (rn - 1 > maxCzR0) maxCzR0 = rn - 1;
+    }
+  }
+
+  const seenCzCats = new Set();
+  for (const [r0, czCat] of [...existingCzRows.entries()].sort((a, b) => a[0] - b[0])) {
+    const czLower = czCat.toLowerCase();
+    seenCzCats.add(czLower);
+    const daVal = Math.round((plCategorySums.get(czLower) || 0) * mult * 100) / 100;
+    setSparse_(r0, 103, czCat);
+    setSparse_(r0, 104, daVal);
+  }
+  for (const [catLower, sumCp] of plCategorySums.entries()) {
+    if (seenCzCats.has(catLower) || Math.abs(sumCp) <= 1e-9) continue;
+    let targetR0 = -1;
+    for (let r0 = 2; r0 <= maxCzR0; r0++) {
+      if (!existingCzRows.has(r0)) {
+        targetR0 = r0;
+        break;
+      }
+    }
+    if (targetR0 === -1) {
+      targetR0 = maxCzR0 + 1;
+      maxCzR0 = targetR0;
+    }
+    const label = origCatNameByLower.get(catLower) || catLower;
+    const daVal = Math.round(sumCp * mult * 100) / 100;
+    existingCzRows.set(targetR0, label);
+    setSparse_(targetR0, 103, label);
+    setSparse_(targetR0, 104, daVal);
+  }
+
+  const plAddsJson = [...existingCzRows.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([r0, accountName]) => ({
+      rowNum: r0 + 1,
+      accountName,
+      amount: getSparse_(r0, 104),
+    }));
+
+  const nowIso = new Date().toISOString();
+  const periodYm = /^\d{4}-\d{2}/.test(isoMonth) ? isoMonth.slice(0, 7) : "";
+  const plAdjustmentRows = plAddsJson.map((entry, idx) => ({
+    client_id: period.client_id,
+    client_name: period.client_name,
+    month_key: cleanMonthKey,
+    period_ym: periodYm,
+    line_order: idx,
+    account_name: String(entry?.accountName ?? "").trim(),
+    amount: Math.round(num_(entry?.amount) * 100) / 100,
+    raw_amount: entry?.amount ?? null,
+    updated_at: nowIso,
+  }));
+
+  const nextSparse = [...sparseMap.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const nextPeriodRow = {
+    ...period,
+    accounting_platform: accountingPlatform,
+    is_complete: isComplete,
+    platform_tag: rawDa1 || null,
+    completion_value: rawCr2Val !== undefined && rawCr2Val !== null && rawCr2Val !== "" ? String(rawCr2Val) : null,
+    raw_da1: rawDa1,
+    raw_cr2: { value: rawCr2Val ?? null },
+    actuals_summary: nextActuals,
+    pl_adds_json: plAddsJson,
+    header_meta: { ...(period?.header_meta || {}), hasDa1, headerRows },
+    period_frame: { hasDa1, headerRows, sparseCells: nextSparse },
+    row_count: Math.max(Number(period?.row_count) || 0, maxCzR0 + 1),
+    updated_at: nowIso,
+  };
+
+  return { periodRow: nextPeriodRow, updatedUnreconItems, plAdjustmentRows };
+}
+
+/**
+ * Direct SQL writer for `updateReconTransactionCategory` (Phase 12 Stage 6: no 105-col 2D round-trip).
  */
 export async function updateReconTransactionCategoryDirect({
   reconSheetId,
@@ -2788,73 +3073,142 @@ export async function updateReconTransactionCategoryDirect({
   if (!ctx) return { handled: false };
 
   const cleanTab = String(tabName || "").trim();
+  if (!isReconMonthTab(cleanTab)) {
+    throw new Error("Invalid recon tabName: must be 4 digits (MMYY).");
+  }
   const cleanRow = parseInt(rowNum, 10);
-  if (isNaN(cleanRow) || cleanRow < 3 || cleanRow > 500) {
+  if (isNaN(cleanRow) || cleanRow < 3 || cleanRow > 100000) {
     throw new Error(`Invalid bank transaction row number: ${rowNum}`);
   }
+  const supabase = getSupabaseAdmin();
+  if (!supabase) throw new Error("Supabase client unavailable.");
   const safeExpectedTx = sanitizeExpectedBankTxn(expectedTx);
-  let resolvedRowNum = cleanRow;
-  let rowOrderChanged = false;
+  const safeCat = sanitizeFormulaInput(category || "");
 
-  await mutateReconPeriodGridDirect_(
-    ctx,
-    cleanTab,
-    (grid, notesGrid) => {
-      if (safeExpectedTx) {
-        const resolution = resolveTargetBankTxnRow(grid, cleanRow, safeExpectedTx, {
-          startRowNum: 1,
-          minRowNum: 3,
-        });
-        if (resolution.conflict) {
-          const err = new Error(
-            "Transaction list changed in the background; please refresh before updating this category."
-          );
-          err.statusCode = 409;
-          err.code = "RECON_ROW_MISMATCH";
-          throw err;
-        }
-        resolvedRowNum = resolution.rowNum;
-        rowOrderChanged = Boolean(resolution.rowOrderChanged);
-      }
-      return applyWriteToGrid2D_(
-        grid,
-        {
-          tabName: cleanTab,
-          startRow0: resolvedRowNum - 1,
-          endRow0: resolvedRowNum - 1,
-          startCol0: 16,
-          endCol0: 16,
-          isSingleCellAnchor: true,
-        },
-        [[sanitizeFormulaInput(category || "")]],
-        {
-          sheetRole: "recon",
-          tabName: cleanTab,
-          valueInputOption: "USER_ENTERED",
-          notesGrid,
-        }
-      );
-    },
-    {
-      recomputeFormulas: true,
-      syncItemTypes: ["reconciled"],
-      syncOnlyRowIndex: () => resolvedRowNum,
-      refreshPlAdds: false,
-      refreshLearningMap: "if_complete",
-      pmaCacheScopes: ["cash", "views"],
+  return runSerializedDirectReconWrite_(ctx.clientId, async () => {
+    const [periodRes, existingItems] = await Promise.all([
+      supabase
+        .from("bank_recon_periods")
+        .select("*")
+        .eq("client_id", ctx.clientId)
+        .eq("month_key", cleanTab)
+        .maybeSingle(),
+      fetchAllSelectByClientId_(supabase, "bank_recon_items", "*", ctx.clientId, {
+        month_key: cleanTab,
+      }),
+    ]);
+    if (periodRes?.error) {
+      throw new Error(`bank_recon_periods read failed: ${periodRes.error.message}`);
     }
-  );
+    const period = periodRes?.data;
+    if (!period) {
+      throw new Error(`Reconciliation period '${cleanTab}' not found`);
+    }
 
-  return {
-    handled: true,
-    success: true,
-    tabName: cleanTab,
-    rowNum: resolvedRowNum,
-    requestedRowNum: cleanRow,
-    rowOrderChanged,
-    category,
-    clientName: ctx.clientName,
-  };
+    const recItems = (existingItems || []).filter((it) => it.item_type === "reconciled");
+    let resolvedRowNum = cleanRow;
+    let rowOrderChanged = false;
+    if (safeExpectedTx) {
+      const maxRow = recItems.reduce((mx, it) => Math.max(mx, Number(it.row_index) || 0), cleanRow);
+      const lightweightRows = Array.from({ length: maxRow }, () => []);
+      for (const it of recItems) {
+        const r0 = (Number(it.row_index) || 0) - 1;
+        if (r0 < 2) continue;
+        const raw = Array.isArray(it.raw_row) && it.raw_row.length > 0 ? [...it.raw_row] : new Array(17).fill("");
+        while (raw.length < 17) raw.push("");
+        if (it.txn_date) raw[1] = pickTypedOverRawValue({ typedVal: it.txn_date, rawVal: raw[1], isDateCol: true });
+        if (it.account_name) raw[2] = pickTypedOverRawValue({ typedVal: it.account_name, rawVal: raw[2] });
+        if (it.payee) raw[3] = pickTypedOverRawValue({ typedVal: it.payee, rawVal: raw[3] });
+        if (it.particulars) raw[4] = pickTypedOverRawValue({ typedVal: it.particulars, rawVal: raw[4] });
+        if (it.reference) raw[6] = pickTypedOverRawValue({ typedVal: it.reference, rawVal: raw[6] });
+        if (Number(it.out_amount) !== 0) raw[8] = Number(it.out_amount);
+        if (Number(it.in_amount) !== 0) raw[9] = Number(it.in_amount);
+        if (it.category) raw[16] = pickTypedOverRawValue({ typedVal: it.category, rawVal: raw[16] });
+        lightweightRows[r0] = raw;
+      }
+      const resolution = resolveTargetBankTxnRow(lightweightRows, cleanRow, safeExpectedTx, {
+        startRowNum: 1,
+        minRowNum: 3,
+      });
+      if (resolution.conflict) {
+        const err = new Error(
+          "Transaction list changed in the background; please refresh before updating this category."
+        );
+        err.statusCode = 409;
+        err.code = "RECON_ROW_MISMATCH";
+        throw err;
+      }
+      resolvedRowNum = resolution.rowNum;
+      rowOrderChanged = Boolean(resolution.rowOrderChanged);
+    }
+
+    const nowIso = new Date().toISOString();
+    const targetItem = recItems.find((it) => Number(it.row_index) === resolvedRowNum) || null;
+    let nextItems = existingItems || [];
+    if (targetItem) {
+      const nextRaw = Array.isArray(targetItem.raw_row) && targetItem.raw_row.length > 0
+        ? [...targetItem.raw_row]
+        : null;
+      if (nextRaw) {
+        while (nextRaw.length <= 16) nextRaw.push("");
+        nextRaw[16] = safeCat;
+      }
+      const updatedItem = {
+        ...targetItem,
+        category: safeCat,
+        ...(nextRaw ? { raw_row: nextRaw } : {}),
+        updated_at: nowIso,
+      };
+      const { error: itemErr } = await supabase
+        .from("bank_recon_items")
+        .update({
+          category: safeCat,
+          ...(nextRaw ? { raw_row: nextRaw } : {}),
+          updated_at: nowIso,
+        })
+        .eq("id", targetItem.id);
+      if (itemErr) {
+        throw new Error(`bank_recon_items update failed: ${itemErr.message}`);
+      }
+      nextItems = nextItems.map((it) => (it.id === targetItem.id ? updatedItem : it));
+    }
+
+    const { periodRow: nextPeriod } = recomputeReconPeriodSummaryFromItems_({
+      period,
+      items: nextItems,
+    });
+    const { error: pErr } = await supabase
+      .from("bank_recon_periods")
+      .update({
+        actuals_summary: nextPeriod.actuals_summary,
+        period_frame: nextPeriod.period_frame,
+        updated_at: nowIso,
+      })
+      .eq("id", period.id);
+    if (pErr) {
+      throw new Error(`bank_recon_periods update failed: ${pErr.message}`);
+    }
+
+    if (isReconPeriodComplete(nextPeriod)) {
+      await refreshClientReconLearningMap(ctx, { invalidateCache: false });
+    }
+    invalidateClientRelationalReconCache(ctx.clientName);
+    invalidateMasterEngineCache(ctx.clientName, "recon", [cleanTab]);
+    await bumpCrossInstanceTabRevision_(ctx.clientName, "recon", cleanTab).catch(() => null);
+    await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["cash", "views"]).catch(() => {});
+    await recomputeCashIfReconReferenced_(supabase, ctx, [cleanTab]);
+
+    return {
+      handled: true,
+      success: true,
+      tabName: cleanTab,
+      rowNum: resolvedRowNum,
+      requestedRowNum: cleanRow,
+      rowOrderChanged,
+      category,
+      clientName: ctx.clientName,
+    };
+  });
 }
 
 /**
@@ -3167,7 +3521,7 @@ export async function syncReconUnreconciledItemsDirect({
 }
 
 /**
- * Direct SQL writer for `setReconDa1Platform`.
+ * Direct SQL writer for `setReconDa1Platform` (Phase 12 Stage 6: direct entity fast path).
  */
 export async function setReconDa1PlatformDirect({
   reconSheetId,
@@ -3179,51 +3533,98 @@ export async function setReconDa1PlatformDirect({
   if (!ctx) return { handled: false };
 
   const cleanTab = String(tabName || "").trim();
+  if (!isReconMonthTab(cleanTab)) {
+    throw new Error("Invalid recon tabName: must be 4 digits (MMYY).");
+  }
   const cleanPlatform = String(platform || "").toLowerCase().includes("quick")
     ? "Quickbooks"
     : "Xero";
+  const supabase = getSupabaseAdmin();
+  if (!supabase) throw new Error("Supabase client unavailable.");
 
-  await mutateReconPeriodGridDirect_(
-    ctx,
-    cleanTab,
-    (grid, notesGrid) =>
-      applyWriteToGrid2D_(
-        grid,
-        {
-          tabName: cleanTab,
-          startRow0: 0,
-          endRow0: 0,
-          startCol0: 104,
-          endCol0: 104,
-          isSingleCellAnchor: true,
-        },
-        [[cleanPlatform]],
-        {
-          sheetRole: "recon",
-          tabName: cleanTab,
-          valueInputOption: "USER_ENTERED",
-          notesGrid,
-        }
-      ),
-    {
-      recomputeFormulas: true,
-      syncItemTypes: ["unreconciled"],
-      refreshPlAdds: true,
-      refreshLearningMap: false,
-      pmaCacheScopes: ["cash", "views"],
+  return runSerializedDirectReconWrite_(ctx.clientId, async () => {
+    const [periodRes, existingItems] = await Promise.all([
+      supabase
+        .from("bank_recon_periods")
+        .select("*")
+        .eq("client_id", ctx.clientId)
+        .eq("month_key", cleanTab)
+        .maybeSingle(),
+      fetchAllSelectByClientId_(supabase, "bank_recon_items", "*", ctx.clientId, {
+        month_key: cleanTab,
+      }),
+    ]);
+    if (periodRes?.error) throw new Error(`bank_recon_periods read failed: ${periodRes.error.message}`);
+    const period = periodRes?.data;
+    if (!period) throw new Error(`Reconciliation period '${cleanTab}' not found`);
+
+    const { periodRow: nextPeriod, updatedUnreconItems, plAdjustmentRows } =
+      recomputeReconPeriodSummaryFromItems_({
+        period,
+        items: existingItems || [],
+        accountingPlatformOverride: cleanPlatform,
+      });
+    const nowIso = new Date().toISOString();
+    const { error: pErr } = await supabase
+      .from("bank_recon_periods")
+      .update({
+        accounting_platform: nextPeriod.accounting_platform,
+        platform_tag: nextPeriod.platform_tag,
+        raw_da1: nextPeriod.raw_da1,
+        header_meta: nextPeriod.header_meta,
+        period_frame: nextPeriod.period_frame,
+        pl_adds_json: nextPeriod.pl_adds_json,
+        updated_at: nowIso,
+      })
+      .eq("id", period.id);
+    if (pErr) throw new Error(`bank_recon_periods update failed: ${pErr.message}`);
+
+    if (updatedUnreconItems.length > 0) {
+      await upsertInChunks_(
+        supabase,
+        "bank_recon_items",
+        updatedUnreconItems.map((it) => ({
+          ...it,
+          period_id: period.id,
+          updated_at: nowIso,
+        })),
+        "client_id,month_key,item_type,row_index"
+      );
     }
-  );
 
-  return {
-    handled: true,
-    success: true,
-    platform: cleanPlatform,
-    clientName: ctx.clientName,
-  };
+    const s4Status = await checkStage4SchemaStatus({ supabase });
+    if (s4Status?.reconNormalizedReady) {
+      await syncNormalizedBreakdownsAndPlAdjustments_({
+        supabase,
+        clientId: ctx.clientId,
+        targetMonths: [cleanTab],
+        periodIdByMonth: new Map([[cleanTab, period.id]]),
+        bdByMonth: new Map(),
+        plAdjByMonth: new Map([[cleanTab, plAdjustmentRows]]),
+      });
+    }
+    await refreshReconPlAddsAndNativeMasterPl_(supabase, ctx, nextPeriod);
+
+    invalidateClientRelationalReconCache(ctx.clientName);
+    invalidateMasterEngineCache(ctx.clientName, "recon", [cleanTab, "PLAdds"]);
+    await Promise.all([
+      bumpCrossInstanceTabRevision_(ctx.clientName, "recon", cleanTab).catch(() => null),
+      bumpCrossInstanceTabRevision_(ctx.clientName, "recon", "PLAdds").catch(() => null),
+    ]);
+    await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["cash", "views"]).catch(() => {});
+    await recomputeCashIfReconReferenced_(supabase, ctx, [cleanTab]);
+
+    return {
+      handled: true,
+      success: true,
+      platform: cleanPlatform,
+      clientName: ctx.clientName,
+    };
+  });
 }
 
 /**
- * Direct SQL writer for `setReconMonthReadyStatus`.
+ * Direct SQL writer for `setReconMonthReadyStatus` (Phase 12 Stage 6: direct entity fast path).
  */
 export async function setReconMonthReadyStatusDirect({
   reconSheetId,
@@ -3235,65 +3636,65 @@ export async function setReconMonthReadyStatusDirect({
   if (!ctx) return { handled: false };
 
   const cleanTab = String(tabName || "").trim();
+  if (!isReconMonthTab(cleanTab)) {
+    throw new Error("Invalid recon tabName: must be 4 digits (MMYY).");
+  }
   const boolVal = Boolean(isComplete);
+  const supabase = getSupabaseAdmin();
+  if (!supabase) throw new Error("Supabase client unavailable.");
 
-  await mutateReconPeriodGridDirect_(
-    ctx,
-    cleanTab,
-    (grid, notesGrid) => {
-      let nextGrid = applyWriteToGrid2D_(
-        grid,
-        {
-          tabName: cleanTab,
-          startRow0: 0,
-          endRow0: 0,
-          startCol0: 95,
-          endCol0: 95,
-          isSingleCellAnchor: true,
-        },
-        [["Month ready:"]],
-        {
-          sheetRole: "recon",
-          tabName: cleanTab,
-          valueInputOption: "USER_ENTERED",
-          notesGrid,
-        }
-      );
-      nextGrid = applyWriteToGrid2D_(
-        nextGrid,
-        {
-          tabName: cleanTab,
-          startRow0: 1,
-          endRow0: 1,
-          startCol0: 95,
-          endCol0: 95,
-          isSingleCellAnchor: true,
-        },
-        [[boolVal]],
-        {
-          sheetRole: "recon",
-          tabName: cleanTab,
-          valueInputOption: "USER_ENTERED",
-          notesGrid,
-        }
-      );
-      return nextGrid;
-    },
-    {
-      recomputeFormulas: false,
-      syncItemTypes: [],
-      refreshPlAdds: false,
-      refreshLearningMap: "always",
-      pmaCacheScopes: ["outgoings", "expenses", "cash", "views"],
-    }
-  );
+  return runSerializedDirectReconWrite_(ctx.clientId, async () => {
+    const { data: period, error: pReadErr } = await supabase
+      .from("bank_recon_periods")
+      .select("*")
+      .eq("client_id", ctx.clientId)
+      .eq("month_key", cleanTab)
+      .maybeSingle();
+    if (pReadErr) throw new Error(`bank_recon_periods read failed: ${pReadErr.message}`);
+    if (!period) throw new Error(`Reconciliation period '${cleanTab}' not found`);
 
-  return {
-    handled: true,
-    success: true,
-    isComplete: boolVal,
-    clientName: ctx.clientName,
-  };
+    const frame =
+      period.period_frame && typeof period.period_frame === "object"
+        ? structuredClone(period.period_frame)
+        : { hasDa1: false, headerRows: [[], []], sparseCells: [] };
+    const headerRows = Array.isArray(frame.headerRows)
+      ? frame.headerRows.map((r) => (Array.isArray(r) ? [...r] : []))
+      : [[], []];
+    while (headerRows.length < 2) headerRows.push([]);
+    while (headerRows[0].length <= 95) headerRows[0].push("");
+    while (headerRows[1].length <= 95) headerRows[1].push("");
+    headerRows[0][95] = "Month ready:";
+    headerRows[1][95] = boolVal;
+    frame.headerRows = headerRows;
+
+    const nowIso = new Date().toISOString();
+    const { error: pErr } = await supabase
+      .from("bank_recon_periods")
+      .update({
+        is_complete: boolVal,
+        completion_value: String(boolVal),
+        raw_cr2: { value: boolVal },
+        header_meta: { ...(period.header_meta || {}), headerRows },
+        period_frame: frame,
+        updated_at: nowIso,
+      })
+      .eq("id", period.id);
+    if (pErr) throw new Error(`bank_recon_periods update failed: ${pErr.message}`);
+
+    await refreshClientReconLearningMap(ctx, { invalidateCache: false });
+    invalidateClientRelationalReconCache(ctx.clientName);
+    invalidateMasterEngineCache(ctx.clientName, "recon", [cleanTab]);
+    await bumpCrossInstanceTabRevision_(ctx.clientName, "recon", cleanTab).catch(() => null);
+    await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["outgoings", "expenses", "cash", "views"]).catch(() => {});
+    await recomputeCashIfReconReferenced_(supabase, ctx, [cleanTab]);
+
+    return {
+      handled: true,
+      success: true,
+      isComplete: boolVal,
+      clientName: ctx.clientName,
+    };
+  });
 }
 
 /**

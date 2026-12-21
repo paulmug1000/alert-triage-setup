@@ -1544,7 +1544,7 @@ export function recomputeReconTabFormulasSync_(grid) {
   }
 
   const seenCzCats = new Set();
-  for (let r = 2; r < Math.min(grid.length, 120); r++) {
+  for (let r = 2; r < grid.length; r++) {
     const row = grid[r] || [];
     const czCat = String(row[103] || "").trim();
     if (!czCat) continue;
@@ -1560,13 +1560,16 @@ export function recomputeReconTabFormulasSync_(grid) {
   for (const [catLower, sumCp] of plCategorySums.entries()) {
     if (seenCzCats.has(catLower) || Math.abs(sumCp) <= 1e-9) continue;
     let targetR = -1;
-    for (let r = 2; r < 120; r++) {
+    const scanLimit = Math.max(120, grid.length);
+    for (let r = 2; r < scanLimit; r++) {
       if (!String(grid[r]?.[103] || "").trim()) {
         targetR = r;
         break;
       }
     }
-    if (targetR === -1) break;
+    if (targetR === -1) {
+      targetR = scanLimit;
+    }
     while (grid.length <= targetR) grid.push([]);
     const row = grid[targetR] || [];
     while (row.length < 105) row.push("");

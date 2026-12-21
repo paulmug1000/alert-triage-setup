@@ -2198,43 +2198,38 @@ export async function enrichUnreconciledItemPredictions({
             .filter(t => isReconPeriodComplete(reconBundle.periodByMonth?.get(t)))
             .slice(0, 6);
           for (const t of validTabs) {
-            const tabRec = reconstructRelationalReconTabFromBundle(reconBundle, t);
-            if (!tabRec) continue;
-            const recRows = sliceReconTabValues(tabRec, t, {
-              startRow0: 2,
-              endRow0: 149,
-              startCol0: 0,
-              endCol0: 16,
-              formatted: false,
-            });
-            recRows.forEach(r => {
-              const cat = String(r[16] || "").trim();
-              if (!cat || !VALID_RECON_CATEGORIES.includes(cat)) return;
-              const outVal = parseFloat(r[8]) || 0;
-              const inVal = parseFloat(r[9]) || 0;
-              if (outVal === 0 && inVal === 0) return;
-              if (outVal > 0 && inVal === 0 && cat === "Revenue") return;
-              if (inVal > 0 && outVal === 0 && !["Revenue", "Transfer", "Non-operating income", "Other"].includes(cat)) return;
-              recordPrimaryObservation(r[3], r[4], `${r[5] || ""} ${r[6] || ""}`.trim(), cat, 1);
-            });
-
-            const unrecRows = sliceReconTabValues(tabRec, t, {
-              startRow0: 3,
-              endRow0: 59,
-              startCol0: 81,
-              endCol0: 91,
-              formatted: false,
-            });
-            unrecRows.forEach(r => {
-              const payee = String(r[3] || "").trim();
-              const particulars = String(r[4] || "").trim();
-              const plCat = String(r[9] || "").trim();
-              const vatStr = String(r[10] || "").trim().toLowerCase();
-              if (plCat) {
-                const vatBool = vatStr === "yes" ? true : (vatStr === "no" ? false : null);
-                recordPlObservation(payee, particulars, plCat, vatBool, 2);
+            const monthItems = [...(reconBundle.itemsByMonth?.get(t) || [])].sort(
+              (a, b) => (Number(a?.row_index) || 0) - (Number(b?.row_index) || 0)
+            );
+            for (const it of monthItems) {
+              const r = Array.isArray(it?.raw_row) ? it.raw_row : [];
+              if (it?.item_type === "reconciled") {
+                const cat = String(it.category || (r.length > 16 ? r[16] : "") || "").trim();
+                if (!cat || !VALID_RECON_CATEGORIES.includes(cat)) continue;
+                const outVal = it.out_amount !== undefined && it.out_amount !== null && Number(it.out_amount) !== 0
+                  ? Number(it.out_amount)
+                  : parseFloat(r[8]) || 0;
+                const inVal = it.in_amount !== undefined && it.in_amount !== null && Number(it.in_amount) !== 0
+                  ? Number(it.in_amount)
+                  : parseFloat(r[9]) || 0;
+                if (outVal === 0 && inVal === 0) continue;
+                if (outVal > 0 && inVal === 0 && cat === "Revenue") continue;
+                if (inVal > 0 && outVal === 0 && !["Revenue", "Transfer", "Non-operating income", "Other"].includes(cat)) continue;
+                const payee = String(it.payee || r[3] || "");
+                const particulars = String(it.particulars || r[4] || "");
+                const ref = `${r[5] || ""} ${it.reference || r[6] || ""}`.trim();
+                recordPrimaryObservation(payee, particulars, ref, cat, 1);
+              } else if (it?.item_type === "unreconciled") {
+                const payee = String(it.payee || r[3] || "").trim();
+                const particulars = String(it.particulars || r[4] || "").trim();
+                const plCat = String(it.category || r[9] || "").trim();
+                const vatStr = String(it.vat_applies || r[10] || "").trim().toLowerCase();
+                if (plCat) {
+                  const vatBool = vatStr === "yes" ? true : (vatStr === "no" ? false : null);
+                  recordPlObservation(payee, particulars, plCat, vatBool, 2);
+                }
               }
-            });
+            }
           }
         } catch (err) {
           console.warn("⚠️ Relational recon history lookup warning:", err.message);
@@ -2318,31 +2313,62 @@ export async function enrichUnreconciledItemPredictions({
     if (useRelInputs) {
       tasks.push((async () => {
         try {
-          const {
-            preloadClientRelationalInputsBundle,
-            reconstructRelationalTabFromBundle,
-          } = await import("./relationalInputsService.js");
-          const inputsBundle = await preloadClientRelationalInputsBundle(sbCtx, { includeOutgoings: true });
-          const outTab = reconstructRelationalTabFromBundle(inputsBundle, "Outgoings");
-          const fullRow300 = Array.isArray(outTab?.valuesGrid?.[299]) ? outTab.valuesGrid[299] : [];
-          const row300 = fullRow300.slice(6, 52);
-          const populatedCells = row300.filter(cell => typeof cell === "string" && cell.trim().startsWith("[")).slice(-8);
-          populatedCells.forEach(cellStr => {
-            try {
-              const txList = JSON.parse(cellStr);
-              if (!Array.isArray(txList)) return;
-              txList.forEach(entry => {
-                const supplier = String(entry?.s || "").trim();
-                const catName = String(entry?.c || "").trim();
-                if (!supplier || !catName || supplier.toLowerCase().includes("journal / adjustment")) return;
-                const vatAmt = parseFloat(entry?.v) || 0;
-                const hasVat = Math.abs(vatAmt) > 0.005;
-                recordPlObservation(supplier, entry?.r || "", catName, hasVat, 1.5);
-              });
-            } catch (_) { }
-          });
+          const sb = getSupabaseAdmin();
+          let loadedTxns = [];
+          if (sb && sbCtx?.clientId) {
+            for (let from = 0; ; from += 1000) {
+              const { data, error } = await sb
+                .from("pulse_outgoing_period_transactions")
+                .select("period_ym, supplier_desc, reference, category, vat_amount")
+                .eq("client_id", sbCtx.clientId)
+                .order("period_ym", { ascending: true })
+                .order("id", { ascending: true })
+                .range(from, from + 999);
+              if (error) break;
+              if (!Array.isArray(data) || data.length === 0) break;
+              loadedTxns.push(...data);
+              if (data.length < 1000) break;
+            }
+          }
+          if (loadedTxns.length > 0) {
+            const recentYms = new Set([...new Set(loadedTxns.map((x) => String(x?.period_ym || "")))].filter(Boolean).sort().slice(-8));
+            for (const entry of loadedTxns) {
+              if (!recentYms.has(String(entry?.period_ym || ""))) continue;
+              const supplier = String(entry?.supplier_desc || "").trim();
+              const catName = String(entry?.category || "").trim();
+              if (!supplier || !catName || supplier.toLowerCase().includes("journal / adjustment")) continue;
+              const vatAmt = parseFloat(entry?.vat_amount) || 0;
+              recordPlObservation(supplier, entry?.reference || "", catName, Math.abs(vatAmt) > 0.005, 1.5);
+            }
+          } else {
+            const { preloadClientRelationalInputsBundle } = await import("./relationalInputsService.js");
+            const inputsBundle = await preloadClientRelationalInputsBundle(sbCtx, { includeOutgoings: true });
+            const r300Obj =
+              inputsBundle?.nbRecord?.outgoings_rollups?.rows?.["299"] ||
+              inputsBundle?.rollups?._outgoingsRollups?.rows?.["299"] ||
+              {};
+            const populatedCells = Object.keys(r300Obj)
+              .map((k) => ({ c: Number(k), v: r300Obj[k] }))
+              .filter((x) => Number.isInteger(x.c) && x.c >= 6 && x.c <= 51 && typeof x.v === "string" && x.v.trim().startsWith("["))
+              .sort((a, b) => a.c - b.c)
+              .slice(-8)
+              .map((x) => x.v);
+            populatedCells.forEach(cellStr => {
+              try {
+                const txList = JSON.parse(cellStr);
+                if (!Array.isArray(txList)) return;
+                txList.forEach(entry => {
+                  const supplier = String(entry?.s || "").trim();
+                  const catName = String(entry?.c || "").trim();
+                  if (!supplier || !catName || supplier.toLowerCase().includes("journal / adjustment")) return;
+                  const vatAmt = parseFloat(entry?.v) || 0;
+                  recordPlObservation(supplier, entry?.r || "", catName, Math.abs(vatAmt) > 0.005, 1.5);
+                });
+              } catch (_) { }
+            });
+          }
         } catch (err) {
-          console.warn("⚠️ Relational Outgoings Row 300 lookup warning:", err.message);
+          console.warn("⚠️ Relational Outgoings period transactions lookup warning:", err.message);
         }
       })());
     } else if (sheets) {
@@ -2994,25 +3020,75 @@ export async function autoReconcileClientBankTransactions({
     const existingNewRowNums = new Set();
 
     if (useRelationalRecon && reconBundle && reconHelpers) {
-      const tabRec = reconHelpers.reconstructRelationalReconTabFromBundle(reconBundle, tabName);
-      rawTx = tabRec
-        ? reconHelpers.sliceReconTabValues(tabRec, tabName, { startRow0: 2, endRow0: 1499, startCol0: 0, endCol0: 16, formatted: true })
-        : [];
-      rawUnrecon = tabRec
-        ? reconHelpers.sliceReconTabValues(tabRec, tabName, { startRow0: 3, endRow0: 299, startCol0: 81, endCol0: 91, formatted: true })
-        : [];
-      da1Raw = tabRec
-        ? String(reconHelpers.sliceReconTabValues(tabRec, tabName, { startRow0: 0, endRow0: 0, startCol0: 104, endCol0: 104, formatted: true })?.[0]?.[0] || "").trim()
-        : "";
-      for (const it of reconBundle.itemsByMonth?.get(tabName) || []) {
-        if (it?.item_type === "reconciled" && Boolean(it?.is_new)) {
-          const rNum = Number(it.row_index);
-          if (Number.isInteger(rNum) && rNum >= 3) {
-            existingNewRowNums.add(rNum);
+      const { formatCellForDisplay } = await import("./utils/sheetValueUtils.js");
+      const { pickTypedOverRawValue } = await import("./utils/sheetPrimitives.js");
+      const period = reconBundle.periodByMonth?.get(tabName) || null;
+      const monthItems = reconBundle.itemsByMonth?.get(tabName) || [];
+      da1Raw = String(period?.platform_tag || period?.raw_da1 || period?.accounting_platform || "").trim();
+      const isQbPeriod = /quickbooks/i.test(da1Raw);
+
+      const recItems = monthItems.filter((it) => it?.item_type === "reconciled");
+      const maxRecRow = recItems.reduce((mx, it) => Math.max(mx, Number(it.row_index) || 0), 0);
+      rawTx = maxRecRow >= 3 ? Array.from({ length: maxRecRow - 2 }, () => new Array(17).fill("")) : [];
+      for (const it of recItems) {
+        const r0 = (Number(it.row_index) || 0) - 1;
+        if (r0 < 2) continue;
+        const hasRaw = Array.isArray(it.raw_row) && it.raw_row.length > 0;
+        const raw = hasRaw ? [...it.raw_row] : new Array(17).fill("");
+        while (raw.length < 17) raw.push("");
+        const merge = (idx, typedVal, isDateCol = false) => {
+          if (typedVal !== undefined && typedVal !== null && typedVal !== "") {
+            raw[idx] = pickTypedOverRawValue({ typedVal, rawVal: raw[idx], hasRaw: raw[idx] !== "" && raw[idx] != null, isDateCol });
           }
-        }
+        };
+        merge(1, it.txn_date, true);
+        merge(2, it.account_name);
+        merge(3, it.payee);
+        merge(4, it.particulars);
+        merge(6, it.reference);
+        if (it.out_amount !== undefined && it.out_amount !== null && Number(it.out_amount) !== 0) raw[8] = Number(it.out_amount);
+        else if (!hasRaw) raw[8] = "";
+        if (it.in_amount !== undefined && it.in_amount !== null && Number(it.in_amount) !== 0) raw[9] = Number(it.in_amount);
+        else if (!hasRaw) raw[9] = "";
+        merge(16, it.category);
+        rawTx[r0 - 2] = raw.slice(0, 17).map((v, c0) => formatCellForDisplay("recon", tabName, r0, c0, v));
+        if (Boolean(it?.is_new)) existingNewRowNums.add(r0 + 1);
       }
-      const bgColors = tabRec?.notes_grid?.__bg_colors;
+
+      const unrecItems = monthItems.filter((it) => it?.item_type === "unreconciled");
+      const maxUnrecRow = unrecItems.reduce((mx, it) => Math.max(mx, Number(it.row_index) || 0), 0);
+      rawUnrecon = maxUnrecRow >= 4 ? Array.from({ length: maxUnrecRow - 3 }, () => new Array(11).fill("")) : [];
+      for (const it of unrecItems) {
+        const r0 = (Number(it.row_index) || 0) - 1;
+        if (r0 < 3) continue;
+        const hasRaw = Array.isArray(it.raw_row) && it.raw_row.length > 0;
+        const raw = hasRaw ? [...it.raw_row] : new Array(11).fill("");
+        while (raw.length < 11) raw.push("");
+        const merge = (idx, typedVal, isDateCol = false) => {
+          if (typedVal !== undefined && typedVal !== null && typedVal !== "") {
+            raw[idx] = pickTypedOverRawValue({ typedVal, rawVal: raw[idx], hasRaw: raw[idx] !== "" && raw[idx] != null, isDateCol });
+          }
+        };
+        merge(0, it.account_name);
+        if (it.is_non_cash || it.metadata?.isNonCash) raw[1] = "Non-cash";
+        merge(2, it.txn_date, true);
+        merge(3, it.payee);
+        merge(4, it.particulars);
+        if (
+          (it.in_amount !== undefined && it.in_amount !== null && Number(it.in_amount) !== 0) ||
+          (it.out_amount !== undefined && it.out_amount !== null && Number(it.out_amount) !== 0) ||
+          !hasRaw
+        ) {
+          raw[5] = isQbPeriod
+            ? (Number(it.out_amount) || 0) - (Number(it.in_amount) || 0)
+            : (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0);
+        }
+        merge(9, it.category);
+        merge(10, it.vat_applies || (!hasRaw ? "No" : ""));
+        rawUnrecon[r0 - 3] = raw.slice(0, 11).map((v, c0) => formatCellForDisplay("recon", tabName, r0, 81 + c0, v));
+      }
+
+      const bgColors = period?.notes_grid?.__bg_colors;
       if (bgColors && typeof bgColors === "object") {
         for (const [k, v] of Object.entries(bgColors)) {
           const m = /^(\d+):1$/.exec(k);

@@ -215,13 +215,26 @@ export function resolveReconRowNum_(sheetRow, rowKey = null) {
   return NaN;
 }
 
-export function resolveReconCol_(colIdx, colLetter) {
+export function resolveReconCol_(colIdx, colLetter, { periodYm = "", resolveColByYmFn = null, columns = null } = {}) {
   let cleanCol = colLetter ? String(colLetter).trim().toUpperCase() : "";
   let idx = colIdx !== undefined && colIdx !== null && colIdx !== "" ? parseInt(colIdx, 10) : NaN;
-  if (!Number.isInteger(idx) && cleanCol && /^[B-Z]$|^A[A-K]$/.test(cleanCol)) {
+  const ymStr = String(periodYm || "").trim();
+  if (!Number.isInteger(idx) && !cleanCol && /^\d{4}-\d{2}$/.test(ymStr)) {
+    if (typeof resolveColByYmFn === "function") {
+      const hit = resolveColByYmFn(ymStr);
+      if (hit && Number.isInteger(Number(hit.colIdx))) idx = Number(hit.colIdx);
+      if (hit && hit.colLetter) cleanCol = String(hit.colLetter).trim().toUpperCase();
+    } else if (Array.isArray(columns)) {
+      const hit = columns.find((c) => String(c?.periodYm || c?.isoMonth || "").slice(0, 7) === ymStr);
+      if (hit && Number.isInteger(Number(hit.colIdx))) idx = Number(hit.colIdx);
+      if (hit && hit.colLetter) cleanCol = String(hit.colLetter).trim().toUpperCase();
+    }
+  }
+  const colRe = /^[B-Z]$|^[A-Z]{2}$/;
+  if (!Number.isInteger(idx) && cleanCol && colRe.test(cleanCol)) {
     idx = colLetterToNum(cleanCol) - 1;
   }
-  if ((!cleanCol || !/^[B-Z]$|^A[A-K]$/.test(cleanCol)) && Number.isInteger(idx) && idx >= 1 && idx <= 50) {
+  if ((!cleanCol || !colRe.test(cleanCol)) && Number.isInteger(idx) && idx >= 1 && idx <= 260) {
     cleanCol = colIndexToLetter(idx + 1);
   }
   return { colIdx: idx, colLetter: cleanCol };
@@ -230,15 +243,16 @@ export function resolveReconCol_(colIdx, colLetter) {
 export function synthesizeReconFormulaFromSpec_(spec, resolveColLetterFn) {
   if (!spec || typeof spec !== "object") return null;
   const kind = String(spec.kind || "").trim();
-  const resolveColLetter = (ci, cl) => {
-    if (typeof resolveColLetterFn === "function") return resolveColLetterFn(ci, cl);
-    return resolveReconCol_(ci, cl).colLetter;
+  const colRe = /^[B-Z]$|^[A-Z]{2}$/;
+  const resolveColLetter = (ci, cl, ym = "") => {
+    if (typeof resolveColLetterFn === "function") return resolveColLetterFn(ci, cl, ym);
+    return resolveReconCol_(ci, cl, { periodYm: ym || spec.periodYm, columns: spec.columns }).colLetter;
   };
   if (kind === "single_recon") {
     const amt = Number(spec.actualAmount);
     const baseRowNum = resolveReconRowNum_(spec.baseSheetRow ?? spec.baseRowNum, spec.baseRowKey);
-    const colLetter = resolveColLetter(spec.colIdx, spec.colLetter);
-    if (!Number.isFinite(amt) || !Number.isInteger(baseRowNum) || baseRowNum < 1 || baseRowNum > 80 || !/^[B-Z]$|^A[A-K]$/.test(colLetter)) {
+    const colLetter = resolveColLetter(spec.colIdx, spec.colLetter, spec.periodYm);
+    if (!Number.isFinite(amt) || !Number.isInteger(baseRowNum) || baseRowNum < 1 || baseRowNum > 80 || !colRe.test(colLetter)) {
       throw new Error("Invalid single recon formula specification");
     }
     return `=${amt.toFixed(2)}-${colLetter}${baseRowNum}`;
@@ -248,13 +262,13 @@ export function synthesizeReconFormulaFromSpec_(spec, resolveColLetterFn) {
     const r1 = resolveReconRowNum_(spec.corpBaseSheetRow, spec.corpBaseRowKey);
     const r2 = resolveReconRowNum_(spec.corpAdjSheetRow, spec.corpAdjRowKey);
     const r3 = resolveReconRowNum_(spec.vatBaseSheetRow, spec.vatBaseRowKey);
-    const colLetter = resolveColLetter(spec.colIdx, spec.colLetter);
+    const colLetter = resolveColLetter(spec.colIdx, spec.colLetter, spec.periodYm);
     if (
       !Number.isFinite(amt) ||
       !Number.isInteger(r1) || r1 < 1 || r1 > 80 ||
       !Number.isInteger(r2) || r2 < 1 || r2 > 80 ||
       !Number.isInteger(r3) || r3 < 1 || r3 > 80 ||
-      !/^[B-Z]$|^A[A-K]$/.test(colLetter)
+      !colRe.test(colLetter)
     ) {
       throw new Error("Invalid transfer recon formula specification");
     }
@@ -265,8 +279,8 @@ export function synthesizeReconFormulaFromSpec_(spec, resolveColLetterFn) {
   }
   if (kind === "linked_offset") {
     const srcRowNum = resolveReconRowNum_(spec.sourceSheetRow, spec.sourceRowKey);
-    const targetColLetter = resolveColLetter(spec.targetColIdx, spec.targetColLetter);
-    if (!Number.isInteger(srcRowNum) || srcRowNum < 1 || srcRowNum > 80 || !/^[B-Z]$|^A[A-K]$/.test(targetColLetter)) {
+    const targetColLetter = resolveColLetter(spec.targetColIdx, spec.targetColLetter, spec.targetPeriodYm || spec.periodYm);
+    if (!Number.isInteger(srcRowNum) || srcRowNum < 1 || srcRowNum > 80 || !colRe.test(targetColLetter)) {
       throw new Error("Invalid linked offset formula specification");
     }
     return `=-${targetColLetter}${srcRowNum}`;
@@ -911,16 +925,19 @@ export async function getCashflowReconData({
               console.warn(`[cashflowReconService] Live relational recon hydration warning (${clientName}/${reconTabName}):`, hydrateErr?.message);
             }
           }
+          const maxReconRow0 = Math.max(1499, (reconTabRec?.values_grid?.length || 0) - 1);
+          const maxRevEndRow0 = Math.max(103, (reconHydrationMeta?.uncappedPulseBreakdowns?.revenue?.length || 0) + 4);
+          const maxDcEndRow0 = Math.max(87, (reconHydrationMeta?.uncappedPulseBreakdowns?.directCosts?.length || 0) + 48);
           const reconKiRec = reconstructRelationalReconTabFromBundle(reconBundle, "KeyInfo");
           vRanges = [
             { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 2, endRow0: 15, startCol0: 20, endCol0: 23, formatted: true }) },
-            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 2, endRow0: 1499, startCol0: 0, endCol0: 16, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 2, endRow0: maxReconRow0, startCol0: 0, endCol0: 16, formatted: true }) },
             { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 19, endRow0: 64, startCol0: 20, endCol0: 23, formatted: true }) },
-            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 3, endRow0: 103, startCol0: 25, endCol0: 43, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 3, endRow0: maxRevEndRow0, startCol0: 25, endCol0: 43, formatted: true }) },
             { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 3, endRow0: 43, startCol0: 45, endCol0: 63, formatted: true }) },
-            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 47, endRow0: 87, startCol0: 45, endCol0: 62, formatted: true }) },
-            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 3, endRow0: 299, startCol0: 81, endCol0: 91, formatted: true }) },
-            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 2, endRow0: 119, startCol0: 103, endCol0: 104, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 47, endRow0: maxDcEndRow0, startCol0: 45, endCol0: 62, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 3, endRow0: maxReconRow0, startCol0: 81, endCol0: 91, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 2, endRow0: maxReconRow0, startCol0: 103, endCol0: 104, formatted: true }) },
             { values: sliceReconTabValues(reconKiRec, "KeyInfo", { startRow0: 11, endRow0: 20, startCol0: 7, endCol0: 7, formatted: true }) },
             { values: sliceReconTabValues(reconKiRec, "KeyInfo", { startRow0: 22, endRow0: 27, startCol0: 7, endCol0: 8, formatted: true }) },
             { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 0, endRow0: 0, startCol0: 104, endCol0: 104, formatted: true }) },
@@ -994,10 +1011,15 @@ export async function getCashflowReconData({
         // Parse [8] Tracked Bank Accounts from KeyInfo!H12:H21 early (prefer canonical tenant_key_info when present;
         // in legacy grid mode, fall back to Client Sheet KeyInfo!H12:H21 if Recon Sheet KeyInfo is blank/#REF!)
         const tkiRecord = finPrefetch?.kiCtx?.tki || null;
+        const reconBankMeta = reconBundle?.config?.bank_accounts_meta || null;
         const rawAccounts = vRanges[8]?.values || [];
         if (Array.isArray(tkiRecord?.tracked_bank_accounts) && tkiRecord.tracked_bank_accounts.length > 0) {
           trackedBankAccounts = tkiRecord.tracked_bank_accounts
             .map(a => String(a || "").trim())
+            .filter(acc => acc && !acc.toLowerCase().includes("non-cash") && !acc.endsWith(":"));
+        } else if (Array.isArray(reconBankMeta?.cashDetails) && reconBankMeta.cashDetails.length > 0) {
+          trackedBankAccounts = reconBankMeta.cashDetails
+            .map(a => String(a?.name || "").trim())
             .filter(acc => acc && !acc.toLowerCase().includes("non-cash") && !acc.endsWith(":"));
         } else {
           trackedBankAccounts = rawAccounts
@@ -1334,6 +1356,30 @@ export async function getCashflowReconData({
             });
           }
         });
+        const overflowContractors = reconHydrationMeta?.uncappedPulseBreakdowns?.contractors || [];
+        if (overflowContractors.length > 40) {
+          for (let i = 40; i < overflowContractors.length; i++) {
+            const cRow = overflowContractors[i] || [];
+            const meta = reconHydrationMeta?.contractorRows?.[i] || null;
+            const rawDesc = String(cRow[2] || meta?.description || "");
+            const parsedContr = parseContractorDescription(rawDesc);
+            contrPulse.push({
+              rowNum: i + 5,
+              client: String(cRow[0] || ""),
+              job: String(cRow[1] || ""),
+              vendor: meta?.vendor || parsedContr.vendorName || "",
+              description: rawDesc,
+              ref: String(cRow[3] || ""),
+              amount: cRow[4] ?? "",
+              payDate: cRow[5] ?? "",
+              status: String(cRow[6] || ""),
+              matchedRow: "",
+              pulseId: "",
+              matched: "",
+              manual: "",
+            });
+          }
+        }
         contractorsBreakdown = { bankItems: contrBank, pulseContractors: contrPulse };
 
         // Parse [5] Direct Costs Breakdown AT48:BK75
@@ -1565,6 +1611,7 @@ export async function getCashflowReconData({
       bankTransactions,
       cashflowComparisons,
       preloadedSalRes: prefetchedSalRes,
+      inputsBundle: prefetchedInputsBundle,
       salariesProfitShare,
     });
     staffPayrollBreakdown = payrollResult.staff || [];
@@ -1758,11 +1805,58 @@ async function buildStaffPayrollBreakdown_({
   bankTransactions,
   cashflowComparisons,
   preloadedSalRes = null,
+  inputsBundle = null,
   salariesProfitShare = null,
 }) {
   try {
     const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const targetLabel = `${SHORT_MONTHS[targetMonthInfo.month]} ${String(targetMonthInfo.year).slice(-2)}`;
+    const targetYm = `${targetMonthInfo.year}-${String(targetMonthInfo.month + 1).padStart(2, "0")}`;
+
+    const relEmployees = Array.isArray(inputsBundle?.employees) ? inputsBundle.employees : [];
+    const relActuals = Array.isArray(inputsBundle?.salaryActuals) ? inputsBundle.salaryActuals : [];
+    const staff = [];
+    if (relEmployees.length > 50 || (!preloadedSalRes && !sheets && relEmployees.length > 0)) {
+      const actualByEmp = new Map();
+      for (const a of relActuals) {
+        if (String(a?.period_ym || a?.iso_month || "").slice(0, 7) !== targetYm) continue;
+        if (a?.employee_id) actualByEmp.set(String(a.employee_id), a);
+      }
+      for (const emp of relEmployees) {
+        const name = String(emp?.name || "").trim();
+        if (!name || name.toLowerCase().includes("total") || name.toLowerCase().includes("likel") || name.toLowerCase().includes("allowance")) continue;
+        const a = actualByEmp.get(String(emp?.id || "")) || {};
+        const gross = Number(a.gross_salary ?? a.gross ?? 0) || 0;
+        const eeNics = Number(a.employee_nics ?? a.ee_nics ?? 0) || 0;
+        const erNics = Number(a.employer_nics ?? a.er_nics ?? 0) || 0;
+        const studLoan = Number(a.student_loan ?? 0) || 0;
+        const eePension = Number(a.employee_pension ?? a.ee_pension ?? 0) || 0;
+        const erPension = Number(a.employer_pension ?? a.er_pension ?? 0) || 0;
+        const paye = Number(a.paye ?? 0) || 0;
+        const expectedNet = Math.round((gross - paye - eeNics - studLoan - eePension) * 100) / 100;
+        if (gross > 0 || expectedNet > 0) {
+          staff.push({
+            name, gross, paye, eeNics, erNics, studLoan, eePension, erPension, expectedNet,
+            bankPaid: 0, diff: 0, status: "unpaid", matchReason: "", matchedTxId: null, bankDesc: "", bankItems: [],
+          });
+        }
+      }
+      const matchedRes = matchStaffPayrollToBankTxns(staff, bankTransactions || []);
+      const generatedNote = buildSalariesVarianceNote({
+        staff: matchedRes.staff,
+        unmatchedBank: matchedRes.unmatchedBank,
+        cashflowComparisons,
+        salariesProfitShare,
+      });
+      return {
+        staff: matchedRes.staff,
+        unmatchedBank: matchedRes.unmatchedBank,
+        matchedCount: matchedRes.matchedCount,
+        totalExpectedNet: matchedRes.totalExpectedNet,
+        totalBankPaid: matchedRes.totalBankPaid,
+        generatedNote,
+      };
+    }
 
     if (!preloadedSalRes && !sheets) {
       return { staff: [], unmatchedBank: [], generatedNote: "" };
@@ -1801,7 +1895,6 @@ async function buildStaffPayrollBreakdown_({
       return isNaN(n) ? 0 : n;
     };
 
-    const staff = [];
     for (let r = 0; r < employeeRows.length; r++) {
       const row = employeeRows[r] || [];
       const fallbackRow = overrideRows[r] || [];
@@ -1889,7 +1982,7 @@ export async function updateReconTransactionCategory({
     throw new Error("Invalid recon tabName: must be 4 digits (MMYY).");
   }
   const cleanRow = parseInt(rowNum, 10);
-  if (isNaN(cleanRow) || cleanRow < 3 || cleanRow > 500) {
+  if (isNaN(cleanRow) || cleanRow < 3 || cleanRow > 100000) {
     throw new Error("Invalid rowNum.");
   }
   const safeExpectedTx = sanitizeExpectedBankTxn(expectedTx);

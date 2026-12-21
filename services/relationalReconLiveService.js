@@ -742,21 +742,31 @@ export function hydrateLiveReconPeriodGrid({
         .sort((a, b) => a - b)
         .flatMap((k) => bucketMap.get(k) || []);
 
-    writePulseBreakdownSide_(valuesGrid, flattenBuckets_(invBuckets), {
+    const flatInvRows = flattenBuckets_(invBuckets);
+    const flatDcRows = flattenBuckets_(dcBuckets);
+    const flatInvMeta = flattenBuckets_(invMetaBuckets);
+    const flatDcMeta = flattenBuckets_(dcMetaBuckets);
+
+    writePulseBreakdownSide_(valuesGrid, flatInvRows, {
       startRow0: 4,
-      maxRows: MAX_REVENUE_BREAKDOWN_ROWS,
+      maxRows: Math.max(MAX_REVENUE_BREAKDOWN_ROWS, flatInvRows.length),
       startCol0: 34,
       hasManualCol: true,
     });
-    writePulseBreakdownSide_(valuesGrid, flattenBuckets_(dcBuckets), {
+    writePulseBreakdownSide_(valuesGrid, flatDcRows, {
       startRow0: 48,
-      maxRows: MAX_DIRECT_COST_BREAKDOWN_ROWS,
+      maxRows: Math.max(MAX_DIRECT_COST_BREAKDOWN_ROWS, flatDcRows.length),
       startCol0: 54,
       hasManualCol: false,
     });
     if (outMeta && typeof outMeta === "object") {
-      outMeta.invoiceRows = flattenBuckets_(invMetaBuckets).slice(0, MAX_REVENUE_BREAKDOWN_ROWS);
-      outMeta.directCostRows = flattenBuckets_(dcMetaBuckets).slice(0, MAX_DIRECT_COST_BREAKDOWN_ROWS);
+      outMeta.invoiceRows = flatInvMeta;
+      outMeta.directCostRows = flatDcMeta;
+      outMeta.uncappedPulseBreakdowns = {
+        ...(outMeta.uncappedPulseBreakdowns || {}),
+        revenue: flatInvRows,
+        directCosts: flatDcRows,
+      };
     }
   }
 
@@ -789,6 +799,7 @@ export function hydrateLiveReconPeriodGrid({
       se.status || "",
     ]);
 
+    // Keep 2D AT5:BL44 bounded at 40 rows so it never clobbers the Direct Costs header at row 48 (AT48)
     writePulseBreakdownSide_(valuesGrid, monthContractors, {
       startRow0: 4,
       maxRows: MAX_CONTRACTOR_BREAKDOWN_ROWS,
@@ -796,13 +807,15 @@ export function hydrateLiveReconPeriodGrid({
       hasManualCol: true,
     });
     if (outMeta && typeof outMeta === "object") {
-      outMeta.contractorRows = sortedMonthContractors
-        .slice(0, MAX_CONTRACTOR_BREAKDOWN_ROWS)
-        .map(({ se }) => ({
-          vendor: str_(se.contractorName),
-          description: str_(se.description),
-          externalAppId: str_(se.externalAppId),
-        }));
+      outMeta.contractorRows = sortedMonthContractors.map(({ se }) => ({
+        vendor: str_(se.contractorName),
+        description: str_(se.description),
+        externalAppId: str_(se.externalAppId),
+      }));
+      outMeta.uncappedPulseBreakdowns = {
+        ...(outMeta.uncappedPulseBreakdowns || {}),
+        contractors: monthContractors,
+      };
     }
   }
 

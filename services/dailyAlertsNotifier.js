@@ -60,6 +60,7 @@ import {
 import {
   auditPhase12Stage4InputsAndBudgetIntegrity,
   auditPhase12Stage5MasterAndAutomatorsIntegrity,
+  auditPhase12Stage6ReconIntegrity,
 } from "./systemHealthWatchdog.js";
 import { flushPendingClientRecomputes, isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { listClientSnapshots } from "./supabaseBackupService.js";
@@ -1798,6 +1799,7 @@ export async function runParityMonitorWorkerSuite({
     jobsFkRep,
     stage4InputsBudgetRep,
     stage5MasterAutoRep,
+    stage6ReconRep,
     jobsDbRep,
     inputsDbRep,
     jobsReadRep,
@@ -1944,6 +1946,12 @@ export async function runParityMonitorWorkerSuite({
       const r = await auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase: sb });
       return { results: Array.isArray(r?.results) ? r.results : [] };
     }),
+    runSuiteSafe_("Bank recon & cashflow recon integrity", suiteFailures, async () => {
+      const sb = getSupabaseAdmin();
+      if (!sb) return { results: [] };
+      const r = await auditPhase12Stage6ReconIntegrity({ supabase: sb });
+      return { results: Array.isArray(r?.results) ? r.results : [] };
+    }),
     hasUnretiredClients
       ? runSuiteSafe_("Jobs DB", suiteFailures, () => verifyRelationalJobsParity({ source: "db", onlyActive: true }))
       : noopSuite,
@@ -2001,6 +2009,7 @@ export async function runParityMonitorWorkerSuite({
       jobsFkRep,
       stage4InputsBudgetRep,
       stage5MasterAutoRep,
+      stage6ReconRep,
       phase7aDiscRep,
     },
   };
@@ -2346,6 +2355,7 @@ async function runFullActiveClientsParityCheck_({
     jobsFkRep = { results: [] },
     stage4InputsBudgetRep = { results: [] },
     stage5MasterAutoRep = { results: [] },
+    stage6ReconRep = { results: [] },
     phase7aDiscRep = { results: [] },
   } = relReports;
 
@@ -2386,6 +2396,7 @@ async function runFullActiveClientsParityCheck_({
   const jobsFkMap = indexSuiteResultsByClient_(jobsFkRep);
   const stage4InputsBudgetMap = indexSuiteResultsByClient_(stage4InputsBudgetRep);
   const stage5MasterAutoMap = indexSuiteResultsByClient_(stage5MasterAutoRep);
+  const stage6ReconMap = indexSuiteResultsByClient_(stage6ReconRep);
   const phase7aDiscMap = indexSuiteResultsByClient_(phase7aDiscRep);
 
   const activeNames = (sheetReport?.results || []).map((r) => r?.clientName).filter(Boolean);
@@ -2603,6 +2614,7 @@ async function runFullActiveClientsParityCheck_({
     const jFk = jobsFkMap.get(name) || null;
     const s4In = stage4InputsBudgetMap.get(name) || null;
     const s5Ma = stage5MasterAutoMap.get(name) || null;
+    const s6Rc = stage6ReconMap.get(name) || null;
     const p7a = phase7aDiscMap.get(name) || null;
 
     const suites = [
@@ -2626,6 +2638,7 @@ async function runFullActiveClientsParityCheck_({
       { label: "Jobs & retainers FK integrity", rec: jFk, isRead: false },
       { label: "Inputs, multi-dividends & N-FY budget", rec: s4In, isRead: false },
       { label: "Master ingestion, comparisons & automators", rec: s5Ma, isRead: false },
+      { label: "Bank recon & cashflow recon integrity", rec: s6Rc, isRead: false },
       { label: "Phase 7A discrepancies", rec: p7a, isRead: false },
     ];
 

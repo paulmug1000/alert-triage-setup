@@ -51,9 +51,9 @@ function makeMockRes() {
   };
 }
 
-test("Cat173.1: SYSTEM_VERSION bumped to >= 3.009", () => {
+test("Cat173.1: SYSTEM_VERSION bumped to >= 3.033", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
-  assert.ok(Number.parseFloat(SYSTEM_VERSION) >= 3.009, `Expected >= 3.009, got ${SYSTEM_VERSION}`);
+  assert.ok(Number.parseFloat(SYSTEM_VERSION) >= 3.033, `Expected >= 3.033, got ${SYSTEM_VERSION}`);
 });
 
 test("Cat173.2: Migration 0064 defines mobile tables with default-deny RLS", () => {
@@ -288,4 +288,37 @@ test("Cat173.8: Multi-role Capacitor shells, offline SW, and pulse-mobile projec
   assert.ok(ent.includes("applinks:app.pulsedashboard.co.uk"));
 
   assert.ok(fs.existsSync(path.join(REPO_ROOT, "docs/MOBILE_APP_STORE_SETUP.md")));
+});
+
+test("Cat173.9: Brand store assets are opaque 24-bit RGB, iOS is iPhone-only, and /support page is public", () => {
+  const checkPng = (relPath, expectedW, expectedH, expectedColorType) => {
+    const full = path.join(REPO_ROOT, relPath);
+    assert.ok(fs.existsSync(full), `Missing asset: ${relPath}`);
+    const buf = fs.readFileSync(full);
+    assert.equal(buf.readUInt32BE(16), expectedW, `${relPath} width mismatch`);
+    assert.equal(buf.readUInt32BE(20), expectedH, `${relPath} height mismatch`);
+    assert.equal(buf[25], expectedColorType, `${relPath} colorType mismatch`);
+  };
+
+  checkPng("pulse-mobile/ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png", 1024, 1024, 2);
+  checkPng("pulse-mobile/store-assets/apple-app-store-icon-1024.png", 1024, 1024, 2);
+  checkPng("pulse-mobile/store-assets/google-play-icon-512.png", 512, 512, 2);
+  checkPng("pulse-mobile/store-assets/google-play-feature-graphic-1024x500.png", 1024, 500, 2);
+
+  const pbxproj = fs.readFileSync(
+    path.join(REPO_ROOT, "pulse-mobile/ios/App/App.xcodeproj/project.pbxproj"),
+    "utf8"
+  );
+  assert.ok(pbxproj.includes("TARGETED_DEVICE_FAMILY = 1;"), "iOS must target iPhone-only (1)");
+  assert.ok(!pbxproj.includes('TARGETED_DEVICE_FAMILY = "1,2";'), "iPad device family should be removed for v1.0");
+
+  const plist = fs.readFileSync(
+    path.join(REPO_ROOT, "pulse-mobile/ios/App/App/Info.plist"),
+    "utf8"
+  );
+  assert.ok(!plist.includes("UISupportedInterfaceOrientations~ipad"), "iPad orientation block should be removed");
+
+  const supportPage = readAppFile("pages/support.jsx");
+  assert.ok(supportPage.includes("hello@pulsedashboard.co.uk"), "Support page must list hello@pulsedashboard.co.uk");
+  assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(supportPage), "Support page must contain zero emojis");
 });

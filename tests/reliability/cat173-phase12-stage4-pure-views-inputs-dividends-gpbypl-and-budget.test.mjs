@@ -399,3 +399,65 @@ test("Cat173.6: Watchdog Check #23 & Hourly Parity suite detect orphan contracto
   const dnSrc = readSrc("services/dailyAlertsNotifier.js");
   assert.ok(dnSrc.includes("Inputs, multi-dividends & N-FY budget"), "Hourly parity suite must be registered");
 });
+
+test("Cat173.7: PortalNBToFindView prevents repeated select-all on keystroke and uses canonical spreadsheetNav signatures", () => {
+  const nbViewSrc = readSrc("components/portal/PortalNBToFindView.jsx");
+
+  // One-shot selection guard keyed by cell identity so typing multi-digit amounts never re-selects
+  assert.ok(
+    nbViewSrc.includes("appliedInitialSelectionKeyRef"),
+    "PortalNBToFindView must guard initial el.select() with appliedInitialSelectionKeyRef"
+  );
+  assert.ok(
+    nbViewSrc.includes("const inlineEditCellKey = inlineEditEntry"),
+    "PortalNBToFindView must derive inlineEditCellKey for one-shot focus/selection"
+  );
+  assert.ok(
+    nbViewSrc.includes("editValue: e.target.value, selectAllOnOpen: false, caretAtEnd: false"),
+    "Inline input onChange must clear selectAllOnOpen and caretAtEnd"
+  );
+  assert.ok(
+    nbViewSrc.includes("onMouseDown={() =>") &&
+      nbViewSrc.includes("quickEntry: false, selectAllOnOpen: false, caretAtEnd: false"),
+    "Inline input onMouseDown must clear quickEntry/selectAllOnOpen/caretAtEnd"
+  );
+  assert.ok(
+    nbViewSrc.includes("onClick={(e) => e.stopPropagation()}") &&
+      nbViewSrc.includes("onDoubleClick={(e) => e.stopPropagation()}"),
+    "Inline input must stop click/double-click propagation"
+  );
+
+  // Canonical utils/spreadsheetNav.js signatures (no legacy { type } or positional findNextGridCoordinate calls)
+  assert.ok(
+    nbViewSrc.includes("resolveReadyCellKeyAction"),
+    "PortalNBToFindView must use resolveReadyCellKeyAction for selected non-editing cells"
+  );
+  assert.ok(
+    nbViewSrc.includes("if (!navAction) return;"),
+    "PortalNBToFindView must guard against null return from resolveSpreadsheetKeyAction"
+  );
+  assert.ok(
+    nbViewSrc.includes("if (!readyAction) return;"),
+    "PortalNBToFindView must guard against null return from resolveReadyCellKeyAction"
+  );
+  assert.ok(
+    nbViewSrc.includes("findNextGridCoordinate({") &&
+      nbViewSrc.includes("row: curRowIdx,") &&
+      nbViewSrc.includes("rowCount: visibleEditableRowNums.length,") &&
+      nbViewSrc.includes("colCount: months.length || 12,"),
+    "PortalNBToFindView must call findNextGridCoordinate with object options and 0-based indices"
+  );
+  assert.ok(
+    !nbViewSrc.includes("action.type"),
+    "PortalNBToFindView must not reference legacy action.type from resolveSpreadsheetKeyAction"
+  );
+  assert.ok(
+    !nbViewSrc.includes("rowKey:"),
+    "PortalNBToFindView must not pass legacy rowKey coordinates to findNextGridCoordinate"
+  );
+
+  // Keep Cat77 invariant: commitInlineNbEditAndMove must not auto-open the next cell editor
+  const commitIdx = nbViewSrc.indexOf("const commitInlineNbEditAndMove =");
+  const commitBlock = nbViewSrc.slice(commitIdx, commitIdx + 1800);
+  assert.equal(commitBlock.includes("startInlineNbCellEdit("), false);
+});

@@ -33,6 +33,7 @@ import {
 } from "../../utils/nbToFindFillHelpers";
 import {
   resolveSpreadsheetKeyAction,
+  resolveReadyCellKeyAction,
   findNextGridCoordinate,
   scrollGridCellIntoView,
 } from "../../utils/spreadsheetNav";
@@ -354,6 +355,7 @@ export default function PortalNBToFindView({
   const [dragState, setDragState] = useState(null);
   const inlineInputRef = useRef(null);
   const committedByKeyRef = useRef(false);
+  const appliedInitialSelectionKeyRef = useRef("");
   const rowRefs = useRef(new Map());
   const recentlySavedTimerRef = useRef(null);
 
@@ -755,24 +757,37 @@ export default function PortalNBToFindView({
     [canEditNbToFind, visibleEditableRowNums, getMonthObjectsForRow, normalizeCurrency, monthHeaders]
   );
 
+  const inlineEditCellKey = inlineEditEntry
+    ? `${inlineEditEntry.fieldKey || inlineEditEntry.rowNum}:${inlineEditEntry.colIdx}`
+    : "";
+  const inlineEditSelectAll = Boolean(inlineEditEntry?.selectAllOnOpen);
+  const inlineEditCaretAtEnd = Boolean(inlineEditEntry?.caretAtEnd);
+
   useEffect(() => {
-    if (!inlineEditEntry || !inlineInputRef.current) return;
+    if (!inlineEditCellKey || !inlineInputRef.current) {
+      if (!inlineEditCellKey) {
+        appliedInitialSelectionKeyRef.current = "";
+      }
+      return;
+    }
+    if (appliedInitialSelectionKeyRef.current === inlineEditCellKey) return;
+    appliedInitialSelectionKeyRef.current = inlineEditCellKey;
     const el = inlineInputRef.current;
     el.focus();
     const len = el.value.length;
-    if (inlineEditEntry.selectAllOnOpen && !inlineEditEntry.caretAtEnd) {
+    if (inlineEditSelectAll && !inlineEditCaretAtEnd) {
       el.select();
-    } else if (inlineEditEntry.caretAtEnd) {
+    } else if (inlineEditCaretAtEnd) {
       el.setSelectionRange(len, len);
     }
-  }, [inlineEditEntry]);
+  }, [inlineEditCellKey, inlineEditSelectAll, inlineEditCaretAtEnd]);
 
   useEffect(() => {
     scrollGridCellIntoView('[data-nb-active="true"]');
   }, [activeEntry]);
 
   const commitInlineNbEditAndMove = useCallback(
-    (coordDeltaRow = 0, coordDeltaCol = 0, stayActive = true) => {
+    (navDir = null, { stayActive = true, wrapHorizontal = true } = {}) => {
       const ed = inlineEditEntry;
       if (!ed) return;
       committedByKeyRef.current = true;
@@ -812,19 +827,25 @@ export default function PortalNBToFindView({
 
       if (!stayActive) {
         setActiveEntry(null);
-      } else if (coordDeltaRow !== 0 || coordDeltaCol !== 0) {
-        const nextCoord = findNextGridCoordinate(
-          { rowKey: ed.rowNum, colIdx: ed.colIdx },
-          visibleEditableRowNums,
-          months.length || 12,
-          coordDeltaRow,
-          coordDeltaCol
-        );
+      } else if (navDir) {
+        const curRowIdx = visibleEditableRowNums.indexOf(ed.rowNum);
+        const nextCoord =
+          curRowIdx >= 0
+            ? findNextGridCoordinate({
+                row: curRowIdx,
+                col: ed.colIdx,
+                rowCount: visibleEditableRowNums.length,
+                colCount: months.length || 12,
+                dir: navDir,
+                wrapHorizontal,
+              })
+            : null;
         if (nextCoord) {
+          const nextRowNum = visibleEditableRowNums[nextCoord.row];
           setActiveEntry({
-            fieldKey: resolveNbSemanticFieldKey(nextCoord.rowKey),
-            rowNum: nextCoord.rowKey,
-            colIdx: nextCoord.colIdx,
+            fieldKey: resolveNbSemanticFieldKey(nextRowNum),
+            rowNum: nextRowNum,
+            colIdx: nextCoord.col,
           });
         }
       }
@@ -858,55 +879,90 @@ export default function PortalNBToFindView({
       if (!canEditNbToFind || !activeEntry || visibleEditableRowNums.length === 0) return;
 
       if (inlineEditEntry) {
-        const action = resolveSpreadsheetKeyAction(e, {
-          isEditing: true,
-          quickEntry: inlineEditEntry.quickEntry,
+        if (e.key === "F2") {
+          e.preventDefault();
+          setInlineEditEntry((prev) =>
+            prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: true } : null
+          );
+          const el = inlineInputRef.current;
+          if (el) {
+            const len = el.value.length;
+            el.setSelectionRange(len, len);
+          }
+          return;
+        }
+        const navAction = resolveSpreadsheetKeyAction(e, {
+          quickEntryMode: Boolean(inlineEditEntry.quickEntry),
+          allowVertical: true,
+          allowTab: true,
         });
-        if (action.type === "cancel_edit") {
+        if (!navAction) return;
+        if (navAction.action === "cancel") {
           e.preventDefault();
           committedByKeyRef.current = true;
           setInlineEditEntry(null);
-        } else if (action.type === "commit_move") {
+        } else if (navAction.action === "move") {
           e.preventDefault();
-          commitInlineNbEditAndMove(action.deltaRow, action.deltaCol, true);
-        } else if (action.type === "commit_stay") {
-          e.preventDefault();
-          commitInlineNbEditAndMove(0, 0, true);
+          commitInlineNbEditAndMove(navAction.dir, {
+            stayActive: true,
+            wrapHorizontal: e.key === "Tab",
+          });
         }
         return;
       }
 
-      const action = resolveSpreadsheetKeyAction(e, {
-        isEditing: false,
+      const readyAction = resolveReadyCellKeyAction(e, {
+        mode: "numeric",
+        allowNegative: false,
         allowFormula: isSysAdmin,
         currencySymbol,
+        allowVertical: true,
+        allowTab: true,
       });
-      if (action.type === "move") {
+      if (!readyAction) return;
+      if (readyAction.action === "clearSelection") {
+        e.preventDefault();
+        setActiveEntry(null);
+      } else if (readyAction.action === "move") {
         e.preventDefault();
         const months = getMonthObjectsForRow(activeEntry.rowNum);
-        const next = findNextGridCoordinate(
-          { rowKey: activeEntry.rowNum, colIdx: activeEntry.colIdx },
-          visibleEditableRowNums,
-          months.length || 12,
-          action.deltaRow,
-          action.deltaCol
-        );
-        if (next) {
+        const curRowIdx = visibleEditableRowNums.indexOf(activeEntry.rowNum);
+        const nextCoord =
+          curRowIdx >= 0
+            ? findNextGridCoordinate({
+                row: curRowIdx,
+                col: activeEntry.colIdx,
+                rowCount: visibleEditableRowNums.length,
+                colCount: months.length || 12,
+                dir: readyAction.dir,
+                wrapHorizontal: Boolean(readyAction.wrapHorizontal),
+              })
+            : null;
+        if (nextCoord) {
+          const nextRowNum = visibleEditableRowNums[nextCoord.row];
           setActiveEntry({
-            fieldKey: resolveNbSemanticFieldKey(next.rowKey),
-            rowNum: next.rowKey,
-            colIdx: next.colIdx,
+            fieldKey: resolveNbSemanticFieldKey(nextRowNum),
+            rowNum: nextRowNum,
+            colIdx: nextCoord.col,
           });
         }
-      } else if (action.type === "start_edit") {
+      } else if (readyAction.action === "edit") {
         e.preventDefault();
         startInlineNbCellEdit(activeEntry.rowNum, activeEntry.colIdx, {
-          initialValue: action.initialValue ?? null,
-          quickEntry: Boolean(action.quickEntry),
-          selectAllOnOpen: action.initialValue == null,
-          caretAtEnd: action.initialValue != null,
+          initialValue: null,
+          quickEntry: Boolean(readyAction.quickEntry),
+          selectAllOnOpen: Boolean(readyAction.selectAllOnOpen),
+          caretAtEnd: Boolean(readyAction.caretAtEnd),
         });
-      } else if (action.type === "clear_cell") {
+      } else if (readyAction.action === "type") {
+        e.preventDefault();
+        startInlineNbCellEdit(activeEntry.rowNum, activeEntry.colIdx, {
+          initialValue: readyAction.initialValue ?? "",
+          quickEntry: true,
+          selectAllOnOpen: false,
+          caretAtEnd: true,
+        });
+      } else if (readyAction.action === "clearValue") {
         e.preventDefault();
         const months = getMonthObjectsForRow(activeEntry.rowNum);
         const m = months[activeEntry.colIdx];
@@ -925,9 +981,6 @@ export default function PortalNBToFindView({
           ],
           successMessage: null,
         });
-      } else if (action.type === "escape") {
-        e.preventDefault();
-        setActiveEntry(null);
       }
     };
 
@@ -1364,9 +1417,20 @@ export default function PortalNBToFindView({
             data-pma-sum-ignore="true"
             type="text"
             value={inlineEditEntry.editValue}
-            onChange={(e) => setInlineEditEntry((prev) => (prev ? { ...prev, editValue: e.target.value } : null))}
+            onMouseDown={() =>
+              setInlineEditEntry((prev) =>
+                prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: false } : null
+              )
+            }
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onChange={(e) =>
+              setInlineEditEntry((prev) =>
+                prev ? { ...prev, editValue: e.target.value, selectAllOnOpen: false, caretAtEnd: false } : null
+              )
+            }
             onBlur={() => {
-              if (!committedByKeyRef.current) commitInlineNbEditAndMove(0, 0, false);
+              if (!committedByKeyRef.current) commitInlineNbEditAndMove(null, { stayActive: false });
             }}
             style={{
               width: "100%",

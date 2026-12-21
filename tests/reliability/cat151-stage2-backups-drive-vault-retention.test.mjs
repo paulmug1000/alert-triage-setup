@@ -45,6 +45,7 @@ export async function run() {
   assert.ok(backupSrc.includes("BACKUP_INDEX_CONFIG_KEY"), "Must exclude backup index from control-plane snapshot");
   assert.ok(backupSrc.includes("mirrorSnapshotToDriveVault_"), "Must mirror backups to locked Google Drive vault");
   assert.ok(backupSrc.includes("deleteMirroredDriveSnapshot_"), "Must delete mirrored Drive files on retention prune");
+  assert.ok(backupSrc.includes("trashed: true"), "Must move expired Shared Drive backups to Trash for Content manager compatibility");
   assert.ok(backupSrc.includes("auto_pre_write"), "Must include auto_pre_write in prunable trigger types");
   assert.ok(backupSrc.includes("control_plane_auto"), "Must include control_plane_auto in prunable trigger types");
   assert.ok(backupSrc.includes("auto-rollback"), "restoreClientSnapshot must auto-rollback from preRestoreSnapshot on error");

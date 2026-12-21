@@ -108,6 +108,21 @@ async function deleteMirroredDriveSnapshot_(driveFileId) {
   if (!cleanId) return;
   try {
     const drive = await getDriveClient({ pool: "background" }).catch(() => getDriveClient());
+    if (typeof drive?.files?.update === "function") {
+      try {
+        await drive.files.update({
+          fileId: cleanId,
+          supportsAllDrives: true,
+          requestBody: { trashed: true },
+          fields: "id, trashed",
+        });
+        return;
+      } catch (trashErr) {
+        const trashStatus = trashErr?.code || trashErr?.status || trashErr?.response?.status;
+        if (Number(trashStatus) === 404) return;
+        if (typeof drive?.files?.delete !== "function") throw trashErr;
+      }
+    }
     if (!drive?.files?.delete) return;
     await drive.files.delete({
       fileId: cleanId,

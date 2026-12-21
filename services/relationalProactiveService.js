@@ -21,7 +21,7 @@ import { resolveSupabaseSheetContext, invalidateSheetContextCache } from "./mast
 import { getSheetsClient } from "./sheetsClient.js";
 import { checkAllGASLocks } from "./sharedHelpers.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
-import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../utils/helpers.js";
+import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays, DEFAULT_POST_MONTH_END_ALERT_DAYS, parsePostMonthEndAlertDays } from "../utils/helpers.js";
 import { buildInvCompLeftRows } from "./relationalComparisonEngine.js";
 import { readEntityMetaField } from "./phase12SchemaStatus.js";
 import { projectPhase8ModelToTabGrid, buildCanonicalJobTabHeaderRow, buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
@@ -936,6 +936,10 @@ export async function preloadClientRelationalProactiveBundle(
       tkiLoaded?.automation_config?.expenses?.stalePushDays,
       DEFAULT_STALE_PUSH_DAYS
     );
+    const postMonthEndAlertDays = parsePostMonthEndAlertDays(
+      tkiLoaded?.automation_config?.postMonthEndAlertDays,
+      DEFAULT_POST_MONTH_END_ALERT_DAYS
+    );
 
     masterMeta = {
       gasLocks: [gasLocksRow],
@@ -956,6 +960,7 @@ export async function preloadClientRelationalProactiveBundle(
       retainerDurationMode: retMode,
       staleInvoicePushDays,
       staleExpensePushDays,
+      postMonthEndAlertDays,
       autoLog,
     };
   }
@@ -1571,6 +1576,10 @@ export function buildRelationalSharedDataFromBundle(bundle, gasLocks) {
     accountingTool: bundle.masterMeta?.accountingTool || "",
     gasLocks,
     retainerDurationMode: bundle.masterMeta?.retainerDurationMode || "Raw date rounding",
+    postMonthEndAlertDays: parsePostMonthEndAlertDays(
+      bundle.masterMeta?.postMonthEndAlertDays,
+      DEFAULT_POST_MONTH_END_ALERT_DAYS
+    ),
     relationalBundle: bundle,
     _phase8Meta: bundle._phase8Meta || null,
     confirmedJobsByRow: bundle.confirmedJobsByRow || null,
@@ -1869,6 +1878,17 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
   const effHasCrm = hasCRM && hasActiveCrmIntegration(crmTool);
   const gasLocks = await checkAllGASLocks(sheets, masterSheetId, gasLocksRaw);
 
+  let postMonthEndAlertDays = DEFAULT_POST_MONTH_END_ALERT_DAYS;
+  if (ctx?.clientId) {
+    try {
+      const tkiLeg = await loadTenantKeyInfo(ctx.clientId);
+      postMonthEndAlertDays = parsePostMonthEndAlertDays(
+        tkiLeg?.automation_config?.postMonthEndAlertDays,
+        DEFAULT_POST_MONTH_END_ALERT_DAYS
+      );
+    } catch { /* fallback default */ }
+  }
+
   const cr = clientBatchResp.data.valueRanges || [];
   const sharedData = {
     confirmedData: cr[0]?.values || [],
@@ -1877,6 +1897,7 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
     gasScriptProps,
     gasLocks,
     retainerDurationMode,
+    postMonthEndAlertDays,
     accountingTool,
     _phase8Meta: {
       clientMode: ctx.clientMode,

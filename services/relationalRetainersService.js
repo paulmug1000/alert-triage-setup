@@ -2961,9 +2961,10 @@ export async function changeRetainerMonthlyAmountDirect({
     const targetInvRef = String(matchedRow.row[42] ?? "").trim();
     const targetInvSt = String(matchedRow.row[45] ?? "").trim().toLowerCase();
     if (
-      (targetInvRef && !isPlaceholderInvoice(targetInvRef, targetInvSt)) ||
-      targetInvSt.includes("sent") ||
-      targetInvSt.includes("paid")
+      !allowPlacedTargetPeriod &&
+      ((targetInvRef && !isPlaceholderInvoice(targetInvRef, targetInvSt)) ||
+        targetInvSt.includes("sent") ||
+        targetInvSt.includes("paid"))
     ) {
       return {
         handled: true,
@@ -2987,6 +2988,7 @@ export async function changeRetainerMonthlyAmountDirect({
         newMonthlyAmount: parsedAmount,
         changeWholeRetainer: true,
         singleMonthOnly: true,
+        allowPlacedTargetPeriod,
         jobUuid: job.id,
         retainerSeriesId: job.retainer_series_id || null,
         isAdmin,
@@ -3007,6 +3009,7 @@ export async function changeRetainerMonthlyAmountDirect({
         newMonthlyAmount: currentMonthlyRev,
         changeWholeRetainer: false,
         singleMonthOnly: false,
+        allowPlacedTargetPeriod,
         jobUuid: job.id,
         retainerSeriesId: job.retainer_series_id || null,
         isAdmin,
@@ -3024,6 +3027,7 @@ export async function changeRetainerMonthlyAmountDirect({
         newMonthlyAmount: parsedAmount,
         changeWholeRetainer: true,
         singleMonthOnly: true,
+        allowPlacedTargetPeriod,
         jobUuid: job.id,
         retainerSeriesId: job.retainer_series_id || null,
         isAdmin,
@@ -3774,6 +3778,7 @@ export async function changeRetainerMonthlyAmountDirect({
       newMonthlyAmount: currentMonthlyRev,
       changeWholeRetainer: false,
       singleMonthOnly: false,
+      allowPlacedTargetPeriod,
       jobUuid: insertedNewJob.id,
       retainerSeriesId: insertedNewJob.retainer_series_id || null,
       isAdmin,
@@ -6914,12 +6919,16 @@ export async function updateVariableRetainerMonthDirect({
     ? Boolean(vrMeta.overrideRev)
     : resetToBase
       ? false
-      : Math.abs(targetRev - vrMeta.baseRev) > 0.005;
+      : hasExplicitRev
+        ? Math.abs(targetRev - vrMeta.baseRev) > 0.005
+        : Boolean(vrMeta.overrideRev);
   const newOverrideDc = extLinksForRow?.directCosts
     ? Boolean(vrMeta.overrideDc)
     : resetToBase
       ? false
-      : Math.abs(targetDC - vrMeta.baseDC) > 0.005;
+      : hasExplicitDc
+        ? Math.abs(targetDC - vrMeta.baseDC) > 0.005
+        : Boolean(vrMeta.overrideDc);
 
   const newTag = formatVariableRetainerTag({
     ...vrMeta,
@@ -9334,6 +9343,7 @@ export async function updateFixedRetainerPeriodRevenueDirect({
   periodYm = "",
   newPeriodRevenue,
   resetToBase = false,
+  allowPlacedPeriod = false,
   isSysAdmin = false,
   userEmail = "",
 } = {}) {
@@ -9520,7 +9530,7 @@ export async function updateFixedRetainerPeriodRevenueDirect({
     const st = String(inv?.status || "").trim().toLowerCase();
     return (ref && !isPlaceholderInvoice(ref, st)) || st.includes("sent") || st.includes("paid");
   });
-  if (hasRealInvOnPeriod) {
+  if (hasRealInvOnPeriod && !allowPlacedPeriod) {
     return {
       handled: true,
       success: false,
@@ -9621,6 +9631,7 @@ export async function updateFixedRetainerPeriodRevenueDirect({
       newMonthlyAmount: parsedAmt,
       changeWholeRetainer: false,
       singleMonthOnly: true,
+      allowPlacedTargetPeriod: Boolean(allowPlacedPeriod),
       jobUuid: job.id,
       retainerSeriesId: job.retainer_series_id || null,
       retainerPeriodId: matchedPeriodRow?.id || null,
@@ -9692,43 +9703,70 @@ export async function updateFixedRetainerPeriodRevenueDirect({
   const { buildCompatRawCellsForInvoice, buildRetainerPeriodPlaceholderInvoice } = await import(
     "./domain/jobItemsDomainService.js"
   );
-  const existingPrimaryInv = periodInvs.find((i) => Number(i.slot_index) === 0) || null;
-  if (existingPrimaryInv) {
-    const existingRech = Number(existingPrimaryInv.of_which_recharged) || 0;
-    const nextAmt = Math.round((effectiveTargetRev + existingRech) * 100) / 100;
-    const updatedInv = { ...existingPrimaryInv, amount: nextAmt };
-    updatedInv.raw_cells = buildCompatRawCellsForInvoice(updatedInv, true);
-    const { error: updInvErr } = await supabase
-      .from("pulse_job_invoices")
-      .update({ amount: nextAmt, raw_cells: updatedInv.raw_cells })
-      .eq("id", existingPrimaryInv.id)
-      .eq("client_id", sbCtx.clientId);
-    if (updInvErr) throw new Error(`Failed updating retainer period invoice amount: ${updInvErr.message}`);
-  } else {
-    const parsedDefDays = parseInt(String(tolerances?.defaultDaysToPay ?? "").replace(/[^\d.-]/g, ""), 10);
-    const defDays = !Number.isNaN(parsedDefDays) && parsedDefDays >= 0 && parsedDefDays <= 365 ? parsedDefDays : 30;
-    const sendDay = Math.min(28, Math.max(1, parseInt(tolerances?.retainerInvoiceDay, 10) || 28));
-    let sendDateStr = "";
-    const ymM = /^(\d{4})-(\d{2})$/.exec(resolvedPeriodYm);
-    if (ymM) {
-      const y = parseInt(ymM[1], 10);
-      const m0 = parseInt(ymM[2], 10) - 1;
-      const maxD = new Date(y, m0 + 1, 0).getDate();
-      sendDateStr = retMod.retFmtDate(new Date(y, m0, Math.min(sendDay, maxD)));
+  if (hasRealInvOnPeriod) {
+    let realFeeTotal = 0;
+    const leftoverPlaceholders = [];
+    for (const inv of periodInvs) {
+      const ref = String(inv?.invoice_ref || "").trim();
+      const st = String(inv?.status || "").trim().toLowerCase();
+      const isPlaceholder = isPlaceholderInvoice(ref, st) && !/sent|paid|overdue/i.test(st);
+      if (isPlaceholder) {
+        leftoverPlaceholders.push(inv);
+      } else {
+        realFeeTotal += (Number(inv.amount) || 0) - (Number(inv.of_which_recharged) || 0);
+      }
     }
-    const created = buildRetainerPeriodPlaceholderInvoice({
-      clientId: sbCtx.clientId,
-      clientName: sbCtx.clientName,
-      job,
-      period: matchedPeriodRow,
-      previousSendDate: sendDateStr,
-      defaultDaysToPay: defDays,
-      slotOrder: resolvedPeriodIndex,
-      amount: effectiveTargetRev,
-      invoiceRef: "",
-    });
-    const { error: insInvErr } = await supabase.from("pulse_job_invoices").insert(created);
-    if (insInvErr) throw new Error(`Failed inserting retainer period placeholder invoice: ${insInvErr.message}`);
+    realFeeTotal = Math.round(realFeeTotal * 100) / 100;
+    if (realFeeTotal >= effectiveTargetRev - 0.01 && leftoverPlaceholders.length > 0) {
+      const delIds = leftoverPlaceholders.map((p) => p.id).filter(Boolean);
+      if (delIds.length > 0) {
+        const { error: delInvErr } = await supabase
+          .from("pulse_job_invoices")
+          .delete()
+          .eq("client_id", sbCtx.clientId)
+          .in("id", delIds);
+        if (delInvErr) throw new Error(`Failed clearing leftover retainer placeholder invoices: ${delInvErr.message}`);
+      }
+    }
+  } else {
+    const existingPrimaryInv = periodInvs.find((i) => Number(i.slot_index) === 0) || null;
+    if (existingPrimaryInv) {
+      const existingRech = Number(existingPrimaryInv.of_which_recharged) || 0;
+      const nextAmt = Math.round((effectiveTargetRev + existingRech) * 100) / 100;
+      const updatedInv = { ...existingPrimaryInv, amount: nextAmt };
+      updatedInv.raw_cells = buildCompatRawCellsForInvoice(updatedInv, true);
+      const { error: updInvErr } = await supabase
+        .from("pulse_job_invoices")
+        .update({ amount: nextAmt, raw_cells: updatedInv.raw_cells })
+        .eq("id", existingPrimaryInv.id)
+        .eq("client_id", sbCtx.clientId);
+      if (updInvErr) throw new Error(`Failed updating retainer period invoice amount: ${updInvErr.message}`);
+    } else {
+      const parsedDefDays = parseInt(String(tolerances?.defaultDaysToPay ?? "").replace(/[^\d.-]/g, ""), 10);
+      const defDays = !Number.isNaN(parsedDefDays) && parsedDefDays >= 0 && parsedDefDays <= 365 ? parsedDefDays : 30;
+      const sendDay = Math.min(28, Math.max(1, parseInt(tolerances?.retainerInvoiceDay, 10) || 28));
+      let sendDateStr = "";
+      const ymM = /^(\d{4})-(\d{2})$/.exec(resolvedPeriodYm);
+      if (ymM) {
+        const y = parseInt(ymM[1], 10);
+        const m0 = parseInt(ymM[2], 10) - 1;
+        const maxD = new Date(y, m0 + 1, 0).getDate();
+        sendDateStr = retMod.retFmtDate(new Date(y, m0, Math.min(sendDay, maxD)));
+      }
+      const created = buildRetainerPeriodPlaceholderInvoice({
+        clientId: sbCtx.clientId,
+        clientName: sbCtx.clientName,
+        job,
+        period: matchedPeriodRow,
+        previousSendDate: sendDateStr,
+        defaultDaysToPay: defDays,
+        slotOrder: resolvedPeriodIndex,
+        amount: effectiveTargetRev,
+        invoiceRef: "",
+      });
+      const { error: insInvErr } = await supabase.from("pulse_job_invoices").insert(created);
+      if (insInvErr) throw new Error(`Failed inserting retainer period placeholder invoice: ${insInvErr.message}`);
+    }
   }
 
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, {
@@ -9791,6 +9829,7 @@ export async function applyFixedRetainerPlacementFollowUpDirect({
   updatePeriodDirectCost = false,
   newPeriodDirectCosts = undefined,
   retainerFeeMode = "",
+  newPeriodRevenue = undefined,
   newRetainerMonthlyFee = undefined,
   isSysAdmin = false,
   userEmail = "",
@@ -9810,6 +9849,35 @@ export async function applyFixedRetainerPlacementFollowUpDirect({
       rowNum,
       periodYm,
       newPeriodDirectCosts,
+      isSysAdmin,
+      userEmail,
+    });
+  }
+
+  const parsedPeriodRev = Number(newPeriodRevenue);
+  if (
+    retainerFeeMode === "this_month_only" &&
+    newPeriodRevenue !== undefined &&
+    newPeriodRevenue !== null &&
+    Number.isFinite(parsedPeriodRev) &&
+    parsedPeriodRev >= 0
+  ) {
+    return await updateFixedRetainerPeriodRevenueDirect({
+      clientId,
+      clientSheetId,
+      masterSheetId,
+      clientName,
+      tabName: "Confirmed",
+      jobUuid,
+      retainerSeriesId,
+      retainerPeriodId,
+      periodIndex,
+      rowOffset,
+      rowNum,
+      periodYm,
+      newPeriodRevenue: parsedPeriodRev,
+      resetToBase: false,
+      allowPlacedPeriod: true,
       isSysAdmin,
       userEmail,
     });

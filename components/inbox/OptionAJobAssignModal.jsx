@@ -968,6 +968,7 @@ export function JobAssignmentWorkspace({
       retainerPeriodYm = "",
       retainerPeriodId = null,
       retainerFeeMode = "",
+      newPeriodRevenue = undefined,
       newRetainerMonthlyFee = undefined,
       invoiceConfigs = null,
       crmOverride = false,
@@ -1055,6 +1056,15 @@ export function JobAssignmentWorkspace({
           ...(retainerFeeMode
             ? {
                 retainerFeeMode: String(retainerFeeMode),
+                ...(Number.isFinite(Number(newPeriodRevenue))
+                  ? {
+                      newPeriodRevenue: Number(newPeriodRevenue),
+                      retainerPeriodIndex,
+                      retainerRowOffset,
+                      retainerPeriodYm: String(retainerPeriodYm || ""),
+                      retainerPeriodId: retainerPeriodId || null,
+                    }
+                  : {}),
                 ...(Number.isFinite(Number(newRetainerMonthlyFee))
                   ? {
                       newRetainerMonthlyFee: Number(newRetainerMonthlyFee),
@@ -2588,6 +2598,7 @@ export function JobAssignmentWorkspace({
               ...(opts?.retainerFeeMode
                 ? {
                     retainerFeeMode: opts.retainerFeeMode,
+                    newPeriodRevenue: opts.newPeriodRevenue,
                     newRetainerMonthlyFee: opts.newRetainerMonthlyFee,
                     retainerPeriodIndex: opts.retainerPeriodIndex,
                     retainerRowOffset: opts.retainerRowOffset,

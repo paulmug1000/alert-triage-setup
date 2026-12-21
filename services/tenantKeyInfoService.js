@@ -23,6 +23,8 @@ import { createBoundedMap, safeCloneCacheValue } from "../utils/boundedLruMap.js
 import {
   DEFAULT_STALE_PUSH_DAYS,
   parseStalePushDays,
+  DEFAULT_POST_MONTH_END_ALERT_DAYS,
+  parsePostMonthEndAlertDays,
   DEFAULT_AUTO_MATCH_DRAFTS,
   parseAutoMatchDrafts,
   DEFAULT_DIRECT_COST_VAT,
@@ -950,6 +952,7 @@ export function extractTypedKeyInfoFromGrids({
     };
     automationConfig = {
       ...automationConfig,
+      postMonthEndAlertDays: String(parsePostMonthEndAlertDays(automationConfig.postMonthEndAlertDays, DEFAULT_POST_MONTH_END_ALERT_DAYS)),
       frequencies: {
         invoices: dca(2, "Y"),
         crm: dca(3, "Y"),

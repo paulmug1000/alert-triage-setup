@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import Spinner from "../Spinner";
@@ -27,6 +27,7 @@ import {
 } from "../../utils/helpers";
 import {
   addDaysToYmd,
+  buildDirectCostsByMonthGroups,
   formatInvoiceDateDdMmmYy,
   normalizeDirectCostAppIdKey,
   parseInvoiceDateToYmd,
@@ -178,6 +179,8 @@ export default function PortalDirectCostDetailModal({
   const [actionSuccess, setActionSuccess] = useState("");
   const editDaysBaselineRef = useRef("");
   const editSlotBaselineRef = useRef("");
+  const jobCostsScrollRefs = useRef(new Map());
+  const activeMonthHeaderRefs = useRef(new Map());
 
   const isContractorsMode = directCostsMode === "Contractors";
 
@@ -205,6 +208,18 @@ export default function PortalDirectCostDetailModal({
     if (!isOpen) return;
     resetTransientStates();
   }, [isOpen, item?.id, resetTransientStates]);
+
+  useLayoutEffect(() => {
+    if (!isOpen || !item?.id) return;
+    for (const [jobId, containerEl] of jobCostsScrollRefs.current.entries()) {
+      const monthHeaderEl = activeMonthHeaderRefs.current.get(jobId);
+      if (!containerEl || !monthHeaderEl) continue;
+      const theadEl = containerEl.querySelector("thead");
+      const theadHeight = theadEl ? theadEl.getBoundingClientRect().height : 0;
+      const delta = monthHeaderEl.getBoundingClientRect().top - containerEl.getBoundingClientRect().top;
+      containerEl.scrollTop = Math.max(0, Math.round(containerEl.scrollTop + delta - theadHeight));
+    }
+  }, [isOpen, item?.id]);
 
   const selectableMonthlyContractors = useMemo(
     () => (monthlyContractors || []).filter((c) => !isContractorCategoryHeader(c)),
@@ -470,21 +485,31 @@ export default function PortalDirectCostDetailModal({
     setActionBusy(true);
     setActionError("");
     try {
+      const requestBody = attJob.isVariableRetainer
+        ? {
+            action: "update_variable_retainer_month",
+            clientId,
+            clientName,
+            jobUuid: attJob.jobUuid || null,
+            rowNumber: attJob.rowNumber ?? null,
+            directCosts: resetToBase ? ROUND2(ps.basePeriodBudget ?? 0) : parsedAmount,
+          }
+        : {
+            action: "update_fixed_retainer_period_direct_cost",
+            clientId,
+            clientName,
+            jobUuid: attJob.jobUuid || null,
+            retainerSeriesId: attJob.retainerSeriesId || null,
+            retainerPeriodId: ps.retainerPeriodId || null,
+            periodIndex: ps.periodIndex,
+            rowOffset: ps.rowOffset,
+            periodYm: ps.periodYm || "",
+            ...(resetToBase ? { resetToBase: true } : { newPeriodDirectCosts: parsedAmount }),
+          };
       const res = await fetch("/api/portal/save-job", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "update_fixed_retainer_period_direct_cost",
-          clientId,
-          clientName,
-          jobUuid: attJob.jobUuid || null,
-          retainerSeriesId: attJob.retainerSeriesId || null,
-          retainerPeriodId: ps.retainerPeriodId || null,
-          periodIndex: ps.periodIndex,
-          rowOffset: ps.rowOffset,
-          periodYm: ps.periodYm || "",
-          ...(resetToBase ? { resetToBase: true } : { newPeriodDirectCosts: parsedAmount }),
-        }),
+        body: JSON.stringify(requestBody),
       });
       const resData = await res.json().catch(() => ({}));
       if (!res.ok || !resData?.success) {
@@ -1166,7 +1191,7 @@ export default function PortalDirectCostDetailModal({
             justifyContent: "space-between",
             alignItems: "flex-start",
             gap: "12px",
-            padding: mobileViewport ? "14px 16px" : "18px 24px",
+            padding: mobileViewport ? "12px 16px" : "12px 20px",
             borderBottom: "1px solid #e2e8f0",
             background: "#f8fafc",
             flexShrink: 0,
@@ -1339,10 +1364,10 @@ export default function PortalDirectCostDetailModal({
             flex: 1,
             minHeight: 0,
             overflowY: "auto",
-            padding: mobileViewport ? "14px 16px" : "18px 24px",
+            padding: mobileViewport ? "12px 16px" : "12px 20px",
             display: "flex",
             flexDirection: "column",
-            gap: "16px",
+            gap: "10px",
           }}
         >
           {actionError && (
@@ -1382,8 +1407,8 @@ export default function PortalDirectCostDetailModal({
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))",
-              gap: "10px",
+              gridTemplateColumns: "repeat(auto-fit, minmax(125px, 1fr))",
+              gap: "8px",
             }}
           >
             {[
@@ -1421,18 +1446,18 @@ export default function PortalDirectCostDetailModal({
               <div
                 key={card.label}
                 style={{
-                  padding: "10px 12px",
-                  borderRadius: "8px",
+                  padding: "7px 10px",
+                  borderRadius: "7px",
                   background: card.highlight ? "#f0f7ff" : "#f8fafc",
                   border: `1px solid ${card.highlight ? "#bfdbfe" : "#e2e8f0"}`,
                 }}
               >
-                <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "3px" }}>
+                <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>
                   {card.label}
                 </div>
                 <div
                   style={{
-                    fontSize: "15px",
+                    fontSize: "14px",
                     fontWeight: 700,
                     color: card.accent || (card.highlight ? "#0047AB" : "#0f172a"),
                   }}
@@ -1440,7 +1465,7 @@ export default function PortalDirectCostDetailModal({
                   {card.value}
                 </div>
                 {card.sub && (
-                  <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                  <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "1px" }}>
                     {card.sub}
                   </div>
                 )}
@@ -1474,29 +1499,29 @@ export default function PortalDirectCostDetailModal({
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(145px, 1fr))",
-              gap: "12px",
-              padding: "12px 14px",
+              gridTemplateColumns: "repeat(auto-fit, minmax(135px, 1fr))",
+              gap: "10px",
+              padding: "8px 12px",
               background: "#ffffff",
               border: "1px solid #e2e8f0",
               borderRadius: "8px",
             }}
           >
             <div>
-              <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>
+              <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b", marginBottom: "1px" }}>
                 {item.status === "None" ? "Expected date" : "Received date"}
               </div>
-              <div style={{ fontSize: "13px", fontWeight: 600, color: "#0f172a" }}>
+              <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a" }}>
                 {formatInvoiceDateDdMmmYy(item.recDate)}
               </div>
             </div>
             <div>
-              <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>
+              <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b", marginBottom: "1px" }}>
                 {item.status === "Paid" ? "Days taken to pay" : "Days to pay"}
               </div>
               <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <span style={{ fontSize: "13px", fontWeight: 600, color: "#0f172a" }}>
-                  {item.recDate ? `${item.daysToPay} days` : "—"}
+                <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a" }}>
+                  {item.recDate ? `${item.daysToPay} ${Number(item.daysToPay) === 1 ? "day" : "days"}` : "—"}
                 </span>
                 {canEditDaysToPay && !isEditingDaysToPay && (
                   <button
@@ -1520,13 +1545,21 @@ export default function PortalDirectCostDetailModal({
                 )}
               </div>
             </div>
+            {item.paymentDateKind !== "actual" && item.dueDate && item.dueDate !== item.paymentDate && (
+              <div>
+                <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b", marginBottom: "1px" }}>Due date</div>
+                <div style={{ fontSize: "12.5px", fontWeight: 600, color: item.isOverdue ? "#b91c1c" : "#0f172a" }}>
+                  {formatInvoiceDateDdMmmYy(item.dueDate)}
+                </div>
+              </div>
+            )}
             <div>
-              <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>
+              <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b", marginBottom: "1px" }}>
                 {item.paymentDateKind === "actual" ? "Paid date" : "Expected payment date"}
               </div>
               <div
                 style={{
-                  fontSize: "13px",
+                  fontSize: "12.5px",
                   fontWeight: 600,
                   color: item.paymentDateKind === "actual" ? "#15803d" : item.isOverdue ? "#b91c1c" : "#0f172a",
                 }}
@@ -1535,8 +1568,8 @@ export default function PortalDirectCostDetailModal({
               </div>
             </div>
             <div>
-              <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>Account / category</div>
-              <div style={{ fontSize: "13px", color: "#334155", wordBreak: "break-word" }}>
+              <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b", marginBottom: "1px" }}>Account / category</div>
+              <div style={{ fontSize: "12.5px", color: "#334155", wordBreak: "break-word" }}>
                 {item.accountName || item.reference || "—"}
               </div>
             </div>
@@ -2380,45 +2413,10 @@ export default function PortalDirectCostDetailModal({
             </div>
           )}
 
-          {/* Accounting Line Items & Bill Attachments (via ExpenseDetailsContent) */}
-          {!item.isPlaceholder && hasAccountingIntegration && Boolean(item.appId || item.reference) && (
-            <div
-              style={{
-                background: "#ffffff",
-                border: "1px solid #e2e8f0",
-                borderRadius: "8px",
-                padding: "12px 14px",
-              }}
-            >
-              <ExpenseDetailsContent
-                surface={effectiveSysAdmin ? "pma" : "portal"}
-                isAdmin={effectiveSysAdmin}
-                clientId={clientId}
-                clientName={clientName}
-                expenseId={item.appId || ""}
-                reference={item.reference || ""}
-                description={item.rawDescription || item.displayDescription || ""}
-                fallbackSummary={{
-                  supplierName: item.supplier,
-                  amount: item.netAmount,
-                  vatAmount: item.vatAmount,
-                  grossAmount: item.grossAmount,
-                  status: item.accountingStatus || item.status,
-                  date: item.recDate,
-                  dueDate: item.dueDate,
-                  datePaid: item.paidDate,
-                  sourceType: item.sourceType || "",
-                  accountName: item.accountName,
-                  currencyCode: item.currencyCode,
-                }}
-              />
-            </div>
-          )}
-
           {/* Attached Jobs & Other Direct Costs on Each Job */}
           {item.attachedJobs && item.attachedJobs.length > 0 && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-              <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+              <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
                 {item.attachedJobs.length > 1
                   ? `Attached jobs (${item.attachedJobs.length})`
                   : "Attached job"}
@@ -2433,6 +2431,7 @@ export default function PortalDirectCostDetailModal({
                 const siblingItems = siblingIds
                   .map((sid) => allItemsById?.get(sid))
                   .filter(Boolean);
+                const { groups: monthGroups } = buildDirectCostsByMonthGroups(siblingItems, attJob, item.id);
                 const isThisEditing = isEditingSlot && editJobId === attJob.jobId;
                 const isThisEditingPeriodBudget = editingPeriodBudgetJobId === attJob.jobId;
                 const isThisRemoving = removeConfirmJob === attJob.jobId;
@@ -2440,10 +2439,10 @@ export default function PortalDirectCostDetailModal({
                 const canEditManualSlot = !isReadOnly && !isAccountingLocked;
                 const ps = attJob.matchedPeriodSummary || null;
                 const td = attJob.retainerToDateSummary || null;
-                const isFixedRetainerAutoPlaceholder = Boolean(
+                const isRetainerAutoPlaceholder = Boolean(
                   item.isPlaceholder &&
                   item.isAutoPlaceholder &&
-                  attJob.isFixedRetainer &&
+                  (attJob.isFixedRetainer || attJob.isVariableRetainer) &&
                   attJob.type === "Confirmed" &&
                   ps
                 );
@@ -2520,6 +2519,22 @@ export default function PortalDirectCostDetailModal({
                           >
                             {attJob.projectRetainer}
                           </span>
+                          {(attJob.isFixedRetainer || attJob.isVariableRetainer) && attJob.linkedMonthFullLabel && (
+                            <span
+                              data-testid="attached-job-linked-month"
+                              style={{
+                                padding: "1px 8px",
+                                borderRadius: "10px",
+                                fontSize: "11.5px",
+                                fontWeight: 700,
+                                background: "#eff6ff",
+                                color: "#0047AB",
+                                border: "1px solid #bfdbfe",
+                              }}
+                            >
+                              {attJob.linkedMonthFullLabel}
+                            </span>
+                          )}
                         </div>
                         <div style={{ fontSize: "12px", color: "#64748b" }}>
                           Client: <strong style={{ color: "#334155" }}>{attJob.client}</strong>
@@ -2568,7 +2583,7 @@ export default function PortalDirectCostDetailModal({
                             type="button"
                             disabled={actionBusy}
                             onClick={() => {
-                              if (isFixedRetainerAutoPlaceholder) {
+                              if (isRetainerAutoPlaceholder) {
                                 setPeriodBudgetInput(String(ps.effectivePeriodBudget ?? 0));
                                 setIsEditingSlot(false);
                                 setDeleteConfirmJob(null);
@@ -2660,7 +2675,7 @@ export default function PortalDirectCostDetailModal({
 
                     {/* Inline Remove / Delete Confirmation */}
                     {(isThisRemoving || isThisDeleting) && (
-                      isThisDeleting && isFixedRetainerAutoPlaceholder ? (
+                      isThisDeleting && isRetainerAutoPlaceholder ? (
                         <div
                           style={{
                             padding: "12px 14px",
@@ -3155,7 +3170,7 @@ export default function PortalDirectCostDetailModal({
                               {fmtCurrency(primaryBudget, currencySymbol, thousandsSeparator)}
                             </strong>
                           </span>
-                          {attJob.isFixedRetainer && ps?.isPeriodOverridden && (
+                          {(attJob.isFixedRetainer || attJob.isVariableRetainer) && ps?.isPeriodOverridden && (
                             <span
                               style={{
                                 padding: "1px 6px",
@@ -3288,130 +3303,195 @@ export default function PortalDirectCostDetailModal({
                           <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569", marginBottom: "6px" }}>
                             Direct costs on this job ({siblingItems.length})
                           </div>
-                          <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflowX: "auto", overflowY: "hidden", WebkitOverflowScrolling: "touch", background: "#ffffff" }}>
+                          <div
+                            ref={(el) => {
+                              if (el) jobCostsScrollRefs.current.set(attJob.jobId, el);
+                              else jobCostsScrollRefs.current.delete(attJob.jobId);
+                            }}
+                            style={{
+                              border: "1px solid #e2e8f0",
+                              borderRadius: "6px",
+                              maxHeight: "260px",
+                              overflowX: "auto",
+                              overflowY: "auto",
+                              WebkitOverflowScrolling: "touch",
+                              background: "#ffffff",
+                            }}
+                          >
                             <table style={{ width: "100%", minWidth: "520px", borderCollapse: "collapse", fontSize: "12px", tableLayout: "fixed" }}>
                               <thead>
-                                <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>
-                                  <th style={{ padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "34%" }}>Supplier / description</th>
-                                  <th style={{ padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "18%" }}>Status</th>
-                                  <th style={{ padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "18%" }}>Received date</th>
-                                  <th style={{ padding: "6px 10px", textAlign: "right", fontWeight: 600, width: "18%", whiteSpace: "nowrap" }}>Amount (excl. VAT)</th>
-                                  <th style={{ padding: "6px 10px", textAlign: "right", fontWeight: 600, width: "12%" }} aria-label="Action" />
+                                <tr style={{ color: "#64748b", fontSize: "11px" }}>
+                                  <th style={{ position: "sticky", top: 0, zIndex: 2, background: "#f8fafc", borderBottom: "1px solid #e2e8f0", padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "34%" }}>Supplier / description</th>
+                                  <th style={{ position: "sticky", top: 0, zIndex: 2, background: "#f8fafc", borderBottom: "1px solid #e2e8f0", padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "18%" }}>Status</th>
+                                  <th style={{ position: "sticky", top: 0, zIndex: 2, background: "#f8fafc", borderBottom: "1px solid #e2e8f0", padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "18%" }}>Received date</th>
+                                  <th style={{ position: "sticky", top: 0, zIndex: 2, background: "#f8fafc", borderBottom: "1px solid #e2e8f0", padding: "6px 10px", textAlign: "right", fontWeight: 600, width: "18%", whiteSpace: "nowrap" }}>Amount (excl. VAT)</th>
+                                  <th style={{ position: "sticky", top: 0, zIndex: 2, background: "#f8fafc", borderBottom: "1px solid #e2e8f0", padding: "6px 10px", textAlign: "right", fontWeight: 600, width: "12%" }} aria-label="Action" />
                                 </tr>
                               </thead>
                               <tbody>
-                                {siblingItems.map((sib, sIdx) => {
-                                  const isCurrent = sib.id === item.id;
-                                  const sibPill = getStatusPill(sib.status === "None" ? "" : sib.status);
-                                  const sibTitle = sib.isPlaceholder
-                                    ? "Placeholder"
-                                    : sib.supplier || sib.displayDescription || "Direct cost";
-                                  return (
+                                {monthGroups.map((group, gIdx) => (
+                                  <React.Fragment key={group.monthKey}>
                                     <tr
-                                      key={sib.id}
-                                      onClick={() => {
-                                        if (!isCurrent) onSelectItem?.(sib);
-                                      }}
+                                      ref={
+                                        group.isActiveMonth
+                                          ? (el) => {
+                                              if (el) activeMonthHeaderRefs.current.set(attJob.jobId, el);
+                                              else activeMonthHeaderRefs.current.delete(attJob.jobId);
+                                            }
+                                          : undefined
+                                      }
+                                      data-month-key={group.monthKey}
+                                      data-active-month={group.isActiveMonth ? "true" : "false"}
                                       style={{
-                                        borderBottom: sIdx === siblingItems.length - 1 ? "none" : "1px solid #e2e8f0",
-                                        background: "#ffffff",
-                                        cursor: isCurrent ? "default" : "pointer",
-                                      }}
-                                      onMouseEnter={(e) => {
-                                        if (!isCurrent) e.currentTarget.style.backgroundColor = "#f8fafc";
-                                      }}
-                                      onMouseLeave={(e) => {
-                                        e.currentTarget.style.backgroundColor = "#ffffff";
+                                        background: group.isActiveMonth ? "#eff6ff" : "#f1f5f9",
+                                        borderTop: gIdx === 0 ? "none" : "1px solid #cbd5e1",
+                                        borderBottom: "1px solid #cbd5e1",
                                       }}
                                     >
-                                      <td style={{ padding: "8px 10px", verticalAlign: "middle", overflowWrap: "break-word" }}>
-                                        {sib.isPlaceholder ? (
-                                          <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                                            <span
-                                              style={{
-                                                display: "inline-flex",
-                                                alignItems: "center",
-                                                padding: "2px 8px",
-                                                borderRadius: "12px",
-                                                fontSize: "11px",
-                                                fontWeight: 600,
-                                                background: "#f5f3ff",
-                                                color: "#6b21a8",
-                                                border: "1px solid #ddd6fe",
-                                                whiteSpace: "nowrap",
-                                              }}
-                                            >
-                                              Placeholder
+                                      <td colSpan={5} style={{ padding: "5px 10px" }}>
+                                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "11px" }}>
+                                          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                            <span style={{ fontWeight: 700, color: group.isActiveMonth ? "#0047AB" : "#0f172a" }}>
+                                              {group.monthLabel}
                                             </span>
-                                            {extractPlaceholderPeriodSuffix(sib) && (
-                                              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 500, whiteSpace: "nowrap" }}>
-                                                {extractPlaceholderPeriodSuffix(sib)}
+                                            {group.entries.length > 1 && (
+                                              <span style={{ color: "#64748b", fontWeight: 500 }}>
+                                                · {group.entries.length} costs
                                               </span>
                                             )}
                                           </div>
-                                        ) : (
-                                          <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
-                                            {sibTitle}
-                                          </span>
-                                        )}
-                                      </td>
-                                      <td style={{ padding: "8px 10px", verticalAlign: "middle" }}>
-                                        <span
-                                          style={{
-                                            ...sibPill,
-                                            display: "inline-block",
-                                            padding: "1px 7px",
-                                            borderRadius: "10px",
-                                            fontSize: "10.5px",
-                                            fontWeight: 600,
-                                            whiteSpace: "nowrap",
-                                          }}
-                                        >
-                                          {sib.status}
-                                        </span>
-                                      </td>
-                                      <td style={{ padding: "8px 10px", verticalAlign: "middle", color: "#475569", whiteSpace: "nowrap" }}>
-                                        {formatInvoiceDateDdMmmYy(sib.recDate)}
-                                      </td>
-                                      <td
-                                        style={{
-                                          padding: "8px 10px",
-                                          verticalAlign: "middle",
-                                          textAlign: "right",
-                                          fontSize: "12.5px",
-                                          fontWeight: 700,
-                                          color: "#0f172a",
-                                          fontVariantNumeric: "tabular-nums",
-                                          whiteSpace: "nowrap",
-                                        }}
-                                      >
-                                        {fmtCurrency(sib.netAmount, currencySymbol, thousandsSeparator)}
-                                      </td>
-                                      <td style={{ padding: "8px 10px", verticalAlign: "middle", textAlign: "right", whiteSpace: "nowrap" }}>
-                                        {isCurrent ? (
-                                          <span
-                                            style={{
-                                              display: "inline-block",
-                                              padding: "1px 7px",
-                                              borderRadius: "10px",
-                                              fontSize: "10.5px",
-                                              fontWeight: 600,
-                                              background: "#f1f5f9",
-                                              color: "#64748b",
-                                              border: "1px solid #e2e8f0",
-                                            }}
-                                          >
-                                            Current
-                                          </span>
-                                        ) : (
-                                          <span style={{ fontSize: "11px", fontWeight: 700, color: "#0047AB" }}>
-                                            View →
-                                          </span>
-                                        )}
+                                          <div style={{ color: "#475569", fontVariantNumeric: "tabular-nums" }}>
+                                            {(attJob.isFixedRetainer || attJob.isVariableRetainer) && group.periodBudget !== null ? (
+                                              <span>
+                                                Budget: <strong style={{ color: "#0f172a" }}>{fmtCurrency(group.periodBudget, currencySymbol, thousandsSeparator)}</strong>
+                                                {" · "}
+                                                Committed: <strong style={{ color: group.committedNetAmount > group.periodBudget + 0.01 ? "#b91c1c" : "#0047AB" }}>{fmtCurrency(group.committedNetAmount, currencySymbol, thousandsSeparator)}</strong>
+                                              </span>
+                                            ) : (
+                                              <span>
+                                                Total: <strong style={{ color: "#0f172a" }}>{fmtCurrency(group.totalNetAmount, currencySymbol, thousandsSeparator)}</strong>
+                                              </span>
+                                            )}
+                                          </div>
+                                        </div>
                                       </td>
                                     </tr>
-                                  );
-                                })}
+                                    {group.entries.map((entry, eIdx) => {
+                                      const sib = entry.item;
+                                      const isCurrent = sib.id === item.id;
+                                      const sibPill = getStatusPill(sib.status === "None" ? "" : sib.status);
+                                      const sibTitle = sib.isPlaceholder
+                                        ? "Placeholder"
+                                        : sib.supplier || sib.displayDescription || "Direct cost";
+                                      const isLastRow = gIdx === monthGroups.length - 1 && eIdx === group.entries.length - 1;
+                                      return (
+                                        <tr
+                                          key={`${group.monthKey}:${sib.id}:${eIdx}`}
+                                          onClick={() => {
+                                            if (!isCurrent) onSelectItem?.(sib);
+                                          }}
+                                          style={{
+                                            borderBottom: isLastRow ? "none" : "1px solid #e2e8f0",
+                                            background: isCurrent ? "#f8fbff" : "#ffffff",
+                                            cursor: isCurrent ? "default" : "pointer",
+                                          }}
+                                          onMouseEnter={(e) => {
+                                            if (!isCurrent) e.currentTarget.style.backgroundColor = "#f8fafc";
+                                          }}
+                                          onMouseLeave={(e) => {
+                                            e.currentTarget.style.backgroundColor = isCurrent ? "#f8fbff" : "#ffffff";
+                                          }}
+                                        >
+                                          <td style={{ padding: "7px 10px", verticalAlign: "middle", overflowWrap: "break-word" }}>
+                                            {sib.isPlaceholder ? (
+                                              <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                                <span
+                                                  style={{
+                                                    display: "inline-flex",
+                                                    alignItems: "center",
+                                                    padding: "2px 8px",
+                                                    borderRadius: "12px",
+                                                    fontSize: "11px",
+                                                    fontWeight: 600,
+                                                    background: "#f5f3ff",
+                                                    color: "#6b21a8",
+                                                    border: "1px solid #ddd6fe",
+                                                    whiteSpace: "nowrap",
+                                                  }}
+                                                >
+                                                  Placeholder
+                                                </span>
+                                                {extractPlaceholderPeriodSuffix(sib) && (
+                                                  <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 500, whiteSpace: "nowrap" }}>
+                                                    {extractPlaceholderPeriodSuffix(sib)}
+                                                  </span>
+                                                )}
+                                              </div>
+                                            ) : (
+                                              <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+                                                {sibTitle}
+                                              </span>
+                                            )}
+                                          </td>
+                                          <td style={{ padding: "7px 10px", verticalAlign: "middle" }}>
+                                            <span
+                                              style={{
+                                                ...sibPill,
+                                                display: "inline-block",
+                                                padding: "1px 7px",
+                                                borderRadius: "10px",
+                                                fontSize: "10.5px",
+                                                fontWeight: 600,
+                                                whiteSpace: "nowrap",
+                                              }}
+                                            >
+                                              {sib.status}
+                                            </span>
+                                          </td>
+                                          <td style={{ padding: "7px 10px", verticalAlign: "middle", color: "#475569", whiteSpace: "nowrap" }}>
+                                            {formatInvoiceDateDdMmmYy(sib.recDate)}
+                                          </td>
+                                          <td
+                                            style={{
+                                              padding: "7px 10px",
+                                              verticalAlign: "middle",
+                                              textAlign: "right",
+                                              fontSize: "12.5px",
+                                              fontWeight: 700,
+                                              color: "#0f172a",
+                                              fontVariantNumeric: "tabular-nums",
+                                              whiteSpace: "nowrap",
+                                            }}
+                                          >
+                                            {fmtCurrency(entry.displayNetAmount, currencySymbol, thousandsSeparator)}
+                                          </td>
+                                          <td style={{ padding: "7px 10px", verticalAlign: "middle", textAlign: "right", whiteSpace: "nowrap" }}>
+                                            {isCurrent ? (
+                                              <span
+                                                style={{
+                                                  display: "inline-block",
+                                                  padding: "1px 7px",
+                                                  borderRadius: "10px",
+                                                  fontSize: "10.5px",
+                                                  fontWeight: 600,
+                                                  background: "#f1f5f9",
+                                                  color: "#64748b",
+                                                  border: "1px solid #e2e8f0",
+                                                }}
+                                              >
+                                                Current
+                                              </span>
+                                            ) : (
+                                              <span style={{ fontSize: "11px", fontWeight: 700, color: "#0047AB" }}>
+                                                View →
+                                              </span>
+                                            )}
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </React.Fragment>
+                                ))}
                               </tbody>
                             </table>
                           </div>
@@ -3422,6 +3502,33 @@ export default function PortalDirectCostDetailModal({
                 );
               })}
             </div>
+          )}
+
+          {/* Accounting Line Items & Bill Attachments (embedded, deduplicated — positioned below Attached job) */}
+          {!item.isPlaceholder && hasAccountingIntegration && Boolean(item.appId || item.reference) && (
+            <ExpenseDetailsContent
+              embedded={true}
+              surface={effectiveSysAdmin ? "pma" : "portal"}
+              isAdmin={effectiveSysAdmin}
+              clientId={clientId}
+              clientName={clientName}
+              expenseId={item.appId || ""}
+              reference={item.reference || ""}
+              description={item.rawDescription || item.displayDescription || ""}
+              fallbackSummary={{
+                supplierName: item.supplier,
+                amount: item.netAmount,
+                vatAmount: item.vatAmount,
+                grossAmount: item.grossAmount,
+                status: item.accountingStatus || item.status,
+                date: item.recDate,
+                dueDate: item.dueDate,
+                datePaid: item.paidDate,
+                sourceType: item.sourceType || "",
+                accountName: item.accountName,
+                currencyCode: item.currencyCode,
+              }}
+            />
           )}
         </div>
 

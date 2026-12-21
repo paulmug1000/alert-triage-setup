@@ -50,6 +50,7 @@ export default function ProactiveJobQuickActions({
   const unreceivedAmt = parseFloat(m.unreceivedAmount ?? alert?.unreceivedAmount ?? 0) || 0;
   const receivedExpenses = Math.max(0, Math.round((directCostsBudget - unreceivedAmt) * 100) / 100);
   const isFixedRetainerPeriod = Boolean(m.isFixedRetainerPeriod || alert?.isFixedRetainerPeriod);
+  const isRechargedOnlyMismatch = Boolean(m.rechargedOnlyMismatch || alert?.rechargedOnlyMismatch);
   const periodLabel = String(m.periodLabel || alert?.periodLabel || "this period").trim();
 
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -207,6 +208,55 @@ export default function ProactiveJobQuickActions({
       }}
     >
       {alertType === "revenue_mismatch" && (
+        isFixedRetainerPeriod && !isRechargedOnlyMismatch ? (
+          <>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="triage-btn"
+                disabled={isBusy}
+                onClick={() => submitAdjustment({ mode: "match_period_invoiced_revenue" })}
+                style={{
+                  fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                  backgroundColor: "#2563eb", color: "#ffffff", border: "1px solid #1d4ed8", borderRadius: "5px",
+                  cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
+                }}
+              >
+                {busyMode === "match_period_invoiced_revenue"
+                  ? "Updating..."
+                  : `Match ${periodLabel} fee to invoiced (${formatSignedGbp(feeInvoiced, { useCommas: true })})`}
+              </button>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+              <span style={{ fontSize: "11px", color: "#475569", fontWeight: "500" }}>
+                Custom {periodLabel} fee:
+              </span>
+              <div style={{ display: "inline-flex", alignItems: "center", border: "1px solid #cbd5e1", borderRadius: "5px", backgroundColor: "#ffffff", padding: "0 6px" }}>
+                <span style={{ fontSize: "11.5px", color: "#64748b", marginRight: "2px" }}>£</span>
+                <input
+                  type="number" step="0.01" min="0"
+                  value={customRevenueInput}
+                  onChange={(e) => setCustomRevenueInput(e.target.value)}
+                  disabled={isBusy}
+                  style={{ width: "80px", border: "none", outline: "none", fontSize: "11.5px", padding: "3px 2px", backgroundColor: "transparent" }}
+                />
+              </div>
+              <button
+                type="button"
+                className="triage-btn"
+                disabled={isBusy}
+                onClick={() => submitAdjustment({ mode: "custom_period_revenue", newFeeRevenue: customRevenueInput })}
+                style={{
+                  fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                  backgroundColor: "#0f766e", color: "#ffffff", border: "1px solid #115e59", borderRadius: "5px",
+                  cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
+                }}
+              >
+                {busyMode === "custom_period_revenue" ? "Saving..." : `Apply to ${periodLabel}`}
+              </button>
+            </div>
+          </>
+        ) : (
         <>
           <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
             <button
@@ -299,6 +349,7 @@ export default function ProactiveJobQuickActions({
             </button>
           </div>
         </>
+        )
       )}
 
       {(alertType === "direct_costs_mismatch" || alertType === "unreceived_expenses") && (

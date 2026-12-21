@@ -2949,8 +2949,22 @@ export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
       });
     }
 
-    const newOverrideRev = extLinksForRow?.revenue ? Boolean(vrMeta.overrideRev) : (resetToBase ? false : Math.abs(targetRev - vrMeta.baseRev) > 0.005);
-    const newOverrideDc = extLinksForRow?.directCosts ? Boolean(vrMeta.overrideDc) : (resetToBase ? false : Math.abs(targetDC - vrMeta.baseDC) > 0.005);
+    const hasExplicitRev = revenue !== undefined && revenue !== null && String(revenue).trim() !== "";
+    const hasExplicitDc = directCosts !== undefined && directCosts !== null && String(directCosts).trim() !== "";
+    const newOverrideRev = extLinksForRow?.revenue
+      ? Boolean(vrMeta.overrideRev)
+      : resetToBase
+        ? false
+        : hasExplicitRev
+          ? Math.abs(targetRev - vrMeta.baseRev) > 0.005
+          : Boolean(vrMeta.overrideRev);
+    const newOverrideDc = extLinksForRow?.directCosts
+      ? Boolean(vrMeta.overrideDc)
+      : resetToBase
+        ? false
+        : hasExplicitDc
+          ? Math.abs(targetDC - vrMeta.baseDC) > 0.005
+          : Boolean(vrMeta.overrideDc);
     const newTag = formatVariableRetainerTag({
       ...vrMeta,
       overrideRev: newOverrideRev,

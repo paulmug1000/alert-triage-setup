@@ -21,6 +21,8 @@ import { sanitizeFormulaInput, unwrapSheetId } from "./userPermissions.js";
 import {
   DEFAULT_STALE_PUSH_DAYS,
   parseStalePushDays,
+  DEFAULT_POST_MONTH_END_ALERT_DAYS,
+  parsePostMonthEndAlertDays,
   DEFAULT_AUTO_MATCH_DRAFTS,
   parseAutoMatchDrafts,
   DEFAULT_DIRECT_COST_VAT,
@@ -571,6 +573,10 @@ function fmtPushDaysSetting_(raw) {
   return String(parseStalePushDays(raw, DEFAULT_STALE_PUSH_DAYS));
 }
 
+function fmtPostMonthEndAlertDays_(raw) {
+  return String(parsePostMonthEndAlertDays(raw, DEFAULT_POST_MONTH_END_ALERT_DAYS));
+}
+
 function fmtAutoMatchDrafts_(raw) {
   return parseAutoMatchDrafts(raw, DEFAULT_AUTO_MATCH_DRAFTS);
 }
@@ -922,6 +928,7 @@ function buildSettingsObjectFromRelational_({
       leadSourceMappings: Array.isArray(effectiveTki?.lead_source_mappings) ? effectiveTki.lead_source_mappings : [],
     },
     automation: {
+      postMonthEndAlertDays: fmtPostMonthEndAlertDays_(auto.postMonthEndAlertDays),
       frequencies: {
         invoices: String(auto.frequencies?.invoices || "").trim(),
         crm: String(auto.frequencies?.crm || "").trim(),
@@ -1677,6 +1684,7 @@ export async function getClientSettings({
 
     // 7. AUTOMATION (Admin Only)
     automation: {
+      postMonthEndAlertDays: fmtPostMonthEndAlertDays_(legacyAuto.postMonthEndAlertDays),
       frequencies: {
         invoices: String(dcaY1Y5[1]?.[0] || "").trim(), // Y2
         crm: String(dcaY1Y5[2]?.[0] || "").trim(),      // Y3
@@ -2583,6 +2591,9 @@ async function saveClientSettingsRelational_({
   };
   if (settings.automation) {
     const a = settings.automation;
+    if (a.postMonthEndAlertDays !== undefined) {
+      automationConfig.postMonthEndAlertDays = fmtPostMonthEndAlertDays_(a.postMonthEndAlertDays);
+    }
     if (a.frequencies) {
       automationConfig.frequencies = {
         ...(prevAuto.frequencies || {}),
@@ -3867,6 +3878,7 @@ export async function saveClientSettings({
   const postMasterOps = [];
 
   const hasStalePushUpdates =
+    settings.automation?.postMonthEndAlertDays !== undefined ||
     settings.automation?.invoices?.stalePushDays !== undefined ||
     settings.automation?.invoices?.autoMatchDrafts !== undefined ||
     settings.automation?.expenses?.stalePushDays !== undefined ||
@@ -3909,6 +3921,9 @@ export async function saveClientSettings({
               ? existingTki.automation_config
               : {};
             const nextAuto = { ...existingAuto };
+            if (settings.automation?.postMonthEndAlertDays !== undefined) {
+              nextAuto.postMonthEndAlertDays = fmtPostMonthEndAlertDays_(settings.automation.postMonthEndAlertDays);
+            }
             if (
               settings.automation?.invoices?.stalePushDays !== undefined ||
               settings.automation?.invoices?.autoMatchDrafts !== undefined

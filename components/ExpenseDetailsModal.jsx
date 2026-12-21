@@ -301,6 +301,7 @@ export function ExpenseDetailsContent({
   fallbackSummary = null,
   surface = "pma",
   isAdmin: propIsAdmin,
+  embedded = false,
 }) {
   const { allClientsMap } = useOptionalAppGlobals();
   const isAdmin = useMemo(() => {
@@ -620,10 +621,8 @@ export function ExpenseDetailsContent({
 
   const tags = detail?.tags || {};
   const tagPills = [
-    tags.customerName ? { label: "Customer / project", value: tags.customerName } : null,
     tags.className ? { label: "Class", value: tags.className } : null,
     tags.department ? { label: "Department", value: tags.department } : null,
-    tags.billableStatus ? { label: "Billable", value: tags.billableStatus } : null,
     tags.itemName ? { label: "Item", value: tags.itemName } : null,
     tags.quantity !== null && tags.quantity !== undefined && tags.unitPrice !== null && tags.unitPrice !== undefined
       ? { label: "Qty × rate", value: `${tags.quantity} × ${formatMoney(tags.unitPrice, displayCurrency)}` }
@@ -635,93 +634,99 @@ export function ExpenseDetailsContent({
 
   const attachments = Array.isArray(detail?.attachments) ? detail.attachments : [];
   const attachmentsState = detail?.attachmentsState || "unavailable";
+  const showAttachmentsCard = embedded
+    ? attachments.length > 0 || (attachmentsState === "scope_missing" && detail?.hasAttachments === true)
+    : foundInAccounting;
+  const showBreakdownCard = !embedded || loading || lineItems.length > 0 || foundInAccounting;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-      {/* Header badges */}
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: "8px",
-          padding: "10px 12px",
-          background: "#f8fafc",
-          border: "1px solid #e2e8f0",
-          borderRadius: "8px",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          <span style={{ fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>
-            {displaySupplier || (displayRef ? `Ref ${displayRef}` : "Expense")}
-          </span>
-          {displayStatus && (
-            <span
-              style={{
-                ...getStatusBadgeStyle(displayStatus),
-                padding: "2px 8px",
-                borderRadius: "12px",
-                fontSize: "11px",
-                fontWeight: "600",
-              }}
-            >
-              {displayStatus}
+    <div style={{ display: "flex", flexDirection: "column", gap: embedded ? "10px" : "14px" }}>
+      {/* Header badges (standalone only — omitted when embedded in a parent modal) */}
+      {!embedded && (
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px",
+            padding: "10px 12px",
+            background: "#f8fafc",
+            border: "1px solid #e2e8f0",
+            borderRadius: "8px",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <span style={{ fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>
+              {displaySupplier || (displayRef ? `Ref ${displayRef}` : "Expense")}
             </span>
-          )}
-          {displayTypeLabel && (
-            <span
-              title={isNonBill ? typeInfo.whereToFindHint : undefined}
-              style={{
-                padding: "2px 8px",
-                borderRadius: "12px",
-                fontSize: "11px",
-                fontWeight: isNonBill ? "700" : "600",
-                background: isNonBill ? "#fef3c7" : "#f1f5f9",
-                color: isNonBill ? "#92400e" : "#475569",
-                border: `1px solid ${isNonBill ? "#fcd34d" : "#cbd5e1"}`,
-              }}
-            >
-              {displayTypeLabel}
-            </span>
-          )}
-          {displayCostType && (
-            <span
-              style={{
-                padding: "2px 8px",
-                borderRadius: "12px",
-                fontSize: "11px",
-                fontWeight: "600",
-                background: "#f5f3ff",
-                color: "#6d28d9",
-                border: "1px solid #ddd6fe",
-              }}
-            >
-              {displayCostType}
-            </span>
-          )}
-          {isForeignCurrency && (
-            <span
-              style={{
-                padding: "2px 8px",
-                borderRadius: "12px",
-                fontSize: "11px",
-                fontWeight: "600",
-                background: "#eef2ff",
-                color: "#3730a3",
-                border: "1px solid #c7d2fe",
-              }}
-            >
-              {displayCurrency} (rate {Number(detail.currencyRate).toFixed(4)})
+            {displayStatus && (
+              <span
+                style={{
+                  ...getStatusBadgeStyle(displayStatus),
+                  padding: "2px 8px",
+                  borderRadius: "12px",
+                  fontSize: "11px",
+                  fontWeight: "600",
+                }}
+              >
+                {displayStatus}
+              </span>
+            )}
+            {displayTypeLabel && (
+              <span
+                title={isNonBill ? typeInfo.whereToFindHint : undefined}
+                style={{
+                  padding: "2px 8px",
+                  borderRadius: "12px",
+                  fontSize: "11px",
+                  fontWeight: isNonBill ? "700" : "600",
+                  background: isNonBill ? "#fef3c7" : "#f1f5f9",
+                  color: isNonBill ? "#92400e" : "#475569",
+                  border: `1px solid ${isNonBill ? "#fcd34d" : "#cbd5e1"}`,
+                }}
+              >
+                {displayTypeLabel}
+              </span>
+            )}
+            {displayCostType && (
+              <span
+                style={{
+                  padding: "2px 8px",
+                  borderRadius: "12px",
+                  fontSize: "11px",
+                  fontWeight: "600",
+                  background: "#f5f3ff",
+                  color: "#6d28d9",
+                  border: "1px solid #ddd6fe",
+                }}
+              >
+                {displayCostType}
+              </span>
+            )}
+            {isForeignCurrency && (
+              <span
+                style={{
+                  padding: "2px 8px",
+                  borderRadius: "12px",
+                  fontSize: "11px",
+                  fontWeight: "600",
+                  background: "#eef2ff",
+                  color: "#3730a3",
+                  border: "1px solid #c7d2fe",
+                }}
+              >
+                {displayCurrency} (rate {Number(detail.currencyRate).toFixed(4)})
+              </span>
+            )}
+          </div>
+          {cleanExpId && (
+            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: "600" }}>
+              ID: {cleanExpId}
             </span>
           )}
         </div>
-        {cleanExpId && (
-          <span style={{ fontSize: "11px", color: "#64748b", fontWeight: "600" }}>
-            ID: {cleanExpId}
-          </span>
-        )}
-      </div>
+      )}
 
       {isNonBill && typeInfo.whereToFindHint && (
         <div
@@ -775,73 +780,75 @@ export function ExpenseDetailsContent({
         </div>
       )}
 
-      {/* Key metadata */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(155px, 1fr))",
-          gap: "10px",
-          padding: "12px",
-          background: "#ffffff",
-          border: "1px solid #e2e8f0",
-          borderRadius: "8px",
-        }}
-      >
-        <div>
-          <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Supplier</div>
-          <div style={{ fontSize: "13px", fontWeight: "600", color: "#0f172a", wordBreak: "break-word" }}>
-            {displaySupplier || "—"}
-          </div>
-        </div>
-        <div>
-          <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>
-            {isNonBill ? "Reference" : "Bill / ref number"}
-          </div>
-          <div style={{ fontSize: "13px", fontWeight: "600", color: "#0f172a", wordBreak: "break-word" }}>
-            {displayRef || "—"}
-          </div>
-        </div>
-        {displayBillNo && (
+      {/* Key metadata (standalone only — omitted when embedded in a parent modal) */}
+      {!embedded && (
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(155px, 1fr))",
+            gap: "10px",
+            padding: "12px",
+            background: "#ffffff",
+            border: "1px solid #e2e8f0",
+            borderRadius: "8px",
+          }}
+        >
+          {!displaySupplier && (
+            <div>
+              <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Supplier</div>
+              <div style={{ fontSize: "13px", fontWeight: "600", color: "#0f172a", wordBreak: "break-word" }}>—</div>
+            </div>
+          )}
           <div>
-            <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Bill number</div>
-            <div style={{ fontSize: "13px", color: "#334155", wordBreak: "break-word" }}>{displayBillNo}</div>
-          </div>
-        )}
-        {displayJobName && (
-          <div>
-            <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Job</div>
+            <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>
+              {isNonBill ? "Reference" : "Bill / ref number"}
+            </div>
             <div style={{ fontSize: "13px", fontWeight: "600", color: "#0f172a", wordBreak: "break-word" }}>
-              {displayJobName}
+              {displayRef || "—"}
             </div>
           </div>
-        )}
-        <div>
-          <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Account / category</div>
-          <div style={{ fontSize: "13px", color: "#334155", wordBreak: "break-word" }}>{displayAccount || "—"}</div>
-        </div>
-        <div>
-          <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>
-            {isNonBill ? "Transaction date" : "Bill date"}
-          </div>
-          <div style={{ fontSize: "13px", color: "#0f172a" }}>{displayTxnDate || "—"}</div>
-        </div>
-        <div>
-          <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Due date</div>
-          <div style={{ fontSize: "13px", color: "#0f172a" }}>{displayDueDate || "—"}</div>
-        </div>
-        {displayPaidDate && (
+          {displayBillNo && (
+            <div>
+              <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Bill number</div>
+              <div style={{ fontSize: "13px", color: "#334155", wordBreak: "break-word" }}>{displayBillNo}</div>
+            </div>
+          )}
+          {displayJobName && (
+            <div>
+              <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Job</div>
+              <div style={{ fontSize: "13px", fontWeight: "600", color: "#0f172a", wordBreak: "break-word" }}>
+                {displayJobName}
+              </div>
+            </div>
+          )}
           <div>
-            <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Paid date</div>
-            <div style={{ fontSize: "13px", fontWeight: "600", color: "#15803d" }}>{displayPaidDate}</div>
+            <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Account / category</div>
+            <div style={{ fontSize: "13px", color: "#334155", wordBreak: "break-word" }}>{displayAccount || "—"}</div>
           </div>
-        )}
-        {detail?.paymentTerms && (
           <div>
-            <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Payment terms</div>
-            <div style={{ fontSize: "13px", color: "#334155" }}>{detail.paymentTerms}</div>
+            <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>
+              {isNonBill ? "Transaction date" : "Bill date"}
+            </div>
+            <div style={{ fontSize: "13px", color: "#0f172a" }}>{displayTxnDate || "—"}</div>
           </div>
-        )}
-      </div>
+          <div>
+            <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Due date</div>
+            <div style={{ fontSize: "13px", color: "#0f172a" }}>{displayDueDate || "—"}</div>
+          </div>
+          {displayPaidDate && (
+            <div>
+              <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Paid date</div>
+              <div style={{ fontSize: "13px", fontWeight: "600", color: "#15803d" }}>{displayPaidDate}</div>
+            </div>
+          )}
+          {detail?.paymentTerms && (
+            <div>
+              <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Payment terms</div>
+              <div style={{ fontSize: "13px", color: "#334155" }}>{detail.paymentTerms}</div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Accounting tags */}
       {tagPills.length > 0 && (
@@ -895,8 +902,8 @@ export function ExpenseDetailsContent({
         </div>
       )}
 
-      {/* Totals strip */}
-      {summaryCards.length > 0 && (
+      {/* Totals strip (standalone only — omitted when embedded in a parent modal) */}
+      {!embedded && summaryCards.length > 0 && (
         <div
           style={{
             display: "grid",
@@ -933,6 +940,7 @@ export function ExpenseDetailsContent({
       )}
 
       {/* Line-by-line breakdown */}
+      {showBreakdownCard && (
       <div
         style={{
           background: "#ffffff",
@@ -946,7 +954,7 @@ export function ExpenseDetailsContent({
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
-            padding: "10px 12px",
+            padding: "8px 12px",
             background: "#f8fafc",
             borderBottom: "1px solid #e2e8f0",
           }}
@@ -1052,25 +1060,27 @@ export function ExpenseDetailsContent({
                     );
                   })}
                 </tbody>
-                <tfoot>
-                  <tr style={{ background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
-                    <td colSpan={3} style={{ padding: "8px 10px", fontWeight: "700", color: "#334155", textAlign: "right" }}>
-                      Line items total (excl. VAT)
-                    </td>
-                    <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#0f172a", whiteSpace: "nowrap" }}>
-                      {isForeignCurrency ? (
-                        <div>
-                          <div>{formatMoney(lineItemsTotalNative, displayCurrency)}</div>
-                          <div style={{ fontSize: "10.5px", color: "#64748b", fontWeight: "600" }}>
-                            {formatGbp(lineItemsTotalGbp)} GBP
+                {lineItems.length > 1 && (
+                  <tfoot>
+                    <tr style={{ background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
+                      <td colSpan={3} style={{ padding: "8px 10px", fontWeight: "700", color: "#334155", textAlign: "right" }}>
+                        Line items total (excl. VAT)
+                      </td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#0f172a", whiteSpace: "nowrap" }}>
+                        {isForeignCurrency ? (
+                          <div>
+                            <div>{formatMoney(lineItemsTotalNative, displayCurrency)}</div>
+                            <div style={{ fontSize: "10.5px", color: "#64748b", fontWeight: "600" }}>
+                              {formatGbp(lineItemsTotalGbp)} GBP
+                            </div>
                           </div>
-                        </div>
-                      ) : (
-                        formatGbp(lineItemsTotalGbp)
-                      )}
-                    </td>
-                  </tr>
-                </tfoot>
+                        ) : (
+                          formatGbp(lineItemsTotalGbp)
+                        )}
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
             {detail?.lineBreakdownTruncated && (
@@ -1080,7 +1090,7 @@ export function ExpenseDetailsContent({
             )}
           </>
         ) : !loading ? (
-          <div style={{ padding: "18px 14px", fontSize: "12.5px", color: "#64748b", textAlign: "center", lineHeight: "1.5" }}>
+          <div style={{ padding: embedded ? "10px 12px" : "18px 14px", fontSize: "12.5px", color: "#64748b", textAlign: "center", lineHeight: "1.5" }}>
             {foundInAccounting
               ? "Line-by-line breakdown is not available for this expense yet. It will populate after the next accounting sync."
               : hasLookupContext
@@ -1089,9 +1099,10 @@ export function ExpenseDetailsContent({
           </div>
         ) : null}
       </div>
+      )}
 
       {/* Supplier attachments (Tier 3) */}
-      {foundInAccounting && (
+      {showAttachmentsCard && (
         <div
           style={{
             background: "#ffffff",

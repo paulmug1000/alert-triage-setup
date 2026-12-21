@@ -541,6 +541,7 @@ export default function AssignAccountingItemsModal({
     retainerPeriodYm = "",
     retainerPeriodId = null,
     retainerFeeMode = "",
+    newPeriodRevenue = undefined,
     newRetainerMonthlyFee = undefined,
   } = {}) => {
     setSaving(true);
@@ -557,6 +558,15 @@ export default function AssignAccountingItemsModal({
         ...(isInvoice && retainerFeeMode
           ? {
               retainerFeeMode,
+              ...(newPeriodRevenue !== undefined
+                ? {
+                    newPeriodRevenue,
+                    retainerPeriodIndex,
+                    retainerRowOffset,
+                    retainerPeriodYm: String(retainerPeriodYm || ""),
+                    retainerPeriodId: retainerPeriodId || null,
+                  }
+                : {}),
               ...(newRetainerMonthlyFee !== undefined
                 ? {
                     newRetainerMonthlyFee,
@@ -1772,6 +1782,11 @@ export default function AssignAccountingItemsModal({
                         increaseBudget: false,
                         keepJobRevenue: true,
                         retainerFeeMode: "this_month_only",
+                        newPeriodRevenue: Math.max(0, overrunPrompt.projectedTotal),
+                        retainerPeriodIndex: overrunPrompt.fixedPeriod.periodIndex,
+                        retainerRowOffset: overrunPrompt.fixedPeriod.rowOffset,
+                        retainerPeriodYm: overrunPrompt.fixedPeriod.periodYm,
+                        retainerPeriodId: overrunPrompt.fixedPeriod.retainerPeriodId || null,
                       })
                     }
                     disabled={saving}

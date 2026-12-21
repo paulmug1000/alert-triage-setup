@@ -2421,6 +2421,7 @@ export async function batchAssignOrUnassignJobItemsDirect({
   retainerPeriodYm = "",
   retainerPeriodId = null,
   retainerFeeMode = "",
+  newPeriodRevenue,
   newRetainerMonthlyFee,
   replacePlaceholderSlot = null,
   keepManualPlaceholders = false,
@@ -2775,7 +2776,8 @@ export async function batchAssignOrUnassignJobItemsDirect({
   let followUpResult = null;
   if (
     (itemType === "directCost" && updatePeriodDirectCost && newPeriodDirectCosts !== undefined && newPeriodDirectCosts !== null) ||
-    (itemType === "invoice" && retainerFeeMode === "from_month_onward" && Number(newRetainerMonthlyFee) > 0)
+    (itemType === "invoice" && retainerFeeMode === "from_month_onward" && Number(newRetainerMonthlyFee) > 0) ||
+    (itemType === "invoice" && retainerFeeMode === "this_month_only" && newPeriodRevenue !== undefined && newPeriodRevenue !== null && Number.isFinite(Number(newPeriodRevenue)))
   ) {
     const { applyFixedRetainerPlacementFollowUpDirect } = await import("./relationalRetainersService.js");
     followUpResult = await applyFixedRetainerPlacementFollowUpDirect({
@@ -2793,6 +2795,7 @@ export async function batchAssignOrUnassignJobItemsDirect({
       updatePeriodDirectCost: Boolean(updatePeriodDirectCost),
       newPeriodDirectCosts,
       retainerFeeMode: String(retainerFeeMode || ""),
+      newPeriodRevenue,
       newRetainerMonthlyFee,
       isSysAdmin,
     }).catch((err) => ({ success: false, error: err?.message || "Failed applying retainer period update." }));
@@ -2852,6 +2855,7 @@ export async function moveAccountingItemToJobDirect({
   retainerPeriodYm = "",
   retainerPeriodId = null,
   retainerFeeMode = "",
+  newPeriodRevenue,
   newRetainerMonthlyFee,
   replacePlaceholderSlot = null,
   keepManualPlaceholders = false,
@@ -3085,7 +3089,8 @@ export async function moveAccountingItemToJobDirect({
       ...(await (async () => {
         if (
           (itemType === "directCost" && updatePeriodDirectCost && newPeriodDirectCosts !== undefined && newPeriodDirectCosts !== null) ||
-          (itemType === "invoice" && retainerFeeMode === "from_month_onward" && Number(newRetainerMonthlyFee) > 0)
+          (itemType === "invoice" && retainerFeeMode === "from_month_onward" && Number(newRetainerMonthlyFee) > 0) ||
+          (itemType === "invoice" && retainerFeeMode === "this_month_only" && newPeriodRevenue !== undefined && newPeriodRevenue !== null && Number.isFinite(Number(newPeriodRevenue)))
         ) {
           const { applyFixedRetainerPlacementFollowUpDirect } = await import("./relationalRetainersService.js");
           const fRes = await applyFixedRetainerPlacementFollowUpDirect({
@@ -3103,6 +3108,7 @@ export async function moveAccountingItemToJobDirect({
             updatePeriodDirectCost: Boolean(updatePeriodDirectCost),
             newPeriodDirectCosts,
             retainerFeeMode: String(retainerFeeMode || ""),
+            newPeriodRevenue,
             newRetainerMonthlyFee,
             isSysAdmin,
           }).catch((err) => ({ success: false, error: err?.message || "Failed applying retainer period update." }));

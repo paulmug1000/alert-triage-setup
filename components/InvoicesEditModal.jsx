@@ -606,6 +606,15 @@ export default function InvoicesEditModal({
           ...(extraRetainerOpts?.retainerFeeMode
             ? {
                 retainerFeeMode: extraRetainerOpts.retainerFeeMode,
+                ...(extraRetainerOpts.newPeriodRevenue !== undefined
+                  ? {
+                      newPeriodRevenue: extraRetainerOpts.newPeriodRevenue,
+                      retainerPeriodIndex: extraRetainerOpts.retainerPeriodIndex,
+                      retainerRowOffset: extraRetainerOpts.retainerRowOffset,
+                      retainerPeriodYm: extraRetainerOpts.retainerPeriodYm,
+                      retainerPeriodId: extraRetainerOpts.retainerPeriodId || null,
+                    }
+                  : {}),
                 ...(extraRetainerOpts.newRetainerMonthlyFee !== undefined
                   ? {
                       newRetainerMonthlyFee: extraRetainerOpts.newRetainerMonthlyFee,
@@ -726,7 +735,15 @@ export default function InvoicesEditModal({
                 retainerPeriodYm: fixedPeriod.periodYm,
                 retainerPeriodId: fixedPeriod.retainerPeriodId || null,
               }),
-            onConfirmNo: () => executeMove(targetJob, false, undefined, { retainerFeeMode: "this_month_only" }),
+            onConfirmNo: () =>
+              executeMove(targetJob, false, undefined, {
+                retainerFeeMode: "this_month_only",
+                newPeriodRevenue: Math.max(0, projectedPeriodFee),
+                retainerPeriodIndex: fixedPeriod.periodIndex,
+                retainerRowOffset: fixedPeriod.rowOffset,
+                retainerPeriodYm: fixedPeriod.periodYm,
+                retainerPeriodId: fixedPeriod.retainerPeriodId || null,
+              }),
           });
           return;
         }

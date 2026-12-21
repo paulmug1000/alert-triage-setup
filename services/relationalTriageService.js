@@ -2799,6 +2799,13 @@ export async function applyTriageSplitInvoiceDirect({
       unlinkExternalRevenue: Boolean(raw.unlinkExternalRevenue),
       updateJobRecharged: Boolean(raw.updateJobRecharged),
       newJobRecharged: raw.newJobRecharged,
+      retainerFeeMode: String(raw.retainerFeeMode || ""),
+      newPeriodRevenue: raw.newPeriodRevenue,
+      newRetainerMonthlyFee: raw.newRetainerMonthlyFee,
+      retainerPeriodIndex: raw.retainerPeriodIndex ?? null,
+      retainerRowOffset: raw.retainerRowOffset ?? null,
+      retainerPeriodYm: String(raw.retainerPeriodYm || ""),
+      retainerPeriodId: raw.retainerPeriodId || null,
     });
   }
 
@@ -3343,6 +3350,34 @@ export async function applyTriageSplitInvoiceDirect({
       },
     });
     if (!reconcRes?.handled) return { handled: false };
+
+    if (
+      (alloc.retainerFeeMode === "from_month_onward" && Number(alloc.newRetainerMonthlyFee) > 0) ||
+      (alloc.retainerFeeMode === "this_month_only" &&
+        alloc.newPeriodRevenue !== undefined &&
+        alloc.newPeriodRevenue !== null &&
+        Number.isFinite(Number(alloc.newPeriodRevenue)))
+    ) {
+      const { applyFixedRetainerPlacementFollowUpDirect } = await import("./relationalRetainersService.js");
+      await applyFixedRetainerPlacementFollowUpDirect({
+        clientId: sbCtx.clientId,
+        clientSheetId: sbCtx.clientSheetId || clientSheetId || "",
+        masterSheetId: sbCtx.masterSheetId || masterSheetId || "",
+        clientName: sbCtx.clientName || clientName || "",
+        jobUuid: job.id,
+        retainerSeriesId: job.retainer_series_id || null,
+        retainerPeriodId: alloc.retainerPeriodId || null,
+        periodIndex: alloc.retainerPeriodIndex ?? null,
+        rowOffset: alloc.retainerRowOffset ?? null,
+        rowNum: alloc.targetRowNum || realParent,
+        periodYm: String(alloc.retainerPeriodYm || ""),
+        retainerFeeMode: alloc.retainerFeeMode,
+        newPeriodRevenue: alloc.newPeriodRevenue,
+        newRetainerMonthlyFee: alloc.newRetainerMonthlyFee,
+        isSysAdmin: Boolean(isSystemAuthorized || sessionUser?.isAdmin || sessionUser?.role === "Admin"),
+        userEmail: sessionUser?.email || "",
+      }).catch((err) => console.error("Split invoice fixed retainer follow-up failed:", err?.message || err));
+    }
   }
 
   // Step C: Create any staged new Confirmed jobs and attach their combined invoice portion

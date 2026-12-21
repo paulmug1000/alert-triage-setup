@@ -248,6 +248,7 @@ export default function PlaceInvoiceModal({
   const [varRetRevenueChoice, setVarRetRevenueChoice] = useState("update_to_invoiced");
   const [fixedRetRevenueChoice, setFixedRetRevenueChoice] = useState("this_month_only");
   const [creditRevenueChoice, setCreditRevenueChoice] = useState("reduce_revenue");
+  const [fixedRetCreditChoice, setFixedRetCreditChoice] = useState("reduce_period_only");
   const [confirmDateMismatch, setConfirmDateMismatch] = useState(false);
   const [updateClientName, setUpdateClientName] = useState(hasClientMismatch);
   const [updateJobName, setUpdateJobName] = useState(false);
@@ -341,6 +342,7 @@ export default function PlaceInvoiceModal({
     setVarRetRevenueChoice("update_to_invoiced");
     setFixedRetRevenueChoice("this_month_only");
     setCreditRevenueChoice("reduce_revenue");
+    setFixedRetCreditChoice("reduce_period_only");
     setConfirmDateMismatch(false);
     setUpdateClientName(hasClientMismatch);
     setUpdateJobName(false);
@@ -503,6 +505,16 @@ export default function PlaceInvoiceModal({
     projectedPeriodFee > 0.005 &&
     Math.abs(fixedRetFeeDelta) > 0.01
   );
+  const showFixedRetCreditPrompt = Boolean(
+    isCreditNote &&
+    invoiceAmount < -0.005 &&
+    isFixedRetainer &&
+    fixedTargetPeriod &&
+    !fixedTargetPeriod.spansMultiplePeriods
+  );
+  const creditAdjustedPeriodFee = showFixedRetCreditPrompt
+    ? Math.max(0, round2(fixedTargetPeriod.existingCommittedAmount > 0.005 ? projectedPeriodFee : expectedPeriodFee + incomingFeeTotal))
+    : 0;
 
   const hasInitialExcessWithoutRecharged =
     !isFixedRetainer &&
@@ -627,6 +639,23 @@ export default function PlaceInvoiceModal({
 
     if (showFixedRetRevenuePrompt) {
       keepJobRevenue = true;
+    } else if (showFixedRetCreditPrompt) {
+      if (ofWhichNum < -0.005 && fixedRetCreditChoice === "reduce_ongoing_monthly") {
+        updateJobRecharged = true;
+        newJobRecharged = Math.max(0, round2(jobRecharged + ofWhichNum));
+      } else if (ofWhichNum < -0.005 && fixedRetCreditChoice === "reduce_period_only") {
+        updateJobRecharged = true;
+        newJobRecharged = Math.max(0, round2(jobRecharged + ofWhichNum));
+      }
+      if (fixedRetCreditChoice === "reduce_ongoing_monthly") {
+        const feeReduction = round2(invoiceAmount - ofWhichNum);
+        const targetFee = Math.max(0, round2(jobFeeRevenue + feeReduction));
+        const targetRecharged = updateJobRecharged ? newJobRecharged : effectiveJobRecharged;
+        updateJobRevenue = true;
+        newJobRevenue = round2(targetFee + targetRecharged);
+      } else {
+        keepJobRevenue = true;
+      }
     } else if (showVarRetRevenuePrompt) {
       if (varRetRevenueChoice === "update_to_invoiced") {
         updateJobRevenue = true;
@@ -697,6 +726,15 @@ export default function PlaceInvoiceModal({
       ...(showFixedRetRevenuePrompt && fixedTargetPeriod
         ? {
             retainerFeeMode: fixedRetRevenueChoice,
+            ...(fixedRetRevenueChoice === "this_month_only"
+              ? {
+                  newPeriodRevenue: Math.max(0, round2(projectedPeriodFee)),
+                  retainerPeriodIndex: fixedTargetPeriod.periodIndex,
+                  retainerRowOffset: fixedTargetPeriod.rowOffset,
+                  retainerPeriodYm: fixedTargetPeriod.periodYm,
+                  retainerPeriodId: fixedTargetPeriod.retainerPeriodId || null,
+                }
+              : {}),
             ...(fixedRetRevenueChoice === "from_month_onward" &&
             !stageOnly &&
             !pipelinePromotion &&
@@ -704,6 +742,25 @@ export default function PlaceInvoiceModal({
             impliedMonthlyRate > 0.005
               ? {
                   newRetainerMonthlyFee: impliedMonthlyRate,
+                  retainerPeriodIndex: fixedTargetPeriod.periodIndex,
+                  retainerRowOffset: fixedTargetPeriod.rowOffset,
+                  retainerPeriodYm: fixedTargetPeriod.periodYm,
+                  retainerPeriodId: fixedTargetPeriod.retainerPeriodId || null,
+                }
+              : {}),
+          }
+        : {}),
+      ...(showFixedRetCreditPrompt && fixedTargetPeriod
+        ? {
+            retainerFeeMode:
+              fixedRetCreditChoice === "reduce_period_only"
+                ? "this_month_only"
+                : fixedRetCreditChoice === "keep_period_fee"
+                  ? "keep_expected_period_fee"
+                  : "reduce_ongoing_monthly",
+            ...(fixedRetCreditChoice === "reduce_period_only"
+              ? {
+                  newPeriodRevenue: creditAdjustedPeriodFee,
                   retainerPeriodIndex: fixedTargetPeriod.periodIndex,
                   retainerRowOffset: fixedTargetPeriod.rowOffset,
                   retainerPeriodYm: fixedTargetPeriod.periodYm,
@@ -1418,6 +1475,21 @@ export default function PlaceInvoiceModal({
                 </span>
               </label>
 
+              {fixedRetFeeDelta < -0.01 && (
+                <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer", color: "#475569" }}>
+                  <input
+                    type="radio"
+                    name="place_inv_fixed_ret_rev"
+                    checked={fixedRetRevenueChoice === "keep_expected_period_fee"}
+                    onChange={() => setFixedRetRevenueChoice("keep_expected_period_fee")}
+                    style={{ marginTop: "2px", accentColor: "#2563eb" }}
+                  />
+                  <span>
+                    {`Keep expected ${fixedTargetPeriod.periodLabel} fee at ${fmtGBP(expectedPeriodFee)} (more to bill this period)`}
+                  </span>
+                </label>
+              )}
+
               {!stageOnly &&
                 !pipelinePromotion &&
                 fixedTargetPeriod.periodYm &&
@@ -1604,7 +1676,58 @@ export default function PlaceInvoiceModal({
           </div>
         )}
 
-        {isCreditNote && invoiceAmount < -0.005 && !showVarRetRevenuePrompt && (
+        {showFixedRetCreditPrompt && fixedTargetPeriod && (
+          <div style={{ background: "#fff1f2", border: "1px solid #fecdd3", borderRadius: "8px", padding: "11px 14px", marginBottom: "14px", fontSize: "12.5px" }}>
+            <div style={{ fontWeight: "700", color: "#9f1239", marginBottom: "6px" }}>
+              {`How should this credit note affect ${fixedTargetPeriod.periodLabel} retainer fee?`}
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer", color: "#0f172a" }}>
+                <input
+                  type="radio"
+                  name="place_inv_fixed_credit_rev"
+                  checked={fixedRetCreditChoice === "reduce_period_only"}
+                  onChange={() => setFixedRetCreditChoice("reduce_period_only")}
+                  style={{ accentColor: "#be123c", marginTop: "3px" }}
+                />
+                <span>
+                  {`Reduce ${fixedTargetPeriod.periodLabel} expected fee only to `}
+                  <strong>{fmtGBP(creditAdjustedPeriodFee)}</strong>
+                  {` (keep ongoing monthly fee at ${fmtGBP(jobFeeRevenue)}/mo)`}
+                </span>
+              </label>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer", color: "#475569" }}>
+                <input
+                  type="radio"
+                  name="place_inv_fixed_credit_rev"
+                  checked={fixedRetCreditChoice === "keep_period_fee"}
+                  onChange={() => setFixedRetCreditChoice("keep_period_fee")}
+                  style={{ accentColor: "#be123c", marginTop: "3px" }}
+                />
+                <span>
+                  {`Keep ${fixedTargetPeriod.periodLabel} expected fee at `}
+                  <strong>{fmtGBP(expectedPeriodFee)}</strong>
+                  {" (a replacement invoice will be issued)"}
+                </span>
+              </label>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer", color: "#475569" }}>
+                <input
+                  type="radio"
+                  name="place_inv_fixed_credit_rev"
+                  checked={fixedRetCreditChoice === "reduce_ongoing_monthly"}
+                  onChange={() => setFixedRetCreditChoice("reduce_ongoing_monthly")}
+                  style={{ accentColor: "#be123c", marginTop: "3px" }}
+                />
+                <span>
+                  {"Reduce ongoing monthly retainer fee across all months to "}
+                  <strong>{fmtGBP(Math.max(0, round2(jobFeeRevenue + incomingFeeTotal)))}/mo</strong>
+                </span>
+              </label>
+            </div>
+          </div>
+        )}
+
+        {isCreditNote && invoiceAmount < -0.005 && !showVarRetRevenuePrompt && !showFixedRetCreditPrompt && (
           <div style={{ background: "#fff1f2", border: "1px solid #fecdd3", borderRadius: "8px", padding: "11px 14px", marginBottom: "14px", fontSize: "12.5px" }}>
             <div style={{ fontWeight: "700", color: "#9f1239", marginBottom: "6px" }}>
               How should this credit note affect job revenue?

@@ -593,7 +593,10 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
     }
 
     case "job_single": {
-      if (alertType === "unreceived_expenses" && (fks.retainer_period_id || meta.isFixedRetainerPeriod || src.isFixedRetainerPeriod)) {
+      if (
+        (alertType === "unreceived_expenses" || alertType === "uninvoiced_revenue" || alertType === "revenue_mismatch") &&
+        (fks.retainer_period_id || meta.isFixedRetainerPeriod || src.isFixedRetainerPeriod)
+      ) {
         const pKey = fks.retainer_period_id || fks.period_ym || normStr_(meta.periodYm || src.periodYm || meta.periodLabel || src.periodLabel || "p0");
         if (fks.job_id) return `job_period:${fks.job_id}:${pKey}`;
       }

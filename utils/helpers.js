@@ -12,6 +12,17 @@ export function parseStalePushDays(raw, fallback = DEFAULT_STALE_PUSH_DAYS) {
   return Math.min(90, Math.max(0, n));
 }
 
+export const DEFAULT_POST_MONTH_END_ALERT_DAYS = 5;
+
+export function parsePostMonthEndAlertDays(raw, fallback = DEFAULT_POST_MONTH_END_ALERT_DAYS) {
+  if (raw === undefined || raw === null) return fallback;
+  const s = String(raw).trim();
+  if (s === "") return fallback;
+  const n = parseInt(s, 10);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  return Math.min(90, Math.max(0, n));
+}
+
 export const DEFAULT_AUTO_MATCH_DRAFTS = "Yes";
 export const AUTO_MATCH_DRAFTS_OPTIONS = ["Yes", "Exact match only", "No"];
 
@@ -1486,6 +1497,8 @@ export function sanitizeSpreadsheetTerms(text) {
     .replace(/\b(?:KeyInfo|PLComp|InvComp|DirComp|CRMComp|TimeComp|DataFromCRM|CRMList|DataChgAlert|AutoUpdates|OutgNotes|ConfCalcs|PipeCalcs|AppData|PLAdds|Year0Data|GPbyPL|RevenueConf|RevenuePipe|InvoicesSent|CashIncomingConf|CashIncomingPipe|ContrPayments|DataFromTime|ProjectsFromTime|InvFromApp|InvAppList|InvDashList|JnlsFromApp|JnlAppList|DirDashList|PLFromApp|Year0PLFromApp|RevComp|MgmtRep|StarterInv|GasExecLogs|AutoLog)(?:!\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d*)?)?\b/g, "Pulse configuration")
     .replace(/\b(?:master_sheet_grids|pulse_client_tab_blueprints|pulse_master_sync_configs|pulse_recon_configs|pulse_financial_configs)\b/g, "Pulse data store")
     .replace(/!\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d*)?/g, "")
+    .replace(/\bStale UNRECON-GAP expense(?:s)?\b/gi, "Overdue contractor balance")
+    .replace(/\bUNRECON-GAP\b/gi, "unreconciled balance")
     .replace(/\bIMPORTRANGE\b/gi, "data link")
     .replace(/\b(?:spreadsheet|workbook)s?\b/gi, "Pulse")
     .replace(/\s{2,}/g, " ")

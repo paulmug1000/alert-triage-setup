@@ -755,7 +755,7 @@ export default function OutgoingsDetailModal({
             </div>
           )}
           {/* Overdue / Alert notice */}
-          {target.weeksAgo && (
+          {(target.daysOverdue || target.weeksAgo) && (
             <div
               style={{
                 background: "#fffbeb",
@@ -769,9 +769,12 @@ export default function OutgoingsDetailModal({
             >
               <span style={{ fontSize: "18px" }}>⚠️</span>
               <div style={{ fontSize: "13px", color: "#92400e", lineHeight: "1.4" }}>
-                <strong>Stale UNRECON-GAP expense overdue</strong>
+                <strong>{target.isGapBlock === false ? "Unreceived contractor placeholder overdue" : "Overdue contractor balance"}</strong>
                 <div>
-                  This gap expense has received date <strong>{target.recDate ? toSheetDateFormat(target.recDate) : "overdue"}</strong> ({target.weeksAgo} weeks ago — more than 6 weeks overdue without reconciliation).
+                  This entry has expected date <strong>{target.recDate ? toSheetDateFormat(target.recDate) : "overdue"}</strong>{" "}
+                  ({Number(target.daysOverdue) > 0 && Number(target.daysOverdue) < 14
+                    ? `${target.daysOverdue} days overdue`
+                    : `${target.weeksAgo} weeks overdue`} without reconciliation).
                 </div>
               </div>
             </div>

@@ -15,6 +15,20 @@ import { parseMoney } from "../services/deepDiveHelper.js";
 import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "./ignoredAccountingItemsHelpers.js";
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const FULL_MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
 const MONTH_NAME_INDEX = {
   jan: 0,
   feb: 1,
@@ -687,6 +701,26 @@ export function assembleUnifiedPortalInvoices({
     return `${SHORT_MONTHS[mo - 1]} ${m[1]}`;
   };
 
+  const formatYmFullMonthLabel_ = (ymdOrYm) => {
+    const m = /^(\d{4})-(\d{2})/.exec(String(ymdOrYm || "").trim());
+    if (!m) return "";
+    const mo = parseInt(m[2], 10);
+    if (mo < 1 || mo > 12) return "";
+    return `${FULL_MONTHS[mo - 1]} ${m[1]}`;
+  };
+
+  const formatPeriodFullMonthRangeLabel_ = (startYmVal, rowInterval = 1) => {
+    const interval = Math.max(1, Number(rowInterval) || 1);
+    const sYr = Math.floor(startYmVal / 12);
+    const sMo = ((startYmVal % 12) + 12) % 12;
+    if (interval <= 1) return `${FULL_MONTHS[sMo]} ${sYr}`;
+    const endYmVal = startYmVal + interval - 1;
+    const eYr = Math.floor(endYmVal / 12);
+    const eMo = ((endYmVal % 12) + 12) % 12;
+    if (sYr === eYr) return `${FULL_MONTHS[sMo]}–${FULL_MONTHS[eMo]} ${sYr}`;
+    return `${FULL_MONTHS[sMo]} ${sYr}–${FULL_MONTHS[eMo]} ${eYr}`;
+  };
+
   const buildFixedRetainerRevenuePeriodSummaries_ = (job, baseMonthlyRev, baseMonthlyDc, billingStats) => {
     const isFixedRet =
       String(job.projectRetainer || "").toLowerCase().includes("retainer") &&
@@ -763,6 +797,7 @@ export function assembleUnifiedPortalInvoices({
 
       let periodYm = "";
       let periodLabel = rOff === 0 ? "Period 1" : `Period ${rOff}`;
+      let periodFullLabel = periodLabel;
       if (baseYmVal !== null) {
         const sYmVal = baseYmVal + cumMonths;
         const eYmVal = sYmVal + rowInterval - 1;
@@ -776,18 +811,21 @@ export function assembleUnifiedPortalInvoices({
           rowInterval > 1
             ? `${SHORT_MONTHS[sMo]} ${sYr}–${SHORT_MONTHS[eMo]} ${eYr}`
             : `${SHORT_MONTHS[sMo]} ${sYr}`;
+        periodFullLabel = formatPeriodFullMonthRangeLabel_(sYmVal, rowInterval);
       } else {
         cumMonths += rowInterval;
         const sendYm = parseInvoiceDateToYmd(periodInv?.sendDate).slice(0, 7);
         if (/^\d{4}-\d{2}$/.test(sendYm)) {
           periodYm = sendYm;
           periodLabel = formatYmMonthLabel_(sendYm) || periodLabel;
+          periodFullLabel = formatYmFullMonthLabel_(sendYm) || periodLabel;
         }
       }
 
       const effYm = revOvEntry?.ym || periodYm;
       if (revOvEntry?.ym && /^\d{4}-\d{2}$/.test(revOvEntry.ym) && revOvEntry.ym !== periodYm && rowInterval === 1) {
         periodLabel = formatYmMonthLabel_(revOvEntry.ym) || periodLabel;
+        periodFullLabel = formatYmFullMonthLabel_(revOvEntry.ym) || periodFullLabel;
       }
 
       const revTarget = resolveFixedRetainerPeriodTargetRevenue({
@@ -819,6 +857,7 @@ export function assembleUnifiedPortalInvoices({
         rowOffset: rOff,
         periodYm: effYm,
         periodLabel,
+        periodFullLabel,
         retainerPeriodId: revOvEntry?.retainerPeriodId || null,
         rowInterval,
         basePeriodRevenue: revTarget.baseTargetRevenue,
@@ -847,11 +886,12 @@ export function assembleUnifiedPortalInvoices({
     };
     const totalBillable = round2(revNum + rechNum);
     const leftToInvoice = round2(totalBillable - billing.realInvoicedTotal);
+    const jobMonthStartYmd = parseInvoiceDateToYmd(job.startDate);
     const seriesKey = job.isVariableRetainer
       ? `${String(job.client || "").trim().toLowerCase()}|||${resolveDisplayJobName(job).toLowerCase()}`
       : "";
     const seriesBounds = seriesKey ? varSeriesBoundsMap.get(seriesKey) : null;
-    const startDate = seriesBounds ? seriesBounds.startDate : parseInvoiceDateToYmd(job.startDate);
+    const startDate = seriesBounds ? seriesBounds.startDate : jobMonthStartYmd;
     const noEndDate = seriesBounds
       ? seriesBounds.noEndDate
       : Boolean(job.noEndDate || isNoEndDateSentinel(job.endDate));
@@ -890,6 +930,8 @@ export function assembleUnifiedPortalInvoices({
     }
 
     let varPeriodLabel = "";
+    let linkedPeriodYm = "";
+    let linkedMonthFullLabel = "";
     let retainerToDateRevenueSummary = null;
     if (isFixedRetainerJob && fixedRetainerRevenuePeriods && fixedRetainerRevenuePeriods.length > 0) {
       const elapsedPeriods = fixedRetainerRevenuePeriods.filter(
@@ -914,8 +956,16 @@ export function assembleUnifiedPortalInvoices({
           leftToInvoiceToDate: Math.max(0, round2(billableToDate - invoicedToDate)),
         };
       }
+      const firstSlotSendYm = je.slots?.[0]?.sendDate ? String(je.slots[0].sendDate).slice(0, 7) : "";
+      linkedPeriodYm = matchedPeriodRevenueSummary?.periodYm || (/^\d{4}-\d{2}$/.test(firstSlotSendYm) ? firstSlotSendYm : "");
+      linkedMonthFullLabel = matchedPeriodRevenueSummary?.periodFullLabel || formatYmFullMonthLabel_(firstSlotSendYm);
     } else if (job.isVariableRetainer && String(job.type || "Confirmed") === "Confirmed") {
-      varPeriodLabel = formatYmMonthLabel_(parseInvoiceDateToYmd(job.startDate));
+      const varYm = jobMonthStartYmd ? jobMonthStartYmd.slice(0, 7) : "";
+      varPeriodLabel = formatYmMonthLabel_(jobMonthStartYmd);
+      if (varYm) {
+        linkedPeriodYm = varYm;
+        linkedMonthFullLabel = formatYmFullMonthLabel_(varYm) || varPeriodLabel;
+      }
       const siblings = [...(varSeriesRowsMap.get(seriesKey) || [job])].sort((a, b) => {
         const ya = parseInvoiceDateToYmd(a.startDate);
         const yb = parseInvoiceDateToYmd(b.startDate);
@@ -987,6 +1037,8 @@ export function assembleUnifiedPortalInvoices({
       ...(fixedRetainerRevenuePeriods ? { fixedRetainerRevenuePeriods } : {}),
       ...(matchedPeriodRevenueSummary ? { matchedPeriodRevenueSummary } : {}),
       ...(varPeriodLabel ? { varPeriodLabel } : {}),
+      ...(linkedPeriodYm ? { linkedPeriodYm } : {}),
+      ...(linkedMonthFullLabel ? { linkedMonthFullLabel } : {}),
       ...(retainerToDateRevenueSummary ? { retainerToDateRevenueSummary } : {}),
       invoicedTotal: billing.realInvoicedTotal,
       leftToInvoice,
@@ -2751,21 +2803,6 @@ export function computeJobsTopRevealAnchorIndex(
   const fallbackCount = Math.max(1, Number(fallbackRecentCount) || 15);
   return Math.max(0, jobs.length - fallbackCount);
 }
-
-const FULL_MONTHS = [
-  "January",
-  "February",
-  "March",
-  "April",
-  "May",
-  "June",
-  "July",
-  "August",
-  "September",
-  "October",
-  "November",
-  "December",
-];
 
 /**
  * Walks backward by whole calendar months from `currentStartIdx` until at least `minRows`

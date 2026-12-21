@@ -20,6 +20,7 @@ import CrmOverrideAlertCard from "./CrmOverrideAlertCard";
 import UninvoicedRevenueQuickActions from "./UninvoicedRevenueQuickActions";
 import ProactiveFinancialComparisonTable from "./alerts/ProactiveFinancialComparisonTable";
 import ProactiveJobQuickActions from "./alerts/ProactiveJobQuickActions";
+import OutgoingsGapQuickActions from "./alerts/OutgoingsGapQuickActions";
 import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
 import UnallocatedCreditNoteCard from "./alerts/UnallocatedCreditNoteCard";
 import UnlinkedCommissionPayeeCard from "./alerts/UnlinkedCommissionPayeeCard";
@@ -3793,7 +3794,10 @@ export default function AlertSelectionView({
                                       <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {m.endClientName && <div><strong>End client:</strong> {m.endClientName}</div>}
                                         {m.jobName && <div><strong>Job:</strong> {m.jobName}{m.projectCode ? ` [${m.projectCode}]` : ""}</div>}
-                                        {m.endDate && <div><strong>Job ended:</strong> {formatJobEndDateDisplay(m.endDate, m.endDate)}</div>}
+                                        {(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) && (m.periodLabel || alert.periodLabel) && (
+                                          <div><strong>Billing period:</strong> {m.periodLabel || alert.periodLabel}</div>
+                                        )}
+                                        {m.endDate && <div><strong>{(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) ? "Period ended:" : "Job ended:"}</strong> {formatJobEndDateDisplay(m.endDate, m.endDate)}</div>}
                                         {(() => {
                                           const feeRevNum = parseFloat(m.feeRevenue ?? alert.feeRevenue ?? 0);
                                           const rechExpNum = parseFloat(m.rechargedExpenses ?? alert.rechargedExpenses ?? 0);
@@ -3936,18 +3940,38 @@ export default function AlertSelectionView({
                                       const recDate = m.recDate || alert.recDate;
                                       const payDate = m.payDate || alert.payDate;
                                       const weeksAgo = m.weeksAgo || alert.weeksAgo;
+                                      const daysOverdue = parseInt(m.daysOverdue || alert.daysOverdue || "0", 10);
                                       const appId = m.appId || alert.appId;
                                       const desc = m.description || alert.description;
+                                      const overdueLabel = daysOverdue > 0 && daysOverdue < 14
+                                        ? `${daysOverdue} days overdue`
+                                        : weeksAgo ? `${weeksAgo} weeks ago - overdue` : "";
 
                                       return (
                                         <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {contractor && <div><strong>Contractor:</strong> {contractor}</div>}
                                           <div><strong>Location:</strong> {isAdmin ? `Outgoings${month ? ` (${month})` : ""}` : `Contractors${month ? ` (${month})` : ""}`}</div>
-                                          {appId && <div><strong>App ID:</strong> {appId}</div>}
+                                          {isAdmin && appId && <div><strong>App ID:</strong> {appId}</div>}
                                           {amount && <div><strong>Amount:</strong> £{parseFloat(amount).toFixed(2)}</div>}
-                                          {recDate && <div><strong>Received date:</strong> {recDate} {weeksAgo ? <span style={{ color: "#b45309", fontWeight: "600" }}>({weeksAgo} weeks ago - overdue)</span> : null}</div>}
+                                          {recDate && <div><strong>Received date:</strong> {recDate} {overdueLabel ? <span style={{ color: "#b45309", fontWeight: "600" }}>({overdueLabel})</span> : null}</div>}
                                           {payDate && <div><strong>Estimated pay date:</strong> {payDate}</div>}
                                           {desc && <div style={{ marginTop: "2px", color: "#78716c", fontStyle: "italic" }}>{desc}</div>}
+                                          {(() => {
+                                            const cName = alert.clientName || selectedClient?.clientName || "";
+                                            const cInfo = getClientInfoForAlert(alert, cName);
+                                            const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                                            return (
+                                              <OutgoingsGapQuickActions
+                                                alert={alert}
+                                                clientName={cName}
+                                                clientId={tClientId}
+                                                sessionId={sessionId}
+                                                isAdmin={isAdmin}
+                                                user={currentUser}
+                                                onResolved={() => removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex)}
+                                              />
+                                            );
+                                          })()}
                                         </div>
                                       );
                                     })()}
@@ -4400,7 +4424,10 @@ export default function AlertSelectionView({
                                         <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {clientName && <div><strong>End client:</strong> {clientName}</div>}
                                           {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
-                                          {eDate && <div><strong>{endLabel}</strong> {eDate}</div>}
+                                          {(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) && (m.periodLabel || alert.periodLabel) && (
+                                            <div><strong>Billing period:</strong> {m.periodLabel || alert.periodLabel}</div>
+                                          )}
+                                          {eDate && <div><strong>{(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) ? "Period ended:" : endLabel}</strong> {eDate}</div>}
                                           <ProactiveFinancialComparisonTable
                                             alertType="revenue_mismatch"
                                             actualsHeader="Invoiced"
@@ -4480,7 +4507,10 @@ export default function AlertSelectionView({
                                           )}
                                           {clientName && <div><strong>End client:</strong> {clientName}</div>}
                                           {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
-                                          {eDate && <div><strong>{endLabel}</strong> {eDate}</div>}
+                                          {(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) && (m.periodLabel || alert.periodLabel) && (
+                                            <div><strong>Billing period:</strong> {m.periodLabel || alert.periodLabel}</div>
+                                          )}
+                                          {eDate && <div><strong>{(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) ? "Period ended:" : endLabel}</strong> {eDate}</div>}
                                           {(() => {
                                             const budgetVal = parseFloat(m.expectedForRow ?? alert.expectedForRow ?? dCosts ?? 0);
                                             const expVal = parseFloat(expenses || 0);

@@ -167,6 +167,8 @@ export default function MultiLineInvoiceSplitCard({
             confirmConfig: null,
             initialAllocRecharged: round2(parseAmt(alloc.ofWhichRechgd)),
             initialLineCount: Array.isArray(alloc.lineIndices) ? alloc.lineIndices.length : 1,
+            isFixedRetainer: Boolean(alloc.isFixedRetainer),
+            expectedSlotFee: round2(parseAmt(alloc.expectedSlotFee)),
             jobObj: null,
           };
         }
@@ -605,6 +607,27 @@ export default function MultiLineInvoiceSplitCard({
           unlinkExternalRevenue: Boolean(cc?.unlinkExternalRevenue),
           updateJobRecharged: Boolean(cc?.updateJobRecharged),
           ...(cc?.newJobRecharged !== undefined ? { newJobRecharged: cc.newJobRecharged } : {}),
+          ...(() => {
+            if (cc?.retainerFeeMode) {
+              return {
+                retainerFeeMode: cc.retainerFeeMode,
+                ...(cc.newPeriodRevenue !== undefined ? { newPeriodRevenue: cc.newPeriodRevenue } : {}),
+                ...(cc.newRetainerMonthlyFee !== undefined ? { newRetainerMonthlyFee: cc.newRetainerMonthlyFee } : {}),
+                ...(cc.retainerPeriodIndex !== undefined ? { retainerPeriodIndex: cc.retainerPeriodIndex } : {}),
+                ...(cc.retainerRowOffset !== undefined ? { retainerRowOffset: cc.retainerRowOffset } : {}),
+                ...(cc.retainerPeriodYm ? { retainerPeriodYm: cc.retainerPeriodYm } : {}),
+                ...(cc.retainerPeriodId ? { retainerPeriodId: cc.retainerPeriodId } : {}),
+              };
+            }
+            const netAllocFee = round2(amount - rech);
+            if (cfg.isFixedRetainer && cfg.expectedSlotFee > 0.005 && Math.abs(netAllocFee - cfg.expectedSlotFee) > 0.01) {
+              return {
+                retainerFeeMode: "this_month_only",
+                newPeriodRevenue: Math.max(0, netAllocFee),
+              };
+            }
+            return {};
+          })(),
           lineIndices,
           lineDescriptions,
         });
@@ -636,6 +659,27 @@ export default function MultiLineInvoiceSplitCard({
           unlinkExternalRevenue: Boolean(cc?.unlinkExternalRevenue),
           updateJobRecharged: Boolean(cc?.updateJobRecharged),
           ...(cc?.newJobRecharged !== undefined ? { newJobRecharged: cc.newJobRecharged } : {}),
+          ...(() => {
+            if (cc?.retainerFeeMode) {
+              return {
+                retainerFeeMode: cc.retainerFeeMode,
+                ...(cc.newPeriodRevenue !== undefined ? { newPeriodRevenue: cc.newPeriodRevenue } : {}),
+                ...(cc.newRetainerMonthlyFee !== undefined ? { newRetainerMonthlyFee: cc.newRetainerMonthlyFee } : {}),
+                ...(cc.retainerPeriodIndex !== undefined ? { retainerPeriodIndex: cc.retainerPeriodIndex } : {}),
+                ...(cc.retainerRowOffset !== undefined ? { retainerRowOffset: cc.retainerRowOffset } : {}),
+                ...(cc.retainerPeriodYm ? { retainerPeriodYm: cc.retainerPeriodYm } : {}),
+                ...(cc.retainerPeriodId ? { retainerPeriodId: cc.retainerPeriodId } : {}),
+              };
+            }
+            const netAllocFee = round2(amount - rech);
+            if (cfg.isFixedRetainer && cfg.expectedSlotFee > 0.005 && Math.abs(netAllocFee - cfg.expectedSlotFee) > 0.01) {
+              return {
+                retainerFeeMode: "this_month_only",
+                newPeriodRevenue: Math.max(0, netAllocFee),
+              };
+            }
+            return {};
+          })(),
           lineIndices,
           lineDescriptions,
         });
@@ -945,6 +989,15 @@ export default function MultiLineInvoiceSplitCard({
                                 Row {cfg.jobRow}
                               </span>
                             )}
+                            {cfg.isFixedRetainer && !cfg.confirmConfig && cfg.expectedSlotFee > 0.005 && (() => {
+                              const netFee = round2(parseAmt(line.amount) - (line.isRecharged ? parseAmt(line.amount) : 0));
+                              if (Math.abs(netFee - cfg.expectedSlotFee) <= 0.01) return null;
+                              return (
+                                <div style={{ width: "100%", marginTop: "4px", padding: "5px 8px", borderRadius: "5px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1e40af", fontSize: "11px" }}>
+                                  {`Differs from expected period fee (${formatSignedGbp(cfg.expectedSlotFee, { useCommas: true })}) — click Configure to choose how to handle the difference, or Apply to update this period only.`}
+                                </div>
+                              );
+                            })()}
                           </>
                         )}
                         {cfg.kind === "promote_pipeline" && (

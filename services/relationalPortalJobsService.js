@@ -2369,21 +2369,31 @@ export async function savePortalJobDirect({
             invoices: persistRes.persistedInvs || [],
             expenses: existingExpRows,
             tolerances: tolsForRebal,
-            kinds: ["expense"],
+            normalizeKind: "expense",
             clientId: sbCtx.clientId,
             clientName: sbCtx.clientName,
           });
-          if (rebRes?.changed) {
-            const nextExps = rebRes.expenses || [];
-            const nextIds = new Set(nextExps.map((e) => e.id).filter(Boolean));
-            const delIds = existingExpRows.filter((e) => e?.id && !nextIds.has(e.id)).map((e) => e.id);
-            const exIds = new Set(existingExpRows.map((e) => e.id).filter(Boolean));
-            const toUpsert = nextExps.filter((e) => e?.id && exIds.has(e.id));
-            const toInsert = nextExps.filter((e) => !e?.id || !exIds.has(e.id));
-            if (toUpsert.length > 0) await supabase.from("pulse_job_expenses").upsert(toUpsert, { onConflict: "id" });
-            if (toInsert.length > 0) await supabase.from("pulse_job_expenses").insert(toInsert);
-            if (delIds.length > 0) await supabase.from("pulse_job_expenses").delete().eq("client_id", sbCtx.clientId).in("id", delIds);
-          }
+          const nextExps = rebRes?.expenses || existingExpRows;
+          const nextIds = new Set(nextExps.map((e) => e.id).filter(Boolean));
+          const exIds = new Set(existingExpRows.map((e) => e.id).filter(Boolean));
+          const prevById = new Map(existingExpRows.filter((e) => e?.id).map((e) => [e.id, e]));
+          const delIds = existingExpRows.filter((e) => e?.id && !nextIds.has(e.id)).map((e) => e.id);
+          const toUpsert = nextExps.filter((e) => {
+            if (!e?.id || !exIds.has(e.id)) return false;
+            const prev = prevById.get(e.id);
+            return (
+              Number(prev?.amount) !== Number(e.amount) ||
+              Number(prev?.row_offset) !== Number(e.row_offset) ||
+              Number(prev?.slot_index) !== Number(e.slot_index) ||
+              String(prev?.vat_applicable || "") !== String(e.vat_applicable || "") ||
+              String(prev?.received_date || "") !== String(e.received_date || "") ||
+              String(prev?.description || "") !== String(e.description || "")
+            );
+          });
+          const toInsert = nextExps.filter((e) => !e?.id || !exIds.has(e.id));
+          if (toUpsert.length > 0) await supabase.from("pulse_job_expenses").upsert(toUpsert, { onConflict: "id" });
+          if (toInsert.length > 0) await supabase.from("pulse_job_expenses").insert(toInsert);
+          if (delIds.length > 0) await supabase.from("pulse_job_expenses").delete().eq("client_id", sbCtx.clientId).in("id", delIds);
         } catch (rebErr) {
           console.warn("[savePortalJobDirect] Non-fatal fixed retainer DC rebalance warning:", rebErr?.message || rebErr);
         }

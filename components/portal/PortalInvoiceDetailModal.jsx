@@ -534,6 +534,7 @@ export default function PortalInvoiceDetailModal({
       newJobRevenue = undefined,
       keepJobRevenue = false,
       retainerFeeMode = "",
+      newPeriodRevenue = undefined,
       newRetainerMonthlyFee = undefined,
       retainerPeriodIndex = null,
       retainerRowOffset = null,
@@ -584,6 +585,15 @@ export default function PortalInvoiceDetailModal({
                 ...(retainerFeeMode
                   ? {
                       retainerFeeMode,
+                      ...(newPeriodRevenue !== undefined
+                        ? {
+                            newPeriodRevenue,
+                            retainerPeriodIndex,
+                            retainerRowOffset,
+                            retainerPeriodYm: String(retainerPeriodYm || ""),
+                            retainerPeriodId: retainerPeriodId || null,
+                          }
+                        : {}),
                       ...(newRetainerMonthlyFee !== undefined
                         ? {
                             newRetainerMonthlyFee,
@@ -614,6 +624,15 @@ export default function PortalInvoiceDetailModal({
                 ...(retainerFeeMode
                   ? {
                       retainerFeeMode,
+                      ...(newPeriodRevenue !== undefined
+                        ? {
+                            newPeriodRevenue,
+                            retainerPeriodIndex,
+                            retainerRowOffset,
+                            retainerPeriodYm: String(retainerPeriodYm || ""),
+                            retainerPeriodId: retainerPeriodId || null,
+                          }
+                        : {}),
                       ...(newRetainerMonthlyFee !== undefined
                         ? {
                             newRetainerMonthlyFee,
@@ -1028,7 +1047,7 @@ export default function PortalInvoiceDetailModal({
             justifyContent: "space-between",
             alignItems: "flex-start",
             gap: "12px",
-            padding: mobileViewport ? "14px 16px" : "18px 24px",
+            padding: mobileViewport ? "12px 16px" : "12px 20px",
             borderBottom: "1px solid #e2e8f0",
             background: "#f8fafc",
             flexShrink: 0,
@@ -1196,10 +1215,10 @@ export default function PortalInvoiceDetailModal({
             flex: 1,
             minHeight: 0,
             overflowY: "auto",
-            padding: mobileViewport ? "14px 16px" : "18px 24px",
+            padding: mobileViewport ? "12px 16px" : "12px 20px",
             display: "flex",
             flexDirection: "column",
-            gap: "16px",
+            gap: "10px",
           }}
         >
           {actionError && (
@@ -1239,8 +1258,8 @@ export default function PortalInvoiceDetailModal({
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))",
-              gap: "10px",
+              gridTemplateColumns: "repeat(auto-fit, minmax(125px, 1fr))",
+              gap: "8px",
             }}
           >
             {[
@@ -1277,18 +1296,18 @@ export default function PortalInvoiceDetailModal({
               <div
                 key={card.label}
                 style={{
-                  padding: "10px 12px",
-                  borderRadius: "8px",
+                  padding: "7px 10px",
+                  borderRadius: "7px",
                   background: card.highlight ? "#f0f7ff" : "#f8fafc",
                   border: `1px solid ${card.highlight ? "#bfdbfe" : "#e2e8f0"}`,
                 }}
               >
-                <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "3px" }}>
+                <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>
                   {card.label}
                 </div>
                 <div
                   style={{
-                    fontSize: "15px",
+                    fontSize: "14px",
                     fontWeight: 700,
                     color: card.accent || (card.highlight ? "#0047AB" : "#0f172a"),
                   }}
@@ -1296,7 +1315,7 @@ export default function PortalInvoiceDetailModal({
                   {card.value}
                 </div>
                 {card.sub && (
-                  <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                  <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "1px" }}>
                     {card.sub}
                   </div>
                 )}
@@ -1330,27 +1349,27 @@ export default function PortalInvoiceDetailModal({
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(145px, 1fr))",
-              gap: "12px",
-              padding: "12px 14px",
+              gridTemplateColumns: "repeat(auto-fit, minmax(135px, 1fr))",
+              gap: "10px",
+              padding: "8px 12px",
               background: "#ffffff",
               border: "1px solid #e2e8f0",
               borderRadius: "8px",
             }}
           >
             <div>
-              <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>Send date</div>
-              <div style={{ fontSize: "13px", fontWeight: 600, color: "#0f172a" }}>
+              <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b", marginBottom: "1px" }}>Send date</div>
+              <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a" }}>
                 {formatInvoiceDateDdMmmYy(invoice.sendDate)}
               </div>
             </div>
             <div>
-              <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>
+              <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b", marginBottom: "1px" }}>
                 {invoice.status === "Paid" ? "Days taken to pay" : "Days to pay"}
               </div>
               <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <span style={{ fontSize: "13px", fontWeight: 600, color: "#0f172a" }}>
-                  {invoice.sendDate ? `${invoice.daysToPay} days` : "—"}
+                <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a" }}>
+                  {invoice.sendDate ? `${invoice.daysToPay} ${Number(invoice.daysToPay) === 1 ? "day" : "days"}` : "—"}
                 </span>
                 {canEditDaysToPay && !isEditingDaysToPay && (
                   <button
@@ -1769,6 +1788,11 @@ export default function PortalInvoiceDetailModal({
                               updateJobRevenue: false,
                               keepJobRevenue: true,
                               retainerFeeMode: "this_month_only",
+                              newPeriodRevenue: Math.max(0, overrunPrompt.projectedTotal),
+                              retainerPeriodIndex: overrunPrompt.fixedPeriod.periodIndex,
+                              retainerRowOffset: overrunPrompt.fixedPeriod.rowOffset,
+                              retainerPeriodYm: overrunPrompt.fixedPeriod.periodYm,
+                              retainerPeriodId: overrunPrompt.fixedPeriod.retainerPeriodId || null,
                               replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot || null,
                               keepManualPlaceholders: Boolean(overrunPrompt.keepManualPlaceholders),
                             })
@@ -1981,146 +2005,10 @@ export default function PortalInvoiceDetailModal({
             </div>
           )}
 
-          {/* Line-by-line breakdown */}
-          {!invoice.isPlaceholder && (
-            <div
-              style={{
-                background: "#ffffff",
-                border: "1px solid #e2e8f0",
-                borderRadius: "8px",
-                overflow: "hidden",
-              }}
-            >
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  padding: "10px 14px",
-                  background: "#f8fafc",
-                  borderBottom: "1px solid #e2e8f0",
-                }}
-              >
-                <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
-                  Line-by-line breakdown
-                </span>
-                {lineItems.length > 0 && (
-                  <span style={{ fontSize: "11.5px", color: "#64748b" }}>
-                    {lineItems.length} {lineItems.length === 1 ? "line" : "lines"}
-                  </span>
-                )}
-              </div>
-
-              {detailLoading ? (
-                <div style={{ padding: "14px", display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#1e40af" }}>
-                  <Spinner size={14} color="#2563eb" />
-                  <span>Loading invoice lines...</span>
-                </div>
-              ) : detailError ? (
-                <div style={{ padding: "12px 14px", fontSize: "12.5px", color: "#991b1b" }}>
-                  {detailError}
-                </div>
-              ) : lineItems.length > 0 ? (
-                <div style={{ maxHeight: "260px", overflowY: "auto", overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
-                  <table style={{ width: "100%", minWidth: "460px", borderCollapse: "collapse", fontSize: "12.5px", textAlign: "left" }}>
-                    <thead>
-                      <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>
-                        <th style={{ padding: "7px 10px", width: "28px", fontWeight: 600 }}>#</th>
-                        <th style={{ padding: "7px 10px", fontWeight: 600 }}>Description</th>
-                        <th style={{ padding: "7px 10px", fontWeight: 600 }}>Account / category</th>
-                        <th style={{ padding: "7px 10px", textAlign: "right", fontWeight: 600, whiteSpace: "nowrap" }}>
-                          Amount (excl. VAT)
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {lineItems.map((li, idx) => {
-                        const amtBase = Number(li?.amountGbp ?? li?.amount) || 0;
-                        const amtNative = Number(li?.amount ?? li?.amountGbp) || 0;
-                        const acctLabel =
-                          li.accountCode && li.accountName
-                            ? `${li.accountCode} · ${li.accountName}`
-                            : li.accountName || li.accountCode || "—";
-                        return (
-                          <tr
-                            key={idx}
-                            style={{
-                              borderBottom: idx === lineItems.length - 1 ? "none" : "1px solid #f1f5f9",
-                              background: li.isRecharged ? "#f8fbff" : "#ffffff",
-                            }}
-                          >
-                            <td style={{ padding: "8px 10px", color: "#94a3b8", verticalAlign: "top" }}>{idx + 1}</td>
-                            <td style={{ padding: "8px 10px", color: "#0f172a", verticalAlign: "top", wordBreak: "break-word" }}>
-                              <div style={{ fontWeight: 500 }}>{li.description || "(No description)"}</div>
-                              {li.isRecharged && (
-                                <span
-                                  style={{
-                                    display: "inline-block",
-                                    marginTop: "3px",
-                                    padding: "1px 6px",
-                                    borderRadius: "10px",
-                                    fontSize: "10px",
-                                    fontWeight: 600,
-                                    background: "#dbeafe",
-                                    color: "#1d4ed8",
-                                  }}
-                                >
-                                  Recharged
-                                </span>
-                              )}
-                            </td>
-                            <td style={{ padding: "8px 10px", color: "#64748b", verticalAlign: "top", fontSize: "11.5px" }}>
-                              {acctLabel}
-                            </td>
-                            <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: 600, color: "#0f172a", verticalAlign: "top", whiteSpace: "nowrap" }}>
-                              {isForeign && li.amount !== undefined ? (
-                                <div>
-                                  <div>{fmtCurrency(amtNative, nativeSym, thousandsSeparator)}</div>
-                                  <div style={{ fontSize: "10.5px", color: "#64748b", fontWeight: 500 }}>
-                                    {fmtCurrency(amtBase, currencySymbol, thousandsSeparator)}
-                                  </div>
-                                </div>
-                              ) : (
-                                fmtCurrency(amtBase, currencySymbol, thousandsSeparator)
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                    <tfoot>
-                      <tr style={{ background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
-                        <td colSpan={3} style={{ padding: "8px 10px", fontWeight: 700, color: "#334155", textAlign: "right" }}>
-                          Line items total (excl. VAT)
-                        </td>
-                        <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap" }}>
-                          {isForeign ? (
-                            <div>
-                              <div>{fmtCurrency(lineItemsTotalNative, nativeSym, thousandsSeparator)}</div>
-                              <div style={{ fontSize: "10.5px", color: "#64748b", fontWeight: 600 }}>
-                                {fmtCurrency(lineItemsTotalGbp, currencySymbol, thousandsSeparator)}
-                              </div>
-                            </div>
-                          ) : (
-                            fmtCurrency(lineItemsTotalGbp, currencySymbol, thousandsSeparator)
-                          )}
-                        </td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </div>
-              ) : (
-                <div style={{ padding: "14px", fontSize: "12.5px", color: "#64748b", textAlign: "center" }}>
-                  No accounting line breakdown was found for this invoice.
-                </div>
-              )}
-            </div>
-          )}
-
           {/* Attached Jobs & Other Invoices on Each Job */}
           {invoice.attachedJobs && invoice.attachedJobs.length > 0 && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-              <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+              <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
                 {invoice.attachedJobs.length > 1
                   ? `Attached jobs (${invoice.attachedJobs.length})`
                   : "Attached job"}
@@ -2231,6 +2119,22 @@ export default function PortalInvoiceDetailModal({
                           >
                             {attJob.projectRetainer}
                           </span>
+                          {(attJob.isFixedRetainer || attJob.isVariableRetainer) && attJob.linkedMonthFullLabel && (
+                            <span
+                              data-testid="attached-job-linked-month"
+                              style={{
+                                padding: "1px 8px",
+                                borderRadius: "10px",
+                                fontSize: "11.5px",
+                                fontWeight: 700,
+                                background: "#eff6ff",
+                                color: "#0047AB",
+                                border: "1px solid #bfdbfe",
+                              }}
+                            >
+                              {attJob.linkedMonthFullLabel}
+                            </span>
+                          )}
                         </div>
                         <div style={{ fontSize: "12px", color: "#64748b" }}>
                           Client: <strong style={{ color: "#334155" }}>{attJob.client}</strong>
@@ -2859,6 +2763,144 @@ export default function PortalInvoiceDetailModal({
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {/* Line-by-line breakdown (positioned below Attached job) */}
+          {!invoice.isPlaceholder && (
+            <div
+              style={{
+                background: "#ffffff",
+                border: "1px solid #e2e8f0",
+                borderRadius: "8px",
+                overflow: "hidden",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  padding: "8px 12px",
+                  background: "#f8fafc",
+                  borderBottom: "1px solid #e2e8f0",
+                }}
+              >
+                <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+                  Line-by-line breakdown
+                </span>
+                {lineItems.length > 0 && (
+                  <span style={{ fontSize: "11px", color: "#64748b" }}>
+                    {lineItems.length} {lineItems.length === 1 ? "line" : "lines"}
+                  </span>
+                )}
+              </div>
+
+              {detailLoading ? (
+                <div style={{ padding: "12px", display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#1e40af" }}>
+                  <Spinner size={14} color="#2563eb" />
+                  <span>Loading invoice lines...</span>
+                </div>
+              ) : detailError ? (
+                <div style={{ padding: "10px 12px", fontSize: "12.5px", color: "#991b1b" }}>
+                  {detailError}
+                </div>
+              ) : lineItems.length > 0 ? (
+                <div style={{ maxHeight: "260px", overflowY: "auto", overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+                  <table style={{ width: "100%", minWidth: "460px", borderCollapse: "collapse", fontSize: "12.5px", textAlign: "left" }}>
+                    <thead>
+                      <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>
+                        <th style={{ padding: "7px 10px", width: "28px", fontWeight: 600 }}>#</th>
+                        <th style={{ padding: "7px 10px", fontWeight: 600 }}>Description</th>
+                        <th style={{ padding: "7px 10px", fontWeight: 600 }}>Account / category</th>
+                        <th style={{ padding: "7px 10px", textAlign: "right", fontWeight: 600, whiteSpace: "nowrap" }}>
+                          Amount (excl. VAT)
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {lineItems.map((li, idx) => {
+                        const amtBase = Number(li?.amountGbp ?? li?.amount) || 0;
+                        const amtNative = Number(li?.amount ?? li?.amountGbp) || 0;
+                        const acctLabel =
+                          li.accountCode && li.accountName
+                            ? `${li.accountCode} · ${li.accountName}`
+                            : li.accountName || li.accountCode || "—";
+                        return (
+                          <tr
+                            key={idx}
+                            style={{
+                              borderBottom: idx === lineItems.length - 1 ? "none" : "1px solid #f1f5f9",
+                              background: li.isRecharged ? "#f8fbff" : "#ffffff",
+                            }}
+                          >
+                            <td style={{ padding: "8px 10px", color: "#94a3b8", verticalAlign: "top" }}>{idx + 1}</td>
+                            <td style={{ padding: "8px 10px", color: "#0f172a", verticalAlign: "top", wordBreak: "break-word" }}>
+                              <div style={{ fontWeight: 500 }}>{li.description || "(No description)"}</div>
+                              {li.isRecharged && (
+                                <span
+                                  style={{
+                                    display: "inline-block",
+                                    marginTop: "3px",
+                                    padding: "1px 6px",
+                                    borderRadius: "10px",
+                                    fontSize: "10px",
+                                    fontWeight: 600,
+                                    background: "#dbeafe",
+                                    color: "#1d4ed8",
+                                  }}
+                                >
+                                  Recharged
+                                </span>
+                              )}
+                            </td>
+                            <td style={{ padding: "8px 10px", color: "#64748b", verticalAlign: "top", fontSize: "11.5px" }}>
+                              {acctLabel}
+                            </td>
+                            <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: 600, color: "#0f172a", verticalAlign: "top", whiteSpace: "nowrap" }}>
+                              {isForeign && li.amount !== undefined ? (
+                                <div>
+                                  <div>{fmtCurrency(amtNative, nativeSym, thousandsSeparator)}</div>
+                                  <div style={{ fontSize: "10.5px", color: "#64748b", fontWeight: 500 }}>
+                                    {fmtCurrency(amtBase, currencySymbol, thousandsSeparator)}
+                                  </div>
+                                </div>
+                              ) : (
+                                fmtCurrency(amtBase, currencySymbol, thousandsSeparator)
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    {lineItems.length > 1 && (
+                      <tfoot>
+                        <tr style={{ background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
+                          <td colSpan={3} style={{ padding: "8px 10px", fontWeight: 700, color: "#334155", textAlign: "right" }}>
+                            Line items total (excl. VAT)
+                          </td>
+                          <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap" }}>
+                            {isForeign ? (
+                              <div>
+                                <div>{fmtCurrency(lineItemsTotalNative, nativeSym, thousandsSeparator)}</div>
+                                <div style={{ fontSize: "10.5px", color: "#64748b", fontWeight: 600 }}>
+                                  {fmtCurrency(lineItemsTotalGbp, currencySymbol, thousandsSeparator)}
+                                </div>
+                              </div>
+                            ) : (
+                              fmtCurrency(lineItemsTotalGbp, currencySymbol, thousandsSeparator)
+                            )}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    )}
+                  </table>
+                </div>
+              ) : (
+                <div style={{ padding: "12px", fontSize: "12.5px", color: "#64748b", textAlign: "center" }}>
+                  No accounting line breakdown was found for this invoice.
+                </div>
+              )}
             </div>
           )}
         </div>

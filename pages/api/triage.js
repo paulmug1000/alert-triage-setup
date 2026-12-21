@@ -138,7 +138,7 @@ import {
   autoReconcileClientBankTransactions,
   checkClientBankReconciliationStatus
 } from "../../services/bankTransactionsService";
-import { handleClassifyPLCategory, handleUpdatePartPaidDate, handleResolveSalaryForecastMismatch, handleAdjustUninvoicedRevenue, handleRevalidateProactiveAlert, handleQuickAdjustProactiveJob } from "../../services/proactiveChecks";
+import { handleClassifyPLCategory, handleUpdatePartPaidDate, handleResolveSalaryForecastMismatch, handleAdjustUninvoicedRevenue, handleRevalidateProactiveAlert, handleQuickAdjustProactiveJob, handleQuickAdjustOutgoingsGap } from "../../services/proactiveChecks";
 import { canUserOverrideCrm } from "../../utils/crmSyncPermissions";
 import {
   resolveSupabaseSheetContext,
@@ -352,6 +352,7 @@ export default async function handler(req, res) {
       update_part_paid_date: ["invoices", "jobs", "cash"],
       adjust_uninvoiced_revenue: ["jobs", "retainers", "invoices", "cash", "views", "dashboard"],
       quick_adjust_proactive_job: ["jobs", "retainers", "invoices", "outgoings", "cash", "views", "dashboard"],
+      quick_adjust_outgoings_gap: ["outgoings", "cash", "views", "dashboard"],
       resolve_crm_sync_block: ["jobs", "views"],
       resolve_crm_data_correction: ["jobs", "views"],
       resolve_crm_override: ["jobs", "views"],
@@ -1260,6 +1261,7 @@ export default async function handler(req, res) {
             retainerPeriodYm: String(b.retainerPeriodYm || ""),
             retainerPeriodId: b.retainerPeriodId || null,
             retainerFeeMode: String(b.retainerFeeMode || ""),
+            newPeriodRevenue: b.newPeriodRevenue,
             newRetainerMonthlyFee: b.newRetainerMonthlyFee,
             userEmail: sessionUser?.email || "PMA User",
             automationCommanderSheetId,
@@ -1291,6 +1293,7 @@ export default async function handler(req, res) {
           retainerPeriodYm: String(b.retainerPeriodYm || ""),
           retainerPeriodId: b.retainerPeriodId || null,
           retainerFeeMode: String(b.retainerFeeMode || ""),
+          newPeriodRevenue: b.newPeriodRevenue,
           newRetainerMonthlyFee: b.newRetainerMonthlyFee,
           userEmail: sessionUser?.email || "PMA User",
           automationCommanderSheetId,
@@ -2714,6 +2717,7 @@ export default async function handler(req, res) {
         clientName, clientSheetId, masterSheetId, jobUuid, confirmedRow,
         endClientName, jobName, projectCode, mode, newFeeRevenue, newRechargedExpenses,
         includeRecharged, crmOverride, crmOverrideNote, confirmFormulaOverride,
+        isFixedRetainerPeriod, retainerPeriodId, periodIndex, rowOffset, periodYm,
         sessionId, alertKey, fingerprintHash,
       } = req.body || {};
       const authorized = await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId, masterSheetId]);
@@ -2738,6 +2742,11 @@ export default async function handler(req, res) {
         crmOverride: Boolean(crmOverride),
         crmOverrideNote,
         confirmFormulaOverride: Boolean(confirmFormulaOverride),
+        isFixedRetainerPeriod: Boolean(isFixedRetainerPeriod),
+        retainerPeriodId,
+        periodIndex,
+        rowOffset,
+        periodYm,
         isSysAdmin,
         canOverrideCrm,
         userEmail: sessionUser?.email || "user",
@@ -2820,6 +2829,40 @@ export default async function handler(req, res) {
         canOverrideCrm,
         userEmail: sessionUser?.email || "user",
         userRole: sessionUser?.role || "",
+        sessionId,
+        alertKey,
+        fingerprintHash,
+      });
+      return res.status(result?.statusCode || (result?.success ? 200 : 400)).json(result);
+    } else if (action === "quick_adjust_outgoings_gap") {
+      if (isReadOnlySession(sessionUser)) {
+        return res.status(403).json({ success: false, error: "Read-only session cannot modify expenses." });
+      }
+      const {
+        clientName, clientSheetId, masterSheetId, outgoingItemUuid, rowNum,
+        contractor, periodYm, month, cellCoord, appId, mode, newMonthTotal,
+        sessionId, alertKey, fingerprintHash,
+      } = req.body || {};
+      const authorized = await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId, masterSheetId]);
+      if (!authorized) {
+        return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
+      }
+      const isSysAdmin = Boolean(sessionUser?.isAdmin && !isReadOnlySession(sessionUser) && sessionUser?.role !== "ClientManager");
+      const result = await handleQuickAdjustOutgoingsGap(sheets, {
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        outgoingItemUuid,
+        rowNum,
+        contractor,
+        periodYm,
+        month,
+        cellCoord,
+        appId,
+        mode,
+        newMonthTotal,
+        isSysAdmin,
+        userEmail: sessionUser?.email || "user",
         sessionId,
         alertKey,
         fingerprintHash,

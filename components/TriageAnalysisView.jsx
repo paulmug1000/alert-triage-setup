@@ -681,6 +681,15 @@ export default function TriageAnalysisView({
             ...(confirmObj.retainerFeeMode
               ? {
                   retainerFeeMode: confirmObj.retainerFeeMode,
+                  ...(confirmObj.newPeriodRevenue !== undefined
+                    ? {
+                        newPeriodRevenue: confirmObj.newPeriodRevenue,
+                        retainerPeriodIndex: confirmObj.retainerPeriodIndex,
+                        retainerRowOffset: confirmObj.retainerRowOffset,
+                        retainerPeriodYm: confirmObj.retainerPeriodYm,
+                        retainerPeriodId: confirmObj.retainerPeriodId,
+                      }
+                    : {}),
                   ...(confirmObj.newRetainerMonthlyFee !== undefined
                     ? {
                         newRetainerMonthlyFee: confirmObj.newRetainerMonthlyFee,

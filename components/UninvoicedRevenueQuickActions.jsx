@@ -23,6 +23,8 @@ export default function UninvoicedRevenueQuickActions({
   const uninvoicedRecharged = parseFloat(m.uninvoicedRecharged ?? alert?.uninvoicedRecharged ?? Math.max(0, rechargedExpenses - rechargedInvoiced)) || 0;
   const hasUninvoicedRecharged = uninvoicedRecharged > 0.01;
   const showRechargedInput = rechargedExpenses > 0.01 || rechargedInvoiced > 0.01;
+  const isFixedRetainerPeriod = Boolean(m.isFixedRetainerPeriod || alert?.isFixedRetainerPeriod);
+  const periodLabel = String(m.periodLabel || alert?.periodLabel || "this period").trim();
 
   const [customFeeInput, setCustomFeeInput] = useState(() => feeInvoiced.toFixed(2));
   const [customRechargedInput, setCustomRechargedInput] = useState(() => rechargedExpenses.toFixed(2));
@@ -69,6 +71,11 @@ export default function UninvoicedRevenueQuickActions({
       endClientName: m.endClientName || m.jobClient || alert?.endClientName || "",
       jobName: m.jobName || alert?.jobName || "",
       projectCode: m.projectCode || alert?.projectCode || "",
+      ...(isFixedRetainerPeriod ? { isFixedRetainerPeriod: true } : {}),
+      ...(m.retainerPeriodId || alert?.retainerPeriodId ? { retainerPeriodId: m.retainerPeriodId || alert?.retainerPeriodId } : {}),
+      ...(m.periodIndex !== undefined || alert?.periodIndex !== undefined ? { periodIndex: m.periodIndex ?? alert?.periodIndex } : {}),
+      ...(m.rowOffset !== undefined || alert?.rowOffset !== undefined ? { rowOffset: m.rowOffset ?? alert?.rowOffset } : {}),
+      ...(m.periodYm || alert?.periodYm ? { periodYm: m.periodYm || alert?.periodYm } : {}),
       mode,
       includeRecharged: Boolean(includeRecharged),
       ...(mode === "custom" ? { newFeeRevenue } : {}),
@@ -180,8 +187,11 @@ export default function UninvoicedRevenueQuickActions({
     });
   };
 
-  const primaryLabel =
-    totalInvoiced > 0.005
+  const primaryLabel = isFixedRetainerPeriod
+    ? totalInvoiced > 0.005
+      ? `Cap ${periodLabel} fee at ${formatSignedGbp(feeInvoiced, { useCommas: true })}`
+      : `Set ${periodLabel} fee to £0.00`
+    : totalInvoiced > 0.005
       ? hasUninvoicedRecharged
         ? `Match budget to invoiced (${formatSignedGbp(totalInvoiced, { useCommas: true })})`
         : `Match revenue to invoiced (${formatSignedGbp(feeInvoiced, { useCommas: true })})`
@@ -337,7 +347,7 @@ export default function UninvoicedRevenueQuickActions({
               opacity: isBusy ? 0.7 : 1,
             }}
           >
-            {busyMode === "custom" ? "Saving..." : "Update revenue"}
+            {busyMode === "custom" ? "Saving..." : isFixedRetainerPeriod ? `Apply to ${periodLabel}` : "Update revenue"}
           </button>
         </div>
       </div>

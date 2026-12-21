@@ -653,6 +653,36 @@ export default function AutomationSettingsPanel({
         </div>
       )}
 
+      {/* Sub-section 0: Post-month-end alert timing */}
+      <div
+        style={{
+          marginBottom: "24px",
+          padding: "14px 16px",
+          borderRadius: "10px",
+          background: "#F8FAFC",
+          border: "1px solid #E2E8F0",
+        }}
+      >
+        <div style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", marginBottom: "8px" }}>
+          Post-month-end alert timing
+        </div>
+        <div style={{ maxWidth: "360px" }}>
+          {renderTextField(
+            "Days after month-end before raising unbilled / unreceived alerts",
+            automation?.postMonthEndAlertDays ?? "5",
+            (v) =>
+              onUpdateAutomation?.((prev) => ({
+                ...(prev || {}),
+                postMonthEndAlertDays: v,
+              })),
+            { settingId: "setting-automation-postMonthEndAlertDays" }
+          )}
+        </div>
+        <div style={{ fontSize: "11.5px", color: "#64748B", marginTop: "6px", lineHeight: "1.45" }}>
+          Applies to completed retainer billing periods (uninvoiced fees and unreceived direct costs) and past-month contractor gaps. Default: 5 days.
+        </div>
+      </div>
+
       {/* Sub-section 1: Invoices */}
       <div style={{ marginBottom: "28px" }}>
         {renderSectionHeader("Invoices", INVOICE_AUTOMATION_PRESETS, invDetection, "automation.inv.presets")}

@@ -1077,6 +1077,10 @@ export function buildTriageSplitInvoiceRecommendation_({
       ),
       jobRevenue: job.revenueNum || 0,
       uninvoicedRevenue: job.uninvoicedRevenue || 0,
+      isFixedRetainer: Boolean(job.isRetainer && !job.isVariableRetainer),
+      expectedSlotFee: round2_(
+        Math.max(0, (Number(matchingSlot.amt ?? matchingSlot.amount) || Number(job.feeRevenueNum) || Number(job.revenueNum) || 0) - (Number(matchingSlot.ofWhichRechgd) || 0))
+      ),
     });
   }
 

@@ -2063,8 +2063,8 @@ export async function handleMoveInvoiceToJob(req, res, sheets) {
     if (directMoveRes?.handled) {
       if (
         targetTab === "Confirmed" &&
-        req.body.retainerFeeMode === "from_month_onward" &&
-        Number(req.body.newRetainerMonthlyFee) > 0
+        ((req.body.retainerFeeMode === "from_month_onward" && Number(req.body.newRetainerMonthlyFee) > 0) ||
+          (req.body.retainerFeeMode === "this_month_only" && req.body.newPeriodRevenue !== undefined && req.body.newPeriodRevenue !== null && Number.isFinite(Number(req.body.newPeriodRevenue))))
       ) {
         const { applyFixedRetainerPlacementFollowUpDirect } = await import("./relationalRetainersService.js");
         await applyFixedRetainerPlacementFollowUpDirect({
@@ -2077,7 +2077,8 @@ export async function handleMoveInvoiceToJob(req, res, sheets) {
           rowOffset: req.body.retainerRowOffset ?? null,
           rowNum: directMoveRes.targetRowNum ?? targetRowNum ?? null,
           periodYm: String(req.body.retainerPeriodYm || ""),
-          retainerFeeMode: "from_month_onward",
+          retainerFeeMode: req.body.retainerFeeMode,
+          newPeriodRevenue: req.body.newPeriodRevenue,
           newRetainerMonthlyFee: req.body.newRetainerMonthlyFee,
           isSysAdmin: Boolean(req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"),
           userEmail: req._liveSessionUser?.email || "",
@@ -3381,8 +3382,8 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
       if (
         !deleteSlot &&
         targetTab === "Confirmed" &&
-        req.body.retainerFeeMode === "from_month_onward" &&
-        Number(req.body.newRetainerMonthlyFee) > 0
+        ((req.body.retainerFeeMode === "from_month_onward" && Number(req.body.newRetainerMonthlyFee) > 0) ||
+          (req.body.retainerFeeMode === "this_month_only" && req.body.newPeriodRevenue !== undefined && req.body.newPeriodRevenue !== null && Number.isFinite(Number(req.body.newPeriodRevenue))))
       ) {
         const { applyFixedRetainerPlacementFollowUpDirect } = await import("./relationalRetainersService.js");
         await applyFixedRetainerPlacementFollowUpDirect({
@@ -3395,7 +3396,8 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
           rowOffset: req.body.retainerRowOffset ?? null,
           rowNum: directInvRes.rowNum ?? actualRowNum ?? null,
           periodYm: String(req.body.retainerPeriodYm || ""),
-          retainerFeeMode: "from_month_onward",
+          retainerFeeMode: req.body.retainerFeeMode,
+          newPeriodRevenue: req.body.newPeriodRevenue,
           newRetainerMonthlyFee: req.body.newRetainerMonthlyFee,
           isSysAdmin: Boolean(req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"),
           userEmail: req._liveSessionUser?.email || "",

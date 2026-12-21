@@ -1,0 +1,751 @@
+import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+
+const makeSyntheticUuid = (n) =>
+  `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+const { SYSTEM_VERSION } = await import("../../config/version.js");
+const {
+  DEFAULT_POST_MONTH_END_ALERT_DAYS,
+  parsePostMonthEndAlertDays,
+  isPlaceholderExpense,
+  sanitizeSpreadsheetTerms,
+} = await import("../../utils/helpers.js");
+const {
+  checkUninvoicedRevenue_,
+  checkUnreceivedExpenses_,
+  handleAdjustUninvoicedRevenue,
+  handleQuickAdjustProactiveJob,
+  handleQuickAdjustOutgoingsGap,
+} = await import("../../services/proactiveChecks.js");
+const {
+  checkUninvoicedRevenueFromEntities_,
+  checkUnreceivedExpensesFromEntities_,
+  checkRevenueMismatchFromEntities_,
+  checkStaleUnreconGapExpensesFromEntities_,
+} = await import("../../services/proactiveEntityChecks.js");
+const {
+  updateFixedRetainerPeriodRevenueDirect,
+} = await import("../../services/relationalRetainersService.js");
+const {
+  savePortalJobDirect,
+} = await import("../../services/relationalPortalJobsService.js");
+
+const CLIENT_ID = makeSyntheticUuid(18400);
+const CLIENT_NAME = "SafetyAuditCo";
+const SHEET_ID = "sb-client-184";
+const MASTER_ID = "sb-master-184";
+
+function makeBaseSeed(extraTables = {}) {
+  return {
+    clients: [
+      {
+        id: CLIENT_ID,
+        client_name: CLIENT_NAME,
+        client_sheet_id: SHEET_ID,
+        master_sheet_id: MASTER_ID,
+        status: "active",
+        client_mode: "supabase",
+        master_mode: "supabase",
+        jobs_mode: "relational",
+        phase8_mode: "pure_relational",
+        phase9_calc_mode: "pure_relational",
+        comparison_exec_mode: "relational",
+        proactive_exec_mode: "relational",
+        sheet_bridge_mode: "off",
+      },
+    ],
+    tenant_key_info: [
+      {
+        client_id: CLIENT_ID,
+        client_name: CLIENT_NAME,
+        normalized_key: CLIENT_NAME.toLowerCase(),
+        fy_start_date: "2026-04-01",
+        automation_config: {
+          postMonthEndAlertDays: "5",
+          invoices: { defaultDaysToPay: "30", defaultRetainerInvoiceDate: "28" },
+          expenses: { defaultRetainerExpenseDate: "28" },
+        },
+        portal_feature_flags: {},
+      },
+    ],
+    pulse_jobs: [],
+    pulse_job_invoices: [],
+    pulse_job_expenses: [],
+    pulse_retainer_series: [],
+    pulse_retainer_periods: [],
+    pulse_outgoing_items: [],
+    pulse_contractor_entries: [],
+    pulse_financial_statements: [],
+    pulse_cashflow_lines: [],
+    pulse_vat_schedules: [],
+    pulse_job_monthly_rollups: [],
+    pulse_alerts: [],
+    alert_memory: [],
+    ...extraTables,
+  };
+}
+
+function makeBundleFromJobsAndOutgoings({
+  confirmedJobs = [],
+  invoicesByJobId = new Map(),
+  expensesByJobId = new Map(),
+  retainerPeriodsByJobId = new Map(),
+  outgoingItems = [],
+  contractorEntriesByItemId = new Map(),
+  colToYm = new Map(),
+  ymToCol = new Map(),
+  postMonthEndAlertDays = 5,
+} = {}) {
+  return {
+    clientId: CLIENT_ID,
+    clientName: CLIENT_NAME,
+    confirmedJobs,
+    pipelineJobs: [],
+    invoicesByJobId,
+    expensesByJobId,
+    retainerPeriodsByJobId,
+    outgoingItems,
+    contractorEntriesByItemId,
+    ymLookups: { Outgoings: { colToYm, ymToCol } },
+    masterMeta: { postMonthEndAlertDays },
+  };
+}
+
+test("Cat184.1: SYSTEM_VERSION bumped to >= 3.030 and parsePostMonthEndAlertDays handles defaults and bounds", () => {
+  assert.ok(parseFloat(SYSTEM_VERSION) >= 3.03);
+  assert.equal(DEFAULT_POST_MONTH_END_ALERT_DAYS, 5);
+  assert.equal(parsePostMonthEndAlertDays(undefined), 5);
+  assert.equal(parsePostMonthEndAlertDays(null), 5);
+  assert.equal(parsePostMonthEndAlertDays(""), 5);
+  assert.equal(parsePostMonthEndAlertDays("0"), 0);
+  assert.equal(parsePostMonthEndAlertDays(10), 10);
+  assert.equal(parsePostMonthEndAlertDays("-3"), 5);
+  assert.equal(parsePostMonthEndAlertDays("150"), 90);
+  assert.equal(parsePostMonthEndAlertDays("abc"), 5);
+
+  const scrubbed = sanitizeSpreadsheetTerms("Stale UNRECON-GAP expense on Outgoings tab");
+  assert.ok(!/UNRECON-GAP/i.test(scrubbed));
+  assert.ok(!/\btab\b/i.test(scrubbed));
+});
+
+test("Cat184.2: Static wiring checks for UI grace setting, PlaceInvoiceModal credit notes, and split card", () => {
+  const autoPanel = fs.readFileSync(
+    path.join(process.cwd(), "components/AutomationSettingsPanel.jsx"),
+    "utf8"
+  );
+  assert.ok(autoPanel.includes("postMonthEndAlertDays"), "AutomationSettingsPanel exposes postMonthEndAlertDays");
+  assert.ok(autoPanel.includes("setting-automation-postMonthEndAlertDays"));
+
+  const placeModal = fs.readFileSync(
+    path.join(process.cwd(), "components/PlaceInvoiceModal.jsx"),
+    "utf8"
+  );
+  assert.ok(placeModal.includes("showFixedRetCreditPrompt"));
+  assert.ok(placeModal.includes("reduce_period_only"));
+  assert.ok(placeModal.includes("keep_expected_period_fee"));
+
+  const splitCard = fs.readFileSync(
+    path.join(process.cwd(), "components/alerts/MultiLineInvoiceSplitCard.jsx"),
+    "utf8"
+  );
+  assert.ok(splitCard.includes("expectedSlotFee"));
+  assert.ok(splitCard.includes("Differs from expected period fee"));
+
+  const outgGapQa = fs.readFileSync(
+    path.join(process.cwd(), "components/alerts/OutgoingsGapQuickActions.jsx"),
+    "utf8"
+  );
+  assert.ok(outgGapQa.includes("quick_adjust_outgoings_gap"));
+  assert.ok(!/\bsheet\b|\bspreadsheet\b|\bworkbook\b/i.test(outgGapQa));
+
+  const triageApi = fs.readFileSync(
+    path.join(process.cwd(), "pages/api/triage.js"),
+    "utf8"
+  );
+  assert.ok(triageApi.includes('action === "quick_adjust_outgoings_gap"'));
+});
+
+test("Cat184.3: Fixed & Variable Retainer uninvoiced_revenue respects postMonthEndAlertDays and skips wholly unbilled periods", async () => {
+  const fixJobId = makeSyntheticUuid(18401);
+  const fixP1Id = makeSyntheticUuid(18402);
+  const fixP2Id = makeSyntheticUuid(18403);
+  const varJobId = makeSyntheticUuid(18404);
+
+  const fixJob = {
+    id: fixJobId,
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 2,
+    sheet_child_row_count: 2,
+    customer_name: "Judilica",
+    job_name: "Retainer Fixed",
+    project_code: "FIX-1",
+    revenue: 10000,
+    direct_costs: 0,
+    recharged_expenses: 0,
+    job_type: "Retainer",
+    start_date: "2026-11-01",
+    end_date: "2026-12-31",
+    raw_scalars: {},
+    extra_fields: {},
+  };
+
+  const varJob = {
+    id: varJobId,
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 6,
+    sheet_child_row_count: 0,
+    customer_name: "Acme",
+    job_name: "Var Ret - Nov 26",
+    project_code: "VAR-1",
+    revenue: 8000,
+    direct_costs: 2000,
+    recharged_expenses: 0,
+    job_type: "Retainer",
+    start_date: "2026-11-01",
+    end_date: "2026-11-30",
+    uneven_split: "[VarRetainer] var1|sendDay:28",
+    raw_scalars: { 30: "[VarRetainer] var1|sendDay:28" },
+    extra_fields: { unevenSplit: "[VarRetainer] var1|sendDay:28" },
+  };
+
+  const invoicesByJobId = new Map([
+    [
+      fixJobId,
+      [
+        // Period 1 (Nov 2026): partial real invoice £4,000 + PLACE-INV £6,000
+        { id: makeSyntheticUuid(18411), job_id: fixJobId, retainer_period_id: fixP1Id, row_offset: 1, slot_index: 0, amount: 4000, of_which_recharged: 0, invoice_ref: "INV-100", send_date: "2026-11-28", status: "Sent" },
+        { id: makeSyntheticUuid(18412), job_id: fixJobId, retainer_period_id: fixP1Id, row_offset: 1, slot_index: 1, amount: 6000, of_which_recharged: 0, invoice_ref: "PLACE-INV-1", send_date: "2026-12-10", status: "" },
+        // Period 2 (Dec 2026): wholly unbilled placeholder (must NOT fire uninvoiced_revenue)
+        { id: makeSyntheticUuid(18413), job_id: fixJobId, retainer_period_id: fixP2Id, row_offset: 2, slot_index: 0, amount: 10000, of_which_recharged: 0, invoice_ref: "PLACE-INV-2", send_date: "2026-12-28", status: "" },
+      ],
+    ],
+    [
+      varJobId,
+      [
+        { id: makeSyntheticUuid(18414), job_id: varJobId, row_offset: 0, slot_index: 0, amount: 3000, of_which_recharged: 0, invoice_ref: "INV-200", send_date: "2026-11-28", status: "Sent" },
+        { id: makeSyntheticUuid(18415), job_id: varJobId, row_offset: 0, slot_index: 1, amount: 5000, of_which_recharged: 0, invoice_ref: "PLACE-INV-3", send_date: "2026-12-10", status: "" },
+      ],
+    ],
+  ]);
+  const retainerPeriodsByJobId = new Map([
+    [
+      fixJobId,
+      [
+        { id: fixP1Id, job_id: fixJobId, period_index: 0, period_ym: "2026-11", metadata: { sourceRowOffset: 1 } },
+        { id: fixP2Id, job_id: fixJobId, period_index: 1, period_ym: "2026-12", metadata: { sourceRowOffset: 2 } },
+      ],
+    ],
+  ]);
+
+  const bundle5 = makeBundleFromJobsAndOutgoings({
+    confirmedJobs: [fixJob, varJob],
+    invoicesByJobId,
+    retainerPeriodsByJobId,
+    postMonthEndAlertDays: 5,
+  });
+
+  // At 2026-12-07 (7 days after Nov 30): fires under default 5 days
+  const alertsDay7 = checkUninvoicedRevenueFromEntities_(CLIENT_NAME, {
+    relationalBundle: bundle5,
+    postMonthEndAlertDays: 5,
+    now: new Date("2026-12-07T12:00:00Z"),
+  });
+  const fixAlert = alertsDay7.find((a) => a.jobUuid === fixJobId && a.periodYm === "2026-11");
+  const varAlert = alertsDay7.find((a) => a.jobUuid === varJobId);
+  assert.ok(fixAlert, "Fixed Retainer partial invoice period fires after 5 days");
+  assert.equal(fixAlert.uninvoicedAmount, "6000.00");
+  assert.equal(fixAlert.isFixedRetainerPeriod, true);
+  assert.ok(varAlert, "Variable Retainer partial invoice month fires after 5 days");
+  assert.equal(varAlert.uninvoicedAmount, "5000.00");
+  assert.equal(varAlert.isVariableRetainer, true);
+  assert.ok(!alertsDay7.some((a) => a.periodYm === "2026-12"), "Wholly unbilled period does not duplicate retainer_invoice");
+
+  // With client grace setting = 10 days: suppressed at day 7, fires at day 11
+  const alertsGrace10Day7 = checkUninvoicedRevenueFromEntities_(CLIENT_NAME, {
+    relationalBundle: bundle5,
+    postMonthEndAlertDays: 10,
+    now: new Date("2026-12-07T12:00:00Z"),
+  });
+  assert.equal(alertsGrace10Day7.length, 0, "Suppressed at day 7 when grace is 10 days");
+
+  const alertsGrace10Day11 = checkUninvoicedRevenueFromEntities_(CLIENT_NAME, {
+    relationalBundle: bundle5,
+    postMonthEndAlertDays: 10,
+    now: new Date("2026-12-11T12:00:00Z"),
+  });
+  assert.equal(alertsGrace10Day11.length, 2, "Fires at day 11 when grace is 10 days");
+
+  // Fixed retainer over-billing & recharged mismatch
+  const fixOverJob = { ...fixJob, recharged_expenses: 500 };
+  const overInvs = new Map([
+    [
+      fixJobId,
+      [
+        { id: makeSyntheticUuid(18416), job_id: fixJobId, retainer_period_id: fixP1Id, row_offset: 1, slot_index: 0, amount: 12000, of_which_recharged: 200, invoice_ref: "INV-OVR", send_date: "2026-11-28", status: "Sent" },
+      ],
+    ],
+  ]);
+  const revMisAlerts = checkRevenueMismatchFromEntities_(CLIENT_NAME, {
+    relationalBundle: makeBundleFromJobsAndOutgoings({
+      confirmedJobs: [fixOverJob],
+      invoicesByJobId: overInvs,
+      retainerPeriodsByJobId,
+    }),
+    now: new Date("2026-12-10T12:00:00Z"),
+  });
+  assert.ok(revMisAlerts.some((a) => a.rechargedOnlyMismatch === true && a.jobUuid === fixJobId), "Flags Fixed Retainer recharged mismatch");
+  assert.ok(revMisAlerts.some((a) => a.isFixedRetainerPeriod === true && a.periodYm === "2026-11" && a.diff === "1800.00"), "Flags Fixed Retainer period over-billing");
+});
+
+test("Cat184.4: Variable Retainer unreceived_expenses uses postMonthEndAlertDays + 3-arg isPlaceholderExpense", async () => {
+  assert.equal(isPlaceholderExpense("TBD", "Placeholder", "Placeholder"), true);
+
+  const varJobId = makeSyntheticUuid(18421);
+  const varJob = {
+    id: varJobId,
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 2,
+    sheet_child_row_count: 0,
+    customer_name: "Acme",
+    job_name: "Var Ret - Nov 26",
+    project_code: "VAR-DC",
+    revenue: 8000,
+    direct_costs: 4000,
+    recharged_expenses: 0,
+    job_type: "Retainer",
+    start_date: "2026-11-01",
+    end_date: "2026-11-30",
+    uneven_split: "[VarRetainer] var2|sendDay:28",
+    raw_scalars: { 30: "[VarRetainer] var2|sendDay:28" },
+    extra_fields: { unevenSplit: "[VarRetainer] var2|sendDay:28" },
+  };
+  const expensesByJobId = new Map([
+    [
+      varJobId,
+      [
+        { id: makeSyntheticUuid(18422), job_id: varJobId, row_offset: 0, slot_index: 0, amount: 2500, external_app_id: "BILL-1", description: "Real bill", status: "Received" },
+        // Non-empty dummy ref with Placeholder desc/status — 1-arg call used to miscount this as real!
+        { id: makeSyntheticUuid(18423), job_id: varJobId, row_offset: 0, slot_index: 1, amount: 1500, external_app_id: "TBD", description: "Placeholder", status: "Placeholder" },
+      ],
+    ],
+  ]);
+
+  const entityAlerts = checkUnreceivedExpensesFromEntities_(CLIENT_NAME, {
+    relationalBundle: makeBundleFromJobsAndOutgoings({
+      confirmedJobs: [varJob],
+      expensesByJobId,
+    }),
+    postMonthEndAlertDays: 5,
+    now: new Date("2026-12-07T12:00:00Z"),
+  });
+  assert.equal(entityAlerts.length, 1);
+  assert.equal(entityAlerts[0].isVariableRetainer, true);
+  assert.equal(entityAlerts[0].unreceivedAmount, "1500.00");
+  assert.equal(entityAlerts[0].placeholderCount, "1");
+
+  // Sheet-grid parity check
+  const header = new Array(100).fill("");
+  const row = new Array(100).fill("");
+  row[0] = "Acme"; row[1] = "Var Ret - Nov 26"; row[2] = "VAR-DC";
+  row[32] = 8000; row[33] = 4000; row[30] = "[VarRetainer] var2|sendDay:28"; row[35] = "Retainer";
+  row[37] = "01-Nov-26"; row[38] = "30-Nov-26";
+  row[75] = "Real bill"; row[76] = 2500; row[79] = "Received"; row[81] = "BILL-1";
+  row[82] = "Placeholder"; row[83] = 1500; row[86] = "Placeholder"; row[88] = "TBD";
+
+  const gridAlerts = await checkUnreceivedExpenses_(CLIENT_NAME, SHEET_ID, {
+    confirmedData: [header, row],
+    postMonthEndAlertDays: 5,
+    now: new Date("2026-12-07T12:00:00Z"),
+  });
+  assert.equal(gridAlerts.length, 1, "Sheet-grid path matches entity path");
+  assert.equal(gridAlerts[0].unreceivedAmount, "1500.00");
+});
+
+test("Cat184.5: Outgoings contractors stale_unrecon_gap fires on UNRECON-GAP & contractor PLACE-EXP after grace days, skips Overhead & future Next-timing", () => {
+  const contrItemId = makeSyntheticUuid(18431);
+  const expItemId = makeSyntheticUuid(18432);
+  const colToYm = new Map([[6, "2026-11"]]);
+  const ymToCol = new Map([["2026-11", 6]]);
+
+  const outgoingItems = [
+    {
+      id: contrItemId,
+      name: "Megan McDonough",
+      section: "contractor",
+      sheet_row_num: 13,
+      monthly_ym_amounts: { "2026-11": 5000 },
+      field_notes: {
+        "ym:2026-11": [
+          "{App ID: BILL-99}{Amt: 4000}{Rec date: 30-Nov-26}{Pay date: 28-Dec-26}{Description: Nov work}{Status: Received}",
+          "{App ID: PLACE-EXP-Nov-26-Megan-1234}{Amt: 1000}{Rec date: 30-Nov-26}{Pay date: 28-Dec-26}{Description: Placeholder}{Status: }",
+        ].join("\n\n"),
+      },
+    },
+    {
+      id: expItemId,
+      name: "Software Sub",
+      section: "expense",
+      sheet_row_num: 130,
+      monthly_ym_amounts: { "2026-11": 500 },
+      field_notes: {
+        "ym:2026-11": "{App ID: PLACE-EXP-Nov-26-Soft-9999}{Amt: 500}{Rec date: 30-Nov-26}{Pay date: 28-Dec-26}{Description: Overhead placeholder}{Status: }",
+      },
+    },
+    {
+      id: makeSyntheticUuid(18433),
+      name: "Arrears Contractor",
+      section: "contractor",
+      sheet_row_num: 14,
+      monthly_ym_amounts: { "2026-11": 1000 },
+      field_notes: {
+        "ym:2026-11": "{App ID: PLACE-EXP-Nov-26-Arr-4444}{Amt: 1000}{Rec date: 20-Dec-26}{Pay date: 20-Jan-27}{Description: Next-month bill}{Status: }",
+      },
+    },
+  ];
+
+  const alerts = checkStaleUnreconGapExpensesFromEntities_(CLIENT_NAME, {
+    relationalBundle: makeBundleFromJobsAndOutgoings({
+      outgoingItems,
+      colToYm,
+      ymToCol,
+      postMonthEndAlertDays: 5,
+    }),
+    now: new Date("2026-12-07T12:00:00Z"),
+  });
+  assert.equal(alerts.length, 1, "Only past-month contractor placeholder alerts (skips Overhead & future recDate)");
+  assert.equal(alerts[0].contractor, "Megan McDonough");
+  assert.equal(alerts[0].isGapBlock, false);
+  assert.equal(alerts[0].realReceivedTotal, "4000.00");
+  assert.equal(alerts[0].daysOverdue, "7");
+});
+
+test("Cat184.6: Open-ended and overdue-milestone Confirmed Projects trigger uninvoiced_revenue and unreceived_expenses", async () => {
+  const openJobId = makeSyntheticUuid(18441);
+  const mileJobId = makeSyntheticUuid(18442);
+
+  const openJob = {
+    id: openJobId,
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 2,
+    sheet_child_row_count: 0,
+    customer_name: "OpenCo",
+    job_name: "Open Project",
+    project_code: "OPEN-1",
+    revenue: 10000,
+    direct_costs: 4000,
+    recharged_expenses: 0,
+    job_type: "Project",
+    start_date: "2026-06-01",
+    end_date: "31-Dec-2050",
+    no_end_date: true,
+    raw_scalars: {},
+  };
+  const mileJob = {
+    id: mileJobId,
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 4,
+    sheet_child_row_count: 0,
+    customer_name: "MileCo",
+    job_name: "6 Month Build",
+    project_code: "MILE-1",
+    revenue: 30000,
+    direct_costs: 10000,
+    recharged_expenses: 0,
+    job_type: "Project",
+    start_date: "2026-10-01",
+    end_date: "2027-03-31",
+    raw_scalars: {},
+  };
+
+  const bundle = makeBundleFromJobsAndOutgoings({
+    confirmedJobs: [openJob, mileJob],
+    invoicesByJobId: new Map([
+      [openJobId, [{ id: makeSyntheticUuid(18443), job_id: openJobId, row_offset: 0, slot_index: 0, amount: 4000, of_which_recharged: 0, invoice_ref: "INV-O1", send_date: "2026-07-01", status: "Sent" }]],
+      [mileJobId, [
+        { id: makeSyntheticUuid(18444), job_id: mileJobId, row_offset: 0, slot_index: 0, amount: 10000, of_which_recharged: 0, invoice_ref: "INV-M1", send_date: "2026-10-15", status: "Paid" },
+        { id: makeSyntheticUuid(18445), job_id: mileJobId, row_offset: 0, slot_index: 1, amount: 10000, of_which_recharged: 0, invoice_ref: "MANUAL-INV-M2", send_date: "2026-11-15", status: "" },
+      ]],
+    ]),
+    expensesByJobId: new Map([
+      [openJobId, [{ id: makeSyntheticUuid(18446), job_id: openJobId, row_offset: 0, slot_index: 0, amount: 1000, external_app_id: "EXP-O1", received_date: "2026-07-10", status: "Paid" }]],
+      [mileJobId, [
+        { id: makeSyntheticUuid(18447), job_id: mileJobId, row_offset: 0, slot_index: 0, amount: 3000, external_app_id: "EXP-M1", received_date: "2026-10-20", status: "Paid" },
+        { id: makeSyntheticUuid(18448), job_id: mileJobId, row_offset: 0, slot_index: 1, amount: 3000, external_app_id: "MANUAL-EXP-M2", description: "Contractor milestone", received_date: "2026-11-15", status: "" },
+      ]],
+    ]),
+  });
+
+  const now = new Date("2026-12-10T12:00:00Z");
+  const uninv = checkUninvoicedRevenueFromEntities_(CLIENT_NAME, { relationalBundle: bundle, now });
+  const unrec = checkUnreceivedExpensesFromEntities_(CLIENT_NAME, { relationalBundle: bundle, now });
+
+  assert.ok(uninv.some((a) => a.jobUuid === openJobId && a.isOpenEndedProject === true), "Open-ended project flags uninvoiced_revenue");
+  assert.ok(uninv.some((a) => a.jobUuid === mileJobId && a.isOverdueProjectMilestone === true), "Overdue manual milestone flags uninvoiced_revenue");
+  assert.ok(unrec.some((a) => a.confirmedRow === 2 && a.isOpenEndedProject === true), "Open-ended project flags unreceived_expenses");
+  assert.ok(unrec.some((a) => a.confirmedRow === 4 && a.isOverdueProjectMilestone === true), "Overdue manual cost milestone flags unreceived_expenses");
+});
+
+test("Cat184.7: updateFixedRetainerPeriodRevenueDirect with allowPlacedPeriod updates override without overwriting real invoice", async () => {
+  const jobId = makeSyntheticUuid(18451);
+  const seriesId = makeSyntheticUuid(18452);
+  const p1Id = makeSyntheticUuid(18453);
+  const p2Id = makeSyntheticUuid(18454);
+  const inv1Id = makeSyntheticUuid(18455);
+  const ph1Id = makeSyntheticUuid(18456);
+  const inv2Id = makeSyntheticUuid(18457);
+
+  const harness = resetOfflineHarness({
+    supabaseSeed: makeBaseSeed({
+      pulse_retainer_series: [
+        { id: seriesId, client_id: CLIENT_ID, series_name: "Judilica", billing_interval_months: 1, base_monthly_revenue: 10000, status: "active" },
+      ],
+      pulse_jobs: [
+        {
+          id: jobId, client_id: CLIENT_ID, client_name: CLIENT_NAME, tab_type: "confirmed",
+          sheet_row_num: 2, sheet_child_row_count: 2, customer_name: "Judilica", job_name: "Retainer A",
+          revenue: 10000, direct_costs: 0, recharged_expenses: 0, job_type: "Retainer",
+          start_date: "01-Nov-26", end_date: "31-Dec-26", retainer_series_id: seriesId, extra_fields: {},
+        },
+      ],
+      pulse_retainer_periods: [
+        { id: p1Id, client_id: CLIENT_ID, job_id: jobId, retainer_series_id: seriesId, period_index: 0, period_ym: "2026-11", revenue: 10000, metadata: { sourceRowOffset: 1 } },
+        { id: p2Id, client_id: CLIENT_ID, job_id: jobId, retainer_series_id: seriesId, period_index: 1, period_ym: "2026-12", revenue: 10000, metadata: { sourceRowOffset: 2 } },
+      ],
+      pulse_job_invoices: [
+        { id: inv1Id, client_id: CLIENT_ID, client_name: CLIENT_NAME, job_id: jobId, retainer_period_id: p1Id, row_offset: 1, slot_index: 0, amount: 8500, of_which_recharged: 0, invoice_ref: "INV-NOV", send_date: "28-Nov-26", status: "Sent", is_placeholder: false },
+        { id: ph1Id, client_id: CLIENT_ID, client_name: CLIENT_NAME, job_id: jobId, retainer_period_id: p1Id, row_offset: 1, slot_index: 1, amount: 1500, of_which_recharged: 0, invoice_ref: "PLACE-INV-NOV", send_date: "28-Dec-26", status: "", is_placeholder: true },
+        { id: inv2Id, client_id: CLIENT_ID, client_name: CLIENT_NAME, job_id: jobId, retainer_period_id: p2Id, row_offset: 2, slot_index: 0, amount: 10000, of_which_recharged: 0, invoice_ref: "", send_date: "28-Dec-26", status: "", is_placeholder: true },
+      ],
+    }),
+    strictSchema: true,
+  });
+
+  // Aligned in-place override (£8,500 is 0.85x of £10,000 -> rounds to 1 month)
+  const res = await updateFixedRetainerPeriodRevenueDirect({
+    clientId: CLIENT_ID,
+    clientSheetId: SHEET_ID,
+    masterSheetId: MASTER_ID,
+    clientName: CLIENT_NAME,
+    jobUuid: jobId,
+    retainerPeriodId: p1Id,
+    periodIndex: 0,
+    rowOffset: 1,
+    periodYm: "2026-11",
+    newPeriodRevenue: 8500,
+    allowPlacedPeriod: true,
+    isSysAdmin: true,
+  });
+  assert.equal(res.success, true);
+  assert.equal(res.mode, "in_place");
+
+  const jobs = harness.supabase.__getRows("pulse_jobs");
+  assert.equal(jobs[0].revenue, 10000, "Parent ongoing monthly fee stays £10,000");
+  assert.equal(jobs[0].extra_fields._periodRevenueOverrides["0"].amount, 8500);
+
+  const invs = harness.supabase.__getRows("pulse_job_invoices");
+  assert.equal(invs.find((i) => i.id === inv1Id).amount, 8500, "Real invoice preserved");
+  assert.equal(invs.find((i) => i.id === ph1Id), undefined, "Leftover placeholder removed");
+  assert.equal(invs.find((i) => i.id === inv2Id).amount, 10000, "Future period unchanged");
+
+  // Quick-adjust via handleAdjustUninvoicedRevenue works on Fixed Retainer period
+  const qaRes = await handleAdjustUninvoicedRevenue(null, {
+    clientName: CLIENT_NAME,
+    clientSheetId: SHEET_ID,
+    masterSheetId: MASTER_ID,
+    jobUuid: jobId,
+    mode: "custom",
+    newFeeRevenue: "9000",
+    isFixedRetainerPeriod: true,
+    retainerPeriodId: p1Id,
+    periodIndex: 0,
+    rowOffset: 1,
+    periodYm: "2026-11",
+    isSysAdmin: true,
+  });
+  assert.equal(qaRes.success, true);
+  assert.equal(qaRes.feeRevenue, 9000);
+});
+
+test("Cat184.8: handleQuickAdjustProactiveJob rebalances PLACE-EXP rows after updating retainer direct_costs", async () => {
+  const jobId = makeSyntheticUuid(18461);
+  const seriesId = makeSyntheticUuid(18462);
+  const p1Id = makeSyntheticUuid(18463);
+  const realExpId = makeSyntheticUuid(18464);
+  const phExpId = makeSyntheticUuid(18465);
+
+  const harness = resetOfflineHarness({
+    supabaseSeed: makeBaseSeed({
+      pulse_retainer_series: [
+        { id: seriesId, client_id: CLIENT_ID, series_name: "IncredibbleTest", billing_interval_months: 1, base_monthly_revenue: 12000, status: "active" },
+      ],
+      pulse_jobs: [
+        {
+          id: jobId, client_id: CLIENT_ID, client_name: CLIENT_NAME, tab_type: "confirmed",
+          sheet_row_num: 2, sheet_child_row_count: 1, customer_name: "Judilica", job_name: "Retainer DC",
+          revenue: 12000, direct_costs: 7375, recharged_expenses: 0, job_type: "Retainer",
+          start_date: "01-Nov-26", end_date: "30-Nov-26", retainer_series_id: seriesId, extra_fields: {},
+        },
+      ],
+      pulse_retainer_periods: [
+        { id: p1Id, client_id: CLIENT_ID, job_id: jobId, retainer_series_id: seriesId, period_index: 0, period_ym: "2026-11", revenue: 12000, direct_costs: 7375, metadata: { sourceRowOffset: 1 } },
+      ],
+      pulse_job_invoices: [
+        { id: makeSyntheticUuid(18466), client_id: CLIENT_ID, client_name: CLIENT_NAME, job_id: jobId, retainer_period_id: p1Id, row_offset: 1, slot_index: 0, amount: 12000, invoice_ref: "INV-1", send_date: "28-Nov-26", status: "Sent", is_placeholder: false },
+      ],
+      pulse_job_expenses: [
+        { id: realExpId, client_id: CLIENT_ID, client_name: CLIENT_NAME, job_id: jobId, retainer_period_id: p1Id, row_offset: 1, slot_index: 0, amount: 6490, external_app_id: "BILL-1", description: "Megan", received_date: "30-Nov-26", status: "Paid", vat_applicable: "No", is_placeholder: false },
+        { id: phExpId, client_id: CLIENT_ID, client_name: CLIENT_NAME, job_id: jobId, retainer_period_id: p1Id, row_offset: 1, slot_index: 1, amount: 885, external_app_id: "PLACE-EXP-NOV", description: "Placeholder", received_date: "28-Dec-26", status: "", vat_applicable: "No", is_placeholder: true },
+      ],
+    }),
+    strictSchema: true,
+  });
+
+  const qaRes = await handleQuickAdjustProactiveJob(null, {
+    clientName: CLIENT_NAME,
+    clientSheetId: SHEET_ID,
+    masterSheetId: MASTER_ID,
+    alertType: "unreceived_expenses",
+    mode: "match_received_expenses",
+    jobUuid: jobId,
+    confirmedRow: 2,
+    retainerPeriodId: p1Id,
+    periodIndex: 0,
+    rowOffset: 1,
+    isSysAdmin: true,
+  });
+  assert.equal(qaRes.success, true);
+  assert.equal(qaRes.directCosts, 6490);
+
+  const expsAfter = harness.supabase.__getRows("pulse_job_expenses");
+  assert.ok(!expsAfter.some((e) => e.id === phExpId), "Stale PLACE-EXP placeholder deleted after quick-adjust");
+  assert.ok(expsAfter.some((e) => e.id === realExpId && Number(e.amount) === 6490), "Real bill preserved");
+});
+
+test("Cat184.9: handleQuickAdjustOutgoingsGap caps contractor month to received bills", async () => {
+  const itemId = makeSyntheticUuid(18471);
+  const harness = resetOfflineHarness({
+    supabaseSeed: makeBaseSeed({
+      pulse_outgoing_items: [
+        {
+          id: itemId,
+          client_id: CLIENT_ID,
+          client_name: CLIENT_NAME,
+          name: "Megan McDonough",
+          section: "contractor",
+          sheet_row_num: 13,
+          monthly_amounts: { 13: 5000 },
+          monthly_ym_amounts: { "2026-11": 5000 },
+          field_notes: {
+            "ym:2026-11": [
+              "{App ID: BILL-99}{Amt: 4000}{Rec date: 30-Nov-26}{Pay date: 28-Dec-26}{Description: Nov work}{Status: Received}",
+              "{App ID: PLACE-EXP-Nov-26-Megan-1234}{Amt: 1000}{Rec date: 30-Nov-26}{Pay date: 28-Dec-26}{Description: Placeholder}{Status: }",
+            ].join("\n\n"),
+          },
+          cell_notes: {},
+        },
+      ],
+      pulse_contractor_entries: [],
+    }),
+    strictSchema: true,
+  });
+
+  const res = await handleQuickAdjustOutgoingsGap(null, {
+    clientName: CLIENT_NAME,
+    clientSheetId: SHEET_ID,
+    masterSheetId: MASTER_ID,
+    outgoingItemUuid: itemId,
+    rowNum: 13,
+    contractor: "Megan McDonough",
+    periodYm: "2026-11",
+    month: "Nov 26",
+    mode: "cap_to_received",
+    isSysAdmin: true,
+  });
+  assert.equal(res.success, true);
+  assert.equal(res.resolved, true);
+  assert.equal(res.cellTotal, 4000);
+  const updatedItem = harness.supabase.__getRows("pulse_outgoing_items")[0];
+  assert.equal(updatedItem.monthly_ym_amounts["2026-11"], 4000);
+});
+
+test("Cat184.10: savePortalJobDirect rebalances PLACE-EXP rows after updating Fixed Retainer directCosts", async () => {
+  const jobId = makeSyntheticUuid(18481);
+  const seriesId = makeSyntheticUuid(18482);
+  const p1Id = makeSyntheticUuid(18483);
+  const realExpId = makeSyntheticUuid(18484);
+  const phExpId = makeSyntheticUuid(18485);
+
+  const harness = resetOfflineHarness({
+    supabaseSeed: makeBaseSeed({
+      pulse_retainer_series: [
+        { id: seriesId, client_id: CLIENT_ID, series_name: "PortalDcTest", billing_interval_months: 1, base_monthly_revenue: 12000, status: "active" },
+      ],
+      pulse_jobs: [
+        {
+          id: jobId, client_id: CLIENT_ID, client_name: CLIENT_NAME, tab_type: "confirmed",
+          sheet_row_num: 2, sheet_child_row_count: 1, customer_name: "Judilica", job_name: "Portal Retainer DC",
+          revenue: 12000, direct_costs: 7375, recharged_expenses: 0, job_type: "Retainer",
+          start_date: "01-Nov-26", end_date: "30-Nov-26", retainer_series_id: seriesId, vat_applicable: "Yes", extra_fields: {},
+        },
+      ],
+      pulse_retainer_periods: [
+        { id: p1Id, client_id: CLIENT_ID, job_id: jobId, retainer_series_id: seriesId, period_index: 0, period_ym: "2026-11", revenue: 12000, direct_costs: 7375, metadata: { sourceRowOffset: 1 } },
+      ],
+      pulse_job_invoices: [
+        { id: makeSyntheticUuid(18486), client_id: CLIENT_ID, client_name: CLIENT_NAME, job_id: jobId, retainer_period_id: p1Id, row_offset: 1, slot_index: 0, amount: 12000, invoice_ref: "INV-1", send_date: "28-Nov-26", status: "Sent", is_placeholder: false },
+      ],
+      pulse_job_expenses: [
+        { id: realExpId, client_id: CLIENT_ID, client_name: CLIENT_NAME, job_id: jobId, retainer_period_id: p1Id, row_offset: 1, slot_index: 0, amount: 6490, external_app_id: "BILL-1", description: "Megan", received_date: "30-Nov-26", status: "Paid", vat_applicable: "No", is_placeholder: false },
+        { id: phExpId, client_id: CLIENT_ID, client_name: CLIENT_NAME, job_id: jobId, retainer_period_id: p1Id, row_offset: 1, slot_index: 1, amount: 885, external_app_id: "PLACE-EXP-NOV", description: "Placeholder", received_date: "28-Dec-26", status: "", vat_applicable: "No", is_placeholder: true },
+      ],
+    }),
+    strictSchema: true,
+  });
+
+  const saveRes = await savePortalJobDirect({
+    clientSheetId: SHEET_ID,
+    masterSheetId: MASTER_ID,
+    clientName: CLIENT_NAME,
+    job: {
+      id: `confirmed-${jobId}`,
+      type: "Confirmed",
+      sheetName: "Confirmed",
+      sourceSheetName: "Confirmed",
+      jobUuid: jobId,
+      rowNumber: 2,
+      lastRowNumber: 3,
+      client: "Judilica",
+      jobName: "Portal Retainer DC",
+      revenue: 12000,
+      directCosts: 6490,
+      rechargedExpenses: 0,
+      vat: "Yes",
+      projectRetainer: "Retainer",
+      startDate: "2026-11-01",
+      endDate: "2026-11-30",
+      invoices: [
+        { amount: "12000", ref: "INV-1", sendDate: "28-Nov-26", days: "30", status: "Sent" },
+      ],
+      directExpenses: [
+        { description: "Megan", amount: "6490", recDate: "30-Nov-26", days: "30", status: "Paid", vat: "No", transactionId: "BILL-1" },
+        { description: "Placeholder", amount: "885", recDate: "28-Dec-26", days: "30", status: "", vat: "No", transactionId: "PLACE-EXP-NOV" },
+      ],
+    },
+    isAdmin: true,
+    userEmail: "admin@test.co",
+  });
+  assert.equal(saveRes.success, true);
+
+  const expsAfter = harness.supabase.__getRows("pulse_job_expenses");
+  assert.ok(!expsAfter.some((e) => e.id === phExpId), "Stale PLACE-EXP placeholder deleted after Portal save");
+  assert.ok(expsAfter.some((e) => e.id === realExpId && Number(e.amount) === 6490), "Real bill preserved");
+});

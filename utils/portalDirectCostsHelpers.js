@@ -35,6 +35,67 @@ export {
 };
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const FULL_MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+const MONTH_NAME_TO_NUM = {
+  jan: 1, january: 1,
+  feb: 2, february: 2,
+  mar: 3, march: 3,
+  apr: 4, april: 4,
+  may: 5,
+  jun: 6, june: 6,
+  jul: 7, july: 7,
+  aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10,
+  nov: 11, november: 11,
+  dec: 12, december: 12,
+};
+
+export function formatYmFullMonthLabel(ymdOrYm) {
+  const m = /^(\d{4})-(\d{2})/.exec(String(ymdOrYm || "").trim());
+  if (!m) return "";
+  const mo = parseInt(m[2], 10);
+  if (mo < 1 || mo > 12) return "";
+  return `${FULL_MONTHS[mo - 1]} ${m[1]}`;
+}
+
+function formatPeriodFullMonthRangeLabel_(startYmVal, rowInterval = 1) {
+  const interval = Math.max(1, Number(rowInterval) || 1);
+  const sYr = Math.floor(startYmVal / 12);
+  const sMo = ((startYmVal % 12) + 12) % 12;
+  if (interval <= 1) {
+    return `${FULL_MONTHS[sMo]} ${sYr}`;
+  }
+  const endYmVal = startYmVal + interval - 1;
+  const eYr = Math.floor(endYmVal / 12);
+  const eMo = ((endYmVal % 12) + 12) % 12;
+  if (sYr === eYr) {
+    return `${FULL_MONTHS[sMo]}–${FULL_MONTHS[eMo]} ${sYr}`;
+  }
+  return `${FULL_MONTHS[sMo]} ${sYr}–${FULL_MONTHS[eMo]} ${eYr}`;
+}
+
+function parseTrailingMonthYearToYm_(jobName) {
+  const raw = String(jobName || "").trim();
+  const m = /[-–]\s*([A-Za-z]+)\s+(\d{4})\s*$/.exec(raw);
+  if (!m) return "";
+  const moNum = MONTH_NAME_TO_NUM[m[1].toLowerCase()];
+  if (!moNum) return "";
+  return `${m[2]}-${String(moNum).padStart(2, "0")}`;
+}
 
 export const ALLOWED_DIRECT_COST_FILTERS = Object.freeze([
   "all",
@@ -569,6 +630,62 @@ export function assembleUnifiedPortalDirectCosts({
   const contractorOnlyUnassignedRows = [];
   const seriesSiblingMap = new Map();
 
+  // Precompute per-month Variable Retainer budget/committed summaries for month-grouped views
+  const varSeriesPeriodByYmMap = new Map();
+  for (const [sKey, mList] of varSeriesRowsMap.entries()) {
+    const byYm = new Map();
+    const sorted = [...mList].sort((a, b) => {
+      const ya = parseInvoiceDateToYmd(a.startDate);
+      const yb = parseInvoiceDateToYmd(b.startDate);
+      if (ya && yb && ya !== yb) return ya < yb ? -1 : 1;
+      return (a.rowNumber || 0) - (b.rowNumber || 0);
+    });
+    for (const m of sorted) {
+      const ymd = parseInvoiceDateToYmd(m.startDate);
+      const ym = (ymd ? ymd.slice(0, 7) : "") || parseTrailingMonthYearToYm_(m.jobName);
+      if (!ym) continue;
+      const mDc = Number.isFinite(Number(m.dcNum))
+        ? Number(m.dcNum)
+        : (parseMoney(m.directCosts, thousandsSeparator) || 0);
+      const hasMetaBaseDc =
+        m.varRetainerMeta?.baseDC !== undefined &&
+        m.varRetainerMeta?.baseDC !== null &&
+        Number.isFinite(Number(m.varRetainerMeta.baseDC));
+      const baseDc = round2(hasMetaBaseDc ? Number(m.varRetainerMeta.baseDC) : mDc);
+      const isOverridden = Boolean(
+        m.varRetainerMeta?.overrideDc || (hasMetaBaseDc && Math.abs(mDc - baseDc) > 0.005)
+      );
+      const mStatsKey = String(m.jobUuid || m.id || `${m.type}:${m.rowNumber}:${m.jobName}`);
+      const mCommitted = round2(jobCostStatsMap.get(mStatsKey)?.committedDirectCosts || 0);
+      if (byYm.has(ym)) {
+        const prev = byYm.get(ym);
+        prev.basePeriodBudget = round2(prev.basePeriodBudget + baseDc);
+        prev.effectivePeriodBudget = round2(prev.effectivePeriodBudget + mDc);
+        prev.periodCommittedDirectCosts = round2(prev.periodCommittedDirectCosts + mCommitted);
+        prev.periodRemainingBudget = round2(prev.effectivePeriodBudget - prev.periodCommittedDirectCosts);
+        prev.isPeriodOverridden = prev.isPeriodOverridden || isOverridden;
+      } else {
+        const yrMo = /^(\d{4})-(\d{2})$/.exec(ym);
+        const shortLabel = yrMo ? `${SHORT_MONTHS[parseInt(yrMo[2], 10) - 1]} ${yrMo[1]}` : ym;
+        byYm.set(ym, {
+          isVariableRetainerPeriod: true,
+          periodYm: ym,
+          periodLabel: shortLabel,
+          periodFullLabel: formatYmFullMonthLabel(ym) || shortLabel,
+          basePeriodBudget: baseDc,
+          effectivePeriodBudget: round2(mDc),
+          isPeriodOverridden: isOverridden,
+          periodCommittedDirectCosts: mCommitted,
+          periodRemainingBudget: round2(mDc - mCommitted),
+        });
+      }
+    }
+    varSeriesPeriodByYmMap.set(
+      sKey,
+      [...byYm.values()].sort((a, b) => a.periodYm.localeCompare(b.periodYm))
+    );
+  }
+
   const SHORT_MONTHS_PERIOD = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const currentMonthYm = cleanToday.slice(0, 7);
 
@@ -658,6 +775,7 @@ export function assembleUnifiedPortalDirectCosts({
 
       let periodYm = "";
       let periodLabel = rOff === 0 ? "Period 1" : `Period ${rOff}`;
+      let periodFullLabel = periodLabel;
       if (baseYmVal !== null) {
         const sYmVal = baseYmVal + cumMonths;
         const eYmVal = sYmVal + rowInterval - 1;
@@ -671,6 +789,7 @@ export function assembleUnifiedPortalDirectCosts({
           rowInterval > 1
             ? `${SHORT_MONTHS_PERIOD[sMo]} ${sYr}–${SHORT_MONTHS_PERIOD[eMo]} ${eYr}`
             : `${SHORT_MONTHS_PERIOD[sMo]} ${sYr}`;
+        periodFullLabel = formatPeriodFullMonthRangeLabel_(sYmVal, rowInterval);
       } else {
         cumMonths += rowInterval;
       }
@@ -693,6 +812,7 @@ export function assembleUnifiedPortalDirectCosts({
         rowOffset: rOff,
         periodYm: ovEntry?.ym || periodYm,
         periodLabel,
+        periodFullLabel,
         retainerPeriodId: ovEntry?.retainerPeriodId || null,
         rowInterval,
         basePeriodBudget: target.baseTargetDirectCosts,
@@ -727,7 +847,7 @@ export function assembleUnifiedPortalDirectCosts({
         ? Number(je.slots[0].rowOffset)
         : null;
     const firstSlotRecYm = je.slots?.[0]?.recDate ? String(je.slots[0].recDate).slice(0, 7) : "";
-    const matchedPeriodSummary = fixedRetainerPeriods
+    let matchedPeriodSummary = fixedRetainerPeriods
       ? (firstSlotRowOffset !== null
           ? fixedRetainerPeriods.find((p) => p.rowOffset === firstSlotRowOffset) || null
           : null) ||
@@ -737,11 +857,13 @@ export function assembleUnifiedPortalDirectCosts({
         (fixedRetainerPeriods.length === 1 ? fixedRetainerPeriods[0] : null)
       : null;
 
+    const jobMonthStartYmd = parseInvoiceDateToYmd(job.startDate);
     const seriesKey = job.isVariableRetainer
       ? `${String(job.client || "").trim().toLowerCase()}|||${resolveDisplayJobName(job).toLowerCase()}`
       : "";
     const seriesBounds = seriesKey ? varSeriesBoundsMap.get(seriesKey) : null;
-    const startDate = seriesBounds ? seriesBounds.startDate : parseInvoiceDateToYmd(job.startDate);
+    const varSeriesPeriods = seriesKey ? varSeriesPeriodByYmMap.get(seriesKey) || null : null;
+    const startDate = seriesBounds ? seriesBounds.startDate : jobMonthStartYmd;
     const noEndDate = seriesBounds
       ? seriesBounds.noEndDate
       : Boolean(job.noEndDate || isNoEndDateSentinel(job.endDate));
@@ -751,6 +873,8 @@ export function assembleUnifiedPortalDirectCosts({
     const dateRangeLabel = formatJobDateRangeLabel({ startDate, endDate, noEndDate });
 
     let varPeriodLabel = "";
+    let linkedPeriodYm = "";
+    let linkedMonthFullLabel = "";
     let retainerToDateSummary = null;
     if (isFixedRetainer && fixedRetainerPeriods && fixedRetainerPeriods.length > 0) {
       const elapsedPeriods = fixedRetainerPeriods.filter(
@@ -771,8 +895,56 @@ export function assembleUnifiedPortalDirectCosts({
           remainingToDate: round2(budgetToDate - committedToDate),
         };
       }
+      linkedPeriodYm = matchedPeriodSummary?.periodYm || (/^\d{4}-\d{2}$/.test(firstSlotRecYm) ? firstSlotRecYm : "");
+      if (Array.isArray(je.slots) && je.slots.length > 1) {
+        const distinctLabels = [];
+        for (const sl of je.slots) {
+          const slOff =
+            sl?.rowOffset !== null && sl?.rowOffset !== undefined && Number.isFinite(Number(sl?.rowOffset))
+              ? Number(sl.rowOffset)
+              : null;
+          const slYm = sl?.recDate ? String(sl.recDate).slice(0, 7) : "";
+          const slMatched =
+            (slOff !== null ? fixedRetainerPeriods.find((p) => p.rowOffset === slOff) || null : null) ||
+            (/^\d{4}-\d{2}$/.test(slYm) ? fixedRetainerPeriods.find((p) => p.periodYm === slYm) || null : null);
+          const lbl = slMatched?.periodFullLabel || formatYmFullMonthLabel(slYm);
+          if (lbl && !distinctLabels.includes(lbl)) distinctLabels.push(lbl);
+        }
+        linkedMonthFullLabel = distinctLabels.length > 0
+          ? distinctLabels.join(", ")
+          : (matchedPeriodSummary?.periodFullLabel || formatYmFullMonthLabel(firstSlotRecYm));
+      } else {
+        linkedMonthFullLabel = matchedPeriodSummary?.periodFullLabel || formatYmFullMonthLabel(firstSlotRecYm);
+      }
+    } else if (isFixedRetainer) {
+      linkedPeriodYm = (/^\d{4}-\d{2}$/.test(firstSlotRecYm) ? firstSlotRecYm : "") || (jobMonthStartYmd ? jobMonthStartYmd.slice(0, 7) : "");
+      linkedMonthFullLabel = formatYmFullMonthLabel(linkedPeriodYm);
     } else if (job.isVariableRetainer && String(job.type || "Confirmed") === "Confirmed") {
-      varPeriodLabel = formatYmMonthLabel_(parseInvoiceDateToYmd(job.startDate));
+      const varYm = (jobMonthStartYmd ? jobMonthStartYmd.slice(0, 7) : "") || parseTrailingMonthYearToYm_(job.jobName);
+      varPeriodLabel = formatYmMonthLabel_(varYm || jobMonthStartYmd);
+      if (varYm) {
+        linkedPeriodYm = varYm;
+        linkedMonthFullLabel = formatYmFullMonthLabel(varYm) || varPeriodLabel;
+        const hasMetaBaseDc =
+          job.varRetainerMeta?.baseDC !== undefined &&
+          job.varRetainerMeta?.baseDC !== null &&
+          Number.isFinite(Number(job.varRetainerMeta.baseDC));
+        const varBaseDc = round2(hasMetaBaseDc ? Number(job.varRetainerMeta.baseDC) : rawMonthlyDc);
+        const varIsOverridden = Boolean(
+          job.varRetainerMeta?.overrideDc || (hasMetaBaseDc && Math.abs(rawMonthlyDc - varBaseDc) > 0.005)
+        );
+        matchedPeriodSummary = {
+          isVariableRetainerPeriod: true,
+          periodYm: varYm,
+          periodLabel: varPeriodLabel || varYm,
+          periodFullLabel: formatYmFullMonthLabel(varYm) || varPeriodLabel || varYm,
+          basePeriodBudget: varBaseDc,
+          effectivePeriodBudget: round2(rawMonthlyDc),
+          isPeriodOverridden: varIsOverridden,
+          periodCommittedDirectCosts: round2(stats.committedDirectCosts),
+          periodRemainingBudget: round2(rawMonthlyDc - stats.committedDirectCosts),
+        };
+      }
       const siblings = [...(varSeriesRowsMap.get(seriesKey) || [job])].sort((a, b) => {
         const ya = parseInvoiceDateToYmd(a.startDate);
         const yb = parseInvoiceDateToYmd(b.startDate);
@@ -808,6 +980,12 @@ export function assembleUnifiedPortalDirectCosts({
           remainingToDate: round2(budgetToDate - committedToDate),
         };
       }
+    } else if (job.isVariableRetainer) {
+      const varYm = (jobMonthStartYmd ? jobMonthStartYmd.slice(0, 7) : "") || parseTrailingMonthYearToYm_(job.jobName);
+      if (varYm) {
+        linkedPeriodYm = varYm;
+        linkedMonthFullLabel = formatYmFullMonthLabel(varYm);
+      }
     }
 
     return {
@@ -833,8 +1011,11 @@ export function assembleUnifiedPortalDirectCosts({
       monthlyDcNum: rawMonthlyDc,
       dcNum,
       ...(fixedRetainerPeriods ? { fixedRetainerPeriods } : {}),
+      ...(varSeriesPeriods ? { varSeriesPeriods } : {}),
       ...(matchedPeriodSummary ? { matchedPeriodSummary } : {}),
       ...(varPeriodLabel ? { varPeriodLabel } : {}),
+      ...(linkedPeriodYm ? { linkedPeriodYm } : {}),
+      ...(linkedMonthFullLabel ? { linkedMonthFullLabel } : {}),
       ...(retainerToDateSummary ? { retainerToDateSummary } : {}),
       committedDirectCosts: stats.committedDirectCosts,
       remainingBudget,
@@ -2027,4 +2208,148 @@ export function resolveContractorDisplayMeta(item) {
     isVatRegistered,
     vatLabel,
   };
+}
+
+/**
+ * Groups sibling direct costs on a job/retainer by their authoritative linked month
+ * (retainer period month for Fixed/Variable retainers, received date month for Projects),
+ * sorted in ascending month and ascending received-date order.
+ */
+export function buildDirectCostsByMonthGroups(siblingItems = [], attJob = null, currentItemId = "") {
+  const periodMetaByYm = new Map();
+  const metaList = attJob?.isFixedRetainer
+    ? (Array.isArray(attJob?.fixedRetainerPeriods) ? attJob.fixedRetainerPeriods : [])
+    : attJob?.isVariableRetainer
+      ? (Array.isArray(attJob?.varSeriesPeriods) ? attJob.varSeriesPeriods : [])
+      : [];
+  for (const pm of metaList) {
+    if (pm?.periodYm && /^\d{4}-\d{2}$/.test(pm.periodYm)) {
+      periodMetaByYm.set(pm.periodYm, pm);
+    }
+  }
+
+  const buckets = new Map();
+  const pushEntry = (ymRaw, entry) => {
+    const monthKey = ymRaw && /^\d{4}-\d{2}$/.test(ymRaw) ? ymRaw : "undated";
+    if (!buckets.has(monthKey)) buckets.set(monthKey, []);
+    buckets.get(monthKey).push(entry);
+  };
+
+  for (const sib of siblingItems || []) {
+    if (!sib) continue;
+    const attached = Array.isArray(sib.attachedJobs) ? sib.attachedJobs : [];
+    const sibRecYm = sib.recDate && /^\d{4}-\d{2}/.test(String(sib.recDate)) ? String(sib.recDate).slice(0, 7) : "";
+
+    if (attJob?.isVariableRetainer && attJob?.seriesKey) {
+      const matchingAjs = attached.filter((aj) => aj?.seriesKey === attJob.seriesKey);
+      const targets = matchingAjs.length > 0 ? matchingAjs : (attached[0] ? [attached[0]] : [null]);
+      for (const aj of targets) {
+        const ym =
+          aj?.linkedPeriodYm ||
+          aj?.matchedPeriodSummary?.periodYm ||
+          sibRecYm ||
+          "undated";
+        const useAlloc =
+          (matchingAjs.length > 1 || attached.length > 1) &&
+          aj &&
+          Number.isFinite(Number(aj.allocatedNetAmount));
+        pushEntry(ym, {
+          item: sib,
+          displayNetAmount: round2(useAlloc ? Number(aj.allocatedNetAmount) : Number(sib.netAmount || 0)),
+          slotIndex: aj?.slots?.[0]?.slotIndex ?? 0,
+        });
+      }
+    } else if (attJob?.isFixedRetainer) {
+      const aj = attached.find((x) => x?.jobId === attJob?.jobId) || attached[0] || null;
+      const ym =
+        aj?.matchedPeriodSummary?.periodYm ||
+        aj?.linkedPeriodYm ||
+        sibRecYm ||
+        "undated";
+      const useAlloc = attached.length > 1 && aj && Number.isFinite(Number(aj.allocatedNetAmount));
+      pushEntry(ym, {
+        item: sib,
+        displayNetAmount: round2(useAlloc ? Number(aj.allocatedNetAmount) : Number(sib.netAmount || 0)),
+        slotIndex: aj?.slots?.[0]?.slotIndex ?? 0,
+      });
+    } else {
+      const aj = attached.find((x) => x?.jobId === attJob?.jobId) || attached[0] || null;
+      const useAlloc = attached.length > 1 && aj && Number.isFinite(Number(aj.allocatedNetAmount));
+      pushEntry(sibRecYm || "undated", {
+        item: sib,
+        displayNetAmount: round2(useAlloc ? Number(aj.allocatedNetAmount) : Number(sib.netAmount || 0)),
+        slotIndex: aj?.slots?.[0]?.slotIndex ?? 0,
+      });
+    }
+  }
+
+  const sortedKeys = [...buckets.keys()].sort((a, b) => {
+    if (a === "undated" && b !== "undated") return 1;
+    if (b === "undated" && a !== "undated") return -1;
+    return a.localeCompare(b);
+  });
+
+  const groups = sortedKeys.map((monthKey) => {
+    const entries = [...(buckets.get(monthKey) || [])].sort((a, b) => {
+      const aDate = /^\d{4}-\d{2}-\d{2}$/.test(String(a.item?.recDate || "")) ? String(a.item.recDate) : "";
+      const bDate = /^\d{4}-\d{2}-\d{2}$/.test(String(b.item?.recDate || "")) ? String(b.item.recDate) : "";
+      if (aDate && bDate && aDate !== bDate) return aDate < bDate ? -1 : 1;
+      if (aDate && !bDate) return -1;
+      if (!aDate && bDate) return 1;
+      const aPh = Boolean(a.item?.isPlaceholder);
+      const bPh = Boolean(b.item?.isPlaceholder);
+      if (aPh !== bPh) return aPh ? 1 : -1;
+      if ((a.slotIndex || 0) !== (b.slotIndex || 0)) return (a.slotIndex || 0) - (b.slotIndex || 0);
+      return String(a.item?.id || "").localeCompare(String(b.item?.id || ""));
+    });
+
+    const periodMeta = monthKey !== "undated" ? periodMetaByYm.get(monthKey) || null : null;
+    const totalNetAmount = round2(entries.reduce((s, e) => s + (Number(e.displayNetAmount) || 0), 0));
+    const committedNetAmount = round2(
+      entries.reduce(
+        (s, e) =>
+          s +
+          (!e.item?.isPlaceholder && String(e.item?.status || "").toLowerCase() !== "draft"
+            ? Number(e.displayNetAmount) || 0
+            : 0),
+        0
+      )
+    );
+
+    return {
+      monthKey,
+      monthLabel:
+        periodMeta?.periodFullLabel ||
+        (monthKey === "undated" ? "Undated" : formatYmFullMonthLabel(monthKey) || monthKey),
+      entries,
+      totalNetAmount,
+      committedNetAmount,
+      periodBudget: periodMeta ? round2(periodMeta.effectivePeriodBudget || 0) : null,
+      isActiveMonth: false,
+    };
+  });
+
+  let activeMonthKey = "";
+  if (attJob?.linkedPeriodYm) {
+    const linkedGrp = groups.find(
+      (g) => g.monthKey === attJob.linkedPeriodYm && g.entries.some((e) => e.item?.id === currentItemId)
+    );
+    if (linkedGrp) activeMonthKey = linkedGrp.monthKey;
+  }
+  if (!activeMonthKey && currentItemId) {
+    const curGrp = groups.find((g) => g.entries.some((e) => e.item?.id === currentItemId));
+    if (curGrp) activeMonthKey = curGrp.monthKey;
+  }
+  if (!activeMonthKey && attJob?.linkedPeriodYm && groups.some((g) => g.monthKey === attJob.linkedPeriodYm)) {
+    activeMonthKey = attJob.linkedPeriodYm;
+  }
+  if (!activeMonthKey && groups.length > 0) {
+    activeMonthKey = groups[0].monthKey;
+  }
+
+  for (const g of groups) {
+    g.isActiveMonth = g.monthKey === activeMonthKey;
+  }
+
+  return { groups, activeMonthKey };
 }

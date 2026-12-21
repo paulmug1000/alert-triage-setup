@@ -573,25 +573,27 @@ export function InvoiceDetailsContent({
                     );
                   })}
                 </tbody>
-                <tfoot>
-                  <tr style={{ background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
-                    <td colSpan={3} style={{ padding: "8px 10px", fontWeight: "700", color: "#334155", textAlign: "right" }}>
-                      Line items total (excl. VAT)
-                    </td>
-                    <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#0f172a", whiteSpace: "nowrap" }}>
-                      {isForeignCurrency ? (
-                        <div>
-                          <div>{formatMoney(lineItemsTotalNative, displayCurrency)}</div>
-                          <div style={{ fontSize: "10.5px", color: "#64748b", fontWeight: "600" }}>
-                            {formatGbp(lineItemsTotalGbp)} GBP
+                {lineItems.length > 1 && (
+                  <tfoot>
+                    <tr style={{ background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
+                      <td colSpan={3} style={{ padding: "8px 10px", fontWeight: "700", color: "#334155", textAlign: "right" }}>
+                        Line items total (excl. VAT)
+                      </td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#0f172a", whiteSpace: "nowrap" }}>
+                        {isForeignCurrency ? (
+                          <div>
+                            <div>{formatMoney(lineItemsTotalNative, displayCurrency)}</div>
+                            <div style={{ fontSize: "10.5px", color: "#64748b", fontWeight: "600" }}>
+                              {formatGbp(lineItemsTotalGbp)} GBP
+                            </div>
                           </div>
-                        </div>
-                      ) : (
-                        formatGbp(lineItemsTotalGbp)
-                      )}
-                    </td>
-                  </tr>
-                </tfoot>
+                        ) : (
+                          formatGbp(lineItemsTotalGbp)
+                        )}
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
             {detail?.lineBreakdownTruncated && (

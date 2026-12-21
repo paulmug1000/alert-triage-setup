@@ -76,6 +76,8 @@ import {
   resolveCanonicalOAuthHost,
   DEFAULT_STALE_PUSH_DAYS,
   parseStalePushDays,
+  DEFAULT_POST_MONTH_END_ALERT_DAYS,
+  parsePostMonthEndAlertDays,
   normalizeAlertNotesFromSnapshot,
   isCreditNoteAlert,
 } from "../utils/helpers.js";
@@ -4085,6 +4087,12 @@ export async function handleRunFlagSweep(req, res, sheets) {
             const infoTki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
             clientInvPushDays = parseStalePushDays(infoTki?.automation_config?.invoices?.stalePushDays, DEFAULT_STALE_PUSH_DAYS);
             clientExpPushDays = parseStalePushDays(infoTki?.automation_config?.expenses?.stalePushDays, DEFAULT_STALE_PUSH_DAYS);
+            if (batchData.postMonthEndAlertDays === undefined) {
+              batchData.postMonthEndAlertDays = parsePostMonthEndAlertDays(
+                infoTki?.automation_config?.postMonthEndAlertDays,
+                DEFAULT_POST_MONTH_END_ALERT_DAYS
+              );
+            }
           }
           clientInvPushDays = parseStalePushDays(clientInvPushDays, DEFAULT_STALE_PUSH_DAYS);
           clientExpPushDays = parseStalePushDays(clientExpPushDays, DEFAULT_STALE_PUSH_DAYS);
@@ -4234,6 +4242,10 @@ export async function handleRunFlagSweep(req, res, sheets) {
               autoLogData: batchData.autoLog || null,
               gasLocks,
               retainerDurationMode: batchData.retainerDurationMode || "Raw date rounding",
+              postMonthEndAlertDays: parsePostMonthEndAlertDays(
+                batchData.postMonthEndAlertDays,
+                DEFAULT_POST_MONTH_END_ALERT_DAYS
+              ),
               accountingTool: batchData.accountingTool || "",
               _phase8Meta: sbCtx
                 ? {

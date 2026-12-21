@@ -30,6 +30,7 @@ import { checkPulseAlertsSchemaStatus } from "./pulseAlertsSchemaStatus.js";
 import {
   ALERTS_SHADOW_BURNIN_REQUIRED_DAYS,
   VALID_ALERTS_EXEC_MODES,
+  NON_UNIQUE_CRM_EXT_ID_RE,
   deriveAlertSubjectAndCondition,
 } from "./relationalAlertsIdentityService.js";
 import { normaliseForFingerprint } from "./alertMemory.js";
@@ -56,8 +57,9 @@ function stripRefPrefix_(val) {
 }
 
 function reconcileStatusPriority_(status) {
-  if (status === "ignored" || status === "accepted" || status === "snoozed") return 3;
-  if (status === "active" || status === "pending_automation") return 2;
+  if (status === "ignored" || status === "accepted" || status === "snoozed") return 4;
+  if (status === "active") return 3;
+  if (status === "pending_automation") return 2;
   return 1;
 }
 
@@ -362,6 +364,7 @@ export async function loadClientAlertEntityLookups(sb, clientId) {
     empByName: new Map(),
     outgByName: new Map(),
     crmByExtId: new Map(),
+    crmByCode: new Map(),
     crmExtByDealId: new Map(),
     liveIds: {
       job_id: new Set(),
@@ -580,11 +583,21 @@ export async function loadClientAlertEntityLookups(sb, clientId) {
     const ext = normRef_(ad.external_id);
     if (ext && !empty.accDirByExtId.has(ext)) empty.accDirByExtId.set(ext, ad.id);
   }
+  const crmDealExts = [];
   for (const d of crmRes?.data || []) {
     if (d.id) empty.liveIds.crm_deal_id.add(d.id);
     const ext = normStr_(d.external_id);
-    if (ext && !empty.crmByExtId.has(ext)) empty.crmByExtId.set(ext, d.id);
-    if (d.id && ext) empty.crmExtByDealId.set(d.id, ext);
+    const code = normStr_(d.project_code);
+    if (code) setUnambiguous_(empty.crmByCode, code, d.id);
+    if (ext && !NON_UNIQUE_CRM_EXT_ID_RE.test(ext)) {
+      setUnambiguous_(empty.crmByExtId, ext, d.id);
+      if (d.id) crmDealExts.push({ id: d.id, ext });
+    }
+  }
+  for (const { id, ext } of crmDealExts) {
+    if (empty.crmByExtId.get(ext) === id) {
+      empty.crmExtByDealId.set(id, ext);
+    }
   }
 
   return empty;
@@ -989,6 +1002,22 @@ function evaluateProactiveAcceptedSituationChange_(
   };
 }
 
+function proactiveLegacyDatesMatch_(a, snap) {
+  const aEnd = a?.endDate || a?.metadata?.endDate;
+  const sEnd = snap?.endDate || snap?.metadata?.endDate;
+  if (aEnd && sEnd && String(aEnd).trim() !== String(sEnd).trim()) return false;
+  const aStart = a?.startDate || a?.metadata?.startDate;
+  const sStart = snap?.startDate || snap?.metadata?.startDate;
+  if (aStart && sStart && String(aStart).trim() !== String(sStart).trim()) return false;
+  const aExp = a?.expectedByDate || a?.metadata?.expectedByDate;
+  const sExp = snap?.expectedByDate || snap?.metadata?.expectedByDate;
+  if (aExp && sExp && String(aExp).trim() !== String(sExp).trim()) return false;
+  const aEntity = a?.appId || a?.invoiceNo || a?.entityKey || a?.metadata?.appId || a?.metadata?.invoiceNo || a?.metadata?.entityKey;
+  const sEntity = snap?.appId || snap?.invoiceNo || snap?.entityKey || snap?.metadata?.appId || snap?.metadata?.invoiceNo || snap?.metadata?.entityKey;
+  if (aEntity && sEntity && String(aEntity).trim().toLowerCase() !== String(sEntity).trim().toLowerCase()) return false;
+  return true;
+}
+
 function evaluateTimestampNewer_(newTs, oldTs) {
   if (!newTs) return false;
   if (!oldTs) return true;
@@ -1227,6 +1256,9 @@ export async function reconcileClientPulseAlerts(
       return { alert, derived, existing: null };
     });
 
+    const currentItemAlertKeys = new Set((item.alerts || []).map((a) => a?.alertKey).filter(Boolean));
+    const currentItemSubjectKeys = new Set(derivedAlerts.map((e) => e.derived.subjectKey));
+
     // Pre-match & claim best existing row per alert BEFORE auto-resolve so legacy fingerprint
     // matches (e.g. acc_inv_no:1193 -> acc_inv:<uuid> or crm_app_hash -> crm_deal) never
     // get auto-resolved and revived in the same pass.
@@ -1245,7 +1277,34 @@ export async function reconcileClientPulseAlerts(
         if (claimedExistingRows.has(row)) return false;
         if (row.alert_type !== derived.alertType) return false;
         if (row.subject_key === derived.subjectKey) return true;
-        if (row.legacy_fingerprint_hash && fpSet.has(row.legacy_fingerprint_hash)) return true;
+        if (row.subject_key && currentItemSubjectKeys.has(row.subject_key)) return false;
+        if (row.legacy_fingerprint_hash && fpSet.has(row.legacy_fingerprint_hash)) {
+          if (
+            item.category === "proactive" &&
+            alert?._legacyFingerprint &&
+            row.legacy_fingerprint_hash === String(alert._legacyFingerprint).trim() &&
+            row.legacy_fingerprint_hash !== derived.legacyFingerprintHash
+          ) {
+            return proactiveLegacyDatesMatch_(alert, row.payload);
+          }
+          return true;
+        }
+        if (item.category === "proactive") {
+          const snapKey = String(row.payload?.alertKey || "");
+          const snapLegacy = String(row.legacy_alert_key || row.payload?.legacyAlertKey || "");
+          if (snapKey && currentItemAlertKeys.has(snapKey) && snapKey !== alert?.alertKey) return false;
+          if (alert?.alertKey && (snapKey === alert.alertKey || snapLegacy === alert.alertKey)) return true;
+          if (derived.legacyAlertKey && (snapKey === derived.legacyAlertKey || snapLegacy === derived.legacyAlertKey)) {
+            return proactiveLegacyDatesMatch_(alert, row.payload);
+          }
+          if (
+            (derived.alertType === "autolog_error" || derived.alertType === "infinite_loop") &&
+            alert?.alertKey &&
+            snapKey.startsWith(`${alert.alertKey}|`)
+          ) {
+            return true;
+          }
+        }
         return false;
       });
 
@@ -1339,7 +1398,7 @@ export async function reconcileClientPulseAlerts(
 
     for (const { alert, derived, existing: preMatched } of derivedAlerts) {
       const compositeKey = `${derived.alertType}|${derived.subjectKey}`;
-      const existing = preMatched || null;
+      const existing = preMatched || byTypeSubject.get(compositeKey) || null;
 
       const rawSummary = typeof alert.summary === "object" && alert.summary !== null
         ? alert.summary.summary

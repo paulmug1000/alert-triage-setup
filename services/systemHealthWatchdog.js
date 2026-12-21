@@ -4339,9 +4339,8 @@ export async function auditPhase12Stage6ReconIntegrity({ supabase = null } = {})
   const adjCountByPeriod = new Map();
   for (const a of plAdjs) {
     if (!a?.client_id || !activeById.has(a.client_id)) continue;
-    const acc = String(a.account_name || "").trim();
     const amt = Number(a.amount) || 0;
-    if (!acc && amt === 0) continue;
+    if (Math.abs(amt) < 0.005) continue;
     const pk = `${a.client_id}:${a.month_key}`;
     adjCountByPeriod.set(pk, (adjCountByPeriod.get(pk) || 0) + 1);
   }
@@ -4351,10 +4350,9 @@ export async function auditPhase12Stage6ReconIntegrity({ supabase = null } = {})
     if (!p?.client_id || !activeById.has(p.client_id) || !p.is_complete) continue;
     const plJson = Array.isArray(p.pl_adds_json) ? p.pl_adds_json : [];
     const expectedCount = plJson.filter((e) => {
-      const acc = String(e?.accountName || "").trim();
       const rawAmt = e?.amount;
       const amtNum = typeof rawAmt === "number" ? rawAmt : parseFloat(String(rawAmt || "").replace(/[£$€,\s]/g, "")) || 0;
-      return Boolean(acc || amtNum !== 0);
+      return Math.abs(amtNum) >= 0.005;
     }).length;
     const pk = `${p.client_id}:${p.month_key}`;
     const actualCount = adjCountByPeriod.get(pk) || 0;

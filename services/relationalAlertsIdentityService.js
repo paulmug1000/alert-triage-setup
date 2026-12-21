@@ -57,6 +57,8 @@ export const OPERATIONAL_ALERT_VIEWS = Object.freeze([
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const POSITIONAL_CRM_ID_RE = /^(?:no_id|crm_row_\d+|row_\d+)$/i;
+export const NON_UNIQUE_CRM_EXT_ID_RE =
+  /^(?:no_id|crm_row_\d+|row_\d+|update|updated|add|added|new|create|created|delete|deleted|remove|removed|ignore|ignored|skip|skipped|sync|synced|yes|no|true|false|ok|done|pending|tbc|tbd|n\/a|na|none|null|-)$/i;
 
 const SUBJECT_STRATEGY_BY_TYPE = Object.freeze({
   // 8 Actionable discrepancy types
@@ -436,7 +438,7 @@ function resolveEntityFks_(src, entityLookups = null, alertType = "") {
 
   if (!fks.crm_deal_id && entityLookups.crmByExtId instanceof Map) {
     const crmExt = normStr_(meta.crmDealExternalId || src.crmDealExternalId || (isCrmDash ? em.entityKey : "") || "");
-    if (crmExt && !POSITIONAL_CRM_ID_RE.test(crmExt)) {
+    if (crmExt && !NON_UNIQUE_CRM_EXT_ID_RE.test(crmExt)) {
       fks.crm_deal_id = asUuidOrNull_(entityLookups.crmByExtId.get(crmExt));
     }
   }
@@ -542,7 +544,7 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
           ? entityLookups.crmExtByDealId.get(fks.crm_deal_id)
           : "";
       const extId = normStr_(meta.crmDealExternalId || src.crmDealExternalId || extFromLookup || "");
-      if (extId && !POSITIONAL_CRM_ID_RE.test(extId)) return `crm_ext:${mode}:${extId}`;
+      if (extId && !NON_UNIQUE_CRM_EXT_ID_RE.test(extId)) return `crm_ext:${mode}:${extId}`;
       if (fks.crm_deal_id) return `crm_deal_id:${mode}:${fks.crm_deal_id}`;
       const comp = normStr_(src.data?.crmData?.[0] || src.crmEndClient || src.data?.sheetData?.[1] || "");
       const deal = normStr_(src.data?.crmData?.[1] || src.crmJobName || src.data?.sheetData?.[2] || "");
@@ -784,15 +786,29 @@ function sanitizeAndRelinkEntityFks_(rawFks, src, entityLookups, alertType = "")
   if (
     fks.crm_deal_id &&
     liveIds.crm_deal_id instanceof Set &&
-    !liveIds.crm_deal_id.has(fks.crm_deal_id) &&
-    entityLookups.crmByExtId instanceof Map
+    !liveIds.crm_deal_id.has(fks.crm_deal_id)
   ) {
-    const crmExt = normStr_(meta.crmDealExternalId || src.crmDealExternalId || (isCrmDash ? src.entityMeta?.entityKey : "") || "");
-    if (crmExt && !POSITIONAL_CRM_ID_RE.test(crmExt)) {
-      const relinked = asUuidOrNull_(entityLookups.crmByExtId.get(crmExt));
-      if (relinked && liveIds.crm_deal_id.has(relinked)) {
-        fks.crm_deal_id = relinked;
+    let relinked = null;
+    if (entityLookups.crmByExtId instanceof Map) {
+      const crmExt = normStr_(meta.crmDealExternalId || src.crmDealExternalId || (isCrmDash ? src.entityMeta?.entityKey : "") || "");
+      if (crmExt && !NON_UNIQUE_CRM_EXT_ID_RE.test(crmExt)) {
+        const cand = asUuidOrNull_(entityLookups.crmByExtId.get(crmExt));
+        if (cand && liveIds.crm_deal_id.has(cand)) {
+          relinked = cand;
+        }
       }
+    }
+    if (!relinked && entityLookups.crmByCode instanceof Map) {
+      const crmCode = normStr_(src.data?.crmData?.[2] || meta.projectCode || src.projectCode || "");
+      if (crmCode) {
+        const cand = asUuidOrNull_(entityLookups.crmByCode.get(crmCode));
+        if (cand && liveIds.crm_deal_id.has(cand)) {
+          relinked = cand;
+        }
+      }
+    }
+    if (relinked) {
+      fks.crm_deal_id = relinked;
     }
   }
 

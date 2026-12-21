@@ -2703,7 +2703,10 @@ async function mutateReconPeriodGridDirect_(ctx, monthKey, mutateFn, options = {
       }
     }
 
+    const prevPlLen = Array.isArray(period?.pl_adds_json) ? period.pl_adds_json.length : 0;
+    const nextPlLen = Array.isArray(parsed.periodRow?.pl_adds_json) ? parsed.periodRow.pl_adds_json.length : 0;
     const plAddsChanged =
+      prevPlLen !== nextPlLen ||
       plAddsSignature_(period?.pl_adds_json) !== plAddsSignature_(parsed.periodRow?.pl_adds_json);
     const shouldRefreshPlAdds = Boolean(options.refreshPlAdds || plAddsChanged);
 

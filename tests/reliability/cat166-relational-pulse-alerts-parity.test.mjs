@@ -1156,3 +1156,143 @@ test("Cat166.11: Identity-verified jobMetaByRow disambiguates identical monthly 
   assert.equal(staleShifted.entityFks.job_id, null);
   assert.ok(staleShifted.subjectKey.startsWith("job_key:"));
 });
+
+test("Cat166.12: Non-unique CRM external_id ('UPDATE') never collides, active beats pending_automation, and proactive legacy_alert_key revives in place", async () => {
+  resetPulseAlertsSchemaStatusCache();
+  const dealA = "aaaa1111-1111-4111-8111-000000000001";
+  const dealB = "aaaa1111-1111-4111-8111-000000000002";
+  const jobA = "bbbb2222-2222-4222-8222-000000000001";
+  const jobB = "bbbb2222-2222-4222-8222-000000000002";
+  const recreatedJobId = "cccc3333-3333-4333-8333-000000000009";
+  const legacyKey = "uninvoiced_new_job|The Anteroom|Bentry Infrastructure|bentry infrastructure|poleing campaign|code:20793453";
+
+  const sb = createInMemorySupabase(
+    {
+      clients: [
+        { id: CLIENT_ID, client_name: "BTB Test", status: "live", alerts_exec_mode: "shadow", metadata: { alerts_exec_mode: "shadow" } },
+      ],
+      pulse_jobs: [
+        { id: jobA, client_id: CLIENT_ID, tab_type: "pipeline", customer_name: "Channel 4", job_name: "Deal A", project_code: "code-a" },
+        { id: jobB, client_id: CLIENT_ID, tab_type: "pipeline", customer_name: "Channel 4", job_name: "Deal B", project_code: "code-b" },
+        { id: recreatedJobId, client_id: CLIENT_ID, tab_type: "confirmed", customer_name: "Bentry Infrastructure", job_name: "Poleing campaign", project_code: "20793453" },
+      ],
+      pulse_job_invoices: [],
+      pulse_job_expenses: [],
+      pulse_retainer_series: [],
+      pulse_retainer_periods: [],
+      pulse_outgoing_items: [],
+      pulse_contractor_entries: [],
+      pulse_employees: [],
+      accounting_invoices: [],
+      accounting_direct_costs: [],
+      crm_deals_raw: [
+        { id: dealA, client_id: CLIENT_ID, external_id: "UPDATE", project_code: "code-a" },
+        { id: dealB, client_id: CLIENT_ID, external_id: "UPDATE", project_code: "code-b" },
+      ],
+      pulse_alerts: [
+        {
+          id: "dddd4444-4444-4444-8444-000000000001",
+          client_id: CLIENT_ID,
+          client_name: "BTB Test",
+          category: "proactive",
+          alert_type: "uninvoiced_new_job",
+          subject_key: "job_key:6cf8011634d7f11d",
+          condition_hash: "old-cond",
+          handled_condition_hash: "old-cond",
+          legacy_fingerprint_hash: "a4bb6ace430aee36",
+          legacy_alert_key: legacyKey,
+          status: "accepted",
+          ignore_reason: "",
+          review_after_date: "",
+          snoozed_until: null,
+          task_note: "",
+          further_notes: [],
+          beyond_legacy_grid_cap: false,
+          was_accepted: false,
+          first_seen_at: "2026-12-01T02:55:14.160Z",
+          last_seen_at: "2026-12-01T08:48:47.551Z",
+          actioned_at: "2026-12-01T08:48:47.551Z",
+          payload: {
+            alertType: "uninvoiced_new_job",
+            alertKey: `${legacyKey}|rev:2400.00`,
+            legacyAlertKey: legacyKey,
+            revenue: "2400",
+            startDate: "31-Oct-26",
+            endDate: "31-Dec-26",
+          },
+          history: [],
+        },
+      ],
+      pma_tasks: [],
+      alert_memory: [],
+      system_config: [],
+    },
+    { strictSchema: true }
+  );
+
+  const nowIso = "2026-12-21T07:05:00.000Z";
+  await reconcileClientPulseAlerts(sb, {
+    clientId: CLIENT_ID,
+    clientName: "BTB Test",
+    nowIso,
+    clientMeta: { crmFreq: "15 mins", crmAutoLastRunMs: Date.parse(nowIso) - 3600_000 },
+    sweepItems: [
+      {
+        clientName: "BTB Test",
+        alertType: "crmPipeDashDiscr",
+        category: "discrepancy",
+        alerts: [
+          {
+            type: "crm",
+            flagType: "crmPipeDashDiscr",
+            mode: "Pipeline",
+            clientName: "BTB Test",
+            entityMeta: { crmDealId: dealA, jobId: jobA },
+            data: { crmData: ["Channel 4", "Deal A", "code-a"], sheetData: ["code-a", "Channel 4 ", "Deal A"], flags: ["", "1"] },
+          },
+          {
+            type: "crm",
+            flagType: "crmPipeDashDiscr",
+            mode: "Pipeline",
+            clientName: "BTB Test",
+            entityMeta: { crmDealId: dealB, jobId: jobB },
+            data: { crmData: ["Channel 4", "Deal B", "code-b"], sheetData: ["code-b", "Channel 4 ", "Deal B"], flags: ["", "1"] },
+          },
+        ],
+      },
+      {
+        clientName: "BTB Test",
+        alertType: "uninvoiced_new_job",
+        category: "proactive",
+        alerts: [
+          {
+            alertType: "uninvoiced_new_job",
+            alertKey: `${legacyKey}|rev:2500.00`,
+            legacyAlertKey: legacyKey,
+            endClientName: "Bentry Infrastructure",
+            jobName: "Poleing campaign",
+            projectCode: "20793453",
+            revenue: "2500",
+            startDate: "31-Oct-26",
+            endDate: "31-Dec-26",
+            metadata: { jobUuid: recreatedJobId, projectCode: "20793453", revenue: "2500", startDate: "31-Oct-26", endDate: "31-Dec-26" },
+          },
+        ],
+      },
+    ],
+  });
+
+  const { data: rows } = await sb.from("pulse_alerts").select("alert_type, subject_key, status, job_id");
+  const crmRows = rows.filter((r) => r.alert_type === "crmPipeDashDiscr");
+  assert.equal(crmRows.length, 2);
+  assert.deepEqual(
+    crmRows.map((r) => r.subject_key).sort(),
+    [`crm_deal_id:pipe:${dealA}`, `crm_deal_id:pipe:${dealB}`].sort()
+  );
+  assert.equal(crmRows.some((r) => r.subject_key.includes("update")), false);
+
+  const proRows = rows.filter((r) => r.alert_type === "uninvoiced_new_job");
+  assert.equal(proRows.length, 1);
+  assert.equal(proRows[0].subject_key, `job:${recreatedJobId}`);
+  assert.equal(proRows[0].status, "active");
+});

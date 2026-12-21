@@ -209,6 +209,16 @@ export function runTests(test) {
           is_complete: true,
           pl_adds_json: [{ accountName: "Software", amount: 100 }, { accountName: "Legal", amount: 250 }],
         },
+        {
+          id: "p2",
+          client_id: "c1",
+          month_key: "2607",
+          is_complete: true,
+          pl_adds_json: [
+            { accountName: "Software", amount: 0 },
+            { accountName: "Depreciation Expense", amount: 0 },
+          ],
+        },
       ],
       bank_recon_items: [
         { id: "it-ok", client_id: "c1", period_id: "p1", month_key: "2611", item_type: "reconciled" },
@@ -217,6 +227,7 @@ export function runTests(test) {
       ],
       pulse_pl_adjustments: [
         { id: "a1", client_id: "c1", month_key: "2611", account_name: "Software", amount: 100 },
+        { id: "a2", client_id: "c1", month_key: "2607", account_name: "Software", amount: 0 },
       ],
     };
     const makeBuilder = (table) => {
